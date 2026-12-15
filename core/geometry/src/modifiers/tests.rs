@@ -335,6 +335,47 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
 }
 
 #[test]
+fn subsurf_preserves_uvs_and_layers() {
+    // Audit C7 regression: subdivision must interpolate per-corner UVs
+    // (and named uv_layers) instead of dropping them.
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    let pat = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    for f in &mut base.faces {
+        f.uvs = (0..f.verts.len()).map(|i| pat[i % 4]).collect();
+    }
+    base.uv_layers.insert(
+        "L0".to_string(),
+        base.faces.iter().map(|f| (0..f.verts.len()).map(|i| pat[i % 4]).collect()).collect(),
+    );
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(
+        out.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+        "C7: subsurf must preserve per-corner UVs on every output face"
+    );
+    let layer = out.uv_layers.get("L0").expect("C7: named uv layer must survive subsurf");
+    assert_eq!(layer.len(), out.faces.len(), "C7: uv layer must align with output faces");
+    assert!(layer.iter().all(|uvs| uvs.len() == 4));
+    // Face-point UV of the checker pattern is the corner average (0.5, 0.5).
+    assert!(out
+        .faces
+        .iter()
+        .flat_map(|f| f.uvs.iter())
+        .any(|uv| (uv[0] - 0.5).abs() < 1e-6 && (uv[1] - 0.5).abs() < 1e-6));
+}
+
+#[test]
 fn subsurf_level_zero_disables_in_stack() {
     // Audit C1 regression: levels=0 (and render_levels=Some(0)) must leave
     // the mesh unsubdivided, matching Blender's disabled-modifier semantics.

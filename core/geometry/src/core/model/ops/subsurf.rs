@@ -254,6 +254,47 @@ fn catmull_clark_step(
     }
     *sharpness = next_sharpness;
 
+    // UV subdivision (audit C7): face point = corner-UV average, edge
+    // point = face-local UV midpoint (seam-safe), vertex point = source
+    // corner UV. Named uv_layers interpolate identically per layer.
+    let face_uv_avg: Vec<[f32; 2]> = mesh
+        .faces
+        .iter()
+        .map(|f| {
+            if f.uvs.len() == f.verts.len() && !f.uvs.is_empty() {
+                let mut s = [0.0f32; 2];
+                for uv in &f.uvs {
+                    s[0] += uv[0];
+                    s[1] += uv[1];
+                }
+                let inv = 1.0 / f.uvs.len() as f32;
+                [s[0] * inv, s[1] * inv]
+            } else {
+                [0.0, 0.0]
+            }
+        })
+        .collect();
+    let mut out_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
+        .uv_layers
+        .iter()
+        .filter(|(_, layer)| {
+            layer.len() == n_faces
+                && layer
+                    .iter()
+                    .zip(mesh.faces.iter())
+                    .all(|(luv, f)| luv.len() == f.verts.len())
+        })
+        .map(|(name, _)| (name.clone(), Vec::new()))
+        .collect();
+    let quad_uvs = |src: &[[f32; 2]], ci: usize, avg: [f32; 2]| -> Vec<[f32; 2]> {
+        let k = src.len();
+        let uv_curr = src[ci];
+        let uv_next = src[(ci + 1) % k];
+        let uv_prev = src[(ci + k - 1) % k];
+        let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        vec![uv_curr, mid(uv_curr, uv_next), avg, mid(uv_prev, uv_curr)]
+    };
+
     // 6. Emit one quad per face corner using O(log E) binary search in sorted `edge_keys`
     for (fi, f) in mesh.faces.iter().enumerate() {
         let fp_idx = face_pt_base + fi;
@@ -282,9 +323,30 @@ fn catmull_clark_step(
             let mut nf = Face::new(smallvec![v_curr, e_next, fp_idx, e_prev], f.lineage, op_id);
             nf.tags = f.tags.clone();
             nf.mat_id = f.mat_id;
+            if f.uvs.len() == k && k > 0 {
+                nf.uvs = quad_uvs(&f.uvs, ci, face_uv_avg[fi]);
+            }
+            for (name, layer) in &mesh.uv_layers {
+                if layer.len() == n_faces && layer[fi].len() == k && k > 0 {
+                    let src = &layer[fi];
+                    let mut s = [0.0f32; 2];
+                    for uv in src.iter() {
+                        s[0] += uv[0];
+                        s[1] += uv[1];
+                    }
+                    let inv = 1.0 / k as f32;
+                    let avg = [s[0] * inv, s[1] * inv];
+                    if let Some(out_layer) = out_layers.get_mut(name) {
+                        out_layer.push(quad_uvs(src, ci, avg));
+                    }
+                }
+            }
             out.faces.push(nf);
         }
     }
+    out.uv_layers = out_layers;
+    out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.pivot = mesh.pivot;
     out
 }
 
