@@ -950,21 +950,30 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
     if removed.is_empty() {
         return Ok(mesh.clone());
     }
-    let mut out = PolyMesh::new();
-    out.materials = mesh.materials.clone();
-    out.verts = mesh.verts.clone();
-    out.faces = mesh
-        .faces
-        .iter()
-        .enumerate()
-        .filter(|(fi, _)| !removed.contains(fi))
-        .map(|(_, f)| f.clone())
-        .collect();
-    // Boundary edges of the remaining mesh (single-face edges) form hole loops.
+    // Clone-based output keeps every aligned layer field; filter faces
+    // (and per-face uv_layers) down to the survivors (audit AC-N2).
+    let mut out = mesh.clone();
+    let kept: Vec<usize> = (0..mesh.faces.len()).filter(|fi| !removed.contains(fi)).collect();
+    out.faces = kept.iter().map(|&fi| mesh.faces[fi].clone()).collect();
+    for layer in out.uv_layers.values_mut() {
+        if layer.len() == mesh.faces.len() {
+            *layer = kept.iter().map(|&fi| layer[fi].clone()).collect();
+        }
+    }
+    // Hole loops come only from edges shared with removed faces (audit
+    // AC-N2): pre-existing holes elsewhere in the mesh stay open.
+    let mut removed_dir_edges: HashSet<(usize, usize)> = HashSet::new();
+    for &fi in &removed {
+        let fv = &mesh.faces[fi].verts;
+        let m = fv.len();
+        for i in 0..m {
+            removed_dir_edges.insert((fv[i], fv[(i + 1) % m]));
+        }
+    }
     let map = edge_face_map(&out);
     let mut adjacency: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for ((a, b), faces) in &map {
-        if faces.len() == 1 {
+        if faces.len() == 1 && removed_dir_edges.contains(&(*b, *a)) {
             adjacency.entry(*a).or_default().push(*b);
             adjacency.entry(*b).or_default().push(*a);
         }
@@ -1555,6 +1564,40 @@ pub(super) fn op_try_flip_edge(out: &mut PolyMesh, edge: (usize, usize), op_id: 
 mod bmesh_ops_tests {
     use super::*;
     use crate::core::model::primitives::make_box;
+
+    #[test]
+    fn dissolve_faces_leaves_preexisting_holes_open() {
+        // Audit AC-N2 regression: only holes created by the dissolved
+        // region are fan-filled; a pre-existing open top stays open.
+        let mut b = make_box(2.0, 2.0, 2.0, 1);
+        b.faces.retain(|f| !f.verts.iter().all(|&vi| (b.verts[vi].z - 1.0).abs() < 1e-9));
+        let before = crate::invariants::MeshInvariants::compute(&b);
+        assert!(before.boundary_edges > 0, "fixture must start open: {before:?}");
+        let out = dissolve_faces(&b, &FaceSelector::Front, 6).unwrap();
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        assert!(
+            inv.boundary_edges > 0,
+            "AC-N2: pre-existing top hole must stay open, got {inv:?}"
+        );
+    }
+
+    #[test]
+    fn flip_winding_reverses_uv_layers_and_negates_normals() {
+        // Audit EF-N3/F4 residual: named UV layers and stored vertex
+        // normals must stay consistent with flipped faces.
+        let mut m = make_box(2.0, 2.0, 2.0, 1);
+        m.faces[0].uvs = vec![[0.0, 0.0], [0.25, 0.0], [0.25, 0.25], [0.0, 0.25]];
+        let layer0: Vec<[f32; 2]> = vec![[9.0, 9.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
+        m.uv_layers.insert(
+            "L".to_string(),
+            (0..m.faces.len()).map(|i| if i == 0 { layer0.clone() } else { vec![[0.0, 0.0]; 4] }).collect(),
+        );
+        m.vertex_normals = vec![Vec3::new(0.0, 0.0, 2.0); m.verts.len()];
+        m.flip_winding();
+        assert_eq!(m.faces[0].uvs, vec![[0.0, 0.25], [0.25, 0.25], [0.25, 0.0], [0.0, 0.0]]);
+        assert_eq!(m.uv_layers["L"][0], vec![[0.0, 8.0], [8.0, 8.0], [8.0, 0.0], [9.0, 9.0]]);
+        assert!(m.vertex_normals.iter().all(|n| *n == Vec3::new(0.0, 0.0, -2.0)));
+    }
 
     #[test]
     fn poke_dissolve_and_spin_work() {
