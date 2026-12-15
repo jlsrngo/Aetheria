@@ -361,6 +361,9 @@ fn weighted_normal_mode_and_weight_change_corner_normals() {
                 weight,
                 mode,
                 thresh: 0.01,
+                keep_sharp: false,
+                vgroup: None,
+                invert_vertex_group: false,
             },
         );
         let edited = stack
@@ -726,10 +729,59 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             weight: 1.0,
             mode: Default::default(),
             thresh: 0.01,
+            keep_sharp: false,
+            vgroup: None,
+            invert_vertex_group: false,
         },
     );
     let wn = wn_stack.evaluate(&a, 10).unwrap();
     assert!(wn.weighted_normals);
+}
+
+#[test]
+fn weighted_normal_keep_sharp_and_vgroup_through_stack() {
+    // Audit E17 residual: keep_sharp + vertex-group gate wired through
+    // the modifier stack (weights resolved from the evaluated point
+    // Float attribute named by vgroup).
+    use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+    use crate::core::model::primitives::make_box;
+    use crate::mesh::WeightedNormalMode;
+    let base_mesh = make_box(2.0, 2.0, 2.0, 1);
+    let weights: Vec<f64> = base_mesh
+        .verts
+        .iter()
+        .enumerate()
+        .map(|(i, _)| if i < 4 { 1.0 } else { 0.0 })
+        .collect();
+    let mut evaluated = EvaluatedMesh::from_mesh(base_mesh.clone());
+    evaluated
+        .attributes
+        .set(
+            &evaluated.mesh,
+            0,
+            NamedAttribute::new(
+                "g",
+                AttributeDomain::Point,
+                AttributeStorage::Float(weights),
+            ),
+        )
+        .unwrap();
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "wn",
+        ModifierKind::WeightedNormal {
+            weight: 1.0,
+            mode: WeightedNormalMode::FaceAngle,
+            thresh: 0.01,
+            keep_sharp: true,
+            vgroup: Some("g".to_string()),
+            invert_vertex_group: false,
+        },
+    );
+    let out = stack.evaluate_evaluated(evaluated, 10).unwrap();
+    let cn = out.corner_custom_normals.as_ref().expect("weighted normals stored");
+    assert_eq!(cn.len(), out.total_corners());
+    assert!(cn.iter().all(|n| n.is_finite() && n.len_sq() > 1e-18));
 }
 
 #[test]

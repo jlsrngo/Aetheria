@@ -526,13 +526,32 @@ impl PolyMesh {
     /// is divided by `weight^loops`, where `loops` increments whenever
     /// the value changes by more than `thresh` (Blender
     /// `aggregate_item_normal`). Returns flat per-corner normals
-    /// (faces × corners, broadcast from per-vertex accumulators;
-    /// `keep_sharp` fan splitting is not modeled).
+    /// (faces × corners, broadcast from per-vertex accumulators).
     pub fn compute_weighted_corner_normals(
         &self,
         mode: WeightedNormalMode,
         weight: f64,
         thresh: f64,
+    ) -> Vec<Vec3> {
+        self.compute_weighted_corner_normals_ex(mode, weight, thresh, false, None, false)
+    }
+
+    /// WeightedNormal with Blender keep_sharp / vertex-group options
+    /// (audit E17 residual): keep_sharp accumulates per corner-normal
+    /// space, splitting at sharp edges (dihedral beyond
+    /// smooth_angle_deg, the sharp_edges equivalent here) and
+    /// flat_shaded faces; vertex_weights gates verts in/out of the
+    /// group (inverted when invert_vertex_group). Zero accumulators
+    /// fall back to compute_corner_normals (Blender keeps existing
+    /// loop normals for untouched items).
+    pub fn compute_weighted_corner_normals_ex(
+        &self,
+        mode: WeightedNormalMode,
+        weight: f64,
+        thresh: f64,
+        keep_sharp: bool,
+        vertex_weights: Option<&[f64]>,
+        invert_vertex_group: bool,
     ) -> Vec<Vec3> {
         let nf = self.faces.len();
         let face_n: Vec<Vec3> = (0..nf).map(|fi| self.face_normal(fi)).collect();
@@ -553,15 +572,15 @@ impl PolyMesh {
             let d = e1.normalized().dot(e2.normalized()).clamp(-1.0, 1.0);
             std::f64::consts::PI - d.acos()
         };
-        // (value, face, vert)
-        let mut items: Vec<(f64, usize, usize)> = Vec::new();
+        // (value, face, corner, vert)
+        let mut items: Vec<(f64, usize, usize, usize)> = Vec::new();
         match mode {
             WeightedNormalMode::Face => {
                 for fi in 0..nf {
                     let area = self.face_area(fi);
                     let v = if area.is_finite() { area } else { 0.0 };
-                    for &vi in &self.faces[fi].verts {
-                        items.push((v, fi, vi));
+                    for (ci, &vi) in self.faces[fi].verts.iter().enumerate() {
+                        items.push((v, fi, ci, vi));
                     }
                 }
             }
@@ -576,7 +595,7 @@ impl PolyMesh {
                         if !v.is_finite() {
                             v = 0.0;
                         }
-                        items.push((v, fi, self.faces[fi].verts[ci]));
+                        items.push((v, fi, ci, self.faces[fi].verts[ci]));
                     }
                 }
             }
@@ -584,19 +603,134 @@ impl PolyMesh {
         items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let eff_weight = if weight.is_finite() && weight > 0.0 { weight } else { 1.0 };
         let thr = if thresh.is_finite() && thresh >= 0.0 { thresh } else { 0.01 };
+        // Corner-normal spaces for keep_sharp (audit E17): corners union
+        // across smooth edges only; sharp dihedrals and flat_shaded faces
+        // split spaces (the sharp_edges/sharp_faces equivalent here).
+        let total_corners: usize = self.faces.iter().map(|f| f.verts.len()).sum();
+        let mut face_start: Vec<usize> = Vec::with_capacity(nf + 1);
+        {
+            let mut acc_brk = 0usize;
+            for f in &self.faces {
+                face_start.push(acc_brk);
+                acc_brk += f.verts.len();
+            }
+            face_start.push(acc_brk);
+        }
+        let corner_space: Vec<usize> = if keep_sharp {
+            fn find(parent: &mut [usize], mut x: usize) -> usize {
+                while parent[x] != x {
+                    parent[x] = parent[parent[x]];
+                    x = parent[x];
+                }
+                x
+            }
+            let mut parent: Vec<usize> = (0..total_corners).collect();
+            let mut edge_inc: std::collections::HashMap<
+                (usize, usize),
+                Vec<(usize, usize, usize)>,
+            > = std::collections::HashMap::new();
+            for (fi, f) in self.faces.iter().enumerate() {
+                let k = f.verts.len();
+                for ci in 0..k {
+                    let a = f.verts[ci];
+                    let b = f.verts[(ci + 1) % k];
+                    if a == b {
+                        continue;
+                    }
+                    let (lo, hi, ci_lo, ci_hi) = if a < b {
+                        (a, b, ci, (ci + 1) % k)
+                    } else {
+                        (b, a, (ci + 1) % k, ci)
+                    };
+                    edge_inc.entry((lo, hi)).or_default().push((fi, ci_lo, ci_hi));
+                }
+            }
+            let cos_thresh = self
+                .smooth_angle_deg
+                .map(|deg| deg.clamp(0.0, 180.0).to_radians().cos());
+            for inc in edge_inc.values() {
+                if inc.len() != 2 {
+                    continue;
+                }
+                let (f1, c1lo, c1hi) = inc[0];
+                let (f2, c2lo, c2hi) = inc[1];
+                if self.faces[f1].has_tag("flat_shaded")
+                    || self.faces[f2].has_tag("flat_shaded")
+                {
+                    continue;
+                }
+                let smooth = match cos_thresh {
+                    Some(ct) => face_n[f1].dot(face_n[f2]) >= ct - 1e-6,
+                    None => false,
+                };
+                if !smooth {
+                    continue;
+                }
+                for (ca, cb) in [(c1lo, c2lo), (c1hi, c2hi)] {
+                    let ra = find(&mut parent, face_start[f1] + ca);
+                    let rb = find(&mut parent, face_start[f2] + cb);
+                    if ra != rb {
+                        parent[ra] = rb;
+                    }
+                }
+            }
+            for (fi, f) in self.faces.iter().enumerate() {
+                for i in 0..f.verts.len() {
+                    for j in (i + 1)..f.verts.len() {
+                        if f.verts[i] == f.verts[j] {
+                            let ra = find(&mut parent, face_start[fi] + i);
+                            let rb = find(&mut parent, face_start[fi] + j);
+                            if ra != rb {
+                                parent[ra] = rb;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut root_to_space: std::collections::HashMap<usize, usize> =
+                std::collections::HashMap::new();
+            (0..total_corners)
+                .map(|idx| {
+                    let r = find(&mut parent, idx);
+                    let next = root_to_space.len();
+                    *root_to_space.entry(r).or_insert(next)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let n_keys = if keep_sharp {
+            corner_space.iter().max().map(|m| m + 1).unwrap_or(0)
+        } else {
+            self.verts.len()
+        };
+        #[derive(Clone, Copy)]
         struct Acc {
             curr_val: f64,
             loops: i32,
             n: Vec3,
         }
-        let mut states: Vec<Acc> = (0..self.verts.len())
+        let mut states: Vec<Acc> = (0..n_keys)
             .map(|_| Acc { curr_val: 0.0, loops: 0, n: Vec3::ZERO })
             .collect();
-        for (val, fi, vi) in items {
-            if vi >= states.len() {
+        for (val, fi, ci, vi) in items {
+            if let Some(w) = vertex_weights {
+                if w.len() == self.verts.len() {
+                    let in_group = w[vi] > 0.0;
+                    if in_group == invert_vertex_group {
+                        continue;
+                    }
+                }
+            }
+            let key = if keep_sharp {
+                corner_space[face_start[fi] + ci]
+            } else {
+                vi
+            };
+            if key >= states.len() {
                 continue;
             }
-            let st = &mut states[vi];
+            let st = &mut states[key];
             if st.curr_val == 0.0 {
                 st.curr_val = val;
             }
@@ -607,24 +741,24 @@ impl PolyMesh {
             let div = eff_weight.powi(st.loops);
             st.n += face_n[fi] * (val / div);
         }
-        let vert_n: Vec<Vec3> = states
-            .iter()
-            .enumerate()
-            .map(|(vi, st)| {
-                if st.n.len_sq() > 1e-18 {
-                    st.n.normalized()
-                } else if let Some(fi) = self.faces.iter().position(|f| f.verts.contains(&vi)) {
-                    let fn0 = face_n[fi];
-                    if fn0.len_sq() > 1e-18 { fn0.normalized() } else { Vec3::Z }
+        let mut out: Vec<Vec3> = Vec::with_capacity(total_corners);
+        let mut derived: Option<Vec<Vec<Vec3>>> = None;
+        for (fi, f) in self.faces.iter().enumerate() {
+            for (ci, &vi) in f.verts.iter().enumerate() {
+                let key = if keep_sharp {
+                    corner_space[face_start[fi] + ci]
                 } else {
-                    Vec3::Z
+                    vi
+                };
+                let acc_n = states.get(key).map(|s| s.n).unwrap_or(Vec3::ZERO);
+                if acc_n.len_sq() > 1e-18 {
+                    out.push(acc_n.normalized());
+                } else {
+                    if derived.is_none() {
+                        derived = Some(self.compute_corner_normals());
+                    }
+                    out.push(derived.as_ref().unwrap()[fi][ci]);
                 }
-            })
-            .collect();
-        let mut out = Vec::new();
-        for f in &self.faces {
-            for &vi in &f.verts {
-                out.push(vert_n.get(vi).copied().unwrap_or(Vec3::Z));
             }
         }
         out
@@ -1651,5 +1785,80 @@ mod corner_normal_tests {
             "crease keys not remapped: {:?}",
             m.edge_creases.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn weighted_normals_keep_sharp_splits_at_sharp_hinge() {
+        // Audit E17 residual: keep_sharp accumulates per corner-normal
+        // space, splitting at sharp edges, instead of broadcasting one
+        // per-vertex normal across the hinge.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.smooth_angle_deg = Some(35.0);
+        let fa = m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        let fb = m.add_face(smallvec::smallvec![1, 0, 5, 4], 1, None);
+        let na = m.face_normal(fa);
+        let nb = m.face_normal(fb);
+        assert!(na.dot(nb).abs() < 0.01, "hinge faces must be perpendicular");
+        let blended = m.compute_weighted_corner_normals(WeightedNormalMode::Face, 1.0, 0.01);
+        let sharp =
+            m.compute_weighted_corner_normals_ex(WeightedNormalMode::Face, 1.0, 0.01, true, None, false);
+        // Vert 0 is corner 0 of face A and corner 1 of face B (flat offset 4).
+        assert_eq!(blended[0], blended[4], "per-vertex broadcast without keep_sharp");
+        assert_ne!(sharp[0], sharp[4], "keep_sharp must split hinge corners");
+        assert!(sharp[0].dot(na).abs() > 0.999, "face A corner keeps its face normal");
+        assert!(sharp[4].dot(nb).abs() > 0.999, "face B corner keeps its face normal");
+    }
+
+    #[test]
+    fn weighted_normals_vertex_group_gates_accumulation() {
+        // Blender: verts outside the group contribute nothing (inverted:
+        // inside verts contribute nothing); gated corners fall back to
+        // derived normals instead of the blended per-vertex normal.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(4.0, 4.0, 0.0),
+            Vec3::new(0.0, 4.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 1.0, 1.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.smooth_angle_deg = Some(35.0);
+        m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        m.add_face(smallvec::smallvec![0, 4, 5], 1, None);
+        let weights = [0.0f64, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let plain =
+            m.compute_weighted_corner_normals_ex(WeightedNormalMode::Face, 1.0, 0.01, false, None, false);
+        assert_eq!(plain[0], plain[4], "ungated vert 0 broadcasts one blended normal");
+        let gated = m.compute_weighted_corner_normals_ex(
+            WeightedNormalMode::Face,
+            1.0,
+            0.01,
+            false,
+            Some(&weights),
+            false,
+        );
+        assert_ne!(gated[0], gated[4], "gated-out vert 0 must not blend across faces");
+        let inverted = m.compute_weighted_corner_normals_ex(
+            WeightedNormalMode::Face,
+            1.0,
+            0.01,
+            false,
+            Some(&weights),
+            true,
+        );
+        assert_eq!(inverted[0], inverted[4], "inverted gate includes vert 0 again");
     }
 }

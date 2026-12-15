@@ -10,6 +10,7 @@ use crate::core::ops::{
     BevelOptions, DissolveLimitedOptions,
 };
 use crate::core::repair::repair_topology;
+use crate::core::model::attributes::{AttributeDomain, AttributeStorage};
 use crate::core::selector::{EdgeSelector, FaceSelector};
 use crate::core::PolyMesh;
 use serde::{Deserialize, Serialize};
@@ -548,11 +549,45 @@ impl ModifierStack {
                 ModifierKind::Remesh { voxel_size } => {
                     crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
                 }
-                ModifierKind::WeightedNormal { weight, mode, thresh } => {
+                ModifierKind::WeightedNormal {
+                    weight,
+                    mode,
+                    thresh,
+                    keep_sharp,
+                    vgroup,
+                    invert_vertex_group,
+                } => {
                     // Audit E17: bake Blender-style weighted corner normals
                     // into the evaluated custom-normals channel.
-                    corner_custom_normals =
-                        Some(cur.compute_weighted_corner_normals(*mode, *weight, *thresh));
+                    // Vertex-group weights resolve from the evaluated
+                    // point-Float attribute named by vgroup (Blender
+                    // vgroup); an unresolvable name gates nothing.
+                    let vertex_weights: Option<Vec<f64>> = vgroup.as_ref().and_then(|name| {
+                        let attr = attributes.get(name)?;
+                        if attr.domain != AttributeDomain::Point {
+                            return None;
+                        }
+                        match &attr.storage {
+                            AttributeStorage::Float(v) if v.len() == cur.verts.len() => {
+                                Some(v.clone())
+                            }
+                            AttributeStorage::Single(inner) => match &**inner {
+                                AttributeStorage::Float(v) if v.len() == 1 => {
+                                    Some(vec![v[0]; cur.verts.len()])
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    });
+                    corner_custom_normals = Some(cur.compute_weighted_corner_normals_ex(
+                        *mode,
+                        *weight,
+                        *thresh,
+                        *keep_sharp,
+                        vertex_weights.as_deref(),
+                        *invert_vertex_group,
+                    ));
                     let mut out = cur.clone();
                     if *weight > 0.0 {
                         out.weighted_normals = true;

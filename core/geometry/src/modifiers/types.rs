@@ -371,6 +371,17 @@ pub enum ModifierKind {
         mode: WeightedNormalMode,
         #[serde(default = "default_weighted_normal_thresh")]
         thresh: f64,
+        /// Blender keep_sharp: accumulate per corner-normal space,
+        /// splitting at sharp edges (audit E17 residual).
+        #[serde(default)]
+        keep_sharp: bool,
+        /// Vertex-group attribute name (point Float) gating accumulation
+        /// (Blender vgroup); None = all verts contribute.
+        #[serde(default)]
+        vgroup: Option<String>,
+        /// Invert the vertex-group gate (Blender invert_vgroup).
+        #[serde(default)]
+        invert_vertex_group: bool,
     },
     /// Progressive face reveal (Blender Build, GEO-07): `factor` is build
     /// progress `0..=1`; faces appear in centroid-distance order from the
@@ -802,13 +813,21 @@ impl PartialEq for ModifierKind {
                     weight: a,
                     mode: ma,
                     thresh: ta,
+                    keep_sharp: ka,
+                    vgroup: va,
+                    invert_vertex_group: ia,
                 },
                 WeightedNormal {
                     weight: b,
                     mode: mb,
                     thresh: tb,
+                    keep_sharp: kb,
+                    vgroup: vb,
+                    invert_vertex_group: ib,
                 },
-            ) => a == b && ma == mb && ta == tb,
+            ) => {
+                a == b && ma == mb && ta == tb && ka == kb && va == vb && ia == ib
+            }
             (Build { factor: a }, Build { factor: b }) => a == b,
             (Explode { factor: a }, Explode { factor: b }) => a == b,
             (
