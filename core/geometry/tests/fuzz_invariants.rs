@@ -75,6 +75,7 @@ fn add_random_tool(s: &mut Scene, name: &str, rng: &mut Rng) {
 }
 
 #[test]
+#[ignore = "nightly soak suite (nightly-fuzz.yml); not run on every PR"]
 fn test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans() {
     let mut rng = Rng(0xDEAD_BEEF_CAFE_BABE);
     let mut total_ops = 0usize;
@@ -545,6 +546,7 @@ fn run_chain(seed: u64) -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "nightly soak suite (nightly-fuzz.yml); not run on every PR"]
 fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -620,6 +622,7 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
 /// a fresh random seed per instance, so iteration-order leaks show up in-process), across
 /// concurrent worker threads, and through the boolean's threaded path (>= 8,000 triangles).
 #[test]
+#[ignore = "nightly soak suite (nightly-fuzz.yml); not run on every PR"]
 fn test_exports_are_byte_identical_across_runs_and_threads() {
     use geometry::core::export::export_mesh_bytes;
     fn build() -> Vec<(String, Vec<u8>)> {
@@ -689,6 +692,7 @@ fn test_exports_are_byte_identical_across_runs_and_threads() {
 /// Every call must return either a clean `Err` or a finite mesh with in-bounds face indices,
 /// with zero panics and zero NaN/Inf coordinates.
 #[test]
+#[ignore = "nightly soak suite (nightly-fuzz.yml); not run on every PR"]
 fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
     use geometry::core::export::export_mesh_bytes;
     use geometry::core::import::{read_glb_bytes, read_obj_bytes, read_stl_bytes};
