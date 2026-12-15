@@ -501,19 +501,29 @@ fn join_pair_across_edge(out: &mut PolyMesh, a: usize, b: usize, op_id: u32) {
     let vert_of = |e: &(u8, usize)| -> usize {
         if e.0 == 0 { face1.verts[e.1] } else { face2.verts[e.1] }
     };
-    // Despike: repeatedly remove the segment between two occurrences of
-    // a repeated vertex (inclusive of the second occurrence).
+    // Despike (audit A22/A1): only single-vert backtrack spikes
+    // (v, x, v) are removed, as in Blender's BM_faces_join_pair spiking
+    // cleanup. Any other repeated vertex means the join would pinch
+    // the loop — reject it and leave both faces untouched.
     loop {
-        let mut dup: Option<(usize, usize)> = None;
+        let mut spike: Option<(usize, usize)> = None;
+        let mut reject = false;
         'outer: for i in 0..seq.len() {
             for j in (i + 1)..seq.len() {
                 if vert_of(&seq[i]) == vert_of(&seq[j]) {
-                    dup = Some((i, j));
+                    if j == i + 2 {
+                        spike = Some((i, j));
+                    } else {
+                        reject = true;
+                    }
                     break 'outer;
                 }
             }
         }
-        let Some((i, j)) = dup else { break };
+        if reject {
+            return;
+        }
+        let Some((i, j)) = spike else { break };
         seq.drain((i + 1)..=j);
         if seq.len() < 3 {
             return;
@@ -811,34 +821,192 @@ pub(super) fn edge_face_map(mesh: &PolyMesh) -> BTreeMap<(usize, usize), Vec<usi
     map
 }
 
-/// Dissolves selected edges shared by exactly two faces, merging each pair into one
-/// polygon (Blender BMesh `dissolve_edges`).
-pub fn dissolve_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
-    let _ = sel;
-    let targets = sel.select(mesh);
-    let mut out = mesh.clone();
-    for edge in targets {
-        let map = edge_face_map(&out);
-        let Some(faces) = map.get(&edge) else { continue };
-        if faces.len() != 2 {
-            continue;
+/// Options for dissolve_edges_ex (Blender BMesh dissolve_edges slots).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DissolveEdgesOptions {
+    /// Endpoint-vert dissolution angle threshold in degrees (Blender
+    /// angle_threshold, default 180 = dissolve all edge-pair endpoints).
+    /// Face-pair merges themselves are unconditional for selected
+    /// manifold edges.
+    pub angle_threshold_deg: f64,
+    /// Also dissolve endpoint verts that become edge-pairs after merging.
+    pub use_verts: bool,
+    /// Preserve quads: do not dissolve a tri-tri corner vert when doing
+    /// so would collapse the joined quad back to a triangle or wire.
+    pub use_preserve_quads: bool,
+}
+
+impl Default for DissolveEdgesOptions {
+    fn default() -> Self {
+        Self {
+            angle_threshold_deg: 180.0,
+            use_verts: false,
+            use_preserve_quads: false,
         }
-        let (f1, f2) = (faces[0], faces[1]);
-        let Some(merged) = merge_face_pair(
-            &out.faces[f1].verts.clone(),
-            &out.faces[f2].verts.clone(),
-            edge,
-        ) else {
-            continue;
-        };
-        let mut merged_face = out.faces[f1].clone();
-        merged_face.verts = merged.into_iter().collect();
-        merged_face.op_id = op_id;
-        let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
-        out.faces.remove(hi);
-        out.faces[lo] = merged_face;
+    }
+}
+
+/// Dissolves selected edges shared by exactly two faces, merging each pair into one
+/// polygon (Blender BMesh dissolve_edges; audit A3: corner layers splice
+/// with the merged loop via join_pair_across_edge, named layers stay
+/// aligned instead of keeping the first face's stale arrays).
+pub fn dissolve_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
+    dissolve_edges_ex(mesh, sel, &DissolveEdgesOptions::default(), op_id)
+}
+
+pub fn dissolve_edges_ex(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    opts: &DissolveEdgesOptions,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !opts.angle_threshold_deg.is_finite() {
+        return Err("[CHECK] dissolve_edges angle_threshold must be finite".into());
+    }
+    let angle_eps_rad = 1e-4f64.to_radians();
+    let dissolve_all = opts.angle_threshold_deg > 180.0 - 1e-4;
+    let use_verts = opts.use_verts && opts.angle_threshold_deg > 1e-4;
+    let targets: BTreeSet<(usize, usize)> = sel
+        .select(mesh)
+        .into_iter()
+        .map(|(a, b)| if a < b { (a, b) } else { (b, a) })
+        .collect();
+
+    // Mark vert-dissolve candidates on the ORIGINAL mesh (Blender marks
+    // before merging): endpoints of selected manifold edges, minus the
+    // preserve-quads guard. Chain following is simplified: endpoints of
+    // every selected edge are marked directly (chain middles are thus
+    // marked whenever consecutive chain edges are selected).
+    let orig_adjacency = op_adjacency(mesh);
+    let mut vert_candidates: BTreeSet<usize> = BTreeSet::new();
+    let mut chain_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
+    if use_verts {
+        let orig_map = edge_face_map(mesh);
+        let mut tagged_count: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::new();
+        for &(a, b) in &targets {
+            *tagged_count.entry(a).or_insert(0) += 1;
+            *tagged_count.entry(b).or_insert(0) += 1;
+            if orig_adjacency[a].len() == 2 || orig_adjacency[b].len() == 2 {
+                chain_edges.insert((a, b));
+            }
+        }
+        for &(a, b) in &targets {
+            let Some(faces) = orig_map.get(&(a, b)) else {
+                continue;
+            };
+            if faces.len() != 2 {
+                continue;
+            }
+            for v_edge in [a, b] {
+                if opts.use_preserve_quads
+                    && mesh.faces[faces[0]].verts.len() == 3
+                    && mesh.faces[faces[1]].verts.len() == 3
+                    && tagged_count.get(&v_edge).copied().unwrap_or(0) == 1
+                {
+                    continue;
+                }
+                vert_candidates.insert(v_edge);
+            }
+        }
+    }
+
+    let mut out = mesh.clone();
+    for &edge in &targets {
+        join_pair_across_edge(&mut out, edge.0, edge.1, op_id);
+    }
+
+    if use_verts && !vert_candidates.is_empty() {
+        // Angle test pass on the post-merge mesh (Blender evaluates all
+        // candidates before dissolving any, so neighbors do not shift
+        // each other's angles). Chain edges skip the angle test.
+        let adjacency = op_adjacency(&out);
+        let mut collapse: Vec<usize> = Vec::new();
+        for &v in &vert_candidates {
+            if v >= out.verts.len() || adjacency[v].len() != 2 {
+                continue;
+            }
+            let mut nbrs = adjacency[v].iter().copied();
+            let (n1, n2) = (nbrs.next().unwrap(), nbrs.next().unwrap());
+            let canon = |x: usize, y: usize| if x < y { (x, y) } else { (y, x) };
+            let is_chain = chain_edges.contains(&canon(v, n1))
+                || chain_edges.contains(&canon(v, n2));
+            if !dissolve_all && !is_chain {
+                let blended = dissolve_edge_pair_blended_angle(&out, v, n1, n2);
+                if blended > opts.angle_threshold_deg.to_radians() - angle_eps_rad {
+                    continue;
+                }
+            }
+            collapse.push(v);
+        }
+        if !collapse.is_empty() {
+            out = dissolve_verts(&out, &collapse, op_id)?;
+        }
     }
     Ok(out)
+}
+
+/// Blended edge-pair angle at vert v (deviation from straight, radians):
+/// pi - raw angle, blended toward the around-normal deviation by
+/// raw_factor = clamp(-dot(face normals), 0, 1) (Blender
+/// bmo_vert_calc_edge_angle_blended).
+fn dissolve_edge_pair_blended_angle(mesh: &PolyMesh, v: usize, n1: usize, n2: usize) -> f64 {
+    let pv = mesh.verts[v];
+    let e1 = mesh.verts[n1] - pv;
+    let e2 = mesh.verts[n2] - pv;
+    if e1.len_sq() < 1e-24 || e2.len_sq() < 1e-24 {
+        return 0.0;
+    }
+    let raw_angle = e1
+        .normalized()
+        .dot(e2.normalized())
+        .clamp(-1.0, 1.0)
+        .acos();
+    let raw = std::f64::consts::PI - raw_angle;
+    // Face pair along first edge (v, n1): manifold (exactly 2 faces)?
+    let mut pair: Vec<usize> = Vec::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let k = f.verts.len();
+        for ci in 0..k {
+            let (a, b) = (f.verts[ci], f.verts[(ci + 1) % k]);
+            if (a == v && b == n1) || (a == n1 && b == v) {
+                pair.push(fi);
+                break;
+            }
+        }
+    }
+    if pair.len() != 2 {
+        return raw;
+    }
+    let na = mesh.face_normal(pair[0]);
+    let nb = mesh.face_normal(pair[1]);
+    let raw_factor = (-na.dot(nb)).clamp(0.0, 1.0);
+    if raw_factor <= 0.0 {
+        return raw;
+    }
+    // Vertex normal from incident faces; project edges onto its plane.
+    let mut vn = Vec3::ZERO;
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        if f.verts.contains(&v) {
+            vn += mesh.face_normal(fi);
+        }
+    }
+    if vn.len_sq() < 1e-24 {
+        return raw;
+    }
+    let axis = vn.normalized();
+    let proj = |e: Vec3| e - axis * e.dot(axis);
+    let (p1, p2) = (proj(e1), proj(e2));
+    if p1.len_sq() < 1e-24 || p2.len_sq() < 1e-24 {
+        return raw;
+    }
+    let normal_angle = p1
+        .normalized()
+        .dot(p2.normalized())
+        .clamp(-1.0, 1.0)
+        .acos();
+    let normal_dev = std::f64::consts::PI - normal_angle;
+    raw * (1.0 - raw_factor) + normal_dev * raw_factor
 }
 
 /// Options for [`dissolve_limited`] (Blender `dissolve_limit` operator slots).
@@ -2241,6 +2409,81 @@ mod bmesh_ops_tests {
             out.vertex_normals.iter().all(|n| orig_normals.contains(n)),
             "split copies inherit source vertex normals"
         );
+    }
+
+    #[test]
+    fn dissolve_edges_splices_corner_layers() {
+        // Audit A3: merged face kept the first face's stale-length corner
+        // arrays and named uv_layers kept orphan rows. Corner data must
+        // splice with the merged loop.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        let f0 = m.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+        let f1 = m.add_face(smallvec::smallvec![0, 2, 3], 1, None);
+        m.faces[f0].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+        m.faces[f1].uvs = vec![[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        m.faces[f0].corner_normals = vec![Vec3::X; 3];
+        m.faces[f1].corner_normals = vec![Vec3::Y; 3];
+        m.uv_layers.insert(
+            "L".to_string(),
+            vec![
+                vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                vec![[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            ],
+        );
+        let out = dissolve_edges(&m, &EdgeSelector::All, 5).unwrap();
+        assert_eq!(out.faces.len(), 1, "diagonal dissolved into one quad");
+        let f = &out.faces[0];
+        assert_eq!(f.verts.len(), 4);
+        // Loop rotation starting point is join-order dependent; compare cyclically.
+        let start = f
+            .uvs
+            .iter()
+            .position(|uv| *uv == [0.0, 0.0])
+            .expect("corner uv present");
+        let rotated: Vec<[f32; 2]> = (0..f.uvs.len()).map(|i| f.uvs[(start + i) % f.uvs.len()]).collect();
+        assert_eq!(rotated, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+        assert_eq!(f.corner_normals.len(), 4);
+        let layers = &out.uv_layers["L"];
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0], f.uvs);
+    }
+
+    #[test]
+    fn dissolve_edges_use_verts_collapses_straight_endpoint() {
+        // Audit A3: use_verts dissolves endpoint verts that become
+        // edge-pairs after the face merge (straight-through verts at
+        // the default 180deg threshold), collapsing the hexagon back
+        // to the outer quad.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.add_face(smallvec::smallvec![0, 1, 4, 3], 1, None);
+        m.add_face(smallvec::smallvec![1, 2, 5, 4], 1, None);
+        let opts = DissolveEdgesOptions {
+            angle_threshold_deg: 180.0,
+            use_verts: true,
+            use_preserve_quads: false,
+        };
+        let out = dissolve_edges_ex(&m, &EdgeSelector::All, &opts, 5).unwrap();
+        assert_eq!(out.faces.len(), 1, "merged strip is one face: {:?}", out.faces.len());
+        assert_eq!(out.verts.len(), 4, "straight middle verts dissolved away");
+        assert_eq!(out.faces[0].verts.len(), 4);
     }
 
     #[test]
