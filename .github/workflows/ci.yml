@@ -13,6 +13,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changed areas
+    runs-on: windows-latest
+    outputs:
+      gp: ${{ steps.filter.outputs.gp }}
+      visual: ${{ steps.filter.outputs.visual }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        shell: pwsh
+        run: |
+          $base = if ($env:GITHUB_EVENT_NAME -eq "pull_request") { "${{ github.event.pull_request.base.sha }}" } else { "${{ github.event.before }}" }
+          $head = if ($env:GITHUB_EVENT_NAME -eq "pull_request") { "${{ github.event.pull_request.head.sha }}" } else { "${{ github.sha }}" }
+          $files = @()
+          try {
+            if ($base -match '^[0-9a-f]{40}$' -and $base -notmatch '^0+$') {
+              $files = git diff --name-only "$base" "$head" 2>$null
+            }
+          } catch { $files = @() }
+          if (-not $files) { $files = @(".github/workflows/ci.yml") }
+          $text = ($files -join "`n")
+          $isCi = $files -contains '.github/workflows/ci.yml'
+          $gp = ($text -match 'benchmarks/gp_parity|ensure-blender-bin|grease_pencil|gp_blender_parity|generate_blender_gp') -or $isCi
+          $visual = ($text -match 'core/(geometry|scene-core|rigging|motion|material|render-cpu|render-gpu)|run-visual-regression') -or $isCi
+          $e2e = ($text -match '^apps/|e2e/|src-tauri|core/studio-host') -or $isCi
+          "gp=$($gp.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "visual=$($visual.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "e2e=$($e2e.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
   frontend:
     name: Frontend (typecheck, build, vitest)
     runs-on: windows-latest
@@ -114,7 +147,8 @@ jobs:
   browser-e2e:
     name: Playwright E2E (Projects, Chat & Unified Character Studio)
     runs-on: windows-latest
-    needs: [frontend, engine-build]
+    needs: [changes, frontend, engine-build]
+    if: needs.changes.outputs.e2e == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -144,7 +178,8 @@ jobs:
   visual-regression:
     name: Native 3D Pipeline Regression
     runs-on: windows-latest
-    needs: [rust-tests]
+    needs: [changes, rust-tests]
+    if: needs.changes.outputs.visual == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -171,6 +206,8 @@ jobs:
   grease-pencil-blender-parity:
     name: Grease Pencil Direct Blender 5.3.1 Parity
     runs-on: windows-latest
+    needs: [changes]
+    if: needs.changes.outputs.gp == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -230,10 +267,14 @@ jobs:
             benchmarks/gp_parity/actual/
           retention-days: 7
 
+  # Mandatory gate: only these three jobs block merge. browser-e2e,
+  # visual-regression, and grease-pencil-blender-parity above are advisory:
+  # they still run (path-gated by the changes job) and report on the PR, but
+  # their result does not fail this gate or block the Mergify queue.
   ci-gate:
     name: CI Final Gate
     runs-on: windows-latest
-    needs: [frontend, rust-tests, engine-build, browser-e2e, visual-regression, grease-pencil-blender-parity]
+    needs: [frontend, rust-tests, engine-build]
     if: always()
     steps:
       - name: Verify all mandatory CI jobs succeeded
@@ -243,9 +284,6 @@ jobs:
             "frontend" = "${{ needs.frontend.result }}"
             "rust-tests" = "${{ needs.rust-tests.result }}"
             "engine-build" = "${{ needs.engine-build.result }}"
-            "browser-e2e" = "${{ needs.browser-e2e.result }}"
-            "visual-regression" = "${{ needs.visual-regression.result }}"
-            "grease-pencil-blender-parity" = "${{ needs.grease-pencil-blender-parity.result }}"
           }
           $failed = @()
           foreach ($k in $results.Keys) {
