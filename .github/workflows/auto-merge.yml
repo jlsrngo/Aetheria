@@ -1,0 +1,40 @@
+name: Auto-Queue PR
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, unlabeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  enable-auto-merge:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      !contains(github.event.pull_request.labels.*.name, 'do-not-merge') &&
+      !contains(github.event.pull_request.labels.*.name, 'work-in-progress')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enable GitHub auto-merge when CI Final Gate is required
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          auto_allowed="$(gh api "repos/${REPO}" --jq '.allow_auto_merge // false')"
+          if [ "$auto_allowed" != "true" ]; then
+            echo "::notice::Repository Settings -> 'Allow auto-merge' is disabled; skipping native auto-merge."
+            exit 0
+          fi
+          has_required_check="$(gh api "repos/${REPO}/rules/branches/main" --jq '[.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context] | index("CI Final Gate") != null' 2>/dev/null || echo false)"
+          if [ "$has_required_check" != "true" ]; then
+            has_required_check="$(gh api "repos/${REPO}/branches/main/protection/required_status_checks" --jq '[.checks[].context, .contexts[]] | index("CI Final Gate") != null' 2>/dev/null || echo false)"
+          fi
+          if [ "$has_required_check" != "true" ]; then
+            echo "::notice::Branch 'main' does not require 'CI Final Gate' yet; skipping auto-merge for safety."
+            exit 0
+          fi
+          gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash

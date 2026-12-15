@@ -44,12 +44,13 @@ queue_rules:
     batch_size: 1
 
 pull_request_rules:
-  - name: Queue agent PRs automatically
+  - name: Queue PRs automatically
     conditions:
       - base=main
-      - label=agent-ready
       - -draft
+      - -label=hotfix
       - -label=do-not-merge
+      - -label=work-in-progress
       - -conflict
     actions:
       queue:
