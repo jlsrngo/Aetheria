@@ -41,7 +41,10 @@ fn parse_tuples(inner: &str) -> Result<Vec<Vec<f64>>, String> {
                 for tok in inner[start..end].split(',') {
                     let tok = tok.trim();
                     if tok.is_empty() {
-                        continue;
+                        // REG-N3 residual: dropping an empty token turns
+                        // a 4-token tuple into an accepted 3-token tuple
+                        // with shifted semantics (e.g. (1,,0,9) -> (1,0,9)).
+                        return Err("USDA tuple contains an empty entry".into());
                     }
                     vals.push(
                         tok.parse::<f64>()
@@ -271,8 +274,17 @@ fn read_usda_bytes_with_limits(
         };
         let counts = parse_usize_list(counts_str, "faceVertexCounts")?;
         let indices = parse_usize_list(indices_str, "faceVertexIndices")?;
-        if raw_pts.is_empty() || counts.is_empty() || indices.is_empty() {
-            continue;
+        // EF-N5 residual: present-but-empty arrays are corrupt, same
+        // class as the missing-attribute errors above — never silently
+        // skip the prim (that would import the stage without it).
+        if raw_pts.is_empty() {
+            return Err("USDA Mesh prim has empty points".into());
+        }
+        if counts.is_empty() {
+            return Err("USDA Mesh prim has empty faceVertexCounts".into());
+        }
+        if indices.is_empty() {
+            return Err("USDA Mesh prim has empty faceVertexIndices".into());
         }
         // Re-audit residual of F30: st/normals tuples and their indices
         // are parsed strictly too — dropping an invalid entry would
@@ -1290,8 +1302,15 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
         let counts = usdc_checked_usize(&counts_i, "faceVertexCounts")?;
         let indices_i = usdc_int_array(bytes, indices_rep, ver)?;
         let indices = usdc_checked_usize(&indices_i, "faceVertexIndices")?;
-        if orig_pts.is_empty() || counts.is_empty() || indices.is_empty() {
-            continue;
+        // EF-N5 residual (USDC analog of the USDA check above).
+        if orig_pts.is_empty() {
+            return Err("USDC Mesh prim has empty points".into());
+        }
+        if counts.is_empty() {
+            return Err("USDC Mesh prim has empty faceVertexCounts".into());
+        }
+        if indices.is_empty() {
+            return Err("USDC Mesh prim has empty faceVertexIndices".into());
         }
         // Ancestor xform chain, innermost prim first (GEO-03).
         let mut chain: Vec<(Option<[f64; 3]>, Option<[f64; 3]>, Option<[f64; 3]>)> = Vec::new();
@@ -1623,6 +1642,59 @@ def Mesh "Quad" {
 }
 "#;
         assert!(read_usd_bytes_with_limits(bad_count.as_bytes(), 1024 * 1024, 1000).is_err());
+        // Audit REG-N3 residual: an empty token inside a tuple must
+        // error, not be dropped into a shorter tuple with shifted arity.
+        let valid_quad = r#"#usda 1.0
+(
+    upAxis = "Z"
+)
+def Mesh "Quad" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+"#;
+        assert!(read_usd_bytes_with_limits(valid_quad.as_bytes(), 1024 * 1024, 1000).is_ok());
+        // Audit REG-N3 residual (direct): an empty token inside a tuple
+        // must error. Dropping it turns a 4-token tuple into an accepted
+        // 3-token tuple with shifted semantics.
+        assert!(parse_tuples("(1,,2)").is_err());
+        assert!(parse_tuples("(1,2,)").is_err());
+        assert!(parse_tuples("(1, 2, 3)").is_ok());
+        // Same hole through the public importer: (1,, 0, 9) must not be
+        // accepted as the point (1, 0, 9).
+        let hole = valid_quad.replace("(1, 0, 0)", "(1,, 0, 9)");
+        assert!(read_usd_bytes_with_limits(hole.as_bytes(), 1024 * 1024, 1000).is_err());
+        // Audit EF-N5 residual: present-but-empty topology/point arrays
+        // must error, not silently skip the prim. A second prim after a
+        // valid one discriminates: skipping it would import Ok.
+        const EXTRA_EMPTY_COUNTS: &str = r#"
+def Mesh "EmptyCounts" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] faceVertexCounts = []
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+"#;
+        const EXTRA_EMPTY_POINTS: &str = r#"
+def Mesh "EmptyPoints" {
+    point3f[] points = []
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+"#;
+        const EXTRA_EMPTY_INDICES: &str = r#"
+def Mesh "EmptyIndices" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = []
+}
+"#;
+        for extra in [EXTRA_EMPTY_COUNTS, EXTRA_EMPTY_POINTS, EXTRA_EMPTY_INDICES] {
+            let combined = format!("{valid_quad}{extra}");
+            assert!(read_usd_bytes_with_limits(combined.as_bytes(), 1024 * 1024, 1000).is_err());
+        }
+        // The valid quad on its own still imports after the extras fail.
+        assert!(read_usd_bytes_with_limits(valid_quad.as_bytes(), 1024 * 1024, 1000).is_ok());
     }
 
     #[test]
