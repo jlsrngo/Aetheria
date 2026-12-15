@@ -62,8 +62,16 @@ impl Vec3 {
 
     #[inline]
     pub fn normalized(self) -> Self {
-        let l = self.len();
-        if l > 1e-15 { self / l } else { Self::ZERO }
+        // Scale by the largest component first so huge finite vectors
+        // (e.g. axis 1e200) do not overflow len_sq to inf and collapse
+        // to ZERO (audit REG-N13). Zero/non-finite inputs stay ZERO.
+        let m = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if !(m > 0.0) || !m.is_finite() {
+            return Self::ZERO;
+        }
+        let s = Self::new(self.x / m, self.y / m, self.z / m);
+        let l = s.len();
+        if l > 1e-15 { s / l } else { Self::ZERO }
     }
 
     #[inline]
