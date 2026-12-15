@@ -2810,6 +2810,135 @@ mod bmesh_ops_tests {
     }
 
     #[test]
+    fn inset_region_outset_expands_selection() {
+        // Audit A9: outset insets the complement region, expanding the
+        // selected top face outward with rim walls on the sides.
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let opts = InsetOptions {
+            amount: 0.2,
+            depth: 0.0,
+            individual: false,
+            even_offset: true,
+            relative_offset: false,
+            outset: true,
+            boundary: true,
+            edge_rail: false,
+            interpolate: true,
+        };
+        let out = inset_faces_with_options(&base, &FaceSelector::Top, opts, 5).unwrap();
+        assert_eq!(out.faces.len(), 10, "4 rim walls added around the top face");
+        assert!(
+            out.verts.iter().any(|v| v.z > 0.79 && v.z < 0.81 && v.x.abs() > 0.99),
+            "rim band descends the side faces"
+        );
+    }
+
+    #[test]
+    fn inset_region_boundary_false_leaves_mesh_edge_alone() {
+        // Audit A9: without boundary inset, mesh-boundary edges of the
+        // region are not split — a lone face has no interior boundary
+        // and is returned unchanged.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 2.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        let opts = InsetOptions {
+            amount: 0.2,
+            depth: 0.0,
+            individual: false,
+            even_offset: true,
+            relative_offset: false,
+            outset: false,
+            boundary: false,
+            edge_rail: false,
+            interpolate: true,
+        };
+        let out = inset_faces_with_options(&m, &FaceSelector::All, opts, 5).unwrap();
+        assert_eq!(out.faces.len(), 1);
+        assert_eq!(out.verts.len(), 4);
+    }
+
+    #[test]
+    fn inset_edge_rail_slides_along_prev_edge() {
+        // Audit A9: edge-rail offsets slide along the previous edge at
+        // the perpendicular amount instead of the miter bisector.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 2.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        let opts = InsetOptions {
+            amount: 0.2,
+            depth: 0.0,
+            individual: false,
+            even_offset: true,
+            relative_offset: false,
+            outset: false,
+            boundary: true,
+            edge_rail: true,
+            interpolate: true,
+        };
+        let out = inset_faces_with_options(&m, &FaceSelector::All, opts, 5).unwrap();
+        assert!(
+            out.verts
+                .iter()
+                .any(|v| (v.x - 0.0).abs() < 1e-9 && (v.y - 0.2).abs() < 1e-9),
+            "rail corner at (0, 0.2) expected, verts: {:?}",
+            out.verts
+        );
+    }
+
+    #[test]
+    fn inset_no_interpolate_copies_source_uvs() {
+        // Audit A9: without interpolation, inner corners keep their
+        // source corner UVs instead of barycentric blends.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 2.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        let f = m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        m.faces[f].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let opts = InsetOptions {
+            amount: 0.2,
+            depth: 0.0,
+            individual: false,
+            even_offset: true,
+            relative_offset: false,
+            outset: false,
+            boundary: true,
+            edge_rail: false,
+            interpolate: false,
+        };
+        let out = inset_faces_with_options(&m, &FaceSelector::All, opts, 5).unwrap();
+        let inner = out
+            .faces
+            .iter()
+            .find(|f| f.verts.len() == 4 && f.verts.iter().all(|&vi| vi >= 4))
+            .expect("inner quad exists");
+        assert_eq!(
+            inner.uvs,
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            "inner corners copy source corner UVs without interpolation"
+        );
+    }
+
+    #[test]
     fn poke_dissolve_and_spin_work() {
         let base = make_box(2.0, 2.0, 2.0, 1);
         let poked = poke_faces(&base, &FaceSelector::All, 5).unwrap();

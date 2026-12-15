@@ -489,7 +489,11 @@ impl<'a> Parser<'a> {
                         individual,
                         even_offset,
                         relative_offset,
-                    };
+                                            outset: false,
+                        boundary: true,
+                        edge_rail: false,
+                        interpolate: true,
+};
                     crate::core::ops::inset_faces_with_options(&mesh, &sel, opts, op_id)
                 } else {
                     crate::core::ops::inset_faces(&mesh, &sel, amt, depth, op_id)
