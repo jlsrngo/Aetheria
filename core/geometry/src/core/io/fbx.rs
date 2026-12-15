@@ -4,6 +4,14 @@
 //! `LayerElementUV` `UV`/`UVIndex`), applies connected `Model` local
 //! TRS transforms (`Lcl Translation`/`Lcl Rotation`/`Lcl Scaling`), and
 //! constructs clean welded [`PolyMesh`] geometry with UVs and material slots.
+//!
+//! [`read_fbx_rigged_bytes_with_limits`] additionally returns the rig
+//! side-channel (GEO-03): `LimbNode` bones with local TRS, parent links
+//! and bind-pose/TransformLink matrices, Skin/Cluster deformer weights
+//! remapped onto the welded mesh vertices, and `AnimationCurve` keyframes
+//! (times converted from FBX KTime ticks at 46186158000/second) resolved
+//! through their `OP` connections to `Lcl Translation/Rotation/Scaling`
+//! channels. Blendshape deformers are not interpreted.
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
@@ -25,6 +33,7 @@ enum FbxProp {
     Str(String),
     F64Arr(Vec<f64>),
     I32Arr(Vec<i32>),
+    I64Arr(Vec<i64>),
 }
 
 #[derive(Debug, Clone)]
@@ -116,9 +125,9 @@ fn read_fbx_prop(b: &[u8], pos: &mut usize) -> Result<FbxProp, String> {
         'l' => {
             let (cnt, raw) = read_array_raw(b, pos, 8)?;
             let v = raw.chunks_exact(8).take(cnt)
-                .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as i32)
+                .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
                 .collect();
-            Ok(FbxProp::I32Arr(v))
+            Ok(FbxProp::I64Arr(v))
         }
         'b' => {
             let (cnt, raw) = read_array_raw(b, pos, 1)?;
@@ -187,6 +196,238 @@ struct ParsedFbxGeom {
     mat_indices: Vec<i32>,
 }
 
+/// One `LimbNode` bone from an FBX rig (GEO-03).
+#[derive(Debug, Clone)]
+pub struct FbxBone {
+    pub id: i64,
+    pub name: String,
+    /// Parent bone id via the model hierarchy; `None` for roots whose
+    /// FBX parent is not itself a bone.
+    pub parent_id: Option<i64>,
+    pub translation: [f64; 3],
+    pub rotation_deg: [f64; 3],
+    pub scale: [f64; 3],
+    /// Bind-pose world matrix (row-major 4x4, FBX space) from the
+    /// `BindPose` object, falling back to the cluster `TransformLink`.
+    pub bind_world: Option<[f64; 16]>,
+}
+
+/// One skin weight after remapping onto the welded import mesh.
+#[derive(Debug, Clone, Copy)]
+pub struct FbxSkinWeight {
+    /// Index into `FbxRiggedMesh::mesh.verts`.
+    pub vertex: usize,
+    pub bone_id: i64,
+    pub weight: f64,
+}
+
+/// One FBX `AnimationCurve` resolved to a model property channel.
+#[derive(Debug, Clone)]
+pub struct FbxAnimCurve {
+    /// FBX `Model` id the curve drives.
+    pub target_id: i64,
+    /// `Lcl Translation` / `Lcl Rotation` / `Lcl Scaling` (or other
+    /// property named by the `OP` connection).
+    pub property: String,
+    /// `d|X` / `d|Y` / `d|Z`.
+    pub channel: String,
+    pub times_sec: Vec<f64>,
+    pub values: Vec<f64>,
+}
+
+/// Mesh plus rig side-channel from [`read_fbx_rigged_bytes_with_limits`].
+#[derive(Debug, Clone)]
+pub struct FbxRiggedMesh {
+    pub mesh: PolyMesh,
+    pub bones: Vec<FbxBone>,
+    pub skin_weights: Vec<FbxSkinWeight>,
+    pub animations: Vec<FbxAnimCurve>,
+}
+
+struct ParsedFbxModel {
+    id: i64,
+    name: String,
+    subtype: String,
+    trs: ([f64; 3], [f64; 3], [f64; 3]),
+}
+
+struct ParsedFbxCluster {
+    bone_id: i64,
+    indexes: Vec<i64>,
+    weights: Vec<f64>,
+    transform_link: Option<[f64; 16]>,
+}
+
+struct ParsedFbxConn {
+    kind: String,
+    child: i64,
+    parent: i64,
+    property: Option<String>,
+}
+
+struct ParsedFbxScene {
+    geoms: Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>,
+    bones: Vec<FbxBone>,
+    /// Skin clusters keyed by index into `geoms`.
+    clusters_by_geom: HashMap<usize, Vec<ParsedFbxCluster>>,
+    curves: Vec<FbxAnimCurve>,
+}
+
+const FBX_KTIME_TICKS_PER_SEC: f64 = 46186158000.0;
+
+fn fbx_mat16(values: &[f64]) -> Option<[f64; 16]> {
+    if values.len() != 16 || values.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let mut m = [0.0f64; 16];
+    m.copy_from_slice(values);
+    Some(m)
+}
+
+/// Resolve bones / skin clusters / animation curves from the raw FBX
+/// object and connection tables shared by the binary and ASCII paths.
+/// `geom_index_by_id` maps a geometry object id to its position in
+/// `ParsedFbxScene::geoms`. Unresolvable rig fragments are skipped so a
+/// plain mesh import never regresses on rig-only oddities.
+fn resolve_fbx_rig(
+    models: &[ParsedFbxModel],
+    deformers: &HashMap<i64, (String, String)>, // id -> (name, subtype)
+    clusters_raw: &HashMap<i64, ParsedFbxCluster>,
+    bind_matrices: &HashMap<i64, [f64; 16]>,
+    curve_data: &HashMap<i64, (Vec<f64>, Vec<f64>)>, // id -> (times_sec, values)
+    conns: &[ParsedFbxConn],
+    geom_index_by_id: &HashMap<i64, usize>,
+) -> (Vec<FbxBone>, HashMap<usize, Vec<ParsedFbxCluster>>, Vec<FbxAnimCurve>) {
+    let model_by_id: HashMap<i64, &ParsedFbxModel> =
+        models.iter().map(|m| (m.id, m)).collect();
+    let is_bone = |id: i64| {
+        model_by_id
+            .get(&id)
+            .map(|m| m.subtype == "LimbNode")
+            .unwrap_or(false)
+    };
+
+    // Skin deformer id -> geometry index, via OO skin -> geometry.
+    let mut skin_geom: HashMap<i64, usize> = HashMap::new();
+    for c in conns.iter().filter(|c| c.kind == "OO") {
+        if let Some((_, subtype)) = deformers.get(&c.child) {
+            if subtype == "Skin" {
+                if let Some(&gi) = geom_index_by_id.get(&c.parent) {
+                    skin_geom.insert(c.child, gi);
+                }
+            }
+        }
+    }
+
+    let mut clusters_by_geom: HashMap<usize, Vec<ParsedFbxCluster>> = HashMap::new();
+    let mut cluster_bone: HashMap<i64, i64> = HashMap::new();
+    for (cluster_id, raw) in clusters_raw {
+        // Bone link: OO connection between the cluster and a LimbNode
+        // model, in either direction (exporters differ).
+        let bone_id = conns.iter().find_map(|c| {
+            if c.kind != "OO" {
+                return None;
+            }
+            if c.child == *cluster_id && is_bone(c.parent) {
+                Some(c.parent)
+            } else if c.parent == *cluster_id && is_bone(c.child) {
+                Some(c.child)
+            } else {
+                None
+            }
+        });
+        // Skin link: OO connection between the cluster and a Skin deformer.
+        let geom_idx = conns.iter().find_map(|c| {
+            if c.kind != "OO" {
+                return None;
+            }
+            let other = if c.child == *cluster_id {
+                Some(c.parent)
+            } else if c.parent == *cluster_id {
+                Some(c.child)
+            } else {
+                None
+            }?;
+            skin_geom.get(&other).copied()
+        });
+        if let (Some(bone_id), Some(geom_idx)) = (bone_id, geom_idx) {
+            cluster_bone.insert(*cluster_id, bone_id);
+            clusters_by_geom.entry(geom_idx).or_default().push(ParsedFbxCluster {
+                bone_id,
+                indexes: raw.indexes.clone(),
+                weights: raw.weights.clone(),
+                transform_link: raw.transform_link,
+            });
+        }
+    }
+
+    let mut bones: Vec<FbxBone> = Vec::new();
+    for m in models.iter().filter(|m| m.subtype == "LimbNode") {
+        let parent_id = conns.iter().find_map(|c| {
+            if c.kind == "OO" && c.child == m.id && is_bone(c.parent) {
+                Some(c.parent)
+            } else {
+                None
+            }
+        });
+        let mut bind_world = bind_matrices.get(&m.id).copied();
+        if bind_world.is_none() {
+            // Fall back to this bone's cluster TransformLink.
+            for (cid, bid) in &cluster_bone {
+                if *bid == m.id {
+                    if let Some(raw) = clusters_raw.get(cid) {
+                        bind_world = raw.transform_link;
+                    }
+                    break;
+                }
+            }
+        }
+        bones.push(FbxBone {
+            id: m.id,
+            name: m.name.clone(),
+            parent_id,
+            translation: m.trs.0,
+            rotation_deg: m.trs.1,
+            scale: m.trs.2,
+            bind_world,
+        });
+    }
+
+    // Animation curves: OP curve -> curve-node ("d|X"…) and
+    // OP curve-node -> model ("Lcl Translation"…).
+    let mut node_target: HashMap<i64, (i64, String)> = HashMap::new();
+    let mut curve_channel: HashMap<i64, (i64, String)> = HashMap::new();
+    for c in conns.iter().filter(|c| c.kind == "OP") {
+        let Some(property) = &c.property else { continue };
+        if model_by_id.contains_key(&c.parent) {
+            node_target.insert(c.child, (c.parent, property.clone()));
+        } else if property.starts_with("d|") {
+            curve_channel.insert(c.child, (c.parent, property.clone()));
+        }
+    }
+    let mut curves: Vec<FbxAnimCurve> = Vec::new();
+    for c in conns.iter().filter(|c| c.kind == "OP") {
+        let Some((times, values)) = curve_data.get(&c.child) else { continue };
+        let Some((node_id, channel)) = curve_channel.get(&c.child) else { continue };
+        if *node_id != c.parent {
+            continue;
+        }
+        let Some((target_id, property)) = node_target.get(&c.parent) else { continue };
+        if times.len() != values.len() || times.is_empty() {
+            continue;
+        }
+        curves.push(FbxAnimCurve {
+            target_id: *target_id,
+            property: property.clone(),
+            channel: channel.clone(),
+            times_sec: times.clone(),
+            values: values.clone(),
+        });
+    }
+
+    (bones, clusters_by_geom, curves)
+}
+
 fn prop_f64(p: &FbxProp) -> Option<f64> {
     match *p {
         FbxProp::F64(v) => Some(v),
@@ -198,9 +439,40 @@ fn prop_f64(p: &FbxProp) -> Option<f64> {
     }
 }
 
-fn extract_binary_fbx(
-    bytes: &[u8],
-) -> Result<Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>, String> {
+fn prop_ints(p: &FbxProp) -> Option<Vec<i64>> {
+    match p {
+        FbxProp::I32Arr(v) => Some(v.iter().map(|&x| x as i64).collect()),
+        FbxProp::I64Arr(v) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+fn prop_ints_i32(p: &FbxProp) -> Option<Vec<i32>> {
+    prop_ints(p).map(|v| v.into_iter().map(|x| x as i32).collect())
+}
+
+fn prop_id(p: &FbxProp) -> Option<i64> {
+    match *p {
+        FbxProp::I64(id) => Some(id),
+        FbxProp::I32(id) => Some(id as i64),
+        _ => None,
+    }
+}
+
+/// FBX object names are stored as `"<name>\0\x01<Class>"`; the display
+/// name is the part before the NUL separator.
+fn fbx_display_name(raw: &str) -> String {
+    raw.split('\0').next().unwrap_or(raw).trim().to_string()
+}
+
+fn fbx_prop_str(p: Option<&FbxProp>) -> Option<String> {
+    match p {
+        Some(FbxProp::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
     if bytes.len() < 27 {
         return Err("FBX binary file too short".into());
     }
@@ -218,6 +490,12 @@ fn extract_binary_fbx(
     let mut geoms = Vec::new();
     let mut model_trs: HashMap<i64, ([f64; 3], [f64; 3], [f64; 3])> = HashMap::new();
     let mut geom_to_model: HashMap<i64, i64> = HashMap::new();
+    let mut models: Vec<ParsedFbxModel> = Vec::new();
+    let mut deformers: HashMap<i64, (String, String)> = HashMap::new();
+    let mut clusters_raw: HashMap<i64, ParsedFbxCluster> = HashMap::new();
+    let mut bind_matrices: HashMap<i64, [f64; 16]> = HashMap::new();
+    let mut curve_data: HashMap<i64, (Vec<f64>, Vec<f64>)> = HashMap::new();
+    let mut conns: Vec<ParsedFbxConn> = Vec::new();
 
     for root in &roots {
         if root.name == "Objects" {
@@ -252,8 +530,10 @@ fn extract_binary_fbx(
                                 }
                             }
                         } else if child.name == "PolygonVertexIndex" {
-                            if let Some(FbxProp::I32Arr(arr)) = child.props.first() {
-                                poly_idx = arr.clone();
+                            if let Some(p0) = child.props.first() {
+                                if let Some(arr) = prop_ints_i32(p0) {
+                                    poly_idx = arr;
+                                }
                             }
                         } else if child.name == "LayerElementUV" && uvs.is_empty() {
                             for sub in &child.children {
@@ -271,8 +551,10 @@ fn extract_binary_fbx(
                                         }
                                     }
                                     "UVIndex" => {
-                                        if let Some(FbxProp::I32Arr(arr)) = sub.props.first() {
-                                            uv_idx = arr.clone();
+                                        if let Some(p0) = sub.props.first() {
+                                            if let Some(arr) = prop_ints_i32(p0) {
+                                                uv_idx = arr;
+                                            }
                                         }
                                     }
                                     _ => {}
@@ -296,8 +578,10 @@ fn extract_binary_fbx(
                                         }
                                     }
                                     "NormalsIndex" => {
-                                        if let Some(FbxProp::I32Arr(arr)) = sub.props.first() {
-                                            norm_idx = arr.clone();
+                                        if let Some(p0) = sub.props.first() {
+                                            if let Some(arr) = prop_ints_i32(p0) {
+                                                norm_idx = arr;
+                                            }
                                         }
                                     }
                                     _ => {}
@@ -306,8 +590,10 @@ fn extract_binary_fbx(
                         } else if child.name == "LayerElementMaterial" {
                             for sub in &child.children {
                                 if sub.name == "Materials" {
-                                    if let Some(FbxProp::I32Arr(arr)) = sub.props.first() {
-                                        mat_indices = arr.clone();
+                                    if let Some(p0) = sub.props.first() {
+                                        if let Some(arr) = prop_ints_i32(p0) {
+                                            mat_indices = arr;
+                                        }
                                     }
                                 }
                             }
@@ -346,24 +632,136 @@ fn extract_binary_fbx(
                         }
                     }
                     model_trs.insert(id, trs);
+                    let raw_name = fbx_prop_str(obj.props.get(1)).unwrap_or_default();
+                    let subtype = fbx_prop_str(obj.props.get(2)).unwrap_or_default();
+                    models.push(ParsedFbxModel {
+                        id,
+                        name: fbx_display_name(&raw_name),
+                        subtype,
+                        trs,
+                    });
+                } else if obj.name == "Pose" {
+                    let subtype = fbx_prop_str(obj.props.get(2)).unwrap_or_default();
+                    if subtype == "BindPose" {
+                        for sub in &obj.children {
+                            if sub.name != "PoseNode" {
+                                continue;
+                            }
+                            let mut node_id: Option<i64> = None;
+                            let mut matrix: Option<[f64; 16]> = None;
+                            for psub in &sub.children {
+                                match psub.name.as_str() {
+                                    "Node" => {
+                                        node_id = psub.props.first().and_then(prop_id);
+                                    }
+                                    "Matrix" => {
+                                        if let Some(FbxProp::F64Arr(arr)) = psub.props.first() {
+                                            matrix = fbx_mat16(arr);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let (Some(node_id), Some(matrix)) = (node_id, matrix) {
+                                bind_matrices.insert(node_id, matrix);
+                            }
+                        }
+                    }
+                } else if obj.name == "Deformer" {
+                    let id = obj.props.first().and_then(prop_id).unwrap_or(0);
+                    let raw_name = fbx_prop_str(obj.props.get(1)).unwrap_or_default();
+                    let subtype = fbx_prop_str(obj.props.get(2)).unwrap_or_default();
+                    deformers
+                        .insert(id, (fbx_display_name(&raw_name), subtype.clone()));
+                    if subtype == "Cluster" {
+                        let mut indexes: Vec<i64> = Vec::new();
+                        let mut weights: Vec<f64> = Vec::new();
+                        let mut transform_link: Option<[f64; 16]> = None;
+                        for child in &obj.children {
+                            match child.name.as_str() {
+                                "Indexes" => {
+                                    if let Some(p0) = child.props.first() {
+                                        if let Some(v) = prop_ints(p0) {
+                                            indexes = v;
+                                        }
+                                    }
+                                }
+                                "Weights" => {
+                                    if let Some(FbxProp::F64Arr(arr)) = child.props.first() {
+                                        weights = arr.clone();
+                                    }
+                                }
+                                "TransformLink" => {
+                                    if let Some(FbxProp::F64Arr(arr)) = child.props.first() {
+                                        transform_link = fbx_mat16(arr);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        clusters_raw.insert(
+                            id,
+                            ParsedFbxCluster {
+                                bone_id: 0,
+                                indexes,
+                                weights,
+                                transform_link,
+                            },
+                        );
+                    }
+                } else if obj.name == "AnimationCurve" {
+                    let id = obj.props.first().and_then(prop_id).unwrap_or(0);
+                    let mut times_raw: Vec<i64> = Vec::new();
+                    let mut values: Vec<f64> = Vec::new();
+                    for child in &obj.children {
+                        match child.name.as_str() {
+                            "KeyTime" => {
+                                if let Some(p0) = child.props.first() {
+                                    if let Some(v) = prop_ints(p0) {
+                                        times_raw = v;
+                                    }
+                                }
+                            }
+                            "KeyValueFloat" => {
+                                if let Some(FbxProp::F64Arr(arr)) = child.props.first() {
+                                    values = arr.clone();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !times_raw.is_empty() && !values.is_empty() {
+                        let times_sec: Vec<f64> = times_raw
+                            .iter()
+                            .map(|&t| t as f64 / FBX_KTIME_TICKS_PER_SEC)
+                            .collect();
+                        curve_data.insert(id, (times_sec, values));
+                    }
                 }
             }
         } else if root.name == "Connections" {
             for c in &root.children {
                 if c.name == "C" && c.props.len() >= 3 {
-                    if let (Some(FbxProp::Str(kind)), Some(FbxProp::I64(child)), Some(FbxProp::I64(parent))) =
-                        (c.props.first(), c.props.get(1), c.props.get(2))
-                    {
+                    let kind = fbx_prop_str(c.props.first());
+                    let child = c.props.get(1).and_then(prop_id);
+                    let parent = c.props.get(2).and_then(prop_id);
+                    if let (Some(kind), Some(child), Some(parent)) = (kind, child, parent) {
                         if kind == "OO" {
-                            geom_to_model.insert(*child, *parent);
+                            geom_to_model.insert(child, parent);
                         }
+                        conns.push(ParsedFbxConn {
+                            kind,
+                            child,
+                            parent,
+                            property: fbx_prop_str(c.props.get(3)),
+                        });
                     }
                 }
             }
         }
     }
 
-    Ok(geoms
+    let geoms: Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))> = geoms
         .into_iter()
         .map(|g| {
             let trs = geom_to_model
@@ -372,7 +770,27 @@ fn extract_binary_fbx(
                 .unwrap_or(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]));
             (g, trs)
         })
-        .collect())
+        .collect();
+    let geom_index_by_id: HashMap<i64, usize> = geoms
+        .iter()
+        .enumerate()
+        .map(|(i, (g, _))| (g.id, i))
+        .collect();
+    let (bones, clusters_by_geom, curves) = resolve_fbx_rig(
+        &models,
+        &deformers,
+        &clusters_raw,
+        &bind_matrices,
+        &curve_data,
+        &conns,
+        &geom_index_by_id,
+    );
+    Ok(ParsedFbxScene {
+        geoms,
+        bones,
+        clusters_by_geom,
+        curves,
+    })
 }
 
 fn parse_ascii_numbers<T: std::str::FromStr>(text: &str) -> Vec<T> {
@@ -424,13 +842,64 @@ fn parse_ascii_lcl(body: &str, prop: &str) -> Option<[f64; 3]> {
     None
 }
 
-fn extract_ascii_fbx(
-    text: &str,
-) -> Result<Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>, String> {
+fn ascii_header_id(header: &str, keyword: &str) -> Option<i64> {
+    let rest = header.split(keyword).nth(1)?;
+    let num: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    num.parse::<i64>().ok()
+}
+
+fn ascii_header_quoted(header: &str) -> Vec<String> {
+    header
+        .split('"')
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 1)
+        .map(|(_, s)| s.to_string())
+        .collect()
+}
+
+fn ascii_brace_end(text: &str, brace: usize) -> usize {
+    let mut depth = 0usize;
+    for (off, ch) in text[brace..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return brace + off + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// Scan top-level-ish `Keyword: <header> { <body> }` blocks, returning
+/// (header, body-including-braces) pairs in file order.
+fn ascii_scan_blocks<'a>(text: &'a str, keyword: &str) -> Vec<(String, &'a str)> {
     let mut out = Vec::new();
-    // ASCII FBX has no usable geometry->model ids in this scrape; match
-    // Model->Geometry by the shared name suffix after "::".
+    let mut search = 0usize;
+    while let Some(rel) = text[search..].find(keyword) {
+        let start = search + rel;
+        let Some(brace_rel) = text[start..].find('{') else { break };
+        let brace = start + brace_rel;
+        let end = ascii_brace_end(text, brace);
+        out.push((text[start..brace].to_string(), &text[brace..end]));
+        search = end;
+    }
+    out
+}
+
+fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
+    let mut out = Vec::new();
+    // ASCII FBX geometry->model matching uses the shared name suffix
+    // after "::"; header ids are still captured for rig resolution.
     let mut model_trs_by_name: HashMap<String, ([f64; 3], [f64; 3], [f64; 3])> = HashMap::new();
+    let mut models: Vec<ParsedFbxModel> = Vec::new();
     {
         let mut search = 0usize;
         while let Some(rel) = text[search..].find("Model:") {
@@ -471,6 +940,18 @@ fn extract_ascii_fbx(
             }
             if let Some(v) = parse_ascii_lcl(body, "Lcl Scaling") {
                 trs.2 = v;
+            }
+            let subtype = ascii_header_quoted(header)
+                .last()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(id) = ascii_header_id(header, "Model:") {
+                models.push(ParsedFbxModel {
+                    id,
+                    name: name.clone(),
+                    subtype,
+                    trs,
+                });
             }
             model_trs_by_name.insert(name, trs);
         }
@@ -561,9 +1042,10 @@ fn extract_ascii_fbx(
                 .get(&geom_name)
                 .copied()
                 .unwrap_or(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]));
+            let geom_id = ascii_header_id(header, "Geometry:").unwrap_or(0);
             out.push((
                 ParsedFbxGeom {
-                    id: 0,
+                    id: geom_id,
                     verts,
                     poly_idx,
                     uvs,
@@ -578,7 +1060,134 @@ fn extract_ascii_fbx(
             ));
         }
     }
-    Ok(out)
+    // --- Rig side-channel (GEO-03): deformers, bind pose, curves, conns ---
+    let mut deformers: HashMap<i64, (String, String)> = HashMap::new();
+    let mut clusters_raw: HashMap<i64, ParsedFbxCluster> = HashMap::new();
+    for (header, body) in ascii_scan_blocks(text, "Deformer:") {
+        let Some(id) = ascii_header_id(&header, "Deformer:") else { continue };
+        let quoted = ascii_header_quoted(&header);
+        let subtype = quoted.last().cloned().unwrap_or_default();
+        let dname = quoted
+            .first()
+            .map(|q| {
+                q.split("::")
+                    .nth(1)
+                    .unwrap_or(q.as_str())
+                    .trim()
+                    .to_string()
+            })
+            .unwrap_or_default();
+        deformers.insert(id, (dname, subtype.clone()));
+        if subtype == "Cluster" {
+            let indexes: Vec<i64> = find_block_payload(body, "Indexes:")
+                .map(parse_ascii_numbers)
+                .unwrap_or_default();
+            let weights: Vec<f64> = find_block_payload(body, "Weights:")
+                .map(parse_ascii_numbers)
+                .unwrap_or_default();
+            let transform_link = find_block_payload(body, "TransformLink:")
+                .and_then(|p| fbx_mat16(&parse_ascii_numbers::<f64>(p)));
+            clusters_raw.insert(
+                id,
+                ParsedFbxCluster {
+                    bone_id: 0,
+                    indexes,
+                    weights,
+                    transform_link,
+                },
+            );
+        }
+    }
+    let mut bind_matrices: HashMap<i64, [f64; 16]> = HashMap::new();
+    for (header, body) in ascii_scan_blocks(text, "Pose:") {
+        if !header.contains("BindPose") {
+            continue;
+        }
+        for (_ph, pbody) in ascii_scan_blocks(body, "PoseNode:") {
+            let Some(node_line) = pbody
+                .lines()
+                .find(|l| l.trim_start().starts_with("Node:"))
+            else {
+                continue;
+            };
+            let Some(node_id) = node_line
+                .trim_start()
+                .strip_prefix("Node:")
+                .and_then(|r| r.trim().split(',').next())
+                .and_then(|n| n.trim().parse::<i64>().ok())
+            else {
+                continue;
+            };
+            if let Some(payload) = find_block_payload(pbody, "Matrix:") {
+                if let Some(m) = fbx_mat16(&parse_ascii_numbers::<f64>(payload)) {
+                    bind_matrices.insert(node_id, m);
+                }
+            }
+        }
+    }
+    let mut curve_data: HashMap<i64, (Vec<f64>, Vec<f64>)> = HashMap::new();
+    for (header, body) in ascii_scan_blocks(text, "AnimationCurve:") {
+        let Some(id) = ascii_header_id(&header, "AnimationCurve:") else { continue };
+        let times_raw: Vec<i64> = find_block_payload(body, "KeyTime:")
+            .map(parse_ascii_numbers)
+            .unwrap_or_default();
+        let values: Vec<f64> = find_block_payload(body, "KeyValueFloat:")
+            .map(parse_ascii_numbers)
+            .unwrap_or_default();
+        if !times_raw.is_empty() && !values.is_empty() {
+            let times_sec: Vec<f64> = times_raw
+                .iter()
+                .map(|&t| t as f64 / FBX_KTIME_TICKS_PER_SEC)
+                .collect();
+            curve_data.insert(id, (times_sec, values));
+        }
+    }
+    let mut conns: Vec<ParsedFbxConn> = Vec::new();
+    for (_header, body) in ascii_scan_blocks(text, "Connections:") {
+        for line in body.lines() {
+            let trimmed = line.trim();
+            let Some(rest) = trimmed.strip_prefix("C:") else { continue };
+            let parts: Vec<String> = rest
+                .split(',')
+                .map(|p| p.trim().trim_matches('"').trim().to_string())
+                .collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let (Ok(child), Ok(parent)) = (
+                parts[1].parse::<i64>(),
+                parts[2].parse::<i64>(),
+            ) else {
+                continue;
+            };
+            conns.push(ParsedFbxConn {
+                kind: parts[0].clone(),
+                child,
+                parent,
+                property: parts.get(3).cloned(),
+            });
+        }
+    }
+    let geom_index_by_id: HashMap<i64, usize> = out
+        .iter()
+        .enumerate()
+        .map(|(i, (g, _))| (g.id, i))
+        .collect();
+    let (bones, clusters_by_geom, curves) = resolve_fbx_rig(
+        &models,
+        &deformers,
+        &clusters_raw,
+        &bind_matrices,
+        &curve_data,
+        &conns,
+        &geom_index_by_id,
+    );
+    Ok(ParsedFbxScene {
+        geoms: out,
+        bones,
+        clusters_by_geom,
+        curves,
+    })
 }
 
 /// Writes an ASCII FBX 7.4 scene (single Mesh geometry + identity Model)
@@ -766,28 +1375,31 @@ pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     Ok(s.into_bytes())
 }
 
-/// Import a binary (v7100–v7700) or ASCII `.fbx` mesh with size and face budgets.
-pub fn read_fbx_bytes_with_limits(
-    bytes: &[u8],
-    max_bytes: usize,
-    max_faces: usize,
-) -> Result<PolyMesh, String> {
+fn extract_fbx_scene(bytes: &[u8], max_bytes: usize) -> Result<ParsedFbxScene, String> {
     if bytes.len() > max_bytes {
         return Err(format!("FBX exceeds max size ({max_bytes} bytes)"));
     }
-    let geoms = if bytes.starts_with(FBX_BINARY_MAGIC) {
-        extract_binary_fbx(bytes)?
+    if bytes.starts_with(FBX_BINARY_MAGIC) {
+        extract_binary_fbx(bytes)
     } else {
         let text = std::str::from_utf8(bytes).map_err(|e| format!("FBX ASCII invalid UTF-8: {e}"))?;
-        extract_ascii_fbx(text)?
-    };
+        extract_ascii_fbx(text)
+    }
+}
+
+/// Build the welded mesh from parsed geometries, also returning the
+/// original-vertex -> welded-vertex map per geometry (for skin weights).
+fn build_fbx_mesh(
+    geoms: Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>,
+    max_faces: usize,
+) -> Result<(PolyMesh, Vec<Vec<Option<usize>>>), String> {
     if geoms.is_empty() {
         return Err("FBX contained no mesh geometry".into());
     }
-
     let mut mesh = PolyMesh::new();
     let mut normal_acc: Vec<Vec3> = Vec::new();
     let mut normal_cnt: Vec<u32> = Vec::new();
+    let mut vert_maps: Vec<Vec<Option<usize>>> = Vec::with_capacity(geoms.len());
     for (geom, (t, r_deg, s)) in geoms {
         let mut bb = Aabb::empty();
         let shift = Vec3::new(t[0], t[1], t[2]);
@@ -817,6 +1429,7 @@ pub fn read_fbx_bytes_with_limits(
             1e5
         };
         let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(shifted.len());
+        let mut vert_map: Vec<Option<usize>> = vec![None; shifted.len()];
         let mut cur_verts: SmallVec<[usize; 4]> = SmallVec::new();
         let mut cur_uvs: Vec<[f32; 2]> = Vec::new();
         let mut face_idx = 0usize;
@@ -834,6 +1447,9 @@ pub fn read_fbx_bytes_with_limits(
                 (p.z * quant).round() as i64,
             );
             let mapped = *weld.entry(key).or_insert_with(|| mesh.add_vert(p));
+            if vert_map[vi].is_none() {
+                vert_map[vi] = Some(mapped);
+            }
             let corner_uv = if !geom.uvs.is_empty() {
                 let ui = if geom.uv_by_vert {
                     vi
@@ -907,6 +1523,7 @@ pub fn read_fbx_bytes_with_limits(
                 face_idx += 1;
             }
         }
+        vert_maps.push(vert_map);
     }
     if normal_cnt.iter().any(|&c| c > 0) {
         mesh.vertex_normals = (0..mesh.verts.len())
@@ -923,7 +1540,66 @@ pub fn read_fbx_bytes_with_limits(
     if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
         mesh.flip_winding();
     }
-    Ok(mesh)
+    Ok((mesh, vert_maps))
+}
+
+/// Import a binary (v7100–v7700) or ASCII `.fbx` mesh with size and face budgets.
+pub fn read_fbx_bytes_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_faces: usize,
+) -> Result<PolyMesh, String> {
+    let scene = extract_fbx_scene(bytes, max_bytes)?;
+    Ok(build_fbx_mesh(scene.geoms, max_faces)?.0)
+}
+
+/// Import a binary or ASCII `.fbx` with its rig side-channel (GEO-03):
+/// the welded mesh plus `LimbNode` bones, skin weights remapped onto the
+/// welded vertices, and animation curves resolved through `OP`
+/// connections. Files without deformers yield empty rig vectors.
+pub fn read_fbx_rigged_bytes_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_faces: usize,
+) -> Result<FbxRiggedMesh, String> {
+    let scene = extract_fbx_scene(bytes, max_bytes)?;
+    let ParsedFbxScene {
+        geoms,
+        bones,
+        clusters_by_geom,
+        curves,
+    } = scene;
+    let (mesh, vert_maps) = build_fbx_mesh(geoms, max_faces)?;
+    let mut skin_weights: Vec<FbxSkinWeight> = Vec::new();
+    // Deterministic order: geometry index, then cluster, then index list.
+    let mut geom_keys: Vec<usize> = clusters_by_geom.keys().copied().collect();
+    geom_keys.sort_unstable();
+    for gi in geom_keys {
+        let Some(vert_map) = vert_maps.get(gi) else { continue };
+        for cluster in &clusters_by_geom[&gi] {
+            for (k, &raw_idx) in cluster.indexes.iter().enumerate() {
+                let Some(&weight) = cluster.weights.get(k) else { continue };
+                if !weight.is_finite() || weight == 0.0 {
+                    continue;
+                }
+                let Ok(vi) = usize::try_from(raw_idx) else { continue };
+                let Some(Some(vertex)) = vert_map.get(vi).copied() else {
+                    continue;
+                };
+                skin_weights.push(FbxSkinWeight {
+                    vertex,
+                    bone_id: cluster.bone_id,
+                    weight,
+                });
+            }
+        }
+    }
+    Ok(FbxRiggedMesh {
+        mesh,
+        bones,
+        skin_weights,
+        animations: curves,
+    })
 }
 
 #[cfg(test)]
@@ -1257,5 +1933,157 @@ Objects:  {
             m.signed_volume()
         );
         assert_eq!(back.vertex_normals.len(), back.verts.len(), "writer normals must be stored on reimport");
+    }
+
+    #[test]
+    fn fbx_blender_rigged_fixture_recovers_bones_weights_and_curves() {
+        // GEO-03: real binary FBX exported by Blender 5.3.1: a quad with
+        // vertex groups bound to a 2-bone armature (plus the exporter's
+        // Tip_end leaf bone), one BindPose, and baked TRS animation
+        // curves (Tip Lcl Rotation d|Z goes 0 -> 45 degrees over frames).
+        let bytes = include_bytes!("test_fixtures/blender_rigged.fbx");
+        let rig = read_fbx_rigged_bytes_with_limits(bytes, 1024 * 1024, 10_000).unwrap();
+        assert_eq!(rig.mesh.faces.len(), 1);
+        assert_eq!(rig.mesh.verts.len(), 4);
+
+        let bone = |name: &str| {
+            rig.bones
+                .iter()
+                .find(|b| b.name == name)
+                .unwrap_or_else(|| panic!("bone {name} missing from {:?}", rig.bones))
+        };
+        let root = bone("Root");
+        let tip = bone("Tip");
+        assert_eq!(tip.parent_id, Some(root.id));
+        assert_eq!(root.parent_id, None);
+        assert!(root.bind_world.is_some() && tip.bind_world.is_some());
+        assert_eq!(bone("Tip_end").parent_id, Some(tip.id));
+
+        let weight_of = |vertex: usize, bone_id: i64| {
+            rig.skin_weights
+                .iter()
+                .find(|w| w.vertex == vertex && w.bone_id == bone_id)
+                .map(|w| w.weight)
+        };
+        // Polygon order 0,1,2,3 welds in that order; Blender groups:
+        // Root = verts {0,3}, Tip = verts {1,2}, all weights 1.0.
+        assert_eq!(weight_of(0, root.id), Some(1.0));
+        assert_eq!(weight_of(3, root.id), Some(1.0));
+        assert_eq!(weight_of(1, tip.id), Some(1.0));
+        assert_eq!(weight_of(2, tip.id), Some(1.0));
+        assert_eq!(rig.skin_weights.len(), 4);
+
+        let curve = rig
+            .animations
+            .iter()
+            .find(|c| {
+                c.target_id == tip.id && c.property == "Lcl Rotation" && c.channel == "d|Z"
+            })
+            .expect("Tip rotation Z curve missing");
+        assert_eq!(curve.times_sec.len(), 10);
+        assert_eq!(curve.values.len(), 10);
+        assert!((curve.times_sec[0] - 1.0 / 24.0).abs() < 1e-9);
+        assert!((curve.times_sec[9] - 10.0 / 24.0).abs() < 1e-9);
+        assert!(curve.values[0].abs() < 1e-6);
+        assert!((curve.values[9] - 45.0).abs() < 1e-4, "values: {:?}", curve.values);
+
+        // The mesh-only entry point must keep working on the same file.
+        let mesh = read_fbx_bytes_with_limits(bytes, 1024 * 1024, 10_000).unwrap();
+        assert_eq!(mesh.faces.len(), 1);
+    }
+
+    #[test]
+    fn fbx_ascii_rigged_scene_recovers_bones_weights_and_curves() {
+        // GEO-03 ASCII path: hand-written ASCII FBX in the standard node
+        // layout (Models with LimbNode subtype, Skin+Cluster deformers,
+        // BindPose, AnimationCurve/Node, OO/OP connections).
+        let ascii = br#"; FBX 7.4.0 project file
+Objects:  {
+    Geometry: 1001, "Geometry::Quad", "Mesh" {
+        Vertices: *12 { a: 0,0,0, 2,0,0, 2,1,0, 0,1,0 }
+        PolygonVertexIndex: *4 { a: 0,1,2,-4 }
+    }
+    Model: 2001, "Model::Root", "LimbNode" {
+        Properties70:  {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
+            P: "Lcl Rotation", "Lcl Rotation", "", "A", 0, 0, 0
+            P: "Lcl Scaling", "Lcl Scaling", "", "A", 1, 1, 1
+        }
+    }
+    Model: 2002, "Model::Tip", "LimbNode" {
+        Properties70:  {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 0, 1, 0
+            P: "Lcl Rotation", "Lcl Rotation", "", "A", 0, 0, 0
+            P: "Lcl Scaling", "Lcl Scaling", "", "A", 1, 1, 1
+        }
+    }
+    Pose: 3001, "Pose::Bind", "BindPose" {
+        PoseNode:  {
+            Node: 2001
+            Matrix: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
+        }
+        PoseNode:  {
+            Node: 2002
+            Matrix: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,5, 0,0,0,1 }
+        }
+    }
+    Deformer: 4001, "Deformer::Skin", "Skin" {
+    }
+    Deformer: 4002, "Deformer::RootSub", "Cluster" {
+        Indexes: *2 { a: 0,3 }
+        Weights: *2 { a: 1,1 }
+    }
+    Deformer: 4003, "Deformer::TipSub", "Cluster" {
+        Indexes: *2 { a: 1,2 }
+        Weights: *2 { a: 0.25,0.75 }
+    }
+    AnimationCurveNode: 5001, "AnimCurveNode::R", "" {
+        Properties70:  {
+            P: "d|X", "Number", "", "A", 0
+            P: "d|Z", "Number", "", "A", 0
+        }
+    }
+    AnimationCurve: 6001, "AnimCurve::", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 0,90 }
+    }
+}
+Connections:  {
+    C: "OO", 4001, 1001
+    C: "OO", 4002, 4001
+    C: "OO", 2001, 4002
+    C: "OO", 4003, 4001
+    C: "OO", 2002, 4003
+    C: "OO", 2002, 2001
+    C: "OP", 6001, 5001, "d|Z"
+    C: "OP", 5001, 2002, "Lcl Rotation"
+}
+"#;
+        let rig = read_fbx_rigged_bytes_with_limits(ascii, 1024 * 1024, 1000).unwrap();
+        assert_eq!(rig.mesh.faces.len(), 1);
+        assert_eq!(rig.mesh.verts.len(), 4);
+        let root = rig.bones.iter().find(|b| b.name == "Root").unwrap();
+        let tip = rig.bones.iter().find(|b| b.name == "Tip").unwrap();
+        assert_eq!(tip.parent_id, Some(root.id));
+        assert_eq!(root.parent_id, None);
+        assert!(root.bind_world.is_some_and(|m| m[15] == 1.0));
+        assert!(tip.bind_world.is_some_and(|m| m[11] == 5.0));
+        assert_eq!(rig.skin_weights.len(), 4);
+        let w = |bone_id: i64, vertex: usize| {
+            rig.skin_weights
+                .iter()
+                .find(|s| s.bone_id == bone_id && s.vertex == vertex)
+                .map(|s| s.weight)
+        };
+        assert_eq!(w(root.id, 0), Some(1.0));
+        assert_eq!(w(tip.id, 1), Some(0.25));
+        assert_eq!(w(tip.id, 2), Some(0.75));
+        assert_eq!(rig.animations.len(), 1);
+        let curve = &rig.animations[0];
+        assert_eq!(curve.target_id, tip.id);
+        assert_eq!(curve.property, "Lcl Rotation");
+        assert_eq!(curve.channel, "d|Z");
+        assert_eq!(curve.times_sec, vec![0.0, 1.0]);
+        assert_eq!(curve.values, vec![0.0, 90.0]);
     }
 }
