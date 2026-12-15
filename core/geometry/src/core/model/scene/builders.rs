@@ -147,6 +147,29 @@ impl Scene {
         self.set_part(name, m)
     }
 
+    /// Adds a tensor-product NURBS patch from an absolute control grid
+    /// (`ctrl[i][j]`, optional rational weights) — no extra placement
+    /// transform, the control points carry the coordinates (GEO-08).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public Scene primitive constructor API"
+    )]
+    pub fn add_nurbs_patch(
+        &mut self,
+        name: &str,
+        ctrl: &[Vec<Vec3>],
+        weights: Option<&[Vec<f64>]>,
+        degree_u: usize,
+        degree_v: usize,
+        res_u: usize,
+        res_v: usize,
+    ) -> Result<MeshInvariants, SceneError> {
+        let op = self.next_op();
+        let m = primitives::make_nurbs_patch(ctrl, weights, degree_u, degree_v, res_u, res_v, op)
+            .map_err(SceneError::OpFailed)?;
+        self.set_part(name, m)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "public Scene primitive constructor API"
