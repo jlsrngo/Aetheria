@@ -21,6 +21,9 @@ pub struct ImportOptions {
     pub max_bytes: usize,
     pub max_faces: usize,
     pub yup: Option<bool>,
+    /// Alembic sample index to import (GEO-03; 0 = first sample, clamped
+    /// to the last available). Ignored by other formats.
+    pub sample_index: usize,
 }
 
 impl Default for ImportOptions {
@@ -29,6 +32,7 @@ impl Default for ImportOptions {
             max_bytes: MAX_IMPORT_BYTES,
             max_faces: MAX_IMPORT_FACES,
             yup: None,
+            sample_index: 0,
         }
     }
 }
@@ -230,15 +234,25 @@ pub fn read_obj_bytes_with_limits(
         .map(|name| Material { name, ..Material::default() })
         .collect();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(raw_verts.len());
+    let mut normal_acc: Vec<Vec3> = Vec::new();
+    let mut normal_cnt: Vec<u32> = Vec::new();
     for raw_face in raw_faces {
         let has_uvs = raw_face.corners.iter().all(|c| c.1.is_some());
         let has_cols = raw_face.corners.iter().all(|c| raw_vcols[c.0].is_some());
         let mut face_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(raw_face.corners.len());
         let mut face_uvs: Vec<[f32; 2]> = Vec::new();
         let mut face_cols: Vec<[f32; 4]> = Vec::new();
-        for (vi, vt, _vn) in raw_face.corners {
+        for (vi, vt, vn) in raw_face.corners {
             let p = raw_verts[vi];
             let mapped = *weld.entry(weld_key_q(p, quant)).or_insert_with(|| mesh.add_vert(p));
+            if let Some(vni) = vn {
+                if normal_acc.len() <= mapped {
+                    normal_acc.resize(mapped + 1, Vec3::ZERO);
+                    normal_cnt.resize(mapped + 1, 0);
+                }
+                normal_acc[mapped] = normal_acc[mapped] + raw_normals[vni];
+                normal_cnt[mapped] += 1;
+            }
             if face_verts.last().copied() != Some(mapped) {
                 face_verts.push(mapped);
                 if has_uvs {
@@ -271,6 +285,14 @@ pub fn read_obj_bytes_with_limits(
     }
     if mesh.faces.is_empty() {
         return Err("OBJ contained no valid faces".into());
+    }
+    if normal_cnt.iter().any(|&c| c > 0) {
+        mesh.vertex_normals = (0..mesh.verts.len())
+            .map(|i| {
+                let a = normal_acc.get(i).copied().unwrap_or(Vec3::ZERO);
+                if a.len_sq() > 1e-18 { a.normalized() } else { Vec3::ZERO }
+            })
+            .collect();
     }
     drop_unused_default_slot(&mut mesh);
     ensure_outward_winding_if_closed(&mut mesh);
@@ -1251,6 +1273,7 @@ fn read_abc_bytes_with_limits(
     max_bytes: usize,
     max_faces: usize,
     yup: Option<bool>,
+    sample_index: usize,
 ) -> Result<PolyMesh, String> {
     if bytes.len() > max_bytes {
         return Err(format!("ABC exceeds max size ({max_bytes} bytes)"));
@@ -1259,13 +1282,16 @@ fn read_abc_bytes_with_limits(
     let y_up = yup.unwrap_or(true);
     let mut mesh = PolyMesh::new();
     for obj in archive.objects {
-        let Some(pts0) = obj.point_samples.first() else { continue };
-        // GEO-03: apply the object's first xform sample (column-major
-        // 4x4, same convention as the writer) in file space before the
-        // Y-up -> Z-up conversion. Normals (`obj.normal_samples`) are parsed
-        // by the archive reader but not stored: `PolyMesh` derives normals
-        // from geometry.
-        let xf = obj.xform_samples.first().copied();
+        let sidx = sample_index.min(obj.point_samples.len().saturating_sub(1));
+        let Some(pts0) = obj.point_samples.get(sidx) else { continue };
+        // GEO-03: apply the selected sample's xform (column-major 4x4,
+        // same convention as the writer) in file space before the
+        // Y-up -> Z-up conversion; stored normals get the same transform.
+        let xf = obj
+            .xform_samples
+            .get(sidx)
+            .or_else(|| obj.xform_samples.first())
+            .copied();
         let base = mesh.verts.len();
         for &p in pts0 {
             let sp = match xf {
@@ -1282,6 +1308,23 @@ fn read_abc_bytes_with_limits(
                 Vec3::new(sp[0], sp[1], sp[2])
             };
             mesh.add_vert(v);
+        }
+        // GEO-03: carry the stored per-vertex normals of the selected
+        // sample through the same xform + Y-up conversion as the points.
+        if let Some(ns) = obj.normal_samples.get(sidx).filter(|ns| ns.len() == pts0.len()) {
+            mesh.vertex_normals.resize(mesh.verts.len(), Vec3::ZERO);
+            for (j, n) in ns.iter().enumerate() {
+                let tn = match xf {
+                    Some(m) => Vec3::new(
+                        m[0] * n[0] as f64 + m[4] * n[1] as f64 + m[8] * n[2] as f64,
+                        m[1] * n[0] as f64 + m[5] * n[1] as f64 + m[9] * n[2] as f64,
+                        m[2] * n[0] as f64 + m[6] * n[1] as f64 + m[10] * n[2] as f64,
+                    ),
+                    None => Vec3::new(n[0] as f64, n[1] as f64, n[2] as f64),
+                };
+                let tn = if y_up { Vec3::new(tn.x, -tn.z, tn.y) } else { tn };
+                mesh.vertex_normals[base + j] = if tn.len_sq() > 1e-18 { tn.normalized() } else { Vec3::ZERO };
+            }
         }
         let mut cursor = 0usize;
         for &cnt_i in &obj.face_counts {
@@ -1327,7 +1370,7 @@ pub fn import_mesh_bytes_with_options(
         "ply" => read_ply_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
         "fbx" => read_fbx_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
         "usd" | "usda" | "usdc" => read_usd_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
-        "abc" => read_abc_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces, opts.yup),
+        "abc" => read_abc_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces, opts.yup, opts.sample_index),
         "stl" => {
             if bytes.len() > opts.max_bytes {
                 return Err(format!("STL exceeds max size ({} bytes)", opts.max_bytes));
@@ -1405,5 +1448,45 @@ mod tests {
             bb.min.x,
             bb.max.x
         );
+    }
+
+    #[test]
+    fn obj_import_stores_vertex_normals() {
+        let obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvn 0 0 2\nf 1//1 2//1 3//1 4//1\n";
+        let m = read_obj_bytes_with_limits(obj.as_bytes(), 1024 * 1024, 1000).unwrap();
+        assert_eq!(m.vertex_normals.len(), m.verts.len());
+        assert!(
+            m.vertex_normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-12 && n.z > 0.999),
+            "normalized stored normals expected: {:?}",
+            m.vertex_normals
+        );
+    }
+
+    #[test]
+    fn abc_sample_index_selects_point_sample() {
+        let m0 = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let mut m1 = m0.clone();
+        for v in &mut m1.verts {
+            v.x *= 3.0;
+        }
+        let sample = crate::core::io::alembic::AlembicObjectSample {
+            name: "box",
+            xform_frames: vec![],
+            mesh_frames: vec![&m0, &m1],
+        };
+        let bytes = crate::core::io::alembic::write_alembic_ogawa_bytes(
+            &[sample],
+            crate::core::io::alembic::AlembicExportOptions::default(),
+        )
+        .unwrap();
+        let back0 = import_mesh_bytes_with_options(&bytes, "abc", &ImportOptions::default()).unwrap();
+        assert!((back0.aabb().size().x - 2.0).abs() < 1e-6, "sample 0 span {}", back0.aabb().size().x);
+        let opts1 = ImportOptions {
+            sample_index: 1,
+            ..ImportOptions::default()
+        };
+        let back1 = import_mesh_bytes_with_options(&bytes, "abc", &opts1).unwrap();
+        assert!((back1.aabb().size().x - 6.0).abs() < 1e-6, "sample 1 span {}", back1.aabb().size().x);
+        assert_eq!(back1.vertex_normals.len(), back1.verts.len(), "stored normals follow the selected sample");
     }
 }

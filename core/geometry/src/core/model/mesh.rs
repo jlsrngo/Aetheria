@@ -285,6 +285,12 @@ pub struct PolyMesh {
     /// Per-vertex skin layer aligned with `verts` when non-empty (GEO-07).
     #[serde(default)]
     pub skin_vertices: Vec<SkinVertex>,
+    /// Imported per-vertex normals aligned with `verts` when non-empty
+    /// (GEO-03: OBJ `vn`, FBX LayerElementNormal, USD `primvars:normals`,
+    /// Alembic `N`). Shading currently derives normals from geometry and
+    /// smooth angle; this preserves importer fidelity for export/roundtrip.
+    #[serde(default)]
+    pub vertex_normals: Vec<Vec3>,
     next_lineage: LineageId,
 }
 
@@ -312,6 +318,7 @@ impl PolyMesh {
             active_uv_layer: None,
             edge_creases: std::collections::BTreeMap::new(),
             skin_vertices: Vec::new(),
+            vertex_normals: Vec::new(),
             next_lineage: 1,
         }
     }
@@ -1009,6 +1016,11 @@ impl PolyMesh {
     pub fn append_mesh(&mut self, other: &PolyMesh) {
         let offset = self.verts.len();
         self.verts.extend_from_slice(&other.verts);
+        if !self.vertex_normals.is_empty() {
+            // Keep imported normals aligned with verts (appended verts get
+            // zero normals; `other`'s normals are not carried over).
+            self.vertex_normals.resize(self.verts.len(), Vec3::ZERO);
+        }
         if !self.skin_vertices.is_empty() {
             // Keep the skin layer aligned with verts: appended verts without
             // skin data get the zero entry (excluded from the skeleton when

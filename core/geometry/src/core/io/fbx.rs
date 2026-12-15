@@ -181,6 +181,9 @@ struct ParsedFbxGeom {
     uvs: Vec<[f32; 2]>,
     uv_idx: Vec<i32>,
     uv_by_vert: bool,
+    normals: Vec<Vec3>,
+    norm_idx: Vec<i32>,
+    norm_by_vert: bool,
     mat_indices: Vec<i32>,
 }
 
@@ -234,6 +237,9 @@ fn extract_binary_fbx(
                     let mut uvs = Vec::new();
                     let mut uv_idx = Vec::new();
                     let mut uv_by_vert = false;
+                    let mut normals: Vec<Vec3> = Vec::new();
+                    let mut norm_idx: Vec<i32> = Vec::new();
+                    let mut norm_by_vert = false;
                     let mut mat_indices = Vec::new();
                     for child in &obj.children {
                         if child.name == "Vertices" {
@@ -272,6 +278,31 @@ fn extract_binary_fbx(
                                     _ => {}
                                 }
                             }
+                        } else if child.name == "LayerElementNormal" && normals.is_empty() {
+                            for sub in &child.children {
+                                match sub.name.as_str() {
+                                    "MappingInformationType" => {
+                                        if let Some(FbxProp::Str(s)) = sub.props.first() {
+                                            norm_by_vert = s == "ByVertice" || s == "ByVertex";
+                                        }
+                                    }
+                                    "Normals" => {
+                                        if let Some(FbxProp::F64Arr(arr)) = sub.props.first() {
+                                            for c in arr.chunks_exact(3) {
+                                                if c.iter().all(|v| v.is_finite()) {
+                                                    normals.push(Vec3::new(c[0], c[1], c[2]));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    "NormalsIndex" => {
+                                        if let Some(FbxProp::I32Arr(arr)) = sub.props.first() {
+                                            norm_idx = arr.clone();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
                         } else if child.name == "LayerElementMaterial" {
                             for sub in &child.children {
                                 if sub.name == "Materials" {
@@ -283,7 +314,7 @@ fn extract_binary_fbx(
                         }
                     }
                     if !verts.is_empty() && !poly_idx.is_empty() {
-                        geoms.push(ParsedFbxGeom { id, verts, poly_idx, uvs, uv_idx, uv_by_vert, mat_indices });
+                        geoms.push(ParsedFbxGeom { id, verts, poly_idx, uvs, uv_idx, uv_by_vert, normals, norm_idx, norm_by_vert, mat_indices });
                     }
                 } else if obj.name == "Model" {
                     let id = obj.props.first().and_then(|p| match p {
@@ -486,6 +517,9 @@ fn extract_ascii_fbx(
         let mut uvs = Vec::new();
         let mut uv_idx = Vec::new();
         let mut uv_by_vert = false;
+        let mut normals: Vec<Vec3> = Vec::new();
+        let mut norm_idx: Vec<i32> = Vec::new();
+        let mut norm_by_vert = false;
         if let Some(uv_blk) = body.find("LayerElementUV:").and_then(|u| {
             let b0 = body[u..].find('{')? + u;
             Some(&body[b0..])
@@ -497,6 +531,23 @@ fn extract_ascii_fbx(
             }
             if let Some(ui_pay) = find_block_payload(uv_blk, "UVIndex:") {
                 uv_idx = parse_ascii_numbers(ui_pay);
+            }
+        }
+        if let Some(n_blk) = body.find("LayerElementNormal:").and_then(|u| {
+            let b0 = body[u..].find('{')? + u;
+            Some(&body[b0..])
+        }) {
+            norm_by_vert = n_blk.contains("\"ByVertice\"") || n_blk.contains("\"ByVertex\"");
+            if let Some(n_pay) = find_block_payload(n_blk, "Normals:") {
+                let nums: Vec<f64> = parse_ascii_numbers(n_pay);
+                for c in nums.chunks_exact(3) {
+                    if c.iter().all(|v| v.is_finite()) {
+                        normals.push(Vec3::new(c[0], c[1], c[2]));
+                    }
+                }
+            }
+            if let Some(ni_pay) = find_block_payload(n_blk, "NormalsIndex:") {
+                norm_idx = parse_ascii_numbers(ni_pay);
             }
         }
         if !verts.is_empty() && !poly_idx.is_empty() {
@@ -518,6 +569,9 @@ fn extract_ascii_fbx(
                     uvs,
                     uv_idx,
                     uv_by_vert,
+                    normals,
+                    norm_idx,
+                    norm_by_vert,
                     mat_indices: Vec::new(),
                 },
                 trs,
@@ -547,6 +601,8 @@ pub fn read_fbx_bytes_with_limits(
     }
 
     let mut mesh = PolyMesh::new();
+    let mut normal_acc: Vec<Vec3> = Vec::new();
+    let mut normal_cnt: Vec<u32> = Vec::new();
     for (geom, (t, r_deg, s)) in geoms {
         let mut bb = Aabb::empty();
         let shift = Vec3::new(t[0], t[1], t[2]);
@@ -605,6 +661,37 @@ pub fn read_fbx_bytes_with_limits(
             } else {
                 None
             };
+            let corner_normal = if !geom.normals.is_empty() {
+                let ni = if geom.norm_by_vert {
+                    vi
+                } else if !geom.norm_idx.is_empty() {
+                    geom.norm_idx.get(pvi).copied().unwrap_or(-1).max(0) as usize
+                } else {
+                    pvi
+                };
+                geom.normals.get(ni).copied().map(|n| {
+                    // Normal matrix for TRS: R * (n / S), translation-free.
+                    let mut q = Vec3::new(
+                        n.x / if scl.x != 0.0 { scl.x } else { 1.0 },
+                        n.y / if scl.y != 0.0 { scl.y } else { 1.0 },
+                        n.z / if scl.z != 0.0 { scl.z } else { 1.0 },
+                    );
+                    q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
+                    q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
+                    q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
+                    q
+                })
+            } else {
+                None
+            };
+            if let Some(n) = corner_normal {
+                if normal_acc.len() <= mapped {
+                    normal_acc.resize(mapped + 1, Vec3::ZERO);
+                    normal_cnt.resize(mapped + 1, 0);
+                }
+                normal_acc[mapped] = normal_acc[mapped] + n;
+                normal_cnt[mapped] += 1;
+            }
             if cur_verts.last().copied() != Some(mapped) {
                 cur_verts.push(mapped);
                 if let Some(uv) = corner_uv {
@@ -635,6 +722,14 @@ pub fn read_fbx_bytes_with_limits(
                 face_idx += 1;
             }
         }
+    }
+    if normal_cnt.iter().any(|&c| c > 0) {
+        mesh.vertex_normals = (0..mesh.verts.len())
+            .map(|i| {
+                let a = normal_acc.get(i).copied().unwrap_or(Vec3::ZERO);
+                if a.len_sq() > 1e-18 { a.normalized() } else { Vec3::ZERO }
+            })
+            .collect();
     }
     if mesh.faces.is_empty() {
         return Err("FBX contained no valid polygon faces".into());
@@ -906,6 +1001,61 @@ Objects:  {
                 [9.0, 22.0, 30.0],
                 [9.0, 20.0, 30.0],
             ],
+        );
+    }
+
+    #[test]
+    fn fbx_binary_normals_are_stored_per_vertex() {
+        let mut verts_raw = Vec::new();
+        for f in [0.0f64, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0] {
+            verts_raw.extend_from_slice(&f.to_le_bytes());
+        }
+        let mut idx_raw = Vec::new();
+        for i in [0i32, 1, 2, -4] {
+            idx_raw.extend_from_slice(&i.to_le_bytes());
+        }
+        let mut normals_raw = Vec::new();
+        for _ in 0..4 {
+            for f in [0.0f64, 0.0, 2.0] {
+                normals_raw.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let v_arr = fbx_arr_header(12, &verts_raw);
+        let i_arr = fbx_arr_header(4, &idx_raw);
+        let n_arr = fbx_arr_header(12, &normals_raw);
+        let s_mesh = s_payload("Mesh");
+        let s_byvert = s_payload("ByVertice");
+
+        let mut bin = Vec::new();
+        bin.extend_from_slice(FBX_BINARY_MAGIC);
+        bin.extend_from_slice(&[0x1A, 0x00]);
+        bin.extend_from_slice(&7400u32.to_le_bytes());
+        write_fbx_node(&mut bin, "Objects", &[], Some(|b: &mut Vec<u8>| {
+            write_fbx_node(
+                b,
+                "Geometry",
+                &[("L", &42i64.to_le_bytes()), ("S", &s_mesh)],
+                Some(|gb: &mut Vec<u8>| {
+                    let none_f: Option<fn(&mut Vec<u8>)> = None;
+                    write_fbx_node(gb, "Vertices", &[("d", &v_arr)], none_f);
+                    write_fbx_node(gb, "PolygonVertexIndex", &[("i", &i_arr)], none_f);
+                    write_fbx_node(gb, "LayerElementNormal", &[], Some(|nb: &mut Vec<u8>| {
+                        let none_f2: Option<fn(&mut Vec<u8>)> = None;
+                        write_fbx_node(nb, "MappingInformationType", &[("S", &s_byvert)], none_f2);
+                        write_fbx_node(nb, "Normals", &[("d", &n_arr)], none_f2);
+                    }));
+                }),
+            );
+        }));
+        bin.extend_from_slice(&[0u8; 13]);
+
+        let m = read_fbx_bytes_with_limits(&bin, 1024 * 1024, 1000).unwrap();
+        assert_eq!(m.verts.len(), 4);
+        assert_eq!(m.vertex_normals.len(), m.verts.len());
+        assert!(
+            m.vertex_normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-12 && n.z > 0.999),
+            "stored unit +z normals expected: {:?}",
+            m.vertex_normals
         );
     }
 }

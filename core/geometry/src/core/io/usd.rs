@@ -6,8 +6,9 @@
 //! `primvars:st` + optional `:indices`), per-prim `xformOp:translate/rotateXYZ/scale`
 //! (parent-prim xforms are not traversed — known deviation), stage `upAxis`
 //! Y-up -> Z-up alignment, and static/time-sampled meshes exported by
-//! [`super::alembic::export_usda_animation`]. Normals primvars are not stored
-//! (`PolyMesh` derives normals from geometry).
+//! [`super::alembic::export_usda_animation`]. Normals primvars are stored
+//! per-vertex (`PolyMesh::vertex_normals`); shading still derives normals
+//! from geometry and smooth angle.
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
@@ -97,6 +98,8 @@ fn read_usda_bytes_with_limits(
 ) -> Result<PolyMesh, String> {
     let yup = text.contains("upAxis = \"Y\"");
     let mut mesh = PolyMesh::new();
+    let mut normal_acc: Vec<Vec3> = Vec::new();
+    let mut normal_cnt: Vec<u32> = Vec::new();
     let mut search = 0usize;
 
     while let Some(rel) = text[search..].find("def Mesh") {
@@ -194,7 +197,25 @@ fn read_usda_bytes_with_limits(
         let uv_indices: Vec<usize> = extract_bracket_array(body, "primvars:st:indices")
             .map(|s| s.split(',').filter_map(|t| t.trim().parse::<usize>().ok()).collect())
             .unwrap_or_default();
+        let normals_raw: Vec<Vec3> = extract_bracket_array(body, "primvars:normals")
+            .map(|s| {
+                parse_tuples(s)
+                    .into_iter()
+                    .filter_map(|v| {
+                        (v.len() >= 3 && v[..3].iter().all(|n| n.is_finite()))
+                            .then_some(Vec3::new(v[0], v[1], v[2]))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let normal_indices: Vec<usize> = extract_bracket_array(body, "primvars:normals:indices")
+            .map(|s| s.split(',').filter_map(|t| t.trim().parse::<usize>().ok()).collect())
+            .unwrap_or_default();
 
+        let rot_trig = rot_deg.map(|r| {
+            let (rx, ry, rz) = (r[0].to_radians(), r[1].to_radians(), r[2].to_radians());
+            (rx.sin(), rx.cos(), ry.sin(), ry.cos(), rz.sin(), rz.cos())
+        });
         let mut bb = Aabb::empty();
         for &p in &raw_pts {
             bb.include(p);
@@ -225,6 +246,37 @@ fn read_usda_bytes_with_limits(
                     (p.z * quant).round() as i64,
                 );
                 let mapped = *weld.entry(key).or_insert_with(|| mesh.add_vert(p));
+                if !normals_raw.is_empty() {
+                    let ni = if !normal_indices.is_empty() {
+                        normal_indices.get(cursor + k).copied().unwrap_or(vi)
+                    } else if normals_raw.len() == indices.len() {
+                        cursor + k
+                    } else {
+                        vi
+                    };
+                    if let Some(&n0) = normals_raw.get(ni) {
+                        // Normal matrix: R * (n / S), then Y-up conversion.
+                        let mut q = Vec3::new(
+                            n0.x / scl.map_or(1.0, |s| if s[0] != 0.0 { s[0] } else { 1.0 }),
+                            n0.y / scl.map_or(1.0, |s| if s[1] != 0.0 { s[1] } else { 1.0 }),
+                            n0.z / scl.map_or(1.0, |s| if s[2] != 0.0 { s[2] } else { 1.0 }),
+                        );
+                        if let Some((sx, cx, sy, cy, sz, cz)) = rot_trig {
+                            q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
+                            q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
+                            q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
+                        }
+                        if yup {
+                            q = Vec3::new(q.x, -q.z, q.y);
+                        }
+                        if normal_acc.len() <= mapped {
+                            normal_acc.resize(mapped + 1, Vec3::ZERO);
+                            normal_cnt.resize(mapped + 1, 0);
+                        }
+                        normal_acc[mapped] = normal_acc[mapped] + q;
+                        normal_cnt[mapped] += 1;
+                    }
+                }
                 if ring.last().copied() != Some(mapped) {
                     ring.push(mapped);
                     if !uvs.is_empty() {
@@ -259,6 +311,14 @@ fn read_usda_bytes_with_limits(
         }
     }
 
+    if normal_cnt.iter().any(|&c| c > 0) {
+        mesh.vertex_normals = (0..mesh.verts.len())
+            .map(|i| {
+                let a = normal_acc.get(i).copied().unwrap_or(Vec3::ZERO);
+                if a.len_sq() > 1e-18 { a.normalized() } else { Vec3::ZERO }
+            })
+            .collect();
+    }
     if mesh.faces.is_empty() {
         return Err("USDA contained no valid Mesh geometry".into());
     }
@@ -445,5 +505,27 @@ def Mesh "Quad" {
                 m.verts
             );
         }
+    }
+
+    #[test]
+    fn usda_primvar_normals_are_stored() {
+        let usda = r#"#usda 1.0
+(
+    upAxis = "Z"
+)
+def Mesh "Quad" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    normal3f[] primvars:normals = [(0, 0, 2), (0, 0, 2), (0, 0, 2), (0, 0, 2)]
+}
+"#;
+        let m = read_usd_bytes_with_limits(usda.as_bytes(), 1024 * 1024, 1000).unwrap();
+        assert_eq!(m.vertex_normals.len(), m.verts.len());
+        assert!(
+            m.vertex_normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-12 && n.z > 0.999),
+            "stored unit +z normals expected: {:?}",
+            m.vertex_normals
+        );
     }
 }
