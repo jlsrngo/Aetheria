@@ -694,3 +694,61 @@ Total ±120 finding lama terbuka (dari ±165 audit awal; 4 klaim direvisi bukan 
 - **Residual temuan baru:** AC-N1 (layer tak-selaras subsurf dibuang diam-diam utuh), BD-N6 (exact kosong lolos validasi), BD-N9 (Pose frame order dengan/tanpa target), BD-N11 (residual kanal Ok `boolean_op_unchecked` internal — kini ter-gate di lapis impl), EF-N4 (ray-parity hit-tepi). REG-N11 tertutup oleh F6 (GLB corner normals).
 
 Mayoritas sisa adalah gap fitur P2 (node GeoNodes F40, sistem brush D16/D17, cloth D9, quad remesh E7, STEP/3MF impor F24, dst.), bukan bug crash/hang — semua P0 dan bug P1 yang terdaftar di roadmap P0/P1 butir 1–14 sudah beres kecuali residu parsial yang tercatat di atas (A1 join, C2 fields, B5 UV/tag exact, F4 inti).
+## Addendum verifikasi dua sisi (2026-12-15, HEAD `8ecadb40`)
+
+Metode: 3 auditor subagent paralel per kelompok slice (A+C, B+D, E+F), read-only, verifikasi dua sisi — kode kita @ `8ecadb40` (branch `feat/geometry-gaps` pasca-merge `main` `28ab37eb` + lint fix `8ecadb40`) melawan source Blender 5.3.1 @ `6dba84d` (tag `v5.3.1` di mirror `blender/blender`, clone partial `blob:none`); setiap sitasi `path:line` Blender di dokumen lama dicek ke source aslinya. Main-agent: 50 commit fix yang diklaim dokumen terverifikasi ada di history HEAD. Verifikasi ini tidak mengubah kode.
+
+### Koreksi terhadap daftar sisa di addendum sebelumnya
+
+- **Kelebihan hitung rentang:** `F27–F30` sudah FIXED sejak re-audit pertama (`045d4884`, `e5795411`, `aa0524d9`, `93704914`) dan terverifikasi tidak regresi — rentang sisa `F27–F40` di addendum `2ee18a02` memasukkan yang sudah beres.
+- **`C16` WRONG-CLAIM-BLENDER:** konversi surface Blender (`BKE_nurb_makeFaces`, `curve.cc:1300,1329-1490`) juga tidak mengeluarkan UV dan menduplikasi titik grid pole — klaim gap paritas NURBS patch tidak terbukti dari sisi Blender.
+- **`F16` paritas lemah:** Blender juga memotong via cast `char(face_size)` (`ply_export_data.cc:50-52`) tanpa `Err`; yang hilang di kita hanya jalur error-nya.
+- **`F35` sitasi salah angka:** cap subdivisi Ico Sphere Blender adalah **7** (`node_geo_mesh_primitive_ico_sphere.cc:28-34`), bukan 10 seperti tertulis di tabel F-GeoNodes.
+- **Typo residu:** "(A1 join, C2 fields, …)" pada paragraf penutup addendum sebelumnya maksudnya field subsurf **C3**; C2 (mapping crease) sudah FIXED terverifikasi.
+
+### Item yang ditulis "beres" ternyata parsial (downgrade)
+
+| ID | Klaim sebelumnya | Fakta verifikasi dua sisi |
+|---|---|---|
+| E17 | WeightedNormal penuh (`0531af13`) | Kernel mode FACE/ANGLE/FACE_ANGLE + `weight^loops` + thresh ada; `keep_sharp` tidak dimodelkan, vgroup tidak ada di stack (`mesh.rs:529-531`, `modifiers/types.rs:367-373`) vs `MOD_weighted_normal.cc:59-167` |
+| F6 | Split normals persisten (`df4e080d`, `2ee18a02`) | Penyimpanan + IO per-corner beres; `triangulated()` membuang `corner_normals` (`mesh.rs:959-969`), ekspor FBX per-vertex, writer USD tanpa normals (`io/fbx.rs:1358-1359`, `io/alembic.rs:1189-1208`) |
+| A27 | FIXED semantik baru (`a2efd1ae`) | Ico `segments`→level subdivisi beres; `cap_ends`/`calc_uvs` tetap absen, generator langsung tetap silent-empty pada input invalid (`primitives/basic.rs:8,198,252`) vs `bmo_primitive.cc:1240-1315,1525-1899` |
+| B9 | FIXED typo→Err (`00430cbb` + `79e0e751`) | Typo→Err beres termasuk cabang self; eksposur solver/collection/hole/material tetap absen dari tipe stack (`stack.rs:476-503`, `modifiers/types.rs:313-320`) vs `DNA_modifier_types.h:999-1044` |
+| C7 | FIXED (UV) (`648b655e`) | UV + `uv_layers` + pivot selamat; `vertex_normals`/skin/surface-ref per-face/corner_normals/colors tetap hilang di kernel subsurf (`core/geometry/src/core/model/ops/subsurf.rs:193-197,262-352`) |
+| BD-N8 | Gate Trim per-face (`01d638d4`) | Gate jarak-terdekat beres; `ensure_outward_winding` global masih dapat membalik hasil trim terbuka — residu masuk F4-inti |
+
+### Terkonfirmasi masih terbuka (ringkasan per slice)
+
+- **Slice A+C — 38 terbuka penuh, 10 parsial.** Terbuka: A1-residu (semantik join verts), A3, A4, A5, A9, A10, A13, A15, A17, A18, A20, A21, A23, A24, A25, A26, A28, A30; C3, C4, C5, C8, C9, C10, C11, C12, C14, C15, C17, C19, C20, C21, C24, C25, C26, C27, C28; AC-N1. Parsial: A7 (edges kini ber-wall; verts yatim + inward-boolean tersisa), A12 (kernel kini warn; stack masih clamp senyap), A14 (subsurf-UV beres via C7; midpoint subdivide tetap (0,0)), A16 (sebagian op kini membawa layer; `triangulated()`/`compact_unused_verts` membuang), A19 (relax punya iterations; planar/circularize/flatten tetap one-shot), A22 (UV interior barycentric; fan pada cekung tersisa), C6, C13 (patch NaN kini Err; weight clamp + curve NaN→1e-6 tersisa), C18 (clamp skala sweep senyap tersisa), C23 (LatticeObject B-spline ada tapi tidak ter-wire).
+- **Slice B+D — 33 terbuka penuh, 7 parsial.** Terbuka: B1, B4, B5-residu (UV/tag/surface exact), B6, B7, B10, B12, B13, B15, B16, BD-N6; D2, D4, D5, D7, D8, D10–D21, D23, D24, D26, D27; BD-N9. Parsial: B8 (penerimaan utama kini SI-aware; jalur Unverified/disjoint-group tersisa), B14 (jalur panic assert nyata, pemicu belum terbukti), BD-N11 (ter-gate di lapis Auto; `boolean_op_unchecked_ex` internal tersisa), D6 (kehilangan atribut dyntopo sejalan warning Blender; misalign senyap kitalah bug-nya), D9 (ClothFold kini proyeksi XPBD; 8 deform type tetap absen), D22 (jalur stroke kini loop ≤16; jalur voxel tetap one-shot + cap 128), D25 (menyempit ke subkasus `base_n∥X` + `dir∥base_n`).
+- **Slice E+F — 41 terbuka penuh, 7 parsial.** Terbuka: E1 (residu risiko), E3–E9, E12–E15, E19-residu, E20, E21, E22, EF-N4-residu (ray-parity hit-tepi); F4-inti, F7–F11, F13, F15, F17, F18, F20–F25, F31–F34, F36–F39. Parsial: E16 (sharp flags absen; corner normals beres via F6), E18 (klausul GLB beres via F5/F6; averaging impor + `triangulated()` tersisa), F14 (ekspor file beres; impor `.mtl` + ekspor bytes `usemtl` tanpa `mtllib` tersisa), F16 (lihat koreksi), F35, F40 (2 dari 8 node berpadanan), EF-N5 (absent-attr beres; empty-array tersisa, lihat temuan baru).
+
+Semua klaim FIXED lain yang di-spot-check (A6, A8, A11, A29, C1, C2, C22, AC-N2, AC-N4, B2, B3, cap B11, BD-N2, BD-N5/REG-N7, D1, D3-stateless, BD-N4, BD-N10, BD-N12, REG-N1, E2, E10, E11, F1, F2, F3, F5, F12, F27–F30, REG-N3, REG-N6, EF-N1, EF-N2, EF-N6) terverifikasi **tidak regresi** di HEAD ini.
+
+### Temuan baru di luar dokumen (15)
+
+**Slice A+C:**
+1. `dissolve_verts` korner-array misalign — `core/model/ops.rs:300,317-318`: mesh + face di-clone, hanya `verts` diganti; uvs/colors/corner_normals basi panjangnya dan `uv_layers` tak lagi selaras jumlah face.
+2. `ensure_outward_winding` di luar daftar A17 — `deformers.rs:295,393,428,514` dan `curves.rs:582,642,774` pada sweep/deform terbuka.
+3. Mode SimpleDeform karangan (bulge/wave/ripple/shear) — `deformers.rs:208,247,263,282`; Blender hanya twist/bend/taper/stretch.
+4. `subdivide_for_deform` yatim berperilaku pra-C22 — `deformers.rs:13-33`, hanya re-export di `deform/mod.rs:30` tanpa pemanggil.
+5. Docstring delegasi Lattice palsu — `lattice.rs:1-4` mengklaim delegasi ke `LatticeObject`, stack memanggil `deform_lattice` 8-corner di `stack.rs:382-386` (akar C23-parsial).
+6. Clamp senyap `screw_profile` — `deformers.rs:470,480-481` steps 8..256 dan turns 0.1..12 tanpa sinyal.
+
+**Slice B+D:**
+1. `corner_normals` basi di jalur sculpt — nol penanganan di `dyntopo.rs`/`sculpt.rs`/`sculpt_session.rs` (era pasca-F6); split/collapse/trim mewarisi vektor korner face sumber pasca-remap.
+2. Clamp senyap `subdivs.min(2)` di semua entry sculpt — `sculpt.rs:521,767,1125`.
+3. `result_volume_sane` bypass operand kotor — `csg/boolean/ops.rs:40-42` return `true` bila operand bukan clean solid, sehingga gate volume B3 lolos senyap justru pada kasus kotor.
+4. `trim_mesh_plane` membuang named layers utuh — `sculpt.rs:838-844` hanya materials/surfaces/smooth/weighted (UV/color per-face dipertahankan, named layers tidak).
+5. Saturasi u16 offset material exact — `imesh.rs:1142,1165` `saturating_add`; aliasing senyap bila palet gabungan > 65535 slot.
+6. Truncasi `moved_count` session — `sculpt_session.rs:442-450` zip slice pra/pasca terpotong di yang terpendek (nilai balik under-report senyap).
+
+**Slice E+F:**
+1. EF-N5 residu: array USDA kosong-tapi-ada tetap di-skip senyap, analog USDC — `io/usd.rs:274-275`, `:1293-1294`.
+2. REG-N3 residu: token kosong dalam tuple diterima, `(1,,2)→[1,2]` — `io/usd.rs:43-44`.
+3. Cap kandidat anchor ABF 128 pertama — `uv/abf.rs:364-372`; pin/boundary di luar 128 tak pernah jadi anchor (kerabat E8).
+
+### Kesimpulan verifikasi
+
+Daftar sisa gap addendum `2ee18a02` pada dasarnya benar secara substansi dua sisi; koreksi hanya pada ruang lingkup (F27–F30, C16, F16, F35) dan status (E17/F6/A27/B9/C7/BD-N8 parsial, bukan beres). Di luar daftar itu terdapat 15 temuan baru/residu. Total pekerjaan tersisa kasar: **112 ID terbuka penuh + 30 parsial + 15 baru** — mayoritas tetap gap fitur P2, tetapi kelompok temuan baru memuat korelasi senyap/clamp senyap yang layak masuk batch P0 kecil berikutnya.
+
