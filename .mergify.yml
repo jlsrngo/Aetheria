@@ -25,7 +25,7 @@ queue_rules:
       - -label=do-not-merge
     merge_conditions:
       - check-success=CI Final Gate
-    merge_method: squash
+    merge_method: merge
     update_method: merge
     batch_size: 1
 
@@ -39,7 +39,7 @@ queue_rules:
       - -label=work-in-progress
     merge_conditions:
       - check-success=CI Final Gate
-    merge_method: squash
+    merge_method: merge
     update_method: merge
     batch_size: 1
 

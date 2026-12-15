@@ -37,4 +37,4 @@ jobs:
             echo "::notice::Branch 'main' does not require 'CI Final Gate' yet; skipping auto-merge for safety."
             exit 0
           fi
-          gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash
+          gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --merge
