@@ -619,7 +619,12 @@ fn usdc_read_compressed_ints(
         return Ok(Vec::new());
     }
     let elem: usize = if is64 { 8 } else { 4 };
-    let codes_len = (count * 2 + 7) / 8;
+    // Audit F28: checked arithmetic so corrupt counts cannot overflow.
+    let codes_len = count
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(7))
+        .map(|n| n / 8)
+        .ok_or_else(|| "USDC compressed-int count overflow".to_string())?;
     let max_encoded = elem
         .checked_add(codes_len)
         .and_then(|n| n.checked_add(count.checked_mul(elem)?))
@@ -627,6 +632,12 @@ fn usdc_read_compressed_ints(
     let raw = usdc_tf_decompress(comp, max_encoded)?;
     if raw.len() < elem + codes_len {
         return Err("USDC compressed-int payload too short".into());
+    }
+    // Each encoded int occupies at least 2 bits, so a count far beyond the
+    // decompressed payload size is corrupt; reject before allocating the
+    // output vector from the untrusted count.
+    if count > raw.len().saturating_sub(elem).saturating_mul(4).saturating_add(7) {
+        return Err("USDC compressed-int count exceeds payload size".into());
     }
     let common: i64 = if is64 {
         i64::from_le_bytes(raw[0..8].try_into().unwrap())
@@ -976,6 +987,14 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
     if raw_tokens.len() != uncomp_size {
         return Err("USDC TOKENS decompressed size mismatch".into());
     }
+    // Audit F28: each token needs at least its NUL terminator byte; reject
+    // header counts that cannot fit before allocating from the count.
+    if num_tokens > raw_tokens.len() + 1 {
+        return Err(format!(
+            "USDC TOKENS claims {num_tokens} tokens but payload holds at most {}",
+            raw_tokens.len() + 1
+        ));
+    }
     let mut tokens: Vec<String> = Vec::with_capacity(num_tokens);
     for chunk in raw_tokens.split(|&b| b == 0) {
         if tokens.len() >= num_tokens {
@@ -1027,6 +1046,11 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
     let path_indexes = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
     let elem_tokens = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
     let jumps = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
+    // Audit F28: total paths can only modestly exceed the encoded count
+    // (unencoded entries are empty paths); bound the allocation by it too.
+    if total_paths > encoded_paths.saturating_mul(2).saturating_add(16) {
+        return Err("USDC PATHS total path count implausible for encoded count".into());
+    }
     let mut paths: Vec<Option<String>> = vec![None; total_paths];
     {
         // Iterative form of _BuildDecompressedPathsImpl: sibling subtrees
@@ -1516,6 +1540,15 @@ def Mesh "Quad" {
 }
 "#;
         assert!(read_usd_bytes_with_limits(bad_count.as_bytes(), 1024 * 1024, 1000).is_err());
+    }
+
+    #[test]
+    fn usdc_compressed_ints_reject_huge_count_without_panic() {
+        // Audit F28 regression: count near usize::MAX must Err via checked
+        // arithmetic, never overflow-panic or attempt a giant allocation.
+        let buf = [1u8, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut pos = 0usize;
+        assert!(usdc_read_compressed_ints(&buf, &mut pos, usize::MAX / 2 + 1, false).is_err());
     }
 
     #[test]
