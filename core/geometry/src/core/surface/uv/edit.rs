@@ -535,7 +535,7 @@ pub fn paste_uvs_isomorphic(
             q.push_back(root_clip);
             let mut ok = true;
             while let Some(cfi) = q.pop_front() {
-                let (dfi, coff) = map[&cfi];
+                let (dfi, _coff) = map[&cfi];
                 let nd = mesh.faces[dfi].verts.len();
                 let ncl = clip.faces[cfi].0.len();
                 if nd != ncl {
@@ -1176,7 +1176,7 @@ pub fn export_uv_layout_png(mesh: &PolyMesh, size: u32) -> Vec<u8> {
     let _ = first;
     zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
     let mut png: Vec<u8> = vec![137, 80, 78, 71, 13, 10, 26, 10];
-    let mut chunk = |png: &mut Vec<u8>, ty: &[u8; 4], data: &[u8]| {
+    let chunk = |png: &mut Vec<u8>, ty: &[u8; 4], data: &[u8]| {
         png.extend_from_slice(&(data.len() as u32).to_be_bytes());
         png.extend_from_slice(ty);
         png.extend_from_slice(data);

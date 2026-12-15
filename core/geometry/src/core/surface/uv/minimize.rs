@@ -55,11 +55,6 @@ pub(crate) fn face_stretch(pos: &[[f64; 3]], uv: &[[f64; 2]], t: [usize; 3]) -> 
     (0.5 * (a + c)).sqrt()
 }
 
-/// Total stretch energy of a chart (sum of `face_stretch` over triangles).
-pub(crate) fn chart_stretch(pos: &[[f64; 3]], uv: &[[f64; 2]], tris: &[[usize; 3]]) -> f64 {
-    tris.iter().map(|&t| face_stretch(pos, uv, t)).sum()
-}
-
 struct SplitMix(u64);
 
 impl SplitMix {

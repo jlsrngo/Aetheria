@@ -94,13 +94,6 @@ impl Emitter {
         }
     }
 
-    fn as_scalar_opt(&self, inp: &Option<NodeInput>, default: f32) -> String {
-        match inp {
-            Some(i) => self.as_scalar(i),
-            None => f32_lit(default),
-        }
-    }
-
     fn emit(&mut self, var: &str, kind: Kind, expr: String) {
         self.lines.push(format!("  let {var}: {} = {expr};", if kind == Kind::Scalar { "f32" } else { "vec3<f32>" }));
         self.kinds.insert(var.to_string(), kind);

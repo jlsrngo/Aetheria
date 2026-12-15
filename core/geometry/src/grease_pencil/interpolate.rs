@@ -7,7 +7,7 @@
 //! Stroke data is plain slices/records so `geometry` stays independent of
 //! the `scene-core` datablock; callers convert at the bridge boundary.
 
-use super::{smooth_stroke, stroke_length};
+use super::smooth_stroke;
 use crate::core::math::Vec3;
 
 /// One GP stroke in geometry-space interop form: points with Bezier

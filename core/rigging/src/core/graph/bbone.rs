@@ -726,7 +726,6 @@ pub fn deform_point_bbone(
 mod tests {
     use super::*;
     use crate::core::graph::skeleton::InheritScaleMode;
-    use std::collections::BTreeMap;
 
     fn chain() -> RigSkeleton {
         let mut skel = RigSkeleton::new();

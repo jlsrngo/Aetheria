@@ -211,7 +211,7 @@ pub fn convex_hull_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
     }
     let interior = (pts[p0] + pts[p1] + pts[p2] + pts[p3]) * 0.25;
     let mut faces: Vec<[usize; 3]> = Vec::new();
-    let mut add_face = |faces: &mut Vec<[usize; 3]>, a: usize, b: usize, c: usize| {
+    let add_face = |faces: &mut Vec<[usize; 3]>, a: usize, b: usize, c: usize| {
         let n = (pts[b] - pts[a]).cross(pts[c] - pts[a]);
         if dot3(n, interior - pts[a]) > 0.0 {
             faces.push([a, c, b]);
@@ -812,7 +812,7 @@ pub(super) fn eval_domain_size(
 
 pub(super) fn eval_get_attribute_names(
     graph: &GeometryNodeGraph,
-    node_id: &str,
+    _node_id: &str,
     kind: &GeoNodeKind,
     external: &BTreeMap<String, PolyMesh>,
     visiting: &mut BTreeSet<String>,
@@ -1137,7 +1137,7 @@ pub fn delaunay_2d_constrained(
         (bx - ax) * (ccy - ay) - (by - ay) * (ccx - ax)
     };
     let in_circle = |a0: usize, b0: usize, c0: usize, d0: usize, all: &[(f64, f64)]| -> bool {
-        let (mut a, mut b, mut c) = (a0, b0, c0);
+        let (a, mut b, mut c) = (a0, b0, c0);
         let o = orient(a, b, c, all);
         if o < 0.0 { std::mem::swap(&mut b, &mut c); } else if o == 0.0 { return false; }
         let (dx, dy) = all[d0];
@@ -1659,14 +1659,14 @@ pub(super) fn eval_shortest_edge_paths(
         adj[b].push((a, w));
     }
     let mut dist = vec![f64::INFINITY; n];
-    let mut heap: BinaryHeap<(std::cmp::Reverse<ordered_f64>, usize)> = BinaryHeap::new();
+    let mut heap: BinaryHeap<(std::cmp::Reverse<OrderedF64>, usize)> = BinaryHeap::new();
     for &s in sources {
         if s < n {
             dist[s] = 0.0;
-            heap.push((std::cmp::Reverse(ordered_f64(0.0)), s));
+            heap.push((std::cmp::Reverse(OrderedF64(0.0)), s));
         }
     }
-    while let Some((std::cmp::Reverse(ordered_f64(d)), u)) = heap.pop() {
+    while let Some((std::cmp::Reverse(OrderedF64(d)), u)) = heap.pop() {
         if d > dist[u] {
             continue;
         }
@@ -1674,7 +1674,7 @@ pub(super) fn eval_shortest_edge_paths(
             let nd = d + w;
             if nd < dist[v] {
                 dist[v] = nd;
-                heap.push((std::cmp::Reverse(ordered_f64(nd)), v));
+                heap.push((std::cmp::Reverse(OrderedF64(nd)), v));
             }
         }
     }
@@ -1682,14 +1682,14 @@ pub(super) fn eval_shortest_edge_paths(
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct ordered_f64(f64);
-impl Eq for ordered_f64 {}
-impl PartialOrd for ordered_f64 {
+struct OrderedF64(f64);
+impl Eq for OrderedF64 {}
+impl PartialOrd for OrderedF64 {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
-impl Ord for ordered_f64 {
+impl Ord for OrderedF64 {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.total_cmp(&other.0)
     }

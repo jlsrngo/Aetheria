@@ -3,7 +3,7 @@
 //! and four presets (human, quadruped, bird, fish) whose output feeds
 //! `generate_rigify`. Layouts are Z-up with forward +Y unless noted.
 
-use crate::core::graph::skeleton::{BoneCollection, RigBone, RigSkeleton};
+use crate::core::graph::skeleton::{RigBone, RigSkeleton};
 use glam::Vec3;
 use std::collections::BTreeSet;
 

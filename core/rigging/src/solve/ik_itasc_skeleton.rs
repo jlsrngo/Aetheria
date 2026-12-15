@@ -109,7 +109,6 @@ pub fn solve_itasc_on_skeleton(
     let rows = 3 + if has_rot_task { 3 } else { 0 };
 
     let mut iterations_done = 0usize;
-    let mut final_err = f32::INFINITY;
     for iter in 0..config.max_iterations {
         iterations_done = iter + 1;
         let poses = skel.evaluate_world_poses()?;
@@ -119,7 +118,7 @@ pub fn solve_itasc_on_skeleton(
             poses[tip_bone].world_head
         };
         let err_pos = eff_target - tip_point;
-        final_err = err_pos.length();
+        let final_err = err_pos.length();
         let tip_rot = poses[tip_bone].world_rot;
         // Orientation error as rotation vector (world frame).
         let err_rot_vec = if has_rot_task {
@@ -276,7 +275,7 @@ pub fn solve_itasc_on_skeleton(
     } else {
         poses[tip_bone].world_head
     };
-    final_err = (eff_target - tip_point).length();
+    let final_err = (eff_target - tip_point).length();
     Ok(ItascSkeletonResult {
         converged: final_err <= config.tolerance_m,
         iterations: iterations_done,

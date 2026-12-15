@@ -12,7 +12,7 @@ use crate::lib_override::LibraryOverride;
 use crate::linked_datablocks::LinkedBlockStore;
 use crate::sequencer::strips::{Strip, StripKind, StripStack};
 use crate::unified_scene::UnifiedScene;
-use crate::viewlayer::{collection_contains,LightLinkState, ViewLayer};
+use crate::viewlayer::{LightLinkState, ViewLayer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -397,11 +397,10 @@ pub fn asset_types_present(library: &AssetLibrary) -> Vec<AssetType> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collection::CollectionTree;
     use crate::lib_override::{LibraryOverride, OverrideFlags, OverrideOp, OverrideProperty};
     use crate::sequencer::strips::{Strip, StripKind};
     use crate::unified_scene::SceneEntity;
-    use crate::viewlayer::{LightLinkEntry, ViewLayer};
+    use crate::viewlayer::LightLinkEntry;
 
     fn entity(id: &str, parent: Option<&str>, role: &str) -> (String, SceneEntity) {
         (

@@ -1044,14 +1044,6 @@ impl UnifiedScene {
         self.evaluate_at_uncached_ex_cam(time_s, true, None)
     }
 
-    pub(crate) fn evaluate_at_uncached_ex(
-        &self,
-        time_s: f32,
-        apply_gp_stroke_shader_fx: bool,
-    ) -> Result<EvaluatedSceneFrame, String> {
-        self.evaluate_at_uncached_ex_cam(time_s, apply_gp_stroke_shader_fx, None)
-    }
-
     pub(crate) fn evaluate_at_uncached_ex_cam(
         &self,
         time_s: f32,

@@ -6,7 +6,7 @@
 //! geometry/colors (Glow/Shadow emit underlay strokes), which is
 //! visually equivalent for line work but not a true image blur.
 
-use super::{default_gp_true, gp_smooth_stroke, GpPoint, GpStroke};
+use super::{default_gp_true, gp_smooth_stroke, GpStroke};
 use serde::{Deserialize, Serialize};
 
 /// Flip axis for the Flip FX.

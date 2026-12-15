@@ -617,7 +617,7 @@ pub struct CompiledGraph {
     pub toon: Option<ToonOverride>,
     pub bake_lighting_into_albedo: bool,
     /// K-MAT20 custom AOVs by name (from OutputAov nodes + outputs.aovs).
-    pub aovs: std::collections::BTreeMap<String, CompiledInput>,
+    aovs: std::collections::BTreeMap<String, CompiledInput>,
 }
 
 #[inline]

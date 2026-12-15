@@ -198,6 +198,7 @@ pub struct CanvasSlot {
     pub data: SlotData,
 }
 
+#[cfg(test)]
 impl CanvasSlot {
     fn len(&self) -> usize {
         match &self.data {
