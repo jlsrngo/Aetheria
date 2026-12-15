@@ -88,8 +88,13 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
                     return Ok(res);
                 }
             }
-            if let Ok(res) = super::imesh::imesh_self_union(mesh, op_id) {
-                return Ok(res);
+            // Audit BD-N5: the exact self-union fallback obeys the same
+            // face cap as Auto's exact attempts (explicit Exact opt-in
+            // via boolean_op_with_solver remains uncapped by design).
+            if mesh.faces.len() <= EARLY_EXACT_MAX_FACES {
+                if let Ok(res) = super::imesh::imesh_self_union(mesh, op_id) {
+                    return Ok(res);
+                }
             }
             if let Ok(res) = super::arrange::arrange_self_union(mesh, op_id) {
                 if super::arrange::arrangement_acceptable(&res) {

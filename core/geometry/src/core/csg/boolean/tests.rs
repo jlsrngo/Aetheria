@@ -375,11 +375,21 @@ fn geo01_exact_solver_coplanar_box_difference_is_exact() {
 fn exact_boolean_preserves_both_operand_materials() {
     // Audit B5 regression: exact results must carry per-face mat_id from
     // both operands (merged palette), not collapse everything to slot 0.
+    // Audit REG-N10: real palettes — A has 1 material, B has 2 with its
+    // faces on slot 1, so merged B faces must land on slot 2 of a
+    // 3-entry palette (offset really applied, not dangling indices).
+    let named = |name: &str| {
+        let mut m = crate::mesh::Material::default();
+        m.name = name.to_string();
+        m
+    };
     let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    a.materials = vec![named("A0")];
     for f in &mut a.faces {
         f.mat_id = 0;
     }
     let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    b.materials = vec![named("B0"), named("B1")];
     for v in &mut b.verts {
         v.x += 1.0;
     }
@@ -387,12 +397,15 @@ fn exact_boolean_preserves_both_operand_materials() {
         f.mat_id = 1;
     }
     let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact).unwrap();
+    assert_eq!(u.materials.len(), 3, "B5: merged palette must be A(1) + B(2)");
+    assert_eq!(u.materials[2].name, "B1", "B5: merged palette order A then B");
     assert!(
         u.faces.iter().any(|f| f.mat_id == 0),
         "B5: A-material faces must survive exact union"
     );
     assert!(
-        u.faces.iter().any(|f| f.mat_id == 1),
-        "B5: B-material faces must survive exact union (got all-zero mat_ids)"
+        u.faces.iter().any(|f| f.mat_id == 2),
+        "B5: B faces must be remapped to merged slot 2 (got mat_ids {:?})",
+        u.faces.iter().map(|f| f.mat_id).collect::<std::collections::BTreeSet<_>>()
     );
 }
