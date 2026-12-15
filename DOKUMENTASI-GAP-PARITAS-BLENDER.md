@@ -75,21 +75,21 @@ Hitungan ulang sesi ini (`git grep '#\[(tokio::)?test\]'` di committed tree, dik
 
 ## Pembaruan pasca-audit — branch `feat/geometry-gaps` (GEO-01…09)
 
-> Ditambahkan setelah pengerjaan branch `feat/geometry-gaps` atas audit ini (HEAD `8fa478c9`). Kategori 1 di bawah tetap teks baseline audit terhadap code `a18b2189`; status terkini GEO-01…09 adalah sebagai berikut (masing-masing terverifikasi test fokus per item pada commitnya):
+> Ditambahkan setelah pengerjaan branch `feat/geometry-gaps` atas audit ini (HEAD `2adfa47a`). Kategori 1 di bawah tetap teks baseline audit terhadap code `a18b2189`; status terkini GEO-01…09 adalah sebagai berikut (masing-masing terverifikasi test fokus per item pada commitnya):
 
 | Item | Status setelah branch | Commit | Sisa gap yang masih terbuka |
 |---|---|---|---|
-| GEO-01 | FIXED (opt-in) | `14378d99` | Jalur Auto tetap drift ~5e-5 pada corpus E4 (terukur); solver Exact adalah opt-in eksplisit `BoolSolver::Exact`. |
-| GEO-02 | PARTIAL | `95e400dc` | Authoring creases + `render_levels` selesai; adaptive subdivision adalah deviasi renderer-side yang terdokumentasi. |
-| GEO-03 | PARTIAL | `a5410cea` | Decode binary USDC belum; impor FBX normals/deformer/skeleton/animation belum; xform parent-prim USD belum ditelusuri; writer ekspor FBX belum ada. |
-| GEO-04 | PARTIAL (terdokumentasi) | `8fa478c9` | Dual implementasi remesh/UV tetap by design (vendored zero-dependency vs PolyMesh-native); penyatuan butuh keputusan dependensi oleh pemilik. |
-| GEO-05 | PARTIAL | `4f953a2e` | Trim/Simplify adalah aproksimasi vertex-level yang terdokumentasi (topologi asli lewat Decimate); jalur global voxel dyntopo tidak mempertahankan atribut. |
+| GEO-01 | FIXED (opt-in) | `14378d99` | Jalur Auto tetap drift ~5e-5 pada corpus E4 (terukur); solver Exact adalah opt-in eksplisit `BoolSolver::Exact`. Blanket exact-first ditolak karena terukur 100–1000× lebih lambat pada koordinat generik. |
+| GEO-02 | FIXED (deviasi terdokumentasi) | `95e400dc`, `c241f125` | Authoring creases per-edge + `render_levels` selesai; adaptive subdivision adalah retessellation dyntopo di jalur render saja (deviasi dari adaptive screen-space Blender, dicatat di kode). |
+| GEO-03 | FIXED | `a5410cea`, `01e335a2`, `d4935f2d`, `b1241dda`, `87292075`, `c568a011`, `5c65b583` | USDC decoder (crate ≥0.4) + FBX deformer/skeleton/bind-pose/animation (API `read_fbx_rigged_bytes_with_limits`) selesai. Sisa tercatat: nilai attribute USDC time-sampled tidak didecode; FBX blendshape deformer tidak diinterpretasi; crate USDC <0.4 ditolak eksplisit. |
+| GEO-04 | FIXED | `8cf72f6c`, `2adfa47a` | Dedup penuh per keputusan pemilik: conditioning mendelegasikan voxel remesh + UV unwrap/pack ke implementasi kanonik geometry (vendored SDF/Freudenthal + ARAP packer + `uv_policy` conditioning dihapus, −722/−1948 baris). Conditioning mempertahankan repair/decimate/quadrify/print adapter sebagai domain print-prep. Deviasi tercatat di `conditioning/src/voxel.rs`/`uv.rs` (parameter `project`, cap grid geometry 128/axis). |
+| GEO-05 | FIXED | `4f953a2e`, `bbb89b55`, `8fd32d1a` | Mode Blur/Blob/Plane/Smear/Scrape/Trim/Simplify selesai; Trim kini clip topologi per-face, Simplify collapse edge lokal via dyntopo, dan jalur global voxel dyntopo mentransfer UV/warna/skin. |
 | GEO-06 | FIXED | `823792a8` | — |
 | GEO-07 | FIXED (dengan simplifikasi terdokumentasi) | `269a76d7` | Skin memakai rata-rata radius root/tip per vertex; urutan reveal Build dari jarak centroid ke pusat AABB. |
-| GEO-08 | PARTIAL | `e425fcb0` | Patch NURBS U×V selesai; teks outline TTF belum (butuh keputusan aset font oleh pemilik). |
+| GEO-08 | FIXED (API caller-supplied) | `e425fcb0`, `ae027875` | Patch NURBS U×V rasional selesai; teks outline TTF selesai lewat `make_text_3d_from_ttf` dengan font bytes dari caller — tidak ada aset font bawaan (keputusan isolasi workspace). |
 | GEO-09 | FIXED | `ea4aa5a0` | — |
 
-Verifikasi konsolidasi di HEAD branch: `cargo test -p geometry --lib geo0` 10 passed; `enhanced_boolean_tests` ok; `fbx` 3 passed; `abc_*` 2 passed; `nurbs` 12 passed; `parity_g37_operators_work` ok; `cargo check -p geometry -p conditioning -p scene-core --tests` exit 0. Tidak ada `Cargo.toml`/`Cargo.lock`/`docs/` yang tersentuh branch ini.
+Verifikasi di HEAD branch (`2adfa47a`): `cargo test -p geometry --lib usd::` 6 passed (termasuk fixture USDC Blender asli); `cargo test -p geometry --lib fbx::` 7 passed (termasuk fixture FBX rigged Blender asli + ASCII rigged); `cargo test -p conditioning --lib` 40 passed (termasuk jaminan voxel soup: watertight, 1 komponen, 0 self-intersection, 2 material); `cargo check --workspace --tests` Finished (exit code laporan shell adalah artefak pipeline PowerShell); `cargo check -p scene-core --tests` Finished. Tidak ada `Cargo.toml` root/`docs/` routing yang tersentuh di luar sinkronisasi mekanis GEO-04 yang disetujui pemilik di `docs/GEOMETRY.md`.
 
 ## Kategori 1 — Geometry (Section 1)
 
