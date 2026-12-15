@@ -96,6 +96,20 @@ fn dab_query_radius(mode: SculptMode, radius: f64) -> f64 {
     }
 }
 
+/// Count vertices that moved between two snapshots, comparing index-wise
+/// over the common prefix and counting every added/removed vertex from a
+/// length change as moved. Wholesale topology-changing dabs change the
+/// vertex count, where a plain zip silently under-reports (audit residual).
+fn count_moved_verts(old: &[Vec3], new: &[Vec3]) -> usize {
+    let common = old.len().min(new.len());
+    let moved_common = new[..common]
+        .iter()
+        .zip(&old[..common])
+        .filter(|(a, b)| (**a - **b).len_sq() > 1e-24)
+        .count();
+    moved_common + old.len().abs_diff(new.len())
+}
+
 impl SculptSession {
     /// Creates a new persistent sculpt session for `mesh` with spatial grid
     /// cell size `cell_size` (auto-derived from bounds when non-positive/non-finite).
@@ -439,12 +453,7 @@ impl SculptSession {
                 params,
                 op_id,
             )?;
-            let moved_count = next
-                .verts
-                .iter()
-                .zip(&self.mesh.verts)
-                .filter(|(a, b)| (**a - **b).len_sq() > 1e-24)
-                .count();
+            let moved_count = count_moved_verts(&self.mesh.verts, &next.verts);
             self.mesh = next;
             self.rebuild_caches();
             return Ok(moved_count);
@@ -1108,5 +1117,29 @@ mod tests {
         let out = sess.into_mesh();
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    }
+
+    #[test]
+    fn count_moved_verts_counts_added_and_removed_vertices() {
+        // Audit residual: wholesale dab moved-count zipped old/new vertex
+        // lists, truncating at the shorter one — topology-changing dabs
+        // (Trim/Simplify) silently under-reported moved vertices.
+        let v = |x: f64| Vec3::new(x, 0.0, 0.0);
+        let old: Vec<Vec3> = (0..5).map(|i| v(i as f64)).collect();
+        assert_eq!(count_moved_verts(&old, &old), 0);
+        let mut moved_one = old.clone();
+        moved_one[2] = v(99.0);
+        assert_eq!(count_moved_verts(&old, &moved_one), 1);
+        // Two trailing verts removed, prefix untouched: both count.
+        assert_eq!(count_moved_verts(&old, &old[..3]), 2);
+        // Two verts appended, prefix untouched: both count.
+        let mut appended = old.clone();
+        appended.push(v(5.0));
+        appended.push(v(6.0));
+        assert_eq!(count_moved_verts(&old, &appended), 2);
+        // One prefix vert moved plus two removed.
+        let mut shrunk_moved = old[..3].to_vec();
+        shrunk_moved[1] = v(-7.0);
+        assert_eq!(count_moved_verts(&old, &shrunk_moved), 3);
     }
 }
