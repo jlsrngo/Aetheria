@@ -414,12 +414,15 @@ pub fn write_alembic_ogawa_bytes(
             n_samples.push(pack_f32_triples(&nrms));
         }
 
-        // Static polygon topology (faceCounts + faceIndices)
+        // Static polygon topology (faceCounts + faceIndices).
+        // Audit F3: Alembic polygon winding is clockwise viewed from
+        // outside, opposite engine CCW — reverse each face on write
+        // (mirrors Blender abc_writer_mesh.cc).
         let mut face_counts: Vec<i32> = Vec::with_capacity(base_mesh.faces.len());
         let mut face_indices: Vec<i32> = Vec::with_capacity(base_mesh.faces.len() * 4);
         for f in &base_mesh.faces {
             face_counts.push(f.verts.len() as i32);
-            for &vi in &f.verts {
+            for &vi in f.verts.iter().rev() {
                 face_indices.push(vi as i32);
             }
         }
@@ -833,10 +836,22 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
             .collect();
         let fi_raw = ogawa_payload16(&fi_grp)?;
-        let face_indices: Vec<i32> = fi_raw
+        let mut face_indices: Vec<i32> = fi_raw
             .chunks_exact(4)
             .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
             .collect();
+        // Audit F3: Alembic stores clockwise winding; reverse each face
+        // segment back to engine CCW (mirrors Blender abc_reader_mesh.cc).
+        {
+            let mut off = 0usize;
+            for &cnt in &face_counts {
+                let c = cnt.max(0) as usize;
+                if off + c <= face_indices.len() {
+                    face_indices[off..off + c].reverse();
+                }
+                off += c;
+            }
+        }
 
         parsed_objects.push(ParsedAlembicMesh {
             name: obj_name,
