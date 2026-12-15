@@ -517,8 +517,10 @@ pub fn deform_sculpt_ex(
     params: SculptParams<'_>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    // Audit residual: subdivs honored as requested (the subsurf kernel
+    // caps levels at 6 / 2M faces); previously silently clamped to 2.
     let base = if subdivs > 0 {
-        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+        crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
     } else {
         mesh.clone()
     };
@@ -764,7 +766,7 @@ pub fn deform_sculpt_stroke(
         return Err("[CHECK] sculpt stroke exceeds 512 dabs; increase radius or shorten path".into());
     }
     let mut cur = if subdivs > 0 {
-        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+        crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
     } else {
         mesh.clone()
     };
@@ -1122,7 +1124,7 @@ fn deform_sculpt_inner(
         return Err(format!("sculpt: strength must be finite (got {strength})"));
     }
     let mut out = if subdivs > 0 {
-        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+        crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
     } else {
         mesh.clone()
     };
@@ -2911,6 +2913,46 @@ mod tests {
             );
         }
         assert!(displaced > 50, "expected a real affected region, got {displaced}");
+    }
+
+    #[test]
+    fn sculpt_subdivs_above_two_are_respected_not_silently_clamped() {
+        // Audit residual: deform_sculpt* silently clamped subdivs to 2, so
+        // a request for 3+ pre-subdivisions delivered a coarser mesh than
+        // asked (mask/rest lengths then validated against the clamped mesh).
+        let base = make_sphere(1.0, 12, 8, 1);
+        let center = Vec3::new(0.0, 1.0, 0.0);
+        let dir = Vec3::new(0.0, 1.0, 0.0);
+        let expected3 = crate::ops::subsurf_catmull_clark(&base, 3, 1);
+        let out3 = deform_sculpt(
+            &base,
+            SculptMode::Grab,
+            center,
+            0.5,
+            0.5,
+            dir,
+            3,
+            1,
+        )
+        .unwrap();
+        assert_eq!(out3.verts.len(), expected3.verts.len());
+        assert_eq!(out3.faces.len(), expected3.faces.len());
+        // Stroke entry point behaves the same.
+        let expected4 = crate::ops::subsurf_catmull_clark(&base, 4, 1);
+        let out4 = deform_sculpt_stroke(
+            &base,
+            SculptMode::Grab,
+            &[center],
+            0.5,
+            0.5,
+            dir,
+            4,
+            SculptParams::default(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(out4.verts.len(), expected4.verts.len());
+        assert_eq!(out4.faces.len(), expected4.faces.len());
     }
 
     #[test]
