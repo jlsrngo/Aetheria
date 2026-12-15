@@ -1133,6 +1133,7 @@ pub enum NodeOp {
         #[serde(default = "default_out_max")]
         size_in_pixels: f32,
     },
+    #[serde(alias = "strand_info")]
     HairInfo {
         #[serde(default)]
         output: HairInfoOutput,
@@ -1367,6 +1368,7 @@ pub enum NodeOp {
         #[serde(default)]
         roughness: Option<NodeInput>,
     },
+    #[serde(alias = "fiber_bsdf")]
     Hair {
         color: NodeInput,
         #[serde(default)]
@@ -1374,6 +1376,7 @@ pub enum NodeOp {
         #[serde(default)]
         roughness: Option<NodeInput>,
     },
+    #[serde(alias = "principled_fiber")]
     PrincipledHair {
         color: NodeInput,
         #[serde(default)]

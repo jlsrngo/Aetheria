@@ -304,3 +304,33 @@ fn sidecar_fixture_material_docs_compile_and_resolve_without_substrings() {
     assert_eq!(by_id.get("m_weave").map(Vec::as_slice), Some(&[0usize][..]));
     assert_eq!(by_id.get("m_alloy").map(Vec::as_slice), Some(&[1usize][..]));
 }
+
+#[test]
+fn neutral_fiber_and_strand_info_aliases_compile_and_preserve_g7() {
+    let reg = PresetRegistry::builtin();
+    let doc = r#"{
+      "version": 1,
+      "materials": {
+        "strand_mat": {
+          "version": 1,
+          "nodes": {
+            "info": { "op": "strand_info", "output": "intercept" },
+            "c1": { "op": "fiber_bsdf", "color": [0.6, 0.4, 0.3] },
+            "c2": { "op": "principled_fiber", "color": [0.5, 0.3, 0.2], "roughness": "info" }
+          },
+          "outputs": {
+            "base_color": [0.5, 0.3, 0.2],
+            "roughness": "info",
+            "metallic": 0.0,
+            "height": 0.0,
+            "ao": 1.0,
+            "shader": "c2"
+          }
+        }
+      },
+      "bindings": [{ "select": "all", "material": "strand_mat" }]
+    }"#;
+    let mut sys = MaterialSystem::new();
+    let obs = eval_material_doc(&mut sys, &reg, doc).expect("neutral fiber/strand_info should compile");
+    assert_eq!(obs.material_count, 1);
+}
