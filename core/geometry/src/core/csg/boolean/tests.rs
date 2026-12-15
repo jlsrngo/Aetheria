@@ -370,3 +370,29 @@ fn geo01_exact_solver_coplanar_box_difference_is_exact() {
         inv.volume
     );
 }
+
+#[test]
+fn exact_boolean_preserves_both_operand_materials() {
+    // Audit B5 regression: exact results must carry per-face mat_id from
+    // both operands (merged palette), not collapse everything to slot 0.
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for f in &mut a.faces {
+        f.mat_id = 0;
+    }
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    for f in &mut b.faces {
+        f.mat_id = 1;
+    }
+    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact).unwrap();
+    assert!(
+        u.faces.iter().any(|f| f.mat_id == 0),
+        "B5: A-material faces must survive exact union"
+    );
+    assert!(
+        u.faces.iter().any(|f| f.mat_id == 1),
+        "B5: B-material faces must survive exact union (got all-zero mat_ids)"
+    );
+}
