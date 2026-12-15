@@ -842,12 +842,35 @@ fn trim_mesh_plane(
     out.surfaces = mesh.surfaces.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    // Audit residuals: named UV layers and per-corner normals ride through
+    // the clip like uvs/colors (interpolated at cut points, aligned per
+    // kept corner) instead of being dropped / stale-cloned.
+    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    for name in &layer_names {
+        out.uv_layers.insert(name.clone(), Vec::new());
+    }
     let mut weld: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
 
-    type Corner = (Vec3, Option<[f32; 2]>, Option<[f32; 4]>);
-    for face in &mesh.faces {
+    type Corner = (
+        Vec3,
+        Option<[f32; 2]>,
+        Option<[f32; 4]>,
+        Option<Vec3>,
+        Vec<Option<[f32; 2]>>,
+    );
+    for (fi, face) in mesh.faces.iter().enumerate() {
         let has_uv = face.uvs.len() == face.verts.len();
         let has_col = face.colors.len() == face.verts.len();
+        let has_cn = face.corner_normals.len() == face.verts.len();
+        let named_for_face: Vec<Vec<[f32; 2]>> = layer_names
+            .iter()
+            .map(|name| match mesh.uv_layers.get(name).and_then(|layers| layers.get(fi)) {
+                Some(uvs) if uvs.len() == face.verts.len() => uvs.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let has_named: Vec<bool> = named_for_face.iter().map(|v| !v.is_empty()).collect();
         let corners: Vec<Corner> = face
             .verts
             .iter()
@@ -857,6 +880,10 @@ fn trim_mesh_plane(
                     mesh.verts[vi],
                     has_uv.then(|| face.uvs[ci]),
                     has_col.then(|| face.colors[ci]),
+                    has_cn.then(|| face.corner_normals[ci]),
+                    (0..layer_names.len())
+                        .map(|li| has_named[li].then(|| named_for_face[li][ci]))
+                        .collect(),
                 )
             })
             .collect();
@@ -904,6 +931,23 @@ fn trim_mesh_plane(
                         ]),
                         _ => None,
                     },
+                    match (a.3, b.3) {
+                        (Some(n0), Some(n1)) => {
+                            let n = n0 + (n1 - n0) * t;
+                            Some(if n.len_sq() > 1e-24 { n.normalized() } else { n0 })
+                        }
+                        _ => None,
+                    },
+                    a.4.iter()
+                        .zip(&b.4)
+                        .map(|(u0, u1)| match (*u0, *u1) {
+                            (Some(p0), Some(p1)) => Some([
+                                p0[0] + (p1[0] - p0[0]) * t as f32,
+                                p0[1] + (p1[1] - p0[1]) * t as f32,
+                            ]),
+                            _ => None,
+                        })
+                        .collect(),
                 )
             };
             let mut clipped: Vec<Corner> = Vec::new();
@@ -912,11 +956,11 @@ fn trim_mesh_plane(
                 let prev = &corners[(i + corners.len() - 1) % corners.len()];
                 let (dc, dp) = (signed(cur.0), signed(prev.0));
                 match (dp <= 1e-12, dc <= 1e-12) {
-                    (true, true) => clipped.push(*cur),
+                    (true, true) => clipped.push(cur.clone()),
                     (true, false) => clipped.push(lerp(prev, cur, dp / (dp - dc))),
                     (false, true) => {
                         clipped.push(lerp(prev, cur, dp / (dp - dc)));
-                        clipped.push(*cur);
+                        clipped.push(cur.clone());
                     }
                     (false, false) => {}
                 }
@@ -936,8 +980,12 @@ fn trim_mesh_plane(
         if has_col {
             nf.colors.clear();
         }
+        // Cloned corner normals are stale-length against the clipped ring;
+        // always rebuild (stays empty when the source face had none).
+        nf.corner_normals.clear();
         nf.op_id = op_id;
-        for (pos, uv, col) in &ring {
+        let mut named_out: Vec<Vec<[f32; 2]>> = vec![Vec::new(); layer_names.len()];
+        for (pos, uv, col, cn, named) in &ring {
             let mapped = weld_vert(&mut out, &mut weld, *pos, quant);
             if nf.verts.last() == Some(&mapped) {
                 continue;
@@ -949,9 +997,23 @@ fn trim_mesh_plane(
             if has_col {
                 nf.colors.push(col.unwrap_or([1.0, 1.0, 1.0, 1.0]));
             }
+            if has_cn {
+                nf.corner_normals.push(cn.unwrap_or(Vec3::Z));
+            }
+            for (li, nv) in named.iter().enumerate() {
+                if has_named[li] {
+                    named_out[li].push(nv.unwrap_or([0.0, 0.0]));
+                }
+            }
         }
         if nf.verts.len() >= 3 {
             out.faces.push(nf);
+            for (li, name) in layer_names.iter().enumerate() {
+                out.uv_layers
+                    .get_mut(name)
+                    .expect("uv layer seeded above")
+                    .push(std::mem::take(&mut named_out[li]));
+            }
         }
     }
     out
@@ -2855,7 +2917,7 @@ fn deform_sculpt_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::model::primitives::make_sphere;
+    use crate::core::model::primitives::{make_box, make_sphere};
 
     #[test]
     fn affected_indices_match_brute_force() {
@@ -2913,6 +2975,42 @@ mod tests {
             );
         }
         assert!(displaced > 50, "expected a real affected region, got {displaced}");
+    }
+
+    #[test]
+    fn trim_preserves_named_uv_layers_and_corner_normals() {
+        // Audit residuals: Trim dropped named UV layers wholesale and left
+        // cloned corner_normals at stale length against clipped rings.
+        let mut m = make_box(2.0, 2.0, 2.0, 1);
+        let mut named: Vec<Vec<[f32; 2]>> = Vec::new();
+        for (fi, f) in m.faces.iter_mut().enumerate() {
+            f.uvs = (0..f.verts.len()).map(|c| [fi as f32, c as f32]).collect();
+            f.corner_normals = (0..f.verts.len())
+                .map(|c| Vec3::new(c as f64, fi as f64, 0.0))
+                .collect();
+            named.push((0..f.verts.len()).map(|c| [100.0 + c as f32, fi as f32]).collect());
+        }
+        m.uv_layers.insert("UVMap".to_string(), named);
+        m.pivot = Some(crate::mesh::Pivot::default());
+        let out = trim_mesh_plane(&m, Vec3::ZERO, Vec3::Z, 10.0, 1);
+        assert!(!out.faces.is_empty());
+        assert!(out.pivot.is_some(), "trim dropped the mesh pivot");
+        for f in &out.faces {
+            assert_eq!(f.uvs.len(), f.verts.len());
+            assert_eq!(
+                f.corner_normals.len(),
+                f.verts.len(),
+                "corner_normals stale after trim"
+            );
+        }
+        let layers = out
+            .uv_layers
+            .get("UVMap")
+            .expect("named uv layer dropped by trim");
+        assert_eq!(layers.len(), out.faces.len());
+        for (layer, f) in layers.iter().zip(&out.faces) {
+            assert_eq!(layer.len(), f.verts.len());
+        }
     }
 
     #[test]
