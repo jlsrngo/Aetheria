@@ -17,6 +17,7 @@ Usage:
 import argparse
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -679,7 +680,15 @@ def run_scenario(spec, out_dir: Path, inputs_dir: Path):
     populate_shader_fx(scene, gp_obj, spec["shader_fx"])
 
     scene.frame_set(int(spec["frame"]))
-    bpy.ops.render.render(write_still=True)
+    if os.environ.get("AETHERIA_GP_SKIP_RENDER") == "1":
+        # Headless CI runners (Session-0, no GPU) cannot create the GL/Vulkan
+        # context EEVEE needs and Blender crashes creating it. Keep the
+        # committed EEVEE golden PNG (same pinned Blender) for pixel metrics
+        # and only regenerate the evaluated geometry data below.
+        if not png_path.exists():
+            raise RuntimeError(f"Cannot skip render: committed golden PNG missing: {png_path}")
+    else:
+        bpy.ops.render.render(write_still=True)
 
     svg_text = None
     if spec.get("extra_op") == "svg_export":

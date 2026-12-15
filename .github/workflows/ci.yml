@@ -209,6 +209,8 @@ jobs:
 
       - name: Generate 57 Blender 5.3.1 golden GP scenes & renders
         shell: pwsh
+        env:
+          AETHERIA_GP_SKIP_RENDER: "1"
         run: |
           & $env:BLENDER_BIN --background --factory-startup --gpu-backend opengl --python-exit-code 1 --python benchmarks\gp_parity\generate_blender_gp_fixtures.py -- --out benchmarks\gp_parity\golden
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
