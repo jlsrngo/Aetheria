@@ -51,7 +51,11 @@ pub fn subsurf_catmull_clark_ex(
         .edge_creases
         .iter()
         .map(|(&k, &w)| {
-            let s = if w >= 0.999 { 100.0 } else { (w.clamp(0.0, 1.0) as f64) * 6.0 };
+            // Audit C2: Blender maps crease weight to sharpness via
+            // `crease * crease * 10` (subdiv_inline.hh), not linear *6.
+            // Full weight stays effectively infinite (100) at all levels.
+            let wc = if w.is_finite() { w.clamp(0.0, 1.0) } else { 0.0 };
+            let s = if wc >= 0.999 { 100.0 } else { (wc as f64) * (wc as f64) * 10.0 };
             (k, s)
         })
         .collect();

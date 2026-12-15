@@ -74,7 +74,8 @@ pub fn fill_grid(
 /// Creates a primitive mesh (Blender BMesh `primitive`): "cube", "uv_sphere",
 /// "ico_sphere" (true icosahedral sphere, Blender default subdivisions=2), "cylinder",
 /// "cone", "torus", "plane" (grid), "circle" (fan disc). `size` is the
-/// overall size/diameter scale; `segments` is the radial/grid resolution.
+/// overall size/diameter scale; `segments` is the radial/grid resolution
+/// (for "ico_sphere" it is the Blender subdivisions level, clamped 1..=6).
 pub fn primitive_mesh(
     kind: &str,
     size: f64,
@@ -91,9 +92,13 @@ pub fn primitive_mesh(
         "uv_sphere" | "uvsphere" | "sphere" => {
             Ok(make_sphere(size * 0.5, segs, (segs / 2).max(2), op_id))
         }
-        // Blender BMesh operator subdivisions=2 (default) yields 42 verts;
-        // the GeoNodes helper counts refinement iterations (0-based), hence 1.
-        "ico_sphere" | "icosphere" => Ok(crate::nodes::graph::icosphere_mesh(size * 0.5, 1)),
+        // Audit A27: `segments` is the Blender subdivisions level here
+        // (1 = base icosahedron, 2 = 42 verts, ...); the GeoNodes helper
+        // counts refinement iterations (0-based), hence level-1 (capped 5).
+        "ico_sphere" | "icosphere" => {
+            let level = segments.clamp(1, 6);
+            Ok(crate::nodes::graph::icosphere_mesh(size * 0.5, level - 1))
+        }
         "cylinder" => Ok(make_cylinder(size * 0.5, size, segs, op_id)),
         "cone" => Ok(make_cone(size * 0.5, 0.0, size, segs, op_id)),
         "torus" => Ok(make_torus(size * 0.35, size * 0.15, segs, (segs / 2).max(3), op_id)),

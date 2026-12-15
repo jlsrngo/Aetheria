@@ -1962,9 +1962,10 @@ mod bmesh_ops_tests {
         }
         assert!(primitive_mesh("bogus", 2.0, 8, 3).is_err());
 
-        // GEO-09: ico_sphere is a true subdivided icosahedron (42 verts /
-        // 80 faces at subdivisions=2), not a UV sphere (93 verts, poles).
-        let ico = primitive_mesh("ico_sphere", 2.0, 8, 3).unwrap();
+        // GEO-09 + audit A27: ico_sphere is a true subdivided icosahedron
+        // (42 verts / 80 faces at subdivisions=2), not a UV sphere (93
+        // verts, poles); `segments` is the subdivisions level.
+        let ico = primitive_mesh("ico_sphere", 2.0, 2, 3).unwrap();
         assert_eq!(ico.verts.len(), 42, "icosphere subdiv2 verts");
         assert_eq!(ico.faces.len(), 80, "icosphere subdiv2 faces");
         let ico_inv = crate::invariants::MeshInvariants::compute(&ico);
@@ -1974,6 +1975,9 @@ mod bmesh_ops_tests {
             "unit-radius icosphere polyhedron volume in (3.5, 4.19), got {}",
             ico_inv.volume
         );
+        // Audit A27: higher segments = higher subdivisions level.
+        let ico3 = primitive_mesh("ico_sphere", 2.0, 3, 3).unwrap();
+        assert_eq!(ico3.verts.len(), 162, "icosphere subdivisions=3 verts");
 
         // Wireframe beams from box edges.
         let wired = wireframe_faces(&base, &FaceSelector::All, 0.1, 0.0, 3).unwrap();

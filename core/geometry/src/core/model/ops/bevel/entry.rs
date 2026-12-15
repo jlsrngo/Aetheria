@@ -263,29 +263,6 @@ pub fn bevel_edges_with_warning(
     )
 }
 
-pub(crate) fn bevel_edges_unchecked(
-    mesh: &PolyMesh,
-    sel: &EdgeSelector,
-    width: f64,
-    segments: usize,
-    super_r: f64,
-    op_id: u32,
-) -> Result<(PolyMesh, Option<String>), String> {
-    bevel_edges_unchecked_opts(
-        mesh,
-        sel,
-        BevelOptions {
-            width,
-            segments,
-            super_r,
-            ..Default::default()
-        },
-        None,
-        None,
-        op_id,
-    )
-}
-
 /// Tags rebuilt-prism fillet faces `flat_shaded` for `harden_normals`
 /// on the vertical-prism path (whose output rebuilds the whole prism):
 /// a face is a fillet face when its normal matches no original face
