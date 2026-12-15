@@ -485,3 +485,46 @@ Probe conditioning (`core/conditioning/tests/audit_probe_voxel.rs`, sementara, s
 Probe eksternal: FBX ASCII writer kita ditolak Blender 5.3.1 (`ASCII FBX files are not supported`) — F1 tetap terverifikasi-baca secara definisional.
 
 Metode pembatasan: klaim tanpa probe ditandai `PERLU-PROBE` dan tidak dinaikkan statusnya di atas pembacaan kode. Perbaikan kode atas finding audit ini adalah pekerjaan sesi berikutnya per item (implementasi → test → commit → push), mengikuti pola branch GEO.
+
+---
+
+## Re-audit pasca-fix (2026-12-15, HEAD `79e0e751`)
+
+Metode: rerun 18 regression test permanen dari batch fix (semua hijau), review diff 21 commit fix (`882b1e72`..`58ed392d` di luar doc commit ini) untuk regresi, dan grep spot-check untuk finding yang belum dikerjakan. Tiga residual dari kode fix sesi lalu diperbaiki langsung di sesi ini (`79e0e751`).
+
+### Status perbaikan terverifikasi
+
+| ID | Commit | Status re-audit |
+|---|---|---|
+| D1 | `882b1e72` | FIXED — post-blend berbasis indeks dilewati bila topologi berubah; Trim/Simplify + mask tidak lagi panic/korupsi. Residual tercatat: mask/automask memang tidak diterapkan pada mode topology-changing (deviasi disengaja, bukan korupsi). |
+| A1 | `6147183e` | FIXED (hang) — deteksi siklus remap, akar = anggota siklus terkecil. Semantik join Blender (A1 sebagian) tetap gap. |
+| E10/E11 | `7033b96d` | FIXED — `validate_unwrap_mesh` (finite + indeks) di kedua inner; ABF pack dibatasi 64 langkah + strip fallback. Residual minor: ukuran chart tak-hingga dari koordinat raksasa terdegradasi ke UV nol, bukan hang/panic. |
+| B9 | `00430cbb` + `79e0e751` | FIXED — op tak dikenal → `Err` di stack + GeoNodes; cabang self-union kini juga memvalidasi op (hanya "union"). |
+| C1 | `bdca73b1` | FIXED — `clamp(0,6)` + adaptive hanya bila level > 0. |
+| A29/A11 | `70ab898c` (+ cleanup `a2efd1ae`) | FIXED — finite-check flatten/spin/bevel; `bevel_edges_with_profile` lewat jalur guarded; `bevel_edges_unchecked` yang yatim dihapus. |
+| F30 | `93704914` + `79e0e751` | FIXED — points/counts/indices ketat sejak awal; sesi ini menutup sisa drop diam-diam di `primvars:st`/normals + indeksnya. |
+| F28 | `e5795411` | FIXED — aritmetika checked, count dibatasi ukuran payload, token dibatasi terminator, total_paths dibatasi 2×encoded+16. |
+| F29 | `aa0524d9` | FIXED — depth node ≤128; zlib dibatasi payload terdeklarasi (cap 256MB). |
+| F27 | `045d4884` | FIXED — semua indeks/slice Ogawa dibatasi; grup kosong → `Err`. |
+| QEF clamp (baru) | `c1c1af67` | FIXED — bug baru yang ditemukan probe E2: interval clamp QEF terbalik pada nested shells menyebabkan panic `f64::clamp`; kini vertex dilewati bila interval tak valid. |
+| E2 | `f6fe3eef` | FIXED — containment per-komponen dengan banyak sampel; torus+ball = 2 komponen, triple-nesting = 1. |
+| C2 | `a2efd1ae` | FIXED — sharpness `w²×10` (w=1 tetap 100 efektif). |
+| A27 | `a2efd1ae` | FIXED dengan perubahan semantik: `segments` pada `primitive_mesh("ico_sphere")` kini level subdivisi Blender (clamp 1..6; helper level−1). Pemanggil di repo hanya test. |
+| B11 | `a292120e` | FIXED (cap) — exact akhir Auto dibatasi 4000 faces seperti early-exact. Tradeoff: mesh kotor besar kini melewatkan exact akhir (B2 tetap terbuka). |
+| D3 | `5321545e` | FIXED (stateless) — strength pecahan ala `iteration_strengths` Blender (maks 4 iterasi Taubin ter-blend per faktor); negatif = Enhance. Session Smooth (D2) belum diselaraskan. |
+| A6 | `1e7bd30a` | FIXED — dinding extrude (region/individual/edges) mewarisi mat_id + UV/color sudut asal. |
+| F5 | `82e13ba6` + `79e0e751` | FIXED (UV+NORMAL) — TEXCOORD_0 dengan flip V, NORMAL via inverse-transpose + konversi Y-up, akumulasi per-vertex ter-weld. Residual: tangen/skin/morph tetap tidak dibaca; finalize kini mem-pad vektor normal ke jumlah vertex (perbaikan sesi re-audit). |
+| B5 | `e9a7b5c6` | FIXED SEBAGIAN — mat_id per-face dari kedua operand kini selamat (palet gabungan, first-covering menang pada coplanar). UV/tag/surface exact tetap hilang. |
+| C7 | `648b655e` | FIXED (UV) — subdivisi menginterpolasi UV + `uv_layers` (+ pivot disalin). `vertex_normals`/skin/surface-ref per-face tetap hilang di kernel subsurf. |
+| A8 | `a3887ae5` | FIXED — inset individual & region menginterpolasi UV/color rim+inner via barycentric fan. Residual minor: bila interpolasi satu rim gagal, layer terkait berhenti selaras (input terdegradasi saja). |
+| F3 | `58ed392d` | FIXED (konvensi) — winding dibalik dua arah sesuai ABC clockwise. **Batasan tersisa:** reader Ogawa belum kompatibel layout Blender sama sekali (hierarki + properti posisional, F12) — fixture `.abc` Blender asli terbaca sebagai 0 objek; test fixture-nya dicabut lagi, perbaikan F3 terverifikasi dari roundtrip internal. |
+
+### Regresi/residual baru yang ditemukan re-audit (sudah diperbaiki di `79e0e751`)
+
+- **R1 (GLB):** prim kedua tanpa NORMAL membuat `vertex_normals` tak selaras panjang dan finalize melewatkan normalisasi — kini di-pad ke jumlah vertex sebelum normalisasi.
+- **R2 (USDA):** tuple `primvars:st`/normals dan indeksnya masih di-drop diam-diam — kini ketat seperti points/counts.
+- **R3 (B9):** cabang `use_self` stack boolean mengabaikan string op sepenuhnya — kini divalidasi (hanya "union").
+
+### Masih terbuka (spot-check terkonfirmasi masih ada di HEAD)
+
+B2 (return base kotor `Ok`), B3 (perturbasi inner mendahului exact), B4/B6/B7/B8/B10/B12–B16; C3–C6, C8–C21, C22–C28; D2, D4–D27 (kecuali D3 stateless); E1 (risiko direvisi), E3–E9, E12–E22 (kecuali E2/E10/E11); F1, F2, F4, F6–F18, F20–F25, F27–F40 (kecuali F3/F5); A2–A5, A7, A9, A10, A12–A26, A28–A30 (kecuali A1 hang/A6/A8/A11/A27/A29). Daftar prioritas lanjutan tetap di "Roadmap perbaikan" di atas; urutan yang disarankan sesi berikutnya: B2/B3 (boolean), C22 (deformers OnlyDeform), E17 (WeightedNormal penuh), F1/F2 (sumbu IO), lalu theme atribut (F6/E16/F20/F21).
