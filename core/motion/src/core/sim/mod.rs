@@ -10,6 +10,7 @@ pub mod secondary_particles;
 pub mod ocean;
 pub mod forma_bridge;
 pub mod jolt_physics;
+pub mod mesh_collider;
 pub mod particles;
 pub mod particle_hair;
 pub mod particle_sim;

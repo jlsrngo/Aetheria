@@ -309,8 +309,8 @@ impl UnifiedScene {
             .transpose()?
             .unwrap_or_default();
         let colliders = Self::compute_body_sphere_colliders(&frame.poses);
-        // K-SIM1: gather passive rigid-body mesh triangles in Forma Z-up space
-        // so `step_cloth` collides against floors/tables/colliders directly inside its substep loop.
+        // K-SIM1: gather passive rigid-body mesh triangles + posed non-cloth entity
+        // colliders in Forma Z-up space and index once in a `parry3d` TriMesh BVH.
         let mut passive_tris: Vec<[[f32; 3]; 3]> = Vec::new();
         for (pid, rb) in &self.rigid_bodies {
             if rb.kind != super::types::RigidBodyKind::Passive || self.active_cloths.contains_key(pid) {
@@ -342,6 +342,7 @@ impl UnifiedScene {
                 }
             }
         }
+        let cloth_bvh = motion::MeshBvhCollider::from_triangles(&passive_tris);
 
         let mut max_disp = 0.0f32;
         let ids: Vec<String> = self.active_cloths.keys().cloned().collect();
@@ -397,8 +398,8 @@ impl UnifiedScene {
             }
             for _ in 0..steps.max(1) {
                 sb.step(dt, &colliders);
-                if !passive_tris.is_empty() {
-                    sb.collide_mesh_triangles(&passive_tris, 0.015, 0.3);
+                if let Some(ref bvh) = cloth_bvh {
+                    sb.collide_mesh_bvh(bvh, 0.015, 0.3);
                 }
             }
             for (i, &p) in sb.positions.iter().enumerate() {
@@ -952,8 +953,8 @@ impl UnifiedScene {
         Ok(count)
     }
 
-    /// Steps an entity's hair with XPBD strand dynamics (+ force fields
-    /// and body colliders supplied by the caller).
+    /// Steps an entity's hair with XPBD strand dynamics (+ force fields,
+    /// body capsule/sphere colliders, and host entity BVH mesh collision).
     pub fn step_hair_entity(
         &mut self,
         entity_id: &str,
@@ -967,11 +968,37 @@ impl UnifiedScene {
             .get(entity_id)
             .cloned()
             .ok_or_else(|| format!("[CHECK] step_hair_entity: '{entity_id}' has no hair params"))?;
+        if !self.hair_systems.contains_key(entity_id) {
+            return Err(format!("[CHECK] step_hair_entity: '{entity_id}' has no hair system"));
+        }
+        let host_bvh = self.effective_poly_part(entity_id).ok().and_then(|poly| {
+            let verts_yup: Vec<[f32; 3]> = poly.verts.iter().map(|&v| z_up_to_y_up(v)).collect();
+            let mut faces = Vec::with_capacity(poly.faces.len() * 2);
+            for fi in 0..poly.faces.len() {
+                for [a, b, c] in poly.triangulate_face(fi) {
+                    faces.push([a as u32, b as u32, c as u32]);
+                }
+            }
+            motion::MeshBvhCollider::from_vertices_and_indices(&verts_yup, &faces)
+        });
         let system = self
             .hair_systems
             .get_mut(entity_id)
             .ok_or_else(|| format!("[CHECK] step_hair_entity: '{entity_id}' has no hair system"))?;
-        motion::step_hair_system_xpbd(system, &params, fields, colliders, dt, time_s, 3);
+        if let Some(ref bvh) = host_bvh {
+            motion::step_hair_system_xpbd_with_mesh_colliders(
+                system,
+                &params,
+                fields,
+                colliders,
+                &[bvh],
+                dt,
+                time_s,
+                3,
+            );
+        } else {
+            motion::step_hair_system_xpbd(system, &params, fields, colliders, dt, time_s, 3);
+        }
         self.datablocks.invalidate_frames();
         Ok(())
     }

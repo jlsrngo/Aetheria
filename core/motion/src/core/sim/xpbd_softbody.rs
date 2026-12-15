@@ -224,49 +224,6 @@ pub struct XpbdSoftBody {
     pub torn_edges: usize,
 }
 
-/// Closest point on triangle (Ericson, Real-Time Collision Detection).
-fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
-    let ab = b - a;
-    let ac = c - a;
-    let ap = p - a;
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
-    }
-    let bp = p - b;
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return b;
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3).max(1e-12);
-        return a + ab * v;
-    }
-    let cp = p - c;
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return c;
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6).max(1e-12);
-        return a + ac * w;
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-12);
-        return b + (c - b) * w;
-    }
-    let denom = 1.0 / (va + vb + vc).max(1e-18);
-    let v = vb * denom;
-    let w = vc * denom;
-    a + ab * v + ac * w
-}
-
 fn compute_dihedral_angle(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Option<f32> {
     let e = p1 - p0;
     let e_len = e.length();
@@ -509,39 +466,38 @@ impl XpbdSoftBody {
         v
     }
 
-    /// K-SIM1 deforming-mesh triangle collision: pushes free particles out
-    /// of `thickness` of every triangle (closest-point clamp), with
-    /// Coulomb-style tangential friction. Run after `step`.
-    pub fn collide_mesh_triangles(&mut self, tris: &[[[f32; 3]; 3]], thickness: f32, friction: f32) {
-        if tris.is_empty() {
-            return;
-        }
+    /// K-SIM1 BVH-accelerated mesh collision via `parry3d::shape::TriMesh`: pushes free
+    /// particles out of `thickness` (and out of closed interiors) with Coulomb friction.
+    pub fn collide_mesh_bvh(
+        &mut self,
+        collider: &super::mesh_collider::MeshBvhCollider,
+        thickness: f32,
+        friction: f32,
+    ) {
         let fric = friction.clamp(0.0, 1.0);
         for i in 0..self.positions.len() {
             if self.inv_mass[i] <= 0.0 {
                 continue;
             }
-            let mut p = Vec3::from_array(self.positions[i]);
             let prev = Vec3::from_array(self.prev_positions[i]);
-            for t in tris {
-                let (a, b, c) = (
-                    Vec3::from_array(t[0]),
-                    Vec3::from_array(t[1]),
-                    Vec3::from_array(t[2]),
-                );
-                let closest = closest_point_on_triangle(p, a, b, c);
-                let delta = p - closest;
-                let dist = delta.length();
-                if dist < thickness && dist > 1e-9 {
-                    let n = delta / dist;
-                    let push = n * (thickness - dist);
-                    p += push;
-                    let disp = p - prev;
-                    let tang = disp - n * disp.dot(n);
-                    p -= tang * fric;
-                }
+            if let Some((pushed_arr, n_arr)) =
+                collider.project_point_pushout(self.positions[i], thickness)
+            {
+                let mut p = Vec3::from_array(pushed_arr);
+                let n = Vec3::from_array(n_arr).normalize_or_zero();
+                let disp = p - prev;
+                let tang = disp - n * disp.dot(n);
+                p -= tang * fric;
+                self.positions[i] = p.to_array();
             }
-            self.positions[i] = p.to_array();
+        }
+    }
+
+    /// K-SIM1 deforming-mesh triangle collision: builds a `parry3d` `TriMesh` BVH
+    /// and pushes free particles out of `thickness` with Coulomb friction.
+    pub fn collide_mesh_triangles(&mut self, tris: &[[[f32; 3]; 3]], thickness: f32, friction: f32) {
+        if let Some(bvh) = super::mesh_collider::MeshBvhCollider::from_triangles(tris) {
+            self.collide_mesh_bvh(&bvh, thickness, friction);
         }
     }
 
@@ -1517,5 +1473,35 @@ mod tests {
         let p = Vec3::from_array(sb2.positions[0]);
         let dist_to_plane = (p - Vec3::new(0.25, 0.0, 0.25)).length();
         assert!(dist_to_plane >= 0.09, "particle must be pushed out of triangle thickness: {p} d={dist_to_plane}");
+    }
+
+    #[test]
+    fn parry_bvh_cloth_drapes_over_sphere_mesh_without_penetration() {
+        use geometry::core::primitives::make_sphere;
+        let obstacle = make_sphere(0.45, 24, 16, 1);
+        let bvh = super::super::mesh_collider::MeshBvhCollider::from_poly_mesh(&obstacle)
+            .expect("obstacle bvh");
+        assert!(bvh.triangle_count() >= 500);
+        let sheet = grid_sheet(9, 9, 0.14, 0.75);
+        // Translate cloth centered above sphere (origin at 0,0,0; radius 0.45).
+        let mut centered = sheet.clone();
+        centered.translate(geometry::core::math::Vec3::new(-0.56, 0.0, -0.56));
+        let mut cfg = XpbdSoftBodyConfig::default();
+        cfg.gravity = [0.0, -9.81, 0.0];
+        cfg.substeps = 4;
+        let mut sb = XpbdSoftBody::from_forma_mesh(&centered, &[], cfg);
+        for _ in 0..45 {
+            sb.step(1.0 / 60.0, &[]);
+            sb.collide_mesh_bvh(&bvh, 0.02, 0.4);
+        }
+        let min_r = sb
+            .positions
+            .iter()
+            .map(|p| Vec3::from_array(*p).length())
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            min_r >= 0.45,
+            "cloth draped on 500+ tri sphere must not penetrate radius=0.45, min_r={min_r}"
+        );
     }
 }
