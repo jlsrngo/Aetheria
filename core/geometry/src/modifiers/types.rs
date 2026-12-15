@@ -65,6 +65,19 @@ pub enum SimpleDeformKind {
     Taper,
 }
 
+/// Decimate algorithm selection (Blender Decimate `decimate_type`, GEO-06).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecimateMode {
+    /// Quadric-error edge collapse toward `ratio` (legacy behavior).
+    #[default]
+    Collapse,
+    /// Merge coplanar triangle pairs back into quads (one unsubdivide pass).
+    Unsubdivide,
+    /// Dissolve low-angle edges (angle-limited, ratio ignored).
+    Dissolve,
+}
+
 /// Single non-destructive modifier descriptor evaluated procedurally against a base [`PolyMesh`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -324,10 +337,13 @@ pub enum ModifierKind {
         #[serde(default)]
         offset: f64,
     },
-    /// Vertex-clustering decimation (Blender Decimate, collapse ratio kept).
+    /// Decimation (Blender Decimate): QEM collapse by `ratio`, or
+    /// Unsubdivide/Dissolve modes which ignore `ratio` (GEO-06).
     Decimate {
         #[serde(default = "default_one_f64")]
         ratio: f64,
+        #[serde(default)]
+        mode: DecimateMode,
     },
     /// Voxel remesh (Blender Remesh modifier, voxel mode).
     Remesh {
@@ -750,7 +766,10 @@ impl PartialEq for ModifierKind {
                     offset: d,
                 },
             ) => a == c && b == d,
-            (Decimate { ratio: a }, Decimate { ratio: b }) => a == b,
+            (
+                Decimate { ratio: a, mode: m1 },
+                Decimate { ratio: b, mode: m2 },
+            ) => a == b && m1 == m2,
             (Remesh { voxel_size: a }, Remesh { voxel_size: b }) => a == b,
             (WeightedNormal { weight: a }, WeightedNormal { weight: b }) => a == b,
             (Build { factor: a }, Build { factor: b }) => a == b,

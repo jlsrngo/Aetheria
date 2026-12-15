@@ -5,18 +5,19 @@ use crate::core::deform::{
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{
-    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, mirror_mesh,
-    subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, BevelOptions,
+    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, dissolve_limited,
+    mirror_mesh, subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, unsubdivide_faces,
+    BevelOptions, DissolveLimitedOptions,
 };
 use crate::core::repair::repair_topology;
-use crate::core::selector::EdgeSelector;
+use crate::core::selector::{EdgeSelector, FaceSelector};
 use crate::core::PolyMesh;
 use serde::{Deserialize, Serialize};
 
 use super::deform_apply::*;
 use super::topology_apply::*;
 use super::transfer_apply::*;
-use super::types::{EvaluatedMesh, ModifierEntry, ModifierKind, SimpleDeformKind};
+use super::types::{DecimateMode, EvaluatedMesh, ModifierEntry, ModifierKind, SimpleDeformKind};
 
 /// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -405,7 +406,18 @@ impl ModifierStack {
                 ModifierKind::Wireframe { thickness, offset } => {
                     apply_wireframe(&cur, *thickness, *offset, op_id)?
                 }
-                ModifierKind::Decimate { ratio } => apply_decimate(&cur, *ratio, op_id),
+                ModifierKind::Decimate { ratio, mode } => match mode {
+                    DecimateMode::Collapse => apply_decimate(&cur, *ratio, op_id),
+                    DecimateMode::Dissolve => dissolve_limited(
+                        &cur,
+                        &EdgeSelector::All,
+                        DissolveLimitedOptions::default(),
+                        op_id,
+                    )?,
+                    DecimateMode::Unsubdivide => {
+                        unsubdivide_faces(&cur, &FaceSelector::All, op_id)?
+                    }
+                },
                 ModifierKind::Remesh { voxel_size } => {
                     crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
                 }

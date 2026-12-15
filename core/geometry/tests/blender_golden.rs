@@ -1170,7 +1170,13 @@ fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
     // 5. Decimate QEM 0.5 on 16x8 sphere.
     let sph16 = geometry::core::primitives::make_sphere(1.0, 16, 8, 1);
     let mut dec_stack = geometry::modifiers::ModifierStack::new();
-    dec_stack.push("dec", geometry::modifiers::ModifierKind::Decimate { ratio: 0.5 });
+    dec_stack.push(
+        "dec",
+        geometry::modifiers::ModifierKind::Decimate {
+            ratio: 0.5,
+            mode: geometry::modifiers::DecimateMode::Collapse,
+        },
+    );
     let dec_out = dec_stack.evaluate(&sph16, 1).expect("decimate");
     let b_dec_f = golden_v["decimate_sphere_05"]["faces"].as_array().unwrap().len();
     eprintln!("decimate_05: faces ours={} blender={} vol={:.4}", dec_out.faces.len(), b_dec_f, dec_out.signed_volume());

@@ -406,7 +406,13 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     // Decimate ratio 0.25 reduces vertex count on a subdivided sphere-ish box.
     let dense = make_sphere(1.0, 24, 12, 1);
     let mut dec_stack = ModifierStack::new();
-    dec_stack.push("dec", ModifierKind::Decimate { ratio: 0.25 });
+    dec_stack.push(
+        "dec",
+        ModifierKind::Decimate {
+            ratio: 0.25,
+            mode: DecimateMode::Collapse,
+        },
+    );
     let decimated = dec_stack.evaluate(&dense, 10).unwrap();
     assert!(
         decimated.verts.len() < dense.verts.len(),
@@ -1795,4 +1801,82 @@ fn geo02_render_levels_only_apply_on_render_evaluation() {
     assert_eq!(viewport.faces.len(), 6 * 4, "viewport uses levels=1");
     let rendered = stack.evaluate_render(&base, 10).unwrap();
     assert_eq!(rendered.faces.len(), 6 * 16, "render uses render_levels=2");
+}
+
+#[test]
+fn geo06_decimate_dissolve_merges_coplanar_patches() {
+    // GEO-06: Decimate Dissolve mode (angle-limited edge dissolution)
+    // collapses a coplanar 3x3 quad grid to a single face through the stack.
+    let pts: [[f64; 3]; 9] = [
+        [-1.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ];
+    let mut grid = crate::mesh::PolyMesh::new();
+    for p in pts {
+        grid.add_vert(Vec3::new(p[0], p[1], p[2]));
+    }
+    for q in [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]] {
+        grid.add_face(smallvec::smallvec![q[0], q[1], q[2], q[3]], 1, None);
+    }
+    assert_eq!(grid.faces.len(), 4);
+
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "dec",
+        ModifierKind::Decimate {
+            ratio: 0.5,
+            mode: DecimateMode::Dissolve,
+        },
+    );
+    let out = stack.evaluate(&grid, 10).unwrap();
+    assert_eq!(out.faces.len(), 1, "coplanar grid dissolves to one face");
+    assert_eq!(out.faces[0].verts.len(), 4, "collinear boundary verts dissolved");
+}
+
+#[test]
+fn geo06_decimate_unsubdivide_merges_triangulated_cube() {
+    // GEO-06: Decimate Unsubdivide mode merges a coplanar triangle pair
+    // (one triangulated quad) back into a single quad through the stack.
+    let mut tris = crate::mesh::PolyMesh::new();
+    for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]] {
+        tris.add_vert(Vec3::new(p[0], p[1], p[2]));
+    }
+    tris.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    tris.add_face(smallvec::smallvec![0, 2, 3], 1, None);
+    assert_eq!(tris.faces.len(), 2);
+
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "dec",
+        ModifierKind::Decimate {
+            ratio: 0.5,
+            mode: DecimateMode::Unsubdivide,
+        },
+    );
+    let out = stack.evaluate(&tris, 10).unwrap();
+    assert_eq!(out.faces.len(), 1, "tri pair must merge into one quad");
+    assert_eq!(out.faces[0].verts.len(), 4);
+}
+
+#[test]
+fn geo06_decimate_mesh_ratio_floor_is_unified() {
+    // GEO-06: decimate_mesh shares the stack path's 0.0 ratio floor (was
+    // clamped to 0.05, capping reduction at 5% here: goal 19 of 384 tris).
+    let big = crate::core::ops::subsurf_catmull_clark(&make_box(2.0, 2.0, 2.0, 1), 2, 7);
+    assert_eq!(big.faces.len(), 96);
+    let out01 = crate::core::ops::decimate_mesh(&big, 0.01, None, 1).unwrap();
+    let out05 = crate::core::ops::decimate_mesh(&big, 0.05, None, 1).unwrap();
+    assert!(
+        out01.faces.len() <= 12,
+        "ratio 0.01 must go below the old 5% floor target (19), got {} faces",
+        out01.faces.len()
+    );
+    assert!(out01.faces.len() <= out05.faces.len());
 }
