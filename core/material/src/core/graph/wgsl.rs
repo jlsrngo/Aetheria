@@ -329,6 +329,89 @@ fn normalize_or_zero(v: vec3<f32>) -> vec3<f32> {
   if (l <= 1e-12) { return vec3<f32>(0.0); }
   return v / l;
 }
+fn wave_hash3(p: vec3<f32>, seed: f32) -> f32 {
+  return fract(sin(dot(floor(p), vec3<f32>(12.9898, 78.233, 37.719)) + seed * 19.19) * 43758.5453);
+}
+fn wave_vnoise3(p: vec3<f32>, seed: f32) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let n000 = wave_hash3(i + vec3<f32>(0.0, 0.0, 0.0), seed);
+  let n100 = wave_hash3(i + vec3<f32>(1.0, 0.0, 0.0), seed);
+  let n010 = wave_hash3(i + vec3<f32>(0.0, 1.0, 0.0), seed);
+  let n110 = wave_hash3(i + vec3<f32>(1.0, 1.0, 0.0), seed);
+  let n001 = wave_hash3(i + vec3<f32>(0.0, 0.0, 1.0), seed);
+  let n101 = wave_hash3(i + vec3<f32>(1.0, 0.0, 1.0), seed);
+  let n011 = wave_hash3(i + vec3<f32>(0.0, 1.0, 1.0), seed);
+  let n111 = wave_hash3(i + vec3<f32>(1.0, 1.0, 1.0), seed);
+  let nx00 = mix(n000, n100, u.x);
+  let nx10 = mix(n010, n110, u.x);
+  let nx01 = mix(n001, n101, u.x);
+  let nx11 = mix(n011, n111, u.x);
+  return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+fn wave_tex_fac(c: vec3<f32>, wtype: i32, wdir: i32, wprof: i32, sc: f32, dist: f32, det: f32, ds: f32, dr: f32, phase: f32, seed: f32) -> f32 {
+  let p = c * sc;
+  var n = 0.0;
+  if (wtype == 0) {
+    if (wdir == 0) { n = p.x * 20.0; }
+    else if (wdir == 1) { n = p.y * 20.0; }
+    else if (wdir == 2) { n = p.z * 20.0; }
+    else { n = (p.x + p.y + p.z) * 10.0; }
+  } else {
+    if (wdir == 0) { n = length(p.yz) * 20.0; }
+    else if (wdir == 1) { n = length(p.xz) * 20.0; }
+    else if (wdir == 2) { n = length(p.xy) * 20.0; }
+    else { n = length(p) * 20.0; }
+  }
+  n += phase;
+  if (abs(dist) > 1e-6) {
+    let oct = clamp(i32(floor(max(det, 0.0))) + 1, 1, 8);
+    var amp = 1.0;
+    var freq = max(ds, 1e-4);
+    var sum = 0.0;
+    var norm = 0.0;
+    let rough = max(clamp(dr, 0.0, 1.0), 0.05);
+    for (var i = 0; i < 8; i = i + 1) {
+      if (i >= oct) { break; }
+      let nv = wave_vnoise3(p * freq, seed + f32(i));
+      sum += (nv * 2.0 - 1.0) * amp;
+      norm += amp;
+      amp *= rough;
+      freq *= 2.0;
+    }
+    n += dist * (sum / max(norm, 1e-6));
+  }
+  if (wprof == 0) {
+    return clamp(0.5 + 0.5 * sin(n - 1.5707963), 0.0, 1.0);
+  } else if (wprof == 1) {
+    let t = n / 6.2831853;
+    return clamp(t - floor(t), 0.0, 1.0);
+  } else {
+    let t = n / 6.2831853 - floor(n / 6.2831853);
+    return clamp(1.0 - abs(2.0 * t - 1.0), 0.0, 1.0);
+  }
+}
+fn gabor_tex_fac(u: f32, v: f32, angle: f32, bw: f32, seed: f32) -> f32 {
+  let ca = cos(angle);
+  let sa = sin(angle);
+  let rx = u * ca - v * sa;
+  let ry = u * sa + v * ca;
+  let cell = floor(vec2<f32>(rx, ry));
+  var acc = 0.0;
+  for (var dy = -1; dy <= 1; dy = dy + 1) {
+    for (var dx = -1; dx <= 1; dx = dx + 1) {
+      let cc = cell + vec2<f32>(f32(dx), f32(dy));
+      let jx = fract(sin(dot(cc, vec2<f32>(12.9898, 78.233)) + seed * 7.13) * 43758.5453);
+      let jy = fract(sin(dot(cc, vec2<f32>(39.3468, 11.135)) + seed * 13.7) * 24634.6345);
+      let kp = cc + vec2<f32>(jx, jy);
+      let d = vec2<f32>(rx, ry) - kp;
+      let env = exp(-dot(d, d) * bw);
+      acc += env * cos(6.2831853 * d.x + jy * 6.2831853);
+    }
+  }
+  return clamp(0.5 + 0.35 * acc, 0.0, 1.0);
+}
 fn vm_project(a: vec3<f32>, b: vec3<f32>, s: f32) -> vec3<f32> {
   let ls = dot(b, b);
   if (ls == 0.0) { return vec3<f32>(0.0); }
@@ -1008,6 +1091,125 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     ),
                 }
             }
+            NodeOp::WaveTexture {
+                coord,
+                wave_type,
+                direction,
+                wave_profile,
+                scale,
+                distortion,
+                detail,
+                detail_scale,
+                detail_roughness,
+                phase_offset,
+                space,
+                seed,
+            } => {
+                let c = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                let wt = match wave_type {
+                    WaveType::Bands => 0,
+                    WaveType::Rings => 1,
+                };
+                let wd = match direction {
+                    WaveDirection::X => 0,
+                    WaveDirection::Y => 1,
+                    WaveDirection::Z => 2,
+                    WaveDirection::Diagonal | WaveDirection::Spherical => 3,
+                };
+                let wp = match wave_profile {
+                    WaveProfile::Sin => 0,
+                    WaveProfile::Saw => 1,
+                    WaveProfile::Tri => 2,
+                };
+                (
+                    format!(
+                        "wave_tex_fac({c}, {wt}, {wd}, {wp}, {}, {}, {}, {}, {}, {}, {})",
+                        f32_lit(*scale),
+                        f32_lit(*distortion),
+                        f32_lit(*detail),
+                        f32_lit(*detail_scale),
+                        f32_lit(*detail_roughness),
+                        f32_lit(*phase_offset),
+                        f32_lit(*seed as f32),
+                    ),
+                    Kind::Scalar,
+                )
+            }
+            NodeOp::GaborTexture {
+                coord,
+                gabor_type,
+                scale,
+                frequency,
+                anisotropy,
+                orientation,
+                space,
+                seed,
+            } => {
+                let c = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                let freq = frequency.max(0.1);
+                let bw = (1.0 + anisotropy.clamp(0.0, 1.0) * 2.0) * 0.65;
+                let angle = orientation[1].atan2(orientation[0]);
+                let p = format!("({c} * {})", f32_lit(*scale));
+                match gabor_type {
+                    GaborType::Dim2 => (
+                        format!(
+                            "gabor_tex_fac(({p}).x * {}, ({p}).y * {}, {}, {}, {})",
+                            f32_lit(freq),
+                            f32_lit(freq),
+                            f32_lit(angle),
+                            f32_lit(bw),
+                            f32_lit(*seed as f32),
+                        ),
+                        Kind::Scalar,
+                    ),
+                    GaborType::Dim3 => {
+                        let d_len = (orientation[0] * orientation[0]
+                            + orientation[1] * orientation[1]
+                            + orientation[2] * orientation[2])
+                            .sqrt();
+                        let dir = if d_len > 1e-8 {
+                            [orientation[0] / d_len, orientation[1] / d_len, orientation[2] / d_len]
+                        } else {
+                            [1.0, 0.0, 0.0]
+                        };
+                        let px = [dir[1] - dir[2], dir[2] - dir[0], dir[0] - dir[1]];
+                        let p_len = (px[0] * px[0] + px[1] * px[1] + px[2] * px[2]).sqrt();
+                        let perp = if p_len > 1e-8 {
+                            [px[0] / p_len, px[1] / p_len, px[2] / p_len]
+                        } else {
+                            [0.0, 1.0, 0.0]
+                        };
+                        (
+                            format!(
+                                "gabor_tex_fac(dot({p}, vec3<f32>({}, {}, {})) * {}, dot({p}, vec3<f32>({}, {}, {})) * {}, 0.0, {}, {})",
+                                f32_lit(dir[0]),
+                                f32_lit(dir[1]),
+                                f32_lit(dir[2]),
+                                f32_lit(freq),
+                                f32_lit(perp[0]),
+                                f32_lit(perp[1]),
+                                f32_lit(perp[2]),
+                                f32_lit(freq),
+                                f32_lit(bw),
+                                f32_lit(*seed as f32),
+                            ),
+                            Kind::Scalar,
+                        )
+                    }
+                }
+            }
             NodeOp::VectorRotate { .. } => {
                 return Err(unsupported(nid, "vector_rotate"));
             }
@@ -1361,6 +1563,47 @@ mod tests {
         assert!(nrm[0] > 0.2 && nrm[2] > 0.5, "unexpected normal={nrm:?}");
         let mapped = aovs.get("mapped").expect("mapped AOV").as_vec3();
         assert!((mapped[0] - 1.1).abs() < 1e-5 && (mapped[1] - 1.2).abs() < 1e-5, "mapped={mapped:?}");
+    }
+
+    #[test]
+    fn mat01_mat03_all_principled_sockets_and_wave_gabor_wgsl() {
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "w": { "op": "wave_texture", "scale": 4.0, "distortion": 1.2 },
+            "g": { "op": "gabor_texture", "scale": 3.0, "frequency": 2.0 },
+            "pr": {
+              "op": "principled",
+              "base_color": [0.7, 0.4, 0.2],
+              "roughness": "w",
+              "metallic": "g",
+              "tangent": [0.0, 1.0, 0.0],
+              "subsurface_radius": [0.8, 0.3, 0.2],
+              "subsurface_scale": 0.12,
+              "specular_ior_level": 0.65,
+              "anisotropic": 0.45,
+              "coat_ior": 1.75,
+              "sheen_roughness": 0.28,
+              "sheen_tint": [0.9, 0.6, 0.4]
+            },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "pr", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-01/MAT-03 graph");
+        let wgsl = compile_graph_wgsl(&graph).expect("WaveTexture + GaborTexture must compile to WGSL");
+        assert!(wgsl.contains("wave_tex_fac") && wgsl.contains("gabor_tex_fac"));
+        let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat01_03").unwrap();
+        let ev = compiled.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
+        assert!((ev.coat_ior - 1.75).abs() < 1e-5);
+        assert!((ev.sheen_roughness - 0.28).abs() < 1e-5);
+        assert!((ev.sheen_tint[0] - 0.9).abs() < 1e-5);
+        assert!((ev.subsurface_scale - 0.12).abs() < 1e-5);
+        assert!((ev.subsurface_radius[0] - 0.8).abs() < 1e-5);
+        assert!((ev.specular_ior_level - 0.65).abs() < 1e-5);
+        assert!((ev.anisotropic - 0.45).abs() < 1e-5);
+        assert_eq!(ev.tangent, Some([0.0, 1.0, 0.0]));
     }
 }
 
