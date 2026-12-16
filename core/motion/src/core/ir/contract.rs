@@ -202,6 +202,8 @@ impl UniversalKeyframe {
             handle_left: self.handle_left,
             handle_right: self.handle_right,
             handle_type: self.handle_type,
+            handle_left_type: None,
+            handle_right_type: None,
             interpolation: self.interpolation,
             easing_dir: self.easing_dir,
             back_overshoot: self.back_overshoot,

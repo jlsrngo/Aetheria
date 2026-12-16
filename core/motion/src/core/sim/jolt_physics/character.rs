@@ -53,8 +53,17 @@ impl JoltCharacterVirtual {
     }
 
     /// Advances the character controller by `dt` under `desired_horizontal_vel` against `world`.
+    /// Substeps `dt > 0.05` (`MOT-03`) so low-FPS ticks integrate full elapsed time.
     pub fn update(&mut self, dt: f32, desired_horizontal_vel: Vec3, world: &JoltPhysicsSystem) {
-        let dt = dt.clamp(1e-4, 0.05);
+        let total_dt = dt.max(1e-4);
+        let substeps = ((total_dt / 0.05).ceil() as usize).clamp(1, 64);
+        let sub_dt = total_dt / substeps as f32;
+        for _ in 0..substeps {
+            self.step_once(sub_dt, desired_horizontal_vel, world);
+        }
+    }
+
+    fn step_once(&mut self, dt: f32, desired_horizontal_vel: Vec3, world: &JoltPhysicsSystem) {
         self.linear_velocity.x = desired_horizontal_vel.x;
         self.linear_velocity.z = desired_horizontal_vel.z;
         // Always integrate gravity before separation so steady floor contact is detected every tick
