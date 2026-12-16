@@ -82,8 +82,8 @@ impl Default for XpbdSoftBodyConfig {
             gravity: [0.0, -9.81, 0.0],
             substeps: 4,
             edge_compliance: 1e-4,
-            bend_compliance: 2e-2,
-            linear_damping: 0.992,
+            bend_compliance: 8e-2,
+            linear_damping: 0.995,
             ground_y: 0.0,
             friction: 0.35,
             lra_max_stretch_factor: 1.08,
@@ -706,10 +706,10 @@ impl XpbdSoftBody {
                         + Vec3::from_array(self.velocities[t[2]]))
                         / 3.0;
                     let rel = wind - fvel;
-                    // Drag along relative flow + lift from normal component (documented simplification).
+                    // Drag along relative flow + lift from normal component, scaled to Blender wind-force units.
                     let drag = rel * rel.dot(n_unit).abs();
                     let force = (drag + n_unit * (rel.length() * rel.dot(n_unit) * 0.5))
-                        * (self.config.aero * area);
+                        * (self.config.aero * 0.08 * area);
                     for &vi in t.iter() {
                         if self.inv_mass[vi] > 0.0 {
                             let p = Vec3::from_array(self.positions[vi]);

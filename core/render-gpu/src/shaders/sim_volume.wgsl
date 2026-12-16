@@ -151,5 +151,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (alpha <= 1e-4 && max(rad.r, max(rad.g, rad.b)) <= 1e-4) {
         discard;
     }
-    return vec4<f32>(clamp(rad, vec3<f32>(0.0), vec3<f32>(16.0)), alpha);
+    // Preserve warm fire hue when compositing high-temperature blackbody emitters into 8-bit targets.
+    let peak = max(rad.r, max(rad.g, rad.b));
+    var out_rad = max(rad, vec3<f32>(0.0));
+    if (peak > 0.85) {
+        let roll = 0.85 + 0.15 * ((peak - 0.85) / (1.0 + (peak - 0.85)));
+        out_rad = out_rad * (roll / peak);
+    }
+    return vec4<f32>(out_rad, alpha);
 }

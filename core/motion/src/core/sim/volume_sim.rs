@@ -63,10 +63,10 @@ pub struct VolumeSimConfig {
 }
 
 fn default_buoyancy_alpha() -> f32 {
-    0.15
+    -3.5
 }
 fn default_buoyancy_beta() -> f32 {
-    14.0
+    13.5
 }
 fn default_vorticity() -> f32 {
     1.2
@@ -393,7 +393,7 @@ impl VolumeGrid3D {
                             let t_target = em.temperature_target.max(0.0);
                             if t_target > self.temperature[i] {
                                 self.temperature[i] +=
-                                    (t_target - self.temperature[i]) * (6.0 * dt * falloff).clamp(0.0, 1.0);
+                                    (t_target - self.temperature[i]) * (24.0 * dt * falloff).clamp(0.0, 1.0);
                             }
                             self.vel_x[i] += em.velocity[0] * dt * falloff * 4.0;
                             self.vel_y[i] += em.velocity[1] * dt * falloff * 4.0;

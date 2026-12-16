@@ -290,13 +290,14 @@ fn parity_4_ocean_fft_supports_non_pot_and_produces_directional_chop() {
         assert!(f1.disp_x.iter().all(|v| v.is_finite()));
         let rms_h = (f0.height.iter().map(|v| v * v).sum::<f32>() / f0.height.len() as f32).sqrt();
         let rms_dx = (f0.disp_x.iter().map(|v| v * v).sum::<f32>() / f0.disp_x.len() as f32).sqrt();
+        let rms_dz = (f0.disp_z.iter().map(|v| v * v).sum::<f32>() / f0.disp_z.len() as f32).sqrt();
         assert!(
-            rms_h > 0.15 && rms_h < 2.0,
-            "ocean RMS wave height out of physical Blender wave_scale=1.5 band for res={res}: {rms_h}"
+            rms_h > 0.65 && rms_h < 1.15,
+            "ocean RMS wave height out of physical Blender wave_scale=1.5 band (~0.88m) for res={res}: {rms_h}"
         );
         assert!(
-            rms_dx > 0.05,
-            "ocean horizontal chop displacement must match wave scale for res={res}: {rms_dx}"
+            rms_dx > 0.50 && rms_dx > rms_dz * 3.0,
+            "ocean horizontal chop must match directional Blender wind_alignment=0.85 for res={res}: rms_dx={rms_dx}, rms_dz={rms_dz}"
         );
         assert_ne!(f0.height, f1.height, "ocean waves must advance in time");
 
@@ -355,7 +356,7 @@ fn parity_5_smoke_buoyant_plume_rises_toward_blender_rate() {
     let com_rel_h = y_sum / total_dens.max(1e-6);
     assert!(total_dens > 20.0, "smoke inflow must emit mass: total_dens={total_dens}");
     assert!(
-        com_rel_h > 0.30,
-        "buoyant smoke COM must rise significantly within 20f@60fps (Blender ~0.43): com_rel_h={com_rel_h}"
+        com_rel_h > 0.38,
+        "buoyant smoke COM must rise closely with Blender rate (Blender ~0.4345): com_rel_h={com_rel_h}"
     );
 }

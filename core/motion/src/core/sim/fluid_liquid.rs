@@ -87,7 +87,7 @@ fn d_cfl() -> f32 { 1.0 }
 fn d_ts_min() -> u32 { 1 }
 fn d_ts_max() -> u32 { 4 }
 fn d_flip() -> f32 { 0.95 }
-fn d_pressure_iters() -> usize { 24 }
+fn d_pressure_iters() -> usize { 64 }
 fn d_visc_base() -> f32 { 1e-6 }
 fn d_density() -> f32 { 1000.0 }
 fn d_ppc() -> f32 { 4.0 }
@@ -1265,6 +1265,101 @@ impl LiquidSim {
         self.extrapolate_air_velocities(&active, 2);
         self.grid_to_particle(&old_u, &old_v, &old_w);
         self.advect_particles(dt);
+        self.push_particles_apart(2);
+    }
+
+    /// Bridson FLIP particle-separation relaxation: prevents particles from collapsing
+    /// into zero-thickness sheets along floors/walls so dam-break waves preserve depth.
+    fn push_particles_apart(&mut self, iters: usize) {
+        let np = self.particles.len();
+        if np < 2 || self.config.allow_outflow {
+            return;
+        }
+        let h = self.dx.x.min(self.dx.y).min(self.dx.z);
+        let min_dist = (h * 0.68).max(1e-4);
+        let min_dist2 = min_dist * min_dist;
+        let inv_h = 1.0 / h.max(1e-6);
+        let bmin = Vec3::from_array(self.config.bounds_min);
+        let bmax = Vec3::from_array(self.config.bounds_max);
+        let n_cells = self.nx * self.ny * self.nz;
+        let mut counts = vec![0usize; n_cells];
+        let mut starts = vec![0usize; n_cells + 1];
+        let mut order = vec![0usize; np];
+
+        for _ in 0..iters {
+            counts.fill(0);
+            for p in &self.particles {
+                let cx = ((p.pos.x - bmin.x) * inv_h).floor().clamp(0.0, (self.nx - 1) as f32) as usize;
+                let cy = ((p.pos.y - bmin.y) * inv_h).floor().clamp(0.0, (self.ny - 1) as f32) as usize;
+                let cz = ((p.pos.z - bmin.z) * inv_h).floor().clamp(0.0, (self.nz - 1) as f32) as usize;
+                counts[self.cell_idx(cx, cy, cz)] += 1;
+            }
+            let mut acc = 0usize;
+            for c in 0..n_cells {
+                starts[c] = acc;
+                acc += counts[c];
+                counts[c] = starts[c];
+            }
+            starts[n_cells] = acc;
+            for (i, p) in self.particles.iter().enumerate() {
+                let cx = ((p.pos.x - bmin.x) * inv_h).floor().clamp(0.0, (self.nx - 1) as f32) as usize;
+                let cy = ((p.pos.y - bmin.y) * inv_h).floor().clamp(0.0, (self.ny - 1) as f32) as usize;
+                let cz = ((p.pos.z - bmin.z) * inv_h).floor().clamp(0.0, (self.nz - 1) as f32) as usize;
+                let ci = self.cell_idx(cx, cy, cz);
+                order[counts[ci]] = i;
+                counts[ci] += 1;
+            }
+
+            let mut deltas = vec![Vec3::ZERO; np];
+            for i in 0..np {
+                let pi = self.particles[i].pos;
+                let cx = ((pi.x - bmin.x) * inv_h).floor().clamp(0.0, (self.nx - 1) as f32) as i32;
+                let cy = ((pi.y - bmin.y) * inv_h).floor().clamp(0.0, (self.ny - 1) as f32) as i32;
+                let cz = ((pi.z - bmin.z) * inv_h).floor().clamp(0.0, (self.nz - 1) as f32) as i32;
+                for oz in -1..=1 {
+                    let qz = cz + oz;
+                    if qz < 0 || qz >= self.nz as i32 { continue; }
+                    for oy in -1..=1 {
+                        let qy = cy + oy;
+                        if qy < 0 || qy >= self.ny as i32 { continue; }
+                        for ox in -1..=1 {
+                            let qx = cx + ox;
+                            if qx < 0 || qx >= self.nx as i32 { continue; }
+                            let ci = self.cell_idx(qx as usize, qy as usize, qz as usize);
+                            for idx in starts[ci]..starts[ci + 1] {
+                                let j = order[idx];
+                                if j <= i {
+                                    continue;
+                                }
+                                let d = pi - self.particles[j].pos;
+                                let d2 = d.length_squared();
+                                if d2 < min_dist2 {
+                                    let (dir, dist) = if d2 > 1e-10 {
+                                        let len = d2.sqrt();
+                                        (d / len, len)
+                                    } else {
+                                        (Vec3::Y, 0.0)
+                                    };
+                                    let push = dir * (0.35 * (min_dist - dist));
+                                    deltas[i] += push;
+                                    deltas[j] -= push;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for i in 0..np {
+                if deltas[i].length_squared() > 0.0 {
+                    let mut p = self.particles[i].pos + deltas[i];
+                    p = p.clamp(bmin, bmax);
+                    // Only commit separation if it does not enter a solid cell.
+                    if self.solid_fraction_at(p) < 0.5 {
+                        self.particles[i].pos = p;
+                    }
+                }
+            }
+        }
     }
 
     // ---------- level set & meshing ----------
@@ -1307,8 +1402,8 @@ impl LiquidSim {
         }
         let h = self.dx.x.min(self.dx.y).min(self.dx.z);
         for i in 0..n {
-            // phi<0 inside liquid (fraction>0.5), >0 outside; solid = outside.
-            let mut v = (0.5 - frac[i].clamp(0.0, 1.5)) * h * 4.0 - self.config.mesh_concave * h;
+            // phi<0 inside liquid (fraction>0.35), >0 outside; solid = outside.
+            let mut v = (0.35 - frac[i].clamp(0.0, 1.5)) * h * 4.0 - self.config.mesh_concave * h;
             if self.solid[i] > 0.5 {
                 v = v.abs().max(h);
             }
