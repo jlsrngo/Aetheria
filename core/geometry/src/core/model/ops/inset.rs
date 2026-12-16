@@ -19,6 +19,38 @@ pub struct InsetOptions {
     /// Scale `amount`/`depth` by half the sum of the corner's incident edge
     /// lengths (Blender `use_relative_offset`).
     pub relative_offset: bool,
+    /// Outset (region mode only): inset the complement region instead,
+    /// expanding the selected region outward by `amount`
+    /// (Blender `use_outset`).
+    pub outset: bool,
+    /// Inset mesh-boundary edges of the region too (Blender
+    /// `use_boundary`; ignored with outset). Default true preserves
+    /// the historical behavior of this kernel.
+    pub boundary: bool,
+    /// Edge-rail offsets (Blender `use_edge_rail`): corner points slide
+    /// along the previous edge at the perpendicular amount instead of
+    /// the miter/bisector displacement.
+    pub edge_rail: bool,
+    /// Interpolate rim/inner attributes barycentrically (Blender
+    /// `use_interpolate`); when false, inner corners copy their source
+    /// corner attributes.
+    pub interpolate: bool,
+}
+
+impl Default for InsetOptions {
+    fn default() -> Self {
+        Self {
+            amount: 0.0,
+            depth: 0.0,
+            individual: false,
+            even_offset: true,
+            relative_offset: false,
+            outset: false,
+            boundary: true,
+            edge_rail: false,
+            interpolate: true,
+        }
+    }
 }
 
 /// Inset each selected face by a uniform border `amount` wide (every edge offset inward by
@@ -41,6 +73,10 @@ pub fn inset_faces(
             individual: true,
             even_offset: true,
             relative_offset: false,
+            outset: false,
+            boundary: true,
+            edge_rail: false,
+            interpolate: true,
         },
         op_id,
     )
@@ -70,8 +106,25 @@ pub fn inset_faces_with_options(
     if !opts.depth.is_finite() {
         return Err(format!("inset: depth must be finite (got {})", opts.depth));
     }
+    if opts.outset && opts.individual {
+        return Err("inset: outset is only supported in region mode".into());
+    }
     if opts.individual {
         inset_individual(mesh, &selected, opts, op_id)
+    } else if opts.outset {
+        // Audit A9: outset insets the complement region, which expands
+        // the selected region outward by the same boundary motion.
+        // Blender disables use_boundary with outset.
+        let sel_set: std::collections::BTreeSet<usize> = selected.iter().copied().collect();
+        let complement: Vec<usize> = (0..mesh.faces.len())
+            .filter(|fi| !sel_set.contains(fi))
+            .collect();
+        if complement.is_empty() {
+            return Err("inset: outset selection has no complement faces".into());
+        }
+        let mut eff = opts;
+        eff.boundary = false;
+        inset_region(mesh, &complement, eff, op_id)
     } else {
         inset_region(mesh, &selected, opts, op_id)
     }
@@ -355,16 +408,25 @@ fn inset_individual(
                 })
                 .collect()
         };
-        let inner_uvs: Option<Vec<[f32; 2]>> =
-            (f.uvs.len() == n).then(|| interp_with(&f.uvs));
+        let inner_uvs: Option<Vec<[f32; 2]>> = (f.uvs.len() == n).then(|| {
+            if opts.interpolate {
+                interp_with(&f.uvs)
+            } else {
+                f.uvs.clone()
+            }
+        });
         let inner_colors: Option<Vec<[f32; 4]>> = (f.colors.len() == n).then(|| {
-            inner_weights
-                .iter()
-                .map(|w| match w {
-                    Some((ci, ws)) => interp_color4(&f.colors, *ci, *ws),
-                    None => [0.0, 0.0, 0.0, 0.0],
-                })
-                .collect()
+            if opts.interpolate {
+                inner_weights
+                    .iter()
+                    .map(|w| match w {
+                        Some((ci, ws)) => interp_color4(&f.colors, *ci, *ws),
+                        None => [0.0, 0.0, 0.0, 0.0],
+                    })
+                    .collect()
+            } else {
+                f.colors.clone()
+            }
         });
         // (layer name, source corner values, interpolated inner values)
         let inner_layer_data: Vec<(String, Vec<[f32; 2]>, Vec<[f32; 2]>)> = mesh
@@ -373,7 +435,17 @@ fn inset_individual(
             .filter(|(name, layer)| {
                 out.uv_layers.contains_key(name.as_str()) && layer.len() == mesh.faces.len() && layer[fi].len() == n
             })
-            .map(|(name, layer)| (name.clone(), layer[fi].clone(), interp_with(&layer[fi])))
+            .map(|(name, layer)| {
+                (
+                    name.clone(),
+                    layer[fi].clone(),
+                    if opts.interpolate {
+                        interp_with(&layer[fi])
+                    } else {
+                        layer[fi].clone()
+                    },
+                )
+            })
             .collect();
 
         // Rim quads
@@ -438,60 +510,87 @@ fn inset_region(
             directed.insert((f.verts[i], f.verts[(i + 1) % m]));
         }
     }
-    let mut boundary_next: HashMap<usize, usize> = HashMap::new();
-    let mut boundary_edges: Vec<(usize, usize, usize)> = Vec::new(); // (from, to, face)
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::new(); // (from, to, face)
     for &fi in selected {
         let f = &mesh.faces[fi];
         let m = f.verts.len();
         for i in 0..m {
             let (u, v) = (f.verts[i], f.verts[(i + 1) % m]);
             if !directed.contains(&(v, u)) {
-                if boundary_next.insert(u, v).is_some() {
-                    return Err(
-                        "inset: region boundary is not a simple loop (a vertex has multiple boundary edges)"
-                            .into(),
-                    );
-                }
-                boundary_edges.push((u, v, fi));
+                candidates.push((u, v, fi));
             }
         }
     }
-    if boundary_edges.is_empty() {
-        return Err("inset: selected region has no boundary".into());
+    // Audit A9: with boundary inset disabled, mesh-boundary edges are
+    // not split (the region boundary ends at the mesh edge).
+    if !opts.boundary {
+        let mesh_map = edge_face_map(mesh);
+        candidates.retain(|&(u, v, _)| {
+            let key = if u < v { (u, v) } else { (v, u) };
+            mesh_map.get(&key).map(|fs| fs.len() == 2).unwrap_or(false)
+        });
     }
-    // Walk boundary loops.
-    let mut loops: Vec<Vec<usize>> = Vec::new();
+    if candidates.is_empty() {
+        if opts.boundary {
+            return Err("inset: selected region has no boundary".into());
+        }
+        return Ok(mesh.clone());
+    }
+    let mut boundary_next: HashMap<usize, usize> = HashMap::new();
+    let mut boundary_edges: Vec<(usize, usize, usize)> = Vec::new();
+    for (u, v, fi) in candidates {
+        if boundary_next.insert(u, v).is_some() {
+            return Err(
+                "inset: region boundary is not a simple loop (a vertex has multiple boundary edges)"
+                    .into(),
+            );
+        }
+        boundary_edges.push((u, v, fi));
+    }
+    // Walk boundary loops (closed), or open chains ending at
+    // mesh-boundary verts when boundary inset is disabled (audit A9).
+    let mut loops: Vec<(Vec<usize>, bool)> = Vec::new();
     let mut visited: HashSet<usize> = HashSet::new();
     for &(u, _, _) in &boundary_edges {
         if visited.contains(&u) {
             continue;
         }
-        let mut loop_verts = Vec::new();
+        let mut chain: Vec<usize> = Vec::new();
         let mut cur = u;
-        loop {
-            if !visited.insert(cur) {
-                break;
+        let closed = loop {
+            if cur == u && !chain.is_empty() {
+                break true;
             }
-            loop_verts.push(cur);
+            if !visited.insert(cur) {
+                if opts.boundary {
+                    return Err(
+                        "inset: region boundary is not a simple loop (vertex revisited)".into(),
+                    );
+                }
+                break false;
+            }
+            chain.push(cur);
             match boundary_next.get(&cur) {
                 Some(&nx) => cur = nx,
                 None => {
-                    return Err(
-                        "inset: region boundary is not a simple loop (open chain)".into()
-                    )
+                    if opts.boundary {
+                        return Err(
+                            "inset: region boundary is not a simple loop (open chain)".into(),
+                        );
+                    }
+                    break false;
                 }
             }
-            if cur == u {
-                break;
-            }
-            if loop_verts.len() > boundary_next.len() + 1 {
+            if chain.len() > boundary_next.len() + 1 {
                 return Err(
                     "inset: region boundary is not a simple loop (vertex revisited)".into(),
                 );
             }
-        }
-        if loop_verts.len() >= 3 {
-            loops.push(loop_verts);
+        };
+        if closed && chain.len() >= 3 {
+            loops.push((chain, true));
+        } else if !closed && chain.len() >= 2 {
+            loops.push((chain, false));
         }
     }
     if loops.is_empty() {
@@ -511,10 +610,13 @@ fn inset_region(
     let mut out = mesh.clone();
     let mut dup: HashMap<usize, usize> = HashMap::new();
     let mut inner_pos: HashMap<usize, Vec3> = HashMap::new();
-    for loop_verts in &loops {
+    for (loop_verts, closed) in &loops {
         let m = loop_verts.len();
+        let closed = *closed;
         for i in 0..m {
             let v = loop_verts[i];
+            let is_start = !closed && i == 0;
+            let is_end = !closed && i == m - 1;
             let prev = loop_verts[(i + m - 1) % m];
             let next = loop_verts[(i + 1) % m];
             let nrm_raw = vert_normal.get(&v).copied().unwrap_or(Vec3::ZERO);
@@ -526,29 +628,62 @@ fn inset_region(
             let d_next_raw = mesh.verts[next] - mesh.verts[v];
             let len_prev = d_prev_raw.len();
             let len_next = d_next_raw.len();
-            if len_prev < 1e-12 || len_next < 1e-12 {
+            if (!is_end && len_prev < 1e-12) || (!is_start && len_next < 1e-12) {
                 return Err(format!("inset: boundary vertex {v} has a zero-length edge"));
             }
-            let d_prev = (d_prev_raw - nrm * d_prev_raw.dot(nrm)).normalized();
-            let d_next = (d_next_raw - nrm * d_next_raw.dot(nrm)).normalized();
-            let n_prev = nrm.cross(d_prev);
-            let n_next = nrm.cross(d_next);
-            let unit = inset_corner_unit(n_prev, n_next, opts.even_offset, v)?;
             let scale = if opts.relative_offset {
-                (len_prev + len_next) * 0.5
+                if is_start {
+                    len_next
+                } else if is_end {
+                    len_prev
+                } else {
+                    (len_prev + len_next) * 0.5
+                }
             } else {
                 1.0
             };
-            let p = mesh.verts[v] + unit * (scale * opts.amount) + nrm * (scale * opts.depth);
+            let p = if opts.edge_rail && !is_start && !is_end {
+                // Audit A9: rail point slides back along the previous
+                // edge so its perpendicular distance to the next edge
+                // line equals the (scaled) amount.
+                let d_prev = (d_prev_raw - nrm * d_prev_raw.dot(nrm)).normalized();
+                let d_next = (d_next_raw - nrm * d_next_raw.dot(nrm)).normalized();
+                let sin_a = d_prev.cross(d_next).len();
+                if sin_a > 1e-12 {
+                    mesh.verts[v] - d_prev * (scale * opts.amount / sin_a)
+                        + nrm * (scale * opts.depth)
+                } else {
+                    let n_prev = nrm.cross(d_prev);
+                    let n_next = nrm.cross(d_next);
+                    let unit = inset_corner_unit(n_prev, n_next, opts.even_offset, v)?;
+                    mesh.verts[v] + unit * (scale * opts.amount) + nrm * (scale * opts.depth)
+                }
+            } else if is_start {
+                let d_next = (d_next_raw - nrm * d_next_raw.dot(nrm)).normalized();
+                let unit = nrm.cross(d_next);
+                mesh.verts[v] + unit * (scale * opts.amount) + nrm * (scale * opts.depth)
+            } else if is_end {
+                let d_prev = (d_prev_raw - nrm * d_prev_raw.dot(nrm)).normalized();
+                let unit = nrm.cross(d_prev);
+                mesh.verts[v] + unit * (scale * opts.amount) + nrm * (scale * opts.depth)
+            } else {
+                let d_prev = (d_prev_raw - nrm * d_prev_raw.dot(nrm)).normalized();
+                let d_next = (d_next_raw - nrm * d_next_raw.dot(nrm)).normalized();
+                let n_prev = nrm.cross(d_prev);
+                let n_next = nrm.cross(d_next);
+                let unit = inset_corner_unit(n_prev, n_next, opts.even_offset, v)?;
+                mesh.verts[v] + unit * (scale * opts.amount) + nrm * (scale * opts.depth)
+            };
             inner_pos.insert(v, p);
             let nv = out.add_vert(p);
             dup.insert(v, nv);
         }
     }
     // Inner boundary edges must not collapse (amount fits the region).
-    for loop_verts in &loops {
+    for (loop_verts, closed) in &loops {
         let m = loop_verts.len();
-        for i in 0..m {
+        let pairs = if *closed { m } else { m - 1 };
+        for i in 0..pairs {
             let a = inner_pos[&loop_verts[i]];
             let b = inner_pos[&loop_verts[(i + 1) % m]];
             if (b - a).len() <= 1e-12 {
@@ -576,7 +711,7 @@ fn inset_region(
             let src_face = &mesh.faces[fi];
             for &(ci, nv) in &remapped {
                 let p = out.verts[nv];
-                if src_face.uvs.len() == src_face.verts.len() {
+                if opts.interpolate && src_face.uvs.len() == src_face.verts.len() {
                     if let Some((bi, ws)) = fan_barycentric(mesh, fi, p) {
                         let new_uv = interp_uv2(&src_face.uvs, bi, ws);
                         if ci < out.faces[fi].uvs.len() {
@@ -584,7 +719,7 @@ fn inset_region(
                         }
                     }
                 }
-                if src_face.colors.len() == src_face.verts.len() {
+                if opts.interpolate && src_face.colors.len() == src_face.verts.len() {
                     if let Some((bi, ws)) = fan_barycentric(mesh, fi, p) {
                         let new_c = interp_color4(&src_face.colors, bi, ws);
                         if ci < out.faces[fi].colors.len() {
@@ -593,7 +728,10 @@ fn inset_region(
                     }
                 }
                 for (name, layer) in &mesh.uv_layers {
-                    if layer.len() == mesh.faces.len() && layer[fi].len() == src_face.verts.len() {
+                    if opts.interpolate
+                        && layer.len() == mesh.faces.len()
+                        && layer[fi].len() == src_face.verts.len()
+                    {
                         if let Some((bi, ws)) = fan_barycentric(mesh, fi, p) {
                             let new_uv = interp_uv2(&layer[fi], bi, ws);
                             if let Some(out_layer) = out.uv_layers.get_mut(name) {
@@ -624,34 +762,62 @@ fn inset_region(
             if src_face.uvs.len() == src_face.verts.len() {
                 // Audit REG-N12: always emit a quad (fallback to endpoint
                 // UVs) so uv_layers never fall out of face alignment.
-                out.faces[rim_fi].uvs = rim_quad_uvs(mesh, fi, &src_face.uvs, ci_u, ci_v, pu, pv)
-                    .unwrap_or_else(|| vec![
+                // Audit A9: without interpolation, rim corners copy the
+                // endpoint attributes directly.
+                out.faces[rim_fi].uvs = if opts.interpolate {
+                    rim_quad_uvs(mesh, fi, &src_face.uvs, ci_u, ci_v, pu, pv)
+                        .unwrap_or_else(|| vec![
+                            src_face.uvs[ci_u],
+                            src_face.uvs[ci_v],
+                            src_face.uvs[ci_v],
+                            src_face.uvs[ci_u],
+                        ])
+                } else {
+                    vec![
                         src_face.uvs[ci_u],
                         src_face.uvs[ci_v],
                         src_face.uvs[ci_v],
                         src_face.uvs[ci_u],
-                    ]);
+                    ]
+                };
             }
             if src_face.colors.len() == src_face.verts.len() {
-                out.faces[rim_fi].colors =
+                out.faces[rim_fi].colors = if opts.interpolate {
                     rim_quad_colors(mesh, fi, &src_face.colors, ci_u, ci_v, pu, pv)
                         .unwrap_or_else(|| vec![
                             src_face.colors[ci_u],
                             src_face.colors[ci_v],
                             src_face.colors[ci_v],
                             src_face.colors[ci_u],
-                        ]);
+                        ])
+                } else {
+                    vec![
+                        src_face.colors[ci_u],
+                        src_face.colors[ci_v],
+                        src_face.colors[ci_v],
+                        src_face.colors[ci_u],
+                    ]
+                };
             }
             let expected_len = out.faces.len() - 1;
             for (name, layer) in &mesh.uv_layers {
                 if layer.len() == mesh.faces.len() && layer[fi].len() == src_face.verts.len() {
-                    let uvs = rim_quad_uvs(mesh, fi, &layer[fi], ci_u, ci_v, pu, pv)
-                        .unwrap_or_else(|| vec![
+                    let uvs = if opts.interpolate {
+                        rim_quad_uvs(mesh, fi, &layer[fi], ci_u, ci_v, pu, pv)
+                            .unwrap_or_else(|| vec![
+                                layer[fi][ci_u],
+                                layer[fi][ci_v],
+                                layer[fi][ci_v],
+                                layer[fi][ci_u],
+                            ])
+                    } else {
+                        vec![
                             layer[fi][ci_u],
                             layer[fi][ci_v],
                             layer[fi][ci_v],
                             layer[fi][ci_u],
-                        ]);
+                        ]
+                    };
                     if let Some(out_layer) = out.uv_layers.get_mut(name) {
                         if out_layer.len() == expected_len {
                             out_layer.push(uvs);
@@ -734,6 +900,8 @@ pub fn inset_edges(
             amount_type: crate::core::ops::BevelAmountType::Offset,
             harden_normals: false,
             loop_slide: false,
+            material: -1,
+            mark_sharp: false,
         },
         op_id,
     )?;
@@ -782,7 +950,11 @@ mod tests {
                 individual: true,
                 even_offset: false,
                 relative_offset: false,
-            },
+                            outset: false,
+                boundary: true,
+                edge_rail: false,
+                interpolate: true,
+},
             1,
         )
         .unwrap();
@@ -803,7 +975,11 @@ mod tests {
                 individual: true,
                 even_offset: true,
                 relative_offset: true,
-            },
+                            outset: false,
+                boundary: true,
+                edge_rail: false,
+                interpolate: true,
+},
             1,
         )
         .unwrap();
@@ -849,7 +1025,11 @@ mod tests {
                 individual: false,
                 even_offset: true,
                 relative_offset: false,
-            },
+                            outset: false,
+                boundary: true,
+                edge_rail: false,
+                interpolate: true,
+},
             1,
         )
         .unwrap();
@@ -880,7 +1060,11 @@ mod tests {
                 individual: false,
                 even_offset: true,
                 relative_offset: false,
-            },
+                            outset: false,
+                boundary: true,
+                edge_rail: false,
+                interpolate: true,
+},
             1,
         )
         .is_err());
@@ -973,7 +1157,11 @@ mod tests {
                 individual: false,
                 even_offset: true,
                 relative_offset: false,
-            },
+                            outset: false,
+                boundary: true,
+                edge_rail: false,
+                interpolate: true,
+},
             1,
         )
         .unwrap();

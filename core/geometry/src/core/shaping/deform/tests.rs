@@ -299,7 +299,9 @@ fn snake_hook_thumb_pose_and_slide_relax_change_geometry() {
         .any(|f| f.colors.iter().any(|c| c[3] > 0.5));
     assert!(any_masked, "mask brush must paint alpha near the top");
 
-    // FaceSets colors the whole connected component one color.
+    // FaceSets paints faces within the brush radius with a fresh
+    // persistent id and one deterministic color (audit D5; was
+    // whole-component recolor with no stored id).
     let faced = deform_sculpt(
         &base,
         SculptMode::FaceSets,
@@ -311,12 +313,19 @@ fn snake_hook_thumb_pose_and_slide_relax_change_geometry() {
         14,
     )
     .unwrap();
-    assert!(faced.faces.iter().all(|f| !f.colors.is_empty()));
-    let first_color = faced.faces[0].colors[0];
+    assert!(faced.faces.iter().any(|f| f.face_set == 1), "radius faces painted");
+    assert!(faced.faces.iter().any(|f| f.face_set == 0), "far faces untouched");
+    let first_color = faced
+        .faces
+        .iter()
+        .find(|f| f.face_set == 1)
+        .expect("painted face")
+        .colors[0];
     assert!(faced
         .faces
         .iter()
-        .all(|f| f.colors.iter().all(|c| *c == first_color)));
+        .filter(|f| f.face_set == 1)
+        .all(|f| !f.colors.is_empty() && f.colors.iter().all(|c| *c == first_color)));
 }
 
 #[test]

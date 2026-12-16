@@ -536,7 +536,6 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
             size_y: 1.0,
             verts_x: 5,
             verts_y: 5,
-            thickness: 0.04,
         },
     );
     nodes.insert(

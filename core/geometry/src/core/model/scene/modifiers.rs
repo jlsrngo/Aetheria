@@ -42,7 +42,7 @@ impl Scene {
         let a = Arc::clone(self.get_part(target)?);
         let b = Arc::clone(self.get_part(other)?);
         let op = self.next_op();
-        let res = crate::boolean::boolean_op_with_solver(&a, &b, op_kind, Some(other), op, solver)
+        let res = crate::boolean::boolean_op_with_solver(&a, &b, op_kind, Some(other), op, solver, false, false)
             .map_err(SceneError::OpFailed)?;
         let inv = self.set_part(target, res)?;
         if !keep_other && target != other {

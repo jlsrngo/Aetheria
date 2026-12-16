@@ -6,6 +6,8 @@ use smallvec::smallvec;
 
 use std::collections::BTreeSet;
 
+use super::types::HookFalloff;
+
 use super::helpers::{
     axis_unit, cotangent_weight, laplacian_positions, local_vertex_normals, rotate_about_axis,
     solve_dense_system,
@@ -26,16 +28,56 @@ pub(crate) fn apply_screw(
     if !angle_deg.is_finite() || !screw_offset.is_finite() {
         return Err("[CHECK] screw angle/offset must be finite".into());
     }
+    // Audit A5: steps were silently clamped to 1..256; validate instead.
+    if steps == 0 {
+        return Err("[CHECK] screw steps must be at least 1".into());
+    }
+    if steps > 256 {
+        return Err(format!("[CHECK] screw steps {steps} exceeds maximum 256"));
+    }
     let axis = axis_unit(axis)?;
-    let steps = steps.clamp(1, 256);
     let total_angle = angle_deg.to_radians();
     let total_advance = screw_offset * (angle_deg / 360.0);
+    let full_turn = {
+        let m = angle_deg.rem_euclid(360.0);
+        m < 1e-9 || m > 360.0 - 1e-9
+    };
+    // Exact seam splice for full-turn merges (no tolerance repair):
+    // the final ring reuses the first ring's vertices directly.
+    let seam_splice = merge_vertices && full_turn && screw_offset == 0.0;
+    // Unique undirected edges with first-incident face corner data
+    // (audit A5: walls were emitted per face-edge, duplicating shared
+    // edges as coincident wall pairs).
+    let mut edge_list: Vec<((usize, usize), usize, usize, usize)> = Vec::new();
+    let mut seen: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let m = face.verts.len();
+        if m < 2 {
+            continue;
+        }
+        let edge_count = if m == 2 { 1 } else { m };
+        for i in 0..edge_count {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a == b {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            if seen.insert(key) {
+                edge_list.push(((a, b), fi, i, (i + 1) % m));
+            }
+        }
+    }
+    let n = mesh.verts.len();
+    let ring_count = if seam_splice { steps } else { steps + 1 };
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
+    out.surfaces = mesh.surfaces.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
     out.pivot = mesh.pivot;
-    // Audit AC-N3: carry aligned named UV layers onto screw walls.
+    // Audit AC-N3/A5: carry aligned named UV layers onto screw walls
+    // with an entry per emitted wall (empty when the source is misaligned).
     out.uv_layers = mesh
         .uv_layers
         .iter()
@@ -43,61 +85,80 @@ pub(crate) fn apply_screw(
         .map(|(name, _)| (name.clone(), Vec::new()))
         .collect();
     out.active_uv_layer = mesh.active_uv_layer.clone();
-    for s in 0..=steps {
+    let vn_aligned = mesh.vertex_normals.len() == n;
+    let skin_aligned = mesh.skin_vertices.len() == n;
+    for s in 0..ring_count {
         let frac = s as f64 / steps as f64;
         let angle = total_angle * frac;
         let shift = axis * (total_advance * frac);
-        for v in &mesh.verts {
+        for (vi, v) in mesh.verts.iter().enumerate() {
             out.verts.push(rotate_about_axis(*v, axis, angle) + shift);
+            if vn_aligned {
+                out.vertex_normals
+                    .push(rotate_about_axis(mesh.vertex_normals[vi], axis, angle));
+            }
+            if skin_aligned {
+                out.skin_vertices.push(mesh.skin_vertices[vi].clone());
+            }
         }
     }
-    let n = mesh.verts.len();
-    let at = |step: usize, vi: usize| step * n + vi;
+    let at = |step: usize, vi: usize| -> usize {
+        if seam_splice && step == steps {
+            vi
+        } else {
+            step * n + vi
+        }
+    };
     for step in 0..steps {
-        for (fi, face) in mesh.faces.iter().enumerate() {
+        let angle0 = total_angle * step as f64 / steps as f64;
+        let angle1 = total_angle * (step + 1) as f64 / steps as f64;
+        for &((a, b), fi, pa, pb) in &edge_list {
+            let face = &mesh.faces[fi];
             let m = face.verts.len();
-            if m < 2 {
-                continue;
+            let mut wall = face.clone();
+            wall.verts = smallvec![at(step, a), at(step + 1, a), at(step + 1, b), at(step, b)];
+            wall.op_id = op_id;
+            if face.uvs.len() == m {
+                wall.uvs = vec![face.uvs[pa], face.uvs[pa], face.uvs[pb], face.uvs[pb]];
+            } else {
+                wall.uvs.clear();
             }
-            let edge_count = if m == 2 { 1 } else { m };
-            for i in 0..edge_count {
-                let a = face.verts[i];
-                let b = face.verts[(i + 1) % m];
-                let mut wall = face.clone();
-                wall.verts = smallvec![at(step, a), at(step + 1, a), at(step + 1, b), at(step, b)];
-                wall.op_id = op_id;
-                // Audit AC-N3: wall corner attributes come from the source
-                // edge endpoints (constant along the screw travel), not
-                // the whole source-face attribute arrays.
-                if face.uvs.len() == m {
-                    wall.uvs = vec![face.uvs[i], face.uvs[i], face.uvs[(i + 1) % m], face.uvs[(i + 1) % m]];
-                } else {
-                    wall.uvs.clear();
-                }
-                if face.colors.len() == m {
-                    wall.colors = vec![
-                        face.colors[i],
-                        face.colors[i],
-                        face.colors[(i + 1) % m],
-                        face.colors[(i + 1) % m],
-                    ];
-                } else {
-                    wall.colors.clear();
-                }
-                for (name, layer) in &mesh.uv_layers {
-                    if layer.len() == mesh.faces.len() && layer[fi].len() == m {
-                        let src = &layer[fi];
-                        let quad = vec![src[i], src[i], src[(i + 1) % m], src[(i + 1) % m]];
-                        if let Some(out_layer) = out.uv_layers.get_mut(name) {
-                            out_layer.push(quad);
-                        }
-                    }
-                }
-                out.faces.push(wall);
+            if face.colors.len() == m {
+                wall.colors = vec![
+                    face.colors[pa],
+                    face.colors[pa],
+                    face.colors[pb],
+                    face.colors[pb],
+                ];
+            } else {
+                wall.colors.clear();
             }
+            if face.corner_normals.len() == m {
+                let (na, nb) = (face.corner_normals[pa], face.corner_normals[pb]);
+                wall.corner_normals = vec![
+                    rotate_about_axis(na, axis, angle0),
+                    rotate_about_axis(na, axis, angle1),
+                    rotate_about_axis(nb, axis, angle1),
+                    rotate_about_axis(nb, axis, angle0),
+                ];
+            } else {
+                wall.corner_normals.clear();
+            }
+            for (name, layer) in &mesh.uv_layers {
+                let entry = if layer.len() == mesh.faces.len() && layer[fi].len() == m {
+                    let src = &layer[fi];
+                    vec![src[pa], src[pa], src[pb], src[pb]]
+                } else {
+                    Vec::new()
+                };
+                if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                    out_layer.push(entry);
+                }
+            }
+            out.faces.push(wall);
         }
     }
-    if merge_vertices {
+    if merge_vertices && !seam_splice {
         let (repaired, _rep) = repair_topology(&out, 1e-4, 0.02, true, op_id);
         Ok(repaired)
     } else {
@@ -754,6 +815,7 @@ pub(crate) fn apply_hook(
     center: [f64; 3],
     falloff_radius: f64,
     translation: [f64; 3],
+    falloff: HookFalloff,
 ) -> Result<PolyMesh, String> {
     if !(falloff_radius > 0.0 && falloff_radius.is_finite())
         || translation.iter().any(|v| !v.is_finite())
@@ -771,7 +833,18 @@ pub(crate) fn apply_hook(
         if d >= falloff_radius {
             continue;
         }
-        let w = 0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius).cos());
+        // Audit C26 (partial): falloff curves with f = 1 - d/radius.
+        // Smooth is Blender's default (3f^2 - 2f^3); Cosine preserves
+        // the legacy engine curve. Sphere/Root/Sharp/Custom deferred.
+        let f = (1.0 - d / falloff_radius).clamp(0.0, 1.0);
+        let w = match falloff {
+            HookFalloff::Smooth => f * f * (3.0 - 2.0 * f),
+            HookFalloff::Linear => f,
+            HookFalloff::Constant => 1.0,
+            HookFalloff::Cosine => {
+                0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius).cos())
+            }
+        };
         *v = *v + t * w;
     }
     Ok(out)

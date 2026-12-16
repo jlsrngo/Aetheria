@@ -35,19 +35,7 @@ pub fn eval_bezier_3d(ctrl: &[Vec3], segs: usize) -> Result<Vec<Vec3>, String> {
     Ok(out)
 }
 
-/// Evaluate a clamped uniform B-Spline / NURBS curve (Cox-de Boor) of `degree` (1..=5).
-pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs: usize) -> Result<Vec<Vec3>, String> {
-    let n = ctrl.len();
-    if n < 2 {
-        return Err("nurbs requires at least 2 control points".into());
-    }
-    if n > 128 {
-        return Err("nurbs exceeds 128 control points".into());
-    }
-    let p = degree.clamp(1, (n - 1).min(5));
-    let segs = segs.clamp(4, 128);
-
-    // Clamped uniform knot vector of length n + p + 1
+fn nurbs_clamped_knots(n: usize, p: usize) -> Vec<f64> {
     let m = n + p;
     let mut knots = vec![0.0f64; m + 1];
     let internal = m - 2 * p;
@@ -60,10 +48,19 @@ pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs
             *knot = ((i - p) as f64) / (internal.max(1) as f64);
         }
     }
+    knots
+}
 
-    let mut out = Vec::with_capacity(segs + 1);
-    for s in 0..=segs {
-        let u = if s == segs { 1.0 - 1e-12 } else { (s as f64) / (segs as f64) };
+fn eval_nurbs_core(ctrl: &[Vec3], weights: &[f64], p: usize, total_segments: usize) -> Vec<Vec3> {
+    let n = ctrl.len();
+    let knots = nurbs_clamped_knots(n, p);
+    let mut out = Vec::with_capacity(total_segments + 1);
+    for s in 0..=total_segments {
+        let u = if s == total_segments {
+            1.0 - 1e-12
+        } else {
+            (s as f64) / (total_segments as f64)
+        };
         // Cox-de Boor basis evaluation
         let mut basis = vec![0.0f64; n];
         for i in 0..n {
@@ -89,8 +86,7 @@ pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs
         let mut num = Vec3::ZERO;
         let mut den = 0.0f64;
         for i in 0..n {
-            let w = weights.and_then(|ws| ws.get(i).copied()).unwrap_or(1.0).max(1e-6);
-            let bw = basis[i] * w;
+            let bw = basis[i] * weights[i];
             num += ctrl[i] * bw;
             den += bw;
         }
@@ -99,7 +95,76 @@ pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs
     if let Some(last) = out.last_mut() {
         *last = ctrl[n - 1];
     }
-    Ok(out)
+    out
+}
+
+/// Evaluate a clamped uniform B-Spline / NURBS curve (Cox-de Boor) of `degree` (1..=5).
+/// Legacy entry: degree and total segments are clamped (see
+/// eval_nurbs_3d_ex for validated per-span semantics).
+pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs: usize) -> Result<Vec<Vec3>, String> {
+    let n = ctrl.len();
+    if n < 2 {
+        return Err("nurbs requires at least 2 control points".into());
+    }
+    if n > 128 {
+        return Err("nurbs exceeds 128 control points".into());
+    }
+    let p = degree.clamp(1, (n - 1).min(5));
+    let segs = segs.clamp(4, 128);
+    let resolved: Vec<f64> = (0..n)
+        .map(|i| weights.and_then(|ws| ws.get(i).copied()).unwrap_or(1.0).max(1e-6))
+        .collect();
+    Ok(eval_nurbs_core(ctrl, &resolved, p, segs))
+}
+
+/// Per-span-resolution NURBS evaluation with validated degree and
+/// weights (audit C12 residual): `resolution_per_span` samples per
+/// knot span (Blender curve resolution semantics), degree is taken
+/// verbatim (1..n-1, no silent cap at 5), and weights must be
+/// finite and positive with length matching the control points.
+pub fn eval_nurbs_3d_ex(
+    ctrl: &[Vec3],
+    weights: Option<&[f64]>,
+    degree: usize,
+    resolution_per_span: usize,
+) -> Result<Vec<Vec3>, String> {
+    let n = ctrl.len();
+    if n < 2 {
+        return Err("[CHECK] nurbs requires at least 2 control points".into());
+    }
+    if n > 128 {
+        return Err("[CHECK] nurbs exceeds 128 control points".into());
+    }
+    if degree == 0 {
+        return Err("[CHECK] nurbs degree must be at least 1".into());
+    }
+    if degree >= n {
+        return Err(format!(
+            "[CHECK] nurbs degree {degree} must be less than control point count {n}"
+        ));
+    }
+    if resolution_per_span == 0 || resolution_per_span > 256 {
+        return Err(format!(
+            "[CHECK] nurbs resolution_per_span {resolution_per_span} must be within 1..=256"
+        ));
+    }
+    let resolved: Vec<f64> = match weights {
+        None => vec![1.0; n],
+        Some(ws) => {
+            if ws.len() != n {
+                return Err(format!(
+                    "[CHECK] nurbs weights length {} does not match control point count {n}",
+                    ws.len()
+                ));
+            }
+            if ws.iter().any(|w| !w.is_finite() || *w <= 0.0) {
+                return Err("[CHECK] nurbs weights must be finite and > 0".into());
+            }
+            ws.to_vec()
+        }
+    };
+    let spans = n - degree;
+    Ok(eval_nurbs_core(ctrl, &resolved, degree, spans * resolution_per_span))
 }
 
 /// Clamped-uniform B-spline basis weights at `u` for `n` control points
@@ -789,6 +854,55 @@ mod curve_tube_tests {
             .filter(|v| (v.x - center_x).abs() < 1e-9)
             .map(|v| (v.y * v.y + v.z * v.z).sqrt())
             .fold(0.0f64, f64::max)
+    }
+
+    #[test]
+    fn nurbs_ex_per_span_resolution_and_degree_validation() {
+        // Audit C12 residual: legacy eval clamps degree to <=5 and
+        // treats resolution as a total segment count. The _ex entry
+        // uses Blender-style per-span resolution, validated degree
+        // (no silent cap) and strict weights.
+        let ctrl = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 2.0, 0.0),
+            Vec3::new(3.0, 2.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(5.0, 1.0, 0.0),
+        ];
+        // degree 3, n=5 -> 2 spans; resolution 3/span -> 7 points.
+        let out = eval_nurbs_3d_ex(&ctrl, None, 3, 3).unwrap();
+        assert_eq!(out.len(), 7);
+        assert!((out[0] - ctrl[0]).len() < 1e-12 && (out[6] - ctrl[4]).len() < 1e-12);
+        // degree 6 with n=8 exceeds the legacy cap 5 but is valid here.
+        let ctrl8: Vec<Vec3> = (0..8)
+            .map(|i| Vec3::new(i as f64, ((i * i) % 3) as f64, 0.0))
+            .collect();
+        let hi = eval_nurbs_3d_ex(&ctrl8, None, 6, 2).unwrap();
+        assert_eq!(hi.len(), 5, "spans=2, resolution=2 -> 5 points");
+        assert!(eval_nurbs_3d_ex(&ctrl, None, 0, 4).is_err(), "degree 0");
+        assert!(eval_nurbs_3d_ex(&ctrl, None, 5, 4).is_err(), "degree >= n");
+        assert!(eval_nurbs_3d_ex(&ctrl, None, 3, 0).is_err(), "resolution 0");
+        assert!(eval_nurbs_3d_ex(&ctrl, None, 3, 257).is_err(), "resolution > 256");
+        assert!(eval_nurbs_3d_ex(&ctrl, Some(&[1.0, 1.0]), 3, 4).is_err(), "weights len");
+        assert!(eval_nurbs_3d_ex(&ctrl, Some(&[1.0, 0.0, 1.0, 1.0, 1.0]), 3, 4).is_err(), "zero weight");
+        assert!(eval_nurbs_3d_ex(&ctrl, Some(&[1.0, f64::NAN, 1.0, 1.0, 1.0]), 3, 4).is_err(), "NaN weight");
+        assert!(eval_nurbs_3d_ex(&ctrl, Some(&[1.0, -1.0, 1.0, 1.0, 1.0]), 3, 4).is_err(), "negative weight");
+    }
+
+    #[test]
+    fn nurbs_ex_cubic_matches_bezier_midpoint() {
+        // n=4, degree 3 clamped is exactly cubic Bezier; the u=0.5
+        // sample must equal the Bernstein combination (1,3,3,1)/8.
+        let ctrl = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 3.0, 0.0),
+            Vec3::new(3.0, 3.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+        ];
+        let out = eval_nurbs_3d_ex(&ctrl, None, 3, 2).unwrap();
+        assert_eq!(out.len(), 3);
+        let expect = (ctrl[0] + ctrl[1] * 3.0 + ctrl[2] * 3.0 + ctrl[3]) * 0.125;
+        assert!((out[1] - expect).len() < 1e-9, "bezier midpoint {expect:?} vs {:?}", out[1]);
     }
 
     #[test]

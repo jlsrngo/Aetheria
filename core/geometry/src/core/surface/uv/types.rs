@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 
 /// Explicit unwrap controls (kernel K-MAT1, Blender `UnwrapOptions`):
 /// manual edge seams (never crossed during chart segmentation), vertex pins
-/// (2 anchors drive the LSCM/ABF++ solve; all pins are held fixed through ARAP
-/// relaxation and minimize-stretch), internal hole filling (`fill_holes`),
+/// (LSCM holds every pin at its planar-projection UV through the solve and
+/// ARAP/minimize polish; ABF++ still anchors on the farthest pin pair —
+/// audit E8 residu), internal hole filling (`fill_holes`),
 /// Level-1 Catmull-Clark proxy unwrapping (`use_subsurf_data`), non-square
 /// image aspect correction, and minimize-stretch polish iterations.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +82,20 @@ pub struct UvStats {
     pub max_stretch: f64,
     pub inverted_tris: usize,
     pub texel_cv: f64,
+    /// Edges with more than two incident faces (audit E22). Chart
+    /// segmentation treats them as seams; surfacing the count keeps
+    /// that silent data loss visible. Boundary edges (one incident
+    /// face) are not counted.
+    pub non_manifold_edges: usize,
+}
+
+/// Count edges with more than two incident faces (audit E22).
+pub(crate) fn count_non_manifold_edges(mesh: &PolyMesh) -> usize {
+    mesh.build_adjacency()
+        .edge_faces
+        .values()
+        .filter(|inc| inc.len() > 2)
+        .count()
 }
 
 /// Reject meshes the solvers cannot meaningfully flatten (audit E10:

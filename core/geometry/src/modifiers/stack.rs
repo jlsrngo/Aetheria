@@ -1,15 +1,16 @@
 //! Modifier stack evaluation dispatch.
-use crate::core::boolean::{boolean_op, BoolOp};
+use crate::core::boolean::{boolean_op_with_solver, BoolOp, BoolSolver};
 use crate::core::deform::{
-    deform_curve, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
+    deform_curve_ex, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{
-    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, dissolve_limited,
+    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, mark_bevel_boundary_sharp, dissolve_limited,
     mirror_mesh, subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, unsubdivide_faces,
-    BevelOptions, DissolveLimitedOptions,
+    BevelAmountType, BevelOptions, DissolveLimitedOptions,
 };
 use crate::core::repair::repair_topology;
+use crate::core::model::attributes::{AttributeDomain, AttributeStorage};
 use crate::core::selector::{EdgeSelector, FaceSelector};
 use crate::core::PolyMesh;
 use serde::{Deserialize, Serialize};
@@ -291,11 +292,47 @@ impl ModifierStack {
                     miter_inner,
                     clamp_overlap,
                     vertex_only,
+                    amount_type,
+                    harden_normals,
+                    loop_slide,
+                    material,
+                    mark_sharp,
                 } => {
-                    let segs = (*segments).clamp(1, 8);
+                    let amount_type = match amount_type.trim().to_ascii_lowercase().as_str() {
+                        "offset" => BevelAmountType::Offset,
+                        "width" => BevelAmountType::Width,
+                        "depth" => BevelAmountType::Depth,
+                        "percent" => BevelAmountType::Percent,
+                        "absolute" => BevelAmountType::Absolute,
+                        other => {
+                            return Err(format!(
+                                "[CHECK] bevel modifier: unknown amount_type '{other}' (expected offset/width/depth/percent/absolute)"
+                            ))
+                        }
+                    };
+                    // Audit A12: segments were silently clamped 1..=8 here,
+                    // masking the kernel clamp reporting. The stack has
+                    // no warning channel (evaluate returns a bare mesh),
+                    // so out-of-range segments error explicitly instead
+                    // of dropping the kernel clamp warning tuple tail.
+                    // Direct kernel callers keep the clamp+warning APIs.
+                    if *segments == 0 {
+                        return Err("[CHECK] bevel modifier: segments must be at least 1".into());
+                    }
+                    if *segments > 8 {
+                        return Err(format!(
+                            "[CHECK] bevel modifier: segments {} exceeds kernel maximum 8 (supported range 1..=8)",
+                            *segments
+                        ));
+                    }
+                    let segs = *segments;
                     if *vertex_only {
                         let all_verts: Vec<usize> = (0..cur.verts.len()).collect();
-                        bevel_vertices(&cur, &all_verts, *width, segs, *super_r, op_id)?
+                        let mut out = bevel_vertices(&cur, &all_verts, *width, segs, *super_r, op_id)?;
+                        if *mark_sharp {
+                            mark_bevel_boundary_sharp(&mut out, &cur);
+                        }
+                        out
                     } else {
                         let sel = match selector.trim().to_ascii_lowercase().as_str() {
                             "top_rim" => EdgeSelector::TopRim,
@@ -315,9 +352,11 @@ impl ModifierStack {
                                 miter_outer: *miter_outer,
                                 miter_inner: *miter_inner,
                                 clamp_overlap: *clamp_overlap,
-                                amount_type: Default::default(),
-                                harden_normals: false,
-                                loop_slide: false,
+                                amount_type,
+                                harden_normals: *harden_normals,
+                                loop_slide: *loop_slide,
+                                material: *material,
+                                mark_sharp: *mark_sharp,
                             },
                             op_id,
                         )?
@@ -344,6 +383,7 @@ impl ModifierStack {
                         SimpleDeformKind::Bend => ("bend", *amount, 0.0),
                         SimpleDeformKind::Twist => ("twist", *amount, 0.0),
                         SimpleDeformKind::Taper => ("taper", 0.0, *amount),
+                        SimpleDeformKind::Stretch => ("stretch", 0.0, *amount),
                     };
                     deform_simple(&cur, mode_str, *axis, angle_deg, factor, 6, op_id)?
                 }
@@ -379,15 +419,115 @@ impl ModifierStack {
                         array_linear(&cur, *count, eff_step, *union_all, op_id)?
                     }
                 }
-                ModifierKind::Lattice { corners } => {
-                    let pts: [Vec3; 8] = std::array::from_fn(|i| {
-                        Vec3::new(corners[i][0], corners[i][1], corners[i][2])
-                    });
-                    deform_lattice(&cur, &pts, op_id)?
+                ModifierKind::Lattice {
+                    corners,
+                    resolution,
+                    points,
+                    interpolation,
+                    strength,
+                } => {
+                    // Audit C23: [1,1,1] + no explicit points keeps the
+                    // legacy 8-corner mesh-bbox trilinear path exactly;
+                    // higher resolutions deform through LatticeObject
+                    // (volume = componentwise bbox of corners).
+                    if !strength.is_finite() || *strength < 0.0 || *strength > 1.0 {
+                        return Err(format!(
+                            "[CHECK] lattice modifier: strength {strength} must be finite and within 0..=1"
+                        ));
+                    }
+                    let blend = |orig: &PolyMesh, deformed: PolyMesh| -> PolyMesh {
+                        if *strength >= 1.0 {
+                            deformed
+                        } else {
+                            let mut out = deformed;
+                            for (v, o) in out.verts.iter_mut().zip(orig.verts.iter()) {
+                                *v = *o + (*v - *o) * *strength;
+                            }
+                            out
+                        }
+                    };
+                    if *resolution == [1, 1, 1] && points.is_empty() {
+                        let pts: [Vec3; 8] = std::array::from_fn(|i| {
+                            Vec3::new(corners[i][0], corners[i][1], corners[i][2])
+                        });
+                        let deformed = deform_lattice(&cur, &pts, op_id)?;
+                        blend(&cur, deformed)
+                    } else {
+                        let (gu, gv, gw) = (
+                            resolution[0] + 1,
+                            resolution[1] + 1,
+                            resolution[2] + 1,
+                        );
+                        let expect = gu * gv * gw;
+                        if points.len() != expect {
+                            return Err(format!(
+                                "[CHECK] lattice modifier: resolution {resolution:?} requires {expect} control points, got {}",
+                                points.len()
+                            ));
+                        }
+                        if points
+                            .iter()
+                            .any(|p| !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite())
+                        {
+                            return Err(
+                                "[CHECK] lattice modifier: control points must be finite".into(),
+                            );
+                        }
+                        if corners
+                            .iter()
+                            .any(|c| !c[0].is_finite() || !c[1].is_finite() || !c[2].is_finite())
+                        {
+                            return Err("[CHECK] lattice modifier: corners must be finite".into());
+                        }
+                        let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                        let mut hi =
+                            Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                        for c in corners.iter() {
+                            lo.x = lo.x.min(c[0]);
+                            lo.y = lo.y.min(c[1]);
+                            lo.z = lo.z.min(c[2]);
+                            hi.x = hi.x.max(c[0]);
+                            hi.y = hi.y.max(c[1]);
+                            hi.z = hi.z.max(c[2]);
+                        }
+                        let mut lattice = crate::core::lattice::LatticeObject::new(
+                            "stack-lattice",
+                            *resolution,
+                            lo,
+                            hi,
+                        )?;
+                        lattice.points =
+                            points.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect();
+                        lattice.interpolation = *interpolation;
+                        let mut out = cur.clone();
+                        out.vertex_normals.clear();
+                        lattice.deform_mesh(&mut out);
+                        blend(&cur, out)
+                    }
                 }
-                ModifierKind::Curve { path, axis } => {
+                ModifierKind::Curve {
+                    path,
+                    axis,
+                    axis_negative,
+                    radii,
+                    tilts_deg,
+                    stretch,
+                } => {
                     let pts: Vec<Vec3> = path.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect();
-                    deform_curve(&cur, &pts, *axis, op_id)?
+                    deform_curve_ex(
+                        &cur,
+                        &pts,
+                        *axis,
+                        *axis_negative,
+                        if radii.is_empty() { None } else { Some(radii.as_slice()) },
+                        if tilts_deg.is_empty() {
+                            None
+                        } else {
+                            Some(tilts_deg.as_slice())
+                        },
+                        *stretch,
+                        op_id,
+                    )?
                 }
                 ModifierKind::Symmetrize {
                     axis,
@@ -464,17 +604,51 @@ impl ModifierStack {
                     center,
                     falloff_radius,
                     translation,
-                } => apply_hook(&cur, *center, *falloff_radius, *translation)?,
+                    falloff,
+                } => apply_hook(&cur, *center, *falloff_radius, *translation, *falloff)?,
                 ModifierKind::Displace {
                     strength,
                     mid_level,
                     direction,
                 } => apply_displace(&cur, *strength, *mid_level, direction)?,
                 ModifierKind::EdgeSplit { split_angle_deg } => {
-                    apply_edge_split(&cur, *split_angle_deg)
+                    apply_edge_split(&cur, *split_angle_deg, op_id)
                 }
-                ModifierKind::Boolean { other, op, use_self } => {
+                ModifierKind::Boolean {
+                    other,
+                    op,
+                    use_self,
+                    solver,
+                    collection,
+                    material_mode,
+                    hole_tolerant,
+                } => {
+                    let solver_kind = match solver.trim().to_ascii_lowercase().as_str() {
+                        "auto" => BoolSolver::Auto,
+                        "exact" => BoolSolver::Exact,
+                        "float" => BoolSolver::Float,
+                        other_solver => {
+                            return Err(format!(
+                                "[CHECK] boolean modifier: unknown solver '{other_solver}' (expected auto/exact/float)"
+                            ))
+                        }
+                    };
+                    let index_materials = match material_mode.trim().to_ascii_lowercase().as_str() {
+                        "transfer" => false,
+                        "index" => true,
+                        other_mode => {
+                            return Err(format!(
+                                "[CHECK] boolean modifier: unknown material_mode '{other_mode}' (expected transfer/index)"
+                            ))
+                        }
+                    };
                     if *use_self {
+                        if solver_kind != BoolSolver::Auto {
+                            return Err(
+                                "[CHECK] boolean modifier: self-union does not support an explicit solver (kernel self-union is exact-only)"
+                                    .into(),
+                            );
+                        }
                         // Re-audit residual of B9: the self branch must not
                         // silently ignore an unknown/non-union op string.
                         match op.trim().to_ascii_lowercase().as_str() {
@@ -503,7 +677,27 @@ impl ModifierStack {
                             ))
                         }
                     };
-                    boolean_op(&cur, other, kind, Some("boolean"), op_id)?
+                    // Collection operand (Blender operand_type=Collection):
+                    // disjoint-union the collection meshes into one operand.
+                    let operand: PolyMesh = if collection.is_empty() {
+                        (**other).clone()
+                    } else {
+                        let mut merged = (*collection[0]).clone();
+                        for extra in &collection[1..] {
+                            merged.append_mesh(extra);
+                        }
+                        merged
+                    };
+                    boolean_op_with_solver(
+                        &cur,
+                        &operand,
+                        kind,
+                        Some("boolean"),
+                        op_id,
+                        solver_kind,
+                        index_materials,
+                        *hole_tolerant,
+                    )?
                     }
                 }
                 ModifierKind::Shrinkwrap {
@@ -534,7 +728,7 @@ impl ModifierStack {
                     apply_wireframe(&cur, *thickness, *offset, op_id)?
                 }
                 ModifierKind::Decimate { ratio, mode } => match mode {
-                    DecimateMode::Collapse => apply_decimate(&cur, *ratio, op_id),
+                    DecimateMode::Collapse => apply_decimate(&cur, *ratio, op_id)?,
                     DecimateMode::Dissolve => dissolve_limited(
                         &cur,
                         &EdgeSelector::All,
@@ -548,11 +742,45 @@ impl ModifierStack {
                 ModifierKind::Remesh { voxel_size } => {
                     crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
                 }
-                ModifierKind::WeightedNormal { weight, mode, thresh } => {
+                ModifierKind::WeightedNormal {
+                    weight,
+                    mode,
+                    thresh,
+                    keep_sharp,
+                    vgroup,
+                    invert_vertex_group,
+                } => {
                     // Audit E17: bake Blender-style weighted corner normals
                     // into the evaluated custom-normals channel.
-                    corner_custom_normals =
-                        Some(cur.compute_weighted_corner_normals(*mode, *weight, *thresh));
+                    // Vertex-group weights resolve from the evaluated
+                    // point-Float attribute named by vgroup (Blender
+                    // vgroup); an unresolvable name gates nothing.
+                    let vertex_weights: Option<Vec<f64>> = vgroup.as_ref().and_then(|name| {
+                        let attr = attributes.get(name)?;
+                        if attr.domain != AttributeDomain::Point {
+                            return None;
+                        }
+                        match &attr.storage {
+                            AttributeStorage::Float(v) if v.len() == cur.verts.len() => {
+                                Some(v.clone())
+                            }
+                            AttributeStorage::Single(inner) => match &**inner {
+                                AttributeStorage::Float(v) if v.len() == 1 => {
+                                    Some(vec![v[0]; cur.verts.len()])
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    });
+                    corner_custom_normals = Some(cur.compute_weighted_corner_normals_ex(
+                        *mode,
+                        *weight,
+                        *thresh,
+                        *keep_sharp,
+                        vertex_weights.as_deref(),
+                        *invert_vertex_group,
+                    ));
                     let mut out = cur.clone();
                     if *weight > 0.0 {
                         out.weighted_normals = true;

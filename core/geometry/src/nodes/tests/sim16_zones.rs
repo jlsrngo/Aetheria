@@ -139,7 +139,7 @@ fn kmot_sim16_xpbd_coloring_pins_and_bend() {
     let mut nodes = BTreeMap::new();
     nodes.insert(
         "sheet".into(),
-        GeoNodeKind::Grid { size_x: 1.0, size_y: 1.0, verts_x: 4, verts_y: 4, thickness: 0.0 },
+        GeoNodeKind::Grid { size_x: 1.0, size_y: 1.0, verts_x: 4, verts_y: 4 },
     );
     let xpbd = |coloring: bool, bend: f64, pinned: Vec<usize>| GeoNodeKind::XpbdSolver {
         mesh: "sheet".into(),
@@ -211,7 +211,7 @@ fn kmot_sim16_xpbd_coloring_pins_and_bend() {
     let mut nodes_col = BTreeMap::new();
     nodes_col.insert(
         "sheet".into(),
-        GeoNodeKind::Grid { size_x: 1.5, size_y: 1.5, verts_x: 6, verts_y: 6, thickness: 0.0 },
+        GeoNodeKind::Grid { size_x: 1.5, size_y: 1.5, verts_x: 6, verts_y: 6 },
     );
     nodes_col.insert(
         "cloth".into(),

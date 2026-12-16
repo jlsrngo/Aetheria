@@ -3,79 +3,208 @@
 use super::*;
 use crate::modifiers::helpers::{cotangent_weight, solve_dense_system};
 
-/// Merges vertices closer than `dist` (first occurrence wins), dropping
-/// degenerate faces (Blender BMesh `remove_doubles`).
+/// Merges vertices closer than `dist` (Blender BMesh `remove_doubles`).
+/// Vertices within `dist` form connected clusters; the survivor of a
+/// two-vert cluster is its lowest index, of larger clusters the member
+/// nearest the cluster centroid (Blender deduplicate_target_calc_fn).
+/// Faces whose remapped loop repeats a vertex split at the repeat
+/// (keeping valid sub-polygons) instead of being dropped whole
+/// (audit A23). Corner and per-vertex layers follow the merge.
 pub fn remove_doubles(mesh: &PolyMesh, dist: f64, op_id: u32) -> Result<PolyMesh, String> {
     if !(dist.is_finite() && dist >= 0.0) {
         return Err("[CHECK] remove_doubles dist must be finite and >= 0".into());
     }
-    // Spatial hash by cell size = dist (fallback: exact duplicates at dist 0).
+    // Connected clusters of the within-dist graph (spatial hash search).
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
     let cell = if dist > 0.0 { dist } else { 1e-12 };
+    let mut parent: Vec<usize> = (0..mesh.verts.len()).collect();
     let mut grid: BTreeMap<(i64, i64, i64), Vec<usize>> = BTreeMap::new();
-    let mut remap: Vec<usize> = vec![usize::MAX; mesh.verts.len()];
-    let mut kept: Vec<usize> = Vec::new();
     for (i, p) in mesh.verts.iter().enumerate() {
         let key = (
             (p.x / cell).floor() as i64,
             (p.y / cell).floor() as i64,
             (p.z / cell).floor() as i64,
         );
-        let mut found: Option<usize> = None;
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
                     if let Some(cands) = grid.get(&(key.0 + dx, key.1 + dy, key.2 + dz)) {
                         for &c in cands {
                             if (mesh.verts[c] - *p).len() <= dist {
-                                found = Some(c);
-                                break;
+                                let (ra, rb) = (find(&mut parent, i), find(&mut parent, c));
+                                if ra != rb {
+                                    parent[ra] = rb;
+                                }
                             }
                         }
                     }
-                    if found.is_some() {
-                        break;
-                    }
                 }
-                if found.is_some() {
-                    break;
-                }
-            }
-            if found.is_some() {
-                break;
             }
         }
-        match found {
-            Some(c) => remap[i] = c,
-            None => {
-                remap[i] = i;
-                kept.push(i);
-                grid.entry(key).or_default().push(i);
+        grid.entry(key).or_default().push(i);
+    }
+    let mut clusters: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..mesh.verts.len() {
+        let root = find(&mut parent, i);
+        clusters.entry(root).or_default().push(i);
+    }
+    let mut remap: Vec<usize> = vec![usize::MAX; mesh.verts.len()];
+    let mut targets: Vec<usize> = Vec::new();
+    for members in clusters.values() {
+        let target = if members.len() == 2 {
+            members[0]
+        } else {
+            let mut centroid = Vec3::ZERO;
+            for &vi in members {
+                centroid += mesh.verts[vi];
             }
+            centroid = centroid * (1.0 / members.len() as f64);
+            *members
+                .iter()
+                .min_by(|&&a, &&b| {
+                    let da = (mesh.verts[a] - centroid).len_sq();
+                    let db = (mesh.verts[b] - centroid).len_sq();
+                    da.total_cmp(&db).then(a.cmp(&b))
+                })
+                .unwrap()
+        };
+        targets.push(target);
+        for &vi in members {
+            remap[vi] = target;
         }
     }
+    targets.sort_unstable();
     let mut compact: BTreeMap<usize, usize> = BTreeMap::new();
     let mut verts: Vec<Vec3> = Vec::new();
-    for &old in &kept {
+    for &old in &targets {
         compact.insert(old, verts.len());
         verts.push(mesh.verts[old]);
     }
+    // Split a remapped loop at repeated vertices into simple sub-loops
+    // (entries are (compacted vert, original corner position)).
+    fn split_loop_entries(entries: Vec<(usize, usize)>) -> Vec<Vec<(usize, usize)>> {
+        let mut dup: Option<(usize, usize)> = None;
+        'outer: for i in 0..entries.len() {
+            for j in (i + 1)..entries.len() {
+                if entries[i].0 == entries[j].0 {
+                    dup = Some((i, j));
+                    break 'outer;
+                }
+            }
+        }
+        let Some((i, j)) = dup else {
+            return vec![entries];
+        };
+        let a: Vec<(usize, usize)> = entries[i..j].to_vec();
+        let mut b: Vec<(usize, usize)> = entries[j..].to_vec();
+        b.extend_from_slice(&entries[..i]);
+        let mut out = Vec::new();
+        out.extend(split_loop_entries(a));
+        out.extend(split_loop_entries(b));
+        out
+    }
     let mut out = mesh.clone();
     out.verts = verts;
-    let mut new_faces: Vec<Face> = Vec::new();
-    for face in &mesh.faces {
-        let mapped: Vec<usize> = face
-            .verts
-            .iter()
-            .map(|&vi| compact[&remap[vi]])
-            .collect();
-        if let Some(clean) = op_clean_loop(mapped) {
-            let uv_map = op_uv_map(face);
-            new_faces.push(op_make_face(face, clean, op_id, &uv_map));
+    out.faces.clear();
+    let mut new_uv_layers: BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
+        .uv_layers
+        .keys()
+        .map(|k| (k.clone(), Vec::new()))
+        .collect();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let arity = face.verts.len();
+        let mut entries: Vec<(usize, usize)> = Vec::with_capacity(arity);
+        for (pos, &vi) in face.verts.iter().enumerate() {
+            let nv = compact[&remap[vi]];
+            if entries.last().map(|e| e.0) != Some(nv) {
+                entries.push((nv, pos));
+            }
+        }
+        if entries.len() >= 2 && entries.first().map(|e| e.0) == entries.last().map(|e| e.0) {
+            entries.pop();
+        }
+        if entries.len() < 3 {
+            continue;
+        }
+        for sub in split_loop_entries(entries) {
+            if sub.len() < 3 {
+                continue;
+            }
+            let mut nf = face.clone();
+            nf.verts = sub.iter().map(|e| e.0).collect();
+            nf.op_id = op_id;
+            if face.uvs.len() == arity {
+                nf.uvs = sub.iter().map(|e| face.uvs[e.1]).collect();
+            } else {
+                nf.uvs.clear();
+            }
+            if face.colors.len() == arity {
+                nf.colors = sub.iter().map(|e| face.colors[e.1]).collect();
+            } else {
+                nf.colors.clear();
+            }
+            if face.corner_normals.len() == arity {
+                nf.corner_normals = sub.iter().map(|e| face.corner_normals[e.1]).collect();
+            } else {
+                nf.corner_normals.clear();
+            }
+            out.faces.push(nf);
+            for (name, orig_layers) in &mesh.uv_layers {
+                let entry = match orig_layers.get(fi) {
+                    Some(uvs) if uvs.len() == arity => {
+                        sub.iter().map(|e| uvs[e.1]).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                new_uv_layers
+                    .get_mut(name)
+                    .expect("uv layer seeded above")
+                    .push(entry);
+            }
         }
     }
-    out.faces = new_faces;
+    out.uv_layers = new_uv_layers;
+    // Per-vertex layers follow the survivor map; creases remap/drop.
+    if mesh.vertex_normals.len() == mesh.verts.len() {
+        out.vertex_normals = targets.iter().map(|&old| mesh.vertex_normals[old]).collect();
+    } else {
+        out.vertex_normals.clear();
+    }
+    if mesh.skin_vertices.len() == mesh.verts.len() {
+        out.skin_vertices = targets
+            .iter()
+            .map(|&old| mesh.skin_vertices[old].clone())
+            .collect();
+    } else {
+        out.skin_vertices.clear();
+    }
+    if !mesh.edge_creases.is_empty() {
+        let mut new_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for (&(a, b), &w) in &mesh.edge_creases {
+            if a >= remap.len() || b >= remap.len() {
+                continue;
+            }
+            let (na, nb) = (compact[&remap[a]], compact[&remap[b]]);
+            if na == nb {
+                continue;
+            }
+            let key = if na <= nb { (na, nb) } else { (nb, na) };
+            let e = new_creases.entry(key).or_insert(w);
+            if w > *e {
+                *e = w;
+            }
+        }
+        out.edge_creases = new_creases;
+    }
     Ok(out)
 }
+
 struct LaplacianLoop {
     prev: usize,
     curr: usize,
@@ -668,5 +797,55 @@ mod tests {
         let mesh = grid_3x3();
         assert!(smooth_laplacian_verts(&mesh, &[0], f64::NAN, 1, 1).is_err());
         assert!(smooth_laplacian_verts(&mesh, &[99], 0.5, 1, 1).is_err());
+    }
+
+    #[test]
+    fn remove_doubles_cluster_survivor_is_nearest_centroid() {
+        // Audit A23: clusters of 3+ keep the member nearest the cluster
+        // centroid (Blender deduplicate_target_calc_fn), not the first
+        // occurrence. Chain A(0)-B(0.9)-C(1.8) at dist=1.0 clusters all
+        // three; centroid x=0.9 is B itself.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.9, 0.0, 0.0),
+            Vec3::new(1.8, 0.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        let out = remove_doubles(&m, 1.0, 1).unwrap();
+        assert_eq!(out.verts.len(), 1, "chain clusters into one vert");
+        assert!(
+            (out.verts[0].x - 0.9).abs() < 1e-9,
+            "survivor must be the centroid-nearest member B, got {:?}",
+            out.verts[0]
+        );
+    }
+
+    #[test]
+    fn remove_doubles_splits_face_at_repeated_vert() {
+        // Audit A23: merging two verts of one pentagon makes the loop
+        // repeat the survivor; Blender splits the loop at the repeat
+        // (keeping the valid sub-polygon) instead of dropping the face.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.5, 0.0),
+            Vec3::new(1.05, 0.05, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        let f = m.add_face(smallvec::smallvec![0, 1, 2, 3, 4], 1, None);
+        m.faces[f].uvs = vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]];
+        let out = remove_doubles(&m, 0.1, 1).unwrap();
+        assert_eq!(out.faces.len(), 1, "valid sub-polygon survives as one face");
+        assert_eq!(out.faces[0].verts.len(), 3);
+        assert_eq!(out.faces[0].uvs.len(), 3);
+        // Surviving corners are original positions 3 (survivor), 4, 0.
+        assert_eq!(out.faces[0].uvs[0], [3.0, 0.0]);
+        assert_eq!(out.faces[0].uvs[1], [4.0, 0.0]);
+        assert_eq!(out.faces[0].uvs[2], [0.0, 0.0]);
     }
 }

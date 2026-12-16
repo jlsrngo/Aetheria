@@ -114,7 +114,6 @@ fn kmot_sim15_nested_node_group_and_scene_time() {
                     size_y: 2.0,
                     verts_x: 3,
                     verts_y: 3,
-                    thickness: 0.0,
                 },
             ),
             (

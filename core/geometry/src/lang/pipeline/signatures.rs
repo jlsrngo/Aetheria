@@ -314,7 +314,7 @@ pub(crate) fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]>
         "rand" => &["i", "seed"],
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &[
-            "points", "pts", "degree", "deg", "segs", "segments", "weights",
+            "points", "pts", "degree", "deg", "segs", "segments", "weights", "resolution",
         ],
         "clearance" => &["a", "b"],
         "section" => &["part", "p", "z"],
@@ -489,6 +489,7 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
             "miter_inner",
             "clamp_overlap",
             "vertex_only",
+            "mark_sharp",
         ],
         "shell" => &["t", "thickness", "wall", "open_top"],
         "extrude" => &["faces", "dist", "d", "individual"],
@@ -557,7 +558,8 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
         "subdivide_fractal" => &["faces", "iterations", "iters", "noise", "seed"],
         "sculpt" => &[
             "mode", "at", "center", "radius", "r", "strength", "factor", "dir", "subdivs",
-            "falloff", "cavity", "cavity_automask", "cavity_invert",
+            "falloff", "cavity", "cavity_automask", "cavity_invert", "pinch",
+            "crease_pinch_factor",
         ],
         "extract_face_set" => &["id", "ids", "set_id"],
         "laplacian_deform" => &["anchors", "offsets", "targets", "iterations", "repeat"],

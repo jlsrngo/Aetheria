@@ -565,28 +565,17 @@ pub(super) fn eval_fill_curve(
                 if pts.len() < 3 {
                     return Err("[CHECK] FillCurve needs at least 3 points".into());
                 }
-                let centroid = pts.iter().fold(Vec3::ZERO, |acc, p| acc + *p)
-                    * (1.0 / pts.len() as f64);
+                // Audit F37 residual: build the n-gon and ear-clip
+                // triangulate it (concave-safe) instead of fanning
+                // from the vertex centroid, which spilled outside
+                // concave curves and added a center vertex. Blender
+                // uses CDT (handles holes/intersections); simple
+                // concave polygons are exact here.
                 let mut mesh = PolyMesh::new();
                 mesh.verts = pts.clone();
-                mesh.verts.push(centroid);
-                let center_idx = mesh.verts.len() - 1;
-                for i in 0..pts.len() {
-                    let a = i;
-                    let b = (i + 1) % pts.len();
-                    mesh.faces.push(crate::core::mesh::Face {
-                        verts: smallvec![center_idx, a, b],
-                        lineage: crate::core::mesh::LineageId::default(),
-                        tags: Default::default(),
-                        op_id: 1,
-                        mat_id: 0,
-                        uvs: Vec::new(),
-                        colors: Vec::new(),
-                        corner_normals: Vec::new(),
-                        surface: None,
-                    });
-                }
-                GeoValue::Mesh(mesh)
+                let ring: smallvec::SmallVec<[usize; 4]> = (0..pts.len()).collect();
+                mesh.add_face(ring, 1, None);
+                GeoValue::Mesh(mesh.triangulated())
             })
 }
 

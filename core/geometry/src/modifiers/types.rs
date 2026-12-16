@@ -64,6 +64,7 @@ pub enum SimpleDeformKind {
     Bend,
     Twist,
     Taper,
+    Stretch,
 }
 
 /// Decimate algorithm selection (Blender Decimate `decimate_type`, GEO-06).
@@ -77,6 +78,20 @@ pub enum DecimateMode {
     Unsubdivide,
     /// Dissolve low-angle edges (angle-limited, ratio ignored).
     Dissolve,
+}
+
+/// Hook falloff curve (Blender Hook falloff types; audit C26 partial).
+/// `Smooth` is Blender's default. `Cosine` preserves this engine's
+/// legacy curve for existing scenes. Sphere/Root/Sharp/Custom
+/// curves are not yet represented.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookFalloff {
+    #[default]
+    Smooth,
+    Linear,
+    Constant,
+    Cosine,
 }
 
 /// Single non-destructive modifier descriptor evaluated procedurally against a base [`PolyMesh`].
@@ -144,6 +159,23 @@ pub enum ModifierKind {
         clamp_overlap: bool,
         #[serde(default)]
         vertex_only: bool,
+        /// Amount type string: offset (default), width, depth, percent,
+        /// or absolute (audit A10 residual; was hardcoded to offset).
+        #[serde(default = "default_bevel_amount_type")]
+        amount_type: String,
+        /// Harden bevel-face normals (audit A10 residual).
+        #[serde(default)]
+        harden_normals: bool,
+        /// Loop slide on the general path (audit A10 residual).
+        #[serde(default)]
+        loop_slide: bool,
+        /// Strip material slot: -1 (default) inherits incident face
+        /// materials; >= 0 assigns that slot to bevel strips.
+        #[serde(default = "default_bevel_material")]
+        material: i32,
+        /// Mark bevel strip boundary edges sharp (Blender `mark_sharp`).
+        #[serde(default)]
+        mark_sharp: bool,
     },
     Solidify {
         thickness: f64,
@@ -161,6 +193,8 @@ pub enum ModifierKind {
     },
     DeformSimple {
         kind: SimpleDeformKind,
+        /// Bend/Twist: total angle in degrees. Taper/Stretch:
+        /// dimensionless factor (audit C20).
         amount: f64,
         #[serde(default = "default_axis_char")]
         axis: char,
@@ -190,11 +224,39 @@ pub enum ModifierKind {
     },
     Lattice {
         corners: [[f64; 3]; 8],
+        /// Lattice segment counts per axis (grid points = segments+1).
+        /// `[1,1,1]` with no `points` keeps the legacy 8-corner
+        /// mesh-bbox trilinear path (audit C23).
+        #[serde(default = "default_lattice_resolution")]
+        resolution: [usize; 3],
+        /// Displaced control points in LatticeObject index order
+        /// (x fastest); required when resolution != [1,1,1]. The
+        /// lattice volume is the componentwise bbox of `corners`.
+        #[serde(default)]
+        points: Vec<[f64; 3]>,
+        #[serde(default)]
+        interpolation: crate::core::lattice::LatticeInterpolation,
+        /// Deformation strength in [0, 1] (Blender lattice strength).
+        #[serde(default = "default_one_f64")]
+        strength: f64,
     },
     Curve {
         path: Vec<[f64; 3]>,
         #[serde(default = "default_axis_char")]
         axis: char,
+        /// Flip the deform axis (Blender -X/-Y/-Z axis options; audit C24).
+        #[serde(default)]
+        axis_negative: bool,
+        /// Per-point curve radii (empty = unit radius everywhere).
+        #[serde(default)]
+        radii: Vec<f64>,
+        /// Per-point curve tilt angles in degrees (empty = no tilt).
+        #[serde(default)]
+        tilts_deg: Vec<f64>,
+        /// Stretch over the full curve length (Blender default on);
+        /// off maps by absolute axis distance from the path start.
+        #[serde(default = "default_enabled")]
+        stretch: bool,
     },
     Symmetrize {
         axis: MirrorAxis,
@@ -294,6 +356,8 @@ pub enum ModifierKind {
         center: [f64; 3],
         falloff_radius: f64,
         translation: [f64; 3],
+        #[serde(default)]
+        falloff: HookFalloff,
     },
     /// Procedural texture displacement (Blender Displace, trig texture v1).
     Displace {
@@ -314,10 +378,30 @@ pub enum ModifierKind {
         other: Box<PolyMesh>,
         #[serde(default = "default_bool_op")]
         op: String,
-        /// Self-union mode (Blender `use_self`): resolve the base mesh's
-        /// own overlapping shells; `other` is ignored.
+        /// Self-union mode (Blender use_self): resolve the base mesh's
+        /// own overlapping shells; other is ignored.
         #[serde(default)]
         use_self: bool,
+        /// Solver selection string: auto (default), exact, or float
+        /// (Blender solver; audit B9 residual). Non-auto is rejected
+        /// for self-union explicitly.
+        #[serde(default = "default_bool_solver")]
+        solver: String,
+        /// Collection operand (Blender operand_type=Collection): when
+        /// non-empty, the disjoint union of these meshes is the boolean
+        /// operand and other is ignored.
+        #[serde(default)]
+        collection: Vec<Box<PolyMesh>>,
+        /// Material transfer mode string: transfer (default) or index
+        /// (Blender material_mode; audit B9 residual).
+        #[serde(default = "default_bool_material_mode")]
+        material_mode: String,
+        /// Hole-tolerant exact solving (Blender use_hole_tolerant):
+        /// false (default) requires watertight operands for the exact
+        /// solver; true uses tolerant winding classification for open
+        /// inputs (audit B6 residual). Self-union auto-detects.
+        #[serde(default)]
+        hole_tolerant: bool,
     },
     /// Projects vertices onto a target mesh surface (Blender Shrinkwrap;
     /// kernel parity K14: method + snap-mode aware, see `ShrinkwrapMethod` /
@@ -371,6 +455,17 @@ pub enum ModifierKind {
         mode: WeightedNormalMode,
         #[serde(default = "default_weighted_normal_thresh")]
         thresh: f64,
+        /// Blender keep_sharp: accumulate per corner-normal space,
+        /// splitting at sharp edges (audit E17 residual).
+        #[serde(default)]
+        keep_sharp: bool,
+        /// Vertex-group attribute name (point Float) gating accumulation
+        /// (Blender vgroup); None = all verts contribute.
+        #[serde(default)]
+        vgroup: Option<String>,
+        /// Invert the vertex-group gate (Blender invert_vgroup).
+        #[serde(default)]
+        invert_vertex_group: bool,
     },
     /// Progressive face reveal (Blender Build, GEO-07): `factor` is build
     /// progress `0..=1`; faces appear in centroid-distance order from the
@@ -484,6 +579,12 @@ fn default_bevel_super_r() -> f64 {
 fn default_bevel_selector() -> String {
     "all".to_string()
 }
+fn default_bevel_amount_type() -> String {
+    "offset".to_string()
+}
+fn default_bevel_material() -> i32 {
+    -1
+}
 fn default_solidify_offset() -> f64 {
     -1.0
 }
@@ -495,6 +596,9 @@ fn default_weld_eps() -> f64 {
 }
 fn default_one_f64() -> f64 {
     1.0
+}
+fn default_lattice_resolution() -> [usize; 3] {
+    [1, 1, 1]
 }
 fn default_weighted_normal_thresh() -> f64 {
     0.01
@@ -530,6 +634,14 @@ fn default_bool_op() -> String {
     "union".to_string()
 }
 
+fn default_bool_solver() -> String {
+    "auto".to_string()
+}
+
+fn default_bool_material_mode() -> String {
+    "transfer".to_string()
+}
+
 impl PartialEq for ModifierKind {
     fn eq(&self, other: &Self) -> bool {
         use ModifierKind::*;
@@ -556,15 +668,34 @@ impl PartialEq for ModifierKind {
                     width: a,
                     segments: b,
                     selector: c,
+                    amount_type: at1,
+                    harden_normals: hn1,
+                    loop_slide: ls1,
+                    material: ma1,
+                    mark_sharp: ms1,
                     ..
                 },
                 Bevel {
                     width: d,
                     segments: e,
                     selector: f,
+                    amount_type: at2,
+                    harden_normals: hn2,
+                    loop_slide: ls2,
+                    material: ma2,
+                    mark_sharp: ms2,
                     ..
                 },
-            ) => a == d && b == e && c == f,
+            ) => {
+                a == d
+                    && b == e
+                    && c == f
+                    && at1 == at2
+                    && hn1 == hn2
+                    && ls1 == ls2
+                    && ma1 == ma2
+                    && ms1 == ms2
+            }
             (
                 Solidify {
                     thickness: a,
@@ -622,8 +753,40 @@ impl PartialEq for ModifierKind {
                     && f == m
                     && g == n
             }
-            (Lattice { corners: a }, Lattice { corners: b }) => a == b,
-            (Curve { path: a, axis: b }, Curve { path: c, axis: d }) => a == c && b == d,
+            (
+                Lattice {
+                    corners: a,
+                    resolution: a1,
+                    points: a2,
+                    interpolation: a3,
+                    strength: a4,
+                },
+                Lattice {
+                    corners: b,
+                    resolution: b1,
+                    points: b2,
+                    interpolation: b3,
+                    strength: b4,
+                },
+            ) => a == b && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4,
+            (
+                Curve {
+                    path: a,
+                    axis: b,
+                    axis_negative: b2,
+                    radii: b3,
+                    tilts_deg: b4,
+                    stretch: b5,
+                },
+                Curve {
+                    path: c,
+                    axis: d,
+                    axis_negative: d2,
+                    radii: d3,
+                    tilts_deg: d4,
+                    stretch: d5,
+                },
+            ) => a == c && b == d && b2 == d2 && b3 == d3 && b4 == d4 && b5 == d5,
             (
                 Symmetrize {
                     axis: a,
@@ -726,13 +889,15 @@ impl PartialEq for ModifierKind {
                     center: a,
                     falloff_radius: b,
                     translation: c,
+                    falloff: g,
                 },
                 Hook {
                     center: d,
                     falloff_radius: e,
                     translation: f,
+                    falloff: h,
                 },
-            ) => a == d && b == e && c == f,
+            ) => a == d && b == e && c == f && g == h,
             (
                 Displace {
                     strength: a,
@@ -747,8 +912,36 @@ impl PartialEq for ModifierKind {
             ) => a == d && b == e && c == f,
             (EdgeSplit { split_angle_deg: a }, EdgeSplit { split_angle_deg: b }) => a == b,
             // Mesh payloads compare by topology size only (PolyMesh has no PartialEq).
-            (Boolean { other: a, op: b, use_self: e }, Boolean { other: c, op: d, use_self: f }) => {
-                b == d && e == f && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len()
+            (
+                Boolean {
+                    other: a,
+                    op: b,
+                    use_self: e,
+                    solver: s1,
+                    collection: c1,
+                    material_mode: mm1,
+                    hole_tolerant: ht1,
+                },
+                Boolean {
+                    other: c,
+                    op: d,
+                    use_self: f,
+                    solver: s2,
+                    collection: c2,
+                    material_mode: mm2,
+                    hole_tolerant: ht2,
+                },
+            ) => {
+                b == d
+                    && e == f
+                    && s1 == s2
+                    && mm1 == mm2
+                    && ht1 == ht2
+                    && a.verts.len() == c.verts.len()
+                    && a.faces.len() == c.faces.len()
+                    && c1.len() == c2.len()
+                    && c1.iter().map(|m| m.verts.len()).sum::<usize>()
+                        == c2.iter().map(|m| m.verts.len()).sum::<usize>()
             }
             (
                 Shrinkwrap {
@@ -802,13 +995,21 @@ impl PartialEq for ModifierKind {
                     weight: a,
                     mode: ma,
                     thresh: ta,
+                    keep_sharp: ka,
+                    vgroup: va,
+                    invert_vertex_group: ia,
                 },
                 WeightedNormal {
                     weight: b,
                     mode: mb,
                     thresh: tb,
+                    keep_sharp: kb,
+                    vgroup: vb,
+                    invert_vertex_group: ib,
                 },
-            ) => a == b && ma == mb && ta == tb,
+            ) => {
+                a == b && ma == mb && ta == tb && ka == kb && va == vb && ia == ib
+            }
             (Build { factor: a }, Build { factor: b }) => a == b,
             (Explode { factor: a }, Explode { factor: b }) => a == b,
             (

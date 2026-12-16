@@ -56,6 +56,21 @@ pub struct BevelOptions {
     /// General path only.
     #[serde(default)]
     pub loop_slide: bool,
+    /// Strip material slot (Blender bevel material; audit A10):
+    /// -1 (default) inherits the first incident face material;
+    /// >= 0 assigns that slot to bevel strip faces. The vertical-prism
+    /// path rebuilds materials by transfer and does not apply it.
+    #[serde(default = "default_bevel_material")]
+    pub material: i32,
+    /// Mark bevel strip boundary edges sharp (Blender `mark_sharp`;
+    /// audit A10 residual): edges between strip faces and original
+    /// faces land in `PolyMesh.sharp_edges` (E16) on edge-bevel paths.
+    #[serde(default)]
+    pub mark_sharp: bool,
+}
+
+fn default_bevel_material() -> i32 {
+    -1
 }
 
 impl Default for BevelOptions {
@@ -70,6 +85,8 @@ impl Default for BevelOptions {
             amount_type: BevelAmountType::Offset,
             harden_normals: false,
             loop_slide: false,
+            material: -1,
+            mark_sharp: false,
         }
     }
 }
@@ -88,9 +105,9 @@ pub fn bevel_edges_ex(
 /// Bevel with a custom profile curve (kernel parity K2; Blender
 /// `CurveProfile`): `curve` is a polyline of `(s, c)` profile
 /// coordinates from `(1, 0)` to `(0, 1)`, arc-length resampled to
-/// `opts.segments` samples on the general path. Prism-exact paths
-/// (vertical/rim selectors) keep their exact circular profile and
-/// report a warning when a curve is supplied.
+/// `opts.segments` samples on the general path. Custom curves and
+/// non-circular superellipse exponents route to the general path
+/// (audit A12); prism-exact paths only serve the circular profile.
 pub fn bevel_edges_with_curve_profile(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -146,6 +163,12 @@ fn bevel_edges_guarded(
         return Err(format!(
             "[CHECK] bevel super_r must be finite and > 0 (got {})",
             opts.super_r
+        ));
+    }
+    if opts.material < -1 || opts.material > u16::MAX as i32 {
+        return Err(format!(
+            "[CHECK] bevel material must be -1 or in 0..=65535 (got {})",
+            opts.material
         ));
     }
     let (out, warning) = bevel_edges_unchecked_opts(mesh, sel, opts, profile_curve, edge_weights, op_id)?;
@@ -267,6 +290,50 @@ pub fn bevel_edges_with_warning(
 /// on the vertical-prism path (whose output rebuilds the whole prism):
 /// a face is a fillet face when its normal matches no original face
 /// normal (flat walls/caps keep original normals).
+/// Mark bevel strip boundary edges sharp in `out.sharp_edges` (audit A10
+/// residual; Blender `mark_sharp`): edges shared by exactly one strip
+/// face and one original face. Strip faces carry bevel tags on the
+/// general/z-rim/vertex paths; the vertical-prism rebuild tags every
+/// face, so there strip faces are separated by normal mismatch
+/// against all source faces (same heuristic as
+/// `harden_prism_fillet_faces` below).
+pub fn mark_bevel_boundary_sharp(out: &mut PolyMesh, src: &PolyMesh) {
+    let all_bevel_tagged =
+        !out.faces.is_empty() && out.faces.iter().all(|f| f.has_tag("bevel"));
+    let src_normals: Vec<Vec3> = (0..src.faces.len())
+        .map(|fi| src.face_normal(fi))
+        .filter(|n| n.len_sq() > 1e-18)
+        .collect();
+    let is_strip = |fi: usize| -> bool {
+        let f = &out.faces[fi];
+        let tagged = f.has_tag("bevel") || f.has_tag("bevel_corner") || f.has_tag("bevel_vertex");
+        if !tagged {
+            return false;
+        }
+        if !all_bevel_tagged {
+            return true;
+        }
+        let n = out.face_normal(fi);
+        n.len_sq() <= 1e-18 || src_normals.iter().all(|sn| n.dot(*sn) < 0.999)
+    };
+    let strip: Vec<bool> = (0..out.faces.len()).map(is_strip).collect();
+    let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (fi, f) in out.faces.iter().enumerate() {
+        for i in 0..f.verts.len() {
+            edge_faces
+                .entry(edge_key(f.verts[i], f.verts[(i + 1) % f.verts.len()]))
+                .or_default()
+                .push(fi);
+        }
+    }
+    for (e, fs) in edge_faces {
+        if fs.len() == 2 && strip[fs[0]] != strip[fs[1]] {
+            out.sharp_edges.insert(e);
+        }
+    }
+}
+
 fn harden_prism_fillet_faces(src: &PolyMesh, dst: &mut PolyMesh) {
     let src_normals: Vec<Vec3> = (0..src.faces.len())
         .map(|fi| src.face_normal(fi))
@@ -463,6 +530,62 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     };
 
+    // Audit A12: prism-exact paths are circular-profile only. A custom
+    // curve or non-circular superellipse exponent first routes to the
+    // general path (which honors both); if the general path cannot
+    // handle this selection, fall back to the circular prism paths
+    // below with a warning instead of failing the whole bevel.
+    let circular_profile = profile_curve.is_none() && (opts.super_r - 2.0).abs() < 1e-12;
+    if !circular_profile && !mixed_derived {
+        let effective_weights = derived_weights.as_ref().or(edge_weights);
+        match bevel_general_polyhedron(
+            mesh,
+            &edges,
+            BevelOptions {
+                width,
+                segments,
+                ..opts
+            },
+            profile_curve,
+            effective_weights,
+            op_id,
+        ) {
+            Ok((out, clamped_w)) => {
+                // The general path can return an open surface for
+                // corner-terminating subsets; only accept it when it
+                // preserves watertightness like the guarded wrapper
+                // requires, otherwise fall back to the prism paths.
+                let before = crate::invariants::MeshInvariants::compute(mesh);
+                let after = crate::invariants::MeshInvariants::compute(&out);
+                if before.watertight
+                    && before.non_manifold_edges == 0
+                    && (!after.watertight || after.non_manifold_edges > 0)
+                {
+                    warnings.push(format!(
+                        "bevel: custom profile via general path left an open surface ({} boundary, {} non-manifold edges); falling back to circular prism profile",
+                        after.boundary_edges, after.non_manifold_edges
+                    ));
+                } else {
+                    if let Some(w_used) = clamped_w {
+                        warnings.push(format!(
+                            "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
+                        ));
+                    }
+                    let mut out = out;
+                    if opts.mark_sharp {
+                        mark_bevel_boundary_sharp(&mut out, mesh);
+                    }
+                    return Ok((out, join_warnings(warnings)));
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "bevel: custom profile via general path failed ({e}); falling back to circular prism profile"
+                ));
+            }
+        }
+    }
+
     // Specialized exact path 1: Vertical edges of a Z-prism/box (with or without holes)
     if !mixed_derived && matches!(sel, EdgeSelector::Vertical) {
         if let Some((mut filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
@@ -478,8 +601,14 @@ pub(crate) fn bevel_edges_unchecked_opts(
             if profile_curve.is_some() {
                 warnings.push("bevel: custom profile curve ignored on prism-exact path (vertical selector keeps circular profile)".into());
             }
+            if (opts.super_r - 2.0).abs() >= 1e-12 {
+                warnings.push("bevel: superellipse profile exponent ignored on prism-exact path (vertical selector keeps circular profile)".into());
+            }
             if edge_weights.is_some() {
                 warnings.push("bevel: per-edge weights ignored on prism-exact path (vertical selector)".into());
+            }
+            if opts.mark_sharp {
+                mark_bevel_boundary_sharp(&mut filleted, mesh);
             }
             return Ok((filleted, join_warnings(warnings)));
         }
@@ -519,11 +648,26 @@ pub(crate) fn bevel_edges_unchecked_opts(
                     }
                 }
             }
+            // Audit A10: explicit strip material overrides the prism
+            // rebuild/intersect material assignment on bevel-tagged faces.
+            if opts.material >= 0 {
+                for face in &mut beveled.faces {
+                    if face.has_tag("bevel") {
+                        face.mat_id = opts.material as u16;
+                    }
+                }
+            }
             if profile_curve.is_some() {
                 warnings.push("bevel: custom profile curve ignored on prism-exact path (rim selector keeps circular profile)".into());
             }
+            if (opts.super_r - 2.0).abs() >= 1e-12 {
+                warnings.push("bevel: superellipse profile exponent ignored on prism-exact path (rim selector keeps circular profile)".into());
+            }
             if edge_weights.is_some() {
                 warnings.push("bevel: per-edge weights ignored on prism-exact path (rim selector)".into());
+            }
+            if opts.mark_sharp {
+                mark_bevel_boundary_sharp(&mut beveled, mesh);
             }
             return Ok((beveled, join_warnings(warnings)));
         }
@@ -551,6 +695,10 @@ pub(crate) fn bevel_edges_unchecked_opts(
             "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
         ));
     }
+    let mut out = out;
+    if opts.mark_sharp {
+        mark_bevel_boundary_sharp(&mut out, mesh);
+    }
     Ok((out, join_warnings(warnings)))
 }
 
@@ -577,6 +725,179 @@ mod tests {
         assert!(bevel_edges_with_profile(&mesh, &EdgeSelector::All, f64::NAN, 2, 2.0, 1).is_err());
         assert!(crate::core::model::ops::bevel_vertices(&mesh, &[0], f64::NAN, 2, 2.0, 1).is_err());
         assert!(crate::core::model::ops::bevel_vertices(&mesh, &[999], -1.0, 2, 2.0, 1).is_err());
+    }
+
+    #[test]
+    fn bevel_mark_sharp_marks_strip_boundary_edges() {
+        // Audit A10 residual: BevelOptions had no mark_sharp; strip
+        // boundary edges are now flagged in PolyMesh.sharp_edges
+        // (E16) when requested, and only those edges.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let plain = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 2,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        assert!(plain.sharp_edges.is_empty(), "mark_sharp off by default");
+        let out = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 2,
+                mark_sharp: true,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        assert!(!out.sharp_edges.is_empty(), "strip boundaries marked sharp");
+        // Every sharp edge separates a bevel strip face from an original face.
+        let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (fi, f) in out.faces.iter().enumerate() {
+            for i in 0..f.verts.len() {
+                let a = f.verts[i];
+                let b = f.verts[(i + 1) % f.verts.len()];
+                edge_faces
+                    .entry(crate::mesh::edge_key(a, b))
+                    .or_default()
+                    .push(fi);
+            }
+        }
+        for e in &out.sharp_edges {
+            let fs = &edge_faces[e];
+            assert_eq!(fs.len(), 2, "sharp edge {e:?} has two incident faces");
+            let tagged: Vec<bool> = fs
+                .iter()
+                .map(|&fi| {
+                    out.faces[fi].has_tag("bevel") || out.faces[fi].has_tag("bevel_corner")
+                })
+                .collect();
+            assert_ne!(tagged[0], tagged[1], "sharp edge {e:?} separates strip from original");
+        }
+    }
+
+    #[test]
+    fn bevel_vertical_selector_falls_back_when_general_profile_fails() {
+        // Audit A12: non-circular profiles route to the general path
+        // first; vertical-only subsets on a box cannot be beveled by
+        // the general path (open surface), so the bevel must fall back
+        // to the circular prism profile WITH a warning instead of
+        // silently ignoring the requested profile or erroring out.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let circ = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::Vertical,
+            BevelOptions {
+                width: 0.15,
+                segments: 4,
+                super_r: 2.0,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        let (boxy, warn) = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::Vertical,
+            BevelOptions {
+                width: 0.15,
+                segments: 4,
+                super_r: 4.0,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert_eq!(boxy.verts.len(), circ.verts.len(), "fallback keeps the prism result");
+        assert!(
+            warn.as_deref().unwrap_or("").contains("falling back"),
+            "fallback must be reported, got: {warn:?}"
+        );
+    }
+
+    #[test]
+    fn bevel_rim_selector_honors_custom_curve() {
+        // Audit A12: rim prism path ignored custom profile curves
+        // (warning only). Curves must shape the bevel via the general path.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let opts = BevelOptions {
+            width: 0.3,
+            segments: 4,
+            ..Default::default()
+        };
+        let curve = [[1.0, 0.0], [0.85, 0.45], [0.45, 0.85], [0.0, 1.0]];
+        let (curved, warn) =
+            bevel_edges_with_curve_profile(&mesh, &EdgeSelector::TopRim, opts, &curve, 1).unwrap();
+        assert!(
+            !warn.as_deref().unwrap_or("").contains("ignored"),
+            "custom curve must not be ignored: {warn:?}"
+        );
+        let (circ, _) = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, opts, 1).unwrap();
+        let differs = curved
+            .verts
+            .iter()
+            .any(|v| circ.verts.iter().all(|c| (*v - *c).len() > 1e-6));
+        assert!(differs, "custom curve must shape the rim bevel differently from circular");
+    }
+
+    #[test]
+    fn bevel_strip_material_option() {
+        // Audit A10: bevel strips always carried material slot 0; the
+        // material option must assign strips (default -1 = inherit the
+        // first incident face's material).
+        let mut mesh = make_box(2.0, 2.0, 2.0, 1);
+        while mesh.materials.len() < 8 {
+            mesh.materials.push(crate::mesh::Material::default());
+        }
+        mesh.faces[0].mat_id = 3;
+        let plain = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 2,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        assert!(
+            plain.faces.iter().filter(|f| f.has_tag("bevel")).all(|f| f.mat_id == 0 || f.mat_id == 3),
+            "default strips inherit incident face materials, never a fixed slot"
+        );
+        assert!(
+            plain.faces.iter().filter(|f| f.has_tag("bevel")).any(|f| f.mat_id == 3),
+            "strips on face 0 edges inherit its material 3"
+        );
+        let assigned = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 2,
+                material: 7,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        assert!(
+            assigned.faces.iter().filter(|f| f.has_tag("bevel")).all(|f| f.mat_id == 7),
+            "material=7 must assign every bevel strip"
+        );
     }
 
     #[test]

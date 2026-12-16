@@ -221,8 +221,10 @@ pub fn knife_cut(
             if m < 3 {
                 continue;
             }
-            for i in 1..m - 1 {
-                let tri = [face.verts[0], face.verts[i], face.verts[i + 1]];
+            // Audit A22: tessellate with the kernel ear-clipping
+            // triangulation instead of a verts[0] fan, which covers area
+            // outside concave faces (bogus hits in the notch region).
+            for tri in mesh.triangulate_face(fi) {
                 let (a, b, c) = (
                     mesh.verts[tri[0]],
                     mesh.verts[tri[1]],
@@ -514,6 +516,36 @@ pub fn knife_cut(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knife_cut_concave_face_notch_is_not_hit() {
+        // Audit A22: raycast tessellation used a verts[0] fan, which
+        // covers the notch of a concave face — a cut through the notch
+        // (outside the polygon) inserted a bogus interior vertex there.
+        // Kernel ear-clipping triangulation must drive hit testing.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        // Endpoint (0.2, 1.5) lies inside the verts[0]-fan triangle
+        // (0,0),(0,2),(1,1) but outside the dart polygon (scanline
+        // y=1.5 interior is x in [0.5, 1]). Fan raycast inserts a bogus
+        // interior vertex there; ear-clip tessellation must not.
+        let end = Vec3::new(0.2, 1.5, 0.0);
+        let out = knife_cut(&m, &[Vec3::new(0.2, -1.0, 0.0), end], 7).unwrap();
+        assert!(
+            !out.verts
+                .iter()
+                .any(|v| (v.x - end.x).abs() < 1e-9 && (v.y - end.y).abs() < 1e-9),
+            "notch endpoint {end:?} is outside the dart and must not be inserted"
+        );
+    }
 
     #[test]
     fn knife_cut_diagonal_across_top_face() {

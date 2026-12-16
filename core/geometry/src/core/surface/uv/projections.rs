@@ -22,7 +22,7 @@ use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use super::types::{UnwrapOptions, UvStats};
+use super::types::{count_non_manifold_edges, UnwrapOptions, UvStats};
 
 fn face_area3(mesh: &PolyMesh, fi: usize) -> f64 {
     mesh.face_area(fi).max(0.0)
@@ -137,6 +137,7 @@ fn compute_stats(mesh: &PolyMesh, charts: usize) -> UvStats {
         max_stretch,
         inverted_tris: inverted,
         texel_cv: 0.0,
+        non_manifold_edges: count_non_manifold_edges(mesh),
     }
 }
 
