@@ -1,5 +1,5 @@
 //! Modifier stack evaluation dispatch.
-use crate::core::boolean::{boolean_op_with_solver, BoolOp, BoolSolver};
+use crate::core::boolean::{boolean_op_opts, BoolOp, BoolOptions, BoolSolver};
 use crate::core::deform::{
     deform_curve_ex, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
 };
@@ -624,14 +624,16 @@ impl ModifierStack {
                     collection,
                     material_mode,
                     hole_tolerant,
+                    double_threshold,
                 } => {
                     let solver_kind = match solver.trim().to_ascii_lowercase().as_str() {
                         "auto" => BoolSolver::Auto,
                         "exact" => BoolSolver::Exact,
                         "float" => BoolSolver::Float,
+                        "manifold" => BoolSolver::Manifold,
                         other_solver => {
                             return Err(format!(
-                                "[CHECK] boolean modifier: unknown solver '{other_solver}' (expected auto/exact/float)"
+                                "[CHECK] boolean modifier: unknown solver '{other_solver}' (expected auto/exact/float/manifold)"
                             ))
                         }
                     };
@@ -690,15 +692,18 @@ impl ModifierStack {
                         }
                         merged
                     };
-                    boolean_op_with_solver(
+                    boolean_op_opts(
                         &cur,
                         &operand,
                         kind,
                         Some("boolean"),
                         op_id,
-                        solver_kind,
-                        index_materials,
-                        *hole_tolerant,
+                        BoolOptions {
+                            solver: solver_kind,
+                            index_materials,
+                            hole_tolerant: *hole_tolerant,
+                            double_threshold: *double_threshold,
+                        },
                     )?
                     }
                 }

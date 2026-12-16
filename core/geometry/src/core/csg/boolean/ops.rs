@@ -206,42 +206,71 @@ fn validated_exact(
     index_materials: bool,
     hole_tolerant: bool,
 ) -> Option<PolyMesh> {
-    let exact = super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials, hole_tolerant).ok()?;
-    if clean_and_sound(&exact) {
-        // Exact arrangement can leave zero-area slivers at coincident
-        // contacts; weld-clean them when possible (same gate as float).
-        if crate::invariants::MeshInvariants::compute(&exact).degenerate_faces > 0 {
-            let (ba, bb) = (a.aabb(), b.aabb());
-            let scale = if ba.is_valid() && bb.is_valid() {
-                (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6)
-            } else {
-                1.0
-            };
-            return try_weld_degenerate(&exact, op, a, b, scale);
-        }
-        Some(exact)
+    let exact =
+        super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials, hole_tolerant).ok()?;
+    let exact = if crate::invariants::MeshInvariants::compute(&exact).degenerate_faces > 0 {
+        let (ba, bb) = (a.aabb(), b.aabb());
+        let scale = if ba.is_valid() && bb.is_valid() {
+            (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6)
+        } else {
+            1.0
+        };
+        try_weld_degenerate(&exact, op, a, b, scale)?
     } else {
-        None
-    }
+        exact
+    };
+    (clean_and_sound(&exact) && result_volume_sane(op, a, b, &exact)).then_some(exact)
 }
 
-pub(crate) fn boolean_op_base(
+fn finalize_boolean_attrs(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    mut out: PolyMesh,
+    transfer_face_corner: bool,
+) -> PolyMesh {
+    if out.faces.is_empty() {
+        return out;
+    }
+    if crate::core::model::attribute_transfer::mesh_has_transferable_attrs(a, transfer_face_corner)
+        || crate::core::model::attribute_transfer::mesh_has_transferable_attrs(
+            b,
+            transfer_face_corner,
+        )
+    {
+        let src = crate::core::model::attribute_transfer::combine_attribute_sources(&[a, b]);
+        out.transfer_attributes_with_policy(&src, false, transfer_face_corner);
+    }
+    out
+}
+
+pub(crate) fn boolean_op_base_with_tol(
     a: &PolyMesh,
     b: &PolyMesh,
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
     index_materials: bool,
+    double_threshold: f64,
 ) -> Result<PolyMesh, String> {
-    let res = boolean_op_unchecked(a, b, op, b_name, op_id, index_materials)?;
-    if let Some(msg) = silent_noop_reason(a, b, op, &res) {
-        return Err(msg);
-    }
+    let (res, _) = boolean_op_base_tracked(
+        a,
+        b,
+        op,
+        b_name,
+        op_id,
+        index_materials,
+        false,
+        double_threshold,
+    )?;
     Ok(res)
 }
 
-/// [`boolean_op_base`] plus whether the result came from a perturbed
-/// copy of operand B (audit B3 tracking).
+/// Float boolean pass with configurable inner perturbation and threshold tracking
+/// (`allow_inner_perturb = false` runs unperturbed float only, audit B3).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal float boolean helper threading perturbation and threshold flags"
+)]
 pub(crate) fn boolean_op_base_tracked(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -249,8 +278,19 @@ pub(crate) fn boolean_op_base_tracked(
     b_name: Option<&str>,
     op_id: u32,
     index_materials: bool,
+    allow_inner_perturb: bool,
+    double_threshold: f64,
 ) -> Result<(PolyMesh, bool), String> {
-    let (res, perturbed) = boolean_op_unchecked_ex(a, b, op, b_name, op_id, index_materials)?;
+    let (res, perturbed) = boolean_op_unchecked_ex(
+        a,
+        b,
+        op,
+        b_name,
+        op_id,
+        index_materials,
+        allow_inner_perturb,
+        double_threshold,
+    )?;
     if let Some(msg) = silent_noop_reason(a, b, op, &res) {
         return Err(msg);
     }
@@ -341,20 +381,44 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
     Ok(acc.unwrap_or_else(|| mesh.clone()))
 }
 
-/// Solver selection for [`boolean_op_with_solver`] (GEO-01).
+/// Solver selection for [`boolean_op_with_solver`] / [`boolean_op_opts`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoolSolver {
     /// Float kernel first; exact arrangement before micro-perturbations for
-    /// dirty coplanar contacts; perturbation/repair fallbacks after.
+    /// coplanar contacts; perturbation/repair fallbacks after.
     #[default]
     Auto,
     /// Exact rational arrangement only (Blender "Exact" analogue): preserves
     /// input geometry by construction; errors instead of falling back when
-    /// the arrangement fails validation. Orders of magnitude slower than the
-    /// float kernel on generic coordinates — opt in deliberately.
+    /// the arrangement fails validation.
     Exact,
     /// Float kernel with perturbation/repair fallbacks, never exact.
     Float,
+    /// Closed oriented 2-manifold solver (Blender 4.5+/5.x "Manifold" analogue):
+    /// requires PWN closed manifold inputs, uses exact manifold topology without
+    /// perturbation fallbacks, and errors deterministically on invalid operands.
+    Manifold,
+}
+
+/// Full option bundle for [`boolean_op_opts`] (Blender Boolean modifier parity:
+/// solver, material_mode, hole_tolerant, double_threshold).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoolOptions {
+    pub solver: BoolSolver,
+    pub index_materials: bool,
+    pub hole_tolerant: bool,
+    pub double_threshold: f64,
+}
+
+impl Default for BoolOptions {
+    fn default() -> Self {
+        Self {
+            solver: BoolSolver::Auto,
+            index_materials: false,
+            hole_tolerant: false,
+            double_threshold: 1e-6,
+        }
+    }
 }
 
 /// Face-count cap for exact attempts in [`boolean_op`] (early coplanar and
@@ -442,6 +506,28 @@ fn coplanar_overlap_pair_count(a: &PolyMesh, b: &PolyMesh, scale: f64) -> usize 
 /// self-intersections (B2); when every path fails validation the
 /// operation errors explicitly instead of returning a dirty mesh as
 /// `Ok` (B2, matching Blender's manifold error).
+fn accept_clean_candidate(
+    cand: PolyMesh,
+    op: BoolOp,
+    a: &PolyMesh,
+    b: &PolyMesh,
+    scale: f64,
+) -> Option<PolyMesh> {
+    if !clean_and_sound(&cand) || !result_volume_sane(op, a, b, &cand) {
+        return None;
+    }
+    let out = if crate::invariants::MeshInvariants::compute(&cand).degenerate_faces > 0 {
+        try_weld_degenerate(&cand, op, a, b, scale).unwrap_or(cand)
+    } else {
+        cand
+    };
+    Some(finalize_boolean_attrs(a, b, out, true))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "boolean execution kernel orchestrates solver fallback chain and tolerance config"
+)]
 fn boolean_op_impl(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -451,7 +537,13 @@ fn boolean_op_impl(
     allow_exact: bool,
     index_materials: bool,
     hole_tolerant: bool,
+    double_threshold: f64,
 ) -> Result<PolyMesh, String> {
+    if !double_threshold.is_finite() || double_threshold < 0.0 {
+        return Err(format!(
+            "[CHECK] boolean: double_threshold must be finite and >= 0 (got {double_threshold})"
+        ));
+    }
     // Audit B2: non-finite operand geometry can only produce garbage
     // (often a plausible-looking empty result); fail explicitly.
     if a.verts.iter().chain(b.verts.iter()).any(|v| !v.is_finite()) {
@@ -467,59 +559,38 @@ fn boolean_op_impl(
     let within_cap = a.faces.len() + b.faces.len() <= EARLY_EXACT_MAX_FACES;
     let mut exact_tried = false;
 
-    let base_tracked = boolean_op_base_tracked(a, b, op, b_name, op_id, index_materials);
-    let base_perturbed = matches!(&base_tracked, Ok((_, true)));
-    let base = base_tracked.map(|(m, _)| m);
-    let base_acceptable = matches!(&base, Ok(m) if clean_and_sound(m) && result_volume_sane(op, a, b, m));
-    // Sliver faces from assembly weld tolerance (near-coincident
-    // intersection vertices) fail strict validity though the result is
-    // otherwise clean: substitute a weld-cleaned copy when one passes.
-    let effective_base: Option<PolyMesh> = match &base {
-        Ok(m) if base_acceptable => Some(
-            if crate::invariants::MeshInvariants::compute(m).degenerate_faces > 0 {
-                try_weld_degenerate(m, op, a, b, scale).unwrap_or_else(|| m.clone())
-            } else {
-                m.clone()
-            },
-        ),
-        _ => None,
-    };
-    if base_acceptable && !base_perturbed {
-        // Pure float success: accept without paying exact-arrangement cost.
-        if let Some(m) = effective_base.clone() {
-            return Ok(m);
+    // Step 1 (B3): Pure unperturbed Float first (no inner perturbations yet).
+    let base = boolean_op_base_tracked(
+        a,
+        b,
+        op,
+        b_name,
+        op_id,
+        index_materials,
+        false,
+        double_threshold,
+    )
+    .map(|(m, _)| m);
+    if let Ok(m) = &base {
+        if let Some(accepted) = accept_clean_candidate(m.clone(), op, a, b, scale) {
+            return Ok(accepted);
         }
     }
-    if base_acceptable && base_perturbed {
-        // B3: a perturbed-operand result is volume-verified above; defer
-        // to the exact arrangement only for sparse coplanar overlap
-        // (extensive coincidence explodes exact cost — see
-        // `coplanar_overlap_pair_count`). Extensive-overlap perturbed
-        // results are accepted at float tolerance (~1e-4 relative);
-        // identity-critical callers opt into `BoolSolver::Exact`.
-        if allow_exact && aabbs_valid && within_cap && coplanar_overlap_pair_count(a, b, scale) <= 8 {
+
+    // Step 2 (B3): Coplanar contact tries Exact BEFORE any inner or outer perturbation!
+    if allow_exact && aabbs_valid && within_cap && has_coplanar_contact(a, b, scale) {
+        let coplanar_pairs = coplanar_overlap_pair_count(a, b, scale);
+        if coplanar_pairs <= 16 {
             exact_tried = true;
             if let Some(exact) = validated_exact(a, b, op, op_id, index_materials, hole_tolerant) {
                 return Ok(exact);
             }
         }
-        if let Some(m) = effective_base {
-            return Ok(m);
-        }
-    }
-    // GEO-01 culprit class: dirty base with coplanar contact tries exact
-    // BEFORE the outer perturbation fallbacks (perturbing operand B
-    // shifts result volume by up to ~1e-4 relative).
-    if allow_exact && aabbs_valid && within_cap && has_coplanar_contact(a, b, scale) {
-        exact_tried = true;
-        if let Some(exact) = validated_exact(a, b, op, op_id, index_materials, hole_tolerant) {
-            return Ok(exact);
-        }
     }
 
     if !aabbs_valid {
         return match base {
-            Ok(m) if clean_and_sound(&m) => Ok(m),
+            Ok(m) if clean_and_sound(&m) => Ok(finalize_boolean_attrs(a, b, m, true)),
             Ok(_) => Err(format!(
                 "[CHECK] boolean {op:?} failed validation: operands have invalid bounds and the float result is not a clean solid"
             )),
@@ -527,8 +598,32 @@ fn boolean_op_impl(
         };
     }
 
-    // Deterministic irrational micro-perturbations (~2e-6 .. 2e-4 of scene scale)
-    // to break exact coplanar/grazing face-edge alignments without altering volume beyond ~1e-4.
+    let operands_clean = is_clean_solid(a) && is_clean_solid(b);
+
+    // Step 3: Inner perturbations on unperturbed failure / grazing curves (only after exact had its turn).
+    if let Ok((inner_cand, true)) = boolean_op_base_tracked(
+        a,
+        b,
+        op,
+        b_name,
+        op_id,
+        index_materials,
+        true,
+        double_threshold,
+    ) {
+        let drift_ok = operands_clean
+            || match &base {
+                Ok(base_mesh) => perturbation_drift_sane(a, b, base_mesh, &inner_cand),
+                Err(_) => true,
+            };
+        if drift_ok {
+            if let Some(accepted) = accept_clean_candidate(inner_cand, op, a, b, scale) {
+                return Ok(accepted);
+            }
+        }
+    }
+
+    // Step 4: Deterministic outer micro-perturbations (~2e-6 .. 2e-4 of scene scale).
     const PERTURBS: [([f64; 3], f64); 5] = [
         ([1.7320508e-6, -2.2360679e-6, 1.4142135e-6], 1.0 + 1.1e-6),
         ([-2.6457513e-6, 1.7320508e-6, -1.9129311e-6], 1.0 - 1.3e-6),
@@ -544,29 +639,24 @@ fn boolean_op_impl(
         b_nudged.translate(Vec3::new(-center_b.x, -center_b.y, -center_b.z));
         b_nudged.scale(Vec3::new(s_fac, s_fac, s_fac));
         b_nudged.translate(center_b + d);
-        if let Ok(cand) = boolean_op_base(a, &b_nudged, op, b_name, op_id, index_materials) {
-            // Audit residual: result_volume_sane skips its bound check
-            // when operands are not clean solids (their algebraic volumes
-            // are untrustworthy), which left perturbed candidates gated
-            // only by clean_and_sound exactly for dirty operands. Fall
-            // back to volume drift vs the unperturbed float base result
-            // (same algebraic definition both sides).
-            let operands_clean = is_clean_solid(a) && is_clean_solid(b);
-            let drift_ok = if operands_clean {
-                true
-            } else {
-                match &base {
+        if let Ok(cand) = boolean_op_base_with_tol(
+            a,
+            &b_nudged,
+            op,
+            b_name,
+            op_id,
+            index_materials,
+            double_threshold,
+        ) {
+            let drift_ok = operands_clean
+                || match &base {
                     Ok(base_mesh) => perturbation_drift_sane(a, b, base_mesh, &cand),
                     Err(_) => true,
+                };
+            if drift_ok {
+                if let Some(accepted) = accept_clean_candidate(cand, op, a, b, scale) {
+                    return Ok(accepted);
                 }
-            };
-            if clean_and_sound(&cand) && result_volume_sane(op, a, b, &cand) && drift_ok {
-                if crate::invariants::MeshInvariants::compute(&cand).degenerate_faces > 0 {
-                    if let Some(cleaned) = try_weld_degenerate(&cand, op, a, b, scale) {
-                        return Ok(cleaned);
-                    }
-                }
-                return Ok(cand);
             }
         }
     }
@@ -575,35 +665,51 @@ fn boolean_op_impl(
         let inv = crate::invariants::MeshInvariants::compute(m);
         if inv.boundary_edges > 0 && inv.boundary_edges <= 32 && inv.non_manifold_edges == 0 {
             let (repaired, _) = crate::repair::repair_topology(m, 1e-6, 0.0, true, op_id);
-            if clean_and_sound(&repaired) && result_volume_sane(op, a, b, &repaired) {
-                if crate::invariants::MeshInvariants::compute(&repaired).degenerate_faces > 0 {
-                    if let Some(cleaned) = try_weld_degenerate(&repaired, op, a, b, scale) {
-                        return Ok(cleaned);
-                    }
-                }
-                return Ok(repaired);
+            if let Some(accepted) = accept_clean_candidate(repaired, op, a, b, scale) {
+                return Ok(accepted);
             }
         }
     }
 
-    // Audit B11: the late exact attempt is bounded by the same face cap
-    // as the early one; unbounded exact classification is O(cells x tris)
-    // and can hang on large dirty inputs.
+    // Audit B11: late exact attempt bounded by EARLY_EXACT_MAX_FACES.
     if allow_exact && !exact_tried && within_cap {
         if let Some(exact) = validated_exact(a, b, op, op_id, index_materials, hole_tolerant) {
             return Ok(exact);
         }
     }
 
-    // Audit B2: never return a dirty float result as Ok (Blender raises
-    // an explicit manifold error). An underlying silent-noop error from
-    // the base run is propagated unchanged.
     match base {
         Ok(_) => Err(format!(
             "[CHECK] boolean {op:?} failed validation: float solver result is not a clean solid and all fallbacks (perturbation, repair, exact) failed; rescale or split the operation"
         )),
         Err(e) => Err(e),
     }
+}
+
+fn validate_manifold_operand(m: &PolyMesh, label: &str) -> Result<(), String> {
+    if m.verts.iter().any(|v| !v.is_finite()) {
+        return Err(format!(
+            "[CHECK] manifold boolean: operand '{label}' contains non-finite vertices"
+        ));
+    }
+    if m.faces.is_empty() {
+        return Err(format!(
+            "[CHECK] manifold boolean: operand '{label}' is empty"
+        ));
+    }
+    if !super::imesh::mesh_is_pwn(m) {
+        return Err(format!(
+            "[CHECK] manifold boolean: operand '{label}' is not piecewise-constant winding oriented"
+        ));
+    }
+    let inv = crate::invariants::MeshInvariants::compute(m);
+    if !inv.watertight || !inv.consistent_winding || inv.boundary_edges > 0 || inv.non_manifold_edges > 0 {
+        return Err(format!(
+            "[CHECK] manifold boolean: operand '{label}' is not a closed 2-manifold (boundary={}, non_manifold={})",
+            inv.boundary_edges, inv.non_manifold_edges
+        ));
+    }
+    Ok(())
 }
 
 /// Boolean with automatic solver selection (see [`BoolSolver::Auto`]).
@@ -614,13 +720,10 @@ pub fn boolean_op(
     b_name: Option<&str>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    boolean_op_impl(a, b, op, b_name, op_id, true, false, false)
+    boolean_op_opts(a, b, op, b_name, op_id, BoolOptions::default())
 }
 
-/// Boolean with explicit hole-tolerance flag (audit B6). When `hole_tolerant`
-/// is true, exact solver uses winding-number classification with a small offset
-/// to handle open/non-manifold inputs; when false (watertight assumption), it
-/// uses strict ray-parity classification.
+/// Boolean with explicit hole-tolerance flag (audit B6).
 #[allow(dead_code)]
 pub fn boolean_op_ex(
     a: &PolyMesh,
@@ -630,12 +733,20 @@ pub fn boolean_op_ex(
     op_id: u32,
     hole_tolerant: bool,
 ) -> Result<PolyMesh, String> {
-    boolean_op_impl(a, b, op, b_name, op_id, true, false, hole_tolerant)
+    boolean_op_opts(
+        a,
+        b,
+        op,
+        b_name,
+        op_id,
+        BoolOptions {
+            hole_tolerant,
+            ..BoolOptions::default()
+        },
+    )
 }
 
-/// Boolean with explicit solver, material indexing, and hole-tolerance. Boolean with explicit solver selection (GEO-01). `Exact` runs only the
-/// rational arrangement and errors when it fails validation instead of
-/// falling back; `Float` never invokes the exact solver.
+/// Boolean with explicit solver, material indexing, and hole-tolerance.
 pub fn boolean_op_with_solver(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -646,20 +757,116 @@ pub fn boolean_op_with_solver(
     index_materials: bool,
     hole_tolerant: bool,
 ) -> Result<PolyMesh, String> {
-    match solver {
-        BoolSolver::Auto => {
-            boolean_op_impl(a, b, op, b_name, op_id, true, index_materials, hole_tolerant)
-        }
-        BoolSolver::Float => {
-            boolean_op_impl(a, b, op, b_name, op_id, false, index_materials, hole_tolerant)
-        }
+    boolean_op_opts(
+        a,
+        b,
+        op,
+        b_name,
+        op_id,
+        BoolOptions {
+            solver,
+            index_materials,
+            hole_tolerant,
+            ..BoolOptions::default()
+        },
+    )
+}
+
+/// Full Blender-parity boolean entry point with [`BoolOptions`] (`solver`,
+/// `index_materials`, `hole_tolerant`, `double_threshold`).
+pub fn boolean_op_opts(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+    opts: BoolOptions,
+) -> Result<PolyMesh, String> {
+    if !opts.double_threshold.is_finite() || opts.double_threshold < 0.0 {
+        return Err(format!(
+            "[CHECK] boolean: double_threshold must be finite and >= 0 (got {})",
+            opts.double_threshold
+        ));
+    }
+    match opts.solver {
+        BoolSolver::Auto => boolean_op_impl(
+            a,
+            b,
+            op,
+            b_name,
+            op_id,
+            true,
+            opts.index_materials,
+            opts.hole_tolerant,
+            opts.double_threshold,
+        ),
+        BoolSolver::Float => boolean_op_impl(
+            a,
+            b,
+            op,
+            b_name,
+            op_id,
+            false,
+            opts.index_materials,
+            opts.hole_tolerant,
+            opts.double_threshold,
+        ),
         BoolSolver::Exact => {
-            let exact =
-                super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials, hole_tolerant)?;
-            if is_clean_solid(&exact) && !has_self_intersections(&exact) {
+            let exact = super::imesh::imesh_boolean_op(
+                a,
+                b,
+                op,
+                op_id,
+                opts.index_materials,
+                opts.hole_tolerant,
+            )?;
+            let exact = if crate::invariants::MeshInvariants::compute(&exact).degenerate_faces > 0 {
+                let (ba, bb) = (a.aabb(), b.aabb());
+                let scale = if ba.is_valid() && bb.is_valid() {
+                    (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6)
+                } else {
+                    1.0
+                };
+                try_weld_degenerate(&exact, op, a, b, scale).ok_or_else(|| {
+                    "[CHECK] exact boolean: sliver weld failed solid/volume validation".to_string()
+                })?
+            } else {
+                exact
+            };
+            if clean_and_sound(&exact) && result_volume_sane(op, a, b, &exact) {
                 Ok(exact)
             } else {
-                Err("[CHECK] exact boolean: result failed validation (dirty or self-intersecting)".into())
+                Err("[CHECK] exact boolean: result failed solid/volume validation".into())
+            }
+        }
+        BoolSolver::Manifold => {
+            validate_manifold_operand(a, "A")?;
+            validate_manifold_operand(b, "B")?;
+            let exact = super::imesh::imesh_boolean_op(
+                a,
+                b,
+                op,
+                op_id,
+                opts.index_materials,
+                false,
+            )?;
+            let exact = if crate::invariants::MeshInvariants::compute(&exact).degenerate_faces > 0 {
+                let (ba, bb) = (a.aabb(), b.aabb());
+                let scale = if ba.is_valid() && bb.is_valid() {
+                    (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6)
+                } else {
+                    1.0
+                };
+                try_weld_degenerate(&exact, op, a, b, scale).ok_or_else(|| {
+                    "[CHECK] manifold boolean: result failed degenerate sliver cleanup".to_string()
+                })?
+            } else {
+                exact
+            };
+            if clean_and_sound(&exact) && result_volume_sane(op, a, b, &exact) {
+                Ok(exact)
+            } else {
+                Err("[CHECK] manifold boolean: result failed 2-manifold or volume validation".into())
             }
         }
     }
@@ -721,22 +928,11 @@ pub(crate) fn silent_noop_reason(
     ))
 }
 
-pub(crate) fn boolean_op_unchecked(
-    a: &PolyMesh,
-    b: &PolyMesh,
-    op: BoolOp,
-    b_name: Option<&str>,
-    op_id: u32,
-    index_materials: bool,
-) -> Result<PolyMesh, String> {
-    Ok(boolean_op_unchecked_ex(a, b, op, b_name, op_id, index_materials)?.0)
-}
-
-/// Like [`boolean_op_unchecked`], also reporting whether the accepted
-/// result came from a deterministically perturbed copy of operand B
-/// (audit B3: perturbed results must be volume-verified / deferred to
-/// the exact solver by the Auto chain instead of accepted blindly).
-
+/// Unchecked core float CSG boolean with tolerance and inner-perturbation control.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal CSG entry point taking normalization, material, perturbation, and tolerance config"
+)]
 pub(crate) fn boolean_op_unchecked_ex(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -744,6 +940,8 @@ pub(crate) fn boolean_op_unchecked_ex(
     b_name: Option<&str>,
     op_id: u32,
     index_materials: bool,
+    allow_inner_perturb: bool,
+    double_threshold: f64,
 ) -> Result<(PolyMesh, bool), String> {
     let bb_a = a.aabb();
     let bb_b = b.aabb();
@@ -833,9 +1031,15 @@ pub(crate) fn boolean_op_unchecked_ex(
         m
     };
 
+    let local_dt = if needs_norm {
+        double_threshold / scale
+    } else {
+        double_threshold
+    };
+    let tol = BoolTolerances::from_double_threshold(local_dt);
     let tag_str = b_name.map(|n| format!("bool:{n}"));
     let mut prep_a = PreparedCsgA::new(a_ref, b_ref, index_materials);
-    let (res, bad0) = prep_a.run(b_ref, op, tag_str.as_deref(), op_id);
+    let (res, bad0) = prep_a.run_with_tol(b_ref, op, tag_str.as_deref(), op_id, tol);
     if bad0 == 0 && !res.faces.is_empty() {
         return Ok((unnormalize(res), false));
     }
@@ -844,6 +1048,9 @@ pub(crate) fn boolean_op_unchecked_ex(
     // `silent_noop_reason` separately rejects an empty result that the geometry contradicts.
     if bad0 == 0 && res.faces.is_empty() && !matches!(op, BoolOp::Union) {
         return Ok((res, false));
+    }
+    if !allow_inner_perturb {
+        return Ok((unnormalize(res), false));
     }
 
     // Deterministic perturbation retry on grazing curved seams (only reached when exact pass has bad/unoriented edges)
@@ -900,7 +1107,7 @@ pub(crate) fn boolean_op_unchecked_ex(
                 );
             }
         }
-        let (cand, bad) = prep_a.run(&bp, op, tag_str.as_deref(), op_id);
+        let (cand, bad) = prep_a.run_with_tol(&bp, op, tag_str.as_deref(), op_id, tol);
         if bad == 0 && !cand.faces.is_empty() {
             // Audit B4: removed thickness heuristic (2V/area < 5e-4*b_ext + 1e-4) that
             // discarded valid thin results (thin plates, webs) as perturbation artifacts.
@@ -938,7 +1145,10 @@ pub(crate) fn apply_disjoint_group(
         merged.append_mesh(t);
     }
     if let Ok(cand) = boolean_op(a, &merged, op, b_name, op_id) {
-        if count_bad_or_unoriented_edges(&cand) == 0 && !cand.faces.is_empty() {
+        if !cand.faces.is_empty()
+            && clean_and_sound(&cand)
+            && result_volume_sane(op, a, &merged, &cand)
+        {
             return Ok(cand);
         }
     }

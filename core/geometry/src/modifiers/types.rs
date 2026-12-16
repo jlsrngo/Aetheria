@@ -402,6 +402,10 @@ pub enum ModifierKind {
         /// inputs (audit B6 residual). Self-union auto-detects.
         #[serde(default)]
         hole_tolerant: bool,
+        /// Coplanar/weld threshold for boolean intersections (Blender
+        /// `double_threshold`, default `1e-6`, audit B15).
+        #[serde(default = "default_bool_double_threshold")]
+        double_threshold: f64,
     },
     /// Projects vertices onto a target mesh surface (Blender Shrinkwrap;
     /// kernel parity K14: method + snap-mode aware, see `ShrinkwrapMethod` /
@@ -640,6 +644,10 @@ fn default_bool_solver() -> String {
 
 fn default_bool_material_mode() -> String {
     "transfer".to_string()
+}
+
+fn default_bool_double_threshold() -> f64 {
+    1e-6
 }
 
 impl PartialEq for ModifierKind {
@@ -921,6 +929,7 @@ impl PartialEq for ModifierKind {
                     collection: c1,
                     material_mode: mm1,
                     hole_tolerant: ht1,
+                    double_threshold: dt1,
                 },
                 Boolean {
                     other: c,
@@ -930,6 +939,7 @@ impl PartialEq for ModifierKind {
                     collection: c2,
                     material_mode: mm2,
                     hole_tolerant: ht2,
+                    double_threshold: dt2,
                 },
             ) => {
                 b == d
@@ -937,6 +947,7 @@ impl PartialEq for ModifierKind {
                     && s1 == s2
                     && mm1 == mm2
                     && ht1 == ht2
+                    && dt1 == dt2
                     && a.verts.len() == c.verts.len()
                     && a.faces.len() == c.faces.len()
                     && c1.len() == c2.len()

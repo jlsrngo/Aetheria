@@ -16,14 +16,17 @@ pub(crate) fn classify_point_vs_mesh(
     other_tris: &[Tri],
     other_bvh: &TriBvh,
     local_cands: &[u32],
+    coplanar_eps: f64,
 ) -> Loc {
     // Check if `p` lies on a coplanar triangle of `other`, by the normal test `subdivide_tri_local`
     // splits with: a nearly parallel pair it cut along their crossing line is classified by winding
-    // on both sides of it, never as coplanar on the fragments that happen to lie within 1e-5 of it.
+    // on both sides of it, never as coplanar on the fragments that happen to lie within `coplanar_eps` of it.
     for &ci in local_cands {
         let tb = &other_tris[ci as usize];
         let dn = n_p.dot(tb.normal);
-        if dn.abs() > 1.0 - 1e-6 && (tb.normal.dot(p) - tb.w).abs() < 1e-5 && point_in_tri_3d(p, tb)
+        if dn.abs() > 1.0 - 1e-6
+            && (tb.normal.dot(p) - tb.w).abs() < coplanar_eps
+            && point_in_tri_3d(p, tb)
         {
             return if dn > 0.0 {
                 Loc::CoplanarSame
@@ -287,6 +290,7 @@ pub(crate) fn process_csg_side(
     other_bvh: &TriBvh,
     op: BoolOp,
     is_a: bool,
+    tol: &BoolTolerances,
 ) -> Vec<OutTri> {
     let mut out_tris: Vec<OutTri> = Vec::with_capacity(src_tris.len());
     let mut cands: Vec<u32> = Vec::with_capacity(32);
@@ -298,7 +302,7 @@ pub(crate) fn process_csg_side(
 
     for t in src_tris {
         // Ultra-fast root-AABB rejection: guaranteed strictly outside opposing solid -> zero BVH/ray work!
-        if !t.aabb.overlaps(&root_bb, 1e-5) {
+        if !t.aabb.overlaps(&root_bb, tol.coplanar_eps) {
             if let Some(flip) = keep_decision(op, is_a, Loc::Outside) {
                 let v = if flip { [t.v[0], t.v[2], t.v[1]] } else { t.v };
                 let surface = if flip {
@@ -316,7 +320,7 @@ pub(crate) fn process_csg_side(
             }
             continue;
         }
-        other_bvh.query_aabb(&t.aabb, 1e-5, &mut cands);
+        other_bvh.query_aabb(&t.aabb, tol.coplanar_eps, &mut cands);
         if cands.is_empty() {
             let loc = if other_bvh.point_inside(other_tris, t.centroid) {
                 Loc::Inside
@@ -348,6 +352,7 @@ pub(crate) fn process_csg_side(
             &mut scratch_b,
             &mut cuts,
             &mut coplanar_cands,
+            tol,
         );
         if scratch_a.is_empty() {
             // No cutting plane intersected `t` — classify `t.centroid` directly without polygon emission
@@ -357,6 +362,7 @@ pub(crate) fn process_csg_side(
                 other_tris,
                 other_bvh,
                 &coplanar_cands,
+                tol.coplanar_eps,
             );
             if let Some(flip) = keep_decision(op, is_a, loc) {
                 let v = if flip { [t.v[0], t.v[2], t.v[1]] } else { t.v };
@@ -381,7 +387,14 @@ pub(crate) fn process_csg_side(
                 c += v;
             }
             c = c / (poly.len() as f64);
-            let loc = classify_point_vs_mesh(c, t.normal, other_tris, other_bvh, &coplanar_cands);
+            let loc = classify_point_vs_mesh(
+                c,
+                t.normal,
+                other_tris,
+                other_bvh,
+                &coplanar_cands,
+                tol.coplanar_eps,
+            );
             if let Some(flip) = keep_decision(op, is_a, loc) {
                 emit_poly_tris(
                     poly,

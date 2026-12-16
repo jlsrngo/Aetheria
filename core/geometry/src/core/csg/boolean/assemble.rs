@@ -66,12 +66,13 @@ impl<'a> PreparedCsgA<'a> {
         }
     }
 
-    pub(crate) fn run(
+    pub(crate) fn run_with_tol(
         &mut self,
         b: &PolyMesh,
         op: BoolOp,
         b_tag: Option<&str>,
         op_id: u32,
+        tol: BoolTolerances,
     ) -> (PolyMesh, usize) {
         if self.tris_a.is_empty() {
             let m = match op {
@@ -108,8 +109,8 @@ impl<'a> PreparedCsgA<'a> {
         #[cfg(not(target_arch = "wasm32"))]
         let out_tris = if tris_a.len() + tris_b.len() >= 8_000 {
             std::thread::scope(|s| {
-                let h_b = s.spawn(|| process_csg_side(&tris_b, tris_a, bvh_a, op, false));
-                let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true);
+                let h_b = s.spawn(|| process_csg_side(&tris_b, tris_a, bvh_a, op, false, &tol));
+                let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true, &tol);
                 // Audit B14: a worker panic degrades to an empty side
                 // contribution; the assembled mesh then has boundary
                 // edges and the candidate is rejected downstream
@@ -119,20 +120,20 @@ impl<'a> PreparedCsgA<'a> {
                 out_a
             })
         } else {
-            let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true);
-            let out_b = process_csg_side(&tris_b, tris_a, bvh_a, op, false);
+            let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true, &tol);
+            let out_b = process_csg_side(&tris_b, tris_a, bvh_a, op, false, &tol);
             out_a.extend(out_b);
             out_a
         };
         #[cfg(target_arch = "wasm32")]
         let out_tris = {
-            let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true);
-            let out_b = process_csg_side(&tris_b, tris_a, bvh_a, op, false);
+            let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true, &tol);
+            let out_b = process_csg_side(&tris_b, tris_a, bvh_a, op, false, &tol);
             out_a.extend(out_b);
             out_a
         };
 
-        let (mut m, bad) = assemble_clean_mesh(out_tris, &self.tag_table, op_id);
+        let (mut m, bad) = assemble_clean_mesh(out_tris, &self.tag_table, op_id, tol);
         m.materials = self.merged_mats.clone();
         m.smooth_angle_deg = self.a.smooth_angle_deg;
         m.weighted_normals = self.a.weighted_normals;
@@ -149,6 +150,7 @@ pub(crate) fn assemble_clean_mesh(
     out_tris: Vec<OutTri>,
     tag_table: &[SmallVec<[String; 2]>],
     op_id: u32,
+    tol: BoolTolerances,
 ) -> (PolyMesh, usize) {
     let mut m = PolyMesh::new();
     m.verts.reserve(out_tris.len() * 3);
@@ -170,11 +172,11 @@ pub(crate) fn assemble_clean_mesh(
         m.faces.push(f);
     }
 
-    m.weld_and_clean(1e-6);
+    m.weld_and_clean(tol.weld_eps);
     cancel_opposing_and_dup_tris(&mut m);
     let mut bad = count_bad_or_unoriented_edges(&m);
     if bad > 0 {
-        eliminate_t_junctions(&mut m, 1e-5);
+        eliminate_t_junctions(&mut m, tol.coplanar_eps);
         cancel_opposing_and_dup_tris(&mut m);
         bad = count_bad_or_unoriented_edges(&m);
         if bad > 0 {

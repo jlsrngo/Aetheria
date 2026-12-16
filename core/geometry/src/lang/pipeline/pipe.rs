@@ -211,6 +211,29 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
+                let solver_opt = kw
+                    .get("solver")
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+                        "auto" => Ok(crate::core::boolean::BoolSolver::Auto),
+                        "exact" => Ok(crate::core::boolean::BoolSolver::Exact),
+                        "float" => Ok(crate::core::boolean::BoolSolver::Float),
+                        "manifold" => Ok(crate::core::boolean::BoolSolver::Manifold),
+                        other => Err(format!(
+                            "{ctx}: unknown boolean solver '{other}' (expected auto/exact/float/manifold)"
+                        )),
+                    })
+                    .transpose()?;
+                let double_threshold = kw
+                    .get("double_threshold")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?;
+                let hole_tolerant = kw
+                    .get("hole_tolerant")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
                 if placements.len() * others.len() > MAX_BATCH_POINTS {
                     return Err(format!(
                         "{ctx}: {} tools x {} placements exceeds limit ({MAX_BATCH_POINTS})",
@@ -251,6 +274,19 @@ impl<'a> Parser<'a> {
                     if smooth_k > 0.0 {
                         mesh = crate::core::remesh::sdf_boolean_blend(
                             &mesh, &inst, kind, smooth_k, voxel_size, op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))?;
+                    } else if solver_opt.is_some() || double_threshold.is_some() || hole_tolerant {
+                        let mut opts = crate::core::boolean::BoolOptions::default();
+                        if let Some(s) = solver_opt {
+                            opts.solver = s;
+                        }
+                        if let Some(dt) = double_threshold {
+                            opts.double_threshold = dt;
+                        }
+                        opts.hole_tolerant = hole_tolerant;
+                        mesh = crate::core::boolean::boolean_op_opts(
+                            &mesh, &inst, kind, None, op_id, opts,
                         )
                         .map_err(|e| format!("{ctx}: {e}"))?;
                     } else {

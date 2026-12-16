@@ -902,15 +902,19 @@ pub fn solidify_mesh_nonmanifold(
     }
     let mut acc = sheets.remove(0);
     for slab in sheets {
-        // Audit BD-N5: direct exact calls obey the same 4000-face cap as
-        // Auto's exact attempts (EARLY_EXACT_MAX_FACES in boolean::ops);
-        // above it, go straight to the Auto pipeline.
-        acc = if acc.faces.len() + slab.faces.len() <= 4000 {
-            crate::boolean::imesh_boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, op_id, false, true)
-                .or_else(|_| crate::boolean::boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, None, op_id))?
-        } else {
-            crate::boolean::boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, None, op_id)?
-        };
+        // Audit B13: route slab union through the single unified boolean
+        // entry point instead of a silent Exact -> Auto fallback.
+        acc = crate::boolean::boolean_op_opts(
+            &acc,
+            &slab,
+            crate::boolean::BoolOp::Union,
+            None,
+            op_id,
+            crate::boolean::BoolOptions {
+                hole_tolerant: true,
+                ..Default::default()
+            },
+        )?;
     }
     Ok(acc)
 }

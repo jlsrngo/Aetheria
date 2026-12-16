@@ -273,19 +273,27 @@ struct ExactTri {
     /// Named UV layers from source face (audit B5 residual: Blender preserves
     /// multiple TEXCOORD_N; Rust must carry named layers alongside active UV).
     uv_layers: std::collections::BTreeMap<String, [[f32; 2]; 3]>,
+    tags: smallvec::SmallVec<[String; 2]>,
+    colors: Option<[[f32; 4]; 3]>,
+    corner_normals: Option<[Vec3; 3]>,
+    surface: Option<SurfaceRef>,
+    face_set: u32,
+    is_sharp: bool,
 }
 
-/// Interpolate source corner UVs at exact projected point `p`.
-/// Exact geometry remains rational; UVs are stored as f32 in PolyMesh, so
-/// output uses stable f64 barycentric evaluation before narrowing to f32.
-fn interpolate_tri_uv(tri: &ExactTri, p: &ExactPt2) -> Option<[f32; 2]> {
-    let uvs = tri.uvs?;
-    interpolate_tri_uv_corner(tri, p, uvs)
+struct ExactFaceOut {
+    idx: [usize; 3],
+    mat_id: u16,
+    uvs: Option<[[f32; 2]; 3]>,
+    colors: Option<[[f32; 4]; 3]>,
+    corner_normals: Option<[Vec3; 3]>,
+    tags: smallvec::SmallVec<[String; 2]>,
+    surface: Option<SurfaceRef>,
+    face_set: u32,
+    is_sharp: bool,
 }
 
-/// Interpolate arbitrary corner UV triple at exact projected point (helper for
-/// active UV and named layers).
-fn interpolate_tri_uv_corner(tri: &ExactTri, p: &ExactPt2, uvs: [[f32; 2]; 3]) -> Option<[f32; 2]> {
+fn tri_barycentric(tri: &ExactTri, p: &ExactPt2) -> Option<[f64; 3]> {
     let (ax, ay) = tri.v2[0].to_f64();
     let (bx, by) = tri.v2[1].to_f64();
     let (cx, cy) = tri.v2[2].to_f64();
@@ -297,11 +305,45 @@ fn interpolate_tri_uv_corner(tri: &ExactTri, p: &ExactPt2, uvs: [[f32; 2]; 3]) -
     let wa = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom;
     let wb = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom;
     let wc = 1.0 - wa - wb;
+    if wa.is_finite() && wb.is_finite() && wc.is_finite() {
+        Some([wa, wb, wc])
+    } else {
+        None
+    }
+}
+
+/// Interpolate arbitrary corner UV triple at exact projected point.
+fn interpolate_tri_uv_bary(w: [f64; 3], uvs: [[f32; 2]; 3]) -> Option<[f32; 2]> {
     let uv = [
-        wa * uvs[0][0] as f64 + wb * uvs[1][0] as f64 + wc * uvs[2][0] as f64,
-        wa * uvs[0][1] as f64 + wb * uvs[1][1] as f64 + wc * uvs[2][1] as f64,
+        w[0] * uvs[0][0] as f64 + w[1] * uvs[1][0] as f64 + w[2] * uvs[2][0] as f64,
+        w[0] * uvs[0][1] as f64 + w[1] * uvs[1][1] as f64 + w[2] * uvs[2][1] as f64,
     ];
     (uv[0].is_finite() && uv[1].is_finite()).then_some([uv[0] as f32, uv[1] as f32])
+}
+
+fn interpolate_tri_color_bary(w: [f64; 3], cols: [[f32; 4]; 3]) -> Option<[f32; 4]> {
+    let c = [
+        (w[0] * cols[0][0] as f64 + w[1] * cols[1][0] as f64 + w[2] * cols[2][0] as f64) as f32,
+        (w[0] * cols[0][1] as f64 + w[1] * cols[1][1] as f64 + w[2] * cols[2][1] as f64) as f32,
+        (w[0] * cols[0][2] as f64 + w[1] * cols[1][2] as f64 + w[2] * cols[2][2] as f64) as f32,
+        (w[0] * cols[0][3] as f64 + w[1] * cols[1][3] as f64 + w[2] * cols[2][3] as f64) as f32,
+    ];
+    c.iter().all(|v| v.is_finite()).then_some(c)
+}
+
+fn interpolate_tri_normal_bary(w: [f64; 3], normals: [Vec3; 3], flip: bool) -> Vec3 {
+    let mut n = normals[0] * w[0] + normals[1] * w[1] + normals[2] * w[2];
+    if flip {
+        n = -n;
+    }
+    if n.len_sq() > 1e-18 && n.is_finite() {
+        n.normalized()
+    } else if normals[0].len_sq() > 1e-18 && normals[0].is_finite() {
+        let fallback = if flip { -normals[0] } else { normals[0] };
+        fallback.normalized()
+    } else {
+        Vec3::Y
+    }
 }
 
 /// 1D parameter `t` of collinear point `p` along `a -> b`.
@@ -1134,32 +1176,49 @@ fn exact_ray_winding_pos(
     None
 }
 
-/// Check whether every undirected edge in `mesh` has even degree (closed 2-cycle mod 2).
-fn mesh_is_closed_cycle(mesh: &PolyMesh) -> bool {
-    let mut counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+/// Exact Piecewise-Constant Winding Number (PWN) check (audit B7 / Blender `mesh_boolean.cc`):
+/// non-empty faces, finite coordinates, and balanced oriented half-edges (`fwd == bwd > 0`) on
+/// every undirected edge.
+pub(crate) fn mesh_is_pwn(mesh: &PolyMesh) -> bool {
+    if mesh.faces.is_empty() || mesh.verts.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    let mut counts: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
     for f in &mesh.faces {
         let m = f.verts.len();
         for k in 0..m {
             let a = f.verts[k];
             let b = f.verts[(k + 1) % m];
-            if a != b {
-                *counts.entry(if a < b { (a, b) } else { (b, a) }).or_insert(0) += 1;
+            if a == b {
+                continue;
+            }
+            let (key, is_fwd) = if a < b { ((a, b), true) } else { ((b, a), false) };
+            let entry = counts.entry(key).or_insert((0, 0));
+            if is_fwd {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
             }
         }
     }
-    !counts.is_empty() && counts.values().all(|&c| c % 2 == 0)
+    !counts.is_empty() && counts.values().all(|&(fwd, bwd)| fwd > 0 && fwd == bwd)
 }
 
 fn collect_exact_tris(
     mesh: &PolyMesh,
     mesh_id: u8,
     mat_remap: &[u16],
+    surf_offset: u32,
     plane_map: &mut BTreeMap<PlaneKey, usize>,
     planes: &mut Vec<(PlaneKey, u8, i32)>,
     out_tris: &mut Vec<ExactTri>,
 ) {
     let exact_verts: Vec<ExactVec3> = mesh.verts.iter().map(|&v| ExactVec3::from_vec3(v)).collect();
     for (fi, _f) in mesh.faces.iter().enumerate() {
+        let is_sharp = mesh.sharp_faces.contains(&fi);
+        let surface = _f
+            .surface
+            .map(|sr| SurfaceRef::new(sr.id + surf_offset, sr.same_sense));
         for ([ia, ib, ic], [ca, cb, cc]) in mesh
             .triangulate_face(fi)
             .into_iter()
@@ -1201,6 +1260,20 @@ fn collect_exact_tris(
             } else {
                 None
             };
+            let colors = if _f.colors.len() == _f.verts.len() {
+                Some([_f.colors[ca], _f.colors[cb], _f.colors[cc]])
+            } else {
+                None
+            };
+            let corner_normals = if _f.corner_normals.len() == _f.verts.len() {
+                Some([
+                    _f.corner_normals[ca],
+                    _f.corner_normals[cb],
+                    _f.corner_normals[cc],
+                ])
+            } else {
+                None
+            };
             let mut uv_layers = std::collections::BTreeMap::new();
             for (layer_name, layer_faces) in &mesh.uv_layers {
                 if let Some(face_uvs) = layer_faces.get(fi) {
@@ -1224,6 +1297,12 @@ fn collect_exact_tris(
                 mat_id: mat_remap.get(_f.mat_id as usize).copied().unwrap_or(0),
                 uvs,
                 uv_layers,
+                tags: _f.tags.clone(),
+                colors,
+                corner_normals,
+                surface,
+                face_set: _f.face_set,
+                is_sharp,
             });
         }
     }
@@ -1304,8 +1383,19 @@ where
     let mut plane_map: BTreeMap<PlaneKey, usize> = BTreeMap::new();
     let mut planes: Vec<(PlaneKey, u8, i32)> = Vec::new();
     let mut tris: Vec<ExactTri> = Vec::new();
+    let mut merged_surfaces = Vec::new();
     for (idx, &(mesh, mid)) in meshes.iter().enumerate() {
-        collect_exact_tris(mesh, mid, &remaps[idx], &mut plane_map, &mut planes, &mut tris);
+        let surf_offset = merged_surfaces.len() as u32;
+        merged_surfaces.extend_from_slice(&mesh.surfaces);
+        collect_exact_tris(
+            mesh,
+            mid,
+            &remaps[idx],
+            surf_offset,
+            &mut plane_map,
+            &mut planes,
+            &mut tris,
+        );
     }
     if tris.len() < 4 {
         return Err("[CHECK] exact IMesh arrangement: mesh has fewer than 4 non-degenerate triangles".into());
@@ -1370,7 +1460,7 @@ where
     // Global exact 3D vertex table -> guarantees zero T-junctions across planes.
     let mut global_vmap: BTreeMap<ExactVec3, usize> = BTreeMap::new();
     let mut global_verts: Vec<Vec3> = Vec::new();
-    let mut out_faces: Vec<([usize; 3], u16, Option<[[f32; 2]; 3]>)> = Vec::new();
+    let mut out_faces: Vec<ExactFaceOut> = Vec::new();
     // Named UV layers from both operands (audit B5 residual).
     let mut all_layer_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for t in &tris {
@@ -1551,32 +1641,70 @@ where
                 if idx[0] == idx[1] || idx[1] == idx[2] || idx[2] == idx[0] {
                     continue;
                 }
-                let corner_uvs = [
-                    interpolate_tri_uv(source, &a2),
-                    interpolate_tri_uv(source, &b2),
-                    interpolate_tri_uv(source, &c2),
+                let w = [
+                    tri_barycentric(source, &a2),
+                    tri_barycentric(source, &b2),
+                    tri_barycentric(source, &c2),
                 ];
-                let uvs = corner_uvs.iter().copied().collect::<Option<Vec<_>>>()
-                    .and_then(|uvs| <[[f32; 2]; 3]>::try_from(uvs).ok());
+                let uvs = source.uvs.and_then(|src_uvs| {
+                    let c0 = interpolate_tri_uv_bary(w[0]?, src_uvs)?;
+                    let c1 = interpolate_tri_uv_bary(w[1]?, src_uvs)?;
+                    let c2 = interpolate_tri_uv_bary(w[2]?, src_uvs)?;
+                    Some(if flip { [c0, c2, c1] } else { [c0, c1, c2] })
+                });
+                let colors = source.colors.and_then(|src_cols| {
+                    let c0 = interpolate_tri_color_bary(w[0]?, src_cols)?;
+                    let c1 = interpolate_tri_color_bary(w[1]?, src_cols)?;
+                    let c2 = interpolate_tri_color_bary(w[2]?, src_cols)?;
+                    Some(if flip { [c0, c2, c1] } else { [c0, c1, c2] })
+                });
+                let corner_normals = source.corner_normals.and_then(|src_ns| {
+                    let n0 = interpolate_tri_normal_bary(w[0]?, src_ns, flip);
+                    let n1 = interpolate_tri_normal_bary(w[1]?, src_ns, flip);
+                    let n2 = interpolate_tri_normal_bary(w[2]?, src_ns, flip);
+                    Some(if flip { [n0, n2, n1] } else { [n0, n1, n2] })
+                });
                 // Interpolate named layers (audit B5 residual).
-                let mut layer_uvs: std::collections::BTreeMap<String, Vec<[f32; 2]>> = std::collections::BTreeMap::new();
+                let mut layer_uvs: std::collections::BTreeMap<String, Vec<[f32; 2]>> =
+                    std::collections::BTreeMap::new();
                 for layer_name in &all_layer_names {
                     if let Some(src_layer_uvs) = source.uv_layers.get(layer_name) {
-                        let interpolated = [
-                            interpolate_tri_uv_corner(source, &a2, *src_layer_uvs),
-                            interpolate_tri_uv_corner(source, &b2, *src_layer_uvs),
-                            interpolate_tri_uv_corner(source, &c2, *src_layer_uvs),
-                        ];
-                        if let Some(uvs_vec) = interpolated.iter().copied().collect::<Option<Vec<_>>>() {
-                            layer_uvs.insert(layer_name.clone(), if flip { vec![uvs_vec[0], uvs_vec[2], uvs_vec[1]] } else { uvs_vec });
+                        if let (Some(w0), Some(w1), Some(w2)) = (w[0], w[1], w[2]) {
+                            let interpolated = [
+                                interpolate_tri_uv_bary(w0, *src_layer_uvs),
+                                interpolate_tri_uv_bary(w1, *src_layer_uvs),
+                                interpolate_tri_uv_bary(w2, *src_layer_uvs),
+                            ];
+                            if let Some(uvs_vec) = interpolated.iter().copied().collect::<Option<Vec<_>>>() {
+                                layer_uvs.insert(
+                                    layer_name.clone(),
+                                    if flip {
+                                        vec![uvs_vec[0], uvs_vec[2], uvs_vec[1]]
+                                    } else {
+                                        uvs_vec
+                                    },
+                                );
+                            }
                         }
                     }
                 }
-                if flip {
-                    out_faces.push(([idx[0], idx[2], idx[1]], source.mat_id, uvs.map(|uvs| [uvs[0], uvs[2], uvs[1]])));
+                let out_idx = if flip { [idx[0], idx[2], idx[1]] } else { idx };
+                let surface = if flip {
+                    source.surface.map(SurfaceRef::flipped)
                 } else {
-                    out_faces.push((idx, source.mat_id, uvs));
-                }
+                    source.surface
+                };
+                out_faces.push(ExactFaceOut {
+                    idx: out_idx,
+                    mat_id: source.mat_id,
+                    uvs,
+                    colors,
+                    corner_normals,
+                    tags: source.tags.clone(),
+                    surface,
+                    face_set: source.face_set,
+                    is_sharp: source.is_sharp,
+                });
                 // Push named layer UVs (empty vec if layer absent from source).
                 for layer_name in &all_layer_names {
                     out_uv_layers.get_mut(layer_name).unwrap().push(
@@ -1593,40 +1721,77 @@ where
     // operand palettes; Index keeps the base palette only. ExactTri
     // mat_ids were remapped to match during collection.
     out.materials = palette;
-    out.surfaces = base.surfaces.clone();
+    out.surfaces = merged_surfaces;
     out.smooth_angle_deg = base.smooth_angle_deg;
     out.weighted_normals = base.weighted_normals;
+    out.active_uv_layer = meshes
+        .iter()
+        .find_map(|(m, _)| m.active_uv_layer.clone());
     out.uv_layers = out_uv_layers;
     for v in global_verts {
         out.add_vert(v);
     }
-    for ([a, b, c], mat_id, uvs) in out_faces {
-        let fi = out.add_face(smallvec![a, b, c], op_id, None);
-        out.faces[fi].mat_id = mat_id;
-        if let Some(uvs) = uvs {
-            out.faces[fi].uvs = uvs.into_iter().collect();
+    for ef in out_faces {
+        let fi = out.add_face(smallvec![ef.idx[0], ef.idx[1], ef.idx[2]], op_id, None);
+        let f = &mut out.faces[fi];
+        f.mat_id = ef.mat_id;
+        f.tags = ef.tags;
+        f.surface = ef.surface;
+        f.face_set = ef.face_set;
+        if let Some(uvs) = ef.uvs {
+            f.uvs = uvs.into_iter().collect();
+        }
+        if let Some(cols) = ef.colors {
+            f.colors = cols.into_iter().collect();
+        }
+        if let Some(cns) = ef.corner_normals {
+            f.corner_normals = cns.into_iter().collect();
+        }
+        if ef.is_sharp {
+            out.sharp_faces.insert(fi);
         }
     }
+    let has_extra_layers = meshes.iter().any(|(m, _)| {
+        crate::core::model::attribute_transfer::mesh_has_transferable_attrs(m, false)
+    });
+    if has_extra_layers {
+        let srcs: Vec<&PolyMesh> = meshes.iter().map(|(m, _)| *m).collect();
+        let combined = crate::core::model::attribute_transfer::combine_attribute_sources(&srcs);
+        out.transfer_attributes_with_policy(&combined, false, false);
+    }
     Ok(out)
+}
+
+fn validate_exact_result(mesh: &PolyMesh, label: &str) -> Result<(), String> {
+    if mesh.verts.iter().any(|v| !v.is_finite()) {
+        return Err(format!("[CHECK] {label}: result contains non-finite vertices"));
+    }
+    if !super::arrange::arrangement_acceptable(mesh) {
+        let inv = crate::invariants::MeshInvariants::compute(mesh);
+        return Err(format!(
+            "[CHECK] {label}: result failed validation ({} boundary, {} non-manifold edges, self_intersect={})",
+            inv.boundary_edges,
+            inv.non_manifold_edges,
+            super::overlap::has_self_intersections(mesh)
+        ));
+    }
+    Ok(())
 }
 
 /// Exact rational IMesh self-union: resolves arbitrary self-intersections
 /// including coplanar overlapping faces (e.g. bowtie prisms) and folded lofts.
 pub fn imesh_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
-    let closed = mesh_is_closed_cycle(mesh);
+    if mesh.verts.iter().any(|v| !v.is_finite()) {
+        return Err("[CHECK] exact IMesh self-union: input contains non-finite vertices".into());
+    }
+    let closed = mesh_is_pwn(mesh);
     let out = arrange_guarded(|| {
         imesh_arrange_eval(&[(mesh, 0)], closed, |w| w[0] != 0, op_id, false)
     })?;
     if out.faces.is_empty() {
         return Err("[CHECK] exact IMesh self-union: empty result".into());
     }
-    if !super::arrange::arrangement_acceptable(&out) {
-        let inv = crate::invariants::MeshInvariants::compute(&out);
-        return Err(format!(
-            "[CHECK] exact IMesh self-union: result failed validation ({} boundary, {} non-manifold edges)",
-            inv.boundary_edges, inv.non_manifold_edges
-        ));
-    }
+    validate_exact_result(&out, "exact IMesh self-union")?;
     Ok(out)
 }
 
@@ -1652,15 +1817,14 @@ pub fn imesh_boolean_op(
     index_materials: bool,
     hole_tolerant: bool,
 ) -> Result<PolyMesh, String> {
-    let closed = mesh_is_closed_cycle(a) && mesh_is_closed_cycle(b);
-    // Audit B6 residual: Blender watertight = !hole_tolerant. Without the
-    // tolerant fallback, non-watertight operands fail explicitly instead
-    // of silently routing to the f64 winding classification. Tolerant
-    // mode keeps the detected-closed exact path when inputs are closed
-    // (result-equivalent, faster than Blender's tolerant winding path).
+    if a.verts.iter().chain(b.verts.iter()).any(|v| !v.is_finite()) {
+        return Err("[CHECK] exact boolean: operand contains non-finite vertices".into());
+    }
+    let closed = mesh_is_pwn(a) && mesh_is_pwn(b);
+    // Audit B6/B7: Blender watertight = !hole_tolerant with oriented PWN inputs.
     if !hole_tolerant && !closed {
         return Err(
-            "[CHECK] exact boolean: operand is not watertight; close the mesh or enable hole_tolerant"
+            "[CHECK] exact boolean: operand is not watertight PWN; close/orient the mesh or enable hole_tolerant"
                 .into(),
         );
     }
@@ -1687,12 +1851,8 @@ pub fn imesh_boolean_op(
                 "[CHECK] exact IMesh boolean: empty union result from non-empty operands".into(),
             );
         }
-    } else if !super::arrange::arrangement_acceptable(&out) {
-        let inv = crate::invariants::MeshInvariants::compute(&out);
-        return Err(format!(
-            "[CHECK] exact IMesh boolean: result failed validation ({} boundary, {} non-manifold edges)",
-            inv.boundary_edges, inv.non_manifold_edges
-        ));
+    } else {
+        validate_exact_result(&out, "exact IMesh boolean")?;
     }
     Ok(out)
 }

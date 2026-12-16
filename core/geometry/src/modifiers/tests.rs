@@ -747,6 +747,7 @@ fn boolean_solver_and_collection_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let exact = exact_stack.evaluate(&a, 10).unwrap();
@@ -755,9 +756,9 @@ fn boolean_solver_and_collection_through_stack() {
         "exact union volume {}",
         exact.signed_volume()
     );
-    // Unknown solver errors explicitly.
-    let mut bad_stack = ModifierStack::new();
-    bad_stack.push(
+    // Unknown solver errors explicitly (while manifold now succeeds on closed 2-manifold PWN solids).
+    let mut manifold_stack = ModifierStack::new();
+    manifold_stack.push(
         "bool",
         ModifierKind::Boolean {
             other: Box::new(b.clone()),
@@ -767,6 +768,27 @@ fn boolean_solver_and_collection_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
+        },
+    );
+    let manifold = manifold_stack.evaluate(&a, 10).unwrap();
+    assert!(
+        (manifold.signed_volume().abs() - 12.0).abs() < 1e-6,
+        "manifold union volume {}",
+        manifold.signed_volume()
+    );
+    let mut bad_stack = ModifierStack::new();
+    bad_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "bogus_solver".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let err = bad_stack.evaluate(&a, 10).unwrap_err();
@@ -783,6 +805,7 @@ fn boolean_solver_and_collection_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     assert!(self_stack.evaluate(&a, 10).is_err());
@@ -802,6 +825,7 @@ fn boolean_solver_and_collection_through_stack() {
             collection: vec![Box::new(b.clone()), Box::new(c2)],
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let united = coll_stack.evaluate(&a, 10).unwrap();
@@ -845,6 +869,7 @@ fn boolean_material_mode_index_through_stack() {
             collection: Vec::new(),
             material_mode: "index".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let out = stack.evaluate(&a, 10).unwrap();
@@ -862,6 +887,7 @@ fn boolean_material_mode_index_through_stack() {
             collection: Vec::new(),
             material_mode: "bogus".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     assert!(bad
@@ -1070,6 +1096,7 @@ fn boolean_hole_tolerant_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let err = strict.evaluate(&a, 10).unwrap_err();
@@ -1085,6 +1112,7 @@ fn boolean_hole_tolerant_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: true,
+            double_threshold: 1e-6,
         },
     );
     let out = tolerant.evaluate(&a, 10).unwrap();
@@ -1112,6 +1140,7 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let united = bool_stack.evaluate(&a, 10).unwrap();
@@ -1130,6 +1159,7 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let typo_err = typo_stack.evaluate(&a, 10).unwrap_err();

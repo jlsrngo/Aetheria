@@ -26,6 +26,7 @@ struct SrcTri {
 
 struct TriGrid {
     tris: Vec<SrcTri>,
+    face_tris: Vec<Vec<usize>>,
     min: Vec3,
     inv_cell: Vec3,
     dims: [usize; 3],
@@ -35,6 +36,7 @@ struct TriGrid {
 impl TriGrid {
     fn build(src: &PolyMesh) -> Option<Self> {
         let mut tris = Vec::new();
+        let mut face_tris = vec![Vec::new(); src.faces.len()];
         let mut bounds = Aabb::empty();
         for fi in 0..src.faces.len() {
             let fv = &src.faces[fi].verts;
@@ -52,6 +54,8 @@ impl TriGrid {
                 bounds.include(pa);
                 bounds.include(pb);
                 bounds.include(pc);
+                let ti = tris.len();
+                face_tris[fi].push(ti);
                 tris.push(SrcTri {
                     src_fi: fi,
                     corners: [ca, cb, cc],
@@ -90,11 +94,35 @@ impl TriGrid {
         }
         Some(Self {
             tris,
+            face_tris,
             min,
             inv_cell,
             dims,
             cells,
         })
+    }
+
+    fn closest_for_face(&self, src_fi: usize, p: Vec3) -> (usize, [f64; 3], f64) {
+        if let Some(ft) = self.face_tris.get(src_fi) {
+            if !ft.is_empty() {
+                let mut best_ti = ft[0];
+                let mut best_w = [1.0, 0.0, 0.0];
+                let mut best_d2 = f64::INFINITY;
+                for &ti in ft {
+                    let t = &self.tris[ti];
+                    let (w, d2) = closest_point_tri_barycentric(p, t.pts[0], t.pts[1], t.pts[2]);
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_ti = ti;
+                        best_w = w;
+                    }
+                }
+                if best_d2 < f64::INFINITY {
+                    return (best_ti, best_w, best_d2);
+                }
+            }
+        }
+        self.closest(p)
     }
 
     fn closest(&self, p: Vec3) -> (usize, [f64; 3], f64) {
@@ -227,6 +255,55 @@ fn lerp_col3(a: [f32; 4], b: [f32; 4], c: [f32; 4], w: [f64; 3]) -> [f32; 4] {
     ]
 }
 
+fn lerp_normal3(a: Vec3, b: Vec3, c: Vec3, w: [f64; 3], fallback: Vec3) -> Vec3 {
+    let n = a * w[0] + b * w[1] + c * w[2];
+    if n.len_sq() > 1e-18 && n.is_finite() {
+        n.normalized()
+    } else if fallback.len_sq() > 1e-18 && fallback.is_finite() {
+        fallback.normalized()
+    } else {
+        Vec3::Y
+    }
+}
+
+/// Returns `true` when `mesh` carries any vertex, edge, generic, or (optionally)
+/// face/corner attribute channels beyond bare positions/materials.
+pub(crate) fn mesh_has_transferable_attrs(mesh: &PolyMesh, check_face_corner: bool) -> bool {
+    let has_vert_edge_named = mesh.sculpt_mask.len() == mesh.verts.len()
+        || !mesh.vertex_creases.is_empty()
+        || !mesh.sharp_edges.is_empty()
+        || !mesh.uv_seams.is_empty()
+        || !mesh.edge_creases.is_empty()
+        || !mesh.named_attributes.is_empty();
+    if has_vert_edge_named {
+        return true;
+    }
+    if !check_face_corner {
+        return false;
+    }
+    mesh.active_uv_layer.is_some()
+        || !mesh.uv_layers.is_empty()
+        || !mesh.sharp_faces.is_empty()
+        || mesh.faces.iter().any(|f| {
+            f.uvs.len() == f.verts.len()
+                || f.colors.len() == f.verts.len()
+                || f.corner_normals.len() == f.verts.len()
+                || f.face_set != 0
+        })
+}
+
+/// Concatenate non-empty operands into one attribute lookup source when transferring
+/// attributes after CSG operations.
+pub(crate) fn combine_attribute_sources(sources: &[&PolyMesh]) -> PolyMesh {
+    let mut combined = PolyMesh::new();
+    for &src in sources {
+        if !src.verts.is_empty() && !src.faces.is_empty() {
+            combined.append_mesh(src);
+        }
+    }
+    combined
+}
+
 fn dist_sq_point_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     let ab = b - a;
     let l2 = ab.len_sq();
@@ -290,13 +367,26 @@ impl PolyMesh {
     /// projection onto `src`'s surface. Intended for topology-rebuilding passes (Remesh, Boolean,
     /// Dyntopo, Subsurf fallback, Trim).
     pub fn transfer_attributes_nearest_barycentric(&mut self, src: &PolyMesh) {
+        self.transfer_attributes_with_policy(src, true, true);
+    }
+
+    /// Policy-controlled attribute transfer:
+    /// - `transfer_materials`: overwrite `mat_id` & seed empty `materials`
+    /// - `transfer_face_corner`: transfer `uvs`, `uv_layers`, `colors`, `corner_normals`,
+    ///   `sharp_faces`, `face_set`, and `active_uv_layer`.
+    pub(crate) fn transfer_attributes_with_policy(
+        &mut self,
+        src: &PolyMesh,
+        transfer_materials: bool,
+        transfer_face_corner: bool,
+    ) {
         if self.verts.is_empty() || src.verts.is_empty() {
             return;
         }
-        if self.materials.is_empty() && !src.materials.is_empty() {
+        if transfer_materials && self.materials.is_empty() && !src.materials.is_empty() {
             self.materials = src.materials.clone();
         }
-        if self.active_uv_layer.is_none() && src.active_uv_layer.is_some() {
+        if transfer_face_corner && self.active_uv_layer.is_none() && src.active_uv_layer.is_some() {
             self.active_uv_layer = src.active_uv_layer.clone();
         }
         let Some(grid) = TriGrid::build(src) else {
@@ -335,9 +425,13 @@ impl PolyMesh {
             }
         }
 
-        // 2. Per-face and per-corner projection.
+        // 2. Per-face and per-corner projection (seam-safe via closest triangle inside hit face).
         let src_has_uv = src.faces.iter().any(|f| f.uvs.len() == f.verts.len());
         let src_has_col = src.faces.iter().any(|f| f.colors.len() == f.verts.len());
+        let src_has_cn = src
+            .faces
+            .iter()
+            .any(|f| f.corner_normals.len() == f.verts.len());
         let layer_names: Vec<String> = src.uv_layers.keys().cloned().collect();
         let mut out_layers: Vec<Vec<Vec<[f32; 2]>>> = layer_names
             .iter()
@@ -348,6 +442,7 @@ impl PolyMesh {
 
         for fi in 0..self.faces.len() {
             let cent = self.face_centroid(fi);
+            let f_norm = self.face_normal(fi);
             let (f_ti, _, _) = grid.closest(cent);
             let src_fi = grid.tris[f_ti].src_fi;
             face_hits.push((src_fi, f_ti));
@@ -355,87 +450,127 @@ impl PolyMesh {
             let sf = &src.faces[src_fi];
             let face_verts: Vec<usize> = self.faces[fi].verts.iter().copied().collect();
             let k = face_verts.len();
-            self.faces[fi].mat_id = sf.mat_id;
-            if self.faces[fi].face_set == 0 {
-                self.faces[fi].face_set = sf.face_set;
+            if transfer_materials {
+                self.faces[fi].mat_id = sf.mat_id;
             }
-            if src.sharp_faces.contains(&src_fi) {
-                self.sharp_faces.insert(fi);
+            if transfer_face_corner {
+                if self.faces[fi].face_set == 0 {
+                    self.faces[fi].face_set = sf.face_set;
+                }
+                if src.sharp_faces.contains(&src_fi) {
+                    self.sharp_faces.insert(fi);
+                }
             }
 
-            let mut f_uvs = if src_has_uv {
+            let mut f_uvs = if transfer_face_corner && src_has_uv {
                 Vec::with_capacity(k)
             } else {
                 Vec::new()
             };
-            let mut f_cols = if src_has_col {
+            let mut f_cols = if transfer_face_corner && src_has_col {
                 Vec::with_capacity(k)
             } else {
                 Vec::new()
             };
-            let mut f_layer_rows: Vec<Vec<[f32; 2]>> = layer_names
-                .iter()
-                .map(|_| Vec::with_capacity(k))
-                .collect();
+            let mut f_cns = if transfer_face_corner && src_has_cn {
+                Vec::with_capacity(k)
+            } else {
+                Vec::new()
+            };
+            let mut f_layer_rows: Vec<Vec<[f32; 2]>> = if transfer_face_corner {
+                layer_names
+                    .iter()
+                    .map(|_| Vec::with_capacity(k))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            let src_norm = src.face_normal(src_fi);
+            let align_sign = if f_norm.dot(src_norm) < 0.0 { -1.0 } else { 1.0 };
 
             for &vi in &face_verts {
-                let (ti, w) = vert_hits[vi];
+                let (ti, w, _) = grid.closest_for_face(src_fi, self.verts[vi]);
                 corner_src_hits.push((ti, w));
-                let tri = &grid.tris[ti];
-                let hit_face = &src.faces[tri.src_fi];
-                if src_has_uv {
-                    if hit_face.uvs.len() == hit_face.verts.len() {
-                        f_uvs.push(lerp_uv3(
-                            hit_face.uvs[tri.corners[0]],
-                            hit_face.uvs[tri.corners[1]],
-                            hit_face.uvs[tri.corners[2]],
-                            w,
-                        ));
-                    } else {
-                        f_uvs.push([0.0, 0.0]);
-                    }
-                }
-                if src_has_col {
-                    if hit_face.colors.len() == hit_face.verts.len() {
-                        f_cols.push(lerp_col3(
-                            hit_face.colors[tri.corners[0]],
-                            hit_face.colors[tri.corners[1]],
-                            hit_face.colors[tri.corners[2]],
-                            w,
-                        ));
-                    } else {
-                        f_cols.push([1.0, 1.0, 1.0, 1.0]);
-                    }
-                }
-                for (li, lname) in layer_names.iter().enumerate() {
-                    if let Some(row) = src.uv_layers.get(lname).and_then(|l| l.get(tri.src_fi)) {
-                        if row.len() == hit_face.verts.len() {
-                            f_layer_rows[li].push(lerp_uv3(
-                                row[tri.corners[0]],
-                                row[tri.corners[1]],
-                                row[tri.corners[2]],
+                if transfer_face_corner {
+                    let tri = &grid.tris[ti];
+                    let hit_face = &src.faces[tri.src_fi];
+                    if src_has_uv {
+                        if hit_face.uvs.len() == hit_face.verts.len() {
+                            f_uvs.push(lerp_uv3(
+                                hit_face.uvs[tri.corners[0]],
+                                hit_face.uvs[tri.corners[1]],
+                                hit_face.uvs[tri.corners[2]],
                                 w,
                             ));
                         } else {
+                            f_uvs.push([0.0, 0.0]);
+                        }
+                    }
+                    if src_has_col {
+                        if hit_face.colors.len() == hit_face.verts.len() {
+                            f_cols.push(lerp_col3(
+                                hit_face.colors[tri.corners[0]],
+                                hit_face.colors[tri.corners[1]],
+                                hit_face.colors[tri.corners[2]],
+                                w,
+                            ));
+                        } else {
+                            f_cols.push([1.0, 1.0, 1.0, 1.0]);
+                        }
+                    }
+                    if src_has_cn {
+                        if hit_face.corner_normals.len() == hit_face.verts.len() {
+                            let cn = lerp_normal3(
+                                hit_face.corner_normals[tri.corners[0]],
+                                hit_face.corner_normals[tri.corners[1]],
+                                hit_face.corner_normals[tri.corners[2]],
+                                w,
+                                src_norm,
+                            );
+                            f_cns.push(cn * align_sign);
+                        } else {
+                            f_cns.push(f_norm);
+                        }
+                    }
+                    for (li, lname) in layer_names.iter().enumerate() {
+                        if let Some(row) = src.uv_layers.get(lname).and_then(|l| l.get(tri.src_fi))
+                        {
+                            if row.len() == hit_face.verts.len() {
+                                f_layer_rows[li].push(lerp_uv3(
+                                    row[tri.corners[0]],
+                                    row[tri.corners[1]],
+                                    row[tri.corners[2]],
+                                    w,
+                                ));
+                            } else {
+                                f_layer_rows[li].push([0.0, 0.0]);
+                            }
+                        } else {
                             f_layer_rows[li].push([0.0, 0.0]);
                         }
-                    } else {
-                        f_layer_rows[li].push([0.0, 0.0]);
                     }
                 }
             }
-            if src_has_uv {
-                self.faces[fi].uvs = f_uvs;
-            }
-            if src_has_col {
-                self.faces[fi].colors = f_cols;
-            }
-            for (li, row) in f_layer_rows.into_iter().enumerate() {
-                out_layers[li].push(row);
+            if transfer_face_corner {
+                if src_has_uv {
+                    self.faces[fi].uvs = f_uvs;
+                }
+                if src_has_col {
+                    self.faces[fi].colors = f_cols;
+                }
+                if src_has_cn {
+                    self.faces[fi].corner_normals = f_cns;
+                }
+                for (li, row) in f_layer_rows.into_iter().enumerate() {
+                    out_layers[li].push(row);
+                }
             }
         }
-        for (li, lname) in layer_names.into_iter().enumerate() {
-            self.uv_layers.insert(lname, out_layers[li].clone());
+        if transfer_face_corner {
+            for (li, lname) in layer_names.into_iter().enumerate() {
+                self.uv_layers.insert(lname, out_layers[li].clone());
+            }
         }
 
         // 3. Edge marks (`sharp_edges`, `uv_seams`, `edge_creases`) by midpoint/endpoint proximity.
