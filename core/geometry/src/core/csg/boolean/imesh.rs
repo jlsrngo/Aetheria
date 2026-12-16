@@ -270,6 +270,9 @@ struct ExactTri {
     /// Source triangle corner UVs when its face has a complete UV loop.
     /// Arrangement vertices interpolate these barycentrically (audit B5).
     uvs: Option<[[f32; 2]; 3]>,
+    /// Named UV layers from source face (audit B5 residual: Blender preserves
+    /// multiple TEXCOORD_N; Rust must carry named layers alongside active UV).
+    uv_layers: std::collections::BTreeMap<String, [[f32; 2]; 3]>,
 }
 
 /// Interpolate source corner UVs at exact projected point `p`.
@@ -277,6 +280,12 @@ struct ExactTri {
 /// output uses stable f64 barycentric evaluation before narrowing to f32.
 fn interpolate_tri_uv(tri: &ExactTri, p: &ExactPt2) -> Option<[f32; 2]> {
     let uvs = tri.uvs?;
+    interpolate_tri_uv_corner(tri, p, uvs)
+}
+
+/// Interpolate arbitrary corner UV triple at exact projected point (helper for
+/// active UV and named layers).
+fn interpolate_tri_uv_corner(tri: &ExactTri, p: &ExactPt2, uvs: [[f32; 2]; 3]) -> Option<[f32; 2]> {
     let (ax, ay) = tri.v2[0].to_f64();
     let (bx, by) = tri.v2[1].to_f64();
     let (cx, cy) = tri.v2[2].to_f64();
@@ -1192,6 +1201,14 @@ fn collect_exact_tris(
             } else {
                 None
             };
+            let mut uv_layers = std::collections::BTreeMap::new();
+            for (layer_name, layer_faces) in &mesh.uv_layers {
+                if let Some(face_uvs) = layer_faces.get(fi) {
+                    if face_uvs.len() == _f.verts.len() {
+                        uv_layers.insert(layer_name.clone(), [face_uvs[ca], face_uvs[cb], face_uvs[cc]]);
+                    }
+                }
+            }
             out_tris.push(ExactTri {
                 v: [va, vb, vc],
                 v_f64: vf,
@@ -1206,6 +1223,7 @@ fn collect_exact_tris(
                 mesh_id,
                 mat_id: mat_remap.get(_f.mat_id as usize).copied().unwrap_or(0),
                 uvs,
+                uv_layers,
             });
         }
     }
@@ -1353,6 +1371,15 @@ where
     let mut global_vmap: BTreeMap<ExactVec3, usize> = BTreeMap::new();
     let mut global_verts: Vec<Vec3> = Vec::new();
     let mut out_faces: Vec<([usize; 3], u16, Option<[[f32; 2]; 3]>)> = Vec::new();
+    // Named UV layers from both operands (audit B5 residual).
+    let mut all_layer_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for t in &tris {
+        all_layer_names.extend(t.uv_layers.keys().cloned());
+    }
+    let mut out_uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = all_layer_names
+        .iter()
+        .map(|name| (name.clone(), Vec::new()))
+        .collect();
 
     for (pi, (plane, drop_axis, proj_orient)) in planes.iter().enumerate() {
         let (pmin, pmax) = plane_aabb[pi];
@@ -1531,10 +1558,30 @@ where
                 ];
                 let uvs = corner_uvs.iter().copied().collect::<Option<Vec<_>>>()
                     .and_then(|uvs| <[[f32; 2]; 3]>::try_from(uvs).ok());
+                // Interpolate named layers (audit B5 residual).
+                let mut layer_uvs: std::collections::BTreeMap<String, Vec<[f32; 2]>> = std::collections::BTreeMap::new();
+                for layer_name in &all_layer_names {
+                    if let Some(src_layer_uvs) = source.uv_layers.get(layer_name) {
+                        let interpolated = [
+                            interpolate_tri_uv_corner(source, &a2, *src_layer_uvs),
+                            interpolate_tri_uv_corner(source, &b2, *src_layer_uvs),
+                            interpolate_tri_uv_corner(source, &c2, *src_layer_uvs),
+                        ];
+                        if let Some(uvs_vec) = interpolated.iter().copied().collect::<Option<Vec<_>>>() {
+                            layer_uvs.insert(layer_name.clone(), if flip { vec![uvs_vec[0], uvs_vec[2], uvs_vec[1]] } else { uvs_vec });
+                        }
+                    }
+                }
                 if flip {
                     out_faces.push(([idx[0], idx[2], idx[1]], source.mat_id, uvs.map(|uvs| [uvs[0], uvs[2], uvs[1]])));
                 } else {
                     out_faces.push((idx, source.mat_id, uvs));
+                }
+                // Push named layer UVs (empty vec if layer absent from source).
+                for layer_name in &all_layer_names {
+                    out_uv_layers.get_mut(layer_name).unwrap().push(
+                        layer_uvs.get(layer_name).cloned().unwrap_or_else(Vec::new)
+                    );
                 }
             }
         }
@@ -1549,6 +1596,7 @@ where
     out.surfaces = base.surfaces.clone();
     out.smooth_angle_deg = base.smooth_angle_deg;
     out.weighted_normals = base.weighted_normals;
+    out.uv_layers = out_uv_layers;
     for v in global_verts {
         out.add_vert(v);
     }

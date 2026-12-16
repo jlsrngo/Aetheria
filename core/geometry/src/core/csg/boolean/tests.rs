@@ -626,6 +626,46 @@ fn exact_boolean_interpolates_source_corner_uvs() {
 }
 
 #[test]
+fn exact_boolean_preserves_named_uv_layers() {
+    // Audit B5 residual: exact arrangement must carry named UV layers from both
+    // operands (Blender preserves multiple TEXCOORD_N; Rust currently drops all
+    // but active layer). Batch 40 oracle: Blender Exact union preserves 2 UV
+    // layers across 56 corners; Rust must match.
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    // Setup: A has active UV + "Layer1"; B has active UV + "Layer2".
+    for f in &mut a.faces {
+        f.uvs = vec![[0.1, 0.1]; f.verts.len()];
+    }
+    let mut a_layer1 = Vec::with_capacity(a.faces.len());
+    for f in &a.faces {
+        a_layer1.push(vec![[0.9, 0.9]; f.verts.len()]);
+    }
+    a.uv_layers.insert("Layer1".into(), a_layer1);
+    for f in &mut b.faces {
+        f.uvs = vec![[0.2, 0.2]; f.verts.len()];
+    }
+    let mut b_layer2 = Vec::with_capacity(b.faces.len());
+    for f in &b.faces {
+        b_layer2.push(vec![[0.8, 0.8]; f.verts.len()]);
+    }
+    b.uv_layers.insert("Layer2".into(), b_layer2);
+    let out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Exact, false, false).unwrap();
+    assert!(
+        out.uv_layers.contains_key("Layer1") && out.uv_layers.contains_key("Layer2"),
+        "B5: exact-result must preserve named UV layers from both operands (got keys: {:?})",
+        out.uv_layers.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        out.uv_layers.values().all(|layer| layer.len() == out.faces.len()),
+        "B5: every named layer must have an entry per output face"
+    );
+}
+
+#[test]
 fn b4_thickness_heuristic_discards_valid_thin_intersect() {
     // Audit B4: thickness < 5e-4*b_ext + 1e-4 discards result as artifact.
     // Large cutter (10×10×10) intersect thin plate (2×2×0.1) fully inside
