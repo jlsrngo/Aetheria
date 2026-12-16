@@ -221,6 +221,21 @@ pub enum ModifierKind {
     },
     Lattice {
         corners: [[f64; 3]; 8],
+        /// Lattice segment counts per axis (grid points = segments+1).
+        /// `[1,1,1]` with no `points` keeps the legacy 8-corner
+        /// mesh-bbox trilinear path (audit C23).
+        #[serde(default = "default_lattice_resolution")]
+        resolution: [usize; 3],
+        /// Displaced control points in LatticeObject index order
+        /// (x fastest); required when resolution != [1,1,1]. The
+        /// lattice volume is the componentwise bbox of `corners`.
+        #[serde(default)]
+        points: Vec<[f64; 3]>,
+        #[serde(default)]
+        interpolation: crate::core::lattice::LatticeInterpolation,
+        /// Deformation strength in [0, 1] (Blender lattice strength).
+        #[serde(default = "default_one_f64")]
+        strength: f64,
     },
     Curve {
         path: Vec<[f64; 3]>,
@@ -566,6 +581,9 @@ fn default_weld_eps() -> f64 {
 fn default_one_f64() -> f64 {
     1.0
 }
+fn default_lattice_resolution() -> [usize; 3] {
+    [1, 1, 1]
+}
 fn default_weighted_normal_thresh() -> f64 {
     0.01
 }
@@ -716,7 +734,22 @@ impl PartialEq for ModifierKind {
                     && f == m
                     && g == n
             }
-            (Lattice { corners: a }, Lattice { corners: b }) => a == b,
+            (
+                Lattice {
+                    corners: a,
+                    resolution: a1,
+                    points: a2,
+                    interpolation: a3,
+                    strength: a4,
+                },
+                Lattice {
+                    corners: b,
+                    resolution: b1,
+                    points: b2,
+                    interpolation: b3,
+                    strength: b4,
+                },
+            ) => a == b && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4,
             (Curve { path: a, axis: b }, Curve { path: c, axis: d }) => a == c && b == d,
             (
                 Symmetrize {

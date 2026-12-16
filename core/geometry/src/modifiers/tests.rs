@@ -1962,6 +1962,99 @@ fn shrinkwrap_project_limit_applies_only_to_project_method() {
 }
 
 #[test]
+fn lattice_stack_bspline_and_linear_paths_and_validation() {
+    // Audit C23: stack Lattice wired to LatticeObject with
+    // resolution/points/interpolation/strength; legacy 8-corner
+    // path unchanged at resolution [1,1,1] (serde defaults).
+    use crate::core::lattice::LatticeInterpolation;
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    base.verts.push(Vec3::new(1.0, 1.0, 1.0));
+    let probe = base.verts.len() - 1;
+    // Identity grid over [0,2]^3 at resolution [2,2,2] (index = x+3(y+3z)),
+    // center control point (1,1,1) displaced +1 in X.
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    for iz in 0..3 {
+        for iy in 0..3 {
+            for ix in 0..3 {
+                points.push([ix as f64, iy as f64, iz as f64]);
+            }
+        }
+    }
+    points[13] = [2.0, 1.0, 1.0];
+    let corners_vol: [[f64; 3]; 8] = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [0.0, 0.0, 2.0],
+        [2.0, 0.0, 2.0],
+        [0.0, 2.0, 2.0],
+        [2.0, 2.0, 2.0],
+    ];
+    let run = |interpolation: LatticeInterpolation, strength: f64| {
+        let mut s = ModifierStack::new();
+        s.push(
+            "lat",
+            ModifierKind::Lattice {
+                corners: corners_vol,
+                resolution: [2, 2, 2],
+                points: points.clone(),
+                interpolation,
+                strength,
+            },
+        );
+        s.evaluate(&base, 10)
+    };
+    // Linear: probe sits exactly on the displaced center control point.
+    let lin = run(LatticeInterpolation::Linear, 1.0).unwrap();
+    assert!((lin.verts[probe].x - 2.0).abs() < 1e-9, "linear center: {:?}", lin.verts[probe]);
+    // BSpline: center weight (4/6)^3 of the +1 displacement.
+    let bs = run(LatticeInterpolation::BSpline, 1.0).unwrap();
+    assert!(
+        (bs.verts[probe].x - (1.0 + 8.0 / 27.0)).abs() < 1e-9,
+        "bspline center: {:?}",
+        bs.verts[probe]
+    );
+    // Strength blends the displacement.
+    let half = run(LatticeInterpolation::Linear, 0.5).unwrap();
+    assert!((half.verts[probe].x - 1.5).abs() < 1e-9, "strength .5: {:?}", half.verts[probe]);
+    // Validation: resolution > 1 requires matching control points;
+    // strength is range-checked.
+    let mut no_points = ModifierStack::new();
+    no_points.push(
+        "lat",
+        ModifierKind::Lattice {
+            corners: corners_vol,
+            resolution: [2, 2, 2],
+            points: Vec::new(),
+            interpolation: LatticeInterpolation::Linear,
+            strength: 1.0,
+        },
+    );
+    assert!(no_points.evaluate(&base, 10).is_err());
+    assert!(run(LatticeInterpolation::Linear, 1.5).is_err());
+
+    // Legacy JSON (corners only) deserializes with legacy defaults.
+    let legacy: ModifierKind = serde_json::from_str(
+        r#"{"type":"lattice","corners":[[0,0,0],[2,0,0],[0,2,0],[2,2,0],[0,0,2],[2,0,2],[0,2,2],[2,2,2]]}"#,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            legacy,
+            ModifierKind::Lattice {
+                resolution: [1, 1, 1],
+                ref points,
+                strength,
+                ..
+            } if points.is_empty() && strength == 1.0
+        ),
+        "legacy lattice JSON must keep legacy defaults: {legacy:?}"
+    );
+}
+
+#[test]
 fn array_fit_and_relative_offset_match_blender_kernels() {
     let base = make_box(2.0, 2.0, 2.0, 1);
     // Fit length 10 with step 3 -> 4 instances (count formula).

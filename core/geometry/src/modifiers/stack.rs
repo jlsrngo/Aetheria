@@ -413,11 +413,91 @@ impl ModifierStack {
                         array_linear(&cur, *count, eff_step, *union_all, op_id)?
                     }
                 }
-                ModifierKind::Lattice { corners } => {
-                    let pts: [Vec3; 8] = std::array::from_fn(|i| {
-                        Vec3::new(corners[i][0], corners[i][1], corners[i][2])
-                    });
-                    deform_lattice(&cur, &pts, op_id)?
+                ModifierKind::Lattice {
+                    corners,
+                    resolution,
+                    points,
+                    interpolation,
+                    strength,
+                } => {
+                    // Audit C23: [1,1,1] + no explicit points keeps the
+                    // legacy 8-corner mesh-bbox trilinear path exactly;
+                    // higher resolutions deform through LatticeObject
+                    // (volume = componentwise bbox of corners).
+                    if !strength.is_finite() || *strength < 0.0 || *strength > 1.0 {
+                        return Err(format!(
+                            "[CHECK] lattice modifier: strength {strength} must be finite and within 0..=1"
+                        ));
+                    }
+                    let blend = |orig: &PolyMesh, deformed: PolyMesh| -> PolyMesh {
+                        if *strength >= 1.0 {
+                            deformed
+                        } else {
+                            let mut out = deformed;
+                            for (v, o) in out.verts.iter_mut().zip(orig.verts.iter()) {
+                                *v = *o + (*v - *o) * *strength;
+                            }
+                            out
+                        }
+                    };
+                    if *resolution == [1, 1, 1] && points.is_empty() {
+                        let pts: [Vec3; 8] = std::array::from_fn(|i| {
+                            Vec3::new(corners[i][0], corners[i][1], corners[i][2])
+                        });
+                        let deformed = deform_lattice(&cur, &pts, op_id)?;
+                        blend(&cur, deformed)
+                    } else {
+                        let (gu, gv, gw) = (
+                            resolution[0] + 1,
+                            resolution[1] + 1,
+                            resolution[2] + 1,
+                        );
+                        let expect = gu * gv * gw;
+                        if points.len() != expect {
+                            return Err(format!(
+                                "[CHECK] lattice modifier: resolution {resolution:?} requires {expect} control points, got {}",
+                                points.len()
+                            ));
+                        }
+                        if points
+                            .iter()
+                            .any(|p| !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite())
+                        {
+                            return Err(
+                                "[CHECK] lattice modifier: control points must be finite".into(),
+                            );
+                        }
+                        if corners
+                            .iter()
+                            .any(|c| !c[0].is_finite() || !c[1].is_finite() || !c[2].is_finite())
+                        {
+                            return Err("[CHECK] lattice modifier: corners must be finite".into());
+                        }
+                        let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                        let mut hi =
+                            Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                        for c in corners.iter() {
+                            lo.x = lo.x.min(c[0]);
+                            lo.y = lo.y.min(c[1]);
+                            lo.z = lo.z.min(c[2]);
+                            hi.x = hi.x.max(c[0]);
+                            hi.y = hi.y.max(c[1]);
+                            hi.z = hi.z.max(c[2]);
+                        }
+                        let mut lattice = crate::core::lattice::LatticeObject::new(
+                            "stack-lattice",
+                            *resolution,
+                            lo,
+                            hi,
+                        )?;
+                        lattice.points =
+                            points.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect();
+                        lattice.interpolation = *interpolation;
+                        let mut out = cur.clone();
+                        out.vertex_normals.clear();
+                        lattice.deform_mesh(&mut out);
+                        blend(&cur, out)
+                    }
                 }
                 ModifierKind::Curve { path, axis } => {
                     let pts: Vec<Vec3> = path.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect();
