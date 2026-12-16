@@ -621,6 +621,341 @@ pub fn mixdown_scene_speakers_stereo(
     Ok(out)
 }
 
+/// Unique playback handle ID managed by [`SoftwareAudioDevice`].
+pub type AudioHandleId = u64;
+
+/// Initial playback configuration for [`SoftwareAudioDevice::play`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaybackConfig {
+    pub volume: f32,
+    pub pan: f32,
+    pub pitch: f32,
+    pub looping: bool,
+    pub is_3d: bool,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub forward: Option<[f32; 3]>,
+    pub spatial: SpatialAudioParams,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            pan: 0.0,
+            pitch: 1.0,
+            looping: false,
+            is_3d: false,
+            position: [0.0, 0.0, 0.0],
+            velocity: [0.0, 0.0, 0.0],
+            forward: None,
+            spatial: SpatialAudioParams::default(),
+        }
+    }
+}
+
+struct StreamingHandle {
+    id: AudioHandleId,
+    samples: Vec<f32>,
+    playhead: f64,
+    paused: bool,
+    looping: bool,
+    user_volume: f32,
+    user_pan: f32,
+    user_pitch: f32,
+    is_3d: bool,
+    position: [f32; 3],
+    velocity: [f32; 3],
+    forward: Option<[f32; 3]>,
+    spatial: SpatialAudioParams,
+    old_vol: f32,
+    old_pan: f32,
+    first_block: bool,
+}
+
+/// Real-time streaming stereo mixer mirroring `audaspace::SoftwareDevice`:
+/// lock-free block callback (`mix_into_slice`), play/pause/resume/stop/seek,
+/// per-block linear volume/pan ramping (`m_old_volume -> m_volume`), 3D spatial
+/// attenuation/cone/azimuth, and Doppler pitch shifting.
+pub struct SoftwareAudioDevice {
+    sample_rate: u32,
+    master_volume: f32,
+    listener_pos: [f32; 3],
+    listener_forward: [f32; 3],
+    listener_up: [f32; 3],
+    listener_vel: [f32; 3],
+    doppler_factor: f32,
+    speed_of_sound: f32,
+    next_id: AudioHandleId,
+    handles: Vec<StreamingHandle>,
+}
+
+impl SoftwareAudioDevice {
+    pub fn new(sample_rate: u32) -> Result<Self, String> {
+        if sample_rate == 0 {
+            return Err("[CHECK] SoftwareAudioDevice sample_rate must be > 0".into());
+        }
+        Ok(Self {
+            sample_rate,
+            master_volume: 1.0,
+            listener_pos: [0.0, 0.0, 0.0],
+            listener_forward: [0.0, 0.0, -1.0],
+            listener_up: [0.0, 1.0, 0.0],
+            listener_vel: [0.0, 0.0, 0.0],
+            doppler_factor: 1.0,
+            speed_of_sound: DEFAULT_SPEED_OF_SOUND,
+            next_id: 1,
+            handles: Vec::new(),
+        })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn set_listener(
+        &mut self,
+        pos: [f32; 3],
+        forward: [f32; 3],
+        up: [f32; 3],
+        velocity: [f32; 3],
+    ) {
+        self.listener_pos = pos;
+        self.listener_forward = forward;
+        self.listener_up = up;
+        self.listener_vel = velocity;
+    }
+
+    pub fn set_doppler(&mut self, factor: f32, speed_of_sound: f32) {
+        self.doppler_factor = factor.max(0.0);
+        if speed_of_sound.is_finite() && speed_of_sound > 0.0 {
+            self.speed_of_sound = speed_of_sound;
+        }
+    }
+
+    pub fn set_master_volume(&mut self, volume: f32) {
+        if volume.is_finite() {
+            self.master_volume = volume.max(0.0);
+        }
+    }
+
+    pub fn play(&mut self, samples: Vec<f32>, cfg: PlaybackConfig) -> AudioHandleId {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut spatial = cfg.spatial;
+        if cfg.forward.is_some() {
+            spatial.source_forward = cfg.forward;
+        }
+        self.handles.push(StreamingHandle {
+            id,
+            samples,
+            playhead: 0.0,
+            paused: false,
+            looping: cfg.looping,
+            user_volume: cfg.volume.max(0.0),
+            user_pan: cfg.pan.clamp(-1.0, 1.0),
+            user_pitch: cfg.pitch.max(0.0),
+            is_3d: cfg.is_3d,
+            position: cfg.position,
+            velocity: cfg.velocity,
+            forward: cfg.forward,
+            spatial,
+            old_vol: 0.0,
+            old_pan: 0.0,
+            first_block: true,
+        });
+        id
+    }
+
+    pub fn pause(&mut self, id: AudioHandleId) -> bool {
+        if let Some(h) = self.handles.iter_mut().find(|h| h.id == id) {
+            h.paused = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn resume(&mut self, id: AudioHandleId) -> bool {
+        if let Some(h) = self.handles.iter_mut().find(|h| h.id == id) {
+            h.paused = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn stop(&mut self, id: AudioHandleId) -> bool {
+        let before = self.handles.len();
+        self.handles.retain(|h| h.id != id);
+        self.handles.len() != before
+    }
+
+    pub fn seek(&mut self, id: AudioHandleId, sample_pos: f64) -> bool {
+        if let Some(h) = self.handles.iter_mut().find(|h| h.id == id) {
+            let max_pos = h.samples.len().saturating_sub(1) as f64;
+            h.playhead = if sample_pos.is_finite() {
+                sample_pos.clamp(0.0, max_pos)
+            } else {
+                0.0
+            };
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_handle_volume(&mut self, id: AudioHandleId, volume: f32) -> bool {
+        if let Some(h) = self.handles.iter_mut().find(|h| h.id == id) {
+            if volume.is_finite() {
+                h.user_volume = volume.max(0.0);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_handle_pan(&mut self, id: AudioHandleId, pan: f32) -> bool {
+        if let Some(h) = self.handles.iter_mut().find(|h| h.id == id) {
+            if pan.is_finite() {
+                h.user_pan = pan.clamp(-1.0, 1.0);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_handle_pitch(&mut self, id: AudioHandleId, pitch: f32) -> bool {
+        if let Some(h) = self.handles.iter_mut().find(|h| h.id == id) {
+            if pitch.is_finite() {
+                h.user_pitch = pitch.max(0.0);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_handle_3d(
+        &mut self,
+        id: AudioHandleId,
+        pos: [f32; 3],
+        vel: [f32; 3],
+        forward: Option<[f32; 3]>,
+        mut spatial: SpatialAudioParams,
+    ) -> bool {
+        if let Some(h) = self.handles.iter_mut().find(|h| h.id == id) {
+            h.is_3d = true;
+            h.position = pos;
+            h.velocity = vel;
+            h.forward = forward;
+            if forward.is_some() {
+                spatial.source_forward = forward;
+            }
+            h.spatial = spatial;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn active_handle_count(&self) -> usize {
+        self.handles.len()
+    }
+
+    /// Mixes one block of interleaved stereo samples (`[L0, R0, L1, R1, ...]`)
+    /// directly into the caller-provided audio buffer (zero heap allocations).
+    pub fn mix_into_slice(&mut self, out_interleaved_stereo: &mut [f32]) {
+        out_interleaved_stereo.fill(0.0);
+        let frames = out_interleaved_stereo.len() / 2;
+        if frames == 0 {
+            return;
+        }
+        let inv_frames = 1.0 / frames as f32;
+        let master = self.master_volume.max(0.0);
+
+        for h in &mut self.handles {
+            if h.paused || h.samples.is_empty() {
+                continue;
+            }
+            let (gain_3d, pan_3d, rate) = if h.is_3d {
+                let mut sp = h.spatial;
+                if h.forward.is_some() {
+                    sp.source_forward = h.forward;
+                }
+                let (g, p) = spatial_gain_pan_ex(
+                    self.listener_pos,
+                    h.position,
+                    self.listener_forward,
+                    self.listener_up,
+                    &sp,
+                );
+                let r = doppler_pitch_factor(
+                    self.listener_pos,
+                    self.listener_vel,
+                    h.position,
+                    h.velocity,
+                    self.doppler_factor,
+                    self.speed_of_sound,
+                    h.user_pitch,
+                ) as f64;
+                (g, p, r)
+            } else {
+                (1.0, h.user_pan, h.user_pitch as f64)
+            };
+
+            let target_vol = h.user_volume.max(0.0) * gain_3d * master;
+            let target_pan = pan_3d.clamp(-1.0, 1.0);
+            if h.first_block {
+                h.old_vol = target_vol;
+                h.old_pan = target_pan;
+                h.first_block = false;
+            }
+            let v0 = h.old_vol;
+            let p0 = h.old_pan;
+            let len_f = h.samples.len() as f64;
+            let max_idx = h.samples.len() - 1;
+
+            for i in 0..frames {
+                if h.playhead >= len_f {
+                    if h.looping {
+                        h.playhead %= len_f;
+                    } else {
+                        break;
+                    }
+                }
+                if h.playhead < 0.0 {
+                    h.playhead = 0.0;
+                }
+                let x0 = h.playhead.floor() as usize;
+                let x1 = (x0 + 1).min(max_idx);
+                let frac_s = (h.playhead - x0 as f64) as f32;
+                let s = h.samples[x0] * (1.0 - frac_s) + h.samples[x1] * frac_s;
+                let t = i as f32 * inv_frames;
+                let vol = v0 + (target_vol - v0) * t;
+                let pan = p0 + (target_pan - p0) * t;
+                let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                out_interleaved_stereo[i * 2] += s * vol * ang.cos();
+                out_interleaved_stereo[i * 2 + 1] += s * vol * ang.sin();
+                h.playhead += rate;
+            }
+            h.old_vol = target_vol;
+            h.old_pan = target_pan;
+        }
+
+        self.handles
+            .retain(|h| !h.samples.is_empty() && (h.looping || h.playhead < h.samples.len() as f64));
+    }
+
+    pub fn mix_block_interleaved(&mut self, frames: usize) -> Vec<f32> {
+        let mut buf = vec![0.0f32; frames * 2];
+        self.mix_into_slice(&mut buf);
+        buf
+    }
+}
+
 /// Prepares one strip's sample buffer (K-CMP16.1 order documented
 /// at module level). Missing sources yield an empty buffer.
 fn prepare_buffer(leaf: &Strip, src: &[f32], sample_rate: u32) -> Result<Vec<f32>, String> {
@@ -1423,5 +1758,71 @@ mod tests {
         let mono: Vec<f32> = out.iter().map(|p| p[0]).collect();
         let f = est_freq(&mono, sr);
         assert!((f - 488.89).abs() < 10.0, "doppler shifted freq {f} Hz");
+    }
+
+    #[test]
+    fn software_audio_device_streaming_lifecycle_ramp_spatial_doppler() {
+        let sr = 48_000u32;
+        let sine: Vec<f32> = (0..sr as usize)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let mut dev = SoftwareAudioDevice::new(sr).unwrap();
+        dev.set_listener([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]);
+        assert_eq!(dev.sample_rate(), sr);
+
+        let h1 = dev.play(
+            sine.clone(),
+            PlaybackConfig {
+                volume: 0.25,
+                pan: 0.5,
+                ..Default::default()
+            },
+        );
+        assert_eq!(dev.active_handle_count(), 1);
+        let b0 = dev.mix_block_interleaved(256);
+        assert!(dev.set_handle_volume(h1, 1.0));
+        assert!(dev.set_handle_pan(h1, 0.0));
+        assert!(dev.set_handle_pitch(h1, 1.0));
+        dev.set_master_volume(1.0);
+        dev.set_doppler(1.0, DEFAULT_SPEED_OF_SOUND);
+        let b1 = dev.mix_block_interleaved(256);
+        let boundary_jump = (b1[0] - b0[255 * 2]).abs();
+        assert!(boundary_jump < 0.04, "block boundary jump {boundary_jump}");
+
+        assert!(dev.pause(h1));
+        let b_paused = dev.mix_block_interleaved(128);
+        assert!(b_paused.iter().all(|&x| x == 0.0));
+        assert!(dev.resume(h1));
+        assert!(dev.seek(h1, 0.0));
+        assert!(dev.set_handle_3d(
+            h1,
+            [1.0, 1.0, 0.0],
+            [0.0; 3],
+            None,
+            SpatialAudioParams::default()
+        ));
+        assert!(dev.stop(h1));
+        assert_eq!(dev.active_handle_count(), 0);
+
+        let _h2 = dev.play(
+            sine,
+            PlaybackConfig {
+                is_3d: true,
+                position: [0.0, 20.0, 0.0],
+                velocity: [0.0, -34.33, 0.0],
+                spatial: SpatialAudioParams {
+                    reference_distance: 100.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let mut streamed_l = Vec::with_capacity(24_000);
+        for _ in 0..94 {
+            let blk = dev.mix_block_interleaved(256);
+            streamed_l.extend(blk.chunks_exact(2).map(|c| c[0]));
+        }
+        let f = est_freq(&streamed_l, sr);
+        assert!((f - 488.89).abs() < 12.0, "SoftwareAudioDevice doppler freq {f}");
     }
 }

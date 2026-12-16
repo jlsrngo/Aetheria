@@ -6,7 +6,8 @@ use motion::{bake_sound_to_fcurve, bake_sound_to_samples, SoundToSamplesConfig};
 use scene_core::sequencer::audio_mix::{
     doppler_pitch_factor, encode_wav_pcm16, loudness_gain_to_lufs_bs1770, measure_bs1770_lufs,
     mixdown_scene_speakers_stereo, mixdown_stereo, spatial_gain_pan_ex, ListenerFrame,
-    SceneSpeaker, SpatialAudioParams, DEFAULT_SPEED_OF_SOUND, TARGET_LOUDNESS_LUFS,
+    PlaybackConfig, SceneSpeaker, SoftwareAudioDevice, SpatialAudioParams, DEFAULT_SPEED_OF_SOUND,
+    TARGET_LOUDNESS_LUFS,
 };
 use scene_core::sequencer::sound::{apply_echo, apply_sound_modifiers};
 use scene_core::sequencer::strips::{EqBand, Strip, StripKind, StripModifier, StripStack};
@@ -1072,6 +1073,57 @@ fn audio_e2e_unified_scene_evaluates_animated_nla_speakers_and_doppler() {
         1.0,
     );
     assert!((pitch - (343.3 / 333.3)).abs() < 1e-3, "doppler {pitch}");
+}
+
+#[test]
+fn audio_e2e_software_device_realtime_streaming_matches_mixdown() {
+    let sr = 48_000u32;
+    let fps = 25.0f32;
+    let sine = gen_sine(440.0, sr, sr as usize, 0.5);
+
+    // 1. Streaming 256-frame blocks at pan=+0.5 matches offline mixdown_stereo to 4 decimal places.
+    let mut dev = SoftwareAudioDevice::new(sr).unwrap();
+    dev.play(
+        sine.clone(),
+        PlaybackConfig {
+            pan: 0.5,
+            ..Default::default()
+        },
+    );
+    let mut streamed = Vec::with_capacity(sr as usize);
+    let mut scratch = [0.0f32; 512];
+    for _ in 0..187 {
+        dev.mix_into_slice(&mut scratch);
+        streamed.extend(scratch.chunks_exact(2).map(|c| [c[0], c[1]]));
+    }
+    let mut sources = BTreeMap::new();
+    sources.insert("s".into(), sine.clone());
+    let mut stack = StripStack::new();
+    let mut strip = Strip::new("s", "S", StripKind::Sound, 1, 0, 24);
+    strip.pan_keys = vec![[0.0, 0.5]];
+    stack.add_strip(strip).unwrap();
+    let offline = mixdown_stereo(&stack, &sources, sr, fps, 0, 24, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
+    assert!((rms_ch(&streamed, 0) - rms_ch(&offline, 0)).abs() < 2e-4);
+    assert!((rms_ch(&streamed, 1) - rms_ch(&offline, 1)).abs() < 2e-4);
+
+    // 2. Streaming 3D Speaker (1,1,0) matches Blender 5.3.1 S6 (L=0.09565, R=0.23095).
+    let mut dev3d = SoftwareAudioDevice::new(sr).unwrap();
+    dev3d.set_listener([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]);
+    dev3d.play(
+        sine,
+        PlaybackConfig {
+            is_3d: true,
+            position: [1.0, 1.0, 0.0],
+            ..Default::default()
+        },
+    );
+    let mut out3d = Vec::with_capacity(sr as usize);
+    for _ in 0..187 {
+        dev3d.mix_into_slice(&mut scratch);
+        out3d.extend(scratch.chunks_exact(2).map(|c| [c[0], c[1]]));
+    }
+    assert!((rms_ch(&out3d, 0) - 0.09565).abs() < 5e-4);
+    assert!((rms_ch(&out3d, 1) - 0.23095).abs() < 5e-4);
 }
 
 #[test]

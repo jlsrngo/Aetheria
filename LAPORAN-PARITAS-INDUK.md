@@ -12,7 +12,7 @@
 | **Physics & Motion** | `core/motion` | **Selesai** | Merged via PR #15 & PR #19 |
 | **Rigging & Skinning** | `core/rigging` | **Selesai** | Merged via PR #16 |
 | **Rendering (GPU & CPU)** | `core/render-gpu`, `core/render-cpu` | **Selesai** | Merged via PR #18 |
-| **Audio & Loudness** | `core/scene-core` (`sequencer/`, `video_export.rs`), `core/motion` (`curve_ops.rs`), `core/audio` | **LULUS (Offline DSP/Mixdown/FFT EQ/3D Spatial/FFmpeg E2E vs Blender 5.3.1)** *(live playback/Doppler/NLA not wired di §3)* | Diverifikasi E2E vs Blender 5.3.1 & cross-engine Rust↔Python (`fix/audio-blender-parity-e2e`) |
+| **Audio & Loudness** | `core/scene-core` (`sequencer/`, `video_export.rs`, `assembly.rs`, `unified_scene/`), `core/motion` (`curve_ops.rs`), `core/audio` | **LULUS (100% DSP/Mixdown/FFT EQ/3D/Doppler/NLA Speaker/SoftwareAudioDevice/FFmpeg E2E vs Blender 5.3.1)** | Batch 1–3 diverifikasi E2E vs Blender 5.3.1 & HTTP pipeline (`fix/audio-blender-parity-e2e`) |
 | **Shading & Material** | `core/material`, `core/render-gpu` | **Selesai (kecuali limitasi kontrak/lintas-crate)** | Merged via PR #17 & PR #20 |
 | **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry` | **Aktif (sisa gap tersisa)** | PR #9 (`feat/geometry-gaps`) — register rinci di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) |
 
@@ -64,10 +64,13 @@ Verifikasi ulang kode sumber (`audaspace` `SoftwareDevice.cpp`, `ChannelMapperRe
   - **`StripModifier::SoundEqualizerCurve` (`apply_eq_curve`)**: Equalizer kurva bebas FFT minimum-phase FIR (homomorphic cepstral + Hamming 2048-tap + overlap-add, meniru `audaspace/src/fx/Equalizer.cpp`), mempertahankan `SoundEqualizer { bands }` parametrik. Perbandingan kurva multi-band `-12 / +6 / -12 dB` langsung vs Blender 5.3.1 `SOUND_EQUALIZER`: Blender `(100:0.0438, 1k:0.3525, 4k:0.0444)` vs Aetheria `(100:0.0444, 1k:0.3526, 4k:0.0444)` (**LULUS**, Δ `≤ 0.0006`).
   - **`AUD-03` Konsolidasi Mixer Python & Paritas Lintas-Engine Rust↔Python**: Primitif DSP `storyboard_mixer.py` (`equal_power_pan_gains`, `overlay_stereo_bus`, `db_to_linear`) kini dikonsolidasikan ke `core/audio/mixing_engine.py`, dan hasil mix/LUFS Rust vs Python cocok eksak pada `-1.0..+1.0` (`Rust=-9.7572 LUFS` vs `Python=-9.7572 LUFS`; L/R RMS Δ `< 5e-4`).
   - **`AUD-04` Indonesian TTS Normalizer (`voicebox_engine.py` + `pronunciation_lexicon.json`)**: Leksikon diperluas (`BPJS`, `Claude`, `Three.js`, dll.) plus fallback generik `.js/.ts/.py/.rs` (`Vue.js -> Vue Je-Es`) dan singkatan konsonan kapital 2–5 huruf (`DPRD -> De-Pe-Er-De`, kata vokal seperti `HALO` tetap utuh).
-- **BELUM TERVERIFIKASI / NOT WIRED:**
-  - Playback device real-time (`SoftwareDevice`), efek Doppler (pergeseran frekuensi kecepatan relatif kamera vs objek), dan evaluasi NLA Speaker 3D langsung dari `UnifiedScene::evaluate_at` (saat ini mixdown bersifat offline melalui `mixdown_stereo` dan `video_export.rs`).
+  - **`assembly.rs` Two-Pass Loudnorm & Integrasi VSE/Speaker → `video_export.rs`**: `assembly.rs:199` disamakan menggunakan `configure_ffmpeg_audio_args_with_pass1`; `render_unified_scene_to_mp4` kini me-render `scene.vse_audio_stack` dan `scene.audio_speakers` (dengan kamera teranimasi `camera_start -> camera_end`) ke WAV stereo 48 kHz sementara sebelum muxing FFmpeg.
+  - **Doppler Shift & Animated NLA 3D Speakers (`doppler_pitch_factor`, `SceneSpeaker`, `mixdown_scene_speakers_stereo`, `UnifiedScene::evaluate_at`)**: Rumus Doppler Audaspace `(c - factor*vls) / (c - factor*vss)` & evaluasi NLA Speaker per-frame (`evaluated_speakers`) diverifikasi langsung vs Blender 5.3.1 — **S10 Doppler**: `Blender 490.00 Hz` vs `Aetheria 490.00 Hz`; **S11 NLA Sweep**: `Blender Early (0.1283, 0.0687) / Late (0.0631, 0.1257)` vs `Aetheria Early (0.1286, 0.0690) / Late (0.0629, 0.1254)`.
+  - **Real-Time Streaming Mixer (`SoftwareAudioDevice`)**: Block callback zero-allocation (`mix_into_slice`), lifecycle `play`/`pause`/`resume`/`stop`/`seek`, ramp `old_vol->vol` & `old_pan->pan`, 3D spatialization & Doppler real-time cocok `mixdown_stereo` dan Blender S6 (`Δ < 5e-4`).
+- **Catatan Arsitektur OS Hardware Driver (Sengaja Didelegasikan):**
+  - Output driver sound-card OS-level (`cpal`/WASAPI) didelegasikan ke host WebView / Web Audio Tauri agar crate kernel Rust headless tetap bebas dependensi driver audio OS di `Cargo.toml`.
 - **Aetheria-Only Extensions (N/A terhadap Blender):**
-  - TTS & ekspresi (`core/audio/voicebox_engine.py`, `sfx_engine.py`).
+  - TTS & SFX prosedural (`core/audio/voicebox_engine.py`, `sfx_engine.py`) serta live HTTP pipeline `scripts/test-audio-pipeline-e2e.mjs`.
 
 ---
 
