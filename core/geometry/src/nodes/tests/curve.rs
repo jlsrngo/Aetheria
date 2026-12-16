@@ -214,6 +214,50 @@
     }
 
     #[test]
+    fn fill_curve_triangulates_concave_polygon_without_centroid() {
+        // Audit F37 residual: FillCurve fanned from the vertex
+        // centroid, spilling outside concave curves and adding a
+        // center vertex. It now ear-clip triangulates the n-gon.
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "line".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![
+                    [0.0, 0.0, 0.0],
+                    [2.0, 0.0, 0.0],
+                    [2.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                    [1.0, 2.0, 0.0],
+                    [0.0, 2.0, 0.0],
+                ],
+            },
+        );
+        nodes.insert(
+            "fill".into(),
+            GeoNodeKind::FillCurve {
+                curve: "line".into(),
+            },
+        );
+        let mesh = GeometryNodeGraph {
+            nodes,
+            output_node: "fill".into(),
+        }
+        .evaluate_mesh(&BTreeMap::new())
+        .unwrap();
+        assert_eq!(mesh.verts.len(), 6, "no centroid vertex");
+        assert_eq!(mesh.faces.len(), 4, "ear-clipped n-2 triangles");
+        let area: f64 = mesh
+            .faces
+            .iter()
+            .map(|f| {
+                let (a, b, c) = (mesh.verts[f.verts[0]], mesh.verts[f.verts[1]], mesh.verts[f.verts[2]]);
+                (b - a).cross(c - a).len() * 0.5
+            })
+            .sum();
+        assert!((area - 3.0).abs() < 1e-9, "L polygon area 3: {area}");
+    }
+
+    #[test]
     fn curve_topology_and_handle_graph_nodes_work() {
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
