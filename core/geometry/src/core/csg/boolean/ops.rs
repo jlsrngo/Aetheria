@@ -166,9 +166,26 @@ fn try_weld_degenerate(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh, sca
     if let Some(cand) = try_dissolve_slivers(m, op, a, b) {
         return Some(cand);
     }
+    let mut min_feat = scale;
+    for bb in [a.aabb(), b.aabb()] {
+        if bb.is_valid() {
+            let s = bb.size();
+            for d in [s.x, s.y, s.z] {
+                if d > 0.0 && d < min_feat {
+                    min_feat = d;
+                }
+            }
+        }
+    }
     for mult in [3e-5, 1e-4, 3e-4] {
+        let tol = (mult * scale).max(1e-9);
+        // Never weld with a tolerance comparable to an operand's smallest
+        // dimension, which would collapse an entire small cutter/feature.
+        if tol >= 0.1 * min_feat {
+            continue;
+        }
         let mut cand = m.clone();
-        cand.weld_and_clean((mult * scale).max(1e-9));
+        cand.weld_and_clean(tol);
         if crate::invariants::MeshInvariants::compute(&cand).degenerate_faces == 0
             && clean_and_sound(&cand)
             && result_volume_sane(op, a, b, &cand)
