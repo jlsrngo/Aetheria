@@ -520,7 +520,31 @@ fn parity_6_softbody_hair_dynamic_paint_and_vortex_calibration() {
     let a_60 = eval_force_field(&wind_field, &pt, 1.0 / 60.0, 0.0);
     let a_30 = eval_force_field(&wind_field, &pt, 1.0 / 30.0, 0.0);
     assert!(
-        (a_60 - a_30).length() < 1e-5 && (a_60.x - 5.0).abs() < 1e-5,
-        "Wind acceleration must be framerate-independent: a_60={a_60}, a_30={a_30}"
+        (a_60 - a_30).length() < 1e-5 && (a_60.x - 12.0).abs() < 1e-5,
+        "Wind acceleration must be framerate-independent and Blender-scaled (2.4x): a_60={a_60}, a_30={a_30}"
+    );
+    // Point Vortex (strength=5, power=0) spirals inward rather than flying off to infinity.
+    let vort_pt = ForceFieldSpec {
+        kind: ForceFieldKind::Vortex,
+        strength: 5.0,
+        direction: Vec3::Z,
+        power: 0.0,
+        ..Default::default()
+    };
+    let mut vpos = Vec3::new(1.0, 0.0, 0.0);
+    let mut vvel = Vec3::ZERO;
+    for f in 0..30 {
+        let a = eval_force_field(
+            &vort_pt,
+            &EffectedPoint { position: vpos, velocity: vvel, size: 0.0, charge: 1.0 },
+            1.0 / 60.0,
+            f as f32 / 60.0,
+        );
+        vvel += a * (1.0 / 60.0);
+        vpos += vvel * (1.0 / 60.0);
+    }
+    assert!(
+        vpos.length() < 1.15 && vpos.is_finite(),
+        "Point Vortex must spiral inward like Blender (~0.63 m): vpos={vpos}"
     );
 }
