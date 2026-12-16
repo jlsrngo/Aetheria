@@ -12,7 +12,7 @@
 | **Physics & Motion** | `core/motion` | **Selesai** | Merged via PR #15 & PR #19 |
 | **Rigging & Skinning** | `core/rigging` | **Selesai** | Merged via PR #16 |
 | **Rendering (GPU & CPU)** | `core/render-gpu`, `core/render-cpu` | **Selesai** | Merged via PR #18 |
-| **Audio & Loudness** | `core/audio`, `core/scene-core` (`video_export.rs`) | **Selesai** | Merged via PR #21 (two-pass FFmpeg `loudnorm` `-16 LUFS`) |
+| **Audio & Loudness** | `core/scene-core` (`sequencer/`, `video_export.rs`), `core/motion` (`curve_ops.rs`), `core/audio` | **PARTIAL** (Core DSP/Mixdown/3D Spatial/Sound-to-Samples/FFmpeg Stereo **LULUS E2E** vs Blender 5.3.1; sisa gap arsitektural di §3) | Diperbaiki & diverifikasi E2E vs Blender 5.3.1 (PR #21 hanya mencakup FFmpeg `loudnorm`) |
 | **Shading & Material** | `core/material`, `core/render-gpu` | **Selesai (kecuali limitasi kontrak/lintas-crate)** | Merged via PR #17 & PR #20 |
 | **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry` | **Aktif (sisa gap tersisa)** | PR #9 (`feat/geometry-gaps`) — register rinci di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) |
 
@@ -48,7 +48,31 @@ Rincian lengkap per ID (`A1–F40`) ada di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AU
 
 ---
 
-## 3. Dokumen Kanonik yang Dipertahankan
+## 3. Audio & Loudness (`core/scene-core`, `core/motion`, `core/audio`) — Verifikasi Ulang E2E vs Blender 5.3.1
+
+Verifikasi ulang kode sumber (`audaspace` `SoftwareDevice.cpp`, `ChannelMapperReader.cpp`, `EchoReader.cpp`, `SequenceHandle.cpp`, `Envelope.cpp`; `source/blender/sequencer/intern/sound.cc`; `source/blender/editors/space_graph/graph_edit.cc`) dan pengujian E2E langsung terhadap biner **Blender 5.3.1** (`6dba84d904e6`) menemukan dan memperbaiki 7 ketidaksesuaian dari klaim PR #21 sebelumnya:
+
+- **LULUS (terverifikasi E2E langsung vs Blender 5.3.1 & FFmpeg):**
+  - **VSE Stereo Panning** (`mixdown_stereo`, `equal_power_pan_gains`): Hukum equal-power `cos/sin((pan+1)*pi/4)` cocok hingga 4 desimal vs Blender (`pan=+0.5`: Blender `L=0.13528 / R=0.32661` vs Aetheria `L=0.13530 / R=0.32664`).
+  - **Volume Keyframe Ramp** (`mixdown_stereo`): Interpolasi linear per-sampel (`v0..v1`, `p0..p1`) menghilangkan step click antar-frame.
+  - **SoundEcho Modifier** (`apply_echo`): `floor()` delay sampel + IIR feedback/mix cocok 4–5 desimal (`0.56567, 0.14142, 0.07071, 0.03534` vs `0.56569, 0.14142, 0.07071, 0.03536`).
+  - **SoundPitch Modifier** (`apply_pitch_preserve_duration`): Diperbaiki agar mempertahankan durasi klip (WSOLA + resampling, meniru `TimeStretchPitchScale`) dengan pergeseran `+7 semitones` -> `660.00 Hz`, panjang `48000` (Blender `48896`), `tail_rms = 0.23802` (Blender `0.24866`).
+  - **Strip Retiming** (`mixdown_stereo`): Speed `2x` tanpa `pitch_correction` kini menskalakan pitch kontinu (`879.17 Hz` vs Blender `879.17 Hz`), dan slice mid-timeline (`10..20`) pada `0.5x` dengan `pitch_correction=true` tidak lagi senyap (`440.91 Hz, rms=0.24995` vs Blender `440.91 Hz, rms=0.24993`).
+  - **3D Spatial Audio** (`spatial_gain_pan_ex` / `spatial_gain_pan`): Diperbaiki ke model jarak Audaspace (`InverseClamped`/`LinearClamped`/`ExponentClamped`), redaman cone, dan azimuth `atan2` (`(1,1,0)`: Blender `L=0.09565 / R=0.23095` vs Aetheria `L=0.09567 / R=0.23097`).
+  - **Graph Editor Sound-to-Samples (`bake_sound_to_samples` / `bake_sound_to_fcurve`)**: Rantai Butterworth bandpass + `Envelope` eksponensial (`0.1^(1/(sr*t))`) + `Threshold`/`Accumulate`/`Additive` cocok rasio release Blender (`0.63096` vs `0.63093`).
+  - **FFmpeg Two-Pass `loudnorm` + `sidechaincompress`** (`video_export.rs`): Diperbaiki agar tetap **2ch stereo** (`aformat=channel_layouts=stereo`, `adelay=...:all=1`) dan tidak memotong BGM saat VO lebih pendek (`[vo_sc]apad[vo_sc_pad]`), mencapai target `-16.0 LUFS`.
+- **PARTIAL (beda model / arsitektur):**
+  - **`StripModifier::SoundEqualizer`**: Parametrik RBJ peaking `EqBand { frequency_hz, gain_db, q }` (perilaku boost `+6 dB @ 1 kHz` cocok E2E: `0.3527` vs Blender `0.3506`), namun bukan kurva FFT konvolusi bebas (`EQCurveMappingData`) seperti Blender 5.3.1.
+  - **`AUD-03` Fragmentasi Audio Engine**: Masih ada 3 jalur audio terpisah (`core/scene-core/src/sequencer/audio_mix.rs`, `core/audio/storyboard_mixer.py`, `core/audio/mixing_engine.py`); `storyboard_mixer.py` telah diselaraskan ke equal-power panning + interpolasi linear.
+  - **`AUD-04` Indonesian Text Normalizer**: Cakupan rule-based dasar di `core/audio` (belum mencakup semua singkatan/mixed English — non-Blender).
+- **BELUM TERVERIFIKASI / NOT WIRED:**
+  - Playback device real-time (`SoftwareDevice`), efek Doppler (pergeseran frekuensi kecepatan relatif kamera vs objek), dan evaluasi NLA Speaker 3D langsung dari `UnifiedScene::evaluate_at` (saat ini mixdown bersifat offline melalui `mixdown_stereo` dan `video_export.rs`).
+- **Aetheria-Only Extensions (N/A terhadap Blender):**
+  - TTS & ekspresi (`core/audio/voicebox_engine.py`, `sfx_engine.py`).
+
+---
+
+## 4. Dokumen Kanonik yang Dipertahankan
 
 - [`AGENTS.md`](AGENTS.md) — Aturan kerja & batas kepemilikan crate
 - [`README.md`](README.md) — Ringkasan proyek

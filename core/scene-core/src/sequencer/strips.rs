@@ -682,7 +682,7 @@ impl Strip {
     /// `speed` before the first key, then each key's factor; a key's
     /// `transition_frames` ramp linearly interpolates the speed over
     /// the span ending at that key).
-    fn retiming_source_at(&self, axis_frame: f32) -> f32 {
+    pub fn retiming_source_at(&self, axis_frame: f32) -> f32 {
         let start = self.start_frame as f32;
         let base = start + self.source_offset as f32;
         if axis_frame <= start {

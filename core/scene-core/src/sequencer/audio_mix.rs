@@ -124,31 +124,179 @@ pub fn waveform_peaks(samples: &[f32], buckets: usize) -> Result<Vec<(f32, f32)>
     Ok(out)
 }
 
-/// Distance gain + stereo pan for a 3D-positioned source (K-CMP16.1):
-/// gain = `reference_distance / distance` clamped to ≤ 1 (unity
-/// inside the reference distance); pan is the projection of the
-/// source direction onto the listener's right vector.
+/// Distance attenuation models matching Blender / Audaspace `AUD_DistanceModel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DistanceModel {
+    None,
+    Inverse,
+    #[default]
+    InverseClamped,
+    Linear,
+    LinearClamped,
+    Exponent,
+    ExponentClamped,
+}
+
+/// 3D spatial audio parameters matching Blender Speaker / Audaspace `SoftwareDevice`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpatialAudioParams {
+    pub distance_model: DistanceModel,
+    pub reference_distance: f32,
+    pub max_distance: f32,
+    pub attenuation: f32,
+    pub volume_min: f32,
+    pub volume_max: f32,
+    pub cone_angle_inner_rad: f32,
+    pub cone_angle_outer_rad: f32,
+    pub cone_volume_outer: f32,
+    pub source_forward: Option<[f32; 3]>,
+}
+
+impl Default for SpatialAudioParams {
+    fn default() -> Self {
+        Self {
+            distance_model: DistanceModel::InverseClamped,
+            reference_distance: 1.0,
+            max_distance: f32::MAX,
+            attenuation: 1.0,
+            volume_min: 0.0,
+            volume_max: 1.0,
+            cone_angle_inner_rad: std::f32::consts::TAU,
+            cone_angle_outer_rad: std::f32::consts::TAU,
+            cone_volume_outer: 1.0,
+            source_forward: None,
+        }
+    }
+}
+
+/// Distance attenuation, directional cone attenuation, and Audaspace
+/// azimuth stereo pan (`ChannelMapperReader` + `SoftwareDevice`) for a 3D source.
+pub fn spatial_gain_pan_ex(
+    listener: [f32; 3],
+    source: [f32; 3],
+    listener_forward: [f32; 3],
+    listener_up: [f32; 3],
+    params: &SpatialAudioParams,
+) -> (f32, f32) {
+    let to = Vec3::from_array(source) - Vec3::from_array(listener);
+    let dist = to.length();
+    let ref_d = params.reference_distance.max(0.0);
+    let max_d = params.max_distance.max(ref_d);
+    let att = params.attenuation.max(0.0);
+
+    let mut gain = match params.distance_model {
+        DistanceModel::None => 1.0,
+        DistanceModel::Inverse => {
+            if ref_d > 0.0 && dist > 1e-6 {
+                let d = dist.max(ref_d);
+                let denom = ref_d + att * (d - ref_d);
+                if denom > 1e-6 { ref_d / denom } else { 1.0 }
+            } else {
+                1.0
+            }
+        }
+        DistanceModel::InverseClamped => {
+            if ref_d > 0.0 && dist > 1e-6 {
+                let d = dist.clamp(ref_d, max_d);
+                let denom = ref_d + att * (d - ref_d);
+                if denom > 1e-6 { (ref_d / denom).min(1.0) } else { 1.0 }
+            } else {
+                1.0
+            }
+        }
+        DistanceModel::Linear => {
+            let span = max_d - ref_d;
+            if span > 1e-6 && dist > ref_d {
+                (1.0 - att * (dist - ref_d) / span).max(0.0)
+            } else {
+                1.0
+            }
+        }
+        DistanceModel::LinearClamped => {
+            let span = max_d - ref_d;
+            if span > 1e-6 {
+                let d = dist.clamp(ref_d, max_d);
+                (1.0 - att * (d - ref_d) / span).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        }
+        DistanceModel::Exponent => {
+            if ref_d > 0.0 && dist > 1e-6 {
+                (dist / ref_d).powf(-att)
+            } else {
+                1.0
+            }
+        }
+        DistanceModel::ExponentClamped => {
+            if ref_d > 0.0 && dist > 1e-6 {
+                let d = dist.clamp(ref_d, max_d);
+                (d / ref_d).powf(-att).min(1.0)
+            } else {
+                1.0
+            }
+        }
+    };
+
+    if let Some(sf_arr) = params.source_forward {
+        if dist > 1e-6 {
+            let sf = Vec3::from_array(sf_arr).normalize_or_zero();
+            if sf.length_squared() > 1e-6 {
+                let to_listener = (-to) / dist;
+                let angle = sf.dot(to_listener).clamp(-1.0, 1.0).acos();
+                let inner_half = (params.cone_angle_inner_rad * 0.5).max(0.0);
+                let outer_half = (params.cone_angle_outer_rad * 0.5).max(inner_half);
+                if angle >= outer_half {
+                    gain *= params.cone_volume_outer;
+                } else if angle > inner_half && (outer_half - inner_half) > 1e-6 {
+                    let t = (angle - inner_half) / (outer_half - inner_half);
+                    gain *= 1.0 + (params.cone_volume_outer - 1.0) * t;
+                }
+            }
+        }
+    }
+
+    let v_min = params.volume_min.max(0.0);
+    let v_max = params.volume_max.max(v_min);
+    gain = gain.clamp(v_min, v_max);
+
+    let fwd = Vec3::from_array(listener_forward).normalize_or_zero();
+    let up = Vec3::from_array(listener_up).normalize_or_zero();
+    let right = fwd.cross(up).normalize_or_zero();
+    let pan = if dist > 1e-6 && right.length_squared() > 1e-6 && fwd.length_squared() > 1e-6 {
+        let dir = to / dist;
+        let r_proj = dir.dot(right);
+        let f_proj = dir.dot(fwd);
+        if r_proj.hypot(f_proj) > 1e-6 {
+            (r_proj.atan2(f_proj.abs()) / std::f32::consts::FRAC_PI_2).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    (gain, pan)
+}
+
+/// Distance gain + stereo pan for a 3D-positioned source (K-CMP16.1),
+/// delegating to [`spatial_gain_pan_ex`] with Blender Audaspace azimuth
+/// (`atan2` angle in `[-1, 1]`) and `InverseClamped` attenuation.
 pub fn spatial_gain_pan(
     listener: [f32; 3],
     source: [f32; 3],
     listener_forward: [f32; 3],
     reference_distance: f32,
 ) -> (f32, f32) {
-    let to = Vec3::from_array(source) - Vec3::from_array(listener);
-    let dist = to.length();
-    let gain = if reference_distance > 0.0 && dist > 1e-6 {
-        (reference_distance / dist).min(1.0)
-    } else {
-        1.0
+    let params = SpatialAudioParams {
+        distance_model: if reference_distance > 0.0 {
+            DistanceModel::InverseClamped
+        } else {
+            DistanceModel::None
+        },
+        reference_distance: reference_distance.max(0.0),
+        ..Default::default()
     };
-    let fwd = Vec3::from_array(listener_forward);
-    let right = fwd.cross(Vec3::Y);
-    let pan = if dist > 1e-6 && right.length() > 1e-6 {
-        to.normalize().dot(right.normalize()).clamp(-1.0, 1.0)
-    } else {
-        0.0
-    };
-    (gain, pan)
+    spatial_gain_pan_ex(listener, source, listener_forward, [0.0, 1.0, 0.0], &params)
 }
 
 /// Prepares one strip's sample buffer (K-CMP16.1 order documented
@@ -253,38 +401,67 @@ pub fn mixdown_stereo(
             } else {
                 (1.0, 0.0)
             };
-            if *pitch_corr && stack.strips.iter().any(|s| s.id == r.id) {
-                // Sequential layout at the strip's timeline start.
-                let base = (((r.start_frame - frame_start) as f32) * spf).round();
-                if base < 0.0 {
-                    continue;
-                }
-                let base = base as usize;
-                let vol = leaf.volume_at(frame as f32) * gain3d;
-                let pan = if leaf.sound_3d { pan3d } else { leaf.pan_at(frame as f32) };
-                let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-                let (lg, rg) = (ang.cos(), ang.sin());
-                let pos_in_buf = chunk_start - base.min(chunk_start);
+            let chunk_len = chunk_end.saturating_sub(chunk_start);
+            if chunk_len == 0 {
+                continue;
+            }
+            let v0 = leaf.volume_at(frame as f32) * gain3d;
+            let v1 = leaf.volume_at((frame + 1) as f32) * gain3d;
+            let p0 = if leaf.sound_3d {
+                pan3d
+            } else {
+                leaf.pan_at(frame as f32)
+            };
+            let p1 = if leaf.sound_3d {
+                pan3d
+            } else {
+                leaf.pan_at((frame + 1) as f32)
+            };
+            let inv_chunk = 1.0 / chunk_len as f32;
+            let is_direct = stack.strips.iter().any(|s| s.id == r.id);
+
+            if *pitch_corr && is_direct {
+                // Prepared time-stretched buffer indexed relative to strip start_frame.
+                let strip_sample0 = ((frame - r.start_frame) as f64 * spf_f64).round() as i64;
                 for (k, oi) in (chunk_start..chunk_end).enumerate() {
-                    let bi = pos_in_buf + k;
-                    if bi < buf.len() {
-                        out[oi][0] += buf[bi] * vol * lg;
-                        out[oi][1] += buf[bi] * vol * rg;
+                    let bi = strip_sample0 + k as i64;
+                    if bi >= 0 && (bi as usize) < buf.len() {
+                        let t = k as f32 * inv_chunk;
+                        let vol = v0 + (v1 - v0) * t;
+                        let pan = p0 + (p1 - p0) * t;
+                        let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                        let (lg, rg) = (ang.cos(), ang.sin());
+                        let s = buf[bi as usize];
+                        out[oi][0] += s * vol * lg;
+                        out[oi][1] += s * vol * rg;
                     }
                 }
                 continue;
             }
-            // Per-frame mapping through the resolved source frame.
-            let src_frame0 = r.source_frame - leaf.start_frame - leaf.source_offset;
-            let buf_start = (src_frame0 as f32 * spf).round() as i64;
-            let vol = leaf.volume_at(frame as f32) * gain3d;
-            let pan = if leaf.sound_3d { pan3d } else { leaf.pan_at(frame as f32) };
-            let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-            let (lg, rg) = (ang.cos(), ang.sin());
+            // Continuous retiming + playback-rate resampling matching Blender SequenceHandle.
+            let speed = leaf.effective_speed_at(frame as f32);
+            if speed <= 0.0 {
+                continue;
+            }
+            let src_frame0 = if is_direct {
+                leaf.retiming_source_at(frame as f32) - (leaf.start_frame + leaf.source_offset) as f32
+            } else {
+                (r.source_frame - leaf.start_frame - leaf.source_offset) as f32
+            };
+            let buf_pos0 = src_frame0 as f64 * spf_f64;
+            let max_idx = buf.len() - 1;
             for (k, oi) in (chunk_start..chunk_end).enumerate() {
-                let bi = buf_start + k as i64;
-                if bi >= 0 && (bi as usize) < buf.len() {
-                    let s = buf[bi as usize];
+                let pos = buf_pos0 + (k as f64) * (speed as f64);
+                if pos >= 0.0 && pos < buf.len() as f64 {
+                    let x0 = pos.floor() as usize;
+                    let frac = (pos - x0 as f64) as f32;
+                    let x1 = (x0 + 1).min(max_idx);
+                    let s = buf[x0] * (1.0 - frac) + buf[x1] * frac;
+                    let t = k as f32 * inv_chunk;
+                    let vol = v0 + (v1 - v0) * t;
+                    let pan = p0 + (p1 - p0) * t;
+                    let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                    let (lg, rg) = (ang.cos(), ang.sin());
                     out[oi][0] += s * vol * lg;
                     out[oi][1] += s * vol * rg;
                 }
@@ -777,5 +954,115 @@ mod tests {
         assert!(measure_bs1770_lufs(&hi, sr).unwrap() > measure_bs1770_lufs(&lo, sr).unwrap() + 3.0);
         assert!(loudness_gain_to_lufs(&[0.0, 0.0], -16.0).is_err(), "silence rejected");
         assert!(loudness_gain_to_lufs(&mono, f32::NAN).is_err());
+    }
+
+    #[test]
+    fn mixdown_volume_ramp_has_no_frame_boundary_clicks() {
+        let sr = 48_000u32;
+        let fps = 25.0f32;
+        let n = 48_000usize;
+        let sine: Vec<f32> = (0..n)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let mut sources = BTreeMap::new();
+        sources.insert("s".to_string(), sine);
+        let mut stack = StripStack::new();
+        let mut strip = Strip::new("s", "S", StripKind::Sound, 1, 0, 9);
+        strip.volume_keys = vec![[0.0, 0.0], [9.0, 1.0]];
+        stack.add_strip(strip).unwrap();
+
+        let out = mixdown_stereo(&stack, &sources, sr, fps, 0, 9, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
+        let spf = (sr as f32 / fps) as usize;
+        // Step between last sample of frame k and first sample of frame k+1 stays continuous.
+        for f in 1..9 {
+            let b = f * spf;
+            let jump = (out[b][0] - out[b - 1][0]).abs();
+            // Max delta of 0.5 * sin(440 Hz @ 48kHz) * cos(pi/4) is ~0.0203; a click jump would exceed 0.05.
+            assert!(jump < 0.03, "frame {f} boundary click jump {jump}");
+        }
+    }
+
+    #[test]
+    fn spatial_gain_pan_matches_blender_audaspace_45deg_and_models() {
+        // Camera at origin looking +Y with +Z up, speaker at (1, 1, 0) (Blender S6).
+        let (gain, pan) = spatial_gain_pan_ex(
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            &SpatialAudioParams::default(),
+        );
+        assert!((gain - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4, "45deg gain {gain}");
+        assert!((pan - 0.5).abs() < 1e-4, "45deg pan {pan}");
+        let amp_rms = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+        let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+        let l_rms = amp_rms * gain * ang.cos();
+        let r_rms = amp_rms * gain * ang.sin();
+        assert!((l_rms - 0.09565).abs() < 5e-4, "S6 left rms {l_rms}");
+        assert!((r_rms - 0.23094).abs() < 5e-4, "S6 right rms {r_rms}");
+
+        // LinearClamped, ExponentClamped, and cone attenuation checks.
+        let lin = SpatialAudioParams {
+            distance_model: DistanceModel::LinearClamped,
+            reference_distance: 1.0,
+            max_distance: 5.0,
+            attenuation: 1.0,
+            ..Default::default()
+        };
+        let (gl, _) = spatial_gain_pan_ex([0.0; 3], [0.0, 3.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], &lin);
+        assert!((gl - 0.5).abs() < 1e-5, "LinearClamped gain {gl}");
+
+        let exp = SpatialAudioParams {
+            distance_model: DistanceModel::ExponentClamped,
+            reference_distance: 1.0,
+            max_distance: 10.0,
+            attenuation: 2.0,
+            ..Default::default()
+        };
+        let (ge, _) = spatial_gain_pan_ex([0.0; 3], [0.0, 2.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], &exp);
+        assert!((ge - 0.25).abs() < 1e-5, "ExponentClamped gain {ge}");
+
+        let cone = SpatialAudioParams {
+            cone_angle_inner_rad: 0.5,
+            cone_angle_outer_rad: 1.0,
+            cone_volume_outer: 0.2,
+            source_forward: Some([0.0, 1.0, 0.0]),
+            ..Default::default()
+        };
+        // Source points away from listener (+Y vs vector to listener -Y): outer cone applied.
+        let (gc, _) = spatial_gain_pan_ex([0.0; 3], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], &cone);
+        assert!((gc - 0.2).abs() < 1e-5, "Cone outer gain {gc}");
+    }
+
+    #[test]
+    fn mixdown_retimed_2x_doubles_frequency_and_half_speed_mid_slice_non_silent() {
+        let sr = 48_000u32;
+        let fps = 25.0f32;
+        let samples: Vec<f32> = (0..(sr as usize * 2))
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let mut sources = BTreeMap::new();
+        sources.insert("s".to_string(), samples);
+
+        // 2x without pitch_correction doubles pitch (~880 Hz).
+        let mut stack2 = StripStack::new();
+        stack2.add_strip(Strip::new("s", "S", StripKind::Sound, 1, 0, 24)).unwrap();
+        stack2.add_retiming_key("s", 0, 2.0, 0).unwrap();
+        let out2 = mixdown_stereo(&stack2, &sources, sr, fps, 0, 11, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
+        let mono2: Vec<f32> = out2.iter().map(|p| p[0]).collect();
+        let f2 = est_freq(&mono2, sr);
+        assert!((f2 - 880.0).abs() < 25.0, "2x retimed freq {f2}");
+
+        // 0.5x with pitch_correction rendered mid-timeline (frame_start > strip.start_frame).
+        let mut stack05 = StripStack::new();
+        stack05.add_strip(Strip::new("s", "S", StripKind::Sound, 1, 0, 49)).unwrap();
+        stack05.add_retiming_key("s", 0, 0.5, 0).unwrap();
+        stack05.set_pitch_correction("s", true).unwrap();
+        let out05 = mixdown_stereo(&stack05, &sources, sr, fps, 10, 20, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
+        let mono05: Vec<f32> = out05.iter().map(|p| p[0]).collect();
+        let rms05 = (mono05.iter().map(|v| v * v).sum::<f32>() / mono05.len() as f32).sqrt();
+        assert!(rms05 > 0.15, "mid-timeline 0.5x slice must not be silent (rms={rms05})");
+        let f05 = est_freq(&mono05, sr);
+        assert!((f05 - 440.0).abs() < 30.0, "mid-timeline 0.5x pitch-corrected freq {f05}");
     }
 }

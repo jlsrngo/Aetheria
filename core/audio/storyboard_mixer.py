@@ -15,6 +15,13 @@ def db_to_linear(gain_db):
     return math.pow(10.0, float(gain_db) / 20.0)
 
 
+def equal_power_pan_gains(pan):
+    """Equal-power stereo panning matching Blender/Audaspace ChannelMapperReader."""
+    p = max(-1.0, min(1.0, float(pan)))
+    ang = (p + 1.0) * math.pi / 4.0
+    return math.cos(ang), math.sin(ang)
+
+
 def read_wav_mono_or_stereo(wav_path):
     if not os.path.exists(wav_path):
         return [], SAMPLE_RATE
@@ -137,9 +144,9 @@ def mix_storyboard_to_wav(sb, public_dir, out_wav_path):
 
         fi_samples = max(0, int(float(fade_in_sec) * SAMPLE_RATE))
         fo_samples = max(0, int(float(fade_out_sec) * SAMPLE_RATE))
-        l_pan = 1.0 - max(0.0, pan) * 0.45
-        r_pan = 1.0 + min(0.0, pan) * 0.45
+        l_pan, r_pan = equal_power_pan_gains(pan)
 
+        max_src = len(samples) - 1
         for i in range(out_len):
             dest = start_idx + i
             if dest >= num_samples:
@@ -149,8 +156,14 @@ def mix_storyboard_to_wav(sb, public_dir, out_wav_path):
                 env *= i / float(fi_samples)
             if fo_samples > 0 and i >= out_len - fo_samples:
                 env *= max(0.0, (out_len - 1 - i) / float(fo_samples))
-            src_i = min(len(samples) - 1, in_offset_src + int(i / ratio))
-            sl, sr_v = samples[src_i]
+            pos = in_offset_src + (i / ratio)
+            idx0 = min(max_src, int(pos))
+            idx1 = min(max_src, idx0 + 1)
+            frac = pos - int(pos)
+            sl0, sr0 = samples[idx0]
+            sl1, sr1 = samples[idx1]
+            sl = sl0 + (sl1 - sl0) * frac
+            sr_v = sr0 + (sr1 - sr0) * frac
             target_l[dest] += sl * gain * env * l_pan
             target_r[dest] += sr_v * gain * env * r_pan
 

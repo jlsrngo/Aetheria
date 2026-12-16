@@ -100,14 +100,14 @@ pub(crate) fn build_ffmpeg_audio_filtergraph(audio_tracks: &[AudioTrackSpec]) ->
     build_ffmpeg_audio_filtergraph_ex(audio_tracks, 1, None, false)
 }
 
-pub(crate) fn build_ffmpeg_audio_filtergraph_with_measured(
+pub fn build_ffmpeg_audio_filtergraph_with_measured(
     audio_tracks: &[AudioTrackSpec],
     measured: Option<&LoudnormMeasurements>,
 ) -> Option<(String, String)> {
     build_ffmpeg_audio_filtergraph_ex(audio_tracks, 1, measured, false)
 }
 
-fn build_ffmpeg_audio_filtergraph_ex(
+pub fn build_ffmpeg_audio_filtergraph_ex(
     audio_tracks: &[AudioTrackSpec],
     input_offset: usize,
     measured: Option<&LoudnormMeasurements>,
@@ -128,7 +128,7 @@ fn build_ffmpeg_audio_filtergraph_ex(
         let vol = tr.volume.clamp(0.0, 2.0);
         let label = format!("a{idx}");
         fc_parts.push(format!(
-            "[{input_idx}:a]adelay={delay_ms}|{delay_ms},volume={vol:.3},aresample=48000[{label}]"
+            "[{input_idx}:a]adelay={delay_ms}:all=1,volume={vol:.3},aresample=48000,aformat=channel_layouts=stereo[{label}]"
         ));
         let tag = format!("[{label}]");
         all_labels.push(tag.clone());
@@ -168,7 +168,7 @@ fn build_ffmpeg_audio_filtergraph_ex(
             "[bgm_sum]".to_string()
         };
         fc_parts.push(format!(
-            "{bgm_raw}[vo_sc]sidechaincompress=threshold=0.03:ratio=4:attack=40:release=280[bgm_duck]"
+            "[vo_sc]apad[vo_sc_pad];{bgm_raw}[vo_sc_pad]sidechaincompress=threshold=0.03:ratio=4:attack=40:release=280[bgm_duck]"
         ));
 
         let mut mix_ins = vec!["[vo_mix]".to_string(), "[bgm_duck]".to_string()];
@@ -211,7 +211,7 @@ fn build_ffmpeg_audio_filtergraph_ex(
 }
 
 /// Runs FFmpeg Pass 1 `loudnorm=...:print_format=json` to measure true BS.1770-4 stats (`AUD-01`).
-pub(crate) fn measure_ffmpeg_loudnorm(
+pub fn measure_ffmpeg_loudnorm(
     ffmpeg_bin: &Path,
     audio_tracks: &[AudioTrackSpec],
 ) -> Option<LoudnormMeasurements> {
@@ -1537,5 +1537,10 @@ mod tests {
         assert!(fg.contains("measured_I=-21.40"), "got: {fg}");
         assert!(fg.contains("measured_TP=-3.15"), "got: {fg}");
         assert!(fg.contains("linear=true"), "got: {fg}");
+        assert!(fg.contains("adelay=0:all=1"), "got: {fg}");
+        assert!(
+            fg.contains("aformat=channel_layouts=stereo"),
+            "stereo layout must be preserved across mono/stereo mix: {fg}"
+        );
     }
 }

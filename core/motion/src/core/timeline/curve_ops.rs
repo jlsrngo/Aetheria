@@ -6,6 +6,7 @@
 use crate::core::interpolation::{
     interpolate_keyframes_scalar_ex, FcurveSpec, HandleType, InterpMode, ScalarKeyframe,
 };
+use serde::{Deserialize, Serialize};
 
 /// Unwraps `±period` discontinuities per Euler axis (Blender
 /// `euler_discontinuity_filter` core behaviour): each axis is made continuous by
@@ -297,6 +298,161 @@ pub fn sound_to_fcurve(rms_samples: &[(f32, f32)], tolerance: f32) -> Vec<Scalar
     simplify_fcurve(&pts, tolerance)
 }
 
+/// Configuration mirroring Blender `GRAPH_OT_sound_to_samples` (`BKE_sound_read_file_buffer` +
+/// Audaspace `Lowpass`/`Highpass`/`Envelope`/`Threshold` pipeline).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundToSamplesConfig {
+    pub low_hz: f32,
+    pub high_hz: f32,
+    pub attack_s: f32,
+    pub release_s: f32,
+    pub threshold: f32,
+    pub use_accumulate: bool,
+    pub use_additive: bool,
+    pub use_square: bool,
+    pub sthreshold: f32,
+}
+
+impl Default for SoundToSamplesConfig {
+    fn default() -> Self {
+        Self {
+            low_hz: 0.0,
+            high_hz: 100_000.0,
+            attack_s: 0.005,
+            release_s: 0.2,
+            threshold: 0.0,
+            use_accumulate: false,
+            use_additive: false,
+            use_square: false,
+            sthreshold: 0.1,
+        }
+    }
+}
+
+fn apply_butterworth_biquad(samples: &mut [f64], sr: f64, cutoff_hz: f64, highpass: bool, q: f64) {
+    let omega = std::f64::consts::TAU * cutoff_hz / sr;
+    let sn = omega.sin();
+    let cs = omega.cos();
+    let alpha = sn / (2.0 * q);
+    let a0 = 1.0 + alpha;
+    let (b0, b1, b2) = if highpass {
+        ((1.0 + cs) * 0.5 / a0, -(1.0 + cs) / a0, (1.0 + cs) * 0.5 / a0)
+    } else {
+        ((1.0 - cs) * 0.5 / a0, (1.0 - cs) / a0, (1.0 - cs) * 0.5 / a0)
+    };
+    let a1 = (-2.0 * cs) / a0;
+    let a2 = (1.0 - alpha) / a0;
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for s in samples.iter_mut() {
+        let x0 = *s;
+        let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1;
+        x1 = x0;
+        y2 = y1;
+        y1 = y0;
+        *s = y0;
+    }
+}
+
+/// Runs Blender's `GRAPH_OT_sound_to_samples` DSP chain on mono audio samples:
+/// bandpass (Butterworth lowpass `high_hz` + highpass `low_hz`), Audaspace
+/// exponential `Envelope` (`pow(0.1, 1/(sr*t))` with `threshold`), linear
+/// resample to `fps`, optional `use_square` gate (`sthreshold`), and optional
+/// `use_accumulate` / `use_additive`. Returns `(time_s, value)` pairs.
+pub fn bake_sound_to_samples(
+    samples: &[f32],
+    sample_rate: u32,
+    fps: f32,
+    config: &SoundToSamplesConfig,
+) -> Result<Vec<(f32, f32)>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] sound bake sample_rate must be > 0".into());
+    }
+    if !fps.is_finite() || fps <= 0.0 {
+        return Err(format!("[CHECK] sound bake fps must be finite and > 0 (got {fps})"));
+    }
+    if samples.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sr = sample_rate as f64;
+    let nyquist = sr * 0.5;
+    let mut work: Vec<f64> = samples
+        .iter()
+        .map(|&s| if s.is_finite() { s as f64 } else { 0.0 })
+        .collect();
+
+    if config.high_hz.is_finite() && (config.high_hz as f64) > 0.0 && (config.high_hz as f64) < nyquist {
+        // 4th-order Butterworth cascade (two 2nd-order sections) for crisp out-of-band rejection.
+        apply_butterworth_biquad(&mut work, sr, config.high_hz as f64, false, 0.541196100146197);
+        apply_butterworth_biquad(&mut work, sr, config.high_hz as f64, false, 1.3065629648763766);
+    }
+    if config.low_hz.is_finite() && (config.low_hz as f64) > 0.0 && (config.low_hz as f64) < nyquist {
+        apply_butterworth_biquad(&mut work, sr, config.low_hz as f64, true, 0.541196100146197);
+        apply_butterworth_biquad(&mut work, sr, config.low_hz as f64, true, 1.3065629648763766);
+    }
+
+    // Audaspace EnvelopeReader: out = coeff * (out - inp) + inp, coeff = 0.1^(1/(sr*t)).
+    let att_coeff = if config.attack_s.is_finite() && config.attack_s > 0.0 {
+        0.1_f64.powf(1.0 / (sr * config.attack_s as f64))
+    } else {
+        0.0
+    };
+    let rel_coeff = if config.release_s.is_finite() && config.release_s > 0.0 {
+        0.1_f64.powf(1.0 / (sr * config.release_s as f64))
+    } else {
+        0.0
+    };
+    let thresh = config.threshold.max(0.0) as f64;
+    let mut env = 0.0f64;
+    for s in work.iter_mut() {
+        let a = s.abs();
+        let inp = if a < thresh { 0.0 } else { a };
+        let coeff = if inp > env { att_coeff } else { rel_coeff };
+        env = coeff * (env - inp) + inp;
+        *s = env;
+    }
+
+    let n_frames = ((work.len() as f64 * fps as f64) / sr).ceil().max(1.0) as usize;
+    let step = sr / fps as f64;
+    let max_idx = work.len() - 1;
+    let mut out = Vec::with_capacity(n_frames);
+    let mut prev = 0.0f64;
+    let mut acc = 0.0f64;
+    for f in 0..n_frames {
+        let pos = f as f64 * step;
+        let x0 = (pos.floor() as usize).min(max_idx);
+        let x1 = (x0 + 1).min(max_idx);
+        let frac = pos - x0 as f64;
+        let mut v = work[x0] * (1.0 - frac) + work[x1] * frac;
+        if config.use_square {
+            v = if v >= config.sthreshold as f64 { 1.0 } else { 0.0 };
+        }
+        if config.use_accumulate {
+            acc += (v - prev).max(0.0);
+            prev = v;
+            v = acc;
+        } else if config.use_additive {
+            acc += v;
+            v = acc;
+        }
+        out.push((f as f32 / fps, v as f32));
+    }
+    Ok(out)
+}
+
+/// Runs [`bake_sound_to_samples`] then RDP-simplifies into an F-Curve key set.
+pub fn bake_sound_to_fcurve(
+    samples: &[f32],
+    sample_rate: u32,
+    fps: f32,
+    config: &SoundToSamplesConfig,
+    tolerance: f32,
+) -> Result<Vec<ScalarKeyframe>, String> {
+    let env = bake_sound_to_samples(samples, sample_rate, fps, config)?;
+    Ok(sound_to_fcurve(&env, tolerance))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,5 +570,55 @@ mod tests {
         let spike = vec![lin(0.0, 0.0), lin(1.0, 10.0), lin(2.0, 0.0)];
         let sm = smooth_keys(&spike, 1, 1.0);
         assert_eq!(sm[1].value, 0.0);
+    }
+
+    #[test]
+    fn kmot5_bake_sound_to_samples_matches_blender_envelope_and_bandpass() {
+        let sr = 48_000u32;
+        let fps = 25.0f32;
+        let n = (1.2 * sr as f32) as usize;
+        let t_440_start = (0.4 * sr as f32) as usize;
+        let t_440_end = (0.8 * sr as f32) as usize;
+        let mut samples = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 / sr as f32;
+            let mut v = 0.0f32;
+            if i < t_440_end {
+                v += 0.5 * (std::f32::consts::TAU * 4000.0 * t).sin();
+            }
+            if i >= t_440_start && i < t_440_end {
+                v += 0.5 * (std::f32::consts::TAU * 440.0 * t).sin();
+            }
+            samples.push(v);
+        }
+        let cfg = SoundToSamplesConfig {
+            low_hz: 200.0,
+            high_hz: 1000.0,
+            attack_s: 0.005,
+            release_s: 0.2,
+            threshold: 0.05,
+            ..Default::default()
+        };
+        let baked = bake_sound_to_samples(&samples, sr, fps, &cfg).unwrap();
+        assert_eq!(baked.len(), 30);
+        // Frames 0..10 (only 4 kHz) are rejected below threshold.
+        for f in 0..10 {
+            assert!(baked[f].1 < 0.02, "frame {f} should reject 4kHz, got {}", baked[f].1);
+        }
+        // Frames 12..20 (440 Hz active) sit high.
+        for f in 12..20 {
+            assert!(baked[f].1 > 0.45, "frame {f} should track 440Hz, got {}", baked[f].1);
+        }
+        // Release decay per frame @ 25 fps with release=0.2s matches 0.1^(0.04/0.2) = 0.63095.
+        let expected_ratio = 0.1_f32.powf(1.0 / (fps * 0.2));
+        for f in 21..26 {
+            let ratio = baked[f].1 / baked[f - 1].1;
+            assert!(
+                (ratio - expected_ratio).abs() < 0.02,
+                "release ratio frame {f}: {ratio} vs {expected_ratio}"
+            );
+        }
+        let keys = bake_sound_to_fcurve(&samples, sr, fps, &cfg, 0.01).unwrap();
+        assert!(!keys.is_empty());
     }
 }

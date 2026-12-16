@@ -159,7 +159,7 @@ pub fn apply_echo(
     if !mix.is_finite() || !(0.0..=1.0).contains(&mix) {
         return Err("[CHECK] echo mix must be within 0..=1".into());
     }
-    let delay = ((delay_ms * 0.001) * sample_rate as f32).round() as usize;
+    let delay = ((delay_ms * 0.001) * sample_rate as f32).floor() as usize;
     let mut wet = vec![0.0f32; samples.len()];
     let mut out = vec![0.0f32; samples.len()];
     for i in 0..samples.len() {
@@ -205,6 +205,36 @@ pub fn apply_pitch(
     Ok(out)
 }
 
+/// Duration-preserving pitch shift (`SEQ_MOD_SOUND_PITCH`): stretches duration
+/// inversely by `1 / factor` via WSOLA (`pitch_correct_time_stretch`) then
+/// resamples by `factor = 2^((semitones + cents/100)/12)` so duration matches
+/// Blender's `aud::TimeStretchPitchScale(sound, 1.0, pitch_scale, ...)`
+/// while shifting frequency by `factor`.
+pub fn apply_pitch_preserve_duration(
+    samples: &[f32],
+    sample_rate: u32,
+    semitones: f32,
+    cents: f32,
+) -> Result<Vec<f32>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] pitch modifier sample rate must be > 0".into());
+    }
+    if !semitones.is_finite() || !cents.is_finite() {
+        return Err("[CHECK] pitch semitones/cents must be finite".into());
+    }
+    let factor = 2f32.powf((semitones + cents / 100.0) / 12.0);
+    if !(factor > 0.0) || !factor.is_finite() {
+        return Err("[CHECK] pitch factor must be positive".into());
+    }
+    if samples.is_empty() || (factor - 1.0).abs() < 1e-6 {
+        return Ok(samples.to_vec());
+    }
+    let stretched = pitch_correct_time_stretch(samples, 1.0 / factor, sample_rate)?;
+    let mut resampled = apply_pitch(&stretched, semitones, cents)?;
+    resampled.resize(samples.len(), 0.0);
+    Ok(resampled)
+}
+
 /// Pitch-preserving time-stretch (K-CMP13.2, WSOLA): output length
 /// scales by `1/speed` (speed 2 = twice as fast/short, 0.5 = half
 /// speed/long) while pitch stays at the input pitch — the
@@ -233,7 +263,11 @@ pub fn pitch_correct_time_stretch(
         return Ok(samples.to_vec());
     }
     let out_len = ((samples.len() as f32) / speed).round().max(1.0) as usize;
-    let win = samples.len().min(1024);
+    let win = if samples.len() >= 32 {
+        (samples.len() / 2).min(1024)
+    } else {
+        samples.len()
+    };
     if win < 16 {
         // Documented fallback for tiny inputs: linear resampling.
         let mut out = Vec::with_capacity(out_len);
@@ -357,7 +391,7 @@ pub fn apply_sound_modifiers(
                 mix,
             } => apply_echo(&cur, sample_rate, *delay_ms, *feedback, *mix)?,
             StripModifier::SoundPitch { semitones, cents } => {
-                apply_pitch(&cur, *semitones, *cents)?
+                apply_pitch_preserve_duration(&cur, sample_rate, *semitones, *cents)?
             }
             _ => cur,
         };
@@ -467,7 +501,34 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(chained.len(), 500, "video modifier passes through audio path");
+        assert_eq!(chained.len(), 1000, "SoundPitch modifier preserves duration like Blender");
+        let f = est_freq(&chained, 8000);
+        assert!((f - 200.0).abs() < 30.0, "SoundPitch +12st freq {f} Hz");
+    }
+
+    #[test]
+    fn pitch_modifier_preserves_duration_plus_7_semitones() {
+        let sr = 48000u32;
+        let input = sine(440.0, sr, sr as usize, 0.5);
+        let out = apply_sound_modifiers(
+            &input,
+            sr,
+            &[StripModifier::SoundPitch {
+                semitones: 7.0,
+                cents: 0.0,
+            }],
+        )
+        .unwrap();
+        assert_eq!(out.len(), sr as usize);
+        let f = est_freq(&out, sr);
+        let expected = 440.0 * 2f32.powf(7.0 / 12.0);
+        assert!(
+            (f - expected).abs() < 25.0,
+            "SoundPitch +7st freq {f} Hz (expected {expected:.2} Hz)"
+        );
+        let tail = &out[out.len() - (sr as usize / 5)..];
+        let tail_rms = rms(tail);
+        assert!(tail_rms > 0.15, "SoundPitch tail rms {tail_rms}");
     }
 
     fn est_freq(samples: &[f32], sr: u32) -> f32 {

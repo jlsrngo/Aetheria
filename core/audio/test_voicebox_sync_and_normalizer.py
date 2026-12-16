@@ -209,6 +209,22 @@ class TestVoiceboxSyncAndNormalizer(unittest.TestCase):
         self.assertAlmostEqual(lufs, -16.0, delta=0.25)
         self.assertLessEqual(vb.measure_true_peak_4x(mastered), vb.TRUE_PEAK_CEILING_LINEAR + 1e-4)
 
+    def test_storyboard_equal_power_pan_matches_blender_ratios(self):
+        import storyboard_mixer as mixer
+
+        l_neg, r_neg = mixer.equal_power_pan_gains(-1.0)
+        self.assertAlmostEqual(l_neg, 1.0, places=5)
+        self.assertAlmostEqual(r_neg, 0.0, places=5)
+
+        l_ctr, r_ctr = mixer.equal_power_pan_gains(0.0)
+        self.assertAlmostEqual(l_ctr, math.sqrt(0.5), places=5)
+        self.assertAlmostEqual(r_ctr, math.sqrt(0.5), places=5)
+
+        l_half, r_half = mixer.equal_power_pan_gains(0.5)
+        self.assertAlmostEqual(l_half, math.cos(3.0 * math.pi / 8.0), places=5)
+        self.assertAlmostEqual(r_half, math.sin(3.0 * math.pi / 8.0), places=5)
+        self.assertAlmostEqual(l_half * l_half + r_half * r_half, 1.0, places=5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
