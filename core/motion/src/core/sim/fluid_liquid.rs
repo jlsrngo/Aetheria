@@ -443,13 +443,14 @@ impl LiquidSim {
         (ur - ul) / self.dx.x + (vt - vb) / self.dx.y + (wf - wk) / self.dx.z
     }
 
-    /// Max |divergence| over fluid cells (projection quality metric).
+    /// Max |divergence| over active non-solid fluid cells (projection quality metric).
     pub fn max_divergence(&self) -> f32 {
+        let active = self.active_fluid_cells();
         let mut m = 0.0f32;
         for z in 0..self.nz {
             for y in 0..self.ny {
                 for x in 0..self.nx {
-                    if self.solid[self.cell_idx(x, y, z)] < 0.99 {
+                    if active[self.cell_idx(x, y, z)] {
                         m = m.max(self.divergence_cell(x, y, z).abs());
                     }
                 }
@@ -640,21 +641,176 @@ impl LiquidSim {
         }
     }
 
+    fn active_fluid_cells(&self) -> Vec<bool> {
+        let mut active = vec![false; self.nx * self.ny * self.nz];
+        if self.config.narrow_band {
+            for p in &self.particles {
+                let (cx, cy, cz) = self.world_to_cell(p.pos);
+                if cx >= 0 && cy >= 0 && cz >= 0 && cx < self.nx as i32 && cy < self.ny as i32 && cz < self.nz as i32 {
+                    let i = self.cell_idx(cx as usize, cy as usize, cz as usize);
+                    if self.solid[i] < 0.99 {
+                        active[i] = true;
+                    }
+                }
+            }
+        } else {
+            for i in 0..active.len() {
+                if self.solid[i] < 0.99 {
+                    active[i] = true;
+                }
+            }
+        }
+        active
+    }
+
+    fn extrapolate_air_velocities(&mut self, active: &[bool], layers: usize) {
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        // u faces: (nx+1, ny, nz)
+        {
+            let mut valid = vec![false; self.u.len()];
+            for z in 0..nz {
+                for y in 0..ny {
+                    for x in 1..nx {
+                        if (active[self.cell_idx(x, y, z)] || active[self.cell_idx(x - 1, y, z)])
+                            && self.face_aperture_u(x, y, z) > 0.5
+                        {
+                            valid[self.u_idx(x, y, z)] = true;
+                        }
+                    }
+                }
+            }
+            for _ in 0..layers {
+                let prev_u = self.u.clone();
+                let prev_v = valid.clone();
+                for z in 0..nz {
+                    for y in 0..ny {
+                        for x in 1..nx {
+                            let i = self.u_idx(x, y, z);
+                            if prev_v[i] || self.face_aperture_u(x, y, z) <= 0.5 {
+                                continue;
+                            }
+                            let mut sum = 0.0f32;
+                            let mut cnt = 0usize;
+                            for (ox, oy, oz) in [(1i32, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                                let (qx, qy, qz) = (x as i32 + ox, y as i32 + oy, z as i32 + oz);
+                                if qx >= 1 && qx < nx as i32 && qy >= 0 && qy < ny as i32 && qz >= 0 && qz < nz as i32 {
+                                    let qi = self.u_idx(qx as usize, qy as usize, qz as usize);
+                                    if prev_v[qi] {
+                                        sum += prev_u[qi];
+                                        cnt += 1;
+                                    }
+                                }
+                            }
+                            if cnt > 0 {
+                                self.u[i] = sum / cnt as f32;
+                                valid[i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // v faces: (nx, ny+1, nz)
+        {
+            let mut valid = vec![false; self.v.len()];
+            for z in 0..nz {
+                for x in 0..nx {
+                    for y in 1..ny {
+                        if (active[self.cell_idx(x, y, z)] || active[self.cell_idx(x, y - 1, z)])
+                            && self.face_aperture_v(x, y, z) > 0.5
+                        {
+                            valid[self.v_idx(x, y, z)] = true;
+                        }
+                    }
+                }
+            }
+            for _ in 0..layers {
+                let prev_v_grid = self.v.clone();
+                let prev_val = valid.clone();
+                for z in 0..nz {
+                    for x in 0..nx {
+                        for y in 1..ny {
+                            let i = self.v_idx(x, y, z);
+                            if prev_val[i] || self.face_aperture_v(x, y, z) <= 0.5 {
+                                continue;
+                            }
+                            let mut sum = 0.0f32;
+                            let mut cnt = 0usize;
+                            for (ox, oy, oz) in [(1i32, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                                let (qx, qy, qz) = (x as i32 + ox, y as i32 + oy, z as i32 + oz);
+                                if qx >= 0 && qx < nx as i32 && qy >= 1 && qy < ny as i32 && qz >= 0 && qz < nz as i32 {
+                                    let qi = self.v_idx(qx as usize, qy as usize, qz as usize);
+                                    if prev_val[qi] {
+                                        sum += prev_v_grid[qi];
+                                        cnt += 1;
+                                    }
+                                }
+                            }
+                            if cnt > 0 {
+                                self.v[i] = sum / cnt as f32;
+                                valid[i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // w faces: (nx, ny, nz+1)
+        {
+            let mut valid = vec![false; self.w.len()];
+            for y in 0..ny {
+                for x in 0..nx {
+                    for z in 1..nz {
+                        if (active[self.cell_idx(x, y, z)] || active[self.cell_idx(x, y, z - 1)])
+                            && self.face_aperture_w(x, y, z) > 0.5
+                        {
+                            valid[self.w_idx(x, y, z)] = true;
+                        }
+                    }
+                }
+            }
+            for _ in 0..layers {
+                let prev_w = self.w.clone();
+                let prev_val = valid.clone();
+                for y in 0..ny {
+                    for x in 0..nx {
+                        for z in 1..nz {
+                            let i = self.w_idx(x, y, z);
+                            if prev_val[i] || self.face_aperture_w(x, y, z) <= 0.5 {
+                                continue;
+                            }
+                            let mut sum = 0.0f32;
+                            let mut cnt = 0usize;
+                            for (ox, oy, oz) in [(1i32, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                                let (qx, qy, qz) = (x as i32 + ox, y as i32 + oy, z as i32 + oz);
+                                if qx >= 0 && qx < nx as i32 && qy >= 0 && qy < ny as i32 && qz >= 1 && qz < nz as i32 {
+                                    let qi = self.w_idx(qx as usize, qy as usize, qz as usize);
+                                    if prev_val[qi] {
+                                        sum += prev_w[qi];
+                                        cnt += 1;
+                                    }
+                                }
+                            }
+                            if cnt > 0 {
+                                self.w[i] = sum / cnt as f32;
+                                valid[i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn project_pressure(&mut self) {
-        // Narrow band: cells with particles or adjacent to them (+1 dilation).
+        // Active fluid cells contain particles; adjacent non-solid empty cells are
+        // immediate p = 0 Dirichlet free-surface air boundaries (standard FLIP).
         let mut band = vec![false; self.nx * self.ny * self.nz];
         if self.config.narrow_band {
             for p in &self.particles {
                 let (cx, cy, cz) = self.world_to_cell(p.pos);
-                for dz in -2..=2 {
-                    for dy in -2..=2 {
-                        for dx in -2..=2 {
-                            let (x, y, z) = (cx + dx, cy + dy, cz + dz);
-                            if x >= 0 && y >= 0 && z >= 0 && x < self.nx as i32 && y < self.ny as i32 && z < self.nz as i32 {
-                                band[self.cell_idx(x as usize, y as usize, z as usize)] = true;
-                            }
-                        }
-                    }
+                if cx >= 0 && cy >= 0 && cz >= 0 && cx < self.nx as i32 && cy < self.ny as i32 && cz < self.nz as i32 {
+                    band[self.cell_idx(cx as usize, cy as usize, cz as usize)] = true;
                 }
             }
         } else {
@@ -731,7 +887,7 @@ impl LiquidSim {
                                 grid.a_pz[i] = w;
                             }
                         } else if self.solid[qi] < 0.99 {
-                            // Air cell outside narrow band enforces p = 0 Dirichlet BC.
+                            // Air cell enforces free-surface Dirichlet BC p = 0.
                             has_dirichlet = true;
                         }
                     }
@@ -759,21 +915,23 @@ impl LiquidSim {
             }
         }
         grid.solve_pcg(&rhs, &mut self.pressure, iters.clamp(16, 256), 1e-5);
-        // Velocity correction with apertures. Only faces between two band
-        // cells are corrected — outside the narrow band velocities stay
-        // zero (no particle deposits reach there), avoiding spurious
-        // divergence injected at the band boundary.
+        // Apply pressure gradient on every open face adjacent to at least one active fluid cell
+        // (with p = 0 in free-surface air cells).
         let p = self.pressure.clone();
         for z in 0..self.nz {
             for y in 0..self.ny {
                 for x in 1..self.nx {
-                    if !(band[self.cell_idx(x, y, z)] && band[self.cell_idx(x - 1, y, z)]) {
+                    let c_r = self.cell_idx(x, y, z);
+                    let c_l = self.cell_idx(x - 1, y, z);
+                    if !(grid.active[c_r] || grid.active[c_l]) {
                         continue;
                     }
                     let ap = self.face_aperture_u(x, y, z);
                     if ap > 0.0 {
+                        let pr = if grid.active[c_r] { p[c_r] } else { 0.0 };
+                        let pl = if grid.active[c_l] { p[c_l] } else { 0.0 };
                         let i = self.u_idx(x, y, z);
-                        self.u[i] -= ap * (p[self.cell_idx(x, y, z)] - p[self.cell_idx(x - 1, y, z)]) / self.dx.x;
+                        self.u[i] -= ap * (pr - pl) / self.dx.x;
                     }
                 }
             }
@@ -781,13 +939,17 @@ impl LiquidSim {
         for z in 0..self.nz {
             for x in 0..self.nx {
                 for y in 1..self.ny {
-                    if !(band[self.cell_idx(x, y, z)] && band[self.cell_idx(x, y - 1, z)]) {
+                    let c_t = self.cell_idx(x, y, z);
+                    let c_b = self.cell_idx(x, y - 1, z);
+                    if !(grid.active[c_t] || grid.active[c_b]) {
                         continue;
                     }
                     let ap = self.face_aperture_v(x, y, z);
                     if ap > 0.0 {
+                        let pt = if grid.active[c_t] { p[c_t] } else { 0.0 };
+                        let pb = if grid.active[c_b] { p[c_b] } else { 0.0 };
                         let i = self.v_idx(x, y, z);
-                        self.v[i] -= ap * (p[self.cell_idx(x, y, z)] - p[self.cell_idx(x, y - 1, z)]) / self.dx.y;
+                        self.v[i] -= ap * (pt - pb) / self.dx.y;
                     }
                 }
             }
@@ -795,13 +957,17 @@ impl LiquidSim {
         for y in 0..self.ny {
             for x in 0..self.nx {
                 for z in 1..self.nz {
-                    if !(band[self.cell_idx(x, y, z)] && band[self.cell_idx(x, y, z - 1)]) {
+                    let c_f = self.cell_idx(x, y, z);
+                    let c_k = self.cell_idx(x, y, z - 1);
+                    if !(grid.active[c_f] || grid.active[c_k]) {
                         continue;
                     }
                     let ap = self.face_aperture_w(x, y, z);
                     if ap > 0.0 {
+                        let pf = if grid.active[c_f] { p[c_f] } else { 0.0 };
+                        let pk = if grid.active[c_k] { p[c_k] } else { 0.0 };
                         let i = self.w_idx(x, y, z);
-                        self.w[i] -= ap * (p[self.cell_idx(x, y, z)] - p[self.cell_idx(x, y, z - 1)]) / self.dx.z;
+                        self.w[i] -= ap * (pf - pk) / self.dx.z;
                     }
                 }
             }
@@ -938,6 +1104,7 @@ impl LiquidSim {
         let (gu, gv, gw) = (self.u.clone(), self.v.clone(), self.w.clone());
         let (nx, ny, nz, dx) = (self.nx, self.ny, self.nz, self.dx);
         for p in &mut self.particles {
+            let old_pos = p.pos;
             // RK2 midpoint.
             let v1 = Self::sample_vel_grid(&gu, &gv, &gw, nx, ny, nz, dx, bmin, p.pos);
             let mid = p.pos + v1 * (dt * 0.5);
@@ -955,12 +1122,59 @@ impl LiquidSim {
                     if p.pos[a] > bmax[a] { p.pos[a] = bmax[a]; if p.vel[a] > 0.0 { p.vel[a] = 0.0; } }
                 }
             }
-            // Solid collision (push-out + tangential damping by fraction).
+            // Solid collision (swept slab guard prevents fast particles tunneling thin walls).
             for s in &solids {
                 match s {
                     SolidShape::Box { min, max, fraction } => {
+                        let seg = p.pos - old_pos;
+                        let mut tmin = 0.0f32;
+                        let mut tmax = 1.0f32;
+                        let mut hit_axis = None;
+                        let mut hit_dir = 0.0f32;
+                        let mut miss = false;
+                        for a in 0..3 {
+                            let da = seg[a];
+                            if da.abs() < 1e-8 {
+                                if old_pos[a] < min[a] || old_pos[a] > max[a] {
+                                    miss = true;
+                                    break;
+                                }
+                            } else {
+                                let t1 = (min[a] - old_pos[a]) / da;
+                                let t2 = (max[a] - old_pos[a]) / da;
+                                let (ta, tb, dir) = if t1 <= t2 {
+                                    (t1, t2, -1.0f32)
+                                } else {
+                                    (t2, t1, 1.0f32)
+                                };
+                                if ta > tmin {
+                                    tmin = ta;
+                                    hit_axis = Some(a);
+                                    hit_dir = dir;
+                                }
+                                tmax = tmax.min(tb);
+                                if tmin > tmax {
+                                    miss = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !miss && tmin > 0.0 && tmin <= 1.0 && *fraction >= 0.99 {
+                            if let Some(axis) = hit_axis {
+                                p.pos = old_pos + seg * (tmin - 1e-4).max(0.0);
+                                p.pos[axis] = if hit_dir < 0.0 {
+                                    min[axis] - 1e-5
+                                } else {
+                                    max[axis] + 1e-5
+                                };
+                                if p.vel[axis] * hit_dir < 0.0 {
+                                    p.vel[axis] = 0.0;
+                                }
+                                continue;
+                            }
+                        }
                         if p.pos.x > min.x && p.pos.x < max.x && p.pos.y > min.y && p.pos.y < max.y && p.pos.z > min.z && p.pos.z < max.z {
-                            // penetration depths to each face
+                            // Already inside box: push out closest face.
                             let pens = [
                                 (p.pos.x - min.x, 0, -1.0f32),
                                 (max.x - p.pos.x, 0, 1.0),
@@ -972,7 +1186,7 @@ impl LiquidSim {
                             let &(pen, axis, dir) = pens.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
                             if *fraction >= 0.99 {
                                 p.pos[axis] = if dir < 0.0 { min[axis] - 1e-5 } else { max[axis] + 1e-5 };
-                                if p.vel[axis] * dir > 0.0 { p.vel[axis] = 0.0; }
+                                if p.vel[axis] * dir < 0.0 { p.vel[axis] = 0.0; }
                             } else {
                                 p.pos[axis] += dir * pen * fraction;
                                 p.vel *= 1.0 - 0.5 * fraction;
@@ -1042,10 +1256,13 @@ impl LiquidSim {
         // increment measures only the projection delta.
         self.particle_to_grid();
         self.diffuse_viscosity(dt);
+        let active = self.active_fluid_cells();
+        self.extrapolate_air_velocities(&active, 2);
         let old_u = self.u.clone();
         let old_v = self.v.clone();
         let old_w = self.w.clone();
         self.project_pressure();
+        self.extrapolate_air_velocities(&active, 2);
         self.grid_to_particle(&old_u, &old_v, &old_w);
         self.advect_particles(dt);
     }
@@ -1209,7 +1426,10 @@ mod tests {
         let mut sim = sim_default();
         sim.config.gravity = [0.0, 0.0, 0.0];
         sim.config.pressure_iters = 300;
-        sim.add_block(Vec3::new(0.3, 0.3, 0.3), Vec3::new(0.8, 0.8, 0.8), 0.1, Vec3::new(2.0, 1.0, 0.0));
+        sim.add_block(Vec3::new(0.3, 0.3, 0.3), Vec3::new(0.8, 0.8, 0.8), 0.1, Vec3::ZERO);
+        for p in &mut sim.particles {
+            p.vel = (p.pos - Vec3::splat(0.55)) * 4.0;
+        }
         sim.particle_to_grid();
         let before = sim.max_divergence();
         sim.project_pressure();

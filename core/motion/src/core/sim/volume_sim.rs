@@ -66,7 +66,7 @@ fn default_buoyancy_alpha() -> f32 {
     0.15
 }
 fn default_buoyancy_beta() -> f32 {
-    2.4
+    14.0
 }
 fn default_vorticity() -> f32 {
     1.2
@@ -512,14 +512,24 @@ impl VolumeGrid3D {
         let mut phi_hat = vec![0.0f32; nx * ny * nz];
         let mut advect_maccormack =
             |src: &[f32], dst: &mut [f32], vx: &[f32], vy: &[f32], vz: &[f32], decay: f32, non_neg: bool| {
-                // Forward semi-Lagrangian estimate phi_hat.
+                // RK2 midpoint backtrace for forward semi-Lagrangian estimate phi_hat.
+                let rk2_offset = |x: usize, y: usize, z: usize, i: usize| -> (f32, f32, f32) {
+                    let mx = (x as f32 - 0.5 * dt * vx[i] * inv_dx).clamp(0.0, (nx - 1) as f32);
+                    let my = (y as f32 - 0.5 * dt * vy[i] * inv_dy).clamp(0.0, (ny - 1) as f32);
+                    let mz = (z as f32 - 0.5 * dt * vz[i] * inv_dz).clamp(0.0, (nz - 1) as f32);
+                    let vmx = sample_grid_trilinear(nx, ny, nz, vx, mx, my, mz);
+                    let vmy = sample_grid_trilinear(nx, ny, nz, vy, mx, my, mz);
+                    let vmz = sample_grid_trilinear(nx, ny, nz, vz, mx, my, mz);
+                    (dt * vmx * inv_dx, dt * vmy * inv_dy, dt * vmz * inv_dz)
+                };
                 for z in 0..nz {
                     for y in 0..ny {
                         for x in 0..nx {
                             let i = grid_idx(nx, ny, x, y, z);
-                            let bx = x as f32 - dt * vx[i] * inv_dx;
-                            let by = y as f32 - dt * vy[i] * inv_dy;
-                            let bz = z as f32 - dt * vz[i] * inv_dz;
+                            let (ox, oy, oz) = rk2_offset(x, y, z, i);
+                            let bx = x as f32 - ox;
+                            let by = y as f32 - oy;
+                            let bz = z as f32 - oz;
                             phi_hat[i] = sample_grid_trilinear(nx, ny, nz, src, bx, by, bz);
                         }
                     }
@@ -529,12 +539,13 @@ impl VolumeGrid3D {
                     for y in 0..ny {
                         for x in 0..nx {
                             let i = grid_idx(nx, ny, x, y, z);
-                            let bx = (x as f32 - dt * vx[i] * inv_dx).clamp(0.0, (nx - 1) as f32);
-                            let by = (y as f32 - dt * vy[i] * inv_dy).clamp(0.0, (ny - 1) as f32);
-                            let bz = (z as f32 - dt * vz[i] * inv_dz).clamp(0.0, (nz - 1) as f32);
-                            let rx = x as f32 + dt * vx[i] * inv_dx;
-                            let ry = y as f32 + dt * vy[i] * inv_dy;
-                            let rz = z as f32 + dt * vz[i] * inv_dz;
+                            let (ox, oy, oz) = rk2_offset(x, y, z, i);
+                            let bx = (x as f32 - ox).clamp(0.0, (nx - 1) as f32);
+                            let by = (y as f32 - oy).clamp(0.0, (ny - 1) as f32);
+                            let bz = (z as f32 - oz).clamp(0.0, (nz - 1) as f32);
+                            let rx = x as f32 + ox;
+                            let ry = y as f32 + oy;
+                            let rz = z as f32 + oz;
                             let phi_rev = sample_grid_trilinear(nx, ny, nz, &phi_hat, rx, ry, rz);
                             let corr = phi_hat[i] + 0.5 * (src[i] - phi_rev);
 
@@ -1042,9 +1053,22 @@ impl VolumeGrid3D {
             for y in 1..(self.ny - 1) {
                 for x in 1..(self.nx - 1) {
                     let i = self.idx(x, y, z);
-                    self.vel_x[i] = 0.5 * (mac_u[u_idx(x, y, z)] + mac_u[u_idx(x + 1, y, z)]);
-                    self.vel_y[i] = 0.5 * (mac_v[v_idx(x, y, z)] + mac_v[v_idx(x, y + 1, z)]);
-                    self.vel_z[i] = 0.5 * (mac_w[w_idx(x, y, z)] + mac_w[w_idx(x, y, z + 1)]);
+                    // Subtract centered MAC face gradient average without smoothing cell velocities.
+                    let gp_x = 0.5
+                        * (self.pressure[self.idx(x + 1, y, z)]
+                            - self.pressure[self.idx(x - 1, y, z)])
+                        * inv_dx;
+                    let gp_y = 0.5
+                        * (self.pressure[self.idx(x, y + 1, z)]
+                            - self.pressure[self.idx(x, y - 1, z)])
+                        * inv_dy;
+                    let gp_z = 0.5
+                        * (self.pressure[self.idx(x, y, z + 1)]
+                            - self.pressure[self.idx(x, y, z - 1)])
+                        * inv_dz;
+                    self.vel_x[i] -= gp_x;
+                    self.vel_y[i] -= gp_y;
+                    self.vel_z[i] -= gp_z;
                 }
             }
         }
