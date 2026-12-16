@@ -981,4 +981,14 @@ butuh plumbing + differential). Urutan lanjut berikutnya:
 BD-N6 (setelah probe), A10-legs, C12/C23/C24, D4/D5/D7,
 E15/E16, F20/F21/F40, B10/B12.
 
+### Lanjutan batch 14-15 (HEAD `051d7621`, lib 620 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 14 | `f1cfffb0` | BD-N6 HARDENING: `arrange_plane_2d` melaporkan cell yang dropped (bridge/triangulasi gagal) -> `arrange_eval` Err eksplisit; wrapper exact menolak Union kosong dari operand tak-kosong. Probe 5 konfigurasi pinched-hole membuktikan bridge multi-try saat ini tidak pernah drop (tidak ada repro fixture) — fix bersifat defensif; disjoint Intersect kosong tetap Ok (terverifikasi test) |
+| 15 | `051d7621` | C23: stack Lattice ter-wire ke LatticeObject — field aditif resolution/points/interpolation/strength (serde default = perilaku legacy persis untuk JSON corners-only); volume dari bbox komponen corners; strength di-blend di kedua jalur. Residu C23: vertex-group masking |
+
+Urutan lanjut berikutnya: A10-legs, C12/C24, D4/D5/D7,
+E15/E16, F20/F21/F40, B10/B12.
+
 
