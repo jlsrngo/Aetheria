@@ -1039,6 +1039,77 @@ fn set_geometry_name_assigns_name_attribute() {
 }
 
 #[test]
+fn geometry_materials_returns_material_list() {
+    // Audit F40 residual: Blender Geometry Materials node.
+    // Returns material list from geometry as List of material names.
+    let mut mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+    mesh.materials.push(crate::core::Material {
+        name: "Red".into(),
+        color: [1.0, 0.0, 0.0, 1.0],
+        metallic: 0.0,
+        roughness: 0.5,
+        emissive: [0.0; 3],
+        emissive_strength: 1.0,
+        transmission: 0.0,
+        ior: 1.5,
+        double_sided: false,
+        clearcoat: 0.0,
+        clearcoat_roughness: 0.0,
+        sheen: 0.0,
+        sheen_roughness: 0.0,
+        sheen_color: [0.0; 3],
+        iridescence: 0.0,
+        anisotropy: 0.0,
+        mtoon: None,
+    });
+    mesh.materials.push(crate::core::Material {
+        name: "Blue".into(),
+        color: [0.0, 0.0, 1.0, 1.0],
+        metallic: 0.5,
+        roughness: 0.2,
+        emissive: [0.0; 3],
+        emissive_strength: 1.0,
+        transmission: 0.0,
+        ior: 1.5,
+        double_sided: false,
+        clearcoat: 0.0,
+        clearcoat_roughness: 0.0,
+        sheen: 0.0,
+        sheen_roughness: 0.0,
+        sheen_color: [0.0; 3],
+        iridescence: 0.0,
+        anisotropy: 0.0,
+        mtoon: None,
+    });
+    let external: BTreeMap<String, PolyMesh> = [("ext".to_string(), mesh)].into_iter().collect();
+    let g = graph(
+        vec![
+            ("src", GeoNodeKind::ExternalMesh { input_key: "ext".into() }),
+            (
+                "mats",
+                GeoNodeKind::GeometryMaterials {
+                    geometry: "src".into(),
+                },
+            ),
+        ],
+        "mats",
+    );
+    match g.eval_node("mats", &external, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
+        GeoValue::List(items) => {
+            assert_eq!(items.len(), 2, "two materials");
+            match (&items[0], &items[1]) {
+                (GeoValue::Str(n0), GeoValue::Str(n1)) => {
+                    assert_eq!(n0, "Red");
+                    assert_eq!(n1, "Blue");
+                }
+                _ => panic!("expected Str material names"),
+            }
+        }
+        other => panic!("expected List, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
 fn kmot_sim18_curves_and_merge() {
     let g = graph(
         vec![

@@ -1845,6 +1845,32 @@ pub(super) fn eval_set_geometry_name(
     })
 }
 
+pub(super) fn eval_geometry_materials(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GeometryMaterials { geometry } = kind else {
+        unreachable!()
+    };
+    // Audit F40 residual: return material list from geometry as List of names.
+    let val = graph.eval_node(geometry, external, visiting, cache)?;
+    let materials = match val {
+        GeoValue::Mesh(ref m) => &m.materials,
+        GeoValue::Attributed { ref mesh, .. } => &mesh.materials,
+        _ => return Ok(GeoValue::List(Vec::new())),
+    };
+    Ok(GeoValue::List(
+        materials
+            .iter()
+            .map(|mat| GeoValue::Str(mat.name.clone()))
+            .collect(),
+    ))
+}
+
 pub(super) fn eval_scale_elements(
     graph: &GeometryNodeGraph,
     node_id: &str,
