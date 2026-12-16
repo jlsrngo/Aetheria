@@ -13,6 +13,26 @@ pub fn circularize_verts(
     radius: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    circularize_verts_ex(mesh, vert_indices, center, axis, radius, 1.0, op_id)
+}
+
+/// Circularize with blend factor (audit A19 residual): factor 0 keeps
+/// vertices in place, 1 projects fully onto the circle. Duplicate
+/// indices move once. Invalid factors error instead of clamping.
+pub fn circularize_verts_ex(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    center: Vec3,
+    axis: Vec3,
+    radius: f64,
+    factor: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
+        return Err(format!(
+            "[CHECK] circularize_verts factor must be finite and within 0..=1 (got {factor})"
+        ));
+    }
     if !(radius.is_finite() && radius >= 0.0) {
         return Err("[CHECK] circularize radius must be finite and >= 0".into());
     }
@@ -22,7 +42,8 @@ pub fn circularize_verts(
         return Err("[CHECK] circularize axis cannot be zero".into());
     };
     let mut out = mesh.clone();
-    for &vi in vert_indices {
+    let unique: BTreeSet<usize> = vert_indices.iter().copied().collect();
+    for &vi in &unique {
         if vi >= out.verts.len() {
             return Err(format!("[CHECK] circularize_verts index {vi} out of range"));
         }
@@ -30,7 +51,8 @@ pub fn circularize_verts(
         let axial = rel.dot(axis_u);
         let radial = rel - axis_u * axial;
         if radial.len() > 1e-15 {
-            out.verts[vi] = center + axis_u * axial + radial.normalized() * radius;
+            let target = center + axis_u * axial + radial.normalized() * radius;
+            out.verts[vi] = out.verts[vi] + (target - out.verts[vi]) * factor;
         }
     }
     let _ = op_id;
@@ -45,6 +67,25 @@ pub fn flatten_verts(
     offset: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    flatten_verts_ex(mesh, vert_indices, normal, offset, 1.0, op_id)
+}
+
+/// Flatten with blend factor (audit A19 residual): factor 0 keeps
+/// vertices in place, 1 projects fully onto the plane. Duplicate
+/// indices move once. Invalid factors error instead of clamping.
+pub fn flatten_verts_ex(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    normal: Vec3,
+    offset: f64,
+    factor: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
+        return Err(format!(
+            "[CHECK] flatten_verts factor must be finite and within 0..=1 (got {factor})"
+        ));
+    }
     if !normal.x.is_finite() || !normal.y.is_finite() || !normal.z.is_finite() || !offset.is_finite() {
         return Err("[CHECK] flatten_verts normal and offset must be finite".into());
     }
@@ -53,12 +94,13 @@ pub fn flatten_verts(
     }
     let n = normal.normalized();
     let mut out = mesh.clone();
-    for &vi in vert_indices {
+    let unique: BTreeSet<usize> = vert_indices.iter().copied().collect();
+    for &vi in &unique {
         if vi >= out.verts.len() {
             return Err(format!("[CHECK] flatten_verts index {vi} out of range"));
         }
         let signed = out.verts[vi].dot(n) - offset;
-        out.verts[vi] = out.verts[vi] - n * signed;
+        out.verts[vi] = out.verts[vi] - n * (signed * factor);
     }
     let _ = op_id;
     Ok(out)
@@ -70,22 +112,66 @@ pub fn planar_faces(
     sel: &FaceSelector,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    planar_faces_ex(mesh, sel, 1.0, 1, op_id)
+}
+
+/// Planar faces with blend factor and iterations (audit A19 residual;
+/// Blender bmo_planar_faces factor + iterations): each iteration
+/// accumulates the per-face plane projections of every selected
+/// vertex and applies their average, so a vertex shared by several
+/// selected faces is not overwritten sequentially by the last face.
+/// Factor 0 is a no-op; invalid factor/iterations error explicitly.
+pub fn planar_faces_ex(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    factor: f64,
+    iterations: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
+        return Err(format!(
+            "[CHECK] planar_faces factor must be finite and within 0..=1 (got {factor})"
+        ));
+    }
+    if iterations == 0 {
+        return Err("[CHECK] planar_faces iterations must be at least 1".into());
+    }
+    if iterations > 64 {
+        return Err(format!(
+            "[CHECK] planar_faces iterations {iterations} exceeds maximum 64"
+        ));
+    }
     let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    if factor == 0.0 || selected.is_empty() {
+        let _ = op_id;
+        return Ok(mesh.clone());
+    }
     let mut out = mesh.clone();
-    for &fi in &selected {
-        let face = mesh.faces[fi].clone();
-        if face.verts.len() < 3 {
-            continue;
+    for _ in 0..iterations {
+        let mut sum: BTreeMap<usize, Vec3> = BTreeMap::new();
+        let mut cnt: BTreeMap<usize, usize> = BTreeMap::new();
+        for &fi in &selected {
+            let face = &out.faces[fi];
+            if face.verts.len() < 3 {
+                continue;
+            }
+            let centroid = face
+                .verts
+                .iter()
+                .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
+                * (1.0 / face.verts.len() as f64);
+            let n = op_face_normal(&out, face);
+            for &vi in &face.verts {
+                let p = out.verts[vi];
+                let target = p - n * ((p - centroid).dot(n));
+                *sum.entry(vi).or_insert(Vec3::ZERO) += target;
+                *cnt.entry(vi).or_insert(0) += 1;
+            }
         }
-        let centroid = face
-            .verts
-            .iter()
-            .fold(Vec3::ZERO, |acc, &vi| acc + mesh.verts[vi])
-            * (1.0 / face.verts.len() as f64);
-        let n = op_face_normal(mesh, &face);
-        for &vi in &face.verts {
-            let signed = (out.verts[vi] - centroid).dot(n);
-            out.verts[vi] = out.verts[vi] - n * signed;
+        for (vi, s) in sum {
+            let avg = s * (1.0 / cnt[&vi] as f64);
+            let cur = out.verts[vi];
+            out.verts[vi] = cur + (avg - cur) * factor;
         }
     }
     let _ = op_id;
@@ -259,4 +345,88 @@ pub fn fit_edge_loops_to_annotation(
     }
     let _ = op_id;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nonplanar_quad() -> PolyMesh {
+        let mut mesh = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 2.0, 0.0),
+            Vec3::new(0.0, 2.0, 1.0),
+        ] {
+            mesh.add_vert(v);
+        }
+        mesh.faces
+            .push(Face::new(smallvec::smallvec![0, 1, 2, 3], 1, 1));
+        mesh
+    }
+
+    fn plane_distances(mesh: &PolyMesh) -> Vec<f64> {
+        // Best-fit plane of the ORIGINAL quad (centroid + Newell normal).
+        let orig = nonplanar_quad();
+        let face = &orig.faces[0];
+        let centroid = face
+            .verts
+            .iter()
+            .fold(Vec3::ZERO, |acc, &vi| acc + orig.verts[vi])
+            * 0.25;
+        let n = op_face_normal(&orig, face);
+        mesh.verts.iter().map(|v| (*v - centroid).dot(n)).collect()
+    }
+
+    #[test]
+    fn planar_faces_ex_factor_and_iterations() {
+        // Audit A19 residual: planar_faces had no factor/iterations and
+        // overwrote shared verts sequentially per face.
+        let mesh = nonplanar_quad();
+        let before = plane_distances(&mesh);
+        assert!(before.iter().any(|d| d.abs() > 0.1), "fixture is non-planar: {before:?}");
+
+        let half = planar_faces_ex(&mesh, &FaceSelector::All, 0.5, 1, 7).unwrap();
+        let half_d = plane_distances(&half);
+        for (b, h) in before.iter().zip(&half_d) {
+            assert!((h - 0.5 * b).abs() < 1e-9, "factor 0.5 halves distance: {b} -> {h}");
+        }
+
+        let none = planar_faces_ex(&mesh, &FaceSelector::All, 0.0, 4, 7).unwrap();
+        assert!(
+            none.verts.iter().zip(&mesh.verts).all(|(a, b)| a.x == b.x && a.y == b.y && a.z == b.z),
+            "factor 0 is a no-op"
+        );
+
+        let flat = planar_faces_ex(&mesh, &FaceSelector::All, 1.0, 2, 7).unwrap();
+        for d in plane_distances(&flat) {
+            assert!(d.abs() < 1e-9, "factor 1 iterations>=1 reaches the plane: {d}");
+        }
+
+        assert!(planar_faces_ex(&mesh, &FaceSelector::All, -0.1, 1, 7).is_err());
+        assert!(planar_faces_ex(&mesh, &FaceSelector::All, 1.1, 1, 7).is_err());
+        assert!(planar_faces_ex(&mesh, &FaceSelector::All, f64::NAN, 1, 7).is_err());
+        assert!(planar_faces_ex(&mesh, &FaceSelector::All, 1.0, 0, 7).is_err());
+        assert!(planar_faces_ex(&mesh, &FaceSelector::All, 1.0, 65, 7).is_err());
+    }
+
+    #[test]
+    fn flatten_and_circularize_ex_factor() {
+        // Audit A19 residual: flatten/circularize projected fully in
+        // one shot with no blend factor.
+        let mesh = nonplanar_quad();
+        let half_flat = flatten_verts_ex(&mesh, &[3], Vec3::Z, 0.0, 0.5, 7).unwrap();
+        assert!((half_flat.verts[3].z - 0.5).abs() < 1e-12, "flatten factor 0.5 halves z: {}", half_flat.verts[3].z);
+        let no_flat = flatten_verts_ex(&mesh, &[3], Vec3::Z, 0.0, 0.0, 7).unwrap();
+        assert_eq!(no_flat.verts[3].z, 1.0);
+        assert!(flatten_verts_ex(&mesh, &[3], Vec3::Z, 0.0, 1.5, 7).is_err());
+        assert!(flatten_verts_ex(&mesh, &[3], Vec3::Z, 0.0, f64::NAN, 7).is_err());
+
+        let half_circ = circularize_verts_ex(&mesh, &[1], Vec3::ZERO, Vec3::Z, 1.0, 0.5, 7).unwrap();
+        assert!((half_circ.verts[1].x - 1.5).abs() < 1e-12 && half_circ.verts[1].y.abs() < 1e-12, "circularize factor 0.5: {:?}", half_circ.verts[1]);
+        let no_circ = circularize_verts_ex(&mesh, &[1], Vec3::ZERO, Vec3::Z, 1.0, 0.0, 7).unwrap();
+        assert!(no_circ.verts[1].x == mesh.verts[1].x && no_circ.verts[1].y == mesh.verts[1].y && no_circ.verts[1].z == mesh.verts[1].z);
+        assert!(circularize_verts_ex(&mesh, &[1], Vec3::ZERO, Vec3::Z, 1.0, -0.5, 7).is_err());
+    }
 }

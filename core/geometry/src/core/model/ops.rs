@@ -82,7 +82,8 @@ pub use placement::{
     subdivide_fractal, ProportionalFalloff,
 };
 pub use transform_verts::{
-    circularize_verts, fit_edge_loops_to_annotation, flatten_verts, offset_edgeloops, planar_faces,
+    circularize_verts, circularize_verts_ex, fit_edge_loops_to_annotation, flatten_verts,
+    flatten_verts_ex, offset_edgeloops, planar_faces, planar_faces_ex,
     relax_edge_loops, space_edge_loops_evenly,
 };
 
