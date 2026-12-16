@@ -151,8 +151,8 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         diag / 28.0
     };
     let max_axis = sz.x.max(sz.y).max(sz.z);
-    if max_axis / h > 128.0 {
-        h = max_axis / 128.0;
+    if max_axis / h > 512.0 {
+        h = max_axis / 512.0;
     }
     let max_h = diag * 2.0;
     if !h.is_finite() || h > max_h {
@@ -840,8 +840,8 @@ pub fn remesh_voxel_ext(
         diag / 28.0
     };
     let max_axis = sz.x.max(sz.y).max(sz.z);
-    if max_axis / h > 128.0 {
-        h = max_axis / 128.0;
+    if max_axis / h > 512.0 {
+        h = max_axis / 512.0;
     }
     refine_remesh_dual_contouring_qef(mesh, &mut out, h);
     if smooth_iters > 0 {

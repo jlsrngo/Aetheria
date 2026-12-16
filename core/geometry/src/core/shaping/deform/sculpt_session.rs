@@ -11,9 +11,10 @@
 use super::sculpt::{
     cloth_deform_solve_stateful, collect_cloth_rest_edges, compute_cavity_weight,
     compute_topology_automask_set, compute_view_normal_weight, deform_sculpt_ex,
-    resolve_cloth_deform, sculpt_adjacency, sculpt_multires_displacements,
-    sculpt_pose_displacements, sculpt_scene_project_displacements, sculpt_vdm_displacements,
-    validate_sculpt_mode_inputs, SculptClothDeform, SculptMode, SculptParams,
+    orthogonal_tangent, plane_within_bounds, resolve_cloth_deform, sculpt_adjacency,
+    sculpt_multires_displacements, sculpt_pose_displacements,
+    sculpt_scene_project_displacements, sculpt_vdm_displacements, validate_sculpt_mode_inputs,
+    SculptAutomaskFlags, SculptClothDeform, SculptMode, SculptParams,
 };
 #[cfg(test)]
 use super::sculpt::{compute_area_weighted_vertex_normals, SculptPoseMode};
@@ -60,6 +61,13 @@ pub struct SculptSession {
 /// modes whose effect stays inside the brush query sphere.
 fn dab_is_localized(mode: SculptMode, params: &SculptParams<'_>) -> bool {
     params.restrict_seed.is_none()
+        && params.direction >= 0.0
+        && params.hardness <= 0.0
+        && !params.frontface_only
+        && params.symmetry == [false; 3]
+        && params.autosmooth <= 0.0
+        && params.gravity == 0.0
+        && params.automask_flags == SculptAutomaskFlags::default()
         && matches!(
             mode,
             SculptMode::Inflate
@@ -526,7 +534,7 @@ impl SculptSession {
                 }
             }
             SculptMode::Grab => {
-                let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+                let delta = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
@@ -558,17 +566,24 @@ impl SculptSession {
                     if d < radius {
                         let w = falloff.evaluate(d, radius);
                         let signed = (v - center).dot(plane_n);
-                        updates.push((i, -plane_n * (signed * s * w)));
+                        if plane_within_bounds(signed, &params) {
+                            updates.push((i, -plane_n * (signed * s * w)));
+                        }
                     }
                 }
             }
             SculptMode::Crease => {
+                let crease_pinch = if params.crease_pinch_factor == 0.0 {
+                    0.5
+                } else {
+                    params.crease_pinch_factor.clamp(0.0, 1.0)
+                };
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
                     if d < radius {
                         let w = falloff.evaluate(d, radius);
-                        let pinch = (center - v) * (0.40 * strength.abs().min(0.85) * w);
+                        let pinch = (center - v) * (crease_pinch * strength.abs().min(0.85) * w);
                         let indent = self.normals[i] * (-strength * w);
                         updates.push((i, pinch + indent));
                     }
@@ -643,12 +658,9 @@ impl SculptSession {
             SculptMode::MultiplaneScrape => {
                 let base_n = self.avg_normal_over(&affected, center, radius, falloff);
                 let axis = if dir.len_sq() > 1e-12 {
-                    let proj = dir - base_n * dir.dot(base_n);
-                    if proj.len_sq() > 1e-10 { proj.normalized() } else { Vec3::X }
-                } else if base_n.z.abs() < 0.9 {
-                    base_n.cross(Vec3::Z).normalized()
+                    orthogonal_tangent(base_n, dir)
                 } else {
-                    Vec3::X
+                    orthogonal_tangent(base_n, Vec3::Z)
                 };
                 let side_dir = base_n.cross(axis).normalized();
                 let s = strength.abs().clamp(0.0, 1.0);
@@ -672,14 +684,13 @@ impl SculptSession {
                 }
             }
             SculptMode::SnakeHook => {
-                let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+                let delta = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
                 let eff_radius = radius * 1.5;
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
                     if d < eff_radius {
-                        let u = 1.0 - d / eff_radius;
-                        let w = u * u * (3.0 - 2.0 * u);
+                        let w = falloff.evaluate(d, eff_radius);
                         updates.push((i, delta * (strength * w)));
                     }
                 }
@@ -708,6 +719,7 @@ impl SculptSession {
                 let adj = self.adjacency.as_deref().unwrap_or(&[]);
                 updates = sculpt_pose_displacements(
                     &self.mesh.verts,
+                    &self.mesh.faces,
                     &self.normals,
                     &affected,
                     &in_aff,
@@ -717,8 +729,10 @@ impl SculptSession {
                     strength,
                     dir,
                     falloff,
+                    params.hardness,
                     params.pose_mode,
                     params.pose_target,
+                    params.pose_origin,
                 );
             }
             SculptMode::Rotate => {
@@ -742,9 +756,9 @@ impl SculptSession {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
                     if d < radius {
-                        let linear_w = 1.0 - d / radius;
-                        let pinch = (center - v) * (0.35 * s * linear_w);
-                        updates.push((i, self.normals[i] * (s * linear_w) + pinch));
+                        let w = falloff.evaluate(d, radius);
+                        let pinch = (center - v) * (0.35 * s * w);
+                        updates.push((i, self.normals[i] * (s * w) + pinch));
                     }
                 }
             }
@@ -753,8 +767,8 @@ impl SculptSession {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
                     if d < radius {
-                        let linear_w = 1.0 - d / radius;
-                        updates.push((i, self.normals[i] * (strength * linear_w)));
+                        let w = falloff.evaluate(d, radius);
+                        updates.push((i, self.normals[i] * (strength * w)));
                     }
                 }
             }
@@ -805,15 +819,16 @@ impl SculptSession {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
                     if d < radius {
-                        let delta = strength - (v - center).dot(plane_n);
-                        if delta > 0.0 {
+                        let cur_h = (v - center).dot(plane_n);
+                        let delta = strength - cur_h;
+                        if delta > 0.0 && plane_within_bounds(cur_h, &params) {
                             updates.push((i, plane_n * (delta * 0.65 * falloff.evaluate(d, radius))));
                         }
                     }
                 }
             }
             SculptMode::Nudge => {
-                let stroke = if dir.len_sq() > 1e-12 { dir } else { Vec3::X };
+                let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();

@@ -93,17 +93,29 @@ fn wendland_c2_falloff(dist: f64, radius: f64) -> f64 {
     om * om * om * om * (4.0 * u + 1.0)
 }
 
-/// Brush falloff curve family (kernel parity K5; Blender's editable falloff
-/// curve evaluated from the same normalized distance `d / radius`).
+/// Brush falloff curve family (kernel parity K5 / D14; Blender's editable
+/// falloff presets evaluated from normalized distance `d / radius`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SculptFalloff {
-    /// Wendland C2 `(1-u)^4 (4u+1)` — the historical Aetheria default.
+    /// Wendland C2 `(1-u)^4 (4u+1)` — historical Aetheria default.
     #[default]
     WendlandC2,
-    /// Smoothstep `1 - (3u^2 - 2u^3)`.
+    /// Blender Smooth (`1 - (3u^2 - 2u^3)`).
+    Smooth,
+    /// Smoothstep alias (`1 - (3u^2 - 2u^3)`).
     Smoothstep,
+    /// Blender Smoother (`1 - u^3 (10 - 15u + 6u^2)`).
+    Smoother,
+    /// Blender Root (`1 - sqrt(u)`).
+    Root,
     /// Quadratic `(1-u)^2`.
     Quadratic,
+    /// Blender Sharp (`(1-u)^2`).
+    Sharp,
+    /// Blender Pow4 (`(1-u)^4`).
+    Pow4,
+    /// Blender Inverse Square (`1 / (1 + 4u^2)` zeroed smoothly at `u=1`).
+    InvSquare,
     /// Linear `1-u`.
     Linear,
     /// Sphere `sqrt(1-u^2)`.
@@ -112,6 +124,8 @@ pub enum SculptFalloff {
     Cosine,
     /// Constant `1` inside the radius.
     Constant,
+    /// Custom curve preset (currently smooth-cubic fallback).
+    Custom,
 }
 
 impl SculptFalloff {
@@ -122,16 +136,43 @@ impl SculptFalloff {
         let u = (dist / radius).clamp(0.0, 1.0);
         match self {
             SculptFalloff::WendlandC2 => wendland_c2_falloff(dist, radius),
-            SculptFalloff::Smoothstep => 1.0 - u * u * (3.0 - 2.0 * u),
-            SculptFalloff::Quadratic => {
+            SculptFalloff::Smooth | SculptFalloff::Smoothstep | SculptFalloff::Custom => {
+                1.0 - u * u * (3.0 - 2.0 * u)
+            }
+            SculptFalloff::Smoother => 1.0 - u * u * u * (10.0 - 15.0 * u + 6.0 * u * u),
+            SculptFalloff::Root => 1.0 - u.sqrt(),
+            SculptFalloff::Quadratic | SculptFalloff::Sharp => {
                 let om = 1.0 - u;
                 om * om
+            }
+            SculptFalloff::Pow4 => {
+                let om = 1.0 - u;
+                let om2 = om * om;
+                om2 * om2
+            }
+            SculptFalloff::InvSquare => {
+                let raw = 1.0 / (1.0 + 4.0 * u * u);
+                ((raw - 0.2) / 0.8).clamp(0.0, 1.0)
             }
             SculptFalloff::Linear => 1.0 - u,
             SculptFalloff::Sphere => (1.0 - u * u).max(0.0).sqrt(),
             SculptFalloff::Cosine => 0.5 * (1.0 + (std::f64::consts::PI * u).cos()),
             SculptFalloff::Constant => 1.0,
         }
+    }
+
+    /// Evaluates the falloff with Blender's brush `hardness` plateau in `[0, 1)`.
+    pub fn evaluate_hardness(self, dist: f64, radius: f64, hardness: f64) -> f64 {
+        if !(radius > 0.0) {
+            return 0.0;
+        }
+        let h = hardness.clamp(0.0, 0.9999);
+        if h <= 1e-6 || matches!(self, SculptFalloff::Constant) {
+            return self.evaluate(dist, radius);
+        }
+        let u = (dist / radius).clamp(0.0, 1.0);
+        let u_eff = ((u - h) / (1.0 - h)).clamp(0.0, 1.0);
+        self.evaluate(u_eff, 1.0)
     }
 }
 
@@ -205,6 +246,32 @@ pub enum SculptClothDeform {
     Grab,
     Expand,
     SnakeHook,
+}
+
+/// Pose-brush origin calculation mode (`SculptMode::Pose`, Blender
+/// `DNA_brush_enums.h` `eBrushPoseOriginType`, D21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SculptPoseOrigin {
+    #[default]
+    Topology,
+    FaceSets,
+    FaceSetsFk,
+}
+
+/// Blender 11-flag automasking bitset equivalent (`eAutomasking_flag`, D16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SculptAutomaskFlags {
+    pub topology: bool,
+    pub face_sets: bool,
+    pub boundary_edges: bool,
+    pub boundary_face_sets: bool,
+    pub cavity: bool,
+    pub cavity_inverted: bool,
+    pub cavity_use_curve: bool,
+    pub view_normal: bool,
+    pub view_occlusion: bool,
+    pub start_normal: bool,
+    pub area_normal: bool,
 }
 
 /// Pose-brush deformation mode (`SculptMode::Pose`, Blender `sculpt_pose.cc`):
@@ -298,6 +365,36 @@ pub struct SculptParams<'a> {
     pub cloth_damping: f64,
     /// Pin mesh boundary edges during cloth brush simulation.
     pub cloth_pin_boundary: bool,
+    /// Asymmetric plane height limit above center (`> 0`, D15).
+    pub plane_height: f64,
+    /// Asymmetric plane depth limit below center (`> 0`, D15).
+    pub plane_depth: f64,
+    /// Full 11-flag Blender automasking toggles (D16).
+    pub automask_flags: SculptAutomaskFlags,
+    /// Cavity blur propagation passes (D16; `0` = single unblurred pass).
+    pub cavity_blur_steps: usize,
+    /// Explicit start normal for `automask_flags.start_normal` (D16).
+    pub automask_start_normal: Option<Vec3>,
+    /// Cosine limit for `automask_flags.area_normal` (`0.0` defaults to `0.5`, D16).
+    pub automask_area_normal_limit: f64,
+    /// Brush sign multiplier (`< 0` inverts brush direction, D17).
+    pub direction: f64,
+    /// Brush falloff plateau hardness in `[0, 1)` (D17).
+    pub hardness: f64,
+    /// Only sculpt vertices facing `view_normal` / stroke normal (`dot > 0`, D17).
+    pub frontface_only: bool,
+    /// X / Y / Z axis symmetry mirror toggles (D17).
+    pub symmetry: [bool; 3],
+    /// Post-dab tangential autosmooth factor in `[0, 1]` (D17).
+    pub autosmooth: f64,
+    /// Gravity pull factor added per dab along `gravity_dir` (default `-Z`, D17).
+    pub gravity: f64,
+    /// Optional gravity direction (defaults to `-Z` when `None`, D17).
+    pub gravity_dir: Option<Vec3>,
+    /// Explicit detail edge size threshold for `SculptMode::Simplify` (`<= 0` uses radius ratio, D20).
+    pub simplify_detail_size: f64,
+    /// Origin chain calculation mode for `SculptMode::Pose` (D21).
+    pub pose_origin: SculptPoseOrigin,
 }
 
 /// Vertex adjacency (unique neighbors via shared face edges) for sculpt
@@ -321,6 +418,397 @@ pub(super) fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
         nbrs.dedup();
     }
     adjacency
+}
+
+pub(super) fn orthogonal_tangent(n: Vec3, hint: Vec3) -> Vec3 {
+    let proj = hint - n * hint.dot(n);
+    if proj.len_sq() > 1e-10 {
+        proj.normalized()
+    } else {
+        let h = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+        let alt = h - n * h.dot(n);
+        if alt.len_sq() > 1e-12 {
+            alt.normalized()
+        } else {
+            Vec3::Z.cross(n).normalized()
+        }
+    }
+}
+
+#[inline]
+pub(super) fn plane_within_bounds(signed_dist: f64, params: &SculptParams<'_>) -> bool {
+    if params.plane_height > 0.0 && signed_dist > params.plane_height {
+        return false;
+    }
+    if params.plane_depth > 0.0 && signed_dist < -params.plane_depth {
+        return false;
+    }
+    true
+}
+
+pub(super) fn symmetry_mirror_passes(sym: [bool; 3]) -> Vec<[f64; 3]> {
+    let xs: &[f64] = if sym[0] { &[1.0, -1.0] } else { &[1.0] };
+    let ys: &[f64] = if sym[1] { &[1.0, -1.0] } else { &[1.0] };
+    let zs: &[f64] = if sym[2] { &[1.0, -1.0] } else { &[1.0] };
+    let mut out = Vec::with_capacity(xs.len() * ys.len() * zs.len());
+    for &x in xs {
+        for &y in ys {
+            for &z in zs {
+                out.push([x, y, z]);
+            }
+        }
+    }
+    out
+}
+
+#[inline]
+pub(super) fn mirror_vec(v: Vec3, s: [f64; 3]) -> Vec3 {
+    Vec3::new(v.x * s[0], v.y * s[1], v.z * s[2])
+}
+
+pub(super) fn compute_cavity_factors_field(
+    verts: &[Vec3],
+    normals: &[Vec3],
+    adjacency: &[Vec<usize>],
+    blur_steps: usize,
+    invert: bool,
+    use_curve: bool,
+    blender_scale: bool,
+) -> Vec<f64> {
+    let nv = verts.len();
+    let gain = if blender_scale { 50.0 } else { 2.0 };
+    let mut vals = vec![1.0f64; nv];
+    for i in 0..nv {
+        if adjacency[i].is_empty() {
+            continue;
+        }
+        let mut lap = Vec3::ZERO;
+        let mut edge_sum = 0.0;
+        let n = adjacency[i].len() as f64;
+        for &nb in &adjacency[i] {
+            let d = verts[nb] - verts[i];
+            lap += d;
+            edge_sum += d.len();
+        }
+        lap = lap * (1.0 / n);
+        let avg_elen = (edge_sum / n).max(1e-9);
+        let concavity = (lap.dot(normals[i]) / avg_elen).clamp(-1.0, 1.0);
+        let f_raw = 0.5 - 0.5 * (concavity * gain).clamp(-1.0, 1.0);
+        let f = if invert { 1.0 - f_raw } else { f_raw };
+        vals[i] = if use_curve {
+            let t = f.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        } else {
+            f
+        };
+    }
+    for _ in 0..blur_steps.min(16) {
+        let prev = vals.clone();
+        for i in 0..nv {
+            if adjacency[i].is_empty() {
+                continue;
+            }
+            let sum: f64 = adjacency[i].iter().map(|&nb| prev[nb]).sum();
+            vals[i] = 0.5 * prev[i] + 0.5 * (sum / adjacency[i].len() as f64);
+        }
+    }
+    vals
+}
+
+pub(super) fn compute_sculpt_automask_weights(
+    base: &PolyMesh,
+    mode: SculptMode,
+    center: Vec3,
+    radius: f64,
+    dir: Vec3,
+    params: &SculptParams<'_>,
+    topology_preserved: bool,
+    active_mask: Option<&[f32]>,
+) -> Vec<f64> {
+    let nv = base.verts.len();
+    let mut weights = vec![1.0f64; nv];
+    if let Some(mask) = active_mask {
+        for (i, &m) in mask.iter().enumerate() {
+            weights[i] *= 1.0 - (m as f64).clamp(0.0, 1.0);
+        }
+    }
+    let flags = &params.automask_flags;
+    let use_cavity = params.cavity_automask > 0.0 || flags.cavity;
+    let use_topo = params.topology_automask || flags.topology;
+    let needs_normals = use_cavity
+        || flags.view_normal
+        || (params.view_normal.is_some() && params.view_normal_automask > 0.0)
+        || params.frontface_only
+        || flags.start_normal
+        || flags.area_normal;
+    let normals_opt = if needs_normals {
+        Some(compute_area_weighted_vertex_normals(base))
+    } else {
+        None
+    };
+    let adj_opt = if use_cavity || use_topo {
+        Some(sculpt_adjacency(base))
+    } else {
+        None
+    };
+    if let (Some(normals), Some(adjacency)) = (&normals_opt, &adj_opt) {
+        if use_cavity && topology_preserved {
+            let cavity_s = if params.cavity_automask > 0.0 {
+                params.cavity_automask.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let invert = params.cavity_invert || flags.cavity_inverted;
+            let field = compute_cavity_factors_field(
+                &base.verts,
+                normals,
+                adjacency,
+                params.cavity_blur_steps,
+                invert,
+                flags.cavity_use_curve,
+                params.cavity_automask == 0.0 && flags.cavity,
+            );
+            for (i, w) in weights.iter_mut().enumerate() {
+                *w *= 1.0 - cavity_s * (1.0 - field[i]);
+            }
+        }
+    }
+    if let Some(normals) = &normals_opt {
+        let view_s = if params.view_normal.is_some() && params.view_normal_automask > 0.0 {
+            params.view_normal_automask.clamp(0.0, 1.0)
+        } else if flags.view_normal {
+            1.0
+        } else {
+            0.0
+        };
+        let eff_view = params.view_normal.or_else(|| {
+            if dir.len_sq() > 1e-12 {
+                Some(dir.normalized())
+            } else {
+                None
+            }
+        });
+        if view_s > 0.0 && eff_view.is_some() {
+            for (i, w) in weights.iter_mut().enumerate() {
+                *w *= compute_view_normal_weight(normals[i], eff_view, view_s);
+            }
+        }
+        if params.frontface_only {
+            let query_r = if mode == SculptMode::SnakeHook {
+                radius * 1.5
+            } else {
+                radius
+            };
+            let affected = sculpt_affected_indices(&base.verts, center, query_r);
+            let front_ref = params
+                .view_normal
+                .filter(|v| v.len_sq() > 1e-12)
+                .map(|v| v.normalized())
+                .unwrap_or_else(|| {
+                    sculpt_avg_normal(&base.verts, normals, &affected, center, radius, params.falloff)
+                });
+            for (i, w) in weights.iter_mut().enumerate() {
+                if normals[i].dot(front_ref) <= 0.0 {
+                    *w = 0.0;
+                }
+            }
+        }
+        if flags.start_normal || flags.area_normal {
+            let query_r = if mode == SculptMode::SnakeHook {
+                radius * 1.5
+            } else {
+                radius
+            };
+            let affected = sculpt_affected_indices(&base.verts, center, query_r);
+            let area_n = sculpt_avg_normal(
+                &base.verts,
+                normals,
+                &affected,
+                center,
+                radius,
+                params.falloff,
+            );
+            if flags.start_normal {
+                let sn = params
+                    .automask_start_normal
+                    .filter(|n| n.len_sq() > 1e-12)
+                    .map(|n| n.normalized())
+                    .unwrap_or(area_n);
+                for (i, w) in weights.iter_mut().enumerate() {
+                    let dot = normals[i].dot(sn);
+                    *w *= dot.clamp(0.0, 1.0);
+                }
+            }
+            if flags.area_normal {
+                let lim = if params.automask_area_normal_limit > 0.0 {
+                    params.automask_area_normal_limit.clamp(0.05, 1.0)
+                } else {
+                    0.5
+                };
+                for (i, w) in weights.iter_mut().enumerate() {
+                    let dot = normals[i].dot(area_n);
+                    let f = ((dot - (1.0 - lim * 2.0)) / (lim * 2.0)).clamp(0.0, 1.0);
+                    *w *= f;
+                }
+            }
+        }
+    }
+    if flags.view_occlusion {
+        if let Some(vn) = params
+            .view_normal
+            .filter(|v| v.len_sq() > 1e-12)
+            .map(|v| v.normalized())
+        {
+            for (i, w) in weights.iter_mut().enumerate() {
+                if *w > 0.0 && (base.verts[i] - center).len() <= radius * 1.5 {
+                    let origin = base.verts[i] + vn * 1e-4;
+                    if let Some((dist, _)) = sculpt_ray_hit_mesh(base, origin, vn) {
+                        if dist > 1e-4 {
+                            *w = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if use_topo {
+        if let Some(adjacency) = &adj_opt {
+            let query_r = if mode == SculptMode::SnakeHook {
+                radius * 1.5
+            } else {
+                radius
+            };
+            let affected = sculpt_affected_indices(&base.verts, center, query_r);
+            let allowed = compute_topology_automask_set(&base.verts, adjacency, &affected, center);
+            for (i, w) in weights.iter_mut().enumerate() {
+                if !allowed[i] {
+                    *w = 0.0;
+                }
+            }
+        }
+    }
+    if flags.boundary_edges || flags.boundary_face_sets || flags.face_sets {
+        let mut edge_faces: std::collections::BTreeMap<(usize, usize), usize> =
+            std::collections::BTreeMap::new();
+        let mut vert_sets: Vec<std::collections::BTreeSet<u32>> =
+            vec![std::collections::BTreeSet::new(); nv];
+        let mut best_fi = 0usize;
+        let mut best_d = f64::INFINITY;
+        for (fi, face) in base.faces.iter().enumerate() {
+            let m = face.verts.len();
+            let centroid = face
+                .verts
+                .iter()
+                .map(|&vi| base.verts[vi])
+                .fold(Vec3::ZERO, |acc, p| acc + p)
+                * (1.0 / m.max(1) as f64);
+            let d = (centroid - center).len();
+            if d < best_d {
+                best_d = d;
+                best_fi = fi;
+            }
+            for k in 0..m {
+                let (a, b) = (face.verts[k], face.verts[(k + 1) % m]);
+                if a < nv && b < nv {
+                    vert_sets[a].insert(face.face_set);
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    *edge_faces.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+        if flags.boundary_edges {
+            for (&(a, b), &cnt) in &edge_faces {
+                if cnt < 2 {
+                    weights[a] = 0.0;
+                    weights[b] = 0.0;
+                }
+            }
+        }
+        if flags.boundary_face_sets {
+            for (i, sets) in vert_sets.iter().enumerate() {
+                if sets.len() > 1 {
+                    weights[i] = 0.0;
+                }
+            }
+        }
+        if flags.face_sets && !base.faces.is_empty() {
+            let seed_fs = base.faces[best_fi].face_set;
+            let mut in_fs = vec![false; nv];
+            for face in &base.faces {
+                if face.face_set == seed_fs {
+                    for &vi in &face.verts {
+                        if vi < nv {
+                            in_fs[vi] = true;
+                        }
+                    }
+                }
+            }
+            for (i, w) in weights.iter_mut().enumerate() {
+                if !in_fs[i] {
+                    *w = 0.0;
+                }
+            }
+        }
+    }
+    if let Some(seed) = params.restrict_seed {
+        let mut seed_face = 0usize;
+        let mut best = f64::INFINITY;
+        for (fi, face) in base.faces.iter().enumerate() {
+            let centroid = face
+                .verts
+                .iter()
+                .map(|&vi| base.verts[vi])
+                .fold(Vec3::ZERO, |acc, p| acc + p)
+                * (1.0 / face.verts.len().max(1) as f64);
+            let d = (centroid - seed).len();
+            if d < best {
+                best = d;
+                seed_face = fi;
+            }
+        }
+        let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (fi, face) in base.faces.iter().enumerate() {
+            let m = face.verts.len();
+            for i in 0..m {
+                let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
+                let key = if a < b { (a, b) } else { (b, a) };
+                edge_faces.entry(key).or_default().push(fi);
+            }
+        }
+        let mut component: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        let mut stack = vec![seed_face];
+        component.insert(seed_face);
+        while let Some(fi) = stack.pop() {
+            let face = &base.faces[fi];
+            let m = face.verts.len();
+            for i in 0..m {
+                let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
+                let key = if a < b { (a, b) } else { (b, a) };
+                if let Some(neighbors) = edge_faces.get(&key) {
+                    for &nb in neighbors {
+                        if component.insert(nb) {
+                            stack.push(nb);
+                        }
+                    }
+                }
+            }
+        }
+        let mut in_component = vec![false; nv];
+        for &fi in &component {
+            for &v in &base.faces[fi].verts {
+                if v < in_component.len() {
+                    in_component[v] = true;
+                }
+            }
+        }
+        for (i, w) in weights.iter_mut().enumerate() {
+            if !in_component[i] {
+                *w = 0.0;
+            }
+        }
+    }
+    weights
 }
 
 /// Per-vertex cavity automask weight in `[0, 1]` (Blender `automasking_cavity`):
@@ -607,26 +1095,83 @@ pub fn deform_sculpt_ex(
         }
     }
     validate_sculpt_mode_inputs(base.verts.len(), mode, &params)?;
+    if params.symmetry.iter().any(|&b| b) {
+        let passes = symmetry_mirror_passes(params.symmetry);
+        let mut cur = base;
+        for signs in passes {
+            let sym_center = mirror_vec(center, signs);
+            let sym_dir = mirror_vec(dir, signs);
+            let mut pass_params = params;
+            pass_params.symmetry = [false; 3];
+            pass_params.pose_target = params.pose_target.map(|t| mirror_vec(t, signs));
+            pass_params.view_normal = params.view_normal.map(|v| mirror_vec(v, signs));
+            pass_params.automask_start_normal =
+                params.automask_start_normal.map(|n| mirror_vec(n, signs));
+            cur = deform_sculpt_ex(
+                &cur,
+                mode,
+                sym_center,
+                radius,
+                strength,
+                sym_dir,
+                0,
+                pass_params,
+                op_id,
+            )?;
+        }
+        return Ok(cur);
+    }
+    let eff_strength = if params.direction < 0.0 { -strength } else { strength };
     let mut result = deform_sculpt_inner(
         &base,
         mode,
         center,
         radius,
-        strength,
+        eff_strength,
         dir,
         0,
         &params,
         op_id,
     )?;
-    // The automask/mask blend below is index-based: it assumes the brush
-    // preserved vertex order and count. Topology-changing modes (Trim
-    // clip, Simplify dyntopo collapse) rebuild the vertex list, so the
-    // blend is skipped for them instead of indexing out of bounds or
-    // blending against unrelated vertices (audit D1). Length equality
-    // alone is not sufficient (Trim can rebuild the same count in a
-    // different order — re-audit REG-N1), so those modes always skip.
     let topology_preserved = result.verts.len() == base.verts.len()
         && !matches!(mode, SculptMode::Trim | SculptMode::Simplify);
+    if topology_preserved && !matches!(mode, SculptMode::Mask | SculptMode::SmoothMask | SculptMode::Paint | SculptMode::FaceSets) {
+        if params.gravity.is_finite() && params.gravity != 0.0 {
+            let g_dir = params
+                .gravity_dir
+                .filter(|g| g.len_sq() > 1e-12)
+                .map(|g| g.normalized())
+                .unwrap_or(Vec3::new(0.0, 0.0, -1.0));
+            let query_r = if mode == SculptMode::SnakeHook { radius * 1.5 } else { radius };
+            let affected = sculpt_affected_indices(&base.verts, center, query_r);
+            for &i in &affected {
+                let d = (base.verts[i] - center).len();
+                if d < radius {
+                    let w = params.falloff.evaluate_hardness(d, radius, params.hardness);
+                    result.verts[i] = result.verts[i] + g_dir * (params.gravity * w);
+                }
+            }
+        }
+        if params.autosmooth.is_finite() && params.autosmooth > 0.0 {
+            let s_auto = params.autosmooth.clamp(0.0, 1.0);
+            let adj = sculpt_adjacency(&base);
+            let snap = result.verts.clone();
+            let query_r = if mode == SculptMode::SnakeHook { radius * 1.5 } else { radius };
+            let affected = sculpt_affected_indices(&base.verts, center, query_r);
+            for &i in &affected {
+                if adj[i].is_empty() {
+                    continue;
+                }
+                let d = (base.verts[i] - center).len();
+                if d < radius {
+                    let w = params.falloff.evaluate_hardness(d, radius, params.hardness);
+                    let avg = adj[i].iter().map(|&ni| snap[ni]).fold(Vec3::ZERO, |acc, v| acc + v)
+                        * (1.0 / adj[i].len() as f64);
+                    result.verts[i] = snap[i] + (avg - snap[i]) * (s_auto * w);
+                }
+            }
+        }
+    }
     let persistent_mask = if params.mask.is_none()
         && topology_preserved
         && !matches!(
@@ -640,139 +1185,35 @@ pub fn deform_sculpt_ex(
         None
     };
     let active_mask = params.mask.or(persistent_mask);
-    if active_mask.is_some()
+    let flags = &params.automask_flags;
+    let has_automask = active_mask.is_some()
         || params.restrict_seed.is_some()
         || params.cavity_automask > 0.0
         || params.topology_automask
-        || (params.view_normal.is_some() && params.view_normal_automask > 0.0)
-    {
-        let mut weights = vec![1.0f64; base.verts.len()];
-        if let Some(mask) = active_mask {
-            for (i, &m) in mask.iter().enumerate() {
-                weights[i] *= 1.0 - (m as f64).clamp(0.0, 1.0);
-            }
-        }
-        let needs_normals = params.cavity_automask > 0.0
-            || (params.view_normal.is_some() && params.view_normal_automask > 0.0);
-        let normals_opt = if needs_normals {
-            Some(compute_area_weighted_vertex_normals(&base))
-        } else {
-            None
-        };
-        let adj_opt = if params.cavity_automask > 0.0 || params.topology_automask {
-            Some(sculpt_adjacency(&base))
-        } else {
-            None
-        };
-        if let (Some(normals), Some(adjacency)) = (&normals_opt, &adj_opt) {
-            if params.cavity_automask > 0.0 {
-                for (i, w) in weights.iter_mut().enumerate() {
-                    if topology_preserved && (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
-                        *w *= compute_cavity_weight(
-                            &base.verts,
-                            normals,
-                            adjacency,
-                            i,
-                            params.cavity_automask,
-                            params.cavity_invert,
-                        );
-                    }
-                }
-            }
-        }
-        if let Some(normals) = &normals_opt {
-            if params.view_normal.is_some() && params.view_normal_automask > 0.0 {
-                for (i, w) in weights.iter_mut().enumerate() {
-                    if topology_preserved && (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
-                        *w *= compute_view_normal_weight(
-                            normals[i],
-                            params.view_normal,
-                            params.view_normal_automask,
-                        );
-                    }
-                }
-            }
-        }
-        if params.topology_automask {
-            if let Some(adjacency) = &adj_opt {
-                let query_r = if mode == SculptMode::SnakeHook {
-                    radius * 1.5
-                } else {
-                    radius
-                };
-                let affected = sculpt_affected_indices(&base.verts, center, query_r);
-                let allowed = compute_topology_automask_set(&base.verts, adjacency, &affected, center);
-                for (i, w) in weights.iter_mut().enumerate() {
-                    if !allowed[i] {
-                        *w = 0.0;
-                    }
-                }
-            }
-        }
-        if let Some(seed) = params.restrict_seed {
-            // Connected face component (shared edges) containing the face
-            // nearest the seed point (FaceSets mode semantics).
-            let mut seed_face = 0usize;
-            let mut best = f64::INFINITY;
-            for (fi, face) in base.faces.iter().enumerate() {
-                let centroid = face
-                    .verts
-                    .iter()
-                    .map(|&vi| base.verts[vi])
-                    .fold(Vec3::ZERO, |acc, p| acc + p)
-                    * (1.0 / face.verts.len().max(1) as f64);
-                let d = (centroid - seed).len();
-                if d < best {
-                    best = d;
-                    seed_face = fi;
-                }
-            }
-            let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
-                std::collections::BTreeMap::new();
-            for (fi, face) in base.faces.iter().enumerate() {
-                let m = face.verts.len();
-                for i in 0..m {
-                    let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
-                    let key = if a < b { (a, b) } else { (b, a) };
-                    edge_faces.entry(key).or_default().push(fi);
-                }
-            }
-            let mut component: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-            let mut stack = vec![seed_face];
-            component.insert(seed_face);
-            while let Some(fi) = stack.pop() {
-                let face = &base.faces[fi];
-                let m = face.verts.len();
-                for i in 0..m {
-                    let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
-                    let key = if a < b { (a, b) } else { (b, a) };
-                    if let Some(neighbors) = edge_faces.get(&key) {
-                        for &nb in neighbors {
-                            if component.insert(nb) {
-                                stack.push(nb);
-                            }
-                        }
-                    }
-                }
-            }
-            let mut in_component = vec![false; base.verts.len()];
-            for &fi in &component {
-                for &v in &base.faces[fi].verts {
-                    if v < in_component.len() {
-                        in_component[v] = true;
-                    }
-                }
-            }
-            for (i, w) in weights.iter_mut().enumerate() {
-                if !in_component[i] {
-                    *w = 0.0;
-                }
-            }
-        }
-        if topology_preserved {
-            for i in 0..result.verts.len() {
-                result.verts[i] = base.verts[i] + (result.verts[i] - base.verts[i]) * weights[i];
-            }
+        || params.frontface_only
+        || flags.topology
+        || flags.face_sets
+        || flags.boundary_edges
+        || flags.boundary_face_sets
+        || flags.cavity
+        || flags.view_normal
+        || flags.view_occlusion
+        || flags.start_normal
+        || flags.area_normal
+        || (params.view_normal.is_some() && params.view_normal_automask > 0.0);
+    if has_automask && topology_preserved {
+        let weights = compute_sculpt_automask_weights(
+            &base,
+            mode,
+            center,
+            radius,
+            dir,
+            &params,
+            topology_preserved,
+            active_mask,
+        );
+        for i in 0..result.verts.len() {
+            result.verts[i] = base.verts[i] + (result.verts[i] - base.verts[i]) * weights[i];
         }
     }
     Ok(result)
@@ -1524,6 +1965,7 @@ pub(super) fn sculpt_scene_project_displacements(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sculpt_pose_displacements(
     verts: &[Vec3],
+    faces: &[crate::core::mesh::Face],
     normals: &[Vec3],
     affected: &[usize],
     in_affected: &[bool],
@@ -1533,15 +1975,17 @@ pub(super) fn sculpt_pose_displacements(
     strength: f64,
     dir: Vec3,
     falloff: SculptFalloff,
+    hardness: f64,
     pose_mode: SculptPoseMode,
     pose_target: Option<Vec3>,
+    pose_origin: SculptPoseOrigin,
 ) -> Vec<(usize, Vec3)> {
     let mut sum_n = Vec3::ZERO;
     let mut root_vi: Option<(usize, f64)> = None;
     for &i in affected {
         let d = (verts[i] - center).len();
         if d < radius {
-            sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
+            sum_n = sum_n + normals[i] * falloff.evaluate_hardness(d, radius, hardness);
             if root_vi.is_none_or(|(_, bd)| d < bd) {
                 root_vi = Some((i, d));
             }
@@ -1583,30 +2027,153 @@ pub(super) fn sculpt_pose_displacements(
             (p - center).len()
         }
     };
-    let max_g = affected
-        .iter()
-        .map(|&i| g_of(i, verts[i]))
-        .fold(0.0f64, f64::max);
-    let nseg = ((max_g / seg_len).floor() as usize + 1).clamp(1, 16);
-    let mut pivots = vec![center; nseg];
-    let mut counts = vec![0usize; nseg];
-    let mut sums = vec![Vec3::ZERO; nseg];
-    for &i in affected {
-        if (verts[i] - center).len() >= radius {
-            continue;
+    let (nseg, mut pivots, vert_tier_map) = if pose_origin != SculptPoseOrigin::Topology && !faces.is_empty() {
+        let mut seed_fs = 0u32;
+        let mut best_fs_d = f64::INFINITY;
+        for f in faces {
+            if f.verts.is_empty() {
+                continue;
+            }
+            let c = f.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + verts[vi])
+                * (1.0 / f.verts.len() as f64);
+            let d = (c - center).len();
+            if d < best_fs_d {
+                best_fs_d = d;
+                seed_fs = f.face_set;
+            }
         }
-        let tier = ((g_of(i, verts[i]) / seg_len) as usize).min(nseg - 1);
-        sums[tier] = sums[tier] + verts[i];
-        counts[tier] += 1;
-    }
-    for k in 0..nseg {
-        if counts[k] > 0 {
-            pivots[k] = sums[k] * (1.0 / counts[k] as f64);
-        } else if k > 0 {
-            pivots[k] = pivots[k - 1] + limb * seg_len;
+        let mut vert_fs: Vec<u32> = vec![seed_fs; nv];
+        let mut fs_order: Vec<u32> = vec![seed_fs];
+        for &i in affected {
+            if (verts[i] - center).len() >= radius {
+                continue;
+            }
+            for f in faces {
+                if f.verts.contains(&i) {
+                    vert_fs[i] = f.face_set;
+                    if !fs_order.contains(&f.face_set) {
+                        fs_order.push(f.face_set);
+                    }
+                    break;
+                }
+            }
         }
-    }
+        if fs_order.len() > 1 {
+            fs_order[1..].sort_by(|a, b| {
+                let ca = affected
+                    .iter()
+                    .filter(|&&i| vert_fs[i] == *a && (verts[i] - center).len() < radius)
+                    .map(|&i| g_of(i, verts[i]))
+                    .fold(0.0f64, |acc, x| acc + x)
+                    / affected
+                        .iter()
+                        .filter(|&&i| vert_fs[i] == *a && (verts[i] - center).len() < radius)
+                        .count()
+                        .max(1) as f64;
+                let cb = affected
+                    .iter()
+                    .filter(|&&i| vert_fs[i] == *b && (verts[i] - center).len() < radius)
+                    .map(|&i| g_of(i, verts[i]))
+                    .fold(0.0f64, |acc, x| acc + x)
+                    / affected
+                        .iter()
+                        .filter(|&&i| vert_fs[i] == *b && (verts[i] - center).len() < radius)
+                        .count()
+                        .max(1) as f64;
+                ca.total_cmp(&cb)
+            });
+            let nseg = if pose_origin == SculptPoseOrigin::FaceSetsFk {
+                fs_order.len().clamp(1, 16)
+            } else {
+                1
+            };
+            let mut pivs = vec![center; nseg];
+            for (k, &fs_id) in fs_order.iter().take(nseg).enumerate() {
+                if k == 0 {
+                    pivs[k] = center;
+                } else {
+                    let mut sum = Vec3::ZERO;
+                    let mut cnt = 0usize;
+                    for &i in affected {
+                        if vert_fs[i] == fs_id && (verts[i] - center).len() < radius {
+                            sum = sum + verts[i];
+                            cnt += 1;
+                        }
+                    }
+                    pivs[k] = if cnt > 0 { sum * (1.0 / cnt as f64) } else { center };
+                }
+            }
+            let mut vtier = vec![0usize; nv];
+            if pose_origin == SculptPoseOrigin::FaceSetsFk {
+                for &i in affected {
+                    if let Some(pos) = fs_order.iter().position(|&id| id == vert_fs[i]) {
+                        vtier[i] = pos.min(nseg - 1);
+                    }
+                }
+            }
+            (nseg, pivs, Some(vtier))
+        } else {
+            let max_g = affected
+                .iter()
+                .map(|&i| g_of(i, verts[i]))
+                .fold(0.0f64, f64::max);
+            let nseg = ((max_g / seg_len).floor() as usize + 1).clamp(1, 16);
+            let mut pivs = vec![center; nseg];
+            let mut counts = vec![0usize; nseg];
+            let mut sums = vec![Vec3::ZERO; nseg];
+            for &i in affected {
+                if (verts[i] - center).len() >= radius {
+                    continue;
+                }
+                let tier = ((g_of(i, verts[i]) / seg_len) as usize).min(nseg - 1);
+                sums[tier] = sums[tier] + verts[i];
+                counts[tier] += 1;
+            }
+            for k in 0..nseg {
+                if counts[k] > 0 {
+                    pivs[k] = sums[k] * (1.0 / counts[k] as f64);
+                } else if k > 0 {
+                    pivs[k] = pivs[k - 1] + limb * seg_len;
+                }
+            }
+            pivs[0] = center;
+            (nseg, pivs, None)
+        }
+    } else {
+        let max_g = affected
+            .iter()
+            .map(|&i| g_of(i, verts[i]))
+            .fold(0.0f64, f64::max);
+        let nseg = ((max_g / seg_len).floor() as usize + 1).clamp(1, 16);
+        let mut pivs = vec![center; nseg];
+        let mut counts = vec![0usize; nseg];
+        let mut sums = vec![Vec3::ZERO; nseg];
+        for &i in affected {
+            if (verts[i] - center).len() >= radius {
+                continue;
+            }
+            let tier = ((g_of(i, verts[i]) / seg_len) as usize).min(nseg - 1);
+            sums[tier] = sums[tier] + verts[i];
+            counts[tier] += 1;
+        }
+        for k in 0..nseg {
+            if counts[k] > 0 {
+                pivs[k] = sums[k] * (1.0 / counts[k] as f64);
+            } else if k > 0 {
+                pivs[k] = pivs[k - 1] + limb * seg_len;
+            }
+        }
+        pivs[0] = center;
+        (nseg, pivs, None)
+    };
     pivots[0] = center;
+    let tier_of = |i: usize| -> usize {
+        if let Some(ref vt) = vert_tier_map {
+            vt[i].min(nseg - 1)
+        } else {
+            ((g_of(i, verts[i]) / seg_len) as usize).min(nseg - 1)
+        }
+    };
     let rotate_about = |p: Vec3, piv: Vec3, ax: Vec3, ang: f64| -> Vec3 {
         let rel = p - piv;
         let (s, c) = ang.sin_cos();
@@ -1692,8 +2259,8 @@ pub(super) fn sculpt_pose_displacements(
                 for &i in affected {
                     let d = (verts[i] - center).len();
                     if d < radius {
-                        let w = falloff.evaluate(d, radius);
-                        let tier = ((g_of(i, verts[i]) / seg_len) as usize).min(nseg - 1);
+                        let w = falloff.evaluate_hardness(d, radius, hardness);
+                        let tier = tier_of(i);
                         let mut pos = verts[i];
                         for k in (0..=tier).rev() {
                             let qk = q_pow(seg_q[k], w);
@@ -1707,9 +2274,9 @@ pub(super) fn sculpt_pose_displacements(
                 for &i in affected {
                     let d = (verts[i] - center).len();
                     if d < radius {
-                        let w = falloff.evaluate(d, radius);
+                        let w = falloff.evaluate_hardness(d, radius, hardness);
                         let ang = max_angle * w;
-                        let tier = ((g_of(i, verts[i]) / seg_len) as usize).min(nseg - 1);
+                        let tier = tier_of(i);
                         let mut pos = verts[i];
                         for &piv in &pivots[..=tier] {
                             pos = rotate_about(pos, piv, axis, ang * seg_share);
@@ -1724,7 +2291,7 @@ pub(super) fn sculpt_pose_displacements(
             for &i in affected {
                 let d = (verts[i] - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, hardness);
                     let rel = verts[i] - center;
                     let np = center + rel * (1.0 + (s_fac - 1.0) * w) + limb * (max_angle * radius * 0.25 * w);
                     updates.push((i, np - verts[i]));
@@ -1737,7 +2304,7 @@ pub(super) fn sculpt_pose_displacements(
             for &i in affected {
                 let d = (verts[i] - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, hardness);
                     let rel = verts[i] - center;
                     let along = limb * rel.dot(limb);
                     let perp = rel - along;
@@ -2075,14 +2642,14 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Grab => {
-            let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+            let delta = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     *v = *v + delta * (strength * w);
                 }
             }
@@ -2111,7 +2678,7 @@ fn deform_sculpt_inner(
                     }
                     let d = (*v - center).len();
                     if d < radius {
-                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                        sum = sum + normals[i] * falloff.evaluate_hardness(d, radius, params.hardness);
                     }
                 }
                 if sum.len_sq() > 1e-12 {
@@ -2127,9 +2694,11 @@ fn deform_sculpt_inner(
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let signed = (*v - center).dot(plane_n);
-                    *v = *v - plane_n * (signed * s * w);
+                    if plane_within_bounds(signed, params) {
+                        *v = *v - plane_n * (signed * s * w);
+                    }
                 }
             }
         }
@@ -2299,16 +2868,9 @@ fn deform_sculpt_inner(
                 Vec3::Z
             };
             let axis = if dir.len_sq() > 1e-12 {
-                let proj = dir - base_n * dir.dot(base_n);
-                if proj.len_sq() > 1e-10 {
-                    proj.normalized()
-                } else {
-                    Vec3::X
-                }
-            } else if base_n.z.abs() < 0.9 {
-                base_n.cross(Vec3::Z).normalized()
+                orthogonal_tangent(base_n, dir)
             } else {
-                Vec3::X
+                orthogonal_tangent(base_n, Vec3::Z)
             };
             let side_dir = base_n.cross(axis).normalized();
             let s = strength.abs().clamp(0.0, 1.0);
@@ -2335,8 +2897,8 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::SnakeHook => {
-            // Extended-falloff pull: tentacle-like drag along stroke direction.
-            let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+            // Extended-falloff pull along normalized stroke direction (D14/D26).
+            let delta = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
             let eff_radius = radius * 1.5;
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
@@ -2344,8 +2906,7 @@ fn deform_sculpt_inner(
                 }
                 let d = (*v - center).len();
                 if d < eff_radius {
-                    let u = 1.0 - d / eff_radius;
-                    let w = u * u * (3.0 - 2.0 * u);
+                    let w = falloff.evaluate_hardness(d, eff_radius, params.hardness);
                     *v = *v + delta * (strength * w);
                 }
             }
@@ -2393,6 +2954,7 @@ fn deform_sculpt_inner(
             let adj = sculpt_adjacency(&out);
             let updates = sculpt_pose_displacements(
                 &out.verts,
+                &out.faces,
                 &normals,
                 &affected,
                 &in_affected,
@@ -2402,8 +2964,10 @@ fn deform_sculpt_inner(
                 strength,
                 dir,
                 falloff,
+                params.hardness,
                 pose_mode,
                 pose_target,
+                params.pose_origin,
             );
             for (i, disp) in updates {
                 out.verts[i] = out.verts[i] + disp;
@@ -2440,7 +3004,7 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::DrawSharp => {
-            // Linear-falloff inflate plus a center pinch for a sharp ridge (Draw Sharp).
+            // Inflate plus a center pinch for a sharp ridge, honoring `falloff` (D14).
             let s = strength.clamp(-0.95, 0.95);
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
@@ -2448,9 +3012,9 @@ fn deform_sculpt_inner(
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let linear_w = 1.0 - d / radius;
-                    let pinch = (center - *v) * (0.35 * s * linear_w);
-                    *v = *v + normals[i] * (s * linear_w) + pinch;
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
+                    let pinch = (center - *v) * (0.35 * s * w);
+                    *v = *v + normals[i] * (s * w) + pinch;
                 }
             }
         }
@@ -2673,7 +3237,10 @@ fn deform_sculpt_inner(
                                     }
                                 }
                                 SculptBoundaryDeform::Inflate => normals[i] * (strength * w),
-                                SculptBoundaryDeform::Grab => dir * (strength * w),
+                                SculptBoundaryDeform::Grab => {
+                                    let gdir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
+                                    gdir * (strength * w)
+                                }
                                 SculptBoundaryDeform::Smooth => {
                                     let mut avg = Vec3::ZERO;
                                     let mut cnt = 0usize;
@@ -2718,47 +3285,30 @@ fn deform_sculpt_inner(
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let cur_h = (*v - center).dot(plane_n);
                     let delta = strength - cur_h;
-                    if delta > 0.0 {
+                    if delta > 0.0 && plane_within_bounds(cur_h, params) {
                         *v = *v + plane_n * (delta * 0.65 * w);
                     }
                 }
             }
         }
         SculptMode::Draw => {
-            // Linear-falloff draw: inflate along normals tapering to zero at brush edge.
+            // Draw: inflate along normals honoring `falloff` (D14).
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = 1.0 - d / radius;
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     *v = *v + normals[i] * (strength * w);
                 }
             }
         }
         SculptMode::ElasticDeform => {
-            // Kelvinlet elastic deform (Blender `BKE_kelvinlet_*`,
-            // `elastic_deform.cc` / `kelvinlet.cc`, kernel parity K11):
-            // Grab family below; Scale/Twist variants dispatch on
-            // `params.elastic_deform`. Kelvinlet elastic grab (Blender `BKE_kelvinlet_grab`,
-            // Pixar Tech Memo #17-03 formula 6; kernel parity K11):
-            // displacement follows the regularized Kelvinlet profile
-            //   K(r) = (a-b)/re + b r^2/re^3 + a rs^2/(2 re^3),
-            //   re = sqrt(r^2 + rs^2),  rs = brush radius,
-            //   a = 1/(4*pi*mu), b = a/(4*(1-nu)), nu = 0.4
-            // (Blender's default volume preservation). The profile is
-            // normalized by K(0) so the dab center displaces by exactly
-            // `strength` along `dir` (mu and the `c` factor cancel under
-            // this normalization; Blender instead scales its stroke delta
-            // by bstrength*20). The Kelvinlet profile replaces the curve
-            // falloff for this mode, as in Blender, and its 1/r tail
-            // propagates deformation beyond the brush radius over the
-            // whole mesh (no PBVH node culling in this kernel).
-            let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+            let delta = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
             let nu = 0.4f64;
             let ka = 1.0f64;
             let kb = ka / (4.0 * (1.0 - nu));
@@ -2847,15 +3397,15 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Nudge => {
-            // Tangential grab: stroke direction projected onto each vertex tangent plane.
-            let stroke = if dir.len_sq() > 1e-12 { dir } else { Vec3::X };
+            // Tangential grab: normalized stroke direction projected onto tangent plane.
+            let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let tangential = stroke - normals[i] * stroke.dot(normals[i]);
                     *v = *v + tangential * (strength * w);
                 }
@@ -3217,24 +3767,20 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Blob => {
-            // Vertex-level approximation of Blender Blob (volume inflation):
-            // normal displacement with a spherical profile. True topology-
-            // inflating stroke volume is not simulated by this dab API.
+            // Volume inflation honoring `falloff` (D14).
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let u = (d / radius).clamp(0.0, 1.0);
-                    let profile = (1.0 - u * u).sqrt();
-                    *v = *v + normals[i] * (strength * profile);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
+                    *v = *v + normals[i] * (strength * w);
                 }
             }
         }
         SculptMode::Plane => {
-            // Project verts toward a plane through the center (normal from
-            // `dir`, else falloff-weighted average normal), by strength.
+            // Project verts toward center plane honoring `plane_height`/`plane_depth` (D15).
             let plane_n = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -3245,7 +3791,7 @@ fn deform_sculpt_inner(
                     }
                     let d = (*v - center).len();
                     if d < radius {
-                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                        sum = sum + normals[i] * falloff.evaluate_hardness(d, radius, params.hardness);
                     }
                 }
                 if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
@@ -3257,9 +3803,11 @@ fn deform_sculpt_inner(
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let signed = (*v - center).dot(plane_n);
-                    *v = *v - plane_n * (signed * s * w);
+                    if plane_within_bounds(signed, params) {
+                        *v = *v - plane_n * (signed * s * w);
+                    }
                 }
             }
         }
@@ -3276,10 +3824,7 @@ fn deform_sculpt_inner(
                     true,
                 );
             } else {
-                // Drag verts along `dir` with the displacement field smoothed
-                // over the neighborhood, so the surface smears instead of
-                // stretching point-wise (Grab is the unsmoothed variant).
-                let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+                let delta = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
                 let orig = out.verts.clone();
                 let adj = sculpt_adjacency(&out);
                 let mut disp = vec![Vec3::ZERO; out.verts.len()];
@@ -3289,7 +3834,7 @@ fn deform_sculpt_inner(
                     }
                     let d = (orig[i] - center).len();
                     if d < radius {
-                        disp[i] = delta * (strength * falloff.evaluate(d, radius));
+                        disp[i] = delta * (strength * falloff.evaluate_hardness(d, radius, params.hardness));
                     }
                 }
                 for i in 0..out.verts.len() {
@@ -3307,8 +3852,7 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Scrape => {
-            // One-sided plane scrape: only verts above the plane through
-            // the center move toward it (material removal side).
+            // One-sided plane scrape honoring `plane_height`/`plane_depth` (D15).
             let plane_n = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -3319,7 +3863,7 @@ fn deform_sculpt_inner(
                     }
                     let d = (*v - center).len();
                     if d < radius {
-                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                        sum = sum + normals[i] * falloff.evaluate_hardness(d, radius, params.hardness);
                     }
                 }
                 if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
@@ -3331,9 +3875,9 @@ fn deform_sculpt_inner(
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let signed = (*v - center).dot(plane_n);
-                    if signed > 0.0 {
+                    if signed > 0.0 && plane_within_bounds(signed, params) {
                         *v = *v - plane_n * (signed * s * w);
                     }
                 }
@@ -3368,13 +3912,16 @@ fn deform_sculpt_inner(
             );
         }
         SculptMode::Simplify => {
-            // Topology simplification in the brush region (GEO-05):
-            // collapse short edges under dyntopo's link-condition/flip
-            // guards; geometry outside the brush region is preserved
-            // exactly. Strength scales the collapse threshold.
+            // Topology simplification in the brush region (`detail_size` when > 0, else radius ratio; D20).
             let s = strength.clamp(0.0, 1.0);
             if s > 0.0 {
-                let min_edge = radius * (0.05 + 0.30 * s);
+                let min_edge = if params.simplify_detail_size.is_finite()
+                    && params.simplify_detail_size > 0.0
+                {
+                    params.simplify_detail_size * s
+                } else {
+                    radius * (0.05 + 0.30 * s)
+                };
                 out = crate::core::shaping::dyntopo::collapse_short_edges(
                     &out,
                     center,
@@ -3490,13 +4037,14 @@ mod tests {
             1,
         )
         .unwrap();
+        let dir_u = dir.normalized();
         let falloff = SculptFalloff::WendlandC2;
         let mut displaced = 0usize;
         for (i, v) in base.verts.iter().enumerate() {
             let d = (*v - center).len();
             let want = if d < radius {
                 displaced += 1;
-                *v + dir * (strength * falloff.evaluate(d, radius))
+                *v + dir_u * (strength * falloff.evaluate(d, radius))
             } else {
                 *v
             };
@@ -3604,6 +4152,7 @@ mod tests {
         )
         .unwrap();
         let eff = radius * 1.5;
+        let dir_u = dir.normalized();
         let mut in_extended_only = 0usize;
         for (i, v) in base.verts.iter().enumerate() {
             let d = (*v - center).len();
@@ -3611,9 +4160,8 @@ mod tests {
                 if d >= radius {
                     in_extended_only += 1;
                 }
-                let u = 1.0 - d / eff;
-                let w = u * u * (3.0 - 2.0 * u);
-                *v + dir * (strength * w)
+                let w = SculptFalloff::WendlandC2.evaluate(d, eff);
+                *v + dir_u * (strength * w)
             } else {
                 *v
             };
@@ -4486,5 +5034,202 @@ mod tests {
         assert!(deform_sculpt(&sphere, SculptMode::MultiresDisplacementEraser, Vec3::Z, 0.5, 0.2, Vec3::X, 0, 11).is_err());
         assert!(deform_sculpt(&sphere, SculptMode::MultiresDisplacementSmear, Vec3::Z, 0.5, 0.2, Vec3::X, 0, 12).is_err());
         assert!(deform_sculpt(&sphere, SculptMode::SceneProject, Vec3::Z, 0.5, 0.2, Vec3::Z, 0, 13).is_err());
+    }
+
+    #[test]
+    fn batch_g8_falloffs_plane_automasks_brush_system_pose_and_basis() {
+        let sphere = make_sphere(1.0, 24, 12, 1);
+
+        // D14: All Blender falloff presets evaluate in [0, 1], and Draw/DrawSharp/SnakeHook/Blob honor params.falloff.
+        for f in [
+            SculptFalloff::Smooth,
+            SculptFalloff::Smoother,
+            SculptFalloff::Root,
+            SculptFalloff::Sharp,
+            SculptFalloff::Pow4,
+            SculptFalloff::InvSquare,
+            SculptFalloff::Custom,
+        ] {
+            let v0 = f.evaluate(0.0, 1.0);
+            let vmid = f.evaluate(0.5, 1.0);
+            let v1 = f.evaluate(1.0, 1.0);
+            assert!((v0 - 1.0).abs() < 1e-12 && vmid > 0.0 && vmid < 1.0 && v1.abs() < 1e-9, "{f:?}");
+        }
+        let draw_const = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Draw,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.8,
+            0.2,
+            Vec3::Z,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        let draw_pow4 = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Draw,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.8,
+            0.2,
+            Vec3::Z,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Pow4,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert_ne!(draw_const.verts, draw_pow4.verts, "D14: Draw must honor SculptParams.falloff");
+
+        // D15: Asymmetric plane_height / plane_depth clips only within configured slab.
+        let plane_res = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Plane,
+            Vec3::ZERO,
+            2.0,
+            1.0,
+            Vec3::Z,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                plane_height: 0.4,
+                plane_depth: 0.4,
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+        for (orig, now) in sphere.verts.iter().zip(&plane_res.verts) {
+            if orig.z > 0.41 {
+                assert!((*orig - *now).len() < 1e-12, "D15: vert above plane_height untouched");
+            }
+        }
+
+        // D16 & D17: Boundary edges automask protects border + symmetry mirrors X + direction inverts + gravity pulls -Z.
+        let mut sheet = PolyMesh::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                sheet.add_vert(Vec3::new(x as f64 - 1.0, y as f64 - 1.0, 0.0));
+            }
+        }
+        for y in 0..2 {
+            for x in 0..2 {
+                let a = y * 3 + x;
+                let fs = if x == 0 { 1 } else { 2 };
+                let mut f = crate::mesh::Face::new(smallvec::smallvec![a, a + 1, a + 4, a + 3], 1, 1);
+                f.face_set = fs;
+                sheet.faces.push(f);
+            }
+        }
+        let bm = deform_sculpt_ex(
+            &sheet,
+            SculptMode::Grab,
+            Vec3::ZERO,
+            3.0,
+            0.5,
+            Vec3::Z,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                automask_flags: SculptAutomaskFlags {
+                    boundary_edges: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap();
+        assert!((bm.verts[0].z).abs() < 1e-12, "D16: boundary vert protected");
+        assert!(bm.verts[4].z > 0.4, "D16: interior vert moved");
+
+        let sym = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Grab,
+            Vec3::new(0.8, 0.0, 0.6),
+            0.5,
+            0.2,
+            Vec3::Z,
+            0,
+            SculptParams {
+                symmetry: [true, false, false],
+                ..Default::default()
+            },
+            4,
+        )
+        .unwrap();
+        assert!(
+            sym.verts
+                .iter()
+                .zip(&sphere.verts)
+                .any(|(a, b)| b.x < -0.5 && (a.z - b.z).abs() > 1e-3),
+            "D17: X-symmetry must displace -X hemisphere"
+        );
+
+        let inv_dir = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Inflate,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.6,
+            0.2,
+            Vec3::Z,
+            0,
+            SculptParams {
+                direction: -1.0,
+                ..Default::default()
+            },
+            5,
+        )
+        .unwrap();
+        assert!(
+            inv_dir.signed_volume() < sphere.signed_volume(),
+            "D17: negative direction must invert Inflate"
+        );
+
+        // D21: Pose FaceSetsFk runs cleanly on sheet with multiple face sets.
+        let posed = deform_sculpt_ex(
+            &sheet,
+            SculptMode::Pose,
+            Vec3::new(-1.0, 0.0, 0.0),
+            3.0,
+            0.4,
+            Vec3::X,
+            0,
+            SculptParams {
+                pose_origin: SculptPoseOrigin::FaceSetsFk,
+                ..Default::default()
+            },
+            6,
+        )
+        .unwrap();
+        assert!(posed.verts.iter().all(|v| v.is_finite()));
+
+        // D25: MultiplaneScrape with base_n || X and dir || X never produces NaN/zero tangent.
+        let box_x = make_box(2.0, 2.0, 2.0, 1);
+        let scraped_x = deform_sculpt(
+            &box_x,
+            SculptMode::MultiplaneScrape,
+            Vec3::new(1.0, 0.0, 0.0),
+            1.5,
+            0.5,
+            Vec3::X,
+            0,
+            7,
+        )
+        .unwrap();
+        assert!(scraped_x.verts.iter().all(|v| v.is_finite()));
+
+        // D26: Grab normalizes dir magnitude (dir=(0,0,5) moves same as dir=(0,0,1)).
+        let g1 = deform_sculpt(&sphere, SculptMode::Grab, Vec3::Z, 0.8, 0.25, Vec3::Z, 0, 8).unwrap();
+        let g5 = deform_sculpt(&sphere, SculptMode::Grab, Vec3::Z, 0.8, 0.25, Vec3::new(0.0, 0.0, 5.0), 0, 8).unwrap();
+        for (a, b) in g1.verts.iter().zip(&g5.verts) {
+            assert!((*a - *b).len() < 1e-12, "D26: Grab dir magnitude must normalize");
+        }
     }
 }

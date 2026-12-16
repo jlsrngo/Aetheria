@@ -270,6 +270,7 @@ fn lerp_normal3(a: Vec3, b: Vec3, c: Vec3, w: [f64; 3], fallback: Vec3) -> Vec3 
 /// face/corner attribute channels beyond bare positions/materials.
 pub(crate) fn mesh_has_transferable_attrs(mesh: &PolyMesh, check_face_corner: bool) -> bool {
     let has_vert_edge_named = mesh.sculpt_mask.len() == mesh.verts.len()
+        || !mesh.skin_vertices.is_empty()
         || !mesh.vertex_creases.is_empty()
         || !mesh.sharp_edges.is_empty()
         || !mesh.uv_seams.is_empty()
@@ -423,6 +424,31 @@ impl PolyMesh {
                     self.set_vertex_crease(vi, c as f32);
                 }
             }
+        }
+        if src.skin_vertices.len() == src.verts.len() && !src.skin_vertices.is_empty() {
+            self.skin_vertices = vert_hits
+                .iter()
+                .map(|&(ti, w)| {
+                    let vs = grid.tris[ti].verts;
+                    let s0 = &src.skin_vertices[vs[0]];
+                    let s1 = &src.skin_vertices[vs[1]];
+                    let s2 = &src.skin_vertices[vs[2]];
+                    let dom = if w[0] >= w[1] && w[0] >= w[2] {
+                        0
+                    } else if w[1] >= w[2] {
+                        1
+                    } else {
+                        2
+                    };
+                    crate::core::mesh::SkinVertex {
+                        radius: [
+                            (s0.radius[0] as f64 * w[0] + s1.radius[0] as f64 * w[1] + s2.radius[0] as f64 * w[2]) as f32,
+                            (s0.radius[1] as f64 * w[0] + s1.radius[1] as f64 * w[1] + s2.radius[1] as f64 * w[2]) as f32,
+                        ],
+                        root: src.skin_vertices[vs[dom]].root,
+                    }
+                })
+                .collect();
         }
 
         // 2. Per-face and per-corner projection (seam-safe via closest triangle inside hit face).
