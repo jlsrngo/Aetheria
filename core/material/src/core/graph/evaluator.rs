@@ -85,7 +85,15 @@ pub struct EvalResult {
     pub transmission_weight: f32,
     pub coat_weight: f32,
     pub coat_roughness: f32,
+    pub coat_ior: f32,
     pub sheen_weight: f32,
+    pub sheen_roughness: f32,
+    pub sheen_tint: [f32; 3],
+    pub subsurface_radius: [f32; 3],
+    pub subsurface_scale: f32,
+    pub specular_ior_level: f32,
+    pub anisotropic: f32,
+    pub tangent: Option<[f32; 3]>,
 }
 
 #[derive(Debug, Clone)]
@@ -591,7 +599,15 @@ struct PrincipledSocketBindings {
     transmission_weight: Option<CompiledInput>,
     coat_weight: Option<CompiledInput>,
     coat_roughness: Option<CompiledInput>,
+    coat_ior: Option<CompiledInput>,
     sheen_weight: Option<CompiledInput>,
+    sheen_roughness: Option<CompiledInput>,
+    sheen_tint: Option<CompiledInput>,
+    subsurface_radius: Option<CompiledInput>,
+    subsurface_scale: Option<CompiledInput>,
+    specular_ior_level: Option<CompiledInput>,
+    anisotropic: Option<CompiledInput>,
+    tangent: Option<CompiledInput>,
 }
 
 /// Flattened, validated, cycle-free graph ready for fast repeated texel evaluation.
@@ -613,7 +629,15 @@ pub struct CompiledGraph {
     out_transmission_weight: Option<CompiledInput>,
     out_coat_weight: Option<CompiledInput>,
     out_coat_roughness: Option<CompiledInput>,
+    out_coat_ior: Option<CompiledInput>,
     out_sheen_weight: Option<CompiledInput>,
+    out_sheen_roughness: Option<CompiledInput>,
+    out_sheen_tint: Option<CompiledInput>,
+    out_subsurface_radius: Option<CompiledInput>,
+    out_subsurface_scale: Option<CompiledInput>,
+    out_specular_ior_level: Option<CompiledInput>,
+    out_anisotropic: Option<CompiledInput>,
+    out_tangent: Option<CompiledInput>,
     pub toon: Option<ToonOverride>,
     pub bake_lighting_into_albedo: bool,
     /// K-MAT20 custom AOVs by name (from OutputAov nodes + outputs.aovs).
@@ -2722,19 +2746,19 @@ impl CompiledGraph {
                     ior,
                     alpha,
                     normal,
-                    tangent: _,
+                    tangent,
                     subsurface_weight,
-                    subsurface_radius: _,
-                    subsurface_scale: _,
-                    specular_ior_level: _,
-                    anisotropic: _,
+                    subsurface_radius,
+                    subsurface_scale,
+                    specular_ior_level,
+                    anisotropic,
                     transmission_weight,
                     coat_weight,
                     coat_roughness,
-                    coat_ior: _,
+                    coat_ior,
                     sheen_weight,
-                    sheen_roughness: _,
-                    sheen_tint: _,
+                    sheen_roughness,
+                    sheen_tint,
                     emission,
                     emission_strength,
                 } => {
@@ -2750,7 +2774,15 @@ impl CompiledGraph {
                             transmission_weight: transmission_weight.as_ref().map(lower_in),
                             coat_weight: coat_weight.as_ref().map(lower_in),
                             coat_roughness: coat_roughness.as_ref().map(lower_in),
+                            coat_ior: coat_ior.as_ref().map(lower_in),
                             sheen_weight: sheen_weight.as_ref().map(lower_in),
+                            sheen_roughness: sheen_roughness.as_ref().map(lower_in),
+                            sheen_tint: sheen_tint.as_ref().map(lower_in),
+                            subsurface_radius: subsurface_radius.as_ref().map(lower_in),
+                            subsurface_scale: subsurface_scale.as_ref().map(lower_in),
+                            specular_ior_level: specular_ior_level.as_ref().map(lower_in),
+                            anisotropic: anisotropic.as_ref().map(lower_in),
+                            tangent: tangent.as_ref().map(lower_in),
                         },
                     );
                     CompiledOp::BsdfColor {
@@ -2784,7 +2816,15 @@ impl CompiledGraph {
                             transmission_weight: transmission.as_ref().map(lower_in),
                             coat_weight: coat_weight.as_ref().map(lower_in),
                             coat_roughness: coat_roughness.as_ref().map(lower_in),
+                            coat_ior: None,
                             sheen_weight: sheen_weight.as_ref().map(lower_in),
+                            sheen_roughness: None,
+                            sheen_tint: None,
+                            subsurface_radius: None,
+                            subsurface_scale: None,
+                            specular_ior_level: None,
+                            anisotropic: None,
+                            tangent: None,
                         },
                     );
                     CompiledOp::BsdfColor {
@@ -3094,7 +3134,15 @@ impl CompiledGraph {
             out_transmission_weight: root_pr.and_then(|p| p.transmission_weight.clone()),
             out_coat_weight: root_pr.and_then(|p| p.coat_weight.clone()),
             out_coat_roughness: root_pr.and_then(|p| p.coat_roughness.clone()),
+            out_coat_ior: root_pr.and_then(|p| p.coat_ior.clone()),
             out_sheen_weight: root_pr.and_then(|p| p.sheen_weight.clone()),
+            out_sheen_roughness: root_pr.and_then(|p| p.sheen_roughness.clone()),
+            out_sheen_tint: root_pr.and_then(|p| p.sheen_tint.clone()),
+            out_subsurface_radius: root_pr.and_then(|p| p.subsurface_radius.clone()),
+            out_subsurface_scale: root_pr.and_then(|p| p.subsurface_scale.clone()),
+            out_specular_ior_level: root_pr.and_then(|p| p.specular_ior_level.clone()),
+            out_anisotropic: root_pr.and_then(|p| p.anisotropic.clone()),
+            out_tangent: root_pr.and_then(|p| p.tangent.clone()),
             toon: graph.toon,
             bake_lighting_into_albedo: graph.bake_lighting_into_albedo,
             aovs,
@@ -3197,11 +3245,56 @@ impl CompiledGraph {
                 .as_ref()
                 .map(|c| c.eval(regs).as_scalar().clamp(0.0, 1.0))
                 .unwrap_or(0.03),
+            coat_ior: self
+                .out_coat_ior
+                .as_ref()
+                .map(|c| c.eval(regs).as_scalar().clamp(1.0, 3.0))
+                .unwrap_or(1.5),
             sheen_weight: self
                 .out_sheen_weight
                 .as_ref()
                 .map(|s| s.eval(regs).as_scalar().clamp(0.0, 1.0))
                 .unwrap_or(0.0),
+            sheen_roughness: self
+                .out_sheen_roughness
+                .as_ref()
+                .map(|s| s.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.5),
+            sheen_tint: self
+                .out_sheen_tint
+                .as_ref()
+                .map(|s| {
+                    let v = s.eval(regs).as_vec3();
+                    [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]
+                })
+                .unwrap_or([1.0, 1.0, 1.0]),
+            subsurface_radius: self
+                .out_subsurface_radius
+                .as_ref()
+                .map(|s| {
+                    let v = s.eval(regs).as_vec3();
+                    [v[0].max(0.0), v[1].max(0.0), v[2].max(0.0)]
+                })
+                .unwrap_or([1.0, 0.2, 0.1]),
+            subsurface_scale: self
+                .out_subsurface_scale
+                .as_ref()
+                .map(|s| s.eval(regs).as_scalar().max(0.0))
+                .unwrap_or(0.05),
+            specular_ior_level: self
+                .out_specular_ior_level
+                .as_ref()
+                .map(|s| s.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.5),
+            anisotropic: self
+                .out_anisotropic
+                .as_ref()
+                .map(|s| s.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            tangent: self
+                .out_tangent
+                .as_ref()
+                .map(|t| normalize3(t.eval(regs).as_vec3())),
         }
     }
 
