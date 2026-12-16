@@ -991,4 +991,13 @@ E15/E16, F20/F21/F40, B10/B12.
 Urutan lanjut berikutnya: A10-legs, C12/C24, D4/D5/D7,
 E15/E16, F20/F21/F40, B10/B12.
 
+### Lanjutan batch 16 (HEAD `488197bc`, lib 621 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 16 | `488197bc` | C24: `deform_curve_ex` — axis negatif (Blender -X/-Y/-Z), radii+tilts per-point tervalidasi, stretch=false memetakan jarak absolut dari awal path dengan ekstrapolasi tangent di kedua ujung; stack Curve aditif (axis_negative/radii/tilts_deg/stretch, default = perilaku lama persis). Plumbing lang pipeline belum menyalurkan kwarg baru (residu kecil) |
+
+Urutan lanjut berikutnya: A10-legs, C12, D4/D5/D7,
+E15/E16, F20/F21/F40, B10/B12.
+
 
