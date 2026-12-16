@@ -516,7 +516,7 @@ impl XpbdSoftBody {
         let h = dt / (substeps as f32);
         let inv_h2 = 1.0 / (h * h);
         let g = Vec3::from_array(self.config.gravity);
-        let damp = self.config.linear_damping.clamp(0.5, 1.0);
+        let damp = self.config.linear_damping.clamp(0.5, 1.0).powf(1.0 / substeps as f32);
         let air_damp = (1.0 - (self.config.air_viscosity * h).clamp(0.0, 0.95)) * damp;
         let nv = self.positions.len();
         let mut torn_this_step: Vec<usize> = Vec::new();
