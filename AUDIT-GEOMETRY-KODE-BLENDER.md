@@ -1063,3 +1063,12 @@ F20/F21/F40, B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40, B10.
+
+### Lanjutan batch 25 (HEAD `78424fe2`, lib 632 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 25 | `78424fe2` | F33: Mesh Primitive Cone/Cylinder terpusat di origin (sebelumnya tube sweep berjangkar z=0) dengan fill_type (None/Ngon default/TriangleFan) via kernel make_cone_ex + UV; serde default Ngon untuk JSON lama |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40, B10.
