@@ -9,11 +9,14 @@
 //! signed-volume scan on every dab.
 
 use super::sculpt::{
-    cloth_fold_solve, compute_cavity_weight, compute_topology_automask_set,
-    compute_view_normal_weight, deform_sculpt_ex, sculpt_adjacency, SculptMode, SculptParams,
+    cloth_deform_solve_stateful, collect_cloth_rest_edges, compute_cavity_weight,
+    compute_topology_automask_set, compute_view_normal_weight, deform_sculpt_ex,
+    resolve_cloth_deform, sculpt_adjacency, sculpt_multires_displacements,
+    sculpt_pose_displacements, sculpt_scene_project_displacements, sculpt_vdm_displacements,
+    validate_sculpt_mode_inputs, SculptClothDeform, SculptMode, SculptParams,
 };
 #[cfg(test)]
-use super::sculpt::compute_area_weighted_vertex_normals;
+use super::sculpt::{compute_area_weighted_vertex_normals, SculptPoseMode};
 use crate::core::math::Vec3;
 use crate::core::mesh::PolyMesh;
 use std::collections::{BTreeSet, HashMap};
@@ -49,6 +52,8 @@ pub struct SculptSession {
     vert_cell: Vec<(i32, i32, i32)>,
     rest_verts: Vec<Vec3>,
     rest_normals: Vec<Vec3>,
+    cloth_rest_edges: Vec<(usize, usize, f64)>,
+    cloth_velocities: Vec<Vec3>,
 }
 
 /// Localized-path predicate shared by `apply_dab`/`apply_dab_delta` (audit B4):
@@ -64,6 +69,7 @@ fn dab_is_localized(mode: SculptMode, params: &SculptParams<'_>) -> bool {
                 | SculptMode::Crease
                 | SculptMode::ClayStrips
                 | SculptMode::Layer
+                | SculptMode::Cloth
                 | SculptMode::ClothFold
                 | SculptMode::MultiplaneScrape
                 | SculptMode::SnakeHook
@@ -88,8 +94,11 @@ fn dab_is_localized(mode: SculptMode, params: &SculptParams<'_>) -> bool {
         )
 }
 
-fn dab_query_radius(mode: SculptMode, radius: f64) -> f64 {
-    if mode == SculptMode::SnakeHook {
+fn dab_query_radius(mode: SculptMode, radius: f64, params: &SculptParams<'_>) -> f64 {
+    if mode == SculptMode::SnakeHook
+        || (matches!(mode, SculptMode::Cloth | SculptMode::ClothFold)
+            && resolve_cloth_deform(mode, params.cloth_deform) == SculptClothDeform::SnakeHook)
+    {
         radius * 1.5
     } else {
         radius
@@ -153,6 +162,9 @@ impl SculptSession {
             grid.entry(key).or_default().push(vi);
         }
 
+        let cloth_rest_edges = collect_cloth_rest_edges(&mesh);
+        let cloth_velocities = vec![Vec3::ZERO; nv];
+
         Self {
             mesh,
             normals,
@@ -165,14 +177,18 @@ impl SculptSession {
             vert_cell,
             rest_verts,
             rest_normals,
+            cloth_rest_edges,
+            cloth_velocities,
         }
     }
 
     /// Snapshots the current mesh & normals as the persistent rest base used by
-    /// `Layer` and `Clay` height clamping on subsequent dabs/strokes.
+    /// `Layer`, `Clay`, and cloth strokes on subsequent dabs.
     pub fn reset_rest_base(&mut self) {
         self.rest_verts = self.mesh.verts.clone();
         self.rest_normals = self.normals.clone();
+        self.cloth_rest_edges = collect_cloth_rest_edges(&self.mesh);
+        self.cloth_velocities = vec![Vec3::ZERO; self.mesh.verts.len()];
     }
 
     pub fn mesh(&self) -> &PolyMesh {
@@ -183,10 +199,9 @@ impl SculptSession {
         &self.normals
     }
 
-    /// Consumes the session and runs one final outward-winding check before
-    /// returning the sculpted [`PolyMesh`].
-    pub fn into_mesh(mut self) -> PolyMesh {
-        self.mesh.ensure_outward_winding();
+    /// Consumes the session and returns the sculpted [`PolyMesh`] without
+    /// altering orientation (`D13`).
+    pub fn into_mesh(self) -> PolyMesh {
         self.mesh
     }
 
@@ -249,11 +264,24 @@ impl SculptSession {
         }
     }
 
-    /// Rebuilds incremental state after a whole-mesh fallback edit.
+    /// Rebuilds incremental state after a whole-mesh fallback edit while
+    /// preserving the persistent stroke rest basis whenever vertex count
+    /// stayed intact (`D19`).
     fn rebuild_caches(&mut self) {
         let cell_size = self.cell_size;
+        let old_rest_verts = std::mem::take(&mut self.rest_verts);
+        let old_rest_normals = std::mem::take(&mut self.rest_normals);
+        let old_cloth_edges = std::mem::take(&mut self.cloth_rest_edges);
+        let old_cloth_vel = std::mem::take(&mut self.cloth_velocities);
         let mesh = std::mem::take(&mut self.mesh);
+        let same_nv = mesh.verts.len() == old_rest_verts.len();
         *self = Self::new(mesh, cell_size);
+        if same_nv {
+            self.rest_verts = old_rest_verts;
+            self.rest_normals = old_rest_normals;
+            self.cloth_rest_edges = old_cloth_edges;
+            self.cloth_velocities = old_cloth_vel;
+        }
     }
 
     /// Updates spatial hash cells and 1-ring vertex normals only for `moved` vertices.
@@ -359,7 +387,7 @@ impl SculptSession {
             let moved = self.apply_dab(mode, center, radius, strength, dir, params, op_id)?;
             return Ok((moved, None));
         }
-        let affected = self.query_sphere(center, dab_query_radius(mode, radius));
+        let affected = self.query_sphere(center, dab_query_radius(mode, radius, &params));
         let before: Vec<Vec3> = affected.iter().map(|&i| self.mesh.verts[i]).collect();
         let moved = self.apply_dab(mode, center, radius, strength, dir, params, op_id)?;
         let delta: Vec<(usize, Vec3)> = affected
@@ -439,6 +467,8 @@ impl SculptSession {
             }
         }
 
+        validate_sculpt_mode_inputs(self.mesh.verts.len(), mode, &params)?;
+
         // Delegate non-localized / topological / face-set restricted modes cleanly.
         let use_localized = dab_is_localized(mode, &params);
         if !use_localized {
@@ -459,7 +489,7 @@ impl SculptSession {
             return Ok(moved_count);
         }
 
-        let query_radius = dab_query_radius(mode, radius);
+        let query_radius = dab_query_radius(mode, radius, &params);
         let affected = self.query_sphere(center, query_radius);
         if affected.is_empty() {
             return Ok(0);
@@ -469,7 +499,8 @@ impl SculptSession {
             || params.topology_automask
             || matches!(
                 mode,
-                SculptMode::SlideRelax
+                SculptMode::Pose
+                    | SculptMode::SlideRelax
                     | SculptMode::TopologyRake
                     | SculptMode::EnhanceDetails
                     | SculptMode::MultiresDisplacementEraser
@@ -579,16 +610,31 @@ impl SculptSession {
                     }
                 }
             }
-            SculptMode::ClothFold => {
-                // Shared local XPBD solve with the stateless brush
-                // (`cloth_fold_solve`): pleat anchors + structural
-                // distance projection, verts outside the brush pinned.
+            SculptMode::Cloth | SculptMode::ClothFold => {
                 let mut in_aff = vec![false; self.mesh.verts.len()];
                 for &i in &affected {
                     in_aff[i] = true;
                 }
-                let solved = cloth_fold_solve(
-                    &self.mesh, &self.normals, &in_aff, center, radius, strength, dir, falloff,
+                let deform_kind = resolve_cloth_deform(mode, params.cloth_deform);
+                if self.cloth_velocities.len() != self.mesh.verts.len() {
+                    self.cloth_velocities = vec![Vec3::ZERO; self.mesh.verts.len()];
+                    self.cloth_rest_edges = collect_cloth_rest_edges(&self.mesh);
+                }
+                let solved = cloth_deform_solve_stateful(
+                    &self.mesh,
+                    &self.normals,
+                    &in_aff,
+                    center,
+                    radius,
+                    strength,
+                    dir,
+                    falloff,
+                    deform_kind,
+                    params.cloth_sim_steps,
+                    params.cloth_damping,
+                    params.cloth_pin_boundary,
+                    &self.cloth_rest_edges,
+                    Some(&mut self.cloth_velocities),
                 );
                 for &i in &affected {
                     updates.push((i, solved[i] - self.mesh.verts[i]));
@@ -655,22 +701,25 @@ impl SculptSession {
                 }
             }
             SculptMode::Pose => {
-                let avg_axis = self.avg_normal_over(&affected, center, radius, falloff);
-                let limb = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
-                let bend_axis = limb.cross(avg_axis);
-                let axis = if bend_axis.len_sq() > 1e-12 { bend_axis.normalized() } else { avg_axis };
-                let max_angle = strength.clamp(-1.5, 1.5);
+                let mut in_aff = vec![false; self.mesh.verts.len()];
                 for &i in &affected {
-                    let v = self.mesh.verts[i];
-                    let d = (v - center).len();
-                    if d < radius {
-                        let angle = max_angle * falloff.evaluate(d, radius);
-                        let rel = v - center;
-                        let (s, c) = angle.sin_cos();
-                        let np = center + rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
-                        updates.push((i, np - v));
-                    }
+                    in_aff[i] = true;
                 }
+                let adj = self.adjacency.as_deref().unwrap_or(&[]);
+                updates = sculpt_pose_displacements(
+                    &self.mesh.verts,
+                    &self.normals,
+                    &affected,
+                    &in_aff,
+                    adj,
+                    center,
+                    radius,
+                    strength,
+                    dir,
+                    falloff,
+                    params.pose_mode,
+                    params.pose_target,
+                );
             }
             SculptMode::Rotate => {
                 let axis = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
@@ -710,14 +759,24 @@ impl SculptSession {
                 }
             }
             SculptMode::DrawVectorDisplacement => {
-                let du = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
-                for &i in &affected {
-                    let v = self.mesh.verts[i];
-                    let d = (v - center).len();
-                    if d < radius {
-                        updates.push((i, du * (strength * (1.0 - d / radius))));
-                    }
-                }
+                let vd = params
+                    .vector_displacement
+                    .filter(|v| v.len() == self.mesh.verts.len())
+                    .ok_or_else(|| {
+                        "[CHECK] sculpt DrawVectorDisplacement requires aligned vector_displacement"
+                            .to_string()
+                    })?;
+                updates = sculpt_vdm_displacements(
+                    &self.mesh.verts,
+                    &self.normals,
+                    &affected,
+                    center,
+                    radius,
+                    strength,
+                    dir,
+                    falloff,
+                    vd,
+                );
             }
             SculptMode::Clay => {
                 let rv = params.rest_verts.unwrap_or(&self.rest_verts);
@@ -765,22 +824,43 @@ impl SculptSession {
                 }
             }
             SculptMode::SceneProject => {
-                let ray_dir = if dir.len_sq() > 1e-12 {
-                    dir.normalized()
-                } else {
-                    self.avg_normal_over(&affected, center, radius, falloff)
-                };
-                let s = strength.clamp(0.0, 1.0);
-                for &i in &affected {
-                    let v = self.mesh.verts[i];
-                    let d = (v - center).len();
-                    if d < radius {
-                        let linear_w = 1.0 - d / radius;
-                        updates.push((i, -ray_dir * ((v - center).dot(ray_dir) * s * linear_w)));
-                    }
-                }
+                let tgt = params.project_target.ok_or_else(|| {
+                    "[CHECK] sculpt SceneProject requires project_target mesh".to_string()
+                })?;
+                updates = sculpt_scene_project_displacements(
+                    &self.mesh.verts,
+                    &self.normals,
+                    &affected,
+                    center,
+                    radius,
+                    strength,
+                    dir,
+                    falloff,
+                    tgt,
+                );
             }
-            SculptMode::SlideRelax | SculptMode::SurfaceSmooth | SculptMode::EnhanceDetails | SculptMode::MultiresDisplacementEraser | SculptMode::MultiresDisplacementSmear => {
+            SculptMode::MultiresDisplacementEraser | SculptMode::MultiresDisplacementSmear => {
+                let bp = params
+                    .base_positions
+                    .filter(|b| b.len() == self.mesh.verts.len())
+                    .ok_or_else(|| {
+                        format!("[CHECK] sculpt {mode:?} requires aligned base_positions")
+                    })?;
+                let adj = self.adjacency.as_deref().unwrap_or(&[]);
+                updates = sculpt_multires_displacements(
+                    &self.mesh.verts,
+                    &affected,
+                    adj,
+                    center,
+                    radius,
+                    strength,
+                    dir,
+                    falloff,
+                    bp,
+                    mode == SculptMode::MultiresDisplacementSmear,
+                );
+            }
+            SculptMode::SlideRelax | SculptMode::SurfaceSmooth | SculptMode::EnhanceDetails => {
                 let adj = self.adjacency.as_deref().unwrap_or(&[]);
                 let s = strength.clamp(0.0, 1.0);
                 let brush_avg = if mode == SculptMode::SurfaceSmooth {
@@ -788,7 +868,6 @@ impl SculptSession {
                 } else {
                     Vec3::Z
                 };
-                let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
@@ -814,14 +893,6 @@ impl SculptSession {
                             tan * (s * w * 0.5 * facing)
                         }
                         SculptMode::EnhanceDetails => (v - avg) * (s * w),
-                        SculptMode::MultiresDisplacementEraser => {
-                            (self.normals[i] * delta.dot(self.normals[i])) * (s * w)
-                        }
-                        SculptMode::MultiresDisplacementSmear => {
-                            let tan = delta - self.normals[i] * delta.dot(self.normals[i]);
-                            let st = stroke - self.normals[i] * stroke.dot(self.normals[i]);
-                            (tan + st * 0.25) * (s * w)
-                        }
                         _ => Vec3::ZERO,
                     };
                     updates.push((i, disp));
@@ -881,13 +952,20 @@ impl SculptSession {
         } else {
             None
         };
+        let active_mask = params.mask.or_else(|| {
+            (!matches!(
+                mode,
+                SculptMode::Mask | SculptMode::SmoothMask | SculptMode::Paint | SculptMode::FaceSets
+            ) && self.mesh.sculpt_mask.len() == self.mesh.verts.len())
+                .then_some(self.mesh.sculpt_mask.as_slice())
+        });
         for (i, mut disp) in updates {
             if let Some(ref allowed) = topo_allowed {
                 if !allowed[i] {
                     continue;
                 }
             }
-            if let Some(mask) = params.mask {
+            if let Some(mask) = active_mask {
                 disp = disp * (1.0 - (mask[i] as f64).clamp(0.0, 1.0));
             }
             if params.cavity_automask > 0.0 {
@@ -1141,5 +1219,91 @@ mod tests {
         let mut shrunk_moved = old[..3].to_vec();
         shrunk_moved[1] = v(-7.0);
         assert_eq!(count_moved_verts(&old, &shrunk_moved), 3);
+    }
+
+    #[test]
+    fn sculpt_session_d2_d18_d19_d9_parity() {
+        let base = make_sphere(1.0, 24, 12, 1);
+        let center = Vec3::new(0.0, 1.0, 0.0);
+
+        // D2: Pose (with pose_target + ScaleTranslate), DrawVectorDisplacement,
+        // SceneProject, MultiresDisplacementEraser/Smear match stateless exactly.
+        let mut vdisp = vec![Vec3::new(0.15, 0.0, 0.2); base.verts.len()];
+        let pose_p = SculptParams {
+            pose_mode: SculptPoseMode::RotateTwist,
+            pose_target: Some(Vec3::new(0.5, 1.2, 0.3)),
+            ..Default::default()
+        };
+        let stat_pose = deform_sculpt_ex(&base, SculptMode::Pose, center, 0.8, 0.6, Vec3::X, 0, pose_p, 1).unwrap();
+        let mut sess_pose = SculptSession::new(base.clone(), 0.3);
+        sess_pose.apply_dab(SculptMode::Pose, center, 0.8, 0.6, Vec3::X, pose_p, 1).unwrap();
+        let s_pose = sess_pose.into_mesh();
+        for (a, b) in s_pose.verts.iter().zip(&stat_pose.verts) {
+            assert!((*a - *b).len() < 1e-10, "D2 Pose IK mismatch: {a:?} vs {b:?}");
+        }
+
+        let vdm_p = SculptParams {
+            vector_displacement: Some(&vdisp),
+            ..Default::default()
+        };
+        let stat_vdm = deform_sculpt_ex(&base, SculptMode::DrawVectorDisplacement, center, 0.8, 0.5, Vec3::X, 0, vdm_p, 2).unwrap();
+        let mut sess_vdm = SculptSession::new(base.clone(), 0.3);
+        sess_vdm.apply_dab(SculptMode::DrawVectorDisplacement, center, 0.8, 0.5, Vec3::X, vdm_p, 2).unwrap();
+        for (a, b) in sess_vdm.into_mesh().verts.iter().zip(&stat_vdm.verts) {
+            assert!((*a - *b).len() < 1e-10, "D2 VDM mismatch");
+        }
+
+        let tgt = make_sphere(0.6, 16, 8, 1);
+        let proj_p = SculptParams {
+            project_target: Some(&tgt),
+            ..Default::default()
+        };
+        let stat_proj = deform_sculpt_ex(&base, SculptMode::SceneProject, center, 0.8, 0.8, Vec3::Y, 0, proj_p, 3).unwrap();
+        let mut sess_proj = SculptSession::new(base.clone(), 0.3);
+        sess_proj.apply_dab(SculptMode::SceneProject, center, 0.8, 0.8, Vec3::Y, proj_p, 3).unwrap();
+        for (a, b) in sess_proj.into_mesh().verts.iter().zip(&stat_proj.verts) {
+            assert!((*a - *b).len() < 1e-10, "D2 SceneProject mismatch");
+        }
+
+        let mr_p = SculptParams {
+            base_positions: Some(&base.verts),
+            ..Default::default()
+        };
+        let stat_mr = deform_sculpt_ex(&stat_vdm, SculptMode::MultiresDisplacementEraser, center, 0.8, 0.5, Vec3::Z, 0, mr_p, 4).unwrap();
+        let mut sess_mr = SculptSession::new(stat_vdm.clone(), 0.3);
+        sess_mr.apply_dab(SculptMode::MultiresDisplacementEraser, center, 0.8, 0.5, Vec3::Z, mr_p, 4).unwrap();
+        for (a, b) in sess_mr.into_mesh().verts.iter().zip(&stat_mr.verts) {
+            assert!((*a - *b).len() < 1e-10, "D2 MultiresEraser mismatch");
+        }
+
+        // D18: Session rejects missing VDM/Multires/SceneProject inputs.
+        vdisp.pop();
+        let mut sess_err = SculptSession::new(base.clone(), 0.3);
+        assert!(sess_err.apply_dab(SculptMode::DrawVectorDisplacement, center, 0.8, 0.5, Vec3::X, SculptParams::default(), 5).is_err());
+        assert!(sess_err.apply_dab(SculptMode::SceneProject, center, 0.8, 0.5, Vec3::Y, SculptParams::default(), 6).is_err());
+        assert!(sess_err.apply_dab(SculptMode::MultiresDisplacementEraser, center, 0.8, 0.5, Vec3::Z, SculptParams::default(), 7).is_err());
+
+        // D19: Wholesale non-topological dab (FaceSets) preserves Layer rest basis.
+        let mut sess_layer = SculptSession::new(base.clone(), 0.3);
+        sess_layer.apply_dab(SculptMode::Layer, center, 0.8, 0.2, Vec3::Y, SculptParams::default(), 8).unwrap();
+        sess_layer.apply_dab(SculptMode::FaceSets, Vec3::new(0.0, -1.0, 0.0), 0.3, 1.0, Vec3::Z, SculptParams::default(), 9).unwrap();
+        sess_layer.apply_dab(SculptMode::Layer, center, 0.8, 0.2, Vec3::Y, SculptParams::default(), 10).unwrap();
+        let layer_res = sess_layer.into_mesh();
+        let max_disp = layer_res.verts.iter().zip(&base.verts).map(|(a, b)| (*a - *b).len()).fold(0.0f64, f64::max);
+        assert!(max_disp <= 0.2 + 1e-6, "D19: Layer plateau must still cap at 0.2 after FaceSets, got {max_disp}");
+
+        // D9: Multi-dab Cloth stroke matches between deform_sculpt_stroke and SculptSession.
+        let path = [Vec3::new(-0.2, 1.0, 0.0), Vec3::new(0.2, 1.0, 0.0)];
+        let cloth_p = SculptParams {
+            cloth_deform: SculptClothDeform::Drag,
+            cloth_damping: 0.2,
+            ..Default::default()
+        };
+        let stat_cloth = crate::core::shaping::deform::deform_sculpt_stroke(&base, SculptMode::Cloth, &path, 0.6, 0.15, Vec3::X, 0, cloth_p, 11).unwrap();
+        let mut sess_cloth = SculptSession::new(base, 0.3);
+        sess_cloth.apply_stroke(SculptMode::Cloth, &path, 0.6, 0.15, Vec3::X, 0.25, cloth_p, 11).unwrap();
+        for (a, b) in sess_cloth.into_mesh().verts.iter().zip(&stat_cloth.verts) {
+            assert!((*a - *b).len() < 1e-10, "D9 stateful cloth stroke mismatch");
+        }
     }
 }

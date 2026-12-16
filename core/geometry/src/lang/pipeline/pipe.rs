@@ -74,6 +74,8 @@ fn parse_sculpt_mode(s: &str, ctx: &str) -> Result<crate::core::deform::SculptMo
         "smear" => Ok(SculptMode::Smear),
         "trim" => Ok(SculptMode::Trim),
         "simplify" => Ok(SculptMode::Simplify),
+        "paint" => Ok(SculptMode::Paint),
+        "cloth" => Ok(SculptMode::Cloth),
         _ => Err(format!("{ctx}: unknown sculpt mode '{s}'")),
     }
 }

@@ -13,15 +13,15 @@
 - `PARTIAL`: original finding has a real fix, but stated residual still differs from Blender or loses data.
 - `OPEN`: no matching fix found in current source/history.
 - Batch 40 fresh behavioral audit: external Blender 5.3.1 headless execution for `A7`, `B5`, `F20` priority claims. Rust regressions matched Blender semantics exactly where scoped (corner UV interpolation, GLB roundtrip, face stretching). Status updated only where both Blender oracle and Rust regression pass.
-- Last code verification before docs-only refresh: `cargo test -p geometry --lib --quiet` — **666 passed, 0 failed, 1 ignored**; `cargo check --workspace --tests` — passed.
+- Last verified batch snapshot (Batch G7): `cargo check --workspace --tests` — passed (0 errors, 0 warnings); `cargo test -p geometry --lib --quiet` — **668 passed, 0 failed, 1 ignored (`openvdb::tests`)**.
 
 ## Current totals
 
 | Status | Finding IDs | Meaning |
 |---|---:|---|
-| CLOSED | 98 | Original reported behavior fixed for audited scope |
-| PARTIAL | 20 | Fix landed; residual listed below remains |
-| OPEN | 42 | Blender-parity gap or bug remains |
+| CLOSED | 106 | Original reported behavior fixed for audited scope |
+| PARTIAL | 17 | Fix landed; residual listed below remains |
+| OPEN | 37 | Blender-parity gap or bug remains |
 | OUT-OF-SCOPE | F40 Bone Info | Explicitly outside original GeoNodes scope |
 
 > Counts use top-level IDs A1–A30, B1–B16, C1–C28, D1–D27, E1–E22, F1–F40. A compound ID may have closed and open clauses; it is `PARTIAL` until all original clauses close.
@@ -33,7 +33,7 @@
 | A — mesh ops | A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A17, A18, A19, A20, A21, A22, A23, A24, A25, A26, A27, A28, A29, A30 | `af1bbe53`, `e19ecdb2`, `553f2f30`, `d06997b7`, `267c1390`, `1e7bd30a`, `23d18621`, `70ab898c`, `88f8cb64`, `64f2b713`, `61678ed8`, `d6968a02`, `6d270796`, `bbbe14f8`, Batch G1, Batch G2, Batch G3 |
 | B — boolean | B1, B2, B3, B4, B5, B6, B7, B8, B9, B10, B11, B12, B13, B14, B15, B16 | `6e390695`, `7e47baaf`, `e09042d6`, `00430cbb`, `608ec89e`, `bc28b43a`, `a292120e`, `f41a1116`, Batch G4 |
 | C — subsurf/curves/deform | C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16, C17, C18, C19, C20, C21, C22, C23, C24, C25, C26, C27, C28 | `bdca73b1`, `a2efd1ae`, `0743c7a0`, `1fb22b33`, `179c78c4`, `d4a70c7e`, Batch G5, Batch G6 |
-| D — sculpt | D1, D3, D5, D6, D24 | `882b1e72`, `449bc2a9`, `5321545e`, `a755949e`, `6d04ac80`, `3cae0ee3` |
+| D — sculpt | D1, D2, D3, D4, D5, D6, D7, D8, D9, D13, D18, D19, D24 | `882b1e72`, `449bc2a9`, `5321545e`, `a755949e`, `6d04ac80`, `3cae0ee3`, Batch G7 |
 | E — remesh/UV/normals | E2, E6, E10, E11, E19, E20, E21, E22 | `f6fe3eef`, `7393cfb2`, `a966c54b`, `7033b96d`, `eb3bf8a9`, `ebdfc442` |
 | F — IO/GeoNodes | F1, F2, F3, F12, F16, F27, F28, F29, F30, F32, F33, F40* | `307055d5`, `ec281331`, `58ed392d`, `84b76f44`, `fabad3ab`, `045d4884`, `e5795411`, `aa0524d9`, `93704914`, `086cd371`, `78424fe2`, `6715eef7` |
 
@@ -43,10 +43,7 @@
 
 | ID | Current fix | Residual still open | Blender oracle |
 |---|---|---|---|
-| A16 | `triangulated()`, `append_mesh()`, `weld_and_clean()`, `compact_unused_verts()`, Boolean & Subsurf attribute preservation, & spatial `transfer_attributes_nearest_barycentric` landed (Batches G1, G4, G5) | Remaining rebuild ops (Sculpt, Remesh) in Batches G7–G9 | — |
-| D4 | `PolyMesh::sculpt_mask` persistent per-vertex layer landed (Batch G1) | Brush/session consumer wiring remaining (Batch G7) | — |
-| D9 | ClothFold/XPBD progress | Blender cloth modes and stroke simulation absent | — |
-| D13 | Winding now per connected component | Sculpt still calls winding correction per output | — |
+| A16 | `triangulated()`, `append_mesh()`, `weld_and_clean()`, `compact_unused_verts()`, Boolean & Subsurf attribute preservation, & spatial `transfer_attributes_nearest_barycentric` landed (Batches G1, G4, G5) | Remaining rebuild ops (Dyntopo, Remesh) in Batches G8–G9 | — |
 | D22 | Bounded stroke loop improved | Voxel route one-shot/capped | — |
 | D25 | Degenerate handling narrowed | Base-axis degeneracy remains | — |
 | E8 | LSCM all-pin solve fixed | ABF still anchor-pair behavior | — |
@@ -69,14 +66,14 @@
 
 | Slice | IDs | Main unresolved scope |
 |---|---|---|
-| D — sculpt | D2, D7, D8, D10–D12, D14–D21, D23, D26, D27 | Session parity, Trim/Paint, brush topology/automask/falloff/modes, pose and Kelvinlet behavior |
+| D — sculpt | D10–D12, D14–D17, D20–D21, D23, D26, D27 | Dyntopo triangle split/transfer/criteria/guards, falloffs/automask/brush system, Pose face-set/FK origin, Kelvinlet/dir parity (Batch G8) |
 | E — remesh/UV/normals | E1, E3–E5, E7, E12–E15 | Voxel cavity/adaptivity/quad mode; UV packing and SLIM |
 | F — IO/GeoNodes | F7–F11, F13, F15, F17, F18, F21, F22, F24, F25, F31, F38, F39 | FBX/USD/Alembic fidelity, PLY normals, generic attributes, STEP/3MF, units, JoinGeometry attrs, StringToCurves |
 
 ## High-priority current work
 
-1. **Attribute preservation:** A16, F38. E6 voxel remesh, B5 Boolean, & C7 Subsurf complete; remaining rebuild sites (Sculpt, Remesh residuals) in Batches G7–G9.
-2. **Sculpt core:** D2, D7, D8. Unify session/stateless semantics before adding brush variants.
+1. **Attribute preservation:** A16, F38. E6 voxel remesh, B5 Boolean, & C7 Subsurf complete; remaining rebuild sites (Dyntopo, Remesh residuals) in Batches G8–G9.
+2. **Sculpt dyntopo & brush system:** Batch G7 closed core sculpt (`D2, D4, D7, D8, D9, D13, D18, D19`); remaining dyntopo, falloff presets, automasking, Pose/Plane/Kelvinlet in Batch G8.
 3. **UV/remesh:** E4–E5, E7, E15. Adaptivity, cavity semantics, quad mode, SLIM solver.
 4. **IO data fidelity:** F5/F6/F20 residuals, then F7–F18.
 
