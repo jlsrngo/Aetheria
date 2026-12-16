@@ -1127,6 +1127,34 @@ fn execute_stmt(
             settings.curve_out_x = curve_out_x;
             bone.bbone = Some(settings);
         }
+        "deform_mode" => {
+            use crate::core::deform::skinning::DeformStackKind;
+            let part = require_arg(op, args, 0, "part")?.as_str()?.to_string();
+            let mode_str = require_arg(op, args, 1, "mode")?.as_str()?;
+            let kind = match mode_str.trim().to_ascii_lowercase().as_str() {
+                "lbs" => DeformStackKind::Lbs,
+                "dqs" => DeformStackKind::Dqs,
+                "dqs_scaled" | "dqsscaled" => DeformStackKind::DqsScaled,
+                "cor" => DeformStackKind::Cor,
+                "bbone" | "b_bone" => DeformStackKind::BBone,
+                "envelope" => DeformStackKind::Envelope,
+                other => return Err(format!("deform_mode: unknown mode '{other}'")),
+            };
+            rig.part_deform_modes.insert(part, kind);
+        }
+        "vertex_mask" => {
+            let part = require_arg(op, args, 0, "part")?.as_str()?.to_string();
+            let group = require_arg(op, args, 1, "group")?.as_str()?.to_string();
+            let list = require_arg(op, args, 2, "weights")?.as_list()?;
+            let weights: Vec<f32> = list
+                .iter()
+                .map(|v| v.as_num().map(|n| (n as f32).clamp(0.0, 1.0)))
+                .collect::<Result<Vec<_>, _>>()?;
+            rig.part_vertex_masks
+                .entry(part)
+                .or_default()
+                .insert(group, weights);
+        }
         other => {
             return Err(format!("unknown Rig-Pipe op '{other}'"));
         }
@@ -1265,5 +1293,27 @@ mod tests {
         let aimed = (poses["tip"].world_rot * Vec3::Y).normalize_or_zero();
         let want = (Vec3::new(1.0, 3.0, 0.0) - Vec3::new(1.0, 0.0, 0.0)).normalize();
         assert!((aimed - want).length() < 0.15, "damped track aims Y at goal: {aimed:?} vs {want:?}");
+    }
+
+    #[test]
+    fn rig_lang_deform_mode_and_vertex_mask() {
+        let mut rig = RigSystem::new();
+        eval_rig_script(
+            &mut rig,
+            r#"
+            bone("root", head=(0,0,0), tail=(0,1,0))
+            deform_mode("body", "bbone")
+            vertex_mask("body", "jaw", [0.0, 0.5, 1.0])
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            rig.part_deform_modes.get("body"),
+            Some(&crate::core::deform::skinning::DeformStackKind::BBone)
+        );
+        assert_eq!(
+            rig.part_vertex_masks["body"]["jaw"],
+            vec![0.0, 0.5, 1.0]
+        );
     }
 }
