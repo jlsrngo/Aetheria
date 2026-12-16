@@ -1019,4 +1019,13 @@ E15/E16, F20/F21/F40, B10/B12.
 Urutan lanjut berikutnya: A10-legs, D7, E15/E16,
 F20/F21/F40, B10/B12.
 
+### Lanjutan batch 20 (HEAD `b7d538fc`, lib 626 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 20 | `b7d538fc` | E16 PARSIAL: `PolyMesh.sharp_edges` persisten (serde default kosong = perilaku lama) + `mark_sharp_edges`/`is_sharp_edge`; `compute_corner_normals` tidak pernah menghaluskan melewati sharp edge. Residu E16: sharp_face sebagai field eksplisit (saat ini tag `flat_shaded`), pemakaian sharp untuk seam UV, dan propagasi sharp_edges menembus op rebuild (hanya clone/triangulated yang membawa) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40, B10/B12.
+
 
