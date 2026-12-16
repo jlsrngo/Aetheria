@@ -1126,3 +1126,12 @@ F20/F21/F40 (node berikutnya), B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40 (node berikutnya), B10.
+
+### Lanjutan batch 32 (HEAD `f547bc9f`, lib 639 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 32 | `f547bc9f` | F20 PARSIAL: GLB multi-UV roundtrip — layer bernama di luar active yang selaras penuh diekspor sebagai TEXCOORD_1.. (semua layer ekstra, urutan BTreeMap) dan diimpor kembali sebagai uv_layers UVMap.k (glTF tanpa nama layer); layer yang mencerminkan Face::uvs persis dilewati agar tidak menduplikasi TEXCOORD_0. Residu F20: format IO lain (OBJ/FBX/USD/PLY) dan nama layer asli |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40 (sisa), B10.
