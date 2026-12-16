@@ -39,6 +39,10 @@ fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
             other: Box::new(crate::primitives::make_box(0.5, 0.5, 0.5, 1)),
             op: "union".into(),
             use_self: true,
+            solver: "auto".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
         },
     );
     let stacked = stack.evaluate(&soup, 1).unwrap();
@@ -136,17 +140,17 @@ fn imesh_exact_coplanar_two_operand_and_face_hole_boolean() {
     for v in &mut b.verts {
         v.x += 1.0;
     }
-    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1).expect("exact coplanar union");
+    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).expect("exact coplanar union");
     let uinv = crate::invariants::MeshInvariants::compute(&u);
     assert!(uinv.watertight && uinv.non_manifold_edges == 0 && !has_self_intersections(&u), "union: {uinv:?}");
     assert!((uinv.volume - 12.0).abs() < 1e-9, "union volume 12, got {}", uinv.volume);
 
-    let d = imesh_boolean_op(&a, &b, BoolOp::Difference, 1).expect("exact coplanar difference");
+    let d = imesh_boolean_op(&a, &b, BoolOp::Difference, 1, false, false).expect("exact coplanar difference");
     let dinv = crate::invariants::MeshInvariants::compute(&d);
     assert!(dinv.watertight && dinv.non_manifold_edges == 0 && !has_self_intersections(&d), "diff: {dinv:?}");
     assert!((dinv.volume - 4.0).abs() < 1e-9, "diff volume 4, got {}", dinv.volume);
 
-    let i = imesh_boolean_op(&a, &b, BoolOp::Intersect, 1).expect("exact coplanar intersect");
+    let i = imesh_boolean_op(&a, &b, BoolOp::Intersect, 1, false, false).expect("exact coplanar intersect");
     let iinv = crate::invariants::MeshInvariants::compute(&i);
     assert!(iinv.watertight && iinv.non_manifold_edges == 0 && !has_self_intersections(&i), "intersect: {iinv:?}");
     assert!((iinv.volume - 4.0).abs() < 1e-9, "intersect volume 4, got {}", iinv.volume);
@@ -155,7 +159,7 @@ fn imesh_exact_coplanar_two_operand_and_face_hole_boolean() {
     //    (exercises 2D planar hole-to-outer bridging on both z = ±1 caps).
     let plate = crate::primitives::make_box(4.0, 4.0, 2.0, 1);
     let punch = crate::primitives::make_box(1.0, 1.0, 2.0, 1);
-    let holed = imesh_boolean_op(&plate, &punch, BoolOp::Difference, 1).expect("exact coplanar through-hole difference");
+    let holed = imesh_boolean_op(&plate, &punch, BoolOp::Difference, 1, false, false).expect("exact coplanar through-hole difference");
     let hinv = crate::invariants::MeshInvariants::compute(&holed);
     assert!(hinv.watertight && hinv.non_manifold_edges == 0 && !has_self_intersections(&holed), "holed: {hinv:?}");
     // Volume = (4*4 - 1*1) * 2 = 30.0.
@@ -303,7 +307,7 @@ fn imesh_boolean_op_handles_dense_meshes_beyond_2000_tris() {
     for v in &mut b.verts {
         v.x += 0.5;
     }
-    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1).expect(">2000-tri union must succeed");
+    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).expect(">2000-tri union must succeed");
     let inv = crate::invariants::MeshInvariants::compute(&u);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
     // Cubes 0 and 1 at x=0 and x=1 (each 0.5^3=0.125) are absorbed into [-0.5, 1.5]x0.5x0.5 (vol 0.5)
@@ -341,9 +345,9 @@ fn geo01_exact_solver_preserves_coplanar_volume_identities() {
     b.translate(Vec3::new(-0.75, 0.0, -0.25));
     let (va, vb) = (vol(&a), vol(&b));
 
-    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact).unwrap();
-    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 2, BoolSolver::Exact).unwrap();
-    let i = boolean_op_with_solver(&a, &b, BoolOp::Intersect, None, 2, BoolSolver::Exact).unwrap();
+    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact, false, false).unwrap();
+    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 2, BoolSolver::Exact, false, false).unwrap();
+    let i = boolean_op_with_solver(&a, &b, BoolOp::Intersect, None, 2, BoolSolver::Exact, false, false).unwrap();
     assert!(ok_topo(&u) && ok_topo(&d) && ok_topo(&i), "exact results must be clean solids");
 
     let (vu, vd, vi) = (vol(&u), vol(&d), vol(&i));
@@ -354,6 +358,118 @@ fn geo01_exact_solver_preserves_coplanar_volume_identities() {
 }
 
 #[test]
+fn exact_boolean_hole_tolerant_flag_controls_watertight_assumption() {
+    // Audit B6 residual: hole tolerance was implicit (auto-detected
+    // closed-cycle vs f64 winding fallback). Blender exposes it as
+    // watertight = !hole_tolerant: off forces the watertight solver
+    // (open operands error explicitly), on uses the tolerant fallback.
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    a.faces.remove(0); // open shell: no longer closed-cycle
+    // Operand B encloses A's missing top face, so the tolerant union
+    // closes up (B's outer surface) instead of inheriting the hole.
+    let mut b = crate::primitives::make_box(3.0, 3.0, 3.0, 1);
+    for v in &mut b.verts {
+        v.z += 0.5;
+    }
+    let strict = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false);
+    assert!(
+        strict.is_err(),
+        "non-watertight operand without hole_tolerant must error, got Ok"
+    );
+    let tolerant = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, true)
+        .expect("hole-tolerant exact union on open operand");
+    assert!(!tolerant.faces.is_empty());
+    // Closed operands are unaffected by the flag.
+    let closed_a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    assert!(imesh_boolean_op(&closed_a, &b, BoolOp::Union, 1, false, false).is_ok());
+}
+
+#[test]
+fn exact_boolean_nan_operand_errors_instead_of_panicking() {
+    // Audit B14 residual: exact arithmetic on non-finite coordinates
+    // panicked (BigRat::from_f64 assert) instead of returning Err.
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    a.verts[0] = Vec3::new(f64::NAN, 0.0, 0.0);
+    let b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).unwrap_err();
+    assert!(err.contains("exact"), "got: {err}");
+}
+
+#[test]
+fn exact_plate_three_punches_volume() {
+    // Audit B16 guard: holes in an exact arrangement cell must bridge
+    // (or the cell must fail visibly) — silently filling a hole changes
+    // the volume by a full punch (~0.78).
+    let plate = crate::primitives::make_box(4.0, 4.0, 1.0, 1);
+    let mut operand = crate::primitives::make_cylinder(0.5, 2.0, 24, 1);
+    for v in &mut operand.verts {
+        v.x -= 1.2;
+    }
+    for (x, y) in [(0.2f64, 0.6f64), (1.2, -0.4)] {
+        let mut c = crate::primitives::make_cylinder(0.5, 2.0, 24, 1);
+        for v in &mut c.verts {
+            v.x += x;
+            v.y += y;
+        }
+        operand.append_mesh(&c);
+    }
+    let out = imesh_boolean_op(&plate, &operand, BoolOp::Difference, 1, false, false).unwrap();
+    let inv = crate::invariants::MeshInvariants::compute(&out);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    // 16 - 3 * (24-gon area 0.7765 * height 1) = 13.670
+    assert!(
+        (inv.volume.abs() - 13.67).abs() < 0.05,
+        "three-punch plate volume must be ~13.67, got {} (a filled hole adds ~0.78)",
+        inv.volume
+    );
+}
+
+#[test]
+fn boolean_material_index_mode_keeps_base_palette() {
+    // Audit B9 residual: Blender material_mode=Index keeps the base
+    // palette (operand slots remap by material match / slot index),
+    // while Transfer (default) appends operand palettes.
+    use crate::Material;
+    let mat = |name: &str| Material {
+        name: name.to_string(),
+        ..Default::default()
+    };
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    a.materials = vec![mat("red")];
+    b.materials = vec![mat("red"), mat("blue")];
+    for f in &mut a.faces {
+        f.mat_id = 0;
+    }
+    b.faces[0].mat_id = 0;
+    for f in &mut b.faces[1..] {
+        f.mat_id = 1;
+    }
+    let transfer = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact, false, false)
+        .unwrap();
+    assert_eq!(transfer.materials.len(), 3, "transfer appends operand palette");
+    assert!(
+        transfer.faces.iter().any(|f| f.mat_id == 2),
+        "blue faces remap to appended slot"
+    );
+    let index = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact, true, false)
+        .unwrap();
+    assert_eq!(index.materials.len(), 1, "index mode keeps base palette only");
+    assert!(
+        index.faces.iter().all(|f| f.mat_id == 0),
+        "index mode collapses operand slots to base"
+    );
+    // Float path agrees on palette policy.
+    let index_f =
+        boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Float, true, false).unwrap();
+    assert_eq!(index_f.materials.len(), 1);
+    assert!(index_f.faces.iter().all(|f| f.mat_id == 0));
+}
+
+#[test]
 fn geo01_exact_solver_coplanar_box_difference_is_exact() {
     // Coplanar half-overlap difference of two 2x2x2 cubes: exact volume 4.
     let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
@@ -361,7 +477,7 @@ fn geo01_exact_solver_coplanar_box_difference_is_exact() {
     for v in &mut b.verts {
         v.x += 1.0;
     }
-    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 1, BoolSolver::Exact).unwrap();
+    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 1, BoolSolver::Exact, false, false).unwrap();
     let inv = crate::invariants::MeshInvariants::compute(&d);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
     assert!(
@@ -459,7 +575,7 @@ fn exact_boolean_preserves_both_operand_materials() {
     for f in &mut b.faces {
         f.mat_id = 1;
     }
-    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact).unwrap();
+    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact, false, false).unwrap();
     assert_eq!(u.materials.len(), 3, "B5: merged palette must be A(1) + B(2)");
     assert_eq!(u.materials[2].name, "B1", "B5: merged palette order A then B");
     assert!(
@@ -472,3 +588,137 @@ fn exact_boolean_preserves_both_operand_materials() {
         u.faces.iter().map(|f| f.mat_id).collect::<std::collections::BTreeSet<_>>()
     );
 }
+
+#[test]
+fn exact_boolean_interpolates_source_corner_uvs() {
+    // Audit B5 residual: exact arrangement must retain/interpolate source
+    // corner UVs instead of emitting every generated triangle without UVs.
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    for f in &mut a.faces {
+        f.uvs = f
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| [0.2 + i as f32 * 0.1, 0.3 + i as f32 * 0.1])
+            .collect();
+    }
+    for f in &mut b.faces {
+        f.uvs = f
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| [0.6 + i as f32 * 0.05, 0.1 + i as f32 * 0.05])
+            .collect();
+    }
+    let out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Exact, false, false).unwrap();
+    assert!(
+        out.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+        "B5: every exact-result face must retain a UV at each corner"
+    );
+    assert!(
+        out.faces.iter().flat_map(|f| &f.uvs).all(|uv| uv[0].is_finite() && uv[1].is_finite()),
+        "B5: exact-result UVs must stay finite"
+    );
+}
+
+#[test]
+fn exact_boolean_preserves_named_uv_layers() {
+    // Audit B5 residual: exact arrangement must carry named UV layers from both
+    // operands (Blender preserves multiple TEXCOORD_N; Rust currently drops all
+    // but active layer). Batch 40 oracle: Blender Exact union preserves 2 UV
+    // layers across 56 corners; Rust must match.
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    // Setup: A has active UV + "Layer1"; B has active UV + "Layer2".
+    for f in &mut a.faces {
+        f.uvs = vec![[0.1, 0.1]; f.verts.len()];
+    }
+    let mut a_layer1 = Vec::with_capacity(a.faces.len());
+    for f in &a.faces {
+        a_layer1.push(vec![[0.9, 0.9]; f.verts.len()]);
+    }
+    a.uv_layers.insert("Layer1".into(), a_layer1);
+    for f in &mut b.faces {
+        f.uvs = vec![[0.2, 0.2]; f.verts.len()];
+    }
+    let mut b_layer2 = Vec::with_capacity(b.faces.len());
+    for f in &b.faces {
+        b_layer2.push(vec![[0.8, 0.8]; f.verts.len()]);
+    }
+    b.uv_layers.insert("Layer2".into(), b_layer2);
+    let out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Exact, false, false).unwrap();
+    assert!(
+        out.uv_layers.contains_key("Layer1") && out.uv_layers.contains_key("Layer2"),
+        "B5: exact-result must preserve named UV layers from both operands (got keys: {:?})",
+        out.uv_layers.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        out.uv_layers.values().all(|layer| layer.len() == out.faces.len()),
+        "B5: every named layer must have an entry per output face"
+    );
+}
+
+#[test]
+fn b4_thickness_heuristic_discards_valid_thin_intersect() {
+    // Audit B4: thickness < 5e-4*b_ext + 1e-4 discards result as artifact.
+    // Large cutter (10×10×10) intersect thin plate (2×2×0.1) fully inside
+    // → valid 0.4 volume but thickness 2V/A ≈ 0.1 triggers heuristic.
+    let plate = crate::core::primitives::make_box(2.0, 2.0, 0.1, 1);
+    let cutter = crate::core::primitives::make_box(10.0, 10.0, 10.0, 1);
+    let res = boolean_op(&plate, &cutter, BoolOp::Intersect, None, 1).unwrap();
+    let vol = res.signed_volume().abs();
+    assert!(
+        vol > 0.35,
+        "B4: thin plate intersect must preserve ~0.4 volume, got {vol} (heuristic discarded as empty)"
+    );
+    assert!(res.faces.len() > 0, "B4: result must have geometry");
+}
+
+#[test]
+fn b6_hole_tolerant_flag_exposed() {
+    // Audit B6: hole_tolerant explicit API exposure. Verify parameter
+    // exists and is callable (actual winding vs parity semantics tested
+    // elsewhere; this confirms the flag reached public API).
+    let a = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let b = crate::core::primitives::make_box(1.0, 1.0, 1.0, 1);
+    // Both flags must compile and run without panic
+    let res_strict = super::ops::boolean_op_ex(&a, &b, BoolOp::Union, None, 1, false);
+    let res_tolerant = super::ops::boolean_op_ex(&a, &b, BoolOp::Union, None, 1, true);
+    assert!(res_strict.is_ok(), "B6: watertight case must succeed with hole_tolerant=false");
+    assert!(res_tolerant.is_ok(), "B6: watertight case must succeed with hole_tolerant=true");
+}
+
+    #[test]
+    fn b12_nested_operand_float_matches_exact_winding() {
+        use crate::core::primitives::make_box;
+        // AUDIT PROBE (temporary): B = outer box + inner box (same
+        // winding) as one operand; A offset half-overlapping the inner
+        // shell. Winding semantics: inner region is solid (wn=2), so
+        // Union = outer box (64). Parity semantics leaves a cavity.
+        let a = {
+            let mut m = make_box(2.0, 2.0, 2.0, 1);
+            for v in &mut m.verts { v.x += 1.0; }
+            m
+        };
+        let mut b = make_box(4.0, 4.0, 4.0, 1);
+        let inner = make_box(2.0, 2.0, 2.0, 1);
+        b.append_mesh(&inner);
+        let float_out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Float, false, false).unwrap();
+        let exact_out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Exact, false, false).unwrap();
+        let vf = crate::invariants::MeshInvariants::compute(&float_out).volume.abs();
+        let ve = crate::invariants::MeshInvariants::compute(&exact_out).volume.abs();
+        // Float result is clean-solid validated by the solver chain;
+        // volume equality with exact is the B12 regression assert.
+        assert!((ve - 64.0).abs() < 1e-6, "exact winding union volume: {ve}");
+        assert!(
+            (vf - ve).abs() < 1e-2,
+            "float signed-crossing classification must match exact winding (micro-perturbation drift ~1e-4 rel allowed): float={vf} exact={ve}"
+        );
+    }

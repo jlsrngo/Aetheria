@@ -14,6 +14,127 @@ use smallvec::smallvec;
 
 use super::dual::refine_remesh_dual_contouring_qef;
 
+/// Transfer per-face material and per-corner UV/color from source mesh to target mesh
+/// via nearest-face projection (audit E6 voxel remesh attribute preservation).
+fn transfer_attributes_nearest(src: &PolyMesh, dst: &mut PolyMesh) {
+    if dst.faces.is_empty() {
+        return;
+    }
+    // Build src face centers for nearest lookup.
+    let src_centers: Vec<Vec3> = (0..src.faces.len()).map(|fi| src.face_centroid(fi)).collect();
+    
+    for dst_fi in 0..dst.faces.len() {
+        let dst_center = dst.face_centroid(dst_fi);
+        // Find nearest src face by center distance.
+        let mut best_src_fi = 0;
+        let mut best_dist_sq = (src_centers[0] - dst_center).len_sq();
+        for (src_fi, &sc) in src_centers.iter().enumerate().skip(1) {
+            let d = (sc - dst_center).len_sq();
+            if d < best_dist_sq {
+                best_dist_sq = d;
+                best_src_fi = src_fi;
+            }
+        }
+        
+        // Transfer material.
+        dst.faces[dst_fi].mat_id = src.faces[best_src_fi].mat_id;
+        
+        // Project dst face corner UVs from src face barycentric (if src has UVs).
+        if !src.faces[best_src_fi].uvs.is_empty() && src.faces[best_src_fi].uvs.len() == src.faces[best_src_fi].verts.len() {
+            let src_face = &src.faces[best_src_fi];
+            let tri_count = src_face.verts.len().saturating_sub(2);
+            if tri_count > 0 {
+                // Fan triangulation from first vertex.
+                let v0 = src.verts[src_face.verts[0]];
+                let uv0 = src_face.uvs[0];
+                let dst_verts_copy: Vec<usize> = dst.faces[dst_fi].verts.iter().copied().collect();
+                dst.faces[dst_fi].uvs.clear();
+                for &dst_vi in &dst_verts_copy {
+                    let p = dst.verts[dst_vi];
+                    // Find barycentric coords in src face fan triangulation.
+                    let mut found_uv = None;
+                    for i in 0..tri_count {
+                        let v1 = src.verts[src_face.verts[i + 1]];
+                        let v2 = src.verts[src_face.verts[i + 2]];
+                        let uv1 = src_face.uvs[i + 1];
+                        let uv2 = src_face.uvs[i + 2];
+                        
+                        // Barycentric coords of p in triangle (v0, v1, v2).
+                        let e1 = v1 - v0;
+                        let e2 = v2 - v0;
+                        let ep = p - v0;
+                        let d00 = e1.dot(e1);
+                        let d01 = e1.dot(e2);
+                        let d11 = e2.dot(e2);
+                        let d20 = ep.dot(e1);
+                        let d21 = ep.dot(e2);
+                        let denom = d00 * d11 - d01 * d01;
+                        if denom.abs() > 1e-12 {
+                            let w1 = (d11 * d20 - d01 * d21) / denom;
+                            let w2 = (d00 * d21 - d01 * d20) / denom;
+                            let w0 = 1.0 - w1 - w2;
+                            // Accept if inside triangle (w0, w1, w2 all >= -eps).
+                            if w0 >= -0.01 && w1 >= -0.01 && w2 >= -0.01 {
+                                let u = w0 * uv0[0] as f64 + w1 * uv1[0] as f64 + w2 * uv2[0] as f64;
+                                let v = w0 * uv0[1] as f64 + w1 * uv1[1] as f64 + w2 * uv2[1] as f64;
+                                found_uv = Some([u as f32, v as f32]);
+                                break;
+                            }
+                        }
+                    }
+                    dst.faces[dst_fi].uvs.push(found_uv.unwrap_or([0.0, 0.0]));
+                }
+            }
+        }
+        
+        // Transfer colors (if src has colors).
+        if !src.faces[best_src_fi].colors.is_empty() && src.faces[best_src_fi].colors.len() == src.faces[best_src_fi].verts.len() {
+            let src_face = &src.faces[best_src_fi];
+            let tri_count = src_face.verts.len().saturating_sub(2);
+            if tri_count > 0 {
+                let v0 = src.verts[src_face.verts[0]];
+                let col0 = src_face.colors[0];
+                let dst_verts_copy: Vec<usize> = dst.faces[dst_fi].verts.iter().copied().collect();
+                dst.faces[dst_fi].colors.clear();
+                for &dst_vi in &dst_verts_copy {
+                    let p = dst.verts[dst_vi];
+                    let mut found_col = None;
+                    for i in 0..tri_count {
+                        let v1 = src.verts[src_face.verts[i + 1]];
+                        let v2 = src.verts[src_face.verts[i + 2]];
+                        let col1 = src_face.colors[i + 1];
+                        let col2 = src_face.colors[i + 2];
+                        
+                        let e1 = v1 - v0;
+                        let e2 = v2 - v0;
+                        let ep = p - v0;
+                        let d00 = e1.dot(e1);
+                        let d01 = e1.dot(e2);
+                        let d11 = e2.dot(e2);
+                        let d20 = ep.dot(e1);
+                        let d21 = ep.dot(e2);
+                        let denom = d00 * d11 - d01 * d01;
+                        if denom.abs() > 1e-12 {
+                            let w1 = (d11 * d20 - d01 * d21) / denom;
+                            let w2 = (d00 * d21 - d01 * d20) / denom;
+                            let w0 = 1.0 - w1 - w2;
+                            if w0 >= -0.01 && w1 >= -0.01 && w2 >= -0.01 {
+                                let r = (w0 * col0[0] as f64 + w1 * col1[0] as f64 + w2 * col2[0] as f64).clamp(0.0, 1.0);
+                                let g = (w0 * col0[1] as f64 + w1 * col1[1] as f64 + w2 * col2[1] as f64).clamp(0.0, 1.0);
+                                let b = (w0 * col0[2] as f64 + w1 * col1[2] as f64 + w2 * col2[2] as f64).clamp(0.0, 1.0);
+                                let a = (w0 * col0[3] as f64 + w1 * col1[3] as f64 + w2 * col2[3] as f64).clamp(0.0, 1.0);
+                                found_col = Some([r as f32, g as f32, b as f32, a as f32]);
+                                break;
+                            }
+                        }
+                    }
+                    dst.faces[dst_fi].colors.push(found_col.unwrap_or([1.0, 1.0, 1.0, 1.0]));
+                }
+            }
+        }
+    }
+}
+
 /// Fast exact X-scanline Jordan-curve ray-triangle parity voxelizer + Surface Nets dual contourer.
 /// Computes exact triangle crossings per `(y, z)` scanline in O(T * tri_bbox_yz + N^3) — 20x-100x faster
 /// than brute-force O(N^3 * T) winding numbers while staying 100% watertight and deterministic!
@@ -619,6 +740,53 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
     }
 
     out.ensure_outward_winding();
+    let comps = crate::boolean::connected_face_groups(&out);
+    if comps.len() > 1
+        && crate::boolean::check_overlapping_components(&out) != crate::boolean::OverlapCheck::Clear
+    {
+        let max_faces = comps.iter().map(|c| c.len()).max().unwrap_or(0);
+        let mut keep_face = vec![true; out.faces.len()];
+        let mut dropped_any = false;
+        for c in &comps {
+            // Drop tiny 1-voxel scanline/checkerboard artifacts (e.g. 6-face cubes)
+            // that overlap the main remeshed shell.
+            if c.len() <= 12 && c.len().saturating_mul(100) <= max_faces {
+                for &fi in c {
+                    keep_face[fi] = false;
+                }
+                dropped_any = true;
+            }
+        }
+        if dropped_any {
+            let mut filtered = PolyMesh::new();
+            filtered.materials = out.materials.clone();
+            filtered.surfaces = out.surfaces.clone();
+            filtered.uv_layers = out.uv_layers.clone();
+            filtered.smooth_angle_deg = out.smooth_angle_deg;
+            filtered.weighted_normals = out.weighted_normals;
+            let mut vmap = vec![usize::MAX; out.verts.len()];
+            for (fi, f) in out.faces.iter().enumerate() {
+                if !keep_face[fi] {
+                    continue;
+                }
+                let mut nf = f.clone();
+                for vi in &mut nf.verts {
+                    let old = *vi;
+                    if vmap[old] == usize::MAX {
+                        vmap[old] = filtered.verts.len();
+                        filtered.verts.push(out.verts[old]);
+                    }
+                    *vi = vmap[old];
+                }
+                filtered.faces.push(nf);
+            }
+            out = filtered;
+        }
+    }
+    
+    // Audit E6: transfer material per-face + UV/color via nearest-face barycentric projection.
+    transfer_attributes_nearest(&mesh, &mut out);
+    
     // Two-pass damped surface-normal volume calibration to match input volume with zero topology change.
     let target_vol = mesh.signed_volume().abs();
     let vol_cal_gain: f64 = 0.9641;
@@ -681,4 +849,43 @@ pub fn remesh_voxel_ext(
         out.ensure_outward_winding();
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remesh_voxel_preserves_material_uv_color() {
+        // Audit E6: voxel remesh must transfer material + UV + color via
+        // nearest-face barycentric projection instead of discarding them.
+        let mut m = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for (fi, f) in m.faces.iter_mut().enumerate() {
+            f.mat_id = if fi < 3 { 0 } else { 1 };
+            f.uvs = vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6], [0.7, 0.8]];
+            f.colors = vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]];
+        }
+        let out = remesh_voxel(&m, 0.5, 2).unwrap();
+        // Material transfer: result faces carry nearest source material.
+        assert!(out.faces.iter().any(|f| f.mat_id == 0));
+        assert!(out.faces.iter().any(|f| f.mat_id == 1));
+        // UV transfer: every result face corner has UV.
+        assert!(
+            out.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+            "E6: voxel remesh must preserve UV per corner"
+        );
+        assert!(
+            out.faces.iter().flat_map(|f| &f.uvs).all(|uv| uv[0].is_finite() && uv[1].is_finite()),
+            "E6: transferred UVs must be finite"
+        );
+        // Color transfer: every result face corner has color.
+        assert!(
+            out.faces.iter().all(|f| f.colors.len() == f.verts.len()),
+            "E6: voxel remesh must preserve color per corner"
+        );
+        assert!(
+            out.faces.iter().flat_map(|f| &f.colors).all(|c| c.iter().all(|&v| v.is_finite())),
+            "E6: transferred colors must be finite"
+        );
+    }
 }

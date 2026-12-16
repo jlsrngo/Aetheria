@@ -349,6 +349,11 @@ pub enum FieldExpr {
     IsPlanar,
     /// Material index of the current face (face/corner domains).
     MaterialIndex,
+    /// Material Selection (Blender material_selection field; audit F40):
+    /// 1.0 when the current element's material slot equals the index field.
+    MaterialSelection {
+        index: Box<FieldExpr>,
+    },
     /// Connected-component (island) index of the current element.
     IslandIndex,
     /// Whether the current element is a spline endpoint (index 0 or last).
@@ -990,6 +995,13 @@ impl FieldExpr {
                 }
             }
             Self::MaterialIndex => ctx.material_index as f64,
+            Self::MaterialSelection { index } => {
+                if ctx.material_index as f64 == index.eval(ctx).round() {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             Self::IslandIndex => ctx.island_id as f64,
             Self::IsEndpoint => {
                 // Spline-local endpoint test when curve contexts are present

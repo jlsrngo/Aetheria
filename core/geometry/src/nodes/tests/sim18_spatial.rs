@@ -403,6 +403,63 @@ fn kmot_sim18_curve_spline_attrs_and_scene_time() {
 }
 
 #[test]
+fn material_selection_field_matches_slot() {
+    // Audit F40 residual: Blender Material Selection field node was
+    // missing (MaterialIndex alone cannot express slot equality).
+    let store = |input: &str, name: &str, domain: &str, field: FieldExpr| GeoNodeKind::StoreNamedAttribute {
+        input: input.into(),
+        name: name.into(),
+        domain: domain.into(),
+        value_field: Box::new(field),
+    };
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "setmat",
+                GeoNodeKind::SetMaterial {
+                    input: "box".into(),
+                    material_index: Box::new(FieldExpr::Index),
+                },
+            ),
+            (
+                "sel1",
+                store(
+                    "setmat",
+                    "sel1",
+                    "face",
+                    FieldExpr::MaterialSelection {
+                        index: Box::new(FieldExpr::Const { value: 1.0 }),
+                    },
+                ),
+            ),
+            (
+                "sel0",
+                store(
+                    "sel1",
+                    "sel0",
+                    "face",
+                    FieldExpr::MaterialSelection {
+                        index: Box::new(FieldExpr::Const { value: 0.0 }),
+                    },
+                ),
+            ),
+        ],
+        "sel0",
+    );
+    let attrs = match eval(&g, "sel0") {
+        GeoValue::Attributed { attributes, .. } => attributes,
+        other => panic!("expected Attributed {other:?}"),
+    };
+    let floats = |name: &str| match &attrs.get(name).unwrap().storage {
+        AttributeStorage::Float(v) => v.clone(),
+        other => panic!("{name} storage {other:?}"),
+    };
+    assert_eq!(floats("sel1"), vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(floats("sel0"), vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+}
+
+#[test]
 fn kmot_sim18_input_mesh_topology_fields() {
     // Blender Input Mesh Face/Edge Neighbors + Edge Vertices fields:
     // cube faces each neighbor 4 faces; cube edges touch 2 faces and
@@ -759,6 +816,297 @@ fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     assert!(uv.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "unwrap fills corner UVs");
     let packed = mesh_of(eval(&g, "pack"));
     assert!(packed.faces.iter().flat_map(|f| f.uvs.iter()).all(|uv| (-0.01..=1.01).contains(&uv[0]) && (-0.01..=1.01).contains(&uv[1])), "packed UVs stay in the atlas");
+}
+
+#[test]
+fn merge_points_merges_within_distance() {
+    // Audit F40 residual: Blender Merge Points node had no variant.
+    // True-distance clustering: merged position is the cluster
+    // average; faces remap and degenerate faces drop.
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "merge_all",
+                GeoNodeKind::MergePoints {
+                    input: "box".into(),
+                    distance: 5.0,
+                },
+            ),
+            (
+                "line",
+                GeoNodeKind::LineCurve {
+                    points: vec![[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                },
+            ),
+            (
+                "cmerge",
+                GeoNodeKind::MergePoints {
+                    input: "line".into(),
+                    distance: 0.1,
+                },
+            ),
+            (
+                "pts",
+                GeoNodeKind::DistributePointsOnFaces {
+                    mesh: "box".into(),
+                    count: 4,
+                    seed: 3,
+                    density_field: None,
+                },
+            ),
+            (
+                "pmerge",
+                GeoNodeKind::MergePoints {
+                    input: "pts".into(),
+                    distance: 100.0,
+                },
+            ),
+        ],
+        "merge_all",
+    );
+    let merged = mesh_of(eval(&g, "merge_all"));
+    assert_eq!(merged.verts.len(), 1, "all cube corners within 5.0 merge to one");
+    assert!(merged.faces.is_empty());
+    assert!(
+        (merged.verts[0] - Vec3::ZERO).len() < 1e-12,
+        "merged position is the cluster average: {:?}",
+        merged.verts[0]
+    );
+    match eval(&g, "cmerge") {
+        GeoValue::Curve(p) => {
+            assert_eq!(p.len(), 2);
+            assert!((p[0] - Vec3::new(0.025, 0.0, 0.0)).len() < 1e-12, "{:?}", p[0]);
+        }
+        other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "pmerge") {
+        GeoValue::Points(p) => assert_eq!(p.len(), 1, "all points merged at huge distance"),
+        other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
+    }
+    let bad = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "m",
+                GeoNodeKind::MergePoints {
+                    input: "box".into(),
+                    distance: -1.0,
+                },
+            ),
+        ],
+        "m",
+    );
+    assert!(
+        bad.eval_node("m", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .is_err(),
+        "negative distance must error"
+    );
+}
+
+#[test]
+fn set_point_cloud_type_converts_mesh_and_filters_by_selection() {
+    // Audit F40 residual: Blender Set Point Cloud Type node.
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "pc",
+                GeoNodeKind::SetPointCloudType {
+                    input: "box".into(),
+                    selection: None,
+                },
+            ),
+            (
+                "pcx",
+                GeoNodeKind::SetPointCloudType {
+                    input: "box".into(),
+                    selection: Some(Box::new(FieldExpr::Compare {
+                        a: Box::new(FieldExpr::PosX),
+                        b: Box::new(FieldExpr::Const { value: 0.0 }),
+                        operation: "greater_than".into(),
+                        epsilon: 0.0,
+                    })),
+                },
+            ),
+            (
+                "line",
+                GeoNodeKind::LineCurve {
+                    points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+                },
+            ),
+            (
+                "cpc",
+                GeoNodeKind::SetPointCloudType {
+                    input: "line".into(),
+                    selection: None,
+                },
+            ),
+        ],
+        "pc",
+    );
+    match eval(&g, "pc") {
+        GeoValue::Points(p) => {
+            assert_eq!(p.len(), 8, "cube corners become points");
+            assert!(
+                p.iter().all(|s| (s.normal.len() - 1.0).abs() < 1e-9),
+                "point normals are unit"
+            );
+        }
+        other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "pcx") {
+        GeoValue::Points(p) => assert_eq!(p.len(), 4, "only x>0 corners selected"),
+        other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "cpc") {
+        GeoValue::Points(p) => assert_eq!(p.len(), 3, "curve points become samples"),
+        other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn face_group_boundaries_emits_edges_between_different_sets() {
+    // Audit F40 residual: Blender Face Group Boundaries node.
+    // Two quads sharing an edge, painted with different persistent
+    // face sets (D5): only the shared edge is a group boundary.
+    let mut mesh = crate::core::PolyMesh::new();
+    for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
+        mesh.add_vert(Vec3::new(x, y, 0.0));
+    }
+    mesh.add_face(smallvec::smallvec![0, 1, 4, 3], 1, None);
+    mesh.add_face(smallvec::smallvec![1, 2, 5, 4], 1, None);
+    mesh.faces[0].face_set = 1;
+    mesh.faces[1].face_set = 2;
+    let external: BTreeMap<String, PolyMesh> = [("ext".to_string(), mesh.clone())].into_iter().collect();
+    let g = graph(
+        vec![
+            ("src", GeoNodeKind::ExternalMesh { input_key: "ext".into() }),
+            (
+                "bnd",
+                GeoNodeKind::FaceGroupBoundaries {
+                    mesh: "src".into(),
+                },
+            ),
+        ],
+        "bnd",
+    );
+    match g.eval_node("bnd", &external, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
+        GeoValue::Curve(pts) => {
+            assert_eq!(pts.len(), 2, "one boundary edge as a point pair");
+            assert!((pts[0] - Vec3::new(1.0, 0.0, 0.0)).len() < 1e-12, "{:?}", pts[0]);
+            assert!((pts[1] - Vec3::new(1.0, 1.0, 0.0)).len() < 1e-12, "{:?}", pts[1]);
+        }
+        other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
+    }
+
+    // Same set on both faces: no boundaries.
+    let mut same = mesh.clone();
+    same.faces[1].face_set = 1;
+    let external2: BTreeMap<String, PolyMesh> = [("ext".to_string(), same)].into_iter().collect();
+    match g.eval_node("bnd", &external2, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
+        GeoValue::Curve(pts) => assert!(pts.is_empty(), "uniform face sets have no boundaries"),
+        other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn set_geometry_name_assigns_name_attribute() {
+    // Audit F40 residual: Blender Set Geometry Name node.
+    // Sets the "name" attribute on geometry (mesh/curve/points).
+    let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let external: BTreeMap<String, PolyMesh> = [("ext".to_string(), mesh)].into_iter().collect();
+    let g = graph(
+        vec![
+            ("src", GeoNodeKind::ExternalMesh { input_key: "ext".into() }),
+            (
+                "named",
+                GeoNodeKind::SetGeometryName {
+                    geometry: "src".into(),
+                    name: "MyBox".into(),
+                },
+            ),
+        ],
+        "named",
+    );
+    match g.eval_node("named", &external, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
+        GeoValue::Mesh(m) => {
+            // name stored in mesh metadata (PolyMesh.name field)
+            assert_eq!(m.name.as_deref(), Some("MyBox"));
+        }
+        other => panic!("expected Mesh, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn geometry_materials_returns_material_list() {
+    // Audit F40 residual: Blender Geometry Materials node.
+    // Returns material list from geometry as List of material names.
+    let mut mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+    mesh.materials.push(crate::core::Material {
+        name: "Red".into(),
+        color: [1.0, 0.0, 0.0, 1.0],
+        metallic: 0.0,
+        roughness: 0.5,
+        emissive: [0.0; 3],
+        emissive_strength: 1.0,
+        transmission: 0.0,
+        ior: 1.5,
+        double_sided: false,
+        clearcoat: 0.0,
+        clearcoat_roughness: 0.0,
+        sheen: 0.0,
+        sheen_roughness: 0.0,
+        sheen_color: [0.0; 3],
+        iridescence: 0.0,
+        anisotropy: 0.0,
+        mtoon: None,
+    });
+    mesh.materials.push(crate::core::Material {
+        name: "Blue".into(),
+        color: [0.0, 0.0, 1.0, 1.0],
+        metallic: 0.5,
+        roughness: 0.2,
+        emissive: [0.0; 3],
+        emissive_strength: 1.0,
+        transmission: 0.0,
+        ior: 1.5,
+        double_sided: false,
+        clearcoat: 0.0,
+        clearcoat_roughness: 0.0,
+        sheen: 0.0,
+        sheen_roughness: 0.0,
+        sheen_color: [0.0; 3],
+        iridescence: 0.0,
+        anisotropy: 0.0,
+        mtoon: None,
+    });
+    let external: BTreeMap<String, PolyMesh> = [("ext".to_string(), mesh)].into_iter().collect();
+    let g = graph(
+        vec![
+            ("src", GeoNodeKind::ExternalMesh { input_key: "ext".into() }),
+            (
+                "mats",
+                GeoNodeKind::GeometryMaterials {
+                    geometry: "src".into(),
+                },
+            ),
+        ],
+        "mats",
+    );
+    match g.eval_node("mats", &external, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
+        GeoValue::List(items) => {
+            assert_eq!(items.len(), 2, "two materials");
+            match (&items[0], &items[1]) {
+                (GeoValue::Str(n0), GeoValue::Str(n1)) => {
+                    assert_eq!(n0, "Red");
+                    assert_eq!(n1, "Blue");
+                }
+                _ => panic!("expected Str material names"),
+            }
+        }
+        other => panic!("expected List, got {:?}", std::mem::discriminant(&other)),
+    }
 }
 
 #[test]

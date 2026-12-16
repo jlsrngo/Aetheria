@@ -271,6 +271,10 @@ fn blender_golden_inset_matches() {
             individual: false,
             even_offset: true,
             relative_offset: false,
+            outset: false,
+            boundary: true,
+            edge_rail: false,
+            interpolate: true,
         },
         1,
     )
@@ -455,7 +459,7 @@ fn blender_golden_k7_boolean_exact_matches() {
         (geometry::core::boolean::BoolOp::Difference, "boolean_diff"),
         (geometry::core::boolean::BoolOp::Intersect, "boolean_intersect"),
     ] {
-        let out = geometry::core::boolean::imesh_boolean_op(&a, &b, op, 1)
+        let out = geometry::core::boolean::imesh_boolean_op(&a, &b, op, 1, false, false)
             .unwrap_or_else(|e| panic!("{section}: {e}"));
         let inv = geometry::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "{section} watertight: {inv:?}");

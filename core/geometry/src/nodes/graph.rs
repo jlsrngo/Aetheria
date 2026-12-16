@@ -11,6 +11,18 @@ use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Fill mode for MeshPrimitiveCircle (Blender Mesh Circle
+/// fill_type; audit F34). None (Blender default) emits the ring
+/// only; TriangleFan is the legacy engine behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshCircleFillType {
+    #[default]
+    None,
+    TriangleFan,
+    Ngon,
+}
+
 /// Procedural Geometry Nodes operator node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -20,8 +32,6 @@ pub enum GeoNodeKind {
         size_y: f64,
         verts_x: usize,
         verts_y: usize,
-        #[serde(default = "default_grid_thick")]
-        thickness: f64,
     },
     Cube {
         sx: f64,
@@ -314,12 +324,16 @@ pub enum GeoNodeKind {
         radius_top: f64,
         depth: f64,
         vertices: usize,
+        #[serde(default = "default_fill_ngon")]
+        fill_type: MeshCircleFillType,
     },
     /// Cylinder primitive via tube sweep (Blender Mesh Primitive Cylinder).
     MeshPrimitiveCylinder {
         radius: f64,
         depth: f64,
         vertices: usize,
+        #[serde(default = "default_fill_ngon")]
+        fill_type: MeshCircleFillType,
     },
     /// Renames a named attribute (Blender Rename Attribute).
     RenameAttribute {
@@ -686,11 +700,18 @@ pub enum GeoNodeKind {
         subdivisions: usize,
     },
     /// Disc primitive: center fan mesh (Blender Mesh Primitive Circle).
-    MeshPrimitiveCircle { radius: f64, vertices: usize },
+    MeshPrimitiveCircle {
+        radius: f64,
+        vertices: usize,
+        #[serde(default)]
+        fill_type: MeshCircleFillType,
+    },
     /// Single-edge line primitive (Blender Mesh Primitive Line).
     MeshPrimitiveLine {
         start: [f64; 3],
         end: [f64; 3],
+        #[serde(default = "default_line_count")]
+        count: usize,
     },
     /// Regular grid of points inside a mesh volume (Blender Distribute Points in Grid).
     DistributePointsInGrid {
@@ -1236,6 +1257,33 @@ pub enum GeoNodeKind {
         #[serde(default)]
         distance: f64,
     },
+    /// Merges points within a distance (Blender Merge Points; audit F40).
+    MergePoints {
+        input: String,
+        #[serde(default = "default_merge_points_distance")]
+        distance: f64,
+    },
+    /// Sets geometry to point cloud type (Blender Set Point Cloud Type;
+    /// audit F40). Optional selection field keeps matching points.
+    SetPointCloudType {
+        input: String,
+        #[serde(default)]
+        selection: Option<Box<FieldExpr>>,
+    },
+    /// Curves along face-group boundaries (Blender Face Group Boundaries;
+    /// audit F40). Boundary edges emit as curve point pairs.
+    FaceGroupBoundaries {
+        mesh: String,
+    },
+    /// Sets geometry name attribute (Blender Set Geometry Name; audit F40).
+    SetGeometryName {
+        geometry: String,
+        name: String,
+    },
+    /// Returns material list from geometry (Blender Geometry Materials; audit F40).
+    GeometryMaterials {
+        geometry: String,
+    },
     ScaleElements {
         mesh: String,
         #[serde(default = "default_one_f64")]
@@ -1570,6 +1618,15 @@ fn default_poisson_iters() -> usize {
 fn default_one_usize() -> usize {
     1
 }
+fn default_line_count() -> usize {
+    2
+}
+fn default_merge_points_distance() -> f64 {
+    0.01
+}
+fn default_fill_ngon() -> MeshCircleFillType {
+    MeshCircleFillType::Ngon
+}
 fn default_subdivide_mesh_level() -> u8 {
     1
 }
@@ -1628,9 +1685,6 @@ fn default_spline_resolution() -> Box<FieldExpr> {
     Box::new(FieldExpr::Const { value: 12.0 })
 }
 
-fn default_grid_thick() -> f64 {
-    0.04
-}
 fn default_unit_scale() -> [f64; 3] {
     [1.0, 1.0, 1.0]
 }
@@ -1861,6 +1915,7 @@ pub(crate) fn icosphere_mesh(radius: f64, subdivisions: usize) -> PolyMesh {
             colors: Vec::new(),
             corner_normals: Vec::new(),
             surface: None,
+            face_set: 0,
         });
     }
     mesh
@@ -2487,6 +2542,11 @@ impl GeometryNodeGraph {
             GeoNodeKind::Delaunay2D { .. } => spatial::eval_delaunay_2d(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Triangulate { .. } => spatial::eval_triangulate(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MergeByDistance { .. } => spatial::eval_merge_by_distance(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::MergePoints { .. } => spatial::eval_merge_points(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetPointCloudType { .. } => spatial::eval_set_point_cloud_type(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::FaceGroupBoundaries { .. } => spatial::eval_face_group_boundaries(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetGeometryName { .. } => spatial::eval_set_geometry_name(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GeometryMaterials { .. } => spatial::eval_geometry_materials(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ScaleElements { .. } => spatial::eval_scale_elements(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::FlipFaces { .. } => spatial::eval_flip_faces(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SeparateGeometry { .. } => spatial::eval_separate_geometry(self, node_id, kind, external, visiting, cache),

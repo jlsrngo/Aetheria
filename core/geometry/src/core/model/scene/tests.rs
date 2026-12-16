@@ -55,6 +55,24 @@
     }
 
     #[test]
+    fn strict_scene_rejects_degenerate_face_result() {
+        // Audit E20/Batch38: strict validation must reject degenerate
+        // faces (is_valid_solid parity), not accept them transactionally.
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        s.add_box("a", 2.0, 2.0, 2.0, Vec3::ZERO).unwrap();
+        let mut m = primitives::make_box(2.0, 2.0, 2.0, 1);
+        let anchor = m.verts[m.faces[0].verts[0]];
+        let v1 = m.faces[0].verts[1];
+        let v2 = m.faces[0].verts[2];
+        m.verts[v1] = anchor;
+        m.verts[v2] = anchor;
+        let err = s.set_part("a", m).unwrap_err();
+        assert!(format!("{err:?}").contains("degenerate"), "got: {err:?}");
+        assert_eq!(s.get_part("a").unwrap().faces.len(), 6, "rejected result leaves previous part untouched");
+    }
+
+    #[test]
     fn linear_operator_invariance_and_scene_lint_hardening() {
         // 1. Negative-determinant Trs::transform_mesh preserves outward winding & positive signed volume
         let base = primitives::make_box(2.0, 3.0, 4.0, 1);

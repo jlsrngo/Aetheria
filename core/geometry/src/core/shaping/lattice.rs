@@ -1,6 +1,9 @@
 //! Lattice object (`geometry::core::lattice`, roadmap M26) — a control-point lattice
-//! volume whose trilinear interpolation deforms points/meshes (Blender lattice object
-//! equivalent; the `Lattice` *modifier* on meshes delegates evaluation to this module).
+//! volume whose trilinear / cubic B-spline interpolation deforms points/meshes
+//! (Blender lattice object equivalent). NOTE: the `Lattice` *modifier* in the
+//! modifier stack does NOT delegate here yet — it uses the older 8-corner
+//! trilinear bbox deform (`deform_lattice`); wiring this module into the stack
+//! is the open C23 gap.
 //!
 //! Control points sit on a regular grid over `[min, max]`; deforming a point means
 //! evaluating the trilinear interpolation of the (possibly displaced) control points at

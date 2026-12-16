@@ -548,6 +548,25 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         .iter()
         .all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len());
 
+    // Audit F16 residual: the header declares uchar list counts.
+    // Faces past 255 verts were silently truncated to 255 indices,
+    // and texcoord counts (2 floats per vert) saturated at 255
+    // while write_ply_bytes emitted up to 510 floats. Error instead.
+    for f in &mesh.faces {
+        if f.verts.len() > 255 {
+            return Err(format!(
+                "[CHECK] ply export: face with {} verts exceeds uchar vertex_indices count max 255 (binary PLY); triangulate or split the face first",
+                f.verts.len()
+            ));
+        }
+        if has_uv && f.verts.len() > 127 {
+            return Err(format!(
+                "[CHECK] ply export: face with {} verts exceeds uchar texcoord count max 255 (2 floats per vert, max 127 verts)",
+                f.verts.len()
+            ));
+        }
+    }
+
     let mut v_nrm = vec![Vec3::ZERO; mesh.verts.len()];
     let mut v_col = vec![[255u8; 4]; mesh.verts.len()];
     for (fi, f) in mesh.faces.iter().enumerate() {
@@ -649,5 +668,35 @@ mod tests {
         let m2 = read_ply_bytes_with_limits(ascii, 1024 * 1024, 1000).unwrap();
         assert_eq!(m2.faces.len(), 1);
         assert_eq!(m2.faces[0].uvs, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    }
+
+    #[test]
+    fn ply_export_rejects_faces_beyond_uchar_list_counts() {
+        // Audit F16 residual: binary PLY declares uchar list counts;
+        // faces over 255 verts were silently truncated, and texcoord
+        // counts (2 per vert) saturated at 255 while writing more
+        // floats. Both must error explicitly.
+        fn ngon(n: usize, with_uv: bool) -> PolyMesh {
+            let mut mesh = PolyMesh::new();
+            for i in 0..n {
+                let a = 2.0 * std::f64::consts::PI * i as f64 / n as f64;
+                mesh.add_vert(Vec3::new(a.cos(), a.sin(), 0.0));
+            }
+            let verts: smallvec::SmallVec<[usize; 4]> = (0..n).collect();
+            let mut face = Face::new(verts, 1, 1);
+            if with_uv {
+                face.uvs = vec![[0.0, 0.0]; n];
+            }
+            mesh.faces.push(face);
+            mesh
+        }
+        let err = write_ply_bytes(&ngon(300, false)).unwrap_err();
+        assert!(err.contains("255"), "got: {err}");
+        let err2 = write_ply_bytes(&ngon(200, true)).unwrap_err();
+        assert!(err2.contains("texcoord"), "got: {err2}");
+        // In-range exports still work; 255 verts without UV is the
+        // largest legal face, 127 with texcoords (2 floats per vert).
+        assert!(write_ply_bytes(&ngon(255, false)).is_ok());
+        assert!(write_ply_bytes(&ngon(127, true)).is_ok());
     }
 }

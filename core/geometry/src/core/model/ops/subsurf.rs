@@ -11,7 +11,7 @@ pub fn subsurf_catmull_clark(mesh: &PolyMesh, levels: usize, op_id: u32) -> Poly
 /// Simple / linear midpoint subdivision (`levels` iterations): splits faces/edges while
 /// keeping original vertices unsmoothed (matches Blender `Subdivide Mesh` / Simple subsurf).
 pub fn subdivide_mesh_linear(mesh: &PolyMesh, levels: usize, op_id: u32) -> PolyMesh {
-    let mut curr = mesh.clone();
+    let mut curr = sanitize_subsurf_input(mesh);
     let mut sharpness = BTreeMap::new();
     for _ in 0..levels.min(6) {
         if curr.faces.len().saturating_mul(4) > 2_000_000 {
@@ -35,6 +35,44 @@ pub fn subsurf_catmull_clark_creased(
     subsurf_catmull_clark_ex(mesh, levels, crease_deg, false, op_id)
 }
 
+/// Drop faces that would panic the step kernel (out-of-range vertex
+/// indices or fewer than 3 corners), keeping named-layer rows aligned
+/// when present (audit C11). Valid meshes are returned unchanged.
+fn sanitize_subsurf_input(mesh: &PolyMesh) -> PolyMesh {
+    let keep: Vec<bool> = mesh
+        .faces
+        .iter()
+        .map(|f| f.verts.len() >= 3 && f.verts.iter().all(|&vi| vi < mesh.verts.len()))
+        .collect();
+    if keep.iter().all(|&k| k) {
+        return mesh.clone();
+    }
+    let mut clean = mesh.clone();
+    let mut faces = Vec::with_capacity(mesh.faces.len());
+    let mut layer_rows: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> =
+        std::collections::BTreeMap::new();
+    for (name, layer) in &mesh.uv_layers {
+        if layer.len() == mesh.faces.len() {
+            layer_rows.insert(name.clone(), Vec::new());
+        }
+    }
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if keep[fi] {
+            faces.push(face.clone());
+            for (name, layer) in &mesh.uv_layers {
+                if let Some(out_layer) = layer_rows.get_mut(name) {
+                    out_layer.push(layer[fi].clone());
+                }
+            }
+        }
+    }
+    clean.faces = faces;
+    for (name, rows) in layer_rows {
+        clean.uv_layers.insert(name, rows);
+    }
+    clean
+}
+
 /// Catmull-Clark subdivision with explicit control over OpenSubdiv limit-surface evaluation
 /// (`use_limit_surface = true` matches Blender UI default; `false` returns the discrete control cage).
 /// Supports up to 6 subdivision levels and continuous per-edge `PolyMesh::edge_creases` weights.
@@ -46,7 +84,7 @@ pub fn subsurf_catmull_clark_ex(
     op_id: u32,
 ) -> PolyMesh {
     let cos_thresh = crease_deg.map(|d| d.to_radians().cos());
-    let mut curr = mesh.clone();
+    let mut curr = sanitize_subsurf_input(mesh);
     let mut sharpness: BTreeMap<(usize, usize), f64> = mesh
         .edge_creases
         .iter()
@@ -235,6 +273,63 @@ fn catmull_clark_step(
     let edge_pt_base = out.verts.len();
     out.verts.extend_from_slice(&edge_pts);
 
+    // Audit C7 residual: per-vertex layers ride through subdivision —
+    // original vertices keep their rows; face points average their face
+    // corners; edge points average their endpoints.
+    if mesh.vertex_normals.len() == n_verts {
+        let mut normals: Vec<Vec3> = Vec::with_capacity(out.verts.len());
+        normals.extend_from_slice(&mesh.vertex_normals);
+        for f in &mesh.faces {
+            let mut s = Vec3::ZERO;
+            for &vi in &f.verts {
+                s += mesh.vertex_normals[vi];
+            }
+            normals.push(if s.len_sq() > 1e-24 {
+                s.normalized()
+            } else {
+                Vec3::ZERO
+            });
+        }
+        for &key in &edge_keys {
+            let u = (key >> 32) as usize;
+            let v = (key & 0xFFFF_FFFF) as usize;
+            let n = mesh.vertex_normals[u] + mesh.vertex_normals[v];
+            normals.push(if n.len_sq() > 1e-24 {
+                n.normalized()
+            } else {
+                Vec3::ZERO
+            });
+        }
+        out.vertex_normals = normals;
+    }
+    if mesh.skin_vertices.len() == n_verts {
+        let mut skins: Vec<crate::core::mesh::SkinVertex> = mesh.skin_vertices.clone();
+        for f in &mesh.faces {
+            let mut r = [0.0f32; 2];
+            for &vi in &f.verts {
+                r[0] += mesh.skin_vertices[vi].radius[0];
+                r[1] += mesh.skin_vertices[vi].radius[1];
+            }
+            let inv = 1.0 / f.verts.len().max(1) as f32;
+            skins.push(crate::core::mesh::SkinVertex {
+                radius: [r[0] * inv, r[1] * inv],
+                root: false,
+            });
+        }
+        for &key in &edge_keys {
+            let u = (key >> 32) as usize;
+            let v = (key & 0xFFFF_FFFF) as usize;
+            skins.push(crate::core::mesh::SkinVertex {
+                radius: [
+                    0.5 * (mesh.skin_vertices[u].radius[0] + mesh.skin_vertices[v].radius[0]),
+                    0.5 * (mesh.skin_vertices[u].radius[1] + mesh.skin_vertices[v].radius[1]),
+                ],
+                root: false,
+            });
+        }
+        out.skin_vertices = skins;
+    }
+
     // Propagate decremented edge sharpness into child edges for subsequent levels.
     let mut next_sharpness: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     for (ei, (&key, &s)) in edge_keys.iter().zip(&edge_sharpness).enumerate() {
@@ -277,6 +372,43 @@ fn catmull_clark_step(
             }
         })
         .collect();
+    let face_col_avg: Vec<[f32; 4]> = mesh
+        .faces
+        .iter()
+        .map(|f| {
+            if f.colors.len() == f.verts.len() && !f.colors.is_empty() {
+                let mut s = [0.0f32; 4];
+                for c in &f.colors {
+                    for k in 0..4 {
+                        s[k] += c[k];
+                    }
+                }
+                let inv = 1.0 / f.colors.len() as f32;
+                [s[0] * inv, s[1] * inv, s[2] * inv, s[3] * inv]
+            } else {
+                [0.0, 0.0, 0.0, 0.0]
+            }
+        })
+        .collect();
+    let face_cn_avg: Vec<Vec3> = mesh
+        .faces
+        .iter()
+        .map(|f| {
+            if f.corner_normals.len() == f.verts.len() && !f.corner_normals.is_empty() {
+                let mut s = Vec3::ZERO;
+                for n in &f.corner_normals {
+                    s += *n;
+                }
+                if s.len_sq() > 1e-24 {
+                    s.normalized()
+                } else {
+                    Vec3::ZERO
+                }
+            } else {
+                Vec3::ZERO
+            }
+        })
+        .collect();
     let mut out_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
         .uv_layers
         .iter()
@@ -296,6 +428,35 @@ fn catmull_clark_step(
         let uv_prev = src[(ci + k - 1) % k];
         let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
         vec![uv_curr, mid(uv_curr, uv_next), avg, mid(uv_prev, uv_curr)]
+    };
+
+    let quad_cols = |src: &[[f32; 4]], ci: usize, avg: [f32; 4]| -> Vec<[f32; 4]> {
+        let k = src.len();
+        let c_curr = src[ci];
+        let c_next = src[(ci + 1) % k];
+        let c_prev = src[(ci + k - 1) % k];
+        let mid = |a: [f32; 4], b: [f32; 4]| [
+            (a[0] + b[0]) * 0.5,
+            (a[1] + b[1]) * 0.5,
+            (a[2] + b[2]) * 0.5,
+            (a[3] + b[3]) * 0.5,
+        ];
+        vec![c_curr, mid(c_curr, c_next), avg, mid(c_prev, c_curr)]
+    };
+    let quad_cns = |src: &[Vec3], ci: usize, avg: Vec3| -> Vec<Vec3> {
+        let k = src.len();
+        let n_curr = src[ci];
+        let n_next = src[(ci + 1) % k];
+        let n_prev = src[(ci + k - 1) % k];
+        let mid = |a: Vec3, b: Vec3| {
+            let n = a + b;
+            if n.len_sq() > 1e-24 {
+                n.normalized()
+            } else {
+                a
+            }
+        };
+        vec![n_curr, mid(n_curr, n_next), avg, mid(n_prev, n_curr)]
     };
 
     // 6. Emit one quad per face corner using O(log E) binary search in sorted `edge_keys`
@@ -328,6 +489,13 @@ fn catmull_clark_step(
             nf.mat_id = f.mat_id;
             if f.uvs.len() == k && k > 0 {
                 nf.uvs = quad_uvs(&f.uvs, ci, face_uv_avg[fi]);
+            }
+            nf.surface = f.surface;
+            if f.colors.len() == k && k > 0 {
+                nf.colors = quad_cols(&f.colors, ci, face_col_avg[fi]);
+            }
+            if f.corner_normals.len() == k && k > 0 {
+                nf.corner_normals = quad_cns(&f.corner_normals, ci, face_cn_avg[fi]);
             }
             for (name, layer) in &mesh.uv_layers {
                 if layer.len() == n_faces && layer[fi].len() == k && k > 0 {

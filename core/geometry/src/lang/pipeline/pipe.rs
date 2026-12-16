@@ -379,6 +379,17 @@ impl<'a> Parser<'a> {
                         ))
                     }
                 };
+                let material = kw
+                    .get("material")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .map(|n| n.round() as i32)
+                    .unwrap_or(-1);
+                let mark_sharp = kw
+                    .get("mark_sharp")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
                 let opts = crate::core::ops::BevelOptions {
                     width: w,
                     segments: segs,
@@ -389,6 +400,8 @@ impl<'a> Parser<'a> {
                     amount_type,
                     harden_normals,
                     loop_slide,
+                    material,
+                    mark_sharp,
                 };
                 let (out, warn) = crate::core::ops::bevel_edges_ex(&mesh, &sel, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
@@ -482,7 +495,11 @@ impl<'a> Parser<'a> {
                         individual,
                         even_offset,
                         relative_offset,
-                    };
+                                            outset: false,
+                        boundary: true,
+                        edge_rail: false,
+                        interpolate: true,
+};
                     crate::core::ops::inset_faces_with_options(&mesh, &sel, opts, op_id)
                 } else {
                     crate::core::ops::inset_faces(&mesh, &sel, amt, depth, op_id)
@@ -994,7 +1011,7 @@ impl<'a> Parser<'a> {
                     .get("mode")
                     .or_else(|| pos.first())
                     .ok_or(format!(
-                        "{ctx}: missing deform mode (bend|twist|taper|curve|lattice)"
+                        "{ctx}: missing deform mode (bend|twist|taper|stretch|curve|lattice)"
                     ))?
                     .as_str(&ctx)?;
                 // The parameter each positional argument fills, as the arms below read them: the 3rd is
@@ -1004,7 +1021,7 @@ impl<'a> Parser<'a> {
                     "curve" => Some(&["mode", "path", "axis"]),
                     "lattice" => Some(&["mode", "corners"]),
                     "bend" | "twist" => Some(&["mode", "axis", "angle"]),
-                    "taper" => Some(&["mode", "axis", "factor"]),
+                    "taper" | "stretch" => Some(&["mode", "axis", "factor"]),
                     _ => None,
                 };
                 if let Some(slots) = slots {
@@ -1577,6 +1594,12 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_str(&ctx).and_then(|s| parse_elastic_deform(s, &ctx)))
                     .transpose()?
                     .unwrap_or_default();
+                let crease_pinch_factor = kw
+                    .get("pinch")
+                    .or_else(|| kw.get("crease_pinch_factor"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
                 let params = crate::core::deform::SculptParams {
                     falloff,
                     mask: None,
@@ -1585,6 +1608,7 @@ impl<'a> Parser<'a> {
                     cavity_invert,
                     boundary_deform,
                     elastic_deform,
+                    crease_pinch_factor,
                     ..Default::default()
                 };
                 crate::core::deform::deform_sculpt_ex(

@@ -15,21 +15,37 @@ pub(crate) struct PreparedCsgA<'a> {
 }
 
 impl<'a> PreparedCsgA<'a> {
-    pub(crate) fn new(a: &'a PolyMesh, b: &PolyMesh) -> Self {
-        // Merge material palettes from A and B (invariant across vertex perturbations of B)
+    pub(crate) fn new(a: &'a PolyMesh, b: &PolyMesh, index_materials: bool) -> Self {
+        // Merge material palettes from A and B (invariant across vertex perturbations of B).
+        // Transfer mode dedup-appends B materials by equality; Index mode
+        // (audit B9 residual) keeps A's palette and remaps B slots by
+        // material match, else slot index, else 0
+        // (BKE_object_material_remap_calc semantics).
         let mut merged_mats = a.materials.clone();
         let mut b_mat_remap: Vec<u16> = Vec::new();
         if !b.materials.is_empty() {
             if merged_mats.is_empty() && !a.faces.is_empty() {
                 merged_mats.push(crate::mesh::Material::default());
             }
-            for bm in &b.materials {
-                if let Some(pos) = merged_mats.iter().position(|m| m == bm) {
-                    b_mat_remap.push(pos as u16);
-                } else {
-                    let idx = merged_mats.len() as u16;
-                    merged_mats.push(bm.clone());
-                    b_mat_remap.push(idx);
+            if index_materials {
+                for (i, bm) in b.materials.iter().enumerate() {
+                    let mapped = a
+                        .materials
+                        .iter()
+                        .position(|m| m == bm)
+                        .map(|p| p as u16)
+                        .unwrap_or(if i < a.materials.len() { i as u16 } else { 0 });
+                    b_mat_remap.push(mapped);
+                }
+            } else {
+                for bm in &b.materials {
+                    if let Some(pos) = merged_mats.iter().position(|m| m == bm) {
+                        b_mat_remap.push(pos as u16);
+                    } else {
+                        let idx = merged_mats.len() as u16;
+                        merged_mats.push(bm.clone());
+                        b_mat_remap.push(idx);
+                    }
                 }
             }
         }
@@ -94,8 +110,11 @@ impl<'a> PreparedCsgA<'a> {
             std::thread::scope(|s| {
                 let h_b = s.spawn(|| process_csg_side(&tris_b, tris_a, bvh_a, op, false));
                 let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true);
-                // A panic on the worker side must not turn into a silently missing half of the result.
-                let out_b = h_b.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+                // Audit B14: a worker panic degrades to an empty side
+                // contribution; the assembled mesh then has boundary
+                // edges and the candidate is rejected downstream
+                // instead of unwinding through the caller.
+                let out_b = h_b.join().unwrap_or_default();
                 out_a.extend(out_b);
                 out_a
             })

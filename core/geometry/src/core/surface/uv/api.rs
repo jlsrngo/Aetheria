@@ -21,7 +21,9 @@ use super::cuts::{
 use super::lscm::solve_chart_lscm_ex;
 use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
-use super::types::{validate_unwrap_mesh, Chart, UnwrapOptions, UvMeshPrep, UvStats};
+use super::types::{
+    count_non_manifold_edges, validate_unwrap_mesh, Chart, UnwrapOptions, UvMeshPrep, UvStats,
+};
 
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
 /// multi-strategy MaxRects atlas packing guided by Sculta's 2-stage `int4` decision models.
@@ -146,7 +148,10 @@ fn unwrap_lscm_inner(
         opts.as_ref().map(|o| &o.seams).unwrap_or(&no_seams);
     let pins_ref: &std::collections::BTreeSet<usize> =
         opts.as_ref().map(|o| &o.pinned_verts).unwrap_or(&no_pins);
-    let fill_holes = opts.as_ref().is_some_and(|o| o.fill_holes);
+    // Audit E9 residual: plain unwrap_lscm (opts None) previously
+    // defaulted fill_holes to false; Blender's Fill Holes defaults
+    // true (node_geo_uv_unwrap), matching UnwrapOptions::default.
+    let fill_holes = opts.as_ref().map_or(true, |o| o.fill_holes);
     let seed_dot_min = if angle_deg >= 179.0 {
         -1.0
     } else {
@@ -639,6 +644,15 @@ fn unwrap_lscm_inner(
         }
     }
 
+    // Audit E10: reject NaN UVs from solver failures (Blender zeros them + returns false).
+    for f in &mesh.faces {
+        for uv in &f.uvs {
+            if !uv[0].is_finite() || !uv[1].is_finite() {
+                return Err("[CHECK] unwrap produced non-finite UV coordinates (degenerate/singular chart)".into());
+            }
+        }
+    }
+
     let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
         let mean_rho = density_sum / density_w_sum;
         let var_rho = (density_sq_sum / density_w_sum - mean_rho * mean_rho).max(0.0);
@@ -658,5 +672,6 @@ fn unwrap_lscm_inner(
         max_stretch,
         inverted_tris,
         texel_cv,
+        non_manifold_edges: count_non_manifold_edges(mesh),
     })
 }

@@ -58,6 +58,29 @@ impl Scene {
                 ),
             });
         }
+        // Audit E20/Batch38: strict mode must reject the same defects
+        // is_valid_solid now gates on (Batch 35), otherwise ops producing
+        // sliver faces pass transactionally and poison downstream checks.
+        if inv.degenerate_faces > 0
+            || inv.duplicate_faces > 0
+            || inv.loose_verts > 0
+            || inv.duplicate_verts_in_face > 0
+            || inv.mat_id_out_of_bounds > 0
+            || inv.non_finite_attrs > 0
+        {
+            return Err(SceneError::InvariantViolation {
+                part: name.to_string(),
+                reason: format!(
+                    "degenerate/invalid {kind_label} (degen={}, dup_faces={}, loose={}, dup_verts={}, mat_oob={}, nonfinite_attrs={})",
+                    inv.degenerate_faces,
+                    inv.duplicate_faces,
+                    inv.loose_verts,
+                    inv.duplicate_verts_in_face,
+                    inv.mat_id_out_of_bounds,
+                    inv.non_finite_attrs
+                ),
+            });
+        }
         let overlap = if inv.components > 1 {
             crate::boolean::check_overlapping_components(mesh)
         } else {

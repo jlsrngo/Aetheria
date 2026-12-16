@@ -22,6 +22,98 @@ pub fn decimate_mesh(
         return Err(format!("decimate: ratio must be finite and > 0 (got {target_ratio})"));
     }
     let ratio = target_ratio.clamp(0.0, 1.0);
+    // Per-vertex corner attributes (audit A15 residual): averaged
+    // over incident aligned corners, then interpolated at each
+    // collapse by the new point's parameter along the collapsed edge.
+    // (Per-loop seam fidelity through collapse is not preserved;
+    // that is strictly better than the previous total UV loss.)
+    let nv0 = mesh.verts.len();
+    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    let mut vert_uv: Vec<[f32; 2]> = vec![[0.0, 0.0]; nv0];
+    let mut vert_uv_cnt: Vec<u32> = vec![0; nv0];
+    let mut vert_col: Vec<[f32; 4]> = vec![[0.0, 0.0, 0.0, 0.0]; nv0];
+    let mut vert_col_cnt: Vec<u32> = vec![0; nv0];
+    let mut vert_layer_uvs: Vec<Vec<[f32; 2]>> =
+        vec![vec![[0.0, 0.0]; nv0]; layer_names.len()];
+    let mut vert_layer_cnt: Vec<Vec<u32>> = vec![vec![0; nv0]; layer_names.len()];
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let face_uv_ok = !f.uvs.is_empty() && f.uvs.len() == f.verts.len();
+        let face_col_ok = !f.colors.is_empty() && f.colors.len() == f.verts.len();
+        let layer_rows: Vec<Option<&Vec<[f32; 2]>>> = layer_names
+            .iter()
+            .map(|name| {
+                mesh.uv_layers
+                    .get(name)
+                    .and_then(|layer| layer.get(fi))
+                    .filter(|row| row.len() == f.verts.len())
+            })
+            .collect();
+        for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+            for &ci in &[ca, cb, cc] {
+                let vi = f.verts[ci];
+                if face_uv_ok {
+                    vert_uv[vi][0] += f.uvs[ci][0];
+                    vert_uv[vi][1] += f.uvs[ci][1];
+                    vert_uv_cnt[vi] += 1;
+                }
+                if face_col_ok {
+                    for k in 0..4 {
+                        vert_col[vi][k] += f.colors[ci][k];
+                    }
+                    vert_col_cnt[vi] += 1;
+                }
+                for (li, row) in layer_rows.iter().enumerate() {
+                    if let Some(row) = row {
+                        vert_layer_uvs[li][vi][0] += row[ci][0];
+                        vert_layer_uvs[li][vi][1] += row[ci][1];
+                        vert_layer_cnt[li][vi] += 1;
+                    }
+                }
+            }
+        }
+    }
+    let has_vert_uv = vert_uv_cnt.iter().any(|&c| c > 0);
+    if has_vert_uv {
+        for vi in 0..nv0 {
+            let c = vert_uv_cnt[vi].max(1) as f32;
+            vert_uv[vi][0] /= c;
+            vert_uv[vi][1] /= c;
+        }
+    }
+    let has_vert_col = vert_col_cnt.iter().any(|&c| c > 0);
+    if has_vert_col {
+        for vi in 0..nv0 {
+            let c = vert_col_cnt[vi].max(1) as f32;
+            for k in 0..4 {
+                vert_col[vi][k] /= c;
+            }
+        }
+    }
+    let has_layer: Vec<bool> = vert_layer_cnt
+        .iter()
+        .map(|cnts| cnts.iter().any(|&c| c > 0))
+        .collect();
+    for (li, cnts) in vert_layer_cnt.iter().enumerate() {
+        if has_layer[li] {
+            for vi in 0..nv0 {
+                let c = cnts[vi].max(1) as f32;
+                vert_layer_uvs[li][vi][0] /= c;
+                vert_layer_uvs[li][vi][1] /= c;
+            }
+        }
+    }
+    let mut vert_normals_in: Vec<Vec3> = if mesh.vertex_normals.len() == nv0 {
+        mesh.vertex_normals.clone()
+    } else {
+        Vec::new()
+    };
+    let mut skin_in: Vec<crate::core::mesh::SkinVertex> =
+        if mesh.skin_vertices.len() == nv0 {
+            mesh.skin_vertices.clone()
+        } else {
+            Vec::new()
+        };
+
     // Triangulate into working mesh
     let mut verts: Vec<Vec3> = mesh.verts.clone();
     let mut tris: Vec<([usize; 3], u16, SmallVec<[String; 2]>)> = Vec::new();
@@ -36,6 +128,14 @@ pub fn decimate_mesh(
     let goal = target_faces
         .map(|tf| tf.max(4))
         .unwrap_or_else(|| ((orig_tris as f64) * ratio).round().max(4.0) as usize);
+    // Audit A15 residual: Blender errors when asked to decimate a
+    // mesh below 4 triangles; previously this returned Ok(clone).
+    let reduction_requested = target_faces.map_or(ratio < 1.0, |tf| tf < orig_tris);
+    if orig_tris < 4 && reduction_requested {
+        return Err(format!(
+            "[CHECK] decimate: mesh has only {orig_tris} triangles; decimation requires at least 4"
+        ));
+    }
     if orig_tris <= goal {
         return Ok(mesh.clone());
     }
@@ -79,6 +179,9 @@ pub fn decimate_mesh(
     let mut v_tris: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
     let mut alive_tri = vec![true; tris.len()];
     let mut alive_vert = vec![true; verts.len()];
+    // Survivor parent per original vert (v collapsed into u), for
+    // edge_creases remapping at output time (audit A15 residual).
+    let mut collapse_parent: Vec<usize> = (0..verts.len()).collect();
 
     for (ti, (t, _, _)) in tris.iter().enumerate() {
         let p0 = verts[t[0]];
@@ -190,6 +293,7 @@ pub fn decimate_mesh(
     }
 
     let mut live_count = orig_tris;
+    let mut collapses_done = 0usize;
     let mut nbrs_u: Vec<usize> = Vec::with_capacity(16);
     let mut nbrs_v: Vec<usize> = Vec::with_capacity(16);
 
@@ -213,8 +317,12 @@ pub fn decimate_mesh(
                 if w != u && !nbrs_u.contains(&w) { nbrs_u.push(w); }
             }
         }
-        if shared_tris != 2 {
-            // Skip boundary or non-2-manifold edges to guarantee closed manifold preservation
+        if shared_tris != 1 && shared_tris != 2 {
+            // Non-manifold edge (>2 shared tris) or disjoint verts:
+            // never collapse. Boundary edges (1 shared tri) collapse
+            // under the boundary link condition below (audit A15
+            // residual: they were previously skipped permanently,
+            // stalling open-sheet decimation near the interior floor).
             continue;
         }
         for &ti in &v_tris[v] {
@@ -238,24 +346,32 @@ pub fn decimate_mesh(
                 common += 1;
             }
         }
-        if common != 2 {
-            continue;
-        }
-        let (c0, c1) = (common_verts[0], common_verts[1]);
-        let u_has_c0c1 = v_tris[u].iter().any(|&ti| {
-            alive_tri[ti] && {
-                let t = tris[ti].0;
-                t.contains(&c0) && t.contains(&c1)
+        if shared_tris == 1 {
+            // Boundary link condition: exactly the single opposite
+            // vertex of the one shared triangle may be common.
+            if common != 1 {
+                continue;
             }
-        });
-        let v_has_c0c1 = v_tris[v].iter().any(|&ti| {
-            alive_tri[ti] && {
-                let t = tris[ti].0;
-                t.contains(&c0) && t.contains(&c1)
+        } else {
+            if common != 2 {
+                continue;
             }
-        });
-        if u_has_c0c1 && v_has_c0c1 {
-            continue;
+            let (c0, c1) = (common_verts[0], common_verts[1]);
+            let u_has_c0c1 = v_tris[u].iter().any(|&ti| {
+                alive_tri[ti] && {
+                    let t = tris[ti].0;
+                    t.contains(&c0) && t.contains(&c1)
+                }
+            });
+            let v_has_c0c1 = v_tris[v].iter().any(|&ti| {
+                alive_tri[ti] && {
+                    let t = tris[ti].0;
+                    t.contains(&c0) && t.contains(&c1)
+                }
+            });
+            if u_has_c0c1 && v_has_c0c1 {
+                continue;
+            }
         }
 
         // Normal-flip & degeneracy check on all surviving incident triangles
@@ -287,6 +403,53 @@ pub fn decimate_mesh(
             continue;
         }
 
+        // Interpolate per-vertex attributes by the collapse point's
+        // parameter along u->v (audit A15 residual), then collapse.
+        {
+            let (pu, pv) = (verts[u], verts[v]);
+            let edge_len2 = (pv - pu).len_sq();
+            let t = if edge_len2 > 1e-24 {
+                ((new_p - pu).dot(pv - pu) / edge_len2).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let t32 = t as f32;
+            if has_vert_uv {
+                let (a, b) = (vert_uv[u], vert_uv[v]);
+                vert_uv[u] = [a[0] + (b[0] - a[0]) * t32, a[1] + (b[1] - a[1]) * t32];
+            }
+            if has_vert_col {
+                let (a, b) = (vert_col[u], vert_col[v]);
+                vert_col[u] = [
+                    a[0] + (b[0] - a[0]) * t32,
+                    a[1] + (b[1] - a[1]) * t32,
+                    a[2] + (b[2] - a[2]) * t32,
+                    a[3] + (b[3] - a[3]) * t32,
+                ];
+            }
+            for (li, has) in has_layer.iter().enumerate() {
+                if *has {
+                    let (a, b) = (vert_layer_uvs[li][u], vert_layer_uvs[li][v]);
+                    vert_layer_uvs[li][u] =
+                        [a[0] + (b[0] - a[0]) * t32, a[1] + (b[1] - a[1]) * t32];
+                }
+            }
+            if !vert_normals_in.is_empty() {
+                let n = vert_normals_in[u] * (1.0 - t) + vert_normals_in[v] * t;
+                if n.len_sq() > 1e-24 {
+                    vert_normals_in[u] = n.normalized();
+                }
+            }
+            if !skin_in.is_empty() {
+                let (sa, sb) = (skin_in[u].radius, skin_in[v].radius);
+                skin_in[u] = crate::core::mesh::SkinVertex {
+                    radius: [sa[0] + (sb[0] - sa[0]) * t32, sa[1] + (sb[1] - sa[1]) * t32],
+                    root: skin_in[u].root || skin_in[v].root,
+                };
+            }
+            collapse_parent[v] = u;
+            collapses_done += 1;
+        }
         // Perform collapse: merge v into u at new_p
         verts[u] = new_p;
         quadrics[u] = quadrics[u].add(&quadrics[v]);
@@ -325,13 +488,33 @@ pub fn decimate_mesh(
         }
     }
 
-    // Compact live vertices and triangles into output PolyMesh
+    // Audit A15 residual: zero-progress decimation (every edge
+    // rejected by link/flip guards) used to return an unchanged mesh
+    // as Ok. Partial progress still returns the best-effort result.
+    if collapses_done == 0 && live_count > goal {
+        return Err(format!(
+            "[CHECK] decimate: no edge collapse possible without violating link/flip guards; {live_count} triangles remain (target {goal})"
+        ));
+    }
+
+    // Compact live vertices and triangles into output PolyMesh,
+    // carrying per-vertex attributes through the compaction remap
+    // (audit A15 residual: previously only materials/surfaces copied).
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
     out.surfaces = mesh.surfaces.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    out.active_uv_layer = mesh.active_uv_layer.clone();
     let mut remap: Vec<Option<usize>> = vec![None; verts.len()];
+    let mut out_orig: Vec<usize> = Vec::new();
+    let mut out_layers: BTreeMap<String, Vec<Vec<[f32; 2]>>> = BTreeMap::new();
+    for (li, has) in has_layer.iter().enumerate() {
+        if *has {
+            out_layers.insert(layer_names[li].clone(), Vec::new());
+        }
+    }
     for (ti, (t, mat_id, tags)) in tris.into_iter().enumerate() {
         if !alive_tri[ti] { continue; }
         let mut nv = SmallVec::<[usize; 4]>::new();
@@ -341,6 +524,7 @@ pub fn decimate_mesh(
                 None => {
                     let id = out.add_vert(verts[vi]);
                     remap[vi] = Some(id);
+                    out_orig.push(vi);
                     id
                 }
             };
@@ -349,8 +533,186 @@ pub fn decimate_mesh(
         let fi = out.add_face(nv, op_id, None);
         out.faces[fi].mat_id = mat_id;
         out.faces[fi].tags = tags;
+        if has_vert_uv {
+            out.faces[fi].uvs = out.faces[fi]
+                .verts
+                .iter()
+                .map(|&id| vert_uv[out_orig[id]])
+                .collect();
+        }
+        if has_vert_col {
+            out.faces[fi].colors = out.faces[fi]
+                .verts
+                .iter()
+                .map(|&id| vert_col[out_orig[id]])
+                .collect();
+        }
+        for (li, has) in has_layer.iter().enumerate() {
+            if *has {
+                let row: Vec<[f32; 2]> = out.faces[fi]
+                    .verts
+                    .iter()
+                    .map(|&id| vert_layer_uvs[li][out_orig[id]])
+                    .collect();
+                out_layers
+                    .get_mut(&layer_names[li])
+                    .expect("decimate output layer seeded above")
+                    .push(row);
+            }
+        }
+    }
+    out.uv_layers = out_layers;
+    if !vert_normals_in.is_empty() {
+        out.vertex_normals = out_orig.iter().map(|&oi| vert_normals_in[oi]).collect();
+    }
+    if !skin_in.is_empty() {
+        out.skin_vertices = out_orig.iter().map(|&oi| skin_in[oi].clone()).collect();
+    }
+    if !mesh.edge_creases.is_empty() {
+        fn crease_root(parent: &[usize], mut x: usize) -> usize {
+            loop {
+                let p = parent[x];
+                if p == x {
+                    break x;
+                }
+                x = p;
+            }
+        }
+        let mut creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for (&(a, b), &w) in &mesh.edge_creases {
+            if a >= collapse_parent.len() || b >= collapse_parent.len() {
+                continue;
+            }
+            let (ra, rb) = (crease_root(&collapse_parent, a), crease_root(&collapse_parent, b));
+            if ra == rb {
+                continue;
+            }
+            let (Some(oa), Some(ob)) = (remap[ra], remap[rb]) else {
+                continue;
+            };
+            let k = edge_key(oa, ob);
+            let e = creases.entry(k).or_insert(w);
+            if w > *e {
+                *e = w;
+            }
+        }
+        out.edge_creases = creases;
     }
     out.ensure_outward_winding();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid_with_attributes(n: usize) -> PolyMesh {
+        let mut m = PolyMesh::new();
+        for y in 0..n {
+            for x in 0..n {
+                m.add_vert(Vec3::new(x as f64, y as f64, 0.0));
+            }
+        }
+        for r in 0..n - 1 {
+            for c in 0..n - 1 {
+                let a = r * n + c;
+                m.add_face(smallvec::smallvec![a, a + 1, a + n + 1, a + n], 1, None);
+            }
+        }
+        let denom = (n - 1) as f64;
+        let vert_uv: Vec<[f32; 2]> = m
+            .verts
+            .iter()
+            .map(|p| [(p.x / denom) as f32, (p.y / denom) as f32])
+            .collect();
+        let vert_col: Vec<[f32; 4]> = m
+            .verts
+            .iter()
+            .map(|p| [(p.x / denom) as f32, (p.y / denom) as f32, 0.5, 1.0])
+            .collect();
+        for f in &mut m.faces {
+            f.uvs = f.verts.iter().map(|&vi| vert_uv[vi]).collect();
+            f.colors = f.verts.iter().map(|&vi| vert_col[vi]).collect();
+        }
+        m.uv_layers.insert(
+            "L2".to_string(),
+            m.faces
+                .iter()
+                .map(|f| {
+                    f.verts
+                        .iter()
+                        .map(|&vi| [vert_uv[vi][0] * 2.0, vert_uv[vi][1] * 2.0])
+                        .collect()
+                })
+                .collect(),
+        );
+        m.vertex_normals = vec![Vec3::Z; n * n];
+        m.skin_vertices = vec![
+            crate::core::mesh::SkinVertex {
+                radius: [0.3, 0.3],
+                root: false,
+            };
+            n * n
+        ];
+        m
+    }
+
+    #[test]
+    fn decimate_preserves_uv_colors_layers_and_vertex_data() {
+        // Audit A15 residual: decimate output dropped UVs/colors/
+        // named layers/vertex layers entirely (PolyMesh::new subset).
+        let mesh = grid_with_attributes(4);
+        let out = decimate_mesh(&mesh, 0.4, None, 7).unwrap();
+        assert!(out.faces.len() < 18, "decimated: {} faces", out.faces.len());
+        assert!(out.faces.iter().all(|f| f.verts.len() == 3));
+        assert!(
+            out.faces.iter().all(|f| f.uvs.len() == 3),
+            "corner UVs must survive decimation"
+        );
+        assert!(
+            out.faces.iter().all(|f| f.colors.len() == 3),
+            "corner colors must survive decimation"
+        );
+        assert!(out.faces.iter().all(|f| f.uvs.iter().all(|uv| (0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]))));
+        let layer = &out.uv_layers["L2"];
+        assert_eq!(layer.len(), out.faces.len(), "named layer stays aligned");
+        assert!(layer.iter().all(|row| row.len() == 3));
+        assert_eq!(out.vertex_normals.len(), out.verts.len());
+        assert_eq!(out.skin_vertices.len(), out.verts.len());
+    }
+
+    #[test]
+    fn decimate_open_grid_reduces_below_interior_only_floor() {
+        // Audit A15 residual: boundary edges were skipped permanently,
+        // so open sheets could barely decimate. Open grid at ratio
+        // 0.2 (goal 4 tris) should get well below the interior-only
+        // stall point.
+        let mesh = grid_with_attributes(4);
+        let out = decimate_mesh(&mesh, 0.2, None, 7).unwrap();
+        assert!(
+            out.faces.len() <= 8,
+            "open grid should decimate past interior-only stall, got {} faces",
+            out.faces.len()
+        );
+    }
+
+    #[test]
+    fn decimate_rejects_meshes_below_four_triangles_when_reducing() {
+        // Audit A15 residual: Blender errors below 4 faces; a single
+        // triangle asked to reduce used to return Ok(clone) silently.
+        let mut tri = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ] {
+            tri.add_vert(v);
+        }
+        tri.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+        let err = decimate_mesh(&tri, 0.5, None, 7).unwrap_err();
+        assert!(err.contains("at least 4"), "got: {err}");
+        // No reduction requested: identity clone stays Ok.
+        assert!(decimate_mesh(&tri, 1.0, None, 7).is_ok());
+    }
 }
 

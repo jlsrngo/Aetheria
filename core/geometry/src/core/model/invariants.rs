@@ -62,6 +62,23 @@ pub struct MeshInvariants {
     pub non_manifold_verts: usize,
     pub boundary_edges: usize,
     pub degenerate_faces: usize,
+    /// Faces whose sorted vertex set duplicates an earlier face
+    /// (audit E19; opposite-winding coincident pairs included).
+    #[serde(default)]
+    pub duplicate_faces: usize,
+    /// Vertices not referenced by any valid face (audit E20).
+    #[serde(default)]
+    pub loose_verts: usize,
+    /// Faces containing a repeated vertex index (audit E21).
+    #[serde(default)]
+    pub duplicate_verts_in_face: usize,
+    /// Faces whose mat_id falls outside the material palette (audit E21).
+    #[serde(default)]
+    pub mat_id_out_of_bounds: usize,
+    /// Faces with non-finite uv/color/corner-normal components plus
+    /// non-finite vertex_normal entries (audit E21).
+    #[serde(default)]
+    pub non_finite_attrs: usize,
     pub nan_verts: usize,
     pub components: usize,
     pub signed_volume: f64,
@@ -98,6 +115,11 @@ impl MeshInvariants {
         let mut half_edges: Vec<(u32, u32, u32, i8)> = Vec::with_capacity(faces * 4);
         let mut corner_count: Vec<u32> = vec![0; verts];
         let mut degenerate_faces = 0usize;
+        let mut duplicate_faces = 0usize;
+        let mut duplicate_verts_in_face = 0usize;
+        let mut mat_id_out_of_bounds = 0usize;
+        let mut non_finite_attrs = 0usize;
+        let mut dup_keys: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
         let mut topo_invalid_faces = 0usize;
         let mut consistent_winding = true;
         let mut tris = 0usize;
@@ -112,6 +134,30 @@ impl MeshInvariants {
                 topo_invalid_faces += 1;
                 consistent_winding = false;
                 continue;
+            }
+            // Audit E19/E21 checks (valid-index faces only).
+            if n >= 3 {
+                let mut sorted_verts: Vec<usize> = fv.to_vec();
+                sorted_verts.sort_unstable();
+                if sorted_verts.windows(2).any(|w| w[0] == w[1]) {
+                    duplicate_verts_in_face += 1;
+                }
+                let cnt = dup_keys.entry(sorted_verts).or_insert(0);
+                if *cnt >= 1 {
+                    duplicate_faces += 1;
+                }
+                *cnt += 1;
+            }
+            if (!mesh.materials.is_empty() && f.mat_id as usize >= mesh.materials.len())
+                || (mesh.materials.is_empty() && f.mat_id != 0)
+            {
+                mat_id_out_of_bounds += 1;
+            }
+            if f.uvs.iter().any(|uv| !uv[0].is_finite() || !uv[1].is_finite())
+                || f.colors.iter().any(|c| c.iter().any(|x| !x.is_finite()))
+                || f.corner_normals.iter().any(|n| !n.is_finite())
+            {
+                non_finite_attrs += 1;
             }
             if n >= 3 {
                 tris += n - 2;
@@ -321,7 +367,14 @@ impl MeshInvariants {
             }
         }
 
-        let euler = (verts as i64) - (edges as i64) + (faces as i64);
+        // Audit E20: loose verts do not count toward the characteristic.
+        let loose_verts = corner_count.iter().filter(|&&c| c == 0).count();
+        non_finite_attrs += mesh
+            .vertex_normals
+            .iter()
+            .filter(|n| !n.is_finite())
+            .count();
+        let euler = ((verts - loose_verts) as i64) - (edges as i64) + (faces as i64);
         let signed_volume = vol6 / 6.0;
         let watertight = faces > 0
             && topo_invalid_faces == 0
@@ -354,6 +407,11 @@ impl MeshInvariants {
             non_manifold_verts,
             boundary_edges,
             degenerate_faces,
+            duplicate_faces,
+            loose_verts,
+            duplicate_verts_in_face,
+            mat_id_out_of_bounds,
+            non_finite_attrs,
             nan_verts,
             components,
             signed_volume,
@@ -392,6 +450,12 @@ impl MeshInvariants {
             && self.non_manifold_edges == 0
             && self.non_manifold_verts == 0
             && self.nan_verts == 0
+            && self.degenerate_faces == 0
+            && self.duplicate_faces == 0
+            && self.loose_verts == 0
+            && self.duplicate_verts_in_face == 0
+            && self.mat_id_out_of_bounds == 0
+            && self.non_finite_attrs == 0
             && !self.has_negligible_volume()
     }
 
@@ -731,5 +795,65 @@ pub fn lint_part_invariants(
             part: name.into(),
             message: "un-beveled raw 6-face CAD box (consider bevel() or feature detail)".into(),
         });
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+    use crate::core::primitives::make_box;
+
+    #[test]
+    fn duplicate_opposite_face_detected() {
+        // Audit E19: a coincident opposite-winding duplicate face kept
+        // edge counts looking watertight; duplicates must be counted.
+        let mut m = make_box(2.0, 2.0, 2.0, 1);
+        let mut dup = m.faces[0].clone();
+        dup.verts.reverse();
+        m.faces.push(dup);
+        let inv = MeshInvariants::compute(&m);
+        assert_eq!(inv.duplicate_faces, 1, "{inv:?}");
+        assert!(!inv.is_valid_solid());
+    }
+
+    #[test]
+    fn loose_vert_excluded_from_euler_and_validity() {
+        // Audit E20: loose verts polluted the Euler characteristic and
+        // passed the solid verdict.
+        let mut m = make_box(2.0, 2.0, 2.0, 1);
+        m.add_vert(Vec3::new(9.0, 9.0, 9.0));
+        let inv = MeshInvariants::compute(&m);
+        assert_eq!(inv.loose_verts, 1, "{inv:?}");
+        assert_eq!(inv.euler, 2, "cube euler with used verts only");
+        assert!(!inv.is_valid_solid());
+    }
+
+    #[test]
+    fn degenerate_face_fails_valid_solid() {
+        // Audit E20: zero-area faces were counted but never gated the verdict.
+        let mut m = make_box(2.0, 2.0, 2.0, 1);
+        let anchor = m.verts[m.faces[0].verts[0]];
+        let v1 = m.faces[0].verts[1];
+        let v2 = m.faces[0].verts[2];
+        m.verts[v1] = anchor;
+        m.verts[v2] = anchor;
+        let inv = MeshInvariants::compute(&m);
+        assert!(inv.degenerate_faces >= 1, "{inv:?}");
+        assert!(!inv.is_valid_solid(), "degenerate faces must fail the verdict");
+    }
+
+    #[test]
+    fn mat_id_oob_dup_vert_and_nonfinite_attrs_detected() {
+        // Audit E21: mat_id range, intra-face duplicate verts and
+        // non-finite attribute components were unchecked.
+        let mut m = make_box(2.0, 2.0, 2.0, 1);
+        m.faces[0].mat_id = 5;
+        m.faces[1].verts[1] = m.faces[1].verts[0];
+        m.faces[2].uvs = vec![[f32::NAN, 0.0]; m.faces[2].verts.len()];
+        let inv = MeshInvariants::compute(&m);
+        assert!(inv.mat_id_out_of_bounds >= 1, "{inv:?}");
+        assert!(inv.duplicate_verts_in_face >= 1, "{inv:?}");
+        assert!(inv.non_finite_attrs >= 1, "{inv:?}");
+        assert!(!inv.is_valid_solid());
     }
 }

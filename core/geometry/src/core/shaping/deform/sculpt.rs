@@ -243,6 +243,11 @@ pub struct SculptParams<'a> {
     /// Custom bevel angle in degrees for `SculptMode::MultiplaneScrape`
     /// (`<= 0` uses default ~26.7° / `0.45` sine tilt).
     pub scrape_angle_deg: f64,
+    /// Crease-brush pinch factor in `[0, 1]` (Blender
+    /// `crease_pinch_factor`, default 0.5; audit D24). `0` selects
+    /// the Blender default 0.5, following the scrape_angle_deg
+    /// sentinel convention above. Previously hardcoded to 0.40.
+    pub crease_pinch_factor: f64,
     /// Optional persistent stroke-base vertex positions for `Layer` / `Clay`
     /// height clamping across consecutive dabs (auto-populated by `SculptSession`
     /// and `deform_sculpt_stroke`).
@@ -517,8 +522,10 @@ pub fn deform_sculpt_ex(
     params: SculptParams<'_>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    // Audit residual: subdivs honored as requested (the subsurf kernel
+    // caps levels at 6 / 2M faces); previously silently clamped to 2.
     let base = if subdivs > 0 {
-        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+        crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
     } else {
         mesh.clone()
     };
@@ -764,7 +771,7 @@ pub fn deform_sculpt_stroke(
         return Err("[CHECK] sculpt stroke exceeds 512 dabs; increase radius or shorten path".into());
     }
     let mut cur = if subdivs > 0 {
-        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+        crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
     } else {
         mesh.clone()
     };
@@ -840,12 +847,35 @@ fn trim_mesh_plane(
     out.surfaces = mesh.surfaces.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    // Audit residuals: named UV layers and per-corner normals ride through
+    // the clip like uvs/colors (interpolated at cut points, aligned per
+    // kept corner) instead of being dropped / stale-cloned.
+    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    for name in &layer_names {
+        out.uv_layers.insert(name.clone(), Vec::new());
+    }
     let mut weld: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
 
-    type Corner = (Vec3, Option<[f32; 2]>, Option<[f32; 4]>);
-    for face in &mesh.faces {
+    type Corner = (
+        Vec3,
+        Option<[f32; 2]>,
+        Option<[f32; 4]>,
+        Option<Vec3>,
+        Vec<Option<[f32; 2]>>,
+    );
+    for (fi, face) in mesh.faces.iter().enumerate() {
         let has_uv = face.uvs.len() == face.verts.len();
         let has_col = face.colors.len() == face.verts.len();
+        let has_cn = face.corner_normals.len() == face.verts.len();
+        let named_for_face: Vec<Vec<[f32; 2]>> = layer_names
+            .iter()
+            .map(|name| match mesh.uv_layers.get(name).and_then(|layers| layers.get(fi)) {
+                Some(uvs) if uvs.len() == face.verts.len() => uvs.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let has_named: Vec<bool> = named_for_face.iter().map(|v| !v.is_empty()).collect();
         let corners: Vec<Corner> = face
             .verts
             .iter()
@@ -855,6 +885,10 @@ fn trim_mesh_plane(
                     mesh.verts[vi],
                     has_uv.then(|| face.uvs[ci]),
                     has_col.then(|| face.colors[ci]),
+                    has_cn.then(|| face.corner_normals[ci]),
+                    (0..layer_names.len())
+                        .map(|li| has_named[li].then(|| named_for_face[li][ci]))
+                        .collect(),
                 )
             })
             .collect();
@@ -902,6 +936,23 @@ fn trim_mesh_plane(
                         ]),
                         _ => None,
                     },
+                    match (a.3, b.3) {
+                        (Some(n0), Some(n1)) => {
+                            let n = n0 + (n1 - n0) * t;
+                            Some(if n.len_sq() > 1e-24 { n.normalized() } else { n0 })
+                        }
+                        _ => None,
+                    },
+                    a.4.iter()
+                        .zip(&b.4)
+                        .map(|(u0, u1)| match (*u0, *u1) {
+                            (Some(p0), Some(p1)) => Some([
+                                p0[0] + (p1[0] - p0[0]) * t as f32,
+                                p0[1] + (p1[1] - p0[1]) * t as f32,
+                            ]),
+                            _ => None,
+                        })
+                        .collect(),
                 )
             };
             let mut clipped: Vec<Corner> = Vec::new();
@@ -910,11 +961,11 @@ fn trim_mesh_plane(
                 let prev = &corners[(i + corners.len() - 1) % corners.len()];
                 let (dc, dp) = (signed(cur.0), signed(prev.0));
                 match (dp <= 1e-12, dc <= 1e-12) {
-                    (true, true) => clipped.push(*cur),
+                    (true, true) => clipped.push(cur.clone()),
                     (true, false) => clipped.push(lerp(prev, cur, dp / (dp - dc))),
                     (false, true) => {
                         clipped.push(lerp(prev, cur, dp / (dp - dc)));
-                        clipped.push(*cur);
+                        clipped.push(cur.clone());
                     }
                     (false, false) => {}
                 }
@@ -934,8 +985,12 @@ fn trim_mesh_plane(
         if has_col {
             nf.colors.clear();
         }
+        // Cloned corner normals are stale-length against the clipped ring;
+        // always rebuild (stays empty when the source face had none).
+        nf.corner_normals.clear();
         nf.op_id = op_id;
-        for (pos, uv, col) in &ring {
+        let mut named_out: Vec<Vec<[f32; 2]>> = vec![Vec::new(); layer_names.len()];
+        for (pos, uv, col, cn, named) in &ring {
             let mapped = weld_vert(&mut out, &mut weld, *pos, quant);
             if nf.verts.last() == Some(&mapped) {
                 continue;
@@ -947,9 +1002,23 @@ fn trim_mesh_plane(
             if has_col {
                 nf.colors.push(col.unwrap_or([1.0, 1.0, 1.0, 1.0]));
             }
+            if has_cn {
+                nf.corner_normals.push(cn.unwrap_or(Vec3::Z));
+            }
+            for (li, nv) in named.iter().enumerate() {
+                if has_named[li] {
+                    named_out[li].push(nv.unwrap_or([0.0, 0.0]));
+                }
+            }
         }
         if nf.verts.len() >= 3 {
             out.faces.push(nf);
+            for (li, name) in layer_names.iter().enumerate() {
+                out.uv_layers
+                    .get_mut(name)
+                    .expect("uv layer seeded above")
+                    .push(std::mem::take(&mut named_out[li]));
+            }
         }
     }
     out
@@ -1121,8 +1190,22 @@ fn deform_sculpt_inner(
     if !strength.is_finite() {
         return Err(format!("sculpt: strength must be finite (got {strength})"));
     }
+    // Audit D24: 0 selects the Blender default pinch factor 0.5;
+    // any other value must be finite and within [0, 1].
+    let crease_pinch = match params.crease_pinch_factor {
+        pf if pf.is_nan() => {
+            return Err("[CHECK] sculpt crease_pinch_factor must be finite".into());
+        }
+        pf if pf < 0.0 || pf > 1.0 => {
+            return Err(format!(
+                "[CHECK] sculpt crease_pinch_factor {pf} must be within 0..=1 (0 selects the Blender default 0.5)"
+            ));
+        }
+        pf if pf == 0.0 => 0.5,
+        pf => pf,
+    };
     let mut out = if subdivs > 0 {
-        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+        crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
     } else {
         mesh.clone()
     };
@@ -1223,7 +1306,7 @@ fn deform_sculpt_inner(
                 let d = (*v - center).len();
                 if d < radius {
                     let w = falloff.evaluate(d, radius);
-                    let pinch = (center - *v) * (0.40 * strength.abs().min(0.85) * w);
+                    let pinch = (center - *v) * (crease_pinch * strength.abs().min(0.85) * w);
                     let indent = normals[i] * (-strength * w);
                     *v = *v + pinch + indent;
                 }
@@ -2173,8 +2256,13 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Mask => {
-            // Paints a grayscale mask into face-corner color alpha by brush falloff.
-            let amount = strength.clamp(0.0, 1.0);
+            // Paints a grayscale mask into face-corner color alpha by
+            // brush falloff. Audit D4 residual: accumulation is now
+            // additive (Blender mask brushes add/remove paint
+            // gradually, clamped 0..1) instead of absolute overwrite;
+            // negative strength erases gradually instead of resetting.
+            // (Per-face centroid gating and alpha storage stay as-is.)
+            let amount = strength.clamp(-1.0, 1.0);
             for face in &mut out.faces {
                 let centroid = face
                     .verts
@@ -2190,65 +2278,30 @@ fn deform_sculpt_inner(
                     face.colors = vec![[1.0, 1.0, 1.0, 0.0]; face.verts.len()];
                 }
                 for c in &mut face.colors {
-                    c[3] = w;
+                    c[3] = (c[3] + w).clamp(0.0, 1.0);
                 }
             }
         }
         SculptMode::FaceSets => {
-            // Colors the whole connected face component containing the seed face.
+            // Audit D5 residual: paint only faces whose centroid lies
+            // within the brush radius, assigning a fresh persistent id
+            // (max stored + 1) with a deterministic color per id.
+            // Previously the whole connected component of the seed
+            // face was recolored and no id was stored.
             if !out.faces.is_empty() {
-                let mut seed_face = 0usize;
-                let mut best = f64::INFINITY;
-                for (fi, face) in out.faces.iter().enumerate() {
+                let new_id = out.faces.iter().map(|f| f.face_set).max().unwrap_or(0) + 1;
+                let hue = (new_id as f64 * 0.618_033_988_75).fract();
+                let (r, g, b) = hsv_to_rgb(hue, 0.75, 0.95);
+                for face in &mut out.faces {
                     let centroid = face
                         .verts
                         .iter()
                         .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
                         * (1.0 / face.verts.len().max(1) as f64);
-                    let d = (centroid - center).len();
-                    if d < best {
-                        best = d;
-                        seed_face = fi;
+                    if (centroid - center).len() < radius {
+                        face.face_set = new_id;
+                        face.colors = vec![[r as f32, g as f32, b as f32, 1.0]; face.verts.len()];
                     }
-                }
-                // Face adjacency via shared edges.
-                let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
-                    std::collections::BTreeMap::new();
-                for (fi, face) in out.faces.iter().enumerate() {
-                    let m = face.verts.len();
-                    for i in 0..m {
-                        let a = face.verts[i];
-                        let b = face.verts[(i + 1) % m];
-                        let key = if a < b { (a, b) } else { (b, a) };
-                        edge_faces.entry(key).or_default().push(fi);
-                    }
-                }
-                let mut visited: std::collections::BTreeSet<usize> =
-                    std::collections::BTreeSet::new();
-                let mut stack = vec![seed_face];
-                visited.insert(seed_face);
-                while let Some(fi) = stack.pop() {
-                    let face = &out.faces[fi];
-                    let m = face.verts.len();
-                    for i in 0..m {
-                        let a = face.verts[i];
-                        let b = face.verts[(i + 1) % m];
-                        let key = if a < b { (a, b) } else { (b, a) };
-                        if let Some(neighbors) = edge_faces.get(&key) {
-                            for &nb in neighbors {
-                                if visited.insert(nb) {
-                                    stack.push(nb);
-                                }
-                            }
-                        }
-                    }
-                }
-                // Deterministic set color from strength seed via HSV rotation.
-                let hue = (strength * 7.13 + seed_face as f64 * 0.37).fract();
-                let (r, g, b) = hsv_to_rgb(hue, 0.75, 0.95);
-                for &fi in &visited {
-                    let face = &mut out.faces[fi];
-                    face.colors = vec![[r as f32, g as f32, b as f32, 1.0]; face.verts.len()];
                 }
             }
         }
@@ -2853,7 +2906,7 @@ fn deform_sculpt_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::model::primitives::make_sphere;
+    use crate::core::model::primitives::{make_box, make_sphere};
 
     #[test]
     fn affected_indices_match_brute_force() {
@@ -2911,6 +2964,82 @@ mod tests {
             );
         }
         assert!(displaced > 50, "expected a real affected region, got {displaced}");
+    }
+
+    #[test]
+    fn trim_preserves_named_uv_layers_and_corner_normals() {
+        // Audit residuals: Trim dropped named UV layers wholesale and left
+        // cloned corner_normals at stale length against clipped rings.
+        let mut m = make_box(2.0, 2.0, 2.0, 1);
+        let mut named: Vec<Vec<[f32; 2]>> = Vec::new();
+        for (fi, f) in m.faces.iter_mut().enumerate() {
+            f.uvs = (0..f.verts.len()).map(|c| [fi as f32, c as f32]).collect();
+            f.corner_normals = (0..f.verts.len())
+                .map(|c| Vec3::new(c as f64, fi as f64, 0.0))
+                .collect();
+            named.push((0..f.verts.len()).map(|c| [100.0 + c as f32, fi as f32]).collect());
+        }
+        m.uv_layers.insert("UVMap".to_string(), named);
+        m.pivot = Some(crate::mesh::Pivot::default());
+        let out = trim_mesh_plane(&m, Vec3::ZERO, Vec3::Z, 10.0, 1);
+        assert!(!out.faces.is_empty());
+        assert!(out.pivot.is_some(), "trim dropped the mesh pivot");
+        for f in &out.faces {
+            assert_eq!(f.uvs.len(), f.verts.len());
+            assert_eq!(
+                f.corner_normals.len(),
+                f.verts.len(),
+                "corner_normals stale after trim"
+            );
+        }
+        let layers = out
+            .uv_layers
+            .get("UVMap")
+            .expect("named uv layer dropped by trim");
+        assert_eq!(layers.len(), out.faces.len());
+        for (layer, f) in layers.iter().zip(&out.faces) {
+            assert_eq!(layer.len(), f.verts.len());
+        }
+    }
+
+    #[test]
+    fn sculpt_subdivs_above_two_are_respected_not_silently_clamped() {
+        // Audit residual: deform_sculpt* silently clamped subdivs to 2, so
+        // a request for 3+ pre-subdivisions delivered a coarser mesh than
+        // asked (mask/rest lengths then validated against the clamped mesh).
+        let base = make_sphere(1.0, 12, 8, 1);
+        let center = Vec3::new(0.0, 1.0, 0.0);
+        let dir = Vec3::new(0.0, 1.0, 0.0);
+        let expected3 = crate::ops::subsurf_catmull_clark(&base, 3, 1);
+        let out3 = deform_sculpt(
+            &base,
+            SculptMode::Grab,
+            center,
+            0.5,
+            0.5,
+            dir,
+            3,
+            1,
+        )
+        .unwrap();
+        assert_eq!(out3.verts.len(), expected3.verts.len());
+        assert_eq!(out3.faces.len(), expected3.faces.len());
+        // Stroke entry point behaves the same.
+        let expected4 = crate::ops::subsurf_catmull_clark(&base, 4, 1);
+        let out4 = deform_sculpt_stroke(
+            &base,
+            SculptMode::Grab,
+            &[center],
+            0.5,
+            0.5,
+            dir,
+            4,
+            SculptParams::default(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(out4.verts.len(), expected4.verts.len());
+        assert_eq!(out4.faces.len(), expected4.faces.len());
     }
 
     #[test]
@@ -3314,6 +3443,117 @@ mod tests {
     }
 
     #[test]
+    fn mask_brush_accumulates_additively_and_negative_erases_gradually() {
+        // Audit D4 residual: Mask overwrote corner alpha absolutely
+        // and negative strength hard-reset it to 0 via clamp. Blender
+        // mask painting accumulates additively (clamped 0..1);
+        // negative strength erases gradually.
+        let base = crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let center = Vec3::new(0.0, 0.0, 1.0);
+        let dab = |mesh: &PolyMesh, strength: f64| {
+            deform_sculpt_ex(
+                mesh,
+                SculptMode::Mask,
+                center,
+                10.0,
+                strength,
+                Vec3::Z,
+                0,
+                SculptParams {
+                    falloff: SculptFalloff::Constant,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap()
+        };
+        let top_alpha = |mesh: &PolyMesh| -> f32 {
+            let f = mesh
+                .faces
+                .iter()
+                .find(|f| f.verts.iter().all(|&vi| mesh.verts[vi].z == 1.0))
+                .expect("top face");
+            assert_eq!(f.colors.len(), f.verts.len());
+            f.colors[0][3]
+        };
+        let once = dab(&base, 0.5);
+        assert!((top_alpha(&once) - 0.5).abs() < 1e-6, "first dab: {}", top_alpha(&once));
+        let twice = dab(&once, 0.5);
+        assert!(
+            (top_alpha(&twice) - 1.0).abs() < 1e-6,
+            "second dab accumulates to 1 (was overwrite 0.5): {}",
+            top_alpha(&twice)
+        );
+        let erased = dab(&twice, -0.3);
+        assert!(
+            (top_alpha(&erased) - 0.7).abs() < 1e-6,
+            "negative erases gradually (was hard reset 0): {}",
+            top_alpha(&erased)
+        );
+    }
+
+    #[test]
+    fn facesets_brush_paints_only_faces_within_radius_with_persistent_ids() {
+        // Audit D5 residual: the FaceSets brush recolored the whole
+        // connected component of the seed face and stored no id.
+        // Blender assigns a fresh persistent id to faces within the
+        // brush radius only.
+        let base = crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let dab = |mesh: &PolyMesh, center: Vec3| {
+            deform_sculpt_ex(
+                mesh,
+                SculptMode::FaceSets,
+                center,
+                0.5,
+                1.0,
+                Vec3::Z,
+                0,
+                SculptParams::default(),
+                1,
+            )
+            .unwrap()
+        };
+        let top = dab(&base, Vec3::new(0.0, 0.0, 1.0));
+        let top_idx = top
+            .faces
+            .iter()
+            .position(|f| f.verts.iter().all(|&vi| top.verts[vi].z == 1.0))
+            .expect("top face");
+        assert_eq!(top.faces[top_idx].face_set, 1, "first brush dab assigns id 1");
+        assert!(
+            top.faces
+                .iter()
+                .enumerate()
+                .all(|(fi, f)| fi == top_idx || f.face_set == 0),
+            "only faces within radius are painted"
+        );
+        let ids = crate::core::shaping::deform::face_set_ids(&top);
+        assert_eq!(ids[top_idx], 1);
+        let others: Vec<u32> = ids
+            .iter()
+            .enumerate()
+            .filter(|(fi, _)| *fi != top_idx)
+            .map(|(_, &id)| id)
+            .collect();
+        assert!(
+            others.iter().all(|&id| id == others[0]) && others[0] != 1,
+            "unpainted faces keep one derived set distinct from painted: {ids:?}"
+        );
+        // Persistence: ids survive a plain clone (stored, not derived
+        // from connectivity alone).
+        let cloned = top.clone();
+        assert_eq!(crate::core::shaping::deform::face_set_ids(&cloned), ids);
+        // Second dab on a side face assigns the next id; first dab's
+        // faces keep theirs.
+        let side = dab(&top, Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(side.faces[top_idx].face_set, 1, "first set id persists");
+        assert!(
+            side.faces.iter().any(|f| f.face_set == 2),
+            "second dab assigns id 2"
+        );
+    }
+
+    #[test]
     fn smooth_strength_scales_displacement() {
         // Audit D3 regression: strength 0.01 must be a small fractional
         // dab (Blender iteration_strengths), not a full smoothing pass.
@@ -3467,5 +3707,63 @@ mod tests {
         )
         .expect("Simplify with mask must not panic or error");
         assert!(out.verts.len() <= sphere.verts.len());
+    }
+
+    #[test]
+    fn crease_pinch_factor_parameterized_with_blender_default() {
+        // Audit D24: the Crease pinch factor was hardcoded to 0.40.
+        // It is now SculptParams.crease_pinch_factor, where 0 selects
+        // the Blender default 0.5 (same sentinel as scrape_angle_deg).
+        let mut mesh = PolyMesh::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                mesh.add_vert(Vec3::new(x as f64, y as f64, 0.0));
+            }
+        }
+        for r in 0..2 {
+            for c in 0..2 {
+                let a = r * 3 + c;
+                mesh.add_face(smallvec::smallvec![a, a + 1, a + 4, a + 3], 1, None);
+            }
+        }
+        let run = |pf: f64| {
+            deform_sculpt_ex(
+                &mesh,
+                SculptMode::Crease,
+                Vec3::new(1.0, 1.0, 0.0),
+                10.0,
+                1.0,
+                Vec3::Z,
+                0,
+                SculptParams {
+                    falloff: SculptFalloff::Constant,
+                    crease_pinch_factor: pf,
+                    ..Default::default()
+                },
+                1,
+            )
+        };
+        // Vert 3 = (0,1,0), one unit left of the brush center: pinch
+        // moves it toward the center by eff*0.85 (strength capped),
+        // indent moves it -Z by strength. Both scale with falloff 1.
+        let default = run(0.0).unwrap();
+        assert!(
+            (default.verts[3].x - 0.425).abs() < 1e-9
+                && (default.verts[3].y - 1.0).abs() < 1e-12
+                && (default.verts[3].z + 1.0).abs() < 1e-9,
+            "sentinel 0 must select Blender default 0.5: {:?}",
+            default.verts[3]
+        );
+        let explicit = run(0.5).unwrap();
+        assert!((explicit.verts[3].x - default.verts[3].x).abs() < 1e-12);
+        let quarter = run(0.25).unwrap();
+        assert!(
+            (quarter.verts[3].x - 0.2125).abs() < 1e-9,
+            "factor 0.25 must quarter-pinches: {:?}",
+            quarter.verts[3]
+        );
+        assert!(run(f64::NAN).is_err());
+        assert!(run(1.5).is_err());
+        assert!(run(-0.5).is_err());
     }
 }

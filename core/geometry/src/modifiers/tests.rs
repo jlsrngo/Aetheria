@@ -19,6 +19,10 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
             miter_inner: crate::core::ops::BevelMiter::Sharp,
             clamp_overlap: true,
             vertex_only: false,
+            amount_type: "offset".into(),
+            harden_normals: false,
+            loop_slide: false,
+            material: -1, mark_sharp: false,
         },
     );
     stack.push(
@@ -75,6 +79,10 @@ fn array_curve_symmetrize_modifiers_garment_and_new_sculpt_brushes_work() {
         ModifierKind::Curve {
             path: vec![[0.0, 0.0, 0.0], [0.0, 0.1, 0.5], [0.2, 0.15, 1.0]],
             axis: 'z',
+            axis_negative: false,
+            radii: Vec::new(),
+            tilts_deg: Vec::new(),
+            stretch: true,
         },
     );
     let out = stack.evaluate(&base, 200).expect("extended stack eval");
@@ -268,6 +276,7 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
             center: [0.0, 0.0, 1.0],
             falloff_radius: 3.0,
             translation: [0.5, 0.0, 0.0],
+            falloff: HookFalloff::Cosine,
         },
     );
     let hooked = hook_stack.evaluate(&base, 10).unwrap();
@@ -361,6 +370,9 @@ fn weighted_normal_mode_and_weight_change_corner_normals() {
                 weight,
                 mode,
                 thresh: 0.01,
+                keep_sharp: false,
+                vgroup: None,
+                invert_vertex_group: false,
             },
         );
         let edited = stack
@@ -420,6 +432,101 @@ fn subsurf_preserves_uvs_and_layers() {
         .iter()
         .flat_map(|f| f.uvs.iter())
         .any(|uv| (uv[0] - 0.5).abs() < 1e-6 && (uv[1] - 0.5).abs() < 1e-6));
+}
+
+#[test]
+fn subsurf_invalid_faces_do_not_panic() {
+    // Audit C11: catmull_clark_step indexed verts without validation —
+    // an out-of-range face index panicked the whole stack evaluation.
+    use crate::core::model::primitives::make_box;
+    let mut m = make_box(2.0, 2.0, 2.0, 1);
+    let bogus = m.verts.len() + 5;
+    m.faces.push(crate::mesh::Face::new(
+        smallvec::smallvec![0, 1, bogus],
+        1,
+        1,
+    ));
+    let out = crate::core::ops::subsurf_catmull_clark(&m, 1, 1);
+    assert_eq!(out.faces.len(), 24, "invalid face dropped, box subdivides cleanly");
+}
+
+#[test]
+fn subsurf_digon_face_not_emitted_degenerate() {
+    // Audit C11: sub-3-vert faces emitted degenerate quads with repeated
+    // verts (and orphan face points). They must be dropped up front.
+    use crate::core::model::primitives::make_box;
+    let mut m = make_box(2.0, 2.0, 2.0, 1);
+    m.faces.push(crate::mesh::Face::new(smallvec::smallvec![0, 1], 1, 1));
+    let out = crate::core::ops::subsurf_catmull_clark(&m, 1, 1);
+    assert_eq!(out.faces.len(), 24);
+    assert!(
+        out.faces.iter().all(|f| {
+            let mut s = std::collections::BTreeSet::new();
+            f.verts.iter().all(|v| s.insert(*v))
+        }),
+        "no emitted face may repeat a vertex"
+    );
+}
+
+#[test]
+fn subsurf_preserves_colors_corner_normals_and_vertex_layers() {
+    // Audit C7 residual: the subsurf step carried UVs/uv_layers but
+    // dropped per-corner colors and corner_normals on emitted quads, and
+    // never built vertex_normals/skin rows for face/edge points.
+    use crate::core::mesh::SkinVertex;
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    for (fi, f) in base.faces.iter_mut().enumerate() {
+        f.colors = (0..f.verts.len()).map(|c| [c as f32, fi as f32, 0.25, 1.0]).collect();
+        f.corner_normals = (0..f.verts.len())
+            .map(|c| Vec3::new(c as f64, fi as f64, 0.0))
+            .collect();
+    }
+    base.vertex_normals = base
+        .verts
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Vec3::new(i as f64, 0.0, 0.0))
+        .collect();
+    base.skin_vertices = base
+        .verts
+        .iter()
+        .map(|_| SkinVertex {
+            radius: [0.4, 0.4],
+            root: false,
+        })
+        .collect();
+    let n0 = base.verts.len();
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(
+        out.faces.iter().all(|f| f.colors.len() == f.verts.len()),
+        "C7 residual: subsurf must preserve per-corner colors"
+    );
+    assert!(
+        out.faces.iter().all(|f| f.corner_normals.len() == f.verts.len()),
+        "C7 residual: subsurf must preserve per-corner normals"
+    );
+    assert_eq!(out.vertex_normals.len(), out.verts.len());
+    assert_eq!(out.skin_vertices.len(), out.verts.len());
+    assert_eq!(&out.vertex_normals[..n0], &base.vertex_normals[..]);
+    assert!(out.faces.iter().any(|f| {
+        f.colors.first() == Some(&[0.0, 0.0, 0.25, 1.0])
+            && f.corner_normals
+                .first()
+                .map(|n| n.x == 0.0 && n.y == 0.0)
+                .unwrap_or(false)
+    }));
 }
 
 #[test]
@@ -512,6 +619,77 @@ fn subsurf_level_zero_disables_in_stack() {
 }
 
 #[test]
+fn screw_unique_edges_no_duplicate_walls() {
+    // Audit A5: walls were emitted per face-edge (shared edges got two
+    // coincident walls). Blender sweeps each unique edge once.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "screw",
+        ModifierKind::Screw {
+            axis: 'z',
+            angle_deg: 90.0,
+            steps: 1,
+            screw_offset: 0.0,
+            merge_vertices: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert_eq!(out.faces.len(), 12, "one wall per unique box edge");
+}
+
+#[test]
+fn screw_full_turn_merge_seam_and_layers() {
+    // Audit A5: full-turn merge must splice the seam exactly (no
+    // tolerance repair) and per-vertex layers must ride along.
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    base.vertex_normals = base
+        .verts
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Vec3::new(i as f64 + 1.0, 0.0, 0.0))
+        .collect();
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "screw",
+        ModifierKind::Screw {
+            axis: 'z',
+            angle_deg: 360.0,
+            steps: 4,
+            screw_offset: 0.0,
+            merge_vertices: true,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert_eq!(out.faces.len(), 48, "12 unique edges x 4 steps of walls");
+    assert_eq!(out.verts.len(), 32, "seam spliced: 4 rings, no duplicate seam verts");
+    assert_eq!(out.vertex_normals.len(), out.verts.len());
+}
+
+#[test]
+fn screw_steps_validated() {
+    // Audit A5/A29 class: steps silently clamped 1..256 — validate.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    for steps in [0usize, 257] {
+        let mut stack = ModifierStack::new();
+        stack.push(
+            "screw",
+            ModifierKind::Screw {
+                axis: 'z',
+                angle_deg: 90.0,
+                steps,
+                screw_offset: 0.0,
+                merge_vertices: false,
+            },
+        );
+        assert!(stack.evaluate(&base, 10).is_err(), "steps={steps} must error");
+    }
+}
+
+#[test]
 fn screw_walls_carry_source_uvs_and_layers() {
     // Audit AC-N3 regression: screw wall quads must carry endpoint UVs
     // (length 4), and named uv_layers must stay face-aligned.
@@ -548,6 +726,372 @@ fn screw_walls_carry_source_uvs_and_layers() {
 }
 
 #[test]
+fn boolean_solver_and_collection_through_stack() {
+    // Audit B9 residual: solver selection and collection operand wired
+    // through the modifier stack.
+    use crate::core::model::primitives::make_box;
+    let a = make_box(2.0, 2.0, 2.0, 1);
+    let mut b = make_box(2.0, 2.0, 2.0, 2);
+    for v in b.verts.iter_mut() {
+        v.x += 1.0;
+    }
+    // Exact solver: volume identity for overlapping boxes (union = 12).
+    let mut exact_stack = ModifierStack::new();
+    exact_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "exact".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
+        },
+    );
+    let exact = exact_stack.evaluate(&a, 10).unwrap();
+    assert!(
+        (exact.signed_volume().abs() - 12.0).abs() < 1e-6,
+        "exact union volume {}",
+        exact.signed_volume()
+    );
+    // Unknown solver errors explicitly.
+    let mut bad_stack = ModifierStack::new();
+    bad_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "manifold".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
+        },
+    );
+    let err = bad_stack.evaluate(&a, 10).unwrap_err();
+    assert!(err.contains("unknown solver"), "got: {err}");
+    // Self-union rejects an explicit solver.
+    let mut self_stack = ModifierStack::new();
+    self_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: true,
+            solver: "exact".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
+        },
+    );
+    assert!(self_stack.evaluate(&a, 10).is_err());
+    // Collection operand: disjoint union of two offset boxes as operand.
+    let mut c2 = make_box(2.0, 2.0, 2.0, 3);
+    for v in c2.verts.iter_mut() {
+        v.x += 3.0;
+    }
+    let mut coll_stack = ModifierStack::new();
+    coll_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(make_box(0.5, 0.5, 0.5, 9)),
+            op: "union".into(),
+            use_self: false,
+            solver: "auto".into(),
+            collection: vec![Box::new(b.clone()), Box::new(c2)],
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
+        },
+    );
+    let united = coll_stack.evaluate(&a, 10).unwrap();
+    let max_x = united.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+    assert!(max_x > 3.9, "collection operand must extend union: max_x={max_x}");
+    assert!(
+        (united.signed_volume().abs() - 20.0).abs() < 1e-3,
+        "union volume {}",
+        united.signed_volume()
+    );
+}
+
+#[test]
+fn boolean_material_mode_index_through_stack() {
+    // Audit B9 residual: material_mode=index keeps the base palette
+    // through the modifier stack (exact solver).
+    use crate::core::model::primitives::make_box;
+    use crate::mesh::Material;
+    let mat = |name: &str| Material {
+        name: name.to_string(),
+        ..Default::default()
+    };
+    let mut a = make_box(2.0, 2.0, 2.0, 1);
+    let mut b = make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    a.materials = vec![mat("red")];
+    b.materials = vec![mat("red"), mat("blue")];
+    for f in &mut b.faces[1..] {
+        f.mat_id = 1;
+    }
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "exact".into(),
+            collection: Vec::new(),
+            material_mode: "index".into(),
+            hole_tolerant: false,
+        },
+    );
+    let out = stack.evaluate(&a, 10).unwrap();
+    assert_eq!(out.materials.len(), 1, "index mode keeps base palette only");
+    assert!(out.faces.iter().all(|f| f.mat_id == 0));
+    // Unknown material_mode errors explicitly.
+    let mut bad = ModifierStack::new();
+    bad.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b),
+            op: "union".into(),
+            use_self: false,
+            solver: "auto".into(),
+            collection: Vec::new(),
+            material_mode: "bogus".into(),
+            hole_tolerant: false,
+        },
+    );
+    assert!(bad
+        .evaluate(&a, 10)
+        .unwrap_err()
+        .contains("material_mode"));
+}
+
+#[test]
+fn bevel_stack_exposes_amount_type_and_harden() {
+    // Audit A10 residual: the stack hardcoded amount_type/harden_normals/
+    // loop_slide. They must be configurable through the modifier.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "bev",
+        ModifierKind::Bevel {
+            width: 20.0,
+            segments: 2,
+            selector: "all".into(),
+            super_r: 2.0,
+            miter_outer: crate::core::ops::BevelMiter::Sharp,
+            miter_inner: crate::core::ops::BevelMiter::Sharp,
+            clamp_overlap: true,
+            vertex_only: false,
+            amount_type: "percent".into(),
+            harden_normals: true,
+            loop_slide: false,
+            material: -1, mark_sharp: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(
+        out.faces.iter().any(|f| f.has_tag("flat_shaded")),
+        "harden_normals from the stack must reach the kernel"
+    );
+    // Percent width 20 on a 2.0 box is a kernel clamp case, not a stack error.
+    let mut bad = ModifierStack::new();
+    bad.push(
+        "bev",
+        ModifierKind::Bevel {
+            width: 0.2,
+            segments: 2,
+            selector: "all".into(),
+            super_r: 2.0,
+            miter_outer: crate::core::ops::BevelMiter::Sharp,
+            miter_inner: crate::core::ops::BevelMiter::Sharp,
+            clamp_overlap: true,
+            vertex_only: false,
+            amount_type: "bogus".into(),
+            harden_normals: false,
+            loop_slide: false,
+            material: -1, mark_sharp: false,
+        },
+    );
+    assert!(bad.evaluate(&base, 10).unwrap_err().contains("amount_type"));
+}
+
+#[test]
+fn deform_simple_stretch_through_stack() {
+    // Audit C21: Stretch was implemented in the kernel but unreachable
+    // from the modifier stack (no enum variant).
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "def",
+        ModifierKind::DeformSimple {
+            kind: SimpleDeformKind::Stretch,
+            amount: 1.0,
+            axis: 'z',
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    let sz = out.aabb().size();
+    assert!((sz.z - 3.0).abs() < 1e-9, "axial stretch 1.5x on z: size {sz:?}");
+    assert!((sz.x - 2.0).abs() < 1e-9, "waist scale 1 at center height keeps width: {sz:?}");
+}
+
+#[test]
+fn bevel_stack_rejects_zero_segments() {
+    // Audit A12: stack silently clamped segments to 1..=8; zero is
+    // invalid input and must error instead of beveling with 1 segment.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "bev",
+        ModifierKind::Bevel {
+            width: 0.2,
+            segments: 0,
+            selector: "all".into(),
+            super_r: 2.0,
+            miter_outer: crate::core::ops::BevelMiter::Sharp,
+            miter_inner: crate::core::ops::BevelMiter::Sharp,
+            clamp_overlap: true,
+            vertex_only: false,
+            amount_type: "offset".into(),
+            harden_normals: false,
+            loop_slide: false,
+            material: -1, mark_sharp: false,
+        },
+    );
+    assert!(stack.evaluate(&base, 10).is_err());
+}
+
+#[test]
+fn bevel_stack_rejects_segments_above_kernel_max() {
+    // Audit A12 residual: the stack discarded the kernel clamp
+    // warning (bevel_edges_ex tuple .0), so segments > 8 silently
+    // beveled with 8. The stack has no warning channel, so
+    // out-of-range segments must error explicitly like segments=0.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mk = |segments: usize, vertex_only: bool| {
+        let mut s = ModifierStack::new();
+        s.push(
+            "bev",
+            ModifierKind::Bevel {
+                width: 0.2,
+                segments,
+                selector: "all".into(),
+                super_r: 2.0,
+                miter_outer: crate::core::ops::BevelMiter::Sharp,
+                miter_inner: crate::core::ops::BevelMiter::Sharp,
+                clamp_overlap: true,
+                vertex_only,
+                amount_type: "offset".into(),
+                harden_normals: false,
+                loop_slide: false,
+                material: -1, mark_sharp: false,
+            },
+        );
+        s
+    };
+    let err = mk(9, false).evaluate(&base, 10).unwrap_err();
+    assert!(err.contains("segments"), "{err}");
+    assert!(mk(9, true).evaluate(&base, 10).is_err(), "vertex_only path too");
+    assert!(mk(8, false).evaluate(&base, 10).is_ok());
+    assert!(mk(1, true).evaluate(&base, 10).is_ok());
+}
+
+#[test]
+fn hook_falloff_types_match_documented_curves() {
+    // Audit C26 (partial): Hook falloff was cosine-only. Blender
+    // default is Smooth ((3f^2-2f^3) with f = 1-d/r); Linear and
+    // Constant are included, Cosine preserves the legacy curve.
+    // Sphere/Root/Sharp/Custom curves and object/bone matrix +
+    // vertex-group hooks remain deferred (see audit C26).
+    let mut src = crate::core::PolyMesh::new();
+    src.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    src.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    src.add_vert(Vec3::new(4.0, 0.0, 0.0));
+    let run = |falloff: HookFalloff| {
+        let mut s = ModifierStack::new();
+        s.push(
+            "hook",
+            ModifierKind::Hook {
+                center: [0.0, 0.0, 0.0],
+                falloff_radius: 4.0,
+                translation: [1.0, 0.0, 0.0],
+                falloff,
+            },
+        );
+        s.evaluate(&src, 1).unwrap()
+    };
+    // d=1, r=4 gives f=0.75: Smooth 0.84375, Linear 0.75, Constant 1.
+    assert!((run(HookFalloff::Smooth).verts[0].x - 1.84375).abs() < 1e-12);
+    assert!((run(HookFalloff::Linear).verts[0].x - 1.75).abs() < 1e-12);
+    assert!((run(HookFalloff::Constant).verts[0].x - 2.0).abs() < 1e-12);
+    let cos_x = run(HookFalloff::Cosine).verts[0].x;
+    let expect_cos = 1.0 + 0.5 * (1.0 + (std::f64::consts::PI * 0.25).cos());
+    assert!((cos_x - expect_cos).abs() < 1e-12, "legacy cosine: {cos_x}");
+    for f in [
+        HookFalloff::Smooth,
+        HookFalloff::Linear,
+        HookFalloff::Constant,
+        HookFalloff::Cosine,
+    ] {
+        let o = run(f);
+        assert!((o.verts[1].x - 1.0).abs() < 1e-12, "center vert full weight");
+        assert_eq!(o.verts[2].x, 4.0, "vert at falloff radius untouched");
+    }
+    assert_eq!(HookFalloff::default(), HookFalloff::Smooth);
+}
+
+#[test]
+fn boolean_hole_tolerant_through_stack() {
+    // Audit B6 residual: hole_tolerant wired through the stack.
+    use crate::core::model::primitives::make_box;
+    let mut a = make_box(2.0, 2.0, 2.0, 1);
+    a.faces.remove(0);
+    let mut b = make_box(3.0, 3.0, 3.0, 1);
+    for v in &mut b.verts {
+        v.z += 0.5;
+    }
+    let mut strict = ModifierStack::new();
+    strict.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "exact".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
+        },
+    );
+    let err = strict.evaluate(&a, 10).unwrap_err();
+    assert!(err.contains("watertight"), "got: {err}");
+    let mut tolerant = ModifierStack::new();
+    tolerant.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b),
+            op: "union".into(),
+            use_self: false,
+            solver: "exact".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: true,
+        },
+    );
+    let out = tolerant.evaluate(&a, 10).unwrap();
+    assert!(!out.faces.is_empty());
+}
+
+#[test]
 fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     use crate::core::model::primitives::{make_box, make_sphere};
 
@@ -564,6 +1108,10 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             other: Box::new(b.clone()),
             op: "union".into(),
             use_self: false,
+            solver: "auto".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
         },
     );
     let united = bool_stack.evaluate(&a, 10).unwrap();
@@ -578,6 +1126,10 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             other: Box::new(b.clone()),
             op: "intersec".into(),
             use_self: false,
+            solver: "auto".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
         },
     );
     let typo_err = typo_stack.evaluate(&a, 10).unwrap_err();
@@ -665,10 +1217,59 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             weight: 1.0,
             mode: Default::default(),
             thresh: 0.01,
+            keep_sharp: false,
+            vgroup: None,
+            invert_vertex_group: false,
         },
     );
     let wn = wn_stack.evaluate(&a, 10).unwrap();
     assert!(wn.weighted_normals);
+}
+
+#[test]
+fn weighted_normal_keep_sharp_and_vgroup_through_stack() {
+    // Audit E17 residual: keep_sharp + vertex-group gate wired through
+    // the modifier stack (weights resolved from the evaluated point
+    // Float attribute named by vgroup).
+    use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+    use crate::core::model::primitives::make_box;
+    use crate::mesh::WeightedNormalMode;
+    let base_mesh = make_box(2.0, 2.0, 2.0, 1);
+    let weights: Vec<f64> = base_mesh
+        .verts
+        .iter()
+        .enumerate()
+        .map(|(i, _)| if i < 4 { 1.0 } else { 0.0 })
+        .collect();
+    let mut evaluated = EvaluatedMesh::from_mesh(base_mesh.clone());
+    evaluated
+        .attributes
+        .set(
+            &evaluated.mesh,
+            0,
+            NamedAttribute::new(
+                "g",
+                AttributeDomain::Point,
+                AttributeStorage::Float(weights),
+            ),
+        )
+        .unwrap();
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "wn",
+        ModifierKind::WeightedNormal {
+            weight: 1.0,
+            mode: WeightedNormalMode::FaceAngle,
+            thresh: 0.01,
+            keep_sharp: true,
+            vgroup: Some("g".to_string()),
+            invert_vertex_group: false,
+        },
+    );
+    let out = stack.evaluate_evaluated(evaluated, 10).unwrap();
+    let cn = out.corner_custom_normals.as_ref().expect("weighted normals stored");
+    assert_eq!(cn.len(), out.total_corners());
+    assert!(cn.iter().all(|n| n.is_finite() && n.len_sq() > 1e-18));
 }
 
 #[test]
@@ -1315,6 +1916,146 @@ fn shrinkwrap_nearest_vertex_and_project_modes() {
     );
     assert!(bad.evaluate(&below, 1).is_err());
     let _ = &mut bad;
+}
+
+#[test]
+fn shrinkwrap_project_limit_applies_only_to_project_method() {
+    // Audit C28: Blender applies project_limit only in Project mode;
+    // TargetProject must ignore it (snap hits at any distance).
+    let target = shrinkwrap_plane_target();
+    let mut src = crate::core::PolyMesh::new();
+    src.add_vert(Vec3::new(0.5, 0.5, -2.0));
+
+    let mut proj = shrinkwrap_stack(
+        target.clone(),
+        0.0,
+        ShrinkwrapMethod::Project,
+        ShrinkwrapSnapMode::OnSurface,
+    );
+    if let ModifierKind::Shrinkwrap {
+        project_limit,
+        project_axis,
+        ..
+    } = &mut proj.modifiers[0].kind
+    {
+        *project_limit = 1.0;
+        *project_axis = Some([0.0, 0.0, 1.0]);
+    }
+    let rejected = proj.evaluate(&src, 1).unwrap();
+    assert!(
+        (rejected.verts[0] - Vec3::new(0.5, 0.5, -2.0)).len() < 1e-12,
+        "Project hit beyond limit rejected: {:?}",
+        rejected.verts[0]
+    );
+
+    let mut tp = shrinkwrap_stack(
+        target,
+        0.0,
+        ShrinkwrapMethod::TargetProject,
+        ShrinkwrapSnapMode::OnSurface,
+    );
+    if let ModifierKind::Shrinkwrap { project_limit, .. } = &mut tp.modifiers[0].kind {
+        *project_limit = 1.0;
+    }
+    let snapped = tp.evaluate(&src, 1).unwrap();
+    assert!(
+        (snapped.verts[0] - Vec3::new(0.5, 0.5, 0.0)).len() < 1e-9,
+        "TargetProject ignores project_limit: {:?}",
+        snapped.verts[0]
+    );
+}
+
+#[test]
+fn lattice_stack_bspline_and_linear_paths_and_validation() {
+    // Audit C23: stack Lattice wired to LatticeObject with
+    // resolution/points/interpolation/strength; legacy 8-corner
+    // path unchanged at resolution [1,1,1] (serde defaults).
+    use crate::core::lattice::LatticeInterpolation;
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    base.verts.push(Vec3::new(1.0, 1.0, 1.0));
+    let probe = base.verts.len() - 1;
+    // Identity grid over [0,2]^3 at resolution [2,2,2] (index = x+3(y+3z)),
+    // center control point (1,1,1) displaced +1 in X.
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    for iz in 0..3 {
+        for iy in 0..3 {
+            for ix in 0..3 {
+                points.push([ix as f64, iy as f64, iz as f64]);
+            }
+        }
+    }
+    points[13] = [2.0, 1.0, 1.0];
+    let corners_vol: [[f64; 3]; 8] = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [0.0, 0.0, 2.0],
+        [2.0, 0.0, 2.0],
+        [0.0, 2.0, 2.0],
+        [2.0, 2.0, 2.0],
+    ];
+    let run = |interpolation: LatticeInterpolation, strength: f64| {
+        let mut s = ModifierStack::new();
+        s.push(
+            "lat",
+            ModifierKind::Lattice {
+                corners: corners_vol,
+                resolution: [2, 2, 2],
+                points: points.clone(),
+                interpolation,
+                strength,
+            },
+        );
+        s.evaluate(&base, 10)
+    };
+    // Linear: probe sits exactly on the displaced center control point.
+    let lin = run(LatticeInterpolation::Linear, 1.0).unwrap();
+    assert!((lin.verts[probe].x - 2.0).abs() < 1e-9, "linear center: {:?}", lin.verts[probe]);
+    // BSpline: center weight (4/6)^3 of the +1 displacement.
+    let bs = run(LatticeInterpolation::BSpline, 1.0).unwrap();
+    assert!(
+        (bs.verts[probe].x - (1.0 + 8.0 / 27.0)).abs() < 1e-9,
+        "bspline center: {:?}",
+        bs.verts[probe]
+    );
+    // Strength blends the displacement.
+    let half = run(LatticeInterpolation::Linear, 0.5).unwrap();
+    assert!((half.verts[probe].x - 1.5).abs() < 1e-9, "strength .5: {:?}", half.verts[probe]);
+    // Validation: resolution > 1 requires matching control points;
+    // strength is range-checked.
+    let mut no_points = ModifierStack::new();
+    no_points.push(
+        "lat",
+        ModifierKind::Lattice {
+            corners: corners_vol,
+            resolution: [2, 2, 2],
+            points: Vec::new(),
+            interpolation: LatticeInterpolation::Linear,
+            strength: 1.0,
+        },
+    );
+    assert!(no_points.evaluate(&base, 10).is_err());
+    assert!(run(LatticeInterpolation::Linear, 1.5).is_err());
+
+    // Legacy JSON (corners only) deserializes with legacy defaults.
+    let legacy: ModifierKind = serde_json::from_str(
+        r#"{"type":"lattice","corners":[[0,0,0],[2,0,0],[0,2,0],[2,2,0],[0,0,2],[2,0,2],[0,2,2],[2,2,2]]}"#,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            legacy,
+            ModifierKind::Lattice {
+                resolution: [1, 1, 1],
+                ref points,
+                strength,
+                ..
+            } if points.is_empty() && strength == 1.0
+        ),
+        "legacy lattice JSON must keep legacy defaults: {legacy:?}"
+    );
 }
 
 #[test]
@@ -2149,6 +2890,31 @@ fn geo06_decimate_mesh_ratio_floor_is_unified() {
         out01.faces.len()
     );
     assert!(out01.faces.len() <= out05.faces.len());
+}
+
+#[test]
+fn geo06_stack_decimate_delegates_to_kernel_and_preserves_uvs() {
+    // Audit A15 residual: the modifier stack carried a second,
+    // divergent QEM implementation (different weights/guards, no UV
+    // carry). Stack decimate must delegate to the kernel decimate.
+    use crate::core::uv::cube_project_ex;
+    let mut base = crate::core::ops::subsurf_catmull_clark(&make_box(2.0, 2.0, 2.0, 1), 2, 7);
+    cube_project_ex(&mut base, 1.0, None, 0.0, false).unwrap();
+    assert!(base.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "dec",
+        ModifierKind::Decimate {
+            ratio: 0.1,
+            mode: DecimateMode::Collapse,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(out.faces.len() < base.faces.len(), "decimate reduces: {} -> {}", base.faces.len(), out.faces.len());
+    assert!(
+        out.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+        "stack decimate must preserve UVs via the kernel path"
+    );
 }
 
 #[test]

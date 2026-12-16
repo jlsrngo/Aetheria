@@ -1,0 +1,24 @@
+﻿    #[test]
+    fn fbx_roundtrip_preserves_multiple_uv_layers() {
+        // Audit F20 residual: FBX LayerElementUV blocks 0,1,.. for
+        // aligned named layers export and reimport as uv_layers.
+        let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for f in &mut m.faces {
+            f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        }
+        m.uv_layers.insert(
+            "LightMap".to_string(),
+            m.faces.iter().map(|f| f.uvs.iter().map(|uv| [1.0 - uv[0], uv[1]]).collect()).collect(),
+        );
+        let bytes = write_fbx_ascii_bytes(&m).unwrap();
+        let back = read_fbx_bytes_with_limits(&bytes, 1024 * 1024, 10000).unwrap();
+        assert!(back.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "active UV survives");
+        let layer = back.uv_layers.get("UVMap.1").or_else(|| back.uv_layers.keys().next().and_then(|k| back.uv_layers.get(k))).expect("second layer imported");
+        assert_eq!(layer.len(), back.faces.len());
+        for (fi, f) in back.faces.iter().enumerate() {
+            for ci in 0..f.verts.len() {
+                assert!(((f.uvs[ci][0] + layer[fi][ci][0]) - 1.0).abs() < 1e-6, "layer uv complements active at face {fi} corner {ci}");
+                assert!((f.uvs[ci][1] - layer[fi][ci][1]).abs() < 1e-6);
+            }
+        }
+    }

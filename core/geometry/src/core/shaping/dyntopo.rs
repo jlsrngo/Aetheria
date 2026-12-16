@@ -84,6 +84,27 @@ fn segment_center_distance(p: Vec3, q: Vec3, center: Vec3) -> f64 {
 /// brush sphere (`center`, `radius`) by inserting its midpoint and triangulating
 /// every modified face into true triangles (no collinear n-gons; untouched
 /// faces outside the brush region keep their exact original loop).
+/// Push the aligned named-layer entries for an untouched (cloned) face
+/// during dyntopo split rebuilding.
+fn push_untouched_layer_entries(
+    out: &mut PolyMesh,
+    mesh: &PolyMesh,
+    layer_names: &[String],
+    fi: usize,
+    arity: usize,
+) {
+    for name in layer_names {
+        let entry = match mesh.uv_layers.get(name).and_then(|l| l.get(fi)) {
+            Some(uvs) if uvs.len() == arity => uvs.clone(),
+            _ => Vec::new(),
+        };
+        out.uv_layers
+            .get_mut(name)
+            .expect("uv layer seeded by caller")
+            .push(entry);
+    }
+}
+
 pub fn split_long_edges(
     mesh: &PolyMesh,
     center: Vec3,
@@ -93,6 +114,12 @@ pub fn split_long_edges(
 ) -> PolyMesh {
     let mut midpoints: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     let mut verts = mesh.verts.clone();
+    // Per-vertex layer rows for appended midpoint verts, in creation order
+    // (audit residual: split left vertex_normals/skin at pre-split length).
+    let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
+    let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
+    let mut mid_normals: Vec<Vec3> = Vec::new();
+    let mut mid_skin: Vec<crate::core::mesh::SkinVertex> = Vec::new();
     for (a, b) in collect_edges(mesh) {
         let (va, vb) = (mesh.verts[a], mesh.verts[b]);
         if segment_center_distance(va, vb, center) <= radius
@@ -100,6 +127,31 @@ pub fn split_long_edges(
         {
             midpoints.insert((a, b), verts.len());
             verts.push((va + vb) * 0.5);
+            mid_normals.push(if vn_aligned {
+                let n = mesh.vertex_normals[a] + mesh.vertex_normals[b];
+                if n.len_sq() > 1e-24 {
+                    n.normalized()
+                } else {
+                    mesh.vertex_normals[a]
+                }
+            } else {
+                Vec3::ZERO
+            });
+            mid_skin.push(if skin_aligned {
+                let (sa, sb) = (&mesh.skin_vertices[a], &mesh.skin_vertices[b]);
+                crate::core::mesh::SkinVertex {
+                    radius: [
+                        0.5 * (sa.radius[0] + sb.radius[0]),
+                        0.5 * (sa.radius[1] + sb.radius[1]),
+                    ],
+                    root: false,
+                }
+            } else {
+                crate::core::mesh::SkinVertex {
+                    radius: [0.3, 0.3],
+                    root: false,
+                }
+            });
         }
     }
     if midpoints.is_empty() {
@@ -108,6 +160,16 @@ pub fn split_long_edges(
     let mut out = mesh.clone();
     out.verts = verts;
     out.faces.clear();
+    // Audit residual: named UV layers are rebuilt aligned with the rebuilt
+    // face list below (the clone kept the pre-split face count).
+    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    for name in &layer_names {
+        if let Some(l) = out.uv_layers.get_mut(name) {
+            l.clear();
+        }
+    }
+    let mut centroid_normals: Vec<Vec3> = Vec::new();
+    let mut centroid_skin: Vec<crate::core::mesh::SkinVertex> = Vec::new();
 
     let push_tri = |out: &mut PolyMesh,
                     template: &crate::core::mesh::Face,
@@ -115,7 +177,9 @@ pub fn split_long_edges(
                     b: usize,
                     c: usize,
                     uv_lookup: &BTreeMap<usize, [f32; 2]>,
-                    col_lookup: &BTreeMap<usize, [f32; 4]>| {
+                    col_lookup: &BTreeMap<usize, [f32; 4]>,
+                    cn_lookup: &BTreeMap<usize, Vec3>,
+                    named_lookups: &[BTreeMap<usize, [f32; 2]>]| {
         if a == b || b == c || a == c {
             return;
         }
@@ -137,14 +201,39 @@ pub fn split_long_edges(
         } else {
             nf.colors.clear();
         }
+        // Audit residual: cloned template corner_normals kept the source
+        // face arity against the new triangle — rebuild from lookup.
+        if !cn_lookup.is_empty() {
+            nf.corner_normals = [a, b, c]
+                .into_iter()
+                .map(|vi| cn_lookup.get(&vi).copied().unwrap_or(Vec3::ZERO))
+                .collect();
+        } else {
+            nf.corner_normals.clear();
+        }
         nf.op_id = op_id;
         out.faces.push(nf);
+        for (li, name) in layer_names.iter().enumerate() {
+            let entry: Vec<[f32; 2]> = if named_lookups[li].is_empty() {
+                Vec::new()
+            } else {
+                [a, b, c]
+                    .into_iter()
+                    .map(|vi| named_lookups[li].get(&vi).copied().unwrap_or([0.0, 0.0]))
+                    .collect()
+            };
+            out.uv_layers
+                .get_mut(name)
+                .expect("uv layer seeded above")
+                .push(entry);
+        }
     };
 
-    for face in &mesh.faces {
+    for (fi, face) in mesh.faces.iter().enumerate() {
         let m = face.verts.len();
         if m < 3 {
             out.faces.push(face.clone());
+            push_untouched_layer_entries(&mut out, mesh, &layer_names, fi, m);
             continue;
         }
         let mut edge_mids: Vec<Option<usize>> = Vec::with_capacity(m);
@@ -161,6 +250,7 @@ pub fn split_long_edges(
         }
         if split_count == 0 {
             out.faces.push(face.clone());
+            push_untouched_layer_entries(&mut out, mesh, &layer_names, fi, m);
             continue;
         }
         let mut uv_lookup: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
@@ -193,65 +283,101 @@ pub fn split_long_edges(
                 }
             }
         }
+        let mut cn_lookup: BTreeMap<usize, Vec3> = BTreeMap::new();
+        if face.corner_normals.len() == m {
+            for i in 0..m {
+                cn_lookup.insert(face.verts[i], face.corner_normals[i]);
+                if let Some(mid) = edge_mids[i] {
+                    let n = face.corner_normals[i] + face.corner_normals[(i + 1) % m];
+                    cn_lookup.insert(
+                        mid,
+                        if n.len_sq() > 1e-24 {
+                            n.normalized()
+                        } else {
+                            face.corner_normals[i]
+                        },
+                    );
+                }
+            }
+        }
+        let mut named_lookups: Vec<BTreeMap<usize, [f32; 2]>> = layer_names
+            .iter()
+            .map(|name| {
+                let mut lk: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
+                if let Some(uvs) = mesh.uv_layers.get(name).and_then(|l| l.get(fi)) {
+                    if uvs.len() == m {
+                        for i in 0..m {
+                            lk.insert(face.verts[i], uvs[i]);
+                            if let Some(mid) = edge_mids[i] {
+                                let u0 = uvs[i];
+                                let u1 = uvs[(i + 1) % m];
+                                lk.insert(mid, [0.5 * (u0[0] + u1[0]), 0.5 * (u0[1] + u1[1])]);
+                            }
+                        }
+                    }
+                }
+                lk
+            })
+            .collect();
         if m == 3 {
             let (v0, v1, v2) = (face.verts[0], face.verts[1], face.verts[2]);
             match (edge_mids[0], edge_mids[1], edge_mids[2]) {
                 (Some(m0), Some(m1), Some(m2)) => {
                     // 3 split edges -> 4 Loop sub-triangles
-                    push_tri(&mut out, face, v0, m0, m2, &uv_lookup, &col_lookup);
-                    push_tri(&mut out, face, m0, v1, m1, &uv_lookup, &col_lookup);
-                    push_tri(&mut out, face, m2, m1, v2, &uv_lookup, &col_lookup);
-                    push_tri(&mut out, face, m0, m1, m2, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, v0, m0, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, face, m0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, face, m2, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, face, m0, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                 }
                 (Some(m0), None, None) => {
-                    push_tri(&mut out, face, v0, m0, v2, &uv_lookup, &col_lookup);
-                    push_tri(&mut out, face, m0, v1, v2, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, v0, m0, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, face, m0, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                 }
                 (None, Some(m1), None) => {
-                    push_tri(&mut out, face, v1, m1, v0, &uv_lookup, &col_lookup);
-                    push_tri(&mut out, face, m1, v2, v0, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, v1, m1, v0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, face, m1, v2, v0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                 }
                 (None, None, Some(m2)) => {
-                    push_tri(&mut out, face, v2, m2, v1, &uv_lookup, &col_lookup);
-                    push_tri(&mut out, face, m2, v0, v1, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, v2, m2, v1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, face, m2, v0, v1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                 }
                 (Some(m0), Some(m1), None) => {
                     // Shared corner is v1; remaining quad is (m0, m1, v2, v0)
-                    push_tri(&mut out, face, m0, v1, m1, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
                     let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
                     if d_m0_v2 <= d_m1_v0 {
-                        push_tri(&mut out, face, v0, m0, v2, &uv_lookup, &col_lookup);
-                        push_tri(&mut out, face, m0, m1, v2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, v0, m0, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, face, m0, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     } else {
-                        push_tri(&mut out, face, v0, m0, m1, &uv_lookup, &col_lookup);
-                        push_tri(&mut out, face, v0, m1, v2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, v0, m0, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, face, v0, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     }
                 }
                 (None, Some(m1), Some(m2)) => {
                     // Shared corner is v2; remaining quad is (v0, v1, m1, m2)
-                    push_tri(&mut out, face, m1, v2, m2, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m1, v2, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
                     let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
                     if d_m1_v0 <= d_m2_v1 {
-                        push_tri(&mut out, face, v0, v1, m1, &uv_lookup, &col_lookup);
-                        push_tri(&mut out, face, v0, m1, m2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, v0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, face, v0, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     } else {
-                        push_tri(&mut out, face, v1, m1, m2, &uv_lookup, &col_lookup);
-                        push_tri(&mut out, face, v0, v1, m2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, v1, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, face, v0, v1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     }
                 }
                 (Some(m0), None, Some(m2)) => {
                     // Shared corner is v0; remaining quad is (m0, v1, v2, m2)
-                    push_tri(&mut out, face, m2, v0, m0, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m2, v0, m0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
                     let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
                     if d_m0_v2 <= d_m2_v1 {
-                        push_tri(&mut out, face, m0, v1, v2, &uv_lookup, &col_lookup);
-                        push_tri(&mut out, face, m0, v2, m2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, m0, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, face, m0, v2, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     } else {
-                        push_tri(&mut out, face, m0, v1, m2, &uv_lookup, &col_lookup);
-                        push_tri(&mut out, face, m2, v1, v2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, m0, v1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, face, m2, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
                     }
                 }
                 (None, None, None) => unreachable!(),
@@ -282,6 +408,61 @@ pub fn split_long_edges(
                 }
                 col_lookup.insert(fc, [sum[0] / m as f32, sum[1] / m as f32, sum[2] / m as f32, sum[3] / m as f32]);
             }
+            if face.corner_normals.len() == m {
+                let mut sum = Vec3::ZERO;
+                for n in &face.corner_normals {
+                    sum += *n;
+                }
+                cn_lookup.insert(
+                    fc,
+                    if sum.len_sq() > 1e-24 {
+                        sum.normalized()
+                    } else {
+                        face.corner_normals[0]
+                    },
+                );
+            }
+            for (li, name) in layer_names.iter().enumerate() {
+                if let Some(uvs) = mesh.uv_layers.get(name).and_then(|l| l.get(fi)) {
+                    if uvs.len() == m {
+                        let mut sum = [0.0f32; 2];
+                        for u in uvs {
+                            sum[0] += u[0];
+                            sum[1] += u[1];
+                        }
+                        named_lookups[li].insert(fc, [sum[0] / m as f32, sum[1] / m as f32]);
+                    }
+                }
+            }
+            centroid_normals.push(if vn_aligned {
+                let mut sum = Vec3::ZERO;
+                for &vi in &face.verts {
+                    sum += mesh.vertex_normals[vi];
+                }
+                if sum.len_sq() > 1e-24 {
+                    sum.normalized()
+                } else {
+                    Vec3::ZERO
+                }
+            } else {
+                Vec3::ZERO
+            });
+            centroid_skin.push(if skin_aligned {
+                let mut r = [0.0f32; 2];
+                for &vi in &face.verts {
+                    r[0] += mesh.skin_vertices[vi].radius[0];
+                    r[1] += mesh.skin_vertices[vi].radius[1];
+                }
+                crate::core::mesh::SkinVertex {
+                    radius: [r[0] / m as f32, r[1] / m as f32],
+                    root: false,
+                }
+            } else {
+                crate::core::mesh::SkinVertex {
+                    radius: [0.3, 0.3],
+                    root: false,
+                }
+            });
 
             let mut loop_verts = Vec::with_capacity(m + split_count);
             for i in 0..m {
@@ -292,9 +473,25 @@ pub fn split_long_edges(
             }
             let l = loop_verts.len();
             for i in 0..l {
-                push_tri(&mut out, face, fc, loop_verts[i], loop_verts[(i + 1) % l], &uv_lookup, &col_lookup);
+                push_tri(&mut out, face, fc, loop_verts[i], loop_verts[(i + 1) % l], &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
             }
         }
+    }
+    // Per-vertex layers: originals + midpoint rows + centroid rows, in the
+    // exact order out.verts was appended (audit residual).
+    if vn_aligned {
+        out.vertex_normals = mesh.vertex_normals.clone();
+        out.vertex_normals.extend(mid_normals);
+        out.vertex_normals.extend(centroid_normals);
+    } else {
+        out.vertex_normals.clear();
+    }
+    if skin_aligned {
+        out.skin_vertices = mesh.skin_vertices.clone();
+        out.skin_vertices.extend(mid_skin);
+        out.skin_vertices.extend(centroid_skin);
+    } else {
+        out.skin_vertices.clear();
     }
     out
 }
@@ -504,20 +701,29 @@ pub fn collapse_short_edges(
     op_id: u32,
 ) -> PolyMesh {
     let mut work = mesh.clone();
+    // Audit residual: named UV layers are filtered in lockstep with
+    // uvs/colors during collapses (taken out so the face loop can mutate
+    // both collections without borrow conflicts).
+    let layer_names: Vec<String> = work.uv_layers.keys().cloned().collect();
+    let mut uv_layers = std::mem::take(&mut work.uv_layers);
     let mut deleted: BTreeSet<usize> = BTreeSet::new();
     loop {
         let Some((kept, del)) = try_collapse_one(&work, center, radius, min_edge_length) else {
             break;
         };
-        for face in &mut work.faces {
+        for (fi, face) in work.faces.iter_mut().enumerate() {
             if face.verts.contains(&del) {
                 face.op_id = op_id;
                 let keep_uv = face.uvs.len() == face.verts.len();
                 let keep_col = face.colors.len() == face.verts.len();
+                let keep_cn = face.corner_normals.len() == face.verts.len();
                 let has_kept = face.verts.contains(&kept);
+                let orig_verts: Vec<usize> = face.verts.iter().copied().collect();
+                let arity = orig_verts.len();
                 let mut new_verts: Vec<usize> = Vec::with_capacity(face.verts.len());
                 let mut new_uvs: Vec<[f32; 2]> = Vec::new();
                 let mut new_cols: Vec<[f32; 4]> = Vec::new();
+                let mut new_cns: Vec<Vec3> = Vec::new();
                 for (ci, &v) in face.verts.iter().enumerate() {
                     if v == del {
                         if !has_kept {
@@ -528,6 +734,9 @@ pub fn collapse_short_edges(
                             if keep_col {
                                 new_cols.push(face.colors[ci]);
                             }
+                            if keep_cn {
+                                new_cns.push(face.corner_normals[ci]);
+                            }
                         }
                     } else {
                         new_verts.push(v);
@@ -536,6 +745,9 @@ pub fn collapse_short_edges(
                         }
                         if keep_col {
                             new_cols.push(face.colors[ci]);
+                        }
+                        if keep_cn {
+                            new_cns.push(face.corner_normals[ci]);
                         }
                     }
                 }
@@ -546,12 +758,53 @@ pub fn collapse_short_edges(
                 if keep_col {
                     face.colors = new_cols;
                 }
+                if keep_cn {
+                    face.corner_normals = new_cns;
+                }
+                for name in &layer_names {
+                    if let Some(entry) =
+                        uv_layers.get_mut(name).and_then(|l| l.get_mut(fi))
+                    {
+                        if entry.len() == arity {
+                            let src = entry.clone();
+                            let mut filtered: Vec<[f32; 2]> = Vec::with_capacity(arity);
+                            for (ci, &v) in orig_verts.iter().enumerate() {
+                                if v == del {
+                                    if !has_kept {
+                                        filtered.push(src[ci]);
+                                    }
+                                } else {
+                                    filtered.push(src[ci]);
+                                }
+                            }
+                            *entry = filtered;
+                        }
+                    }
+                }
             }
         }
-        work.faces.retain(|f| f.verts.len() >= 3);
+        // Drop degenerate faces and their named-layer entries in lockstep
+        // (plain retain left orphan layer rows behind).
+        {
+            let mut i = work.faces.len();
+            while i > 0 {
+                i -= 1;
+                if work.faces[i].verts.len() < 3 {
+                    work.faces.remove(i);
+                    for name in &layer_names {
+                        if let Some(l) = uv_layers.get_mut(name) {
+                            if i < l.len() {
+                                l.remove(i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         deleted.insert(del);
     }
     if deleted.is_empty() {
+        work.uv_layers = uv_layers;
         return work;
     }
     // Compact away collapsed vertices, preserving the order (and positions)
@@ -570,6 +823,49 @@ pub fn collapse_short_edges(
             *v = remap[*v];
         }
     }
+    // Per-vertex layers and creases follow the compaction remap
+    // (audit residual: they kept pre-compaction indexing/length).
+    let mut old_of_new: Vec<usize> = vec![usize::MAX; work.verts.len()];
+    for (old, &new_i) in remap.iter().enumerate() {
+        if new_i != usize::MAX {
+            old_of_new[new_i] = old;
+        }
+    }
+    if mesh.vertex_normals.len() == mesh.verts.len() {
+        work.vertex_normals = old_of_new
+            .iter()
+            .map(|&old| mesh.vertex_normals[old])
+            .collect();
+    } else {
+        work.vertex_normals.clear();
+    }
+    if mesh.skin_vertices.len() == mesh.verts.len() {
+        work.skin_vertices = old_of_new
+            .iter()
+            .map(|&old| mesh.skin_vertices[old].clone())
+            .collect();
+    } else {
+        work.skin_vertices.clear();
+    }
+    if !work.edge_creases.is_empty() {
+        let mut new_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for (&(a, b), &w) in &work.edge_creases {
+            if a >= remap.len() || b >= remap.len() {
+                continue;
+            }
+            let (na, nb) = (remap[a], remap[b]);
+            if na == usize::MAX || nb == usize::MAX || na == nb {
+                continue;
+            }
+            let key = if na <= nb { (na, nb) } else { (nb, na) };
+            let e = new_creases.entry(key).or_insert(w);
+            if w > *e {
+                *e = w;
+            }
+        }
+        work.edge_creases = new_creases;
+    }
+    work.uv_layers = uv_layers;
     work
 }
 
@@ -864,6 +1160,117 @@ mod tests {
             m.add_face(sv, 1, None);
         }
         m
+    }
+
+    fn with_layers(mut m: PolyMesh) -> PolyMesh {
+        let mut named = Vec::new();
+        for (fi, f) in m.faces.iter_mut().enumerate() {
+            f.uvs = (0..f.verts.len()).map(|c| [fi as f32, c as f32]).collect();
+            f.corner_normals = (0..f.verts.len())
+                .map(|c| Vec3::new(c as f64, fi as f64, 0.0))
+                .collect();
+            named.push((0..f.verts.len()).map(|c| [50.0 + c as f32, fi as f32]).collect());
+        }
+        m.uv_layers.insert("UVMap".to_string(), named);
+        m.vertex_normals = m
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Vec3::new(i as f64, 0.0, 0.0))
+            .collect();
+        m.skin_vertices = m
+            .verts
+            .iter()
+            .map(|_| crate::core::mesh::SkinVertex {
+                radius: [0.4, 0.4],
+                root: false,
+            })
+            .collect();
+        m
+    }
+
+    #[test]
+    fn split_long_edges_dyntopo_layers_aligned() {
+        // Audit residual: split rebuilt faces from stale template clones —
+        // corner_normals kept original arity, uv_layers kept the original
+        // face count, and midpoint verts had no per-vertex layer rows.
+        let mesh = with_layers(tri_mesh(
+            &[
+                (0.0, 0.0, 0.0),
+                (2.0, 0.0, 0.0),
+                (2.0, 2.0, 0.0),
+                (0.0, 2.0, 0.0),
+            ],
+            &[[0, 1, 2], [0, 2, 3]],
+        ));
+        let out = split_long_edges(&mesh, Vec3::new(1.0, 1.0, 0.0), 10.0, 0.5, 7);
+        assert!(out.verts.len() > mesh.verts.len(), "edges split");
+        assert!(out.faces.len() > mesh.faces.len(), "faces split");
+        for f in &out.faces {
+            assert_eq!(f.uvs.len(), f.verts.len());
+            assert_eq!(
+                f.corner_normals.len(),
+                f.verts.len(),
+                "corner_normals misaligned after split"
+            );
+        }
+        let layers = &out.uv_layers["UVMap"];
+        assert_eq!(layers.len(), out.faces.len(), "named uv layer misaligned after split");
+        for (l, f) in layers.iter().zip(&out.faces) {
+            assert_eq!(l.len(), f.verts.len());
+        }
+        assert_eq!(out.vertex_normals.len(), out.verts.len());
+        assert_eq!(out.skin_vertices.len(), out.verts.len());
+    }
+
+    #[test]
+    fn collapse_short_edges_dyntopo_layers_aligned() {
+        // Audit residual: collapse remapped verts/uvs/colors only —
+        // corner_normals went stale, uv_layers kept entries for dropped
+        // faces, and per-vertex layers/creases kept pre-compaction indices.
+        let mut verts = Vec::new();
+        for y in 0..4 {
+            for x in 0..4 {
+                verts.push((x as f64, y as f64, 0.0));
+            }
+        }
+        verts[5] = (1.9, 1.0, 0.0);
+        let mut faces = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                let a = y * 4 + x;
+                let (b, c, d) = (a + 1, a + 5, a + 4);
+                faces.push([a, b, c]);
+                faces.push([a, c, d]);
+            }
+        }
+        let mut mesh = with_layers(tri_mesh(&verts, &faces));
+        mesh.edge_creases.insert((0, 1), 0.5);
+        mesh.edge_creases.insert((5, 6), 0.9);
+        let out = collapse_short_edges(&mesh, Vec3::new(2.0, 1.0, 0.0), 0.5, 0.2, 7);
+        assert_eq!(out.verts.len(), 15);
+        for f in &out.faces {
+            assert_eq!(f.uvs.len(), f.verts.len());
+            assert_eq!(
+                f.corner_normals.len(),
+                f.verts.len(),
+                "corner_normals misaligned after collapse"
+            );
+        }
+        let layers = &out.uv_layers["UVMap"];
+        assert_eq!(layers.len(), out.faces.len(), "named uv layer misaligned after collapse");
+        for (l, f) in layers.iter().zip(&out.faces) {
+            assert_eq!(l.len(), f.verts.len());
+        }
+        assert_eq!(out.vertex_normals.len(), out.verts.len());
+        assert_eq!(out.skin_vertices.len(), out.verts.len());
+        assert!(
+            out.edge_creases
+                .keys()
+                .all(|&(a, b)| a < b && b < out.verts.len()),
+            "edge crease keys not remapped: {:?}",
+            out.edge_creases.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]

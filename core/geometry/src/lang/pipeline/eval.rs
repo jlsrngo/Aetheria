@@ -174,8 +174,6 @@ impl<'a> Parser<'a> {
                     .ok_or(format!("{ctx}: missing control points"))?
                     .as_vec3_list(&ctx)?;
                 let degree = whole_count(get_num_any(1, &["degree", "deg"], Some(3.0))?, &ctx)?;
-                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "nurbs", "segs", segs, 4, 128);
                 let weights: Option<Vec<f64>> = kw
                     .get("weights")
                     .map(|v| match v {
@@ -186,9 +184,22 @@ impl<'a> Parser<'a> {
                         _ => Err(format!("{ctx}: weights must be list of numbers")),
                     })
                     .transpose()?;
-                let pts =
+                // Audit C12: resolution= selects per-span sampling with
+                // validated degree/weights; segs= keeps legacy totals.
+                let pts = if let Some(res_v) = kw.get("resolution") {
+                    let resolution = whole_count(res_v.as_num(&ctx)?, &ctx)?;
+                    crate::core::curves::eval_nurbs_3d_ex(
+                        &ctrl,
+                        weights.as_deref(),
+                        degree,
+                        resolution,
+                    )
+                } else {
+                    let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                    warn_if_clamped(self.scene, "nurbs", "segs", segs, 4, 128);
                     crate::core::curves::eval_nurbs_3d(&ctrl, weights.as_deref(), degree, segs)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                }
+                .map_err(|e| format!("{ctx}: {e}"))?;
                 return Ok(Val::List(
                     pts.into_iter()
                         .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))

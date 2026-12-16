@@ -267,6 +267,41 @@ struct ExactTri {
     /// Source face material slot, already offset into the merged palette
     /// (audit B5: exact results previously lost all per-face materials).
     mat_id: u16,
+    /// Source triangle corner UVs when its face has a complete UV loop.
+    /// Arrangement vertices interpolate these barycentrically (audit B5).
+    uvs: Option<[[f32; 2]; 3]>,
+    /// Named UV layers from source face (audit B5 residual: Blender preserves
+    /// multiple TEXCOORD_N; Rust must carry named layers alongside active UV).
+    uv_layers: std::collections::BTreeMap<String, [[f32; 2]; 3]>,
+}
+
+/// Interpolate source corner UVs at exact projected point `p`.
+/// Exact geometry remains rational; UVs are stored as f32 in PolyMesh, so
+/// output uses stable f64 barycentric evaluation before narrowing to f32.
+fn interpolate_tri_uv(tri: &ExactTri, p: &ExactPt2) -> Option<[f32; 2]> {
+    let uvs = tri.uvs?;
+    interpolate_tri_uv_corner(tri, p, uvs)
+}
+
+/// Interpolate arbitrary corner UV triple at exact projected point (helper for
+/// active UV and named layers).
+fn interpolate_tri_uv_corner(tri: &ExactTri, p: &ExactPt2, uvs: [[f32; 2]; 3]) -> Option<[f32; 2]> {
+    let (ax, ay) = tri.v2[0].to_f64();
+    let (bx, by) = tri.v2[1].to_f64();
+    let (cx, cy) = tri.v2[2].to_f64();
+    let (px, py) = p.to_f64();
+    let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+    if !denom.is_finite() || denom.abs() <= 1e-30 {
+        return None;
+    }
+    let wa = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom;
+    let wb = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom;
+    let wc = 1.0 - wa - wb;
+    let uv = [
+        wa * uvs[0][0] as f64 + wb * uvs[1][0] as f64 + wc * uvs[2][0] as f64,
+        wa * uvs[0][1] as f64 + wb * uvs[1][1] as f64 + wc * uvs[2][1] as f64,
+    ];
+    (uv[0].is_finite() && uv[1].is_finite()).then_some([uv[0] as f32, uv[1] as f32])
 }
 
 /// 1D parameter `t` of collinear point `p` along `a -> b`.
@@ -389,20 +424,18 @@ fn point_in_tri_strict_2d(a: &ExactPt2, b: &ExactPt2, c: &ExactPt2, p: &ExactPt2
         && orient2d_rat(c, a, p) == tri_sign
 }
 
-/// Bridge a CW hole into an enclosing CCW polygon loop using exact arithmetic
-/// (rightmost vertex of hole connected to a mutually visible vertex of outer).
-fn bridge_hole_into_outer(pts: &[ExactPt2], outer: &mut Vec<usize>, hole: &[usize]) -> bool {
-    if hole.len() < 3 || outer.len() < 3 {
+/// Bridge a CW hole into an enclosing CCW polygon loop using exact
+/// arithmetic (hole vertex hi_idx connected to a mutually visible
+/// vertex of outer; the caller tries candidates right-to-left —
+/// audit B16).
+fn bridge_hole_into_outer(
+    pts: &[ExactPt2],
+    outer: &mut Vec<usize>,
+    hole: &[usize],
+    hi_idx: usize,
+) -> bool {
+    if hole.len() < 3 || outer.len() < 3 || hi_idx >= hole.len() {
         return false;
-    }
-    // Rightmost (then highest) vertex of hole.
-    let mut hi_idx = 0usize;
-    for i in 1..hole.len() {
-        let cur = &pts[hole[i]];
-        let best = &pts[hole[hi_idx]];
-        if cur.u > best.u || (cur.u == best.u && cur.v > best.v) {
-            hi_idx = i;
-        }
     }
     let h_vid = hole[hi_idx];
     let hp = &pts[h_vid];
@@ -623,7 +656,10 @@ struct Cell2D {
 
 /// Build the exact 2D PSLG arrangement on a single supporting plane and return
 /// all bounded cells triangulated strictly on arrangement vertices.
-fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>) -> Vec<Cell2D> {
+/// The bool reports whether any bounded cell was dropped (hole bridging
+/// or triangulation failed; audit BD-N6) so callers fail explicitly
+/// instead of emitting a partial or empty solid.
+fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>) -> (Vec<Cell2D>, bool) {
     // 1. Canonicalize & deduplicate input segments.
     let mut seg_set: BTreeSet<(ExactPt2, ExactPt2)> = BTreeSet::new();
     for (a, b) in raw_segs {
@@ -638,7 +674,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
     }
     let segs: Vec<(ExactPt2, ExactPt2)> = seg_set.into_iter().collect();
     if segs.len() < 3 {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
     // Build segments with f64 AABBs and sort by u_min for O(n log n + k) sweep-line pruning.
@@ -793,7 +829,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
         }
     }
     if active_edges.len() < 3 {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
     // 6. Build half-edge DCEL with exact CCW outgoing edge ordering.
@@ -863,7 +899,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
     }
 
     if ccw_cycles.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
     // 7. Attach each CW hole cycle to its smallest enclosing CCW cycle.
@@ -916,6 +952,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
     // 8. Bridge holes (rightmost first) and triangulate each CCW cell cleanly.
     let three = BigRat::from_i64(3);
     let mut cells = Vec::with_capacity(ccw_cycles.len());
+    let mut any_dropped = false;
     for (ci, (_, mut outer)) in ccw_cycles.into_iter().enumerate() {
         let mut holes = std::mem::take(&mut holes_of[ci]);
         // Sort holes by descending max-u so bridges never cross unbridged holes to their right.
@@ -923,11 +960,40 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
             let max_u = |h: &[usize]| h.iter().map(|&v| &pts[v].u).max().unwrap().clone();
             max_u(hb).cmp(&max_u(ha))
         });
+        // Audit B16: never silently triangulate over an unbridged hole
+        // (that fills it). Try every hole vertex as bridge origin,
+        // rightmost first; if none bridges, skip the cell so downstream
+        // validation fails instead of emitting a wrongly-filled region.
+        let mut bridge_failed = false;
         for hole in &holes {
-            let _ = bridge_hole_into_outer(&pts, &mut outer, hole);
+            let mut order: Vec<usize> = (0..hole.len()).collect();
+            order.sort_by(|&i, &j| {
+                pts[hole[j]]
+                    .u
+                    .cmp(&pts[hole[i]].u)
+                    .then(pts[hole[j]].v.cmp(&pts[hole[i]].v))
+            });
+            let mut bridged = false;
+            for &start in &order {
+                let mut trial = outer.clone();
+                if bridge_hole_into_outer(&pts, &mut trial, hole, start) {
+                    outer = trial;
+                    bridged = true;
+                    break;
+                }
+            }
+            if !bridged {
+                bridge_failed = true;
+                break;
+            }
+        }
+        if bridge_failed {
+            any_dropped = true;
+            continue;
         }
         let tri_idx = triangulate_ccw_exact(&pts, outer);
         if tri_idx.is_empty() {
+            any_dropped = true;
             continue;
         }
         let [i0, i1, i2] = tri_idx[0];
@@ -941,7 +1007,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
             .collect();
         cells.push(Cell2D { tris, sample_pt });
     }
-    cells
+    (cells, any_dropped)
 }
 
 /// Conservative `f64` ray-AABB hit check (with safety margin) to skip distant triangles
@@ -1087,14 +1153,17 @@ fn mesh_is_closed_cycle(mesh: &PolyMesh) -> bool {
 fn collect_exact_tris(
     mesh: &PolyMesh,
     mesh_id: u8,
-    mat_offset: u16,
+    mat_remap: &[u16],
     plane_map: &mut BTreeMap<PlaneKey, usize>,
     planes: &mut Vec<(PlaneKey, u8, i32)>,
     out_tris: &mut Vec<ExactTri>,
 ) {
     let exact_verts: Vec<ExactVec3> = mesh.verts.iter().map(|&v| ExactVec3::from_vec3(v)).collect();
     for (fi, _f) in mesh.faces.iter().enumerate() {
-        for [ia, ib, ic] in mesh.triangulate_face(fi) {
+        for ([ia, ib, ic], [ca, cb, cc]) in mesh
+            .triangulate_face(fi)
+            .into_iter()
+            .zip(mesh.triangulate_face_corners(fi)) {
             if ia == ib || ib == ic || ic == ia {
                 continue;
             }
@@ -1127,6 +1196,19 @@ fn collect_exact_tris(
             let vf = [mesh.verts[ia], mesh.verts[ib], mesh.verts[ic]];
             let aabb_min = vf[0].min(vf[1]).min(vf[2]);
             let aabb_max = vf[0].max(vf[1]).max(vf[2]);
+            let uvs = if _f.uvs.len() == _f.verts.len() {
+                Some([_f.uvs[ca], _f.uvs[cb], _f.uvs[cc]])
+            } else {
+                None
+            };
+            let mut uv_layers = std::collections::BTreeMap::new();
+            for (layer_name, layer_faces) in &mesh.uv_layers {
+                if let Some(face_uvs) = layer_faces.get(fi) {
+                    if face_uvs.len() == _f.verts.len() {
+                        uv_layers.insert(layer_name.clone(), [face_uvs[ca], face_uvs[cb], face_uvs[cc]]);
+                    }
+                }
+            }
             out_tris.push(ExactTri {
                 v: [va, vb, vc],
                 v_f64: vf,
@@ -1139,7 +1221,9 @@ fn collect_exact_tris(
                 tri_proj_sign,
                 v2,
                 mesh_id,
-                mat_id: mat_offset.saturating_add(_f.mat_id),
+                mat_id: mat_remap.get(_f.mat_id as usize).copied().unwrap_or(0),
+                uvs,
+                uv_layers,
             });
         }
     }
@@ -1152,17 +1236,76 @@ fn imesh_arrange_eval<F>(
     closed_input: bool,
     inside_fn: F,
     op_id: u32,
+    index_materials: bool,
 ) -> Result<PolyMesh, String>
 where
     F: Fn([i32; 2]) -> bool,
 {
+    // Material mode (audit B9 residual): Transfer appends operand
+    // palettes (u16-overflow validated); Index keeps the first operand's
+    // palette and remaps later slots by material match / slot index
+    // (BKE_object_material_remap_calc semantics).
+    let base_mats = &meshes[0].0.materials;
+    let (palette, remaps): (Vec<crate::mesh::Material>, Vec<Vec<u16>>) = if index_materials {
+        if base_mats.len() > u16::MAX as usize {
+            return Err(format!(
+                "[CHECK] exact boolean: base material palette has {} entries, exceeding the u16 mat_id limit {}",
+                base_mats.len(),
+                u16::MAX
+            ));
+        }
+        let remaps = meshes
+            .iter()
+            .enumerate()
+            .map(|(mi, (mesh, _))| {
+                if mi == 0 {
+                    (0..mesh.materials.len()).map(|i| i as u16).collect()
+                } else {
+                    mesh.materials
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| {
+                            base_mats
+                                .iter()
+                                .position(|bm| bm == m)
+                                .map(|p| p as u16)
+                                .unwrap_or(if i < base_mats.len() { i as u16 } else { 0 })
+                        })
+                        .collect()
+                }
+            })
+            .collect();
+        (base_mats.clone(), remaps)
+    } else {
+        // Audit residual: material offsets are u16 (Face::mat_id); saturated
+        // accumulation silently aliased later operands' faces to the wrong
+        // palette slot once combined palettes exceeded 65535 entries.
+        let palette_total: usize = meshes.iter().map(|(m, _)| m.materials.len()).sum();
+        if palette_total > u16::MAX as usize {
+            return Err(format!(
+                "[CHECK] exact boolean: combined material palette has {palette_total} entries, exceeding the u16 mat_id limit {}",
+                u16::MAX
+            ));
+        }
+        let mut palette: Vec<crate::mesh::Material> = Vec::new();
+        let mut remaps: Vec<Vec<u16>> = Vec::new();
+        let mut offset: u16 = 0;
+        for (mesh, _) in meshes {
+            palette.extend(mesh.materials.iter().cloned());
+            remaps.push(
+                (0..mesh.materials.len())
+                    .map(|i| offset + i as u16)
+                    .collect(),
+            );
+            offset += mesh.materials.len() as u16; // fits: palette_total validated above
+        }
+        (palette, remaps)
+    };
     let mut plane_map: BTreeMap<PlaneKey, usize> = BTreeMap::new();
     let mut planes: Vec<(PlaneKey, u8, i32)> = Vec::new();
     let mut tris: Vec<ExactTri> = Vec::new();
-    let mut mat_offset: u16 = 0;
-    for &(mesh, mid) in meshes {
-        collect_exact_tris(mesh, mid, mat_offset, &mut plane_map, &mut planes, &mut tris);
-        mat_offset = mat_offset.saturating_add(mesh.materials.len() as u16);
+    for (idx, &(mesh, mid)) in meshes.iter().enumerate() {
+        collect_exact_tris(mesh, mid, &remaps[idx], &mut plane_map, &mut planes, &mut tris);
     }
     if tris.len() < 4 {
         return Err("[CHECK] exact IMesh arrangement: mesh has fewer than 4 non-degenerate triangles".into());
@@ -1227,7 +1370,16 @@ where
     // Global exact 3D vertex table -> guarantees zero T-junctions across planes.
     let mut global_vmap: BTreeMap<ExactVec3, usize> = BTreeMap::new();
     let mut global_verts: Vec<Vec3> = Vec::new();
-    let mut out_faces: Vec<([usize; 3], u16)> = Vec::new();
+    let mut out_faces: Vec<([usize; 3], u16, Option<[[f32; 2]; 3]>)> = Vec::new();
+    // Named UV layers from both operands (audit B5 residual).
+    let mut all_layer_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for t in &tris {
+        all_layer_names.extend(t.uv_layers.keys().cloned());
+    }
+    let mut out_uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = all_layer_names
+        .iter()
+        .map(|name| (name.clone(), Vec::new()))
+        .collect();
 
     for (pi, (plane, drop_axis, proj_orient)) in planes.iter().enumerate() {
         let (pmin, pmax) = plane_aabb[pi];
@@ -1308,7 +1460,10 @@ where
             }
         }
 
-        let cells = arrange_plane_2d(raw_segs, iso_pts);
+        let (cells, plane_dropped) = arrange_plane_2d(raw_segs, iso_pts);
+        if plane_dropped {
+            return Err("[CHECK] exact boolean: arrangement cell dropped during hole bridging/triangulation; refusing partial or empty result (audit BD-N6)".into());
+        }
         let plane_n = plane.normal();
         let plane_n_unit = plane_n.to_vec3().normalized();
 
@@ -1316,16 +1471,16 @@ where
             // Check which input triangles on plane `pi` cover this cell's interior sample point.
             let mut covered = false;
             let mut delta_w = [0i32; 2];
-            let mut cell_mat: Option<u16> = None;
+            let mut cell_source: Option<usize> = None;
             for &ti in &plane_tris[pi] {
                 let t = &tris[ti];
                 if point_in_tri_strict_2d(&t.v2[0], &t.v2[1], &t.v2[2], &cell.sample_pt, t.tri_proj_sign) {
                     covered = true;
                     delta_w[t.mesh_id as usize] += t.plane_sign;
-                    // First covering source triangle supplies the material
-                    // (deterministic on coplanar overlaps; audit B5).
-                    if cell_mat.is_none() {
-                        cell_mat = Some(t.mat_id);
+                    // First covering source triangle supplies per-face data
+                    // deterministically on coplanar overlaps (audit B5).
+                    if cell_source.is_none() {
+                        cell_source = Some(ti);
                     }
                 }
             }
@@ -1373,6 +1528,7 @@ where
             let want_dir = if !in_pos { 1 } else { -1 };
             // Cell triangles are 2D CCW, which corresponds to `proj_orient * plane_n`.
             let flip = (*proj_orient * want_dir) < 0;
+            let source = &tris[cell_source.expect("covered cell has source triangle")];
 
             for [a2, b2, c2] in cell.tris {
                 let p3 = [
@@ -1395,11 +1551,37 @@ where
                 if idx[0] == idx[1] || idx[1] == idx[2] || idx[2] == idx[0] {
                     continue;
                 }
-                let mat = cell_mat.unwrap_or(0);
+                let corner_uvs = [
+                    interpolate_tri_uv(source, &a2),
+                    interpolate_tri_uv(source, &b2),
+                    interpolate_tri_uv(source, &c2),
+                ];
+                let uvs = corner_uvs.iter().copied().collect::<Option<Vec<_>>>()
+                    .and_then(|uvs| <[[f32; 2]; 3]>::try_from(uvs).ok());
+                // Interpolate named layers (audit B5 residual).
+                let mut layer_uvs: std::collections::BTreeMap<String, Vec<[f32; 2]>> = std::collections::BTreeMap::new();
+                for layer_name in &all_layer_names {
+                    if let Some(src_layer_uvs) = source.uv_layers.get(layer_name) {
+                        let interpolated = [
+                            interpolate_tri_uv_corner(source, &a2, *src_layer_uvs),
+                            interpolate_tri_uv_corner(source, &b2, *src_layer_uvs),
+                            interpolate_tri_uv_corner(source, &c2, *src_layer_uvs),
+                        ];
+                        if let Some(uvs_vec) = interpolated.iter().copied().collect::<Option<Vec<_>>>() {
+                            layer_uvs.insert(layer_name.clone(), if flip { vec![uvs_vec[0], uvs_vec[2], uvs_vec[1]] } else { uvs_vec });
+                        }
+                    }
+                }
                 if flip {
-                    out_faces.push(([idx[0], idx[2], idx[1]], mat));
+                    out_faces.push(([idx[0], idx[2], idx[1]], source.mat_id, uvs.map(|uvs| [uvs[0], uvs[2], uvs[1]])));
                 } else {
-                    out_faces.push((idx, mat));
+                    out_faces.push((idx, source.mat_id, uvs));
+                }
+                // Push named layer UVs (empty vec if layer absent from source).
+                for layer_name in &all_layer_names {
+                    out_uv_layers.get_mut(layer_name).unwrap().push(
+                        layer_uvs.get(layer_name).cloned().unwrap_or_else(Vec::new)
+                    );
                 }
             }
         }
@@ -1407,21 +1589,23 @@ where
 
     let mut out = PolyMesh::new();
     let base = meshes[0].0;
-    // Merged material palette (audit B5): operand palettes concatenated in
-    // order; ExactTri mat_ids were offset to match during collection.
-    out.materials = base.materials.clone();
-    for &(mesh, _) in &meshes[1..] {
-        out.materials.extend(mesh.materials.iter().cloned());
-    }
+    // Material palette per mode (audit B5/B9): Transfer concatenates
+    // operand palettes; Index keeps the base palette only. ExactTri
+    // mat_ids were remapped to match during collection.
+    out.materials = palette;
     out.surfaces = base.surfaces.clone();
     out.smooth_angle_deg = base.smooth_angle_deg;
     out.weighted_normals = base.weighted_normals;
+    out.uv_layers = out_uv_layers;
     for v in global_verts {
         out.add_vert(v);
     }
-    for ([a, b, c], mat_id) in out_faces {
+    for ([a, b, c], mat_id, uvs) in out_faces {
         let fi = out.add_face(smallvec![a, b, c], op_id, None);
         out.faces[fi].mat_id = mat_id;
+        if let Some(uvs) = uvs {
+            out.faces[fi].uvs = uvs.into_iter().collect();
+        }
     }
     Ok(out)
 }
@@ -1430,7 +1614,9 @@ where
 /// including coplanar overlapping faces (e.g. bowtie prisms) and folded lofts.
 pub fn imesh_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     let closed = mesh_is_closed_cycle(mesh);
-    let out = imesh_arrange_eval(&[(mesh, 0)], closed, |w| w[0] != 0, op_id)?;
+    let out = arrange_guarded(|| {
+        imesh_arrange_eval(&[(mesh, 0)], closed, |w| w[0] != 0, op_id, false)
+    })?;
     if out.faces.is_empty() {
         return Err("[CHECK] exact IMesh self-union: empty result".into());
     }
@@ -1445,24 +1631,63 @@ pub fn imesh_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String>
 }
 
 /// Exact rational IMesh two-operand boolean (`Union` / `Difference` / `Intersect`).
+/// Run an exact-arrangement closure converting internal arithmetic
+/// panics (e.g. BigRat division by zero on degenerate coordinates) into
+/// errors instead of unwinding through the caller (audit B14).
+fn arrange_guarded<F>(f: F) -> Result<PolyMesh, String>
+where
+    F: FnOnce() -> Result<PolyMesh, String>,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => Err("[CHECK] exact boolean: internal arithmetic failure (caught panic)".into()),
+    }
+}
+
 pub fn imesh_boolean_op(
     a: &PolyMesh,
     b: &PolyMesh,
     op: BoolOp,
     op_id: u32,
+    index_materials: bool,
+    hole_tolerant: bool,
 ) -> Result<PolyMesh, String> {
     let closed = mesh_is_closed_cycle(a) && mesh_is_closed_cycle(b);
-    let out = imesh_arrange_eval(
-        &[(a, 0), (b, 1)],
-        closed,
-        move |w| match op {
-            BoolOp::Union => w[0] != 0 || w[1] != 0,
-            BoolOp::Intersect => w[0] != 0 && w[1] != 0,
-            BoolOp::Difference => w[0] != 0 && w[1] == 0,
-        },
-        op_id,
-    )?;
-    if !out.faces.is_empty() && !super::arrange::arrangement_acceptable(&out) {
+    // Audit B6 residual: Blender watertight = !hole_tolerant. Without the
+    // tolerant fallback, non-watertight operands fail explicitly instead
+    // of silently routing to the f64 winding classification. Tolerant
+    // mode keeps the detected-closed exact path when inputs are closed
+    // (result-equivalent, faster than Blender's tolerant winding path).
+    if !hole_tolerant && !closed {
+        return Err(
+            "[CHECK] exact boolean: operand is not watertight; close the mesh or enable hole_tolerant"
+                .into(),
+        );
+    }
+    let out = arrange_guarded(|| {
+        imesh_arrange_eval(
+            &[(a, 0), (b, 1)],
+            closed,
+            move |w| match op {
+                BoolOp::Union => w[0] != 0 || w[1] != 0,
+                BoolOp::Intersect => w[0] != 0 && w[1] != 0,
+                BoolOp::Difference => w[0] != 0 && w[1] == 0,
+            },
+            op_id,
+            index_materials,
+        )
+    })?;
+    if out.faces.is_empty() {
+        // Audit BD-N6: an empty Union of two non-empty operands can
+        // never be legitimate. Difference/Intersect empties can be
+        // (subset/disjoint) and dropped-cell failures already error
+        // inside arrange_eval, so they stay Ok here.
+        if matches!(op, BoolOp::Union) && !a.faces.is_empty() && !b.faces.is_empty() {
+            return Err(
+                "[CHECK] exact IMesh boolean: empty union result from non-empty operands".into(),
+            );
+        }
+    } else if !super::arrange::arrangement_acceptable(&out) {
         let inv = crate::invariants::MeshInvariants::compute(&out);
         return Err(format!(
             "[CHECK] exact IMesh boolean: result failed validation ({} boundary, {} non-manifold edges)",
@@ -1470,4 +1695,114 @@ pub fn imesh_boolean_op(
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Material;
+    use crate::core::primitives::make_box;
+
+    #[test]
+    fn exact_boolean_rejects_palette_overflow_instead_of_aliasing_mat_ids() {
+        // Audit residual: combined operand palettes above the u16 mat_id
+        // range saturated the B-operand offset at 65535, silently aliasing
+        // faces to the wrong material slot. Must fail explicitly instead.
+        let mut a = make_box(2.0, 2.0, 2.0, 1);
+        let mut b = make_box(2.0, 2.0, 2.0, 1);
+        b.verts.iter_mut().for_each(|v| v.x += 1.0);
+        a.materials = (0..40_000)
+            .map(|i| Material {
+                name: format!("a{i}"),
+                ..Default::default()
+            })
+            .collect();
+        b.materials = (0..40_000)
+            .map(|i| Material {
+                name: format!("b{i}"),
+                ..Default::default()
+            })
+            .collect();
+        // A B-face referencing the last B slot: offset 40000 + 39999 > u16::MAX.
+        for f in &mut b.faces {
+            f.mat_id = 39_999;
+        }
+        let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).unwrap_err();
+        assert!(err.contains("65535"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn arrange_plane_pinched_holes_drop_no_cells() {
+        // Audit BD-N6/B16 regression guard: pinched-hole PSLGs (hole
+        // sharing an edge/vertex with the outer cycle, two stacked
+        // holes) must bridge and triangulate every bounded face with
+        // no dropped cell. Cell counts are the bounded faces of the
+        // arrangement (outer region + each hole interior).
+        fn pt(x: i64, y: i64) -> ExactPt2 {
+            ExactPt2 {
+                u: BigRat::from_i64(x),
+                v: BigRat::from_i64(y),
+            }
+        }
+        fn segs_of(polys: &[&[(i64, i64)]]) -> Vec<(ExactPt2, ExactPt2)> {
+            let mut out = Vec::new();
+            for poly in polys {
+                for w in poly.windows(2) {
+                    out.push((pt(w[0].0, w[0].1), pt(w[1].0, w[1].1)));
+                }
+                let n = poly.len();
+                out.push((pt(poly[n - 1].0, poly[n - 1].1), pt(poly[0].0, poly[0].1)));
+            }
+            out
+        }
+        let outer: &[(i64, i64)] = &[(0, 0), (4, 0), (4, 4), (0, 4)];
+        let cases: Vec<(&str, Vec<(ExactPt2, ExactPt2)>, usize)> = vec![
+            (
+                "control-hole",
+                segs_of(&[outer, &[(1, 1), (1, 3), (3, 3), (3, 1)]]),
+                2,
+            ),
+            (
+                "shared-edge-hole",
+                segs_of(&[outer, &[(0, 1), (2, 1), (2, 3), (0, 3)]]),
+                2,
+            ),
+            (
+                "vertex-on-outer-hole",
+                segs_of(&[outer, &[(2, 0), (3, 2), (1, 2)]]),
+                2,
+            ),
+            (
+                "base-on-outer-hole",
+                segs_of(&[outer, &[(1, 0), (3, 2), (3, 0)]]),
+                2,
+            ),
+            (
+                "two-holes-column",
+                segs_of(&[outer, &[(1, 2), (1, 3), (3, 3), (3, 2)], &[(1, 0), (1, 1), (3, 1), (3, 0)]]),
+                3,
+            ),
+        ];
+        for (name, segs, expect) in &cases {
+            let (cells, dropped) = arrange_plane_2d(segs.clone(), Vec::new());
+            assert!(!dropped, "{name}: no cell may be dropped");
+            assert_eq!(cells.len(), *expect, "{name}: bounded face count");
+        }
+    }
+
+    #[test]
+    fn exact_disjoint_intersect_empty_ok_union_nonempty() {
+        // Audit BD-N6: legitimate empty exact results (disjoint
+        // intersect) stay Ok; only dropped-cell failures and empty
+        // unions of non-empty operands error (see arrange_eval).
+        let a = make_box(2.0, 2.0, 2.0, 1);
+        let mut b = make_box(2.0, 2.0, 2.0, 1);
+        for v in &mut b.verts {
+            v.x += 10.0;
+        }
+        let inter = imesh_boolean_op(&a, &b, BoolOp::Intersect, 1, false, false).unwrap();
+        assert!(inter.faces.is_empty(), "disjoint intersect is legitimately empty");
+        let union = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).unwrap();
+        assert!(!union.faces.is_empty(), "disjoint union keeps both shells");
+    }
 }

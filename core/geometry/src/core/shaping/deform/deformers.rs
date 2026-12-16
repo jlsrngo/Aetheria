@@ -1,94 +1,7 @@
 //! Non-linear deformers (simple bend/twist/taper, curve, lattice, symmetrize, screw).
 use crate::math::Vec3;
-use crate::mesh::{edge_key, PolyMesh};
+use crate::mesh::PolyMesh;
 use smallvec::{smallvec, SmallVec};
-use std::collections::HashMap;
-
-/// Subdivide edges longer than `max_edge_len` via midpoint triangle splitting (preserving watertightness).
-///
-/// Retained as an explicit caller-requested utility; the deformers
-/// below no longer force it (audit C22: Blender's SimpleDeform/Curve/
-/// Lattice modifiers are OnlyDeform — they move existing vertices and
-/// never triangulate, subdivide, or drop per-corner UVs/colors/layers).
-pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) -> PolyMesh {
-    let steps = steps.clamp(1, 24);
-    let bb = mesh.aabb();
-    let sz = bb.size();
-    let axis_len = match axis {
-        'x' | 'X' => sz.x,
-        'y' | 'Y' => sz.y,
-        _ => sz.z,
-    };
-    let target_len = (axis_len / (steps as f64)).max(1e-4);
-
-    // Triangulate first so midpoint splits never create T-junctions across shared edges
-    let mut cur = PolyMesh::new();
-    cur.verts = mesh.verts.clone();
-    cur.materials = mesh.materials.clone();
-    cur.smooth_angle_deg = mesh.smooth_angle_deg;
-    cur.weighted_normals = mesh.weighted_normals;
-    cur.pivot = mesh.pivot;
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        for tri in mesh.triangulate_face(fi) {
-            let nf = cur.add_face(SmallVec::from_slice(&tri), op_id, None);
-            cur.faces[nf].mat_id = f.mat_id;
-            cur.faces[nf].tags = f.tags.clone();
-        }
-    }
-
-    // Up to 4 uniform midpoint-refinement passes until longest edge <= target_len (capped at 40k tris)
-    for _pass in 0..4 {
-        let mut max_e = 0.0f64;
-        for f in &cur.faces {
-            if f.verts.len() != 3 {
-                continue;
-            }
-            for &(a, b) in &[
-                (f.verts[0], f.verts[1]),
-                (f.verts[1], f.verts[2]),
-                (f.verts[2], f.verts[0]),
-            ] {
-                max_e = max_e.max((cur.verts[a] - cur.verts[b]).len());
-            }
-        }
-        if max_e <= target_len * 1.15 || cur.faces.len() * 4 > 40_000 {
-            break;
-        }
-        let mut next = PolyMesh::new();
-        next.verts = cur.verts.clone();
-        next.materials = cur.materials.clone();
-        next.smooth_angle_deg = cur.smooth_angle_deg;
-        next.weighted_normals = cur.weighted_normals;
-        next.pivot = cur.pivot;
-        let mut mid_cache: HashMap<(usize, usize), usize> =
-            HashMap::with_capacity(cur.faces.len() * 2);
-        let mut get_mid = |a: usize, b: usize, verts: &mut Vec<Vec3>| -> usize {
-            let k = edge_key(a, b);
-            *mid_cache.entry(k).or_insert_with(|| {
-                let p = (verts[a] + verts[b]) * 0.5;
-                let id = verts.len();
-                verts.push(p);
-                id
-            })
-        };
-        for f in &cur.faces {
-            if f.verts.len() != 3 {
-                continue;
-            }
-            let (a, b, c) = (f.verts[0], f.verts[1], f.verts[2]);
-            let ab = get_mid(a, b, &mut next.verts);
-            let bc = get_mid(b, c, &mut next.verts);
-            let ca = get_mid(c, a, &mut next.verts);
-            for t in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-                let nf = next.add_face(SmallVec::from_slice(&t), op_id, None);
-                next.faces[nf].mat_id = f.mat_id;
-                next.faces[nf].tags = f.tags.clone();
-            }
-        }
-        cur = next;
-    }
-    cur
-}
 
 /// x, y or z in either case, as mirror and align take it. Any other letter used to mean z.
 fn check_axis(axis: char) -> Result<(), String> {
@@ -98,7 +11,11 @@ fn check_axis(axis: char) -> Result<(), String> {
     }
 }
 
-/// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`) matching Blender's SimpleDeform math.
+/// Non-linear Simple Deform modifiers matching Blender's SimpleDeform
+/// math for bend/twist/taper/stretch; bulge/wave/ripple/shear are kernel
+/// extensions (not Blender SimpleDeform modes). Out-of-range factors and
+/// non-finite angle/factor values are explicit errors, never clamped
+/// (audit C20).
 pub fn deform_simple(
     mesh: &PolyMesh,
     mode: &str,
@@ -111,6 +28,11 @@ pub fn deform_simple(
     check_axis(axis)?;
     if mesh.faces.is_empty() {
         return Err("deform: empty mesh".into());
+    }
+    if !angle_deg.is_finite() || !factor.is_finite() {
+        return Err(format!(
+            "deform: angle and factor must be finite (got angle={angle_deg}, factor={factor})"
+        ));
     }
     let m_low = mode.to_lowercase();
     // Audit C22: OnlyDeform semantics — deform existing vertices in
@@ -151,7 +73,10 @@ pub fn deform_simple(
         "taper" => {
             // Blender `MOD_simpledeform`: normalized symmetric coordinate u in [-0.5, 0.5]
             // centered on the bounding box center (`sc = 1.0 + factor * u`).
-            let k = factor.clamp(-1.95, 8.0);
+            if !(-1.95..=8.0).contains(&factor) {
+                return Err(format!("deform: taper factor {factor} outside supported range -1.95..=8"));
+            }
+            let k = factor;
             for v in &mut out.verts {
                 let rel = *v - c;
                 let u = match axis {
@@ -205,7 +130,10 @@ pub fn deform_simple(
             }
         }
         "bulge" => {
-            let k = factor.clamp(-0.9, 4.0);
+            if !(-0.9..=4.0).contains(&factor) {
+                return Err(format!("deform: bulge factor {factor} outside supported range -0.9..=4"));
+            }
+            let k = factor;
             for v in &mut out.verts {
                 let rel = *v - c;
                 let u = match axis {
@@ -225,7 +153,10 @@ pub fn deform_simple(
             // Blender `MOD_simpledeform.cc` `simpleDeform_stretch`:
             // Axial stretch `(1 + 0.5 * factor)` centered at bounds center `c`,
             // quadratic waist scale `1 + 0.5 * factor * (u_norm^2 - 1)` for `u_norm in [-1, 1]`.
-            let k = factor.clamp(-1.5, 4.0);
+            if !(-1.5..=4.0).contains(&factor) {
+                return Err(format!("deform: stretch factor {factor} outside supported range -1.5..=4"));
+            }
+            let k = factor;
             let axial = 1.0 + 0.5 * k;
             let half = (0.5 * span_t).max(1e-6);
             for v in &mut out.verts {
@@ -244,7 +175,10 @@ pub fn deform_simple(
             }
         }
         "wave" => {
-            let amp = factor.clamp(-2.0, 2.0) * span_t * 0.15;
+            if !(-2.0..=2.0).contains(&factor) {
+                return Err(format!("deform: wave factor {factor} outside supported range -2..=2"));
+            }
+            let amp = factor * span_t * 0.15;
             for v in &mut out.verts {
                 let u = match axis {
                     'x' | 'X' => (v.x - min_t) / span_t,
@@ -260,7 +194,10 @@ pub fn deform_simple(
             }
         }
         "ripple" => {
-            let amp = factor.clamp(-2.0, 2.0) * span_t * 0.12;
+            if !(-2.0..=2.0).contains(&factor) {
+                return Err(format!("deform: ripple factor {factor} outside supported range -2..=2"));
+            }
+            let amp = factor * span_t * 0.12;
             let rad_max = (sz.x.hypot(sz.y).hypot(sz.z) * 0.5).max(1e-6);
             for v in &mut out.verts {
                 let rel = *v - c;
@@ -279,7 +216,10 @@ pub fn deform_simple(
             }
         }
         "shear" => {
-            let k = factor.clamp(-3.0, 3.0);
+            if !(-3.0..=3.0).contains(&factor) {
+                return Err(format!("deform: shear factor {factor} outside supported range -3..=3"));
+            }
+            let k = factor;
             for v in &mut out.verts {
                 let rel = *v - c;
                 *v = match axis {
@@ -301,6 +241,25 @@ pub fn deform_curve(
     mesh: &PolyMesh,
     path: &[Vec3],
     axis: char,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    deform_curve_ex(mesh, path, axis, false, None, None, true, op_id)
+}
+
+/// Curve deform with Blender axis direction, per-point radius/tilt
+/// and stretch mapping (audit C24 residual): `negative` flips the
+/// deform axis, `radii`/`tilts_deg` are per-path-point arrays applied
+/// when present, and `stretch=false` maps by absolute axis distance
+/// from the path start (extrapolating past the ends along the end
+/// tangents) instead of normalizing to the curve length.
+pub fn deform_curve_ex(
+    mesh: &PolyMesh,
+    path: &[Vec3],
+    axis: char,
+    negative: bool,
+    radii: Option<&[f64]>,
+    tilts_deg: Option<&[f64]>,
+    stretch: bool,
     _op_id: u32,
 ) -> Result<PolyMesh, String> {
     check_axis(axis)?;
@@ -309,6 +268,30 @@ pub fn deform_curve(
     }
     if path.len() > 256 {
         return Err("deform_curve exceeds 256 path points".into());
+    }
+    if let Some(r) = radii {
+        if r.len() != path.len() {
+            return Err(format!(
+                "deform_curve radii length {} does not match path length {}",
+                r.len(),
+                path.len()
+            ));
+        }
+        if r.iter().any(|v| !v.is_finite()) {
+            return Err("deform_curve radii must be finite".into());
+        }
+    }
+    if let Some(t) = tilts_deg {
+        if t.len() != path.len() {
+            return Err(format!(
+                "deform_curve tilts length {} does not match path length {}",
+                t.len(),
+                path.len()
+            ));
+        }
+        if t.iter().any(|v| !v.is_finite()) {
+            return Err("deform_curve tilts must be finite".into());
+        }
     }
     // Audit C22: OnlyDeform — no forced triangulate/subdivide.
     let mut out = mesh.clone();
@@ -370,24 +353,65 @@ pub fn deform_curve(
         'y' | 'Y' => (bb.min.y, sz.y.max(1e-6)),
         _ => (bb.min.z, sz.z.max(1e-6)),
     };
+    let start_coord = match axis {
+        'x' | 'X' => path[0].x,
+        'y' | 'Y' => path[0].y,
+        _ => path[0].z,
+    };
 
     for v in &mut out.verts {
-        let (u, lx, ly) = match axis {
-            'x' | 'X' => ((v.x - min_t) / span_t, v.y - c.y, v.z - c.z),
-            'y' | 'Y' => ((v.y - min_t) / span_t, v.x - c.x, v.z - c.z),
-            _ => ((v.z - min_t) / span_t, v.x - c.x, v.y - c.y),
+        let (axis_coord, lx, ly) = match axis {
+            'x' | 'X' => (v.x, v.y - c.y, v.z - c.z),
+            'y' | 'Y' => (v.y, v.x - c.x, v.z - c.z),
+            _ => (v.z, v.x - c.x, v.y - c.y),
         };
-        let target_s = u.clamp(0.0, 1.0) * total_len;
-        let idx = cum
-            .partition_point(|&s| s < target_s)
-            .saturating_sub(1)
-            .min(n - 2);
-        let seg_l = (cum[idx + 1] - cum[idx]).max(1e-9);
-        let frac = ((target_s - cum[idx]) / seg_l).clamp(0.0, 1.0);
-        let p = path[idx] * (1.0 - frac) + path[idx + 1] * frac;
-        let nn = (normals[idx] * (1.0 - frac) + normals[idx + 1] * frac).normalized();
-        let nb = (binormals[idx] * (1.0 - frac) + binormals[idx + 1] * frac).normalized();
-        *v = p + nn * lx + nb * ly;
+        let target_s = if stretch {
+            let u_norm = ((axis_coord - min_t) / span_t).clamp(0.0, 1.0);
+            let u = if negative { 1.0 - u_norm } else { u_norm };
+            u * total_len
+        } else if negative {
+            start_coord - axis_coord
+        } else {
+            axis_coord - start_coord
+        };
+        let (base, nn, nb, radius, tilt) = if target_s <= 0.0 {
+            (
+                path[0] + tangents[0] * target_s,
+                normals[0],
+                binormals[0],
+                radii.map(|r| r[0]).unwrap_or(1.0),
+                tilts_deg.map(|t| t[0].to_radians()).unwrap_or(0.0),
+            )
+        } else if target_s >= total_len {
+            (
+                path[n - 1] + tangents[n - 1] * (target_s - total_len),
+                normals[n - 1],
+                binormals[n - 1],
+                radii.map(|r| r[n - 1]).unwrap_or(1.0),
+                tilts_deg.map(|t| t[n - 1].to_radians()).unwrap_or(0.0),
+            )
+        } else {
+            let idx = cum
+                .partition_point(|&s| s < target_s)
+                .saturating_sub(1)
+                .min(n - 2);
+            let seg_l = (cum[idx + 1] - cum[idx]).max(1e-9);
+            let frac = ((target_s - cum[idx]) / seg_l).clamp(0.0, 1.0);
+            let p = path[idx] * (1.0 - frac) + path[idx + 1] * frac;
+            let nn = (normals[idx] * (1.0 - frac) + normals[idx + 1] * frac).normalized();
+            let nb = (binormals[idx] * (1.0 - frac) + binormals[idx + 1] * frac).normalized();
+            let radius = radii
+                .map(|r| r[idx] * (1.0 - frac) + r[idx + 1] * frac)
+                .unwrap_or(1.0);
+            let tilt = tilts_deg
+                .map(|t| (t[idx] * (1.0 - frac) + t[idx + 1] * frac).to_radians())
+                .unwrap_or(0.0);
+            (p, nn, nb, radius, tilt)
+        };
+        let (sin_t, cos_t) = tilt.sin_cos();
+        let rn = nn * cos_t + nb * sin_t;
+        let rb = nb * cos_t - nn * sin_t;
+        *v = base + (rn * lx + rb * ly) * radius;
     }
 
     out.ensure_outward_winding();
@@ -477,9 +501,32 @@ pub fn screw_profile(
     if profile_2d.len() < 3 {
         return Err("screw: profile requires at least 3 points".into());
     }
-    let st = steps.clamp(8, 256);
-    let tr = turns.clamp(0.1, 12.0);
-    let h = if height.is_finite() { height } else { 0.0 };
+    // Audit residual: steps/turns were silently clamped (8..256 / 0.1..12)
+    // and a non-finite height became 0, so invalid requests produced
+    // plausible-looking wrong geometry. Validate explicitly instead;
+    // the 256-step / 12-turn bounds stay as resource guards, now as Err.
+    // Negative turns remain allowed (left-handed helix).
+    if profile_2d.iter().any(|&(r, z)| !r.is_finite() || !z.is_finite()) {
+        return Err("[CHECK] screw: profile points must be finite".into());
+    }
+    if steps == 0 {
+        return Err("[CHECK] screw: steps must be at least 1".into());
+    }
+    if steps > 256 {
+        return Err(format!("[CHECK] screw: steps {steps} exceeds maximum 256"));
+    }
+    if !turns.is_finite() || turns == 0.0 {
+        return Err(format!("[CHECK] screw: turns must be finite and nonzero (got {turns})"));
+    }
+    if turns.abs() > 12.0 {
+        return Err(format!("[CHECK] screw: turns {turns} exceeds maximum magnitude 12"));
+    }
+    if !height.is_finite() {
+        return Err(format!("[CHECK] screw: height must be finite (got {height})"));
+    }
+    let st = steps;
+    let tr = turns;
+    let h = height;
     let n_prof = profile_2d.len();
     let mut out = PolyMesh::new();
     let total_angle = std::f64::consts::TAU * tr;
@@ -587,5 +634,80 @@ mod tests {
         ];
         let latticed = deform_lattice(&m, &corners, 1).expect("lattice deform");
         assert_topology_preserved(&m, &latticed, "lattice");
+    }
+
+    #[test]
+    fn curve_deform_negative_axis_radius_tilt_and_non_stretch() {
+        // Audit C24 residual: Blender curve deform supports negative
+        // axes, per-point radius/tilt, and non-stretch mapping.
+        // Straight +X path frames: N=(0,-1,0), B=(0,0,-1).
+        let straight = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)];
+        let mut m = PolyMesh::new();
+        m.add_vert(Vec3::new(0.0, 1.0, 0.0));
+        m.add_vert(Vec3::new(10.0, 3.0, 0.0));
+        // bbox y in [1,3] -> cy=2; axis-x offsets lx=y-2, ly=0.
+        let close = |a: Vec3, b: Vec3| (a - b).len() < 1e-9;
+
+        let neg = deform_curve_ex(&m, &straight, 'x', true, None, None, true, 1).unwrap();
+        assert!(close(neg.verts[0], Vec3::new(10.0, 1.0, 0.0)), "negative axis min-x vert at curve end: {:?}", neg.verts[0]);
+        assert!(close(neg.verts[1], Vec3::new(0.0, -1.0, 0.0)), "negative axis max-x vert at curve start: {:?}", neg.verts[1]);
+
+        let rad = deform_curve_ex(&m, &straight, 'x', false, Some(&[1.0, 0.0]), None, true, 1).unwrap();
+        assert!(close(rad.verts[1], Vec3::new(10.0, 0.0, 0.0)), "radius 0 at end collapses offset: {:?}", rad.verts[1]);
+        assert!(close(rad.verts[0], Vec3::new(0.0, 1.0, 0.0)), "radius 1 at start keeps offset: {:?}", rad.verts[0]);
+
+        let tilt = deform_curve_ex(&m, &straight, 'x', false, None, Some(&[0.0, 90.0]), true, 1).unwrap();
+        assert!(close(tilt.verts[1], Vec3::new(10.0, 0.0, -1.0)), "tilt 90 rotates offset N->B: {:?}", tilt.verts[1]);
+
+        // Non-stretch: verts past the curve end extrapolate along the
+        // end tangent instead of clamping to the endpoint.
+        let short = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0)];
+        let mut flat = PolyMesh::new();
+        flat.add_vert(Vec3::new(0.0, 1.0, 0.0));
+        flat.add_vert(Vec3::new(10.0, 1.0, 0.0));
+        let stretched = deform_curve_ex(&flat, &short, 'x', false, None, None, true, 1).unwrap();
+        assert!(close(stretched.verts[1], Vec3::new(4.0, 0.0, 0.0)), "stretch clamps to end: {:?}", stretched.verts[1]);
+        let unstretched = deform_curve_ex(&flat, &short, 'x', false, None, None, false, 1).unwrap();
+        assert!(close(unstretched.verts[1], Vec3::new(10.0, 0.0, 0.0)), "non-stretch extrapolates: {:?}", unstretched.verts[1]);
+
+        assert!(deform_curve_ex(&m, &straight, 'x', false, Some(&[1.0]), None, true, 1).is_err(), "radii len mismatch");
+        assert!(deform_curve_ex(&m, &straight, 'x', false, None, Some(&[0.0, f64::NAN]), true, 1).is_err(), "NaN tilt");
+        assert!(deform_curve_ex(&m, &straight, 'w', false, None, None, true, 1).is_err(), "bad axis");
+    }
+
+    #[test]
+    fn screw_profile_rejects_invalid_parameters_instead_of_clamping() {
+        // Audit residual: steps/turns were silently clamped (min 8 / 0.1,
+        // max 256 / 12) and non-finite height became 0 — invalid requests
+        // produced plausible-looking wrong geometry instead of errors.
+        let prof = [(0.2, 0.0), (0.3, 0.0), (0.3, 0.08), (0.2, 0.08)];
+        assert!(screw_profile(&prof, 0, 1.0, 0.3, 1).is_err(), "steps=0");
+        assert!(screw_profile(&prof, 257, 1.0, 0.3, 1).is_err(), "steps>256");
+        assert!(screw_profile(&prof, 16, 0.0, 0.3, 1).is_err(), "turns=0");
+        assert!(screw_profile(&prof, 16, f64::NAN, 0.3, 1).is_err(), "turns NaN");
+        assert!(screw_profile(&prof, 16, 13.0, 0.3, 1).is_err(), "turns>12");
+        assert!(screw_profile(&prof, 16, -13.0, 0.3, 1).is_err(), "turns<-12");
+        assert!(screw_profile(&prof, 16, 1.0, f64::NAN, 1).is_err(), "height NaN");
+        let bad_prof = [(0.2, 0.0), (f64::NAN, 0.0), (0.3, 0.08), (0.2, 0.08)];
+        assert!(screw_profile(&bad_prof, 16, 1.0, 0.3, 1).is_err(), "profile NaN");
+        // Values below the old silent clamps are honored, not raised:
+        // steps=2 and turns=0.05 and a negative (left-handed) turn count.
+        let small = screw_profile(&prof, 2, 0.05, 0.3, 1).expect("small screw");
+        assert_eq!(small.verts.len(), 3 * prof.len());
+        let left = screw_profile(&prof, 16, -1.0, 0.3, 1).expect("left-handed screw");
+        assert_eq!(left.verts.len(), 17 * prof.len());
+        assert!(screw_profile(&prof, 16, 1.0, 0.3, 1).is_ok());
+    }
+
+    #[test]
+    fn deform_simple_rejects_out_of_range_factor_and_nonfinite_angle() {
+        // Audit C20 residual: taper/stretch factors were silently clamped
+        // and non-finite angles produced NaN geometry without error.
+        let m = quad_box_with_uvs();
+        assert!(deform_simple(&m, "taper", 'z', 0.0, 99.0, 0, 1).is_err());
+        assert!(deform_simple(&m, "stretch", 'z', 0.0, -2.0, 0, 1).is_err());
+        assert!(deform_simple(&m, "twist", 'z', f64::NAN, 0.0, 0, 1).is_err());
+        assert!(deform_simple(&m, "bend", 'z', 90.0, f64::NAN, 0, 1).is_err());
+        assert!(deform_simple(&m, "shear", 'z', 0.0, 99.0, 0, 1).is_err());
     }
 }
