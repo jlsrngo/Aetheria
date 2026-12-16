@@ -1055,4 +1055,11 @@ F20/F21/F40, B10.
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40, B10.
 
+### Lanjutan batch 24 (HEAD `f7193c3b`, lib 631 passed)
 
+| Batch | Commit | Isi |
+|---|---|---|
+| 24 | `f7193c3b` | F34: Mesh Primitive Circle kini punya fill_type (None default Blender / TriangleFan legacy / Ngon; serde default None untuk JSON lama); Mesh Primitive Line punya count (default 2, interpolasi start->end; bare edges tetap tidak terepresentasi di PolyMesh) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40, B10.
