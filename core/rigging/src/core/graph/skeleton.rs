@@ -806,6 +806,10 @@ pub struct RigSkeleton {
     /// (Blender armature `rest_position`).
     #[serde(default)]
     pub rest_position: bool,
+    /// When true, `local_rot` and `scale` are evaluated in the Blender bone
+    /// rest frame (`Y` = head→tail, `X/Z` = bend axes twisted by `roll`).
+    #[serde(default)]
+    pub blender_rest_frame: bool,
 }
 
 impl RigSkeleton {
@@ -1615,9 +1619,17 @@ impl RigSkeleton {
                 Some(lim) => lim.clamp_quat(local_r.normalize()),
                 None => local_r.normalize(),
             };
-            // RIG-01: fold bone roll around `rest_dir()` into pose rotation & scale
-            // while preserving identity rest-pose `skin_mat` when `local_r == IDENTITY`.
-            let (local_r, local_scale_mat) = if b.roll.abs() > 1e-6 {
+            // RIG-01: fold bone roll (or full Blender Y-bone-axis rest frame when
+            // `blender_rest_frame` is enabled) into pose rotation & scale while
+            // preserving identity rest-pose `skin_mat` when `local_r == IDENTITY`.
+            let (local_r, local_scale_mat) = if self.blender_rest_frame {
+                let rest_q = b.rest_orientation();
+                let rest_m = Mat3::from_quat(rest_q);
+                (
+                    (rest_q * local_r * rest_q.inverse()).normalize(),
+                    rest_m * diag3(eff_scale) * rest_m.transpose(),
+                )
+            } else if b.roll.abs() > 1e-6 {
                 let roll_q = Quat::from_axis_angle(b.rest_dir(), b.roll);
                 let roll_m = Mat3::from_quat(roll_q);
                 (
@@ -2268,6 +2280,25 @@ mod tests {
         assert!(
             (tail - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-5,
             "RIG-01 roll=90deg + local_rot_x=90deg must bend to +X (2,0,0) like Blender 5.3.1: {tail:?}"
+        );
+
+        // Exact Blender 5.3.1 chained probe with blender_rest_frame = true:
+        // parent (0,0,0)->(0,0,1) roll=45deg, rot_x=60deg; child (0,0,1)->(0,0,2) roll=-30deg, rot_z=30deg
+        // -> child tail = [0.8804, -1.0635, 1.3513].
+        let mut skel_b = RigSkeleton::new();
+        skel_b.blender_rest_frame = true;
+        let mut pb = RigBone::new("p", None, Vec3::ZERO, Vec3::Z);
+        pb.roll = 45f32.to_radians();
+        pb.local_rot = Quat::from_rotation_x(60f32.to_radians());
+        let mut cb = RigBone::new("c", Some("p".into()), Vec3::Z, Vec3::new(0.0, 0.0, 2.0));
+        cb.roll = (-30f32).to_radians();
+        cb.local_rot = Quat::from_rotation_z(30f32.to_radians());
+        skel_b.add_bone(pb).unwrap();
+        skel_b.add_bone(cb).unwrap();
+        let tail_b = skel_b.evaluate_world_poses().unwrap()["c"].world_tail;
+        assert!(
+            (tail_b - Vec3::new(0.8804, -1.0635, 1.3513)).length() < 1e-3,
+            "blender_rest_frame chain must match Blender 5.3.1 [0.8804, -1.0635, 1.3513]: {tail_b:?}"
         );
     }
 }
