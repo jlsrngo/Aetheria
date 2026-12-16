@@ -237,11 +237,15 @@ impl SoftBody {
                     continue;
                 }
                 if gw > 0.0 && self.config.goal_spring != 0.0 {
-                    let ks = spring_k(gw * self.config.goal_spring);
+                    // Blender softbody.cc goal stiffness scale (~180x raw spring_k)
+                    // with semi-implicit regularization so high goal_spring never explodes.
+                    let m = self.mass_at(i);
+                    let raw_ks = spring_k(gw * self.config.goal_spring) * 160.0;
+                    let ks = raw_ks / (1.0 + raw_ks * h * h / m);
                     forces[i] += -ks * (self.positions[i] - goal[i]);
                     let vel_goal = (goal[i] - self.prev_goal[i]) / h;
                     let kd = self.config.goal_friction;
-                    forces[i] -= kd * (vel_goal + self.velocities[i]);
+                    forces[i] -= kd * (self.velocities[i] - vel_goal);
                 }
                 forces[i] += gravity * self.mass_at(i);
                 if self.config.media_friction != 0.0 {
