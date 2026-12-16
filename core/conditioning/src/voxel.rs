@@ -25,7 +25,7 @@
 //! mesh is left unchanged instead of being replaced.
 
 use crate::bvh::TriBvh;
-use crate::math::Vec3;
+use crate::math::{Vec2, Vec3};
 use crate::mesh::Mesh;
 use crate::parallel::par_ranges;
 use crate::repair::{fill_holes, weld_ex};
@@ -35,10 +35,23 @@ type GVec3 = geometry::core::math::Vec3;
 
 /// Voxel-remesh `mesh` in place by delegating to the canonical geometry
 /// remesher. `res` is voxels along the longest axis (clamped 16..=160,
-/// geometry internally caps the grid at 128/axis); `smooth_iters` maps
-/// to geometry's Taubin smoothing passes.
+/// geometry internally keeps up to 512/axis); `smooth_iters` maps to
+/// geometry's Taubin smoothing passes. Internal trapped cavities are
+/// pruned (preserving legacy exterior-solid guarantees).
 pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: bool) {
-    let _ = project; // QEF refinement always runs in remesh_voxel_ext (see module docs).
+    voxel_remesh_with_options(mesh, res, smooth_iters, project, false);
+}
+
+/// Voxel-remesh `mesh` in place with explicit `preserve_cavities` parity (`E3`,
+/// Blender voxel remesh preserves enclosed cavity shells when `true`).
+pub fn voxel_remesh_with_options(
+    mesh: &mut Mesh,
+    res: usize,
+    smooth_iters: usize,
+    project: bool,
+    preserve_cavities: bool,
+) {
+    let _ = project; // QEF refinement always runs in remesh_with_mode (see module docs).
     if mesh.tris.is_empty() || mesh.verts.is_empty() {
         return;
     }
@@ -74,7 +87,15 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
     if poly.faces.is_empty() {
         return;
     }
-    let out_poly = match geometry::core::remesh::remesh_voxel_ext(&poly, h, smooth_iters, 0) {
+    let opts = geometry::core::remesh::VoxelRemeshOptions {
+        voxel_size: h,
+        smooth_iters,
+        adaptivity: 0.0,
+        mode: geometry::core::remesh::RemeshMode::Sharp,
+        preserve_cavities,
+        calibrate_volume: true,
+    };
+    let out_poly = match geometry::core::remesh::remesh_with_mode(&poly, &opts, 0) {
         Ok(out) => out,
         Err(_) => return, // leave input untouched (see module docs)
     };
@@ -100,53 +121,93 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
     if out_tris.is_empty() {
         return;
     }
-    prune_internal_shells(&mut out_verts, &mut out_tris);
-    if out_tris.is_empty() {
-        return;
+    if !preserve_cavities {
+        prune_internal_shells(&mut out_verts, &mut out_tris);
+        if out_tris.is_empty() {
+            return;
+        }
     }
 
-    // Transfer material/part labels from the nearest source triangle.
+    // Transfer material/part labels, UVs, and vertex colors via source BVH.
     let keep_mats = mesh.has_materials();
     let keep_parts = mesh.has_parts();
+    let keep_uvs = mesh.uvs.len() == mesh.tris.len() && !mesh.tris.is_empty();
+    let keep_colors = mesh.colors.len() == mesh.verts.len() && !mesh.verts.is_empty();
     let mut new_mats: Vec<u16> = Vec::new();
     let mut new_parts: Vec<u16> = Vec::new();
-    if keep_mats || keep_parts {
+    let mut new_uvs: Vec<[Vec2; 3]> = Vec::new();
+    let mut new_colors: Vec<[f32; 4]> = Vec::new();
+    if keep_mats || keep_parts || keep_uvs || keep_colors {
         let src_bvh = TriBvh::build(mesh);
         if !src_bvh.is_empty() {
-            let chunks = par_ranges(out_tris.len(), 256, |ts, te| {
-                let mut lm = if keep_mats {
-                    Vec::with_capacity(te - ts)
-                } else {
-                    Vec::new()
-                };
-                let mut lp = if keep_parts {
-                    Vec::with_capacity(te - ts)
-                } else {
-                    Vec::new()
-                };
-                for &t in &out_tris[ts..te] {
-                    let c = (out_verts[t[0]] + out_verts[t[1]] + out_verts[t[2]]) * (1.0 / 3.0);
-                    let src_ti = src_bvh.closest_point(c).map(|(_, _, ti, _)| ti).unwrap_or(0);
-                    if keep_mats {
-                        lm.push(*mesh.tri_mat.get(src_ti).unwrap_or(&0));
+            if keep_mats || keep_parts {
+                let chunks = par_ranges(out_tris.len(), 256, |ts, te| {
+                    let mut lm = if keep_mats {
+                        Vec::with_capacity(te - ts)
+                    } else {
+                        Vec::new()
+                    };
+                    let mut lp = if keep_parts {
+                        Vec::with_capacity(te - ts)
+                    } else {
+                        Vec::new()
+                    };
+                    for &t in &out_tris[ts..te] {
+                        let c = (out_verts[t[0]] + out_verts[t[1]] + out_verts[t[2]]) * (1.0 / 3.0);
+                        let src_ti = src_bvh.closest_point(c).map(|(_, _, ti, _)| ti).unwrap_or(0);
+                        if keep_mats {
+                            lm.push(*mesh.tri_mat.get(src_ti).unwrap_or(&0));
+                        }
+                        if keep_parts {
+                            lp.push(*mesh.tri_part.get(src_ti).unwrap_or(&0));
+                        }
                     }
-                    if keep_parts {
-                        lp.push(*mesh.tri_part.get(src_ti).unwrap_or(&0));
+                    (lm, lp)
+                });
+                for (lm, lp) in chunks {
+                    new_mats.extend_from_slice(&lm);
+                    new_parts.extend_from_slice(&lp);
+                }
+            }
+            if keep_uvs {
+                new_uvs.reserve(out_tris.len());
+                for &t in &out_tris {
+                    let mut corner_uvs = [Vec2::new(0.0, 0.0); 3];
+                    for k in 0..3 {
+                        if let Some((_, _, src_ti, b, _)) = src_bvh.closest_point_bary(out_verts[t[k]]) {
+                            let tri_uv = mesh.uvs[src_ti];
+                            corner_uvs[k] = Vec2::new(
+                                tri_uv[0].x * b[0] + tri_uv[1].x * b[1] + tri_uv[2].x * b[2],
+                                tri_uv[0].y * b[0] + tri_uv[1].y * b[1] + tri_uv[2].y * b[2],
+                            );
+                        }
+                    }
+                    new_uvs.push(corner_uvs);
+                }
+            }
+            if keep_colors {
+                new_colors.reserve(out_verts.len());
+                for &v in &out_verts {
+                    if let Some((_, _, src_ti, b, _)) = src_bvh.closest_point_bary(v) {
+                        let st = mesh.tris[src_ti];
+                        let (c0, c1, c2) = (mesh.colors[st[0]], mesh.colors[st[1]], mesh.colors[st[2]]);
+                        let mut rgba = [0.0f32; 4];
+                        for ch in 0..4 {
+                            rgba[ch] = (c0[ch] as f64 * b[0] + c1[ch] as f64 * b[1] + c2[ch] as f64 * b[2]) as f32;
+                        }
+                        new_colors.push(rgba);
+                    } else {
+                        new_colors.push([1.0; 4]);
                     }
                 }
-                (lm, lp)
-            });
-            for (lm, lp) in chunks {
-                new_mats.extend_from_slice(&lm);
-                new_parts.extend_from_slice(&lp);
             }
         }
     }
 
     mesh.verts = out_verts;
     mesh.tris = out_tris;
-    mesh.uvs.clear();
-    mesh.colors.clear();
+    mesh.uvs = new_uvs;
+    mesh.colors = new_colors;
     mesh.tri_mat = new_mats;
     mesh.tri_part = new_parts;
 }

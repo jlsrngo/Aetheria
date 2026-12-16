@@ -245,6 +245,8 @@ pub fn read_obj_bytes_with_limits(
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(raw_verts.len());
     let mut normal_acc: Vec<Vec3> = Vec::new();
     let mut normal_cnt: Vec<u32> = Vec::new();
+    let mut normal_first: Vec<Option<Vec3>> = Vec::new();
+    let mut normal_smooth: Vec<bool> = Vec::new();
     for raw_face in raw_faces {
         let has_uvs = raw_face.corners.iter().all(|c| c.1.is_some());
         let has_cols = raw_face.corners.iter().all(|c| raw_vcols[c.0].is_some());
@@ -260,8 +262,19 @@ pub fn read_obj_bytes_with_limits(
                 if normal_acc.len() <= mapped {
                     normal_acc.resize(mapped + 1, Vec3::ZERO);
                     normal_cnt.resize(mapped + 1, 0);
+                    normal_first.resize(mapped + 1, None);
+                    normal_smooth.resize(mapped + 1, true);
                 }
-                normal_acc[mapped] = normal_acc[mapped] + raw_normals[vni];
+                let rn = raw_normals[vni];
+                let rn_unit = if rn.len_sq() > 1e-18 { rn.normalized() } else { Vec3::ZERO };
+                if let Some(first) = normal_first[mapped] {
+                    if rn_unit.len_sq() > 1e-18 && first.len_sq() > 1e-18 && first.dot(rn_unit) < 0.999 {
+                        normal_smooth[mapped] = false;
+                    }
+                } else if rn_unit.len_sq() > 1e-18 {
+                    normal_first[mapped] = Some(rn_unit);
+                }
+                normal_acc[mapped] = normal_acc[mapped] + rn;
                 normal_cnt[mapped] += 1;
             }
             if face_verts.last().copied() != Some(mapped) {
@@ -305,13 +318,54 @@ pub fn read_obj_bytes_with_limits(
     if mesh.faces.is_empty() {
         return Err("OBJ contained no valid faces".into());
     }
-    if normal_cnt.iter().any(|&c| c > 0) {
+    // Populate smooth vertex_normals ONLY on vertices whose incident corners agree;
+    // split corners keep `face.corner_normals` authoritative without diagonal
+    // averaging across sharp edges (`E18`), and mark split-normal seams in
+    // `mesh.sharp_edges` (`E16`).
+    let any_smooth = normal_cnt
+        .iter()
+        .enumerate()
+        .any(|(i, &c)| c > 0 && normal_smooth.get(i).copied().unwrap_or(false));
+    if any_smooth {
         mesh.vertex_normals = (0..mesh.verts.len())
             .map(|i| {
+                if !normal_smooth.get(i).copied().unwrap_or(false) {
+                    return Vec3::ZERO;
+                }
                 let a = normal_acc.get(i).copied().unwrap_or(Vec3::ZERO);
                 if a.len_sq() > 1e-18 { a.normalized() } else { Vec3::ZERO }
             })
             .collect();
+    }
+    if normal_cnt.iter().any(|&c| c > 0) {
+        let mut edge_corner_ns: HashMap<(usize, usize), Vec<[Vec3; 2]>> = HashMap::new();
+        for f in &mesh.faces {
+            if f.corner_normals.len() != f.verts.len() {
+                continue;
+            }
+            let n = f.verts.len();
+            for k in 0..n {
+                let va = f.verts[k];
+                let vb = f.verts[(k + 1) % n];
+                let na = f.corner_normals[k];
+                let nb = f.corner_normals[(k + 1) % n];
+                let pair = if va <= vb { [na, nb] } else { [nb, na] };
+                let key = if va <= vb { (va, vb) } else { (vb, va) };
+                edge_corner_ns.entry(key).or_default().push(pair);
+            }
+        }
+        for (edge, pairs) in edge_corner_ns {
+            if pairs.len() >= 2 {
+                let ref_pair = pairs[0];
+                let differs = pairs[1..].iter().any(|p| {
+                    (ref_pair[0].len_sq() > 1e-18 && p[0].len_sq() > 1e-18 && ref_pair[0].dot(p[0]) < 0.999)
+                        || (ref_pair[1].len_sq() > 1e-18 && p[1].len_sq() > 1e-18 && ref_pair[1].dot(p[1]) < 0.999)
+                });
+                if differs {
+                    mesh.sharp_edges.insert(edge);
+                }
+            }
+        }
     }
     drop_unused_default_slot(&mut mesh);
     ensure_outward_winding_if_closed(&mut mesh);
@@ -2089,6 +2143,35 @@ mod tests {
                 .all(|n| (n.y - 1.0).abs() < 1e-12),
             "{:?}",
             m2.faces[0].corner_normals
+        );
+    }
+
+    #[test]
+    fn obj_import_preserves_split_normals_and_marks_sharp_edges() {
+        // E16/E18: two perpendicular quads sharing an edge with split OBJ normals
+        // preserve per-corner normals and mark the sharp seam in `sharp_edges`
+        // instead of synthesizing a blurred 45-deg vertex normal at shared corners.
+        let obj = "\
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0 0 1
+v 0 1 1
+vn 0 0 1
+vn 1 0 0
+f 1//1 2//1 3//1 4//1
+f 1//2 4//2 6//2 5//2
+";
+        let m = import_mesh_bytes(obj.as_bytes(), "obj").unwrap();
+        assert_eq!(m.faces.len(), 2);
+        // OBJ Y-up -> engine Z-up converts vn (0,0,1) to (0,-1,0) and (1,0,0) to (1,0,0).
+        assert!(m.faces[0].corner_normals.iter().all(|n| (n.y + 1.0).abs() < 1e-6));
+        assert!(m.faces[1].corner_normals.iter().all(|n| (n.x - 1.0).abs() < 1e-6));
+        assert!(!m.sharp_edges.is_empty(), "E16: split-normal crease must populate sharp_edges");
+        assert!(
+            m.vertex_normals.is_empty() || m.vertex_normals.iter().any(|n| n.len_sq() < 1e-12),
+            "E18: shared sharp corners must not synthesize diagonal averaged vertex_normals"
         );
     }
 }

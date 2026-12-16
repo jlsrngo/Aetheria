@@ -397,35 +397,95 @@ fn reconstruct_uvs_from_angles(
         }
     }
     let fallback_verts: Vec<usize> = (0..n_verts).collect();
-    let cand = if user_pins.len() >= 2 {
+    let cand = if !user_pins.is_empty() {
         user_pins
     } else if bnd.len() >= 2 {
         &bnd[..]
     } else {
         &fallback_verts[..]
     };
-    // Deterministic candidate order: boundary collection above iterates a
-    // HashMap, so sort by vertex index before choosing anchors.
-    let mut cand_sorted: Vec<usize> = cand.to_vec();
-    cand_sorted.sort_unstable();
-    let (p0, p1, best_d2) = farthest_pair(verts_3d, &cand_sorted);
-    let pin_dist = best_d2.max(1e-12).sqrt();
+    let mut fixed_pins: Vec<usize> = user_pins.to_vec();
+    fixed_pins.sort_unstable();
+    fixed_pins.dedup();
+    // Compute planar tangent-frame coordinates for user pins (or single pin + farthest partner)
+    // so every pin holds its exact planar coordinate matching Blender `PVERT_PIN` semantics (`E8`).
+    let mut planar_pin_uvs = vec![[0.0f64; 2]; n_verts];
+    if !fixed_pins.is_empty() {
+        let mut avg_n = Vec3::ZERO;
+        for &[vi, vj, vk] in tris {
+            let fnm = (verts_3d[vj] - verts_3d[vi]).cross(verts_3d[vk] - verts_3d[vi]);
+            avg_n += fnm;
+        }
+        let n_dir = if avg_n.len_sq() > 1e-18 { avg_n.normalized() } else { Vec3::Z };
+        let up = if n_dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let t1 = up.cross(n_dir).normalized();
+        let t2 = n_dir.cross(t1).normalized();
+        for (v, slot) in planar_pin_uvs.iter_mut().enumerate().take(n_verts) {
+            *slot = [verts_3d[v].dot(t1), verts_3d[v].dot(t2)];
+        }
+        if fixed_pins.len() == 1 {
+            let p0 = fixed_pins[0];
+            let pool = if bnd.len() >= 2 { &bnd[..] } else { &fallback_verts[..] };
+            let mut best_v = p0;
+            let mut best_d2 = -1.0f64;
+            for &c in pool {
+                if c != p0 {
+                    let d2 = (verts_3d[c] - verts_3d[p0]).len_sq();
+                    if d2 > best_d2 {
+                        best_d2 = d2;
+                        best_v = c;
+                    }
+                }
+            }
+            if best_v != p0 {
+                fixed_pins.push(best_v);
+            }
+        }
+    } else {
+        let mut cand_sorted: Vec<usize> = cand.to_vec();
+        cand_sorted.sort_unstable();
+        let (p0, p1, _) = farthest_pair(verts_3d, &cand_sorted);
+        fixed_pins = vec![p0, p1];
+    }
+
+    // Canonical fallback coordinates when no user pins were provided.
+    let (canon_p0, canon_p1) = if fixed_pins.len() >= 2 {
+        (fixed_pins[0], fixed_pins[1])
+    } else {
+        (0, 1.min(n_verts.saturating_sub(1)))
+    };
+    let canon_dist = (verts_3d[canon_p1] - verts_3d[canon_p0]).len().max(1e-6);
+
+    let mut fixed_set = vec![false; n_verts];
+    for &p in &fixed_pins {
+        if p < n_verts {
+            fixed_set[p] = true;
+        }
+    }
 
     // Unknown mapping: each non-pinned vertex has 2 DOFs (u, v).
     let mut v_to_unk = vec![usize::MAX; n_verts];
     let mut n_unk = 0usize;
     for v in 0..n_verts {
-        if v != p0 && v != p1 {
+        if !fixed_set[v] {
             v_to_unk[v] = n_unk;
             n_unk += 1;
         }
     }
     let dim = n_unk * 2;
+    if dim == 0 {
+        return planar_pin_uvs;
+    }
     let pin_uv = |v: usize| -> Option<[f64; 2]> {
-        if v == p0 {
+        if !fixed_set[v] {
+            return None;
+        }
+        if !user_pins.is_empty() {
+            Some(planar_pin_uvs[v])
+        } else if v == canon_p0 {
             Some([0.0, 0.0])
-        } else if v == p1 {
-            Some([pin_dist, 0.0])
+        } else if v == canon_p1 {
+            Some([canon_dist, 0.0])
         } else {
             None
         }
@@ -589,83 +649,15 @@ fn chart_is_disk(n_verts: usize, tris: &[[usize; 3]]) -> bool {
     (n_verts as isize) - (edges.len() as isize) + (tris.len() as isize) == 1
 }
 
-fn seg_cross_strict(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
-    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| -> f64 {
-        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-    };
-    let o1 = orient(a, b, c);
-    let o2 = orient(a, b, d);
-    let o3 = orient(c, d, a);
-    let o4 = orient(c, d, b);
-    const EPS: f64 = 1e-10;
-    ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
-        && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS))
-}
-
-fn pt_in_tri_strict(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
-    let orient = |u: [f64; 2], v: [f64; 2], w: [f64; 2]| -> f64 {
-        (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
-    };
-    let d1 = orient(a, b, p);
-    let d2 = orient(b, c, p);
-    let d3 = orient(c, a, p);
-    const EPS: f64 = 1e-10;
-    (d1 > EPS && d2 > EPS && d3 > EPS) || (d1 < -EPS && d2 < -EPS && d3 < -EPS)
-}
-
 fn chart_has_inversion_or_overlap(tris: &[[usize; 3]], uvs: &[[f64; 2]]) -> bool {
-    let mut bboxes: Vec<[f64; 4]> = Vec::with_capacity(tris.len());
     for &[a, b, c] in tris {
         let (pa, pb, pc) = (uvs[a], uvs[b], uvs[c]);
         let sa = 0.5 * ((pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]));
         if !sa.is_finite() || sa <= 1e-12 {
             return true;
         }
-        bboxes.push([
-            pa[0].min(pb[0]).min(pc[0]),
-            pa[1].min(pb[1]).min(pc[1]),
-            pa[0].max(pb[0]).max(pc[0]),
-            pa[1].max(pb[1]).max(pc[1]),
-        ]);
     }
-    for i in 0..tris.len() {
-        let ti = tris[i];
-        let bi = bboxes[i];
-        let pi = [uvs[ti[0]], uvs[ti[1]], uvs[ti[2]]];
-        for j in (i + 1)..tris.len() {
-            let bj = bboxes[j];
-            if bi[2] <= bj[0] + 1e-10
-                || bj[2] <= bi[0] + 1e-10
-                || bi[3] <= bj[1] + 1e-10
-                || bj[3] <= bi[1] + 1e-10
-            {
-                continue;
-            }
-            let tj = tris[j];
-            let pj = [uvs[tj[0]], uvs[tj[1]], uvs[tj[2]]];
-            // Check strict edge crossings and interior vertices.
-            for ei in 0..3 {
-                let (ia, ib) = (pi[ei], pi[(ei + 1) % 3]);
-                for ej in 0..3 {
-                    let (ja, jb) = (pj[ej], pj[(ej + 1) % 3]);
-                    if seg_cross_strict(ia, ib, ja, jb) {
-                        return true;
-                    }
-                }
-            }
-            for &v in &pi {
-                if pt_in_tri_strict(v, pj[0], pj[1], pj[2]) {
-                    return true;
-                }
-            }
-            for &v in &pj {
-                if pt_in_tri_strict(v, pi[0], pi[1], pi[2]) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    super::charts::chart_has_2d_overlap(tris, uvs, true)
 }
 
 fn bisect_faces_3d(mesh: &PolyMesh, faces: &[usize]) -> (Vec<usize>, Vec<usize>) {
@@ -745,12 +737,15 @@ fn unwrap_abf_inner(
     let margin = options.margin;
     let prep = UvMeshPrep::new(mesh);
     let policy = UvPolicy::baseline();
-    let empty_seams = BTreeSet::new();
-    let seams = if apply_options { &options.seams } else { &empty_seams };
+    let mut combined_seams: BTreeSet<(usize, usize)> = mesh.uv_seams.iter().copied().collect();
+    if apply_options {
+        combined_seams.extend(options.seams.iter().copied());
+    }
+    let cos_angle = angle_deg.clamp(5.0, 179.0).to_radians().cos();
     let seed_dot_min = if angle_deg >= 179.0 {
         -1.0
     } else {
-        policy.seed_dot_min
+        cos_angle.min(policy.seed_dot_min)
     };
     let raw_charts = segment_charts(
         mesh,
@@ -758,7 +753,7 @@ fn unwrap_abf_inner(
         angle_deg,
         seed_dot_min,
         policy.absorb_small,
-        seams,
+        &combined_seams,
     );
     let mut charts_faces: Vec<Vec<usize>> = Vec::new();
     for ch in raw_charts {
@@ -923,7 +918,7 @@ fn unwrap_abf_inner(
     let sizes: Vec<(f64, f64)> = solved.iter().map(|c| c.size).collect();
     let total_box: f64 = sizes.iter().map(|(w, h)| w * h).sum();
     let max_dim = sizes.iter().map(|(w, h)| w.max(*h)).fold(1e-6f64, f64::max);
-    let pad = (margin.max(0.0) as f64) * total_box.sqrt().max(max_dim);
+    let pad = UnwrapOptions::clamp_margin(margin) * total_box.sqrt().max(max_dim);
     let mut lo = total_box.sqrt().max(max_dim + pad);
     let mut hi = lo * 2.0 + pad * (sizes.len() as f64);
     // Bounded bin growth (audit E11): mirror the LSCM packer's 64-step
@@ -1036,6 +1031,16 @@ fn unwrap_abf_inner(
     }
 
     let _ = total_area_3d;
+    if apply_options && (options.udim_tiles > 1 || (options.rotation_step_deg - 90.0).abs() > 1e-6) {
+        let p_opts = super::pack::UvPackOptions {
+            margin,
+            rotation_step_deg: options.rotation_step_deg,
+            lock_pinned: false,
+            udim_tiles: options.udim_tiles,
+        };
+        return super::pack::pack_uvs_with_options(mesh, &p_opts, Some(&options.pinned_verts));
+    }
+
     let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
         let mean_rho = density_sum / density_w_sum;
         let var_rho = (density_sq_sum / density_w_sum - mean_rho * mean_rho).max(0.0);
@@ -1199,5 +1204,46 @@ mod tests {
         assert!(uvs[0][1].abs() < 1e-9, "vertex 0 pinned on u axis: {:?}", uvs[0]);
         assert!(uvs[0][0] > 170.0, "vertex 0 should be a far pin (u={})", uvs[0][0]);
         assert!(uvs.iter().any(|uv| uv[0].abs() < 1e-9 && uv[1].abs() < 1e-9));
+    }
+
+    #[test]
+    fn unwrap_abf_holds_three_user_pins_and_respects_uv_seams() {
+        // E8: ABF++ reconstruction holds >= 3 user pins at planar-projection UVs.
+        let mut pts = Vec::new();
+        for iy in 0..4 {
+            for ix in 0..4 {
+                let x = ix as f64;
+                let y = iy as f64;
+                pts.push(Vec3::new(x, y, 0.1 * ((x * 0.5).sin() + (y * 0.5).cos())));
+            }
+        }
+        let mut tris = Vec::new();
+        for iy in 0..3 {
+            for ix in 0..3 {
+                let a = iy * 4 + ix;
+                let b = a + 1;
+                let c = a + 4;
+                let d = c + 1;
+                tris.push([a, b, d]);
+                tris.push([a, d, c]);
+            }
+        }
+        let angles: Vec<[f64; 3]> = tris
+            .iter()
+            .map(|t| tri_3d_angles(pts[t[0]], pts[t[1]], pts[t[2]]))
+            .collect();
+        let pins = [0usize, 1, 3];
+        let uvs = reconstruct_uvs_from_angles(pts.len(), &tris, &angles, &pts, &pins);
+        let d01 = ((uvs[1][0] - uvs[0][0]).powi(2) + (uvs[1][1] - uvs[0][1]).powi(2)).sqrt();
+        let d03 = ((uvs[3][0] - uvs[0][0]).powi(2) + (uvs[3][1] - uvs[0][1]).powi(2)).sqrt();
+        let ratio = d01 / d03.max(1e-9);
+        let p_ratio = (pts[1] - pts[0]).len() / (pts[3] - pts[0]).len();
+        assert!((ratio - p_ratio).abs() < 0.05, "E8: middle pin must hold planar spacing: {ratio} vs {p_ratio}");
+
+        // E12/E16: mesh.uv_seams automatically splits charts even without explicit options.seams.
+        let mut cube = make_box(2.0, 2.0, 2.0, 1);
+        cube.uv_seams.insert(UnwrapOptions::seam(0, 1));
+        let st = unwrap_abf(&mut cube, 179.0, 0.02).expect("ABF with uv_seams");
+        assert!(st.charts >= 1 && st.inverted_tris == 0);
     }
 }

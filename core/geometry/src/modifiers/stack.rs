@@ -872,9 +872,23 @@ impl ModifierStack {
                         unsubdivide_faces(&cur, &FaceSelector::All, op_id)?
                     }
                 },
-                ModifierKind::Remesh { voxel_size } => {
-                    crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
-                }
+                ModifierKind::Remesh {
+                    voxel_size,
+                    mode,
+                    adaptivity,
+                    smooth_iters,
+                } => crate::core::remesh::remesh_with_mode(
+                    &cur,
+                    &crate::core::remesh::VoxelRemeshOptions {
+                        voxel_size: *voxel_size,
+                        smooth_iters: *smooth_iters,
+                        adaptivity: *adaptivity,
+                        mode: *mode,
+                        preserve_cavities: true,
+                        calibrate_volume: true,
+                    },
+                    op_id,
+                )?,
                 ModifierKind::WeightedNormal {
                     weight,
                     mode,
@@ -884,21 +898,29 @@ impl ModifierStack {
                     invert_vertex_group,
                 } => {
                     // Audit E17: bake Blender-style weighted corner normals
-                    // into the evaluated custom-normals channel.
-                    // Vertex-group weights resolve from the evaluated
-                    // point-Float attribute named by vgroup (Blender
-                    // vgroup); an unresolvable name gates nothing.
+                    // into the evaluated custom-normals channel AND face
+                    // corner_normals so both `evaluate` and `evaluate_evaluated`
+                    // preserve them identically.
                     let vertex_weights =
                         resolve_vertex_group_weights(&cur, &attributes, vgroup.as_deref());
-                    corner_custom_normals = Some(cur.compute_weighted_corner_normals_ex(
+                    let computed = cur.compute_weighted_corner_normals_ex(
                         *mode,
                         *weight,
                         *thresh,
                         *keep_sharp,
                         vertex_weights.as_deref(),
                         *invert_vertex_group,
-                    ));
+                    );
                     let mut out = cur.clone();
+                    let mut cursor = 0usize;
+                    for f in &mut out.faces {
+                        let n = f.verts.len();
+                        if cursor + n <= computed.len() {
+                            f.corner_normals = computed[cursor..cursor + n].to_vec();
+                        }
+                        cursor += n;
+                    }
+                    corner_custom_normals = Some(computed);
                     if *weight > 0.0 {
                         out.weighted_normals = true;
                     }
@@ -949,9 +971,18 @@ impl ModifierStack {
                     factor,
                 } => apply_surface(&cur, target, *offset, *factor),
                 ModifierKind::NormalEdit { mode, center, axis } => {
-                    corner_custom_normals =
-                        Some(normal_edit_corner_normals(&cur, mode, *center, *axis)?);
-                    cur.clone()
+                    let computed = normal_edit_corner_normals(&cur, mode, *center, *axis)?;
+                    let mut out = cur.clone();
+                    let mut cursor = 0usize;
+                    for f in &mut out.faces {
+                        let n = f.verts.len();
+                        if cursor + n <= computed.len() {
+                            f.corner_normals = computed[cursor..cursor + n].to_vec();
+                        }
+                        cursor += n;
+                    }
+                    corner_custom_normals = Some(computed);
+                    out
                 }
             };
             if let Some(normals) = &corner_custom_normals {

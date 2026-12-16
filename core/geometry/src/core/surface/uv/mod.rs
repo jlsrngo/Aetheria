@@ -21,6 +21,7 @@ pub use api::{
     collect_split_oracle_groups, unwrap_lscm, unwrap_lscm_with_policy, unwrap_with_options,
 };
 pub use cuts::{SplitOracleCandidate, SplitOracleGroup};
+pub use pack::{pack_uvs_with_options, UvPackOptions};
 pub use projections::{
     cube_project, cube_project_ex, cylinder_project, follow_active_quads, lightmap_pack,
     project_from_view, reset_uvs, smart_uv_project, sphere_project, FollowMode, ViewBasis,
@@ -33,4 +34,4 @@ pub use edit::{
     uv_stretch_heatmap, uv_weld, UvAlignMode, UvAlignPosition, UvClipboard,
 };
 pub use layers::{udim_tile_of_uv, udim_tile_origin, UvTransferReport};
-pub use types::{UnwrapOptions, UvStats};
+pub use types::{UnwrapOptions, UvStats, UvUnwrapMethod};

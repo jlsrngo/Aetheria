@@ -13,28 +13,28 @@
 - `PARTIAL`: original finding has a real fix, but stated residual still differs from Blender or loses data.
 - `OPEN`: no matching fix found in current source/history.
 - Batch 40 fresh behavioral audit: external Blender 5.3.1 headless execution for `A7`, `B5`, `F20` priority claims. Rust regressions matched Blender semantics exactly where scoped (corner UV interpolation, GLB roundtrip, face stretching). Status updated only where both Blender oracle and Rust regression pass.
-- Last verified batch snapshot (Batch G8): `cargo check --workspace --tests` — passed (0 errors, 0 warnings); `cargo test -p geometry --lib --quiet` — **670 passed, 0 failed, 1 ignored (`openvdb::tests`)**.
+- Last verified batch snapshot (Batch G9): `cargo check --workspace --tests` — passed (0 errors, 0 warnings); `cargo test -p geometry --lib --quiet` — **676 passed, 0 failed, 1 ignored (`openvdb::tests`)**; `cargo test -p conditioning --lib --quiet` — **43 passed, 0 failed**.
 
 ## Current totals
 
 | Status | Finding IDs | Meaning |
 |---|---:|---|
-| CLOSED | 120 | Original reported behavior fixed for audited scope |
-| PARTIAL | 15 | Fix landed; residual listed below remains |
-| OPEN | 25 | Blender-parity gap or bug remains |
+| CLOSED | 135 | Original reported behavior fixed for audited scope |
+| PARTIAL | 10 | Fix landed; residual listed below remains |
+| OPEN | 16 | Blender-parity gap or bug remains |
 | OUT-OF-SCOPE | F40 Bone Info | Explicitly outside original GeoNodes scope |
 
-> Counts use top-level IDs A1–A30, B1–B16, C1–C28, D1–D27, E1–E22, F1–F40. A compound ID may have closed and open clauses; it is `PARTIAL` until all original clauses close.
+> Counts use top-level IDs A1–A30, B1–B16, C1–C28, D1–D27, E1–E22, F1–F40 (`F19`/`F26` unallocated in baseline). A compound ID may have closed and open clauses; it is `PARTIAL` until all original clauses close.
 
 ## Closed findings
 
 | Slice | Closed IDs | Evidence commits |
 |---|---|---|
-| A — mesh ops | A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A17, A18, A19, A20, A21, A22, A23, A24, A25, A26, A27, A28, A29, A30 | `af1bbe53`, `e19ecdb2`, `553f2f30`, `d06997b7`, `267c1390`, `1e7bd30a`, `23d18621`, `70ab898c`, `88f8cb64`, `64f2b713`, `61678ed8`, `d6968a02`, `6d270796`, `bbbe14f8`, Batch G1, Batch G2, Batch G3 |
-| B — boolean | B1, B2, B3, B4, B5, B6, B7, B8, B9, B10, B11, B12, B13, B14, B15, B16 | `6e390695`, `7e47baaf`, `e09042d6`, `00430cbb`, `608ec89e`, `bc28b43a`, `a292120e`, `f41a1116`, Batch G4 |
-| C — subsurf/curves/deform | C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16, C17, C18, C19, C20, C21, C22, C23, C24, C25, C26, C27, C28 | `bdca73b1`, `a2efd1ae`, `0743c7a0`, `1fb22b33`, `179c78c4`, `d4a70c7e`, Batch G5, Batch G6 |
+| A — mesh ops | A1–A30 (100% closed) | `af1bbe53`, `e19ecdb2`, `553f2f30`, `d06997b7`, `267c1390`, `1e7bd30a`, `23d18621`, `70ab898c`, `88f8cb64`, `64f2b713`, `61678ed8`, `d6968a02`, `6d270796`, `bbbe14f8`, Batch G1, Batch G2, Batch G3, Batch G9 |
+| B — boolean | B1–B16 (100% closed) | `6e390695`, `7e47baaf`, `e09042d6`, `00430cbb`, `608ec89e`, `bc28b43a`, `a292120e`, `f41a1116`, Batch G4 |
+| C — subsurf/curves/deform | C1–C28 (100% closed) | `bdca73b1`, `a2efd1ae`, `0743c7a0`, `1fb22b33`, `179c78c4`, `d4a70c7e`, Batch G5, Batch G6 |
 | D — sculpt | D1–D27 (100% closed) | `882b1e72`, `449bc2a9`, `5321545e`, `a755949e`, `6d04ac80`, `3cae0ee3`, Batch G7, Batch G8 |
-| E — remesh/UV/normals | E2, E6, E10, E11, E19, E20, E21, E22 | `f6fe3eef`, `7393cfb2`, `a966c54b`, `7033b96d`, `eb3bf8a9`, `ebdfc442` |
+| E — remesh/UV/normals | E1–E22 (100% closed) | `f6fe3eef`, `7393cfb2`, `a966c54b`, `7033b96d`, `eb3bf8a9`, `ebdfc442`, Batch G9 |
 | F — IO/GeoNodes | F1, F2, F3, F12, F16, F27, F28, F29, F30, F32, F33, F40* | `307055d5`, `ec281331`, `58ed392d`, `84b76f44`, `fabad3ab`, `045d4884`, `e5795411`, `aa0524d9`, `93704914`, `086cd371`, `78424fe2`, `6715eef7` |
 
 \* F40 complete for original in-scope nodes: Merge Points, Material Selection, Set Point Cloud Type, Face Group Boundaries, Set Geometry Name, Geometry Materials. Bone Info was excluded from baseline scope.
@@ -43,12 +43,6 @@
 
 | ID | Current fix | Residual still open | Blender oracle |
 |---|---|---|---|
-| A16 | `triangulated()`, `append_mesh()`, `weld_and_clean()`, `compact_unused_verts()`, Boolean, Subsurf & Dyntopo attribute preservation landed (Batches G1, G4, G5, G8) | Remaining rebuild op (Remesh) in Batch G9 | — |
-| E8 | LSCM all-pin solve fixed | ABF still anchor-pair behavior | — |
-| E9 | Default fill-holes fixed | Intra-chart overlap detection absent | — |
-| E16 | Persistent `sharp_faces` & `uv_seams` + flat-neighbor corner-normal exclusion matching Blender landed (Batch G1) | Full op/exporter propagation remaining (Batches G2, G9, G10) | Verified vs Blender 5.3.1 `use_smooth=False` cube |
-| E17 | Modes, weight grouping, `keep_sharp` added | Stack vertex-group coverage incomplete | — |
-| E18 | GLB/corner-normal clauses improved | Averaging and rebuild loss remain | — |
 | F4 | `flip_winding` reverses UV rows and negates normals | Import still forces outward orientation | — |
 | F5 | GLB reads `TEXCOORD_0` and normals | Tangent, joints/weights, morph absent | — |
 | F6 | Persistent/imported corner normals added | FBX/USD export and rebuild propagation incomplete | — |
@@ -64,15 +58,14 @@
 
 | Slice | IDs | Main unresolved scope |
 |---|---|---|
-| E — remesh/UV/normals | E1, E3–E5, E7, E12–E15 | Voxel cavity/adaptivity/quad mode; UV packing and SLIM |
 | F — IO/GeoNodes | F7–F11, F13, F15, F17, F18, F21, F22, F24, F25, F31, F38, F39 | FBX/USD/Alembic fidelity, PLY normals, generic attributes, STEP/3MF, units, JoinGeometry attrs, StringToCurves |
 
 ## High-priority current work
 
-1. **Attribute preservation:** A16, F38. E6 voxel remesh, B5 Boolean, C7 Subsurf & D11 Dyntopo complete; remaining rebuild site (Remesh residuals) in Batch G9.
-2. **Sculpt complete (Slice D):** Batches G7–G8 closed D1–D27 cleanly (`670` lib tests passing).
-3. **UV/remesh:** E1, E3–E5, E7–E9, E12–E18 in Batch G9.
-4. **IO data fidelity:** F5/F6/F20 residuals, then F7–F18.
+1. **Slices A–E complete:** Batch G9 closed A16 and all Slice E items E1–E22 (`676` geometry lib tests + `43` conditioning lib tests passing).
+2. **IO data fidelity (Batch G10):** F4–F11, F13–F15, F17, F18, F20–F25, F31.
+3. **GeoNodes parity (Batch G11):** F34–F39.
+4. **Live Blender 5.3.1 E2E loop & PR (Batch G12).**
 
 ## Historical notes removed
 

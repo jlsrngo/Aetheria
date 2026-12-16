@@ -321,6 +321,7 @@ pub fn uv_arrange_islands(mesh: &mut PolyMesh, margin: f64) -> Result<usize, Str
     if !margin.is_finite() || margin < 0.0 {
         return Err(format!("[CHECK] uv_arrange_islands margin {margin} invalid"));
     }
+    let margin = margin.clamp(0.0, 0.25);
     let islands = uv_islands(mesh).into_iter().filter(|i| !i.is_empty()).collect::<Vec<_>>();
     if islands.is_empty() {
         return Ok(0);

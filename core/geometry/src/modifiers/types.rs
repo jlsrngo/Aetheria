@@ -509,9 +509,15 @@ pub enum ModifierKind {
         #[serde(default)]
         mode: DecimateMode,
     },
-    /// Voxel remesh (Blender Remesh modifier, voxel mode).
+    /// Remesh modifier (Blender Remesh modifier: Voxel, Sharp, Smooth, Blocks, Quad).
     Remesh {
         voxel_size: f64,
+        #[serde(default)]
+        mode: crate::core::remesh::RemeshMode,
+        #[serde(default)]
+        adaptivity: f64,
+        #[serde(default)]
+        smooth_iters: usize,
     },
     /// Blender WeightedNormal: custom corner normals aggregated by
     /// face/angle weight groups (audit E17). Legacy JSON with only
@@ -1140,7 +1146,20 @@ impl PartialEq for ModifierKind {
                 Decimate { ratio: a, mode: m1 },
                 Decimate { ratio: b, mode: m2 },
             ) => a == b && m1 == m2,
-            (Remesh { voxel_size: a }, Remesh { voxel_size: b }) => a == b,
+            (
+                Remesh {
+                    voxel_size: a,
+                    mode: ma,
+                    adaptivity: aa,
+                    smooth_iters: sa,
+                },
+                Remesh {
+                    voxel_size: b,
+                    mode: mb,
+                    adaptivity: ab,
+                    smooth_iters: sb,
+                },
+            ) => a == b && ma == mb && aa == ab && sa == sb,
             (
                 WeightedNormal {
                     weight: a,

@@ -11,6 +11,18 @@ use std::collections::BTreeSet;
 /// audit E8 residu), internal hole filling (`fill_holes`),
 /// Level-1 Catmull-Clark proxy unwrapping (`use_subsurf_data`), non-square
 /// image aspect correction, and minimize-stretch polish iterations.
+/// UV unwrapping algorithm matching Blender `UV_OT_unwrap` / GeoNodes `UVUnwrap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum UvUnwrapMethod {
+    /// Conformal Least Squares Conformal Maps (LSCM).
+    #[default]
+    Conformal,
+    /// Angle-Based Flattening (ABF++).
+    AngleBased,
+    /// Scalable Locally Injective Mappings (SLIM symmetric Dirichlet minimum stretch).
+    MinimumStretch,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnwrapOptions {
     pub angle_deg: f64,
@@ -26,6 +38,14 @@ pub struct UnwrapOptions {
     pub use_subsurf_data: bool,
     /// Post-LSCM `p_chart_stretch_minimize` passes (0 disables).
     pub minimize_stretch_iterations: u32,
+    /// Unwrapping algorithm (`Conformal`, `AngleBased`, or `MinimumStretch`).
+    pub method: UvUnwrapMethod,
+    /// Prevent inverted/mirrored projections when true (default true).
+    pub no_flip: bool,
+    /// Discrete pack rotation step in degrees (`90.0` default; `0.0` disables rotation; e.g. `15.0`/`45.0` tests fine OBB orientations).
+    pub rotation_step_deg: f64,
+    /// Number of UDIM tiles to distribute packed islands across (`1` = standard `[0, 1]^2`).
+    pub udim_tiles: usize,
 }
 
 impl Default for UnwrapOptions {
@@ -40,11 +60,25 @@ impl Default for UnwrapOptions {
             image_aspect: 1.0,
             use_subsurf_data: false,
             minimize_stretch_iterations: 0,
+            method: UvUnwrapMethod::Conformal,
+            no_flip: true,
+            rotation_step_deg: 90.0,
+            udim_tiles: 1,
         }
     }
 }
 
 impl UnwrapOptions {
+    /// Unified island margin clamping across all UV unwrap/pack entry points (`[0.0, 0.25]`).
+    #[inline]
+    pub fn clamp_margin(margin: f32) -> f64 {
+        if margin.is_finite() {
+            (margin as f64).clamp(0.0, 0.25)
+        } else {
+            0.0
+        }
+    }
+
     /// Normalizes a seam pair to `(min, max)` (Blender edge identity is unordered).
     pub fn seam(a: usize, b: usize) -> (usize, usize) {
         if a <= b { (a, b) } else { (b, a) }
@@ -56,6 +90,12 @@ impl UnwrapOptions {
         }
         if !self.image_aspect.is_finite() || self.image_aspect <= 0.0 {
             return Err(format!("[CHECK] UnwrapOptions image_aspect {} must be finite > 0", self.image_aspect));
+        }
+        if !self.rotation_step_deg.is_finite() || self.rotation_step_deg < 0.0 {
+            return Err(format!("[CHECK] UnwrapOptions rotation_step_deg {} invalid", self.rotation_step_deg));
+        }
+        if self.udim_tiles == 0 {
+            return Err("[CHECK] UnwrapOptions udim_tiles must be >= 1".into());
         }
         if self.minimize_stretch_iterations > 64 {
             return Err("[CHECK] UnwrapOptions minimize_stretch_iterations > 64".into());

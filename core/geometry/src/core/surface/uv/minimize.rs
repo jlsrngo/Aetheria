@@ -147,6 +147,238 @@ pub(crate) fn minimize_stretch_chart(
     }
 }
 
+/// Scalable Locally Injective Mappings (SLIM, Rabinovich et al. 2017) solver
+/// minimizing symmetric Dirichlet energy `(s1^2 + 1/s1^2 + s2^2 + 1/s2^2)`
+/// via reweighted ARAP steps + flip-safe backtracking line search (`E15`).
+pub(crate) fn minimize_stretch_slim_chart(
+    mesh: &PolyMesh,
+    local_to_global: &[usize],
+    tris: &[[usize; 3]],
+    uvs: &mut [[f64; 2]],
+    pinned: &[bool],
+    iters: u32,
+) {
+    let nv = uvs.len();
+    if nv < 3 || tris.is_empty() || iters == 0 {
+        return;
+    }
+    let pos: Vec<[f64; 3]> = local_to_global
+        .iter()
+        .map(|&g| mesh.verts[g].to_array())
+        .collect();
+    struct RestTri {
+        v: [usize; 3],
+        r1: [f64; 2],
+        r2: [f64; 2],
+        dm_inv: [f64; 4],
+        area: f64,
+    }
+    let mut rest_tris = Vec::with_capacity(tris.len());
+    let mut init_area_2d = 0.0f64;
+    let mut rest_area_3d = 0.0f64;
+    for &t in tris {
+        let p0 = crate::math::Vec3::from_array(pos[t[0]]);
+        let p1 = crate::math::Vec3::from_array(pos[t[1]]);
+        let p2 = crate::math::Vec3::from_array(pos[t[2]]);
+        let e1 = p1 - p0;
+        let e2 = p2 - p0;
+        let n = e1.cross(e2);
+        let a2 = n.len();
+        if a2 < 1e-18 {
+            continue;
+        }
+        let area = 0.5 * a2;
+        let u_axis = e1.normalized();
+        let v_axis = (n / a2).cross(u_axis);
+        let r1 = [e1.dot(u_axis), 0.0];
+        let r2 = [e2.dot(u_axis), e2.dot(v_axis)];
+        let det = r1[0] * r2[1] - r1[1] * r2[0];
+        if det.abs() < 1e-18 {
+            continue;
+        }
+        let inv_d = 1.0 / det;
+        let dm_inv = [
+            r2[1] * inv_d,
+            -r2[0] * inv_d,
+            -r1[1] * inv_d,
+            r1[0] * inv_d,
+        ];
+        init_area_2d += uv_area_signed(uvs, t).max(0.0);
+        rest_area_3d += area;
+        if uv_area_signed(uvs, t) <= 1e-14 {
+            return;
+        }
+        rest_tris.push(RestTri {
+            v: t,
+            r1,
+            r2,
+            dm_inv,
+            area,
+        });
+    }
+    if rest_tris.is_empty() || init_area_2d <= 1e-18 || rest_area_3d <= 1e-18 {
+        return;
+    }
+    let area_scale = (rest_area_3d / init_area_2d).sqrt();
+    let inv_scale = 1.0 / area_scale;
+    let mut work: Vec<[f64; 2]> = uvs
+        .iter()
+        .map(|&[u, v]| [u * area_scale, v * area_scale])
+        .collect();
+
+    let mut fixed = pinned.to_vec();
+    if !fixed.iter().any(|&p| p) {
+        fixed[0] = true;
+    }
+
+    let sym_dirichlet = |w_uvs: &[[f64; 2]]| -> Option<f64> {
+        let mut e = 0.0f64;
+        for rt in &rest_tris {
+            let [u0, u1, u2] = [w_uvs[rt.v[0]], w_uvs[rt.v[1]], w_uvs[rt.v[2]]];
+            let d1 = [u1[0] - u0[0], u1[1] - u0[1]];
+            let d2 = [u2[0] - u0[0], u2[1] - u0[1]];
+            let j00 = d1[0] * rt.dm_inv[0] + d2[0] * rt.dm_inv[2];
+            let j01 = d1[0] * rt.dm_inv[1] + d2[0] * rt.dm_inv[3];
+            let j10 = d1[1] * rt.dm_inv[0] + d2[1] * rt.dm_inv[2];
+            let j11 = d1[1] * rt.dm_inv[1] + d2[1] * rt.dm_inv[3];
+            let det = j00 * j11 - j01 * j10;
+            if det <= 1e-12 || !det.is_finite() {
+                return None;
+            }
+            let frob2 = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
+            let inv_frob2 = frob2 / (det * det);
+            e += rt.area * (frob2 + inv_frob2);
+        }
+        Some(e)
+    };
+
+    let Some(mut cur_energy) = sym_dirichlet(&work) else {
+        return;
+    };
+
+    for _ in 0..iters.min(24) {
+        let mut adj: Vec<std::collections::HashMap<usize, f64>> =
+            vec![std::collections::HashMap::new(); nv];
+        let mut diag = vec![0.0f64; nv];
+        let mut rhs_u = vec![0.0f64; nv];
+        let mut rhs_v = vec![0.0f64; nv];
+
+        for rt in &rest_tris {
+            let [u0, u1, u2] = [work[rt.v[0]], work[rt.v[1]], work[rt.v[2]]];
+            let d1 = [u1[0] - u0[0], u1[1] - u0[1]];
+            let d2 = [u2[0] - u0[0], u2[1] - u0[1]];
+            let j00 = d1[0] * rt.dm_inv[0] + d2[0] * rt.dm_inv[2];
+            let j01 = d1[0] * rt.dm_inv[1] + d2[0] * rt.dm_inv[3];
+            let j10 = d1[1] * rt.dm_inv[0] + d2[1] * rt.dm_inv[2];
+            let j11 = d1[1] * rt.dm_inv[1] + d2[1] * rt.dm_inv[3];
+
+            let rc = j00 + j11;
+            let rs = j10 - j01;
+            let rlen = (rc * rc + rs * rs).sqrt().max(1e-12);
+            let c = rc / rlen;
+            let s = rs / rlen;
+            let r_mat = [[c, -s], [s, c]];
+
+            let det = (j00 * j11 - j01 * j10).max(1e-8);
+            let frob2 = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
+            let w_t = rt.area * (1.0 + 1.0 / (det * det)).clamp(1.0, 1e4) * (1.0 + 0.05 * frob2);
+
+            let rr = [rt.r1, rt.r2];
+            let verts = rt.v;
+            let target1 = [
+                r_mat[0][0] * rr[0][0] + r_mat[0][1] * rr[0][1],
+                r_mat[1][0] * rr[0][0] + r_mat[1][1] * rr[0][1],
+            ];
+            let target2 = [
+                r_mat[0][0] * rr[1][0] + r_mat[0][1] * rr[1][1],
+                r_mat[1][0] * rr[1][0] + r_mat[1][1] * rr[1][1],
+            ];
+            let edge12 = [rr[1][0] - rr[0][0], rr[1][1] - rr[0][1]];
+            let target12 = [
+                r_mat[0][0] * edge12[0] + r_mat[0][1] * edge12[1],
+                r_mat[1][0] * edge12[0] + r_mat[1][1] * edge12[1],
+            ];
+            let pairs = [
+                (verts[0], verts[1], target1),
+                (verts[0], verts[2], target2),
+                (verts[1], verts[2], target12),
+            ];
+            for (a, b, tgt) in pairs {
+                let w = w_t;
+                if !fixed[a] {
+                    diag[a] += w;
+                    if fixed[b] {
+                        rhs_u[a] += w * (work[b][0] - tgt[0]);
+                        rhs_v[a] += w * (work[b][1] - tgt[1]);
+                    } else {
+                        *adj[a].entry(b).or_insert(0.0) -= w;
+                        rhs_u[a] -= w * tgt[0];
+                        rhs_v[a] -= w * tgt[1];
+                    }
+                }
+                if !fixed[b] {
+                    diag[b] += w;
+                    if fixed[a] {
+                        rhs_u[b] += w * (work[a][0] + tgt[0]);
+                        rhs_v[b] += w * (work[a][1] + tgt[1]);
+                    } else {
+                        *adj[b].entry(a).or_insert(0.0) -= w;
+                        rhs_u[b] += w * tgt[0];
+                        rhs_v[b] += w * tgt[1];
+                    }
+                }
+            }
+        }
+
+        let mut target = work.clone();
+        for _gs in 0..28 {
+            for vi in 0..nv {
+                if fixed[vi] || diag[vi] <= 1e-18 {
+                    continue;
+                }
+                let mut su = rhs_u[vi];
+                let mut sv = rhs_v[vi];
+                for (&nb, &coeff) in &adj[vi] {
+                    su -= coeff * target[nb][0];
+                    sv -= coeff * target[nb][1];
+                }
+                target[vi][0] = su / diag[vi];
+                target[vi][1] = sv / diag[vi];
+            }
+        }
+
+        let mut step = 1.0f64;
+        let mut accepted = false;
+        for _ls in 0..12 {
+            let mut cand = work.clone();
+            for vi in 0..nv {
+                if !fixed[vi] {
+                    cand[vi][0] += step * (target[vi][0] - work[vi][0]);
+                    cand[vi][1] += step * (target[vi][1] - work[vi][1]);
+                }
+            }
+            if let Some(new_e) = sym_dirichlet(&cand) {
+                if new_e <= cur_energy + 1e-9 {
+                    let improved = cur_energy - new_e > 1e-8 * cur_energy.max(1.0);
+                    work = cand;
+                    cur_energy = new_e;
+                    accepted = improved;
+                    break;
+                }
+            }
+            step *= 0.5;
+        }
+        if !accepted {
+            break;
+        }
+    }
+
+    for (dst, src) in uvs.iter_mut().zip(work.iter()) {
+        dst[0] = src[0] * inv_scale;
+        dst[1] = src[1] * inv_scale;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

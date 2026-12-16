@@ -1295,7 +1295,15 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
 
     // Remesh voxel produces a watertight-ish finer mesh from a coarse box.
     let mut remesh_stack = ModifierStack::new();
-    remesh_stack.push("remesh", ModifierKind::Remesh { voxel_size: 0.3 });
+    remesh_stack.push(
+        "remesh",
+        ModifierKind::Remesh {
+            voxel_size: 0.3,
+            mode: crate::core::remesh::RemeshMode::Voxel,
+            adaptivity: 0.0,
+            smooth_iters: 0,
+        },
+    );
     let remeshed = remesh_stack.evaluate(&a, 10).unwrap();
     assert!(remeshed.verts.len() > a.verts.len());
     assert!(!remeshed.faces.is_empty());
