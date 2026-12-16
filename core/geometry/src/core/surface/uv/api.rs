@@ -21,7 +21,9 @@ use super::cuts::{
 use super::lscm::solve_chart_lscm_ex;
 use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
-use super::types::{validate_unwrap_mesh, Chart, UnwrapOptions, UvMeshPrep, UvStats};
+use super::types::{
+    count_non_manifold_edges, validate_unwrap_mesh, Chart, UnwrapOptions, UvMeshPrep, UvStats,
+};
 
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
 /// multi-strategy MaxRects atlas packing guided by Sculta's 2-stage `int4` decision models.
@@ -658,5 +660,6 @@ fn unwrap_lscm_inner(
         max_stretch,
         inverted_tris,
         texel_cv,
+        non_manifold_edges: count_non_manifold_edges(mesh),
     })
 }

@@ -3,7 +3,7 @@ use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-use super::types::{UvMeshPrep, UvStats};
+use super::types::{count_non_manifold_edges, UvMeshPrep, UvStats};
 
 /// Split a face list into face-edge-connected components so no UV chart ever has disconnected islands.
 pub(crate) fn split_connected_components(
@@ -457,5 +457,6 @@ pub(crate) fn recompute_uv_stats(mesh: &PolyMesh, charts: usize) -> UvStats {
         max_stretch,
         inverted_tris: inverted,
         texel_cv,
+        non_manifold_edges: count_non_manifold_edges(mesh),
     }
 }

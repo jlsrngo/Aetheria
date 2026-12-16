@@ -25,7 +25,9 @@ use super::charts::{
 };
 use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
-use super::types::{validate_unwrap_mesh, UnwrapOptions, UvMeshPrep, UvStats};
+use super::types::{
+    count_non_manifold_edges, validate_unwrap_mesh, UnwrapOptions, UvMeshPrep, UvStats,
+};
 
 const MIN_ANGLE: f64 = 1e-3;
 const MAX_ANGLE: f64 = PI - 2e-3;
@@ -1049,6 +1051,7 @@ fn unwrap_abf_inner(
         max_stretch,
         inverted_tris,
         texel_cv,
+        non_manifold_edges: count_non_manifold_edges(mesh),
     })
 }
 

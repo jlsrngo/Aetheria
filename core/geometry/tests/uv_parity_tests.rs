@@ -413,3 +413,29 @@ fn unwrap_rejects_non_finite_vertex_positions() {
     let err3 = unwrap_lscm(&mut m3, 66.0, 0.001).unwrap_err();
     assert!(err3.contains("[CHECK]"), "got: {err3}");
 }
+
+#[test]
+fn unwrap_stats_count_non_manifold_edges() {
+    // Audit E22: edges with more than two incident faces are treated
+    // as seams during chart segmentation; UvStats must surface their
+    // count instead of hiding the defect. Boundary edges (one
+    // incident face) are not non-manifold and must not be counted.
+    let mut clean = make_box(2.0, 2.0, 2.0, 1);
+    let clean_stats = unwrap_lscm(&mut clean, 66.0, 0.001).unwrap();
+    assert_eq!(clean_stats.non_manifold_edges, 0, "closed box has none");
+
+    let mut dup = make_box(2.0, 2.0, 2.0, 1);
+    let extra = dup.faces[0].clone();
+    dup.faces.push(extra);
+    let dup_stats = unwrap_lscm(&mut dup, 66.0, 0.001).unwrap();
+    assert_eq!(
+        dup_stats.non_manifold_edges, 4,
+        "duplicated face makes its 4 edges triple-incident"
+    );
+
+    // Open sheet: every edge is boundary (1 incident face) -> still 0.
+    let mut sheet = make_box(2.0, 2.0, 2.0, 1);
+    sheet.faces.remove(0);
+    let sheet_stats = unwrap_lscm(&mut sheet, 66.0, 0.001).unwrap();
+    assert_eq!(sheet_stats.non_manifold_edges, 0, "boundary edges are not non-manifold");
+}

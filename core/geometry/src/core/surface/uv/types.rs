@@ -81,6 +81,20 @@ pub struct UvStats {
     pub max_stretch: f64,
     pub inverted_tris: usize,
     pub texel_cv: f64,
+    /// Edges with more than two incident faces (audit E22). Chart
+    /// segmentation treats them as seams; surfacing the count keeps
+    /// that silent data loss visible. Boundary edges (one incident
+    /// face) are not counted.
+    pub non_manifold_edges: usize,
+}
+
+/// Count edges with more than two incident faces (audit E22).
+pub(crate) fn count_non_manifold_edges(mesh: &PolyMesh) -> usize {
+    mesh.build_adjacency()
+        .edge_faces
+        .values()
+        .filter(|inc| inc.len() > 2)
+        .count()
 }
 
 /// Reject meshes the solvers cannot meaningfully flatten (audit E10:
