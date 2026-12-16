@@ -1090,3 +1090,12 @@ F20/F21/F40, B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40, B10.
+
+### Lanjutan batch 28 (HEAD `0de205b7`, lib 635 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 28 | `0de205b7` | F40 PARSIAL: node Merge Points (clustering true-distance union-find + spatial hash, posisi rata-rata cluster) untuk input Mesh/Points/Curve/AttributedCurve; Attributed dibuang ke Mesh polos seperti MergeByDistance. Residu F40: Face Group Boundaries, Edges to Face Groups, Edge Paths to Selection, Geometry Materials, Material Selection, Set Point Cloud Type, Set Geometry Name |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40 (node berikutnya), B10.
