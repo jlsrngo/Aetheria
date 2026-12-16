@@ -507,4 +507,20 @@ fn parity_6_softbody_hair_dynamic_paint_and_vortex_calibration() {
         (fp + fn_).length() < 1e-5 && fp.length() > 0.1,
         "non-Point Vortex must scale linearly and reverse with negative strength: fp={fp}, fn={fn_}"
     );
+
+    // 5) Force Fields must be framerate-independent (no 1/dt explosion at 60fps vs 30fps).
+    let wind_field = ForceFieldSpec {
+        kind: ForceFieldKind::Wind,
+        shape: FieldShape::Plane,
+        strength: 5.0,
+        direction: Vec3::X,
+        power: 0.0,
+        ..Default::default()
+    };
+    let a_60 = eval_force_field(&wind_field, &pt, 1.0 / 60.0, 0.0);
+    let a_30 = eval_force_field(&wind_field, &pt, 1.0 / 30.0, 0.0);
+    assert!(
+        (a_60 - a_30).length() < 1e-5 && (a_60.x - 5.0).abs() < 1e-5,
+        "Wind acceleration must be framerate-independent: a_60={a_60}, a_30={a_30}"
+    );
 }
