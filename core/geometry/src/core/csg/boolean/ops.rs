@@ -869,18 +869,10 @@ pub(crate) fn boolean_op_unchecked_ex(
         }
         let (cand, bad) = prep_a.run(&bp, op, tag_str.as_deref(), op_id);
         if bad == 0 && !cand.faces.is_empty() {
-            // The tool was nudged by up to ~1e-4 of its size. A cut/intersect result no thicker
-            // than that nudge is the nudge itself (coincident or merely touching operands), not
-            // geometry: the true result is empty.
-            if !matches!(op, BoolOp::Union) {
-                let area: f64 = (0..cand.faces.len()).map(|fi| cand.face_area(fi)).sum();
-                let bs = bp.aabb().size();
-                let b_ext = bs.x.max(bs.y).max(bs.z);
-                let thickness = 2.0 * cand.signed_volume().abs() / area.max(1e-300);
-                if thickness < 5e-4 * b_ext + 1e-4 {
-                    return Ok((PolyMesh::new(), true));
-                }
-            }
+            // Audit B4: removed thickness heuristic (2V/area < 5e-4*b_ext + 1e-4) that
+            // discarded valid thin results (thin plates, webs) as perturbation artifacts.
+            // Clean perturbed candidates are accepted; touching/coincident operands that
+            // yield empty results are handled by silent_noop_reason upstream.
             return Ok((unnormalize(cand), true));
         }
         if bad < best_bad {

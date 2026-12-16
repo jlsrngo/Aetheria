@@ -589,6 +589,22 @@ fn exact_boolean_preserves_both_operand_materials() {
     );
 }
 
+#[test]
+fn b4_thickness_heuristic_discards_valid_thin_intersect() {
+    // Audit B4: thickness < 5e-4*b_ext + 1e-4 discards result as artifact.
+    // Large cutter (10×10×10) intersect thin plate (2×2×0.1) fully inside
+    // → valid 0.4 volume but thickness 2V/A ≈ 0.1 triggers heuristic.
+    let plate = crate::core::primitives::make_box(2.0, 2.0, 0.1, 1);
+    let cutter = crate::core::primitives::make_box(10.0, 10.0, 10.0, 1);
+    let res = boolean_op(&plate, &cutter, BoolOp::Intersect, None, 1).unwrap();
+    let vol = res.signed_volume().abs();
+    assert!(
+        vol > 0.35,
+        "B4: thin plate intersect must preserve ~0.4 volume, got {vol} (heuristic discarded as empty)"
+    );
+    assert!(res.faces.len() > 0, "B4: result must have geometry");
+}
+
     #[test]
     fn b12_nested_operand_float_matches_exact_winding() {
         use crate::core::primitives::make_box;
