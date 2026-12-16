@@ -1664,6 +1664,106 @@ pub(super) fn eval_merge_points(
     }
 }
 
+pub(super) fn eval_set_point_cloud_type(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetPointCloudType { input, selection } = kind else {
+        unreachable!()
+    };
+    // Audit F40 residual: convert mesh/curve geometry to a point
+    // cloud (Blender Set Point Cloud Type). The selection field
+    // filters kept points; unselected-component splitting of mixed
+    // curve geometry is not represented.
+    let keep = |ctx: &FieldContext| selection.as_ref().map_or(true, |f| f.eval(ctx) > 0.5);
+    let samples: Vec<PointSample> = match graph.eval_node(input, external, visiting, cache)? {
+        GeoValue::Mesh(m) | GeoValue::Attributed { mesh: m, .. } => {
+            let normals = vertex_normals(&m);
+            let count = m.verts.len();
+            m.verts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &pos)| {
+                    let ctx = FieldContext {
+                        index: i,
+                        count,
+                        pos,
+                        normal: normals[i],
+                        ..Default::default()
+                    };
+                    keep(&ctx).then_some(PointSample {
+                        pos,
+                        normal: normals[i],
+                        yaw_rad: 0.0,
+                    })
+                })
+                .collect()
+        }
+        GeoValue::Points(samples) => {
+            let count = samples.len();
+            samples
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let ctx = FieldContext {
+                        index: i,
+                        count,
+                        pos: s.pos,
+                        normal: s.normal,
+                        ..Default::default()
+                    };
+                    keep(&ctx).then_some(s)
+                })
+                .collect()
+        }
+        GeoValue::Curve(pts) | GeoValue::AttributedCurve { points: pts, .. } => {
+            let count = pts.len();
+            pts.iter()
+                .enumerate()
+                .filter_map(|(i, &pos)| {
+                    let dir = if count == 1 {
+                        Vec3::Z
+                    } else if i == 0 {
+                        pts[1] - pts[0]
+                    } else if i + 1 == count {
+                        pts[i] - pts[i - 1]
+                    } else {
+                        pts[i + 1] - pts[i - 1]
+                    };
+                    let normal = if dir.len_sq() > 1e-24 {
+                        dir.normalized()
+                    } else {
+                        Vec3::Z
+                    };
+                    let ctx = FieldContext {
+                        index: i,
+                        count,
+                        pos,
+                        normal,
+                        ..Default::default()
+                    };
+                    keep(&ctx).then_some(PointSample {
+                        pos,
+                        normal,
+                        yaw_rad: 0.0,
+                    })
+                })
+                .collect()
+        }
+        other => {
+            return Err(format!(
+                "[CHECK] SetPointCloudType '{node_id}': unsupported input {:?}",
+                std::mem::discriminant(&other)
+            ));
+        }
+    };
+    Ok(GeoValue::Points(samples))
+}
+
 pub(super) fn eval_scale_elements(
     graph: &GeometryNodeGraph,
     node_id: &str,

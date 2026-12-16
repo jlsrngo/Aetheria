@@ -905,6 +905,67 @@ fn merge_points_merges_within_distance() {
 }
 
 #[test]
+fn set_point_cloud_type_converts_mesh_and_filters_by_selection() {
+    // Audit F40 residual: Blender Set Point Cloud Type node.
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "pc",
+                GeoNodeKind::SetPointCloudType {
+                    input: "box".into(),
+                    selection: None,
+                },
+            ),
+            (
+                "pcx",
+                GeoNodeKind::SetPointCloudType {
+                    input: "box".into(),
+                    selection: Some(Box::new(FieldExpr::Compare {
+                        a: Box::new(FieldExpr::PosX),
+                        b: Box::new(FieldExpr::Const { value: 0.0 }),
+                        operation: "greater_than".into(),
+                        epsilon: 0.0,
+                    })),
+                },
+            ),
+            (
+                "line",
+                GeoNodeKind::LineCurve {
+                    points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+                },
+            ),
+            (
+                "cpc",
+                GeoNodeKind::SetPointCloudType {
+                    input: "line".into(),
+                    selection: None,
+                },
+            ),
+        ],
+        "pc",
+    );
+    match eval(&g, "pc") {
+        GeoValue::Points(p) => {
+            assert_eq!(p.len(), 8, "cube corners become points");
+            assert!(
+                p.iter().all(|s| (s.normal.len() - 1.0).abs() < 1e-9),
+                "point normals are unit"
+            );
+        }
+        other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "pcx") {
+        GeoValue::Points(p) => assert_eq!(p.len(), 4, "only x>0 corners selected"),
+        other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "cpc") {
+        GeoValue::Points(p) => assert_eq!(p.len(), 3, "curve points become samples"),
+        other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
 fn kmot_sim18_curves_and_merge() {
     let g = graph(
         vec![
