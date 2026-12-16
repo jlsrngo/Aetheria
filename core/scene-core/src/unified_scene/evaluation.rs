@@ -270,7 +270,7 @@ impl UnifiedScene {
                 .map(|m| m.color)
                 .unwrap_or([0.8, 0.8, 0.8, 1.0]);
             self.depsgraph.record_material_miss();
-            if let Ok(Some(wgsl)) = crate::material_painter::compile_part_wgsl_with_material_system(
+            match crate::material_painter::compile_part_wgsl_with_material_system(
                 &ent.id,
                 ent.rig_group.as_deref(),
                 &poly,
@@ -279,9 +279,16 @@ impl UnifiedScene {
                 &registry,
                 face_look,
             ) {
-                self.compiled_wgsl_materials.insert(ent.id.clone(), wgsl);
-            } else {
-                self.compiled_wgsl_materials.remove(&ent.id);
+                Ok(Some(wgsl)) => {
+                    self.compiled_wgsl_materials.insert(ent.id.clone(), wgsl);
+                }
+                Ok(None) => {
+                    self.compiled_wgsl_materials.remove(&ent.id);
+                }
+                Err(e) => {
+                    self.compiled_wgsl_materials.remove(&ent.id);
+                    eprintln!("[CHECK] material WGSL fallback for '{}': {e}", ent.id);
+                }
             }
             if let Some((maps, toon_override)) = bake_part_with_material_system_ext(
                 &ent.id,
