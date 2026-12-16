@@ -927,6 +927,15 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
             ),
             NodeOp::ShaderToRgb { input } => (em.as_vec3(input), Kind::Vec3),
             NodeOp::OutputAov { input, .. } => em.expr(input),
+            NodeOp::OutputLight { surface, volume } => surface
+                .as_ref()
+                .or(volume.as_ref())
+                .map(|i| em.expr(i))
+                .unwrap_or_else(|| ("vec3<f32>(1.0)".into(), Kind::Vec3)),
+            NodeOp::OutputLineStyle { color, .. } => em.expr(color),
+            NodeOp::LightAccumulation => ("ao".into(), Kind::Scalar),
+            NodeOp::LightEvaluation => ("vec3<f32>(1.0)".into(), Kind::Vec3),
+            NodeOp::ShadowRaycast { .. } => ("ao".into(), Kind::Scalar),
             NodeOp::Gradient { input, stops, interp } => {
                 let t = format!("clamp({}, 0.0, 1.0)", em.as_scalar(input));
                 let mut sorted: Vec<&GradientStop> = stops.iter().collect();
@@ -2208,6 +2217,43 @@ mod tests {
         let mips = img.generate_mip_pyramid();
         assert_eq!(mips.len(), 3);
         assert_eq!((mips[0].0, mips[1].0, mips[2].0), (4, 2, 1));
+    }
+
+    #[test]
+    fn mat06_mat08_hdr_rgbe_loader_and_remaining_5_nodes() {
+        let tmp = std::env::temp_dir().join("aetheria_mat06_hdr_test.hdr");
+        let mut hdr_bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
+        hdr_bytes.extend_from_slice(&[128, 64, 32, 129]); // raw 2-pixel scanline (w < 8)
+        hdr_bytes.extend_from_slice(&[64, 128, 32, 129]);
+        std::fs::write(&tmp, &hdr_bytes).expect("write temp HDR");
+        let mut img = ImageTextureData {
+            source_path: Some(tmp.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        img.load_from_source_path(None).expect("load Radiance HDR");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!((img.width, img.height), (2, 1));
+        assert!((img.pixels[0][0] - 1.0).abs() < 0.05);
+
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "la": { "op": "light_accumulation" },
+            "le": { "op": "light_evaluation" },
+            "sr": { "op": "shadow_raycast", "only_shadow": true },
+            "ol": { "op": "output_light", "surface": "le" },
+            "ls": { "op": "output_line_style", "color": "ol", "alpha": "sr" },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "ls", "roughness": "la", "metallic": "c", "height": "sr", "ao": "c" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse 5 nodes");
+        let wgsl = compile_graph_wgsl(&graph).expect("WGSL must compile remaining 5 nodes");
+        assert!(wgsl.contains("eval_graph"));
+        let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat08_5").unwrap();
+        let ev = cg.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
+        assert!(ev.base_color.iter().all(|c| c.is_finite()));
     }
 }
 

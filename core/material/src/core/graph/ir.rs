@@ -390,10 +390,22 @@ impl ImageTextureData {
     }
 
     /// Loads `pixels` and `alpha` from `source_path` when `pixels` is empty (`MAT-06`).
+    /// Supports PNG/standard formats via `image` crate and Radiance `.hdr` (RGBE) natively.
     pub fn load_from_source_path(&mut self, frame: Option<u32>) -> Result<(), String> {
         let path = self
             .resolve_source_path(frame)
             .ok_or_else(|| "[CHECK] image_texture: missing source_path".to_string())?;
+        if path.to_ascii_lowercase().ends_with(".hdr") {
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("[CHECK] image_texture: failed to read HDR '{path}': {e}"))?;
+            let (w, h, pixels) = decode_radiance_hdr(&bytes)
+                .map_err(|e| format!("[CHECK] image_texture: invalid HDR '{path}': {e}"))?;
+            self.width = w;
+            self.height = h;
+            self.alpha = vec![1.0; pixels.len()];
+            self.pixels = pixels;
+            return Ok(());
+        }
         let img = image::open(&path)
             .map_err(|e| format!("[CHECK] image_texture: failed to load '{path}': {e}"))?;
         let rgba = img.to_rgba8();
@@ -464,6 +476,110 @@ impl ImageTextureData {
         }
         levels
     }
+}
+
+fn decode_radiance_hdr(data: &[u8]) -> Result<(u32, u32, Vec<[f32; 3]>), String> {
+    let mut pos = 0usize;
+    let mut found_format = false;
+    while pos < data.len() {
+        let line_end = data[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|p| pos + p)
+            .unwrap_or(data.len());
+        let line = std::str::from_utf8(&data[pos..line_end])
+            .unwrap_or("")
+            .trim_end_matches('\r');
+        pos = (line_end + 1).min(data.len());
+        if line.is_empty() {
+            break;
+        }
+        if line.starts_with("FORMAT=") && line.contains("32-bit_rle_rgbe") {
+            found_format = true;
+        }
+    }
+    if !found_format {
+        return Err("missing FORMAT=32-bit_rle_rgbe header".into());
+    }
+    let res_end = data[pos..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map(|p| pos + p)
+        .unwrap_or(data.len());
+    let res_line = std::str::from_utf8(&data[pos..res_end])
+        .map_err(|_| "invalid resolution line".to_string())?
+        .trim();
+    pos = (res_end + 1).min(data.len());
+    let parts: Vec<&str> = res_line.split_whitespace().collect();
+    if parts.len() != 4 {
+        return Err(format!("invalid HDR resolution '{res_line}'"));
+    }
+    let h: usize = parts[1].parse().map_err(|_| "bad HDR height".to_string())?;
+    let w: usize = parts[3].parse().map_err(|_| "bad HDR width".to_string())?;
+    if w == 0 || h == 0 {
+        return Err("zero HDR dimensions".into());
+    }
+    let mut scanline = vec![[0u8; 4]; w];
+    let mut pixels = Vec::with_capacity(w * h);
+    let rgbe_to_rgb = |c: [u8; 4]| -> [f32; 3] {
+        if c[3] == 0 {
+            [0.0, 0.0, 0.0]
+        } else {
+            let f = 2.0f32.powi(c[3] as i32 - 128 - 8);
+            [c[0] as f32 * f, c[1] as f32 * f, c[2] as f32 * f]
+        }
+    };
+    for _y in 0..h {
+        if pos + 4 > data.len() {
+            return Err("truncated HDR scanline".into());
+        }
+        if data[pos] == 2 && data[pos + 1] == 2 && (((data[pos + 2] as usize) << 8) | data[pos + 3] as usize) == w {
+            pos += 4;
+            for ch in 0..4 {
+                let mut x = 0usize;
+                while x < w {
+                    if pos >= data.len() {
+                        return Err("truncated HDR RLE".into());
+                    }
+                    let count = data[pos] as usize;
+                    pos += 1;
+                    if count > 128 {
+                        let run = count - 128;
+                        if pos >= data.len() || x + run > w {
+                            return Err("invalid HDR RLE run".into());
+                        }
+                        let val = data[pos];
+                        pos += 1;
+                        for k in 0..run {
+                            scanline[x + k][ch] = val;
+                        }
+                        x += run;
+                    } else {
+                        if count == 0 || pos + count > data.len() || x + count > w {
+                            return Err("invalid HDR RLE literal".into());
+                        }
+                        for k in 0..count {
+                            scanline[x + k][ch] = data[pos + k];
+                        }
+                        pos += count;
+                        x += count;
+                    }
+                }
+            }
+        } else {
+            for px in &mut scanline {
+                if pos + 4 > data.len() {
+                    return Err("truncated raw HDR scanline".into());
+                }
+                *px = [data[pos], data[pos + 1], data[pos + 2], data[pos + 3]];
+                pos += 4;
+            }
+        }
+        for &px in &scanline {
+            pixels.push(rgbe_to_rgb(px));
+        }
+    }
+    Ok((w as u32, h as u32, pixels))
 }
 
 fn default_true_img() -> bool {
@@ -1723,6 +1839,34 @@ pub enum NodeOp {
         input: NodeInput,
         name: String,
     },
+    /// Light Output (`MAT-08`, Blender `ShaderNodeOutputLight`).
+    OutputLight {
+        #[serde(default)]
+        surface: Option<NodeInput>,
+        #[serde(default)]
+        volume: Option<NodeInput>,
+    },
+    /// Line Style Output (`MAT-08`, Blender `ShaderNodeOutputLineStyle`).
+    OutputLineStyle {
+        color: NodeInput,
+        #[serde(default)]
+        alpha: Option<NodeInput>,
+        #[serde(default)]
+        thickness: Option<NodeInput>,
+    },
+    /// EEVEE Light Accumulation (`MAT-08`, Blender `ShaderNodeLightAccumulation`).
+    LightAccumulation,
+    /// EEVEE Light Evaluation (`MAT-08`, Blender `ShaderNodeLightEvaluation`).
+    LightEvaluation,
+    /// EEVEE Shadow Raycast (`MAT-08`, Blender `ShaderNodeShadowRaycast`).
+    ShadowRaycast {
+        #[serde(default)]
+        direction: Option<NodeInput>,
+        #[serde(default)]
+        length: Option<NodeInput>,
+        #[serde(default)]
+        only_shadow: bool,
+    },
     WearMask {
         kind: crate::generators::GeneratorKind,
         #[serde(default = "default_half")]
@@ -2335,6 +2479,23 @@ impl NodeOp {
                 out.push(strength);
             }
             NodeOp::OutputAov { input, .. } => out.push(input),
+            NodeOp::OutputLight { surface, volume } => {
+                for o in [surface, volume].into_iter().flatten() {
+                    out.push(o);
+                }
+            }
+            NodeOp::OutputLineStyle { color, alpha, thickness } => {
+                out.push(color);
+                for o in [alpha, thickness].into_iter().flatten() {
+                    out.push(o);
+                }
+            }
+            NodeOp::LightAccumulation | NodeOp::LightEvaluation => {}
+            NodeOp::ShadowRaycast { direction, length, .. } => {
+                for o in [direction, length].into_iter().flatten() {
+                    out.push(o);
+                }
+            }
             NodeOp::Mapping { vector, location, rotation, scale, .. } => {
                 for o in [vector, location, rotation, scale] {
                     if let Some(i) = o {
@@ -3089,6 +3250,20 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             f(strength);
         }
         NodeOp::OutputAov { input, .. } => f(input),
+        NodeOp::OutputLight { surface, volume } => {
+            opt(surface, f);
+            opt(volume, f);
+        }
+        NodeOp::OutputLineStyle { color, alpha, thickness } => {
+            f(color);
+            opt(alpha, f);
+            opt(thickness, f);
+        }
+        NodeOp::LightAccumulation | NodeOp::LightEvaluation => {}
+        NodeOp::ShadowRaycast { direction, length, .. } => {
+            opt(direction, f);
+            opt(length, f);
+        }
         NodeOp::Mapping { vector, location, rotation, scale, .. } => {
             for o in [vector, location, rotation, scale] {
                 opt(o, f);

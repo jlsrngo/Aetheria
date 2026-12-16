@@ -3157,6 +3157,15 @@ impl CompiledGraph {
                 },
                 NodeOp::ShaderToRgb { input } => CompiledOp::Passthrough(lower_in(input)),
                 NodeOp::OutputAov { input, .. } => CompiledOp::Passthrough(lower_in(input)),
+                NodeOp::OutputLight { surface, volume } => surface
+                    .as_ref()
+                    .or(volume.as_ref())
+                    .map(|i| CompiledOp::Passthrough(lower_in(i)))
+                    .unwrap_or_else(|| CompiledOp::Const(ParamValue::Vec3([1.0, 1.0, 1.0]))),
+                NodeOp::OutputLineStyle { color, .. } => CompiledOp::Passthrough(lower_in(color)),
+                NodeOp::LightAccumulation => CompiledOp::AmbientOcclusion,
+                NodeOp::LightEvaluation => CompiledOp::Const(ParamValue::Vec3([1.0, 1.0, 1.0])),
+                NodeOp::ShadowRaycast { .. } => CompiledOp::AmbientOcclusion,
                 NodeOp::Raycast { output } => CompiledOp::Raycast { output: *output },
                 NodeOp::LightInfo { output } => CompiledOp::LightInfo { output: *output },
                 NodeOp::NormalDot { a, b } => CompiledOp::NormalDot {
