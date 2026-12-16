@@ -70,6 +70,19 @@ pub fn build_skinned_mesh_data_for_rig_part(
             DeformStackKind::Dqs => DeformMode::Dqs,
             DeformStackKind::DqsScaled => DeformMode::DqsScaled,
             DeformStackKind::Cor => DeformMode::Cor,
+            DeformStackKind::BBone | DeformStackKind::Envelope => {
+                let binding = rig.bindings.get(part_name).ok_or_else(|| {
+                    format!("rig_core_bridge: no SkinBinding found for part '{part_name}'")
+                })?;
+                let single = [rigging::DeformStackEntry {
+                    kind: *kind,
+                    influence: 1.0,
+                    mask: None,
+                    invert_mask: false,
+                }];
+                let deformed = evaluate_deform_stack(mesh, &rig.skeleton, poses, binding, &single)?;
+                return finalize_skinned_mesh_data(mesh, &deformed);
+            }
         }
     } else {
         let has_bone_scale = poses.values().any(|p| {

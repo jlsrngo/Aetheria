@@ -1430,6 +1430,8 @@ pub enum DeformStackKind {
     Dqs,
     DqsScaled,
     Cor,
+    BBone,
+    Envelope,
 }
 
 /// One deform-stack entry: skinning kind + influence + optional per-vertex
@@ -1499,6 +1501,48 @@ pub fn evaluate_deform_stack(
                     binding,
                     &centers,
                 )?
+            }
+            DeformStackKind::BBone => {
+                use crate::core::graph::bbone::{compute_bbone_segments, deform_point_bbone};
+                let segs: Vec<Option<crate::core::graph::bbone::BBoneSegmentSet>> = binding
+                    .bone_names
+                    .iter()
+                    .map(|bn| compute_bbone_segments(skel, bn, poses).ok())
+                    .collect();
+                let mut out = Vec::with_capacity(current.len());
+                for (vi, &p) in current.iter().enumerate() {
+                    let vw = &binding.vertex_weights[vi];
+                    let mut sum = Vec3::ZERO;
+                    let mut wsum = 0.0f32;
+                    for slot in 0..4 {
+                        let w = vw.weights[slot];
+                        if w <= 1e-6 {
+                            continue;
+                        }
+                        let bi = vw.bones[slot] as usize;
+                        if let Some(bname) = binding.bone_names.get(bi) {
+                            if let (Some(bone), Some(pose)) = (skel.bones.get(bname), poses.get(bname)) {
+                                let moved = match segs.get(bi).and_then(|s| s.as_ref()) {
+                                    Some(set) => deform_point_bbone(bone, set, pose, p),
+                                    None => pose.skin_mat.transform_point3(p),
+                                };
+                                sum += moved * w;
+                                wsum += w;
+                            }
+                        }
+                    }
+                    out.push(if wsum > 1e-6 { sum / wsum } else { p });
+                }
+                out
+            }
+            DeformStackKind::Envelope => {
+                let env_weights = compute_envelope_weights(&stage_mesh, skel, &binding.bone_names)?;
+                let env_binding = SkinBinding {
+                    part_name: binding.part_name.clone(),
+                    bone_names: binding.bone_names.clone(),
+                    vertex_weights: env_weights,
+                };
+                evaluate_lbs_skinning(&stage_mesh, poses, &env_binding)?
             }
         };
         let inf = entry.influence.clamp(0.0, 1.0);
@@ -3774,5 +3818,52 @@ mod tests {
             let sum: f32 = vw.weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-4 && vw.weights.iter().all(|w| w.is_finite()), "sum={sum}");
         }
+    }
+
+    #[test]
+    fn rig02_deform_stack_supports_bbone_and_envelope() {
+        let mesh = geometry::core::primitives::make_box(0.4, 1.0, 0.4, 2);
+        let mut skel = RigSkeleton::new();
+        let mut b = RigBone::new("b", None, Vec3::new(0.0, -0.5, 0.0), Vec3::new(0.0, 0.5, 0.0));
+        b.envelope_dist = 1.0;
+        b.local_rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        skel.add_bone(b).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let names = vec!["b".to_string()];
+        let vw = compute_envelope_weights(&mesh, &skel, &names).unwrap();
+        let binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: names,
+            vertex_weights: vw,
+        };
+        let env_out = evaluate_deform_stack(
+            &mesh,
+            &skel,
+            &poses,
+            &binding,
+            &[DeformStackEntry {
+                kind: DeformStackKind::Envelope,
+                influence: 1.0,
+                mask: None,
+                invert_mask: false,
+            }],
+        )
+        .unwrap();
+        let bb_out = evaluate_deform_stack(
+            &mesh,
+            &skel,
+            &poses,
+            &binding,
+            &[DeformStackEntry {
+                kind: DeformStackKind::BBone,
+                influence: 1.0,
+                mask: None,
+                invert_mask: false,
+            }],
+        )
+        .unwrap();
+        assert_eq!(env_out.len(), mesh.verts.len());
+        assert_eq!(bb_out.len(), mesh.verts.len());
+        assert!(env_out.iter().all(|p| p.is_finite()) && bb_out.iter().all(|p| p.is_finite()));
     }
 }
