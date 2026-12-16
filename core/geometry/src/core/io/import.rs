@@ -5,7 +5,7 @@
 use super::alembic::read_alembic_ogawa_bytes;
 use super::fbx::read_fbx_bytes_with_limits;
 use super::ply::read_ply_bytes_with_limits;
-use super::usd::read_usd_bytes_with_limits;
+use super::usd::{read_usd_bytes_with_limits, read_usd_bytes_with_options};
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, Material, PolyMesh};
 use serde_json::Value;
@@ -1965,12 +1965,27 @@ fn read_abc_bytes_with_limits(
     for obj in archive.objects {
         let sidx = sample_index.min(obj.point_samples.len().saturating_sub(1));
         let Some(pts0) = obj.point_samples.get(sidx) else { continue };
+        // F13: independently clamp per-property sample indices so mixed-cadence caches decode consistently.
+        let ns_idx = sample_index.min(obj.normal_samples.len().saturating_sub(1));
+        let uv_sidx = sample_index.min(obj.uv_samples.len().saturating_sub(1));
+        let fc_sidx = sample_index.min(obj.face_count_samples.len().saturating_sub(1));
+        let fi_sidx = sample_index.min(obj.face_index_samples.len().saturating_sub(1));
+        let face_counts: &[i32] = obj
+            .face_count_samples
+            .get(fc_sidx)
+            .map(Vec::as_slice)
+            .unwrap_or(&obj.face_counts);
+        let face_indices: &[i32] = obj
+            .face_index_samples
+            .get(fi_sidx)
+            .map(Vec::as_slice)
+            .unwrap_or(&obj.face_indices);
         // GEO-03: apply the selected sample's xform (column-major 4x4,
         // same convention as the writer) in file space before the
         // Y-up -> Z-up conversion; stored normals get the same transform.
         let xf = obj
             .xform_samples
-            .get(sidx)
+            .get(sample_index.min(obj.xform_samples.len().saturating_sub(1)))
             .or_else(|| obj.xform_samples.first())
             .copied();
         // Direction transform shared by stored normals (xform + Y-up).
@@ -2004,7 +2019,7 @@ fn read_abc_bytes_with_limits(
         }
         // GEO-03: carry the stored per-vertex normals of the selected
         // sample through the same xform + Y-up conversion as the points.
-        if let Some(ns) = obj.normal_samples.get(sidx).filter(|ns| ns.len() == pts0.len()) {
+        if let Some(ns) = obj.normal_samples.get(ns_idx).filter(|ns| ns.len() == pts0.len()) {
             mesh.vertex_normals.resize(mesh.verts.len(), Vec3::ZERO);
             for (j, n) in ns.iter().enumerate() {
                 let tn = xf_dir(*n);
@@ -2014,19 +2029,18 @@ fn read_abc_bytes_with_limits(
         // Audit F12: face-varying (per-corner) normals — when the sample
         // is corner-count sized (Blender writes N with geoScope=fvr),
         // average per vertex through the same xform + Y-up conversion.
-        let total_corners: usize = obj.face_counts.iter().map(|&c| c.max(0) as usize).sum();
-        let ns_fvr = obj.normal_samples.get(sidx).filter(|ns| {
+        let total_corners: usize = face_counts.iter().map(|&c| c.max(0) as usize).sum();
+        let ns_fvr = obj.normal_samples.get(ns_idx).filter(|ns| {
             ns.len() == total_corners && total_corners > 0 && ns.len() != pts0.len()
         });
         if mesh.vertex_normals.len() < base + pts0.len() {
             if let Some(ns) = ns_fvr {
                 mesh.vertex_normals.resize(base + pts0.len(), Vec3::ZERO);
                 let mut ccursor = 0usize;
-                for &cnt_i in &obj.face_counts {
+                for &cnt_i in face_counts {
                     let cnt = cnt_i.max(0) as usize;
                     for k in 0..cnt {
-                        let vi = obj
-                            .face_indices
+                        let vi = face_indices
                             .get(ccursor + k)
                             .copied()
                             .unwrap_or(0)
@@ -2046,18 +2060,18 @@ fn read_abc_bytes_with_limits(
                 }
             }
         }
-        let uv_vals = obj.uv_samples.get(sidx);
+        let uv_vals = obj.uv_samples.get(uv_sidx);
         let mut cursor = 0usize;
-        for &cnt_i in &obj.face_counts {
+        for &cnt_i in face_counts {
             let cnt = cnt_i.max(0) as usize;
-            if cursor + cnt > obj.face_indices.len() {
+            if cursor + cnt > face_indices.len() {
                 return Err("ABC face_indices shorter than face_counts sum".into());
             }
             if cnt >= 3 {
                 if mesh.faces.len() >= max_faces {
                     return Err(format!("ABC exceeds max face budget ({max_faces})"));
                 }
-                let ring: SmallVec<[usize; 4]> = obj.face_indices[cursor..cursor + cnt]
+                let ring: SmallVec<[usize; 4]> = face_indices[cursor..cursor + cnt]
                     .iter()
                     .map(|&i| base + i.max(0) as usize)
                     .collect();
@@ -2087,6 +2101,32 @@ fn read_abc_bytes_with_limits(
                         mesh.faces[nf].uvs = uvs;
                     }
                 }
+                // Audit F20: populate extra named UV GeomParams into mesh.uv_layers.
+                for (lname, extra_samples, extra_indices) in &obj.extra_uv_layers {
+                    if let Some(vals) = extra_samples.get(sample_index.min(extra_samples.len().saturating_sub(1))) {
+                        let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(cnt);
+                        let mut complete = true;
+                        for k in 0..cnt {
+                            let uv = if !extra_indices.is_empty() {
+                                extra_indices
+                                    .get(cursor + k)
+                                    .and_then(|&ix| vals.get(ix.max(0) as usize).copied())
+                            } else {
+                                vals.get(cursor + k).copied()
+                            };
+                            match uv {
+                                Some(u) => uvs.push(u),
+                                None => {
+                                    complete = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if complete && uvs.len() == cnt {
+                            mesh.uv_layers.entry(lname.clone()).or_default().push(uvs);
+                        }
+                    }
+                }
                 // Audit F6: face-varying normals stored per corner.
                 // File order is CW; the reader reversed face_indices to
                 // CCW, so imported corner k maps to file corner cnt-1-k.
@@ -2098,6 +2138,11 @@ fn read_abc_bytes_with_limits(
             }
             cursor += cnt;
         }
+    }
+    if !mesh.faces.is_empty() && mesh.faces.iter().all(|f| !f.uvs.is_empty()) {
+        let uvs: Vec<Vec<[f32; 2]>> = mesh.faces.iter().map(|f| f.uvs.clone()).collect();
+        mesh.uv_layers.entry("UVMap".into()).or_insert(uvs);
+        mesh.active_uv_layer.get_or_insert_with(|| "UVMap".into());
     }
     if mesh.faces.is_empty() {
         return Err("ABC contained no valid polygon faces".into());
@@ -2444,7 +2489,7 @@ pub fn import_mesh_bytes_with_options(
         "obj" => read_obj_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
         "ply" => read_ply_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
         "fbx" => read_fbx_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
-        "usd" | "usda" | "usdc" => read_usd_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
+        "usd" | "usda" | "usdc" => read_usd_bytes_with_options(bytes, opts.max_bytes, opts.max_faces, opts.sample_index)?,
         "abc" => read_abc_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces, opts.yup, opts.sample_index)?,
         "3mf" => {
             if bytes.len() > opts.max_bytes {

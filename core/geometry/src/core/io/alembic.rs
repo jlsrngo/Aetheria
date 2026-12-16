@@ -5,8 +5,11 @@
 //! - Archive header, global metadata, `TimeSampling` table (`fps`, frame count, seconds per sample)
 //! - Object DAG (`kTop` -> `AbcGeom_Xform_v3` transform nodes -> `AbcGeom_PolyMesh_v1` shapes)
 //! - Per-frame animated `Xform` `4x4` `f64` matrices, deforming `PolyMesh` `P` vertex positions,
-//!   `faceVertexCounts`, `faceVertexIndices`, `.selfBnds`, optional normals `N`, and `uv`
-//! - Companion roundtrip Ogawa parser (`read_alembic_ogawa_bytes`) and time-sampled `.usda` writer.
+//!   `faceVertexCounts`, `faceVertexIndices`, `.selfBnds`, face-varying/vertex normals `N`,
+//!   primary `uv` and named multi-UV GeomParams
+//! - Companion roundtrip Ogawa parser (`read_alembic_ogawa_bytes`) and full-fidelity `.usda` writer
+//!   (`metersPerUnit`, full precision `points`, `primvars:normals`, multi-UV `primvars:st*`,
+//!   `primvars:displayColor`, `creaseIndices`/`creaseLengths`/`creaseSharpnesses`, and `Materials`).
 
 use crate::mesh::PolyMesh;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +42,8 @@ pub struct AlembicExportOptions {
     pub start_time_s: f64,
     /// Convert Aetheria Z-up coordinates to industry-standard Y-up `(x, z, -y)` (default `true`).
     pub yup: bool,
+    /// Declared USD stage `metersPerUnit` scale (default `1.0`).
+    pub meters_per_unit: f64,
 }
 
 impl Default for AlembicExportOptions {
@@ -47,6 +52,7 @@ impl Default for AlembicExportOptions {
             fps: 24.0,
             start_time_s: 0.0,
             yup: true,
+            meters_per_unit: 1.0,
         }
     }
 }
@@ -59,6 +65,10 @@ pub struct ParsedAlembicMesh {
     pub point_samples: Vec<Vec<[f32; 3]>>,
     pub face_counts: Vec<i32>,
     pub face_indices: Vec<i32>,
+    /// All per-sample `.faceCounts` arrays when topology animates (`F13`).
+    pub face_count_samples: Vec<Vec<i32>>,
+    /// All per-sample `.faceIndices` arrays (already reversed to CCW) (`F13`).
+    pub face_index_samples: Vec<Vec<i32>>,
     pub normal_samples: Vec<Vec<[f32; 3]>>,
     /// Face-varying UV values from the `uv` GeomParam (audit F12);
     /// empty when the file carries no UV param.
@@ -67,6 +77,8 @@ pub struct ParsedAlembicMesh {
     /// per-corner order). Stored aligned with the (winding-reversed)
     /// `face_indices` corner order.
     pub uv_indices: Vec<i32>,
+    /// Extra named UV GeomParams (`name`, `uv_samples`, `uv_indices`) (`F20`).
+    pub extra_uv_layers: Vec<(String, Vec<Vec<[f32; 2]>>, Vec<i32>)>,
 }
 
 /// Parsed archive returned by [`read_alembic_ogawa_bytes`].
@@ -296,6 +308,15 @@ fn identity_mat4_f64() -> [f64; 16] {
     ]
 }
 
+fn pack_f32_pairs(uvs: &[[f32; 2]]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(uvs.len() * 8);
+    for uv in uvs {
+        b.extend_from_slice(&uv[0].to_le_bytes());
+        b.extend_from_slice(&uv[1].to_le_bytes());
+    }
+    b
+}
+
 fn pack_f32_triples(pts: &[[f32; 3]]) -> Vec<u8> {
     let mut b = Vec::with_capacity(pts.len() * 12);
     for p in pts {
@@ -389,6 +410,12 @@ pub fn write_alembic_ogawa_bytes(
         let mut n_counts: Vec<u64> = Vec::with_capacity(obj.mesh_frames.len());
         let mut bnds_samples: Vec<Vec<u8>> = Vec::with_capacity(obj.mesh_frames.len());
 
+        let use_fvr_normals = obj.mesh_frames.iter().any(|fm| {
+            fm.faces
+                .iter()
+                .any(|f| !f.corner_normals.is_empty() && f.corner_normals.len() == f.verts.len())
+        });
+
         for frame_mesh in &obj.mesh_frames {
             if frame_mesh.verts.len() != expected_v {
                 return Err(format!(
@@ -417,7 +444,30 @@ pub fn write_alembic_ogawa_bytes(
             p_counts.push(pts.len() as u64);
             p_samples.push(pack_f32_triples(&pts));
 
-            let nrms = compute_mesh_vertex_normals(frame_mesh, opts.yup);
+            // Audit F6: preserve face-varying corner normals (in CW reversed corner order
+            // matching `.faceIndices`) when populated; else use vertex_normals or face average.
+            let nrms: Vec<[f32; 3]> = if use_fvr_normals {
+                let mut out = Vec::new();
+                for (fi, f) in frame_mesh.faces.iter().enumerate() {
+                    let fn_ = frame_mesh.face_normal(fi);
+                    let has_cn = f.corner_normals.len() == f.verts.len();
+                    for k in (0..f.verts.len()).rev() {
+                        let n = if has_cn { f.corner_normals[k] } else { fn_ };
+                        out.push(to_alembic_dir([n.x, n.y, n.z], opts.yup));
+                    }
+                }
+                out
+            } else if frame_mesh.vertex_normals.len() == frame_mesh.verts.len()
+                && !frame_mesh.vertex_normals.is_empty()
+            {
+                frame_mesh
+                    .vertex_normals
+                    .iter()
+                    .map(|n| to_alembic_dir([n.x, n.y, n.z], opts.yup))
+                    .collect()
+            } else {
+                compute_mesh_vertex_normals(frame_mesh, opts.yup)
+            };
             n_counts.push(nrms.len() as u64);
             n_samples.push(pack_f32_triples(&nrms));
         }
@@ -494,11 +544,76 @@ pub fn write_alembic_ogawa_bytes(
             n_mesh_samples,
             mesh_ts_idx,
             "N",
-            "interpretation=normal",
+            if use_fvr_normals {
+                "geoScope=fvr;interpretation=normal"
+            } else {
+                "interpretation=normal"
+            },
         );
+        let mut geom_children = vec![p_grp, fc_grp, fi_grp, bnds_grp, n_grp];
+
+        // Audit F20: emit primary `uv` GeomParam and any additional named `uv_layers`.
+        let mut uv_layers_to_emit: Vec<(String, Vec<&[[f32; 2]]>)> = Vec::new();
+        if base_mesh.faces.iter().all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len()) {
+            uv_layers_to_emit.push((
+                "uv".to_string(),
+                base_mesh.faces.iter().map(|f| f.uvs.as_slice()).collect(),
+            ));
+        }
+        for (lname, per_face) in &base_mesh.uv_layers {
+            if per_face.len() == base_mesh.faces.len()
+                && per_face.iter().zip(&base_mesh.faces).all(|(u, f)| u.len() == f.verts.len())
+            {
+                let is_active_dup = !uv_layers_to_emit.is_empty()
+                    && base_mesh.active_uv_layer.as_deref() == Some(lname.as_str());
+                if uv_layers_to_emit.is_empty() {
+                    uv_layers_to_emit.push((
+                        "uv".to_string(),
+                        per_face.iter().map(|u| u.as_slice()).collect(),
+                    ));
+                } else if !is_active_dup && lname != "uv" {
+                    uv_layers_to_emit.push((
+                        lname.clone(),
+                        per_face.iter().map(|u| u.as_slice()).collect(),
+                    ));
+                }
+            }
+        }
+        for (uv_name, per_face) in uv_layers_to_emit {
+            let mut vals: Vec<[f32; 2]> = Vec::new();
+            let mut idxs: Vec<i32> = Vec::new();
+            for fuvs in per_face {
+                for uv in fuvs.iter().rev() {
+                    idxs.push(vals.len() as i32);
+                    vals.push(*uv);
+                }
+            }
+            let vals_cnt = vals.len() as u64;
+            let vals_grp =
+                write_array_property_samples(&mut ogawa, &[pack_f32_pairs(&vals)], &[vals_cnt]);
+            let idx_grp =
+                write_array_property_samples(&mut ogawa, &[pack_i32_slice(&idxs)], &[vals_cnt]);
+            let mut uv_hdr = Vec::new();
+            encode_property_header(&mut uv_hdr, PropType::Array, PodType::Float32, 2, 1, 0, ".vals", "");
+            encode_property_header(&mut uv_hdr, PropType::Array, PodType::Int32, 1, 1, 0, ".indices", "");
+            let uv_hdr_ref = ogawa.write_data(&uv_hdr);
+            let uv_grp = ogawa.write_group(&[vals_grp, idx_grp, uv_hdr_ref]);
+            geom_children.push(uv_grp);
+            encode_property_header(
+                &mut geom_hdr,
+                PropType::Compound,
+                PodType::Boolean,
+                0,
+                0,
+                0,
+                &uv_name,
+                "geoScope=fvr;interpretation=uv",
+            );
+        }
+
         let geom_hdr_ref = ogawa.write_data(&geom_hdr);
-        let geom_compound_grp =
-            ogawa.write_group(&[p_grp, fc_grp, fi_grp, bnds_grp, n_grp, geom_hdr_ref]);
+        geom_children.push(geom_hdr_ref);
+        let geom_compound_grp = ogawa.write_group(&geom_children);
 
         // Shape root `.prop` compound wrapping `.geom`
         let mut shape_prop_hdr = Vec::new();
@@ -1019,21 +1134,24 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             }
             Ok(out)
         };
-        let read_i32_first = |grp: &[u64]| -> Result<Vec<i32>, String> {
-            let Some(&r) = grp
-                .iter()
-                .find(|&&r| r != OGAWA_NIL_REF && r & DATA_FLAG_BIT != 0)
-            else {
-                return Ok(Vec::new());
-            };
-            let raw = read_ogawa_data(data, r)?;
-            if raw.len() < 16 {
-                return Err("Ogawa sample payload shorter than 16-byte header".into());
+        let read_i32_samples = |grp: &[u64]| -> Result<Vec<Vec<i32>>, String> {
+            let mut out = Vec::new();
+            for &r in &array_sample_refs(grp) {
+                let raw = read_ogawa_data(data, r)?;
+                if raw.len() < 16 {
+                    return Err("Ogawa sample payload shorter than 16-byte header".into());
+                }
+                out.push(
+                    raw[16..]
+                        .chunks_exact(4)
+                        .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
+                        .collect(),
+                );
             }
-            Ok(raw[16..]
-                .chunks_exact(4)
-                .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
-                .collect())
+            Ok(out)
+        };
+        let read_i32_first = |grp: &[u64]| -> Result<Vec<i32>, String> {
+            Ok(read_i32_samples(grp)?.into_iter().next().unwrap_or_default())
         };
 
         let p_grp = read_ogawa_group(
@@ -1047,23 +1165,21 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             Some(nref) => read_vec3_samples(&read_ogawa_group(data, nref)?)?,
             None => Vec::new(),
         };
-        let face_counts = match prop_ref(".faceCounts", 1) {
-            Some(fref) => read_i32_first(&read_ogawa_group(data, fref)?)?,
+        let face_count_samples = match prop_ref(".faceCounts", 1) {
+            Some(fref) => read_i32_samples(&read_ogawa_group(data, fref)?)?,
             None => Vec::new(),
         };
-        let mut face_indices = match prop_ref(".faceIndices", 2) {
-            Some(fref) => read_i32_first(&read_ogawa_group(data, fref)?)?,
+        let mut face_index_samples = match prop_ref(".faceIndices", 2) {
+            Some(fref) => read_i32_samples(&read_ogawa_group(data, fref)?)?,
             None => Vec::new(),
         };
 
-        // Face-varying UV GeomParam (`uv` compound: .vals + optional
-        // .indices), located by name in the geometry compound.
-        let mut uv_samples: Vec<Vec<[f32; 2]>> = Vec::new();
-        let mut uv_indices: Vec<i32> = Vec::new();
-        if let Some(&uv_ref) = geom_map.get("uv") {
-            if let Ok((_, Some(uhdr))) = ogawa_group_body(data, uv_ref) {
+        let read_uv_compound = |comp_ref: u64| -> Result<(Vec<Vec<[f32; 2]>>, Vec<i32>), String> {
+            let mut uvs: Vec<Vec<[f32; 2]>> = Vec::new();
+            let mut idxs: Vec<i32> = Vec::new();
+            if let Ok((_, Some(uhdr))) = ogawa_group_body(data, comp_ref) {
                 let unames = parse_property_header_names(&uhdr);
-                if let Ok(umap) = compound_child_map(data, uv_ref, &unames) {
+                if let Ok(umap) = compound_child_map(data, comp_ref, &unames) {
                     if let Some(&vref) = umap.get(".vals") {
                         let vgrp = read_ogawa_group(data, vref)?;
                         for &r in &array_sample_refs(&vgrp) {
@@ -1073,7 +1189,7 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                                     "Ogawa sample payload shorter than 16-byte header".into()
                                 );
                             }
-                            uv_samples.push(
+                            uvs.push(
                                 raw[16..]
                                     .chunks_exact(8)
                                     .map(|c| {
@@ -1087,7 +1203,33 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                         }
                     }
                     if let Some(&iref) = umap.get(".indices") {
-                        uv_indices = read_i32_first(&read_ogawa_group(data, iref)?)?;
+                        idxs = read_i32_first(&read_ogawa_group(data, iref)?)?;
+                    }
+                }
+            }
+            Ok((uvs, idxs))
+        };
+
+        // Face-varying UV GeomParam (`uv` compound: .vals + optional .indices),
+        // plus any additional named UV GeomParam compounds (`F20`).
+        let (uv_samples, mut uv_indices) = match geom_map.get("uv") {
+            Some(&uv_ref) => read_uv_compound(uv_ref)?,
+            None => (Vec::new(), Vec::new()),
+        };
+        let mut extra_uv_layers: Vec<(String, Vec<Vec<[f32; 2]>>, Vec<i32>)> = Vec::new();
+        for gname in &geom_names {
+            if matches!(
+                gname.as_str(),
+                "P" | ".faceCounts" | ".faceIndices" | ".selfBnds" | "N" | "uv" | ".velocities"
+            ) {
+                continue;
+            }
+            if let Some(&cref) = geom_map.get(gname) {
+                if cref != 0 && cref & DATA_FLAG_BIT == 0 {
+                    if let Ok((vals, idxs)) = read_uv_compound(cref) {
+                        if !vals.is_empty() {
+                            extra_uv_layers.push((gname.clone(), vals, idxs));
+                        }
                     }
                 }
             }
@@ -1096,19 +1238,33 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
         // Audit F3: Alembic stores clockwise winding; reverse each face
         // segment back to engine CCW (mirrors Blender abc_reader_mesh.cc).
         // UV indices are per-corner and reverse with their face segment.
-        {
+        for (si, fidxs) in face_index_samples.iter_mut().enumerate() {
+            let fcs = face_count_samples
+                .get(si)
+                .or_else(|| face_count_samples.first())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let mut off = 0usize;
-            for &cnt in &face_counts {
+            for &cnt in fcs {
                 let c = cnt.max(0) as usize;
-                if off + c <= face_indices.len() {
-                    face_indices[off..off + c].reverse();
+                if off + c <= fidxs.len() {
+                    fidxs[off..off + c].reverse();
                 }
-                if off + c <= uv_indices.len() {
+                if si == 0 && off + c <= uv_indices.len() {
                     uv_indices[off..off + c].reverse();
+                }
+                if si == 0 {
+                    for (_, _, eidxs) in &mut extra_uv_layers {
+                        if off + c <= eidxs.len() {
+                            eidxs[off..off + c].reverse();
+                        }
+                    }
                 }
                 off += c;
             }
         }
+        let face_counts = face_count_samples.first().cloned().unwrap_or_default();
+        let face_indices = face_index_samples.first().cloned().unwrap_or_default();
 
         parsed_objects.push(ParsedAlembicMesh {
             name: obj_name,
@@ -1116,9 +1272,12 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             point_samples,
             face_counts,
             face_indices,
+            face_count_samples,
+            face_index_samples,
             normal_samples,
             uv_samples,
             uv_indices,
+            extra_uv_layers,
         });
     }
 
@@ -1150,23 +1309,30 @@ pub fn export_usda_animation(
         .max()
         .unwrap_or(1);
     let mut s = String::with_capacity(4096);
+    let mpu = if opts.meters_per_unit.is_finite() && opts.meters_per_unit > 0.0 {
+        opts.meters_per_unit
+    } else {
+        1.0
+    };
     s.push_str("#usda 1.0\n(\n");
     s.push_str(&format!("    upAxis = \"{}\"\n", if opts.yup { "Y" } else { "Z" }));
-    s.push_str("    metersPerUnit = 1\n");
+    s.push_str(&format!("    metersPerUnit = {mpu}\n"));
     s.push_str("    startTimeCode = 0\n");
     s.push_str(&format!("    endTimeCode = {}\n", max_frames.saturating_sub(1)));
     s.push_str(&format!("    timeCodesPerSecond = {fps:.3}\n)\n\n"));
+
+    let sanitize = |raw: &str| -> String {
+        raw.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect()
+    };
 
     for obj in objects {
         if obj.mesh_frames.is_empty() {
             continue;
         }
         let m0 = obj.mesh_frames[0];
-        let safe_name: String = obj
-            .name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-            .collect();
+        let safe_name = sanitize(obj.name);
         s.push_str(&format!("def Xform \"{safe_name}\" {{\n"));
         if !obj.xform_frames.is_empty() {
             s.push_str("    uniform token[] xformOpOrder = [\"xformOp:transform\"]\n");
@@ -1181,6 +1347,37 @@ pub fn export_usda_animation(
             }
             s.push_str("    }\n");
         }
+
+        // Audit F8: emit Materials scope when materials are attached so rel material:binding resolves.
+        let has_materials = !m0.materials.is_empty() || m0.faces.iter().any(|f| f.mat_id > 0);
+        let mut mat_names: Vec<(u16, String)> = Vec::new();
+        if has_materials {
+            let mut used_ids: Vec<u16> = (0..m0.materials.len()).map(|i| i as u16).collect();
+            for f in &m0.faces {
+                if !used_ids.contains(&f.mat_id) {
+                    used_ids.push(f.mat_id);
+                }
+            }
+            s.push_str("    def Scope \"Materials\" {\n");
+            for mid in used_ids {
+                let m_opt = m0.materials.get(mid as usize);
+                let raw_nm = m_opt
+                    .map(|m| m.name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("Material");
+                let msafe = format!("{}_{mid}", sanitize(raw_nm));
+                let (col, met, rgh) = m_opt
+                    .map(|m| (m.color, m.metallic, m.roughness))
+                    .unwrap_or(([0.78, 0.80, 0.84, 1.0], 0.0, 0.55));
+                s.push_str(&format!(
+                    "        def Material \"{msafe}\" {{\n            token outputs:surface.connect = </{safe_name}/Materials/{msafe}/PBRShader.outputs:surface>\n            def Shader \"PBRShader\" {{\n                uniform token info:id = \"UsdPreviewSurface\"\n                color3f inputs:diffuseColor = ({}, {}, {})\n                float inputs:metallic = {}\n                float inputs:roughness = {}\n                token outputs:surface\n            }}\n        }}\n",
+                    col[0], col[1], col[2], met, rgh
+                ));
+                mat_names.push((mid, msafe));
+            }
+            s.push_str("    }\n");
+        }
+
         s.push_str(&format!("    def Mesh \"{safe_name}Shape\" {{\n"));
         let fc: Vec<String> = m0.faces.iter().map(|f| f.verts.len().to_string()).collect();
         let fi: Vec<String> = m0
@@ -1190,19 +1387,150 @@ pub fn export_usda_animation(
             .collect();
         s.push_str(&format!("        int[] faceVertexCounts = [{}]\n", fc.join(", ")));
         s.push_str(&format!("        int[] faceVertexIndices = [{}]\n", fi.join(", ")));
+        // Audit F8: full precision points (never fixed {:.6} truncation).
         s.push_str("        point3f[] points.timeSamples = {\n");
-        for (fi, fm) in obj.mesh_frames.iter().enumerate() {
+        for (fi_idx, fm) in obj.mesh_frames.iter().enumerate() {
             let pts: Vec<String> = fm
                 .verts
                 .iter()
                 .map(|p| {
                     let q = to_alembic_pt([p.x, p.y, p.z], opts.yup);
-                    format!("({:.6}, {:.6}, {:.6})", q[0], q[1], q[2])
+                    format!("({}, {}, {})", q[0], q[1], q[2])
                 })
                 .collect();
-            s.push_str(&format!("            {fi}: [{}],\n", pts.join(", ")));
+            s.push_str(&format!("            {fi_idx}: [{}],\n", pts.join(", ")));
         }
-        s.push_str("        }\n    }\n}\n");
+        s.push_str("        }\n");
+
+        // Audit F6 + F8: face-varying normals preserving per-corner split normals cleanly.
+        let frame_fvr_normals = |fm: &PolyMesh| -> Vec<String> {
+            let has_vn = fm.vertex_normals.len() == fm.verts.len() && !fm.vertex_normals.is_empty();
+            let mut out = Vec::new();
+            for (f_i, f) in fm.faces.iter().enumerate() {
+                let fn_ = fm.face_normal(f_i);
+                let has_cn = f.corner_normals.len() == f.verts.len();
+                for (k, &vi) in f.verts.iter().enumerate() {
+                    let raw = if has_cn {
+                        f.corner_normals[k]
+                    } else if has_vn {
+                        fm.vertex_normals[vi]
+                    } else {
+                        fn_
+                    };
+                    let q = to_alembic_dir([raw.x, raw.y, raw.z], opts.yup);
+                    out.push(format!("({}, {}, {})", q[0], q[1], q[2]));
+                }
+            }
+            out
+        };
+        if obj.mesh_frames.len() == 1 {
+            let nrms = frame_fvr_normals(m0);
+            s.push_str(&format!(
+                "        normal3f[] primvars:normals = [{}] (\n            interpolation = \"faceVarying\"\n        )\n",
+                nrms.join(", ")
+            ));
+        } else {
+            s.push_str("        normal3f[] primvars:normals.timeSamples = {\n");
+            for (fi_idx, fm) in obj.mesh_frames.iter().enumerate() {
+                let nrms = frame_fvr_normals(fm);
+                s.push_str(&format!("            {fi_idx}: [{}],\n", nrms.join(", ")));
+            }
+            s.push_str("        } (\n            interpolation = \"faceVarying\"\n        )\n");
+        }
+
+        // Audit F20: primary `primvars:st` + named `uv_layers`.
+        let mut emitted_primary_uv = false;
+        if m0.faces.iter().all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len()) {
+            let st_vals: Vec<String> = m0
+                .faces
+                .iter()
+                .flat_map(|f| f.uvs.iter().map(|uv| format!("({}, {})", uv[0], uv[1])))
+                .collect();
+            s.push_str(&format!(
+                "        texCoord2f[] primvars:st = [{}] (\n            interpolation = \"faceVarying\"\n        )\n",
+                st_vals.join(", ")
+            ));
+            emitted_primary_uv = true;
+        }
+        for (lname, per_face) in &m0.uv_layers {
+            if per_face.len() == m0.faces.len()
+                && per_face.iter().zip(&m0.faces).all(|(u, f)| u.len() == f.verts.len())
+            {
+                let uv_vals: Vec<String> = per_face
+                    .iter()
+                    .flat_map(|fu| fu.iter().map(|uv| format!("({}, {})", uv[0], uv[1])))
+                    .collect();
+                let is_act_dup = emitted_primary_uv
+                    && m0.active_uv_layer.as_deref() == Some(lname.as_str());
+                if !emitted_primary_uv {
+                    s.push_str(&format!(
+                        "        texCoord2f[] primvars:st = [{}] (\n            interpolation = \"faceVarying\"\n        )\n",
+                        uv_vals.join(", ")
+                    ));
+                    emitted_primary_uv = true;
+                }
+                if !is_act_dup && lname != "st" {
+                    let safe_uv = sanitize(lname);
+                    s.push_str(&format!(
+                        "        texCoord2f[] primvars:{safe_uv} = [{}] (\n            interpolation = \"faceVarying\"\n        )\n",
+                        uv_vals.join(", ")
+                    ));
+                }
+            }
+        }
+
+        // Audit F22: `primvars:displayColor` (`faceVarying`).
+        if m0.faces.iter().all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len()) {
+            let cols: Vec<String> = m0
+                .faces
+                .iter()
+                .flat_map(|f| f.colors.iter().map(|c| format!("({}, {}, {})", c[0], c[1], c[2])))
+                .collect();
+            s.push_str(&format!(
+                "        color3f[] primvars:displayColor = [{}] (\n            interpolation = \"faceVarying\"\n        )\n",
+                cols.join(", ")
+            ));
+        }
+
+        // Audit F8: SubD edge creases when present.
+        if !m0.edge_creases.is_empty() {
+            let mut c_idx = Vec::with_capacity(m0.edge_creases.len() * 2);
+            let mut c_len = Vec::with_capacity(m0.edge_creases.len());
+            let mut c_shp = Vec::with_capacity(m0.edge_creases.len());
+            for (&(a, b), &w) in &m0.edge_creases {
+                c_idx.push(a.to_string());
+                c_idx.push(b.to_string());
+                c_len.push("2".to_string());
+                c_shp.push(format!("{}", w * 10.0));
+            }
+            s.push_str(&format!("        int[] creaseIndices = [{}]\n", c_idx.join(", ")));
+            s.push_str(&format!("        int[] creaseLengths = [{}]\n", c_len.join(", ")));
+            s.push_str(&format!("        float[] creaseSharpnesses = [{}]\n", c_shp.join(", ")));
+        }
+
+        if let Some((_, first_msafe)) = mat_names.first() {
+            s.push_str(&format!(
+                "        rel material:binding = </{safe_name}/Materials/{first_msafe}>\n"
+            ));
+        }
+        if mat_names.len() > 1 {
+            for (mid, msafe) in &mat_names {
+                let face_ids: Vec<String> = m0
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.mat_id == *mid)
+                    .map(|(i, _)| i.to_string())
+                    .collect();
+                if !face_ids.is_empty() {
+                    s.push_str(&format!(
+                        "        def GeomSubset \"Mat_{mid}\" {{\n            uniform token elementType = \"face\"\n            uniform token familyName = \"materialBind\"\n            int[] indices = [{}]\n            rel material:binding = </{safe_name}/Materials/{msafe}>\n        }}\n",
+                        face_ids.join(", ")
+                    ));
+                }
+            }
+        }
+        s.push_str("    }\n}\n");
     }
     Ok(s)
 }
@@ -1326,6 +1654,7 @@ mod tests {
             fps: 24.0,
             start_time_s: 0.0,
             yup: true,
+            meters_per_unit: 1.0,
         };
         let abc_bytes = write_alembic_ogawa_bytes(&[obj.clone()], opts).expect("encode .abc");
         assert_eq!(&abc_bytes[0..5], b"Ogawa");
@@ -1351,5 +1680,70 @@ mod tests {
         assert!(usda.contains("#usda 1.0"));
         assert!(usda.contains("points.timeSamples"));
         assert!(usda.contains("xformOp:transform.timeSamples"));
+        assert!(usda.contains("primvars:normals"));
+    }
+
+    #[test]
+    fn f6_f8_f20_f22_f25_alembic_and_usda_export_full_fidelity() {
+        let mut m = primitives::make_box_ex(1.0, 1.0, 1.0, true, 1).unwrap();
+        m.materials.push(crate::mesh::Material {
+            name: "Copper".into(),
+            color: [0.9, 0.45, 0.2, 1.0],
+            metallic: 1.0,
+            roughness: 0.25,
+            ..Default::default()
+        });
+        m.faces[0].mat_id = 0;
+        let base_uvs: Vec<Vec<[f32; 2]>> = m.faces.iter().map(|f| f.uvs.clone()).collect();
+        let lm_uvs: Vec<Vec<[f32; 2]>> = m
+            .faces
+            .iter()
+            .map(|f| vec![[0.125, 0.875]; f.verts.len()])
+            .collect();
+        m.uv_layers.insert("UVMap".into(), base_uvs);
+        m.uv_layers.insert("LightMap".into(), lm_uvs);
+        m.active_uv_layer = Some("UVMap".into());
+        for f in &mut m.faces {
+            f.colors = vec![[0.3, 0.6, 0.9, 1.0]; f.verts.len()];
+        }
+        m.faces[0].corner_normals = vec![
+            crate::math::Vec3::new(0.0, 0.0, -1.0),
+            crate::math::Vec3::new(0.6, 0.0, -0.8).normalized(),
+            crate::math::Vec3::new(0.0, 0.0, -1.0),
+            crate::math::Vec3::new(0.0, 0.0, -1.0),
+        ];
+        m.edge_creases.insert((0, 1), 0.75);
+
+        let obj = AlembicObjectSample {
+            name: "hero",
+            xform_frames: vec![identity_mat4_f64()],
+            mesh_frames: vec![&m],
+        };
+        let opts = AlembicExportOptions {
+            meters_per_unit: 0.01,
+            ..Default::default()
+        };
+
+        // Alembic binary preserves face-varying split normals + primary & extra named UV layers
+        let abc = write_alembic_ogawa_bytes(&[obj.clone()], opts).unwrap();
+        let parsed = read_alembic_ogawa_bytes(&abc).unwrap();
+        let po = &parsed.objects[0];
+        assert_eq!(po.normal_samples[0].len(), 24, "fvr normals must match 24 corners");
+        assert_eq!(po.uv_samples[0].len(), 24);
+        assert!(
+            po.extra_uv_layers.iter().any(|(nm, vals, _)| nm == "LightMap" && !vals[0].is_empty()),
+            "expected extra LightMap UV layer: {:?}",
+            po.extra_uv_layers.iter().map(|e| &e.0).collect::<Vec<_>>()
+        );
+
+        // USDA emits metersPerUnit, normals, st + LightMap, displayColor, creases, and Materials
+        let usda = export_usda_animation(&[obj], opts).unwrap();
+        assert!(usda.contains("metersPerUnit = 0.01"));
+        assert!(usda.contains("primvars:normals"));
+        assert!(usda.contains("primvars:st"));
+        assert!(usda.contains("primvars:LightMap"));
+        assert!(usda.contains("primvars:displayColor"));
+        assert!(usda.contains("creaseSharpnesses = [7.5]"));
+        assert!(usda.contains("def Material \"Copper_0\""));
     }
 }

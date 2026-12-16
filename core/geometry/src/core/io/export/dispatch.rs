@@ -8,7 +8,7 @@ use crate::core::io::alembic::{
     AlembicObjectSample,
 };
 
-use super::super::fbx::write_fbx_ascii_bytes;
+use super::super::fbx::write_fbx_ascii_bytes_with_unit;
 use super::super::ply::{write_ply, write_ply_bytes};
 use super::blend::write_blend_with_unit;
 use super::glb::{write_glb_bytes_with_unit, write_named_glb};
@@ -48,11 +48,14 @@ pub fn export_mesh_bytes_with_unit(
         "stl" => write_stl_binary_bytes(mesh),
         "3mf" => write_3mf_bytes_with_unit(mesh, unit),
         "step" | "stp" => write_step_bytes_with_unit(mesh, unit),
-        "fbx" => write_fbx_ascii_bytes(mesh),
+        "fbx" => write_fbx_ascii_bytes_with_unit(mesh, unit),
         "abc" => write_alembic_ogawa_bytes(&[single_sample(mesh)], AlembicExportOptions::default()),
         "usda" | "usd" => {
-            export_usda_animation(&[single_sample(mesh)], AlembicExportOptions::default())
-                .map(|txt| txt.into_bytes())
+            let usd_opts = AlembicExportOptions {
+                meters_per_unit: unit.meters_per_unit(),
+                ..Default::default()
+            };
+            export_usda_animation(&[single_sample(mesh)], usd_opts).map(|txt| txt.into_bytes())
         }
         other => Err(format!(
             "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step, .stp, .abc, .usda, .usd, .fbx)"
@@ -91,12 +94,16 @@ pub(crate) fn export_mesh_with_name(
         "3mf" => write_3mf_with_unit(mesh, path, unit),
         "step" | "stp" => write_step_with_unit(mesh, path, unit),
         "fbx" => {
-            let bytes = write_fbx_ascii_bytes(mesh)?;
+            let bytes = write_fbx_ascii_bytes_with_unit(mesh, unit)?;
             std::fs::write(path, bytes).map_err(|e| format!("write .fbx file failed: {e}"))
         }
         "abc" => write_alembic_ogawa_file(path, &[single_sample(mesh)], AlembicExportOptions::default()),
         "usda" | "usd" => {
-            let txt = export_usda_animation(&[single_sample(mesh)], AlembicExportOptions::default())?;
+            let usd_opts = AlembicExportOptions {
+                meters_per_unit: unit.meters_per_unit(),
+                ..Default::default()
+            };
+            let txt = export_usda_animation(&[single_sample(mesh)], usd_opts)?;
             std::fs::write(path, txt).map_err(|e| format!("write .usda file failed: {e}"))
         }
         #[cfg(not(target_arch = "wasm32"))]
