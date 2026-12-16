@@ -1072,3 +1072,12 @@ F20/F21/F40, B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40, B10.
+
+### Lanjutan batch 26 (HEAD `086cd371`, lib 633 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 26 | `086cd371` | F32+F35: Grid node kini bidang datar + UV (field thickness dihapus; JSON lama dengan thickness tetap ter-parse, field tak dikenal diabaikan); Cube/UV Sphere/Ico Sphere GeoNodes memancarkan UV via varian calc_uvs kernel (ico via primitive_mesh_ex level subdivisions+1) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40, B10.
