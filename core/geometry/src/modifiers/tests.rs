@@ -2796,6 +2796,31 @@ fn geo06_decimate_mesh_ratio_floor_is_unified() {
 }
 
 #[test]
+fn geo06_stack_decimate_delegates_to_kernel_and_preserves_uvs() {
+    // Audit A15 residual: the modifier stack carried a second,
+    // divergent QEM implementation (different weights/guards, no UV
+    // carry). Stack decimate must delegate to the kernel decimate.
+    use crate::core::uv::cube_project_ex;
+    let mut base = crate::core::ops::subsurf_catmull_clark(&make_box(2.0, 2.0, 2.0, 1), 2, 7);
+    cube_project_ex(&mut base, 1.0, None, 0.0, false).unwrap();
+    assert!(base.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "dec",
+        ModifierKind::Decimate {
+            ratio: 0.1,
+            mode: DecimateMode::Collapse,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(out.faces.len() < base.faces.len(), "decimate reduces: {} -> {}", base.faces.len(), out.faces.len());
+    assert!(
+        out.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+        "stack decimate must preserve UVs via the kernel path"
+    );
+}
+
+#[test]
 fn geo07_build_reveal_progress_zero_and_full() {
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);

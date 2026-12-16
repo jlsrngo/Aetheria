@@ -622,7 +622,7 @@ impl ModifierStack {
                     apply_wireframe(&cur, *thickness, *offset, op_id)?
                 }
                 ModifierKind::Decimate { ratio, mode } => match mode {
-                    DecimateMode::Collapse => apply_decimate(&cur, *ratio, op_id),
+                    DecimateMode::Collapse => apply_decimate(&cur, *ratio, op_id)?,
                     DecimateMode::Dissolve => dissolve_limited(
                         &cur,
                         &EdgeSelector::All,
