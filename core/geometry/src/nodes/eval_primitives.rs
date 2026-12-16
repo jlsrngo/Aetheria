@@ -271,29 +271,33 @@ pub(super) fn eval_mesh_primitive_cone(
     _visiting: &mut BTreeSet<String>,
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
-    let GeoNodeKind::MeshPrimitiveCone { radius_bottom,
-                radius_top,
-                depth,
-                vertices, } = kind else { unreachable!() };
-    Ok(    {
-                let segs = (*vertices).clamp(3, 256);
-                let profile: Vec<(f64, f64)> = (0..segs)
-                    .map(|i| {
-                        let a = std::f64::consts::TAU * i as f64 / segs as f64;
-                        (a.cos(), a.sin())
-                    })
-                    .collect();
-                let centers = [Vec3::ZERO, Vec3::new(0.0, 0.0, *depth)];
-                let radii = [*radius_bottom, *radius_top];
-                GeoValue::Mesh(crate::core::curves::make_curve_tube(
-                    &centers,
-                    &radii,
-                    &profile,
-                    &crate::core::curves::CurveBevelSpec::default(),
-                    false,
-                    1,
-                )?)
-            })
+    let GeoNodeKind::MeshPrimitiveCone {
+        radius_bottom,
+        radius_top,
+        depth,
+        vertices,
+        fill_type,
+    } = kind
+    else {
+        unreachable!()
+    };
+    // Audit F33 residual: centered origin + fill-type caps via the
+    // kernel cone constructor (was a base-anchored tube sweep).
+    let (cap_ends, cap_tris) = match fill_type {
+        MeshCircleFillType::None => (false, false),
+        MeshCircleFillType::Ngon => (true, false),
+        MeshCircleFillType::TriangleFan => (true, true),
+    };
+    Ok(GeoValue::Mesh(crate::core::primitives::make_cone_ex(
+        *radius_bottom,
+        *radius_top,
+        *depth,
+        (*vertices).clamp(3, 256),
+        cap_ends,
+        cap_tris,
+        true,
+        1,
+    )?))
 }
 
 pub(super) fn eval_mesh_primitive_cylinder(
@@ -304,27 +308,30 @@ pub(super) fn eval_mesh_primitive_cylinder(
     _visiting: &mut BTreeSet<String>,
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
-    let GeoNodeKind::MeshPrimitiveCylinder { radius,
-                depth,
-                vertices, } = kind else { unreachable!() };
-    Ok(    {
-                let segs = (*vertices).clamp(3, 256);
-                let profile: Vec<(f64, f64)> = (0..segs)
-                    .map(|i| {
-                        let a = std::f64::consts::TAU * i as f64 / segs as f64;
-                        (a.cos(), a.sin())
-                    })
-                    .collect();
-                let centers = [Vec3::ZERO, Vec3::new(0.0, 0.0, *depth)];
-                GeoValue::Mesh(crate::core::curves::make_curve_tube(
-                    &centers,
-                    &[*radius, *radius],
-                    &profile,
-                    &crate::core::curves::CurveBevelSpec::default(),
-                    false,
-                    1,
-                )?)
-            })
+    let GeoNodeKind::MeshPrimitiveCylinder {
+        radius,
+        depth,
+        vertices,
+        fill_type,
+    } = kind
+    else {
+        unreachable!()
+    };
+    let (cap_ends, cap_tris) = match fill_type {
+        MeshCircleFillType::None => (false, false),
+        MeshCircleFillType::Ngon => (true, false),
+        MeshCircleFillType::TriangleFan => (true, true),
+    };
+    Ok(GeoValue::Mesh(crate::core::primitives::make_cone_ex(
+        *radius,
+        *radius,
+        *depth,
+        (*vertices).clamp(3, 256),
+        cap_ends,
+        cap_tris,
+        true,
+        1,
+    )?))
 }
 
 pub(super) fn eval_mesh_primitive_ico_sphere(

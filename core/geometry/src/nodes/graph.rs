@@ -326,12 +326,16 @@ pub enum GeoNodeKind {
         radius_top: f64,
         depth: f64,
         vertices: usize,
+        #[serde(default = "default_fill_ngon")]
+        fill_type: MeshCircleFillType,
     },
     /// Cylinder primitive via tube sweep (Blender Mesh Primitive Cylinder).
     MeshPrimitiveCylinder {
         radius: f64,
         depth: f64,
         vertices: usize,
+        #[serde(default = "default_fill_ngon")]
+        fill_type: MeshCircleFillType,
     },
     /// Renames a named attribute (Blender Rename Attribute).
     RenameAttribute {
@@ -1591,6 +1595,9 @@ fn default_one_usize() -> usize {
 }
 fn default_line_count() -> usize {
     2
+}
+fn default_fill_ngon() -> MeshCircleFillType {
+    MeshCircleFillType::Ngon
 }
 fn default_subdivide_mesh_level() -> u8 {
     1

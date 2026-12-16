@@ -37,11 +37,11 @@
             - out.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
         assert!(z_span > 1.4, "extrude +Z by 0.5 grows span: {z_span}");
 
-        // Cylinder primitive: verts on radius 2, z in [0, 3].
+        // Cylinder primitive: verts on radius 2, centered z in [-1.5, 1.5] (audit F33).
         let mut cyl_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         cyl_nodes.insert(
             "cyl".into(),
-            GeoNodeKind::MeshPrimitiveCylinder { radius: 2.0, depth: 3.0, vertices: 8 },
+            GeoNodeKind::MeshPrimitiveCylinder { radius: 2.0, depth: 3.0, vertices: 8, fill_type: MeshCircleFillType::Ngon },
         );
         let cyl_graph = GeometryNodeGraph {
             nodes: cyl_nodes,
@@ -50,7 +50,7 @@
         let cyl = cyl_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
         for v in &cyl.verts {
             let r = (v.x * v.x + v.y * v.y).sqrt();
-            assert!(r < 2.01 && v.z >= -1e-9 && v.z <= 3.0 + 1e-9, "v={v:?}");
+            assert!(r < 2.01 && v.z >= -1.5 - 1e-9 && v.z <= 1.5 + 1e-9, "v={v:?}");
         }
 
         // DeletePoints removes half the verts (selection by X>0 keeps x<=0 side... use Const via PosX field inverted).
@@ -158,6 +158,80 @@
         assert!(
             matches!(legacy_line, GeoNodeKind::MeshPrimitiveLine { count: 2, .. }),
             "legacy line JSON defaults to count 2: {legacy_line:?}"
+        );
+    }
+
+    #[test]
+    fn mesh_cone_cylinder_centered_with_fill_types() {
+        // Audit F33 residual: cone/cylinder were tube sweeps anchored
+        // at z=0 with always-on caps. Blender centers them at the
+        // origin with a fill-type choice (default Ngon).
+        let eval_mesh = |kind: GeoNodeKind| -> crate::mesh::PolyMesh {
+            let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+            nodes.insert("n".into(), kind);
+            GeometryNodeGraph {
+                nodes,
+                output_node: "n".into(),
+            }
+            .evaluate_mesh(&BTreeMap::new())
+            .unwrap()
+        };
+        let cone = |fill_type: MeshCircleFillType| {
+            eval_mesh(GeoNodeKind::MeshPrimitiveCone {
+                radius_bottom: 1.0,
+                radius_top: 0.5,
+                depth: 2.0,
+                vertices: 8,
+                fill_type,
+            })
+        };
+        let zrange = |m: &crate::mesh::PolyMesh| {
+            (
+                m.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min),
+                m.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max),
+            )
+        };
+        let caps_at = |m: &crate::mesh::PolyMesh, z: f64| {
+            m.faces
+                .iter()
+                .filter(|f| f.verts.iter().all(|&vi| (m.verts[vi].z - z).abs() < 1e-9))
+                .count()
+        };
+
+        let ngon = cone(MeshCircleFillType::Ngon);
+        assert_eq!(zrange(&ngon), (-1.0, 1.0), "cone centered at origin");
+        assert_eq!(ngon.faces.len(), 10, "8 sides + 2 ngon caps");
+        assert_eq!(caps_at(&ngon, 1.0), 1);
+        assert_eq!(caps_at(&ngon, -1.0), 1);
+
+        let open = cone(MeshCircleFillType::None);
+        assert_eq!(open.faces.len(), 8, "fill None: side quads only");
+        assert_eq!(caps_at(&open, 1.0), 0);
+
+        let cyl = eval_mesh(GeoNodeKind::MeshPrimitiveCylinder {
+            radius: 1.0,
+            depth: 2.0,
+            vertices: 8,
+            fill_type: MeshCircleFillType::TriangleFan,
+        });
+        assert_eq!(zrange(&cyl), (-1.0, 1.0), "cylinder centered at origin");
+        assert_eq!(cyl.verts.len(), 18, "16 ring verts + 2 cap centers");
+        assert_eq!(caps_at(&cyl, 1.0), 8, "triangle fan top cap");
+        assert_eq!(cyl.faces.len(), 24, "8 sides + 16 cap tris");
+
+        let legacy: GeoNodeKind = serde_json::from_str(
+            r#"{"kind":"mesh_primitive_cone","radius_bottom":1.0,"radius_top":0.5,"depth":2.0,"vertices":8}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                legacy,
+                GeoNodeKind::MeshPrimitiveCone {
+                    fill_type: MeshCircleFillType::Ngon,
+                    ..
+                }
+            ),
+            "legacy cone JSON defaults to Ngon fill: {legacy:?}"
         );
     }
 
