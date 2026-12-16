@@ -1588,6 +1588,12 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_str(&ctx).and_then(|s| parse_elastic_deform(s, &ctx)))
                     .transpose()?
                     .unwrap_or_default();
+                let crease_pinch_factor = kw
+                    .get("pinch")
+                    .or_else(|| kw.get("crease_pinch_factor"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
                 let params = crate::core::deform::SculptParams {
                     falloff,
                     mask: None,
@@ -1596,6 +1602,7 @@ impl<'a> Parser<'a> {
                     cavity_invert,
                     boundary_deform,
                     elastic_deform,
+                    crease_pinch_factor,
                     ..Default::default()
                 };
                 crate::core::deform::deform_sculpt_ex(

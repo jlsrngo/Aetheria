@@ -557,7 +557,8 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
         "subdivide_fractal" => &["faces", "iterations", "iters", "noise", "seed"],
         "sculpt" => &[
             "mode", "at", "center", "radius", "r", "strength", "factor", "dir", "subdivs",
-            "falloff", "cavity", "cavity_automask", "cavity_invert",
+            "falloff", "cavity", "cavity_automask", "cavity_invert", "pinch",
+            "crease_pinch_factor",
         ],
         "extract_face_set" => &["id", "ids", "set_id"],
         "laplacian_deform" => &["anchors", "offsets", "targets", "iterations", "repeat"],

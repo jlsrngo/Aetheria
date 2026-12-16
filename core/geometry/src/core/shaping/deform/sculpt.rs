@@ -243,6 +243,11 @@ pub struct SculptParams<'a> {
     /// Custom bevel angle in degrees for `SculptMode::MultiplaneScrape`
     /// (`<= 0` uses default ~26.7° / `0.45` sine tilt).
     pub scrape_angle_deg: f64,
+    /// Crease-brush pinch factor in `[0, 1]` (Blender
+    /// `crease_pinch_factor`, default 0.5; audit D24). `0` selects
+    /// the Blender default 0.5, following the scrape_angle_deg
+    /// sentinel convention above. Previously hardcoded to 0.40.
+    pub crease_pinch_factor: f64,
     /// Optional persistent stroke-base vertex positions for `Layer` / `Clay`
     /// height clamping across consecutive dabs (auto-populated by `SculptSession`
     /// and `deform_sculpt_stroke`).
@@ -1185,6 +1190,20 @@ fn deform_sculpt_inner(
     if !strength.is_finite() {
         return Err(format!("sculpt: strength must be finite (got {strength})"));
     }
+    // Audit D24: 0 selects the Blender default pinch factor 0.5;
+    // any other value must be finite and within [0, 1].
+    let crease_pinch = match params.crease_pinch_factor {
+        pf if pf.is_nan() => {
+            return Err("[CHECK] sculpt crease_pinch_factor must be finite".into());
+        }
+        pf if pf < 0.0 || pf > 1.0 => {
+            return Err(format!(
+                "[CHECK] sculpt crease_pinch_factor {pf} must be within 0..=1 (0 selects the Blender default 0.5)"
+            ));
+        }
+        pf if pf == 0.0 => 0.5,
+        pf => pf,
+    };
     let mut out = if subdivs > 0 {
         crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
     } else {
@@ -1287,7 +1306,7 @@ fn deform_sculpt_inner(
                 let d = (*v - center).len();
                 if d < radius {
                     let w = falloff.evaluate(d, radius);
-                    let pinch = (center - *v) * (0.40 * strength.abs().min(0.85) * w);
+                    let pinch = (center - *v) * (crease_pinch * strength.abs().min(0.85) * w);
                     let indent = normals[i] * (-strength * w);
                     *v = *v + pinch + indent;
                 }
@@ -3607,5 +3626,63 @@ mod tests {
         )
         .expect("Simplify with mask must not panic or error");
         assert!(out.verts.len() <= sphere.verts.len());
+    }
+
+    #[test]
+    fn crease_pinch_factor_parameterized_with_blender_default() {
+        // Audit D24: the Crease pinch factor was hardcoded to 0.40.
+        // It is now SculptParams.crease_pinch_factor, where 0 selects
+        // the Blender default 0.5 (same sentinel as scrape_angle_deg).
+        let mut mesh = PolyMesh::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                mesh.add_vert(Vec3::new(x as f64, y as f64, 0.0));
+            }
+        }
+        for r in 0..2 {
+            for c in 0..2 {
+                let a = r * 3 + c;
+                mesh.add_face(smallvec::smallvec![a, a + 1, a + 4, a + 3], 1, None);
+            }
+        }
+        let run = |pf: f64| {
+            deform_sculpt_ex(
+                &mesh,
+                SculptMode::Crease,
+                Vec3::new(1.0, 1.0, 0.0),
+                10.0,
+                1.0,
+                Vec3::Z,
+                0,
+                SculptParams {
+                    falloff: SculptFalloff::Constant,
+                    crease_pinch_factor: pf,
+                    ..Default::default()
+                },
+                1,
+            )
+        };
+        // Vert 3 = (0,1,0), one unit left of the brush center: pinch
+        // moves it toward the center by eff*0.85 (strength capped),
+        // indent moves it -Z by strength. Both scale with falloff 1.
+        let default = run(0.0).unwrap();
+        assert!(
+            (default.verts[3].x - 0.425).abs() < 1e-9
+                && (default.verts[3].y - 1.0).abs() < 1e-12
+                && (default.verts[3].z + 1.0).abs() < 1e-9,
+            "sentinel 0 must select Blender default 0.5: {:?}",
+            default.verts[3]
+        );
+        let explicit = run(0.5).unwrap();
+        assert!((explicit.verts[3].x - default.verts[3].x).abs() < 1e-12);
+        let quarter = run(0.25).unwrap();
+        assert!(
+            (quarter.verts[3].x - 0.2125).abs() < 1e-9,
+            "factor 0.25 must quarter-pinches: {:?}",
+            quarter.verts[3]
+        );
+        assert!(run(f64::NAN).is_err());
+        assert!(run(1.5).is_err());
+        assert!(run(-0.5).is_err());
     }
 }
