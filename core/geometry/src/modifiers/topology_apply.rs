@@ -865,7 +865,8 @@ fn shrinkwrap_snap(
 /// Shrinkwrap with explicit method/snap-mode options (kernel parity K14).
 /// `TargetProject` resolves the nearest target surface normal at each source
 /// vertex (closest triangle refined by Newton iteration, K14) and raycasts
-/// along +/- that normal with `project_limit` clamping, falling back to the
+/// along +/- that normal (no project_limit: audit C28, the limit is
+/// Project-only), falling back to the
 /// nearest-surface hit if neither ray hits.
 pub(crate) fn apply_shrinkwrap_ex(
     mesh: &PolyMesh,
@@ -959,15 +960,10 @@ pub(crate) fn apply_shrinkwrap_ex(
                 }
             }
             ShrinkwrapMethod::TargetProject => {
+                // Audit C28: project_limit applies to Project only
+                // (Blender shrinkwrap.cc); TargetProject always snaps.
                 match bvh.target_project_hit(p, &vnormals) {
-                    Some(hit) => {
-                        let d = (p - hit.point).len();
-                        if opts.project_limit == 0.0 || d <= opts.project_limit {
-                            shrinkwrap_snap(opts.snap_mode, p, &hit, offset)
-                        } else {
-                            p
-                        }
-                    }
+                    Some(hit) => shrinkwrap_snap(opts.snap_mode, p, &hit, offset),
                     None => p,
                 }
             }

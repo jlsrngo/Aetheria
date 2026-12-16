@@ -1870,6 +1870,53 @@ fn shrinkwrap_nearest_vertex_and_project_modes() {
 }
 
 #[test]
+fn shrinkwrap_project_limit_applies_only_to_project_method() {
+    // Audit C28: Blender applies project_limit only in Project mode;
+    // TargetProject must ignore it (snap hits at any distance).
+    let target = shrinkwrap_plane_target();
+    let mut src = crate::core::PolyMesh::new();
+    src.add_vert(Vec3::new(0.5, 0.5, -2.0));
+
+    let mut proj = shrinkwrap_stack(
+        target.clone(),
+        0.0,
+        ShrinkwrapMethod::Project,
+        ShrinkwrapSnapMode::OnSurface,
+    );
+    if let ModifierKind::Shrinkwrap {
+        project_limit,
+        project_axis,
+        ..
+    } = &mut proj.modifiers[0].kind
+    {
+        *project_limit = 1.0;
+        *project_axis = Some([0.0, 0.0, 1.0]);
+    }
+    let rejected = proj.evaluate(&src, 1).unwrap();
+    assert!(
+        (rejected.verts[0] - Vec3::new(0.5, 0.5, -2.0)).len() < 1e-12,
+        "Project hit beyond limit rejected: {:?}",
+        rejected.verts[0]
+    );
+
+    let mut tp = shrinkwrap_stack(
+        target,
+        0.0,
+        ShrinkwrapMethod::TargetProject,
+        ShrinkwrapSnapMode::OnSurface,
+    );
+    if let ModifierKind::Shrinkwrap { project_limit, .. } = &mut tp.modifiers[0].kind {
+        *project_limit = 1.0;
+    }
+    let snapped = tp.evaluate(&src, 1).unwrap();
+    assert!(
+        (snapped.verts[0] - Vec3::new(0.5, 0.5, 0.0)).len() < 1e-9,
+        "TargetProject ignores project_limit: {:?}",
+        snapped.verts[0]
+    );
+}
+
+#[test]
 fn array_fit_and_relative_offset_match_blender_kernels() {
     let base = make_box(2.0, 2.0, 2.0, 1);
     // Fit length 10 with step 3 -> 4 instances (count formula).
