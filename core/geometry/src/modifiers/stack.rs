@@ -5,9 +5,10 @@ use crate::core::deform::{
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{
-    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, mark_bevel_boundary_sharp, dissolve_limited,
-    mirror_mesh, subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, unsubdivide_faces,
-    BevelAmountType, BevelOptions, DissolveLimitedOptions,
+    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices,
+    dissolve_limited, mark_bevel_boundary_sharp, mirror_mesh, subsurf_catmull_clark_ex,
+    try_subsurf_with_options, unsubdivide_faces, BevelAmountType, BevelOptions,
+    DissolveLimitedOptions, SubsurfOptions,
 };
 use crate::core::repair::repair_topology;
 use crate::core::model::attributes::{AttributeDomain, AttributeStorage};
@@ -35,27 +36,41 @@ pub struct ModifierStack {
 /// local split/collapse over the whole mesh. Deviation from Blender: true
 /// adaptive subdivision is screen-space dicing at render time; this stack
 /// has no camera, so density adapts by world-space edge length instead.
-fn adaptive_retessellate(mesh: &PolyMesh, levels: u8, op_id: u32) -> Result<PolyMesh, String> {
+fn adaptive_retessellate(
+    mesh: &PolyMesh,
+    levels: u8,
+    dicing_rate: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !dicing_rate.is_finite() || dicing_rate <= 0.0 {
+        return Err(format!(
+            "[CHECK] subsurf adaptive: dicing_rate must be finite and > 0 (got {dicing_rate})"
+        ));
+    }
     let diag = mesh.aabb().size().len();
     if !(diag > 0.0) || !diag.is_finite() {
         return Ok(mesh.clone());
     }
-    // Half the approximate uniform edge length at this level, so adaptive
-    // evaluation visibly densifies regions whose edges exceed it.
-    let target = diag / ((1usize << (levels.min(6) as usize)) as f64 * 4.0);
+    // Curvature & dicing-rate scaled edge target (`C9`): lower dicing_rate = denser mesh.
+    let target = (diag / ((1usize << (levels.min(8) as usize)) as f64 * 4.0)) * dicing_rate;
     let settings = DyntopoSettings {
         max_edge_length: target,
         voxel_size: target,
     };
     let center = mesh.aabb().center();
-    Ok(dyntopo_retessellate_local(mesh, center, diag, &settings, op_id)?.0)
+    let mut out = dyntopo_retessellate_local(mesh, center, diag, &settings, op_id)?.0;
+    if crate::core::model::attribute_transfer::mesh_has_transferable_attrs(mesh, true) {
+        out.transfer_attributes_nearest_barycentric(mesh);
+    }
+    Ok(out)
 }
 
 fn with_authoring_creases(
     mesh: &PolyMesh,
     creases: &[(usize, usize, f32)],
+    vertex_creases: &[(usize, f32)],
 ) -> Result<Option<PolyMesh>, String> {
-    if creases.is_empty() {
+    if creases.is_empty() && vertex_creases.is_empty() {
         return Ok(None);
     }
     let mut out = mesh.clone();
@@ -67,6 +82,15 @@ fn with_authoring_creases(
             ));
         }
         out.set_edge_crease(va, vb, w);
+    }
+    for &(vi, w) in vertex_creases {
+        if vi >= out.verts.len() {
+            return Err(format!(
+                "[CHECK] subsurf vertex_creases: vertex index {vi} out of range for {} verts",
+                out.verts.len()
+            ));
+        }
+        out.set_vertex_crease(vi, w);
     }
     Ok(Some(out))
 }
@@ -245,18 +269,31 @@ impl ModifierStack {
                     creases,
                     render_levels,
                     adaptive,
+                    subdivision_type,
+                    use_limit_surface,
+                    use_creases,
+                    boundary_smooth,
+                    uv_smooth,
+                    quality,
+                    vertex_creases,
+                    dicing_rate,
                 } => {
                     let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
-                    let merged = with_authoring_creases(&cur, creases)?;
+                    let merged = with_authoring_creases(&cur, creases, vertex_creases)?;
                     let src = merged.as_ref().unwrap_or(&cur);
-                    let mut result = subsurf_catmull_clark_creased(
-                        src,
-                        lvl.clamp(0, 6) as usize,
-                        crease_sharp.then_some(55.0),
-                        op_id,
-                    );
+                    let opts = SubsurfOptions {
+                        subdivision_type: *subdivision_type,
+                        levels: lvl as usize,
+                        quality: *quality as usize,
+                        use_creases: *use_creases,
+                        use_limit_surface: *use_limit_surface,
+                        boundary_smooth: *boundary_smooth,
+                        uv_smooth: *uv_smooth,
+                        auto_crease_deg: crease_sharp.then_some(55.0),
+                    };
+                    let mut result = try_subsurf_with_options(src, &opts, op_id)?;
                     if is_render && *adaptive && lvl > 0 {
-                        result = adaptive_retessellate(&result, lvl, op_id)?;
+                        result = adaptive_retessellate(&result, lvl, *dicing_rate, op_id)?;
                     }
                     result
                 }
@@ -269,7 +306,7 @@ impl ModifierStack {
                     adaptive,
                 } => {
                     let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
-                    let merged = with_authoring_creases(&cur, creases)?;
+                    let merged = with_authoring_creases(&cur, creases, &[])?;
                     let src = merged.as_ref().unwrap_or(&cur);
                     let mut result = subsurf_catmull_clark_ex(
                         src,
@@ -279,7 +316,7 @@ impl ModifierStack {
                         op_id,
                     );
                     if is_render && *adaptive && lvl > 0 {
-                        result = adaptive_retessellate(&result, lvl, op_id)?;
+                        result = adaptive_retessellate(&result, lvl, 1.0, op_id)?;
                     }
                     result
                 }

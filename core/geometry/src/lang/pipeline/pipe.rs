@@ -580,11 +580,31 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                let eff_lv = lv.min(4);
-                if self.scene.max_faces_per_part > 0 && eff_lv > 0 {
+                let simple = kw
+                    .get("simple")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let use_limit = kw
+                    .get("limit")
+                    .or_else(|| kw.get("use_limit_surface"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let use_creases = kw
+                    .get("use_creases")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(true);
+                let quality = kw
+                    .get("quality")
+                    .map(|v| whole_count(v.as_num(&ctx)?, &ctx))
+                    .transpose()?
+                    .unwrap_or(3);
+                if self.scene.max_faces_per_part > 0 && lv > 0 {
                     let corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
                     let est_faces =
-                        corners.saturating_mul(4usize.saturating_pow((eff_lv - 1) as u32));
+                        corners.saturating_mul(4usize.saturating_pow((lv.min(10) - 1) as u32));
                     if est_faces > self.scene.max_faces_per_part {
                         return Err(format!(
                             "{ctx}: subsurf({lv}) would produce ~{est_faces} faces, exceeding max_faces_per_part ({})",
@@ -592,9 +612,21 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 }
-                Ok(crate::core::ops::subsurf_catmull_clark_creased(
-                    &mesh, lv, crease_deg, op_id,
-                ))
+                let opts = crate::core::ops::SubsurfOptions {
+                    subdivision_type: if simple {
+                        crate::core::ops::SubsurfType::Simple
+                    } else {
+                        crate::core::ops::SubsurfType::CatmullClark
+                    },
+                    levels: lv,
+                    quality,
+                    use_creases,
+                    use_limit_surface: use_limit,
+                    auto_crease_deg: crease_deg,
+                    ..crate::core::ops::SubsurfOptions::default()
+                };
+                crate::core::ops::try_subsurf_with_options(&mesh, &opts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))
             }
             "move" | "translate" => {
                 let v = if pos.len() == 1 {

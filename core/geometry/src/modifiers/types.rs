@@ -107,23 +107,39 @@ pub enum ModifierKind {
         crease_sharp: bool,
         /// Authoring per-edge crease weights `(v0, v1, weight 0..=1)` merged
         /// into `PolyMesh::edge_creases` before subdivision (GEO-02).
-        /// Legacy global behavior is kept when empty + `crease_sharp`.
         #[serde(default)]
         creases: Vec<(usize, usize, f32)>,
         /// Blender `render_levels`: levels used by `evaluate_for_render`;
-        /// `None` = use `levels`. Deviation: UnifiedScene currently
-        /// evaluates stacks once for preview+final, so production paths
-        /// apply viewport `levels` (see stack.rs `evaluate_for_render`).
+        /// `None` = use `levels`.
         #[serde(default)]
         render_levels: Option<u8>,
-        /// Adaptive tessellation in render evaluation (GEO-02): after the
-        /// uniform Catmull-Clark levels, retessellate toward a target edge
-        /// length derived from the effective levels (dyntopo split/collapse).
-        /// Deviation: Blender adaptive subdivision is screen-space dicing
-        /// at render time; this stack has no camera, so adaptation here is
-        /// world-space edge-length density over the whole mesh, render-only.
+        /// Adaptive tessellation in render evaluation (`use_adaptive_subsurf`).
         #[serde(default)]
         adaptive: bool,
+        /// Blender `subdivision_type`: `CatmullClark` (default) or `Simple` (`C3`).
+        #[serde(default)]
+        subdivision_type: crate::core::ops::SubsurfType,
+        /// OpenSubdiv limit-surface evaluation (`use_limit_surface`, default `true` per Blender, `C4`).
+        #[serde(default = "default_enabled")]
+        use_limit_surface: bool,
+        /// Whether edge & vertex creases are respected (`use_creases`, default `true`, `C3`/`C10`).
+        #[serde(default = "default_enabled")]
+        use_creases: bool,
+        /// Boundary smoothing mode (`All` or `KeepCorners`, `C3`).
+        #[serde(default)]
+        boundary_smooth: crate::core::ops::SubsurfBoundarySmooth,
+        /// UV corner/boundary smoothing mode (`KeepCorners` default, `C3`/`C7`).
+        #[serde(default)]
+        uv_smooth: crate::core::ops::SubsurfUvSmooth,
+        /// Tangent/evaluation quality (`1..=10`, default `3`, `C3`).
+        #[serde(default = "default_subsurf_quality")]
+        quality: u8,
+        /// Per-vertex crease weights `(vertex_index, weight 0..=1)` (`C3`).
+        #[serde(default)]
+        vertex_creases: Vec<(usize, f32)>,
+        /// Cycles adaptive dicing scale (`1.0` default, lower = denser, `C9`).
+        #[serde(default = "default_one_f64")]
+        dicing_rate: f64,
     },
     /// Catmull-Clark subdivision with explicit OpenSubdiv limit-surface evaluation
     /// (`use_limit_surface = true` matches Blender's UI default).
@@ -650,6 +666,10 @@ fn default_bool_double_threshold() -> f64 {
     1e-6
 }
 
+fn default_subsurf_quality() -> u8 {
+    3
+}
+
 impl PartialEq for ModifierKind {
     fn eq(&self, other: &Self) -> bool {
         use ModifierKind::*;
@@ -662,6 +682,14 @@ impl PartialEq for ModifierKind {
                     creases: e,
                     render_levels: f,
                     adaptive: i,
+                    subdivision_type: st1,
+                    use_limit_surface: ls1,
+                    use_creases: uc1,
+                    boundary_smooth: bs1,
+                    uv_smooth: us1,
+                    quality: q1,
+                    vertex_creases: vc1,
+                    dicing_rate: dr1,
                 },
                 Subsurf {
                     levels: c,
@@ -669,8 +697,30 @@ impl PartialEq for ModifierKind {
                     creases: g,
                     render_levels: h,
                     adaptive: j,
+                    subdivision_type: st2,
+                    use_limit_surface: ls2,
+                    use_creases: uc2,
+                    boundary_smooth: bs2,
+                    uv_smooth: us2,
+                    quality: q2,
+                    vertex_creases: vc2,
+                    dicing_rate: dr2,
                 },
-            ) => a == c && b == d && e == g && f == h && i == j,
+            ) => {
+                a == c
+                    && b == d
+                    && e == g
+                    && f == h
+                    && i == j
+                    && st1 == st2
+                    && ls1 == ls2
+                    && uc1 == uc2
+                    && bs1 == bs2
+                    && us1 == us2
+                    && q1 == q2
+                    && vc1 == vc2
+                    && dr1 == dr2
+            }
             (
                 Bevel {
                     width: a,

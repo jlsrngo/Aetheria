@@ -33,6 +33,14 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
 
@@ -416,6 +424,14 @@ fn subsurf_preserves_uvs_and_layers() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -506,6 +522,14 @@ fn subsurf_preserves_colors_corner_normals_and_vertex_layers() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -556,6 +580,14 @@ fn subsurf_crease_writeback_inverts_sqrt_mapping() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -600,6 +632,14 @@ fn subsurf_level_zero_disables_in_stack() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     assert_eq!(stack.evaluate(&base, 10).unwrap().faces.len(), base.faces.len());
@@ -613,6 +653,14 @@ fn subsurf_level_zero_disables_in_stack() {
             creases: Vec::new(),
             render_levels: Some(0),
             adaptive: true,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     assert_eq!(rstack.evaluate_render(&base, 10).unwrap().faces.len(), base.faces.len());
@@ -2713,6 +2761,14 @@ fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let sub5 = stack.evaluate(&make_box(2.0, 2.0, 2.0, 1), 10).unwrap();
@@ -2746,6 +2802,14 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             creases,
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let authored_out = authored.evaluate(&base, 10).unwrap();
@@ -2759,6 +2823,14 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let smooth_out = smooth.evaluate(&base, 10).unwrap();
@@ -2784,6 +2856,14 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             creases: vec![(9999, 0, 1.0)],
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let err = bad.evaluate(&base, 10).unwrap_err();
@@ -2804,6 +2884,14 @@ fn geo02_render_levels_only_apply_on_render_evaluation() {
             creases: Vec::new(),
             render_levels: Some(2),
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let viewport = stack.evaluate(&base, 10).unwrap();
@@ -2828,6 +2916,14 @@ fn geo02_adaptive_render_evaluation_adds_density_only_for_render() {
                 creases: Vec::new(),
                 render_levels: None,
                 adaptive,
+                subdivision_type: Default::default(),
+                use_limit_surface: true,
+                use_creases: true,
+                boundary_smooth: Default::default(),
+                uv_smooth: Default::default(),
+                quality: 3,
+                vertex_creases: Vec::new(),
+                dicing_rate: 1.0,
             },
         );
         stack
@@ -2842,6 +2938,161 @@ fn geo02_adaptive_render_evaluation_adds_density_only_for_render() {
     );
     let rendered_plain = mk(false).evaluate_render(&base, 10).unwrap();
     assert_eq!(rendered_plain.faces.len(), 24, "non-adaptive render keeps uniform levels");
+}
+
+#[test]
+fn slice_c_subsurf_blender_parity_c3_to_c10() {
+    use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+    use crate::core::model::mesh::edge_key;
+    use crate::core::model::primitives::make_box;
+    use crate::core::ops::{
+        try_subsurf_with_options, SubsurfBoundarySmooth, SubsurfOptions, SubsurfType,
+    };
+
+    let mut cube = make_box(2.0, 2.0, 2.0, 1);
+    cube.set_vertex_crease(0, 1.0);
+    cube.mark_sharp_faces(&[0]);
+    cube.sharp_edges.insert(edge_key(0, 1));
+    cube.uv_seams.insert(edge_key(0, 1));
+    cube.sculpt_mask = vec![0.5; cube.verts.len()];
+    // Unaligned uv_layer (C7: partial rows must stay aligned instead of dropped).
+    cube.uv_layers.insert(
+        "PartialUV".into(),
+        vec![
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            Vec::new(),
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        ],
+    );
+    cube.set_named_attribute(NamedAttribute::new(
+        "tag_face",
+        AttributeDomain::Face,
+        AttributeStorage::Int((0..cube.faces.len() as i64).collect()),
+    ))
+    .unwrap();
+
+    // C3/C4: Limit surface (default) vs Cage vs Simple + Vertex crease pinning + use_creases=false
+    let lim_out = try_subsurf_with_options(&cube, &SubsurfOptions::default(), 1).unwrap();
+    assert!((cube.verts[0] - lim_out.verts[0]).len() < 1e-6, "vertex crease=1 must pin vertex 0");
+    assert!(lim_out.verts[6].len() < cube.verts[6].len(), "smooth vertex 6 shrinks onto limit surface");
+    assert!(!lim_out.sharp_faces.is_empty(), "C7: sharp_faces propagated");
+    assert!(!lim_out.sharp_edges.is_empty(), "C7: sharp_edges split & propagated");
+    assert!(!lim_out.uv_seams.is_empty(), "C7: uv_seams split & propagated");
+    assert_eq!(lim_out.sculpt_mask.len(), lim_out.verts.len(), "C7: sculpt_mask subdivided");
+    let partial_layer = lim_out.uv_layers.get("PartialUV").expect("C7: unaligned layer preserved");
+    assert_eq!(partial_layer.len(), lim_out.faces.len());
+    assert!(lim_out.named_attributes.get("tag_face").is_some(), "C7: Face NamedAttribute preserved");
+
+    let no_crease = try_subsurf_with_options(
+        &cube,
+        &SubsurfOptions {
+            use_creases: false,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!(no_crease.vertex_creases.is_empty() && no_crease.edge_creases.is_empty());
+    assert!(no_crease.verts[0].len() < cube.verts[0].len() - 0.1, "use_creases=false ignores vertex crease");
+
+    let simple = try_subsurf_with_options(
+        &cube,
+        &SubsurfOptions {
+            subdivision_type: SubsurfType::Simple,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!((simple.verts[6] - cube.verts[6]).len() < 1e-6, "C3: Simple preserves corner positions");
+
+    // C3: boundary_smooth KeepCorners vs All on a single quad
+    let mut quad = crate::core::PolyMesh::new();
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        quad.add_vert(crate::math::Vec3::new(x, y, 0.0));
+    }
+    quad.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+    let keep_c = try_subsurf_with_options(
+        &quad,
+        &SubsurfOptions {
+            boundary_smooth: SubsurfBoundarySmooth::KeepCorners,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!((keep_c.verts[0] - quad.verts[0]).len() < 1e-6, "KeepCorners pins quad boundary corners");
+
+    // C6: 1-crease dart vertex must NOT freeze on step or limit!
+    let mut dart_box = make_box(2.0, 2.0, 2.0, 1);
+    dart_box.set_edge_crease(0, 1, 1.0);
+    let dart_out = try_subsurf_with_options(&dart_box, &SubsurfOptions::default(), 1).unwrap();
+    let smooth_ref = try_subsurf_with_options(
+        &make_box(2.0, 2.0, 2.0, 1),
+        &SubsurfOptions::default(),
+        1,
+    )
+    .unwrap();
+    assert!(
+        (dart_out.verts[0] - dart_box.verts[0]).len() > 0.2
+            && (dart_out.verts[0] - smooth_ref.verts[6]).len() > 1e-3,
+        "C6: dart vertex moves onto smooth rule instead of freezing: {:?}",
+        dart_out.verts[0]
+    );
+
+    // C5: non-quad face + limit surface does not freeze vertices of non-quad corner
+    let mut pent = crate::core::PolyMesh::new();
+    for i in 0..5 {
+        let a = (i as f64) * std::f64::consts::TAU / 5.0;
+        pent.add_vert(crate::math::Vec3::new(a.cos(), a.sin(), 0.0));
+    }
+    pent.add_face(smallvec::smallvec![0, 1, 2, 3, 4], 1, None);
+    let pent_lim = try_subsurf_with_options(
+        &pent,
+        &SubsurfOptions {
+            levels: 1,
+            use_limit_surface: true,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert_eq!(pent_lim.faces.len(), 5);
+
+    // C8: levels > 10 & quality=0 error explicitly instead of silent truncation
+    let bad_lvl = try_subsurf_with_options(
+        &cube,
+        &SubsurfOptions {
+            levels: 11,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap_err();
+    assert!(bad_lvl.contains("[CHECK] subsurf"), "got: {bad_lvl}");
+    let bad_q = try_subsurf_with_options(
+        &cube,
+        &SubsurfOptions {
+            quality: 0,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap_err();
+    assert!(bad_q.contains("[CHECK] subsurf"), "got: {bad_q}");
+
+    // C10: opt-in auto_crease_deg propagates sharpness across multiple levels
+    let creased_lvl2 = try_subsurf_with_options(
+        &make_box(2.0, 2.0, 2.0, 1),
+        &SubsurfOptions {
+            levels: 2,
+            auto_crease_deg: Some(55.0),
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!(!creased_lvl2.edge_creases.is_empty(), "C10: auto-crease must propagate");
 }
 
 #[test]

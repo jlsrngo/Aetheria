@@ -47,7 +47,8 @@ pub use smooth_repair::{
 };
 pub use subsurf::{
     shell_solid, subdivide_mesh_linear, subsurf_catmull_clark, subsurf_catmull_clark_creased,
-    subsurf_catmull_clark_ex,
+    subsurf_catmull_clark_ex, try_subsurf_with_options, SubsurfBoundarySmooth, SubsurfOptions,
+    SubsurfType, SubsurfUvSmooth,
 };
 pub use vcolor::{op_vcolor, VColorParams};
 pub mod bisect_mirror;
