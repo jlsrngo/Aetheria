@@ -83,6 +83,7 @@ fn peak_sharpen(omega: f32, peakomega: f32, gamma: f32) -> f32 {
 }
 
 fn directional_exponent(wa: f32) -> f32 {
+    let wa = if wa.is_finite() { wa.max(0.0) } else { 0.0 };
     if wa > 0.0 && wa <= 1.0 {
         // Match Blender `wave_alignment` [0..1] beam concentration onto power spectrum |k·w|^p.
         2.0 * (wa / (1.0 - 0.92 * wa)).powi(2)
