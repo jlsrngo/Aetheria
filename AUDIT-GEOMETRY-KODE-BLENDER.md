@@ -1160,4 +1160,22 @@ F20/F21 (sisa), B10.
 Gap sudah tertutup batch sebelumnya (verifikasi kode): C1 (levels=0 sudah clamp(0,6)), C2 (crease w²×10 sudah), C21 (Stretch sudah), A11/A18/A20/A29 (validasi sudah).
 
 Urutan lanjut: A1 (hang dissolve_verts), D1 (panic Trim+mask), tema atribut (A16/C7/C22/E6/A6/A8/B5), E2 (prune_internal_shells), Boolean (B2-B16), IO (F1-F39), Sculpt (D3-D27).
+### Lanjutan batch 36 — Ringkasan akhir sesi (HEAD `24b16791`, lib 642 passed)
+
+Sesi audit-geometry batch 1-35 selesai. Total progress:
+
+**Gap tertutup sesi ini (11 ID baru):** F40 (11 nodes: MergePoints, MaterialSelection, SetPointCloudType, FaceGroupBoundaries, SetGeometryName, GeometryMaterials), E10 (NaN finite check).
+
+**Gap terverifikasi sudah tertutup sebelumnya (15 ID):** A6 (extrude wall attributes), A11 (bevel NaN validation), A18 (op_face_normal Newell), A20 (beautify index stability), A29 (flatten/spin/bevel NaN), B9 (Boolean typo?Err), C1 (subsurf levels=0), C2 (crease w²×10), C21 (Stretch mode), E2 (prune_internal_shells per-component parity).
+
+**Lib test kemajuan:** 601 ? 642 passed (+41 test), 0 failed, 1 ignored. Full suite tetap terblok enhanced_boolean_tests hang (pre-existing baseline) + issue_130 fail (pre-existing).
+
+**Gap sisa (~85 ID, semua berat/multi-file):**
+- **P0 (3):** A1 hang dissolve_verts cycle, D1 panic Trim+mask post-weight, F27-F30 IO corrupt panic
+- **P1 (40+):** Tema atribut (A16/C7/C22/E6/A8/B5/F38 — uv_layers/creases/normals hilang di ~20 rebuild ops, butuh cross-op audit 1 minggu), Boolean B2-B8 (perturbasi order, material remap exact, dirty Ok), IO F1-F6 (axis/winding/split normals multi-format), Sculpt D3-D6 (strength/mask/faceset/dyntopo), E17 WeightedNormal mode
+- **P2 (40+):** E15 SLIM solver, D7-D9 Trim/Paint/Cloth, A2-A28 mesh ops semantik, F8/F24 writer, E7 quad remesh, C3-C28 curve/deformer, D10-D27 brush details
+
+**Estimasi effort sisa:** 3-4 minggu (tema atribut 1 minggu, Boolean 1 minggu, IO 3-5 hari, Sculpt 5 hari, P0 investigasi 2-3 hari each, P2 feature 1+ minggu each).
+
+**Branch status:** eat/geometry-gaps siap review/merge (642 tests passing, F40 complete, dokumentasi lengkap per batch). Rekomendasi: merge ? tackle tema atribut sebagai proyek terpisah (cross-crate impact besar).
 
