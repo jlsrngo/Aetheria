@@ -232,12 +232,70 @@ pub fn measure_ffmpeg_loudnorm(
 }
 
 /// Appends canonical `-i` inputs, `-filter_complex`, `-map`, `-ar 48000`, and audio codec args (`INT-03`).
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn configure_ffmpeg_audio_args(
     cmd: &mut Command,
     audio_tracks: &[AudioTrackSpec],
     audio_codec: &str,
 ) {
     configure_ffmpeg_audio_args_inner(cmd, audio_tracks, audio_codec, None);
+}
+
+/// Renders an optional VSE [`crate::sequencer::StripStack`] (including modifiers
+/// like `SoundEqualizerCurve`, `SoundPitch`, `SoundEcho`, retiming, and 3D spatial
+/// strips) into a temporary stereo 48 kHz PCM WAV [`AudioTrackSpec`] for FFmpeg muxing.
+pub fn render_vse_audio_stack_to_wav_track(
+    stack: &crate::sequencer::StripStack,
+    sources: &std::collections::BTreeMap<String, Vec<f32>>,
+    fps: f32,
+    duration_s: f32,
+    camera: &Camera3D,
+    out_wav: &Path,
+) -> Result<Option<AudioTrackSpec>, String> {
+    fn has_sound_strip(s: &crate::sequencer::Strip) -> bool {
+        !s.mute
+            && (s.kind == crate::sequencer::StripKind::Sound
+                || s.children.iter().any(has_sound_strip))
+    }
+    if sources.is_empty() || !stack.strips.iter().any(has_sound_strip) {
+        return Ok(None);
+    }
+    let fps = fps.max(1.0);
+    let frame_end = ((duration_s.max(0.05) * fps).ceil() as i32)
+        .saturating_sub(1)
+        .max(0);
+    let listener = camera.eye.to_array();
+    let fwd_v = (camera.target - camera.eye).normalize_or_zero();
+    let forward = if fwd_v.length_squared() > 1e-6 {
+        fwd_v.to_array()
+    } else {
+        [0.0, 0.0, -1.0]
+    };
+    let samples = crate::sequencer::audio_mix::mixdown_stereo(
+        stack, sources, 48_000, fps, 0, frame_end, listener, forward,
+    )?;
+    if samples.is_empty() {
+        return Ok(None);
+    }
+    crate::sequencer::audio_mix::write_wav_pcm16(out_wav, &samples, 48_000)?;
+    Ok(Some(AudioTrackSpec {
+        path: out_wav.to_path_buf(),
+        start_s: 0.0,
+        volume: 1.0,
+        kind: Some("sfx".into()),
+        duck: None,
+        loudnorm: None,
+    }))
+}
+
+struct TempAudioCleanup(Vec<PathBuf>);
+impl Drop for TempAudioCleanup {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// Two-pass `loudnorm` variant: measures Pass 1 on disk inputs when available, then configures Pass 2 (`AUD-01`).
@@ -712,6 +770,39 @@ pub fn render_unified_scene_to_mp4(
             ));
         }
     }
+    let mut effective_tracks = req.audio_tracks.clone();
+    let mut _temp_audio_guard = TempAudioCleanup(Vec::new());
+    if let Some(ref stack) = scene.vse_audio_stack {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_wav = std::env::temp_dir().join(format!(
+            "aetheria_vse_mix_{}_{}.wav",
+            std::process::id(),
+            nonce
+        ));
+        if let Some(track) = render_vse_audio_stack_to_wav_track(
+            stack,
+            &scene.vse_audio_sources,
+            fps as f32,
+            duration_s,
+            &req.camera_start,
+            &tmp_wav,
+        )? {
+            _temp_audio_guard.0.push(tmp_wav);
+            effective_tracks.push(track);
+        }
+    }
+    if req.lipsync_rms_track.is_none()
+        && scene.lipsync_rms_track.is_empty()
+        && !effective_tracks.is_empty()
+    {
+        let auto_rms = extract_audio_lipsync_rms(&effective_tracks);
+        if !auto_rms.is_empty() {
+            scene.set_lipsync_rms_track(auto_rms, scene.lipsync_smile_bias);
+        }
+    }
 
     // K-CMP17.1 mastering validation: settings must be coherent, the
     // output extension must match the container, and two-pass is
@@ -778,7 +869,7 @@ pub fn render_unified_scene_to_mp4(
         MasteringContainer::Webm => "libopus",
         _ => "aac",
     };
-    configure_ffmpeg_audio_args_with_pass1(&mut cmd, &ffmpeg_bin, &req.audio_tracks, audio_codec);
+    configure_ffmpeg_audio_args_with_pass1(&mut cmd, &ffmpeg_bin, &effective_tracks, audio_codec);
 
     // Video encoder settings (K-CMP17.1 mastering; the default-settings
     // hardware-encoder probe path keeps legacy preset/crf behavior).
@@ -964,7 +1055,7 @@ pub fn render_unified_scene_to_mp4(
         frame_count,
         duration_s: (frame_count as f32) / (fps as f32),
         file_bytes: meta.len(),
-        audio_tracks_muxed: req.audio_tracks.len(),
+        audio_tracks_muxed: effective_tracks.len(),
         backend: backend_label,
         encoder: encoder.to_string(),
         render_ms: t0.elapsed().as_millis() as u64,
@@ -1542,5 +1633,56 @@ mod tests {
             fg.contains("aformat=channel_layouts=stereo"),
             "stereo layout must be preserved across mono/stereo mix: {fg}"
         );
+    }
+
+    #[test]
+    fn vse_audio_stack_renders_to_wav_and_builds_twopass_filtergraph() {
+        use crate::sequencer::strips::{Strip, StripKind, StripModifier, StripStack};
+        use std::collections::BTreeMap;
+
+        let sr = 48_000u32;
+        let samples: Vec<f32> = (0..sr as usize)
+            .map(|i| 0.4 * (std::f32::consts::TAU * 440.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let mut sources = BTreeMap::new();
+        sources.insert("sfx_eq".to_string(), samples);
+
+        let mut stack = StripStack::new();
+        let mut strip = Strip::new("sfx_eq", "SFX EQ", StripKind::Sound, 1, 0, 24);
+        strip.pan_keys = vec![[0.0, 0.5]];
+        strip.strip_modifiers = vec![
+            StripModifier::SoundPitch {
+                semitones: 5.0,
+                cents: 0.0,
+            },
+            StripModifier::SoundEqualizerCurve {
+                points: vec![[30.0, -6.0], [1000.0, 6.0], [20000.0, 0.0]],
+            },
+        ];
+        stack.add_strip(strip).unwrap();
+
+        let tmp_wav = std::env::temp_dir().join("aetheria_vse_export_bridge_test.wav");
+        let _ = std::fs::remove_file(&tmp_wav);
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.0, 2.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_deg: 45.0,
+            near: 0.05,
+            far: 100.0,
+            roll_deg: 0.0,
+            ortho_height: None,
+        };
+        let track = render_vse_audio_stack_to_wav_track(&stack, &sources, 25.0, 1.0, &cam, &tmp_wav)
+            .expect("render vse wav")
+            .expect("some track");
+        assert!(track.path.is_file());
+        let bytes = std::fs::read(&track.path).unwrap();
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()), 2);
+        let (fg, pad) = build_ffmpeg_audio_filtergraph_with_measured(&[track], None).unwrap();
+        assert_eq!(pad, "[aout]");
+        assert!(fg.contains("aformat=channel_layouts=stereo"));
+        let _ = std::fs::remove_file(&tmp_wav);
     }
 }

@@ -196,7 +196,12 @@ pub fn assemble_master_video(req: &AssemblyRequest) -> Result<UnifiedVideoRender
         MasteringContainer::Webm => "libopus",
         _ => "aac",
     };
-    crate::video_export::configure_ffmpeg_audio_args(&mut cmd, &req.audio_tracks, audio_codec);
+    crate::video_export::configure_ffmpeg_audio_args_with_pass1(
+        &mut cmd,
+        &ffmpeg_bin,
+        &req.audio_tracks,
+        audio_codec,
+    );
     cmd.args(&req.mastering.ffmpeg_video_args(None, None)?);
     if req.mastering.container == MasteringContainer::Mp4 {
         cmd.args(["-movflags", "+faststart"]);

@@ -315,6 +315,10 @@ pub struct UnifiedScene {
     /// K-GP17: include onion ghost strokes in evaluated frames
     /// (viewport preview only; final render/export keeps it off).
     pub gp_onion_preview: bool,
+    /// Optional VSE audio/video timeline mixed down into exported renders.
+    pub vse_audio_stack: Option<crate::sequencer::StripStack>,
+    /// Decoded mono PCM sources keyed by strip/speaker `id` (`48 kHz` canonical).
+    pub vse_audio_sources: BTreeMap<String, Vec<f32>>,
 }
 
 /// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).
