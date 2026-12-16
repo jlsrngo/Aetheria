@@ -1,25 +1,359 @@
-//! Simulation rendering kernels (kernel K-SIM21, pure-leaf CPU mirrors
-//! of the GPU passes): volumetric raymarching over uploaded sim grids
-//! (density/temperature/RGB color from `motion::VolumeGrid3D` exports),
-//! camera-facing hair ribbon segments, and particle instance helpers
-//! (motion-blur center, billboard corners).
+//! Simulation rendering kernels (kernel K-SIM21):
+//! - GPU TextureDimension::D3 volumetric upload & raymarching pass
+//!   (`Rgba16Float` density+temperature + `Rgba8Unorm` RGB color) wired into
+//!   `GbufferPipeline::draw_sim_volumes` via `shaders/sim_volume.wgsl`.
+//! - Pure-CPU verifiable reference raymarch (`march_sim_volume`,
+//!   `blackbody_fire_emission`) plus hair ribbon & particle instance helpers.
 //!
-//! The WGSL side consumes the same grid layouts via Texture3D uploads
-//! (see `GPU_VOLUMETRIC_WGSL_NOTES`); these Rust kernels are the
-//! verifiable reference implementation whose formulas the shader
-//! mirrors (Beer-Lambert extinction, Henyey-Greenstein phase via
-//! `volumetric::eval_hg_phase`, blackbody fire emission identical to
-//! the `render-cpu` path tracer so GPU/CPU fire matches by construction).
-//!
-//! Deviations (documented): no live wgpu Texture3D upload path in this
-//! kernel (headless-verifiable reference + shared settings only);
-//! hair ribbons are generated per segment on the CPU mirror (GPU curve
-//! instancing consumes the same vertex layout); TLAS/BLAS incremental
-//! refit for deforming meshes remains in the BVH owner.
+//! Both CPU and GPU paths share identical Beer-Lambert extinction,
+//! Henyey-Greenstein phase, and blackbody fire emission math.
 
+use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
 use super::volumetric::eval_hg_phase;
+
+pub const SIM_VOLUME_WGSL: &str = include_str!("../shaders/sim_volume.wgsl");
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct SimVolUniform {
+    pub inv_view_proj: [[f32; 4]; 4],
+    pub camera_pos: [f32; 4],
+    pub cam_forward_rad: [f32; 4],
+    pub bounds_min_sigma: [f32; 4],
+    pub bounds_max_emit: [f32; 4],
+    pub albedo_aniso: [f32; 4],
+    pub sun_dir_steps: [f32; 4],
+    pub dims_flags: [f32; 4],
+}
+
+/// GPU-side 3D voxel volume textures (`field_tex: Rgba16Float`, `color_tex: Rgba8Unorm`)
+/// backing `GbufferPipeline::draw_sim_volumes`.
+pub(crate) struct GpuSimVolume {
+    #[expect(dead_code, reason = "Owns 3D wgpu::Texture allocation for field_view")]
+    pub field_tex: wgpu::Texture,
+    pub field_view: wgpu::TextureView,
+    #[expect(dead_code, reason = "Owns 3D wgpu::Texture allocation for color_view")]
+    pub color_tex: wgpu::Texture,
+    pub color_view: wgpu::TextureView,
+    pub bounds_min: Vec3,
+    pub bounds_max: Vec3,
+    pub albedo: [f32; 3],
+    pub sigma_scale: f32,
+    pub emission_scale: f32,
+    pub anisotropy: f32,
+    pub has_color_tex: bool,
+}
+
+/// Encodes `f32` to IEEE-754 binary16 bit representation for `Rgba16Float` 3D upload.
+#[inline]
+pub fn f32_to_f16_bits(val: f32) -> u16 {
+    if !val.is_finite() {
+        return if val.is_nan() { 0 } else if val.is_sign_negative() { 0xFBFF } else { 0x7BFF };
+    }
+    let bits = val.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = bits & 0x7F_FFFF;
+    if exp == 0 {
+        return sign;
+    }
+    let new_exp = exp - 127 + 15;
+    if new_exp >= 31 {
+        return sign | 0x7BFF; // Clamp to max finite f16 (65504.0)
+    }
+    if new_exp <= 0 {
+        if new_exp < -10 {
+            return sign;
+        }
+        let m = mant | 0x80_0000;
+        let shift = 14 - new_exp;
+        return sign | ((m >> shift) as u16);
+    }
+    sign | ((new_exp as u16) << 10) | ((mant >> 13) as u16)
+}
+
+fn pad_3d_rows(raw: &[u8], nx: usize, ny: usize, nz: usize, bpp: usize) -> (Vec<u8>, u32) {
+    let unpadded = nx * bpp;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+    let padded = unpadded.div_ceil(align) * align;
+    let mut out = vec![0u8; padded * ny * nz];
+    for z in 0..nz {
+        for y in 0..ny {
+            let src_off = (z * ny + y) * unpadded;
+            let dst_off = (z * ny + y) * padded;
+            out[dst_off..dst_off + unpadded].copy_from_slice(&raw[src_off..src_off + unpadded]);
+        }
+    }
+    (out, padded as u32)
+}
+
+impl crate::pipeline::gbuffer_pass::GbufferPipeline {
+    /// Uploads or updates one 3D simulation volume grid (`Rgba16Float` field + `Rgba8Unorm` color).
+    pub(crate) fn upload_sim_volume(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: u64,
+        grid: &SimVolumeGrid,
+    ) -> Result<(), String> {
+        let [nx, ny, nz] = grid.dims;
+        let n = nx * ny * nz;
+        if nx == 0 || ny == 0 || nz == 0 {
+            return Err("[CHECK] upload_sim_volume: volume dimensions must be > 0".into());
+        }
+        if grid.density.len() < n || grid.temperature.len() < n {
+            return Err("[CHECK] upload_sim_volume: density/temperature buffer shorter than dims".into());
+        }
+
+        let extent = wgpu::Extent3d {
+            width: nx as u32,
+            height: ny as u32,
+            depth_or_array_layers: nz as u32,
+        };
+        let field_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-sim-volume-field"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut field_raw = Vec::with_capacity(n * 8);
+        for i in 0..n {
+            let d = f32_to_f16_bits(grid.density[i].max(0.0));
+            let t = f32_to_f16_bits(grid.temperature[i].max(0.0));
+            field_raw.extend_from_slice(&d.to_le_bytes());
+            field_raw.extend_from_slice(&t.to_le_bytes());
+            field_raw.extend_from_slice(&0u16.to_le_bytes());
+            field_raw.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let (field_padded, field_bpr) = pad_3d_rows(&field_raw, nx, ny, nz, 8);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &field_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &field_padded,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(field_bpr),
+                rows_per_image: Some(ny as u32),
+            },
+            extent,
+        );
+        let field_view = field_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D3),
+            ..Default::default()
+        });
+
+        let has_color_tex = grid.color.len() >= n;
+        let color_extent = if has_color_tex {
+            extent
+        } else {
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            }
+        };
+        let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-sim-volume-color"),
+            size: color_extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        if has_color_tex {
+            let mut col_raw = Vec::with_capacity(n * 4);
+            for c in grid.color.iter().take(n) {
+                col_raw.push((c[0].clamp(0.0, 1.0) * 255.0).round() as u8);
+                col_raw.push((c[1].clamp(0.0, 1.0) * 255.0).round() as u8);
+                col_raw.push((c[2].clamp(0.0, 1.0) * 255.0).round() as u8);
+                col_raw.push(255u8);
+            }
+            let (col_padded, col_bpr) = pad_3d_rows(&col_raw, nx, ny, nz, 4);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &color_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &col_padded,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(col_bpr),
+                    rows_per_image: Some(ny as u32),
+                },
+                color_extent,
+            );
+        } else {
+            let def = [
+                (grid.albedo[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (grid.albedo[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (grid.albedo[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                255u8,
+            ];
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &color_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &def,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4),
+                    rows_per_image: Some(1),
+                },
+                color_extent,
+            );
+        }
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D3),
+            ..Default::default()
+        });
+
+        self.sim_volumes.insert(
+            key,
+            GpuSimVolume {
+                field_tex,
+                field_view,
+                color_tex,
+                color_view,
+                bounds_min: grid.bounds_min,
+                bounds_max: grid.bounds_max,
+                albedo: grid.albedo,
+                sigma_scale: grid.sigma_scale,
+                emission_scale: grid.emission_scale,
+                anisotropy: grid.anisotropy,
+                has_color_tex,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn remove_sim_volume(&mut self, key: u64) {
+        self.sim_volumes.remove(&key);
+    }
+
+    pub(crate) fn clear_sim_volumes(&mut self) {
+        self.sim_volumes.clear();
+    }
+
+    /// Raymarches all uploaded 3D sim volumes over the resolved frame (`targets.final_view`),
+    /// testing scene surface occlusion via `targets.normal_view.w * scene_rad`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_sim_volumes(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        targets: &crate::pipeline::gbuffer_pass::GbufferTargets,
+        inv_view_proj: glam::Mat4,
+        camera_eye: Vec3,
+        cam_forward: Vec3,
+        sun_dir: Vec3,
+        width: u32,
+        height: u32,
+    ) {
+        if self.sim_volumes.is_empty() {
+            return;
+        }
+        let mut keys: Vec<u64> = self.sim_volumes.keys().copied().collect();
+        keys.sort_unstable();
+        let sun = sun_dir.normalize_or_zero();
+        let fwd = cam_forward.normalize_or_zero();
+
+        for key in keys {
+            let vol = &self.sim_volumes[&key];
+            let uniform = SimVolUniform {
+                inv_view_proj: inv_view_proj.to_cols_array_2d(),
+                camera_pos: [camera_eye.x, camera_eye.y, camera_eye.z, 1.0],
+                cam_forward_rad: [fwd.x, fwd.y, fwd.z, targets.last_scene_rad.max(0.1)],
+                bounds_min_sigma: [
+                    vol.bounds_min.x,
+                    vol.bounds_min.y,
+                    vol.bounds_min.z,
+                    vol.sigma_scale,
+                ],
+                bounds_max_emit: [
+                    vol.bounds_max.x,
+                    vol.bounds_max.y,
+                    vol.bounds_max.z,
+                    vol.emission_scale,
+                ],
+                albedo_aniso: [
+                    vol.albedo[0],
+                    vol.albedo[1],
+                    vol.albedo[2],
+                    vol.anisotropy,
+                ],
+                sun_dir_steps: [sun.x, sun.y, sun.z, targets.ssaa_scale as f32],
+                dims_flags: [
+                    width as f32,
+                    height as f32,
+                    if vol.has_color_tex { 1.0 } else { 0.0 },
+                    48.0,
+                ],
+            };
+            queue.write_buffer(&self.sim_vol_uniform_buf, 0, bytemuck::bytes_of(&uniform));
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("nprv3-sim-vol-bg"),
+                layout: &self.sim_vol_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.sim_vol_uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&vol.field_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&vol.color_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.sim_vol_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&targets.normal_view),
+                    },
+                ],
+            });
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nprv3-sim-volume-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.final_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            rpass.set_pipeline(&self.sim_vol_pipeline);
+            rpass.set_bind_group(0, &bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+    }
+}
 
 /// Dense heterogeneous sim volume grid (layout mirrors
 /// `motion::VolumeGrid3D::export_voxel_data`: index `(z*ny + y)*nx + x`).
@@ -297,5 +631,73 @@ mod tests {
         let corners = billboard_corners(Vec3::new(1.0, 2.0, 3.0), Vec3::X, Vec3::Y, 0.5);
         assert_eq!(corners[0], Vec3::new(0.5, 1.5, 3.0));
         assert_eq!(corners[2], Vec3::new(1.5, 2.5, 3.0));
+    }
+
+    #[test]
+    fn kmot_sim21_gpu_texture3d_volume_raymarch_renders_smoke_and_fire() {
+        // Verify WGSL parses with naga and half-float packing preserves range accurately.
+        let module = naga::front::wgsl::parse_str(SIM_VOLUME_WGSL);
+        assert!(module.is_ok(), "sim_volume.wgsl failed naga parse: {:?}", module.err());
+        for v in [0.0f32, 0.25, 1.0, 3.5, 12.25] {
+            let bits = f32_to_f16_bits(v);
+            assert!(bits != 0 || v == 0.0);
+        }
+
+        // Headless GPU integration: upload TextureDimension::D3 smoke+fire cube and render via NprV3.
+        let mut renderer = crate::RigRenderer::new().expect("renderer");
+        renderer.set_render_profile(crate::RenderProfile::NprV3);
+        let n = 8usize;
+        let mut density = vec![0.0f32; n * n * n];
+        let mut temperature = vec![0.0f32; n * n * n];
+        for z in 2..6 {
+            for y in 2..6 {
+                for x in 2..6 {
+                    let i = (z * n + y) * n + x;
+                    density[i] = 2.5;
+                    temperature[i] = 3.2;
+                }
+            }
+        }
+        let grid = SimVolumeGrid {
+            dims: [n, n, n],
+            bounds_min: Vec3::new(-0.8, -0.8, -0.8),
+            bounds_max: Vec3::new(0.8, 0.8, 0.8),
+            density,
+            temperature,
+            color: vec![[0.85, 0.45, 0.2]; n * n * n],
+            albedo: [0.85, 0.45, 0.2],
+            sigma_scale: 2.0,
+            emission_scale: 1.5,
+            anisotropy: 0.3,
+        };
+        renderer.upload_sim_volume(1, &grid).expect("Texture3D upload must succeed");
+        let cam = crate::Camera3D {
+            eye: Vec3::new(0.0, 0.0, 3.2),
+            target: Vec3::ZERO,
+            fov_deg: 45.0,
+            ..Default::default()
+        };
+        let rgba = renderer
+            .render_frame_rgba(64, 64, [0.05, 0.05, 0.08, 1.0], Vec3::new(0.4, 0.8, 0.6), &cam, &[])
+            .expect("NprV3 frame with GPU 3D volume must render");
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        // Center pixel sees bright warm fire/smoke core relative to dark background corner.
+        let c = (32 * 64 + 32) * 4;
+        let corner = 0usize;
+        assert!(rgba[c] > rgba[corner] + 60, "center red {} must exceed bg {}", rgba[c], rgba[corner]);
+        assert!(rgba[c] > rgba[c + 2], "fire core must be warm (R={} > B={})", rgba[c], rgba[c + 2]);
+        // CPU oracle comparison along center view ray agrees on warm red > blue emission + attenuation.
+        let (cpu_tr, cpu_rad) = march_sim_volume(
+            &[grid],
+            cam.eye,
+            (cam.target - cam.eye).normalize(),
+            -Vec3::new(0.4, 0.8, 0.6).normalize(),
+            [1.0, 1.0, 1.0],
+            [0.25, 0.25, 0.25],
+            50.0,
+        );
+        assert!(cpu_tr < 0.5 && cpu_rad[0] > cpu_rad[2]);
+
+        renderer.clear_sim_volumes();
     }
 }

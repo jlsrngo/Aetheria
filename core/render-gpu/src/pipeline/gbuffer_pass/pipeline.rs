@@ -92,6 +92,12 @@ pub(crate) struct GbufferPipeline {
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
     pub(crate) wavefront_convert_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_convert_bgl: wgpu::BindGroupLayout,
+    // K-SIM21 GPU Texture3D sim volume raymarch pass.
+    pub(crate) sim_vol_bgl: wgpu::BindGroupLayout,
+    pub(crate) sim_vol_pipeline: wgpu::RenderPipeline,
+    pub(crate) sim_vol_sampler: wgpu::Sampler,
+    pub(crate) sim_vol_uniform_buf: wgpu::Buffer,
+    pub(crate) sim_volumes: std::collections::HashMap<u64, crate::pipeline::sim_render::GpuSimVolume>,
 }
 
 impl GbufferPipeline {
@@ -1739,6 +1745,113 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cache: None,
         });
 
+        // K-SIM21 GPU TextureDimension::D3 volume raymarch pipeline.
+        let sim_vol_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-sim-vol-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let sim_vol_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("nprv3-sim-vol-shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::pipeline::sim_render::SIM_VOLUME_WGSL.into()),
+        });
+        let sim_vol_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("nprv3-sim-vol-layout"),
+            bind_group_layouts: &[&sim_vol_bgl],
+            push_constant_ranges: &[],
+        });
+        let sim_vol_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nprv3-sim-vol-pipeline"),
+            layout: Some(&sim_vol_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &sim_vol_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sim_vol_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let sim_vol_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nprv3-sim-vol-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let sim_vol_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-sim-vol-uniform"),
+            size: std::mem::size_of::<crate::pipeline::sim_render::SimVolUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Self {
             gb_frame_bgl,
             gb_object_bgl,
@@ -1817,6 +1930,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             wavefront_bgl,
             wavefront_convert_pipeline,
             wavefront_convert_bgl,
+            sim_vol_bgl,
+            sim_vol_pipeline,
+            sim_vol_sampler,
+            sim_vol_uniform_buf,
+            sim_volumes: std::collections::HashMap::new(),
         }
     }
 }

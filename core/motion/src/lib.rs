@@ -108,9 +108,11 @@ pub use core::particles::{
     ParticleRenderInstance, GRAVITY_Y, MAX_PARTICLES_3D,
 };
 pub use core::physics::{ClothSim, ContactEvent};
+pub use core::sim::mesh_collider::MeshBvhCollider;
 pub use core::sim::particle_hair::{
-    build_hair_children, emit_hair_roots, generate_hair_system, hair_params_from_spring_bone,
-    push_point_out_of_colliders, step_hair_system, step_hair_system_xpbd, HairDistribution,
+    build_hair_children, collide_hair_system_mesh_bvh, emit_hair_roots, generate_hair_system,
+    hair_params_from_spring_bone, push_point_out_of_colliders, step_hair_system,
+    step_hair_system_xpbd, step_hair_system_xpbd_with_mesh_colliders, HairDistribution,
     HairEmitterSpec, HairSimParams, HairStrand, HairSystem, HairVolumeGrid,
 };
 pub use core::sim::pointcache::{
