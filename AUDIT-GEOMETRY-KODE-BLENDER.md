@@ -1143,4 +1143,12 @@ F20/F21/F40 (sisa), B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40 (Geometry Materials), B10.
+### Lanjutan batch 34 (HEAD `6715eef7`, lib 641 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 34 | `6715eef7` | F40 SELESAI: node Geometry Materials mengembalikan daftar material dari geometri sebagai List(Vec<GeoValue::Str>) berisi nama material; non-mesh return list kosong. F40 kini lengkap (Bone Info di luar fokus sejak awal) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21 (sisa), B10.
 
