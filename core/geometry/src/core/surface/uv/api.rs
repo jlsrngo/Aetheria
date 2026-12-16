@@ -644,6 +644,15 @@ fn unwrap_lscm_inner(
         }
     }
 
+    // Audit E10: reject NaN UVs from solver failures (Blender zeros them + returns false).
+    for f in &mesh.faces {
+        for uv in &f.uvs {
+            if !uv[0].is_finite() || !uv[1].is_finite() {
+                return Err("[CHECK] unwrap produced non-finite UV coordinates (degenerate/singular chart)".into());
+            }
+        }
+    }
+
     let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
         let mean_rho = density_sum / density_w_sum;
         let var_rho = (density_sq_sum / density_w_sum - mean_rho * mean_rho).max(0.0);
