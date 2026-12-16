@@ -1257,6 +1257,12 @@ pub enum GeoNodeKind {
         #[serde(default)]
         distance: f64,
     },
+    /// Merges points within a distance (Blender Merge Points; audit F40).
+    MergePoints {
+        input: String,
+        #[serde(default = "default_merge_points_distance")]
+        distance: f64,
+    },
     ScaleElements {
         mesh: String,
         #[serde(default = "default_one_f64")]
@@ -1593,6 +1599,9 @@ fn default_one_usize() -> usize {
 }
 fn default_line_count() -> usize {
     2
+}
+fn default_merge_points_distance() -> f64 {
+    0.01
 }
 fn default_fill_ngon() -> MeshCircleFillType {
     MeshCircleFillType::Ngon
@@ -2512,6 +2521,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::Delaunay2D { .. } => spatial::eval_delaunay_2d(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Triangulate { .. } => spatial::eval_triangulate(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MergeByDistance { .. } => spatial::eval_merge_by_distance(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::MergePoints { .. } => spatial::eval_merge_points(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ScaleElements { .. } => spatial::eval_scale_elements(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::FlipFaces { .. } => spatial::eval_flip_faces(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SeparateGeometry { .. } => spatial::eval_separate_geometry(self, node_id, kind, external, visiting, cache),

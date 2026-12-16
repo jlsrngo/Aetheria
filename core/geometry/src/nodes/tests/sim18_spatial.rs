@@ -762,6 +762,92 @@ fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
 }
 
 #[test]
+fn merge_points_merges_within_distance() {
+    // Audit F40 residual: Blender Merge Points node had no variant.
+    // True-distance clustering: merged position is the cluster
+    // average; faces remap and degenerate faces drop.
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "merge_all",
+                GeoNodeKind::MergePoints {
+                    input: "box".into(),
+                    distance: 5.0,
+                },
+            ),
+            (
+                "line",
+                GeoNodeKind::LineCurve {
+                    points: vec![[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                },
+            ),
+            (
+                "cmerge",
+                GeoNodeKind::MergePoints {
+                    input: "line".into(),
+                    distance: 0.1,
+                },
+            ),
+            (
+                "pts",
+                GeoNodeKind::DistributePointsOnFaces {
+                    mesh: "box".into(),
+                    count: 4,
+                    seed: 3,
+                    density_field: None,
+                },
+            ),
+            (
+                "pmerge",
+                GeoNodeKind::MergePoints {
+                    input: "pts".into(),
+                    distance: 100.0,
+                },
+            ),
+        ],
+        "merge_all",
+    );
+    let merged = mesh_of(eval(&g, "merge_all"));
+    assert_eq!(merged.verts.len(), 1, "all cube corners within 5.0 merge to one");
+    assert!(merged.faces.is_empty());
+    assert!(
+        (merged.verts[0] - Vec3::ZERO).len() < 1e-12,
+        "merged position is the cluster average: {:?}",
+        merged.verts[0]
+    );
+    match eval(&g, "cmerge") {
+        GeoValue::Curve(p) => {
+            assert_eq!(p.len(), 2);
+            assert!((p[0] - Vec3::new(0.025, 0.0, 0.0)).len() < 1e-12, "{:?}", p[0]);
+        }
+        other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "pmerge") {
+        GeoValue::Points(p) => assert_eq!(p.len(), 1, "all points merged at huge distance"),
+        other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
+    }
+    let bad = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "m",
+                GeoNodeKind::MergePoints {
+                    input: "box".into(),
+                    distance: -1.0,
+                },
+            ),
+        ],
+        "m",
+    );
+    assert!(
+        bad.eval_node("m", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .is_err(),
+        "negative distance must error"
+    );
+}
+
+#[test]
 fn kmot_sim18_curves_and_merge() {
     let g = graph(
         vec![

@@ -1466,6 +1466,204 @@ pub(super) fn eval_merge_by_distance(
     Ok(GeoValue::Mesh(m))
 }
 
+/// True-distance point clustering for Merge Points (audit F40):
+/// union-find over pairs within `d` (spatial-hash neighbor search);
+/// merged position is the cluster average. Returns representative
+/// positions (first-appearance order), old->new remap, and the first
+/// source index of each cluster.
+fn merge_point_clusters(pts: &[Vec3], d: f64) -> (Vec<Vec3>, Vec<usize>, Vec<usize>) {
+    let n = pts.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    fn union(parent: &mut [usize], a: usize, b: usize) {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+            parent[hi] = lo;
+        }
+    }
+    if d == 0.0 {
+        let mut by_key: std::collections::HashMap<(i64, i64, i64), usize> =
+            std::collections::HashMap::new();
+        for (i, p) in pts.iter().enumerate() {
+            let key = (p.x.to_bits() as i64, p.y.to_bits() as i64, p.z.to_bits() as i64);
+            if let Some(&first) = by_key.get(&key) {
+                union(&mut parent, first, i);
+            } else {
+                by_key.insert(key, i);
+            }
+        }
+    } else {
+        let cell_of = |p: Vec3| {
+            (
+                (p.x / d).floor() as i64,
+                (p.y / d).floor() as i64,
+                (p.z / d).floor() as i64,
+            )
+        };
+        let mut cells: std::collections::HashMap<(i64, i64, i64), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (i, p) in pts.iter().enumerate() {
+            cells.entry(cell_of(*p)).or_default().push(i);
+        }
+        let d2 = d * d;
+        for (i, p) in pts.iter().enumerate() {
+            let (cx, cy, cz) = cell_of(*p);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(bucket) = cells.get(&(cx + dx, cy + dy, cz + dz)) {
+                            for &j in bucket {
+                                if j > i && (pts[j] - *p).len_sq() <= d2 {
+                                    union(&mut parent, i, j);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut root_to_new: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut positions: Vec<Vec3> = Vec::new();
+    let mut counts: Vec<f64> = Vec::new();
+    let mut reps: Vec<usize> = Vec::new();
+    let mut remap = vec![0usize; n];
+    for i in 0..n {
+        let r = find(&mut parent, i);
+        let ni = *root_to_new.entry(r).or_insert_with(|| {
+            positions.push(Vec3::ZERO);
+            counts.push(0.0);
+            reps.push(i);
+            positions.len() - 1
+        });
+        remap[i] = ni;
+        positions[ni] += pts[i];
+        counts[ni] += 1.0;
+    }
+    for (p, c) in positions.iter_mut().zip(counts.iter()) {
+        *p = *p / *c;
+    }
+    (positions, remap, reps)
+}
+
+fn merge_points_into_mesh(m: &PolyMesh, d: f64) -> PolyMesh {
+    let (positions, remap, _reps) = merge_point_clusters(&m.verts, d);
+    let mut out = m.clone();
+    out.verts = positions;
+    out.faces.retain_mut(|f| {
+        for v in f.verts.iter_mut() {
+            *v = remap[*v];
+        }
+        let mut uniq: Vec<usize> = Vec::new();
+        for &v in &f.verts {
+            if uniq.last() != Some(&v) {
+                uniq.push(v);
+            }
+        }
+        if uniq.len() >= 2 && uniq.first() == uniq.last() {
+            uniq.pop();
+        }
+        f.verts = uniq.into_iter().collect();
+        f.verts.len() >= 3
+    });
+    // Vertex-aligned layers are stale after merging: drop them rather
+    // than leave misaligned data (per-face layers ride along).
+    out.vertex_normals.clear();
+    out.skin_vertices.clear();
+    if !out.edge_creases.is_empty() {
+        let mut creases = std::collections::BTreeMap::new();
+        for (&(a, b), &w) in out.edge_creases.iter() {
+            if a >= remap.len() || b >= remap.len() {
+                continue;
+            }
+            let (ra, rb) = (remap[a], remap[b]);
+            if ra == rb {
+                continue;
+            }
+            let k = crate::mesh::edge_key(ra, rb);
+            let e = creases.entry(k).or_insert(w);
+            if w > *e {
+                *e = w;
+            }
+        }
+        out.edge_creases = creases;
+    }
+    out
+}
+
+pub(super) fn eval_merge_points(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::MergePoints { input, distance } = kind else {
+        unreachable!()
+    };
+    let d = *distance;
+    if !d.is_finite() || d < 0.0 {
+        return Err(format!(
+            "[CHECK] MergePoints '{node_id}': distance must be finite and >= 0 (got {d})"
+        ));
+    }
+    match graph.eval_node(input, external, visiting, cache)? {
+        GeoValue::Mesh(m) => Ok(GeoValue::Mesh(merge_points_into_mesh(&m, d))),
+        GeoValue::Attributed { mesh, .. } => {
+            Ok(GeoValue::Mesh(merge_points_into_mesh(&mesh, d)))
+        }
+        GeoValue::Points(samples) => {
+            let pts: Vec<Vec3> = samples.iter().map(|s| s.pos).collect();
+            let (positions, _remap, reps) = merge_point_clusters(&pts, d);
+            let merged: Vec<PointSample> = positions
+                .iter()
+                .zip(reps.iter())
+                .map(|(&pos, &ri)| {
+                    let mut s = samples[ri].clone();
+                    s.pos = pos;
+                    s
+                })
+                .collect();
+            Ok(GeoValue::Points(merged))
+        }
+        GeoValue::Curve(pts) => {
+            let (positions, _remap, _reps) = merge_point_clusters(&pts, d);
+            Ok(GeoValue::Curve(positions))
+        }
+        GeoValue::AttributedCurve {
+            points,
+            handles_left,
+            handles_right,
+            spline_type,
+            attributes,
+        } => {
+            let (positions, _remap, reps) = merge_point_clusters(&points, d);
+            let pick = |handles: &[Vec3], rep: usize| {
+                handles.get(rep).copied().unwrap_or(points[rep])
+            };
+            Ok(GeoValue::AttributedCurve {
+                handles_left: reps.iter().map(|&r| pick(&handles_left, r)).collect(),
+                handles_right: reps.iter().map(|&r| pick(&handles_right, r)).collect(),
+                points: positions,
+                spline_type,
+                attributes,
+            })
+        }
+        other => Err(format!(
+            "[CHECK] MergePoints '{node_id}': unsupported input {:?}",
+            std::mem::discriminant(&other)
+        )),
+    }
+}
+
 pub(super) fn eval_scale_elements(
     graph: &GeometryNodeGraph,
     node_id: &str,
