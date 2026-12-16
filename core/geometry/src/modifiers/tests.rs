@@ -22,7 +22,7 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
             amount_type: "offset".into(),
             harden_normals: false,
             loop_slide: false,
-            material: -1,
+            material: -1, mark_sharp: false,
         },
     );
     stack.push(
@@ -891,7 +891,7 @@ fn bevel_stack_exposes_amount_type_and_harden() {
             amount_type: "percent".into(),
             harden_normals: true,
             loop_slide: false,
-            material: -1,
+            material: -1, mark_sharp: false,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -915,7 +915,7 @@ fn bevel_stack_exposes_amount_type_and_harden() {
             amount_type: "bogus".into(),
             harden_normals: false,
             loop_slide: false,
-            material: -1,
+            material: -1, mark_sharp: false,
         },
     );
     assert!(bad.evaluate(&base, 10).unwrap_err().contains("amount_type"));
@@ -963,7 +963,7 @@ fn bevel_stack_rejects_zero_segments() {
             amount_type: "offset".into(),
             harden_normals: false,
             loop_slide: false,
-            material: -1,
+            material: -1, mark_sharp: false,
         },
     );
     assert!(stack.evaluate(&base, 10).is_err());
@@ -993,7 +993,7 @@ fn bevel_stack_rejects_segments_above_kernel_max() {
                 amount_type: "offset".into(),
                 harden_normals: false,
                 loop_slide: false,
-                material: -1,
+                material: -1, mark_sharp: false,
             },
         );
         s

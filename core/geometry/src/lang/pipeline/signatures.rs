@@ -489,6 +489,7 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
             "miter_inner",
             "clamp_overlap",
             "vertex_only",
+            "mark_sharp",
         ],
         "shell" => &["t", "thickness", "wall", "open_top"],
         "extrude" => &["faces", "dist", "d", "individual"],

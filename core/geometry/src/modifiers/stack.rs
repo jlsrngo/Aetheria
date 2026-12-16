@@ -5,7 +5,7 @@ use crate::core::deform::{
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{
-    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, dissolve_limited,
+    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, mark_bevel_boundary_sharp, dissolve_limited,
     mirror_mesh, subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, unsubdivide_faces,
     BevelAmountType, BevelOptions, DissolveLimitedOptions,
 };
@@ -296,6 +296,7 @@ impl ModifierStack {
                     harden_normals,
                     loop_slide,
                     material,
+                    mark_sharp,
                 } => {
                     let amount_type = match amount_type.trim().to_ascii_lowercase().as_str() {
                         "offset" => BevelAmountType::Offset,
@@ -327,7 +328,11 @@ impl ModifierStack {
                     let segs = *segments;
                     if *vertex_only {
                         let all_verts: Vec<usize> = (0..cur.verts.len()).collect();
-                        bevel_vertices(&cur, &all_verts, *width, segs, *super_r, op_id)?
+                        let mut out = bevel_vertices(&cur, &all_verts, *width, segs, *super_r, op_id)?;
+                        if *mark_sharp {
+                            mark_bevel_boundary_sharp(&mut out, &cur);
+                        }
+                        out
                     } else {
                         let sel = match selector.trim().to_ascii_lowercase().as_str() {
                             "top_rim" => EdgeSelector::TopRim,
@@ -351,6 +356,7 @@ impl ModifierStack {
                                 harden_normals: *harden_normals,
                                 loop_slide: *loop_slide,
                                 material: *material,
+                                mark_sharp: *mark_sharp,
                             },
                             op_id,
                         )?

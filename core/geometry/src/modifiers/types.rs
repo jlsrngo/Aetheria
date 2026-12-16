@@ -173,6 +173,9 @@ pub enum ModifierKind {
         /// materials; >= 0 assigns that slot to bevel strips.
         #[serde(default = "default_bevel_material")]
         material: i32,
+        /// Mark bevel strip boundary edges sharp (Blender `mark_sharp`).
+        #[serde(default)]
+        mark_sharp: bool,
     },
     Solidify {
         thickness: f64,
@@ -669,6 +672,7 @@ impl PartialEq for ModifierKind {
                     harden_normals: hn1,
                     loop_slide: ls1,
                     material: ma1,
+                    mark_sharp: ms1,
                     ..
                 },
                 Bevel {
@@ -679,6 +683,7 @@ impl PartialEq for ModifierKind {
                     harden_normals: hn2,
                     loop_slide: ls2,
                     material: ma2,
+                    mark_sharp: ms2,
                     ..
                 },
             ) => {
@@ -689,6 +694,7 @@ impl PartialEq for ModifierKind {
                     && hn1 == hn2
                     && ls1 == ls2
                     && ma1 == ma2
+                    && ms1 == ms2
             }
             (
                 Solidify {

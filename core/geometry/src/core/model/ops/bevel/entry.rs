@@ -62,6 +62,11 @@ pub struct BevelOptions {
     /// path rebuilds materials by transfer and does not apply it.
     #[serde(default = "default_bevel_material")]
     pub material: i32,
+    /// Mark bevel strip boundary edges sharp (Blender `mark_sharp`;
+    /// audit A10 residual): edges between strip faces and original
+    /// faces land in `PolyMesh.sharp_edges` (E16) on edge-bevel paths.
+    #[serde(default)]
+    pub mark_sharp: bool,
 }
 
 fn default_bevel_material() -> i32 {
@@ -81,6 +86,7 @@ impl Default for BevelOptions {
             harden_normals: false,
             loop_slide: false,
             material: -1,
+            mark_sharp: false,
         }
     }
 }
@@ -284,6 +290,50 @@ pub fn bevel_edges_with_warning(
 /// on the vertical-prism path (whose output rebuilds the whole prism):
 /// a face is a fillet face when its normal matches no original face
 /// normal (flat walls/caps keep original normals).
+/// Mark bevel strip boundary edges sharp in `out.sharp_edges` (audit A10
+/// residual; Blender `mark_sharp`): edges shared by exactly one strip
+/// face and one original face. Strip faces carry bevel tags on the
+/// general/z-rim/vertex paths; the vertical-prism rebuild tags every
+/// face, so there strip faces are separated by normal mismatch
+/// against all source faces (same heuristic as
+/// `harden_prism_fillet_faces` below).
+pub fn mark_bevel_boundary_sharp(out: &mut PolyMesh, src: &PolyMesh) {
+    let all_bevel_tagged =
+        !out.faces.is_empty() && out.faces.iter().all(|f| f.has_tag("bevel"));
+    let src_normals: Vec<Vec3> = (0..src.faces.len())
+        .map(|fi| src.face_normal(fi))
+        .filter(|n| n.len_sq() > 1e-18)
+        .collect();
+    let is_strip = |fi: usize| -> bool {
+        let f = &out.faces[fi];
+        let tagged = f.has_tag("bevel") || f.has_tag("bevel_corner") || f.has_tag("bevel_vertex");
+        if !tagged {
+            return false;
+        }
+        if !all_bevel_tagged {
+            return true;
+        }
+        let n = out.face_normal(fi);
+        n.len_sq() <= 1e-18 || src_normals.iter().all(|sn| n.dot(*sn) < 0.999)
+    };
+    let strip: Vec<bool> = (0..out.faces.len()).map(is_strip).collect();
+    let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (fi, f) in out.faces.iter().enumerate() {
+        for i in 0..f.verts.len() {
+            edge_faces
+                .entry(edge_key(f.verts[i], f.verts[(i + 1) % f.verts.len()]))
+                .or_default()
+                .push(fi);
+        }
+    }
+    for (e, fs) in edge_faces {
+        if fs.len() == 2 && strip[fs[0]] != strip[fs[1]] {
+            out.sharp_edges.insert(e);
+        }
+    }
+}
+
 fn harden_prism_fillet_faces(src: &PolyMesh, dst: &mut PolyMesh) {
     let src_normals: Vec<Vec3> = (0..src.faces.len())
         .map(|fi| src.face_normal(fi))
@@ -521,6 +571,10 @@ pub(crate) fn bevel_edges_unchecked_opts(
                             "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                         ));
                     }
+                    let mut out = out;
+                    if opts.mark_sharp {
+                        mark_bevel_boundary_sharp(&mut out, mesh);
+                    }
                     return Ok((out, join_warnings(warnings)));
                 }
             }
@@ -552,6 +606,9 @@ pub(crate) fn bevel_edges_unchecked_opts(
             }
             if edge_weights.is_some() {
                 warnings.push("bevel: per-edge weights ignored on prism-exact path (vertical selector)".into());
+            }
+            if opts.mark_sharp {
+                mark_bevel_boundary_sharp(&mut filleted, mesh);
             }
             return Ok((filleted, join_warnings(warnings)));
         }
@@ -609,6 +666,9 @@ pub(crate) fn bevel_edges_unchecked_opts(
             if edge_weights.is_some() {
                 warnings.push("bevel: per-edge weights ignored on prism-exact path (rim selector)".into());
             }
+            if opts.mark_sharp {
+                mark_bevel_boundary_sharp(&mut beveled, mesh);
+            }
             return Ok((beveled, join_warnings(warnings)));
         }
     }
@@ -634,6 +694,10 @@ pub(crate) fn bevel_edges_unchecked_opts(
         warnings.push(format!(
             "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
         ));
+    }
+    let mut out = out;
+    if opts.mark_sharp {
+        mark_bevel_boundary_sharp(&mut out, mesh);
     }
     Ok((out, join_warnings(warnings)))
 }
@@ -661,6 +725,65 @@ mod tests {
         assert!(bevel_edges_with_profile(&mesh, &EdgeSelector::All, f64::NAN, 2, 2.0, 1).is_err());
         assert!(crate::core::model::ops::bevel_vertices(&mesh, &[0], f64::NAN, 2, 2.0, 1).is_err());
         assert!(crate::core::model::ops::bevel_vertices(&mesh, &[999], -1.0, 2, 2.0, 1).is_err());
+    }
+
+    #[test]
+    fn bevel_mark_sharp_marks_strip_boundary_edges() {
+        // Audit A10 residual: BevelOptions had no mark_sharp; strip
+        // boundary edges are now flagged in PolyMesh.sharp_edges
+        // (E16) when requested, and only those edges.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let plain = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 2,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        assert!(plain.sharp_edges.is_empty(), "mark_sharp off by default");
+        let out = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 2,
+                mark_sharp: true,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        assert!(!out.sharp_edges.is_empty(), "strip boundaries marked sharp");
+        // Every sharp edge separates a bevel strip face from an original face.
+        let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (fi, f) in out.faces.iter().enumerate() {
+            for i in 0..f.verts.len() {
+                let a = f.verts[i];
+                let b = f.verts[(i + 1) % f.verts.len()];
+                edge_faces
+                    .entry(crate::mesh::edge_key(a, b))
+                    .or_default()
+                    .push(fi);
+            }
+        }
+        for e in &out.sharp_edges {
+            let fs = &edge_faces[e];
+            assert_eq!(fs.len(), 2, "sharp edge {e:?} has two incident faces");
+            let tagged: Vec<bool> = fs
+                .iter()
+                .map(|&fi| {
+                    out.faces[fi].has_tag("bevel") || out.faces[fi].has_tag("bevel_corner")
+                })
+                .collect();
+            assert_ne!(tagged[0], tagged[1], "sharp edge {e:?} separates strip from original");
+        }
     }
 
     #[test]

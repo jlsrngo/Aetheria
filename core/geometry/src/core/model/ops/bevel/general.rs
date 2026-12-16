@@ -1350,6 +1350,7 @@ mod tests {
                     harden_normals: false,
                     loop_slide: false,
                     material: -1,
+                    mark_sharp: false,
                 },
                 7,
             )

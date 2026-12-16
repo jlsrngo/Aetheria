@@ -385,6 +385,11 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .map(|n| n.round() as i32)
                     .unwrap_or(-1);
+                let mark_sharp = kw
+                    .get("mark_sharp")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
                 let opts = crate::core::ops::BevelOptions {
                     width: w,
                     segments: segs,
@@ -396,6 +401,7 @@ impl<'a> Parser<'a> {
                     harden_normals,
                     loop_slide,
                     material,
+                    mark_sharp,
                 };
                 let (out, warn) = crate::core::ops::bevel_edges_ex(&mesh, &sel, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
