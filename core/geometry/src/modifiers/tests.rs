@@ -272,6 +272,7 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
             center: [0.0, 0.0, 1.0],
             falloff_radius: 3.0,
             translation: [0.5, 0.0, 0.0],
+            falloff: HookFalloff::Cosine,
         },
     );
     let hooked = hook_stack.evaluate(&base, 10).unwrap();
@@ -998,6 +999,50 @@ fn bevel_stack_rejects_segments_above_kernel_max() {
     assert!(mk(9, true).evaluate(&base, 10).is_err(), "vertex_only path too");
     assert!(mk(8, false).evaluate(&base, 10).is_ok());
     assert!(mk(1, true).evaluate(&base, 10).is_ok());
+}
+
+#[test]
+fn hook_falloff_types_match_documented_curves() {
+    // Audit C26 (partial): Hook falloff was cosine-only. Blender
+    // default is Smooth ((3f^2-2f^3) with f = 1-d/r); Linear and
+    // Constant are included, Cosine preserves the legacy curve.
+    // Sphere/Root/Sharp/Custom curves and object/bone matrix +
+    // vertex-group hooks remain deferred (see audit C26).
+    let mut src = crate::core::PolyMesh::new();
+    src.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    src.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    src.add_vert(Vec3::new(4.0, 0.0, 0.0));
+    let run = |falloff: HookFalloff| {
+        let mut s = ModifierStack::new();
+        s.push(
+            "hook",
+            ModifierKind::Hook {
+                center: [0.0, 0.0, 0.0],
+                falloff_radius: 4.0,
+                translation: [1.0, 0.0, 0.0],
+                falloff,
+            },
+        );
+        s.evaluate(&src, 1).unwrap()
+    };
+    // d=1, r=4 gives f=0.75: Smooth 0.84375, Linear 0.75, Constant 1.
+    assert!((run(HookFalloff::Smooth).verts[0].x - 1.84375).abs() < 1e-12);
+    assert!((run(HookFalloff::Linear).verts[0].x - 1.75).abs() < 1e-12);
+    assert!((run(HookFalloff::Constant).verts[0].x - 2.0).abs() < 1e-12);
+    let cos_x = run(HookFalloff::Cosine).verts[0].x;
+    let expect_cos = 1.0 + 0.5 * (1.0 + (std::f64::consts::PI * 0.25).cos());
+    assert!((cos_x - expect_cos).abs() < 1e-12, "legacy cosine: {cos_x}");
+    for f in [
+        HookFalloff::Smooth,
+        HookFalloff::Linear,
+        HookFalloff::Constant,
+        HookFalloff::Cosine,
+    ] {
+        let o = run(f);
+        assert!((o.verts[1].x - 1.0).abs() < 1e-12, "center vert full weight");
+        assert_eq!(o.verts[2].x, 4.0, "vert at falloff radius untouched");
+    }
+    assert_eq!(HookFalloff::default(), HookFalloff::Smooth);
 }
 
 #[test]

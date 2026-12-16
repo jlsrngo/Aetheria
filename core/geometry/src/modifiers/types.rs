@@ -80,6 +80,20 @@ pub enum DecimateMode {
     Dissolve,
 }
 
+/// Hook falloff curve (Blender Hook falloff types; audit C26 partial).
+/// `Smooth` is Blender's default. `Cosine` preserves this engine's
+/// legacy curve for existing scenes. Sphere/Root/Sharp/Custom
+/// curves are not yet represented.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookFalloff {
+    #[default]
+    Smooth,
+    Linear,
+    Constant,
+    Cosine,
+}
+
 /// Single non-destructive modifier descriptor evaluated procedurally against a base [`PolyMesh`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -311,6 +325,8 @@ pub enum ModifierKind {
         center: [f64; 3],
         falloff_radius: f64,
         translation: [f64; 3],
+        #[serde(default)]
+        falloff: HookFalloff,
     },
     /// Procedural texture displacement (Blender Displace, trig texture v1).
     Displace {
@@ -804,13 +820,15 @@ impl PartialEq for ModifierKind {
                     center: a,
                     falloff_radius: b,
                     translation: c,
+                    falloff: g,
                 },
                 Hook {
                     center: d,
                     falloff_radius: e,
                     translation: f,
+                    falloff: h,
                 },
-            ) => a == d && b == e && c == f,
+            ) => a == d && b == e && c == f && g == h,
             (
                 Displace {
                     strength: a,

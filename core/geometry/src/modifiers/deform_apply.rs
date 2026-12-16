@@ -6,6 +6,8 @@ use smallvec::smallvec;
 
 use std::collections::BTreeSet;
 
+use super::types::HookFalloff;
+
 use super::helpers::{
     axis_unit, cotangent_weight, laplacian_positions, local_vertex_normals, rotate_about_axis,
     solve_dense_system,
@@ -813,6 +815,7 @@ pub(crate) fn apply_hook(
     center: [f64; 3],
     falloff_radius: f64,
     translation: [f64; 3],
+    falloff: HookFalloff,
 ) -> Result<PolyMesh, String> {
     if !(falloff_radius > 0.0 && falloff_radius.is_finite())
         || translation.iter().any(|v| !v.is_finite())
@@ -830,7 +833,18 @@ pub(crate) fn apply_hook(
         if d >= falloff_radius {
             continue;
         }
-        let w = 0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius).cos());
+        // Audit C26 (partial): falloff curves with f = 1 - d/radius.
+        // Smooth is Blender's default (3f^2 - 2f^3); Cosine preserves
+        // the legacy engine curve. Sphere/Root/Sharp/Custom deferred.
+        let f = (1.0 - d / falloff_radius).clamp(0.0, 1.0);
+        let w = match falloff {
+            HookFalloff::Smooth => f * f * (3.0 - 2.0 * f),
+            HookFalloff::Linear => f,
+            HookFalloff::Constant => 1.0,
+            HookFalloff::Cosine => {
+                0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius).cos())
+            }
+        };
         *v = *v + t * w;
     }
     Ok(out)

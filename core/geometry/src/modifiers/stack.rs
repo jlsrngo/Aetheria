@@ -498,7 +498,8 @@ impl ModifierStack {
                     center,
                     falloff_radius,
                     translation,
-                } => apply_hook(&cur, *center, *falloff_radius, *translation)?,
+                    falloff,
+                } => apply_hook(&cur, *center, *falloff_radius, *translation, *falloff)?,
                 ModifierKind::Displace {
                     strength,
                     mid_level,
