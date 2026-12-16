@@ -6,9 +6,10 @@
 //! foam, and the Wave modifier's traveling Gaussian ring.
 //!
 //! Deviations (documented): FFTW half-spectrum storage upstream is replaced
-//! with full complex 2D IFFT via `rustfft` (supports arbitrary resolutions and
-//! runtime SIMD AVX/SSE/NEON); the Gaussian RNG stream is splitmix-based
-//! instead of Blender's RNG (same Marsaglia polar transform).
+//! with unnormalized complex 2D IFFT via `rustfft` (matching FFTW `c2r` sum
+//! scaling and runtime SIMD AVX/SSE/NEON, supporting arbitrary resolutions);
+//! the Gaussian RNG stream is splitmix-based instead of Blender's RNG (same
+//! Marsaglia polar transform).
 
 use glam::Vec3;
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
@@ -71,8 +72,8 @@ impl Default for OceanConfig {
     }
 }
 
-fn alpha_beta_spectrum(alpha: f32, beta: f32, gamma: f32, omega: f32, peakomega: f32) -> f32 {
-    (alpha * gamma.sqrt() / omega.powi(5)) * (-beta * (peakomega / omega).powi(4)).exp()
+fn alpha_beta_spectrum(alpha: f32, beta: f32, g: f32, omega: f32, peakomega: f32) -> f32 {
+    (alpha * g * g / omega.powi(5)) * (-beta * (peakomega / omega).powi(4)).exp()
 }
 
 fn peak_sharpen(omega: f32, peakomega: f32, gamma: f32) -> f32 {
@@ -83,7 +84,7 @@ fn peak_sharpen(omega: f32, peakomega: f32, gamma: f32) -> f32 {
 
 fn wind_and_damp(cfg: &OceanConfig, wx: f32, wz: f32, kx: f32, kz: f32, val: f32) -> f32 {
     let k2 = kx * kx + kz * kz;
-    let k_mag_inv = 1.0 / k2;
+    let k_mag_inv = 1.0 / k2.sqrt();
     let k_dot_w = kx * k_mag_inv * wx + kz * k_mag_inv * wz;
     let mut newval = val * k_dot_w.abs().powf(cfg.wind_alignment);
     if k_dot_w < 0.0 && cfg.wind_alignment > 0.0 {
@@ -120,11 +121,15 @@ pub fn ocean_spectrum(cfg: &OceanConfig, kx: f32, kz: f32) -> f32 {
     let (wx, wz) = (cfg.wind[0] / wind_speed, cfg.wind[1] / wind_speed);
     match cfg.spectrum {
         OceanSpectrumKind::Phillips => {
+            let big_l = (wind_speed * wind_speed / OCEAN_GRAVITY).max(1e-3);
             let l = cfg.shortest_wave.max(1e-6);
             let tmp0 = (wx * kx + wz * kz) / k2.sqrt();
-            let tmp = if tmp0 < 0.0 { tmp0 * cfg.damp_reflections } else { tmp0 };
-            cfg.amplitude
-                * (-1.0 / (k2 * l * l)).exp()
+            let tmp = if tmp0 < 0.0 && cfg.wind_alignment > 0.0 {
+                tmp0 * cfg.damp_reflections
+            } else {
+                tmp0
+            };
+            (-1.0 / (k2 * big_l * big_l)).exp()
                 * (-k2 * l * l).exp()
                 * tmp.abs().powf(cfg.wind_alignment)
                 / (k2 * k2)
@@ -181,12 +186,12 @@ impl SplitMix {
 }
 
 /// 2D complex FFT (rows length `m`, cols length `n`) powered by `rustfft`
-/// (with `1 / (m * n)` normalization on inverse transform).
+/// (normalizes by `1 / (m * n)` only when `normalize = true`; Tessendorf/FFTW ocean synthesis uses `false`).
 fn fft2_with_plan(
     grid: &mut [Complex<f32>],
     m: usize,
     n: usize,
-    invert: bool,
+    normalize: bool,
     plan_m: &dyn Fft<f32>,
     plan_n: &dyn Fft<f32>,
     scratch: &mut Vec<Complex<f32>>,
@@ -207,7 +212,7 @@ fn fft2_with_plan(
         }
     }
     plan_n.process_with_scratch(&mut cols, &mut scratch[..plan_n.get_inplace_scratch_len()]);
-    if invert {
+    if normalize {
         let inv_scale = 1.0 / ((m * n) as f32);
         for i in 0..m {
             for j in 0..n {
@@ -351,6 +356,7 @@ impl OceanSim {
         }
         let kx: Vec<f32> = (0..res).map(|i| wrap_freq(i, res, config.size)).collect();
         let kz: Vec<f32> = (0..res).map(|j| wrap_freq(j, res, config.size)).collect();
+        let dk = std::f32::consts::TAU / config.size;
         let mut rng = SplitMix(config.seed ^ 0x4F4345414E_u64);
         let mut h0 = vec![Complex::ZERO; res * res];
         for i in 0..res {
@@ -358,8 +364,30 @@ impl OceanSim {
                 let r1 = rng.gauss();
                 let r2 = rng.gauss();
                 let spec = ocean_spectrum(&config, kx[i], kz[j]);
-                let amp = (spec.max(0.0) / 2.0).sqrt();
+                let amp = (spec.max(0.0) * dk * dk * 0.5).sqrt();
                 h0[i * res + j] = Complex::new(r1 * amp, r2 * amp);
+            }
+        }
+        // Normalize raw spectral realization by t=0 peak height (Blender `BKE_ocean_init`
+        // `normalize_factor`), so `config.amplitude` acts linearly like `mod.wave_scale`
+        // consistently across spectra and grid resolutions.
+        let mut h_init = vec![Complex::ZERO; res * res];
+        for i in 0..res {
+            for j in 0..res {
+                let im = (res - i) % res;
+                let jm = (res - j) % res;
+                h_init[i * res + j] = h0[i * res + j] + h0[im * res + jm].conj();
+            }
+        }
+        let mut planner = FftPlanner::<f32>::new();
+        let plan_inv = planner.plan_fft_inverse(res);
+        let mut scratch = vec![Complex::ZERO; plan_inv.get_inplace_scratch_len()];
+        fft2_with_plan(&mut h_init, res, res, false, &*plan_inv, &*plan_inv, &mut scratch);
+        let max_h = h_init.iter().map(|c| c.re.abs()).fold(0.0f32, f32::max);
+        if max_h > 1e-9 {
+            let norm_scale = config.amplitude / max_h;
+            for c in &mut h0 {
+                *c *= norm_scale;
             }
         }
         Ok(Self { config, res, kx, kz, h0 })
@@ -402,7 +430,7 @@ impl OceanSim {
                     htilda[idx] * mul(kx, kz, k)
                 })
                 .collect();
-            fft2_with_plan(&mut grid, res, res, true, &*plan_inv, &*plan_inv, &mut scratch);
+            fft2_with_plan(&mut grid, res, res, false, &*plan_inv, &*plan_inv, &mut scratch);
             grid.iter().map(|c| c.re).collect()
         };
         let height = run(&|_, _, _| Complex::new(1.0, 0.0));
