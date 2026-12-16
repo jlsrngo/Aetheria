@@ -1011,6 +1011,34 @@ fn face_group_boundaries_emits_edges_between_different_sets() {
 }
 
 #[test]
+fn set_geometry_name_assigns_name_attribute() {
+    // Audit F40 residual: Blender Set Geometry Name node.
+    // Sets the "name" attribute on geometry (mesh/curve/points).
+    let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let external: BTreeMap<String, PolyMesh> = [("ext".to_string(), mesh)].into_iter().collect();
+    let g = graph(
+        vec![
+            ("src", GeoNodeKind::ExternalMesh { input_key: "ext".into() }),
+            (
+                "named",
+                GeoNodeKind::SetGeometryName {
+                    geometry: "src".into(),
+                    name: "MyBox".into(),
+                },
+            ),
+        ],
+        "named",
+    );
+    match g.eval_node("named", &external, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
+        GeoValue::Mesh(m) => {
+            // name stored in mesh metadata (PolyMesh.name field)
+            assert_eq!(m.name.as_deref(), Some("MyBox"));
+        }
+        other => panic!("expected Mesh, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
 fn kmot_sim18_curves_and_merge() {
     let g = graph(
         vec![

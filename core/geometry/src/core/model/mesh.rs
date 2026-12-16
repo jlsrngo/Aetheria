@@ -282,6 +282,9 @@ pub struct PolyMesh {
     /// Per-part export pivot; `None` falls back to the scene's export default.
     #[serde(default)]
     pub pivot: Option<Pivot>,
+    /// Geometry name attribute (audit F40, GeoNodes Set Geometry Name).
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub surfaces: Vec<AnalyticSurface>,
     /// K-MAT4 named multi-UV layers: layer name -> per-face per-corner UVs.
@@ -345,6 +348,7 @@ impl PolyMesh {
             smooth_angle_deg: Some(DEFAULT_SMOOTH_ANGLE_DEG),
             weighted_normals: true,
             pivot: None,
+            name: None,
             surfaces: Vec::new(),
             uv_layers: std::collections::BTreeMap::new(),
             active_uv_layer: None,

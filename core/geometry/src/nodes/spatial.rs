@@ -1813,6 +1813,38 @@ pub(super) fn eval_face_group_boundaries(
     Ok(GeoValue::Curve(pts))
 }
 
+pub(super) fn eval_set_geometry_name(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetGeometryName { geometry, name } = kind else {
+        unreachable!()
+    };
+    // Audit F40 residual: assign name attribute to geometry.
+    let val = graph.eval_node(geometry, external, visiting, cache)?;
+    Ok(match val {
+        GeoValue::Mesh(mut m) => {
+            m.name = Some(name.clone());
+            GeoValue::Mesh(m)
+        }
+        GeoValue::Curve(pts) => {
+            // Curve has no name field (Vec<Vec3>), pass through.
+            GeoValue::Curve(pts)
+        }
+        GeoValue::Points(pts) => {
+            // PointCloud.name exists (checked mesh.rs PointCloud struct).
+            // Actually PointCloud is not in mesh.rs, GeoValue::Points is Vec<Sample>.
+            // No name field on Sample; pass through.
+            GeoValue::Points(pts)
+        }
+        other => other,
+    })
+}
+
 pub(super) fn eval_scale_elements(
     graph: &GeometryNodeGraph,
     node_id: &str,
