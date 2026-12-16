@@ -197,21 +197,156 @@ fn split_edges_core(
     }
     out
 }
+
+#[derive(Clone)]
+enum EdgeringCorner {
+    Orig(usize),
+    Lerp { from: usize, to: usize, t: f64 },
+}
+
+fn edgering_lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+fn edgering_lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+    ]
+}
+
+/// Build a face whose corners splice inserted edge midpoints into the
+/// template loop, interpolating every per-corner array (UV, color,
+/// corner normals, named uv_layers) along its source edge — audit A14
+/// residual: `op_make_face` keyed UVs by original vertex index, so
+/// midpoints fell back to (0,0) and colors/layers were dropped.
+/// Returns None when the cleaned loop is degenerate (same rejection
+/// as `op_clean_loop`); layer rows are returned only on success so
+/// `uv_layers` stays aligned with the output face count.
+fn edgering_spliced_face(
+    template: &Face,
+    fi: usize,
+    corners: &[(usize, EdgeringCorner)],
+    op_id: u32,
+    uv_layers: &BTreeMap<String, Vec<Vec<[f32; 2]>>>,
+) -> Option<(Face, BTreeMap<String, Vec<[f32; 2]>>)> {
+    let arity = template.verts.len();
+    let mut kept: Vec<&(usize, EdgeringCorner)> = Vec::with_capacity(corners.len());
+    for c in corners {
+        if kept.last().map(|last| last.0) == Some(c.0) {
+            continue;
+        }
+        kept.push(c);
+    }
+    if kept.len() >= 2 && kept.first().unwrap().0 == kept.last().unwrap().0 {
+        kept.pop();
+    }
+    if kept.len() < 3 {
+        return None;
+    }
+    {
+        let mut sorted: Vec<usize> = kept.iter().map(|c| c.0).collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != kept.len() {
+            return None;
+        }
+    }
+    let mut f = template.clone();
+    f.verts = kept.iter().map(|c| c.0).collect();
+    f.op_id = op_id;
+    if template.uvs.len() == arity && !template.uvs.is_empty() {
+        f.uvs = kept
+            .iter()
+            .map(|c| match c.1 {
+                EdgeringCorner::Orig(p) => template.uvs[p],
+                EdgeringCorner::Lerp { from, to, t } => {
+                    edgering_lerp2(template.uvs[from], template.uvs[to], t as f32)
+                }
+            })
+            .collect();
+    } else {
+        f.uvs.clear();
+    }
+    if template.colors.len() == arity && !template.colors.is_empty() {
+        f.colors = kept
+            .iter()
+            .map(|c| match c.1 {
+                EdgeringCorner::Orig(p) => template.colors[p],
+                EdgeringCorner::Lerp { from, to, t } => {
+                    edgering_lerp4(template.colors[from], template.colors[to], t as f32)
+                }
+            })
+            .collect();
+    } else {
+        f.colors.clear();
+    }
+    if template.corner_normals.len() == arity && !template.corner_normals.is_empty() {
+        f.corner_normals = kept
+            .iter()
+            .map(|c| match c.1 {
+                EdgeringCorner::Orig(p) => template.corner_normals[p],
+                EdgeringCorner::Lerp { from, to, t } => {
+                    let n = template.corner_normals[from] * (1.0 - t)
+                        + template.corner_normals[to] * (t);
+                    if n.len_sq() > 1e-24 {
+                        n.normalized()
+                    } else {
+                        template.corner_normals[from]
+                    }
+                }
+            })
+            .collect();
+    } else {
+        f.corner_normals.clear();
+    }
+    let mut layers: BTreeMap<String, Vec<[f32; 2]>> = BTreeMap::new();
+    for (name, layer) in uv_layers {
+        let row = match layer.get(fi) {
+            Some(row) if row.len() == arity => kept
+                .iter()
+                .map(|c| match c.1 {
+                    EdgeringCorner::Orig(p) => row[p],
+                    EdgeringCorner::Lerp { from, to, t } => {
+                        edgering_lerp2(row[from], row[to], t as f32)
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        layers.insert(name.clone(), row);
+    }
+    Some((f, layers))
+}
+
 /// Subdivides selected edges into `cuts` segments (Blender BMesh
 /// `subdivide_edgering`): intermediate points are inserted into incident
-/// faces in edge order.
+/// faces in edge order, splicing per-corner UV/color/normal data and
+/// named uv_layers along the subdivided edges (audit A14 residual).
+/// `cuts` is validated explicitly (1..=64) instead of silently clamped.
 pub fn subdivide_edgering(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
     cuts: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let cuts = cuts.clamp(1, 64);
+    if cuts == 0 {
+        return Err("[CHECK] subdivide_edgering cuts must be at least 1".into());
+    }
+    if cuts > 64 {
+        return Err(format!(
+            "[CHECK] subdivide_edgering cuts {cuts} exceeds maximum 64"
+        ));
+    }
     let selected: BTreeSet<(usize, usize)> = sel.select(mesh).into_iter().collect();
     if cuts <= 1 || selected.is_empty() {
         return Ok(mesh.clone());
     }
     let mut out = mesh.clone();
+    let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
+    let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
     // chain[edge] = intermediate vert indices between edge.0 -> edge.1 in order.
     let mut chain: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     for &(a, b) in &selected {
@@ -224,12 +359,35 @@ pub fn subdivide_edgering(
             let p = mesh.verts[a] + (mesh.verts[b] - mesh.verts[a]) * t;
             mids.push(out.verts.len());
             out.verts.push(p);
+            if vn_aligned {
+                let n = mesh.vertex_normals[a] * (1.0 - t) + mesh.vertex_normals[b] * t;
+                out.vertex_normals.push(if n.len_sq() > 1e-24 {
+                    n.normalized()
+                } else {
+                    mesh.vertex_normals[a]
+                });
+            }
+            if skin_aligned {
+                out.skin_vertices.push(crate::core::mesh::SkinVertex {
+                    radius: [
+                        (1.0 - t) as f32 * mesh.skin_vertices[a].radius[0]
+                            + (t as f32) * mesh.skin_vertices[b].radius[0],
+                        (1.0 - t) as f32 * mesh.skin_vertices[a].radius[1]
+                            + (t as f32) * mesh.skin_vertices[b].radius[1],
+                    ],
+                    root: false,
+                });
+            }
         }
         chain.insert((a, b), mids);
     }
     let mut new_faces: Vec<Face> = Vec::new();
-    for face in &mesh.faces {
-        let uv_map = op_uv_map(face);
+    let mut new_layers: BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
+        .uv_layers
+        .keys()
+        .map(|k| (k.clone(), Vec::new()))
+        .collect();
+    for (fi, face) in mesh.faces.iter().enumerate() {
         let m = face.verts.len();
         if m == 4 {
             // Check opposite pairs: edges (0, 2) or (1, 3) split while the other pair is untouched.
@@ -237,20 +395,30 @@ pub fn subdivide_edgering(
                 .map(|i| edge_key(face.verts[i], face.verts[(i + 1) % 4]))
                 .collect();
             let has: Vec<Option<&Vec<usize>>> = ekeys.iter().map(|k| chain.get(k)).collect();
-            let oriented_chain = |i: usize| -> Vec<usize> {
-                let a = face.verts[i];
-                let b = face.verts[(i + 1) % 4];
-                let key = ekeys[i];
-                let mut pts = Vec::with_capacity(cuts + 1);
-                pts.push(a);
+            let oriented = |e: usize| -> Vec<(usize, EdgeringCorner)> {
+                let a = face.verts[e];
+                let b = face.verts[(e + 1) % 4];
+                let key = ekeys[e];
+                let mut pts: Vec<(usize, EdgeringCorner)> =
+                    vec![(a, EdgeringCorner::Orig(e))];
                 if let Some(mids) = chain.get(&key) {
-                    if a == key.0 {
-                        pts.extend(mids.iter().copied());
+                    let ordered: Vec<usize> = if a == key.0 {
+                        mids.clone()
                     } else {
-                        pts.extend(mids.iter().rev().copied());
+                        mids.iter().rev().copied().collect()
+                    };
+                    for (k, &mv) in ordered.iter().enumerate() {
+                        pts.push((
+                            mv,
+                            EdgeringCorner::Lerp {
+                                from: e,
+                                to: (e + 1) % 4,
+                                t: (k + 1) as f64 / cuts as f64,
+                            },
+                        ));
                     }
                 }
-                pts.push(b);
+                pts.push((b, EdgeringCorner::Orig((e + 1) % 4)));
                 pts
             };
             let pair_opt = if has[0].is_some() && has[2].is_some() && has[1].is_none() && has[3].is_none() {
@@ -261,45 +429,106 @@ pub fn subdivide_edgering(
                 None
             };
             if let Some((e_a, e_b)) = pair_opt {
-                let a_pts = oriented_chain(e_a);
-                let mut b_pts = oriented_chain(e_b);
+                let a_pts = oriented(e_a);
+                let mut b_pts = oriented(e_b);
                 b_pts.reverse();
                 if a_pts.len() == cuts + 1 && b_pts.len() == cuts + 1 {
                     for j in 0..cuts {
-                        let quad = vec![a_pts[j], a_pts[j + 1], b_pts[j + 1], b_pts[j]];
-                        if let Some(clean) = op_clean_loop(quad) {
-                            new_faces.push(op_make_face(face, clean, op_id, &uv_map));
+                        let quad = vec![
+                            a_pts[j].clone(),
+                            a_pts[j + 1].clone(),
+                            b_pts[j + 1].clone(),
+                            b_pts[j].clone(),
+                        ];
+                        if let Some((nf, layers)) =
+                            edgering_spliced_face(face, fi, &quad, op_id, &mesh.uv_layers)
+                        {
+                            new_faces.push(nf);
+                            for (name, row) in layers {
+                                new_layers
+                                    .get_mut(&name)
+                                    .expect("uv layer seeded above")
+                                    .push(row);
+                            }
                         }
                     }
                     continue;
                 }
             }
         }
-        let mut loop_verts: Vec<usize> = Vec::new();
+        let mut corners: Vec<(usize, EdgeringCorner)> = Vec::new();
         let mut changed = false;
         for i in 0..m {
             let a = face.verts[i];
             let b = face.verts[(i + 1) % m];
-            loop_verts.push(a);
-            let key = if a < b { (a, b) } else { (b, a) };
+            corners.push((a, EdgeringCorner::Orig(i)));
+            let key = edge_key(a, b);
             if let Some(mids) = chain.get(&key) {
                 changed = true;
-                if a == key.0 {
-                    loop_verts.extend(mids.iter().copied());
+                let ordered: Vec<usize> = if a == key.0 {
+                    mids.clone()
                 } else {
-                    loop_verts.extend(mids.iter().rev().copied());
+                    mids.iter().rev().copied().collect()
+                };
+                for (k, &mv) in ordered.iter().enumerate() {
+                    corners.push((
+                        mv,
+                        EdgeringCorner::Lerp {
+                            from: i,
+                            to: (i + 1) % m,
+                            t: (k + 1) as f64 / cuts as f64,
+                        },
+                    ));
                 }
             }
         }
         if changed {
-            if let Some(clean) = op_clean_loop(loop_verts) {
-                new_faces.push(op_make_face(face, clean, op_id, &uv_map));
+            if let Some((nf, layers)) =
+                edgering_spliced_face(face, fi, &corners, op_id, &mesh.uv_layers)
+            {
+                new_faces.push(nf);
+                for (name, row) in layers {
+                    new_layers
+                        .get_mut(&name)
+                        .expect("uv layer seeded above")
+                        .push(row);
+                }
             }
         } else {
             new_faces.push(face.clone());
+            for (name, layer) in &mesh.uv_layers {
+                let row = layer.get(fi).cloned().unwrap_or_default();
+                new_layers
+                    .get_mut(name)
+                    .expect("uv layer seeded above")
+                    .push(row);
+            }
         }
     }
     out.faces = new_faces;
+    out.uv_layers = new_layers;
+    // Creases on subdivided edges move to the sub-edges (audit A14
+    // residual); creases on untouched edges keep their indices.
+    if !out.edge_creases.is_empty() {
+        let mut sub_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for (&key, mids) in &chain {
+            let rev = (key.1, key.0);
+            let Some(w) = out
+                .edge_creases
+                .remove(&key)
+                .or_else(|| out.edge_creases.remove(&rev))
+            else {
+                continue;
+            };
+            let mut seq: Vec<usize> = vec![key.0];
+            seq.extend(mids.iter().copied());
+            seq.push(key.1);
+            for pair in seq.windows(2) {
+                sub_creases.insert(edge_key(pair[0], pair[1]), w);
+            }
+        }
+        out.edge_creases.extend(sub_creases);
+    }
     Ok(out)
 }
 /// Rotates (flips) selected interior edges to the other diagonal of their quad
@@ -968,5 +1197,108 @@ mod tests {
         // Verify intermediate Z rings exist at -1/3 and +1/3.
         assert!(out.verts.iter().any(|v| (v.z - (-1.0 / 3.0)).abs() < 1e-9));
         assert!(out.verts.iter().any(|v| (v.z - (1.0 / 3.0)).abs() < 1e-9));
+    }
+
+    #[test]
+    fn subdivide_edgering_interpolates_corner_data_at_midpoints() {
+        // Audit A14 residual: inserted midpoints used to fall back to
+        // UV (0,0) via op_make_face, colors were cleared, named
+        // uv_layers went stale, and aligned vertex layers
+        // (vertex_normals/skin_vertices) were not extended.
+        let mut mesh = PolyMesh::new();
+        for &(x, y) in &[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)] {
+            mesh.add_vert(Vec3::new(x, y, 0.0));
+        }
+        let mut face = Face::new(smallvec::smallvec![0, 1, 2, 3], 1, 1);
+        face.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        face.colors = vec![
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ];
+        face.corner_normals = vec![Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X];
+        mesh.faces.push(face);
+        mesh.vertex_normals = vec![Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X];
+        mesh.skin_vertices = (0..4)
+            .map(|i| crate::core::mesh::SkinVertex {
+                radius: [0.2 + 0.2 * i as f32, 0.2 + 0.2 * i as f32],
+                root: false,
+            })
+            .collect();
+        mesh.uv_layers.insert(
+            "UVMap2".to_string(),
+            vec![vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]],
+        );
+        mesh.edge_creases.insert((0, 1), 0.5);
+
+        let out = subdivide_edgering(&mesh, &EdgeSelector::All, 2, 7).unwrap();
+        assert_eq!(out.faces.len(), 1);
+        let f = &out.faces[0];
+        assert_eq!(f.verts.len(), 8, "one midpoint per edge");
+        let mid = out
+            .verts
+            .iter()
+            .position(|v| v.x == 1.0 && v.y == 0.0 && v.z == 0.0)
+            .expect("midpoint of edge (0,1) exists");
+        let ci = f.verts.iter().position(|&v| v == mid).unwrap();
+        let approx = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert_eq!(f.uvs.len(), 8, "corner UVs must splice, not drop: {:?}", f.uvs);
+        assert!(approx(f.uvs[ci][0], 0.5) && approx(f.uvs[ci][1], 0.0), "midpoint UV lerped: {:?}", f.uvs[ci]);
+        assert_eq!(f.colors.len(), 8, "corner colors must splice, not clear");
+        assert!(approx(f.colors[ci][0], 0.5) && approx(f.colors[ci][1], 0.5), "midpoint color lerped: {:?}", f.colors[ci]);
+        assert_eq!(f.corner_normals.len(), 8, "corner normals must splice");
+        let cn = f.corner_normals[ci];
+        assert!((cn.x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6 && (cn.y - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6 && cn.z.abs() < 1e-6, "midpoint corner normal normalized lerp: {cn:?}");
+        // Named layers rebuilt aligned with the new face count/arity.
+        let layer = &out.uv_layers["UVMap2"];
+        assert_eq!(layer.len(), out.faces.len());
+        assert_eq!(layer[0].len(), 8);
+        assert!(approx(layer[0][ci][0], 1.0) && approx(layer[0][ci][1], 0.0), "layer midpoint lerped: {:?}", layer[0][ci]);
+        // Per-vertex layers extended for the inserted midpoints.
+        assert_eq!(out.vertex_normals.len(), out.verts.len());
+        let vn = out.vertex_normals[mid];
+        assert!((vn.x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6 && (vn.y - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6, "midpoint vertex normal: {vn:?}");
+        assert_eq!(out.skin_vertices.len(), out.verts.len());
+        assert!(approx(out.skin_vertices[mid].radius[0], 0.3), "midpoint skin radius averaged: {:?}", out.skin_vertices[mid].radius);
+        // Crease on a subdivided edge moves to the sub-edges.
+        assert_eq!(out.edge_creases.get(&(0, mid)), Some(&0.5));
+        assert_eq!(out.edge_creases.get(&(1, mid)), Some(&0.5));
+        assert!(!out.edge_creases.contains_key(&(0, 1)));
+        // cuts validation is explicit, not a silent clamp.
+        assert!(subdivide_edgering(&mesh, &EdgeSelector::All, 0, 1).is_err());
+        assert!(subdivide_edgering(&mesh, &EdgeSelector::All, 65, 1).is_err());
+        assert_eq!(subdivide_edgering(&mesh, &EdgeSelector::All, 1, 1).unwrap().faces.len(), 1);
+    }
+
+    #[test]
+    fn subdivide_edgering_grid_path_interpolates_strip_uvs() {
+        // Audit A14 residual, quad-pair grid path: strip corners at
+        // inserted ring midpoints must carry lerped UV/color, never
+        // the (0,0) fallback or cleared colors.
+        let mut mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for f in &mut mesh.faces {
+            f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+            f.colors = vec![
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0, 1.0],
+            ];
+        }
+        let nv0 = mesh.verts.len();
+        let out = subdivide_edgering(&mesh, &EdgeSelector::Vertical, 3, 7).unwrap();
+        assert_eq!(out.faces.len(), 14);
+        for f in &out.faces {
+            assert_eq!(f.uvs.len(), f.verts.len(), "strip UVs spliced");
+            assert_eq!(f.colors.len(), f.verts.len(), "strip colors spliced");
+            for (ci, &vi) in f.verts.iter().enumerate() {
+                if vi >= nv0 {
+                    assert_ne!(f.uvs[ci], [0.0, 0.0], "midpoint UV fell back to (0,0)");
+                    let y = f.uvs[ci][1];
+                    assert!((y - 1.0 / 3.0).abs() < 1e-6 || (y - 2.0 / 3.0).abs() < 1e-6, "ring midpoint uv.y in thirds: {y}");
+                }
+            }
+        }
     }
 }
