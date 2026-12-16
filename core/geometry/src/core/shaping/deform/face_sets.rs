@@ -53,12 +53,21 @@ pub fn connected_face_component(mesh: &PolyMesh, seed_face: usize) -> Vec<usize>
     visited.into_iter().collect()
 }
 
-/// Stable face-set id per face: connected components numbered in order of
-/// first face appearance (`0, 1, 2, …`). Empty mesh yields an empty vec.
+/// Stable face-set id per face: stored ids (`Face::face_set >= 1`,
+/// audit D5) are preserved as-is; unassigned faces derive connected
+/// component ids numbered in order of first face appearance after the
+/// maximum stored id (or from 0 when nothing is stored, legacy behavior).
+/// Empty mesh yields an empty vec.
 pub fn face_set_ids(mesh: &PolyMesh) -> Vec<u32> {
+    let max_stored = mesh.faces.iter().map(|f| f.face_set).max().unwrap_or(0);
     let mut ids = vec![u32::MAX; mesh.faces.len()];
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        if f.face_set > 0 {
+            ids[fi] = f.face_set;
+        }
+    }
     let adjacency = face_adjacency(mesh);
-    let mut next_id = 0u32;
+    let mut next_id = if max_stored > 0 { max_stored + 1 } else { 0 };
     for seed in 0..mesh.faces.len() {
         if ids[seed] != u32::MAX {
             continue;

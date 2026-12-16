@@ -2283,60 +2283,25 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::FaceSets => {
-            // Colors the whole connected face component containing the seed face.
+            // Audit D5 residual: paint only faces whose centroid lies
+            // within the brush radius, assigning a fresh persistent id
+            // (max stored + 1) with a deterministic color per id.
+            // Previously the whole connected component of the seed
+            // face was recolored and no id was stored.
             if !out.faces.is_empty() {
-                let mut seed_face = 0usize;
-                let mut best = f64::INFINITY;
-                for (fi, face) in out.faces.iter().enumerate() {
+                let new_id = out.faces.iter().map(|f| f.face_set).max().unwrap_or(0) + 1;
+                let hue = (new_id as f64 * 0.618_033_988_75).fract();
+                let (r, g, b) = hsv_to_rgb(hue, 0.75, 0.95);
+                for face in &mut out.faces {
                     let centroid = face
                         .verts
                         .iter()
                         .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
                         * (1.0 / face.verts.len().max(1) as f64);
-                    let d = (centroid - center).len();
-                    if d < best {
-                        best = d;
-                        seed_face = fi;
+                    if (centroid - center).len() < radius {
+                        face.face_set = new_id;
+                        face.colors = vec![[r as f32, g as f32, b as f32, 1.0]; face.verts.len()];
                     }
-                }
-                // Face adjacency via shared edges.
-                let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
-                    std::collections::BTreeMap::new();
-                for (fi, face) in out.faces.iter().enumerate() {
-                    let m = face.verts.len();
-                    for i in 0..m {
-                        let a = face.verts[i];
-                        let b = face.verts[(i + 1) % m];
-                        let key = if a < b { (a, b) } else { (b, a) };
-                        edge_faces.entry(key).or_default().push(fi);
-                    }
-                }
-                let mut visited: std::collections::BTreeSet<usize> =
-                    std::collections::BTreeSet::new();
-                let mut stack = vec![seed_face];
-                visited.insert(seed_face);
-                while let Some(fi) = stack.pop() {
-                    let face = &out.faces[fi];
-                    let m = face.verts.len();
-                    for i in 0..m {
-                        let a = face.verts[i];
-                        let b = face.verts[(i + 1) % m];
-                        let key = if a < b { (a, b) } else { (b, a) };
-                        if let Some(neighbors) = edge_faces.get(&key) {
-                            for &nb in neighbors {
-                                if visited.insert(nb) {
-                                    stack.push(nb);
-                                }
-                            }
-                        }
-                    }
-                }
-                // Deterministic set color from strength seed via HSV rotation.
-                let hue = (strength * 7.13 + seed_face as f64 * 0.37).fract();
-                let (r, g, b) = hsv_to_rgb(hue, 0.75, 0.95);
-                for &fi in &visited {
-                    let face = &mut out.faces[fi];
-                    face.colors = vec![[r as f32, g as f32, b as f32, 1.0]; face.verts.len()];
                 }
             }
         }
@@ -3524,6 +3489,67 @@ mod tests {
             (top_alpha(&erased) - 0.7).abs() < 1e-6,
             "negative erases gradually (was hard reset 0): {}",
             top_alpha(&erased)
+        );
+    }
+
+    #[test]
+    fn facesets_brush_paints_only_faces_within_radius_with_persistent_ids() {
+        // Audit D5 residual: the FaceSets brush recolored the whole
+        // connected component of the seed face and stored no id.
+        // Blender assigns a fresh persistent id to faces within the
+        // brush radius only.
+        let base = crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let dab = |mesh: &PolyMesh, center: Vec3| {
+            deform_sculpt_ex(
+                mesh,
+                SculptMode::FaceSets,
+                center,
+                0.5,
+                1.0,
+                Vec3::Z,
+                0,
+                SculptParams::default(),
+                1,
+            )
+            .unwrap()
+        };
+        let top = dab(&base, Vec3::new(0.0, 0.0, 1.0));
+        let top_idx = top
+            .faces
+            .iter()
+            .position(|f| f.verts.iter().all(|&vi| top.verts[vi].z == 1.0))
+            .expect("top face");
+        assert_eq!(top.faces[top_idx].face_set, 1, "first brush dab assigns id 1");
+        assert!(
+            top.faces
+                .iter()
+                .enumerate()
+                .all(|(fi, f)| fi == top_idx || f.face_set == 0),
+            "only faces within radius are painted"
+        );
+        let ids = crate::core::shaping::deform::face_set_ids(&top);
+        assert_eq!(ids[top_idx], 1);
+        let others: Vec<u32> = ids
+            .iter()
+            .enumerate()
+            .filter(|(fi, _)| *fi != top_idx)
+            .map(|(_, &id)| id)
+            .collect();
+        assert!(
+            others.iter().all(|&id| id == others[0]) && others[0] != 1,
+            "unpainted faces keep one derived set distinct from painted: {ids:?}"
+        );
+        // Persistence: ids survive a plain clone (stored, not derived
+        // from connectivity alone).
+        let cloned = top.clone();
+        assert_eq!(crate::core::shaping::deform::face_set_ids(&cloned), ids);
+        // Second dab on a side face assigns the next id; first dab's
+        // faces keep theirs.
+        let side = dab(&top, Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(side.faces[top_idx].face_set, 1, "first set id persists");
+        assert!(
+            side.faces.iter().any(|f| f.face_set == 2),
+            "second dab assigns id 2"
         );
     }
 

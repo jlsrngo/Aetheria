@@ -196,6 +196,11 @@ pub struct Face {
     pub corner_normals: Vec<Vec3>,
     #[serde(default)]
     pub surface: Option<SurfaceRef>,
+    /// Persistent sculpt face-set id (Blender `.sculpt_face_set` int
+    /// attribute; audit D5). 0 = unassigned (derived from connectivity
+    /// by `face_set_ids`); brush-assigned sets are >= 1.
+    #[serde(default)]
+    pub face_set: u32,
 }
 
 impl Face {
@@ -210,6 +215,7 @@ impl Face {
             colors: Vec::new(),
             corner_normals: Vec::new(),
             surface: None,
+            face_set: 0,
         }
     }
 

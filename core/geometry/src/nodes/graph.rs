@@ -1861,6 +1861,7 @@ pub(crate) fn icosphere_mesh(radius: f64, subdivisions: usize) -> PolyMesh {
             colors: Vec::new(),
             corner_normals: Vec::new(),
             surface: None,
+            face_set: 0,
         });
     }
     mesh

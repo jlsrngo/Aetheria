@@ -584,6 +584,7 @@ pub(super) fn eval_fill_curve(
                         colors: Vec::new(),
                         corner_normals: Vec::new(),
                         surface: None,
+                        face_set: 0,
                     });
                 }
                 GeoValue::Mesh(mesh)
