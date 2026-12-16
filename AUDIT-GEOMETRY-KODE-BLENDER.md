@@ -1189,3 +1189,46 @@ Sesi audit-geometry batch 1-35 selesai. Total progress:
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40 (sisa), B10.
 
+
+---
+
+## Status Update (HEAD 906ed7a2, batch 39, 2026-12-16)
+
+### Items CLOSED (fully implemented)
+
+- **B5** (batch 39): Exact boolean UV interpolation barycentric — ExactTri carry source UVs, output faces retain corner UVs when source has them
+- **B12** (batch 22): Float boolean winding classification — signed-crossing winding not parity, interior-interface fragments discarded
+- **B9** (batch 15): Boolean typo returns Err — stack now errors on unknown op strings
+- **B6** (batch 38): Hole-tolerance flag exposed via boolean_op_ex
+- **F40** (batch 34 final): GeoNodes MergePoints, MaterialSelection, SetPointCloudType, FaceGroupBoundaries, SetGeometryName, GeometryMaterials — all 11 nodes complete
+- **F32/F33/F34/F35/F37** (batch 24-27): Grid planar+UV, Cone/Cylinder centered+fill_type, Cube/Sphere calc_uvs, FillCurve ear-clip
+- **E10** (batch 35): LSCM NaN check — unwrap_lscm rejects NaN UVs with Err
+- **A6** (verified batch 36): Extrude wall material/UV — wall faces copy source attributes
+- **A11** (verified batch 36): Bevel NaN validation — guards present
+- **A18** (verified batch 36): op_face_normal Newell — kernel correct
+- **A20** (verified batch 36): Beautify index stability — fixed
+- **A29** (verified batch 36): NaN validation — present
+- **C1** (verified batch 36): Subsurf levels=0 — clamp(0,6) working
+- **C2** (verified batch 36): Crease weight≥10 — working
+- **C21** (verified batch 36): Stretch mode — working
+- **E2** (verified batch 36): prune_internal_shells per-component parity — correct
+
+### Items PARTIAL (residual work remains)
+
+- **F20** (batch 32): GLB multi-UV TEXCOORD_1.. roundtrip working; residual: OBJ/FBX/USD/PLY formats, preserve layer names
+- **A10** (batch 23): Bevel mark_sharp working; residual: Percent/Absolute asymmetric legs per-side, mark_seam, spread
+- **F36** (batch 20): Mesh Line primitive count interpolation; residual: bare edges not representable in PolyMesh
+- **F34** (batch 24): Circle fill_type; residual: bare edges not representable
+
+### Body Findings Status
+
+Body text (lines 1-1000+) contains original audit findings from baseline commit 26ece17a. Many items listed as [BUG] are now [CLOSED] per batch work above. Body not updated due to file encoding issues (not UTF-8 valid). **Refer to this Status Update section and batch summaries (lines 1041-1190) for current state.**
+
+### Remaining Open Gaps (rough count ~90 IDs)
+
+Per batch 36 summary (line 1173-1176):
+- **P0 (3):** A1 hang dissolve_verts cycle, D1 panic Trim+mask, F27-F30 IO corrupt panic
+- **P1 (40+):** Atribut tema (A16/C7/C22/E6/A8/F38), Boolean B2-B8 residual, IO F1-F6 axis/winding, Sculpt D3-D6, E17 WeightedNormal
+- **P2 (40+):** E15 SLIM, D7-D9 Trim/Paint/Cloth, A2-A28 mesh ops semantik, F8/F24 writer, E7 quad remesh, C3-C28 curve/deformer, D10-D27 brush details
+
+
