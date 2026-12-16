@@ -43,7 +43,7 @@ pub use core::ir::{
     ImageInterp, ImageProjection, ImageTextureData, LayerWeightOutput, LightPathOutput,
     MapRangeInterp, MaterialGraph, MaterialRef, MathOp, NodeInput, NodeOp, NoiseKind,
     GlossyDistribution, LightFalloffKind, LightInfoOutput, MappingType, NormalMapSpace,
-    ObjectInfoOutput, OutputSlots, ParamValue, RampInterp, RaycastOutput, RepeatMode, SdfFrame,
+    ObjectInfoOutput, OutputSlots, ParamValue, ParticleInfoOutput, PointInfoOutput, RampInterp, RaycastOutput, RepeatMode, SdfFrame,
     SdfShape, ShaderContext, SkyModel, SurfaceShaderMode, TangentAxis, TexCoordOutput,
     TextureColorOrFac, ToonKind, ToonOverride, VectorMathOp, VectorRotateMode, VolumeInfoOutput,
     WaveDirection, WaveProfile, WaveType, MATERIAL_IR_VERSION,

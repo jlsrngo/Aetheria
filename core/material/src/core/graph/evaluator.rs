@@ -111,6 +111,8 @@ pub struct EvalResult {
     pub coat_normal: Option<[f32; 3]>,
     pub transmission_roughness: f32,
     pub transmission_dispersion: f32,
+    pub transmission_dispersion_scale: f32,
+    pub transmission_dispersion_abbe_number: f32,
     pub thin_film_thickness: f32,
     pub thin_film_ior: f32,
     pub thin_walled: bool,
@@ -417,6 +419,12 @@ enum CompiledOp {
     HairInfo {
         output: crate::core::graph::ir::HairInfoOutput,
     },
+    ParticleInfo {
+        output: crate::core::graph::ir::ParticleInfoOutput,
+    },
+    PointInfo {
+        output: crate::core::graph::ir::PointInfoOutput,
+    },
     GradientTexture {
         coord: Option<CompiledInput>,
         kind: crate::core::graph::ir::GradientTextureKind,
@@ -644,6 +652,8 @@ struct PrincipledSocketBindings {
     coat_normal: Option<CompiledInput>,
     transmission_roughness: Option<CompiledInput>,
     transmission_dispersion: Option<CompiledInput>,
+    transmission_dispersion_scale: Option<CompiledInput>,
+    transmission_dispersion_abbe_number: Option<CompiledInput>,
     thin_film_thickness: Option<CompiledInput>,
     thin_film_ior: Option<CompiledInput>,
     thin_walled: Option<CompiledInput>,
@@ -687,6 +697,8 @@ pub struct CompiledGraph {
     out_coat_normal: Option<CompiledInput>,
     out_transmission_roughness: Option<CompiledInput>,
     out_transmission_dispersion: Option<CompiledInput>,
+    out_transmission_dispersion_scale: Option<CompiledInput>,
+    out_transmission_dispersion_abbe_number: Option<CompiledInput>,
     out_thin_film_thickness: Option<CompiledInput>,
     out_thin_film_ior: Option<CompiledInput>,
     out_thin_walled: Option<CompiledInput>,
@@ -1637,6 +1649,35 @@ fn eval_op(
                     sample.position_obj[1].floor() as i32,
                     sample.position_obj[2].floor() as i32,
                     77,
+                )),
+            }
+        }
+        CompiledOp::ParticleInfo { output } => {
+            use crate::core::graph::ir::ParticleInfoOutput as P;
+            match output {
+                P::Index => ParamValue::Scalar(sample.mat_id as f32),
+                P::Random => ParamValue::Scalar(crate::core::synthesis::noise3d::hash3_f32(
+                    sample.mat_id as i32,
+                    sample.position_obj[0].floor() as i32,
+                    sample.position_obj[1].floor() as i32,
+                    131,
+                )),
+                P::Age | P::Lifetime => ParamValue::Scalar(0.0),
+                P::Size => ParamValue::Scalar(1.0),
+                P::Location => ParamValue::Vec3(sample.position_world),
+                P::Velocity | P::AngularVelocity => ParamValue::Vec3([0.0, 0.0, 0.0]),
+            }
+        }
+        CompiledOp::PointInfo { output } => {
+            use crate::core::graph::ir::PointInfoOutput as P;
+            match output {
+                P::Position => ParamValue::Vec3(sample.position_world),
+                P::Radius => ParamValue::Scalar(0.05),
+                P::Random => ParamValue::Scalar(crate::core::synthesis::noise3d::hash3_f32(
+                    sample.position_obj[0].floor() as i32,
+                    sample.position_obj[1].floor() as i32,
+                    sample.position_obj[2].floor() as i32,
+                    157,
                 )),
             }
         }
@@ -2763,6 +2804,8 @@ impl CompiledGraph {
                     size_in_pixels: *size_in_pixels,
                 },
                 NodeOp::HairInfo { output } => CompiledOp::HairInfo { output: *output },
+                NodeOp::ParticleInfo { output } => CompiledOp::ParticleInfo { output: *output },
+                NodeOp::PointInfo { output } => CompiledOp::PointInfo { output: *output },
                 NodeOp::GradientTexture { coord, kind, space } => CompiledOp::GradientTexture {
                     coord: coord.as_ref().map(lower_in),
                     kind: *kind,
@@ -2878,6 +2921,8 @@ impl CompiledGraph {
                     transmission_weight,
                     transmission_roughness,
                     transmission_dispersion,
+                    transmission_dispersion_scale,
+                    transmission_dispersion_abbe_number,
                     coat_weight,
                     coat_roughness,
                     coat_ior,
@@ -2923,6 +2968,8 @@ impl CompiledGraph {
                             coat_normal: coat_normal.as_ref().map(lower_in),
                             transmission_roughness: transmission_roughness.as_ref().map(lower_in),
                             transmission_dispersion: transmission_dispersion.as_ref().map(lower_in),
+                            transmission_dispersion_scale: transmission_dispersion_scale.as_ref().map(lower_in),
+                            transmission_dispersion_abbe_number: transmission_dispersion_abbe_number.as_ref().map(lower_in),
                             thin_film_thickness: thin_film_thickness.as_ref().map(lower_in),
                             thin_film_ior: thin_film_ior.as_ref().map(lower_in),
                             thin_walled: thin_walled.as_ref().map(lower_in),
@@ -3309,6 +3356,8 @@ impl CompiledGraph {
             out_coat_normal: root_pr.and_then(|p| p.coat_normal.clone()),
             out_transmission_roughness: root_pr.and_then(|p| p.transmission_roughness.clone()),
             out_transmission_dispersion: root_pr.and_then(|p| p.transmission_dispersion.clone()),
+            out_transmission_dispersion_scale: root_pr.and_then(|p| p.transmission_dispersion_scale.clone()),
+            out_transmission_dispersion_abbe_number: root_pr.and_then(|p| p.transmission_dispersion_abbe_number.clone()),
             out_thin_film_thickness: root_pr.and_then(|p| p.thin_film_thickness.clone()),
             out_thin_film_ior: root_pr.and_then(|p| p.thin_film_ior.clone()),
             out_thin_walled: root_pr.and_then(|p| p.thin_walled.clone()),
@@ -3513,8 +3562,20 @@ impl CompiledGraph {
             transmission_dispersion: self
                 .out_transmission_dispersion
                 .as_ref()
+                .or(self.out_transmission_dispersion_scale.as_ref())
                 .map(|t| t.eval(regs).as_scalar().max(0.0))
                 .unwrap_or(0.0),
+            transmission_dispersion_scale: self
+                .out_transmission_dispersion_scale
+                .as_ref()
+                .or(self.out_transmission_dispersion.as_ref())
+                .map(|t| t.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            transmission_dispersion_abbe_number: self
+                .out_transmission_dispersion_abbe_number
+                .as_ref()
+                .map(|t| t.eval(regs).as_scalar().max(1.0))
+                .unwrap_or(20.0),
             thin_film_thickness: self
                 .out_thin_film_thickness
                 .as_ref()

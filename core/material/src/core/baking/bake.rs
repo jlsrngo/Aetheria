@@ -53,6 +53,7 @@ pub struct SurfaceLobeSummary {
     pub thin_film_thickness: f32,
     pub thin_film_ior: f32,
     pub transmission_dispersion: f32,
+    pub transmission_dispersion_abbe_number: f32,
 }
 
 impl Default for SurfaceLobeSummary {
@@ -72,6 +73,7 @@ impl Default for SurfaceLobeSummary {
             thin_film_thickness: 0.0,
             thin_film_ior: 1.33,
             transmission_dispersion: 0.0,
+            transmission_dispersion_abbe_number: 20.0,
         }
     }
 }
@@ -833,6 +835,7 @@ fn bake_material_with_threads(
                 thin_film_thickness: (sums[11] * inv) as f32,
                 thin_film_ior: (sums[12] * inv) as f32,
                 transmission_dispersion: (sums[13] * inv) as f32,
+                transmission_dispersion_abbe_number: 20.0,
             })
         }
     });
@@ -1301,6 +1304,8 @@ mod tests {
                 anisotropic_rotation: None,
                 transmission_roughness: None,
                 transmission_dispersion: None,
+                transmission_dispersion_scale: None,
+                transmission_dispersion_abbe_number: None,
                 thin_film_thickness: None,
                 thin_film_ior: None,
                 thin_walled: None,

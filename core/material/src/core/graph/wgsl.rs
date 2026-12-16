@@ -1387,6 +1387,44 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     });
                 (format!("wave_hash3({c}, {})", f32_lit(*seed as f32)), Kind::Scalar)
             }
+            NodeOp::Cells { coord, scale, jitter, seed, mode, smoothness, space } => {
+                let c = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                let cm = match mode {
+                    CellMode::F1 => 0u32,
+                    CellMode::F2MinusF1 | CellMode::DistanceToEdge => 3u32,
+                    CellMode::SmoothF1 => 2u32,
+                    CellMode::CellId | CellMode::NSphereRadius => 0u32,
+                };
+                (
+                    format!(
+                        "voronoi_cells_eval({c}, {}, {}, {}, {cm}u, {})",
+                        f32_lit(*scale),
+                        f32_lit(*jitter),
+                        f32_lit(*seed as f32),
+                        f32_lit(*smoothness),
+                    ),
+                    Kind::Scalar,
+                )
+            }
+            NodeOp::ParticleInfo { output } => match output {
+                ParticleInfoOutput::Index => ("mat_id".into(), Kind::Scalar),
+                ParticleInfoOutput::Random => ("wave_hash3(position_obj, mat_id + 131.0)".into(), Kind::Scalar),
+                ParticleInfoOutput::Age | ParticleInfoOutput::Lifetime => ("0.0".into(), Kind::Scalar),
+                ParticleInfoOutput::Size => ("1.0".into(), Kind::Scalar),
+                ParticleInfoOutput::Location => ("position_obj".into(), Kind::Vec3),
+                ParticleInfoOutput::Velocity | ParticleInfoOutput::AngularVelocity => ("vec3<f32>(0.0)".into(), Kind::Vec3),
+            },
+            NodeOp::PointInfo { output } => match output {
+                PointInfoOutput::Position => ("position_obj".into(), Kind::Vec3),
+                PointInfoOutput::Radius => ("0.05".into(), Kind::Scalar),
+                PointInfoOutput::Random => ("wave_hash3(position_obj, 157.0)".into(), Kind::Scalar),
+            },
             NodeOp::MagicTexture { coord, scale, distortion, depth, space } => {
                 let c = coord
                     .as_ref()
@@ -1434,14 +1472,15 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
     wgsl.push_str("fn layer_facing(cosi: f32, blend_in: f32) -> f32 {\n  var f = abs(cosi);\n  if (blend_in != 0.5) {\n    var b = clamp(blend_in, 0.0, 0.99999);\n    if (b < 0.5) { b = 2.0 * b; } else { b = 0.5 / (1.0 - b); }\n    f = pow(f, b);\n  }\n  return f;\n}\nfn smootherstep(x_in: f32) -> f32 {\n  let t = clamp(x_in, 0.0, 1.0);\n  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n");
     wgsl.push_str("struct GraphParams {\n");
     wgsl.push_str(&param_decls);
-    wgsl.push_str("}\nstruct GraphOut {\n  base_color: vec3<f32>,\n  roughness: f32,\n  metallic: f32,\n  height: f32,\n  ao: f32,\n  emissive: vec3<f32>,\n  opacity: f32,\n  normal: vec3<f32>,\n}\n");
+    wgsl.push_str("}\nstruct GraphOut {\n  base_color: vec3<f32>,\n  roughness: f32,\n  metallic: f32,\n  height: f32,\n  ao: f32,\n  emissive: vec3<f32>,\n  opacity: f32,\n  normal: vec3<f32>,\n  ior: f32,\n  subsurface_weight: f32,\n  transmission_weight: f32,\n  coat_weight: f32,\n  coat_roughness: f32,\n  sheen_weight: f32,\n  specular_ior_level: f32,\n  anisotropic: f32,\n  thin_film_thickness: f32,\n  thin_film_ior: f32,\n}\n");
     wgsl.push_str("fn eval_graph(params: GraphParams, position_obj: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, bent_normal: vec3<f32>, incoming: vec3<f32>, uv: vec2<f32>, ao: f32, curvature: f32, thickness: f32, axis_height: f32, boundary_dist: f32, mat_id: f32) -> GraphOut {\n");
     for line in &em.lines {
         wgsl.push_str(line);
         wgsl.push('\n');
     }
     let o = &expanded.outputs;
-    let pr_sockets = o.base_color.referenced_node().and_then(|id| match &expanded.nodes[id] {
+    let pr_node = o.base_color.referenced_node().and_then(|id| expanded.nodes.get(id));
+    let pr_sockets = pr_node.and_then(|n| match n {
         NodeOp::Principled { metallic, roughness, alpha, normal, .. } => {
             Some((metallic.as_ref(), roughness.as_ref(), alpha.as_ref(), normal.as_ref()))
         }
@@ -1450,6 +1489,12 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
         }
         _ => None,
     });
+    let pr_lobe = |pick: fn(&NodeOp) -> Option<&NodeInput>, default_lit: &str| -> String {
+        pr_node
+            .and_then(pick)
+            .map(|i| em.as_scalar(i))
+            .unwrap_or_else(|| default_lit.into())
+    };
     let resolve_wgsl_scalar = |out_inp: &NodeInput, pr_sock: Option<&NodeInput>| -> String {
         if let Some(ref_id) = out_inp.referenced_node() {
             if o.base_color.referenced_node() == Some(ref_id) {
@@ -1480,7 +1525,7 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
         .map(|i| format!("normalize_or_zero({})", em.as_vec3(i)))
         .unwrap_or_else(|| "normal".into());
     wgsl.push_str(&format!(
-        "  return GraphOut(vec3<f32>({bc}), {rg}, {mt}, {ht}, {ao}, vec3<f32>({em}), {op}, {nr});\n}}\n",
+        "  return GraphOut(vec3<f32>({bc}), {rg}, {mt}, {ht}, {ao}, vec3<f32>({em}), {op}, {nr}, {ior}, {sss}, {tr}, {cw}, {cr}, {sw}, {sp}, {an}, {tft}, {tfi});\n}}\n",
         bc = out_expr(&em, &o.base_color, true),
         rg = resolve_wgsl_scalar(&o.roughness, pr_sockets.and_then(|s| s.1)),
         mt = resolve_wgsl_scalar(&o.metallic, pr_sockets.and_then(|s| s.0)),
@@ -1489,6 +1534,16 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
         em = o.emissive.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "vec3<f32>(0.0)".into()),
         op = wgsl_opacity,
         nr = wgsl_normal,
+        ior = pr_lobe(|n| match n { NodeOp::Principled { ior, .. } | NodeOp::OpenPbr { ior, .. } => ior.as_ref(), _ => None }, "1.5"),
+        sss = pr_lobe(|n| match n { NodeOp::Principled { subsurface_weight, .. } => subsurface_weight.as_ref(), _ => None }, "0.0"),
+        tr = pr_lobe(|n| match n { NodeOp::Principled { transmission_weight, .. } | NodeOp::OpenPbr { transmission: transmission_weight, .. } => transmission_weight.as_ref(), _ => None }, "0.0"),
+        cw = pr_lobe(|n| match n { NodeOp::Principled { coat_weight, .. } | NodeOp::OpenPbr { coat_weight, .. } => coat_weight.as_ref(), _ => None }, "0.0"),
+        cr = pr_lobe(|n| match n { NodeOp::Principled { coat_roughness, .. } | NodeOp::OpenPbr { coat_roughness, .. } => coat_roughness.as_ref(), _ => None }, "0.03"),
+        sw = pr_lobe(|n| match n { NodeOp::Principled { sheen_weight, .. } | NodeOp::OpenPbr { sheen_weight, .. } => sheen_weight.as_ref(), _ => None }, "0.0"),
+        sp = pr_lobe(|n| match n { NodeOp::Principled { specular_ior_level, .. } => specular_ior_level.as_ref(), _ => None }, "0.5"),
+        an = pr_lobe(|n| match n { NodeOp::Principled { anisotropic, .. } => anisotropic.as_ref(), _ => None }, "0.0"),
+        tft = pr_lobe(|n| match n { NodeOp::Principled { thin_film_thickness, .. } => thin_film_thickness.as_ref(), _ => None }, "0.0"),
+        tfi = pr_lobe(|n| match n { NodeOp::Principled { thin_film_ior, .. } => thin_film_ior.as_ref(), _ => None }, "1.33"),
     ));
     Ok(wgsl)
 }
@@ -1581,6 +1636,46 @@ fn magic_tex_rgb(c: vec3<f32>, sc: f32, dist: f32, depth: u32) -> vec3<f32> {
   }
   return clamp(vec3<f32>(x, y, z) * 0.5 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
 }
+fn voronoi_hash33(p: vec3<f32>, seed: f32) -> vec3<f32> {
+  return vec3<f32>(
+    wave_hash3(p, seed + 1.0),
+    wave_hash3(p, seed + 17.0),
+    wave_hash3(p, seed + 53.0)
+  );
+}
+fn voronoi_cells_eval(c: vec3<f32>, sc: f32, jit: f32, seed: f32, mode: u32, sm: f32) -> f32 {
+  let p = c * sc;
+  let ip = floor(p);
+  let fp = p - ip;
+  var f1 = 8.0;
+  var f2 = 8.0;
+  var sf1 = 0.0;
+  let h = clamp(sm * 0.5, 0.0, 0.5);
+  for (var dz = -1; dz <= 1; dz = dz + 1) {
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+      for (var dx = -1; dx <= 1; dx = dx + 1) {
+        let off = vec3<f32>(f32(dx), f32(dy), f32(dz));
+        let rnd = voronoi_hash33(ip + off, seed);
+        let pt = off + mix(vec3<f32>(0.5), rnd, clamp(jit, 0.0, 1.0)) - fp;
+        let d = length(pt);
+        if (d < f1) {
+          f2 = f1;
+          f1 = d;
+        } else if (d < f2) {
+          f2 = d;
+        }
+        if (mode == 2u && h > 1e-5) {
+          let t = clamp(0.5 + 0.5 * (sf1 - d) / h, 0.0, 1.0);
+          sf1 = mix(sf1, d, t) - h * t * (1.0 - t);
+        }
+      }
+    }
+  }
+  if (mode == 1u) { return clamp(f2, 0.0, 1.0); }
+  if (mode == 2u && h > 1e-5) { return clamp(sf1, 0.0, 1.0); }
+  if (mode == 3u) { return clamp(f2 - f1, 0.0, 1.0); }
+  return clamp(f1, 0.0, 1.0);
+}
 fn rgb_to_hsl(c: vec3<f32>) -> vec3<f32> {
   let mx = max(c.x, max(c.y, c.z));
   let mn = min(c.x, min(c.y, c.z));
@@ -1643,6 +1738,46 @@ fn magic_tex_rgb(c: vec3<f32>, sc: f32, dist: f32, depth: u32) -> vec3<f32> {
     }
   }
   return clamp(vec3<f32>(x, y, z) * 0.5 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn voronoi_hash33(p: vec3<f32>, seed: f32) -> vec3<f32> {
+  return vec3<f32>(
+    wave_hash3(p, seed + 1.0),
+    wave_hash3(p, seed + 17.0),
+    wave_hash3(p, seed + 53.0)
+  );
+}
+fn voronoi_cells_eval(c: vec3<f32>, sc: f32, jit: f32, seed: f32, mode: u32, sm: f32) -> f32 {
+  let p = c * sc;
+  let ip = floor(p);
+  let fp = p - ip;
+  var f1 = 8.0;
+  var f2 = 8.0;
+  var sf1 = 0.0;
+  let h = clamp(sm * 0.5, 0.0, 0.5);
+  for (var dz = -1; dz <= 1; dz = dz + 1) {
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+      for (var dx = -1; dx <= 1; dx = dx + 1) {
+        let off = vec3<f32>(f32(dx), f32(dy), f32(dz));
+        let rnd = voronoi_hash33(ip + off, seed);
+        let pt = off + mix(vec3<f32>(0.5), rnd, clamp(jit, 0.0, 1.0)) - fp;
+        let d = length(pt);
+        if (d < f1) {
+          f2 = f1;
+          f1 = d;
+        } else if (d < f2) {
+          f2 = d;
+        }
+        if (mode == 2u && h > 1e-5) {
+          let t = clamp(0.5 + 0.5 * (sf1 - d) / h, 0.0, 1.0);
+          sf1 = mix(sf1, d, t) - h * t * (1.0 - t);
+        }
+      }
+    }
+  }
+  if (mode == 1u) { return clamp(f2, 0.0, 1.0); }
+  if (mode == 2u && h > 1e-5) { return clamp(sf1, 0.0, 1.0); }
+  if (mode == 3u) { return clamp(f2 - f1, 0.0, 1.0); }
+  return clamp(f1, 0.0, 1.0);
 }
 fn hsv_adjust(c: vec3<f32>, hue: f32, saturation: f32, value: f32) -> vec3<f32> {
   var hsv = rgb_to_hsv(c);
@@ -1946,6 +2081,40 @@ mod tests {
         assert!(wgsl.contains("catmull_rom_vec3"));
         assert!(wgsl.contains("wave_hash3"));
         assert!(wgsl.contains("magic_tex_rgb"));
+    }
+
+    #[test]
+    fn mat01_mat02_mat08_wgsl_graph_out_cells_particle_point_info() {
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "cel": { "op": "cells", "scale": 4.0, "jitter": 0.9, "mode": "f1" },
+            "pa": { "op": "particle_info", "output": "random" },
+            "pt": { "op": "point_info", "output": "radius" },
+            "pr": {
+              "op": "principled",
+              "base_color": [0.8, 0.5, 0.3],
+              "ior": 1.48,
+              "coat_weight": 0.7,
+              "thin_film_thickness": 320.0,
+              "thin_film_ior": 1.42,
+              "transmission_dispersion_scale": 0.35,
+              "transmission_dispersion_abbe_number": 45.0
+            },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "pr", "roughness": "cel", "metallic": "pa", "height": "pt", "ao": "c" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-01/02/08 graph");
+        let wgsl = compile_graph_wgsl(&graph).expect("WGSL must compile Cells + ParticleInfo + PointInfo + expanded GraphOut");
+        assert!(wgsl.contains("voronoi_cells_eval"));
+        assert!(wgsl.contains("thin_film_thickness: f32"));
+        assert!(wgsl.contains("coat_weight: f32"));
+        let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat01_08_exp").unwrap();
+        let ev = cg.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
+        assert!((ev.transmission_dispersion_scale - 0.35).abs() < 1e-5);
+        assert!((ev.transmission_dispersion_abbe_number - 45.0).abs() < 1e-5);
     }
 }
 

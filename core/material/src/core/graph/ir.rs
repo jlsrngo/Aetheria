@@ -266,6 +266,31 @@ pub enum HairInfoOutput {
     Random,
 }
 
+/// Particle Info node output (`MAT-08`, Blender `ShaderNodeParticleInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleInfoOutput {
+    #[default]
+    Index,
+    Random,
+    Age,
+    Lifetime,
+    Location,
+    Size,
+    Velocity,
+    AngularVelocity,
+}
+
+/// Point Info node output (`MAT-08`, Blender `ShaderNodePointInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointInfoOutput {
+    #[default]
+    Position,
+    Radius,
+    Random,
+}
+
 /// Image Texture projection modes (K-MAT13; Blender `image_projection`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1201,6 +1226,16 @@ pub enum NodeOp {
         #[serde(default)]
         output: HairInfoOutput,
     },
+    /// Particle Info (`MAT-08`, Blender `ShaderNodeParticleInfo`).
+    ParticleInfo {
+        #[serde(default)]
+        output: ParticleInfoOutput,
+    },
+    /// Point Info (`MAT-08`, Blender `ShaderNodePointInfo`).
+    PointInfo {
+        #[serde(default)]
+        output: PointInfoOutput,
+    },
 
     // --- K-MAT13 texture nodes ---
     GradientTexture {
@@ -1354,6 +1389,10 @@ pub enum NodeOp {
         transmission_roughness: Option<NodeInput>,
         #[serde(default)]
         transmission_dispersion: Option<NodeInput>,
+        #[serde(default)]
+        transmission_dispersion_scale: Option<NodeInput>,
+        #[serde(default)]
+        transmission_dispersion_abbe_number: Option<NodeInput>,
         #[serde(default)]
         coat_weight: Option<NodeInput>,
         #[serde(default)]
@@ -1916,7 +1955,9 @@ impl NodeOp {
             | NodeOp::Attribute { .. }
             | NodeOp::AmbientOcclusion
             | NodeOp::Wireframe { .. }
-            | NodeOp::HairInfo { .. } => {}
+            | NodeOp::HairInfo { .. }
+            | NodeOp::ParticleInfo { .. }
+            | NodeOp::PointInfo { .. } => {}
             NodeOp::GradientTexture { coord, .. }
             | NodeOp::WhiteNoise { coord, .. }
             | NodeOp::MagicTexture { coord, .. } => {
@@ -1994,6 +2035,8 @@ impl NodeOp {
                 transmission_weight,
                 transmission_roughness,
                 transmission_dispersion,
+                transmission_dispersion_scale,
+                transmission_dispersion_abbe_number,
                 coat_weight,
                 coat_roughness,
                 coat_ior,
@@ -2030,6 +2073,8 @@ impl NodeOp {
                     transmission_weight,
                     transmission_roughness,
                     transmission_dispersion,
+                    transmission_dispersion_scale,
+                    transmission_dispersion_abbe_number,
                     coat_weight,
                     coat_roughness,
                     coat_ior,
@@ -2704,7 +2749,9 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
         | NodeOp::Attribute { .. }
         | NodeOp::AmbientOcclusion
         | NodeOp::Wireframe { .. }
-        | NodeOp::HairInfo { .. } => {}
+        | NodeOp::HairInfo { .. }
+        | NodeOp::ParticleInfo { .. }
+        | NodeOp::PointInfo { .. } => {}
         NodeOp::GradientTexture { coord, .. }
         | NodeOp::WhiteNoise { coord, .. }
         | NodeOp::MagicTexture { coord, .. }
@@ -2762,6 +2809,8 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             transmission_weight,
             transmission_roughness,
             transmission_dispersion,
+            transmission_dispersion_scale,
+            transmission_dispersion_abbe_number,
             coat_weight,
             coat_roughness,
             coat_ior,
@@ -2798,6 +2847,8 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
                 transmission_weight,
                 transmission_roughness,
                 transmission_dispersion,
+                transmission_dispersion_scale,
+                transmission_dispersion_abbe_number,
                 coat_weight,
                 coat_roughness,
                 coat_ior,
