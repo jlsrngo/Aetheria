@@ -38,6 +38,9 @@ pub struct RigSystem {
     /// Full metadata-preserving constraint stack entries (`RIG-03`: enabled/influence/space/constinv).
     #[serde(default)]
     pub constraint_entries: Vec<crate::core::drivers::constraints_stack::RigConstraintEntry>,
+    /// Authored pose library attached to this rig (`RIG-08`).
+    #[serde(default)]
+    pub pose_library: crate::core::graph::pose_library::PoseLibrary,
 }
 
 /// Whether a constraint kind is evaluated by the sequential stack pass
