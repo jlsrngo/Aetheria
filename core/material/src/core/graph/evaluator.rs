@@ -40,6 +40,9 @@ pub struct SurfaceSample {
     pub backfacing: bool,
     /// Linear vertex/color attribute color (`MAT-08`, default `[1.0; 4]`).
     pub vertex_color: [f32; 4],
+    /// Object-space bounding box min/max for normalized `Generated` coordinates (`MAT-07`).
+    pub bbox_min: [f32; 3],
+    pub bbox_max: [f32; 3],
 }
 
 impl Default for SurfaceSample {
@@ -64,6 +67,8 @@ impl Default for SurfaceSample {
             camera_pos: [0.0, 0.0, 5.0],
             backfacing: false,
             vertex_color: [1.0, 1.0, 1.0, 1.0],
+            bbox_min: [0.0, 0.0, 0.0],
+            bbox_max: [1.0, 1.0, 1.0],
         }
     }
 }
@@ -425,6 +430,12 @@ enum CompiledOp {
     ImageTexture {
         image: crate::core::graph::ir::ImageTextureData,
         coord: Option<CompiledInput>,
+        space: CoordSpace,
+    },
+    EnvironmentTexture {
+        image: crate::core::graph::ir::ImageTextureData,
+        coord: Option<CompiledInput>,
+        projection: crate::core::graph::ir::EnvProjection,
         space: CoordSpace,
     },
     FloatCurve {
@@ -1509,9 +1520,18 @@ fn eval_op(
         CompiledOp::TextureCoordinate { output } => {
             use crate::core::graph::ir::TexCoordOutput as T;
             match output {
-                // Generated lacks the object bbox in bake samples: raw
-                // object position (documented; normalize with MapRange).
-                T::Generated | T::Object => ParamValue::Vec3(sample.position_obj),
+                T::Generated => {
+                    let norm_axis = |k: usize| -> f32 {
+                        let span = sample.bbox_max[k] - sample.bbox_min[k];
+                        if span.abs() > 1e-6 {
+                            (sample.position_obj[k] - sample.bbox_min[k]) / span
+                        } else {
+                            0.5
+                        }
+                    };
+                    ParamValue::Vec3([norm_axis(0), norm_axis(1), norm_axis(2)])
+                }
+                T::Object => ParamValue::Vec3(sample.position_obj),
                 T::Normal => ParamValue::Vec3(sample.normal),
                 T::Uv | T::Window => ParamValue::Vec3([sample.uv[0], sample.uv[1], 0.0]),
                 T::Camera => ParamValue::Vec3(sample.position_world),
@@ -1650,6 +1670,41 @@ fn eval_op(
                     Some(col) => ParamValue::Vec3(col),
                     None => ParamValue::Vec3([0.0; 3]),
                 }
+            }
+        }
+        CompiledOp::EnvironmentTexture { image, coord, projection, space } => {
+            use crate::core::graph::ir::EnvProjection as EP;
+            let raw = match coord {
+                Some(c) => c.eval(regs).as_vec3(),
+                None => match space {
+                    CoordSpace::Uv => [sample.uv[0], sample.uv[1], 0.0],
+                    _ => sample.incoming,
+                },
+            };
+            let dir = normalize3(raw);
+            let uv = match projection {
+                EP::Equirectangular => {
+                    let u = -dir[1].atan2(dir[0]) / std::f32::consts::TAU + 0.5;
+                    let v = dir[2].atan2((dir[0] * dir[0] + dir[1] * dir[1]).sqrt()) / std::f32::consts::PI + 0.5;
+                    [u, v]
+                }
+                EP::MirrorBall => {
+                    let mut d = dir;
+                    d[1] -= 1.0;
+                    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    if len <= 1e-12 {
+                        [0.5, 0.5]
+                    } else {
+                        let inv_r = 0.5 * (2.0 * (-d[1] / len).clamp(-1.0, 1.0).acos()) / std::f32::consts::PI;
+                        let r2 = (d[0] * d[0] + d[2] * d[2]).sqrt();
+                        let scale = if r2 > 1e-12 { inv_r / r2 } else { 0.0 };
+                        [0.5 + d[0] * scale, 0.5 + d[2] * scale]
+                    }
+                }
+            };
+            match crate::core::graph::shader_math::sample_image_texture(image, uv) {
+                Some(col) => ParamValue::Vec3(col),
+                None => ParamValue::Vec3([0.0; 3]),
             }
         }
         // K-MAT14 curves + perturbation.
@@ -2692,6 +2747,12 @@ impl CompiledGraph {
                 NodeOp::ImageTexture { image, coord, space } => CompiledOp::ImageTexture {
                     image: image.clone(),
                     coord: coord.as_ref().map(lower_in),
+                    space: *space,
+                },
+                NodeOp::EnvironmentTexture { image, coord, projection, space } => CompiledOp::EnvironmentTexture {
+                    image: image.clone(),
+                    coord: coord.as_ref().map(lower_in),
+                    projection: *projection,
                     space: *space,
                 },
                 NodeOp::FloatCurve { input, points } => CompiledOp::FloatCurve {

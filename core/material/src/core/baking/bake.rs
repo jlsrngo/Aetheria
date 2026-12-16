@@ -479,6 +479,21 @@ fn bake_material_with_threads(
         ]
     };
 
+    let (mesh_bbox_min, mesh_bbox_max) = if mesh.verts.is_empty() {
+        ([0.0f32; 3], [1.0f32; 3])
+    } else {
+        let mut bmin = [f32::INFINITY; 3];
+        let mut bmax = [f32::NEG_INFINITY; 3];
+        for v in &mesh.verts {
+            let p = f32_to_arr(*v);
+            for k in 0..3 {
+                bmin[k] = bmin[k].min(p[k]);
+                bmax[k] = bmax[k].max(p[k]);
+            }
+        }
+        (bmin, bmax)
+    };
+
     std::thread::scope(|scope| {
         let win_chunks = winners.chunks(chunk_px);
         let alb_chunks = albedo.pixels.chunks_mut(chunk_rgba);
@@ -504,7 +519,11 @@ fn bake_material_with_threads(
             scope.spawn(move || {
                 let mut regs: Vec<ParamValue> = Vec::with_capacity(64);
                 let mut regs_h: Vec<ParamValue> = Vec::with_capacity(64);
-                let mut sample = SurfaceSample::default();
+                let mut sample = SurfaceSample {
+                    bbox_min: mesh_bbox_min,
+                    bbox_max: mesh_bbox_max,
+                    ..SurfaceSample::default()
+                };
                 let mut last_fi: u32 = u32::MAX;
                 let mut local_emissive = false;
                 let mut local_lobes = [0.0f64; 6];
@@ -1181,5 +1200,73 @@ mod tests {
         };
         let wgsl = compile_graph_wgsl(&wgsl_graph).expect("Brick + Checker WGSL must compile");
         assert!(wgsl.contains("checker_fac") && wgsl.contains("brick_mortar_fac"));
+    }
+
+    #[test]
+    fn mat03_mat07_env_texture_and_generated_bbox_normalize() {
+        use crate::ir::{
+            CoordSpace, EnvProjection, ImageTextureData, MaterialGraph, NodeInput, NodeOp,
+            OutputSlots, TexCoordOutput, MATERIAL_IR_VERSION,
+        };
+        use std::collections::BTreeMap;
+        let env_img = ImageTextureData {
+            width: 2,
+            height: 2,
+            pixels: vec![
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 1.0, 0.0],
+            ],
+            ..Default::default()
+        };
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "gen".to_string(),
+            NodeOp::TextureCoordinate {
+                output: TexCoordOutput::Generated,
+            },
+        );
+        nodes.insert(
+            "env".to_string(),
+            NodeOp::EnvironmentTexture {
+                image: env_img,
+                coord: None,
+                projection: EnvProjection::Equirectangular,
+                space: CoordSpace::Object3d,
+            },
+        );
+        let graph = MaterialGraph {
+            version: MATERIAL_IR_VERSION,
+            params: BTreeMap::new(),
+            nodes,
+            outputs: OutputSlots {
+                base_color: NodeInput::Node("gen".to_string()),
+                roughness: NodeInput::Scalar(0.5),
+                metallic: NodeInput::Scalar(0.0),
+                height: NodeInput::Scalar(0.5),
+                ao: NodeInput::Scalar(1.0),
+                emissive: Some(NodeInput::Node("env".to_string())),
+                opacity: None,
+                normal: None,
+                aovs: BTreeMap::new(),
+            },
+            toon: None,
+            bake_lighting_into_albedo: false,
+            context: crate::ir::ShaderContext::Object,
+            groups: BTreeMap::new(),
+        };
+        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat03_07").unwrap();
+        let ev = cg.evaluate(&crate::evaluator::SurfaceSample {
+            position_obj: [5.0, 0.0, -2.0],
+            bbox_min: [-5.0, -1.0, -2.0],
+            bbox_max: [5.0, 1.0, 2.0],
+            incoming: [1.0, 0.0, 0.0],
+            ..Default::default()
+        });
+        assert!((ev.base_color[0] - 1.0).abs() < 1e-5);
+        assert!((ev.base_color[1] - 0.5).abs() < 1e-5);
+        assert!((ev.base_color[2] - 0.0).abs() < 1e-5);
+        assert!(ev.emissive.iter().all(|c| c.is_finite()));
     }
 }

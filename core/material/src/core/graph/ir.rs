@@ -288,6 +288,15 @@ pub enum ImageExtension {
     Mirror,
 }
 
+/// Environment Texture projection modes (`MAT-03`, Blender `ShaderNodeTexEnvironment`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvProjection {
+    #[default]
+    Equirectangular,
+    MirrorBall,
+}
+
 /// Image Texture interpolation modes (K-MAT13; Smart falls back to Linear
 /// without a mipmap pyramid — documented deviation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1191,6 +1200,16 @@ pub enum NodeOp {
         #[serde(default)]
         space: CoordSpace,
     },
+    /// Environment Texture (`MAT-03`, Blender `ShaderNodeTexEnvironment`).
+    EnvironmentTexture {
+        image: ImageTextureData,
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default)]
+        projection: EnvProjection,
+        #[serde(default)]
+        space: CoordSpace,
+    },
 
     // --- K-MAT14 curves + perturbation ---
     FloatCurve {
@@ -1809,7 +1828,7 @@ impl NodeOp {
                     out.push(c);
                 }
             }
-            NodeOp::ImageTexture { coord, .. } => {
+            NodeOp::ImageTexture { coord, .. } | NodeOp::EnvironmentTexture { coord, .. } => {
                 if let Some(c) = coord {
                     out.push(c);
                 }
@@ -2549,7 +2568,8 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
         NodeOp::GradientTexture { coord, .. }
         | NodeOp::WhiteNoise { coord, .. }
         | NodeOp::MagicTexture { coord, .. }
-        | NodeOp::ImageTexture { coord, .. } => opt(coord, f),
+        | NodeOp::ImageTexture { coord, .. }
+        | NodeOp::EnvironmentTexture { coord, .. } => opt(coord, f),
         NodeOp::Noise4d { w, coord, .. } => {
             f(w);
             opt(coord, f);
@@ -3062,7 +3082,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                     ));
                 }
             }
-            NodeOp::ImageTexture { image, .. } => {
+            NodeOp::ImageTexture { image, .. } | NodeOp::EnvironmentTexture { image, .. } => {
                 let expect = (image.width as usize)
                     .checked_mul(image.height as usize)
                     .unwrap_or(usize::MAX);
