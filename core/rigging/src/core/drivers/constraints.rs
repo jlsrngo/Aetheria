@@ -1528,5 +1528,37 @@ mod tests {
         let mid_pos = skel_pos.evaluate_world_poses().unwrap()["b0"].world_tail;
         let mid_neg = skel_neg.evaluate_world_poses().unwrap()["b0"].world_tail;
         assert!(mid_pos.x > 0.1 && mid_neg.x < -0.1, "iTaSC pole must steer elbow: +={mid_pos:?}, -={mid_neg:?}");
+
+        // Blender 5.3.1 bent-rest parity: eb0=(0,0,0)->(0.05,0,1), eb1=(0.05,0,1)->(0,0,2),
+        // target=(0,0,1.2), pole=(1,0,0.6) -> Blender b0.tail ~ [0.8005, 0.0401, 0.6001], tip ~ [0, 0, 1.2].
+        let mut skel_bl = RigSkeleton::new();
+        skel_bl
+            .add_bone(RigBone::new("b0", None, Vec3::ZERO, Vec3::new(0.05, 0.0, 1.0)))
+            .unwrap();
+        skel_bl
+            .add_bone(RigBone::new(
+                "b1",
+                Some("b0".into()),
+                Vec3::new(0.05, 0.0, 1.0),
+                Vec3::new(0.0, 0.0, 2.0),
+            ))
+            .unwrap();
+        solve_ik_chain(
+            &mut skel_bl,
+            "b1",
+            2,
+            Vec3::new(0.0, 0.0, 1.2),
+            Some(Vec3::new(1.0, 0.0, 0.6)),
+            1.0,
+            &params,
+        )
+        .unwrap();
+        let poses_bl = skel_bl.evaluate_world_poses().unwrap();
+        assert!(
+            poses_bl["b0"].world_tail.x > 0.7 && (poses_bl["b1"].world_tail - Vec3::new(0.0, 0.0, 1.2)).length() < 0.02,
+            "bent-rest iTaSC pole must match Blender (~[0.80,0,0.60] / [0,0,1.2]): mid={:?}, tip={:?}",
+            poses_bl["b0"].world_tail,
+            poses_bl["b1"].world_tail
+        );
     }
 }
