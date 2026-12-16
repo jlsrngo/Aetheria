@@ -1151,4 +1151,13 @@ F20/F21/F40 (Geometry Materials), B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21 (sisa), B10.
+### Lanjutan batch 35 (HEAD `a966c54b`, lib 642 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 35 | `a966c54b` | E10: unwrap_lscm menolak NaN UVs dari solver failure dengan Err (finite check setelah semua chart ditulis); collinear face test menunjukkan solver sudah handle gracefully (finite UVs, bukan NaN) — guard defensif untuk kasus solver singular |
+
+Gap sudah tertutup batch sebelumnya (verifikasi kode): C1 (levels=0 sudah clamp(0,6)), C2 (crease w²×10 sudah), C21 (Stretch sudah), A11/A18/A20/A29 (validasi sudah).
+
+Urutan lanjut: A1 (hang dissolve_verts), D1 (panic Trim+mask), tema atribut (A16/C7/C22/E6/A6/A8/B5), E2 (prune_internal_shells), Boolean (B2-B16), IO (F1-F39), Sculpt (D3-D27).
 
