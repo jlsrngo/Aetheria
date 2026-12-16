@@ -6,7 +6,8 @@ use motion::core::sim::jolt_physics::{BodyCreationSettings, JoltConstraint};
 use motion::{
     generate_hair_system, step_hair_system_xpbd_with_mesh_colliders, HairDistribution,
     HairEmitterSpec, HairSimParams, JoltPhysicsSystem, LiquidConfig, LiquidSim,
-    MeshBvhCollider, OceanConfig, OceanSim, XpbdSoftBody, XpbdSoftBodyConfig,
+    MeshBvhCollider, OceanConfig, OceanSim, VolumeEmitter, VolumeGrid3D, VolumeSimConfig,
+    XpbdSoftBody, XpbdSoftBodyConfig,
 };
 
 fn build_uv_sphere_tris(center: Vec3, radius: f32) -> Vec<[[f32; 3]; 3]> {
@@ -158,18 +159,23 @@ fn parity_2_dam_break_liquid_collapses_spreads_and_meshes_manifold() {
         .fold(0.0f32, f32::max);
 
     assert!(
-        after_com_y < initial_com_y - 0.10,
+        after_com_y < initial_com_y - 0.20,
         "dam-break column COM must fall under gravity: {initial_com_y} -> {after_com_y}"
     );
     assert!(
-        after_max_x > initial_max_x + 0.20,
-        "dam-break water front must surge along +X: {initial_max_x} -> {after_max_x}"
+        after_max_x > initial_max_x + 0.55,
+        "dam-break water front must surge along +X toward far wall (Blender ~1.33m): {initial_max_x} -> {after_max_x}"
     );
     assert!(sim.particles.iter().all(|p| p.pos.is_finite() && p.vel.is_finite()));
 
     let mesh = sim.surface_mesh();
     assert!(!mesh.faces.is_empty(), "Marching Cubes must mesh collapsed dam-break surface");
     assert!(mesh.verts.iter().all(|v| v.is_finite()));
+    let mesh_max_x = mesh.verts.iter().map(|v| v.x as f32).fold(0.0f32, f32::max);
+    assert!(
+        mesh_max_x > 0.95,
+        "dam-break fluid mesh front must reflect +X surge: mesh_max_x={mesh_max_x}"
+    );
 }
 
 #[test]
@@ -285,13 +291,71 @@ fn parity_4_ocean_fft_supports_non_pot_and_produces_directional_chop() {
         let rms_h = (f0.height.iter().map(|v| v * v).sum::<f32>() / f0.height.len() as f32).sqrt();
         let rms_dx = (f0.disp_x.iter().map(|v| v * v).sum::<f32>() / f0.disp_x.len() as f32).sqrt();
         assert!(
-            rms_h > 1e-4 && rms_h < 5.0,
-            "ocean RMS wave height out of physical band for res={res}: {rms_h}"
+            rms_h > 0.15 && rms_h < 2.0,
+            "ocean RMS wave height out of physical Blender wave_scale=1.5 band for res={res}: {rms_h}"
         );
         assert!(
-            rms_dx > 1e-5,
-            "ocean horizontal chop displacement must be nonzero for res={res}: {rms_dx}"
+            rms_dx > 0.05,
+            "ocean horizontal chop displacement must match wave scale for res={res}: {rms_dx}"
         );
         assert_ne!(f0.height, f1.height, "ocean waves must advance in time");
+
+        let ocean_unit = OceanSim::new(OceanConfig {
+            resolution: res,
+            size: 20.0,
+            wind: [14.0, 0.0],
+            wind_alignment: 0.85,
+            shortest_wave: 2.0,
+            amplitude: 1.0,
+            chop_amount: 1.0,
+            spectrum: motion::OceanSpectrumKind::Jonswap,
+            ..Default::default()
+        })
+        .expect("unit ocean builds");
+        let u0 = ocean_unit.simulate(0.0);
+        let rms_unit = (u0.height.iter().map(|v| v * v).sum::<f32>() / u0.height.len() as f32).sqrt();
+        let ratio = rms_h / rms_unit.max(1e-6);
+        assert!(
+            (ratio - 1.5).abs() < 1e-3,
+            "ocean wave height must scale linearly with wave_scale (amplitude): ratio={ratio}"
+        );
     }
+}
+
+#[test]
+fn parity_5_smoke_buoyant_plume_rises_toward_blender_rate() {
+    let mut smoke = VolumeGrid3D::new(VolumeSimConfig {
+        dims: [16, 16, 16],
+        bounds_min: [-0.6, 0.0, -0.6],
+        bounds_max: [0.6, 1.2, 0.6],
+        ..Default::default()
+    });
+    let em = VolumeEmitter {
+        center: [0.0, 0.25, 0.0],
+        radius: 0.25,
+        density_rate: 4.0,
+        temperature_target: 1.5,
+        fuel_rate: 0.0,
+        velocity: [0.0; 3],
+        color: [0.0; 3],
+    };
+    for _ in 0..20 {
+        smoke.step(1.0 / 60.0, &[em.clone()]);
+    }
+    let total_dens: f32 = smoke.density.iter().sum();
+    let mut y_sum = 0.0f32;
+    for z in 0..smoke.nz {
+        for y in 0..smoke.ny {
+            for x in 0..smoke.nx {
+                let d = smoke.density[(z * smoke.ny + y) * smoke.nx + x];
+                y_sum += d * (y as f32 + 0.5) / smoke.ny as f32;
+            }
+        }
+    }
+    let com_rel_h = y_sum / total_dens.max(1e-6);
+    assert!(total_dens > 20.0, "smoke inflow must emit mass: total_dens={total_dens}");
+    assert!(
+        com_rel_h > 0.30,
+        "buoyant smoke COM must rise significantly within 20f@60fps (Blender ~0.43): com_rel_h={com_rel_h}"
+    );
 }
