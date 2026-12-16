@@ -1000,4 +1000,13 @@ E15/E16, F20/F21/F40, B10/B12.
 Urutan lanjut berikutnya: A10-legs, C12, D4/D5/D7,
 E15/E16, F20/F21/F40, B10/B12.
 
+### Lanjutan batch 17 (HEAD `bb277601`, lib 623 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 17 | `bb277601` | C12 PARSIAL: `eval_nurbs_3d_ex` resolusi per-span (semantik Blender), degree tervalidasi verbatim 1..n-1 tanpa cap senyap 5, weights ketat (len cocok, finite, >0); legacy `eval_nurbs_3d` delegate ke core bersama dengan clamp lama persis; lang `nurbs(resolution=)` memilih jalur _ex. Residu C12/C14: knot vector arbitrer + cyclic di evaluator utama/patch (GP evaluator sudah cyclic) |
+
+Urutan lanjut berikutnya: A10-legs, D4/D5/D7,
+E15/E16, F20/F21/F40, B10/B12.
+
 
