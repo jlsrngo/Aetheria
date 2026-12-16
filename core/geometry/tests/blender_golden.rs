@@ -271,6 +271,10 @@ fn blender_golden_inset_matches() {
             individual: false,
             even_offset: true,
             relative_offset: false,
+            outset: false,
+            boundary: true,
+            edge_rail: false,
+            interpolate: true,
         },
         1,
     )
