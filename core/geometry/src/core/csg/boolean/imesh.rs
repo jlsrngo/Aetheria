@@ -621,7 +621,10 @@ struct Cell2D {
 
 /// Build the exact 2D PSLG arrangement on a single supporting plane and return
 /// all bounded cells triangulated strictly on arrangement vertices.
-fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>) -> Vec<Cell2D> {
+/// The bool reports whether any bounded cell was dropped (hole bridging
+/// or triangulation failed; audit BD-N6) so callers fail explicitly
+/// instead of emitting a partial or empty solid.
+fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>) -> (Vec<Cell2D>, bool) {
     // 1. Canonicalize & deduplicate input segments.
     let mut seg_set: BTreeSet<(ExactPt2, ExactPt2)> = BTreeSet::new();
     for (a, b) in raw_segs {
@@ -636,7 +639,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
     }
     let segs: Vec<(ExactPt2, ExactPt2)> = seg_set.into_iter().collect();
     if segs.len() < 3 {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
     // Build segments with f64 AABBs and sort by u_min for O(n log n + k) sweep-line pruning.
@@ -791,7 +794,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
         }
     }
     if active_edges.len() < 3 {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
     // 6. Build half-edge DCEL with exact CCW outgoing edge ordering.
@@ -861,7 +864,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
     }
 
     if ccw_cycles.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
     // 7. Attach each CW hole cycle to its smallest enclosing CCW cycle.
@@ -914,6 +917,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
     // 8. Bridge holes (rightmost first) and triangulate each CCW cell cleanly.
     let three = BigRat::from_i64(3);
     let mut cells = Vec::with_capacity(ccw_cycles.len());
+    let mut any_dropped = false;
     for (ci, (_, mut outer)) in ccw_cycles.into_iter().enumerate() {
         let mut holes = std::mem::take(&mut holes_of[ci]);
         // Sort holes by descending max-u so bridges never cross unbridged holes to their right.
@@ -949,10 +953,12 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
             }
         }
         if bridge_failed {
+            any_dropped = true;
             continue;
         }
         let tri_idx = triangulate_ccw_exact(&pts, outer);
         if tri_idx.is_empty() {
+            any_dropped = true;
             continue;
         }
         let [i0, i1, i2] = tri_idx[0];
@@ -966,7 +972,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
             .collect();
         cells.push(Cell2D { tris, sample_pt });
     }
-    cells
+    (cells, any_dropped)
 }
 
 /// Conservative `f64` ray-AABB hit check (with safety margin) to skip distant triangles
@@ -1392,7 +1398,10 @@ where
             }
         }
 
-        let cells = arrange_plane_2d(raw_segs, iso_pts);
+        let (cells, plane_dropped) = arrange_plane_2d(raw_segs, iso_pts);
+        if plane_dropped {
+            return Err("[CHECK] exact boolean: arrangement cell dropped during hole bridging/triangulation; refusing partial or empty result (audit BD-N6)".into());
+        }
         let plane_n = plane.normal();
         let plane_n_unit = plane_n.to_vec3().normalized();
 
@@ -1575,7 +1584,17 @@ pub fn imesh_boolean_op(
             index_materials,
         )
     })?;
-    if !out.faces.is_empty() && !super::arrange::arrangement_acceptable(&out) {
+    if out.faces.is_empty() {
+        // Audit BD-N6: an empty Union of two non-empty operands can
+        // never be legitimate. Difference/Intersect empties can be
+        // (subset/disjoint) and dropped-cell failures already error
+        // inside arrange_eval, so they stay Ok here.
+        if matches!(op, BoolOp::Union) && !a.faces.is_empty() && !b.faces.is_empty() {
+            return Err(
+                "[CHECK] exact IMesh boolean: empty union result from non-empty operands".into(),
+            );
+        }
+    } else if !super::arrange::arrangement_acceptable(&out) {
         let inv = crate::invariants::MeshInvariants::compute(&out);
         return Err(format!(
             "[CHECK] exact IMesh boolean: result failed validation ({} boundary, {} non-manifold edges)",
@@ -1617,5 +1636,80 @@ mod tests {
         }
         let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).unwrap_err();
         assert!(err.contains("65535"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn arrange_plane_pinched_holes_drop_no_cells() {
+        // Audit BD-N6/B16 regression guard: pinched-hole PSLGs (hole
+        // sharing an edge/vertex with the outer cycle, two stacked
+        // holes) must bridge and triangulate every bounded face with
+        // no dropped cell. Cell counts are the bounded faces of the
+        // arrangement (outer region + each hole interior).
+        fn pt(x: i64, y: i64) -> ExactPt2 {
+            ExactPt2 {
+                u: BigRat::from_i64(x),
+                v: BigRat::from_i64(y),
+            }
+        }
+        fn segs_of(polys: &[&[(i64, i64)]]) -> Vec<(ExactPt2, ExactPt2)> {
+            let mut out = Vec::new();
+            for poly in polys {
+                for w in poly.windows(2) {
+                    out.push((pt(w[0].0, w[0].1), pt(w[1].0, w[1].1)));
+                }
+                let n = poly.len();
+                out.push((pt(poly[n - 1].0, poly[n - 1].1), pt(poly[0].0, poly[0].1)));
+            }
+            out
+        }
+        let outer: &[(i64, i64)] = &[(0, 0), (4, 0), (4, 4), (0, 4)];
+        let cases: Vec<(&str, Vec<(ExactPt2, ExactPt2)>, usize)> = vec![
+            (
+                "control-hole",
+                segs_of(&[outer, &[(1, 1), (1, 3), (3, 3), (3, 1)]]),
+                2,
+            ),
+            (
+                "shared-edge-hole",
+                segs_of(&[outer, &[(0, 1), (2, 1), (2, 3), (0, 3)]]),
+                2,
+            ),
+            (
+                "vertex-on-outer-hole",
+                segs_of(&[outer, &[(2, 0), (3, 2), (1, 2)]]),
+                2,
+            ),
+            (
+                "base-on-outer-hole",
+                segs_of(&[outer, &[(1, 0), (3, 2), (3, 0)]]),
+                2,
+            ),
+            (
+                "two-holes-column",
+                segs_of(&[outer, &[(1, 2), (1, 3), (3, 3), (3, 2)], &[(1, 0), (1, 1), (3, 1), (3, 0)]]),
+                3,
+            ),
+        ];
+        for (name, segs, expect) in &cases {
+            let (cells, dropped) = arrange_plane_2d(segs.clone(), Vec::new());
+            assert!(!dropped, "{name}: no cell may be dropped");
+            assert_eq!(cells.len(), *expect, "{name}: bounded face count");
+        }
+    }
+
+    #[test]
+    fn exact_disjoint_intersect_empty_ok_union_nonempty() {
+        // Audit BD-N6: legitimate empty exact results (disjoint
+        // intersect) stay Ok; only dropped-cell failures and empty
+        // unions of non-empty operands error (see arrange_eval).
+        let a = make_box(2.0, 2.0, 2.0, 1);
+        let mut b = make_box(2.0, 2.0, 2.0, 1);
+        for v in &mut b.verts {
+            v.x += 10.0;
+        }
+        let inter = imesh_boolean_op(&a, &b, BoolOp::Intersect, 1, false, false).unwrap();
+        assert!(inter.faces.is_empty(), "disjoint intersect is legitimately empty");
+        let union = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).unwrap();
+        assert!(!union.faces.is_empty(), "disjoint union keeps both shells");
     }
 }
