@@ -174,6 +174,7 @@ pub fn render_path_cycles_with_mode(
     use crate::cpu::sampler::PixelPlane;
     use std::sync::Mutex;
     let albedo_plane = PixelPlane::new(&mut buf.albedo);
+    let specular_albedo_plane = PixelPlane::new(&mut buf.specular_albedo);
     let alpha_plane = PixelPlane::new(&mut buf.alpha);
     let beauty_plane = PixelPlane::new(&mut buf.beauty);
     let bypass_denoise_plane = PixelPlane::new(&mut buf.bypass_denoise);
@@ -238,6 +239,7 @@ pub fn render_path_cycles_with_mode(
             let start = py * w + x0;
             let len = x1 - x0;
             let albedo = unsafe { albedo_plane.span(start, len) };
+            let specular_albedo = unsafe { specular_albedo_plane.span(start, len) };
             let alpha = unsafe { alpha_plane.span(start, len) };
             let beauty = unsafe { beauty_plane.span(start, len) };
             let bypass_denoise = unsafe { bypass_denoise_plane.span(start, len) };
@@ -302,8 +304,9 @@ pub fn render_path_cycles_with_mode(
                     );
 
                     if s == 0 {
-                        if let Some((alb, nrm, dep, oid, rgh, bypass, ppos, puv, mid)) = primary_info {
+                        if let Some((alb, nrm, dep, oid, rgh, bypass, ppos, puv, mid, spec_alb)) = primary_info {
                             albedo[column] = alb;
+                            specular_albedo[column] = spec_alb;
                             normal[column] = nrm;
                             depth[column] = dep;
                             obj_id[column] = oid;
@@ -515,7 +518,7 @@ pub(crate) fn render_path_cycles_band(
                     &mut sh_t,
                 );
                 if s == 0 {
-                    if let Some((_, _, _, id, _, _, _, _, _)) = primary_info {
+                    if let Some((_, _, _, id, _, _, _, _, _, _)) = primary_info {
                         oid = id;
                     }
                 }

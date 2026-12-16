@@ -36,6 +36,8 @@ pub struct RenderBuffers {
     pub alpha: Vec<f32>,
     /// First-hit surface albedo (for À-Trous demodulation & AOV export).
     pub albedo: Vec<Vec3>,
+    /// First-hit specular F0 albedo (`REN-04` denoising_specular_albedo).
+    pub specular_albedo: Vec<Vec3>,
     /// First-hit world normal.
     pub normal: Vec<Vec3>,
     /// First-hit linear camera depth (`f32::INFINITY` for background).
@@ -73,6 +75,7 @@ impl RenderBuffers {
             beauty: vec![Vec3::ZERO; n],
             alpha: vec![1.0; n],
             albedo: vec![Vec3::ONE; n],
+            specular_albedo: vec![Vec3::ZERO; n],
             normal: vec![Vec3::ZERO; n],
             depth: vec![f32::INFINITY; n],
             variance: vec![0.0; n],
@@ -101,6 +104,7 @@ impl RenderBuffers {
             beauty: vec![Vec3::ZERO; n],
             alpha: vec![1.0; n],
             albedo: vec![Vec3::ONE; n],
+            specular_albedo: vec![Vec3::ZERO; n],
             normal: vec![Vec3::ZERO; n],
             depth: vec![f32::INFINITY; n],
             variance: Vec::new(),

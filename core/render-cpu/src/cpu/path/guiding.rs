@@ -10,9 +10,8 @@
 //! sphere pdf by `guiding_weight` (1 = pure guiding), matching Cycles' mixture
 //! with BSDF sampling at the integrator level.
 //!
-//! Integrator sampling integration (biasing bounce directions in `trace.rs`)
-//! is a follow-up; this module provides the field, its pdf/sampling math, and
-//! the config surface (`RenderConfig::guiding_*`).
+//! Integrator sampling is wired in `path_cycles::{render, trace}.rs`
+//! (pre-pass training + mixture sampling in `trace_path_band`).
 
 use crate::ir::Vec3;
 use std::collections::HashMap;
