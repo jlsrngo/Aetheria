@@ -896,4 +896,41 @@ subdivide), C12/C23/C24 (curves/lattice), D4/D5/D7 (sculpt inti),
 E8/E9/E15/E16 (UV), F20/F21/F40 (fondasi atribut + node), lalu B10/B12
 (solver boolean lanjutan) dan PR + auto-merge Mergify setelah semua hijau.
 
+---
+
+## Addendum sesi lanjutan 2 (2026-12-16, HEAD `fabad3ab`)
+
+Sesi ini melanjutkan daftar "Belum selesai" di atas per topik
+(1 topik -> test RED/GREEN -> commit -> push), dari baseline pull
+ff-only `e06fa96e`. Geometry lib: 601 passed @ baseline -> 608 passed
+1 ignored @ `fabad3ab`; `cargo check --workspace --tests` hijau.
+Baseline full-suite (`cargo test -p geometry -p conditioning`)
+dihentikan di `enhanced_boolean_tests` yang CPU-bound >8 menit
+(e4_coplanar_boolean_enhanced) — dicatat sebagai temuan luar-scope
+sesi ini (kelas kelambatan exact yang sama seperti catatan B2/B3),
+bukan regresi batch sesi ini; verifikasi per-batch memakai suite
+tertarged + full lib geometry.
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 1 | `5f61886f` | A14 residu: `subdivide_edgering` splice UV/color/corner-normals/named-layers per-corner di midpoint, perpanjang vertex_normals/skin, pecah edge_creases ke sub-edge; cuts divalidasi eksplisit (sebelumnya clamp senyap + UV (0,0)) |
+| 2 | `581f270c` | A12 residu: stack bevel menolak segments >8 dengan Err eksplisit (sebelumnya warning clamp kernel dibuang via `.0`; stack tidak punya kanal warning) |
+| 3 | `ebdfc442` | E22: `UvStats.non_manifold_edges` (edge >2 face ter-surface; boundary tidak dihitung) di semua jalur stats (LSCM/ABF/charts/projections) |
+| 4 | `55d23b5f` | A19 residu: `planar_faces_ex` (factor + iterations + akumulasi rata-rata vert bersama), `flatten_verts_ex`, `circularize_verts_ex` (factor tervalidasi 0..=1); legacy delegate factor=1 |
+| 5 | `d4a70c7e` | C28: `project_limit` hanya untuk Project; TargetProject selalu snap |
+| 6 | `fabad3ab` | F16 residu: export PLY biner Err untuk face >255 verts dan face ber-texcoord >127 verts (sebelumnya truncasi senyap / count jenuh 255 sambil menulis 510 float) |
+
+Catatan kejujuran status:
+
+- A14 kini tuntas **hanya untuk jalur subdivide_edgering**; jalur
+  `op_make_face` lain (connect/convert/knife/placement) masih memakai
+  fallback UV (0,0) untuk vert sisipan — tetap di bawah residu A16.
+- BD-N6 (exact kosong lolos validasi) **ditunda**: fixture
+  bridge-gagal yang terbukti belum ada; perlu probe konstruksi
+  arrangement gagal-bridge sebelum fix berani menyentuh `imesh`.
+- Urutan lanjut yang disarankan: D24 (parameter pinch), C26 (falloff
+  Hook), A15 (decimate UV), BD-N6 (setelah probe), A10-legs, lalu
+  kelompok besar C12/C23/C24, D4/D5/D7, E8/E9/E15/E16, F20/F21/F40,
+  B10/B12 seperti addendum sebelumnya.
+
 
