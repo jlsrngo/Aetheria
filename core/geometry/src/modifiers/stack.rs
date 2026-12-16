@@ -310,11 +310,19 @@ impl ModifierStack {
                         }
                     };
                     // Audit A12: segments were silently clamped 1..=8 here,
-                    // masking the kernel clamp reporting. Zero is invalid;
-                    // above-range values pass through to the kernel clamp
-                    // (warning parity with width clamps).
+                    // masking the kernel clamp reporting. The stack has
+                    // no warning channel (evaluate returns a bare mesh),
+                    // so out-of-range segments error explicitly instead
+                    // of dropping the kernel clamp warning tuple tail.
+                    // Direct kernel callers keep the clamp+warning APIs.
                     if *segments == 0 {
                         return Err("[CHECK] bevel modifier: segments must be at least 1".into());
+                    }
+                    if *segments > 8 {
+                        return Err(format!(
+                            "[CHECK] bevel modifier: segments {} exceeds kernel maximum 8 (supported range 1..=8)",
+                            *segments
+                        ));
                     }
                     let segs = *segments;
                     if *vertex_only {

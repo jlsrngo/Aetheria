@@ -965,6 +965,42 @@ fn bevel_stack_rejects_zero_segments() {
 }
 
 #[test]
+fn bevel_stack_rejects_segments_above_kernel_max() {
+    // Audit A12 residual: the stack discarded the kernel clamp
+    // warning (bevel_edges_ex tuple .0), so segments > 8 silently
+    // beveled with 8. The stack has no warning channel, so
+    // out-of-range segments must error explicitly like segments=0.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mk = |segments: usize, vertex_only: bool| {
+        let mut s = ModifierStack::new();
+        s.push(
+            "bev",
+            ModifierKind::Bevel {
+                width: 0.2,
+                segments,
+                selector: "all".into(),
+                super_r: 2.0,
+                miter_outer: crate::core::ops::BevelMiter::Sharp,
+                miter_inner: crate::core::ops::BevelMiter::Sharp,
+                clamp_overlap: true,
+                vertex_only,
+                amount_type: "offset".into(),
+                harden_normals: false,
+                loop_slide: false,
+                material: -1,
+            },
+        );
+        s
+    };
+    let err = mk(9, false).evaluate(&base, 10).unwrap_err();
+    assert!(err.contains("segments"), "{err}");
+    assert!(mk(9, true).evaluate(&base, 10).is_err(), "vertex_only path too");
+    assert!(mk(8, false).evaluate(&base, 10).is_ok());
+    assert!(mk(1, true).evaluate(&base, 10).is_ok());
+}
+
+#[test]
 fn boolean_hole_tolerant_through_stack() {
     // Audit B6 residual: hole_tolerant wired through the stack.
     use crate::core::model::primitives::make_box;
