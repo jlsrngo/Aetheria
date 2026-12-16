@@ -43,6 +43,8 @@ pub struct SurfaceSample {
     /// Object-space bounding box min/max for normalized `Generated` coordinates (`MAT-07`).
     pub bbox_min: [f32; 3],
     pub bbox_max: [f32; 3],
+    /// Triangle barycentric coordinates for `Wireframe` node evaluation (`MAT-07`).
+    pub barycentric: [f32; 3],
 }
 
 impl Default for SurfaceSample {
@@ -69,6 +71,7 @@ impl Default for SurfaceSample {
             vertex_color: [1.0, 1.0, 1.0, 1.0],
             bbox_min: [0.0, 0.0, 0.0],
             bbox_max: [1.0, 1.0, 1.0],
+            barycentric: [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
         }
     }
 }
@@ -99,6 +102,19 @@ pub struct EvalResult {
     pub specular_ior_level: f32,
     pub anisotropic: f32,
     pub tangent: Option<[f32; 3]>,
+    pub diffuse_roughness: f32,
+    pub subsurface_ior: f32,
+    pub subsurface_anisotropy: f32,
+    pub specular_tint: [f32; 3],
+    pub anisotropic_rotation: f32,
+    pub coat_tint: [f32; 3],
+    pub coat_normal: Option<[f32; 3]>,
+    pub transmission_roughness: f32,
+    pub transmission_dispersion: f32,
+    pub thin_film_thickness: f32,
+    pub thin_film_ior: f32,
+    pub thin_walled: bool,
+    pub weight: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -619,6 +635,19 @@ struct PrincipledSocketBindings {
     specular_ior_level: Option<CompiledInput>,
     anisotropic: Option<CompiledInput>,
     tangent: Option<CompiledInput>,
+    diffuse_roughness: Option<CompiledInput>,
+    subsurface_ior: Option<CompiledInput>,
+    subsurface_anisotropy: Option<CompiledInput>,
+    specular_tint: Option<CompiledInput>,
+    anisotropic_rotation: Option<CompiledInput>,
+    coat_tint: Option<CompiledInput>,
+    coat_normal: Option<CompiledInput>,
+    transmission_roughness: Option<CompiledInput>,
+    transmission_dispersion: Option<CompiledInput>,
+    thin_film_thickness: Option<CompiledInput>,
+    thin_film_ior: Option<CompiledInput>,
+    thin_walled: Option<CompiledInput>,
+    weight: Option<CompiledInput>,
 }
 
 /// Flattened, validated, cycle-free graph ready for fast repeated texel evaluation.
@@ -649,6 +678,19 @@ pub struct CompiledGraph {
     out_specular_ior_level: Option<CompiledInput>,
     out_anisotropic: Option<CompiledInput>,
     out_tangent: Option<CompiledInput>,
+    out_diffuse_roughness: Option<CompiledInput>,
+    out_subsurface_ior: Option<CompiledInput>,
+    out_subsurface_anisotropy: Option<CompiledInput>,
+    out_specular_tint: Option<CompiledInput>,
+    out_anisotropic_rotation: Option<CompiledInput>,
+    out_coat_tint: Option<CompiledInput>,
+    out_coat_normal: Option<CompiledInput>,
+    out_transmission_roughness: Option<CompiledInput>,
+    out_transmission_dispersion: Option<CompiledInput>,
+    out_thin_film_thickness: Option<CompiledInput>,
+    out_thin_film_ior: Option<CompiledInput>,
+    out_thin_walled: Option<CompiledInput>,
+    out_weight: Option<CompiledInput>,
     pub toon: Option<ToonOverride>,
     pub bake_lighting_into_albedo: bool,
     /// K-MAT20 custom AOVs by name (from OutputAov nodes + outputs.aovs).
@@ -1579,8 +1621,11 @@ fn eval_op(
         }
         CompiledOp::AmbientOcclusion => ParamValue::Scalar(sample.ao.clamp(0.0, 1.0)),
         CompiledOp::Wireframe { size_in_pixels } => {
-            let _ = size_in_pixels;
-            ParamValue::Scalar(0.0)
+            let bmin = sample.barycentric[0]
+                .min(sample.barycentric[1])
+                .min(sample.barycentric[2]);
+            let thresh = (size_in_pixels.max(0.0) * 0.02).clamp(0.0, 0.45);
+            ParamValue::Scalar(if bmin < thresh { 1.0 } else { 0.0 })
         }
         CompiledOp::HairInfo { output } => {
             use crate::core::graph::ir::HairInfoOutput as H;
@@ -2808,20 +2853,33 @@ impl CompiledGraph {
                     alpha,
                     normal,
                     tangent,
+                    diffuse_roughness,
                     subsurface_weight,
                     subsurface_radius,
                     subsurface_scale,
+                    subsurface_ior,
+                    subsurface_anisotropy,
                     specular_ior_level,
+                    specular_tint,
                     anisotropic,
+                    anisotropic_rotation,
                     transmission_weight,
+                    transmission_roughness,
+                    transmission_dispersion,
                     coat_weight,
                     coat_roughness,
                     coat_ior,
+                    coat_tint,
+                    coat_normal,
                     sheen_weight,
                     sheen_roughness,
                     sheen_tint,
+                    thin_film_thickness,
+                    thin_film_ior,
+                    thin_walled,
                     emission,
                     emission_strength,
+                    weight,
                 } => {
                     principled_map.insert(
                         nid.clone(),
@@ -2844,6 +2902,19 @@ impl CompiledGraph {
                             specular_ior_level: specular_ior_level.as_ref().map(lower_in),
                             anisotropic: anisotropic.as_ref().map(lower_in),
                             tangent: tangent.as_ref().map(lower_in),
+                            diffuse_roughness: diffuse_roughness.as_ref().map(lower_in),
+                            subsurface_ior: subsurface_ior.as_ref().map(lower_in),
+                            subsurface_anisotropy: subsurface_anisotropy.as_ref().map(lower_in),
+                            specular_tint: specular_tint.as_ref().map(lower_in),
+                            anisotropic_rotation: anisotropic_rotation.as_ref().map(lower_in),
+                            coat_tint: coat_tint.as_ref().map(lower_in),
+                            coat_normal: coat_normal.as_ref().map(lower_in),
+                            transmission_roughness: transmission_roughness.as_ref().map(lower_in),
+                            transmission_dispersion: transmission_dispersion.as_ref().map(lower_in),
+                            thin_film_thickness: thin_film_thickness.as_ref().map(lower_in),
+                            thin_film_ior: thin_film_ior.as_ref().map(lower_in),
+                            thin_walled: thin_walled.as_ref().map(lower_in),
+                            weight: weight.as_ref().map(lower_in),
                         },
                     );
                     CompiledOp::BsdfColor {
@@ -2886,6 +2957,7 @@ impl CompiledGraph {
                             specular_ior_level: None,
                             anisotropic: None,
                             tangent: None,
+                            ..Default::default()
                         },
                     );
                     CompiledOp::BsdfColor {
@@ -3204,6 +3276,19 @@ impl CompiledGraph {
             out_specular_ior_level: root_pr.and_then(|p| p.specular_ior_level.clone()),
             out_anisotropic: root_pr.and_then(|p| p.anisotropic.clone()),
             out_tangent: root_pr.and_then(|p| p.tangent.clone()),
+            out_diffuse_roughness: root_pr.and_then(|p| p.diffuse_roughness.clone()),
+            out_subsurface_ior: root_pr.and_then(|p| p.subsurface_ior.clone()),
+            out_subsurface_anisotropy: root_pr.and_then(|p| p.subsurface_anisotropy.clone()),
+            out_specular_tint: root_pr.and_then(|p| p.specular_tint.clone()),
+            out_anisotropic_rotation: root_pr.and_then(|p| p.anisotropic_rotation.clone()),
+            out_coat_tint: root_pr.and_then(|p| p.coat_tint.clone()),
+            out_coat_normal: root_pr.and_then(|p| p.coat_normal.clone()),
+            out_transmission_roughness: root_pr.and_then(|p| p.transmission_roughness.clone()),
+            out_transmission_dispersion: root_pr.and_then(|p| p.transmission_dispersion.clone()),
+            out_thin_film_thickness: root_pr.and_then(|p| p.thin_film_thickness.clone()),
+            out_thin_film_ior: root_pr.and_then(|p| p.thin_film_ior.clone()),
+            out_thin_walled: root_pr.and_then(|p| p.thin_walled.clone()),
+            out_weight: root_pr.and_then(|p| p.weight.clone()),
             toon: graph.toon,
             bake_lighting_into_albedo: graph.bake_lighting_into_albedo,
             aovs,
@@ -3356,6 +3441,76 @@ impl CompiledGraph {
                 .out_tangent
                 .as_ref()
                 .map(|t| normalize3(t.eval(regs).as_vec3())),
+            diffuse_roughness: self
+                .out_diffuse_roughness
+                .as_ref()
+                .map(|d| d.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            subsurface_ior: self
+                .out_subsurface_ior
+                .as_ref()
+                .map(|s| s.eval(regs).as_scalar().clamp(1.0, 3.0))
+                .unwrap_or(1.4),
+            subsurface_anisotropy: self
+                .out_subsurface_anisotropy
+                .as_ref()
+                .map(|s| s.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            specular_tint: self
+                .out_specular_tint
+                .as_ref()
+                .map(|s| {
+                    let v = s.eval(regs).as_vec3();
+                    [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]
+                })
+                .unwrap_or([1.0, 1.0, 1.0]),
+            anisotropic_rotation: self
+                .out_anisotropic_rotation
+                .as_ref()
+                .map(|a| a.eval(regs).as_scalar().rem_euclid(1.0))
+                .unwrap_or(0.0),
+            coat_tint: self
+                .out_coat_tint
+                .as_ref()
+                .map(|c| {
+                    let v = c.eval(regs).as_vec3();
+                    [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]
+                })
+                .unwrap_or([1.0, 1.0, 1.0]),
+            coat_normal: self
+                .out_coat_normal
+                .as_ref()
+                .map(|n| normalize3(n.eval(regs).as_vec3())),
+            transmission_roughness: self
+                .out_transmission_roughness
+                .as_ref()
+                .map(|t| t.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            transmission_dispersion: self
+                .out_transmission_dispersion
+                .as_ref()
+                .map(|t| t.eval(regs).as_scalar().max(0.0))
+                .unwrap_or(0.0),
+            thin_film_thickness: self
+                .out_thin_film_thickness
+                .as_ref()
+                .map(|t| t.eval(regs).as_scalar().max(0.0))
+                .unwrap_or(0.0),
+            thin_film_ior: self
+                .out_thin_film_ior
+                .as_ref()
+                .map(|t| t.eval(regs).as_scalar().clamp(1.0, 3.0))
+                .unwrap_or(1.33),
+            thin_walled: self
+                .out_thin_walled
+                .as_ref()
+                .map(|t| t.eval(regs).as_scalar() >= 0.5)
+                .unwrap_or(false),
+            weight: self
+                .out_weight
+                .as_ref()
+                .map(|w| w.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(1.0),
         }
     }
 

@@ -1275,17 +1275,31 @@ pub enum NodeOp {
         #[serde(default)]
         tangent: Option<NodeInput>,
         #[serde(default)]
+        diffuse_roughness: Option<NodeInput>,
+        #[serde(default)]
         subsurface_weight: Option<NodeInput>,
         #[serde(default)]
         subsurface_radius: Option<NodeInput>,
         #[serde(default)]
         subsurface_scale: Option<NodeInput>,
         #[serde(default)]
+        subsurface_ior: Option<NodeInput>,
+        #[serde(default)]
+        subsurface_anisotropy: Option<NodeInput>,
+        #[serde(default)]
         specular_ior_level: Option<NodeInput>,
+        #[serde(default)]
+        specular_tint: Option<NodeInput>,
         #[serde(default)]
         anisotropic: Option<NodeInput>,
         #[serde(default)]
+        anisotropic_rotation: Option<NodeInput>,
+        #[serde(default)]
         transmission_weight: Option<NodeInput>,
+        #[serde(default)]
+        transmission_roughness: Option<NodeInput>,
+        #[serde(default)]
+        transmission_dispersion: Option<NodeInput>,
         #[serde(default)]
         coat_weight: Option<NodeInput>,
         #[serde(default)]
@@ -1293,15 +1307,27 @@ pub enum NodeOp {
         #[serde(default)]
         coat_ior: Option<NodeInput>,
         #[serde(default)]
+        coat_tint: Option<NodeInput>,
+        #[serde(default)]
+        coat_normal: Option<NodeInput>,
+        #[serde(default)]
         sheen_weight: Option<NodeInput>,
         #[serde(default)]
         sheen_roughness: Option<NodeInput>,
         #[serde(default)]
         sheen_tint: Option<NodeInput>,
         #[serde(default)]
+        thin_film_thickness: Option<NodeInput>,
+        #[serde(default)]
+        thin_film_ior: Option<NodeInput>,
+        #[serde(default)]
+        thin_walled: Option<NodeInput>,
+        #[serde(default)]
         emission: Option<NodeInput>,
         #[serde(default)]
         emission_strength: Option<NodeInput>,
+        #[serde(default)]
+        weight: Option<NodeInput>,
     },
     /// OpenPBR Surface (subset of lobes carried as named inputs).
     OpenPbr {
@@ -1879,20 +1905,33 @@ impl NodeOp {
                 alpha,
                 normal,
                 tangent,
+                diffuse_roughness,
                 subsurface_weight,
                 subsurface_radius,
                 subsurface_scale,
+                subsurface_ior,
+                subsurface_anisotropy,
                 specular_ior_level,
+                specular_tint,
                 anisotropic,
+                anisotropic_rotation,
                 transmission_weight,
+                transmission_roughness,
+                transmission_dispersion,
                 coat_weight,
                 coat_roughness,
                 coat_ior,
+                coat_tint,
+                coat_normal,
                 sheen_weight,
                 sheen_roughness,
                 sheen_tint,
+                thin_film_thickness,
+                thin_film_ior,
+                thin_walled,
                 emission,
                 emission_strength,
+                weight,
             } => {
                 out.push(base_color);
                 for o in [
@@ -1902,20 +1941,33 @@ impl NodeOp {
                     alpha,
                     normal,
                     tangent,
+                    diffuse_roughness,
                     subsurface_weight,
                     subsurface_radius,
                     subsurface_scale,
+                    subsurface_ior,
+                    subsurface_anisotropy,
                     specular_ior_level,
+                    specular_tint,
                     anisotropic,
+                    anisotropic_rotation,
                     transmission_weight,
+                    transmission_roughness,
+                    transmission_dispersion,
                     coat_weight,
                     coat_roughness,
                     coat_ior,
+                    coat_tint,
+                    coat_normal,
                     sheen_weight,
                     sheen_roughness,
                     sheen_tint,
+                    thin_film_thickness,
+                    thin_film_ior,
+                    thin_walled,
                     emission,
                     emission_strength,
+                    weight,
                 ] {
                     if let Some(i) = o {
                         out.push(i);
@@ -2609,20 +2661,33 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             alpha,
             normal,
             tangent,
+            diffuse_roughness,
             subsurface_weight,
             subsurface_radius,
             subsurface_scale,
+            subsurface_ior,
+            subsurface_anisotropy,
             specular_ior_level,
+            specular_tint,
             anisotropic,
+            anisotropic_rotation,
             transmission_weight,
+            transmission_roughness,
+            transmission_dispersion,
             coat_weight,
             coat_roughness,
             coat_ior,
+            coat_tint,
+            coat_normal,
             sheen_weight,
             sheen_roughness,
             sheen_tint,
+            thin_film_thickness,
+            thin_film_ior,
+            thin_walled,
             emission,
             emission_strength,
+            weight,
         } => {
             f(base_color);
             for o in [
@@ -2632,20 +2697,33 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
                 alpha,
                 normal,
                 tangent,
+                diffuse_roughness,
                 subsurface_weight,
                 subsurface_radius,
                 subsurface_scale,
+                subsurface_ior,
+                subsurface_anisotropy,
                 specular_ior_level,
+                specular_tint,
                 anisotropic,
+                anisotropic_rotation,
                 transmission_weight,
+                transmission_roughness,
+                transmission_dispersion,
                 coat_weight,
                 coat_roughness,
                 coat_ior,
+                coat_tint,
+                coat_normal,
                 sheen_weight,
                 sheen_roughness,
                 sheen_tint,
+                thin_film_thickness,
+                thin_film_ior,
+                thin_walled,
                 emission,
                 emission_strength,
+                weight,
             ] {
                 opt(o, f);
             }

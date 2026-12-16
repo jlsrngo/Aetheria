@@ -566,6 +566,7 @@ fn bake_material_with_threads(
                     sample.tangent = t_ortho;
                     sample.bitangent = b_vec;
                     sample.uv = [hit.u, hit.v];
+                    sample.barycentric = [cb0, cb1, cb2];
                     sample.axis_height = signals.axis_height[vi0] * cb0
                         + signals.axis_height[vi1] * cb1
                         + signals.axis_height[vi2] * cb2;
@@ -1102,11 +1103,24 @@ mod tests {
                 coat_weight: Some(NodeInput::Scalar(0.6)),
                 coat_roughness: Some(NodeInput::Scalar(0.08)),
                 coat_ior: None,
+                coat_tint: None,
+                coat_normal: None,
                 sheen_weight: Some(NodeInput::Scalar(0.15)),
                 sheen_roughness: None,
                 sheen_tint: None,
+                diffuse_roughness: None,
+                subsurface_ior: None,
+                subsurface_anisotropy: None,
+                specular_tint: None,
+                anisotropic_rotation: None,
+                transmission_roughness: None,
+                transmission_dispersion: None,
+                thin_film_thickness: None,
+                thin_film_ior: None,
+                thin_walled: None,
                 emission: None,
                 emission_strength: None,
+                weight: None,
             },
         );
         let graph = MaterialGraph {
@@ -1268,5 +1282,60 @@ mod tests {
         assert!((ev.base_color[1] - 0.5).abs() < 1e-5);
         assert!((ev.base_color[2] - 0.0).abs() < 1e-5);
         assert!(ev.emissive.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn mat01_mat07_full_34_principled_sockets_and_wireframe() {
+        use crate::ir::MaterialGraph;
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "wf": { "op": "wireframe", "size_in_pixels": 2.0 },
+            "pr": {
+              "op": "principled",
+              "base_color": [0.7, 0.3, 0.2],
+              "diffuse_roughness": 0.35,
+              "subsurface_ior": 1.38,
+              "subsurface_anisotropy": 0.25,
+              "specular_tint": [0.9, 0.8, 0.7],
+              "anisotropic_rotation": 0.4,
+              "coat_tint": [0.6, 0.7, 0.8],
+              "coat_normal": [0.0, 0.0, 1.0],
+              "transmission_roughness": 0.15,
+              "transmission_dispersion": 0.1,
+              "thin_film_thickness": 450.0,
+              "thin_film_ior": 1.52,
+              "thin_walled": 1.0,
+              "weight": 0.85
+            }
+          },
+          "outputs": { "base_color": "pr", "roughness": 0.4, "metallic": 0.0, "height": "wf", "ao": 1.0 }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse 34-socket Principled");
+        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat01_34").unwrap();
+        let ev_edge = cg.evaluate(&crate::evaluator::SurfaceSample {
+            barycentric: [0.01, 0.49, 0.50],
+            ..Default::default()
+        });
+        assert!((ev_edge.height - 1.0).abs() < 1e-5);
+        assert!((ev_edge.diffuse_roughness - 0.35).abs() < 1e-5);
+        assert!((ev_edge.subsurface_ior - 1.38).abs() < 1e-5);
+        assert!((ev_edge.subsurface_anisotropy - 0.25).abs() < 1e-5);
+        assert!((ev_edge.specular_tint[0] - 0.9).abs() < 1e-5);
+        assert!((ev_edge.anisotropic_rotation - 0.4).abs() < 1e-5);
+        assert!((ev_edge.coat_tint[2] - 0.8).abs() < 1e-5);
+        assert_eq!(ev_edge.coat_normal, Some([0.0, 0.0, 1.0]));
+        assert!((ev_edge.transmission_roughness - 0.15).abs() < 1e-5);
+        assert!((ev_edge.transmission_dispersion - 0.1).abs() < 1e-5);
+        assert!((ev_edge.thin_film_thickness - 450.0).abs() < 1e-5);
+        assert!((ev_edge.thin_film_ior - 1.52).abs() < 1e-5);
+        assert!(ev_edge.thin_walled);
+        assert!((ev_edge.weight - 0.85).abs() < 1e-5);
+        let ev_center = cg.evaluate(&crate::evaluator::SurfaceSample {
+            barycentric: [0.33, 0.33, 0.34],
+            ..Default::default()
+        });
+        assert!((ev_center.height - 0.0).abs() < 1e-5);
     }
 }
