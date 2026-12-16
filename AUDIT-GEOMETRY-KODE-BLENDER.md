@@ -1117,3 +1117,12 @@ F20/F21/F40 (node berikutnya), B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40 (node berikutnya), B10.
+
+### Lanjutan batch 31 (HEAD `25500ef5`, lib 638 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 31 | `25500ef5` | F40 PARSIAL: node Face Group Boundaries — edge antara face dengan face-set id berbeda (persisten D5) dikeluarkan sebagai pasangan poin kurva; path terhubung tidak terepresentasi (GeoValue kurva tunggal), outer boundary dikecualikan. Residu F40: Geometry Materials, Set Geometry Name (+ Bone Info di luar fokus) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40 (node berikutnya), B10.
