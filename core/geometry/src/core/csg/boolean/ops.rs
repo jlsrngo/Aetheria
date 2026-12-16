@@ -68,6 +68,70 @@ fn perturbation_drift_sane(a: &PolyMesh, b: &PolyMesh, base: &PolyMesh, cand: &P
     (vc - vb).abs() <= slack
 }
 
+/// Dissolve one vertex of each zero-area sliver face (near-coincident
+/// or collinear assembly-intersection vertices) using the kernel
+/// dissolve (Blender dissolve_verts join semantics), keeping the
+/// mesh watertight. Accepted only when the final mesh is strictly
+/// valid, clean-sounding, and volume-sane.
+fn try_dissolve_slivers(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh) -> Option<PolyMesh> {
+    let mut cand = m.clone();
+    for _ in 0..32 {
+        let inv = crate::invariants::MeshInvariants::compute(&cand);
+        if inv.degenerate_faces == 0 {
+            break;
+        }
+        let fi = (0..cand.faces.len()).find(|&fi| cand.face_area(fi) < 1e-12)?;
+        let verts: Vec<usize> = cand.faces[fi].verts.iter().copied().collect();
+        let mut progressed = false;
+        for &vi in &verts {
+            if let Ok(next) = crate::ops::dissolve_verts(&cand, &[vi], 0) {
+                let ninv = crate::invariants::MeshInvariants::compute(&next);
+                if ninv.degenerate_faces < inv.degenerate_faces
+                    && ninv.boundary_edges == inv.boundary_edges
+                    && ninv.non_manifold_edges == 0
+                {
+                    cand = next;
+                    progressed = true;
+                    break;
+                }
+            }
+        }
+        if !progressed {
+            return None;
+        }
+    }
+    let inv = crate::invariants::MeshInvariants::compute(&cand);
+    if inv.degenerate_faces == 0 && inv.is_valid_solid() && clean_and_sound(&cand) && result_volume_sane(op, a, b, &cand) {
+        Some(cand)
+    } else {
+        None
+    }
+}
+
+/// Try to remove zero-area sliver faces left by assembly welding
+/// tolerance (near-coincident intersection vertices): targeted
+/// vertex dissolve first, then escalating weld-and-clean as fallback,
+/// accepting only degenerate-free, clean, volume-sane results.
+fn try_weld_degenerate(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh, scale: f64) -> Option<PolyMesh> {
+    // Targeted dissolve first: global weld at these tolerances is too
+    // destructive on legitimately quantized meshes (grid spacing
+    // ~1e-5), collapsing hundreds of valid faces.
+    if let Some(cand) = try_dissolve_slivers(m, op, a, b) {
+        return Some(cand);
+    }
+    for mult in [3e-5, 1e-4, 3e-4] {
+        let mut cand = m.clone();
+        cand.weld_and_clean((mult * scale).max(1e-9));
+        if crate::invariants::MeshInvariants::compute(&cand).degenerate_faces == 0
+            && clean_and_sound(&cand)
+            && result_volume_sane(op, a, b, &cand)
+        {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 /// Run the exact arrangement and return its result only when it is a
 /// clean, non-self-intersecting solid (audit B3 preferred reference).
 fn validated_exact(
@@ -80,6 +144,17 @@ fn validated_exact(
 ) -> Option<PolyMesh> {
     let exact = super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials, hole_tolerant).ok()?;
     if clean_and_sound(&exact) {
+        // Exact arrangement can leave zero-area slivers at coincident
+        // contacts; weld-clean them when possible (same gate as float).
+        if crate::invariants::MeshInvariants::compute(&exact).degenerate_faces > 0 {
+            let (ba, bb) = (a.aabb(), b.aabb());
+            let scale = if ba.is_valid() && bb.is_valid() {
+                (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6)
+            } else {
+                1.0
+            };
+            return try_weld_degenerate(&exact, op, a, b, scale);
+        }
         Some(exact)
     } else {
         None
@@ -332,10 +407,23 @@ fn boolean_op_impl(
     let base_perturbed = matches!(&base_tracked, Ok((_, true)));
     let base = base_tracked.map(|(m, _)| m);
     let base_acceptable = matches!(&base, Ok(m) if clean_and_sound(m) && result_volume_sane(op, a, b, m));
+    // Sliver faces from assembly weld tolerance (near-coincident
+    // intersection vertices) fail strict validity though the result is
+    // otherwise clean: substitute a weld-cleaned copy when one passes.
+    let effective_base: Option<PolyMesh> = match &base {
+        Ok(m) if base_acceptable => Some(
+            if crate::invariants::MeshInvariants::compute(m).degenerate_faces > 0 {
+                try_weld_degenerate(m, op, a, b, scale).unwrap_or_else(|| m.clone())
+            } else {
+                m.clone()
+            },
+        ),
+        _ => None,
+    };
     if base_acceptable && !base_perturbed {
         // Pure float success: accept without paying exact-arrangement cost.
-        if let Ok(m) = &base {
-            return Ok(m.clone());
+        if let Some(m) = effective_base.clone() {
+            return Ok(m);
         }
     }
     if base_acceptable && base_perturbed {
@@ -351,8 +439,8 @@ fn boolean_op_impl(
                 return Ok(exact);
             }
         }
-        if let Ok(m) = &base {
-            return Ok(m.clone());
+        if let Some(m) = effective_base {
+            return Ok(m);
         }
     }
     // GEO-01 culprit class: dirty base with coplanar contact tries exact
@@ -409,6 +497,11 @@ fn boolean_op_impl(
                 }
             };
             if clean_and_sound(&cand) && result_volume_sane(op, a, b, &cand) && drift_ok {
+                if crate::invariants::MeshInvariants::compute(&cand).degenerate_faces > 0 {
+                    if let Some(cleaned) = try_weld_degenerate(&cand, op, a, b, scale) {
+                        return Ok(cleaned);
+                    }
+                }
                 return Ok(cand);
             }
         }
@@ -419,6 +512,11 @@ fn boolean_op_impl(
         if inv.boundary_edges > 0 && inv.boundary_edges <= 32 && inv.non_manifold_edges == 0 {
             let (repaired, _) = crate::repair::repair_topology(m, 1e-6, 0.0, true, op_id);
             if clean_and_sound(&repaired) && result_volume_sane(op, a, b, &repaired) {
+                if crate::invariants::MeshInvariants::compute(&repaired).degenerate_faces > 0 {
+                    if let Some(cleaned) = try_weld_degenerate(&repaired, op, a, b, scale) {
+                        return Ok(cleaned);
+                    }
+                }
                 return Ok(repaired);
             }
         }
