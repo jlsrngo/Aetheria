@@ -396,5 +396,34 @@ pub(crate) fn process_csg_side(
             }
         }
     }
+    // Audit B12 residual: drop interior-interface fragments whose
+    // both sides lie inside this operand's own winding solid
+    // (same-winding nested shells). Per-tri keep decisions vs the
+    // other operand cannot see these; the exact solver drops them
+    // via cell winding. Coincident boundary surfaces survive (one
+    // side is outside the own solid).
+    if src_tris.len() > 1 {
+        let own_bvh = TriBvh::build(src_tris);
+        let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for t in src_tris {
+            lo = lo.min(t.aabb.min);
+            hi = hi.max(t.aabb.max);
+        }
+        let eps = (hi - lo).len().max(1e-12) * 1e-6;
+        out_tris.retain(|ot| {
+            let (a, b, c) = (ot.v[0], ot.v[1], ot.v[2]);
+            let n = (b - a).cross(c - a);
+            let nl = n.len();
+            if nl < 1e-18 {
+                return true;
+            }
+            let nu = n / nl;
+            let cen = (a + b + c) / 3.0;
+            let inside_in = own_bvh.point_inside(src_tris, cen - nu * eps);
+            let inside_out = own_bvh.point_inside(src_tris, cen + nu * eps);
+            !(inside_in && inside_out)
+        });
+    }
     out_tris
 }

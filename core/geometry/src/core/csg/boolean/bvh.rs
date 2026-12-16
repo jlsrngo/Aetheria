@@ -139,7 +139,10 @@ impl TriBvh {
         }
     }
 
-    /// Fast O(log N) exact ray-parity inside test along a non-axis-aligned golden-ratio ray.
+    /// Fast O(log N) signed-crossing winding test along a non-axis-aligned
+    /// golden-ratio ray (audit B12: crossing signs sum to the winding
+    /// number, so same-winding nested shells classify as inside like
+    /// the exact solver instead of parity-even outside).
     /// If ray 1 grazes an edge/vertex, tries a second independent irrational ray in O(log N)
     /// before falling back to exact Generalized Winding Number.
     pub(crate) fn point_inside(&self, tris: &[Tri], p: Vec3) -> bool {
@@ -179,7 +182,7 @@ impl TriBvh {
             let p_lo = p + Vec3::splat(1e-4);
             let p_hi = p - Vec3::splat(1e-4);
             for &(ray_dir, inv_dir) in &RAYS {
-                let mut hits = 0u32;
+                let mut signed: i32 = 0;
                 let mut grazing = false;
                 stack.clear();
                 stack.push(0);
@@ -197,7 +200,7 @@ impl TriBvh {
                                 continue;
                             }
                             match ray_tri_intersect(p, ray_dir, lt.v[0], lt.v[1], lt.v[2]) {
-                                RayHit::Hit => hits += 1,
+                                RayHit::Hit => { let n = (lt.v[1] - lt.v[0]).cross(lt.v[2] - lt.v[0]); signed += if n.dot(ray_dir) >= 0.0 { 1 } else { -1 }; },
                                 RayHit::Graze => {
                                     grazing = true;
                                     break;
@@ -214,12 +217,12 @@ impl TriBvh {
                     }
                 }
                 if !grazing {
-                    return (hits & 1) == 1;
+                    return signed != 0;
                 }
             }
         } else {
             for &(ray_dir, inv_dir) in &RAYS {
-                let mut hits = 0u32;
+                let mut signed: i32 = 0;
                 let mut grazing = false;
                 stack.clear();
                 stack.push(0);
@@ -237,7 +240,7 @@ impl TriBvh {
                                 continue;
                             }
                             match ray_tri_intersect(p, ray_dir, lt.v[0], lt.v[1], lt.v[2]) {
-                                RayHit::Hit => hits += 1,
+                                RayHit::Hit => { let n = (lt.v[1] - lt.v[0]).cross(lt.v[2] - lt.v[0]); signed += if n.dot(ray_dir) >= 0.0 { 1 } else { -1 }; },
                                 RayHit::Graze => {
                                     grazing = true;
                                     break;
@@ -254,7 +257,7 @@ impl TriBvh {
                     }
                 }
                 if !grazing {
-                    return (hits & 1) == 1;
+                    return signed != 0;
                 }
             }
         }

@@ -36,12 +36,59 @@ fn clean_and_sound(m: &PolyMesh) -> bool {
 /// Intersect in [0, min]. Skipped (accepts) unless both operands are
 /// clean solids with trustworthy volumes; slack absorbs the micro-
 /// perturbation drift (~1e-4 relative) this guards against accepting.
+/// True winding solid volume of a possibly multi-shell mesh
+/// (audit B12): algebraic signed volume double-counts same-winding
+/// nested shells (outer 64 + inner 8 = 72 for a solid of 64).
+/// Per shell: signed_vol * ([wn behind face != 0] - [wn ahead != 0]),
+/// sampled by winding number either side of a face.
+fn winding_solid_volume(mesh: &PolyMesh) -> f64 {
+    let groups = connected_face_groups(mesh);
+    if groups.len() <= 1 {
+        return mesh.signed_volume().abs();
+    }
+    let mut tag_table = Vec::new();
+    let tris = super::classify::extract_tris(mesh, None, &[], 0, &mut tag_table);
+    let diag = mesh.aabb().size().len().max(1e-12);
+    let eps = diag * 1e-5;
+    let mut total = 0.0f64;
+    for g in &groups {
+        if g.is_empty() {
+            continue;
+        }
+        let sub = submesh_faces(mesh, g);
+        let sv = sub.signed_volume();
+        if sv.abs() < 1e-18 {
+            continue;
+        }
+        let fi = g[0];
+        let f = &mesh.faces[fi];
+        if f.verts.len() < 3 {
+            continue;
+        }
+        let n = mesh.face_normal(fi);
+        if n.len_sq() < 1e-18 {
+            continue;
+        }
+        let nu = n.normalized();
+        let mut cen = Vec3::ZERO;
+        for &vi in &f.verts {
+            cen += mesh.verts[vi];
+        }
+        cen = cen / f.verts.len() as f64;
+        let wn_behind = super::bvh::winding_number(&tris, cen - nu * eps).round();
+        let wn_ahead = super::bvh::winding_number(&tris, cen + nu * eps).round();
+        let term = (wn_behind != 0.0) as i32 - (wn_ahead != 0.0) as i32;
+        total += sv * term as f64;
+    }
+    total.abs()
+}
+
 fn result_volume_sane(op: BoolOp, a: &PolyMesh, b: &PolyMesh, cand: &PolyMesh) -> bool {
     if !is_clean_solid(a) || !is_clean_solid(b) {
         return true;
     }
-    let (va, vb) = (a.signed_volume().abs(), b.signed_volume().abs());
-    let vc = cand.signed_volume().abs();
+    let (va, vb) = (winding_solid_volume(a), winding_solid_volume(b));
+    let vc = winding_solid_volume(cand);
     if !va.is_finite() || !vb.is_finite() || !vc.is_finite() {
         return false;
     }
@@ -656,6 +703,7 @@ pub(crate) fn boolean_op_unchecked(
 /// result came from a deterministically perturbed copy of operand B
 /// (audit B3: perturbed results must be volume-verified / deferred to
 /// the exact solver by the Auto chain instead of accepted blindly).
+
 pub(crate) fn boolean_op_unchecked_ex(
     a: &PolyMesh,
     b: &PolyMesh,

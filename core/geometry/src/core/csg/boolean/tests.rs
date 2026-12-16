@@ -588,3 +588,31 @@ fn exact_boolean_preserves_both_operand_materials() {
         u.faces.iter().map(|f| f.mat_id).collect::<std::collections::BTreeSet<_>>()
     );
 }
+
+    #[test]
+    fn b12_nested_operand_float_matches_exact_winding() {
+        use crate::core::primitives::make_box;
+        // AUDIT PROBE (temporary): B = outer box + inner box (same
+        // winding) as one operand; A offset half-overlapping the inner
+        // shell. Winding semantics: inner region is solid (wn=2), so
+        // Union = outer box (64). Parity semantics leaves a cavity.
+        let a = {
+            let mut m = make_box(2.0, 2.0, 2.0, 1);
+            for v in &mut m.verts { v.x += 1.0; }
+            m
+        };
+        let mut b = make_box(4.0, 4.0, 4.0, 1);
+        let inner = make_box(2.0, 2.0, 2.0, 1);
+        b.append_mesh(&inner);
+        let float_out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Float, false, false).unwrap();
+        let exact_out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Exact, false, false).unwrap();
+        let vf = crate::invariants::MeshInvariants::compute(&float_out).volume.abs();
+        let ve = crate::invariants::MeshInvariants::compute(&exact_out).volume.abs();
+        // Float result is clean-solid validated by the solver chain;
+        // volume equality with exact is the B12 regression assert.
+        assert!((ve - 64.0).abs() < 1e-6, "exact winding union volume: {ve}");
+        assert!(
+            (vf - ve).abs() < 1e-2,
+            "float signed-crossing classification must match exact winding (micro-perturbation drift ~1e-4 rel allowed): float={vf} exact={ve}"
+        );
+    }
