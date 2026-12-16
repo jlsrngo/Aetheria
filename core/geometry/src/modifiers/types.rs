@@ -241,6 +241,19 @@ pub enum ModifierKind {
         path: Vec<[f64; 3]>,
         #[serde(default = "default_axis_char")]
         axis: char,
+        /// Flip the deform axis (Blender -X/-Y/-Z axis options; audit C24).
+        #[serde(default)]
+        axis_negative: bool,
+        /// Per-point curve radii (empty = unit radius everywhere).
+        #[serde(default)]
+        radii: Vec<f64>,
+        /// Per-point curve tilt angles in degrees (empty = no tilt).
+        #[serde(default)]
+        tilts_deg: Vec<f64>,
+        /// Stretch over the full curve length (Blender default on);
+        /// off maps by absolute axis distance from the path start.
+        #[serde(default = "default_enabled")]
+        stretch: bool,
     },
     Symmetrize {
         axis: MirrorAxis,
@@ -750,7 +763,24 @@ impl PartialEq for ModifierKind {
                     strength: b4,
                 },
             ) => a == b && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4,
-            (Curve { path: a, axis: b }, Curve { path: c, axis: d }) => a == c && b == d,
+            (
+                Curve {
+                    path: a,
+                    axis: b,
+                    axis_negative: b2,
+                    radii: b3,
+                    tilts_deg: b4,
+                    stretch: b5,
+                },
+                Curve {
+                    path: c,
+                    axis: d,
+                    axis_negative: d2,
+                    radii: d3,
+                    tilts_deg: d4,
+                    stretch: d5,
+                },
+            ) => a == c && b == d && b2 == d2 && b3 == d3 && b4 == d4 && b5 == d5,
             (
                 Symmetrize {
                     axis: a,

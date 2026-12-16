@@ -1,7 +1,7 @@
 //! Modifier stack evaluation dispatch.
 use crate::core::boolean::{boolean_op_with_solver, BoolOp, BoolSolver};
 use crate::core::deform::{
-    deform_curve, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
+    deform_curve_ex, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{
@@ -499,9 +499,29 @@ impl ModifierStack {
                         blend(&cur, out)
                     }
                 }
-                ModifierKind::Curve { path, axis } => {
+                ModifierKind::Curve {
+                    path,
+                    axis,
+                    axis_negative,
+                    radii,
+                    tilts_deg,
+                    stretch,
+                } => {
                     let pts: Vec<Vec3> = path.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect();
-                    deform_curve(&cur, &pts, *axis, op_id)?
+                    deform_curve_ex(
+                        &cur,
+                        &pts,
+                        *axis,
+                        *axis_negative,
+                        if radii.is_empty() { None } else { Some(radii.as_slice()) },
+                        if tilts_deg.is_empty() {
+                            None
+                        } else {
+                            Some(tilts_deg.as_slice())
+                        },
+                        *stretch,
+                        op_id,
+                    )?
                 }
                 ModifierKind::Symmetrize {
                     axis,

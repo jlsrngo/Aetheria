@@ -79,6 +79,10 @@ fn array_curve_symmetrize_modifiers_garment_and_new_sculpt_brushes_work() {
         ModifierKind::Curve {
             path: vec![[0.0, 0.0, 0.0], [0.0, 0.1, 0.5], [0.2, 0.15, 1.0]],
             axis: 'z',
+            axis_negative: false,
+            radii: Vec::new(),
+            tilts_deg: Vec::new(),
+            stretch: true,
         },
     );
     let out = stack.evaluate(&base, 200).expect("extended stack eval");
