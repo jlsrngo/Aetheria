@@ -1108,3 +1108,12 @@ F20/F21/F40 (node berikutnya), B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40 (node berikutnya), B10.
+
+### Lanjutan batch 30 (HEAD `383ffc63`, lib 637 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 30 | `383ffc63` | F40 PARSIAL: node Set Point Cloud Type (Mesh->Points dengan vertex normals, Curve->Points dengan tangent normals, Points diteruskan; selection field opsional memfilter). Residu F40: Face Group Boundaries, Geometry Materials, Set Geometry Name (+ Bone Info di luar fokus) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40 (node berikutnya), B10.
