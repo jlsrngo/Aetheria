@@ -64,9 +64,55 @@ fn classify_audio_track_role(tr: &AudioTrackSpec) -> &'static str {
     }
 }
 
+/// Measured BS.1770-4 loudness parameters from FFmpeg `loudnorm` Pass 1 (`AUD-01`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoudnormMeasurements {
+    pub input_i: f32,
+    pub input_tp: f32,
+    pub input_lra: f32,
+    pub input_thresh: f32,
+    pub target_offset: f32,
+}
+
+/// Parses FFmpeg `loudnorm=...:print_format=json` stderr block (`AUD-01`).
+pub fn parse_loudnorm_json(stderr: &str) -> Option<LoudnormMeasurements> {
+    let start = stderr.rfind('{')?;
+    let end = stderr[start..].find('}')? + start;
+    let val: serde_json::Value = serde_json::from_str(&stderr[start..=end]).ok()?;
+    let parse_f = |k: &str| -> Option<f32> {
+        val.get(k)
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<f32>().ok()).or_else(|| v.as_f64().map(|x| x as f32)))
+            .filter(|x| x.is_finite())
+    };
+    Some(LoudnormMeasurements {
+        input_i: parse_f("input_i")?,
+        input_tp: parse_f("input_tp")?,
+        input_lra: parse_f("input_lra")?,
+        input_thresh: parse_f("input_thresh")?,
+        target_offset: parse_f("target_offset")?,
+    })
+}
+
 /// Builds the canonical FFmpeg `-filter_complex` string and final output pad for muxed tracks
 /// (`INT-03` single authority, `AUD-01` sidechain ducking + `AUD-02` EBU R128 -16 LUFS loudnorm).
+#[cfg(test)]
 pub(crate) fn build_ffmpeg_audio_filtergraph(audio_tracks: &[AudioTrackSpec]) -> Option<(String, String)> {
+    build_ffmpeg_audio_filtergraph_ex(audio_tracks, 1, None, false)
+}
+
+pub(crate) fn build_ffmpeg_audio_filtergraph_with_measured(
+    audio_tracks: &[AudioTrackSpec],
+    measured: Option<&LoudnormMeasurements>,
+) -> Option<(String, String)> {
+    build_ffmpeg_audio_filtergraph_ex(audio_tracks, 1, measured, false)
+}
+
+fn build_ffmpeg_audio_filtergraph_ex(
+    audio_tracks: &[AudioTrackSpec],
+    input_offset: usize,
+    measured: Option<&LoudnormMeasurements>,
+    measure_pass1_json: bool,
+) -> Option<(String, String)> {
     if audio_tracks.is_empty() {
         return None;
     }
@@ -77,7 +123,7 @@ pub(crate) fn build_ffmpeg_audio_filtergraph(audio_tracks: &[AudioTrackSpec]) ->
     let mut all_labels: Vec<String> = Vec::with_capacity(audio_tracks.len());
 
     for (idx, tr) in audio_tracks.iter().enumerate() {
-        let input_idx = idx + 1;
+        let input_idx = idx + input_offset;
         let delay_ms = (tr.start_s.max(0.0) * 1000.0).round() as u64;
         let vol = tr.volume.clamp(0.0, 2.0);
         let label = format!("a{idx}");
@@ -145,9 +191,17 @@ pub(crate) fn build_ffmpeg_audio_filtergraph(audio_tracks: &[AudioTrackSpec]) ->
     };
 
     let final_pad = if loudnorm_enabled {
-        fc_parts.push(format!(
-            "{pre_norm_pad}loudnorm=I=-16:TP=-1.0:LRA=11[aout]"
-        ));
+        let ln_filter = if measure_pass1_json {
+            "loudnorm=I=-16:TP=-1.0:LRA=11:print_format=json".to_string()
+        } else if let Some(m) = measured {
+            format!(
+                "loudnorm=I=-16:TP=-1.0:LRA=11:measured_I={:.2}:measured_TP={:.2}:measured_LRA={:.2}:measured_thresh={:.2}:offset={:.2}:linear=true",
+                m.input_i, m.input_tp, m.input_lra, m.input_thresh, m.target_offset
+            )
+        } else {
+            "loudnorm=I=-16:TP=-1.0:LRA=11".to_string()
+        };
+        fc_parts.push(format!("{pre_norm_pad}{ln_filter}[aout]"));
         "[aout]".to_string()
     } else {
         pre_norm_pad
@@ -156,16 +210,59 @@ pub(crate) fn build_ffmpeg_audio_filtergraph(audio_tracks: &[AudioTrackSpec]) ->
     Some((fc_parts.join(";"), final_pad))
 }
 
+/// Runs FFmpeg Pass 1 `loudnorm=...:print_format=json` to measure true BS.1770-4 stats (`AUD-01`).
+pub(crate) fn measure_ffmpeg_loudnorm(
+    ffmpeg_bin: &Path,
+    audio_tracks: &[AudioTrackSpec],
+) -> Option<LoudnormMeasurements> {
+    if audio_tracks.is_empty() || !audio_tracks.iter().all(|t| t.path.is_file()) {
+        return None;
+    }
+    let (filter_complex, out_pad) =
+        build_ffmpeg_audio_filtergraph_ex(audio_tracks, 0, None, true)?;
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.args(["-hide_banner", "-y"]);
+    for tr in audio_tracks {
+        cmd.arg("-i").arg(&tr.path);
+    }
+    cmd.args(["-filter_complex", &filter_complex, "-map", &out_pad, "-f", "null", "-"]);
+    let out = cmd.output().ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    parse_loudnorm_json(&stderr)
+}
+
 /// Appends canonical `-i` inputs, `-filter_complex`, `-map`, `-ar 48000`, and audio codec args (`INT-03`).
 pub(crate) fn configure_ffmpeg_audio_args(
     cmd: &mut Command,
     audio_tracks: &[AudioTrackSpec],
     audio_codec: &str,
 ) {
+    configure_ffmpeg_audio_args_inner(cmd, audio_tracks, audio_codec, None);
+}
+
+/// Two-pass `loudnorm` variant: measures Pass 1 on disk inputs when available, then configures Pass 2 (`AUD-01`).
+pub(crate) fn configure_ffmpeg_audio_args_with_pass1(
+    cmd: &mut Command,
+    ffmpeg_bin: &Path,
+    audio_tracks: &[AudioTrackSpec],
+    audio_codec: &str,
+) {
+    let measured = measure_ffmpeg_loudnorm(ffmpeg_bin, audio_tracks);
+    configure_ffmpeg_audio_args_inner(cmd, audio_tracks, audio_codec, measured.as_ref());
+}
+
+fn configure_ffmpeg_audio_args_inner(
+    cmd: &mut Command,
+    audio_tracks: &[AudioTrackSpec],
+    audio_codec: &str,
+    measured: Option<&LoudnormMeasurements>,
+) {
     for tr in audio_tracks {
         cmd.arg("-i").arg(&tr.path);
     }
-    if let Some((filter_complex, out_pad)) = build_ffmpeg_audio_filtergraph(audio_tracks) {
+    if let Some((filter_complex, out_pad)) =
+        build_ffmpeg_audio_filtergraph_with_measured(audio_tracks, measured)
+    {
         cmd.args(["-filter_complex", &filter_complex]);
         cmd.args(["-map", "0:v:0", "-map", &out_pad]);
         cmd.args(["-c:a", audio_codec, "-b:a", "192k", "-ar", "48000", "-shortest"]);
@@ -681,7 +778,7 @@ pub fn render_unified_scene_to_mp4(
         MasteringContainer::Webm => "libopus",
         _ => "aac",
     };
-    configure_ffmpeg_audio_args(&mut cmd, &req.audio_tracks, audio_codec);
+    configure_ffmpeg_audio_args_with_pass1(&mut cmd, &ffmpeg_bin, &req.audio_tracks, audio_codec);
 
     // Video encoder settings (K-CMP17.1 mastering; the default-settings
     // hardware-encoder probe path keeps legacy preset/crf behavior).
@@ -1403,5 +1500,42 @@ mod tests {
         assert_eq!(pad_no, "[apre]");
         assert!(!fg_no.contains("sidechaincompress"));
         assert!(!fg_no.contains("loudnorm"));
+    }
+
+    #[test]
+    fn aud01_two_pass_loudnorm_json_parse_and_filtergraph() {
+        let stderr = r#"
+[Parsed_loudnorm_3 @ 000001] {
+	"input_i" : "-21.40",
+	"input_tp" : "-3.15",
+	"input_lra" : "6.20",
+	"input_thresh" : "-31.80",
+	"output_i" : "-16.02",
+	"output_tp" : "-1.00",
+	"output_lra" : "5.10",
+	"output_thresh" : "-26.30",
+	"normalization_type" : "linear",
+	"target_offset" : "0.02"
+}
+"#;
+        let m = parse_loudnorm_json(stderr).expect("parse loudnorm Pass 1 JSON");
+        assert!((m.input_i - (-21.40)).abs() < 1e-3);
+        assert!((m.input_tp - (-3.15)).abs() < 1e-3);
+        assert!((m.target_offset - 0.02).abs() < 1e-3);
+
+        let tracks = vec![AudioTrackSpec {
+            path: PathBuf::from("audio/vo_01.wav"),
+            start_s: 0.0,
+            volume: 1.0,
+            kind: Some("vo".into()),
+            duck: None,
+            loudnorm: None,
+        }];
+        let (fg, pad) =
+            build_ffmpeg_audio_filtergraph_with_measured(&tracks, Some(&m)).expect("2-pass fg");
+        assert_eq!(pad, "[aout]");
+        assert!(fg.contains("measured_I=-21.40"), "got: {fg}");
+        assert!(fg.contains("measured_TP=-3.15"), "got: {fg}");
+        assert!(fg.contains("linear=true"), "got: {fg}");
     }
 }
