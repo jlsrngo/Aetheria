@@ -1046,4 +1046,13 @@ F20/F21/F40, B10/B12.
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40, B10.
 
+### Lanjutan batch 23 (HEAD `d30e82a0`, lib 630 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 23 | `d30e82a0` | A10 PARSIAL: opsi `mark_sharp` (BevelOptions + stack + lang `mark_sharp=`) menandai edge batas strip bevel di `sharp_edges` pada semua jalur (general, prism vertikal via heuristik normal, z-rims, vertex-only via stack). Residu A10: leg Percent/Absolute asimetris per-sisi, mark_seam, spread |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40, B10.
+
 
