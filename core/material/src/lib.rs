@@ -19,8 +19,8 @@ pub use core::{
 };
 
 pub use core::bake::{
-    bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams,
-    BakedMaterialMaps, SurfaceLobeSummary,
+    bake_material, bake_material_pass, choose_bake_resolution, compute_mesh_tangents,
+    linear_to_srgb, BakeParams, BakePassFilter, BakePassType, BakedMaterialMaps, SurfaceLobeSummary,
 };
 pub use core::blend::{blend1, blend3, lum, mix3, rnm, BlendMode};
 pub use core::evaluator::{CompiledGraph, EvalResult, SurfaceSample};
@@ -39,7 +39,7 @@ pub use core::image_buf::{
 pub use core::invariants::{evaluate_material_invariants, MaterialQualityReport};
 pub use core::ir::{
     attr_kind_from_name, validate_graph, AttrKind, CameraOutput, CellMode, ColorMode, CoordSpace,
-    GaborType, GeometryOutput, GradientStop, GradientTextureKind, ImageExtension,
+    EnvProjection, GaborType, GeometryOutput, GradientStop, GradientTextureKind, ImageExtension,
     ImageInterp, ImageProjection, ImageTextureData, LayerWeightOutput, LightPathOutput,
     MapRangeInterp, MaterialGraph, MaterialRef, MathOp, NodeInput, NodeOp, NoiseKind,
     GlossyDistribution, LightFalloffKind, LightInfoOutput, MappingType, NormalMapSpace,

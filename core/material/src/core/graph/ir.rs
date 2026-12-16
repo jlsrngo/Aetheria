@@ -288,6 +288,15 @@ pub enum ImageExtension {
     Mirror,
 }
 
+/// Environment Texture projection modes (`MAT-03`, Blender `ShaderNodeTexEnvironment`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvProjection {
+    #[default]
+    Equirectangular,
+    MirrorBall,
+}
+
 /// Image Texture interpolation modes (K-MAT13; Smart falls back to Linear
 /// without a mipmap pyramid — documented deviation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -340,6 +349,60 @@ pub struct ImageTextureData {
     /// Box projection blend factor (0 = hard triplanar seams).
     #[serde(default)]
     pub blend: f32,
+}
+
+impl ImageTextureData {
+    /// Resolves `$F` / `$F4` / `####` frame tokens in `source_path` (`MAT-06`).
+    pub fn resolve_source_path(&self, frame: Option<u32>) -> Option<String> {
+        let raw = self.source_path.as_deref()?;
+        let f = frame.unwrap_or(1);
+        let mut out = raw.replace("$F4", &format!("{f:04}"));
+        out = out.replace("$F", &f.to_string());
+        if out.contains("####") {
+            out = out.replace("####", &format!("{f:04}"));
+        }
+        Some(out)
+    }
+
+    /// Loads `pixels` and `alpha` from `source_path` when `pixels` is empty (`MAT-06`).
+    pub fn load_from_source_path(&mut self, frame: Option<u32>) -> Result<(), String> {
+        let path = self
+            .resolve_source_path(frame)
+            .ok_or_else(|| "[CHECK] image_texture: missing source_path".to_string())?;
+        let img = image::open(&path)
+            .map_err(|e| format!("[CHECK] image_texture: failed to load '{path}': {e}"))?;
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        if w == 0 || h == 0 {
+            return Err(format!("[CHECK] image_texture '{path}' has zero dimensions"));
+        }
+        let non_color = self
+            .colorspace
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case("Non-Color") || c.eq_ignore_ascii_case("Linear"));
+        let decode_srgb = self.srgb && !non_color;
+        let to_lin = |u: u8| -> f32 {
+            let x = u as f32 / 255.0;
+            if !decode_srgb {
+                x
+            } else if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let mut pixels = Vec::with_capacity((w as usize) * (h as usize));
+        let mut alpha = Vec::with_capacity((w as usize) * (h as usize));
+        for p in rgba.pixels() {
+            pixels.push([to_lin(p[0]), to_lin(p[1]), to_lin(p[2])]);
+            alpha.push(p[3] as f32 / 255.0);
+        }
+        self.width = w;
+        self.height = h;
+        self.pixels = pixels;
+        self.alpha = alpha;
+        Ok(())
+    }
 }
 
 fn default_true_img() -> bool {
@@ -1191,6 +1254,16 @@ pub enum NodeOp {
         #[serde(default)]
         space: CoordSpace,
     },
+    /// Environment Texture (`MAT-03`, Blender `ShaderNodeTexEnvironment`).
+    EnvironmentTexture {
+        image: ImageTextureData,
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default)]
+        projection: EnvProjection,
+        #[serde(default)]
+        space: CoordSpace,
+    },
 
     // --- K-MAT14 curves + perturbation ---
     FloatCurve {
@@ -1256,17 +1329,31 @@ pub enum NodeOp {
         #[serde(default)]
         tangent: Option<NodeInput>,
         #[serde(default)]
+        diffuse_roughness: Option<NodeInput>,
+        #[serde(default)]
         subsurface_weight: Option<NodeInput>,
         #[serde(default)]
         subsurface_radius: Option<NodeInput>,
         #[serde(default)]
         subsurface_scale: Option<NodeInput>,
         #[serde(default)]
+        subsurface_ior: Option<NodeInput>,
+        #[serde(default)]
+        subsurface_anisotropy: Option<NodeInput>,
+        #[serde(default)]
         specular_ior_level: Option<NodeInput>,
+        #[serde(default)]
+        specular_tint: Option<NodeInput>,
         #[serde(default)]
         anisotropic: Option<NodeInput>,
         #[serde(default)]
+        anisotropic_rotation: Option<NodeInput>,
+        #[serde(default)]
         transmission_weight: Option<NodeInput>,
+        #[serde(default)]
+        transmission_roughness: Option<NodeInput>,
+        #[serde(default)]
+        transmission_dispersion: Option<NodeInput>,
         #[serde(default)]
         coat_weight: Option<NodeInput>,
         #[serde(default)]
@@ -1274,15 +1361,27 @@ pub enum NodeOp {
         #[serde(default)]
         coat_ior: Option<NodeInput>,
         #[serde(default)]
+        coat_tint: Option<NodeInput>,
+        #[serde(default)]
+        coat_normal: Option<NodeInput>,
+        #[serde(default)]
         sheen_weight: Option<NodeInput>,
         #[serde(default)]
         sheen_roughness: Option<NodeInput>,
         #[serde(default)]
         sheen_tint: Option<NodeInput>,
         #[serde(default)]
+        thin_film_thickness: Option<NodeInput>,
+        #[serde(default)]
+        thin_film_ior: Option<NodeInput>,
+        #[serde(default)]
+        thin_walled: Option<NodeInput>,
+        #[serde(default)]
         emission: Option<NodeInput>,
         #[serde(default)]
         emission_strength: Option<NodeInput>,
+        #[serde(default)]
+        weight: Option<NodeInput>,
     },
     /// OpenPBR Surface (subset of lobes carried as named inputs).
     OpenPbr {
@@ -1809,7 +1908,7 @@ impl NodeOp {
                     out.push(c);
                 }
             }
-            NodeOp::ImageTexture { coord, .. } => {
+            NodeOp::ImageTexture { coord, .. } | NodeOp::EnvironmentTexture { coord, .. } => {
                 if let Some(c) = coord {
                     out.push(c);
                 }
@@ -1860,20 +1959,33 @@ impl NodeOp {
                 alpha,
                 normal,
                 tangent,
+                diffuse_roughness,
                 subsurface_weight,
                 subsurface_radius,
                 subsurface_scale,
+                subsurface_ior,
+                subsurface_anisotropy,
                 specular_ior_level,
+                specular_tint,
                 anisotropic,
+                anisotropic_rotation,
                 transmission_weight,
+                transmission_roughness,
+                transmission_dispersion,
                 coat_weight,
                 coat_roughness,
                 coat_ior,
+                coat_tint,
+                coat_normal,
                 sheen_weight,
                 sheen_roughness,
                 sheen_tint,
+                thin_film_thickness,
+                thin_film_ior,
+                thin_walled,
                 emission,
                 emission_strength,
+                weight,
             } => {
                 out.push(base_color);
                 for o in [
@@ -1883,20 +1995,33 @@ impl NodeOp {
                     alpha,
                     normal,
                     tangent,
+                    diffuse_roughness,
                     subsurface_weight,
                     subsurface_radius,
                     subsurface_scale,
+                    subsurface_ior,
+                    subsurface_anisotropy,
                     specular_ior_level,
+                    specular_tint,
                     anisotropic,
+                    anisotropic_rotation,
                     transmission_weight,
+                    transmission_roughness,
+                    transmission_dispersion,
                     coat_weight,
                     coat_roughness,
                     coat_ior,
+                    coat_tint,
+                    coat_normal,
                     sheen_weight,
                     sheen_roughness,
                     sheen_tint,
+                    thin_film_thickness,
+                    thin_film_ior,
+                    thin_walled,
                     emission,
                     emission_strength,
+                    weight,
                 ] {
                     if let Some(i) = o {
                         out.push(i);
@@ -2549,7 +2674,8 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
         NodeOp::GradientTexture { coord, .. }
         | NodeOp::WhiteNoise { coord, .. }
         | NodeOp::MagicTexture { coord, .. }
-        | NodeOp::ImageTexture { coord, .. } => opt(coord, f),
+        | NodeOp::ImageTexture { coord, .. }
+        | NodeOp::EnvironmentTexture { coord, .. } => opt(coord, f),
         NodeOp::Noise4d { w, coord, .. } => {
             f(w);
             opt(coord, f);
@@ -2589,20 +2715,33 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             alpha,
             normal,
             tangent,
+            diffuse_roughness,
             subsurface_weight,
             subsurface_radius,
             subsurface_scale,
+            subsurface_ior,
+            subsurface_anisotropy,
             specular_ior_level,
+            specular_tint,
             anisotropic,
+            anisotropic_rotation,
             transmission_weight,
+            transmission_roughness,
+            transmission_dispersion,
             coat_weight,
             coat_roughness,
             coat_ior,
+            coat_tint,
+            coat_normal,
             sheen_weight,
             sheen_roughness,
             sheen_tint,
+            thin_film_thickness,
+            thin_film_ior,
+            thin_walled,
             emission,
             emission_strength,
+            weight,
         } => {
             f(base_color);
             for o in [
@@ -2612,20 +2751,33 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
                 alpha,
                 normal,
                 tangent,
+                diffuse_roughness,
                 subsurface_weight,
                 subsurface_radius,
                 subsurface_scale,
+                subsurface_ior,
+                subsurface_anisotropy,
                 specular_ior_level,
+                specular_tint,
                 anisotropic,
+                anisotropic_rotation,
                 transmission_weight,
+                transmission_roughness,
+                transmission_dispersion,
                 coat_weight,
                 coat_roughness,
                 coat_ior,
+                coat_tint,
+                coat_normal,
                 sheen_weight,
                 sheen_roughness,
                 sheen_tint,
+                thin_film_thickness,
+                thin_film_ior,
+                thin_walled,
                 emission,
                 emission_strength,
+                weight,
             ] {
                 opt(o, f);
             }
@@ -3062,7 +3214,12 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                     ));
                 }
             }
-            NodeOp::ImageTexture { image, .. } => {
+            NodeOp::ImageTexture { image, .. } | NodeOp::EnvironmentTexture { image, .. } => {
+                if image.pixels.is_empty()
+                    && image.source_path.as_deref().is_some_and(|s| !s.is_empty())
+                {
+                    continue;
+                }
                 let expect = (image.width as usize)
                     .checked_mul(image.height as usize)
                     .unwrap_or(usize::MAX);
