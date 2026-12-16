@@ -50,21 +50,28 @@ pub use subsurf::{
     subsurf_catmull_clark_ex,
 };
 pub use vcolor::{op_vcolor, VColorParams};
+pub mod bisect_mirror;
 pub mod cleanup;
 pub mod connect;
 pub mod convert;
 pub mod create;
 pub mod edge_ops;
+pub mod fill_ops;
 pub mod knife;
+pub mod merge_ops;
 pub mod placement;
+pub mod region_extend;
+pub mod split_separate;
+pub mod subdivide_edges;
 pub mod transform_verts;
 
+pub use bisect_mirror::{bisect_plane_ex, mirror_mesh_ex};
 pub use cleanup::{
     fill_attribute_alpha, flip_faces, recalc_outside_normals, remove_doubles, smooth_laplacian_verts,
 };
 pub use connect::{
-    connect_concave, connect_nonplanar, connect_pair, connect_verts,
-    curve_edge_loops_between_selected, edgenet_faces, fill_edgeloop,
+    connect_concave, connect_nonplanar, connect_nonplanar_ex, connect_pair, connect_verts,
+    curve_edge_loops_between_selected, curve_edge_loops_spline, edgenet_faces, fill_edgeloop,
 };
 pub use convert::{
     mesh_convert, triangulate_faces, triangulate_faces_ex, triangulate_faces_with_method,
@@ -75,12 +82,26 @@ pub use create::{
 };
 pub use edge_ops::{
     beautify_faces, beautify_faces_with_method, edge_loop_from_edge, rotate_edges, split_edges,
-    split_edges_by_angle, subdivide_edgering, wireframe_faces, BeautifyMethod,
+    split_edges_by_angle, subdivide_edgering, subdivide_edgering_ex, wireframe_faces,
+    BeautifyMethod, EdgeRingInterp,
+};
+pub use fill_ops::{
+    contextual_create, flip_quad_tessellation, grid_fill_loop, holes_fill_selected,
 };
 pub use knife::knife_cut;
+pub use merge_ops::{collapse_edges, find_doubles, pointmerge_verts, weld_verts};
 pub use placement::{
     apply_proportional_translation, proportional_weights, slide_vert_along_edge,
     subdivide_fractal, ProportionalFalloff,
+};
+pub use region_extend::{
+    delete_selected, region_extend_faces, region_extend_verts, DeleteMode,
+};
+pub use split_separate::{
+    duplicate_verts_edges_faces, separate_selected_faces, split_selected_faces,
+};
+pub use subdivide_edges::{
+    subdivide_edge_list, subdivide_edges_ex, SubdivideOptions, SubdivideQuadCornerType,
 };
 pub use transform_verts::{
     circularize_verts, circularize_verts_ex, fit_edge_loops_to_annotation, flatten_verts,

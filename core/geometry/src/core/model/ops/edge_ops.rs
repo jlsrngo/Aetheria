@@ -325,6 +325,77 @@ fn edgering_spliced_face(
 /// `subdivide_edgering`): intermediate points are inserted into incident
 /// faces in edge order, splicing per-corner UV/color/normal data and
 /// named uv_layers along the subdivided edges (audit A14 residual).
+/// Edge-ring subdivision interpolation curve (Blender `bmo_subdivide_edgering.cc`, audit A13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EdgeRingInterp {
+    #[default]
+    Linear,
+    Path,
+    Surface,
+}
+
+/// Extended `subdivide_edgering` with path/surface spline smoothing (`bmo_subdivide_edgering.cc`).
+pub fn subdivide_edgering_ex(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    cuts: usize,
+    smoothness: f64,
+    interp: EdgeRingInterp,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !smoothness.is_finite() {
+        return Err("[CHECK] subdivide_edgering_ex smoothness must be finite".into());
+    }
+    let mut out = subdivide_edgering(mesh, sel, cuts, op_id)?;
+    if interp != EdgeRingInterp::Linear && smoothness.abs() > 1e-9 && cuts > 1 {
+        let base_nv = mesh.verts.len();
+        let selected: Vec<(usize, usize)> = sel.select(mesh);
+        let vert_nrms: Vec<Vec3> = {
+            let mut acc = vec![Vec3::ZERO; base_nv];
+            for fi in 0..mesh.faces.len() {
+                let fn_v = mesh.face_normal(fi) * mesh.face_area(fi).max(1e-12);
+                for &vi in &mesh.faces[fi].verts {
+                    if vi < base_nv {
+                        acc[vi] += fn_v;
+                    }
+                }
+            }
+            acc.into_iter()
+                .map(|n| if n.len_sq() > 1e-24 { n.normalized() } else { Vec3::Z })
+                .collect()
+        };
+        let mut cursor = base_nv;
+        for &(a, b) in &selected {
+            if a >= base_nv || b >= base_nv {
+                continue;
+            }
+            let pa = mesh.verts[a];
+            let pb = mesh.verts[b];
+            let chord = pb - pa;
+            let clen = chord.len();
+            if clen > 1e-12 {
+                let na = vert_nrms[a];
+                let nb = vert_nrms[b];
+                let scale = match interp {
+                    EdgeRingInterp::Path => smoothness * 0.25,
+                    EdgeRingInterp::Surface => smoothness * 0.35,
+                    EdgeRingInterp::Linear => 0.0,
+                };
+                for i in 1..cuts {
+                    if cursor < out.verts.len() {
+                        let t = i as f64 / cuts as f64;
+                        let arch = 4.0 * t * (1.0 - t);
+                        let n_mid = (na * (1.0 - t) + nb * t).normalized();
+                        out.verts[cursor] += n_mid * (arch * clen * scale);
+                        cursor += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `cuts` is validated explicitly (1..=64) instead of silently clamped.
 pub fn subdivide_edgering(
     mesh: &PolyMesh,

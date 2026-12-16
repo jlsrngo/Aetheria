@@ -8,6 +8,7 @@ use smallvec::smallvec;
 use std::f64::consts::PI;
 
 pub mod basic;
+pub mod extra;
 pub mod loft_refine;
 pub mod nurbs_patch;
 pub mod sheet;
@@ -21,6 +22,7 @@ pub use basic::{
     make_sphere, make_sphere_ex, make_torus, make_torus_ex, try_make_box, try_make_cone,
     try_make_cylinder, try_make_sphere, try_make_torus,
 };
+pub use extra::{make_monkey, make_quadsphere};
 pub use nurbs_patch::make_nurbs_patch;
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
 pub use text_gear::{make_gear, make_text_3d};
