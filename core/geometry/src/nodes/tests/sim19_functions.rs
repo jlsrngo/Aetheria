@@ -196,7 +196,14 @@ fn kmot_sim19_string_list_bundle_nodes() {
             ("num", GeoNodeKind::StringToValue { input: "len".into() }),
             ("vts", GeoNodeKind::ValueToString { input: "len".into() }),
             ("nl", GeoNodeKind::SpecialCharacters { char_kind: "newline".into() }),
-            ("curves", GeoNodeKind::StringToCurves { input: "slice".into(), size: 0.5 }),
+            ("curves", GeoNodeKind::StringToCurves {
+                input: "slice".into(),
+                size: 0.5,
+                align_x: String::new(),
+                character_spacing: 1.0,
+                word_spacing: 1.0,
+                line_spacing: 1.0,
+            }),
         ],
         "len",
     );
@@ -222,11 +229,48 @@ fn kmot_sim19_string_list_bundle_nodes() {
     assert_eq!(str_of(eval(&g, "joined")), "Hello-World");
     assert_eq!(str_of(eval(&g, "joined_scalar")), "Hello, World");
     match eval(&g, "curves") {
-        GeoValue::Curve(p) => {
-            assert_eq!(p.len(), 5);
-            assert!((p[4].x - 2.0).abs() < 1e-12);
+        GeoValue::AttributedCurve { points, attributes, .. } => {
+            assert!(points.len() > 15, "F39: real multi-point glyph outlines expected, got {}", points.len());
+            let offs = match &attributes.get("spline_offsets").unwrap().storage {
+                crate::core::attributes::AttributeStorage::Int(v) => v.clone(),
+                other => panic!("expected Int spline_offsets, got {other:?}"),
+            };
+            assert!(offs.len() >= 5, "Hello has >= 5 closed glyph contours: {offs:?}");
+            let max_x = points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            assert!(max_x > 1.0, "em=0.5 Hello spans width > 1.0 (got {max_x})");
         }
-        other => panic!("expected Curve {:?}", std::mem::discriminant(&other)),
+        other => panic!("expected AttributedCurve {:?}", std::mem::discriminant(&other)),
+    }
+
+    // F38 + F39: StringToCurves ("AO") -> FillCurve (produces real holes in A & O),
+    // and JoinGeometry preserves loose_edges + named attributes + uv_layers.
+    let g_text_fill = graph(
+        vec![
+            ("txt", GeoNodeKind::InputString { value: "AO".into() }),
+            ("tc", GeoNodeKind::StringToCurves {
+                input: "txt".into(),
+                size: 2.0,
+                align_x: "center".into(),
+                character_spacing: 1.0,
+                word_spacing: 1.0,
+                line_spacing: 1.0,
+            }),
+            ("filled", GeoNodeKind::FillCurve { curve: "tc".into() }),
+            ("line", GeoNodeKind::MeshPrimitiveLine {
+                start: [0.0, 0.0, 0.0],
+                end: [1.0, 0.0, 0.0],
+                count: 3,
+            }),
+            ("joined", GeoNodeKind::JoinGeometry { inputs: vec!["filled".into(), "line".into()] }),
+        ],
+        "joined",
+    );
+    match eval(&g_text_fill, "joined") {
+        GeoValue::Mesh(m) | GeoValue::Attributed { mesh: m, .. } => {
+            assert!(!m.faces.is_empty(), "F39->F37 filled glyph triangles");
+            assert_eq!(m.loose_edges.len(), 2, "F38 JoinGeometry preserves loose_edges");
+        }
+        other => panic!("expected Mesh, got {:?}", std::mem::discriminant(&other)),
     }
     // List ops.
     let g2 = graph(

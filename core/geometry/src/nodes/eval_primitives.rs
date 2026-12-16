@@ -29,8 +29,13 @@ pub(super) fn eval_grid(
     };
     // Audit F32 residual: flat UV-mapped plane (was a thick sheet
     // solid without UVs; Blender Grid has no thickness).
-    let nx = (*verts_x).clamp(2, 128);
-    let ny = (*verts_y).clamp(2, 128);
+    let nx = (*verts_x).clamp(2, 2048);
+    let ny = (*verts_y).clamp(2, 2048);
+    if (nx - 1).saturating_mul(ny - 1) > 1_000_000 {
+        return Err(format!(
+            "[CHECK] Grid resolution {nx}x{ny} exceeds 1,000,000 face budget"
+        ));
+    }
     let mut mesh = PolyMesh::new();
     for iy in 0..ny {
         let v = (iy as f64 / (ny - 1) as f64) - 0.5;
@@ -131,17 +136,29 @@ pub(super) fn eval_curve_primitive_circle(
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::CurvePrimitiveCircle { radius, resolution } = kind else { unreachable!() };
-    Ok(    {
-                let res = (*resolution).clamp(3, 4096);
-                GeoValue::Curve(
-                    (0..res)
-                        .map(|i| {
-                            let a = std::f64::consts::TAU * i as f64 / res as f64;
-                            Vec3::new(radius * a.cos(), radius * a.sin(), 0.0)
-                        })
-                        .collect(),
-                )
-            })
+    let res = (*resolution).clamp(3, 4096);
+    let points: Vec<Vec3> = (0..res)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / res as f64;
+            Vec3::new(radius * a.cos(), radius * a.sin(), 0.0)
+        })
+        .collect();
+    let mut attributes = crate::core::attributes::GeometryAttributes::new();
+    attributes.attributes.insert(
+        "cyclic".into(),
+        crate::core::attributes::NamedAttribute::new(
+            "cyclic",
+            crate::core::attributes::AttributeDomain::Curve,
+            crate::core::attributes::AttributeStorage::Bool(vec![true]),
+        ),
+    );
+    Ok(GeoValue::AttributedCurve {
+        handles_left: points.clone(),
+        handles_right: points.clone(),
+        points,
+        spline_type: CurveSplineType::Poly,
+        attributes,
+    })
 }
 
 pub(super) fn eval_curve_primitive_star(
@@ -156,26 +173,39 @@ pub(super) fn eval_curve_primitive_star(
                 outer_radius,
                 points,
                 resolution, } = kind else { unreachable!() };
-    Ok(    {
-                let spikes = (*points).clamp(2, 512);
-                let per_spike = (*resolution).clamp(1, 64);
-                let mut pts = Vec::new();
-                let total_steps = spikes * 2 * per_spike;
-                for i in 0..total_steps {
-                    let phase = i as f64 / per_spike as f64; // 0..2*spikes
-                    let sector = phase.floor() as usize % (spikes * 2);
-                    let frac = phase - phase.floor();
-                    let (r0, r1) = if sector % 2 == 0 {
-                        (*outer_radius, *inner_radius)
-                    } else {
-                        (*inner_radius, *outer_radius)
-                    };
-                    let r = r0 + (r1 - r0) * frac;
-                    let a = std::f64::consts::TAU * i as f64 / total_steps as f64;
-                    pts.push(Vec3::new(r * a.cos(), r * a.sin(), 0.0));
-                }
-                GeoValue::Curve(pts)
-            })
+    let spikes = (*points).clamp(2, 512);
+    let per_spike = (*resolution).clamp(1, 64);
+    let mut pts = Vec::new();
+    let total_steps = spikes * 2 * per_spike;
+    for i in 0..total_steps {
+        let phase = i as f64 / per_spike as f64;
+        let sector = phase.floor() as usize % (spikes * 2);
+        let frac = phase - phase.floor();
+        let (r0, r1) = if sector % 2 == 0 {
+            (*outer_radius, *inner_radius)
+        } else {
+            (*inner_radius, *outer_radius)
+        };
+        let r = r0 + (r1 - r0) * frac;
+        let a = std::f64::consts::TAU * i as f64 / total_steps as f64;
+        pts.push(Vec3::new(r * a.cos(), r * a.sin(), 0.0));
+    }
+    let mut attributes = crate::core::attributes::GeometryAttributes::new();
+    attributes.attributes.insert(
+        "cyclic".into(),
+        crate::core::attributes::NamedAttribute::new(
+            "cyclic",
+            crate::core::attributes::AttributeDomain::Curve,
+            crate::core::attributes::AttributeStorage::Bool(vec![true]),
+        ),
+    );
+    Ok(GeoValue::AttributedCurve {
+        handles_left: pts.clone(),
+        handles_right: pts.clone(),
+        points: pts,
+        spline_type: CurveSplineType::Poly,
+        attributes,
+    })
 }
 
 pub(super) fn eval_curve_primitive_spiral(
@@ -312,7 +342,7 @@ pub(super) fn eval_mesh_primitive_cone(
         *radius_bottom,
         *radius_top,
         *depth,
-        (*vertices).clamp(3, 256),
+        (*vertices).clamp(3, 4096),
         cap_ends,
         cap_tris,
         true,
@@ -346,7 +376,7 @@ pub(super) fn eval_mesh_primitive_cylinder(
         *radius,
         *radius,
         *depth,
-        (*vertices).clamp(3, 256),
+        (*vertices).clamp(3, 4096),
         cap_ends,
         cap_tris,
         true,
@@ -377,6 +407,91 @@ pub(super) fn eval_mesh_primitive_ico_sphere(
     )?))
 }
 
+pub(super) fn eval_mesh_primitive_cube(
+    _graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    _external: &BTreeMap<String, PolyMesh>,
+    _visiting: &mut BTreeSet<String>,
+    _cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::MeshPrimitiveCube {
+        sx,
+        sy,
+        sz,
+        verts_x,
+        verts_y,
+        verts_z,
+    } = kind
+    else {
+        unreachable!()
+    };
+    let nx = (*verts_x).clamp(2, 256);
+    let ny = (*verts_y).clamp(2, 256);
+    let nz = (*verts_z).clamp(2, 256);
+    if nx == 2 && ny == 2 && nz == 2 {
+        return Ok(GeoValue::Mesh(crate::core::primitives::make_box_ex(
+            *sx, *sy, *sz, true, 1,
+        )?));
+    }
+    let hx = sx.abs().max(1e-6) * 0.5;
+    let hy = sy.abs().max(1e-6) * 0.5;
+    let hz = sz.abs().max(1e-6) * 0.5;
+    let mut mesh = PolyMesh::new();
+    let mut grid_idx: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
+    let get_v = |mesh: &mut PolyMesh,
+                 grid_idx: &mut BTreeMap<(usize, usize, usize), usize>,
+                 ix: usize,
+                 iy: usize,
+                 iz: usize|
+     -> usize {
+        if let Some(&id) = grid_idx.get(&(ix, iy, iz)) {
+            return id;
+        }
+        let fx = ix as f64 / (nx - 1) as f64;
+        let fy = iy as f64 / (ny - 1) as f64;
+        let fz = iz as f64 / (nz - 1) as f64;
+        let p = Vec3::new((fx * 2.0 - 1.0) * hx, (fy * 2.0 - 1.0) * hy, (fz * 2.0 - 1.0) * hz);
+        let id = mesh.add_vert(p);
+        grid_idx.insert((ix, iy, iz), id);
+        id
+    };
+    let mut emit_grid = |u_len: usize, v_len: usize, idx_fn: &dyn Fn(usize, usize) -> (usize, usize, usize), flip: bool| {
+        for j in 0..(v_len - 1) {
+            for i in 0..(u_len - 1) {
+                let c0 = idx_fn(i, j);
+                let c1 = idx_fn(i + 1, j);
+                let c2 = idx_fn(i + 1, j + 1);
+                let c3 = idx_fn(i, j + 1);
+                let v0 = get_v(&mut mesh, &mut grid_idx, c0.0, c0.1, c0.2);
+                let v1 = get_v(&mut mesh, &mut grid_idx, c1.0, c1.1, c1.2);
+                let v2 = get_v(&mut mesh, &mut grid_idx, c2.0, c2.1, c2.2);
+                let v3 = get_v(&mut mesh, &mut grid_idx, c3.0, c3.1, c3.2);
+                let ring = if flip {
+                    smallvec![v0, v3, v2, v1]
+                } else {
+                    smallvec![v0, v1, v2, v3]
+                };
+                let fi = mesh.add_face(ring, 1, None);
+                let (u0, u1) = (i as f32 / (u_len - 1) as f32, (i + 1) as f32 / (u_len - 1) as f32);
+                let (tv0, tv1) = (j as f32 / (v_len - 1) as f32, (j + 1) as f32 / (v_len - 1) as f32);
+                mesh.faces[fi].uvs = if flip {
+                    vec![[u0, tv0], [u0, tv1], [u1, tv1], [u1, tv0]]
+                } else {
+                    vec![[u0, tv0], [u1, tv0], [u1, tv1], [u0, tv1]]
+                };
+            }
+        }
+    };
+    emit_grid(nx, ny, &|i, j| (i, j, 0), true);          // -Z
+    emit_grid(nx, ny, &|i, j| (i, j, nz - 1), false);    // +Z
+    emit_grid(nx, nz, &|i, j| (i, 0, j), false);         // -Y
+    emit_grid(nx, nz, &|i, j| (i, ny - 1, j), true);     // +Y
+    emit_grid(ny, nz, &|i, j| (0, i, j), true);          // -X
+    emit_grid(ny, nz, &|i, j| (nx - 1, i, j), false);    // +X
+    Ok(GeoValue::Mesh(mesh))
+}
+
 pub(super) fn eval_mesh_primitive_circle(
     _graph: &GeometryNodeGraph,
     _node_id: &str,
@@ -393,8 +508,7 @@ pub(super) fn eval_mesh_primitive_circle(
     else {
         unreachable!()
     };
-    // Audit F34 residual: honor Blender fill modes (default None =
-    // ring only; previously always triangle fan).
+    // Audit F34: FillType::None emits a bare closed ring of `loose_edges`.
     let segs = (*vertices).clamp(3, 4096);
     let mut mesh = PolyMesh::new();
     if matches!(fill_type, MeshCircleFillType::TriangleFan) {
@@ -405,7 +519,12 @@ pub(super) fn eval_mesh_primitive_circle(
         mesh.verts.push(Vec3::new(radius * a.cos(), radius * a.sin(), 0.0));
     }
     match fill_type {
-        MeshCircleFillType::None => {}
+        MeshCircleFillType::None => {
+            for i in 0..segs {
+                mesh.loose_edges
+                    .insert(crate::core::model::mesh::edge_key(i, (i + 1) % segs));
+            }
+        }
         MeshCircleFillType::TriangleFan => {
             for i in 0..segs {
                 let a = 1 + i;
@@ -432,9 +551,7 @@ pub(super) fn eval_mesh_primitive_line(
     let GeoNodeKind::MeshPrimitiveLine { start, end, count } = kind else {
         unreachable!()
     };
-    // Audit F34 residual: Mesh Line emits count points interpolated
-    // start->end (bare mesh edges are not representable in PolyMesh,
-    // so the result stays a point mesh as before).
+    // Audit F34: Mesh Line emits `count` vertices connected by `count - 1` loose edges.
     if *count == 0 {
         return Err("[CHECK] mesh primitive line count must be at least 1".into());
     }
@@ -447,6 +564,10 @@ pub(super) fn eval_mesh_primitive_line(
         mesh.verts = (0..*count)
             .map(|i| s + (e - s) * (i as f64 / (*count - 1) as f64))
             .collect();
+        for i in 0..(*count - 1) {
+            mesh.loose_edges
+                .insert(crate::core::model::mesh::edge_key(i, i + 1));
+        }
     }
     Ok(GeoValue::Mesh(mesh))
 }

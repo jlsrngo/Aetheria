@@ -122,7 +122,7 @@ pub fn primitive_mesh_ex(
         // (1 = base icosahedron, 2 = 42 verts, ...); the GeoNodes helper
         // counts refinement iterations (0-based), hence level-1 (capped 5).
         "ico_sphere" | "icosphere" => {
-            let level = segments.clamp(1, 6);
+            let level = segments.clamp(1, 8);
             let mut m = crate::nodes::graph::icosphere_mesh(size * 0.5, level - 1);
             if calc_uvs {
                 let r = size * 0.5;

@@ -160,8 +160,11 @@
             .eval_node("star", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
             .unwrap();
         match v {
-            GeoValue::Curve(pts) => assert_eq!(pts.len(), 20, "5 spikes * 2 * res 2, no duplicate closure"),
-            other => panic!("expected Curve points, got {:?}", std::mem::discriminant(&other)),
+            GeoValue::AttributedCurve { points, attributes, .. } => {
+                assert_eq!(points.len(), 20, "5 spikes * 2 * res 2, no duplicate closure");
+                assert!(crate::nodes::curve::curve_is_cyclic(&attributes));
+            }
+            other => panic!("expected AttributedCurve with cyclic marker, got {:?}", std::mem::discriminant(&other)),
         }
     }
 
@@ -255,6 +258,67 @@
             })
             .sum();
         assert!((area - 3.0).abs() < 1e-9, "L polygon area 3: {area}");
+    }
+
+    #[test]
+    fn f37_fill_curve_cdt_handles_holes_and_self_intersections() {
+        // Annulus: outer 4x4 square [0..4]^2, inner 2x2 hole [1..3]^2 -> area = 16 - 4 = 12.
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "outer".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]],
+            },
+        );
+        nodes.insert(
+            "inner".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[1.0, 1.0, 0.0], [3.0, 1.0, 0.0], [3.0, 3.0, 0.0], [1.0, 3.0, 0.0]],
+            },
+        );
+        nodes.insert(
+            "joined".into(),
+            GeoNodeKind::JoinGeometry { inputs: vec!["outer".into(), "inner".into()] },
+        );
+        nodes.insert(
+            "fill".into(),
+            GeoNodeKind::FillCurve { curve: "joined".into() },
+        );
+        let annulus = GeometryNodeGraph {
+            nodes,
+            output_node: "fill".into(),
+        }
+        .evaluate_mesh(&BTreeMap::new())
+        .unwrap();
+        let area: f64 = annulus
+            .faces
+            .iter()
+            .map(|f| {
+                let (a, b, c) = (annulus.verts[f.verts[0]], annulus.verts[f.verts[1]], annulus.verts[f.verts[2]]);
+                (b - a).cross(c - a).len() * 0.5
+            })
+            .sum();
+        assert!((area - 12.0).abs() < 1e-6, "annulus area expected 12.0, got {area}");
+
+        // Self-intersecting figure-8 bowtie: (0,0)-(2,2)-(2,0)-(0,2) -> 2 unit triangles (total area = 2.0).
+        let mut bn: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        bn.insert(
+            "bowtie".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [2.0, 2.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+            },
+        );
+        bn.insert("fill".into(), GeoNodeKind::FillCurve { curve: "bowtie".into() });
+        let bm = GeometryNodeGraph { nodes: bn, output_node: "fill".into() }.evaluate_mesh(&BTreeMap::new()).unwrap();
+        let barea: f64 = bm
+            .faces
+            .iter()
+            .map(|f| {
+                let (a, b, c) = (bm.verts[f.verts[0]], bm.verts[f.verts[1]], bm.verts[f.verts[2]]);
+                (b - a).cross(c - a).len() * 0.5
+            })
+            .sum();
+        assert!((barea - 2.0).abs() < 1e-6, "bowtie area expected 2.0, got {barea}");
     }
 
     #[test]

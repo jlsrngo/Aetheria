@@ -105,6 +105,7 @@
         });
         assert_eq!(none_disc.verts.len(), 8);
         assert!(none_disc.faces.is_empty(), "fill None: ring only");
+        assert_eq!(none_disc.loose_edges.len(), 8, "F34: ring of 8 loose edges");
         let ngon = eval_mesh(GeoNodeKind::MeshPrimitiveCircle {
             radius: 1.5,
             vertices: 8,
@@ -126,6 +127,27 @@
             count: 5,
         });
         assert_eq!(line5.verts.len(), 5);
+        assert_eq!(line5.loose_edges.len(), 4, "F34: 5-point line has 4 loose edges");
+
+        // F35: Subdivided MeshPrimitiveCube + high-res Grid beyond 128 cap
+        let scube = eval_mesh(GeoNodeKind::MeshPrimitiveCube {
+            sx: 2.0,
+            sy: 2.0,
+            sz: 2.0,
+            verts_x: 3,
+            verts_y: 3,
+            verts_z: 3,
+        });
+        assert_eq!(scube.faces.len(), 24, "3x3x3 cube has 6*4 = 24 quad faces");
+        let inv = crate::invariants::MeshInvariants::compute(&scube);
+        assert!(inv.watertight && (scube.signed_volume() - 8.0).abs() < 1e-6);
+        let hgrid = eval_mesh(GeoNodeKind::Grid {
+            size_x: 2.0,
+            size_y: 2.0,
+            verts_x: 150,
+            verts_y: 150,
+        });
+        assert_eq!(hgrid.faces.len(), 149 * 149);
         assert!(
             (line5.verts[2] - Vec3::new(0.5, 1.0, 1.5)).len() < 1e-12,
             "line midpoint interpolated: {:?}",
