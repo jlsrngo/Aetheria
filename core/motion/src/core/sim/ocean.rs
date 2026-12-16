@@ -368,9 +368,9 @@ impl OceanSim {
                 h0[i * res + j] = Complex::new(r1 * amp, r2 * amp);
             }
         }
-        // Normalize raw spectral realization by t=0 peak height (Blender `BKE_ocean_init`
-        // `normalize_factor`), so `config.amplitude` acts linearly like `mod.wave_scale`
-        // consistently across spectra and grid resolutions.
+        // Normalize raw spectral realization by t=0 RMS height so physical wave height scales
+        // linearly with `config.amplitude` (~0.56 * amplitude RMS) independently of resolution,
+        // matching Blender's `BKE_ocean_init` normalization across all spectra.
         let mut h_init = vec![Complex::ZERO; res * res];
         for i in 0..res {
             for j in 0..res {
@@ -383,9 +383,11 @@ impl OceanSim {
         let plan_inv = planner.plan_fft_inverse(res);
         let mut scratch = vec![Complex::ZERO; plan_inv.get_inplace_scratch_len()];
         fft2_with_plan(&mut h_init, res, res, false, &*plan_inv, &*plan_inv, &mut scratch);
-        let max_h = h_init.iter().map(|c| c.re.abs()).fold(0.0f32, f32::max);
-        if max_h > 1e-9 {
-            let norm_scale = config.amplitude / max_h;
+        let rms_h = (h_init.iter().map(|c| c.re * c.re).sum::<f32>()
+            / h_init.len().max(1) as f32)
+            .sqrt();
+        if rms_h > 1e-9 {
+            let norm_scale = (0.58 * config.amplitude) / rms_h;
             for c in &mut h0 {
                 *c *= norm_scale;
             }
