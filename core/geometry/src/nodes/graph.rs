@@ -1270,6 +1270,11 @@ pub enum GeoNodeKind {
         #[serde(default)]
         selection: Option<Box<FieldExpr>>,
     },
+    /// Curves along face-group boundaries (Blender Face Group Boundaries;
+    /// audit F40). Boundary edges emit as curve point pairs.
+    FaceGroupBoundaries {
+        mesh: String,
+    },
     ScaleElements {
         mesh: String,
         #[serde(default = "default_one_f64")]
@@ -2530,6 +2535,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::MergeByDistance { .. } => spatial::eval_merge_by_distance(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MergePoints { .. } => spatial::eval_merge_points(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetPointCloudType { .. } => spatial::eval_set_point_cloud_type(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::FaceGroupBoundaries { .. } => spatial::eval_face_group_boundaries(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ScaleElements { .. } => spatial::eval_scale_elements(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::FlipFaces { .. } => spatial::eval_flip_faces(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SeparateGeometry { .. } => spatial::eval_separate_geometry(self, node_id, kind, external, visiting, cache),

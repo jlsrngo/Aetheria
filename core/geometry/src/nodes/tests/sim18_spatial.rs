@@ -966,6 +966,51 @@ fn set_point_cloud_type_converts_mesh_and_filters_by_selection() {
 }
 
 #[test]
+fn face_group_boundaries_emits_edges_between_different_sets() {
+    // Audit F40 residual: Blender Face Group Boundaries node.
+    // Two quads sharing an edge, painted with different persistent
+    // face sets (D5): only the shared edge is a group boundary.
+    let mut mesh = crate::core::PolyMesh::new();
+    for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
+        mesh.add_vert(Vec3::new(x, y, 0.0));
+    }
+    mesh.add_face(smallvec::smallvec![0, 1, 4, 3], 1, None);
+    mesh.add_face(smallvec::smallvec![1, 2, 5, 4], 1, None);
+    mesh.faces[0].face_set = 1;
+    mesh.faces[1].face_set = 2;
+    let external: BTreeMap<String, PolyMesh> = [("ext".to_string(), mesh.clone())].into_iter().collect();
+    let g = graph(
+        vec![
+            ("src", GeoNodeKind::ExternalMesh { input_key: "ext".into() }),
+            (
+                "bnd",
+                GeoNodeKind::FaceGroupBoundaries {
+                    mesh: "src".into(),
+                },
+            ),
+        ],
+        "bnd",
+    );
+    match g.eval_node("bnd", &external, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
+        GeoValue::Curve(pts) => {
+            assert_eq!(pts.len(), 2, "one boundary edge as a point pair");
+            assert!((pts[0] - Vec3::new(1.0, 0.0, 0.0)).len() < 1e-12, "{:?}", pts[0]);
+            assert!((pts[1] - Vec3::new(1.0, 1.0, 0.0)).len() < 1e-12, "{:?}", pts[1]);
+        }
+        other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
+    }
+
+    // Same set on both faces: no boundaries.
+    let mut same = mesh.clone();
+    same.faces[1].face_set = 1;
+    let external2: BTreeMap<String, PolyMesh> = [("ext".to_string(), same)].into_iter().collect();
+    match g.eval_node("bnd", &external2, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
+        GeoValue::Curve(pts) => assert!(pts.is_empty(), "uniform face sets have no boundaries"),
+        other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
 fn kmot_sim18_curves_and_merge() {
     let g = graph(
         vec![

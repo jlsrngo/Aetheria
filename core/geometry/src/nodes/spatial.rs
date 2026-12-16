@@ -1764,6 +1764,55 @@ pub(super) fn eval_set_point_cloud_type(
     Ok(GeoValue::Points(samples))
 }
 
+pub(super) fn eval_face_group_boundaries(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::FaceGroupBoundaries { mesh } = kind else {
+        unreachable!()
+    };
+    // Audit F40 residual: boundary edges between faces of different
+    // face sets (persistent ids, D5), emitted as curve point pairs.
+    // Connected boundary paths are not represented (GeoValue curves
+    // are single splines); mesh outer boundary edges are excluded.
+    let m = mesh_input(
+        graph,
+        mesh,
+        node_id,
+        "FaceGroupBoundaries",
+        external,
+        visiting,
+        cache,
+    )?;
+    let assignment = crate::core::shaping::deform::face_set_ids(&m);
+    let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (fi, f) in m.faces.iter().enumerate() {
+        for i in 0..f.verts.len() {
+            let a = f.verts[i];
+            let b = f.verts[(i + 1) % f.verts.len()];
+            if a != b {
+                edge_faces
+                    .entry(crate::mesh::edge_key(a, b))
+                    .or_default()
+                    .push(fi);
+            }
+        }
+    }
+    let mut pts: Vec<Vec3> = Vec::new();
+    for (&(a, b), fs) in &edge_faces {
+        if fs.len() == 2 && assignment[fs[0]] != assignment[fs[1]] {
+            pts.push(m.verts[a]);
+            pts.push(m.verts[b]);
+        }
+    }
+    Ok(GeoValue::Curve(pts))
+}
+
 pub(super) fn eval_scale_elements(
     graph: &GeometryNodeGraph,
     node_id: &str,
