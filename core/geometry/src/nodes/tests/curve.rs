@@ -138,6 +138,82 @@
     }
 
     #[test]
+    fn curve_primitive_star_has_no_duplicate_closing_point() {
+        // Audit F36 residual: the star loop included i=total_steps,
+        // duplicating the angle-0 point. Blender cyclic splines have
+        // exactly spikes*2*resolution points (no duplicate closure).
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "star".into(),
+            GeoNodeKind::CurvePrimitiveStar {
+                inner_radius: 0.5,
+                outer_radius: 1.0,
+                points: 5,
+                resolution: 2,
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "star".into(),
+        };
+        let v = graph
+            .eval_node("star", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap();
+        match v {
+            GeoValue::Curve(pts) => assert_eq!(pts.len(), 20, "5 spikes * 2 * res 2, no duplicate closure"),
+            other => panic!("expected Curve points, got {:?}", std::mem::discriminant(&other)),
+        }
+    }
+
+    #[test]
+    fn curve_primitive_quadratic_bezier_is_single_bezier_segment() {
+        // Audit F36 residual: quadratic bezier was sampled into
+        // polyline points still labeled Bezier (handles = samples).
+        // It now mirrors the cubic segment node: 2 bezier points,
+        // converted cubic handles, resolution attribute.
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "quad".into(),
+            GeoNodeKind::CurvePrimitiveQuadraticBezier {
+                start: [0.0, 0.0, 0.0],
+                handle: [1.0, 2.0, 0.0],
+                end: [2.0, 0.0, 0.0],
+                resolution: 9,
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "quad".into(),
+        };
+        let v = graph
+            .eval_node("quad", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap();
+        match v {
+            GeoValue::AttributedCurve {
+                points,
+                handles_left,
+                handles_right,
+                spline_type,
+                attributes,
+            } => {
+                assert_eq!(spline_type, CurveSplineType::Bezier);
+                assert_eq!(points.len(), 2, "single bezier segment endpoints");
+                let close = |a: Vec3, b: Vec3| (a - b).len() < 1e-12;
+                assert!(close(points[0], Vec3::ZERO) && close(points[1], Vec3::new(2.0, 0.0, 0.0)));
+                // c1 = s + 2/3 (h-s) = (2/3, 4/3, 0); c2 = e + 2/3 (h-e) = (4/3, 4/3, 0)
+                assert!(close(handles_right[0], Vec3::new(2.0 / 3.0, 4.0 / 3.0, 0.0)), "c1: {:?}", handles_right[0]);
+                assert!(close(handles_left[1], Vec3::new(4.0 / 3.0, 4.0 / 3.0, 0.0)), "c2: {:?}", handles_left[1]);
+                assert!(close(handles_left[0], points[0]) && close(handles_right[1], points[1]));
+                match &attributes.get("resolution").unwrap().storage {
+                    AttributeStorage::Int(v) => assert_eq!(v, &vec![9]),
+                    other => panic!("expected Int resolution, got {other:?}"),
+                }
+            }
+            other => panic!("expected AttributedCurve, got {:?}", std::mem::discriminant(&other)),
+        }
+    }
+
+    #[test]
     fn curve_topology_and_handle_graph_nodes_work() {
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(

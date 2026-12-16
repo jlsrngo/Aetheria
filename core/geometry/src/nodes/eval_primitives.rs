@@ -141,7 +141,7 @@ pub(super) fn eval_curve_primitive_star(
                 let per_spike = (*resolution).clamp(1, 64);
                 let mut pts = Vec::new();
                 let total_steps = spikes * 2 * per_spike;
-                for i in 0..=total_steps {
+                for i in 0..total_steps {
                     let phase = i as f64 / per_spike as f64; // 0..2*spikes
                     let sector = phase.floor() as usize % (spikes * 2);
                     let frac = phase - phase.floor();
@@ -408,16 +408,31 @@ pub(super) fn eval_curve_primitive_quadratic_bezier(
                 handle,
                 end,
                 resolution, } = kind else { unreachable!() };
-    Ok(    {
-                let s = Vec3::new(start[0], start[1], start[2]);
-                let h = Vec3::new(handle[0], handle[1], handle[2]);
-                let e = Vec3::new(end[0], end[1], end[2]);
-                // Quadratic -> cubic conversion: c1 = s + 2/3 (h-s), c2 = e + 2/3 (h-e).
-                let c1 = s + (h - s) * (2.0 / 3.0);
-                let c2 = e + (h - e) * (2.0 / 3.0);
-                attributed_curve_value(
-                    crate::core::curves::eval_bezier_3d(&[s, c1, c2, e], (*resolution).clamp(1, 4096))?,
-                    CurveSplineType::Bezier,
-                )
-            })
+    // Audit F36 residual: return a single true Bezier segment
+    // (converted cubic handles + resolution attribute, mirroring the
+    // cubic segment node) instead of sampled polyline points labeled
+    // Bezier. Star/circle cyclic markers remain a representation gap.
+    let s = Vec3::new(start[0], start[1], start[2]);
+    let h = Vec3::new(handle[0], handle[1], handle[2]);
+    let e = Vec3::new(end[0], end[1], end[2]);
+    // Quadratic -> cubic conversion: c1 = s + 2/3 (h-s), c2 = e + 2/3 (h-e).
+    let c1 = s + (h - s) * (2.0 / 3.0);
+    let c2 = e + (h - e) * (2.0 / 3.0);
+    let mut attributes = crate::core::attributes::GeometryAttributes::new();
+    let res = (*resolution).clamp(1, 4096) as i64;
+    attributes.attributes.insert(
+        "resolution".into(),
+        crate::core::attributes::NamedAttribute::new(
+            "resolution",
+            crate::core::attributes::AttributeDomain::Curve,
+            crate::core::attributes::AttributeStorage::Int(vec![res]),
+        ),
+    );
+    Ok(GeoValue::AttributedCurve {
+        points: vec![s, e],
+        handles_left: vec![s, c2],
+        handles_right: vec![c1, e],
+        spline_type: CurveSplineType::Bezier,
+        attributes,
+    })
 }
