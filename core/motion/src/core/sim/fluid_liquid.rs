@@ -87,7 +87,7 @@ fn d_cfl() -> f32 { 1.0 }
 fn d_ts_min() -> u32 { 1 }
 fn d_ts_max() -> u32 { 4 }
 fn d_flip() -> f32 { 0.95 }
-fn d_pressure_iters() -> usize { 48 }
+fn d_pressure_iters() -> usize { 64 }
 fn d_visc_base() -> f32 { 1e-6 }
 fn d_density() -> f32 { 1000.0 }
 fn d_ppc() -> f32 { 4.0 }
@@ -1402,8 +1402,8 @@ impl LiquidSim {
         }
         let h = self.dx.x.min(self.dx.y).min(self.dx.z);
         for i in 0..n {
-            // phi<0 inside liquid (fraction>0.5), >0 outside; solid = outside.
-            let mut v = (0.5 - frac[i].clamp(0.0, 1.5)) * h * 4.0 - self.config.mesh_concave * h;
+            // phi<0 inside liquid (fraction>0.35), >0 outside; solid = outside.
+            let mut v = (0.35 - frac[i].clamp(0.0, 1.5)) * h * 4.0 - self.config.mesh_concave * h;
             if self.solid[i] > 0.5 {
                 v = v.abs().max(h);
             }
