@@ -125,7 +125,8 @@ pub fn waveform_peaks(samples: &[f32], buckets: usize) -> Result<Vec<(f32, f32)>
 }
 
 /// Distance attenuation models matching Blender / Audaspace `AUD_DistanceModel`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DistanceModel {
     None,
     Inverse,
@@ -138,7 +139,8 @@ pub enum DistanceModel {
 }
 
 /// 3D spatial audio parameters matching Blender Speaker / Audaspace `SoftwareDevice`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SpatialAudioParams {
     pub distance_model: DistanceModel,
     pub reference_distance: f32,
@@ -297,6 +299,326 @@ pub fn spatial_gain_pan(
         ..Default::default()
     };
     spatial_gain_pan_ex(listener, source, listener_forward, [0.0, 1.0, 0.0], &params)
+}
+
+/// Default speed of sound in air (m/s), matching Blender `Scene::audio.speed_of_sound`.
+pub const DEFAULT_SPEED_OF_SOUND: f32 = 343.3;
+/// Maximum pitch clamp in Blender `extern/audaspace/src/devices/SoftwareDevice.cpp` (`PITCH_MAX`).
+pub const DOPPLER_PITCH_MAX: f32 = 10.0;
+
+/// Computes Blender/Audaspace Doppler pitch multiplier (`SoftwareDevice.cpp` lines 129–150):
+/// `(c - factor * v_listener_toward_source) / (c - factor * v_source_toward_listener) * user_pitch`,
+/// clamped to `[0, DOPPLER_PITCH_MAX]`.
+pub fn doppler_pitch_factor(
+    listener_pos: [f32; 3],
+    listener_vel: [f32; 3],
+    source_pos: [f32; 3],
+    source_vel: [f32; 3],
+    doppler_factor: f32,
+    speed_of_sound: f32,
+    user_pitch: f32,
+) -> f32 {
+    let base = user_pitch.max(0.0);
+    if !doppler_factor.is_finite()
+        || doppler_factor <= 0.0
+        || !speed_of_sound.is_finite()
+        || speed_of_sound <= 0.0
+    {
+        return base;
+    }
+    // SL vector points from source toward listener (`m_device->m_location - m_location` in Audaspace).
+    let sl = Vec3::from_array(listener_pos) - Vec3::from_array(source_pos);
+    let dist = sl.length();
+    if dist <= 1e-6 || !dist.is_finite() {
+        return base;
+    }
+    let inv_d = 1.0 / dist;
+    let vls = sl.dot(Vec3::from_array(listener_vel)) * inv_d;
+    let vss = sl.dot(Vec3::from_array(source_vel)) * inv_d;
+    let max_v = speed_of_sound / doppler_factor;
+    if vss >= max_v {
+        DOPPLER_PITCH_MAX
+    } else {
+        let vls_clamped = vls.min(max_v);
+        let pitch = (speed_of_sound - doppler_factor * vls_clamped)
+            / (speed_of_sound - doppler_factor * vss)
+            * base;
+        if pitch.is_finite() {
+            pitch.clamp(0.0, DOPPLER_PITCH_MAX)
+        } else {
+            base
+        }
+    }
+}
+
+fn lerp_vec3_keys(keys: &[(f32, [f32; 3])], t: f32, fallback: [f32; 3]) -> [f32; 3] {
+    if keys.is_empty() {
+        return fallback;
+    }
+    if keys.len() == 1 || t <= keys[0].0 {
+        return keys[0].1;
+    }
+    let last = keys.len() - 1;
+    if t >= keys[last].0 {
+        return keys[last].1;
+    }
+    let idx = keys.partition_point(|(kt, _)| *kt <= t);
+    let i0 = idx.saturating_sub(1);
+    let i1 = (i0 + 1).min(last);
+    let (t0, p0) = keys[i0];
+    let (t1, p1) = keys[i1];
+    let span = t1 - t0;
+    if span <= 1e-6 {
+        return p1;
+    }
+    let alpha = ((t - t0) / span).clamp(0.0, 1.0);
+    [
+        p0[0] + (p1[0] - p0[0]) * alpha,
+        p0[1] + (p1[1] - p0[1]) * alpha,
+        p0[2] + (p1[2] - p0[2]) * alpha,
+    ]
+}
+
+/// Scene-level 3D NLA sound emitter matching Blender's `Speaker` datablock + NLA sound strip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneSpeaker {
+    pub id: String,
+    pub source_id: String,
+    #[serde(default)]
+    pub attach_entity: Option<String>,
+    #[serde(default)]
+    pub start_time_s: f32,
+    #[serde(default = "default_speaker_end_s")]
+    pub end_time_s: f32,
+    #[serde(default)]
+    pub position_keys: Vec<(f32, [f32; 3])>,
+    #[serde(default)]
+    pub forward_keys: Vec<(f32, [f32; 3])>,
+    #[serde(default = "default_speaker_one")]
+    pub volume: f32,
+    #[serde(default = "default_speaker_one")]
+    pub pitch: f32,
+    #[serde(default)]
+    pub spatial: SpatialAudioParams,
+    #[serde(default = "default_speaker_one")]
+    pub doppler_factor: f32,
+    #[serde(default = "default_speed_of_sound")]
+    pub speed_of_sound: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+fn default_speaker_end_s() -> f32 {
+    3600.0
+}
+
+fn default_speaker_one() -> f32 {
+    1.0
+}
+
+fn default_speed_of_sound() -> f32 {
+    DEFAULT_SPEED_OF_SOUND
+}
+
+impl SceneSpeaker {
+    pub fn new(id: impl Into<String>, source_id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            source_id: source_id.into(),
+            attach_entity: None,
+            start_time_s: 0.0,
+            end_time_s: 3600.0,
+            position_keys: Vec::new(),
+            forward_keys: Vec::new(),
+            volume: 1.0,
+            pitch: 1.0,
+            spatial: SpatialAudioParams::default(),
+            doppler_factor: 1.0,
+            speed_of_sound: DEFAULT_SPEED_OF_SOUND,
+            muted: false,
+        }
+    }
+
+    pub fn is_active_at(&self, t: f32) -> bool {
+        !self.muted && t >= self.start_time_s && t <= self.end_time_s
+    }
+
+    pub fn position_at(&self, t: f32) -> [f32; 3] {
+        lerp_vec3_keys(&self.position_keys, t, [0.0, 0.0, 0.0])
+    }
+
+    pub fn velocity_at(&self, t: f32, dt: f32) -> [f32; 3] {
+        let h = dt.max(1e-4);
+        let p0 = self.position_at(t);
+        let p1 = self.position_at(t + h);
+        [(p1[0] - p0[0]) / h, (p1[1] - p0[1]) / h, (p1[2] - p0[2]) / h]
+    }
+
+    pub fn forward_at(&self, t: f32) -> Option<[f32; 3]> {
+        if self.forward_keys.is_empty() {
+            self.spatial.source_forward
+        } else {
+            Some(lerp_vec3_keys(&self.forward_keys, t, [0.0, 1.0, 0.0]))
+        }
+    }
+}
+
+/// Camera/listener kinematic sample at one timeline frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ListenerFrame {
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub up: [f32; 3],
+    pub velocity: [f32; 3],
+}
+
+impl Default for ListenerFrame {
+    fn default() -> Self {
+        Self {
+            position: [0.0, 0.0, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            up: [0.0, 1.0, 0.0],
+            velocity: [0.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// Per-frame evaluated snapshot of a [`SceneSpeaker`] inside `EvaluatedSceneFrame`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvaluatedSceneSpeaker {
+    pub id: String,
+    pub active: bool,
+    pub world_position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub forward: Option<[f32; 3]>,
+    pub volume: f32,
+    pub pitch: f32,
+}
+
+/// Mixes scene-level NLA [`SceneSpeaker`] emitters with animated 3D positions,
+/// per-frame [`ListenerFrame`] kinematics, spatial attenuation/cone/azimuth, and
+/// real-time Doppler pitch shift matching Blender `SoftwareDevice`.
+pub fn mixdown_scene_speakers_stereo(
+    speakers: &[SceneSpeaker],
+    sources: &BTreeMap<String, Vec<f32>>,
+    listener_frames: &[ListenerFrame],
+    sample_rate: u32,
+    fps: f32,
+    frame_start: i32,
+    frame_end: i32,
+) -> Result<Vec<[f32; 2]>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] speaker mixdown sample_rate must be > 0".into());
+    }
+    if !fps.is_finite() || fps <= 0.0 {
+        return Err(format!("[CHECK] speaker mixdown fps must be > 0 (got {fps})"));
+    }
+    if frame_end < frame_start {
+        return Err("[CHECK] speaker mixdown frame range inverted".into());
+    }
+    let spf_f64 = sample_rate as f64 / fps as f64;
+    let n_frames = (i64::from(frame_end) - i64::from(frame_start) + 1) as f64;
+    let total = (n_frames * spf_f64).round() as usize;
+    let mut out = vec![[0.0f32; 2]; total];
+    let dt = 1.0 / fps;
+    let get_listener = |frame_rel: usize| -> ListenerFrame {
+        if listener_frames.is_empty() {
+            ListenerFrame::default()
+        } else {
+            listener_frames[frame_rel.min(listener_frames.len() - 1)]
+        }
+    };
+
+    for spk in speakers {
+        if spk.muted {
+            continue;
+        }
+        let Some(src) = sources.get(&spk.source_id) else {
+            continue;
+        };
+        if src.is_empty() {
+            continue;
+        }
+        // Accumulate continuous source playhead honoring Doppler rate per frame.
+        let mut playhead = if (frame_start as f32 / fps) > spk.start_time_s {
+            ((frame_start as f32 / fps) - spk.start_time_s) as f64 * sample_rate as f64
+        } else {
+            0.0
+        };
+        let max_idx = src.len() - 1;
+        for frame in frame_start..=frame_end {
+            let f_rel = (frame - frame_start) as usize;
+            let chunk_start = ((f_rel as f64) * spf_f64).round() as usize;
+            let chunk_end = ((((f_rel + 1) as f64) * spf_f64).round() as usize).min(total);
+            let chunk_len = chunk_end.saturating_sub(chunk_start);
+            if chunk_len == 0 {
+                continue;
+            }
+            let t0 = frame as f32 / fps;
+            let t1 = (frame + 1) as f32 / fps;
+            if !spk.is_active_at(t0) && !spk.is_active_at(t1) {
+                continue;
+            }
+            let l0 = get_listener(f_rel);
+            let l1 = get_listener(f_rel + 1);
+            let s_pos0 = spk.position_at(t0);
+            let s_pos1 = spk.position_at(t1);
+            let s_vel0 = spk.velocity_at(t0, dt);
+            let s_vel1 = spk.velocity_at(t1, dt);
+            let mut sp0 = spk.spatial;
+            sp0.source_forward = spk.forward_at(t0);
+            let mut sp1 = spk.spatial;
+            sp1.source_forward = spk.forward_at(t1);
+
+            let (g0, p0) = spatial_gain_pan_ex(l0.position, s_pos0, l0.forward, l0.up, &sp0);
+            let (g1, p1) = spatial_gain_pan_ex(l1.position, s_pos1, l1.forward, l1.up, &sp1);
+            let v0 = g0 * spk.volume.max(0.0);
+            let v1 = g1 * spk.volume.max(0.0);
+            let r0 = doppler_pitch_factor(
+                l0.position,
+                l0.velocity,
+                s_pos0,
+                s_vel0,
+                spk.doppler_factor,
+                spk.speed_of_sound,
+                spk.pitch,
+            ) as f64;
+            let r1 = doppler_pitch_factor(
+                l1.position,
+                l1.velocity,
+                s_pos1,
+                s_vel1,
+                spk.doppler_factor,
+                spk.speed_of_sound,
+                spk.pitch,
+            ) as f64;
+            let inv_chunk = 1.0 / chunk_len as f64;
+
+            for (k, oi) in (chunk_start..chunk_end).enumerate() {
+                let frac_f = k as f64 * inv_chunk;
+                let rate = r0 + (r1 - r0) * frac_f;
+                let t_samp = t0 as f64 + (k as f64 / sample_rate as f64);
+                if t_samp >= spk.start_time_s as f64 && t_samp <= spk.end_time_s as f64 {
+                    if playhead >= 0.0 && playhead < src.len() as f64 {
+                        let x0 = playhead.floor() as usize;
+                        let x1 = (x0 + 1).min(max_idx);
+                        let frac_s = (playhead - x0 as f64) as f32;
+                        let s = src[x0] * (1.0 - frac_s) + src[x1] * frac_s;
+                        let f32_t = frac_f as f32;
+                        let vol = v0 + (v1 - v0) * f32_t;
+                        let pan = p0 + (p1 - p0) * f32_t;
+                        let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                        out[oi][0] += s * vol * ang.cos();
+                        out[oi][1] += s * vol * ang.sin();
+                    }
+                    playhead += rate;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Prepares one strip's sample buffer (K-CMP16.1 order documented
@@ -1064,5 +1386,42 @@ mod tests {
         assert!(rms05 > 0.15, "mid-timeline 0.5x slice must not be silent (rms={rms05})");
         let f05 = est_freq(&mono05, sr);
         assert!((f05 - 440.0).abs() < 30.0, "mid-timeline 0.5x pitch-corrected freq {f05}");
+    }
+
+    #[test]
+    fn doppler_and_animated_scene_speaker_mixdown_match_blender_math() {
+        // Approaching source at 34.33 m/s vs stationary listener (c = 343.3): 343.3 / 308.97 = 1.111111x.
+        let factor = doppler_pitch_factor(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 20.0, 0.0],
+            [0.0, -34.33, 0.0],
+            1.0,
+            DEFAULT_SPEED_OF_SOUND,
+            1.0,
+        );
+        assert!((factor - 1.11111).abs() < 1e-4, "doppler factor {factor}");
+
+        let sr = 48_000u32;
+        let fps = 25.0f32;
+        let sine: Vec<f32> = (0..(sr as usize * 2))
+            .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let mut sources = BTreeMap::new();
+        sources.insert("beep".into(), sine);
+
+        let mut spk = SceneSpeaker::new("spk1", "beep");
+        spk.position_keys = vec![(0.0, [0.0, 40.0, 0.0]), (1.0, [0.0, 5.67, 0.0])];
+        spk.spatial.reference_distance = 100.0;
+        let listeners = vec![ListenerFrame {
+            position: [0.0, 0.0, 0.0],
+            forward: [0.0, 1.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+        }];
+        let out = mixdown_scene_speakers_stereo(&[spk], &sources, &listeners, sr, fps, 0, 24).unwrap();
+        let mono: Vec<f32> = out.iter().map(|p| p[0]).collect();
+        let f = est_freq(&mono, sr);
+        assert!((f - 488.89).abs() < 10.0, "doppler shifted freq {f} Hz");
     }
 }

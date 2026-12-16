@@ -4,11 +4,13 @@
 
 use motion::{bake_sound_to_fcurve, bake_sound_to_samples, SoundToSamplesConfig};
 use scene_core::sequencer::audio_mix::{
-    encode_wav_pcm16, loudness_gain_to_lufs_bs1770, measure_bs1770_lufs, mixdown_stereo,
-    spatial_gain_pan_ex, SpatialAudioParams, TARGET_LOUDNESS_LUFS,
+    doppler_pitch_factor, encode_wav_pcm16, loudness_gain_to_lufs_bs1770, measure_bs1770_lufs,
+    mixdown_scene_speakers_stereo, mixdown_stereo, spatial_gain_pan_ex, ListenerFrame,
+    SceneSpeaker, SpatialAudioParams, DEFAULT_SPEED_OF_SOUND, TARGET_LOUDNESS_LUFS,
 };
 use scene_core::sequencer::sound::{apply_echo, apply_sound_modifiers};
 use scene_core::sequencer::strips::{EqBand, Strip, StripKind, StripModifier, StripStack};
+use scene_core::unified_scene::UnifiedScene;
 use scene_core::video_export::{
     build_ffmpeg_audio_filtergraph_ex, measure_ffmpeg_loudnorm, AudioTrackSpec,
 };
@@ -491,6 +493,8 @@ fn audio_e2e_direct_comparison_against_blender_531() {
     let out_s6 = tmp.join("b_s6_3d.wav");
     let out_s7 = tmp.join("b_s7_eq.wav");
     let out_s7b = tmp.join("b_s7b_eq_curve.wav");
+    let out_s10 = tmp.join("b_s10_doppler.wav");
+    let out_s11 = tmp.join("b_s11_nla_sweep.wav");
 
     let script = format!(
         r#"import bpy, json, math, os
@@ -639,6 +643,76 @@ bpy.ops.wm.save_as_mainfile(filepath=tmp_blend)
 bpy.ops.wm.open_mainfile(filepath=tmp_blend)
 bpy.ops.sound.mixdown(filepath=r"{out_s6}", relative_path=False, check_existing=False, accuracy=128, container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
 
+# S10 Doppler Shift: Camera at (0,0,0) +Y, Speaker moves linearly (0,40,0) -> (0,5.67,0) frames 1..26
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.render.fps = 25
+sc.render.fps_base = 1.0
+sc.frame_start = 1
+sc.frame_end = 25
+sc.audio_distance_model = 'INVERSE_CLAMPED'
+sc.audio_doppler_factor = 1.0
+sc.audio_doppler_speed = 343.3
+sc.audio_volume = 1.0
+sc.render.ffmpeg.audio_channels = 'STEREO'
+sc.render.ffmpeg.audio_mixrate = 48000
+cam = bpy.data.objects.new("C", bpy.data.cameras.new("C"))
+sc.collection.objects.link(cam)
+cam.location = (0, 0, 0)
+cam.rotation_euler = (math.pi / 2.0, 0, 0)
+sc.camera = cam
+bpy.ops.object.speaker_add(location=(0.0, 40.0, 0.0))
+spk10 = bpy.context.active_object
+spk10.data.sound = bpy.data.sounds.load(r"{w_sine2}")
+spk10.data.distance_reference = 100.0
+spk10.data.distance_max = 10000.0
+spk10.data.attenuation = 1.0
+spk10.location = (0.0, 40.0, 0.0)
+spk10.keyframe_insert("location", frame=1)
+spk10.location = (0.0, 5.67, 0.0)
+spk10.keyframe_insert("location", frame=26)
+for fc10 in spk10.animation_data.action.layers[0].strips[0].channelbag(spk10.animation_data.action_slot).fcurves:
+    for kp10 in fc10.keyframe_points:
+        kp10.interpolation = 'LINEAR'
+tmp_b10 = r"{tmp_blend10}"
+bpy.ops.wm.save_as_mainfile(filepath=tmp_b10)
+bpy.ops.wm.open_mainfile(filepath=tmp_b10)
+bpy.ops.sound.mixdown(filepath=r"{out_s10}", relative_path=False, check_existing=False, accuracy=128, container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+
+# S11 Animated NLA 3D Speaker L->R sweep: (-2,2,0) frame 1 -> (+2,2,0) frame 25
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.render.fps = 25
+sc.render.fps_base = 1.0
+sc.frame_start = 1
+sc.frame_end = 25
+sc.audio_distance_model = 'INVERSE_CLAMPED'
+sc.audio_volume = 1.0
+sc.render.ffmpeg.audio_channels = 'STEREO'
+sc.render.ffmpeg.audio_mixrate = 48000
+cam = bpy.data.objects.new("C", bpy.data.cameras.new("C"))
+sc.collection.objects.link(cam)
+cam.location = (0, 0, 0)
+cam.rotation_euler = (math.pi / 2.0, 0, 0)
+sc.camera = cam
+bpy.ops.object.speaker_add(location=(-2.0, 2.0, 0.0))
+spk11 = bpy.context.active_object
+spk11.data.sound = bpy.data.sounds.load(r"{w_sine1}")
+spk11.data.distance_reference = 1.0
+spk11.data.distance_max = 10000.0
+spk11.data.attenuation = 1.0
+spk11.location = (-2.0, 2.0, 0.0)
+spk11.keyframe_insert("location", frame=1)
+spk11.location = (2.0, 2.0, 0.0)
+spk11.keyframe_insert("location", frame=25)
+for fc11 in spk11.animation_data.action.layers[0].strips[0].channelbag(spk11.animation_data.action_slot).fcurves:
+    for kp11 in fc11.keyframe_points:
+        kp11.interpolation = 'LINEAR'
+tmp_b11 = r"{tmp_blend11}"
+bpy.ops.wm.save_as_mainfile(filepath=tmp_b11)
+bpy.ops.wm.open_mainfile(filepath=tmp_b11)
+bpy.ops.sound.mixdown(filepath=r"{out_s11}", relative_path=False, check_existing=False, accuracy=128, container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+
 # S8 sound_to_samples
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sc = bpy.context.scene
@@ -668,6 +742,7 @@ with open(r"{out_json}", "w") as f:
     json.dump({{"s8": s8_vals}}, f)
 "#,
         w_sine1 = w_sine1.display(),
+        w_sine2 = w_sine2.display(),
         w_imp = w_imp.display(),
         w_multi = w_multi.display(),
         w_pulsed = w_pulsed.display(),
@@ -680,8 +755,12 @@ with open(r"{out_json}", "w") as f:
         out_s6 = out_s6.display(),
         out_s7 = out_s7.display(),
         out_s7b = out_s7b.display(),
+        out_s10 = out_s10.display(),
+        out_s11 = out_s11.display(),
         out_json = out_json.display(),
         tmp_blend = tmp.join("s6_reload.blend").display(),
+        tmp_blend10 = tmp.join("s10_reload.blend").display(),
+        tmp_blend11 = tmp.join("s11_reload.blend").display(),
     );
     std::fs::write(&py_script, script).unwrap();
 
@@ -909,7 +988,90 @@ with open(r"{out_json}", "w") as f:
     println!("[S8 release ratio f25/f24] Blender={b_rel_ratio:.5} | Aetheria={a_rel_ratio:.5}");
     assert!((b_rel_ratio - a_rel_ratio).abs() < 0.02);
 
+    // Compare S10 Doppler Shift (440 Hz @ v = -34.33 m/s -> ~488.89 Hz)
+    {
+        let (_, b_s10) = read_wav_stereo_f32(&out_s10);
+        let mut srcs = BTreeMap::new();
+        srcs.insert("s10".into(), sine_2s.clone());
+        let mut spk10 = SceneSpeaker::new("spk10", "s10");
+        spk10.position_keys = vec![(0.0, [0.0, 40.0, 0.0]), (1.0, [0.0, 5.67, 0.0])];
+        spk10.spatial.reference_distance = 100.0;
+        let listeners = vec![ListenerFrame {
+            position: [0.0, 0.0, 0.0],
+            forward: [0.0, 1.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+        }];
+        let a_s10 = mixdown_scene_speakers_stereo(&[spk10], &srcs, &listeners, sr, fps, 0, 24).unwrap();
+        let bm: Vec<f32> = b_s10[4800..43200].iter().map(|p| p[0]).collect();
+        let am: Vec<f32> = a_s10[4800..43200].iter().map(|p| p[0]).collect();
+        let bf = est_freq_zero_cross(&bm, sr);
+        let af = est_freq_zero_cross(&am, sr);
+        println!("[S10 Doppler] Blender freq={bf:.2} Hz | Aetheria freq={af:.2} Hz");
+        assert!(bf > 475.0 && af > 475.0, "Doppler must shift pitch up ({bf} / {af})");
+        assert!((bf - af).abs() < 15.0, "Doppler freq mismatch: {bf} vs {af}");
+    }
+
+    // Compare S11 Animated NLA 3D Speaker L->R sweep (-2,2,0) -> (+2,2,0)
+    {
+        let (_, b_s11) = read_wav_stereo_f32(&out_s11);
+        let mut srcs = BTreeMap::new();
+        srcs.insert("s11".into(), sine_1s.clone());
+        let mut spk11 = SceneSpeaker::new("spk11", "s11");
+        spk11.position_keys = vec![(0.0, [-2.0, 2.0, 0.0]), (24.0 / fps, [2.0, 2.0, 0.0])];
+        spk11.spatial.reference_distance = 1.0;
+        let listeners = vec![ListenerFrame {
+            position: [0.0, 0.0, 0.0],
+            forward: [0.0, 1.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+        }];
+        let a_s11 = mixdown_scene_speakers_stereo(&[spk11], &srcs, &listeners, sr, fps, 0, 24).unwrap();
+        // Early segment [0.05s..0.25s] is left-heavy; late segment [0.75s..0.95s] is right-heavy.
+        let (be_l, be_r) = (rms_ch(&b_s11[2400..12000], 0), rms_ch(&b_s11[2400..12000], 1));
+        let (ae_l, ae_r) = (rms_ch(&a_s11[2400..12000], 0), rms_ch(&a_s11[2400..12000], 1));
+        let (bl_l, bl_r) = (rms_ch(&b_s11[36000..45600], 0), rms_ch(&b_s11[36000..45600], 1));
+        let (al_l, al_r) = (rms_ch(&a_s11[36000..45600], 0), rms_ch(&a_s11[36000..45600], 1));
+        println!("[S11 NLA Sweep Early] Blender=({be_l:.4},{be_r:.4}) | Aetheria=({ae_l:.4},{ae_r:.4})");
+        println!("[S11 NLA Sweep Late]  Blender=({bl_l:.4},{bl_r:.4}) | Aetheria=({al_l:.4},{al_r:.4})");
+        assert!(be_l > be_r && ae_l > ae_r);
+        assert!(bl_r > bl_l && al_r > al_l);
+        assert!((be_l - ae_l).abs() < 0.025 && (be_r - ae_r).abs() < 0.025);
+        assert!((bl_l - al_l).abs() < 0.025 && (bl_r - al_r).abs() < 0.025);
+    }
+
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn audio_e2e_unified_scene_evaluates_animated_nla_speakers_and_doppler() {
+    let mut scene = UnifiedScene::from_forma_script("spk_eval", None).unwrap();
+    let mut spk = SceneSpeaker::new("voice_nla", "vo_clip");
+    spk.start_time_s = 0.2;
+    spk.end_time_s = 1.2;
+    spk.position_keys = vec![(0.0, [0.0, 20.0, 0.0]), (1.0, [0.0, 10.0, 0.0])];
+    spk.forward_keys = vec![(0.0, [0.0, -1.0, 0.0])];
+    scene.audio_speakers.push(spk);
+
+    let f_before = scene.evaluate_at(0.1).unwrap();
+    assert_eq!(f_before.evaluated_speakers.len(), 1);
+    assert!(!f_before.evaluated_speakers[0].active);
+
+    let f_mid = scene.evaluate_at(0.5).unwrap();
+    let ev = &f_mid.evaluated_speakers[0];
+    assert!(ev.active);
+    assert!((ev.world_position[1] - 15.0).abs() < 1e-4, "pos {:?}", ev.world_position);
+    assert!((ev.velocity[1] + 10.0).abs() < 0.05, "vel {:?}", ev.velocity);
+    let pitch = doppler_pitch_factor(
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        ev.world_position,
+        ev.velocity,
+        1.0,
+        DEFAULT_SPEED_OF_SOUND,
+        1.0,
+    );
+    assert!((pitch - (343.3 / 333.3)).abs() < 1e-3, "doppler {pitch}");
 }
 
 #[test]

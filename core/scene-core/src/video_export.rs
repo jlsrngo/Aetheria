@@ -794,6 +794,66 @@ pub fn render_unified_scene_to_mp4(
             effective_tracks.push(track);
         }
     }
+    if !scene.audio_speakers.is_empty() && !scene.vse_audio_sources.is_empty() {
+        let mut listener_frames = Vec::with_capacity(frame_count as usize + 1);
+        let cam_end = req.camera_end.as_ref().unwrap_or(&req.camera_start);
+        let dt = 1.0 / (fps as f32);
+        let mut prev_pos = req.camera_start.eye.to_array();
+        for f_idx in 0..=frame_count {
+            let alpha = if frame_count > 0 {
+                (f_idx as f32 / frame_count as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let eye = req.camera_start.eye.lerp(cam_end.eye, alpha);
+            let target = req.camera_start.target.lerp(cam_end.target, alpha);
+            let up = req.camera_start.up.lerp(cam_end.up, alpha).normalize_or_zero();
+            let fwd = (target - eye).normalize_or_zero();
+            let pos = eye.to_array();
+            let vel = if f_idx == 0 {
+                [0.0; 3]
+            } else {
+                [(pos[0] - prev_pos[0]) / dt, (pos[1] - prev_pos[1]) / dt, (pos[2] - prev_pos[2]) / dt]
+            };
+            prev_pos = pos;
+            listener_frames.push(crate::sequencer::audio_mix::ListenerFrame {
+                position: pos,
+                forward: if fwd.length_squared() > 1e-6 { fwd.to_array() } else { [0.0, 0.0, -1.0] },
+                up: if up.length_squared() > 1e-6 { up.to_array() } else { [0.0, 1.0, 0.0] },
+                velocity: vel,
+            });
+        }
+        let spk_samples = crate::sequencer::audio_mix::mixdown_scene_speakers_stereo(
+            &scene.audio_speakers,
+            &scene.vse_audio_sources,
+            &listener_frames,
+            48_000,
+            fps as f32,
+            0,
+            frame_count as i32 - 1,
+        )?;
+        if spk_samples.iter().any(|p| p[0] != 0.0 || p[1] != 0.0) {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let spk_wav = std::env::temp_dir().join(format!(
+                "aetheria_speakers_mix_{}_{}.wav",
+                std::process::id(),
+                nonce
+            ));
+            crate::sequencer::audio_mix::write_wav_pcm16(&spk_wav, &spk_samples, 48_000)?;
+            _temp_audio_guard.0.push(spk_wav.clone());
+            effective_tracks.push(AudioTrackSpec {
+                path: spk_wav,
+                start_s: 0.0,
+                volume: 1.0,
+                kind: Some("sfx".into()),
+                duck: None,
+                loudnorm: None,
+            });
+        }
+    }
     if req.lipsync_rms_track.is_none()
         && scene.lipsync_rms_track.is_empty()
         && !effective_tracks.is_empty()

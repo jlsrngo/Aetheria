@@ -109,6 +109,7 @@ impl UnifiedScene {
             gp_onion_preview: false,
             vse_audio_stack: None,
             vse_audio_sources: BTreeMap::new(),
+            audio_speakers: Vec::new(),
         };
         let mod_ids: Vec<String> = scene.modifier_stacks.keys().cloned().collect();
         for id in mod_ids {
@@ -215,6 +216,7 @@ impl UnifiedScene {
             gp_onion_preview: false,
             vse_audio_stack: None,
             vse_audio_sources: BTreeMap::new(),
+            audio_speakers: Vec::new(),
         })
     }
 
