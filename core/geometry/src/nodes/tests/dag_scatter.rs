@@ -12,7 +12,6 @@
                 size_y: 2.0,
                 verts_x: 4,
                 verts_y: 4,
-                thickness: 0.05,
             },
         );
         nodes.insert(

@@ -32,8 +32,6 @@ pub enum GeoNodeKind {
         size_y: f64,
         verts_x: usize,
         verts_y: usize,
-        #[serde(default = "default_grid_thick")]
-        thickness: f64,
     },
     Cube {
         sx: f64,
@@ -1657,9 +1655,6 @@ fn default_spline_resolution() -> Box<FieldExpr> {
     Box::new(FieldExpr::Const { value: 12.0 })
 }
 
-fn default_grid_thick() -> f64 {
-    0.04
-}
 fn default_unit_scale() -> [f64; 3] {
     [1.0, 1.0, 1.0]
 }

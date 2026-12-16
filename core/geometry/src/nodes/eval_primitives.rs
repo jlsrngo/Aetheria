@@ -3,8 +3,6 @@
 
 use super::graph::{GeometryNodeGraph, MeshCircleFillType};
 use super::*;
-use super::graph::icosphere_mesh;
-use crate::core::primitives::{make_box, make_sheet, make_sphere};
 
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
@@ -20,26 +18,43 @@ pub(super) fn eval_grid(
     _visiting: &mut BTreeSet<String>,
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
-    let GeoNodeKind::Grid { size_x,
-                size_y,
-                verts_x,
-                verts_y,
-                thickness, } = kind else { unreachable!() };
-    Ok(    {
-                let nx = (*verts_x).clamp(2, 128);
-                let ny = (*verts_y).clamp(2, 128);
-                let mut rows = Vec::with_capacity(ny);
-                for iy in 0..ny {
-                    let v = (iy as f64 / (ny - 1) as f64) - 0.5;
-                    let mut row = Vec::with_capacity(nx);
-                    for ix in 0..nx {
-                        let u = (ix as f64 / (nx - 1) as f64) - 0.5;
-                        row.push(Vec3::new(u * size_x.max(1e-3), v * size_y.max(1e-3), 0.0));
-                    }
-                    rows.push(row);
-                }
-                GeoValue::Mesh(make_sheet(&rows, thickness.max(1e-4), false, 1)?)
-            })
+    let GeoNodeKind::Grid {
+        size_x,
+        size_y,
+        verts_x,
+        verts_y,
+    } = kind
+    else {
+        unreachable!()
+    };
+    // Audit F32 residual: flat UV-mapped plane (was a thick sheet
+    // solid without UVs; Blender Grid has no thickness).
+    let nx = (*verts_x).clamp(2, 128);
+    let ny = (*verts_y).clamp(2, 128);
+    let mut mesh = PolyMesh::new();
+    for iy in 0..ny {
+        let v = (iy as f64 / (ny - 1) as f64) - 0.5;
+        for ix in 0..nx {
+            let u = (ix as f64 / (nx - 1) as f64) - 0.5;
+            mesh.add_vert(Vec3::new(u * size_x.max(1e-3), v * size_y.max(1e-3), 0.0));
+        }
+    }
+    for iy in 0..ny - 1 {
+        for ix in 0..nx - 1 {
+            let a = iy * nx + ix;
+            let fi = mesh.add_face(smallvec![a, a + 1, a + nx + 1, a + nx], 1, None);
+            let (u0, u1) = (
+                ix as f32 / (nx - 1) as f32,
+                (ix + 1) as f32 / (nx - 1) as f32,
+            );
+            let (v0, v1) = (
+                iy as f32 / (ny - 1) as f32,
+                (iy + 1) as f32 / (ny - 1) as f32,
+            );
+            mesh.faces[fi].uvs = vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+        }
+    }
+    Ok(GeoValue::Mesh(mesh))
 }
 
 pub(super) fn eval_cube(
@@ -51,7 +66,10 @@ pub(super) fn eval_cube(
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::Cube { sx, sy, sz } = kind else { unreachable!() };
-    Ok(    GeoValue::Mesh(make_box(*sx, *sy, *sz, 1)))
+    // Audit F35 residual: cube primitive emits UVs via kernel calc_uvs.
+    Ok(GeoValue::Mesh(crate::core::primitives::make_box_ex(
+        *sx, *sy, *sz, true, 1,
+    )?))
 }
 
 pub(super) fn eval_uv_sphere(
@@ -65,7 +83,9 @@ pub(super) fn eval_uv_sphere(
     let GeoNodeKind::UvSphere { radius,
                 u_segs,
                 v_segs, } = kind else { unreachable!() };
-    Ok(    GeoValue::Mesh(make_sphere(*radius, *u_segs, *v_segs, 1)))
+    Ok(GeoValue::Mesh(crate::core::primitives::make_sphere_ex(
+        *radius, *u_segs, *v_segs, true, 1,
+    )?))
 }
 
 pub(super) fn eval_line_curve(
@@ -344,7 +364,17 @@ pub(super) fn eval_mesh_primitive_ico_sphere(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::MeshPrimitiveIcoSphere { radius,
                 subdivisions, } = kind else { unreachable!() };
-    Ok(    GeoValue::Mesh(icosphere_mesh(*radius, *subdivisions)))
+    // Audit F35 residual: ico sphere emits spherical UVs via the
+    // kernel primitive path (level = subdivisions + 1 iterations).
+    Ok(GeoValue::Mesh(crate::core::ops::primitive_mesh_ex(
+        "ico_sphere",
+        *radius * 2.0,
+        (*subdivisions).saturating_add(1),
+        true,
+        true,
+        true,
+        1,
+    )?))
 }
 
 pub(super) fn eval_mesh_primitive_circle(

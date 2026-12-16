@@ -236,6 +236,79 @@
     }
 
     #[test]
+    fn mesh_grid_flat_with_uvs_and_primitive_uvs() {
+        // Audit F32/F35 residual: Grid was a thick sheet without UVs;
+        // Cube/UV Sphere/Ico Sphere primitives emitted no UV map.
+        let eval_mesh = |kind: GeoNodeKind| -> crate::mesh::PolyMesh {
+            let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+            nodes.insert("n".into(), kind);
+            GeometryNodeGraph {
+                nodes,
+                output_node: "n".into(),
+            }
+            .evaluate_mesh(&BTreeMap::new())
+            .unwrap()
+        };
+
+        let grid = eval_mesh(GeoNodeKind::Grid {
+            size_x: 2.0,
+            size_y: 2.0,
+            verts_x: 3,
+            verts_y: 3,
+        });
+        assert_eq!(grid.verts.len(), 9);
+        assert_eq!(grid.faces.len(), 4, "flat quad grid, no thickness walls");
+        assert!(grid.verts.iter().all(|v| v.z == 0.0), "grid is planar");
+        assert!(
+            grid.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+            "grid faces carry UVs"
+        );
+        let corner_uv = grid
+            .faces
+            .iter()
+            .filter_map(|f| {
+                f.verts
+                    .iter()
+                    .position(|&vi| grid.verts[vi].x == -1.0 && grid.verts[vi].y == -1.0)
+                    .map(|ci| f.uvs[ci])
+            })
+            .next()
+            .expect("corner vert UV");
+        assert_eq!(corner_uv, [0.0, 0.0]);
+
+        let cube = eval_mesh(GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        assert!(
+            cube.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+            "cube primitive emits UVs"
+        );
+        let sphere = eval_mesh(GeoNodeKind::UvSphere {
+            radius: 1.0,
+            u_segs: 8,
+            v_segs: 6,
+        });
+        assert!(
+            sphere.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+            "uv sphere emits UVs"
+        );
+        let ico = eval_mesh(GeoNodeKind::MeshPrimitiveIcoSphere {
+            radius: 2.0,
+            subdivisions: 1,
+        });
+        assert!(
+            ico.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+            "ico sphere emits UVs"
+        );
+        assert!(ico.verts.iter().all(|v| (v.len() - 2.0).abs() < 1e-9));
+
+        // Legacy grid JSON (with old thickness field) still parses.
+        let legacy: GeoNodeKind = serde_json::from_str(
+            r#"{"kind":"grid","size_x":2.0,"size_y":2.0,"verts_x":3,"verts_y":3,"thickness":0.5}"#,
+        )
+        .unwrap();
+        assert!(matches!(legacy, GeoNodeKind::Grid { verts_x: 3, verts_y: 3, .. }));
+    }
+
+    #[test]
     fn ico_circle_line_distribute_and_conversions_work() {
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
