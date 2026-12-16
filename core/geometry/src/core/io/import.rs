@@ -327,10 +327,27 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     if bytes.len() >= 84 {
         let n_tris = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         if n_tris > 0 && n_tris <= MAX_IMPORT_FACES && 84 + n_tris * 50 == bytes.len() {
-            let mut raw_pts: Vec<[Vec3; 3]> = Vec::with_capacity(n_tris);
+            let mut raw_pts: Vec<([Vec3; 3], Option<Vec3>)> = Vec::with_capacity(n_tris);
             let mut bb = Aabb::empty();
             for i in 0..n_tris {
-                let base = 84 + i * 50 + 12; // skip normal (12 bytes)
+                // Audit F23 residual: facet normal (12 bytes before the
+                // vertices) was previously skipped. Finite nonzero
+                // normals persist as per-corner split normals; zero or
+                // non-finite normals (common exporter placeholders)
+                // stay absent so shading derives from geometry.
+                let n_off = 84 + i * 50;
+                let (nx, ny, nz) = (
+                    f32::from_le_bytes([bytes[n_off], bytes[n_off + 1], bytes[n_off + 2], bytes[n_off + 3]]) as f64,
+                    f32::from_le_bytes([bytes[n_off + 4], bytes[n_off + 5], bytes[n_off + 6], bytes[n_off + 7]]) as f64,
+                    f32::from_le_bytes([bytes[n_off + 8], bytes[n_off + 9], bytes[n_off + 10], bytes[n_off + 11]]) as f64,
+                );
+                let facet_n = if nx.is_finite() && ny.is_finite() && nz.is_finite() {
+                    let n = Vec3::new(nx, ny, nz);
+                    if n.len_sq() > 1e-24 { Some(n.normalized()) } else { None }
+                } else {
+                    None
+                };
+                let base = n_off + 12;
                 let mut tri_pts = [Vec3::ZERO; 3];
                 for (k, slot) in tri_pts.iter_mut().enumerate() {
                     let off = base + k * 12;
@@ -344,18 +361,21 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                     bb.include(p);
                     *slot = p;
                 }
-                raw_pts.push(tri_pts);
+                raw_pts.push((tri_pts, facet_n));
             }
             let quant = weld_quant_from_aabb(&bb);
             let mut mesh = PolyMesh::new();
             let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(n_tris);
-            for tri_pts in raw_pts {
+            for (tri_pts, facet_n) in raw_pts {
                 let mut tri = [0usize; 3];
                 for (k, p) in tri_pts.into_iter().enumerate() {
                     tri[k] = *weld.entry(weld_key_q(p, quant)).or_insert_with(|| mesh.add_vert(p));
                 }
                 if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
-                    mesh.add_face(SmallVec::from_slice(&tri), 0, Some("imported"));
+                    let fi = mesh.add_face(SmallVec::from_slice(&tri), 0, Some("imported"));
+                    if let Some(n) = facet_n {
+                        mesh.faces[fi].corner_normals = vec![n; 3];
+                    }
                 }
             }
             if mesh.faces.is_empty() {
@@ -368,11 +388,30 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
 
     // Fallback: ASCII STL
     let text = std::str::from_utf8(bytes).map_err(|_| "STL is neither valid binary nor UTF-8 ASCII".to_string())?;
-    let mut raw_tris: Vec<[Vec3; 3]> = Vec::new();
+    let mut raw_tris: Vec<([Vec3; 3], Option<Vec3>)> = Vec::new();
     let mut bb = Aabb::empty();
     let mut cur: Vec<Vec3> = Vec::with_capacity(3);
+    let mut cur_normal: Option<Vec3> = None;
     for line in text.lines() {
         let l = line.trim();
+        // Audit F23 residual: ASCII facet normals were ignored.
+        // Malformed/zero/non-finite normals stay absent (vertices
+        // remain authoritative) instead of failing the import.
+        if let Some(rest) = l.strip_prefix("facet normal") {
+            let mut nums = rest.split_whitespace();
+            cur_normal = (|| {
+                let x: f64 = nums.next()?.parse().ok()?;
+                let y: f64 = nums.next()?.parse().ok()?;
+                let z: f64 = nums.next()?.parse().ok()?;
+                let n = Vec3::new(x, y, z);
+                if x.is_finite() && y.is_finite() && z.is_finite() && n.len_sq() > 1e-24 {
+                    Some(n.normalized())
+                } else {
+                    None
+                }
+            })();
+            continue;
+        }
         if let Some(rest) = l.strip_prefix("vertex") {
             let mut nums = rest.split_whitespace();
             let x: f64 = nums.next().ok_or("ASCII STL vertex x")?.parse().map_err(|e| format!("STL x: {e}"))?;
@@ -388,7 +427,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                 if raw_tris.len() >= MAX_IMPORT_FACES {
                     return Err(format!("STL exceeds max face budget ({MAX_IMPORT_FACES})"));
                 }
-                raw_tris.push([cur[0], cur[1], cur[2]]);
+                raw_tris.push(([cur[0], cur[1], cur[2]], cur_normal.take()));
                 cur.clear();
             }
         }
@@ -396,13 +435,16 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     let quant = weld_quant_from_aabb(&bb);
     let mut mesh = PolyMesh::new();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(raw_tris.len());
-    for tri_pts in raw_tris {
+    for (tri_pts, facet_n) in raw_tris {
         let mut tri = [0usize; 3];
         for (k, p) in tri_pts.into_iter().enumerate() {
             tri[k] = *weld.entry(weld_key_q(p, quant)).or_insert_with(|| mesh.add_vert(p));
         }
         if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
-            mesh.add_face(SmallVec::from_slice(&tri), 0, Some("imported"));
+            let fi = mesh.add_face(SmallVec::from_slice(&tri), 0, Some("imported"));
+            if let Some(n) = facet_n {
+                mesh.faces[fi].corner_normals = vec![n; 3];
+            }
         }
     }
     if mesh.faces.is_empty() {
@@ -1905,6 +1947,67 @@ mod tests {
                 .iter()
                 .all(|f| f.corner_normals.len() == f.verts.len()),
             "F6: GLB roundtrip must preserve per-corner normals"
+        );
+    }
+
+    #[test]
+    fn stl_import_preserves_facet_normals_per_corner() {
+        // Audit F23 residual: STL facet normals were discarded
+        // (binary reader skipped the 12 normal bytes; ASCII parser
+        // ignored facet lines). Finite nonzero normals persist as
+        // per-corner split normals; zero normals (common exporter
+        // placeholder) stay absent.
+        fn tri_bytes(normal: [f32; 3], pts: [[f32; 3]; 3]) -> Vec<u8> {
+            let mut v = Vec::new();
+            for c in normal {
+                v.extend_from_slice(&c.to_le_bytes());
+            }
+            for p in pts {
+                for c in p {
+                    v.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            v.extend_from_slice(&0u16.to_le_bytes());
+            v
+        }
+        let mut bytes = vec![0u8; 80];
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend(tri_bytes(
+            [1.0, 0.0, 0.0],
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        ));
+        bytes.extend(tri_bytes(
+            [0.0, 0.0, 0.0],
+            [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        ));
+        let m = read_stl_bytes(&bytes).unwrap();
+        assert_eq!(m.faces.len(), 2);
+        assert_eq!(m.faces[0].corner_normals.len(), 3);
+        assert!(
+            m.faces[0]
+                .corner_normals
+                .iter()
+                .all(|n| (n.x - 1.0).abs() < 1e-12 && n.y.abs() < 1e-12 && n.z.abs() < 1e-12),
+            "{:?}",
+            m.faces[0].corner_normals
+        );
+        assert!(
+            m.faces[1].corner_normals.is_empty(),
+            "zero facet normal means absent: {:?}",
+            m.faces[1].corner_normals
+        );
+
+        let ascii = "solid t\n facet normal 0 2 0\n  outer loop\n   vertex 0 0 0\n   vertex 1 0 0\n   vertex 0 1 0\n  endloop\n endfacet\nendsolid t\n";
+        let m2 = read_stl_bytes(ascii.as_bytes()).unwrap();
+        assert_eq!(m2.faces.len(), 1);
+        assert_eq!(m2.faces[0].corner_normals.len(), 3);
+        assert!(
+            m2.faces[0]
+                .corner_normals
+                .iter()
+                .all(|n| (n.y - 1.0).abs() < 1e-12),
+            "{:?}",
+            m2.faces[0].corner_normals
         );
     }
 }
