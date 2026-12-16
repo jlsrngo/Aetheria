@@ -1278,7 +1278,11 @@ impl LiquidSim {
         let h = self.dx.x.min(self.dx.y).min(self.dx.z);
         let min_dist = (h * 0.68).max(1e-4);
         let min_dist2 = min_dist * min_dist;
-        let inv_h = 1.0 / h.max(1e-6);
+        let inv_dx = Vec3::new(
+            1.0 / self.dx.x.max(1e-6),
+            1.0 / self.dx.y.max(1e-6),
+            1.0 / self.dx.z.max(1e-6),
+        );
         let bmin = Vec3::from_array(self.config.bounds_min);
         let bmax = Vec3::from_array(self.config.bounds_max);
         let n_cells = self.nx * self.ny * self.nz;
@@ -1289,9 +1293,10 @@ impl LiquidSim {
         for _ in 0..iters {
             counts.fill(0);
             for p in &self.particles {
-                let cx = ((p.pos.x - bmin.x) * inv_h).floor().clamp(0.0, (self.nx - 1) as f32) as usize;
-                let cy = ((p.pos.y - bmin.y) * inv_h).floor().clamp(0.0, (self.ny - 1) as f32) as usize;
-                let cz = ((p.pos.z - bmin.z) * inv_h).floor().clamp(0.0, (self.nz - 1) as f32) as usize;
+                if !p.pos.is_finite() { continue; }
+                let cx = ((p.pos.x - bmin.x) * inv_dx.x).floor().clamp(0.0, (self.nx - 1) as f32) as usize;
+                let cy = ((p.pos.y - bmin.y) * inv_dx.y).floor().clamp(0.0, (self.ny - 1) as f32) as usize;
+                let cz = ((p.pos.z - bmin.z) * inv_dx.z).floor().clamp(0.0, (self.nz - 1) as f32) as usize;
                 counts[self.cell_idx(cx, cy, cz)] += 1;
             }
             let mut acc = 0usize;
@@ -1302,9 +1307,10 @@ impl LiquidSim {
             }
             starts[n_cells] = acc;
             for (i, p) in self.particles.iter().enumerate() {
-                let cx = ((p.pos.x - bmin.x) * inv_h).floor().clamp(0.0, (self.nx - 1) as f32) as usize;
-                let cy = ((p.pos.y - bmin.y) * inv_h).floor().clamp(0.0, (self.ny - 1) as f32) as usize;
-                let cz = ((p.pos.z - bmin.z) * inv_h).floor().clamp(0.0, (self.nz - 1) as f32) as usize;
+                if !p.pos.is_finite() { continue; }
+                let cx = ((p.pos.x - bmin.x) * inv_dx.x).floor().clamp(0.0, (self.nx - 1) as f32) as usize;
+                let cy = ((p.pos.y - bmin.y) * inv_dx.y).floor().clamp(0.0, (self.ny - 1) as f32) as usize;
+                let cz = ((p.pos.z - bmin.z) * inv_dx.z).floor().clamp(0.0, (self.nz - 1) as f32) as usize;
                 let ci = self.cell_idx(cx, cy, cz);
                 order[counts[ci]] = i;
                 counts[ci] += 1;
@@ -1313,9 +1319,10 @@ impl LiquidSim {
             let mut deltas = vec![Vec3::ZERO; np];
             for i in 0..np {
                 let pi = self.particles[i].pos;
-                let cx = ((pi.x - bmin.x) * inv_h).floor().clamp(0.0, (self.nx - 1) as f32) as i32;
-                let cy = ((pi.y - bmin.y) * inv_h).floor().clamp(0.0, (self.ny - 1) as f32) as i32;
-                let cz = ((pi.z - bmin.z) * inv_h).floor().clamp(0.0, (self.nz - 1) as f32) as i32;
+                if !pi.is_finite() { continue; }
+                let cx = ((pi.x - bmin.x) * inv_dx.x).floor().clamp(0.0, (self.nx - 1) as f32) as i32;
+                let cy = ((pi.y - bmin.y) * inv_dx.y).floor().clamp(0.0, (self.ny - 1) as f32) as i32;
+                let cz = ((pi.z - bmin.z) * inv_dx.z).floor().clamp(0.0, (self.nz - 1) as f32) as i32;
                 for oz in -1..=1 {
                     let qz = cz + oz;
                     if qz < 0 || qz >= self.nz as i32 { continue; }
