@@ -19,9 +19,9 @@
 
 | Status | Finding IDs | Meaning |
 |---|---:|---|
-| CLOSED | 52 | Original reported behavior fixed for audited scope |
-| PARTIAL | 44 | Fix landed; residual listed below remains |
-| OPEN | 65 | Blender-parity gap or bug remains |
+| CLOSED | 53 | Original reported behavior fixed for audited scope |
+| PARTIAL | 43 | Fix landed; residual listed below remains |
+| OPEN | 64 | Blender-parity gap or bug remains |
 | OUT-OF-SCOPE | F40 Bone Info | Explicitly outside original GeoNodes scope |
 
 > Counts use top-level IDs A1–A30, B1–B16, C1–C28, D1–D27, E1–E22, F1–F40. A compound ID may have closed and open clauses; it is `PARTIAL` until all original clauses close.
@@ -34,7 +34,7 @@
 | B — boolean | B2, B4, B6, B9, B11, B14, B16 | `6e390695`, `7e47baaf`, `e09042d6`, `00430cbb`, `608ec89e`, `bc28b43a`, `a292120e`, `f41a1116` |
 | C — subsurf/curves/deform | C1, C2, C11, C21, C22, C28 | `bdca73b1`, `a2efd1ae`, `0743c7a0`, `1fb22b33`, `179c78c4`, `d4a70c7e` |
 | D — sculpt | D1, D3, D5, D6, D24 | `882b1e72`, `449bc2a9`, `5321545e`, `a755949e`, `6d04ac80`, `3cae0ee3` |
-| E — remesh/UV/normals | E2, E10, E11, E19, E20, E21, E22 | `f6fe3eef`, `a966c54b`, `7033b96d`, `eb3bf8a9`, `ebdfc442` |
+| E — remesh/UV/normals | E2, E6, E10, E11, E19, E20, E21, E22 | `f6fe3eef`, `7393cfb2`, `a966c54b`, `7033b96d`, `eb3bf8a9`, `ebdfc442` |
 | F — IO/GeoNodes | F1, F2, F3, F12, F16, F27, F28, F29, F30, F32, F33, F40* | `307055d5`, `ec281331`, `58ed392d`, `84b76f44`, `fabad3ab`, `045d4884`, `e5795411`, `aa0524d9`, `93704914`, `086cd371`, `78424fe2`, `6715eef7` |
 
 \* F40 complete for original in-scope nodes: Merge Points, Material Selection, Set Point Cloud Type, Face Group Boundaries, Set Geometry Name, Geometry Materials. Bone Info was excluded from baseline scope.
@@ -96,15 +96,15 @@
 | B — boolean | B1, B7, B10, B13, B15 | Solver model, PWN validation, Manifold solver, exact validation symmetry, coplanar tolerance control |
 | C — subsurf/curves/deform | C3–C6, C8–C10, C14–C17, C19, C25, C27 | Field subsurf, adaptive/crease rules, NURBS/Bezier shaping, SimpleDeform controls, curve-deform, Shrinkwrap controls |
 | D — sculpt | D2, D7, D8, D10–D12, D14–D21, D23, D26, D27 | Session parity, Trim/Paint, brush topology/automask/falloff/modes, pose and Kelvinlet behavior |
-| E — remesh/UV/normals | E1, E3–E7, E12–E15 | Voxel cavity/adaptivity/attributes/quad mode; UV packing and SLIM |
+| E — remesh/UV/normals | E1, E3–E5, E7, E12–E15 | Voxel cavity/adaptivity/quad mode; UV packing and SLIM |
 | F — IO/GeoNodes | F7–F11, F13, F15, F17, F18, F21, F22, F24, F25, F31, F38, F39 | FBX/USD/Alembic fidelity, PLY normals, generic attributes, STEP/3MF, units, JoinGeometry attrs, StringToCurves |
 
 ## High-priority current work
 
-1. **Attribute preservation:** A16, C7, E6, F38, plus B5 residual. Audit every mesh-rebuild path against all `PolyMesh` layers.
+1. **Attribute preservation:** A16, C7, F38, plus B5 residual. E6 voxel remesh complete (`7393cfb2`); 25 rebuild sites remain (inset/decimate/dual_mesh/solidify/etc). Pattern established: nearest-face lookup + barycentric interpolation.
 2. **Sculpt core:** D2, D7, D8. Unify session/stateless semantics before adding brush variants.
 3. **Boolean solver parity:** B1, B7, B10, B13, B15. Do not add parallel solver outside `core/geometry`.
-4. **UV/remesh:** E4–E7, E15. Preserve attributes before solver expansion.
+4. **UV/remesh:** E4–E5, E7, E15. Adaptivity, cavity semantics, quad mode, SLIM solver.
 5. **IO data fidelity:** F5/F6/F20 residuals, then F7–F18.
 
 ## Historical notes removed
