@@ -444,6 +444,73 @@ impl HairVolumeGrid {
     }
 }
 
+/// Resolves hair strand point collisions against a `parry3d` `TriMesh` BVH collider
+/// (skipping pinned roots at index `0`) and reapplies tangential Coulomb friction.
+pub fn collide_hair_system_mesh_bvh(
+    system: &mut HairSystem,
+    collider: &super::mesh_collider::MeshBvhCollider,
+    thickness: f32,
+    friction: f32,
+) {
+    let fric = friction.clamp(0.0, 1.0);
+    for strand in &mut system.strands {
+        let n = strand.points.len();
+        if n < 2 {
+            continue;
+        }
+        strand.points[0] = strand.root;
+        for i in 1..n {
+            let p_arr = strand.points[i].to_array();
+            if let Some((pushed_arr, norm_arr)) = collider.project_point_pushout(p_arr, thickness) {
+                let mut p = Vec3::from_array(pushed_arr);
+                let normal = Vec3::from_array(norm_arr).normalize_or_zero();
+                let prev = strand.prev[i];
+                let disp = p - prev;
+                let tang = disp - normal * disp.dot(normal);
+                p -= tang * fric;
+                strand.points[i] = p;
+            }
+        }
+        // Preserve segment length constraints after collision pushout.
+        for i in 1..n {
+            let a = strand.points[i - 1];
+            let b = strand.points[i];
+            let delta = b - a;
+            let dist = delta.length();
+            if dist <= 1e-9 {
+                continue;
+            }
+            let diff = (dist - strand.seg_len) / dist;
+            if i - 1 == 0 {
+                strand.points[i] = b - delta * diff;
+            } else {
+                let half = delta * (diff * 0.5);
+                strand.points[i - 1] = a + half;
+                strand.points[i] = b - half;
+            }
+        }
+        strand.points[0] = strand.root;
+    }
+}
+
+/// K-SIM4 unified XPBD strand step with additional BVH triangle-mesh body colliders.
+#[allow(clippy::too_many_arguments, reason = "explicit physics parameters without wrapper alloc")]
+pub fn step_hair_system_xpbd_with_mesh_colliders(
+    system: &mut HairSystem,
+    params: &HairSimParams,
+    fields: &[ForceFieldSpec],
+    colliders: &[SpringBoneCollider],
+    mesh_colliders: &[&super::mesh_collider::MeshBvhCollider],
+    dt: f32,
+    time_s: f32,
+    iterations: usize,
+) {
+    step_hair_system_xpbd(system, params, fields, colliders, dt, time_s, iterations);
+    for &mc in mesh_colliders {
+        collide_hair_system_mesh_bvh(system, mc, params.hair_radius.max(0.005), 0.25);
+    }
+}
+
 /// K-SIM4 unified XPBD strand step: Verlet + air drag + wind/gust +
 /// K-SIM12 force fields + goal pinning + bending stiffness curve +
 /// segment-length constraints + hair-volume pressure + body colliders.
@@ -765,5 +832,63 @@ mod tests {
         };
         let hp = hair_params_from_spring_bone(&sb);
         assert!(hp.gravity.is_finite() && hp.root_stiffness > hp.tip_stiffness && hp.air_drag > 1.0);
+    }
+
+    #[test]
+    fn parry_bvh_hair_avoids_sphere_mesh() {
+        use geometry::core::primitives::make_sphere;
+        let head = make_sphere(0.4, 20, 12, 1);
+        let bvh = super::super::mesh_collider::MeshBvhCollider::from_poly_mesh(&head)
+            .expect("head bvh");
+        // Emit strands on top cap of sphere pointing downward under gravity + push against sphere mesh.
+        let mut tris = Vec::new();
+        for fi in 0..head.faces.len() {
+            for [a, b, c] in head.triangulate_face(fi) {
+                let va = head.verts[a];
+                let vb = head.verts[b];
+                let vc = head.verts[c];
+                if va.y > 0.25 && vb.y > 0.25 && vc.y > 0.25 {
+                    tris.push((
+                        Vec3::new(va.x as f32, va.y as f32, va.z as f32),
+                        Vec3::new(vb.x as f32, vb.y as f32, vb.z as f32),
+                        Vec3::new(vc.x as f32, vc.y as f32, vc.z as f32),
+                    ));
+                }
+            }
+        }
+        let spec = HairEmitterSpec {
+            root_count: 16,
+            segments: 5,
+            length_min: 0.35,
+            length_max: 0.35,
+            ..Default::default()
+        };
+        let mut sys = generate_hair_system(&tris, &spec).unwrap();
+        let params = HairSimParams {
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            hair_radius: 0.02,
+            ..Default::default()
+        };
+        for step in 0..30 {
+            step_hair_system_xpbd_with_mesh_colliders(
+                &mut sys,
+                &params,
+                &[],
+                &[],
+                &[&bvh],
+                1.0 / 60.0,
+                step as f32 / 60.0,
+                3,
+            );
+        }
+        for s in &sys.strands {
+            for p in &s.points[1..] {
+                assert!(
+                    p.length() >= 0.38,
+                    "hair vertex penetrated sphere mesh r=0.4: {p:?} len={}",
+                    p.length()
+                );
+            }
+        }
     }
 }

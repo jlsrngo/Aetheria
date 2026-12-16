@@ -1,4 +1,5 @@
 //! Authoritative `JoltPhysicsSystem` state, body accessors, and adapter contract.
+use super::backend::RapierBackend;
 use super::body::{BodyCreationSettings, JoltBody};
 use super::contact::JoltContactManifold;
 use super::joint::JoltConstraint;
@@ -61,6 +62,8 @@ pub struct JoltPhysicsSystem {
     #[serde(default)]
     pub snapshots: BTreeMap<i32, JoltWorldSnapshot>,
     next_id: u32,
+    #[serde(skip, default)]
+    pub(crate) backend: RapierBackend,
 }
 
 fn default_true_sleep() -> bool {
@@ -88,6 +91,7 @@ impl Default for JoltPhysicsSystem {
             broken_constraints: Vec::new(),
             snapshots: BTreeMap::new(),
             next_id: 1,
+            backend: RapierBackend::default(),
         }
     }
 }
@@ -95,6 +99,21 @@ impl Default for JoltPhysicsSystem {
 impl JoltPhysicsSystem {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Executes one deterministic `Update(dt)` backed by `rapier3d`,
+    /// splitting `dt` into at least `self.substeps` equal substeps so slow-FPS
+    /// frames never suffer silent `dt` clamping (`MOT-03`).
+    pub fn update(&mut self, dt: f32) -> &[JoltContactManifold] {
+        if !dt.is_finite() || dt <= 0.0 {
+            return &self.last_contacts;
+        }
+        let mut backend = std::mem::take(&mut self.backend);
+        let contacts = backend.step_system(self, dt);
+        self.backend = backend;
+        self.last_contacts = contacts;
+        self.sim_time_s += dt;
+        &self.last_contacts
     }
 
     pub fn add_body(&mut self, settings: BodyCreationSettings) -> JoltBodyId {

@@ -60,6 +60,26 @@ impl RigRenderer {
         self.gbuffer.remove_splats(key);
     }
 
+    /// K-SIM21: uploads a 3D smoke/fire voxel volume for GPU Texture3D raymarching.
+    pub fn upload_sim_volume(
+        &mut self,
+        key: u64,
+        grid: &crate::pipeline::sim_render::SimVolumeGrid,
+    ) -> Result<(), String> {
+        self.gbuffer
+            .upload_sim_volume(&self.device, &self.queue, key, grid)
+    }
+
+    /// K-SIM21: removes one uploaded 3D simulation volume.
+    pub fn remove_sim_volume(&mut self, key: u64) {
+        self.gbuffer.remove_sim_volume(key);
+    }
+
+    /// K-SIM21: clears all uploaded 3D simulation volumes.
+    pub fn clear_sim_volumes(&mut self) {
+        self.gbuffer.clear_sim_volumes();
+    }
+
     /// K-REN19: splat count for `key` (0 when absent).
     pub fn splat_count(&self, key: u64) -> u32 {
         self.gbuffer.splat_count(key)

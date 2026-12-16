@@ -1040,6 +1040,22 @@ impl GbufferPipeline {
             rpass.draw(0..3, 0..1);
         }
 
+        // K-SIM21: 3D simulation volume raymarching over the resolved frame.
+        if !self.sim_volumes.is_empty() {
+            self.draw_sim_volumes(
+                device,
+                &mut encoder,
+                queue,
+                t,
+                inv_vp,
+                camera.eye,
+                cam_fwd,
+                light_dir,
+                width,
+                height,
+            );
+        }
+
         // K-REN19: Gaussian splats composite over the resolved frame.
         if !self.splat_sets.is_empty() {
             self.draw_splats(

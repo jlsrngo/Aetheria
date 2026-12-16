@@ -1,7 +1,7 @@
 //! Body creation settings and live rigid-body state.
 use super::shape::JoltShape;
 use super::types::{BroadPhaseLayer, JoltBodyId, MotionType};
-use glam::{Mat3, Quat, Vec3};
+use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Creation settings mirroring `JPH::BodyCreationSettings`.
@@ -256,15 +256,4 @@ pub fn mass_from_mesh(mesh: &geometry::core::PolyMesh, density_kg_m3: f32) -> f3
         }
     }
     ((vol.abs() as f32) * density_kg_m3.max(0.0)).max(1e-4)
-}
-
-impl JoltBody {
-    pub(super) fn world_inv_inertia(&self) -> Mat3 {
-        if self.inv_mass <= 0.0 {
-            return Mat3::ZERO;
-        }
-        let r = Mat3::from_quat(self.rotation);
-        let d = Mat3::from_diagonal(self.local_inv_inertia);
-        r * d * r.transpose()
-    }
 }

@@ -1282,6 +1282,26 @@ impl UnifiedScene {
                 let _ = renderer.register_material_wgsl(entity_id, wgsl_src);
             }
         }
+        renderer.clear_sim_volumes();
+        for (vi, vol) in frame.volume_grids.values().enumerate() {
+            let gpu_grid = render_gpu::SimVolumeGrid {
+                dims: vol.dims,
+                bounds_min: glam::Vec3::new(vol.bounds_min.x, vol.bounds_min.y, vol.bounds_min.z),
+                bounds_max: glam::Vec3::new(vol.bounds_max.x, vol.bounds_max.y, vol.bounds_max.z),
+                density: vol.density.clone(),
+                temperature: vol.temperature.clone(),
+                color: vol
+                    .color
+                    .iter()
+                    .map(|c| [c.x, c.y, c.z])
+                    .collect(),
+                albedo: [vol.albedo.x, vol.albedo.y, vol.albedo.z],
+                sigma_scale: vol.sigma_scale,
+                emission_scale: vol.emission_scale,
+                anisotropy: vol.anisotropy,
+            };
+            renderer.upload_sim_volume(vi as u64 + 1, &gpu_grid)?;
+        }
         self.upload_evaluated_gp(renderer, &frame, width, height, camera, light_dir)?;
         // B4 bridge: Rig2D placements deform + upload as mesh items.
         for (pi, placement) in self.rig2d_placements.iter().enumerate() {

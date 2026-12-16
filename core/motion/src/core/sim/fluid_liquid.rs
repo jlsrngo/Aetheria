@@ -1,8 +1,9 @@
 //! Mantaflow-class liquid solver (kernel K-SIM5): MAC staggered grid +
 //! FLIP/APIC particle transfer, fractional obstacles, pressure Poisson
-//! (Jacobi), viscosity/diffusion, surface tension, fluid guiding,
-//! inflow/outflow, narrow-band pressure solve, particle→level-set
-//! meshing (naive surface nets over the phi lattice).
+//! (MIC(0)-preconditioned Conjugate Gradient), viscosity/diffusion,
+//! surface tension, fluid guiding, inflow/outflow, narrow-band pressure
+//! solve, particle→level-set meshing (canonical 256-case Marching Cubes
+//! with welded edge vertices).
 //!
 //! Blender/Mantaflow semantics reproduced idiomatically (no code copied):
 //! - MAC staggered faces; fractional solid fraction per cell → face apertures.
@@ -10,21 +11,19 @@
 //!   (ratio 1 = FLIP increment method, 0 = PIC); APIC affine `C` in P2G.
 //! - Adaptive substeps from CFL (`ceil(vmax·dt/(h·cfl))`, clamped min/max).
 //! - Viscosity coefficient `base·10^-exponent` (water/honey/lava presets).
-//! - Pressure Jacobi on the narrow band (fluid cells dilated by 1).
+//! - MIC(0)-PCG Poisson pressure solve on the narrow band (fluid cells dilated by 1).
 //! - Level set `phi` from smoothed particle density; surface meshing at
-//!   `mesh_upres`× sampling of phi (deviation: naive surface nets instead
-//!   of marching cubes/tetrahedra; quad winding oriented by ∇phi).
+//!   `mesh_upres`× sampling of phi via 256-case Marching Cubes oriented by ∇phi.
 //! - Surface tension via mean-curvature force on near-surface particles.
 //!
 //! Deviations (documented): viscosity is explicit face diffusion;
 //! guide field is a set of spherical guide volumes (cursor-curve guiding
-//! is left to scene wiring); meshing is surface-nets; OpenVDB `.vdb`
-//! cache export deferred (phi grid exportable via `phi_grid()`).
+//! is left to scene wiring); OpenVDB `.vdb` cache export deferred
+//! (phi grid exportable via `phi_grid()`).
 
 use geometry::core::PolyMesh;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -663,59 +662,103 @@ impl LiquidSim {
         }
         let iters = self.config.pressure_iters.clamp(1, 600);
         self.pressure.iter_mut().for_each(|p| *p = 0.0);
-        let mut next = vec![0.0f32; self.pressure.len()];
-        // Precompute divergence.
-        let mut div = vec![0.0f32; self.pressure.len()];
+        let n = self.pressure.len();
+        let mut grid = super::pcg::PoissonGrid3D::new([self.nx, self.ny, self.nz]);
+        let mut rhs = vec![0.0f32; n];
+        let inv = [
+            1.0 / (self.dx.x * self.dx.x),
+            1.0 / (self.dx.y * self.dx.y),
+            1.0 / (self.dx.z * self.dx.z),
+        ];
+        let mut has_dirichlet = false;
+        let nb: [(i32, i32, i32, usize); 6] = [
+            (1, 0, 0, 0),
+            (-1, 0, 0, 0),
+            (0, 1, 0, 1),
+            (0, -1, 0, 1),
+            (0, 0, 1, 2),
+            (0, 0, -1, 2),
+        ];
         for z in 0..self.nz {
             for y in 0..self.ny {
                 for x in 0..self.nx {
                     let i = self.cell_idx(x, y, z);
-                    div[i] = if band[i] && self.solid[i] < 0.99 { self.divergence_cell(x, y, z) } else { 0.0 };
+                    grid.active[i] = band[i] && self.solid[i] < 0.99;
+                    if !grid.active[i] {
+                        continue;
+                    }
+                    rhs[i] = -self.divergence_cell(x, y, z);
                 }
             }
         }
-        let inv = [1.0 / (self.dx.x * self.dx.x), 1.0 / (self.dx.y * self.dx.y), 1.0 / (self.dx.z * self.dx.z)];
-        for _ in 0..iters {
-            next.copy_from_slice(&self.pressure);
-            for z in 0..self.nz {
-                for y in 0..self.ny {
-                    for x in 0..self.nx {
-                        let i = self.cell_idx(x, y, z);
-                        if !band[i] || self.solid[i] >= 0.99 {
-                            next[i] = 0.0;
+        for z in 0..self.nz {
+            for y in 0..self.ny {
+                for x in 0..self.nx {
+                    let i = self.cell_idx(x, y, z);
+                    if !grid.active[i] {
+                        continue;
+                    }
+                    let mut diag = 0.0f32;
+                    for &(ox, oy, oz, axis) in &nb {
+                        let (qx, qy, qz) = (x as i32 + ox, y as i32 + oy, z as i32 + oz);
+                        if qx < 0
+                            || qy < 0
+                            || qz < 0
+                            || qx >= self.nx as i32
+                            || qy >= self.ny as i32
+                            || qz >= self.nz as i32
+                        {
                             continue;
                         }
-                        let p = &self.pressure;
-                        let mut num = -div[i];
-                        let mut den = 0.0f32;
-                        // neighbors: (dx,dy,dz, axis)
-                        let nb: [(i32, i32, i32, usize); 6] = [
-                            (1, 0, 0, 0), (-1, 0, 0, 0),
-                            (0, 1, 0, 1), (0, -1, 0, 1),
-                            (0, 0, 1, 2), (0, 0, -1, 2),
-                        ];
-                        for &(ox, oy, oz, axis) in &nb {
-                            let (qx, qy, qz) = (x as i32 + ox, y as i32 + oy, z as i32 + oz);
-                            let (ap, pv) = if qx < 0 || qy < 0 || qz < 0 || qx >= self.nx as i32 || qy >= self.ny as i32 || qz >= self.nz as i32 {
-                                (0.0, 0.0)
-                            } else {
-                                let qi = self.cell_idx(qx as usize, qy as usize, qz as usize);
-                                let ap = match axis {
-                                    0 => self.face_aperture_u(x.max(qx as usize), y, z),
-                                    1 => self.face_aperture_v(x, y.max(qy as usize), z),
-                                    _ => self.face_aperture_w(x, y, z.max(qz as usize)),
-                                };
-                                (ap, p[qi])
-                            };
-                            num += ap * inv[axis] * pv;
-                            den += ap * inv[axis];
+                        let (qxu, qyu, qzu) = (qx as usize, qy as usize, qz as usize);
+                        let qi = self.cell_idx(qxu, qyu, qzu);
+                        let ap = match axis {
+                            0 => self.face_aperture_u(x.max(qxu), y, z),
+                            1 => self.face_aperture_v(x, y.max(qyu), z),
+                            _ => self.face_aperture_w(x, y, z.max(qzu)),
+                        };
+                        let w = ap * inv[axis];
+                        if w <= 0.0 {
+                            continue;
                         }
-                        next[i] = if den > 1e-12 { num / den } else { 0.0 };
+                        diag += w;
+                        if grid.active[qi] {
+                            if ox == 1 {
+                                grid.a_px[i] = w;
+                            } else if oy == 1 {
+                                grid.a_py[i] = w;
+                            } else if oz == 1 {
+                                grid.a_pz[i] = w;
+                            }
+                        } else if self.solid[qi] < 0.99 {
+                            // Air cell outside narrow band enforces p = 0 Dirichlet BC.
+                            has_dirichlet = true;
+                        }
+                    }
+                    grid.adiag[i] = diag;
+                }
+            }
+        }
+        if !has_dirichlet {
+            // Pure Neumann domain: center RHS over connected active cells so A*p = b is compatible.
+            let mut sum = 0.0f64;
+            let mut cnt = 0usize;
+            for i in 0..n {
+                if grid.active[i] && grid.adiag[i] > 1e-12 {
+                    sum += rhs[i] as f64;
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                let mean = (sum / cnt as f64) as f32;
+                for i in 0..n {
+                    if grid.active[i] && grid.adiag[i] > 1e-12 {
+                        rhs[i] -= mean;
                     }
                 }
             }
-            self.pressure.copy_from_slice(&next);
         }
+        grid.solve_pcg(&rhs, &mut self.pressure, iters.clamp(16, 256), 1e-5);
         // Velocity correction with apertures. Only faces between two band
         // cells are corrected — outside the narrow band velocities stay
         // zero (no particle deposits reach there), avoiding spurious
@@ -1072,7 +1115,7 @@ impl LiquidSim {
         )
     }
 
-    /// Surface mesh via naive surface nets over the phi lattice sampled
+    /// Surface mesh via canonical 256-case Marching Cubes over the phi lattice sampled
     /// at `mesh_upres`× resolution. Returns empty mesh if no surface.
     pub fn surface_mesh(&mut self) -> PolyMesh {
         self.compute_phi();
@@ -1108,153 +1151,7 @@ impl LiquidSim {
                 }
             }
         }
-        // Cube vertex per mixed cube (cells between lattice points).
-        let mut cube_vert: HashMap<(usize, usize, usize), usize> = HashMap::new();
-        let mut mesh = PolyMesh::new();
-        let corners: [(i32, i32, i32); 8] = [
-            (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
-            (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
-        ];
-        let edges12: [(usize, usize); 12] = [
-            (0, 1), (1, 3), (3, 2), (2, 0),
-            (4, 5), (5, 7), (7, 6), (6, 4),
-            (0, 4), (1, 5), (2, 6), (3, 7),
-        ];
-        if ux < 2 || uy < 2 || uz < 2 {
-            return mesh;
-        }
-        for cz in 0..uz - 1 {
-            for cy in 0..uy - 1 {
-                for cx in 0..ux - 1 {
-                    let mut signs = [false; 8];
-                    for (ci, &(ox, oy, oz)) in corners.iter().enumerate() {
-                        let p = phi_s[sidx(cx + ox as usize, cy + oy as usize, cz + oz as usize)];
-                        signs[ci] = p < 0.0;
-                    }
-                    if signs.iter().all(|&s| s == signs[0]) {
-                        continue;
-                    }
-                    let mut acc = Vec3::ZERO;
-                    let mut cnt = 0.0f32;
-                    for &(a, bb) in &edges12 {
-                        if signs[a] == signs[bb] {
-                            continue;
-                        }
-                        let (oa, ob) = (corners[a], corners[bb]);
-                        let pa = pos_s[sidx(cx + oa.0 as usize, cy + oa.1 as usize, cz + oa.2 as usize)];
-                        let pb = pos_s[sidx(cx + ob.0 as usize, cy + ob.1 as usize, cz + ob.2 as usize)];
-                        let fa = phi_s[sidx(cx + oa.0 as usize, cy + oa.1 as usize, cz + oa.2 as usize)];
-                        let fb = phi_s[sidx(cx + ob.0 as usize, cy + ob.1 as usize, cz + ob.2 as usize)];
-                        let t = if (fa - fb).abs() < 1e-12 { 0.5 } else { (fa / (fa - fb)).clamp(0.0, 1.0) };
-                        acc += pa.lerp(pb, t);
-                        cnt += 1.0;
-                    }
-                    if cnt == 0.0 {
-                        continue;
-                    }
-                    let v = acc / cnt;
-                    let vi = mesh.add_vert(geometry::core::math::Vec3::new(v.x as f64, v.y as f64, v.z as f64));
-                    cube_vert.insert((cx, cy, cz), vi);
-                }
-            }
-        }
-        // Quads around sign-crossing lattice edges.
-        let add_quad = |mesh: &mut PolyMesh, quad: [usize; 4], center: Vec3, phi_grad: Vec3| {
-            // Two triangles; flip if normal opposes phi gradient (pointing out of liquid = +phi dir).
-            let p = |i: usize| {
-                let v = mesh.verts[i];
-                Vec3::new(v.x as f32, v.y as f32, v.z as f32)
-            };
-            let n = (p(quad[1]) - p(quad[0])).cross(p(quad[2]) - p(quad[0]));
-            if n.dot(phi_grad) >= 0.0 {
-                mesh.add_face([quad[0], quad[1], quad[2]].as_slice(), 0, None);
-                mesh.add_face([quad[0], quad[2], quad[3]].as_slice(), 0, None);
-            } else {
-                mesh.add_face([quad[0], quad[2], quad[1]].as_slice(), 0, None);
-                mesh.add_face([quad[0], quad[3], quad[2]].as_slice(), 0, None);
-            }
-            let _ = center;
-        };
-        let phi_grad_at = |pos: Vec3, this: &Self| -> Vec3 {
-            let h = this.dx.x.min(this.dx.y).min(this.dx.z);
-            let s = |q: Vec3| {
-                let rel = q - b;
-                Self::trilinear(&this.phi, [sx, sy, sz], rel.x / this.dx.x - 0.5, rel.y / this.dx.y - 0.5, rel.z / this.dx.z - 0.5)
-            };
-            Vec3::new(s(pos + Vec3::X * h) - s(pos - Vec3::X * h), s(pos + Vec3::Y * h) - s(pos - Vec3::Y * h), s(pos + Vec3::Z * h) - s(pos - Vec3::Z * h))
-        };
-        // X edges: (i,j,k)-(i+1,j,k), adjacent cubes cx∈{i-1,i}, cy∈{j-1,j}, cz∈{k-1,k}
-        for axis in 0..3 {
-            let (ri, rj, rk) = match axis {
-                0 => (0..ux - 1, 0..uy, 0..uz),
-                1 => (0..ux, 0..uy - 1, 0..uz),
-                _ => (0..ux, 0..uy, 0..uz - 1),
-            };
-            for i in ri {
-                for j in rj.clone() {
-                    for k in rk.clone() {
-                        let (p0, p1) = match axis {
-                            0 => (sidx(i, j, k), sidx(i + 1, j, k)),
-                            1 => (sidx(i, j, k), sidx(i, j + 1, k)),
-                            _ => (sidx(i, j, k), sidx(i, j, k + 1)),
-                        };
-                        let (f0, f1) = (phi_s[p0], phi_s[p1]);
-                        if (f0 < 0.0) == (f1 < 0.0) {
-                            continue;
-                        }
-                        // Adjacent cube keys.
-                        let mut cands: Vec<(usize, usize, usize)> = Vec::new();
-                        for dc0 in [0i32, -1] {
-                            for dc1 in [0i32, -1] {
-                                for dc2 in [0i32, -1] {
-                                    let (cx, cy, cz) = match axis {
-                                        0 => (i as i32 + dc0, j as i32 + dc1, k as i32 + dc2),
-                                        1 => (i as i32 + dc0, j as i32 + dc1, k as i32 + dc2),
-                                        _ => (i as i32 + dc0, j as i32 + dc1, k as i32 + dc2),
-                                    };
-                                    if cx < 0 || cy < 0 || cz < 0 { continue; }
-                                    let key = (cx as usize, cy as usize, cz as usize);
-                                    if key.0 >= ux - 1 || key.1 >= uy - 1 || key.2 >= uz - 1 { continue; }
-                                    if cube_vert.contains_key(&key) {
-                                        cands.push(key);
-                                    }
-                                }
-                            }
-                        }
-                        if cands.len() != 4 {
-                            continue;
-                        }
-                        // Order by angle around the edge axis.
-                        let edge_mid = (pos_s[p0] + pos_s[p1]) * 0.5;
-                        let (u_axis, v_axis) = match axis {
-                            0 => (Vec3::Y, Vec3::Z),
-                            1 => (Vec3::Z, Vec3::X),
-                            _ => (Vec3::X, Vec3::Y),
-                        };
-                        let cvert = |key: &(usize, usize, usize)| -> Vec3 {
-                            let v = mesh.verts[cube_vert[key]];
-                            Vec3::new(v.x as f32, v.y as f32, v.z as f32)
-                        };
-                        cands.sort_by(|ka, kb| {
-                            let pa = cvert(ka) - edge_mid;
-                            let pb = cvert(kb) - edge_mid;
-                            let aa = pa.dot(v_axis).atan2(pa.dot(u_axis));
-                            let ab = pb.dot(v_axis).atan2(pb.dot(u_axis));
-                            aa.total_cmp(&ab)
-                        });
-                        let quad = [
-                            cube_vert[&cands[0]],
-                            cube_vert[&cands[1]],
-                            cube_vert[&cands[2]],
-                            cube_vert[&cands[3]],
-                        ];
-                        let grad = phi_grad_at(edge_mid, self);
-                        add_quad(&mut mesh, quad, edge_mid, grad);
-                    }
-                }
-            }
-        }
-        mesh
+        super::marching_cubes::extract_isosurface_marching_cubes([ux, uy, uz], &pos_s, &phi_s)
     }
 
     /// Volume estimate from phi<0 cells (cell count * cell volume).
@@ -1410,5 +1307,61 @@ mod tests {
         sim2.add_particle(Vec3::new(0.6, 0.6, 0.6), Vec3::ZERO);
         sim2.step(1.0 / 60.0);
         assert!(sim2.particles[0].vel.y > 0.05, "guide must redirect flow: {:?}", sim2.particles[0].vel);
+    }
+
+    #[test]
+    fn liquid_pcg_incompressibility_and_marching_cubes_watertight_surface() {
+        let mut sim = LiquidSim::new(LiquidConfig {
+            dims: [14, 14, 14],
+            bounds_min: [0.0, 0.0, 0.0],
+            bounds_max: [1.4, 1.4, 1.4],
+            mesh_upres: 2,
+            ..Default::default()
+        });
+        sim.add_block(
+            Vec3::new(0.45, 0.45, 0.45),
+            Vec3::new(0.95, 0.95, 0.95),
+            0.05,
+            Vec3::ZERO,
+        );
+        sim.particle_to_grid();
+        for z in 3..11 {
+            for y in 3..11 {
+                for x in 4..10 {
+                    let i = sim.u_idx(x, y, z);
+                    sim.u[i] = ((x as f32) - 7.0) * 0.6;
+                }
+            }
+        }
+        let max_div = |s: &LiquidSim| -> f32 {
+            let mut m = 0.0f32;
+            for z in 4..10 {
+                for y in 4..10 {
+                    for x in 4..10 {
+                        m = m.max(s.divergence_cell(x, y, z).abs());
+                    }
+                }
+            }
+            m
+        };
+        let d0 = max_div(&sim);
+        sim.project_pressure();
+        let d1 = max_div(&sim);
+        assert!(d0 > 0.2 && d1 < d0 * 0.05, "MIC(0)-PCG must project liquid divergence cleanly: {d0} -> {d1}");
+
+        let mesh = sim.surface_mesh();
+        assert!(!mesh.faces.is_empty(), "Marching Cubes must extract non-empty liquid mesh");
+        assert!(mesh.faces.iter().all(|f| f.verts.len() == 3), "Marching Cubes produces triangles");
+        let mut edge_counts: std::collections::HashMap<(usize, usize), usize> = std::collections::HashMap::new();
+        for f in &mesh.faces {
+            for k in 0..3 {
+                let a = f.verts[k];
+                let b = f.verts[(k + 1) % 3];
+                let key = if a < b { (a, b) } else { (b, a) };
+                *edge_counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        let open_edges = edge_counts.values().filter(|&&c| c != 2).count();
+        assert_eq!(open_edges, 0, "Interior liquid Marching Cubes mesh must be closed manifold");
     }
 }
