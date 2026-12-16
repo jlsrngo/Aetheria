@@ -1,7 +1,7 @@
 # Geometry Audit — Current Status vs Blender 5.3.1
 
-> **Canonical branch:** `feat/geometry-gaps`.
-> **Source snapshot audited:** `def1082e` (code through `8a418961`).
+> **Canonical branch:** `feat/geometry-zero-gap` (branched from `main` at `90efcc16`).
+> **Source snapshot audited:** `def1082e` (baseline) -> active parity closing batches on `feat/geometry-zero-gap`.
 > **Blender reference:** Blender v5.3.1 binary, commit `6dba84d`.
 > **Baseline audit archive:** commit `26ece17a` in Git history. It is intentionally not duplicated here: many of its path/line claims and `[BUG]` labels became stale after batches 1–39.
 > **Fresh behavioral audit batch 40:** 2026-12-16, `A7`/`B5`/`F20` verified against external Blender 5.3.1 headless execution (`.cache/blender/blender-5.3.1-windows-x64/blender.exe`), JSON oracle at `%TEMP%/opencode/blender-geometry-fresh-batch40.json`, Rust regressions passed.
@@ -19,8 +19,8 @@
 
 | Status | Finding IDs | Meaning |
 |---|---:|---|
-| CLOSED | 53 | Original reported behavior fixed for audited scope |
-| PARTIAL | 43 | Fix landed; residual listed below remains |
+| CLOSED | 54 | Original reported behavior fixed for audited scope |
+| PARTIAL | 42 | Fix landed; residual listed below remains |
 | OPEN | 64 | Blender-parity gap or bug remains |
 | OUT-OF-SCOPE | F40 Bone Info | Explicitly outside original GeoNodes scope |
 
@@ -30,7 +30,7 @@
 
 | Slice | Closed IDs | Evidence commits |
 |---|---|---|
-| A — mesh ops | A1, A2, A3, A4, A5, A6, A9, A11, A17, A18, A20, A21, A23, A24, A29 | `af1bbe53`, `e19ecdb2`, `553f2f30`, `d06997b7`, `267c1390`, `1e7bd30a`, `23d18621`, `70ab898c`, `88f8cb64`, `64f2b713`, `61678ed8`, `d6968a02`, `6d270796`, `bbbe14f8` |
+| A — mesh ops | A1, A2, A3, A4, A5, A6, A7, A9, A11, A17, A18, A20, A21, A23, A24, A29 | `af1bbe53`, `e19ecdb2`, `553f2f30`, `d06997b7`, `267c1390`, `1e7bd30a`, `23d18621`, `70ab898c`, `88f8cb64`, `64f2b713`, `61678ed8`, `d6968a02`, `6d270796`, `bbbe14f8`, Batch G1 |
 | B — boolean | B2, B4, B6, B9, B11, B14, B16 | `6e390695`, `7e47baaf`, `e09042d6`, `00430cbb`, `608ec89e`, `bc28b43a`, `a292120e`, `f41a1116` |
 | C — subsurf/curves/deform | C1, C2, C11, C21, C22, C28 | `bdca73b1`, `a2efd1ae`, `0743c7a0`, `1fb22b33`, `179c78c4`, `d4a70c7e` |
 | D — sculpt | D1, D3, D5, D6, D24 | `882b1e72`, `449bc2a9`, `5321545e`, `a755949e`, `6d04ac80`, `3cae0ee3` |
@@ -43,13 +43,12 @@
 
 | ID | Current fix | Residual still open | Blender oracle |
 |---|---|---|---|
-| A7 | Edge walls added | Original verts orphaned; `extrude_vert_indiv` creates 1 connector edge but `PolyMesh` has no bare-edge representation | Batch 40 fresh: Blender adds 1 vert + 1 connector edge; Rust adds 1 vert, faces stretched, no edge |
 | A8 | UV/color interpolation added (`a3887ae5`) | Named-layer alignment can still desync | — |
 | A10 | Stack options, strip material, `mark_sharp` added | Asymmetric Percent/Absolute legs, `mark_seam`, `spread` | — |
 | A12 | Profile routing and explicit stack rejection added | Kernel hard maximum differs from Blender | — |
 | A14 | `subdivide_edgering` preserves layers | Other insertion paths can still emit `(0,0)` or lose attributes | — |
 | A15 | Kernel/stack unified; preserves data | Corner seam fidelity through collapse absent | — |
-| A16 | `triangulated()` and compact-layer repair improved | Rebuild-op coverage incomplete | — |
+| A16 | `triangulated()`, `append_mesh()`, `weld_and_clean()`, `compact_unused_verts()` & spatial `transfer_attributes_nearest_barycentric` landed (Batch G1) | Rebuild-op callsite wiring in ops/modifiers remaining (Batches G2–G9) | — |
 | A19 | Factor/iteration variants added | Legacy paths not all Blender-equivalent | — |
 | A22 | Concave raycast uses ear clipping | Face-cut output still has fan/attribute limits | — |
 | A25 | Connected shell added | Junction center can pinch/non-manifold | — |
@@ -67,14 +66,14 @@
 | C23 | `LatticeObject` wired | Vertex-group masking absent | — |
 | C24 | Negative axes/radius/tilt/non-stretch added | Language plumbing incomplete | — |
 | C26 | Smooth/Linear/Constant/Cosine falloffs added | Other falloffs, matrices, vertex group absent | — |
-| D4 | Additive Mask fixed | Still face-centroid/alpha-color storage, not persistent vertex mask attribute | — |
+| D4 | `PolyMesh::sculpt_mask` persistent per-vertex layer landed (Batch G1) | Brush/session consumer wiring remaining (Batch G7) | — |
 | D9 | ClothFold/XPBD progress | Blender cloth modes and stroke simulation absent | — |
 | D13 | Winding now per connected component | Sculpt still calls winding correction per output | — |
 | D22 | Bounded stroke loop improved | Voxel route one-shot/capped | — |
 | D25 | Degenerate handling narrowed | Base-axis degeneracy remains | — |
 | E8 | LSCM all-pin solve fixed | ABF still anchor-pair behavior | — |
 | E9 | Default fill-holes fixed | Intra-chart overlap detection absent | — |
-| E16 | Persistent sharp edges/corner normals added | Persistent sharp-face/full propagation absent | — |
+| E16 | Persistent `sharp_faces` & `uv_seams` + flat-neighbor corner-normal exclusion matching Blender landed (Batch G1) | Full op/exporter propagation remaining (Batches G2, G9, G10) | Verified vs Blender 5.3.1 `use_smooth=False` cube |
 | E17 | Modes, weight grouping, `keep_sharp` added | Stack vertex-group coverage incomplete | — |
 | E18 | GLB/corner-normal clauses improved | Averaging and rebuild loss remain | — |
 | F4 | `flip_winding` reverses UV rows and negates normals | Import still forces outward orientation | — |
