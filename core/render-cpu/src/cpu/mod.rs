@@ -17,7 +17,7 @@ pub mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use blender::blender_bridge;
 pub use assets::{blend, fixtures, loaders};
-pub use path::{bsdf, caustics, env, light_tree, oracle, path_cycles, sampler, vdb_volume, volume};
+pub use path::{bsdf, caustics, env, light_tree, mnee, oracle, path_cycles, sampler, vdb_volume, volume};
 pub use post::{encode, gp, jpeg, ocio, oidn_denoise, postfx};
 pub use preview::{fast_eevee, realtime};
 

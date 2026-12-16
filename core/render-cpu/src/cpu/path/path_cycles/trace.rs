@@ -683,12 +683,26 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Focused specular-to-diffuse Caustic photon query (M40)
-        if let Some(cm) = caustic_map {
-            if sp.roughness > 0.12 && sp.transmission_weight < 0.5 && sp.metalness < 0.85 {
+        // Focused specular-to-diffuse Caustic photon query (M40) + MNEE (REN-01)
+        if sp.roughness > 0.12 && sp.transmission_weight < 0.5 && sp.metalness < 0.85 {
+            if let Some(cm) = caustic_map {
                 let c_irrad = cm.estimate_radiance(pos, sp.shading_n, &sp);
                 if c_irrad.max_elem() > 1e-6 {
                     radiance += throughput * c_irrad;
+                }
+            } else if has_transmissive && !scene.lights.is_empty() {
+                let (li, lpdf) = light_sampler.pick(sampler.next_1d());
+                if lpdf > 0.0 {
+                    let mnee_rad = crate::cpu::path::mnee::evaluate_mnee_caustic(
+                        scene,
+                        bvh,
+                        &sp,
+                        li,
+                        has_alpha_mask,
+                    );
+                    if mnee_rad.max_elem() > 1e-6 {
+                        radiance += throughput * (mnee_rad / lpdf);
+                    }
                 }
             }
         }
