@@ -22,6 +22,8 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
             before: -1,
             after: -1,
             mode: motion::CycleRepeatMode::Absolute,
+            before_mode: None,
+            after_mode: None,
         })],
         ..Default::default()
     };
