@@ -1,4 +1,6 @@
     use super::super::*;
+    use crate::core::math::Vec3;
+    use crate::nodes::graph::MeshCircleFillType;
     use std::collections::BTreeMap;
 
     #[test]
@@ -83,6 +85,83 @@
     }
 
     #[test]
+    fn mesh_circle_fill_types_and_line_count() {
+        // Audit F34 residual: Mesh Circle always triangle-fanned
+        // (Blender defaults to no fill); Mesh Line ignored count.
+        let eval_mesh = |kind: GeoNodeKind| -> crate::mesh::PolyMesh {
+            let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+            nodes.insert("n".into(), kind);
+            GeometryNodeGraph {
+                nodes,
+                output_node: "n".into(),
+            }
+            .evaluate_mesh(&BTreeMap::new())
+            .unwrap()
+        };
+        let none_disc = eval_mesh(GeoNodeKind::MeshPrimitiveCircle {
+            radius: 1.5,
+            vertices: 8,
+            fill_type: MeshCircleFillType::None,
+        });
+        assert_eq!(none_disc.verts.len(), 8);
+        assert!(none_disc.faces.is_empty(), "fill None: ring only");
+        let ngon = eval_mesh(GeoNodeKind::MeshPrimitiveCircle {
+            radius: 1.5,
+            vertices: 8,
+            fill_type: MeshCircleFillType::Ngon,
+        });
+        assert_eq!(ngon.verts.len(), 8);
+        assert_eq!(ngon.faces.len(), 1);
+        assert_eq!(ngon.faces[0].verts.len(), 8);
+        let fan = eval_mesh(GeoNodeKind::MeshPrimitiveCircle {
+            radius: 1.5,
+            vertices: 8,
+            fill_type: MeshCircleFillType::TriangleFan,
+        });
+        assert_eq!(fan.verts.len(), 9);
+        assert_eq!(fan.faces.len(), 8);
+        let line5 = eval_mesh(GeoNodeKind::MeshPrimitiveLine {
+            start: [0.0, 0.0, 0.0],
+            end: [1.0, 2.0, 3.0],
+            count: 5,
+        });
+        assert_eq!(line5.verts.len(), 5);
+        assert!(
+            (line5.verts[2] - Vec3::new(0.5, 1.0, 1.5)).len() < 1e-12,
+            "line midpoint interpolated: {:?}",
+            line5.verts[2]
+        );
+        assert!(
+            (line5.verts[4] - Vec3::new(1.0, 2.0, 3.0)).len() < 1e-12,
+            "line last point is end: {:?}",
+            line5.verts[4]
+        );
+        // Legacy JSON without the new fields keeps Blender defaults.
+        let legacy_circle: GeoNodeKind = serde_json::from_str(
+            r#"{"kind":"mesh_primitive_circle","radius":1.5,"vertices":8}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                legacy_circle,
+                GeoNodeKind::MeshPrimitiveCircle {
+                    fill_type: MeshCircleFillType::None,
+                    ..
+                }
+            ),
+            "legacy circle JSON defaults to no fill: {legacy_circle:?}"
+        );
+        let legacy_line: GeoNodeKind = serde_json::from_str(
+            r#"{"kind":"mesh_primitive_line","start":[0,0,0],"end":[1,2,3]}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(legacy_line, GeoNodeKind::MeshPrimitiveLine { count: 2, .. }),
+            "legacy line JSON defaults to count 2: {legacy_line:?}"
+        );
+    }
+
+    #[test]
     fn ico_circle_line_distribute_and_conversions_work() {
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
@@ -91,11 +170,11 @@
         );
         nodes.insert(
             "disc".into(),
-            GeoNodeKind::MeshPrimitiveCircle { radius: 1.5, vertices: 8 },
+            GeoNodeKind::MeshPrimitiveCircle { radius: 1.5, vertices: 8, fill_type: MeshCircleFillType::TriangleFan },
         );
         nodes.insert(
             "line".into(),
-            GeoNodeKind::MeshPrimitiveLine { start: [0.0, 0.0, 0.0], end: [1.0, 2.0, 3.0] },
+            GeoNodeKind::MeshPrimitiveLine { start: [0.0, 0.0, 0.0], end: [1.0, 2.0, 3.0], count: 2 },
         );
         nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
         nodes.insert(
@@ -183,7 +262,7 @@
         let mut sheet_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         sheet_nodes.insert(
             "disc".into(),
-            GeoNodeKind::MeshPrimitiveCircle { radius: 1.0, vertices: 8 },
+            GeoNodeKind::MeshPrimitiveCircle { radius: 1.0, vertices: 8, fill_type: MeshCircleFillType::TriangleFan },
         );
         sheet_nodes.insert(
             "bcurve".into(),

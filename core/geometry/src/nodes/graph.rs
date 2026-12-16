@@ -11,6 +11,18 @@ use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Fill mode for MeshPrimitiveCircle (Blender Mesh Circle
+/// fill_type; audit F34). None (Blender default) emits the ring
+/// only; TriangleFan is the legacy engine behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshCircleFillType {
+    #[default]
+    None,
+    TriangleFan,
+    Ngon,
+}
+
 /// Procedural Geometry Nodes operator node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -686,11 +698,18 @@ pub enum GeoNodeKind {
         subdivisions: usize,
     },
     /// Disc primitive: center fan mesh (Blender Mesh Primitive Circle).
-    MeshPrimitiveCircle { radius: f64, vertices: usize },
+    MeshPrimitiveCircle {
+        radius: f64,
+        vertices: usize,
+        #[serde(default)]
+        fill_type: MeshCircleFillType,
+    },
     /// Single-edge line primitive (Blender Mesh Primitive Line).
     MeshPrimitiveLine {
         start: [f64; 3],
         end: [f64; 3],
+        #[serde(default = "default_line_count")]
+        count: usize,
     },
     /// Regular grid of points inside a mesh volume (Blender Distribute Points in Grid).
     DistributePointsInGrid {
@@ -1569,6 +1588,9 @@ fn default_poisson_iters() -> usize {
 
 fn default_one_usize() -> usize {
     1
+}
+fn default_line_count() -> usize {
+    2
 }
 fn default_subdivide_mesh_level() -> u8 {
     1

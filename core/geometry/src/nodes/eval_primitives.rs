@@ -1,7 +1,7 @@
 //! Geometry node evaluation: eval_primitives nodes (`geometry::nodes::eval_primitives`, parity G38 split).
 //! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
-use super::graph::GeometryNodeGraph;
+use super::graph::{GeometryNodeGraph, MeshCircleFillType};
 use super::*;
 use super::graph::icosphere_mesh;
 use crate::core::primitives::{make_box, make_sheet, make_sphere};
@@ -348,33 +348,40 @@ pub(super) fn eval_mesh_primitive_circle(
     _visiting: &mut BTreeSet<String>,
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
-    let GeoNodeKind::MeshPrimitiveCircle { radius, vertices } = kind else { unreachable!() };
-    Ok(    {
-                let segs = (*vertices).clamp(3, 4096);
-                let mut mesh = PolyMesh::new();
-                mesh.verts.push(Vec3::ZERO);
-                for i in 0..segs {
-                    let a = std::f64::consts::TAU * i as f64 / segs as f64;
-                    mesh.verts.push(Vec3::new(radius * a.cos(), radius * a.sin(), 0.0));
-                }
-                for i in 0..segs {
-                    let a = 1 + i;
-                    let b = 1 + (i + 1) % segs;
-                    mesh.faces.push(crate::core::mesh::Face {
-                        verts: smallvec![0, a, b],
-                        lineage: crate::core::mesh::LineageId::default(),
-                        tags: Default::default(),
-                        op_id: 1,
-                        mat_id: 0,
-                        uvs: Vec::new(),
-                        colors: Vec::new(),
-                        corner_normals: Vec::new(),
-                        surface: None,
-                        face_set: 0,
-                    });
-                }
-                GeoValue::Mesh(mesh)
-            })
+    let GeoNodeKind::MeshPrimitiveCircle {
+        radius,
+        vertices,
+        fill_type,
+    } = kind
+    else {
+        unreachable!()
+    };
+    // Audit F34 residual: honor Blender fill modes (default None =
+    // ring only; previously always triangle fan).
+    let segs = (*vertices).clamp(3, 4096);
+    let mut mesh = PolyMesh::new();
+    if matches!(fill_type, MeshCircleFillType::TriangleFan) {
+        mesh.verts.push(Vec3::ZERO);
+    }
+    for i in 0..segs {
+        let a = std::f64::consts::TAU * i as f64 / segs as f64;
+        mesh.verts.push(Vec3::new(radius * a.cos(), radius * a.sin(), 0.0));
+    }
+    match fill_type {
+        MeshCircleFillType::None => {}
+        MeshCircleFillType::TriangleFan => {
+            for i in 0..segs {
+                let a = 1 + i;
+                let b = 1 + (i + 1) % segs;
+                mesh.add_face(smallvec![0, a, b], 1, None);
+            }
+        }
+        MeshCircleFillType::Ngon => {
+            let ring: smallvec::SmallVec<[usize; 4]> = (0..segs).collect();
+            mesh.add_face(ring, 1, None);
+        }
+    }
+    Ok(GeoValue::Mesh(mesh))
 }
 
 pub(super) fn eval_mesh_primitive_line(
@@ -385,15 +392,26 @@ pub(super) fn eval_mesh_primitive_line(
     _visiting: &mut BTreeSet<String>,
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
-    let GeoNodeKind::MeshPrimitiveLine { start, end } = kind else { unreachable!() };
-    Ok(    {
-                let mut mesh = PolyMesh::new();
-                mesh.verts = vec![
-                    Vec3::new(start[0], start[1], start[2]),
-                    Vec3::new(end[0], end[1], end[2]),
-                ];
-                GeoValue::Mesh(mesh)
-            })
+    let GeoNodeKind::MeshPrimitiveLine { start, end, count } = kind else {
+        unreachable!()
+    };
+    // Audit F34 residual: Mesh Line emits count points interpolated
+    // start->end (bare mesh edges are not representable in PolyMesh,
+    // so the result stays a point mesh as before).
+    if *count == 0 {
+        return Err("[CHECK] mesh primitive line count must be at least 1".into());
+    }
+    let s = Vec3::new(start[0], start[1], start[2]);
+    let e = Vec3::new(end[0], end[1], end[2]);
+    let mut mesh = PolyMesh::new();
+    if *count == 1 {
+        mesh.verts = vec![s];
+    } else {
+        mesh.verts = (0..*count)
+            .map(|i| s + (e - s) * (i as f64 / (*count - 1) as f64))
+            .collect();
+    }
+    Ok(GeoValue::Mesh(mesh))
 }
 
 pub(super) fn eval_curve_primitive_quadratic_bezier(

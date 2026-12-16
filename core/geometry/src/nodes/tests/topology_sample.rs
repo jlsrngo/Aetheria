@@ -8,7 +8,7 @@
         nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
         nodes.insert(
             "linesrc".into(),
-            GeoNodeKind::MeshPrimitiveLine { start: [10.0, 0.0, 0.0], end: [20.0, 0.0, 0.0] },
+            GeoNodeKind::MeshPrimitiveLine { start: [10.0, 0.0, 0.0], end: [20.0, 0.0, 0.0], count: 2 },
         );
         nodes.insert(
             "fof".into(),
