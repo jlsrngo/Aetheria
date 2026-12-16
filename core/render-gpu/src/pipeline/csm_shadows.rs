@@ -140,3 +140,48 @@ pub fn compute_extra_light_shadow_vp(light: &GpuExtraLight, fallback_target: Vec
         }
     }
 }
+
+/// Builds 6-face (`+X, -X, +Y, -Y, +Z, -Z`) 90° perspective view-projection matrices
+/// for omnidirectional point-light cube shadow maps (`REN-06`).
+pub fn compute_point_light_cube_vps(pos: Vec3, range: f32) -> [Mat4; 6] {
+    let far = range.max(0.5);
+    let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.08, far);
+    let faces = [
+        (Vec3::X, Vec3::NEG_Y),
+        (Vec3::NEG_X, Vec3::NEG_Y),
+        (Vec3::Y, Vec3::Z),
+        (Vec3::NEG_Y, Vec3::NEG_Z),
+        (Vec3::Z, Vec3::NEG_Y),
+        (Vec3::NEG_Z, Vec3::NEG_Y),
+    ];
+    let mut out = [Mat4::IDENTITY; 6];
+    for (i, (dir, up)) in faces.into_iter().enumerate() {
+        out[i] = proj * Mat4::look_at_rh(pos, pos + dir, up);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ren06_point_light_cube_vps_cover_all_6_axes() {
+        let pos = Vec3::new(1.0, 2.0, 3.0);
+        let vps = compute_point_light_cube_vps(pos, 10.0);
+        let targets = [
+            pos + Vec3::X * 2.0,
+            pos - Vec3::X * 2.0,
+            pos + Vec3::Y * 2.0,
+            pos - Vec3::Y * 2.0,
+            pos + Vec3::Z * 2.0,
+            pos - Vec3::Z * 2.0,
+        ];
+        for (vp, t) in vps.iter().zip(targets.iter()) {
+            let clip = *vp * t.extend(1.0);
+            assert!(clip.w > 0.0, "face target must be in front of cube camera");
+            let ndc = clip.truncate() / clip.w;
+            assert!(ndc.x.abs() < 1e-4 && ndc.y.abs() < 1e-4, "target must project to face center: {ndc:?}");
+        }
+    }
+}
