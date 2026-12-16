@@ -314,7 +314,7 @@ pub(crate) fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]>
         "rand" => &["i", "seed"],
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &[
-            "points", "pts", "degree", "deg", "segs", "segments", "weights",
+            "points", "pts", "degree", "deg", "segs", "segments", "weights", "resolution",
         ],
         "clearance" => &["a", "b"],
         "section" => &["part", "p", "z"],
