@@ -466,6 +466,13 @@ impl GeometryAttributes {
         self.attributes.remove(name)
     }
 
+    /// Merge all attributes from `other` into `self` (`other` overwrites matching names).
+    pub fn merge_from(&mut self, other: &Self) {
+        for (k, v) in &other.attributes {
+            self.attributes.insert(k.clone(), v.clone());
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&String, &NamedAttribute)> {
         self.attributes.iter()
     }

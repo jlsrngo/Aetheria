@@ -25,8 +25,8 @@ fn single_sample(mesh: &PolyMesh) -> AlembicObjectSample<'_> {
     }
 }
 
-/// Export by extension string (`glb`, `obj`, `ply`, `stl`, `3mf`, `step`, `stp`, `abc`, `usda`) into memory bytes,
-/// treating model coordinates as metres.
+/// Export by extension string (`glb`, `obj`, `ply`, `stl`, `3mf`, `step`, `stp`, `fbx`, `abc`, `usda`, `usd`)
+/// into memory bytes, treating model coordinates as metres.
 pub fn export_mesh_bytes(mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
     export_mesh_bytes_with_unit(mesh, ext, Unit::Meter)
 }
@@ -55,19 +55,19 @@ pub fn export_mesh_bytes_with_unit(
                 .map(|txt| txt.into_bytes())
         }
         other => Err(format!(
-            "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx)"
+            "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step, .stp, .abc, .usda, .usd, .fbx)"
         )),
     }
 }
 
-/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, and .blend on native),
-/// treating model coordinates as metres.
+/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, .fbx, .abc, .usda, .usd,
+/// and .blend on native), treating model coordinates as metres.
 pub fn export_mesh(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
     export_mesh_with_unit(mesh, path, Unit::Meter)
 }
 
-/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, and .blend on native)
-/// for a model authored in `unit` (see [`export_mesh_bytes_with_unit`] for per-format behaviour).
+/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, .fbx, .abc, .usda, .usd,
+/// and .blend on native) for a model authored in `unit` (see [`export_mesh_bytes_with_unit`]).
 pub fn export_mesh_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
     export_mesh_with_name(mesh, path, unit, "sculta_mesh")
 }
@@ -103,9 +103,9 @@ pub(crate) fn export_mesh_with_name(
         "blend" => write_blend_with_unit(mesh, path, unit),
         _ => {
             #[cfg(not(target_arch = "wasm32"))]
-            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx, .blend";
+            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .stp, .abc, .usda, .usd, .fbx, .blend";
             #[cfg(target_arch = "wasm32")]
-            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx";
+            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .stp, .abc, .usda, .usd, .fbx";
             Err(format!(
                 "unsupported export extension '.{ext}' (supported: {supported})"
             ))

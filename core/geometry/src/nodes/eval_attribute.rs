@@ -8,6 +8,30 @@ use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[inline]
+fn extract_mesh_attrs(val: GeoValue) -> Result<(PolyMesh, GeometryAttributes), String> {
+    match val {
+        GeoValue::Attributed { mut mesh, mut attributes } => {
+            let mut merged = mesh.named_attributes.clone();
+            merged.merge_from(&attributes);
+            mesh.named_attributes = merged.clone();
+            attributes = merged;
+            Ok((mesh, attributes))
+        }
+        other => {
+            let mesh = GeometryNodeGraph::coerce_to_mesh(other)?;
+            let attrs = mesh.named_attributes.clone();
+            Ok((mesh, attrs))
+        }
+    }
+}
+
+#[inline]
+fn attributed_mesh_out(mut mesh: PolyMesh, attributes: GeometryAttributes) -> GeoValue {
+    mesh.named_attributes = attributes.clone();
+    GeoValue::Attributed { mesh, attributes }
+}
+
 
 pub(super) fn eval_set_position(
     graph: &GeometryNodeGraph,
@@ -56,10 +80,7 @@ pub(super) fn eval_set_position(
             return Ok(GeoValue::GreasePencil(gp));
         }
         other => {
-            let (mut mesh, attributes) = match other {
-                GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                m => (GeometryNodeGraph::coerce_to_mesh(m)?, GeometryAttributes::new()),
-            };
+            let (mut mesh, attributes) = extract_mesh_attrs(other)?;
             let geom_normals = vertex_normals(&mesh);
             let normals = super::set_mesh_normal::resolved_mesh_normals(
                 &mesh,
@@ -103,7 +124,7 @@ pub(super) fn eval_set_position(
                     mesh.verts[i] = mesh.verts[i] + normals[i] * offset_field.eval(&ctx);
                 }
             }
-            Ok(GeoValue::Attributed { mesh, attributes })
+            Ok(attributed_mesh_out(mesh, attributes))
         }
     }
 }
@@ -178,8 +199,18 @@ pub(super) fn eval_store_named_attribute(
                 value_field, } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let dom = match domain.trim().to_ascii_lowercase().as_str() {
                     "point" => AttributeDomain::Point,
@@ -322,7 +353,7 @@ pub(super) fn eval_store_named_attribute(
                     0,
                     NamedAttribute::new(name.clone(), dom, AttributeStorage::Float(values)),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -337,8 +368,18 @@ pub(super) fn eval_set_id(
     let GeoNodeKind::SetId { input, id_field } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let normals = vertex_normals(&mesh);
                 let islands = compute_island_ids(&mesh);
@@ -368,7 +409,7 @@ pub(super) fn eval_set_id(
                     0,
                     NamedAttribute::new("id", AttributeDomain::Point, AttributeStorage::Float(values)),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -437,15 +478,25 @@ pub(super) fn eval_rename_attribute(
                 new_name, } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let Some(mut attr) = attributes.remove(old_name) else {
                     return Err(format!("[CHECK] RenameAttribute '{node_id}': attribute '{old_name}' not found"));
                 };
                 attr.name = new_name.clone();
                 attributes.set(&mesh, 0, attr)?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -460,11 +511,21 @@ pub(super) fn eval_remove_attribute(
     let GeoNodeKind::RemoveAttribute { input, name } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 attributes.remove(name);
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -481,8 +542,18 @@ pub(super) fn eval_blur_attribute(
                 iterations, } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let Some(attr) = attributes.get(name).cloned() else {
                     return Err(format!("[CHECK] BlurAttribute '{node_id}': attribute '{name}' not found"));
@@ -522,7 +593,7 @@ pub(super) fn eval_blur_attribute(
                     0,
                     NamedAttribute::new(name.clone(), AttributeDomain::Point, AttributeStorage::Float(values)),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -539,8 +610,18 @@ pub(super) fn eval_evaluate_on_domain(
                 domain, } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let target = match domain.trim().to_ascii_lowercase().as_str() {
                     "point" => AttributeDomain::Point,
@@ -555,7 +636,7 @@ pub(super) fn eval_evaluate_on_domain(
                 };
                 let converted = attributes.interpolate_domain(&mesh, attribute, target)?;
                 attributes.set(&mesh, 0, converted)?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -572,8 +653,18 @@ pub(super) fn eval_transfer_attribute_node(
                 attribute, } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let (src_mesh, src_attrs) = match graph.eval_node(source, external, visiting, cache)? {
                     GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
@@ -587,7 +678,7 @@ pub(super) fn eval_transfer_attribute_node(
                     format!("[CHECK] TransferAttribute '{node_id}': {e} (source mesh assumed same topology; source verts={})", src_mesh.verts.len())
                 })?;
                 attributes.set(&mesh, 0, copied)?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -605,8 +696,18 @@ pub(super) fn eval_sample_index_attribute(
                 index_field, } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let source_values: Vec<f64> = {
                     let attr = attributes
@@ -672,7 +773,7 @@ pub(super) fn eval_sample_index_attribute(
                         AttributeStorage::Float(dest_values),
                     ),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -692,8 +793,18 @@ pub(super) fn eval_evaluate_at_index(
                 clamp, } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let dom = geometry_set_ops::parse_domain(domain).map_err(|e| {
                     format!("[CHECK] EvaluateAtIndex '{node_id}': {e}")
@@ -716,7 +827,7 @@ pub(super) fn eval_evaluate_at_index(
                         AttributeStorage::Float(values),
                     ),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -737,8 +848,18 @@ pub(super) fn eval_sample_index(
                 clamp, } = kind else { unreachable!() };
     Ok(    {
                 let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                    GeoValue::Attributed { mut mesh, mut attributes } => {
+                        let mut merged = mesh.named_attributes.clone();
+                        merged.merge_from(&attributes);
+                        mesh.named_attributes = merged.clone();
+                        attributes = merged;
+                        (mesh, attributes)
+                    }
+                    other => {
+                        let m = GeometryNodeGraph::coerce_to_mesh(other)?;
+                        let a = m.named_attributes.clone();
+                        (m, a)
+                    }
                 };
                 let (src_mesh, _) = match graph.eval_node(geometry, external, visiting, cache)? {
                     GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
@@ -769,7 +890,7 @@ pub(super) fn eval_sample_index(
                         AttributeStorage::Float(values),
                     ),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -800,7 +921,7 @@ pub(super) fn eval_store_vector_attribute(
                     0,
                     NamedAttribute::new(name.clone(), dom, AttributeStorage::Float3(values)),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -835,7 +956,7 @@ pub(super) fn eval_store_color_attribute(
                     0,
                     NamedAttribute::new(name.clone(), dom, AttributeStorage::Color(colors)),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -866,7 +987,7 @@ pub(super) fn eval_store_rotation_attribute(
                     0,
                     NamedAttribute::new(name.clone(), dom, AttributeStorage::Quaternion(values)),
                 )?;
-                GeoValue::Attributed { mesh, attributes }
+                attributed_mesh_out(mesh, attributes)
             })
 }
 
@@ -917,10 +1038,7 @@ pub(super) fn eval_set_position_vector(
             return Ok(GeoValue::GreasePencil(gp));
         }
         other => {
-            let (mut mesh, attributes) = match other {
-                GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                m => (GeometryNodeGraph::coerce_to_mesh(m)?, GeometryAttributes::new()),
-            };
+            let (mut mesh, attributes) = extract_mesh_attrs(other)?;
             let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
             let offsets = geometry_set_ops::evaluate_vector_on_domain(
                 &set,
@@ -952,7 +1070,7 @@ pub(super) fn eval_set_position_vector(
                     mesh.verts[i] = mesh.verts[i] + *off;
                 }
             }
-            Ok(GeoValue::Attributed { mesh, attributes })
+            Ok(attributed_mesh_out(mesh, attributes))
         }
     }
 }

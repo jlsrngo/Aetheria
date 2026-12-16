@@ -18,12 +18,12 @@ pub use glb::{
     write_glb_with_unit, write_scene_glb_bytes, write_scene_glb_bytes_with_options,
     write_scene_glb_bytes_with_unit,
 };
-pub use obj::{write_obj, write_obj_bytes, write_scene_obj_bytes};
+pub use obj::{write_obj, write_obj_bytes, write_obj_with_mtl_bytes, write_scene_obj_bytes};
 pub use step::{
     write_scene_step_bytes_with_unit, write_step, write_step_bytes, write_step_bytes_with_unit,
-    write_step_with_unit,
+    write_step_solid_bytes_with_unit, write_step_with_unit,
 };
-pub use stl::{write_stl_binary, write_stl_binary_bytes};
+pub use stl::{write_stl_ascii, write_stl_ascii_bytes, write_stl_binary, write_stl_binary_bytes};
 pub use three_mf::{
     write_3mf, write_3mf_bytes, write_3mf_bytes_with_unit, write_3mf_with_unit,
     write_scene_3mf_bytes_with_unit,

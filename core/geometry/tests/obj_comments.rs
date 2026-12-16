@@ -38,7 +38,11 @@ fn obj_roundtrip_preserves_uvs_materials_colors_and_respects_custom_limits() {
     assert!((re.signed_volume() - 8.0).abs() < 1e-4);
 
     // Custom face budget rejects oversized inputs cleanly while larger caps allow more.
-    let tight = ImportOptions { max_bytes: 1024 * 1024, max_faces: 3, yup: None, sample_index: 0 };
+    let tight = ImportOptions {
+        max_bytes: 1024 * 1024,
+        max_faces: 3,
+        ..ImportOptions::default()
+    };
     let err = import_mesh_bytes_with_options(&obj_bytes, "obj", &tight).unwrap_err();
     assert!(err.contains("max face budget"));
 

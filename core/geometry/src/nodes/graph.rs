@@ -2202,7 +2202,10 @@ impl GeometryNodeGraph {
     pub(super) fn coerce_to_mesh(val: GeoValue) -> Result<PolyMesh, String> {
         match val {
             GeoValue::Mesh(m) => Ok(m),
-            GeoValue::Attributed { mesh, .. } => Ok(mesh),
+            GeoValue::Attributed { mut mesh, attributes } => {
+                mesh.named_attributes.merge_from(&attributes);
+                Ok(mesh)
+            }
             GeoValue::Instances(list) => {
                 let mut combined = PolyMesh::new();
                 for (idx, inst) in list.iter().enumerate() {
@@ -2328,8 +2331,18 @@ impl GeometryNodeGraph {
         cache: &mut BTreeMap<String, GeoValue>,
     ) -> Result<(PolyMesh, GeometryAttributes), String> {
         match self.eval_node(input, external, visiting, cache)? {
-            GeoValue::Attributed { mesh, attributes } => Ok((mesh, attributes)),
-            other => Ok((Self::coerce_to_mesh(other)?, GeometryAttributes::new())),
+            GeoValue::Attributed { mut mesh, mut attributes } => {
+                let mut merged = mesh.named_attributes.clone();
+                merged.merge_from(&attributes);
+                mesh.named_attributes = merged.clone();
+                attributes = merged;
+                Ok((mesh, attributes))
+            }
+            other => {
+                let mesh = Self::coerce_to_mesh(other)?;
+                let attrs = mesh.named_attributes.clone();
+                Ok((mesh, attrs))
+            }
         }
     }
 

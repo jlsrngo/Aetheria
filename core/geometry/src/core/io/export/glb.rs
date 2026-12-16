@@ -228,7 +228,15 @@ struct PackedGlbPrim {
     /// Extra named UV layers parallel to uvs (audit F20), exported
     /// as TEXCOORD_1.. in order.
     uv_layers: Vec<Vec<[f32; 2]>>,
+    uv_layer_names: Vec<String>,
     colors: Vec<[u16; 4]>,
+    extra_color_layers: Vec<(String, Vec<[u16; 4]>)>,
+    tangents: Vec<[f32; 4]>,
+    joints_0: Vec<[u16; 4]>,
+    weights_0: Vec<[f32; 4]>,
+    morph_targets: Vec<(String, Vec<[f32; 3]>)>,
+    custom_floats: Vec<(String, Vec<f32>)>,
+    custom_vec3s: Vec<(String, Vec<[f32; 3]>)>,
     indices: Vec<u32>,
     bmin: [f32; 3],
     bmax: [f32; 3],
@@ -272,7 +280,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
     // aligned layers qualify; a layer mirroring Face::uvs exactly is
     // skipped (it would duplicate TEXCOORD_0).
     let active_name = mesh.active_uv_layer.as_deref();
-    let extra_layers: Vec<&Vec<Vec<[f32; 2]>>> = mesh
+    let extra_layer_pairs: Vec<(String, &Vec<Vec<[f32; 2]>>)> = mesh
         .uv_layers
         .iter()
         .filter(|(name, rows)| {
@@ -287,16 +295,144 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     .zip(mesh.faces.iter())
                     .all(|(row, f)| row == &f.uvs)
         })
-        .map(|(_, rows)| rows)
+        .map(|(n, rows)| (n.clone(), rows))
         .collect();
+    let extra_layer_names: Vec<String> = extra_layer_pairs.iter().map(|(n, _)| n.clone()).collect();
+    let extra_layers: Vec<&Vec<Vec<[f32; 2]>>> = extra_layer_pairs.iter().map(|(_, r)| *r).collect();
+
+    let active_col_name = mesh.active_color_layer.as_deref();
+    let extra_col_pairs: Vec<(String, &Vec<Vec<[f32; 4]>>)> = mesh
+        .color_layers
+        .iter()
+        .filter(|(name, rows)| {
+            Some(name.as_str()) != active_col_name
+                && rows.len() == mesh.faces.len()
+                && rows
+                    .iter()
+                    .zip(mesh.faces.iter())
+                    .all(|(row, f)| row.len() == f.verts.len())
+        })
+        .map(|(n, rows)| (n.clone(), rows))
+        .collect();
+
+    use crate::core::model::attributes::{AttributeDomain, AttributeStorage};
+    let conv_vec = |p: Vec3| -> [f32; 3] {
+        if yup {
+            [p.x as f32, p.z as f32, (-p.y) as f32]
+        } else {
+            [p.x as f32, p.y as f32, p.z as f32]
+        }
+    };
+    let src_tangents: Option<Vec<[f32; 4]>> = mesh.named_attributes.get("tangent").and_then(|a| {
+        if a.domain != AttributeDomain::Point {
+            return None;
+        }
+        match &a.storage {
+            AttributeStorage::Quaternion(q) if q.len() == mesh.verts.len() => Some(
+                q.iter()
+                    .map(|&[w, x, y, z]| {
+                        let t = conv_vec(Vec3::new(x, y, z));
+                        [t[0], t[1], t[2], w as f32]
+                    })
+                    .collect(),
+            ),
+            AttributeStorage::Float3(v) if v.len() == mesh.verts.len() => Some(
+                v.iter()
+                    .map(|&vec| {
+                        let t = conv_vec(vec);
+                        [t[0], t[1], t[2], 1.0]
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    });
+    let src_joints: Option<Vec<[u16; 4]>> = mesh.named_attributes.get("gltf_joints_0").and_then(|a| {
+        if a.domain != AttributeDomain::Point {
+            return None;
+        }
+        if let AttributeStorage::Quaternion(q) = &a.storage {
+            if q.len() == mesh.verts.len() {
+                return Some(
+                    q.iter()
+                        .map(|&[a, b, c, d]| [a as u16, b as u16, c as u16, d as u16])
+                        .collect(),
+                );
+            }
+        }
+        None
+    });
+    let src_weights: Option<Vec<[f32; 4]>> = mesh.named_attributes.get("gltf_weights_0").and_then(|a| {
+        if a.domain != AttributeDomain::Point {
+            return None;
+        }
+        if let AttributeStorage::Quaternion(q) = &a.storage {
+            if q.len() == mesh.verts.len() {
+                return Some(
+                    q.iter()
+                        .map(|&[a, b, c, d]| [a as f32, b as f32, c as f32, d as f32])
+                        .collect(),
+                );
+            }
+        }
+        None
+    });
+    let mut src_morphs: Vec<(String, Vec<[f32; 3]>)> = Vec::new();
+    let mut src_custom_floats: Vec<(String, Vec<f32>)> = Vec::new();
+    let mut src_custom_vec3s: Vec<(String, Vec<[f32; 3]>)> = Vec::new();
+    for (aname, attr) in mesh.named_attributes.iter() {
+        if attr.domain != AttributeDomain::Point {
+            continue;
+        }
+        if aname.starts_with("morph_target_") {
+            if let AttributeStorage::Float3(v) = &attr.storage {
+                if v.len() == mesh.verts.len() {
+                    src_morphs.push((
+                        aname.clone(),
+                        v.iter().map(|&d| conv_vec(d * scale)).collect(),
+                    ));
+                }
+            }
+            continue;
+        }
+        if matches!(aname.as_str(), "tangent" | "gltf_joints_0" | "gltf_weights_0" | "uv_layer_names") {
+            continue;
+        }
+        match &attr.storage {
+            AttributeStorage::Float(v) if v.len() == mesh.verts.len() => {
+                let gltf_name = if aname.starts_with('_') {
+                    aname.clone()
+                } else {
+                    format!("_{aname}")
+                };
+                src_custom_floats.push((gltf_name, v.iter().map(|&x| x as f32).collect()));
+            }
+            AttributeStorage::Float3(v) if v.len() == mesh.verts.len() => {
+                let gltf_name = if aname.starts_with('_') {
+                    aname.clone()
+                } else {
+                    format!("_{aname}")
+                };
+                src_custom_vec3s.push((gltf_name, v.iter().map(|&d| conv_vec(d)).collect()));
+            }
+            _ => {}
+        }
+    }
 
     type WeldKey = ([i64; 3], [i64; 3], [u32; 2], [u16; 4], Vec<u32>);
     struct GroupBuilder {
         positions: Vec<[f32; 3]>,
         normals: Vec<[f32; 3]>,
         uvs: Vec<[f32; 2]>,
-        uv_layers: Vec<Vec<[f32; 2]>>, 
+        uv_layers: Vec<Vec<[f32; 2]>>,
         colors: Vec<[u16; 4]>,
+        extra_color_layers: Vec<(String, Vec<[u16; 4]>)>,
+        tangents: Vec<[f32; 4]>,
+        joints_0: Vec<[u16; 4]>,
+        weights_0: Vec<[f32; 4]>,
+        morph_targets: Vec<(String, Vec<[f32; 3]>)>,
+        custom_floats: Vec<(String, Vec<f32>)>,
+        custom_vec3s: Vec<(String, Vec<[f32; 3]>)>,
         indices: Vec<u32>,
         bmin: [f32; 3],
         bmax: [f32; 3],
@@ -310,6 +446,22 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             uvs: Vec::new(),
             uv_layers: vec![Vec::new(); extra_layers.len()],
             colors: Vec::new(),
+            extra_color_layers: extra_col_pairs
+                .iter()
+                .map(|(n, _)| (n.clone(), Vec::new()))
+                .collect(),
+            tangents: Vec::new(),
+            joints_0: Vec::new(),
+            weights_0: Vec::new(),
+            morph_targets: src_morphs.iter().map(|(n, _)| (n.clone(), Vec::new())).collect(),
+            custom_floats: src_custom_floats
+                .iter()
+                .map(|(n, _)| (n.clone(), Vec::new()))
+                .collect(),
+            custom_vec3s: src_custom_vec3s
+                .iter()
+                .map(|(n, _)| (n.clone(), Vec::new()))
+                .collect(),
             indices: Vec::new(),
             bmin: [f32::INFINITY; 3],
             bmax: [f32::NEG_INFINITY; 3],
@@ -461,6 +613,35 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     if let Some(col) = col_opt {
                         grp.colors.push(col);
                     }
+                    let q16 = |x: f32| -> u16 { (x.clamp(0.0, 1.0) * 65535.0).round() as u16 };
+                    for (cli, (_, rows)) in extra_col_pairs.iter().enumerate() {
+                        let c = rows[fi][ci];
+                        let rgba = srgb_rgba_to_linear([
+                            if c[0].is_finite() { c[0] } else { 1.0 },
+                            if c[1].is_finite() { c[1] } else { 1.0 },
+                            if c[2].is_finite() { c[2] } else { 1.0 },
+                            if c[3].is_finite() { c[3] } else { 1.0 },
+                        ]);
+                        grp.extra_color_layers[cli].1.push([q16(rgba[0]), q16(rgba[1]), q16(rgba[2]), q16(rgba[3])]);
+                    }
+                    if let Some(ref ts) = src_tangents {
+                        grp.tangents.push(ts[vi]);
+                    }
+                    if let Some(ref js) = src_joints {
+                        grp.joints_0.push(js[vi]);
+                    }
+                    if let Some(ref ws) = src_weights {
+                        grp.weights_0.push(ws[vi]);
+                    }
+                    for (mi, (_, deltas)) in src_morphs.iter().enumerate() {
+                        grp.morph_targets[mi].1.push(deltas[vi]);
+                    }
+                    for (fi_a, (_, vals)) in src_custom_floats.iter().enumerate() {
+                        grp.custom_floats[fi_a].1.push(vals[vi]);
+                    }
+                    for (vi_a, (_, vals)) in src_custom_vec3s.iter().enumerate() {
+                        grp.custom_vec3s[vi_a].1.push(vals[vi]);
+                    }
                     id
                 });
                 tri_idx[slot] = idx;
@@ -481,7 +662,15 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             normals: g.normals,
             uvs: g.uvs,
             uv_layers: g.uv_layers,
+            uv_layer_names: extra_layer_names.clone(),
             colors: g.colors,
+            extra_color_layers: g.extra_color_layers,
+            tangents: g.tangents,
+            joints_0: g.joints_0,
+            weights_0: g.weights_0,
+            morph_targets: g.morph_targets,
+            custom_floats: g.custom_floats,
+            custom_vec3s: g.custom_vec3s,
             indices: g.indices,
             bmin: g.bmin,
             bmax: g.bmax,
@@ -678,6 +867,173 @@ pub(crate) fn write_named_glb_bytes(
             None
         };
 
+        let mut extra_col_accs: Vec<usize> = Vec::new();
+        for (_, cols) in &p.extra_color_layers {
+            let off = bin.len();
+            for c in cols {
+                for &ch in c {
+                    bin.extend_from_slice(&ch.to_le_bytes());
+                }
+            }
+            let bv = bv_idx;
+            let acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                cols.len() * 8
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{bv},"componentType":5123,"normalized":true,"count":{},"type":"VEC4"}}"#,
+                cols.len()
+            ));
+            extra_col_accs.push(acc);
+        }
+
+        let tangent_acc_opt = if p.tangents.len() == p.positions.len() && !p.tangents.is_empty() {
+            let off = bin.len();
+            for t in &p.tangents {
+                for c in t {
+                    bin.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let bv = bv_idx;
+            let acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                p.tangents.len() * 16
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{bv},"componentType":5126,"count":{},"type":"VEC4"}}"#,
+                p.tangents.len()
+            ));
+            Some(acc)
+        } else {
+            None
+        };
+
+        let joints_acc_opt = if p.joints_0.len() == p.positions.len() && !p.joints_0.is_empty() {
+            let off = bin.len();
+            for j in &p.joints_0 {
+                for c in j {
+                    bin.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let bv = bv_idx;
+            let acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                p.joints_0.len() * 8
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{bv},"componentType":5123,"count":{},"type":"VEC4"}}"#,
+                p.joints_0.len()
+            ));
+            Some(acc)
+        } else {
+            None
+        };
+
+        let weights_acc_opt = if p.weights_0.len() == p.positions.len() && !p.weights_0.is_empty() {
+            let off = bin.len();
+            for w in &p.weights_0 {
+                for c in w {
+                    bin.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let bv = bv_idx;
+            let acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                p.weights_0.len() * 16
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{bv},"componentType":5126,"count":{},"type":"VEC4"}}"#,
+                p.weights_0.len()
+            ));
+            Some(acc)
+        } else {
+            None
+        };
+
+        let mut morph_accs: Vec<usize> = Vec::new();
+        for (_, deltas) in &p.morph_targets {
+            let off = bin.len();
+            let (mut dmin, mut dmax) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for d in deltas {
+                for k in 0..3 {
+                    dmin[k] = dmin[k].min(d[k]);
+                    dmax[k] = dmax[k].max(d[k]);
+                    bin.extend_from_slice(&d[k].to_le_bytes());
+                }
+            }
+            let bv = bv_idx;
+            let acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{}}}"#,
+                deltas.len() * 12
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{bv},"componentType":5126,"count":{},"type":"VEC3","min":[{},{},{}],"max":[{},{},{}]}}"#,
+                deltas.len(),
+                dmin[0], dmin[1], dmin[2],
+                dmax[0], dmax[1], dmax[2],
+            ));
+            morph_accs.push(acc);
+        }
+
+        let mut custom_scalar_accs: Vec<(String, usize)> = Vec::new();
+        for (cname, vals) in &p.custom_floats {
+            let off = bin.len();
+            for v in vals {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+            let bv = bv_idx;
+            let acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                vals.len() * 4
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{bv},"componentType":5126,"count":{},"type":"SCALAR"}}"#,
+                vals.len()
+            ));
+            custom_scalar_accs.push((cname.clone(), acc));
+        }
+
+        let mut custom_vec3_accs: Vec<(String, usize)> = Vec::new();
+        for (cname, vals) in &p.custom_vec3s {
+            let off = bin.len();
+            for v in vals {
+                for c in v {
+                    bin.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let bv = bv_idx;
+            let acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                vals.len() * 12
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{bv},"componentType":5126,"count":{},"type":"VEC3"}}"#,
+                vals.len()
+            ));
+            custom_vec3_accs.push((cname.clone(), acc));
+        }
+
         let idx_bv = bv_idx;
         let idx_acc = acc_idx;
         bv_idx += 1;
@@ -697,18 +1053,56 @@ pub(crate) fn write_named_glb_bytes(
         for (li, eacc) in extra_accs.iter().enumerate() {
             attrs.push_str(&format!(r#","TEXCOORD_{}":{eacc}"#, li + 1));
         }
+        let mut color_idx = 0usize;
         if let Some(col_acc) = col_acc_opt {
             attrs.push_str(&format!(r#","COLOR_0":{col_acc}"#));
+            color_idx = 1;
+        }
+        for eca in extra_col_accs {
+            attrs.push_str(&format!(r#","COLOR_{color_idx}":{eca}"#));
+            color_idx += 1;
+        }
+        if let Some(tacc) = tangent_acc_opt {
+            attrs.push_str(&format!(r#","TANGENT":{tacc}"#));
+        }
+        if let Some(jacc) = joints_acc_opt {
+            attrs.push_str(&format!(r#","JOINTS_0":{jacc}"#));
+        }
+        if let Some(wacc) = weights_acc_opt {
+            attrs.push_str(&format!(r#","WEIGHTS_0":{wacc}"#));
+        }
+        for (cname, cacc) in &custom_scalar_accs {
+            attrs.push_str(&format!(r#",{}:{}"#, serde_json::json!(cname), cacc));
+        }
+        for (cname, cacc) in &custom_vec3_accs {
+            attrs.push_str(&format!(r#",{}:{}"#, serde_json::json!(cname), cacc));
         }
         attrs.push('}');
+        let targets_json = if morph_accs.is_empty() {
+            String::new()
+        } else {
+            let entries: Vec<String> = morph_accs
+                .iter()
+                .map(|acc| format!(r#"{{"POSITION":{acc}}}"#))
+                .collect();
+            format!(r#","targets":[{}]"#, entries.join(","))
+        };
+        let prim_extras = if !p.uv_layer_names.is_empty() {
+            format!(
+                r#","extras":{{"aetheria_uv_names":{}}}"#,
+                serde_json::json!(p.uv_layer_names)
+            )
+        } else {
+            String::new()
+        };
         if has_mats {
             prims_json.push_str(&format!(
-                r#"{{"attributes":{attrs},"indices":{idx_acc},"material":{},"mode":4}}"#,
+                r#"{{"attributes":{attrs},"indices":{idx_acc},"material":{},"mode":4{targets_json}{prim_extras}}}"#,
                 p.gid
             ));
         } else {
             prims_json.push_str(&format!(
-                r#"{{"attributes":{attrs},"indices":{idx_acc},"mode":4}}"#,
+                r#"{{"attributes":{attrs},"indices":{idx_acc},"mode":4{targets_json}{prim_extras}}}"#,
             ));
         }
     }

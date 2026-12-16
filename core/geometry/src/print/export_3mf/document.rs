@@ -612,6 +612,6 @@ pub fn export_step_scaled_mm_bytes(
             face.verts.pop();
         }
     }
-    crate::core::export::write_step_bytes_with_unit(&scaled, crate::core::Unit::Millimeter)
+    crate::core::export::write_step_solid_bytes_with_unit(&scaled, crate::core::Unit::Millimeter)
         .map_err(PrintError::Export)
 }

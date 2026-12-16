@@ -294,6 +294,13 @@ pub struct PolyMesh {
     /// K-MAT4 active UV layer name (`None` = legacy unnamed active `Face::uvs`).
     #[serde(default)]
     pub active_uv_layer: Option<String>,
+    /// Multi-layer per-corner RGBA colors aligned with `faces` (`F22`: Blender Color attributes).
+    /// `Face::colors` remains the active-layer alias for backward compatibility.
+    #[serde(default)]
+    pub color_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 4]>>>,
+    /// Active color layer name (`None` = legacy unnamed active `Face::colors`).
+    #[serde(default)]
+    pub active_color_layer: Option<String>,
     /// Per-edge semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, canonical `(min_v, max_v)` key).
     #[serde(default)]
     pub edge_creases: BTreeMap<(usize, usize), f32>,
@@ -371,6 +378,8 @@ impl PolyMesh {
             surfaces: Vec::new(),
             uv_layers: std::collections::BTreeMap::new(),
             active_uv_layer: None,
+            color_layers: std::collections::BTreeMap::new(),
+            active_color_layer: None,
             edge_creases: BTreeMap::new(),
             sharp_edges: BTreeSet::new(),
             loose_edges: BTreeSet::new(),
@@ -1267,6 +1276,11 @@ impl PolyMesh {
         for name in &layer_names {
             out.uv_layers.insert(name.clone(), Vec::new());
         }
+        out.active_color_layer = self.active_color_layer.clone();
+        let color_layer_names: Vec<String> = self.color_layers.keys().cloned().collect();
+        for name in &color_layer_names {
+            out.color_layers.insert(name.clone(), Vec::new());
+        }
         let mut tri_to_face: Vec<usize> = Vec::with_capacity(self.faces.len() * 2);
         let mut tri_corner_map: Vec<usize> = Vec::with_capacity(self.faces.len() * 6);
         let mut src_corner_offsets: Vec<usize> = Vec::with_capacity(self.faces.len());
@@ -1284,6 +1298,13 @@ impl PolyMesh {
                 .iter()
                 .map(|name| match self.uv_layers.get(name).and_then(|l| l.get(fi)) {
                     Some(uvs) if uvs.len() == arity => uvs.clone(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            let color_entries: Vec<Vec<[f32; 4]>> = color_layer_names
+                .iter()
+                .map(|name| match self.color_layers.get(name).and_then(|l| l.get(fi)) {
+                    Some(cols) if cols.len() == arity => cols.clone(),
                     _ => Vec::new(),
                 })
                 .collect();
@@ -1326,6 +1347,21 @@ impl PolyMesh {
                     out.uv_layers
                         .get_mut(name)
                         .expect("uv layer seeded above")
+                        .push(entry);
+                }
+                for (li, name) in color_layer_names.iter().enumerate() {
+                    let entry = if color_entries[li].is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![
+                            color_entries[li][ca],
+                            color_entries[li][cb],
+                            color_entries[li][cc],
+                        ]
+                    };
+                    out.color_layers
+                        .get_mut(name)
+                        .expect("color layer seeded above")
                         .push(entry);
                 }
             }
@@ -1439,6 +1475,11 @@ impl PolyMesh {
             for layer in self.uv_layers.values_mut() {
                 if let Some(fuvs) = layer.get_mut(fi) {
                     fuvs.reverse();
+                }
+            }
+            for layer in self.color_layers.values_mut() {
+                if let Some(fcols) = layer.get_mut(fi) {
+                    fcols.reverse();
                 }
             }
             let start = corner_offsets[fi];
@@ -1601,9 +1642,10 @@ impl PolyMesh {
             ..
         } = weld_remap(&self.verts, tol);
         self.verts = new_verts;
-        let old_face_attrs = if !self.named_attributes.is_empty() || !self.uv_layers.is_empty() || !self.sharp_faces.is_empty() {
+        let old_face_attrs = if !self.named_attributes.is_empty() || !self.uv_layers.is_empty() || !self.color_layers.is_empty() || !self.sharp_faces.is_empty() {
             Some((
                 std::mem::take(&mut self.uv_layers),
+                std::mem::take(&mut self.color_layers),
                 std::mem::take(&mut self.sharp_faces),
             ))
         } else {
@@ -1662,7 +1704,7 @@ impl PolyMesh {
             corner_acc += old_len;
         }
         self.faces = clean_faces;
-        if let Some((old_uvs, old_sharp_faces)) = old_face_attrs {
+        if let Some((old_uvs, old_cols, old_sharp_faces)) = old_face_attrs {
             for (new_fi, &old_fi) in kept_old_faces.iter().enumerate() {
                 if old_sharp_faces.contains(&old_fi) {
                     self.sharp_faces.insert(new_fi);
@@ -1681,6 +1723,20 @@ impl PolyMesh {
                     })
                     .collect();
                 self.uv_layers.insert(lname, new_rows);
+            }
+            for (lname, old_rows) in old_cols {
+                let new_rows: Vec<Vec<[f32; 4]>> = kept_old_faces
+                    .iter()
+                    .enumerate()
+                    .map(|(new_fi, &old_fi)| match old_rows.get(old_fi) {
+                        Some(srow) if !srow.is_empty() => kept_local_corners[new_fi]
+                            .iter()
+                            .filter_map(|&c| srow.get(c).copied())
+                            .collect(),
+                        _ => Vec::new(),
+                    })
+                    .collect();
+                self.color_layers.insert(lname, new_rows);
             }
             use crate::core::model::attributes::AttributeDomain;
             for attr in self.named_attributes.attributes.values_mut() {
@@ -1956,6 +2012,25 @@ impl PolyMesh {
                     dst_rows.resize_with(face_offset, Vec::new);
                 }
                 if let Some(orows) = other.uv_layers.get(&lname) {
+                    dst_rows.extend(orows.iter().cloned());
+                }
+                if dst_rows.len() < face_offset + other.faces.len() {
+                    dst_rows.resize_with(face_offset + other.faces.len(), Vec::new);
+                }
+            }
+        }
+        if self.active_color_layer.is_none() && other.active_color_layer.is_some() {
+            self.active_color_layer = other.active_color_layer.clone();
+        }
+        if !self.color_layers.is_empty() || !other.color_layers.is_empty() {
+            let mut all_cols: BTreeSet<String> = self.color_layers.keys().cloned().collect();
+            all_cols.extend(other.color_layers.keys().cloned());
+            for lname in all_cols {
+                let dst_rows = self.color_layers.entry(lname.clone()).or_default();
+                if dst_rows.len() < face_offset {
+                    dst_rows.resize_with(face_offset, Vec::new);
+                }
+                if let Some(orows) = other.color_layers.get(&lname) {
                     dst_rows.extend(orows.iter().cloned());
                 }
                 if dst_rows.len() < face_offset + other.faces.len() {

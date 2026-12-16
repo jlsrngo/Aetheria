@@ -284,6 +284,8 @@ pub(crate) fn mesh_has_transferable_attrs(mesh: &PolyMesh, check_face_corner: bo
     }
     mesh.active_uv_layer.is_some()
         || !mesh.uv_layers.is_empty()
+        || mesh.active_color_layer.is_some()
+        || !mesh.color_layers.is_empty()
         || !mesh.sharp_faces.is_empty()
         || mesh.faces.iter().any(|f| {
             f.uvs.len() == f.verts.len()
@@ -351,6 +353,20 @@ impl PolyMesh {
         for (layer_name, src_rows) in &src.uv_layers {
             let dst_rows = dst
                 .uv_layers
+                .entry(layer_name.clone())
+                .or_insert_with(|| vec![Vec::new(); dst_faces_len]);
+            if dst_rows.len() < dst_faces_len {
+                dst_rows.resize_with(dst_faces_len, Vec::new);
+            }
+            if let Some(srow) = src_rows.get(src_fi) {
+                if srow.len() == s_len {
+                    dst_rows[dst_fi] = src_corners.iter().map(|&c| srow[c]).collect();
+                }
+            }
+        }
+        for (layer_name, src_rows) in &src.color_layers {
+            let dst_rows = dst
+                .color_layers
                 .entry(layer_name.clone())
                 .or_insert_with(|| vec![Vec::new(); dst_faces_len]);
             if dst_rows.len() < dst_faces_len {
@@ -463,6 +479,11 @@ impl PolyMesh {
             .iter()
             .map(|_| Vec::with_capacity(self.faces.len()))
             .collect();
+        let col_layer_names: Vec<String> = src.color_layers.keys().cloned().collect();
+        let mut out_col_layers: Vec<Vec<Vec<[f32; 4]>>> = col_layer_names
+            .iter()
+            .map(|_| Vec::with_capacity(self.faces.len()))
+            .collect();
         let mut face_hits: Vec<(usize, usize)> = Vec::with_capacity(self.faces.len());
         let mut corner_src_hits: Vec<(usize, [f64; 3])> = Vec::new();
 
@@ -505,6 +526,14 @@ impl PolyMesh {
             };
             let mut f_layer_rows: Vec<Vec<[f32; 2]>> = if transfer_face_corner {
                 layer_names
+                    .iter()
+                    .map(|_| Vec::with_capacity(k))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut f_col_layer_rows: Vec<Vec<[f32; 4]>> = if transfer_face_corner {
+                col_layer_names
                     .iter()
                     .map(|_| Vec::with_capacity(k))
                     .collect()
@@ -576,6 +605,23 @@ impl PolyMesh {
                             f_layer_rows[li].push([0.0, 0.0]);
                         }
                     }
+                    for (li, lname) in col_layer_names.iter().enumerate() {
+                        if let Some(row) = src.color_layers.get(lname).and_then(|l| l.get(tri.src_fi))
+                        {
+                            if row.len() == hit_face.verts.len() {
+                                f_col_layer_rows[li].push(lerp_col3(
+                                    row[tri.corners[0]],
+                                    row[tri.corners[1]],
+                                    row[tri.corners[2]],
+                                    w,
+                                ));
+                            } else {
+                                f_col_layer_rows[li].push([1.0, 1.0, 1.0, 1.0]);
+                            }
+                        } else {
+                            f_col_layer_rows[li].push([1.0, 1.0, 1.0, 1.0]);
+                        }
+                    }
                 }
             }
             if transfer_face_corner {
@@ -591,11 +637,20 @@ impl PolyMesh {
                 for (li, row) in f_layer_rows.into_iter().enumerate() {
                     out_layers[li].push(row);
                 }
+                for (li, row) in f_col_layer_rows.into_iter().enumerate() {
+                    out_col_layers[li].push(row);
+                }
             }
         }
         if transfer_face_corner {
             for (li, lname) in layer_names.into_iter().enumerate() {
                 self.uv_layers.insert(lname, out_layers[li].clone());
+            }
+            for (li, lname) in col_layer_names.into_iter().enumerate() {
+                self.color_layers.insert(lname, out_col_layers[li].clone());
+            }
+            if self.active_color_layer.is_none() {
+                self.active_color_layer = src.active_color_layer.clone();
             }
         }
 

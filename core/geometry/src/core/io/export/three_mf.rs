@@ -107,11 +107,28 @@ pub fn write_3mf_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>,
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot export empty mesh to 3MF".into());
     }
-    let mut model = String::with_capacity(mesh.verts.len() * 48 + mesh.faces.len() * 40 + 512);
+    let has_mats = !mesh.materials.is_empty();
+    let mut model = String::with_capacity(mesh.verts.len() * 48 + mesh.faces.len() * 48 + 512);
     model.push_str(&format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="{}" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#,
+        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="{}" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>"#,
         unit.threemf_name()
     ));
+    if has_mats {
+        model.push_str(r#"<basematerials id="2">"#);
+        for (mi, mat) in mesh.materials.iter().enumerate() {
+            let r = (mat.color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let g = (mat.color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let b = (mat.color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let a = (mat.color[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let name = xml_escape_attr(if mat.name.is_empty() { "default" } else { &mat.name });
+            let _ = mi;
+            model.push_str(&format!(
+                r##"<base name="{name}" displaycolor="#{r:02X}{g:02X}{b:02X}{a:02X}"/>"##
+            ));
+        }
+        model.push_str("</basematerials>");
+    }
+    model.push_str(r#"<object id="1" type="model"><mesh><vertices>"#);
     for v in &mesh.verts {
         model.push_str(&format!(
             r#"<vertex x="{:.6}" y="{:.6}" z="{:.6}"/>"#,
@@ -120,8 +137,15 @@ pub fn write_3mf_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>,
     }
     model.push_str("</vertices><triangles>");
     for fi in 0..mesh.faces.len() {
+        let mid = mesh.faces[fi].mat_id as usize;
         for [a, b, c] in mesh.triangulate_face(fi) {
-            model.push_str(&format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#));
+            if has_mats && mid < mesh.materials.len() {
+                model.push_str(&format!(
+                    r#"<triangle v1="{a}" v2="{b}" v3="{c}" pid="2" p1="{mid}"/>"#
+                ));
+            } else {
+                model.push_str(&format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#));
+            }
         }
     }
     model.push_str(
