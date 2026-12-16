@@ -1028,4 +1028,13 @@ F20/F21/F40, B10/B12.
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40, B10/B12.
 
+### Lanjutan batch 21 (HEAD `a58c59de`, lib 628 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 21 | `a58c59de` | F36 PARSIAL: Curve Primitive Star tidak lagi menyertakan titik tutup duplikat (loop <=total_steps -> <total_steps); Curve Primitive Quadratic Bezier kini segmen Bezier sejati (2 endpoint + handle cubic hasil konversi kuadratik + atribut resolution, meniru node cubic segment) alih-alih polyline tersampel berlabel Bezier. Residu F36: marker cyclic untuk Circle/Star (representasi GeoValue belum punya flag cyclic) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40, B10/B12.
+
 
