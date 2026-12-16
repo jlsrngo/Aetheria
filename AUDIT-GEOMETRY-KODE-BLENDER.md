@@ -1037,4 +1037,13 @@ F20/F21/F40, B10/B12.
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40, B10/B12.
 
+### Lanjutan batch 22 (HEAD `d792b986`, lib 629 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 22 | `d792b986` | B12: klasifikasi float memakai signed-crossing winding (bukan paritas) di point_inside; fragment interior-interface dibuang di process_csg_side vs BVH operand sendiri; result_volume_sane memakai winding solid volume untuk operand multi-shell. Probe: nested union float tadinya Err (kavitas paritas) vs exact 64 — kini float vol 64.004 (drift pertubasi) = exact 64 |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40, B10.
+
 
