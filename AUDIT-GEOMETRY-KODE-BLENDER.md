@@ -1009,4 +1009,14 @@ E15/E16, F20/F21/F40, B10/B12.
 Urutan lanjut berikutnya: A10-legs, D4/D5/D7,
 E15/E16, F20/F21/F40, B10/B12.
 
+### Lanjutan batch 18-19 (HEAD `a755949e`, lib 625 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 18 | `a0fbba61` | D4 PARSIAL: Mask brush aditif (alpha += strength*falloff, clamp 0..1; negatif mengurangi bertahap, bukan reset). Residu D4: gating per-face centroid + penyimpanan di alpha warna (Blender: atribut per-vertex `.sculpt_mask`) |
+| 19 | `a755949e` | D5: `Face.face_set` persisten (serde default 0 = unassigned); brush FaceSets mengecat hanya face dalam radius brush dengan id baru (max+1) + warna deterministik per-id; `face_set_ids` menghormati id tersimpan (nol ter-derived per komponen setelahnya, legacy utuh bila tak ada yang tersimpan) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15/E16,
+F20/F21/F40, B10/B12.
+
 
