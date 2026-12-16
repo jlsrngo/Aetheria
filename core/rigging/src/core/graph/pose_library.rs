@@ -55,17 +55,27 @@ pub fn capture_pose(skel: &RigSkeleton, name: impl Into<String>, bones: Option<&
     }
 }
 
-/// Applies `asset` onto `skel` blended by `blend` (0 = keep current pose,
-/// 1 = full pose). Bones missing from the skeleton are skipped.
+/// Applies `asset` onto `skel` blended by `blend` (`-1.0..=1.0`:
+/// `0` = keep current pose, `1` = full pose, `-1` = subtract/opposite delta
+/// matching Blender `pose_lib_2.cc`). Bones missing from the skeleton are skipped.
 /// Returns the number of bones applied.
 pub fn apply_pose_asset(skel: &mut RigSkeleton, asset: &PoseAsset, blend: f32) -> usize {
-    let t = blend.clamp(0.0, 1.0);
+    let t = blend.clamp(-1.0, 1.0);
     let mut applied = 0usize;
     for (id, pose) in &asset.bones {
         if let Some(b) = skel.bones.get_mut(id) {
-            b.local_pos = b.local_pos.lerp(pose.pos, t);
-            b.scale = b.scale.lerp(pose.scale, t);
-            b.set_local_rotation(b.local_rotation().slerp(pose.rot, t));
+            b.local_pos = b.local_pos + (pose.pos - b.local_pos) * t;
+            b.scale = b.scale + (pose.scale - b.scale) * t;
+            let cur_rot = b.local_rotation();
+            let delta = (cur_rot.inverse() * pose.rot).normalize();
+            let (axis, angle) = delta.to_axis_angle();
+            let signed = if angle > std::f32::consts::PI {
+                angle - std::f32::consts::TAU
+            } else {
+                angle
+            };
+            let next_rot = (cur_rot * Quat::from_axis_angle(axis, signed * t)).normalize();
+            b.set_local_rotation(next_rot);
             applied += 1;
         }
     }
@@ -318,5 +328,26 @@ mod tests {
         assert!(PoseLibrary::new().sample_at(0.0).is_none());
         assert!(lib.remove("start"));
         assert!(!lib.remove("start"));
+    }
+
+    #[test]
+    fn rig08_apply_pose_asset_negative_blend() {
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(crate::core::graph::skeleton::RigBone::new(
+            "b",
+            None,
+            Vec3::ZERO,
+            Vec3::Y,
+        ))
+        .unwrap();
+        let mut target = capture_pose(&skel, "pos", None);
+        target.bones.get_mut("b").unwrap().pos = Vec3::new(1.0, 0.0, 0.0);
+        target.bones.get_mut("b").unwrap().rot =
+            Quat::from_axis_angle(Vec3::Z, 30f32.to_radians());
+        assert_eq!(apply_pose_asset(&mut skel, &target, -0.5), 1);
+        assert!((skel.bones["b"].local_pos.x + 0.5).abs() < 1e-5);
+        let kicked = skel.bones["b"].local_rotation() * Vec3::X;
+        let expect = Vec3::new((-15f32).to_radians().cos(), (-15f32).to_radians().sin(), 0.0);
+        assert!((kicked - expect).length() < 1e-5, "neg blend rot {kicked:?} vs {expect:?}");
     }
 }

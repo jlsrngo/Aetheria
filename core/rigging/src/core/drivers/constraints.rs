@@ -947,6 +947,65 @@ pub(crate) fn solve_ik_chain(
                 weight,
                 &cfg,
             )?;
+            // RIG-07: apply pole-vector + pole_angle_rad alignment about root->tip axis
+            // (leaves root and tip positions invariant while aligning the bend plane).
+            if let Some(pole_pt) = pole {
+                let mut chain = Vec::new();
+                let mut cur = Some(tip_bone.to_string());
+                while let Some(id) = cur {
+                    let b = match skel.bones.get(&id) {
+                        Some(b) => b,
+                        None => break,
+                    };
+                    chain.push(id.clone());
+                    if chain_len > 0 && chain.len() >= chain_len {
+                        break;
+                    }
+                    cur = b.parent.clone();
+                }
+                chain.reverse();
+                if chain.len() >= 2 {
+                    let poses = skel.evaluate_world_poses()?;
+                    let root_id = &chain[0];
+                    let root_p = poses[root_id].world_head;
+                    let mid_p = poses[root_id].world_tail;
+                    let tip_p = if params.use_tail {
+                        poses[tip_bone].world_tail
+                    } else {
+                        poses[tip_bone].world_head
+                    };
+                    let axis = (tip_p - root_p).normalize_or_zero();
+                    if axis.length_squared() > 1e-8 {
+                        let to_pole = pole_pt - root_p;
+                        let mut proj_pole = to_pole - axis * to_pole.dot(axis);
+                        if proj_pole.length_squared() > 1e-8 {
+                            if params.pole_angle_rad.abs() > 1e-6 {
+                                proj_pole = Quat::from_axis_angle(axis, params.pole_angle_rad) * proj_pole;
+                            }
+                            let to_mid = mid_p - root_p;
+                            let proj_mid = to_mid - axis * to_mid.dot(axis);
+                            if proj_mid.length_squared() > 1e-8 {
+                                let q_world = Quat::from_rotation_arc(
+                                    proj_mid.normalize(),
+                                    proj_pole.normalize(),
+                                );
+                                let parent_rot = skel.bones[root_id]
+                                    .parent
+                                    .as_ref()
+                                    .and_then(|p| poses.get(p))
+                                    .map(|pw| pw.world_rot)
+                                    .unwrap_or(Quat::IDENTITY);
+                                let cur_world = poses[root_id].world_rot;
+                                let new_local =
+                                    (parent_rot.inverse() * q_world * cur_world).normalize();
+                                if let Some(rb) = skel.bones.get_mut(root_id) {
+                                    rb.set_local_rotation(new_local);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Ok(())
         }
     }
@@ -1439,5 +1498,67 @@ mod tests {
         // Validation.
         assert!(compute_parent_switch(&skel, "prop", &[]).is_err());
         assert!(compute_parent_switch(&skel, "nope", &[("hand".into(), 1.0)]).is_err());
+    }
+
+    #[test]
+    fn rig07_itasc_respects_pole_target() {
+        let mut skel = RigSkeleton::new();
+        let mut b0 = RigBone::new("b0", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        b0.local_rot = Quat::from_rotation_z(0.2);
+        let b1 = RigBone::new(
+            "b1",
+            Some("b0".into()),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        );
+        skel.add_bone(b0).unwrap();
+        skel.add_bone(b1).unwrap();
+        let params = IkChainParams {
+            solver: IkSolverKind::Itasc,
+            rot_weight: 0.0,
+            ..Default::default()
+        };
+        let target = Vec3::new(0.0, 1.2, 0.0);
+        let mut skel_pos = skel.clone();
+        solve_ik_chain(&mut skel_pos, "b1", 2, target, Some(Vec3::new(1.0, 0.6, 0.0)), 1.0, &params)
+            .unwrap();
+        let mut skel_neg = skel;
+        solve_ik_chain(&mut skel_neg, "b1", 2, target, Some(Vec3::new(-1.0, 0.6, 0.0)), 1.0, &params)
+            .unwrap();
+        let mid_pos = skel_pos.evaluate_world_poses().unwrap()["b0"].world_tail;
+        let mid_neg = skel_neg.evaluate_world_poses().unwrap()["b0"].world_tail;
+        assert!(mid_pos.x > 0.1 && mid_neg.x < -0.1, "iTaSC pole must steer elbow: +={mid_pos:?}, -={mid_neg:?}");
+
+        // Blender 5.3.1 bent-rest parity: eb0=(0,0,0)->(0.05,0,1), eb1=(0.05,0,1)->(0,0,2),
+        // target=(0,0,1.2), pole=(1,0,0.6) -> Blender b0.tail ~ [0.8005, 0.0401, 0.6001], tip ~ [0, 0, 1.2].
+        let mut skel_bl = RigSkeleton::new();
+        skel_bl
+            .add_bone(RigBone::new("b0", None, Vec3::ZERO, Vec3::new(0.05, 0.0, 1.0)))
+            .unwrap();
+        skel_bl
+            .add_bone(RigBone::new(
+                "b1",
+                Some("b0".into()),
+                Vec3::new(0.05, 0.0, 1.0),
+                Vec3::new(0.0, 0.0, 2.0),
+            ))
+            .unwrap();
+        solve_ik_chain(
+            &mut skel_bl,
+            "b1",
+            2,
+            Vec3::new(0.0, 0.0, 1.2),
+            Some(Vec3::new(1.0, 0.0, 0.6)),
+            1.0,
+            &params,
+        )
+        .unwrap();
+        let poses_bl = skel_bl.evaluate_world_poses().unwrap();
+        assert!(
+            poses_bl["b0"].world_tail.x > 0.7 && (poses_bl["b1"].world_tail - Vec3::new(0.0, 0.0, 1.2)).length() < 0.02,
+            "bent-rest iTaSC pole must match Blender (~[0.80,0,0.60] / [0,0,1.2]): mid={:?}, tip={:?}",
+            poses_bl["b0"].world_tail,
+            poses_bl["b1"].world_tail
+        );
     }
 }

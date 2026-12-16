@@ -256,16 +256,14 @@ fn ray_triangle_hit(origin: Vec3, dir: Vec3, max_t: f32, a: Vec3, b: Vec3, c: Ve
     t > 1e-9 && t < max_t
 }
 
-/// Baran & Popović (2007) bone-heat weights (kernel parity K-RIG10),
-/// following Blender `meshlaplacian.cc` at the pinned revision:
+/// Baran & Popović (2007) bone-heat weights (kernel parity K-RIG10 / RIG-05),
+/// following Blender `meshlaplacian.cc`:
 /// mixed-Voronoi cotangent Laplacian (edge-count divided, row-scaled by
 /// inverse vertex area), diagonal `H` from nearest-bone distances with
 /// ray-visibility gating, per-bone systems `(diag(H) + L) w = H·p` solved
-/// by dense LU (one factorization, all bones), `heat_limit_weight`
-/// post-clamp, then top-4 normalization for this crate's `VertexWeights`.
-/// Meshes above 1500 vertices fall back to the distance/normal heuristic
-/// (`compute_heat_auto_weights`) — Blender's sparse solver handles large
-/// meshes, dense LU does not (documented substrate limit).
+/// via dense LU for `n <= 400` and sparse Jacobi-preconditioned CG for larger
+/// meshes (no 1500-vertex fallback), `heat_limit_weight` post-clamp, then
+/// top-4 normalization for this crate's `VertexWeights`.
 pub fn compute_bone_heat_weights(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -313,26 +311,6 @@ pub fn compute_bone_heat_weights(
     }
     for vn in &mut vnormals {
         *vn = vn.normalize_or_zero();
-    }
-
-    if n > 1500 {
-        // Documented fallback: distance/normal heuristic per vertex.
-        return Ok(positions
-            .iter()
-            .enumerate()
-            .map(|(vi, &p)| {
-                let scored = compute_heat_auto_weights(p, vnormals[vi], &sources, 1e-4, 0.0, 4);
-                let mut vw = VertexWeights {
-                    bones: [0; 4],
-                    weights: [0.0; 4],
-                };
-                for (slot, &(bi, w)) in scored.iter().enumerate().take(4) {
-                    vw.bones[slot] = bi;
-                    vw.weights[slot] = w;
-                }
-                vw
-            })
-            .collect());
     }
 
     let source_dist = |vi: usize, si: usize| -> f32 {
@@ -445,47 +423,144 @@ pub fn compute_bone_heat_weights(
         .map(|&s| if s != 0.0 { 0.5 / s } else { 1.0 })
         .collect();
 
-    // Assemble A = diag(H) + D * Lcotan.
-    let mut a_mat = vec![0.0f64; n * n];
-    for i in 0..n {
-        a_mat[i * n + i] += h_diag[i];
-    }
-    for t in &tris {
-        let (i1, i2, i3) = (t[0], t[1], t[2]);
-        let (pa, pb, pc) = (positions[i1], positions[i2], positions[i3]);
-        let ec = |x: usize, y: usize| -> f64 {
-            *edge_count.get(&(x.min(y), x.max(y))).unwrap_or(&1) as f64
-        };
-        let w1 = cotan_weight(pa, pb, pc) / ec(i2, i3);
-        let w2 = cotan_weight(pb, pc, pa) / ec(i3, i1);
-        let w3 = cotan_weight(pc, pa, pb) / ec(i1, i2);
-        a_mat[i1 * n + i1] += (w2 + w3) * vinv[i1];
-        a_mat[i2 * n + i2] += (w1 + w3) * vinv[i2];
-        a_mat[i3 * n + i3] += (w1 + w2) * vinv[i3];
-        a_mat[i1 * n + i2] += -w3 * vinv[i1];
-        a_mat[i2 * n + i1] += -w3 * vinv[i2];
-        a_mat[i2 * n + i3] += -w1 * vinv[i2];
-        a_mat[i3 * n + i2] += -w1 * vinv[i3];
-        a_mat[i3 * n + i1] += -w2 * vinv[i3];
-        a_mat[i1 * n + i3] += -w2 * vinv[i1];
-    }
-
-    let mut piv = vec![0usize; n];
-    lu_factor(&mut a_mat, n, &mut piv)?;
-
-    // Per-bone dense solutions → limited weights → top-4 normalized.
+    // Per-bone solutions → limited weights → top-4 normalized.
     let mut dense: Vec<Vec<f32>> = vec![vec![0.0; sources.len()]; n];
-    for si in 0..sources.len() {
-        let mut rhs = vec![0.0f64; n];
-        for vi in 0..n {
-            if closest_mask[vi].get(&si).copied().unwrap_or(false) {
-                rhs[vi] = h_diag[vi] * p_rhs[vi];
+    if n <= 400 {
+        // Assemble A = diag(H) + D * Lcotan (dense LU for small meshes).
+        let mut a_mat = vec![0.0f64; n * n];
+        for i in 0..n {
+            a_mat[i * n + i] += h_diag[i];
+        }
+        for t in &tris {
+            let (i1, i2, i3) = (t[0], t[1], t[2]);
+            let (pa, pb, pc) = (positions[i1], positions[i2], positions[i3]);
+            let ec = |x: usize, y: usize| -> f64 {
+                *edge_count.get(&(x.min(y), x.max(y))).unwrap_or(&1) as f64
+            };
+            let w1 = cotan_weight(pa, pb, pc) / ec(i2, i3);
+            let w2 = cotan_weight(pb, pc, pa) / ec(i3, i1);
+            let w3 = cotan_weight(pc, pa, pb) / ec(i1, i2);
+            a_mat[i1 * n + i1] += (w2 + w3) * vinv[i1];
+            a_mat[i2 * n + i2] += (w1 + w3) * vinv[i2];
+            a_mat[i3 * n + i3] += (w1 + w2) * vinv[i3];
+            a_mat[i1 * n + i2] += -w3 * vinv[i1];
+            a_mat[i2 * n + i1] += -w3 * vinv[i2];
+            a_mat[i2 * n + i3] += -w1 * vinv[i2];
+            a_mat[i3 * n + i2] += -w1 * vinv[i3];
+            a_mat[i3 * n + i1] += -w2 * vinv[i3];
+            a_mat[i1 * n + i3] += -w2 * vinv[i1];
+        }
+        let mut piv = vec![0usize; n];
+        lu_factor(&mut a_mat, n, &mut piv)?;
+        for si in 0..sources.len() {
+            let mut rhs = vec![0.0f64; n];
+            for vi in 0..n {
+                if closest_mask[vi].get(&si).copied().unwrap_or(false) {
+                    rhs[vi] = h_diag[vi] * p_rhs[vi];
+                }
+            }
+            let sol = lu_solve(&a_mat, n, &piv, &rhs);
+            for vi in 0..n {
+                dense[vi][si] = heat_limit_weight(sol[vi] as f32);
             }
         }
-        let sol = lu_solve(&a_mat, n, &piv, &rhs);
-        for vi in 0..n {
-            let w = sol[vi] as f32;
-            dense[vi][si] = heat_limit_weight(w);
+    } else {
+        // RIG-05: Symmetrized sparse system (diag(H / vinv) + Lcotan) x = (H / vinv) * p_rhs
+        // solved with Jacobi-Preconditioned Conjugate Gradient (O(n) memory, arbitrary mesh size).
+        let mut diag = vec![0.0f64; n];
+        let mut off_diag: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+        for i in 0..n {
+            diag[i] = h_diag[i] / vinv[i];
+        }
+        for t in &tris {
+            let (i1, i2, i3) = (t[0], t[1], t[2]);
+            let (pa, pb, pc) = (positions[i1], positions[i2], positions[i3]);
+            let ec = |x: usize, y: usize| -> f64 {
+                *edge_count.get(&(x.min(y), x.max(y))).unwrap_or(&1) as f64
+            };
+            let w1 = cotan_weight(pa, pb, pc) / ec(i2, i3);
+            let w2 = cotan_weight(pb, pc, pa) / ec(i3, i1);
+            let w3 = cotan_weight(pc, pa, pb) / ec(i1, i2);
+            diag[i1] += w2 + w3;
+            diag[i2] += w1 + w3;
+            diag[i3] += w1 + w2;
+            off_diag[i1].push((i2, -w3));
+            off_diag[i2].push((i1, -w3));
+            off_diag[i2].push((i3, -w1));
+            off_diag[i3].push((i2, -w1));
+            off_diag[i3].push((i1, -w2));
+            off_diag[i1].push((i3, -w2));
+        }
+        let inv_d: Vec<f64> = diag
+            .iter()
+            .map(|&d| if d.abs() > 1e-12 { 1.0 / d } else { 1.0 })
+            .collect();
+        let matvec = |x: &[f64], y: &mut [f64]| {
+            for i in 0..n {
+                let mut sum = diag[i] * x[i];
+                for &(j, val) in &off_diag[i] {
+                    sum += val * x[j];
+                }
+                y[i] = sum;
+            }
+        };
+        for si in 0..sources.len() {
+            let mut rhs = vec![0.0f64; n];
+            let mut rhs_norm2 = 0.0f64;
+            for vi in 0..n {
+                if closest_mask[vi].get(&si).copied().unwrap_or(false) {
+                    let b = (h_diag[vi] / vinv[vi]) * p_rhs[vi];
+                    rhs[vi] = b;
+                    rhs_norm2 += b * b;
+                }
+            }
+            if rhs_norm2 <= 1e-24 {
+                continue;
+            }
+            let mut x = vec![0.0f64; n];
+            let mut r = rhs;
+            let mut z = vec![0.0f64; n];
+            let mut rz_old = 0.0f64;
+            for i in 0..n {
+                z[i] = r[i] * inv_d[i];
+                rz_old += r[i] * z[i];
+            }
+            let mut p_vec = z.clone();
+            let mut ap = vec![0.0f64; n];
+            let tol2 = 1e-16 * rhs_norm2;
+            for _ in 0..400 {
+                matvec(&p_vec, &mut ap);
+                let mut pap = 0.0f64;
+                for i in 0..n {
+                    pap += p_vec[i] * ap[i];
+                }
+                if pap.abs() <= 1e-24 {
+                    break;
+                }
+                let alpha = rz_old / pap;
+                let mut r_norm2 = 0.0f64;
+                for i in 0..n {
+                    x[i] += alpha * p_vec[i];
+                    r[i] -= alpha * ap[i];
+                    r_norm2 += r[i] * r[i];
+                }
+                if r_norm2 <= tol2 {
+                    break;
+                }
+                let mut rz_new = 0.0f64;
+                for i in 0..n {
+                    z[i] = r[i] * inv_d[i];
+                    rz_new += r[i] * z[i];
+                }
+                let beta = rz_new / rz_old.max(1e-24);
+                for i in 0..n {
+                    p_vec[i] = z[i] + beta * p_vec[i];
+                }
+                rz_old = rz_new;
+            }
+            for vi in 0..n {
+                dense[vi][si] = heat_limit_weight(x[vi] as f32);
+            }
         }
     }
     Ok(dense.iter().map(|f| factors_to_vertex_weights(f)).collect())
@@ -586,9 +661,6 @@ pub fn compute_bbw_weights(
         .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
         .collect();
     let n = positions.len();
-    if n > 1500 {
-        return compute_bone_heat_weights(mesh, skel, bone_names);
-    }
 
     // Triangulated corners.
     let mut tris: Vec<[usize; 3]> = Vec::new();
@@ -599,26 +671,33 @@ pub fn compute_bbw_weights(
         }
     }
 
-    // Symmetric cotangent Laplacian (stiffness form).
-    let mut lap = vec![0.0f64; n * n];
+    // Sparse cotangent Laplacian (used directly for n > 400; dense LU for n <= 400).
+    let mut lap_diag = vec![0.0f64; n];
+    let mut lap_off: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     for t in &tris {
         let (i1, i2, i3) = (t[0], t[1], t[2]);
         let (pa, pb, pc) = (positions[i1], positions[i2], positions[i3]);
         let w1 = cotan_weight(pa, pb, pc);
         let w2 = cotan_weight(pb, pc, pa);
         let w3 = cotan_weight(pc, pa, pb);
-        // Edge (i2,i3) weight w1, (i3,i1) w2, (i1,i2) w3.
-        lap[i2 * n + i3] -= w1;
-        lap[i3 * n + i2] -= w1;
-        lap[i3 * n + i1] -= w2;
-        lap[i1 * n + i3] -= w2;
-        lap[i1 * n + i2] -= w3;
-        lap[i2 * n + i1] -= w3;
-        lap[i1 * n + i1] += w2 + w3;
-        lap[i2 * n + i2] += w1 + w3;
-        lap[i3 * n + i3] += w1 + w2;
+        lap_diag[i1] += w2 + w3;
+        lap_diag[i2] += w1 + w3;
+        lap_diag[i3] += w1 + w2;
+        lap_off[i1].push((i2, -w3));
+        lap_off[i2].push((i1, -w3));
+        lap_off[i2].push((i3, -w1));
+        lap_off[i3].push((i2, -w1));
+        lap_off[i3].push((i1, -w2));
+        lap_off[i1].push((i3, -w2));
     }
-    let quad: Vec<f64> = {
+    let quad: Vec<f64> = if n <= 400 {
+        let mut lap = vec![0.0f64; n * n];
+        for i in 0..n {
+            lap[i * n + i] = lap_diag[i];
+            for &(j, val) in &lap_off[i] {
+                lap[i * n + j] += val;
+            }
+        }
         let mut q = vec![0.0f64; n * n];
         for i in 0..n {
             for k in 0..n {
@@ -632,6 +711,36 @@ pub fn compute_bbw_weights(
             }
         }
         q
+    } else {
+        Vec::new()
+    };
+    let q_diag_sparse: Vec<f64> = if n > 400 {
+        // Exact diagonal of L^T L = L^2 (since L is symmetric).
+        let mut qd = vec![0.0f64; n];
+        for i in 0..n {
+            let mut sum = lap_diag[i] * lap_diag[i];
+            // Accumulate off-diagonal row entries by column index to handle duplicates cleanly.
+            let mut row_acc: BTreeMap<usize, f64> = BTreeMap::new();
+            for &(j, val) in &lap_off[i] {
+                *row_acc.entry(j).or_insert(0.0) += val;
+            }
+            for &val in row_acc.values() {
+                sum += val * val;
+            }
+            qd[i] = sum.max(1e-9);
+        }
+        qd
+    } else {
+        Vec::new()
+    };
+    let apply_lap = |x: &[f64], y: &mut [f64]| {
+        for i in 0..n {
+            let mut s = lap_diag[i] * x[i];
+            for &(j, val) in &lap_off[i] {
+                s += val * x[j];
+            }
+            y[i] = s;
+        }
     };
 
     // Handle assignment: closest bone within radius-scaled distance.
@@ -666,43 +775,112 @@ pub fn compute_bbw_weights(
             if free.is_empty() {
                 break;
             }
-            let m = free.len();
-            let mut sub = vec![0.0f64; m * m];
-            let mut rhs = vec![0.0f64; m];
-            for (a, &fi) in free.iter().enumerate() {
-                for (b, &fj) in free.iter().enumerate() {
-                    sub[a * m + b] = quad[fi * n + fj];
+            if n <= 400 {
+                let m = free.len();
+                let mut sub = vec![0.0f64; m * m];
+                let mut rhs = vec![0.0f64; m];
+                for (a, &fi) in free.iter().enumerate() {
+                    for (b, &fj) in free.iter().enumerate() {
+                        sub[a * m + b] = quad[fi * n + fj];
+                    }
+                    let mut acc = 0.0f64;
+                    for k in 0..n {
+                        if let Some(fv) = fixed[k] {
+                            acc -= quad[fi * n + k] * fv;
+                        }
+                    }
+                    rhs[a] = acc;
                 }
-                let mut acc = 0.0f64;
-                for k in 0..n {
-                    if let Some(fv) = fixed[k] {
-                        acc -= quad[fi * n + k] * fv;
+                let solve_sub = |sub: &[f64]| -> Option<Vec<f64>> {
+                    let mut lu = sub.to_vec();
+                    let mut piv = vec![0usize; m];
+                    if lu_factor(&mut lu, m, &mut piv).is_err() {
+                        return None;
+                    }
+                    Some(lu_solve(&lu, m, &piv, &rhs))
+                };
+                let sol = match solve_sub(&sub) {
+                    Some(s) => s,
+                    None => {
+                        for i in 0..m {
+                            sub[i * m + i] += 1e-9;
+                        }
+                        solve_sub(&sub).ok_or_else(|| {
+                            "[CHECK] bbw: singular biharmonic system".to_string()
+                        })?
+                    }
+                };
+                for (a, &fi) in free.iter().enumerate() {
+                    w[fi] = sol[a];
+                }
+            } else {
+                // Sparse active-set Jacobi-PCG on L^2 restricted to free vertices.
+                let mut x_fixed = vec![0.0f64; n];
+                let mut is_free = vec![false; n];
+                for &fi in &free {
+                    is_free[fi] = true;
+                }
+                for i in 0..n {
+                    if let Some(fv) = fixed[i] {
+                        x_fixed[i] = fv;
                     }
                 }
-                rhs[a] = acc;
-            }
-            // Tiny jitter retry for singular free blocks.
-            let solve_sub = |sub: &[f64]| -> Option<Vec<f64>> {
-                let mut lu = sub.to_vec();
-                let mut piv = vec![0usize; m];
-                if lu_factor(&mut lu, m, &mut piv).is_err() {
-                    return None;
+                let mut tmp = vec![0.0f64; n];
+                let mut q_fixed = vec![0.0f64; n];
+                apply_lap(&x_fixed, &mut tmp);
+                apply_lap(&tmp, &mut q_fixed);
+                let mut x = vec![0.0f64; n];
+                let mut r = vec![0.0f64; n];
+                let mut z = vec![0.0f64; n];
+                let mut rz_old = 0.0f64;
+                let mut rhs_norm2 = 0.0f64;
+                for &fi in &free {
+                    let b = -q_fixed[fi];
+                    r[fi] = b;
+                    rhs_norm2 += b * b;
+                    z[fi] = b / q_diag_sparse[fi];
+                    rz_old += r[fi] * z[fi];
                 }
-                Some(lu_solve(&lu, m, &piv, &rhs))
-            };
-            let sol = match solve_sub(&sub) {
-                Some(s) => s,
-                None => {
-                    for i in 0..m {
-                        sub[i * m + i] += 1e-9;
+                if rhs_norm2 > 1e-24 {
+                    let mut p_vec = z.clone();
+                    let mut ap = vec![0.0f64; n];
+                    let tol2 = 1e-14 * rhs_norm2;
+                    for _ in 0..300 {
+                        apply_lap(&p_vec, &mut tmp);
+                        apply_lap(&tmp, &mut ap);
+                        let mut pap = 0.0f64;
+                        for &fi in &free {
+                            ap[fi] += 1e-9 * p_vec[fi];
+                            pap += p_vec[fi] * ap[fi];
+                        }
+                        if pap.abs() <= 1e-24 {
+                            break;
+                        }
+                        let alpha = rz_old / pap;
+                        let mut r_norm2 = 0.0f64;
+                        for &fi in &free {
+                            x[fi] += alpha * p_vec[fi];
+                            r[fi] -= alpha * ap[fi];
+                            r_norm2 += r[fi] * r[fi];
+                        }
+                        if r_norm2 <= tol2 {
+                            break;
+                        }
+                        let mut rz_new = 0.0f64;
+                        for &fi in &free {
+                            z[fi] = r[fi] / q_diag_sparse[fi];
+                            rz_new += r[fi] * z[fi];
+                        }
+                        let beta = rz_new / rz_old.max(1e-24);
+                        for &fi in &free {
+                            p_vec[fi] = z[fi] + beta * p_vec[fi];
+                        }
+                        rz_old = rz_new;
                     }
-                    solve_sub(&sub).ok_or_else(|| {
-                        "[CHECK] bbw: singular biharmonic system".to_string()
-                    })?
                 }
-            };
-            for (a, &fi) in free.iter().enumerate() {
-                w[fi] = sol[a];
+                for &fi in &free {
+                    w[fi] = x[fi];
+                }
             }
             for i in 0..n {
                 if let Some(fv) = fixed[i] {
@@ -728,16 +906,28 @@ pub fn compute_bbw_weights(
                 continue;
             }
             // Release check: gradient sign at active bounds.
+            let mut grad_sparse = Vec::new();
+            if n > 400 {
+                let mut tmp = vec![0.0f64; n];
+                grad_sparse.resize(n, 0.0f64);
+                apply_lap(&w, &mut tmp);
+                apply_lap(&tmp, &mut grad_sparse);
+            }
             let mut release: Option<usize> = None;
             let mut worst = 0.0f64;
             for i in 0..n {
                 if active_sign[i] == 0 {
                     continue;
                 }
-                let mut g = 0.0f64;
-                for k in 0..n {
-                    g += quad[i * n + k] * w[k];
-                }
+                let g = if n <= 400 {
+                    let mut sum = 0.0f64;
+                    for k in 0..n {
+                        sum += quad[i * n + k] * w[k];
+                    }
+                    sum
+                } else {
+                    grad_sparse[i]
+                };
                 // At lower bound optimum needs g >= 0; at upper g <= 0.
                 let violation = if active_sign[i] < 0 { -g } else { g };
                 if violation > worst {
@@ -1355,6 +1545,8 @@ pub enum DeformStackKind {
     Dqs,
     DqsScaled,
     Cor,
+    BBone,
+    Envelope,
 }
 
 /// One deform-stack entry: skinning kind + influence + optional per-vertex
@@ -1424,6 +1616,48 @@ pub fn evaluate_deform_stack(
                     binding,
                     &centers,
                 )?
+            }
+            DeformStackKind::BBone => {
+                use crate::core::graph::bbone::{compute_bbone_segments, deform_point_bbone};
+                let segs: Vec<Option<crate::core::graph::bbone::BBoneSegmentSet>> = binding
+                    .bone_names
+                    .iter()
+                    .map(|bn| compute_bbone_segments(skel, bn, poses).ok())
+                    .collect();
+                let mut out = Vec::with_capacity(current.len());
+                for (vi, &p) in current.iter().enumerate() {
+                    let vw = &binding.vertex_weights[vi];
+                    let mut sum = Vec3::ZERO;
+                    let mut wsum = 0.0f32;
+                    for slot in 0..4 {
+                        let w = vw.weights[slot];
+                        if w <= 1e-6 {
+                            continue;
+                        }
+                        let bi = vw.bones[slot] as usize;
+                        if let Some(bname) = binding.bone_names.get(bi) {
+                            if let (Some(bone), Some(pose)) = (skel.bones.get(bname), poses.get(bname)) {
+                                let moved = match segs.get(bi).and_then(|s| s.as_ref()) {
+                                    Some(set) => deform_point_bbone(bone, set, pose, p),
+                                    None => pose.skin_mat.transform_point3(p),
+                                };
+                                sum += moved * w;
+                                wsum += w;
+                            }
+                        }
+                    }
+                    out.push(if wsum > 1e-6 { sum / wsum } else { p });
+                }
+                out
+            }
+            DeformStackKind::Envelope => {
+                let env_weights = compute_envelope_weights(&stage_mesh, skel, &binding.bone_names)?;
+                let env_binding = SkinBinding {
+                    part_name: binding.part_name.clone(),
+                    bone_names: binding.bone_names.clone(),
+                    vertex_weights: env_weights,
+                };
+                evaluate_lbs_skinning(&stage_mesh, poses, &env_binding)?
             }
         };
         let inf = entry.influence.clamp(0.0, 1.0);
@@ -3668,5 +3902,114 @@ mod tests {
         let poses = skel.evaluate_world_poses().unwrap();
         let dir = (poses["b1"].world_tail - poses["b1"].world_head).normalize();
         assert!((dir - Vec3::Y).length() < 1e-3, "swing keeps limb pointing +Y: {dir:?}");
+    }
+
+    #[test]
+    fn rig05_bone_heat_runs_sparse_pcg_above_1500_verts() {
+        // 42x42 grid = 1,764 vertices (> 1,500 old fallback threshold).
+        let mut rows = Vec::new();
+        for r in 0..42 {
+            let mut row = Vec::new();
+            for c in 0..42 {
+                row.push(geometry::core::math::Vec3::new(
+                    (c as f64) / 41.0 * 2.0 - 1.0,
+                    (r as f64) / 41.0 * 2.0 - 1.0,
+                    0.0,
+                ));
+            }
+            rows.push(row);
+        }
+        let mesh = geometry::core::primitives::make_sheet(&rows, 0.01, false, 1).unwrap();
+        assert!(mesh.verts.len() > 1500, "verts={}", mesh.verts.len());
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("left", None, Vec3::new(-0.8, 0.0, 0.1), Vec3::new(-0.2, 0.0, 0.1)))
+            .unwrap();
+        skel.add_bone(RigBone::new("right", None, Vec3::new(0.2, 0.0, 0.1), Vec3::new(0.8, 0.0, 0.1)))
+            .unwrap();
+        let names = vec!["left".to_string(), "right".to_string()];
+        let weights = compute_bone_heat_weights(&mesh, &skel, &names).unwrap();
+        assert_eq!(weights.len(), mesh.verts.len());
+        for vw in &weights {
+            let sum: f32 = vw.weights.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-4 && vw.weights.iter().all(|w| w.is_finite()), "sum={sum}");
+        }
+    }
+
+    #[test]
+    fn rig02_deform_stack_supports_bbone_and_envelope() {
+        let mesh = geometry::core::primitives::make_box(0.4, 1.0, 0.4, 2);
+        let mut skel = RigSkeleton::new();
+        let mut b = RigBone::new("b", None, Vec3::new(0.0, -0.5, 0.0), Vec3::new(0.0, 0.5, 0.0));
+        b.envelope_dist = 1.0;
+        b.local_rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        skel.add_bone(b).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let names = vec!["b".to_string()];
+        let vw = compute_envelope_weights(&mesh, &skel, &names).unwrap();
+        let binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: names,
+            vertex_weights: vw,
+        };
+        let env_out = evaluate_deform_stack(
+            &mesh,
+            &skel,
+            &poses,
+            &binding,
+            &[DeformStackEntry {
+                kind: DeformStackKind::Envelope,
+                influence: 1.0,
+                mask: None,
+                invert_mask: false,
+            }],
+        )
+        .unwrap();
+        let bb_out = evaluate_deform_stack(
+            &mesh,
+            &skel,
+            &poses,
+            &binding,
+            &[DeformStackEntry {
+                kind: DeformStackKind::BBone,
+                influence: 1.0,
+                mask: None,
+                invert_mask: false,
+            }],
+        )
+        .unwrap();
+        assert_eq!(env_out.len(), mesh.verts.len());
+        assert_eq!(bb_out.len(), mesh.verts.len());
+        assert!(env_out.iter().all(|p| p.is_finite()) && bb_out.iter().all(|p| p.is_finite()));
+    }
+
+    #[test]
+    fn rig05_bbw_runs_sparse_biharmonic_above_1500_verts() {
+        // 30x30 2-sided sheet = 1,800 vertices (> 1,500 old fallback threshold).
+        let mut rows = Vec::new();
+        for r in 0..30 {
+            let mut row = Vec::new();
+            for c in 0..30 {
+                row.push(geometry::core::math::Vec3::new(
+                    (c as f64) / 29.0 * 2.0 - 1.0,
+                    (r as f64) / 29.0 * 2.0 - 1.0,
+                    0.0,
+                ));
+            }
+            rows.push(row);
+        }
+        let mesh = geometry::core::primitives::make_sheet(&rows, 0.01, false, 1).unwrap();
+        assert!(mesh.verts.len() > 1500);
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("left", None, Vec3::new(-0.8, 0.0, 0.1), Vec3::new(-0.2, 0.0, 0.1)))
+            .unwrap();
+        skel.add_bone(RigBone::new("right", None, Vec3::new(0.2, 0.0, 0.1), Vec3::new(0.8, 0.0, 0.1)))
+            .unwrap();
+        let names = vec!["left".to_string(), "right".to_string()];
+        let weights = compute_bbw_weights(&mesh, &skel, &names, &BbwParams::default()).unwrap();
+        assert_eq!(weights.len(), mesh.verts.len());
+        for vw in &weights {
+            let sum: f32 = vw.weights.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-4 && vw.weights.iter().all(|w| w.is_finite()), "sum={sum}");
+        }
     }
 }

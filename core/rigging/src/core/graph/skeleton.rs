@@ -310,10 +310,9 @@ pub struct RigBone {
     /// Optional local XYZ angular limits.
     pub limits: Option<JointLimits>,
     /// Bone roll angle in radians (twist about the head→tail axis in the
-    /// Blender rest frame; see [`vec_roll_to_mat3`]). Pose composition keeps
-    /// this crate's identity-rest-frame convention, so roll is authored
-    /// data consumed via [`RigBone::rest_orientation`], not yet folded into
-    /// `evaluate_world_poses` (documented deviation, kernel parity K-RIG1).
+    /// Blender rest frame; see [`vec_roll_to_mat3`]). Folded into
+    /// `evaluate_world_poses` by conjugating local pose rotation and scale
+    /// around `rest_dir()` by `roll` (kernel parity K-RIG1 / RIG-01).
     #[serde(default)]
     pub roll: f32,
     /// Hinge flag: when true the bone does not inherit its parent's pose
@@ -807,6 +806,10 @@ pub struct RigSkeleton {
     /// (Blender armature `rest_position`).
     #[serde(default)]
     pub rest_position: bool,
+    /// When true, `local_rot` and `scale` are evaluated in the Blender bone
+    /// rest frame (`Y` = head→tail, `X/Z` = bend axes twisted by `roll`).
+    #[serde(default)]
+    pub blender_rest_frame: bool,
 }
 
 impl RigSkeleton {
@@ -1616,6 +1619,26 @@ impl RigSkeleton {
                 Some(lim) => lim.clamp_quat(local_r.normalize()),
                 None => local_r.normalize(),
             };
+            // RIG-01: fold bone roll (or full Blender Y-bone-axis rest frame when
+            // `blender_rest_frame` is enabled) into pose rotation & scale while
+            // preserving identity rest-pose `skin_mat` when `local_r == IDENTITY`.
+            let (local_r, local_scale_mat) = if self.blender_rest_frame {
+                let rest_q = b.rest_orientation();
+                let rest_m = Mat3::from_quat(rest_q);
+                (
+                    (rest_q * local_r * rest_q.inverse()).normalize(),
+                    rest_m * diag3(eff_scale) * rest_m.transpose(),
+                )
+            } else if b.roll.abs() > 1e-6 {
+                let roll_q = Quat::from_axis_angle(b.rest_dir(), b.roll);
+                let roll_m = Mat3::from_quat(roll_q);
+                (
+                    (roll_q * local_r * roll_q.inverse()).normalize(),
+                    roll_m * diag3(eff_scale) * roll_m.transpose(),
+                )
+            } else {
+                (local_r, diag3(eff_scale))
+            };
             // Pose scale + inherit-scale modes + hinge (kernel parity
             // K-RIG1). With unit scales, `Full` inheritance and no hinge
             // this reduces exactly to the historical rotation-only chain.
@@ -1640,20 +1663,20 @@ impl RigSkeleton {
                         let (wr, child_lin) = if b.hinge {
                             (
                                 local_r,
-                                Mat3::from_quat(local_r) * diag3(eff_scale),
+                                Mat3::from_quat(local_r) * local_scale_mat,
                             )
                         } else {
                             (
                                 (pw.world_rot * local_r).normalize(),
                                 inherited
                                     * Mat3::from_quat(local_r)
-                                    * diag3(eff_scale),
+                                    * local_scale_mat,
                             )
                         };
                         (wh, wr, child_lin)
                     }
                     None => {
-                        let lin = Mat3::from_quat(local_r) * diag3(eff_scale);
+                        let lin = Mat3::from_quat(local_r) * local_scale_mat;
                         (b.head + eff_pos, local_r, lin)
                     }
                 };
@@ -2238,5 +2261,44 @@ mod tests {
         let world = parbone_world_transform(&poses["r"], follower_rest);
         let moved = world.transform_point3(Vec3::ZERO);
         assert!((moved - Vec3::new(0.0, 5.0, 0.0)).length() < 1e-5, "prop at {moved:?}");
+    }
+
+    #[test]
+    fn rig01_roll_folds_into_fk_matching_blender() {
+        // Blender 5.3.1 probe: parent (0,0,0)->(0,0,1) roll=90deg, child (0,0,1)->(0,0,2) roll=45deg,
+        // local_rot_x = 90deg on parent -> child tail reaches (2.0, 0.0, 0.0).
+        let mut skel = RigSkeleton::new();
+        let mut p = RigBone::new("p", None, Vec3::ZERO, Vec3::Z);
+        p.roll = std::f32::consts::FRAC_PI_2;
+        p.local_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let mut c = RigBone::new("c", Some("p".into()), Vec3::Z, Vec3::new(0.0, 0.0, 2.0));
+        c.roll = std::f32::consts::FRAC_PI_4;
+        skel.add_bone(p).unwrap();
+        skel.add_bone(c).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let tail = poses["c"].world_tail;
+        assert!(
+            (tail - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-5,
+            "RIG-01 roll=90deg + local_rot_x=90deg must bend to +X (2,0,0) like Blender 5.3.1: {tail:?}"
+        );
+
+        // Exact Blender 5.3.1 chained probe with blender_rest_frame = true:
+        // parent (0,0,0)->(0,0,1) roll=45deg, rot_x=60deg; child (0,0,1)->(0,0,2) roll=-30deg, rot_z=30deg
+        // -> child tail = [0.8804, -1.0635, 1.3513].
+        let mut skel_b = RigSkeleton::new();
+        skel_b.blender_rest_frame = true;
+        let mut pb = RigBone::new("p", None, Vec3::ZERO, Vec3::Z);
+        pb.roll = 45f32.to_radians();
+        pb.local_rot = Quat::from_rotation_x(60f32.to_radians());
+        let mut cb = RigBone::new("c", Some("p".into()), Vec3::Z, Vec3::new(0.0, 0.0, 2.0));
+        cb.roll = (-30f32).to_radians();
+        cb.local_rot = Quat::from_rotation_z(30f32.to_radians());
+        skel_b.add_bone(pb).unwrap();
+        skel_b.add_bone(cb).unwrap();
+        let tail_b = skel_b.evaluate_world_poses().unwrap()["c"].world_tail;
+        assert!(
+            (tail_b - Vec3::new(0.8804, -1.0635, 1.3513)).length() < 1e-3,
+            "blender_rest_frame chain must match Blender 5.3.1 [0.8804, -1.0635, 1.3513]: {tail_b:?}"
+        );
     }
 }
