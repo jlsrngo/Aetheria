@@ -944,4 +944,27 @@ Urutan lanjut berikutnya: A15 (decimate UV), BD-N6 (setelah probe
 fixture), A10-legs, C12/C23/C24, D4/D5/D7, E8/E9/E15/E16,
 F20/F21/F40, B10/B12.
 
+### Lanjutan batch 9-10: A15 selesai (HEAD `e1e36727`, lib 614 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 9 | `32059eb2` | A15 kernel: decimate mempertahankan UV/colors/named-layers/vertex_normals/skin/pivot per-vertex (interpolasi parameter collapse; fidelitas seam per-loop tidak dipertahankan — lebih baik dari hilang total), boundary-edge boleh collapse (link-condition 1), Err eksplisit <4 tri saat reduksi diminta dan saat nol collapse terjadi |
+| 10 | `e1e36727` | A15 stack: `apply_decimate`<Collapse> delegate ke kernel `decimate_mesh` (identitas ratio>=1/empty tetap clone); implementasi QEM kedua di stack (+QemMat, ~340 baris) dihapus — satu owner QEM |
+
+Verifikasi: lib 614 passed; integration regression_fixes (10) +
+fuzz_invariants (4 passed, 4 ignored) hijau;
+lang_audit_regressions 27 passed + 1 FAILED pre-existing
+(issue_130 remesh voxel strict, terbukti gagal identik di baseline
+`5b628f2c` tanpa perubahan sesi ini — di luar scope, tidak diperbaiki
+di batch ini).
+
+Ditunda dengan alasan (bukan diam-diam): BD-N6 (fixture
+bridge-gagal belum terbukti; perlu probe arrangement), A10-legs
+(butuh plumbing leg per-korner asimetris ke bevel_general +
+differential Blender), F34 (PolyMesh tidak punya representasi bare
+edges untuk ring/line Blender — terblok fondasi E16/F21).
+
+Urutan lanjut berikutnya: BD-N6 (setelah probe), A10-legs,
+C12/C23/C24, D4/D5/D7, E8/E9/E15/E16, F20/F21/F40, B10/B12.
+
 
