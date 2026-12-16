@@ -398,7 +398,7 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
             } else {
                 let temp = g.nor2.cross(g.vec_to_point2);
                 let mut f = g.nor2.cross(temp) * (strength * falloff);
-                f += -point.velocity * dt;
+                f += -point.velocity;
                 f
             }
         }
@@ -409,11 +409,11 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
                 g.nor
             };
             let temp = temp.normalize_or_zero() * (strength * falloff);
-            point.velocity.cross(temp) * dt
+            point.velocity.cross(temp)
         }
         ForceFieldKind::Harmonic => {
             let mut f = vec_to_point * (-strength * falloff);
-            f += point.velocity * (-damp * 2.0 * strength.abs().sqrt() * dt);
+            f += point.velocity * (-damp * 2.0 * strength.abs().sqrt());
             f
         }
         ForceFieldKind::Charge => vec_to_point * (point.charge * strength * falloff),
@@ -444,7 +444,7 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
             let fac = speed * dt;
             let s = strength.min(2.0);
             let d = damp.min(2.0);
-            point.velocity.normalize_or_zero() * (-falloff * fac * (s * fac + d))
+            point.velocity.normalize_or_zero() * (-falloff * speed * (s * fac + d))
         }
         ForceFieldKind::Texture => {
             let e = spec.texture_nabla.max(1e-4);
@@ -500,7 +500,7 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
             None => Vec3::ZERO,
         },
     };
-    let mut accel = force / dt;
+    let mut accel = force;
     if spec.flow != 0.0 && !matches!(spec.kind, ForceFieldKind::Harmonic | ForceFieldKind::Drag) {
         accel += point.velocity * (-spec.flow * falloff);
     }
