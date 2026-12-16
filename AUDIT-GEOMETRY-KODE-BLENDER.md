@@ -1099,3 +1099,12 @@ F20/F21/F40, B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40 (node berikutnya), B10.
+
+### Lanjutan batch 29 (HEAD `450e11f5`, lib 636 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 29 | `450e11f5` | F40 PARSIAL: field Material Selection (slot equality vs FieldExpr index) — dipakai StoreNamedAttribute/SetMaterial selection seperti node field Blender. Residu F40: Face Group Boundaries, Geometry Materials, Set Point Cloud Type, Set Geometry Name (+ Bone Info di luar fokus) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40 (node berikutnya), B10.
