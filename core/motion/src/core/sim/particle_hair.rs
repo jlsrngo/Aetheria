@@ -601,7 +601,7 @@ pub fn step_hair_system_xpbd(
                 }
             }
         }
-        // Bending stiffness curve (root→tip): pull interior points
+        // Bending stiffness curve (root→tip): dt-scaled pull of interior points
         // toward neighbour midpoints, weighted by the curve.
         let bend_root = params.root_stiffness.clamp(0.0, 1.5);
         let bend_tip = params.tip_stiffness.clamp(0.0, 1.5);
@@ -609,16 +609,41 @@ pub fn step_hair_system_xpbd(
             let snapshot = strand.points.clone();
             for i in 1..n - 1 {
                 let t = i as f32 / (n - 1).max(1) as f32;
-                let wgt = (bend_root * (1.0 - t) + bend_tip * t) * 0.25;
+                let wgt = ((bend_root * (1.0 - t) + bend_tip * t) * 2.5 * dt).clamp(0.0, 0.5);
                 let mid = (snapshot[i - 1] + snapshot[i + 1]) * 0.5;
-                strand.points[i] = strand.points[i].lerp(mid, wgt.clamp(0.0, 1.0));
+                strand.points[i] = strand.points[i].lerp(mid, wgt);
             }
             strand.points[0] = strand.root;
         }
-        // Body collision for all non-root points.
+        // Body collision + final segment-length projection so strands don't stretch.
         if !colliders.is_empty() {
             for i in 1..n {
                 strand.points[i] = push_point_out_of_colliders(strand.points[i], colliders, params.hair_radius);
+            }
+        }
+        for _ in 0..2 {
+            strand.points[0] = strand.root;
+            for i in 1..n {
+                let a = strand.points[i - 1];
+                let b = strand.points[i];
+                let delta = b - a;
+                let dist = delta.length();
+                if dist <= 1e-9 {
+                    continue;
+                }
+                let diff = (dist - strand.seg_len) / dist;
+                if i - 1 == 0 {
+                    strand.points[i] = b - delta * diff;
+                } else {
+                    let half = delta * (diff * 0.5);
+                    strand.points[i - 1] = a + half;
+                    strand.points[i] = b - half;
+                }
+            }
+            if !colliders.is_empty() {
+                for i in 1..n {
+                    strand.points[i] = push_point_out_of_colliders(strand.points[i], colliders, params.hair_radius);
+                }
             }
             strand.points[0] = strand.root;
         }
