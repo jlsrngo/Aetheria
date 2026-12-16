@@ -40,6 +40,8 @@ pub enum HandleType {
     Auto,
     /// Auto handles clamped at extrema / neighbour values (`HD_AUTO_ANIM`).
     AutoClamped,
+    /// Double-sided aligned handles (`HD_ALIGN_DOUBLESIDE`, Blender 6th handle type).
+    AlignDoubleside,
 }
 
 /// Easing direction of a Penner interpolation mode (Blender `eBezTriple_Easing`).
@@ -121,6 +123,10 @@ pub struct ScalarKeyframe {
     /// 2D `(time, value)` right handle (Blender `vec[2]`); `None` = resolved from `handle_type`.
     pub handle_right: Option<[f32; 2]>,
     pub handle_type: HandleType,
+    /// Optional per-side left handle type (`MOT-05`, Blender `h1`). Falls back to `handle_type`.
+    pub handle_left_type: Option<HandleType>,
+    /// Optional per-side right handle type (`MOT-05`, Blender `h2`). Falls back to `handle_type`.
+    pub handle_right_type: Option<HandleType>,
     /// Explicit segment interpolation; `None` keeps the legacy `ease`/`bezier` path.
     pub interpolation: Option<InterpMode>,
     pub easing_dir: EasingDir,
@@ -143,6 +149,8 @@ impl Default for ScalarKeyframe {
             handle_left: None,
             handle_right: None,
             handle_type: HandleType::Free,
+            handle_left_type: None,
+            handle_right_type: None,
             interpolation: None,
             easing_dir: EasingDir::Auto,
             back_overshoot: 1.70158,
@@ -392,9 +400,10 @@ pub fn recompute_auto_handles(
         if len_b == 0.0 {
             len_b = 1.0;
         }
-        let ht = out[idx].handle_type;
+        let ht_l = out[idx].handle_left_type.unwrap_or(out[idx].handle_type);
+        let ht_r = out[idx].handle_right_type.unwrap_or(out[idx].handle_type);
         let is_auto = |h: HandleType| matches!(h, HandleType::Auto | HandleType::AutoClamped);
-        if is_auto(ht) {
+        if is_auto(ht_l) || is_auto(ht_r) {
             let tvec = [
                 dvec_b[0] / len_b + dvec_a[0] / len_a,
                 dvec_b[1] / len_b + dvec_a[1] / len_a,
@@ -410,7 +419,7 @@ pub fn recompute_auto_handles(
                     len_a = len_a.min(5.0 * len_b);
                     len_b = len_b.min(5.0 * len_a);
                 }
-                let clamped = ht == HandleType::AutoClamped;
+                let clamped = ht_l == HandleType::AutoClamped || ht_r == HandleType::AutoClamped;
                 let has_both = idx > 0 && idx + 1 < n;
                 let mut left_violate = false;
                 let mut right_violate = false;
@@ -456,12 +465,53 @@ pub fn recompute_auto_handles(
                         hl[1] = p2[1] + ((p2[1] - hr[1]) / h2_x) * h1_x;
                     }
                 }
-                out[idx].handle_left = Some(hl);
-                out[idx].handle_right = Some(hr);
+                if is_auto(ht_l) {
+                    out[idx].handle_left = Some(hl);
+                }
+                if is_auto(ht_r) {
+                    out[idx].handle_right = Some(hr);
+                }
             }
-        } else if ht == HandleType::Vector {
+        }
+        if ht_l == HandleType::Vector {
             out[idx].handle_left = Some([p2[0] - dvec_a[0] / 3.0, p2[1] - dvec_a[1] / 3.0]);
+        }
+        if ht_r == HandleType::Vector {
             out[idx].handle_right = Some([p2[0] + dvec_b[0] / 3.0, p2[1] + dvec_b[1] / 3.0]);
+        }
+        if matches!(ht_l, HandleType::Aligned | HandleType::AlignDoubleside)
+            || matches!(ht_r, HandleType::Aligned | HandleType::AlignDoubleside)
+        {
+            // Enforce per-keyframe collinearity through `p2` preserving handle lengths (`MOT-05`).
+            let hl_cur = out[idx]
+                .handle_left
+                .unwrap_or([p2[0] - dvec_a[0] / 3.0, p2[1] - dvec_a[1] / 3.0]);
+            let hr_cur = out[idx]
+                .handle_right
+                .unwrap_or([p2[0] + dvec_b[0] / 3.0, p2[1] + dvec_b[1] / 3.0]);
+            let dl_vec = [p2[0] - hl_cur[0], p2[1] - hl_cur[1]];
+            let dr_vec = [hr_cur[0] - p2[0], hr_cur[1] - p2[1]];
+            let l_len = (dl_vec[0] * dl_vec[0] + dl_vec[1] * dl_vec[1]).sqrt();
+            let r_len = (dr_vec[0] * dr_vec[0] + dr_vec[1] * dr_vec[1]).sqrt();
+            let dir = if r_len > 1e-6 && !matches!(ht_r, HandleType::Aligned | HandleType::AlignDoubleside) {
+                [dr_vec[0] / r_len, dr_vec[1] / r_len]
+            } else if l_len > 1e-6 && !matches!(ht_l, HandleType::Aligned | HandleType::AlignDoubleside) {
+                [dl_vec[0] / l_len, dl_vec[1] / l_len]
+            } else {
+                let sum = [dl_vec[0] + dr_vec[0], dl_vec[1] + dr_vec[1]];
+                let sl = (sum[0] * sum[0] + sum[1] * sum[1]).sqrt();
+                if sl > 1e-6 {
+                    [sum[0] / sl, sum[1] / sl]
+                } else {
+                    [1.0, 0.0]
+                }
+            };
+            if matches!(ht_l, HandleType::Aligned | HandleType::AlignDoubleside) {
+                out[idx].handle_left = Some([p2[0] - dir[0] * l_len, p2[1] - dir[1] * l_len]);
+            }
+            if matches!(ht_r, HandleType::Aligned | HandleType::AlignDoubleside) {
+                out[idx].handle_right = Some([p2[0] + dir[0] * r_len, p2[1] + dir[1] * r_len]);
+            }
         }
     }
     out
@@ -480,7 +530,18 @@ fn resolve_segment_handles(
     let p1 = k1.point();
     let span = p1[0] - p0[0];
     let get = |k: &ScalarKeyframe, idx: usize, right: bool| -> Option<[f32; 2]> {
-        if matches!(k.handle_type, HandleType::Auto | HandleType::AutoClamped) {
+        let side_ht = if right {
+            k.handle_right_type.unwrap_or(k.handle_type)
+        } else {
+            k.handle_left_type.unwrap_or(k.handle_type)
+        };
+        if matches!(
+            side_ht,
+            HandleType::Auto
+                | HandleType::AutoClamped
+                | HandleType::Aligned
+                | HandleType::AlignDoubleside
+        ) {
             if let Some(res) = resolved {
                 let stored = if right {
                     res[idx].handle_right
@@ -492,7 +553,7 @@ fn resolve_segment_handles(
                 }
             }
         }
-        if k.handle_type == HandleType::Vector {
+        if side_ht == HandleType::Vector {
             if right {
                 Some([
                     p0[0] + (p1[0] - p0[0]) / 3.0,
@@ -510,25 +571,8 @@ fn resolve_segment_handles(
             k.handle_left
         }
     };
-    let mut hr0 = get(k0, idx0, true).unwrap_or([p0[0] + span / 3.0, p0[1]]);
-    let mut hl1 = get(k1, idx0 + 1, false).unwrap_or([p1[0] - span / 3.0, p1[1]]);
-    if k0.handle_type == HandleType::Aligned || k1.handle_type == HandleType::Aligned {
-        // Keep the stored lengths, force collinearity through the segment pair's
-        // dominant handle direction (per-key alignment is handled by recompute
-        // callers; here the pair direction is the segment chord fallback).
-        let dir = [p1[0] - p0[0], p1[1] - p0[1]];
-        let dl = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
-        if dl > 1e-9 && k0.handle_type == HandleType::Aligned {
-            let l0 = ((hr0[0] - p0[0]).powi(2) + (hr0[1] - p0[1]).powi(2)).sqrt();
-            let u = [dir[0] / dl, dir[1] / dl];
-            hr0 = [p0[0] + u[0] * l0, p0[1] + u[1] * l0];
-        }
-        if dl > 1e-9 && k1.handle_type == HandleType::Aligned {
-            let l1 = ((hl1[0] - p1[0]).powi(2) + (hl1[1] - p1[1]).powi(2)).sqrt();
-            let u = [dir[0] / dl, dir[1] / dl];
-            hl1 = [p1[0] - u[0] * l1, p1[1] - u[1] * l1];
-        }
-    }
+    let hr0 = get(k0, idx0, true).unwrap_or([p0[0] + span / 3.0, p0[1]]);
+    let hl1 = get(k1, idx0 + 1, false).unwrap_or([p1[0] - span / 3.0, p1[1]]);
     (hr0, hl1)
 }
 
@@ -767,9 +811,22 @@ pub fn eval_ease(ease_name: Option<&str>, bezier: Option<[f32; 4]>, t: f32) -> f
 
 fn resolved_auto_keys(keys: &[ScalarKeyframe]) -> Option<Vec<ScalarKeyframe>> {
     if keys.iter().any(|k| {
+        let l = k.handle_left_type.unwrap_or(k.handle_type);
+        let r = k.handle_right_type.unwrap_or(k.handle_type);
         matches!(
-            k.handle_type,
-            HandleType::Auto | HandleType::AutoClamped | HandleType::Vector
+            l,
+            HandleType::Auto
+                | HandleType::AutoClamped
+                | HandleType::Vector
+                | HandleType::Aligned
+                | HandleType::AlignDoubleside
+        ) || matches!(
+            r,
+            HandleType::Auto
+                | HandleType::AutoClamped
+                | HandleType::Vector
+                | HandleType::Aligned
+                | HandleType::AlignDoubleside
         )
     }) {
         Some(recompute_auto_handles(keys, false))
@@ -836,12 +893,20 @@ fn eval_segment_at(
     let has_2d_handles = k0.handle_right.is_some()
         || k1.handle_left.is_some()
         || matches!(
-            k0.handle_type,
-            HandleType::Auto | HandleType::AutoClamped | HandleType::Vector
+            k0.handle_right_type.unwrap_or(k0.handle_type),
+            HandleType::Auto
+                | HandleType::AutoClamped
+                | HandleType::Vector
+                | HandleType::Aligned
+                | HandleType::AlignDoubleside
         )
         || matches!(
-            k1.handle_type,
-            HandleType::Auto | HandleType::AutoClamped | HandleType::Vector
+            k1.handle_left_type.unwrap_or(k1.handle_type),
+            HandleType::Auto
+                | HandleType::AutoClamped
+                | HandleType::Vector
+                | HandleType::Aligned
+                | HandleType::AlignDoubleside
         );
     if has_2d_handles {
         let (hr, hl) = resolve_segment_handles(k0, k1, resolved, idx);
@@ -899,6 +964,10 @@ pub enum ExtrapolationMode {
 pub enum FnGeneratorKind {
     Sine,
     Cosine,
+    Tan,
+    Sqrt,
+    Ln,
+    Sinc,
     Square,
     Triangle,
     Sawtooth,
@@ -912,6 +981,8 @@ pub enum CycleRepeatMode {
     Absolute,
     /// Repeat with offset: each cycle shifts by the curve's value span.
     Offset,
+    /// Mirror (ping-pong) every odd cycle (`MOT-04`, Blender `FCM_EXTRAPOLATE_MIRROR`).
+    Mirror,
 }
 
 fn default_one_f32() -> f32 {
@@ -990,6 +1061,10 @@ pub enum FcurveModifier {
         before: i32,
         after: i32,
         mode: CycleRepeatMode,
+        #[serde(default)]
+        before_mode: Option<CycleRepeatMode>,
+        #[serde(default)]
+        after_mode: Option<CycleRepeatMode>,
     },
     /// Deterministic value noise. `roughness` is the per-octave amplitude
     /// factor and `lacunarity` the per-octave frequency factor (Blender
@@ -1019,7 +1094,14 @@ pub enum FcurveModifier {
         time_max: Option<f32>,
     },
     /// Quantize evaluation time to a fixed step (Blender Stepped modifier).
-    Stepped { step: f32, offset: f32 },
+    Stepped {
+        step: f32,
+        offset: f32,
+        #[serde(default)]
+        no_before: bool,
+        #[serde(default)]
+        no_after: bool,
+    },
     /// Legacy key-value smoothing (`gaussian: false`, pre-pass over key values,
     /// backward compatible) or Blender Gaussian sample smoothing
     /// (`gaussian: true`, sigma/filter_width over the unmodified curve).
@@ -1337,6 +1419,28 @@ fn fn_generator_eval(kind: FnGeneratorKind, arg: f32) -> f32 {
     match kind {
         FnGeneratorKind::Sine => arg.sin(),
         FnGeneratorKind::Cosine => arg.cos(),
+        FnGeneratorKind::Tan => arg.tan().clamp(-1e6, 1e6),
+        FnGeneratorKind::Sqrt => {
+            if arg >= 0.0 {
+                arg.sqrt()
+            } else {
+                0.0
+            }
+        }
+        FnGeneratorKind::Ln => {
+            if arg > 1e-6 {
+                arg.ln()
+            } else {
+                0.0
+            }
+        }
+        FnGeneratorKind::Sinc => {
+            if arg.abs() < 1e-5 {
+                1.0
+            } else {
+                arg.sin() / arg
+            }
+        }
         FnGeneratorKind::Square => {
             if arg.sin() >= 0.0 { 1.0 } else { -1.0 }
         }
@@ -1389,7 +1493,8 @@ fn cycles_time_remap(
     last_v: f32,
     before: i32,
     after: i32,
-    mode: CycleRepeatMode,
+    before_mode: CycleRepeatMode,
+    after_mode: CycleRepeatMode,
 ) -> (f32, f32) {
     let span_v = last_v - first_v;
     let (wrapped, cycles) = wrap_into_span(t, first_t, last_t);
@@ -1398,16 +1503,21 @@ fn cycles_time_remap(
         if before >= 0 && needed > before {
             return (
                 first_t,
-                match mode {
-                    CycleRepeatMode::Absolute => 0.0,
+                match before_mode {
+                    CycleRepeatMode::Absolute | CycleRepeatMode::Mirror => 0.0,
                     CycleRepeatMode::Offset => -before as f32 * span_v,
                 },
             );
         }
+        let wt = if before_mode == CycleRepeatMode::Mirror && (needed & 1) == 1 {
+            first_t + last_t - wrapped
+        } else {
+            wrapped
+        };
         (
-            wrapped,
-            match mode {
-                CycleRepeatMode::Absolute => 0.0,
+            wt,
+            match before_mode {
+                CycleRepeatMode::Absolute | CycleRepeatMode::Mirror => 0.0,
                 CycleRepeatMode::Offset => cycles as f32 * span_v,
             },
         )
@@ -1416,16 +1526,21 @@ fn cycles_time_remap(
         if after >= 0 && needed > after {
             return (
                 last_t,
-                match mode {
-                    CycleRepeatMode::Absolute => 0.0,
+                match after_mode {
+                    CycleRepeatMode::Absolute | CycleRepeatMode::Mirror => 0.0,
                     CycleRepeatMode::Offset => after as f32 * span_v,
                 },
             );
         }
+        let wt = if after_mode == CycleRepeatMode::Mirror && (needed & 1) == 1 {
+            first_t + last_t - wrapped
+        } else {
+            wrapped
+        };
         (
-            wrapped,
-            match mode {
-                CycleRepeatMode::Absolute => 0.0,
+            wt,
+            match after_mode {
+                CycleRepeatMode::Absolute | CycleRepeatMode::Mirror => 0.0,
                 CycleRepeatMode::Offset => cycles as f32 * span_v,
             },
         )
@@ -1550,8 +1665,9 @@ pub fn interpolate_keyframes_scalar_ex(
             continue;
         }
         match &entry.modifier {
-            FcurveModifier::Stepped { step, offset } => {
-                if *step > 1e-6 && step.is_finite() && offset.is_finite() {
+            FcurveModifier::Stepped { step, offset, no_before, no_after } => {
+                let skip = (*no_before && devaltime < first_t) || (*no_after && devaltime > last_t);
+                if !skip && *step > 1e-6 && step.is_finite() && offset.is_finite() {
                     let nval = offset + ((devaltime - offset) / step).floor() * step;
                     devaltime += (nval - devaltime) * fac;
                 }
@@ -1560,9 +1676,20 @@ pub fn interpolate_keyframes_scalar_ex(
                 before,
                 after,
                 mode,
+                before_mode,
+                after_mode,
             } => {
-                let (nt, yofs) =
-                    cycles_time_remap(devaltime, first_t, last_t, first_v, last_v, *before, *after, *mode);
+                let (nt, yofs) = cycles_time_remap(
+                    devaltime,
+                    first_t,
+                    last_t,
+                    first_v,
+                    last_v,
+                    *before,
+                    *after,
+                    before_mode.unwrap_or(*mode),
+                    after_mode.unwrap_or(*mode),
+                );
                 cycles_yofs.insert(idx, yofs);
                 cycles_active = true;
                 devaltime += (nt - devaltime) * fac;
@@ -2199,6 +2326,8 @@ mod tests {
                 before: 0,
                 after: 1,
                 mode: CycleRepeatMode::Absolute,
+                before_mode: None,
+                after_mode: None,
             })],
             ..Default::default()
         };
@@ -2209,6 +2338,8 @@ mod tests {
                 before: -1,
                 after: 1,
                 mode: CycleRepeatMode::Offset,
+                before_mode: None,
+                after_mode: None,
             })],
             ..Default::default()
         };
@@ -2247,7 +2378,12 @@ mod tests {
 
         // Stepped quantizes base evaluation time.
         let stepped = FcurveSpec {
-            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Stepped { step: 0.5, offset: 0.0 })],
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Stepped {
+                step: 0.5,
+                offset: 0.0,
+                no_before: false,
+                no_after: false,
+            })],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.7, 0.0, &stepped) - 5.0).abs() < 1e-4);
@@ -2532,5 +2668,49 @@ mod tests {
         assert!(spec.modifiers[0].enabled);
         assert_eq!(spec.modifiers[0].influence, 1.0);
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &spec) - 2.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mot04_mot05_fmodifiers_and_asymmetric_split_handles() {
+        assert!((fn_generator_eval(FnGeneratorKind::Tan, 0.0) - 0.0).abs() < 1e-5);
+        assert!((fn_generator_eval(FnGeneratorKind::Sqrt, 9.0) - 3.0).abs() < 1e-5);
+        assert!((fn_generator_eval(FnGeneratorKind::Ln, std::f32::consts::E) - 1.0).abs() < 1e-5);
+        assert!((fn_generator_eval(FnGeneratorKind::Sinc, 0.0) - 1.0).abs() < 1e-5);
+
+        let keys = vec![
+            ScalarKeyframe { t: 0.0, value: 0.0, ..Default::default() },
+            ScalarKeyframe { t: 1.0, value: 10.0, ..Default::default() },
+        ];
+        let mirror = FcurveSpec {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Cycles {
+                before: 0,
+                after: -1,
+                mode: CycleRepeatMode::Absolute,
+                before_mode: Some(CycleRepeatMode::Absolute),
+                after_mode: Some(CycleRepeatMode::Mirror),
+            })],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.25, 0.0, &mirror) - 7.5).abs() < 1e-4);
+
+        let asym = vec![
+            ScalarKeyframe {
+                t: 0.0,
+                value: 0.0,
+                handle_left_type: Some(HandleType::Free),
+                handle_right_type: Some(HandleType::Vector),
+                ..Default::default()
+            },
+            ScalarKeyframe {
+                t: 1.0,
+                value: 4.0,
+                handle_left_type: Some(HandleType::AutoClamped),
+                handle_right_type: Some(HandleType::Free),
+                ..Default::default()
+            },
+            ScalarKeyframe { t: 2.0, value: 2.0, ..Default::default() },
+        ];
+        let v = interpolate_keyframes_scalar_ex(&asym, 0.5, 0.0, &FcurveSpec::default());
+        assert!(v.is_finite() && v > 0.0 && v < 4.0);
     }
 }
