@@ -933,4 +933,15 @@ Catatan kejujuran status:
   kelompok besar C12/C23/C24, D4/D5/D7, E8/E9/E15/E16, F20/F21/F40,
   B10/B12 seperti addendum sebelumnya.
 
+### Lanjutan batch 7-8 (HEAD `1bbcb1eb`, lib 610 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 7 | `3cae0ee3` | D24: `SculptParams.crease_pinch_factor` (0 = default Blender 0.5, sentinel ala scrape_angle; NaN/<0/>1 -> Err), dipakai cabang Crease (sebelumnya hardcode 0.40); kwarg lang `pinch=`/`crease_pinch_factor=` + signature. Mode Pinch tidak diubah (sudah strength-scaled) |
+| 8 | `1bbcb1eb` | C26 PARSIAL: `HookFalloff` (Smooth default Blender 3f^2-2f^3, Linear, Constant, Cosine legacy) di `ModifierKind::Hook` (serde default Smooth untuk JSON lama); Sphere/Root/Sharp/Custom + object/bone matrix + vgroup tetap residu C26 |
+
+Urutan lanjut berikutnya: A15 (decimate UV), BD-N6 (setelah probe
+fixture), A10-legs, C12/C23/C24, D4/D5/D7, E8/E9/E15/E16,
+F20/F21/F40, B10/B12.
+
 
