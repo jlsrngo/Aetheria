@@ -813,7 +813,10 @@ fn unwrap_abf_inner(
                 betas.push(tri_3d_angles(verts_3d[t[0]], verts_3d[t[1]], verts_3d[t[2]]));
             }
         }
-        let (hole_tris, hole_pos) = if apply_options && options.fill_holes {
+        // Audit E9 residual: fill holes must not be gated by
+        // apply_options — plain unwrap_abf builds default options
+        // (fill_holes=true) and Blender defaults Fill Holes on.
+        let (hole_tris, hole_pos) = if options.fill_holes {
             collect_inner_hole_fill_tris(verts_3d.len(), &tris, &|v| verts_3d[v])
         } else {
             (Vec::new(), Vec::new())

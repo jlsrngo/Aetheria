@@ -607,4 +607,38 @@ mod tests {
             "center pin held at planar ratio: final {r_final} vs planar {r_planar} (p0={p0:?} pc={pc:?} p1={p1:?})"
         );
     }
+
+    #[test]
+    fn fill_holes_pulls_holed_patch_boundary_inward_at_solver_level() {
+        // Audit E9: temporary hole triangulation during the solve
+        // constrains the hole loop (smaller enclosed UV area) vs
+        // treating the hole as chart boundary. The public-path
+        // defaults (api.rs opts=None, abf.rs plain entry) now select
+        // fill_holes=true like Blender's Fill Holes default.
+        let mesh = asymmetric_sphere_patch();
+        let faces: Vec<usize> = (0..mesh.faces.len())
+            .filter(|&fi| ![5usize, 6, 9, 10].contains(&fi))
+            .collect();
+        let no_pins = BTreeSet::new();
+        let hole_area = |chart: &Chart| -> f64 {
+            let ring = [6usize, 7, 8, 13, 18, 17, 16, 11];
+            let pts: Vec<[f64; 2]> = ring.iter().map(|&g| chart_uv_of(chart, &mesh, g)).collect();
+            let mut a = 0.0;
+            for i in 0..pts.len() {
+                let p = pts[i];
+                let q = pts[(i + 1) % pts.len()];
+                a += p[0] * q[1] - q[0] * p[1];
+            }
+            (a * 0.5).abs()
+        };
+        let filled = solve_chart_lscm_ex(&mesh, &faces, &no_pins, true);
+        let unfilled = solve_chart_lscm_ex(&mesh, &faces, &no_pins, false);
+        assert_eq!(filled.bad_tris, 0);
+        assert_eq!(unfilled.bad_tris, 0);
+        let (fa, ua) = (hole_area(&filled), hole_area(&unfilled));
+        assert!(
+            fa < ua * 0.92,
+            "temporary hole fill must pull the hole loop inward: filled={fa} unfilled={ua}"
+        );
+    }
 }

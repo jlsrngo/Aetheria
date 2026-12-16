@@ -148,7 +148,10 @@ fn unwrap_lscm_inner(
         opts.as_ref().map(|o| &o.seams).unwrap_or(&no_seams);
     let pins_ref: &std::collections::BTreeSet<usize> =
         opts.as_ref().map(|o| &o.pinned_verts).unwrap_or(&no_pins);
-    let fill_holes = opts.as_ref().is_some_and(|o| o.fill_holes);
+    // Audit E9 residual: plain unwrap_lscm (opts None) previously
+    // defaulted fill_holes to false; Blender's Fill Holes defaults
+    // true (node_geo_uv_unwrap), matching UnwrapOptions::default.
+    let fill_holes = opts.as_ref().map_or(true, |o| o.fill_holes);
     let seed_dot_min = if angle_deg >= 179.0 {
         -1.0
     } else {
