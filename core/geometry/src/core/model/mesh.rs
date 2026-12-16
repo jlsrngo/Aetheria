@@ -294,6 +294,11 @@ pub struct PolyMesh {
     /// Per-edge semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, canonical `(min_v, max_v)` key).
     #[serde(default)]
     pub edge_creases: BTreeMap<(usize, usize), f32>,
+    /// Persistent sharp-edge flags (canonical (min_v, max_v) keys;
+    /// audit E16, Blender edge sharp). Corner normals never smooth
+    /// across these edges. Empty = legacy smooth-angle behavior only.
+    #[serde(default)]
+    pub sharp_edges: std::collections::BTreeSet<(usize, usize)>,
     /// Per-vertex skin layer aligned with `verts` when non-empty (GEO-07).
     #[serde(default)]
     pub skin_vertices: Vec<SkinVertex>,
@@ -344,6 +349,7 @@ impl PolyMesh {
             uv_layers: std::collections::BTreeMap::new(),
             active_uv_layer: None,
             edge_creases: std::collections::BTreeMap::new(),
+            sharp_edges: std::collections::BTreeSet::new(),
             skin_vertices: Vec::new(),
             vertex_normals: Vec::new(),
             next_lineage: 1,
@@ -369,6 +375,23 @@ impl PolyMesh {
     #[inline]
     pub fn edge_crease(&self, a: usize, b: usize) -> f32 {
         self.edge_creases.get(&edge_key(a, b)).copied().unwrap_or(0.0)
+    }
+
+    /// Mark edges as sharp (audit E16): corner normals never smooth
+    /// across a sharp edge. Keys are stored canonical (min, max);
+    /// out-of-range or degenerate pairs are skipped.
+    pub fn mark_sharp_edges(&mut self, edges: &[(usize, usize)]) {
+        for &(a, b) in edges {
+            if a != b && a < self.verts.len() && b < self.verts.len() {
+                self.sharp_edges.insert(edge_key(a, b));
+            }
+        }
+    }
+
+    /// Whether edge (a, b) is marked sharp (audit E16).
+    #[inline]
+    pub fn is_sharp_edge(&self, a: usize, b: usize) -> bool {
+        self.sharp_edges.contains(&edge_key(a, b))
     }
 
     /// Append an exact [`AnalyticSurface`] entry to this mesh's surface table and return its ID.
@@ -470,6 +493,18 @@ impl PolyMesh {
                 if let Some(ct) = cos_thresh {
                     if fn0_valid && vi < v_faces.len() {
                         for &(nfi, nci) in &v_faces[vi] {
+                            // Audit E16: never smooth across a sharp edge
+                            // shared with this incident face.
+                            if !self.sharp_edges.is_empty()
+                                && nfi != fi
+                                && self.faces[nfi].verts.iter().any(|&w| {
+                                    w != vi
+                                        && self.faces[fi].verts.contains(&w)
+                                        && self.sharp_edges.contains(&edge_key(vi, w))
+                                })
+                            {
+                                continue;
+                            }
                             let fn1 = face_n[nfi];
                             if fn1.len_sq() > 1e-18 && fn0.dot(fn1) >= ct - 1e-6 {
                                 let mut w = if self.weighted_normals { face_area[nfi] } else { 1.0 };
@@ -1095,6 +1130,7 @@ impl PolyMesh {
         // per-vertex layers clone directly; named layers rebuild per
         // emitted triangle below).
         out.edge_creases = self.edge_creases.clone();
+        out.sharp_edges = self.sharp_edges.clone();
         out.skin_vertices = self.skin_vertices.clone();
         out.vertex_normals = self.vertex_normals.clone();
         out.active_uv_layer = self.active_uv_layer.clone();
@@ -1958,6 +1994,42 @@ mod corner_normal_tests {
                 assert_eq!(n.x, -(i as f64 + 1.0), "flipped island vert {i} must negate");
             }
         }
+    }
+
+    #[test]
+    fn sharp_edges_split_corner_normals() {
+        // Audit E16 residual: no persistent sharp-edge flags existed;
+        // corner normals smoothed across every in-angle edge.
+        let mut m = PolyMesh::new();
+        m.smooth_angle_deg = Some(180.0);
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(2.0, 0.0, 1.0),
+            Vec3::new(2.0, 1.0, 1.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.faces.push(Face::new(smallvec::smallvec![0, 1, 2, 3], 1, 1));
+        m.faces.push(Face::new(smallvec::smallvec![1, 4, 5, 2], 1, 1));
+        let smooth = m.compute_corner_normals();
+        let c_smooth = smooth[0][1];
+        assert!(c_smooth.z < 0.99, "unmarked shared edge smooths: {c_smooth:?}");
+        m.mark_sharp_edges(&[(1, 2)]);
+        let sharp = m.compute_corner_normals();
+        let c0 = sharp[0][1];
+        assert!(
+            (c0 - Vec3::new(0.0, 0.0, 1.0)).len() < 1e-9,
+            "sharp edge keeps face0 normal: {c0:?}"
+        );
+        let c1 = sharp[1][0];
+        let fn1 = m.face_normal(1).normalized();
+        assert!(
+            (c1 - fn1).len() < 1e-9,
+            "sharp edge keeps face1 normal: {c1:?} vs {fn1:?}"
+        );
     }
 
     #[test]
