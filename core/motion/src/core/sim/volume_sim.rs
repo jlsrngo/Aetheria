@@ -63,10 +63,10 @@ pub struct VolumeSimConfig {
 }
 
 fn default_buoyancy_alpha() -> f32 {
-    0.15
+    -3.5
 }
 fn default_buoyancy_beta() -> f32 {
-    16.0
+    13.5
 }
 fn default_vorticity() -> f32 {
     1.2
