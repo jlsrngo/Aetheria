@@ -165,39 +165,23 @@ impl UnifiedScene {
                         .map(|(i, _)| i)
                         .unwrap_or(0)
                 };
-                for (vi, v) in poly.verts.iter().enumerate() {
-                    let dist = (*v - center_zup).len();
-                    if dist >= rad || vi >= binding.vertex_weights.len() {
-                        continue;
-                    }
-                    let u = dist / rad;
-                    let falloff = ((1.0 - u).powi(2) * (1.0 + 2.0 * u) * strn * 0.5) as f32;
-                    let vw = &mut binding.vertex_weights[vi];
-                    let mut existing_slot = None;
-                    for slot in 0..4 {
-                        if vw.bones[slot] == target_bone_idx && vw.weights[slot] > 0.0 {
-                            existing_slot = Some(slot);
-                            break;
-                        }
-                    }
-                    let slot = existing_slot.unwrap_or_else(|| {
-                        let mut min_i = 0usize;
-                        for s in 1..4 {
-                            if vw.weights[s] < vw.weights[min_i] {
-                                min_i = s;
-                            }
-                        }
-                        vw.bones[min_i] = target_bone_idx;
-                        min_i
-                    });
-                    vw.weights[slot] = (vw.weights[slot] + falloff).clamp(0.0, 1.0);
-                    let sum: f32 = vw.weights.iter().sum();
-                    if sum > 1e-6 {
-                        for w in &mut vw.weights {
-                            *w /= sum;
-                        }
-                    }
-                }
+                let center_f32 = glam::Vec3::new(
+                    center_zup.x as f32,
+                    center_zup.y as f32,
+                    center_zup.z as f32,
+                );
+                rigging::weight_paint_stroke(
+                    binding,
+                    &poly,
+                    &[center_f32],
+                    rad as f32,
+                    rigging::WeightFalloff::Smooth,
+                    rigging::WeightBrushMode::Add,
+                    target_bone_idx,
+                    (strn * 0.5).clamp(0.0, 1.0) as f32,
+                    None,
+                    None,
+                )?;
                 self.depsgraph.mark_rig_dirty();
                 self.depsgraph.mark_part_rig_clean(entity_id);
                 self.datablocks.invalidate_frames();
