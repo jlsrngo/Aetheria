@@ -2256,8 +2256,13 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Mask => {
-            // Paints a grayscale mask into face-corner color alpha by brush falloff.
-            let amount = strength.clamp(0.0, 1.0);
+            // Paints a grayscale mask into face-corner color alpha by
+            // brush falloff. Audit D4 residual: accumulation is now
+            // additive (Blender mask brushes add/remove paint
+            // gradually, clamped 0..1) instead of absolute overwrite;
+            // negative strength erases gradually instead of resetting.
+            // (Per-face centroid gating and alpha storage stay as-is.)
+            let amount = strength.clamp(-1.0, 1.0);
             for face in &mut out.faces {
                 let centroid = face
                     .verts
@@ -2273,7 +2278,7 @@ fn deform_sculpt_inner(
                     face.colors = vec![[1.0, 1.0, 1.0, 0.0]; face.verts.len()];
                 }
                 for c in &mut face.colors {
-                    c[3] = w;
+                    c[3] = (c[3] + w).clamp(0.0, 1.0);
                 }
             }
         }
@@ -3470,6 +3475,56 @@ mod tests {
         )
         .expect("Trim with mask must not panic or error");
         assert!(!out.faces.is_empty(), "trim result must keep geometry");
+    }
+
+    #[test]
+    fn mask_brush_accumulates_additively_and_negative_erases_gradually() {
+        // Audit D4 residual: Mask overwrote corner alpha absolutely
+        // and negative strength hard-reset it to 0 via clamp. Blender
+        // mask painting accumulates additively (clamped 0..1);
+        // negative strength erases gradually.
+        let base = crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let center = Vec3::new(0.0, 0.0, 1.0);
+        let dab = |mesh: &PolyMesh, strength: f64| {
+            deform_sculpt_ex(
+                mesh,
+                SculptMode::Mask,
+                center,
+                10.0,
+                strength,
+                Vec3::Z,
+                0,
+                SculptParams {
+                    falloff: SculptFalloff::Constant,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap()
+        };
+        let top_alpha = |mesh: &PolyMesh| -> f32 {
+            let f = mesh
+                .faces
+                .iter()
+                .find(|f| f.verts.iter().all(|&vi| mesh.verts[vi].z == 1.0))
+                .expect("top face");
+            assert_eq!(f.colors.len(), f.verts.len());
+            f.colors[0][3]
+        };
+        let once = dab(&base, 0.5);
+        assert!((top_alpha(&once) - 0.5).abs() < 1e-6, "first dab: {}", top_alpha(&once));
+        let twice = dab(&once, 0.5);
+        assert!(
+            (top_alpha(&twice) - 1.0).abs() < 1e-6,
+            "second dab accumulates to 1 (was overwrite 0.5): {}",
+            top_alpha(&twice)
+        );
+        let erased = dab(&twice, -0.3);
+        assert!(
+            (top_alpha(&erased) - 0.7).abs() < 1e-6,
+            "negative erases gradually (was hard reset 0): {}",
+            top_alpha(&erased)
+        );
     }
 
     #[test]
