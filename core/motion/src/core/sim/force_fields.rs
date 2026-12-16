@@ -396,7 +396,7 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
                 let f = g.nor.cross(vec_to_point).normalize_or_zero();
                 f * (strength * g.distance * falloff)
             } else {
-                let temp = g.nor2.cross(g.vec_to_point2) * (strength * falloff);
+                let temp = g.nor2.cross(g.vec_to_point2);
                 let mut f = g.nor2.cross(temp) * (strength * falloff);
                 f += -point.velocity * dt;
                 f
