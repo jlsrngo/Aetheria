@@ -122,7 +122,7 @@ pub enum DriverTarget {
     CustomProp { bone: String, prop: String },
 }
 
-/// One driver: combine variables, scale + offset, write to target.
+/// One driver: combine variables (or evaluate optional `expression`), scale + offset, write to target.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriverInstance {
@@ -134,6 +134,8 @@ pub struct DriverInstance {
     pub scale: f32,
     #[serde(default)]
     pub offset: f32,
+    #[serde(default)]
+    pub expression: Option<String>,
     pub target: DriverTarget,
 }
 
@@ -243,10 +245,216 @@ fn variable_value(
     }
 }
 
-/// Evaluates all drivers against a pose snapshot: variable values are read
-/// from one `evaluate_world_poses` snapshot (plus live custom props), then
-/// each driver's combined `value * scale + offset` is written to its
-/// target. Returns the number of applied (non-skipped) drivers.
+/// Evaluates a Blender-style scripted driver expression (`+ - * / ^ ** %`,
+/// parentheses, `var` / `x` / `var_0..var_N`, `pi` / `tau`, and standard
+/// trig/math helpers) over the driver's evaluated variables and controls.
+pub fn eval_driver_expression(
+    expr: &str,
+    values: &[f32],
+    controls: &BTreeMap<String, f32>,
+) -> Result<f32, String> {
+    struct Parser<'a> {
+        src: &'a [u8],
+        pos: usize,
+        values: &'a [f32],
+        controls: &'a BTreeMap<String, f32>,
+    }
+    impl<'a> Parser<'a> {
+        fn skip_ws(&mut self) {
+            while self.pos < self.src.len() && self.src[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+        }
+        fn peek(&mut self) -> Option<u8> {
+            self.skip_ws();
+            self.src.get(self.pos).copied()
+        }
+        fn parse_expr(&mut self) -> Result<f32, String> {
+            let mut v = self.parse_term()?;
+            while let Some(op) = self.peek() {
+                if op == b'+' || op == b'-' {
+                    self.pos += 1;
+                    let r = self.parse_term()?;
+                    v = if op == b'+' { v + r } else { v - r };
+                } else {
+                    break;
+                }
+            }
+            Ok(v)
+        }
+        fn parse_term(&mut self) -> Result<f32, String> {
+            let mut v = self.parse_power()?;
+            while let Some(op) = self.peek() {
+                if op == b'*' {
+                    if self.src.get(self.pos + 1) == Some(&b'*') {
+                        break;
+                    }
+                    self.pos += 1;
+                    v *= self.parse_power()?;
+                } else if op == b'/' || op == b'%' {
+                    self.pos += 1;
+                    let r = self.parse_power()?;
+                    if op == b'/' {
+                        v = if r.abs() > 1e-12 { v / r } else { 0.0 };
+                    } else {
+                        v = if r.abs() > 1e-12 { v % r } else { 0.0 };
+                    }
+                } else {
+                    break;
+                }
+            }
+            Ok(v)
+        }
+        fn parse_power(&mut self) -> Result<f32, String> {
+            let base = self.parse_unary()?;
+            self.skip_ws();
+            if self.src.get(self.pos) == Some(&b'^') {
+                self.pos += 1;
+                return Ok(base.powf(self.parse_power()?));
+            }
+            if self.src.get(self.pos..self.pos + 2) == Some(b"**") {
+                self.pos += 2;
+                return Ok(base.powf(self.parse_power()?));
+            }
+            Ok(base)
+        }
+        fn parse_unary(&mut self) -> Result<f32, String> {
+            match self.peek() {
+                Some(b'-') => {
+                    self.pos += 1;
+                    Ok(-self.parse_unary()?)
+                }
+                Some(b'+') => {
+                    self.pos += 1;
+                    self.parse_unary()
+                }
+                _ => self.parse_primary(),
+            }
+        }
+        fn parse_primary(&mut self) -> Result<f32, String> {
+            match self.peek() {
+                Some(b'(') => {
+                    self.pos += 1;
+                    let v = self.parse_expr()?;
+                    if self.peek() != Some(b')') {
+                        return Err("[CHECK] driver expression: missing ')'".into());
+                    }
+                    self.pos += 1;
+                    Ok(v)
+                }
+                Some(c) if c.is_ascii_digit() || c == b'.' => {
+                    let start = self.pos;
+                    while self.pos < self.src.len()
+                        && (self.src[self.pos].is_ascii_digit()
+                            || self.src[self.pos] == b'.'
+                            || self.src[self.pos] == b'e'
+                            || self.src[self.pos] == b'E')
+                    {
+                        self.pos += 1;
+                    }
+                    let s = std::str::from_utf8(&self.src[start..self.pos])
+                        .map_err(|_| "[CHECK] driver expression: invalid utf8".to_string())?;
+                    s.parse::<f32>()
+                        .map_err(|_| format!("[CHECK] driver expression: bad number '{s}'"))
+                }
+                Some(c) if c.is_ascii_alphabetic() || c == b'_' => {
+                    let start = self.pos;
+                    while self.pos < self.src.len()
+                        && (self.src[self.pos].is_ascii_alphanumeric() || self.src[self.pos] == b'_')
+                    {
+                        self.pos += 1;
+                    }
+                    let ident = std::str::from_utf8(&self.src[start..self.pos])
+                        .map_err(|_| "[CHECK] driver expression: invalid utf8".to_string())?;
+                    if self.peek() == Some(b'(') {
+                        self.pos += 1;
+                        let mut args = Vec::new();
+                        if self.peek() != Some(b')') {
+                            loop {
+                                args.push(self.parse_expr()?);
+                                if self.peek() == Some(b',') {
+                                    self.pos += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        if self.peek() != Some(b')') {
+                            return Err(format!("[CHECK] driver expression: missing ')' in {ident}()"));
+                        }
+                        self.pos += 1;
+                        let a0 = args.first().copied().unwrap_or(0.0);
+                        let a1 = args.get(1).copied().unwrap_or(0.0);
+                        let a2 = args.get(2).copied().unwrap_or(0.0);
+                        return Ok(match ident {
+                            "sin" => a0.sin(),
+                            "cos" => a0.cos(),
+                            "tan" => a0.tan(),
+                            "asin" => a0.clamp(-1.0, 1.0).asin(),
+                            "acos" => a0.clamp(-1.0, 1.0).acos(),
+                            "atan" => a0.atan(),
+                            "atan2" => a0.atan2(a1),
+                            "sqrt" => a0.max(0.0).sqrt(),
+                            "abs" => a0.abs(),
+                            "floor" => a0.floor(),
+                            "ceil" => a0.ceil(),
+                            "round" => a0.round(),
+                            "exp" => a0.exp(),
+                            "log" | "ln" => a0.max(1e-12).ln(),
+                            "pow" => a0.powf(a1),
+                            "min" => a0.min(a1),
+                            "max" => a0.max(a1),
+                            "clamp" => a0.clamp(a1.min(a2), a1.max(a2)),
+                            "lerp" => a0 + (a1 - a0) * a2,
+                            "smoothstep" => {
+                                let t = if (a1 - a0).abs() > 1e-12 {
+                                    ((a2 - a0) / (a1 - a0)).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                t * t * (3.0 - 2.0 * t)
+                            }
+                            _ => return Err(format!("[CHECK] driver expression: unknown fn '{ident}'")),
+                        });
+                    }
+                    if ident == "pi" || ident == "PI" {
+                        Ok(std::f32::consts::PI)
+                    } else if ident == "tau" || ident == "TAU" {
+                        Ok(std::f32::consts::TAU)
+                    } else if ident == "var" || ident == "x" {
+                        Ok(self.values.first().copied().unwrap_or(0.0))
+                    } else if let Some(idx_s) = ident.strip_prefix("var_") {
+                        let idx: usize = idx_s
+                            .parse()
+                            .map_err(|_| format!("[CHECK] driver expression: bad var '{ident}'"))?;
+                        Ok(self.values.get(idx).copied().unwrap_or(0.0))
+                    } else if let Some(&cv) = self.controls.get(ident) {
+                        Ok(cv)
+                    } else {
+                        Ok(0.0)
+                    }
+                }
+                _ => Err("[CHECK] driver expression: unexpected token".into()),
+            }
+        }
+    }
+    let mut p = Parser {
+        src: expr.as_bytes(),
+        pos: 0,
+        values,
+        controls,
+    };
+    let v = p.parse_expr()?;
+    p.skip_ws();
+    if p.pos != p.src.len() {
+        return Err(format!("[CHECK] driver expression: trailing input '{}'", &expr[p.pos..]));
+    }
+    Ok(v)
+}
+
+/// Evaluates all drivers with multi-pass convergence (up to 3 passes when
+/// bone channels or custom props are mutated so chained drivers read live
+/// updated poses, RIG-04). Returns the number of applied drivers on the final pass.
 pub fn evaluate_driver_system(
     skel: &mut RigSkeleton,
     controls: &BTreeMap<String, f32>,
@@ -256,30 +464,44 @@ pub fn evaluate_driver_system(
     if drivers.is_empty() {
         return Ok(0);
     }
-    let poses = skel.evaluate_world_poses()?;
+    let has_chained_writes = drivers.len() > 1
+        && drivers.iter().any(|d| {
+            matches!(
+                d.target,
+                DriverTarget::BoneChannel { .. } | DriverTarget::CustomProp { .. }
+            )
+        });
+    let passes = if has_chained_writes { 3 } else { 1 };
     let mut applied = 0usize;
-    for drv in drivers {
-        if drv.variables.is_empty() {
-            return Err(format!(
-                "[CHECK] driver '{}': no variables",
-                drv.name
-            ));
-        }
-        let values: Vec<f32> = drv
-            .variables
-            .iter()
-            .map(|v| variable_value(skel, &poses, controls, v))
-            .collect();
-        let combined = match drv.combination {
-            DriverCombination::Single => values[0],
-            DriverCombination::Sum => values.iter().sum(),
-            DriverCombination::Average => {
-                values.iter().sum::<f32>() / values.len() as f32
+    for _pass in 0..passes {
+        let poses = skel.evaluate_world_poses()?;
+        applied = 0;
+        for drv in drivers {
+            if drv.variables.is_empty() {
+                return Err(format!(
+                    "[CHECK] driver '{}': no variables",
+                    drv.name
+                ));
             }
-            DriverCombination::Min => values.iter().copied().fold(f32::INFINITY, f32::min),
-            DriverCombination::Max => values.iter().copied().fold(f32::NEG_INFINITY, f32::max),
-        };
-        let out = combined * drv.scale + drv.offset;
+            let values: Vec<f32> = drv
+                .variables
+                .iter()
+                .map(|v| variable_value(skel, &poses, controls, v))
+                .collect();
+            let combined = if let Some(expr) = &drv.expression {
+                eval_driver_expression(expr, &values, controls)?
+            } else {
+                match drv.combination {
+                    DriverCombination::Single => values[0],
+                    DriverCombination::Sum => values.iter().sum(),
+                    DriverCombination::Average => {
+                        values.iter().sum::<f32>() / values.len() as f32
+                    }
+                    DriverCombination::Min => values.iter().copied().fold(f32::INFINITY, f32::min),
+                    DriverCombination::Max => values.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+                }
+            };
+            let out = combined * drv.scale + drv.offset;
         if !out.is_finite() {
             continue;
         }
@@ -349,6 +571,7 @@ pub fn evaluate_driver_system(
                     applied += 1;
                 }
             }
+        }
         }
     }
     Ok(applied)
@@ -540,6 +763,7 @@ mod tests {
                 combination: DriverCombination::Single,
                 scale: 0.01,
                 offset: 0.0,
+                expression: None,
                 target: DriverTarget::ShapeKey {
                     part: "face".into(),
                     key: "k".into(),
@@ -561,6 +785,7 @@ mod tests {
                 combination: DriverCombination::Sum,
                 scale: 1.0,
                 offset: 0.0,
+                expression: None,
                 target: DriverTarget::ShapeKey {
                     part: "face".into(),
                     key: "k".into(),
@@ -581,6 +806,7 @@ mod tests {
                 combination: DriverCombination::Max,
                 scale: 0.01,
                 offset: 0.0,
+                expression: None,
                 target: DriverTarget::ShapeKey {
                     part: "face".into(),
                     key: "k".into(),
@@ -605,6 +831,7 @@ mod tests {
             combination: DriverCombination::Single,
             scale: 1.0,
             offset: 0.0,
+            expression: None,
             target: DriverTarget::ShapeKey {
                 part: "face".into(),
                 key: "k".into(),
@@ -627,6 +854,7 @@ mod tests {
                 combination: DriverCombination::Single,
                 scale: 1.0,
                 offset: 0.0,
+                expression: None,
                 target: DriverTarget::BoneChannel {
                     bone: "b".into(),
                     channel: DrvChannel::RotZ,
@@ -640,6 +868,7 @@ mod tests {
                 combination: DriverCombination::Single,
                 scale: 0.01,
                 offset: 0.0,
+                expression: None,
                 target: DriverTarget::CustomProp {
                     bone: "a".into(),
                     prop: "driven".into(),
@@ -700,5 +929,47 @@ mod tests {
         let desc = pose_descriptor(&skel, &["a".to_string(), "b".to_string()]).unwrap();
         assert_eq!(desc.len(), 6);
         assert!((desc[5] - 30.0).abs() < 1e-3, "b euler z in descriptor: {}", desc[5]);
+    }
+
+    #[test]
+    fn rig04_expression_and_chained_convergence() {
+        let mut skel = two_bone();
+        let mut banks = bank_with("k");
+        let controls: BTreeMap<String, f32> = [("c".to_string(), 0.5)].into_iter().collect();
+        // Driver 1 sets bone "a" PosX = smoothstep(0, 1, var) * 2.0 -> 1.0
+        // Driver 2 (chained!) reads "a" World PosX and writes ShapeKey "k" = var_0 * 0.5 -> 0.5
+        let drivers = vec![
+            DriverInstance {
+                name: "d1".into(),
+                variables: vec![DriverVariable::SingleProp { control: "c".into() }],
+                combination: DriverCombination::Single,
+                scale: 1.0,
+                offset: 0.0,
+                expression: Some("smoothstep(0, 1, var) * 2.0".into()),
+                target: DriverTarget::BoneChannel {
+                    bone: "a".into(),
+                    channel: DrvChannel::PosX,
+                },
+            },
+            DriverInstance {
+                name: "d2".into(),
+                variables: vec![DriverVariable::TransformChannel {
+                    bone: "a".into(),
+                    channel: DrvChannel::PosX,
+                    space: DriverSpace::World,
+                }],
+                combination: DriverCombination::Single,
+                scale: 1.0,
+                offset: 0.0,
+                expression: Some("clamp(var_0 * 0.5, 0, 1)".into()),
+                target: DriverTarget::ShapeKey {
+                    part: "face".into(),
+                    key: "k".into(),
+                },
+            },
+        ];
+        evaluate_driver_system(&mut skel, &controls, &drivers, &mut banks).unwrap();
+        let w = banks["face"].targets["k"].weight;
+        assert!((w - 0.5).abs() < 1e-4, "chained expression driver must converge to 0.5: got {w}");
     }
 }

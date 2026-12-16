@@ -990,6 +990,7 @@ mod tests {
             combination: DriverCombination::Single,
             scale: 1.0,
             offset: 0.0,
+            expression: None,
             target: DriverTarget::ShapeKey {
                 part: "head".into(),
                 key: "smile".into(),
