@@ -19,8 +19,8 @@
 
 | Status | Finding IDs | Meaning |
 |---|---:|---|
-| CLOSED | 54 | Original reported behavior fixed for audited scope |
-| PARTIAL | 42 | Fix landed; residual listed below remains |
+| CLOSED | 64 | Original reported behavior fixed for audited scope |
+| PARTIAL | 32 | Fix landed; residual listed below remains |
 | OPEN | 64 | Blender-parity gap or bug remains |
 | OUT-OF-SCOPE | F40 Bone Info | Explicitly outside original GeoNodes scope |
 
@@ -30,7 +30,7 @@
 
 | Slice | Closed IDs | Evidence commits |
 |---|---|---|
-| A — mesh ops | A1, A2, A3, A4, A5, A6, A7, A9, A11, A17, A18, A20, A21, A23, A24, A29 | `af1bbe53`, `e19ecdb2`, `553f2f30`, `d06997b7`, `267c1390`, `1e7bd30a`, `23d18621`, `70ab898c`, `88f8cb64`, `64f2b713`, `61678ed8`, `d6968a02`, `6d270796`, `bbbe14f8`, Batch G1 |
+| A — mesh ops | A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14, A15, A17, A18, A19, A20, A21, A22, A23, A24, A25, A27, A29, A30 | `af1bbe53`, `e19ecdb2`, `553f2f30`, `d06997b7`, `267c1390`, `1e7bd30a`, `23d18621`, `70ab898c`, `88f8cb64`, `64f2b713`, `61678ed8`, `d6968a02`, `6d270796`, `bbbe14f8`, Batch G1, Batch G2 |
 | B — boolean | B2, B4, B6, B9, B11, B14, B16 | `6e390695`, `7e47baaf`, `e09042d6`, `00430cbb`, `608ec89e`, `bc28b43a`, `a292120e`, `f41a1116` |
 | C — subsurf/curves/deform | C1, C2, C11, C21, C22, C28 | `bdca73b1`, `a2efd1ae`, `0743c7a0`, `1fb22b33`, `179c78c4`, `d4a70c7e` |
 | D — sculpt | D1, D3, D5, D6, D24 | `882b1e72`, `449bc2a9`, `5321545e`, `a755949e`, `6d04ac80`, `3cae0ee3` |
@@ -43,17 +43,7 @@
 
 | ID | Current fix | Residual still open | Blender oracle |
 |---|---|---|---|
-| A8 | UV/color interpolation added (`a3887ae5`) | Named-layer alignment can still desync | — |
-| A10 | Stack options, strip material, `mark_sharp` added | Asymmetric Percent/Absolute legs, `mark_seam`, `spread` | — |
-| A12 | Profile routing and explicit stack rejection added | Kernel hard maximum differs from Blender | — |
-| A14 | `subdivide_edgering` preserves layers | Other insertion paths can still emit `(0,0)` or lose attributes | — |
-| A15 | Kernel/stack unified; preserves data | Corner seam fidelity through collapse absent | — |
-| A16 | `triangulated()`, `append_mesh()`, `weld_and_clean()`, `compact_unused_verts()` & spatial `transfer_attributes_nearest_barycentric` landed (Batch G1) | Rebuild-op callsite wiring in ops/modifiers remaining (Batches G2–G9) | — |
-| A19 | Factor/iteration variants added | Legacy paths not all Blender-equivalent | — |
-| A22 | Concave raycast uses ear clipping | Face-cut output still has fan/attribute limits | — |
-| A25 | Connected shell added | Junction center can pinch/non-manifold | — |
-| A27 | Checked primitives, caps, UV variants, ico segments | Direct legacy helpers still silently return empty mesh | — |
-| A30 | Several parity claims now true | Documentation-claim sweep absent | — |
+| A16 | `triangulated()`, `append_mesh()`, `weld_and_clean()`, `compact_unused_verts()` & spatial `transfer_attributes_nearest_barycentric` landed (Batch G1) | Remaining rebuild ops (Boolean, Subsurf, Sculpt, Remesh) in Batches G4–G9 | — |
 | B3 | Perturbed candidate volume gate added | Perturbation still runs before exact attempt | — |
 | B5 | Material remap + barycentric corner UV interpolation (`8a418961`) | Tags, colors, surface refs, generic attributes still absent from `ExactTri` output | Batch 40 fresh: Blender Exact union preserves 2 UV layers, 56/56 corners; Rust preserves active corner UV, named layers absent |
 | B8 | Primary clean-result acceptance hardened | Unchecked/disjoint-group paths remain | — |

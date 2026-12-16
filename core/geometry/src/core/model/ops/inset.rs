@@ -308,14 +308,27 @@ fn inset_individual(
         .collect();
     out.active_uv_layer = mesh.active_uv_layer.clone();
     out.pivot = mesh.pivot;
+    out.name = mesh.name.clone();
+    out.uv_seams = mesh.uv_seams.clone();
+    out.edge_creases = mesh.edge_creases.clone();
+    out.sharp_edges = mesh.sharp_edges.clone();
+    let layer_names: Vec<String> = out.uv_layers.keys().cloned().collect();
 
     for (fi, f) in mesh.faces.iter().enumerate() {
         if !sel_set.contains(&fi) {
+            let nf_idx = out.faces.len();
             out.faces.push(f.clone());
-            for (name, layer) in &mesh.uv_layers {
-                if let Some(out_layer) = out.uv_layers.get_mut(name) {
-                    out_layer.push(layer[fi].clone());
-                }
+            if mesh.sharp_faces.contains(&fi) {
+                out.sharp_faces.insert(nf_idx);
+            }
+            for name in &layer_names {
+                let row = mesh
+                    .uv_layers
+                    .get(name)
+                    .and_then(|l| l.get(fi))
+                    .cloned()
+                    .unwrap_or_default();
+                out.uv_layers.get_mut(name).expect("seeded").push(row);
             }
             continue;
         }
@@ -402,9 +415,10 @@ fn inset_individual(
         let interp_with = |src: &[[f32; 2]]| -> Vec<[f32; 2]> {
             inner_weights
                 .iter()
-                .map(|w| match w {
+                .enumerate()
+                .map(|(i, w)| match w {
                     Some((ci, ws)) => interp_uv2(src, *ci, *ws),
-                    None => [0.0, 0.0],
+                    None => src[i],
                 })
                 .collect()
         };
@@ -419,32 +433,32 @@ fn inset_individual(
             if opts.interpolate {
                 inner_weights
                     .iter()
-                    .map(|w| match w {
+                    .enumerate()
+                    .map(|(i, w)| match w {
                         Some((ci, ws)) => interp_color4(&f.colors, *ci, *ws),
-                        None => [0.0, 0.0, 0.0, 0.0],
+                        None => f.colors[i],
                     })
                     .collect()
             } else {
                 f.colors.clone()
             }
         });
-        // (layer name, source corner values, interpolated inner values)
-        let inner_layer_data: Vec<(String, Vec<[f32; 2]>, Vec<[f32; 2]>)> = mesh
-            .uv_layers
+        let f_sharp = mesh.sharp_faces.contains(&fi);
+        // (layer name, Option<(source corner values, interpolated inner values)>)
+        let inner_layer_data: Vec<(&String, Option<(Vec<[f32; 2]>, Vec<[f32; 2]>)>)> = layer_names
             .iter()
-            .filter(|(name, layer)| {
-                out.uv_layers.contains_key(name.as_str()) && layer.len() == mesh.faces.len() && layer[fi].len() == n
-            })
-            .map(|(name, layer)| {
-                (
-                    name.clone(),
-                    layer[fi].clone(),
-                    if opts.interpolate {
-                        interp_with(&layer[fi])
-                    } else {
-                        layer[fi].clone()
-                    },
-                )
+            .map(|name| {
+                let entry = mesh.uv_layers.get(name).and_then(|layer| {
+                    (layer.len() == mesh.faces.len() && layer[fi].len() == n).then(|| {
+                        let inner = if opts.interpolate {
+                            interp_with(&layer[fi])
+                        } else {
+                            layer[fi].clone()
+                        };
+                        (layer[fi].clone(), inner)
+                    })
+                });
+                (name, entry)
             })
             .collect();
 
@@ -457,6 +471,10 @@ fn inset_individual(
                 Some("rim"),
             );
             out.faces[rim_fi].mat_id = f.mat_id;
+            out.faces[rim_fi].face_set = f.face_set;
+            if f_sharp {
+                out.sharp_faces.insert(rim_fi);
+            }
             if let Some(inner_uvs) = &inner_uvs {
                 out.faces[rim_fi].uvs = vec![f.uvs[i], f.uvs[j], inner_uvs[j], inner_uvs[i]];
             }
@@ -464,9 +482,15 @@ fn inset_individual(
                 out.faces[rim_fi].colors =
                     vec![f.colors[i], f.colors[j], inner_colors[j], inner_colors[i]];
             }
-            for (name, src_vals, inner_vals) in &inner_layer_data {
-                if let Some(out_layer) = out.uv_layers.get_mut(name) {
-                    out_layer.push(vec![src_vals[i], src_vals[j], inner_vals[j], inner_vals[i]]);
+            for (name, data) in &inner_layer_data {
+                if let Some(out_layer) = out.uv_layers.get_mut(*name) {
+                    let row = match data {
+                        Some((src_vals, inner_vals)) => {
+                            vec![src_vals[i], src_vals[j], inner_vals[j], inner_vals[i]]
+                        }
+                        None => Vec::new(),
+                    };
+                    out_layer.push(row);
                 }
             }
         }
@@ -477,15 +501,23 @@ fn inset_individual(
         }
         let inner_fi = out.add_face_with_tags(inner_verts, op_id, Some(f.lineage), &inner_tags);
         out.faces[inner_fi].mat_id = f.mat_id;
+        out.faces[inner_fi].face_set = f.face_set;
+        if f_sharp {
+            out.sharp_faces.insert(inner_fi);
+        }
         if let Some(inner_uvs) = &inner_uvs {
             out.faces[inner_fi].uvs = inner_uvs.clone();
         }
         if let Some(inner_colors) = &inner_colors {
             out.faces[inner_fi].colors = inner_colors.clone();
         }
-        for (name, _src_vals, inner_vals) in &inner_layer_data {
-            if let Some(out_layer) = out.uv_layers.get_mut(name) {
-                out_layer.push(inner_vals.clone());
+        for (name, data) in &inner_layer_data {
+            if let Some(out_layer) = out.uv_layers.get_mut(*name) {
+                let row = match data {
+                    Some((_src_vals, inner_vals)) => inner_vals.clone(),
+                    None => Vec::new(),
+                };
+                out_layer.push(row);
             }
         }
     }
@@ -753,17 +785,18 @@ fn inset_region(
             Some("rim"),
         );
         out.faces[rim_fi].mat_id = mesh.faces[fi].mat_id;
+        out.faces[rim_fi].face_set = mesh.faces[fi].face_set;
+        if mesh.sharp_faces.contains(&fi) {
+            out.sharp_faces.insert(rim_fi);
+        }
         let src_face = &mesh.faces[fi];
         let ci_u = src_face.verts.iter().position(|&x| x == u);
         let ci_v = src_face.verts.iter().position(|&x| x == v);
+        let expected_len = out.faces.len() - 1;
         if let (Some(ci_u), Some(ci_v)) = (ci_u, ci_v) {
             let pu = out.verts[dup[&u]];
             let pv = out.verts[dup[&v]];
             if src_face.uvs.len() == src_face.verts.len() {
-                // Audit REG-N12: always emit a quad (fallback to endpoint
-                // UVs) so uv_layers never fall out of face alignment.
-                // Audit A9: without interpolation, rim corners copy the
-                // endpoint attributes directly.
                 out.faces[rim_fi].uvs = if opts.interpolate {
                     rim_quad_uvs(mesh, fi, &src_face.uvs, ci_u, ci_v, pu, pv)
                         .unwrap_or_else(|| vec![
@@ -799,30 +832,32 @@ fn inset_region(
                     ]
                 };
             }
-            let expected_len = out.faces.len() - 1;
-            for (name, layer) in &mesh.uv_layers {
-                if layer.len() == mesh.faces.len() && layer[fi].len() == src_face.verts.len() {
-                    let uvs = if opts.interpolate {
-                        rim_quad_uvs(mesh, fi, &layer[fi], ci_u, ci_v, pu, pv)
-                            .unwrap_or_else(|| vec![
-                                layer[fi][ci_u],
-                                layer[fi][ci_v],
-                                layer[fi][ci_v],
-                                layer[fi][ci_u],
-                            ])
-                    } else {
-                        vec![
-                            layer[fi][ci_u],
-                            layer[fi][ci_v],
-                            layer[fi][ci_v],
-                            layer[fi][ci_u],
-                        ]
-                    };
-                    if let Some(out_layer) = out.uv_layers.get_mut(name) {
-                        if out_layer.len() == expected_len {
-                            out_layer.push(uvs);
+            let layer_names: Vec<String> = out.uv_layers.keys().cloned().collect();
+            for name in &layer_names {
+                let uvs = mesh
+                    .uv_layers
+                    .get(name)
+                    .filter(|l| l.len() == mesh.faces.len() && l[fi].len() == src_face.verts.len())
+                    .map(|l| {
+                        if opts.interpolate {
+                            rim_quad_uvs(mesh, fi, &l[fi], ci_u, ci_v, pu, pv).unwrap_or_else(|| {
+                                vec![l[fi][ci_u], l[fi][ci_v], l[fi][ci_v], l[fi][ci_u]]
+                            })
+                        } else {
+                            vec![l[fi][ci_u], l[fi][ci_v], l[fi][ci_v], l[fi][ci_u]]
                         }
+                    })
+                    .unwrap_or_default();
+                if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                    if out_layer.len() == expected_len {
+                        out_layer.push(uvs);
                     }
+                }
+            }
+        } else {
+            for out_layer in out.uv_layers.values_mut() {
+                if out_layer.len() == expected_len {
+                    out_layer.push(Vec::new());
                 }
             }
         }
@@ -902,6 +937,8 @@ pub fn inset_edges(
             loop_slide: false,
             material: -1,
             mark_sharp: false,
+            mark_seam: false,
+            spread: 0.0,
         },
         op_id,
     )?;
@@ -1169,5 +1206,29 @@ mod tests {
         assert_eq!(rims.len(), 8);
         assert!(rims.iter().all(|f| f.uvs.len() == 4), "region rim faces must carry UVs");
         assert!(out.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "all faces keep UVs");
+    }
+
+    #[test]
+    fn inset_keeps_partial_named_uv_layers_aligned() {
+        // Audit A8: when a named UV layer has UVs on some faces and empty rows
+        // on others, both individual and region inset must stay face-aligned.
+        let mut mesh = grid_3x3();
+        let mut partial_rows = vec![Vec::new(); mesh.faces.len()];
+        partial_rows[0] = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        mesh.uv_layers.insert("PartialUV".to_string(), partial_rows);
+        let indiv = inset_faces(&mesh, &FaceSelector::All, 0.15, 0.0, 1).unwrap();
+        assert_eq!(indiv.uv_layers["PartialUV"].len(), indiv.faces.len());
+        let region = inset_faces_with_options(
+            &mesh,
+            &FaceSelector::All,
+            InsetOptions {
+                amount: 0.15,
+                individual: false,
+                ..InsetOptions::default()
+            },
+            2,
+        )
+        .unwrap();
+        assert_eq!(region.uv_layers["PartialUV"].len(), region.faces.len());
     }
 }

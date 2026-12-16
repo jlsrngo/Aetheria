@@ -319,9 +319,9 @@ impl ModifierStack {
                     if *segments == 0 {
                         return Err("[CHECK] bevel modifier: segments must be at least 1".into());
                     }
-                    if *segments > 8 {
+                    if *segments > 128 {
                         return Err(format!(
-                            "[CHECK] bevel modifier: segments {} exceeds kernel maximum 8 (supported range 1..=8)",
+                            "[CHECK] bevel modifier: segments {} exceeds kernel maximum 128 (supported range 1..=128)",
                             *segments
                         ));
                     }
@@ -357,6 +357,8 @@ impl ModifierStack {
                                 loop_slide: *loop_slide,
                                 material: *material,
                                 mark_sharp: *mark_sharp,
+                                mark_seam: false,
+                                spread: 0.0,
                             },
                             op_id,
                         )?

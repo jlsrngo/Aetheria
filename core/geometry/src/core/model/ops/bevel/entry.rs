@@ -1,7 +1,7 @@
 //! Bevel entry points and prism/general dispatch.
 use super::super::*;
 
-use super::general::{bevel_general_polyhedron, bevel_profile_samples_curve};
+use super::general::bevel_profile_samples_curve;
 use super::prism::{try_bevel_vertical_prism, try_bevel_z_rims};
 
 /// Corner miter style for bevel junctions (Blender `bmesh_bevel.cc` miter modes,
@@ -67,6 +67,13 @@ pub struct BevelOptions {
     /// faces land in `PolyMesh.sharp_edges` (E16) on edge-bevel paths.
     #[serde(default)]
     pub mark_sharp: bool,
+    /// Mark bevel strip boundary edges as UV seams (`PolyMesh.uv_seams`,
+    /// Blender `mark_seam`, audit A10).
+    #[serde(default)]
+    pub mark_seam: bool,
+    /// Spread distance for miter corner vertices (Blender `spread`, audit A10).
+    #[serde(default)]
+    pub spread: f64,
 }
 
 fn default_bevel_material() -> i32 {
@@ -87,6 +94,8 @@ impl Default for BevelOptions {
             loop_slide: false,
             material: -1,
             mark_sharp: false,
+            mark_seam: false,
+            spread: 0.0,
         }
     }
 }
@@ -169,6 +178,12 @@ fn bevel_edges_guarded(
         return Err(format!(
             "[CHECK] bevel material must be -1 or in 0..=65535 (got {})",
             opts.material
+        ));
+    }
+    if !opts.spread.is_finite() || opts.spread < 0.0 {
+        return Err(format!(
+            "[CHECK] bevel spread must be finite and >= 0 (got {})",
+            opts.spread
         ));
     }
     let (out, warning) = bevel_edges_unchecked_opts(mesh, sel, opts, profile_curve, edge_weights, op_id)?;
@@ -297,7 +312,7 @@ pub fn bevel_edges_with_warning(
 /// face, so there strip faces are separated by normal mismatch
 /// against all source faces (same heuristic as
 /// `harden_prism_fillet_faces` below).
-pub fn mark_bevel_boundary_sharp(out: &mut PolyMesh, src: &PolyMesh) {
+fn bevel_strip_boundary_edges(out: &PolyMesh, src: &PolyMesh) -> Vec<(usize, usize)> {
     let all_bevel_tagged =
         !out.faces.is_empty() && out.faces.iter().all(|f| f.has_tag("bevel"));
     let src_normals: Vec<Vec3> = (0..src.faces.len())
@@ -327,10 +342,22 @@ pub fn mark_bevel_boundary_sharp(out: &mut PolyMesh, src: &PolyMesh) {
                 .push(fi);
         }
     }
-    for (e, fs) in edge_faces {
-        if fs.len() == 2 && strip[fs[0]] != strip[fs[1]] {
-            out.sharp_edges.insert(e);
-        }
+    edge_faces
+        .into_iter()
+        .filter_map(|(e, fs)| (fs.len() == 2 && strip[fs[0]] != strip[fs[1]]).then_some(e))
+        .collect()
+}
+
+pub fn mark_bevel_boundary_sharp(out: &mut PolyMesh, src: &PolyMesh) {
+    for e in bevel_strip_boundary_edges(out, src) {
+        out.sharp_edges.insert(e);
+    }
+}
+
+/// Mark bevel strip boundary edges as UV seams in `out.uv_seams` (Blender `mark_seam`, audit A10).
+pub fn mark_bevel_boundary_seam(out: &mut PolyMesh, src: &PolyMesh) {
+    for e in bevel_strip_boundary_edges(out, src) {
+        out.uv_seams.insert(e);
     }
 }
 
@@ -364,10 +391,10 @@ pub(crate) fn bevel_edges_unchecked_opts(
         return Ok((mesh.clone(), None));
     }
     let mut warnings: Vec<String> = Vec::new();
-    let clamped_segs = segments.clamp(1, 8);
+    let clamped_segs = segments.clamp(1, 128);
     if segments != clamped_segs {
         warnings.push(format!(
-            "bevel: segs={segments} clamped to {clamped_segs} (supported range 1..=8)"
+            "bevel: segs={segments} clamped to {clamped_segs} (supported range 1..=128)"
         ));
     }
     let segments = clamped_segs;
@@ -383,6 +410,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
     //   adjacent edges (`e->prev->e`, `e->next->e`), projected to perpendicular
     //   offset via `leg_dist * sin(alpha)` where `alpha` is the leg-to-edge angle.
     let mut derived_weights: Option<std::collections::HashMap<(usize, usize), f64>> = None;
+    let mut face_edge_scales: Option<std::collections::HashMap<(usize, (usize, usize)), f64>> = None;
     let mut mixed_derived = false;
     let resolve_per_edge = |per_edge: Vec<((usize, usize), f64)>,
                             mixed_flag: &mut bool,
@@ -418,10 +446,13 @@ pub(crate) fn bevel_edges_unchecked_opts(
         BevelAmountType::Offset => width,
         BevelAmountType::Percent | BevelAmountType::Absolute => {
             let is_percent = matches!(opts.amount_type, BevelAmountType::Percent);
-            // Collect (leg_len, sin(alpha)) samples per edge from incident face loops.
+            // Collect per-(face, edge) leg-slide widths separately so asymmetric legs
+            // slide by their own incident face leg distance instead of averaging sides (audit A10).
             let mut edge_legs: std::collections::HashMap<(usize, usize), Vec<(f64, f64)>> =
                 std::collections::HashMap::new();
-            for f in &mesh.faces {
+            let mut face_edge_raw: std::collections::HashMap<(usize, (usize, usize)), Vec<f64>> =
+                std::collections::HashMap::new();
+            for (fi, f) in mesh.faces.iter().enumerate() {
                 let k = f.verts.len();
                 if k < 3 {
                     continue;
@@ -443,6 +474,12 @@ pub(crate) fn bevel_edges_unchecked_opts(
                         if leg_len > 1e-12 {
                             let sin_a = e_dir.cross(leg / leg_len).len().clamp(1e-4, 1.0);
                             edge_legs.entry(ek).or_default().push((leg_len, sin_a));
+                            let leg_dist = if is_percent {
+                                leg_len * (width / 100.0)
+                            } else {
+                                width
+                            };
+                            face_edge_raw.entry((fi, ek)).or_default().push(leg_dist * sin_a);
                         }
                     }
                 }
@@ -477,7 +514,30 @@ pub(crate) fn bevel_edges_unchecked_opts(
                     (ek, w)
                 })
                 .collect();
-            resolve_per_edge(per_edge, &mut mixed_derived, &mut derived_weights)
+            let resolved = resolve_per_edge(per_edge, &mut mixed_derived, &mut derived_weights);
+            if resolved > 1e-12 {
+                let mut side_map: std::collections::HashMap<(usize, (usize, usize)), f64> =
+                    std::collections::HashMap::new();
+                let mut has_asym = false;
+                for ((fi, ek), vals) in face_edge_raw {
+                    let mean_side = vals.iter().sum::<f64>() / vals.len().max(1) as f64;
+                    let base_edge_w = derived_weights
+                        .as_ref()
+                        .and_then(|m| m.get(&ek).copied())
+                        .unwrap_or(1.0)
+                        * resolved;
+                    if (mean_side - base_edge_w).abs() > 1e-7 * (1.0 + resolved) {
+                        has_asym = true;
+                    }
+                    let ew = edge_weights.and_then(|m| m.get(&ek).copied()).unwrap_or(1.0);
+                    side_map.insert((fi, ek), (mean_side / resolved) * ew);
+                }
+                if has_asym {
+                    mixed_derived = true;
+                    face_edge_scales = Some(side_map);
+                }
+            }
+            resolved
         }
         BevelAmountType::Width | BevelAmountType::Depth => {
             let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<Vec3>> =
@@ -535,10 +595,38 @@ pub(crate) fn bevel_edges_unchecked_opts(
     // general path (which honors both); if the general path cannot
     // handle this selection, fall back to the circular prism paths
     // below with a warning instead of failing the whole bevel.
+    let finish_bevel_attrs = |out: &mut PolyMesh, preserve_src: bool| {
+        if opts.mark_sharp {
+            mark_bevel_boundary_sharp(out, mesh);
+        }
+        if opts.mark_seam {
+            mark_bevel_boundary_seam(out, mesh);
+        }
+        if preserve_src
+            && (!mesh.uv_layers.is_empty()
+                || !mesh.sculpt_mask.is_empty()
+                || !mesh.vertex_creases.is_empty()
+                || !mesh.named_attributes.is_empty()
+                || !mesh.sharp_faces.is_empty())
+        {
+            let saved_mats: Vec<u16> = out.faces.iter().map(|f| f.mat_id).collect();
+            let saved_sharp = out.sharp_edges.clone();
+            let saved_seams = out.uv_seams.clone();
+            let saved_tags: Vec<_> = out.faces.iter().map(|f| f.tags.clone()).collect();
+            out.transfer_attributes_nearest_barycentric(mesh);
+            for (fi, f) in out.faces.iter_mut().enumerate() {
+                f.mat_id = saved_mats[fi];
+                f.tags = saved_tags[fi].clone();
+            }
+            out.sharp_edges.extend(saved_sharp);
+            out.uv_seams.extend(saved_seams);
+        }
+    };
+
     let circular_profile = profile_curve.is_none() && (opts.super_r - 2.0).abs() < 1e-12;
     if !circular_profile && !mixed_derived {
         let effective_weights = derived_weights.as_ref().or(edge_weights);
-        match bevel_general_polyhedron(
+        match super::general::bevel_general_polyhedron_ex(
             mesh,
             &edges,
             BevelOptions {
@@ -548,13 +636,10 @@ pub(crate) fn bevel_edges_unchecked_opts(
             },
             profile_curve,
             effective_weights,
+            face_edge_scales.as_ref(),
             op_id,
         ) {
-            Ok((out, clamped_w)) => {
-                // The general path can return an open surface for
-                // corner-terminating subsets; only accept it when it
-                // preserves watertightness like the guarded wrapper
-                // requires, otherwise fall back to the prism paths.
+            Ok((mut out, clamped_w)) => {
                 let before = crate::invariants::MeshInvariants::compute(mesh);
                 let after = crate::invariants::MeshInvariants::compute(&out);
                 if before.watertight
@@ -571,10 +656,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
                             "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                         ));
                     }
-                    let mut out = out;
-                    if opts.mark_sharp {
-                        mark_bevel_boundary_sharp(&mut out, mesh);
-                    }
+                    finish_bevel_attrs(&mut out, true);
                     return Ok((out, join_warnings(warnings)));
                 }
             }
@@ -607,9 +689,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
             if edge_weights.is_some() {
                 warnings.push("bevel: per-edge weights ignored on prism-exact path (vertical selector)".into());
             }
-            if opts.mark_sharp {
-                mark_bevel_boundary_sharp(&mut filleted, mesh);
-            }
+            finish_bevel_attrs(&mut filleted, true);
             return Ok((filleted, join_warnings(warnings)));
         }
     }
@@ -631,8 +711,6 @@ pub(crate) fn bevel_edges_unchecked_opts(
                     "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                 ));
             }
-            // Intersect with the original as the left operand to retain its faces
-            // and material boundaries, including boundaries inside a planar cap.
             let base_material = mesh.faces[0].mat_id;
             if mesh.faces.iter().any(|face| face.mat_id != base_material) {
                 beveled = boolean_op(mesh, &beveled, BoolOp::Intersect, None, op_id)?;
@@ -648,8 +726,6 @@ pub(crate) fn bevel_edges_unchecked_opts(
                     }
                 }
             }
-            // Audit A10: explicit strip material overrides the prism
-            // rebuild/intersect material assignment on bevel-tagged faces.
             if opts.material >= 0 {
                 for face in &mut beveled.faces {
                     if face.has_tag("bevel") {
@@ -666,19 +742,17 @@ pub(crate) fn bevel_edges_unchecked_opts(
             if edge_weights.is_some() {
                 warnings.push("bevel: per-edge weights ignored on prism-exact path (rim selector)".into());
             }
-            if opts.mark_sharp {
-                mark_bevel_boundary_sharp(&mut beveled, mesh);
-            }
+            finish_bevel_attrs(&mut beveled, true);
             return Ok((beveled, join_warnings(warnings)));
         }
     }
 
     // General path: multi-segment superellipse-profile bevel of arbitrary
     // selected edges via vertex-split & corner bridging (kernel parity K2).
-    // Supports Offset, Percent (including mixed edge lengths via per-edge
-    // weights), and Absolute amount modes.
+    // Supports Offset, Percent (including asymmetric leg lengths via face_edge_scales),
+    // and Absolute amount modes.
     let effective_weights = derived_weights.as_ref().or(edge_weights);
-    let (out, clamped_w) = bevel_general_polyhedron(
+    let (mut out, clamped_w) = super::general::bevel_general_polyhedron_ex(
         mesh,
         &edges,
         BevelOptions {
@@ -688,6 +762,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
         },
         profile_curve,
         effective_weights,
+        face_edge_scales.as_ref(),
         op_id,
     )?;
     if let Some(w_used) = clamped_w {
@@ -695,10 +770,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
             "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
         ));
     }
-    let mut out = out;
-    if opts.mark_sharp {
-        mark_bevel_boundary_sharp(&mut out, mesh);
-    }
+    finish_bevel_attrs(&mut out, true);
     Ok((out, join_warnings(warnings)))
 }
 
@@ -1048,5 +1120,47 @@ housing = flange
         .expect("multi-segment top_rim bevel on boolean housing must remain watertight");
         let inv = crate::invariants::MeshInvariants::compute(s.get_part("housing").unwrap());
         assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
+    }
+
+    #[test]
+    fn bevel_high_segments_mark_seam_spread_and_asymmetric_legs() {
+        let cube = make_box(2.0, 2.0, 2.0, 1);
+        // Audit A12: segments > 8 (e.g. 12) works without clamping to 8.
+        let (hi, warn) = bevel_edges_ex(
+            &cube,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 12,
+                mark_seam: true,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert!(warn.is_none(), "segments=12 must not clamp/warn: {warn:?}");
+        assert!(hi.faces.len() > 200);
+        // Audit A10: mark_seam populates uv_seams along bevel strip boundaries.
+        assert!(!hi.uv_seams.is_empty(), "mark_seam must populate PolyMesh::uv_seams");
+
+        // Audit A10: spread pushes corner miter offsets cleanly.
+        let (base_bev, _) = bevel_edges_ex(
+            &cube,
+            &EdgeSelector::All,
+            BevelOptions { width: 0.2, segments: 2, miter_outer: BevelMiter::Patch, ..Default::default() },
+            1,
+        )
+        .unwrap();
+        let (spread_bev, _) = bevel_edges_ex(
+            &cube,
+            &EdgeSelector::All,
+            BevelOptions { width: 0.2, segments: 2, miter_outer: BevelMiter::Patch, spread: 0.5, ..Default::default() },
+            1,
+        )
+        .unwrap();
+        assert!(
+            spread_bev.verts.iter().zip(&base_bev.verts).any(|(a, b)| (*a - *b).len() > 1e-6),
+            "spread > 0 must change miter corner positions"
+        );
     }
 }

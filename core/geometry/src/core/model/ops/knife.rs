@@ -499,17 +499,96 @@ pub fn knife_cut(
 
     let mut out = mesh.clone();
     out.verts = out_verts;
+    out.uv_layers.clear();
+    out.sharp_faces.clear();
+    out.named_attributes.clear();
+    out.sculpt_mask.clear();
+    out.vertex_creases.clear();
     let mut new_faces: Vec<Face> = Vec::with_capacity(loops.len());
+    let mut out_uv_layers: BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
+        .uv_layers
+        .keys()
+        .map(|k| (k.clone(), Vec::with_capacity(loops.len())))
+        .collect();
     for (src, ring) in &loops {
         let template = &mesh.faces[*src];
-        new_faces.push(op_make_face(
+        let mut nf = op_make_face(
             template,
             ring.iter().copied().collect(),
             op_id,
             &face_uv[*src],
-        ));
+        );
+        nf.face_set = template.face_set;
+        let dst_fi = new_faces.len();
+        if mesh.sharp_faces.contains(src) {
+            out.sharp_faces.insert(dst_fi);
+        }
+        for (lname, out_rows) in &mut out_uv_layers {
+            out_rows.push(
+                mesh.uv_layers
+                    .get(lname)
+                    .and_then(|l| l.get(*src))
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
+        new_faces.push(nf);
     }
     out.faces = new_faces;
+    out.uv_layers = out_uv_layers;
+    // Propagate edge marks onto split edge chains from `edge_inserts`.
+    for (key, inserts) in &edge_inserts {
+        if inserts.is_empty() {
+            continue;
+        }
+        let mut sorted = inserts.clone();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut seq = Vec::with_capacity(sorted.len() + 2);
+        seq.push(key.0);
+        for &(_, idx) in &sorted {
+            seq.push(idx);
+        }
+        seq.push(key.1);
+        if out.sharp_edges.remove(key) {
+            for w in seq.windows(2) {
+                out.sharp_edges.insert(edge_key(w[0], w[1]));
+            }
+        }
+        if out.uv_seams.remove(key) {
+            for w in seq.windows(2) {
+                out.uv_seams.insert(edge_key(w[0], w[1]));
+            }
+        }
+        if let Some(w_val) = out.edge_creases.remove(key) {
+            for w in seq.windows(2) {
+                out.set_edge_crease(w[0], w[1], w_val);
+            }
+        }
+    }
+    // Barycentrically transfer per-corner colors, corner_normals, multi-UV layers,
+    // sculpt_mask, vertex_creases, and named_attributes onto the new cut rings/vertices.
+    let mut need_transfer = !mesh.uv_layers.is_empty()
+        || !mesh.sculpt_mask.is_empty()
+        || !mesh.vertex_creases.is_empty()
+        || !mesh.named_attributes.is_empty()
+        || mesh.faces.iter().any(|f| !f.colors.is_empty() || !f.corner_normals.is_empty());
+    if need_transfer {
+        let saved_uvs: Vec<Vec<[f32; 2]>> = out.faces.iter().map(|f| f.uvs.clone()).collect();
+        let saved_sharp = out.sharp_edges.clone();
+        let saved_seams = out.uv_seams.clone();
+        let saved_creases = out.edge_creases.clone();
+        out.transfer_attributes_nearest_barycentric(mesh);
+        for (fi, f) in out.faces.iter_mut().enumerate() {
+            if !saved_uvs[fi].is_empty() {
+                f.uvs = saved_uvs[fi].clone();
+            }
+        }
+        out.sharp_edges = saved_sharp;
+        out.uv_seams = saved_seams;
+        out.edge_creases = saved_creases;
+    }
+    need_transfer = false;
+    let _ = need_transfer;
     Ok(out)
 }
 
@@ -620,5 +699,38 @@ mod tests {
         assert!(inv.watertight && inv.consistent_winding, "manifold preserved: {inv:?}");
         // The interior endpoint vertex exists on the top plane.
         assert!(out.verts.iter().any(|v| (*v - Vec3::new(0.0, 0.0, 1.0)).len() < 1e-9));
+    }
+
+    #[test]
+    fn knife_cut_preserves_layers_seams_and_named_attributes() {
+        use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+        let mut base = crate::core::primitives::make_box_ex(2.0, 2.0, 2.0, true, 1).unwrap();
+        let top_fi = base
+            .faces
+            .iter()
+            .position(|f| f.has_tag("top"))
+            .unwrap();
+        let rows: Vec<Vec<[f32; 2]>> = base.faces.iter().map(|f| f.uvs.clone()).collect();
+        base.uv_layers.insert("DetailUV".to_string(), rows);
+        base.mark_sharp_faces(&[top_fi]);
+        let va = base.faces[top_fi].verts[0];
+        let vb = base.faces[top_fi].verts[1];
+        base.mark_uv_seams(&[(va, vb)]);
+        base.set_named_attribute(NamedAttribute::new(
+            "z_val",
+            AttributeDomain::Point,
+            AttributeStorage::Float(base.verts.iter().map(|v| v.z).collect()),
+        ))
+        .unwrap();
+        let out = knife_cut(
+            &base,
+            &[Vec3::new(-3.0, -3.0, 1.0), Vec3::new(3.0, 3.0, 1.0)],
+            7,
+        )
+        .unwrap();
+        assert_eq!(out.uv_layers["DetailUV"].len(), out.faces.len());
+        assert_eq!(out.sharp_faces.len(), 2, "split top sharp face produces 2 sharp faces");
+        assert!(out.uv_seams.contains(&edge_key(va, vb)));
+        assert!(out.named_attributes.get("z_val").is_some());
     }
 }

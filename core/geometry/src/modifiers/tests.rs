@@ -998,10 +998,10 @@ fn bevel_stack_rejects_segments_above_kernel_max() {
         );
         s
     };
-    let err = mk(9, false).evaluate(&base, 10).unwrap_err();
+    let err = mk(129, false).evaluate(&base, 10).unwrap_err();
     assert!(err.contains("segments"), "{err}");
-    assert!(mk(9, true).evaluate(&base, 10).is_err(), "vertex_only path too");
-    assert!(mk(8, false).evaluate(&base, 10).is_ok());
+    assert!(mk(129, true).evaluate(&base, 10).is_err(), "vertex_only path too");
+    assert!(mk(12, false).evaluate(&base, 10).is_ok());
     assert!(mk(1, true).evaluate(&base, 10).is_ok());
 }
 

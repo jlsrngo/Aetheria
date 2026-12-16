@@ -390,6 +390,16 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
+                let mark_seam = kw
+                    .get("mark_seam")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let spread = kw
+                    .get("spread")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
                 let opts = crate::core::ops::BevelOptions {
                     width: w,
                     segments: segs,
@@ -402,6 +412,8 @@ impl<'a> Parser<'a> {
                     loop_slide,
                     material,
                     mark_sharp,
+                    mark_seam,
+                    spread,
                 };
                 let (out, warn) = crate::core::ops::bevel_edges_ex(&mesh, &sel, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;

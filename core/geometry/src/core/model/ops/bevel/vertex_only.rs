@@ -780,10 +780,10 @@ pub fn bevel_vertices_with_warning(
         return Ok((mesh.clone(), None));
     }
     let mut warnings: Vec<String> = Vec::new();
-    let clamped_segs = segments.clamp(1, 8);
+    let clamped_segs = segments.clamp(1, 128);
     if segments != clamped_segs {
         warnings.push(format!(
-            "bevel_vertices: segs={segments} clamped to {clamped_segs} (supported range 1..=8)"
+            "bevel_vertices: segs={segments} clamped to {clamped_segs} (supported range 1..=128)"
         ));
     }
     let (mut out, inner) = bevel_vertices_unchecked(mesh, &sel, width, clamped_segs, super_r, op_id)?;

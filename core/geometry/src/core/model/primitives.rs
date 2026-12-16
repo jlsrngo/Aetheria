@@ -17,8 +17,9 @@ pub mod tube_loft;
 pub mod ttf_text;
 
 pub use basic::{
-    make_box, make_box_ex, make_cone, make_cone_ex, make_cylinder, make_revolve, make_sphere,
-    make_sphere_ex, make_torus, make_torus_ex, try_make_box, try_make_sphere, try_make_torus,
+    make_box, make_box_ex, make_cone, make_cone_ex, make_cylinder, make_cylinder_ex, make_revolve,
+    make_sphere, make_sphere_ex, make_torus, make_torus_ex, try_make_box, try_make_cone,
+    try_make_cylinder, try_make_sphere, try_make_torus,
 };
 pub use nurbs_patch::make_nurbs_patch;
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};

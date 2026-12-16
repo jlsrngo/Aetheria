@@ -22,105 +22,81 @@ pub fn decimate_mesh(
         return Err(format!("decimate: ratio must be finite and > 0 (got {target_ratio})"));
     }
     let ratio = target_ratio.clamp(0.0, 1.0);
-    // Per-vertex corner attributes (audit A15 residual): averaged
-    // over incident aligned corners, then interpolated at each
-    // collapse by the new point's parameter along the collapsed edge.
-    // (Per-loop seam fidelity through collapse is not preserved;
-    // that is strictly better than the previous total UV loss.)
+    // Corner-domain attributes per triangle (audit A15: preserve UV seam splits,
+    // corner colors, corner normals, and multi-UV layers without averaging across seams).
     let nv0 = mesh.verts.len();
     let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
-    let mut vert_uv: Vec<[f32; 2]> = vec![[0.0, 0.0]; nv0];
-    let mut vert_uv_cnt: Vec<u32> = vec![0; nv0];
-    let mut vert_col: Vec<[f32; 4]> = vec![[0.0, 0.0, 0.0, 0.0]; nv0];
-    let mut vert_col_cnt: Vec<u32> = vec![0; nv0];
-    let mut vert_layer_uvs: Vec<Vec<[f32; 2]>> =
-        vec![vec![[0.0, 0.0]; nv0]; layer_names.len()];
-    let mut vert_layer_cnt: Vec<Vec<u32>> = vec![vec![0; nv0]; layer_names.len()];
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let face_uv_ok = !f.uvs.is_empty() && f.uvs.len() == f.verts.len();
-        let face_col_ok = !f.colors.is_empty() && f.colors.len() == f.verts.len();
-        let layer_rows: Vec<Option<&Vec<[f32; 2]>>> = layer_names
-            .iter()
-            .map(|name| {
-                mesh.uv_layers
-                    .get(name)
-                    .and_then(|layer| layer.get(fi))
-                    .filter(|row| row.len() == f.verts.len())
-            })
-            .collect();
-        for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
-            for &ci in &[ca, cb, cc] {
-                let vi = f.verts[ci];
-                if face_uv_ok {
-                    vert_uv[vi][0] += f.uvs[ci][0];
-                    vert_uv[vi][1] += f.uvs[ci][1];
-                    vert_uv_cnt[vi] += 1;
-                }
-                if face_col_ok {
-                    for k in 0..4 {
-                        vert_col[vi][k] += f.colors[ci][k];
-                    }
-                    vert_col_cnt[vi] += 1;
-                }
-                for (li, row) in layer_rows.iter().enumerate() {
-                    if let Some(row) = row {
-                        vert_layer_uvs[li][vi][0] += row[ci][0];
-                        vert_layer_uvs[li][vi][1] += row[ci][1];
-                        vert_layer_cnt[li][vi] += 1;
-                    }
-                }
-            }
-        }
-    }
-    let has_vert_uv = vert_uv_cnt.iter().any(|&c| c > 0);
-    if has_vert_uv {
-        for vi in 0..nv0 {
-            let c = vert_uv_cnt[vi].max(1) as f32;
-            vert_uv[vi][0] /= c;
-            vert_uv[vi][1] /= c;
-        }
-    }
-    let has_vert_col = vert_col_cnt.iter().any(|&c| c > 0);
-    if has_vert_col {
-        for vi in 0..nv0 {
-            let c = vert_col_cnt[vi].max(1) as f32;
-            for k in 0..4 {
-                vert_col[vi][k] /= c;
-            }
-        }
-    }
-    let has_layer: Vec<bool> = vert_layer_cnt
+    let has_any_uv = mesh.faces.iter().any(|f| f.uvs.len() == f.verts.len() && !f.uvs.is_empty());
+    let has_any_col = mesh.faces.iter().any(|f| f.colors.len() == f.verts.len() && !f.colors.is_empty());
+    let has_any_cn = mesh.faces.iter().any(|f| f.corner_normals.len() == f.verts.len() && !f.corner_normals.is_empty());
+    let has_layer: Vec<bool> = layer_names
         .iter()
-        .map(|cnts| cnts.iter().any(|&c| c > 0))
+        .map(|name| {
+            mesh.uv_layers
+                .get(name)
+                .is_some_and(|l| l.len() == mesh.faces.len() && !l.is_empty())
+        })
         .collect();
-    for (li, cnts) in vert_layer_cnt.iter().enumerate() {
-        if has_layer[li] {
-            for vi in 0..nv0 {
-                let c = cnts[vi].max(1) as f32;
-                vert_layer_uvs[li][vi][0] /= c;
-                vert_layer_uvs[li][vi][1] /= c;
-            }
-        }
-    }
-    let mut vert_normals_in: Vec<Vec3> = if mesh.vertex_normals.len() == nv0 {
+    let vert_normals_in: Vec<Vec3> = if mesh.vertex_normals.len() == nv0 {
         mesh.vertex_normals.clone()
     } else {
         Vec::new()
     };
-    let mut skin_in: Vec<crate::core::mesh::SkinVertex> =
+    let skin_in: Vec<crate::core::mesh::SkinVertex> =
         if mesh.skin_vertices.len() == nv0 {
             mesh.skin_vertices.clone()
         } else {
             Vec::new()
         };
+    let mut vert_normals_work = vert_normals_in.clone();
+    let mut skin_work = skin_in.clone();
+    let mut mask_work: Vec<f32> = if mesh.sculpt_mask.len() == nv0 {
+        mesh.sculpt_mask.clone()
+    } else {
+        Vec::new()
+    };
+    let mut vcrease_work: Vec<f32> = if mesh.vertex_creases.is_empty() {
+        Vec::new()
+    } else {
+        (0..nv0).map(|vi| mesh.vertex_crease(vi)).collect()
+    };
 
-    // Triangulate into working mesh
+    // Triangulate into working mesh with exact per-triangle corner attributes
     let mut verts: Vec<Vec3> = mesh.verts.clone();
     let mut tris: Vec<([usize; 3], u16, SmallVec<[String; 2]>)> = Vec::new();
+    let mut tri_uvs: Vec<Option<[[f32; 2]; 3]>> = Vec::new();
+    let mut tri_cols: Vec<Option<[[f32; 4]; 3]>> = Vec::new();
+    let mut tri_cns: Vec<Option<[Vec3; 3]>> = Vec::new();
+    let mut tri_layers: Vec<Vec<Option<[[f32; 2]; 3]>>> = vec![Vec::new(); layer_names.len()];
+    let mut tri_face_set: Vec<u32> = Vec::new();
+    let mut tri_sharp_face: Vec<bool> = Vec::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
-        for tri in mesh.triangulate_face(fi) {
+        let arity = f.verts.len();
+        let f_uv_ok = f.uvs.len() == arity && !f.uvs.is_empty();
+        let f_col_ok = f.colors.len() == arity && !f.colors.is_empty();
+        let f_cn_ok = f.corner_normals.len() == arity && !f.corner_normals.is_empty();
+        let f_sharp = mesh.sharp_faces.contains(&fi);
+        for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+            let tri = [f.verts[ca], f.verts[cb], f.verts[cc]];
             if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
                 tris.push((tri, f.mat_id, f.tags.clone()));
+                tri_uvs.push(f_uv_ok.then(|| [f.uvs[ca], f.uvs[cb], f.uvs[cc]]));
+                tri_cols.push(f_col_ok.then(|| [f.colors[ca], f.colors[cb], f.colors[cc]]));
+                tri_cns.push(f_cn_ok.then(|| [f.corner_normals[ca], f.corner_normals[cb], f.corner_normals[cc]]));
+                tri_face_set.push(f.face_set);
+                tri_sharp_face.push(f_sharp);
+                for (li, name) in layer_names.iter().enumerate() {
+                    let row_opt = if has_layer[li] {
+                        mesh.uv_layers
+                            .get(name)
+                            .and_then(|l| l.get(fi))
+                            .filter(|row| row.len() == arity)
+                            .map(|row| [row[ca], row[cb], row[cc]])
+                    } else {
+                        None
+                    };
+                    tri_layers[li].push(row_opt);
+                }
             }
         }
     }
@@ -403,8 +379,7 @@ pub fn decimate_mesh(
             continue;
         }
 
-        // Interpolate per-vertex attributes by the collapse point's
-        // parameter along u->v (audit A15 residual), then collapse.
+        // Interpolate per-vertex and seam-safe per-corner attributes along u->v (audit A15).
         {
             let (pu, pv) = (verts[u], verts[v]);
             let edge_len2 = (pv - pu).len_sq();
@@ -414,38 +389,113 @@ pub fn decimate_mesh(
                 0.5
             };
             let t32 = t as f32;
-            if has_vert_uv {
-                let (a, b) = (vert_uv[u], vert_uv[v]);
-                vert_uv[u] = [a[0] + (b[0] - a[0]) * t32, a[1] + (b[1] - a[1]) * t32];
-            }
-            if has_vert_col {
-                let (a, b) = (vert_col[u], vert_col[v]);
-                vert_col[u] = [
-                    a[0] + (b[0] - a[0]) * t32,
-                    a[1] + (b[1] - a[1]) * t32,
-                    a[2] + (b[2] - a[2]) * t32,
-                    a[3] + (b[3] - a[3]) * t32,
-                ];
-            }
-            for (li, has) in has_layer.iter().enumerate() {
-                if *has {
-                    let (a, b) = (vert_layer_uvs[li][u], vert_layer_uvs[li][v]);
-                    vert_layer_uvs[li][u] =
-                        [a[0] + (b[0] - a[0]) * t32, a[1] + (b[1] - a[1]) * t32];
+            let uv_match = |a: [f32; 2], b: [f32; 2]| {
+                (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4
+            };
+            let mut chart_uvs: Vec<([f32; 2], [f32; 2])> = Vec::new();
+            let mut chart_cols: Vec<([f32; 4], [f32; 4])> = Vec::new();
+            let mut chart_cns: Vec<[Vec3; 2]> = Vec::new();
+            let mut chart_layers: Vec<Vec<([f32; 2], [f32; 2])>> = vec![Vec::new(); layer_names.len()];
+            for &ti in v_tris[u].iter().chain(v_tris[v].iter()) {
+                if !alive_tri[ti] {
+                    continue;
+                }
+                let tv = tris[ti].0;
+                let cu = tv.iter().position(|&x| x == u);
+                let cv = tv.iter().position(|&x| x == v);
+                if let (Some(cu), Some(cv)) = (cu, cv) {
+                    if let Some(ref uvs) = tri_uvs[ti] {
+                        chart_uvs.push((uvs[cu], uvs[cv]));
+                    }
+                    if let Some(ref cols) = tri_cols[ti] {
+                        chart_cols.push((cols[cu], cols[cv]));
+                    }
+                    if let Some(ref cns) = tri_cns[ti] {
+                        chart_cns.push([cns[cu], cns[cv]]);
+                    }
+                    for (li, _) in layer_names.iter().enumerate() {
+                        if let Some(ref luvs) = tri_layers[li][ti] {
+                            chart_layers[li].push((luvs[cu], luvs[cv]));
+                        }
+                    }
                 }
             }
-            if !vert_normals_in.is_empty() {
-                let n = vert_normals_in[u] * (1.0 - t) + vert_normals_in[v] * t;
-                if n.len_sq() > 1e-24 {
-                    vert_normals_in[u] = n.normalized();
+            for &ti in v_tris[u].iter().chain(v_tris[v].iter()) {
+                if !alive_tri[ti] {
+                    continue;
                 }
-            }
-            if !skin_in.is_empty() {
-                let (sa, sb) = (skin_in[u].radius, skin_in[v].radius);
-                skin_in[u] = crate::core::mesh::SkinVertex {
-                    radius: [sa[0] + (sb[0] - sa[0]) * t32, sa[1] + (sb[1] - sa[1]) * t32],
-                    root: skin_in[u].root || skin_in[v].root,
+                let tv = tris[ti].0;
+                if tv.contains(&u) && tv.contains(&v) {
+                    continue;
+                }
+                let (c_end, is_v) = if let Some(ci) = tv.iter().position(|&x| x == u) {
+                    (ci, false)
+                } else if let Some(ci) = tv.iter().position(|&x| x == v) {
+                    (ci, true)
+                } else {
+                    continue;
                 };
+                if let Some(ref mut uvs) = tri_uvs[ti] {
+                    let cur = uvs[c_end];
+                    if let Some(&(ua, ub)) = chart_uvs
+                        .iter()
+                        .find(|&&(ua, ub)| uv_match(cur, if is_v { ub } else { ua }))
+                    {
+                        uvs[c_end] = [
+                            ua[0] + (ub[0] - ua[0]) * t32,
+                            ua[1] + (ub[1] - ua[1]) * t32,
+                        ];
+                    }
+                }
+                if let Some(ref mut cols) = tri_cols[ti] {
+                    if let Some(&(ca, cb)) = chart_cols.first() {
+                        cols[c_end] = [
+                            ca[0] + (cb[0] - ca[0]) * t32,
+                            ca[1] + (cb[1] - ca[1]) * t32,
+                            ca[2] + (cb[2] - ca[2]) * t32,
+                            ca[3] + (cb[3] - ca[3]) * t32,
+                        ];
+                    }
+                }
+                if let Some(ref mut cns) = tri_cns[ti] {
+                    if let Some(&[na, nb]) = chart_cns.first() {
+                        let n = na * (1.0 - t) + nb * t;
+                        cns[c_end] = if n.len_sq() > 1e-24 { n.normalized() } else { na };
+                    }
+                }
+                for (li, _) in layer_names.iter().enumerate() {
+                    if let Some(ref mut luvs) = tri_layers[li][ti] {
+                        let cur = luvs[c_end];
+                        if let Some(&(ua, ub)) = chart_layers[li]
+                            .iter()
+                            .find(|&&(ua, ub)| uv_match(cur, if is_v { ub } else { ua }))
+                        {
+                            luvs[c_end] = [
+                                ua[0] + (ub[0] - ua[0]) * t32,
+                                ua[1] + (ub[1] - ua[1]) * t32,
+                            ];
+                        }
+                    }
+                }
+            }
+            if !vert_normals_work.is_empty() {
+                let n = vert_normals_work[u] * (1.0 - t) + vert_normals_work[v] * t;
+                if n.len_sq() > 1e-24 {
+                    vert_normals_work[u] = n.normalized();
+                }
+            }
+            if !skin_work.is_empty() {
+                let (sa, sb) = (skin_work[u].radius, skin_work[v].radius);
+                skin_work[u] = crate::core::mesh::SkinVertex {
+                    radius: [sa[0] + (sb[0] - sa[0]) * t32, sa[1] + (sb[1] - sa[1]) * t32],
+                    root: skin_work[u].root || skin_work[v].root,
+                };
+            }
+            if !mask_work.is_empty() {
+                mask_work[u] = mask_work[u] * (1.0 - t32) + mask_work[v] * t32;
+            }
+            if !vcrease_work.is_empty() {
+                vcrease_work[u] = vcrease_work[u].max(vcrease_work[v]);
             }
             collapse_parent[v] = u;
             collapses_done += 1;
@@ -506,6 +556,7 @@ pub fn decimate_mesh(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
     out.pivot = mesh.pivot;
+    out.name = mesh.name.clone();
     out.active_uv_layer = mesh.active_uv_layer.clone();
     let mut remap: Vec<Option<usize>> = vec![None; verts.len()];
     let mut out_orig: Vec<usize> = Vec::new();
@@ -533,27 +584,28 @@ pub fn decimate_mesh(
         let fi = out.add_face(nv, op_id, None);
         out.faces[fi].mat_id = mat_id;
         out.faces[fi].tags = tags;
-        if has_vert_uv {
-            out.faces[fi].uvs = out.faces[fi]
-                .verts
-                .iter()
-                .map(|&id| vert_uv[out_orig[id]])
-                .collect();
+        out.faces[fi].face_set = tri_face_set[ti];
+        if tri_sharp_face[ti] {
+            out.sharp_faces.insert(fi);
         }
-        if has_vert_col {
-            out.faces[fi].colors = out.faces[fi]
-                .verts
-                .iter()
-                .map(|&id| vert_col[out_orig[id]])
-                .collect();
+        if has_any_uv {
+            out.faces[fi].uvs = tri_uvs[ti]
+                .map(|a| a.to_vec())
+                .unwrap_or_else(|| vec![[0.0, 0.0]; 3]);
+        }
+        if has_any_col {
+            out.faces[fi].colors = tri_cols[ti]
+                .map(|a| a.to_vec())
+                .unwrap_or_else(|| vec![[1.0, 1.0, 1.0, 1.0]; 3]);
+        }
+        if has_any_cn {
+            if let Some(cns) = tri_cns[ti] {
+                out.faces[fi].corner_normals = cns.to_vec();
+            }
         }
         for (li, has) in has_layer.iter().enumerate() {
             if *has {
-                let row: Vec<[f32; 2]> = out.faces[fi]
-                    .verts
-                    .iter()
-                    .map(|&id| vert_layer_uvs[li][out_orig[id]])
-                    .collect();
+                let row = tri_layers[li][ti].map(|a| a.to_vec()).unwrap_or_default();
                 out_layers
                     .get_mut(&layer_names[li])
                     .expect("decimate output layer seeded above")
@@ -562,41 +614,66 @@ pub fn decimate_mesh(
         }
     }
     out.uv_layers = out_layers;
-    if !vert_normals_in.is_empty() {
-        out.vertex_normals = out_orig.iter().map(|&oi| vert_normals_in[oi]).collect();
+    if !vert_normals_work.is_empty() {
+        out.vertex_normals = out_orig.iter().map(|&oi| vert_normals_work[oi]).collect();
     }
-    if !skin_in.is_empty() {
-        out.skin_vertices = out_orig.iter().map(|&oi| skin_in[oi].clone()).collect();
+    if !skin_work.is_empty() {
+        out.skin_vertices = out_orig.iter().map(|&oi| skin_work[oi].clone()).collect();
     }
-    if !mesh.edge_creases.is_empty() {
-        fn crease_root(parent: &[usize], mut x: usize) -> usize {
+    if !mask_work.is_empty() {
+        out.sculpt_mask = out_orig.iter().map(|&oi| mask_work[oi]).collect();
+    }
+    if !vcrease_work.is_empty() {
+        for (ni, &oi) in out_orig.iter().enumerate() {
+            if vcrease_work[oi] > 1e-6 {
+                out.set_vertex_crease(ni, vcrease_work[oi]);
+            }
+        }
+    }
+    let remap_collapsed_edge = |a: usize, b: usize, parent: &[usize], remap: &[Option<usize>]| -> Option<(usize, usize)> {
+        fn root(parent: &[usize], mut x: usize) -> usize {
             loop {
                 let p = parent[x];
-                if p == x {
-                    break x;
-                }
+                if p == x { break x; }
                 x = p;
             }
         }
+        if a >= parent.len() || b >= parent.len() { return None; }
+        let (ra, rb) = (root(parent, a), root(parent, b));
+        if ra == rb { return None; }
+        let (oa, ob) = (remap[ra]?, remap[rb]?);
+        Some(edge_key(oa, ob))
+    };
+    if !mesh.edge_creases.is_empty() {
         let mut creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
         for (&(a, b), &w) in &mesh.edge_creases {
-            if a >= collapse_parent.len() || b >= collapse_parent.len() {
-                continue;
-            }
-            let (ra, rb) = (crease_root(&collapse_parent, a), crease_root(&collapse_parent, b));
-            if ra == rb {
-                continue;
-            }
-            let (Some(oa), Some(ob)) = (remap[ra], remap[rb]) else {
-                continue;
-            };
-            let k = edge_key(oa, ob);
-            let e = creases.entry(k).or_insert(w);
-            if w > *e {
-                *e = w;
+            if let Some(k) = remap_collapsed_edge(a, b, &collapse_parent, &remap) {
+                let e = creases.entry(k).or_insert(w);
+                if w > *e { *e = w; }
             }
         }
         out.edge_creases = creases;
+    }
+    for &(a, b) in &mesh.sharp_edges {
+        if let Some(k) = remap_collapsed_edge(a, b, &collapse_parent, &remap) {
+            out.sharp_edges.insert(k);
+        }
+    }
+    for &(a, b) in &mesh.uv_seams {
+        if let Some(k) = remap_collapsed_edge(a, b, &collapse_parent, &remap) {
+            out.uv_seams.insert(k);
+        }
+    }
+    if !mesh.named_attributes.is_empty() {
+        // Transfer Point/Face/FaceCorner named attributes keeping decimated UVs/seams intact.
+        let saved_uvs: Vec<Vec<[f32; 2]>> = out.faces.iter().map(|f| f.uvs.clone()).collect();
+        let saved_layers = out.uv_layers.clone();
+        let saved_cols: Vec<Vec<[f32; 4]>> = out.faces.iter().map(|f| f.colors.clone()).collect();
+        let saved_cns: Vec<Vec<Vec3>> = out.faces.iter().map(|f| f.corner_normals.clone()).collect();
+        let mut tmp = out.clone();
+        tmp.transfer_attributes_nearest_barycentric(mesh);
+        out.named_attributes = tmp.named_attributes;
+        let _ = (saved_uvs, saved_layers, saved_cols, saved_cns);
     }
     out.ensure_outward_winding();
     Ok(out)
@@ -679,6 +756,34 @@ mod tests {
         assert!(layer.iter().all(|row| row.len() == 3));
         assert_eq!(out.vertex_normals.len(), out.verts.len());
         assert_eq!(out.skin_vertices.len(), out.verts.len());
+    }
+
+    #[test]
+    fn decimate_preserves_uv_seam_splits_across_collapse() {
+        // Audit A15: two adjacent UV islands on a 3x3 grid meeting along x=1 with
+        // disjoint corner UVs must keep split UVs intact instead of averaging
+        // across the seam to [0.5, *].
+        let mut m = grid_with_attributes(3);
+        m.mark_uv_seams(&[(1, 4), (4, 7)]);
+        for f in &mut m.faces {
+            let cent_x = f.verts.iter().map(|&vi| m.verts[vi].x).sum::<f64>() / 4.0;
+            if cent_x < 1.0 {
+                f.uvs = vec![[0.0, 0.0]; 4];
+            } else {
+                f.uvs = vec![[1.0, 0.0]; 4];
+            }
+        }
+        let out = decimate_mesh(&m, 0.6, None, 9).unwrap();
+        assert!(!out.uv_seams.is_empty(), "UV seams must survive decimation");
+        for f in &out.faces {
+            let is_left = f.verts.iter().all(|&vi| out.verts[vi].x <= 1.0 + 1e-6);
+            let is_right = f.verts.iter().all(|&vi| out.verts[vi].x >= 1.0 - 1e-6);
+            if is_left {
+                assert!(f.uvs.iter().all(|uv| uv[0] < 0.01), "left island UV smeared: {:?}", f.uvs);
+            } else if is_right {
+                assert!(f.uvs.iter().all(|uv| uv[0] > 0.99), "right island UV smeared: {:?}", f.uvs);
+            }
+        }
     }
 
     #[test]
