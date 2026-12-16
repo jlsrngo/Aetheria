@@ -2789,17 +2789,29 @@ impl CompiledGraph {
                     coord: coord.as_ref().map(lower_in),
                     space: *space,
                 },
-                NodeOp::ImageTexture { image, coord, space } => CompiledOp::ImageTexture {
-                    image: image.clone(),
-                    coord: coord.as_ref().map(lower_in),
-                    space: *space,
-                },
-                NodeOp::EnvironmentTexture { image, coord, projection, space } => CompiledOp::EnvironmentTexture {
-                    image: image.clone(),
-                    coord: coord.as_ref().map(lower_in),
-                    projection: *projection,
-                    space: *space,
-                },
+                NodeOp::ImageTexture { image, coord, space } => {
+                    let mut img = image.clone();
+                    if img.pixels.is_empty() && img.source_path.is_some() {
+                        img.load_from_source_path(None)?;
+                    }
+                    CompiledOp::ImageTexture {
+                        image: img,
+                        coord: coord.as_ref().map(lower_in),
+                        space: *space,
+                    }
+                }
+                NodeOp::EnvironmentTexture { image, coord, projection, space } => {
+                    let mut img = image.clone();
+                    if img.pixels.is_empty() && img.source_path.is_some() {
+                        img.load_from_source_path(None)?;
+                    }
+                    CompiledOp::EnvironmentTexture {
+                        image: img,
+                        coord: coord.as_ref().map(lower_in),
+                        projection: *projection,
+                        space: *space,
+                    }
+                }
                 NodeOp::FloatCurve { input, points } => CompiledOp::FloatCurve {
                     input: lower_in(input),
                     points: points.clone(),

@@ -19,8 +19,8 @@ pub use core::{
 };
 
 pub use core::bake::{
-    bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams,
-    BakedMaterialMaps, SurfaceLobeSummary,
+    bake_material, bake_material_pass, choose_bake_resolution, compute_mesh_tangents,
+    linear_to_srgb, BakeParams, BakePassFilter, BakePassType, BakedMaterialMaps, SurfaceLobeSummary,
 };
 pub use core::blend::{blend1, blend3, lum, mix3, rnm, BlendMode};
 pub use core::evaluator::{CompiledGraph, EvalResult, SurfaceSample};

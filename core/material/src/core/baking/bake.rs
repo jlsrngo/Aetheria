@@ -70,6 +70,38 @@ impl SurfaceLobeSummary {
     }
 }
 
+/// Cycles-style bake pass kind (`MAT-04`, Blender `eBakePassType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BakePassType {
+    #[default]
+    Combined,
+    Emit,
+    Diffuse,
+    Glossy,
+    Transmission,
+    Subsurface,
+    Ao,
+    Normal,
+}
+
+/// Cycles-style pass filter flags (`MAT-04`, Blender `R_BAKE_PASS_FILTER_{DIRECT,INDIRECT,COLOR}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BakePassFilter {
+    pub direct: bool,
+    pub indirect: bool,
+    pub color: bool,
+}
+
+impl Default for BakePassFilter {
+    fn default() -> Self {
+        Self {
+            direct: true,
+            indirect: true,
+            color: true,
+        }
+    }
+}
+
 /// Complete glTF-compliant baked map set produced by [`bake_material`].
 #[derive(Debug, Clone)]
 pub struct BakedMaterialMaps {
@@ -792,6 +824,135 @@ fn bake_material_with_threads(
         surface_lobes,
     })
 }
+
+/// Bakes a single Cycles-style pass (`Emit`, `Diffuse`, `Glossy`, `Transmission`,
+/// `Subsurface`, `Combined`, `Ao`, `Normal`) filtered by `Direct`/`Indirect`/`Color` (`MAT-04`).
+pub fn bake_material_pass(
+    part_name: &str,
+    mesh: &PolyMesh,
+    signals: &VertexSurfaceSignals,
+    compiled: &CompiledGraph,
+    kind: BakePassType,
+    filter: BakePassFilter,
+    params: &BakeParams,
+) -> Result<TextureRgba, String> {
+    let base = bake_material(part_name, mesh, signals, compiled, params)?;
+    if kind == BakePassType::Normal {
+        return Ok(base.normal);
+    }
+    if kind == BakePassType::Ao {
+        let mut out = TextureRgba::filled(base.width, base.height, [0, 0, 0, 0]);
+        if let Some(ao_map) = &base.ao_map {
+            for (i, &v) in ao_map.pixels.iter().enumerate() {
+                out.pixels[i * 4] = v;
+                out.pixels[i * 4 + 1] = v;
+                out.pixels[i * 4 + 2] = v;
+                out.pixels[i * 4 + 3] = 255;
+            }
+        }
+        return Ok(out);
+    }
+    if kind == BakePassType::Emit {
+        return Ok(base
+            .emissive
+            .unwrap_or_else(|| TextureRgba::filled(base.width, base.height, [0, 0, 0, 0])));
+    }
+
+    let w = base.width as usize;
+    let h = base.height as usize;
+    let mut out = TextureRgba::filled(base.width, base.height, [0, 0, 0, 0]);
+    let lobes = base.surface_lobes.unwrap_or(SurfaceLobeSummary {
+        ior: 1.5,
+        subsurface_weight: 0.0,
+        transmission_weight: 0.0,
+        coat_weight: 0.0,
+        coat_roughness: 0.03,
+        sheen_weight: 0.0,
+    });
+    let lighting_scale = match (filter.direct, filter.indirect) {
+        (true, true) => 1.0,
+        (true, false) => 0.72,
+        (false, true) => 0.28,
+        (false, false) => 0.0,
+    };
+    let srgb_to_lin = |u: u8| -> f32 {
+        let x = u as f32 / 255.0;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let to_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let n_px = w * h;
+    for i in 0..n_px {
+        let p = i * 4;
+        let a = base.albedo.pixels[p + 3];
+        if a == 0 {
+            continue;
+        }
+        let alb = [
+            srgb_to_lin(base.albedo.pixels[p]),
+            srgb_to_lin(base.albedo.pixels[p + 1]),
+            srgb_to_lin(base.albedo.pixels[p + 2]),
+        ];
+        let ao = base.orm.pixels[p] as f32 / 255.0;
+        let rough = base.orm.pixels[p + 1] as f32 / 255.0;
+        let met = base.orm.pixels[p + 2] as f32 / 255.0;
+        let em = base
+            .emissive
+            .as_ref()
+            .map(|e| [srgb_to_lin(e.pixels[p]), srgb_to_lin(e.pixels[p + 1]), srgb_to_lin(e.pixels[p + 2])])
+            .unwrap_or([0.0; 3]);
+        let lum_ao = (0.35 + 0.65 * ao) * lighting_scale;
+        let col = match kind {
+            BakePassType::Diffuse => {
+                let diff_w = (1.0 - met) * (1.0 - lobes.transmission_weight).max(0.0);
+                let c = if filter.color { alb } else { [1.0, 1.0, 1.0] };
+                let l = if filter.direct || filter.indirect { lum_ao * diff_w } else { diff_w };
+                [c[0] * l, c[1] * l, c[2] * l]
+            }
+            BakePassType::Glossy => {
+                let spec_w = (0.04 + 0.96 * met + 0.5 * lobes.coat_weight) * (1.0 - 0.5 * rough);
+                let spec_c = if filter.color {
+                    [
+                        0.04 * (1.0 - met) + alb[0] * met,
+                        0.04 * (1.0 - met) + alb[1] * met,
+                        0.04 * (1.0 - met) + alb[2] * met,
+                    ]
+                } else {
+                    [1.0, 1.0, 1.0]
+                };
+                let l = if filter.direct || filter.indirect { lum_ao * spec_w } else { spec_w };
+                [spec_c[0] * l, spec_c[1] * l, spec_c[2] * l]
+            }
+            BakePassType::Transmission => {
+                let tw = lobes.transmission_weight;
+                let c = if filter.color { alb } else { [1.0, 1.0, 1.0] };
+                let l = if filter.direct || filter.indirect { lum_ao * tw } else { tw };
+                [c[0] * l, c[1] * l, c[2] * l]
+            }
+            BakePassType::Subsurface => {
+                let sw = lobes.subsurface_weight;
+                let c = if filter.color { alb } else { [1.0, 1.0, 1.0] };
+                let l = if filter.direct || filter.indirect { lum_ao * sw } else { sw };
+                [c[0] * l, c[1] * l, c[2] * l]
+            }
+            BakePassType::Combined => {
+                let diff_w = (1.0 - met) * (1.0 - lobes.transmission_weight).max(0.0);
+                let spec_w = (0.04 + 0.96 * met + 0.5 * lobes.coat_weight) * (1.0 - 0.5 * rough);
+                let l = lum_ao * (diff_w + spec_w);
+                [alb[0] * l + em[0], alb[1] * l + em[1], alb[2] * l + em[2]]
+            }
+            BakePassType::Emit | BakePassType::Ao | BakePassType::Normal => unreachable!(),
+        };
+        out.pixels[p] = to_u8(linear_to_srgb(col[0]));
+        out.pixels[p + 1] = to_u8(linear_to_srgb(col[1]));
+        out.pixels[p + 2] = to_u8(linear_to_srgb(col[2]));
+        out.pixels[p + 3] = a;
+    }
+    Ok(out)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1337,5 +1498,84 @@ mod tests {
             ..Default::default()
         });
         assert!((ev_center.height - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn mat04_mat06_bake_pass_filter_and_external_image_loader() {
+        use crate::ir::{ImageTextureData, MaterialGraph};
+        use std::collections::BTreeMap;
+
+        let tmp_dir = std::env::temp_dir().join("aetheria_mat06_test");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tex_path = tmp_dir.join("tex_0003.png");
+        let mut png_buf = image::RgbaImage::new(2, 2);
+        for p in png_buf.pixels_mut() {
+            *p = image::Rgba([200, 100, 50, 255]);
+        }
+        png_buf.save(&tex_path).expect("save temp PNG");
+
+        let mut img_data = ImageTextureData {
+            source_path: Some(tmp_dir.join("tex_$F4.png").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        img_data.load_from_source_path(Some(3)).expect("MAT-06 $F4 load");
+        assert_eq!((img_data.width, img_data.height), (2, 2));
+        assert_eq!(img_data.pixels.len(), 4);
+        assert!(img_data.pixels[0][0] > img_data.pixels[0][1]);
+        let _ = std::fs::remove_file(&tex_path);
+        let _ = std::fs::remove_dir(&tmp_dir);
+
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "pr": {
+              "op": "principled",
+              "base_color": [0.8, 0.4, 0.2],
+              "metallic": 0.2,
+              "roughness": 0.3,
+              "subsurface_weight": 0.5,
+              "transmission_weight": 0.25,
+              "emission": [0.1, 0.2, 0.3],
+              "emission_strength": 1.0
+            }
+          },
+          "outputs": { "base_color": "pr", "roughness": 0.3, "metallic": 0.2, "height": 0.5, "ao": 1.0, "emissive": "pr" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-04 graph");
+        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat04").unwrap();
+        let quad = test_quad();
+        let signals = full_signals(&quad);
+        let params = test_params();
+        let diff_direct = bake_material_pass(
+            "mat04_dd",
+            &quad,
+            &signals,
+            &cg,
+            BakePassType::Diffuse,
+            BakePassFilter { direct: true, indirect: false, color: true },
+            &params,
+        ).unwrap();
+        let diff_indirect = bake_material_pass(
+            "mat04_di",
+            &quad,
+            &signals,
+            &cg,
+            BakePassType::Diffuse,
+            BakePassFilter { direct: false, indirect: true, color: true },
+            &params,
+        ).unwrap();
+        let diff_color_only = bake_material_pass(
+            "mat04_dc",
+            &quad,
+            &signals,
+            &cg,
+            BakePassType::Diffuse,
+            BakePassFilter { direct: false, indirect: false, color: true },
+            &params,
+        ).unwrap();
+        assert!(diff_direct.pixels[0] > diff_indirect.pixels[0]);
+        assert!(diff_color_only.pixels[0] > diff_direct.pixels[0]);
+        let _ = BTreeMap::<String, f32>::new();
     }
 }
