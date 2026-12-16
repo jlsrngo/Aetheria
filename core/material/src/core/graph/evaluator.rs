@@ -2987,7 +2987,19 @@ impl CompiledGraph {
                 | NodeOp::Transparent { color }
                 | NodeOp::Sheen { color, .. }
                 | NodeOp::Specular { color, .. }
-                | NodeOp::Hair { color, .. }
+                | NodeOp::SubsurfaceScattering { color, .. }
+                | NodeOp::Hair { color, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(color),
+                    emission: None,
+                    emission_strength: None,
+                    toon: None,
+                },
+                NodeOp::EeveeSpecular { base_color, emissive_color, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(base_color),
+                    emission: emissive_color.as_ref().map(lower_in),
+                    emission_strength: None,
+                    toon: None,
+                },
                 | NodeOp::PrincipledHair { color, .. }
                 | NodeOp::VolumePrincipled { color, .. }
                 | NodeOp::VolumeAbsorption { color, .. }

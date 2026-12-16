@@ -1467,6 +1467,28 @@ pub enum NodeOp {
         #[serde(default)]
         roughness: Option<NodeInput>,
     },
+    /// EEVEE Specular BSDF (`MAT-08`, Blender `ShaderNodeEeveeSpecular`).
+    EeveeSpecular {
+        base_color: NodeInput,
+        #[serde(default)]
+        specular: Option<NodeInput>,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+        #[serde(default)]
+        emissive_color: Option<NodeInput>,
+        #[serde(default)]
+        transparency: Option<NodeInput>,
+    },
+    /// Standalone Subsurface Scattering BSDF (`MAT-08`, Blender `ShaderNodeSubsurfaceScattering`).
+    SubsurfaceScattering {
+        color: NodeInput,
+        #[serde(default)]
+        scale: Option<NodeInput>,
+        #[serde(default)]
+        radius: Option<NodeInput>,
+        #[serde(default)]
+        ior: Option<NodeInput>,
+    },
     #[serde(alias = "fiber_bsdf")]
     Hair {
         color: NodeInput,
@@ -2047,6 +2069,18 @@ impl NodeOp {
                 out.push(color);
                 if let Some(i) = roughness {
                     out.push(i);
+                }
+            }
+            NodeOp::EeveeSpecular { base_color, specular, roughness, emissive_color, transparency } => {
+                out.push(base_color);
+                for o in [specular, roughness, emissive_color, transparency].into_iter().flatten() {
+                    out.push(o);
+                }
+            }
+            NodeOp::SubsurfaceScattering { color, scale, radius, ior } => {
+                out.push(color);
+                for o in [scale, radius, ior].into_iter().flatten() {
+                    out.push(o);
                 }
             }
             NodeOp::Glass { color, roughness, ior, .. }
@@ -2795,6 +2829,19 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
         NodeOp::Glossy { color, roughness, .. } | NodeOp::Specular { color, roughness, .. } => {
             f(color);
             opt(roughness, f);
+        }
+        NodeOp::EeveeSpecular { base_color, specular, roughness, emissive_color, transparency } => {
+            f(base_color);
+            opt(specular, f);
+            opt(roughness, f);
+            opt(emissive_color, f);
+            opt(transparency, f);
+        }
+        NodeOp::SubsurfaceScattering { color, scale, radius, ior } => {
+            f(color);
+            opt(scale, f);
+            opt(radius, f);
+            opt(ior, f);
         }
         NodeOp::Glass { color, roughness, ior, .. } | NodeOp::Refraction { color, roughness, ior, .. } => {
             f(color);

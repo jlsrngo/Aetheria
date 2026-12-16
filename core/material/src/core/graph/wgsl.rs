@@ -209,7 +209,17 @@ fn blend_mode_id(mode: crate::core::blend::BlendMode) -> Option<u32> {
         B::HardLight => 19,
         B::VividLight => 20,
         B::PinLight => 21,
-        // Non-separable modes are not emitted in WGSL v1 (CPU bake path).
+        _ => return None,
+    })
+}
+
+fn non_separable_blend_id(mode: crate::core::blend::BlendMode) -> Option<u32> {
+    use crate::core::blend::BlendMode as B;
+    Some(match mode {
+        B::Hue => 0,
+        B::Saturation => 1,
+        B::Color => 2,
+        B::Value => 3,
         _ => return None,
     })
 }
@@ -757,22 +767,26 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                 Kind::Vec3,
             ),
             NodeOp::Blend { mode, a, b, factor } => {
-                let id = blend_mode_id(*mode)
-                    .ok_or_else(|| unsupported(nid, "blend (non-separable mode)"))?;
-                (
-                    format!(
-                        "mix({}, vec3<f32>(blend1({id}u, {}.x, {}.x), blend1({id}u, {}.y, {}.y), blend1({id}u, {}.z, {}.z)), clamp({}, 0.0, 1.0))",
-                        em.as_vec3(a),
-                        em.as_vec3(a),
-                        em.as_vec3(b),
-                        em.as_vec3(a),
-                        em.as_vec3(b),
-                        em.as_vec3(a),
-                        em.as_vec3(b),
-                        f32_lit(*factor)
-                    ),
-                    Kind::Vec3,
-                )
+                let va = em.as_vec3(a);
+                let vb = em.as_vec3(b);
+                let vf = f32_lit(*factor);
+                if let Some(id) = blend_mode_id(*mode) {
+                    (
+                        format!(
+                            "mix({va}, vec3<f32>(blend1({id}u, {va}.x, {vb}.x), blend1({id}u, {va}.y, {vb}.y), blend1({id}u, {va}.z, {vb}.z)), clamp({vf}, 0.0, 1.0))",
+                        ),
+                        Kind::Vec3,
+                    )
+                } else if let Some(ns_id) = non_separable_blend_id(*mode) {
+                    (
+                        format!(
+                            "mix({va}, blend_non_sep({ns_id}u, {va}, {vb}), clamp({vf}, 0.0, 1.0))",
+                        ),
+                        Kind::Vec3,
+                    )
+                } else {
+                    return Err(unsupported(nid, "blend (unsupported mode)"));
+                }
             }
             NodeOp::Levels { input, in_low, in_high, gamma, out_low, out_high } => (
                 format!(
@@ -874,6 +888,8 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
             | NodeOp::Transparent { color }
             | NodeOp::Sheen { color, .. }
             | NodeOp::Specular { color, .. }
+            | NodeOp::SubsurfaceScattering { color, .. }
+            | NodeOp::EeveeSpecular { base_color: color, .. }
             | NodeOp::Hair { color, .. }
             | NodeOp::PrincipledHair { color, .. }
             | NodeOp::VolumePrincipled { color, .. }
@@ -924,18 +940,26 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     }
                 };
                 let mut e = stop_col(sorted[0]);
-                for w in sorted.windows(2) {
+                for (wi, w) in sorted.windows(2).enumerate() {
                     let (p0, p1) = (f32_lit(w[0].pos), f32_lit(w[1].pos));
                     let f = format!("clamp(({t} - {p0}) / max({p1} - {p0}, 1e-6), 0.0, 1.0)");
-                    let f = match interp {
-                        RampInterp::Linear => f,
-                        RampInterp::Constant => "0.0".to_string(),
-                        RampInterp::Ease => format!("({f} * {f} * (3.0 - 2.0 * {f}))"),
+                    let seg_expr = match interp {
+                        RampInterp::Linear => format!("mix({}, {}, {f})", stop_col(w[0]), stop_col(w[1])),
+                        RampInterp::Constant => stop_col(w[0]),
+                        RampInterp::Ease => format!("mix({}, {}, ({f} * {f} * (3.0 - 2.0 * {f})))", stop_col(w[0]), stop_col(w[1])),
                         RampInterp::Cardinal | RampInterp::BSpline => {
-                            return Err(unsupported(nid, "gradient cardinal/bspline interp"));
+                            let c_prev = stop_col(sorted[wi.saturating_sub(1)]);
+                            let c0 = stop_col(w[0]);
+                            let c1 = stop_col(w[1]);
+                            let c_next = stop_col(sorted[(wi + 2).min(sorted.len() - 1)]);
+                            if *interp == RampInterp::Cardinal {
+                                format!("catmull_rom_vec3({c_prev}, {c0}, {c1}, {c_next}, {f})")
+                            } else {
+                                format!("bspline_vec3({c_prev}, {c0}, {c1}, {c_next}, {f})")
+                            }
                         }
                     };
-                    e = format!("select({e}, mix({}, {}, {f}), {t} > {p0})", stop_col(w[0]), stop_col(w[1]));
+                    e = format!("select({e}, {seg_expr}, {t} > {p0})");
                 }
                 (format!("select({e}, {}, {t} > {})", stop_col(sorted[sorted.len() - 1]), f32_lit(sorted[sorted.len() - 1].pos)), Kind::Vec3)
             }
@@ -1353,6 +1377,34 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                 };
                 (format!("vector_rotate_op({v}, {r}, {a}, {m})"), Kind::Vec3)
             }
+            NodeOp::WhiteNoise { coord, seed, space } => {
+                let c = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                (format!("wave_hash3({c}, {})", f32_lit(*seed as f32)), Kind::Scalar)
+            }
+            NodeOp::MagicTexture { coord, scale, distortion, depth, space } => {
+                let c = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                (
+                    format!(
+                        "magic_tex_rgb({c}, {}, {}, {}u)",
+                        f32_lit(*scale),
+                        f32_lit(*distortion),
+                        (*depth).min(7),
+                    ),
+                    Kind::Vec3,
+                )
+            }
             NodeOp::Bump { .. } => {
                 return Err(unsupported(nid, "bump (finite-difference taps are CPU-bake only)"));
             }
@@ -1490,6 +1542,45 @@ fn hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
   else { rgb = vec3<f32>(c, 0.0, x); }
   return rgb + vec3<f32>(m);
 }
+fn blend_non_sep(mode: u32, a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+  let ha = rgb_to_hsv(max(a, vec3<f32>(0.0)));
+  let hb = rgb_to_hsv(max(b, vec3<f32>(0.0)));
+  if (mode == 0u) { return hsv_to_rgb(vec3<f32>(hb.x, ha.y, ha.z)); }
+  if (mode == 1u) { return hsv_to_rgb(vec3<f32>(ha.x, hb.y, ha.z)); }
+  if (mode == 2u) { return hsv_to_rgb(vec3<f32>(hb.x, hb.y, ha.z)); }
+  return hsv_to_rgb(vec3<f32>(ha.x, ha.y, hb.z));
+}
+fn catmull_rom_vec3(p0: vec3<f32>, p1: vec3<f32>, p2: vec3<f32>, p3: vec3<f32>, t: f32) -> vec3<f32> {
+  let t2 = t * t;
+  let t3 = t2 * t;
+  return clamp(0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn bspline_vec3(p0: vec3<f32>, p1: vec3<f32>, p2: vec3<f32>, p3: vec3<f32>, t: f32) -> vec3<f32> {
+  let it = 1.0 - t;
+  let b0 = (it * it * it) / 6.0;
+  let b1 = (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0;
+  let b2 = (-3.0 * t * t * t + 3.0 * t * t + 3.0 * t + 1.0) / 6.0;
+  let b3 = (t * t * t) / 6.0;
+  return clamp(p0 * b0 + p1 * b1 + p2 * b2 + p3 * b3, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn magic_tex_rgb(c: vec3<f32>, sc: f32, dist: f32, depth: u32) -> vec3<f32> {
+  let p = c * sc;
+  var x = sin((p.x + p.y + p.z) * 5.0);
+  var y = cos((-p.x + p.y - p.z) * 5.0);
+  var z = -cos((-p.x - p.y + p.z) * 5.0);
+  if (depth > 0u) {
+    let d = dist * 0.1;
+    for (var i = 0u; i < depth; i = i + 1u) {
+      let nx = cos(y * 5.0 + z * 5.0);
+      let ny = sin(x * 5.0 - z * 5.0);
+      let nz = cos(x * 5.0 + y * 5.0);
+      x = mix(x, nx, d);
+      y = mix(y, ny, d);
+      z = mix(z, nz, d);
+    }
+  }
+  return clamp(vec3<f32>(x, y, z) * 0.5 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+}
 fn rgb_to_hsl(c: vec3<f32>) -> vec3<f32> {
   let mx = max(c.x, max(c.y, c.z));
   let mn = min(c.x, min(c.y, c.z));
@@ -1513,6 +1604,45 @@ fn hsl_to_rgb(hsl: vec3<f32>) -> vec3<f32> {
   else if (h6 < 5.0) { rgb = vec3<f32>(x, 0.0, c); }
   else { rgb = vec3<f32>(c, 0.0, x); }
   return rgb + vec3<f32>(m);
+}
+fn blend_non_sep(mode: u32, a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+  let ha = rgb_to_hsv(max(a, vec3<f32>(0.0)));
+  let hb = rgb_to_hsv(max(b, vec3<f32>(0.0)));
+  if (mode == 0u) { return hsv_to_rgb(vec3<f32>(hb.x, ha.y, ha.z)); }
+  if (mode == 1u) { return hsv_to_rgb(vec3<f32>(ha.x, hb.y, ha.z)); }
+  if (mode == 2u) { return hsv_to_rgb(vec3<f32>(hb.x, hb.y, ha.z)); }
+  return hsv_to_rgb(vec3<f32>(ha.x, ha.y, hb.z));
+}
+fn catmull_rom_vec3(p0: vec3<f32>, p1: vec3<f32>, p2: vec3<f32>, p3: vec3<f32>, t: f32) -> vec3<f32> {
+  let t2 = t * t;
+  let t3 = t2 * t;
+  return clamp(0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn bspline_vec3(p0: vec3<f32>, p1: vec3<f32>, p2: vec3<f32>, p3: vec3<f32>, t: f32) -> vec3<f32> {
+  let it = 1.0 - t;
+  let b0 = (it * it * it) / 6.0;
+  let b1 = (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0;
+  let b2 = (-3.0 * t * t * t + 3.0 * t * t + 3.0 * t + 1.0) / 6.0;
+  let b3 = (t * t * t) / 6.0;
+  return clamp(p0 * b0 + p1 * b1 + p2 * b2 + p3 * b3, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn magic_tex_rgb(c: vec3<f32>, sc: f32, dist: f32, depth: u32) -> vec3<f32> {
+  let p = c * sc;
+  var x = sin((p.x + p.y + p.z) * 5.0);
+  var y = cos((-p.x + p.y - p.z) * 5.0);
+  var z = -cos((-p.x - p.y + p.z) * 5.0);
+  if (depth > 0u) {
+    let d = dist * 0.1;
+    for (var i = 0u; i < depth; i = i + 1u) {
+      let nx = cos(y * 5.0 + z * 5.0);
+      let ny = sin(x * 5.0 - z * 5.0);
+      let nz = cos(x * 5.0 + y * 5.0);
+      x = mix(x, nx, d);
+      y = mix(y, ny, d);
+      z = mix(z, nz, d);
+    }
+  }
+  return clamp(vec3<f32>(x, y, z) * 0.5 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 fn hsv_adjust(c: vec3<f32>, hue: f32, saturation: f32, value: f32) -> vec3<f32> {
   var hsv = rgb_to_hsv(c);
@@ -1782,6 +1912,40 @@ mod tests {
         assert!(wgsl.contains("vector_rotate_op"));
         assert!(wgsl.contains("mix_rotation_op"));
         assert!(wgsl.contains("brick_mortar_fac("));
+    }
+
+    #[test]
+    fn mat02_mat08_non_separable_blend_cubic_ramp_white_noise_magic_wgsl() {
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "wn": { "op": "white_noise", "seed": 7 },
+            "mg": { "op": "magic_texture", "scale": 2.0, "distortion": 1.5, "depth": 3 },
+            "bl": { "op": "blend", "mode": "hue", "a": "mg", "b": [0.2, 0.8, 0.3], "factor": 0.6 },
+            "gr": {
+              "op": "gradient",
+              "input": "wn",
+              "interp": "cardinal",
+              "stops": [
+                { "pos": 0.0, "color": [0.1, 0.1, 0.2] },
+                { "pos": 0.5, "color": [0.5, 0.4, 0.3] },
+                { "pos": 1.0, "color": [0.9, 0.8, 0.7] }
+              ]
+            },
+            "es": { "op": "eevee_specular", "base_color": "bl", "roughness": 0.25 },
+            "ss": { "op": "subsurface_scattering", "color": "gr", "scale": 0.1 },
+            "mx": { "op": "mix_shader", "fac": 0.5, "a": "es", "b": "ss" },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "mx", "roughness": "c", "metallic": "c", "height": "wn", "ao": "c" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-02/MAT-08 graph");
+        let wgsl = compile_graph_wgsl(&graph).expect("WGSL must compile non-separable blend + cardinal + white_noise + magic + eevee_specular + sss");
+        assert!(wgsl.contains("blend_non_sep"));
+        assert!(wgsl.contains("catmull_rom_vec3"));
+        assert!(wgsl.contains("wave_hash3"));
+        assert!(wgsl.contains("magic_tex_rgb"));
     }
 }
 
