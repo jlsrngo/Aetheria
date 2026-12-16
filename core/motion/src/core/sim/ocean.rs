@@ -82,11 +82,20 @@ fn peak_sharpen(omega: f32, peakomega: f32, gamma: f32) -> f32 {
     gamma.powf(exponent.exp())
 }
 
+fn directional_exponent(wa: f32) -> f32 {
+    if wa > 0.0 && wa <= 1.0 {
+        // Match Blender `wave_alignment` [0..1] beam concentration onto power spectrum |k·w|^p.
+        2.0 * (wa / (1.0 - 0.92 * wa)).powi(2)
+    } else {
+        2.0 * wa
+    }
+}
+
 fn wind_and_damp(cfg: &OceanConfig, wx: f32, wz: f32, kx: f32, kz: f32, val: f32) -> f32 {
     let k2 = kx * kx + kz * kz;
     let k_mag_inv = 1.0 / k2.sqrt();
     let k_dot_w = kx * k_mag_inv * wx + kz * k_mag_inv * wz;
-    let mut newval = val * k_dot_w.abs().powf(cfg.wind_alignment);
+    let mut newval = val * k_dot_w.abs().powf(directional_exponent(cfg.wind_alignment));
     if k_dot_w < 0.0 && cfg.wind_alignment > 0.0 {
         newval *= cfg.damp_reflections;
     }
@@ -131,7 +140,7 @@ pub fn ocean_spectrum(cfg: &OceanConfig, kx: f32, kz: f32) -> f32 {
             };
             (-1.0 / (k2 * big_l * big_l)).exp()
                 * (-k2 * l * l).exp()
-                * tmp.abs().powf(cfg.wind_alignment)
+                * tmp.abs().powf(directional_exponent(cfg.wind_alignment))
                 / (k2 * k2)
         }
         OceanSpectrumKind::PiersonMoskowitz => {
@@ -387,7 +396,12 @@ impl OceanSim {
             / h_init.len().max(1) as f32)
             .sqrt();
         if rms_h > 1e-9 {
-            let norm_scale = (0.58 * config.amplitude) / rms_h;
+            let wa_gain = if config.wind_alignment <= 0.5 {
+                0.45 + 0.55 * (config.wind_alignment.max(0.0) / 0.5)
+            } else {
+                1.0
+            };
+            let norm_scale = (0.58 * wa_gain * config.amplitude) / rms_h;
             for c in &mut h0 {
                 *c *= norm_scale;
             }
