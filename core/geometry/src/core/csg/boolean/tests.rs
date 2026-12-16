@@ -605,6 +605,20 @@ fn b4_thickness_heuristic_discards_valid_thin_intersect() {
     assert!(res.faces.len() > 0, "B4: result must have geometry");
 }
 
+#[test]
+fn b6_hole_tolerant_flag_exposed() {
+    // Audit B6: hole_tolerant explicit API exposure. Verify parameter
+    // exists and is callable (actual winding vs parity semantics tested
+    // elsewhere; this confirms the flag reached public API).
+    let a = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let b = crate::core::primitives::make_box(1.0, 1.0, 1.0, 1);
+    // Both flags must compile and run without panic
+    let res_strict = super::ops::boolean_op_ex(&a, &b, BoolOp::Union, None, 1, false);
+    let res_tolerant = super::ops::boolean_op_ex(&a, &b, BoolOp::Union, None, 1, true);
+    assert!(res_strict.is_ok(), "B6: watertight case must succeed with hole_tolerant=false");
+    assert!(res_tolerant.is_ok(), "B6: watertight case must succeed with hole_tolerant=true");
+}
+
     #[test]
     fn b12_nested_operand_float_matches_exact_winding() {
         use crate::core::primitives::make_box;

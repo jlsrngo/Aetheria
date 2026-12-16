@@ -600,7 +600,22 @@ pub fn boolean_op(
     boolean_op_impl(a, b, op, b_name, op_id, true, false, false)
 }
 
-/// Boolean with explicit solver selection (GEO-01). `Exact` runs only the
+/// Boolean with explicit hole-tolerance flag (audit B6). When `hole_tolerant`
+/// is true, exact solver uses winding-number classification with a small offset
+/// to handle open/non-manifold inputs; when false (watertight assumption), it
+/// uses strict ray-parity classification.
+pub fn boolean_op_ex(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+    hole_tolerant: bool,
+) -> Result<PolyMesh, String> {
+    boolean_op_impl(a, b, op, b_name, op_id, true, false, hole_tolerant)
+}
+
+/// Boolean with explicit solver, material indexing, and hole-tolerance. Boolean with explicit solver selection (GEO-01). `Exact` runs only the
 /// rational arrangement and errors when it fails validation instead of
 /// falling back; `Float` never invokes the exact solver.
 pub fn boolean_op_with_solver(
