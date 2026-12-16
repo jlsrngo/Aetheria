@@ -740,6 +740,49 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
     }
 
     out.ensure_outward_winding();
+    let comps = crate::boolean::connected_face_groups(&out);
+    if comps.len() > 1
+        && crate::boolean::check_overlapping_components(&out) != crate::boolean::OverlapCheck::Clear
+    {
+        let max_faces = comps.iter().map(|c| c.len()).max().unwrap_or(0);
+        let mut keep_face = vec![true; out.faces.len()];
+        let mut dropped_any = false;
+        for c in &comps {
+            // Drop tiny 1-voxel scanline/checkerboard artifacts (e.g. 6-face cubes)
+            // that overlap the main remeshed shell.
+            if c.len() <= 12 && c.len().saturating_mul(100) <= max_faces {
+                for &fi in c {
+                    keep_face[fi] = false;
+                }
+                dropped_any = true;
+            }
+        }
+        if dropped_any {
+            let mut filtered = PolyMesh::new();
+            filtered.materials = out.materials.clone();
+            filtered.surfaces = out.surfaces.clone();
+            filtered.uv_layers = out.uv_layers.clone();
+            filtered.smooth_angle_deg = out.smooth_angle_deg;
+            filtered.weighted_normals = out.weighted_normals;
+            let mut vmap = vec![usize::MAX; out.verts.len()];
+            for (fi, f) in out.faces.iter().enumerate() {
+                if !keep_face[fi] {
+                    continue;
+                }
+                let mut nf = f.clone();
+                for vi in &mut nf.verts {
+                    let old = *vi;
+                    if vmap[old] == usize::MAX {
+                        vmap[old] = filtered.verts.len();
+                        filtered.verts.push(out.verts[old]);
+                    }
+                    *vi = vmap[old];
+                }
+                filtered.faces.push(nf);
+            }
+            out = filtered;
+        }
+    }
     
     // Audit E6: transfer material per-face + UV/color via nearest-face barycentric projection.
     transfer_attributes_nearest(&mesh, &mut out);
