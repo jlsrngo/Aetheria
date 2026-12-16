@@ -10,16 +10,11 @@ SAMPLE_RATE = 48000
 TARGET_LUFS = -16.0
 PEAK_CEILING_LINEAR = math.pow(10.0, -1.0 / 20.0)  # -1.0 dBTP
 
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
-def db_to_linear(gain_db):
-    return math.pow(10.0, float(gain_db) / 20.0)
-
-
-def equal_power_pan_gains(pan):
-    """Equal-power stereo panning matching Blender/Audaspace ChannelMapperReader."""
-    p = max(-1.0, min(1.0, float(pan)))
-    ang = (p + 1.0) * math.pi / 4.0
-    return math.cos(ang), math.sin(ang)
+from mixing_engine import db_to_linear, equal_power_pan_gains, overlay_stereo_bus  # noqa: E402
 
 
 def read_wav_mono_or_stereo(wav_path):
@@ -129,43 +124,20 @@ def mix_storyboard_to_wav(sb, public_dir, out_wav_path):
             elif wav_path not in missing_warnings:
                 missing_warnings.append(msg)
             return
-        start_idx = max(0, int(start_sec * SAMPLE_RATE))
-        in_offset_src = max(0, int(float(in_offset_sec) * sr))
-        if in_offset_src >= len(samples):
-            return
-        avail_src = len(samples) - in_offset_src
-        ratio = SAMPLE_RATE / float(sr)
-        out_len = int(avail_src * ratio)
-        if end_sec is not None:
-            clip_len = max(0, int((float(end_sec) - float(start_sec)) * SAMPLE_RATE))
-            out_len = min(out_len, clip_len)
-        if out_len <= 0:
-            return
-
-        fi_samples = max(0, int(float(fade_in_sec) * SAMPLE_RATE))
-        fo_samples = max(0, int(float(fade_out_sec) * SAMPLE_RATE))
-        l_pan, r_pan = equal_power_pan_gains(pan)
-
-        max_src = len(samples) - 1
-        for i in range(out_len):
-            dest = start_idx + i
-            if dest >= num_samples:
-                break
-            env = 1.0
-            if fi_samples > 0 and i < fi_samples:
-                env *= i / float(fi_samples)
-            if fo_samples > 0 and i >= out_len - fo_samples:
-                env *= max(0.0, (out_len - 1 - i) / float(fo_samples))
-            pos = in_offset_src + (i / ratio)
-            idx0 = min(max_src, int(pos))
-            idx1 = min(max_src, idx0 + 1)
-            frac = pos - int(pos)
-            sl0, sr0 = samples[idx0]
-            sl1, sr1 = samples[idx1]
-            sl = sl0 + (sl1 - sl0) * frac
-            sr_v = sr0 + (sr1 - sr0) * frac
-            target_l[dest] += sl * gain * env * l_pan
-            target_r[dest] += sr_v * gain * env * r_pan
+        overlay_stereo_bus(
+            target_l,
+            target_r,
+            samples,
+            sr,
+            SAMPLE_RATE,
+            start_sec,
+            end_sec=end_sec,
+            in_offset_sec=in_offset_sec,
+            gain=gain,
+            pan=pan,
+            fade_in_sec=fade_in_sec,
+            fade_out_sec=fade_out_sec,
+        )
 
     sfx_files = {
         "whoosh": os.path.join(public_dir, "sfx_whoosh.wav"),

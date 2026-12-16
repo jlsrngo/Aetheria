@@ -490,6 +490,7 @@ fn audio_e2e_direct_comparison_against_blender_531() {
     let out_s5b = tmp.join("b_s5b_05x_mid.wav");
     let out_s6 = tmp.join("b_s6_3d.wav");
     let out_s7 = tmp.join("b_s7_eq.wav");
+    let out_s7b = tmp.join("b_s7b_eq_curve.wav");
 
     let script = format!(
         r#"import bpy, json, math, os
@@ -590,6 +591,22 @@ if len(eqm.graphics) > 0:
     eqm.graphics[0].curve_mapping.update()
 bpy.ops.sound.mixdown(filepath=r"{out_s7}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
 
+# S7b Sound Equalizer multi-band arbitrary curve (-12 dB @ 100 & 4k, +6 dB @ 1k)
+reset_vse(25)
+s7b = sc.sequence_editor.strips.new_sound("s7b", r"{w_multi}", 1, 1)
+sc.sequence_editor.active_strip = s7b
+with bpy.context.temp_override(area=ctx['area']):
+    bpy.ops.sequencer.strip_modifier_add(type='SOUND_EQUALIZER')
+eqm2 = s7b.modifiers[-1]
+if len(eqm2.graphics) > 0:
+    crv2 = eqm2.graphics[0].curve_mapping.curves[0]
+    crv2.points[0].location = (30.0, -12.0)
+    crv2.points[-1].location = (20000.0, -12.0)
+    for fx, db in [(100.0, -12.0), (400.0, 0.0), (1000.0, 6.0), (2200.0, 0.0), (4000.0, -12.0)]:
+        crv2.points.new(fx, db)
+    eqm2.graphics[0].curve_mapping.update()
+bpy.ops.sound.mixdown(filepath=r"{out_s7b}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+
 # S6 3D Speaker (1,1,0) vs camera looking +Y
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sc = bpy.context.scene
@@ -662,6 +679,7 @@ with open(r"{out_json}", "w") as f:
         out_s5b = out_s5b.display(),
         out_s6 = out_s6.display(),
         out_s7 = out_s7.display(),
+        out_s7b = out_s7b.display(),
         out_json = out_json.display(),
         tmp_blend = tmp.join("s6_reload.blend").display(),
     );
@@ -819,6 +837,44 @@ with open(r"{out_json}", "w") as f:
         assert!((bm4000 - am4000).abs() < 0.02);
     }
 
+    // Compare S7b Arbitrary Multi-band Curve Equalizer (FFT minimum-phase FIR parity vs Blender SOUND_EQUALIZER)
+    {
+        let (_, b_s7b) = read_wav_stereo_f32(&out_s7b);
+        let b_tail: Vec<f32> = b_s7b[24000..48000].iter().map(|p| p[0]).collect();
+        let curve = vec![
+            [30.0, -12.0],
+            [100.0, -12.0],
+            [400.0, 0.0],
+            [1000.0, 6.0],
+            [2200.0, 0.0],
+            [4000.0, -12.0],
+            [20000.0, -12.0],
+        ];
+        let a_s7b = apply_sound_modifiers(
+            &multi_1s,
+            sr,
+            &[StripModifier::SoundEqualizerCurve { points: curve }],
+        )
+        .unwrap();
+        let a_tail = &a_s7b[24000..];
+        let (bm100, bm1000, bm4000) = (
+            goertzel_mag(&b_tail, sr, 100.0),
+            goertzel_mag(&b_tail, sr, 1000.0),
+            goertzel_mag(&b_tail, sr, 4000.0),
+        );
+        let (am100, am1000, am4000) = (
+            goertzel_mag(a_tail, sr, 100.0) * pan0,
+            goertzel_mag(a_tail, sr, 1000.0) * pan0,
+            goertzel_mag(a_tail, sr, 4000.0) * pan0,
+        );
+        println!(
+            "[S7b EqCurve -12/+6/-12] Blender=(100:{bm100:.4}, 1k:{bm1000:.4}, 4k:{bm4000:.4}) | Aetheria=(100:{am100:.4}, 1k:{am1000:.4}, 4k:{am4000:.4})"
+        );
+        assert!((bm100 - am100).abs() < 0.03, "100 Hz curve mismatch");
+        assert!((bm1000 - am1000).abs() < 0.03, "1 kHz curve mismatch");
+        assert!((bm4000 - am4000).abs() < 0.03, "4 kHz curve mismatch");
+    }
+
     // Compare S8 sound_to_samples release curve & bandpass rejection
     let s8_doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&out_json).unwrap()).unwrap();
@@ -854,4 +910,78 @@ with open(r"{out_json}", "w") as f:
     assert!((b_rel_ratio - a_rel_ratio).abs() < 0.02);
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn audio_e2e_cross_engine_rust_python_parity() {
+    let Ok(py_ver) = Command::new("python").arg("--version").output() else {
+        eprintln!("[SKIP] python not in PATH");
+        return;
+    };
+    if !py_ver.status.success() {
+        eprintln!("[SKIP] python unavailable");
+        return;
+    }
+    let audio_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../audio");
+    let py_code = r#"
+import json, math, sys
+sys.path.insert(0, sys.argv[1])
+import mixing_engine as me
+import storyboard_mixer as sm
+import voicebox_engine as vb
+import numpy as np
+
+sr = 48000
+n = sr
+sine = [0.5 * math.sin(2.0 * math.pi * 440.0 * i / sr) for i in range(n)]
+out = {}
+for pan in [-1.0, -0.5, 0.0, 0.5, 1.0]:
+    res = me.mix_tracks([me.MixTrack(name='s', samples=sine, pan=pan)], sample_rate=sr)
+    l = [res.samples[2*i] for i in range(n)]
+    r = [res.samples[2*i+1] for i in range(n)]
+    l_rms = math.sqrt(sum(x*x for x in l) / n)
+    r_rms = math.sqrt(sum(x*x for x in r) / n)
+    g_l, g_r = sm.equal_power_pan_gains(pan)
+    out[str(pan)] = {'l_rms': l_rms, 'r_rms': r_rms, 'g_l': g_l, 'g_r': g_r}
+lufs = vb.measure_bs1770_lufs(np.array(sine, dtype=np.float32), sr)
+out['lufs'] = lufs
+print(json.dumps(out))
+"#;
+    let output = Command::new("python")
+        .args(["-c", py_code])
+        .arg(&audio_dir)
+        .output()
+        .expect("run python cross-engine parity probe");
+    assert!(
+        output.status.success(),
+        "python cross-engine check failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let doc: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("parse cross-engine JSON");
+
+    let sr = 48_000u32;
+    let fps = 25.0f32;
+    let sine = gen_sine(440.0, sr, sr as usize, 0.5);
+    let rust_lufs = measure_bs1770_lufs(&sine, sr).unwrap();
+    let py_lufs = doc["lufs"].as_f64().unwrap() as f32;
+    println!("[Cross-Engine LUFS] Rust={rust_lufs:.4} | Python={py_lufs:.4}");
+    assert!((rust_lufs - py_lufs).abs() < 0.25, "LUFS mismatch Rust vs Python");
+
+    for pan in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+        let mut sources = BTreeMap::new();
+        sources.insert("s".into(), sine.clone());
+        let mut stack = StripStack::new();
+        let mut strip = Strip::new("s", "S", StripKind::Sound, 1, 0, 24);
+        strip.pan_keys = vec![[0.0, pan]];
+        stack.add_strip(strip).unwrap();
+        let r_out = mixdown_stereo(&stack, &sources, sr, fps, 0, 24, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
+        let rl = rms_ch(&r_out, 0);
+        let rr = rms_ch(&r_out, 1);
+        let key = format!("{pan:.1}");
+        let pl = doc[&key]["l_rms"].as_f64().unwrap() as f32;
+        let pr = doc[&key]["r_rms"].as_f64().unwrap() as f32;
+        println!("[Cross-Engine pan={key}] Rust=({rl:.5},{rr:.5}) | Python=({pl:.5},{pr:.5})");
+        assert!((rl - pl).abs() < 5e-4 && (rr - pr).abs() < 5e-4, "pan={key} mismatch");
+    }
 }

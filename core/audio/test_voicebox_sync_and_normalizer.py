@@ -92,18 +92,23 @@ class TestVoiceboxSyncAndNormalizer(unittest.TestCase):
             for part in expected_parts:
                 self.assertIn(part.lower(), out.lower(), f"{label}: missing '{part}' in '{out}'")
 
-        # Document current known gaps (not in base lexicon & English normalizer absent):
-        gap_samples = {
+        # Previously reported acronym / foreign-tech / dotted-name gaps are now normalized:
+        resolved_samples = {
             "acronym_CPU": vb.normalize_indonesian_speech_text("Prosesor CPU bekerja"),
             "acronym_BPJS": vb.normalize_indonesian_speech_text("Layanan BPJS Kesehatan"),
             "foreign_Claude": vb.normalize_indonesian_speech_text("Model Claude Opus"),
             "mixed_threejs": vb.normalize_indonesian_speech_text("Gunakan Three.js sekarang"),
+            "generic_vuejs": vb.normalize_indonesian_speech_text("Pakai Vue.js sekarang"),
+            "generic_dprd": vb.normalize_indonesian_speech_text("Rapat DPRD pagi ini HALO"),
         }
-        print("[NORMALIZER_GAPS_OBSERVED]", json.dumps(gap_samples, ensure_ascii=False))
-        self.assertIn("Ce-Pe-U", gap_samples["acronym_CPU"])
-        self.assertIn("BPJS", gap_samples["acronym_BPJS"])
-        self.assertIn("Claude", gap_samples["foreign_Claude"])
-        self.assertIn("Three.js", gap_samples["mixed_threejs"])
+        print("[NORMALIZER_RESOLVED]", json.dumps(resolved_samples, ensure_ascii=False))
+        self.assertIn("Ce-Pe-U", resolved_samples["acronym_CPU"])
+        self.assertIn("Be-Pe-Je-Es", resolved_samples["acronym_BPJS"])
+        self.assertIn("Klod", resolved_samples["foreign_Claude"])
+        self.assertIn("Tri-Je-Es", resolved_samples["mixed_threejs"])
+        self.assertIn("Vue Je-Es", resolved_samples["generic_vuejs"])
+        self.assertIn("De-Pe-Er-De", resolved_samples["generic_dprd"])
+        self.assertIn("HALO", resolved_samples["generic_dprd"])
 
     def test_workspace_lexicon_isolation(self):
         with tempfile.TemporaryDirectory(prefix="aetheria_lex_ws_") as tmp_dir:

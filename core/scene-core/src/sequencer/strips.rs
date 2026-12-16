@@ -255,6 +255,9 @@ pub enum StripModifier {
     },
     /// Multi-band peaking EQ on audio samples (K-CMP11.2, `sound.rs`).
     SoundEqualizer { bands: Vec<EqBand> },
+    /// Arbitrary frequency-vs-dB curve equalizer matching Blender `SOUND_EQUALIZER`
+    /// (`SEQ_MOD_SOUND_EQUALIZER`: `EQCurveMappingData` + FFT minimum-phase FIR).
+    SoundEqualizerCurve { points: Vec<[f32; 2]> },
     /// Dynamics compressor on audio samples (K-CMP11.2).
     SoundCompressor {
         #[serde(default = "default_comp_threshold")]
@@ -2214,6 +2217,7 @@ fn apply_strip_modifier(
             })
         }
         StripModifier::SoundEqualizer { .. }
+        | StripModifier::SoundEqualizerCurve { .. }
         | StripModifier::SoundCompressor { .. }
         | StripModifier::SoundEcho { .. }
         | StripModifier::SoundPitch { .. } => Ok(cur),

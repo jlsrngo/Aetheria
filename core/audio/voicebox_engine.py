@@ -194,6 +194,15 @@ def load_pronunciation_lexicon(
     return lexicon
 
 
+_INDONESIAN_LETTER_NAMES = {
+    "A": "A", "B": "Be", "C": "Ce", "D": "De", "E": "E",
+    "F": "Ef", "G": "Ge", "H": "Ha", "I": "I", "J": "Je",
+    "K": "Ka", "L": "El", "M": "Em", "N": "En", "O": "O",
+    "P": "Pe", "Q": "Kiu", "R": "Er", "S": "Es", "T": "Te",
+    "U": "U", "V": "Ve", "W": "We", "X": "Eks", "Y": "Ye", "Z": "Zet",
+}
+
+
 def normalize_indonesian_speech_text(
     text: str,
     custom_lexicon: Optional[Dict[str, str]] = None,
@@ -203,6 +212,7 @@ def normalize_indonesian_speech_text(
     Comprehensive Indonesian TTS phonetic & prosody normalizer:
     1. Strips non-spoken elements (#hashtags, markdown symbols, URLs).
     2. Applies pronunciation lexicon for proper names, historical figures, foreign terms, ships, military entities.
+    2b. Expands generic dotted framework names (`Vue.js` -> `Vue Je-Es`) and consonant-only acronyms (`DPRD` -> `De-Pe-Er-De`).
     3. Normalizes years (e.g. '1939' -> 'sembilan belas tiga puluh sembilan', '1939-1945').
     4. Converts currency & decimal numbers BEFORE standalone integers.
     5. Converts percentages and multipliers.
@@ -230,6 +240,22 @@ def normalize_indonesian_speech_text(
             # Use non-word boundary matching that properly handles hyphens like U-Boat
             pattern = rf'(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])'
             res = re.sub(pattern, replacement, res, flags=re.IGNORECASE)
+
+    # 2b. Generic dotted tech suffix fallback (e.g., Vue.js -> Vue Je-Es, Deno.ts -> Deno Te-Es)
+    _ext_map = {"js": "Je-Es", "ts": "Te-Es", "py": "Pe-Ye", "rs": "Er-Es"}
+    res = re.sub(
+        r'\b([A-Za-z][A-Za-z0-9_-]*)\.(js|ts|py|rs)\b',
+        lambda m: f"{m.group(1)} {_ext_map[m.group(2).lower()]}",
+        res,
+        flags=re.IGNORECASE,
+    )
+
+    # 2c. Generic uppercase consonant-only acronym fallback (2-5 chars, e.g. DPRD -> De-Pe-Er-De)
+    res = re.sub(
+        r'\b([BCDFGHJKLMNPQRSTVWXYZ]{2,5})\b',
+        lambda m: "-".join(_INDONESIAN_LETTER_NAMES[ch] for ch in m.group(1)),
+        res,
+    )
 
     # 3. Year Ranges: 1939-1945 -> 'sembilan belas tiga puluh sembilan sampai sembilan belas empat puluh lima'
     def replace_year_range(m):

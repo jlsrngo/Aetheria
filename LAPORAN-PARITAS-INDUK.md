@@ -12,7 +12,7 @@
 | **Physics & Motion** | `core/motion` | **Selesai** | Merged via PR #15 & PR #19 |
 | **Rigging & Skinning** | `core/rigging` | **Selesai** | Merged via PR #16 |
 | **Rendering (GPU & CPU)** | `core/render-gpu`, `core/render-cpu` | **Selesai** | Merged via PR #18 |
-| **Audio & Loudness** | `core/scene-core` (`sequencer/`, `video_export.rs`), `core/motion` (`curve_ops.rs`), `core/audio` | **PARTIAL** (Core DSP/Mixdown/3D Spatial/Sound-to-Samples/FFmpeg Stereo **LULUS E2E** vs Blender 5.3.1; sisa gap arsitektural di §3) | Diperbaiki & diverifikasi E2E vs Blender 5.3.1 (PR #21 hanya mencakup FFmpeg `loudnorm`) |
+| **Audio & Loudness** | `core/scene-core` (`sequencer/`, `video_export.rs`), `core/motion` (`curve_ops.rs`), `core/audio` | **LULUS (Offline DSP/Mixdown/FFT EQ/3D Spatial/FFmpeg E2E vs Blender 5.3.1)** *(live playback/Doppler/NLA not wired di §3)* | Diverifikasi E2E vs Blender 5.3.1 & cross-engine Rust↔Python (`fix/audio-blender-parity-e2e`) |
 | **Shading & Material** | `core/material`, `core/render-gpu` | **Selesai (kecuali limitasi kontrak/lintas-crate)** | Merged via PR #17 & PR #20 |
 | **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry` | **Aktif (sisa gap tersisa)** | PR #9 (`feat/geometry-gaps`) — register rinci di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) |
 
@@ -61,10 +61,9 @@ Verifikasi ulang kode sumber (`audaspace` `SoftwareDevice.cpp`, `ChannelMapperRe
   - **3D Spatial Audio** (`spatial_gain_pan_ex` / `spatial_gain_pan`): Diperbaiki ke model jarak Audaspace (`InverseClamped`/`LinearClamped`/`ExponentClamped`), redaman cone, dan azimuth `atan2` (`(1,1,0)`: Blender `L=0.09565 / R=0.23095` vs Aetheria `L=0.09567 / R=0.23097`).
   - **Graph Editor Sound-to-Samples (`bake_sound_to_samples` / `bake_sound_to_fcurve`)**: Rantai Butterworth bandpass + `Envelope` eksponensial (`0.1^(1/(sr*t))`) + `Threshold`/`Accumulate`/`Additive` cocok rasio release Blender (`0.63096` vs `0.63093`).
   - **FFmpeg Two-Pass `loudnorm` + `sidechaincompress`** (`video_export.rs`): Diperbaiki agar tetap **2ch stereo** (`aformat=channel_layouts=stereo`, `adelay=...:all=1`) dan tidak memotong BGM saat VO lebih pendek (`[vo_sc]apad[vo_sc_pad]`), mencapai target `-16.0 LUFS`.
-- **PARTIAL (beda model / arsitektur):**
-  - **`StripModifier::SoundEqualizer`**: Parametrik RBJ peaking `EqBand { frequency_hz, gain_db, q }` (perilaku boost `+6 dB @ 1 kHz` cocok E2E: `0.3527` vs Blender `0.3506`), namun bukan kurva FFT konvolusi bebas (`EQCurveMappingData`) seperti Blender 5.3.1.
-  - **`AUD-03` Fragmentasi Audio Engine**: Masih ada 3 jalur audio terpisah (`core/scene-core/src/sequencer/audio_mix.rs`, `core/audio/storyboard_mixer.py`, `core/audio/mixing_engine.py`); `storyboard_mixer.py` telah diselaraskan ke equal-power panning + interpolasi linear.
-  - **`AUD-04` Indonesian Text Normalizer**: Cakupan rule-based dasar di `core/audio` (belum mencakup semua singkatan/mixed English — non-Blender).
+  - **`StripModifier::SoundEqualizerCurve` (`apply_eq_curve`)**: Equalizer kurva bebas FFT minimum-phase FIR (homomorphic cepstral + Hamming 2048-tap + overlap-add, meniru `audaspace/src/fx/Equalizer.cpp`), mempertahankan `SoundEqualizer { bands }` parametrik. Perbandingan kurva multi-band `-12 / +6 / -12 dB` langsung vs Blender 5.3.1 `SOUND_EQUALIZER`: Blender `(100:0.0438, 1k:0.3525, 4k:0.0444)` vs Aetheria `(100:0.0444, 1k:0.3526, 4k:0.0444)` (**LULUS**, Δ `≤ 0.0006`).
+  - **`AUD-03` Konsolidasi Mixer Python & Paritas Lintas-Engine Rust↔Python**: Primitif DSP `storyboard_mixer.py` (`equal_power_pan_gains`, `overlay_stereo_bus`, `db_to_linear`) kini dikonsolidasikan ke `core/audio/mixing_engine.py`, dan hasil mix/LUFS Rust vs Python cocok eksak pada `-1.0..+1.0` (`Rust=-9.7572 LUFS` vs `Python=-9.7572 LUFS`; L/R RMS Δ `< 5e-4`).
+  - **`AUD-04` Indonesian TTS Normalizer (`voicebox_engine.py` + `pronunciation_lexicon.json`)**: Leksikon diperluas (`BPJS`, `Claude`, `Three.js`, dll.) plus fallback generik `.js/.ts/.py/.rs` (`Vue.js -> Vue Je-Es`) dan singkatan konsonan kapital 2–5 huruf (`DPRD -> De-Pe-Er-De`, kata vokal seperti `HALO` tetap utuh).
 - **BELUM TERVERIFIKASI / NOT WIRED:**
   - Playback device real-time (`SoftwareDevice`), efek Doppler (pergeseran frekuensi kecepatan relatif kamera vs objek), dan evaluasi NLA Speaker 3D langsung dari `UnifiedScene::evaluate_at` (saat ini mixdown bersifat offline melalui `mixdown_stereo` dan `video_export.rs`).
 - **Aetheria-Only Extensions (N/A terhadap Blender):**
