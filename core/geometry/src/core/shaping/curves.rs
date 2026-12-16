@@ -8,6 +8,259 @@ use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::{smallvec, SmallVec};
 
+/// Single cubic Bezier control point matching Blender `BezTriple` (`C15`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BezTriple {
+    pub handle_left: Vec3,
+    pub co: Vec3,
+    pub handle_right: Vec3,
+}
+
+/// Evaluate a multi-segment cubic Bezier spline from Blender `BezTriple`s (`C15`).
+pub fn eval_bezier_poly_curve(
+    triples: &[BezTriple],
+    cyclic: bool,
+    resolution_per_span: usize,
+) -> Result<Vec<Vec3>, String> {
+    if triples.len() < 2 {
+        return Err("[CHECK] bezier poly curve requires at least 2 control points".into());
+    }
+    if resolution_per_span == 0 || resolution_per_span > 256 {
+        return Err(format!(
+            "[CHECK] bezier resolution_per_span {resolution_per_span} must be within 1..=256"
+        ));
+    }
+    for bt in triples {
+        if !bt.co.is_finite() || !bt.handle_left.is_finite() || !bt.handle_right.is_finite() {
+            return Err("[CHECK] bezier control points and handles must be finite".into());
+        }
+    }
+    let spans = if cyclic { triples.len() } else { triples.len() - 1 };
+    let mut out = Vec::with_capacity(spans * resolution_per_span + 1);
+    for s in 0..spans {
+        let a = &triples[s];
+        let b = &triples[(s + 1) % triples.len()];
+        let p0 = a.co;
+        let p1 = a.handle_right;
+        let p2 = b.handle_left;
+        let p3 = b.co;
+        let steps = if s + 1 == spans {
+            resolution_per_span
+        } else {
+            resolution_per_span - 1
+        };
+        for i in 0..=steps {
+            let t = i as f64 / resolution_per_span as f64;
+            let mt = 1.0 - t;
+            let mt2 = mt * mt;
+            let t2 = t * t;
+            out.push(
+                p0 * (mt2 * mt)
+                    + p1 * (3.0 * mt2 * t)
+                    + p2 * (3.0 * mt * t2)
+                    + p3 * (t2 * t),
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Knot vector family for NURBS evaluation (`C12`/`C14`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NurbsKnotMode {
+    #[default]
+    ClampedUniform,
+    Uniform,
+    Bezier,
+    Custom,
+}
+
+/// Full NURBS curve options supporting cyclic periodic splines, arbitrary knot modes,
+/// and per-span resolution (`C12–C14`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NurbsCurveOptions {
+    pub degree: usize,
+    pub resolution_per_span: usize,
+    pub cyclic: bool,
+    pub knot_mode: NurbsKnotMode,
+    pub custom_knots: Vec<f64>,
+}
+
+impl Default for NurbsCurveOptions {
+    fn default() -> Self {
+        Self {
+            degree: 3,
+            resolution_per_span: 12,
+            cyclic: false,
+            knot_mode: NurbsKnotMode::ClampedUniform,
+            custom_knots: Vec::new(),
+        }
+    }
+}
+
+fn nurbs_build_knots(
+    n: usize,
+    p: usize,
+    mode: NurbsKnotMode,
+    cyclic: bool,
+    custom: &[f64],
+) -> Result<Vec<f64>, String> {
+    let m = n + p + 1;
+    if cyclic {
+        // Uniform periodic spacing so cyclic wrap evaluates cleanly over [knots[p], knots[n]].
+        return Ok((0..m).map(|i| i as f64).collect());
+    }
+    match mode {
+        NurbsKnotMode::ClampedUniform => {
+            let mut knots = vec![0.0f64; m];
+            let internal = (n - p).max(1);
+            for (i, knot) in knots.iter_mut().enumerate() {
+                if i <= p {
+                    *knot = 0.0;
+                } else if i >= n {
+                    *knot = 1.0;
+                } else {
+                    *knot = ((i - p) as f64) / (internal as f64);
+                }
+            }
+            Ok(knots)
+        }
+        NurbsKnotMode::Uniform => Ok((0..m).map(|i| i as f64 / (m - 1).max(1) as f64).collect()),
+        NurbsKnotMode::Bezier => {
+            // Endpoint-clamped piecewise Bezier knots (multiplicity p at interior segment joins).
+            let mut knots = Vec::with_capacity(m);
+            for _ in 0..=p {
+                knots.push(0.0);
+            }
+            let interior = n.saturating_sub(p + 1);
+            let num_segs = ((interior + p - 1) / p.max(1)).max(1);
+            let mut seg = 1usize;
+            let mut rep = 0usize;
+            for _ in 0..interior {
+                knots.push(seg as f64 / (num_segs + 1) as f64);
+                rep += 1;
+                if rep >= p {
+                    rep = 0;
+                    seg += 1;
+                }
+            }
+            for _ in 0..=p {
+                knots.push(1.0);
+            }
+            while knots.len() < m {
+                knots.push(1.0);
+            }
+            Ok(knots)
+        }
+        NurbsKnotMode::Custom => {
+            if custom.len() != m {
+                return Err(format!(
+                    "[CHECK] nurbs custom knots length {} != required n + degree + 1 ({m})",
+                    custom.len()
+                ));
+            }
+            if custom.iter().any(|k| !k.is_finite()) {
+                return Err("[CHECK] nurbs custom knots must be finite".into());
+            }
+            for w in custom.windows(2) {
+                if w[1] < w[0] {
+                    return Err("[CHECK] nurbs custom knots must be non-decreasing".into());
+                }
+            }
+            if (custom[n] - custom[p]).abs() <= 1e-15 {
+                return Err("[CHECK] nurbs custom knots domain [u_p, u_n] is degenerate".into());
+            }
+            Ok(custom.to_vec())
+        }
+    }
+}
+
+pub(crate) fn nurbs_basis_with_knots(n: usize, p: usize, knots: &[f64], u: f64) -> Vec<f64> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let u_lo = knots[p];
+    let u_hi = knots[n];
+    let u = u.clamp(u_lo, u_hi);
+    if (u - u_hi).abs() <= 1e-14 && (u_hi - knots[n - 1]).abs() > 1e-14 {
+        let mut b = vec![0.0f64; n];
+        b[n - 1] = 1.0;
+        return b;
+    }
+    let mut basis = vec![0.0f64; n];
+    for i in 0..n {
+        if u >= knots[i] && (u < knots[i + 1] || ((u - u_hi).abs() <= 1e-14 && knots[i + 1] == u_hi))
+        {
+            basis[i] = 1.0;
+        }
+    }
+    for d in 1..=p {
+        let mut next = vec![0.0f64; n];
+        for i in 0..n {
+            let d1 = knots[i + d] - knots[i];
+            let t1 = if d1.abs() > 1e-14 {
+                ((u - knots[i]) / d1) * basis[i]
+            } else {
+                0.0
+            };
+            let t2 = if i + 1 < n {
+                let d2 = knots[i + d + 1] - knots[i + 1];
+                if d2.abs() > 1e-14 {
+                    ((knots[i + d + 1] - u) / d2) * basis[i + 1]
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            next[i] = t1 + t2;
+        }
+        basis = next;
+    }
+    basis
+}
+
+pub(crate) fn eval_nurbs_with_knots_core(
+    ctrl: &[Vec3],
+    weights: &[f64],
+    p: usize,
+    knots: &[f64],
+    total_segments: usize,
+    include_endpoint: bool,
+) -> Vec<Vec3> {
+    let n = ctrl.len();
+    let u_lo = knots[p];
+    let u_hi = knots[n];
+    let count = if include_endpoint {
+        total_segments + 1
+    } else {
+        total_segments
+    };
+    let mut out = Vec::with_capacity(count);
+    for s in 0..count {
+        let frac = (s as f64) / (total_segments.max(1) as f64);
+        let u = if include_endpoint && s == total_segments {
+            u_hi - 1e-12 * (u_hi - u_lo).max(1.0)
+        } else {
+            u_lo + (u_hi - u_lo) * frac
+        };
+        let basis = nurbs_basis_with_knots(n, p, knots, u);
+        let mut num = Vec3::ZERO;
+        let mut den = 0.0f64;
+        for i in 0..n {
+            let bw = basis[i] * weights[i];
+            num += ctrl[i] * bw;
+            den += bw;
+        }
+        out.push(if den.abs() > 1e-14 {
+            num / den
+        } else {
+            ctrl[n - 1]
+        });
+    }
+    out
+}
+
 /// Evaluate a Bezier curve (De Casteljau) across `segs` segments.
 pub fn eval_bezier_3d(ctrl: &[Vec3], segs: usize) -> Result<Vec<Vec3>, String> {
     if ctrl.len() < 2 {
@@ -35,72 +288,20 @@ pub fn eval_bezier_3d(ctrl: &[Vec3], segs: usize) -> Result<Vec<Vec3>, String> {
     Ok(out)
 }
 
-fn nurbs_clamped_knots(n: usize, p: usize) -> Vec<f64> {
-    let m = n + p;
-    let mut knots = vec![0.0f64; m + 1];
-    let internal = m - 2 * p;
-    for (i, knot) in knots.iter_mut().enumerate().take(m + 1) {
-        if i <= p {
-            *knot = 0.0;
-        } else if i >= m - p {
-            *knot = 1.0;
-        } else {
-            *knot = ((i - p) as f64) / (internal.max(1) as f64);
-        }
-    }
-    knots
-}
-
 fn eval_nurbs_core(ctrl: &[Vec3], weights: &[f64], p: usize, total_segments: usize) -> Vec<Vec3> {
-    let n = ctrl.len();
-    let knots = nurbs_clamped_knots(n, p);
-    let mut out = Vec::with_capacity(total_segments + 1);
-    for s in 0..=total_segments {
-        let u = if s == total_segments {
-            1.0 - 1e-12
-        } else {
-            (s as f64) / (total_segments as f64)
-        };
-        // Cox-de Boor basis evaluation
-        let mut basis = vec![0.0f64; n];
-        for i in 0..n {
-            if u >= knots[i] && u < knots[i + 1] {
-                basis[i] = 1.0;
-            }
-        }
-        for d in 1..=p {
-            let mut next = vec![0.0f64; n];
-            for i in 0..n {
-                let d1 = knots[i + d] - knots[i];
-                let t1 = if d1.abs() > 1e-12 { ((u - knots[i]) / d1) * basis[i] } else { 0.0 };
-                let t2 = if i + 1 < n {
-                    let d2 = knots[i + d + 1] - knots[i + 1];
-                    if d2.abs() > 1e-12 { ((knots[i + d + 1] - u) / d2) * basis[i + 1] } else { 0.0 }
-                } else {
-                    0.0
-                };
-                next[i] = t1 + t2;
-            }
-            basis = next;
-        }
-        let mut num = Vec3::ZERO;
-        let mut den = 0.0f64;
-        for i in 0..n {
-            let bw = basis[i] * weights[i];
-            num += ctrl[i] * bw;
-            den += bw;
-        }
-        out.push(if den.abs() > 1e-12 { num / den } else { ctrl[n - 1] });
-    }
+    let knots = nurbs_build_knots(ctrl.len(), p, NurbsKnotMode::ClampedUniform, false, &[])
+        .expect("clamped uniform knots always valid");
+    let mut out = eval_nurbs_with_knots_core(ctrl, weights, p, &knots, total_segments, true);
     if let Some(last) = out.last_mut() {
-        *last = ctrl[n - 1];
+        *last = ctrl[ctrl.len() - 1];
     }
     out
 }
 
 /// Evaluate a clamped uniform B-Spline / NURBS curve (Cox-de Boor) of `degree` (1..=5).
-/// Legacy entry: degree and total segments are clamped (see
-/// eval_nurbs_3d_ex for validated per-span semantics).
+/// Weights must be finite and positive; legacy segments clamp remains on [`eval_nurbs_3d`],
+/// whereas [`eval_nurbs_3d_opts`] supports cyclic periodic curves, custom/uniform/Bezier
+/// knots, and arbitrary positive per-span resolution (`C12–C14`).
 pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs: usize) -> Result<Vec<Vec3>, String> {
     let n = ctrl.len();
     if n < 2 {
@@ -109,45 +310,11 @@ pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs
     if n > 128 {
         return Err("nurbs exceeds 128 control points".into());
     }
+    if ctrl.iter().any(|c| !c.is_finite()) {
+        return Err("[CHECK] nurbs control points must be finite".into());
+    }
     let p = degree.clamp(1, (n - 1).min(5));
     let segs = segs.clamp(4, 128);
-    let resolved: Vec<f64> = (0..n)
-        .map(|i| weights.and_then(|ws| ws.get(i).copied()).unwrap_or(1.0).max(1e-6))
-        .collect();
-    Ok(eval_nurbs_core(ctrl, &resolved, p, segs))
-}
-
-/// Per-span-resolution NURBS evaluation with validated degree and
-/// weights (audit C12 residual): `resolution_per_span` samples per
-/// knot span (Blender curve resolution semantics), degree is taken
-/// verbatim (1..n-1, no silent cap at 5), and weights must be
-/// finite and positive with length matching the control points.
-pub fn eval_nurbs_3d_ex(
-    ctrl: &[Vec3],
-    weights: Option<&[f64]>,
-    degree: usize,
-    resolution_per_span: usize,
-) -> Result<Vec<Vec3>, String> {
-    let n = ctrl.len();
-    if n < 2 {
-        return Err("[CHECK] nurbs requires at least 2 control points".into());
-    }
-    if n > 128 {
-        return Err("[CHECK] nurbs exceeds 128 control points".into());
-    }
-    if degree == 0 {
-        return Err("[CHECK] nurbs degree must be at least 1".into());
-    }
-    if degree >= n {
-        return Err(format!(
-            "[CHECK] nurbs degree {degree} must be less than control point count {n}"
-        ));
-    }
-    if resolution_per_span == 0 || resolution_per_span > 256 {
-        return Err(format!(
-            "[CHECK] nurbs resolution_per_span {resolution_per_span} must be within 1..=256"
-        ));
-    }
     let resolved: Vec<f64> = match weights {
         None => vec![1.0; n],
         Some(ws) => {
@@ -163,59 +330,122 @@ pub fn eval_nurbs_3d_ex(
             ws.to_vec()
         }
     };
-    let spans = n - degree;
-    Ok(eval_nurbs_core(ctrl, &resolved, degree, spans * resolution_per_span))
+    Ok(eval_nurbs_core(ctrl, &resolved, p, segs))
 }
 
-/// Clamped-uniform B-spline basis weights at `u` for `n` control points
-/// (degree clamped `1..=min(n-1,5)`), shared with NURBS patch evaluation.
-/// Mirrors the basis computation in [`eval_nurbs_3d`]; `u` is clamped to
-/// `[0, 1]` and `u >= 1` yields the unit basis at the last control point.
-pub(crate) fn nurbs_basis_weights(n: usize, degree: usize, u: f64) -> Vec<f64> {
-    if n == 0 {
-        return Vec::new();
+/// Full Blender-parity NURBS evaluator supporting cyclic periodic curves, uniform /
+/// clamped-uniform / Bezier / custom knot vectors, validated finite positive weights,
+/// and per-span resolution (`C12–C14`).
+pub fn eval_nurbs_3d_opts(
+    ctrl: &[Vec3],
+    weights: Option<&[f64]>,
+    opts: &NurbsCurveOptions,
+) -> Result<Vec<Vec3>, String> {
+    let n = ctrl.len();
+    if n < 2 {
+        return Err("[CHECK] nurbs requires at least 2 control points".into());
     }
-    let p = degree.clamp(1, (n - 1).min(5));
-    let m = n + p;
-    let mut knots = vec![0.0f64; m + 1];
-    let internal = m - 2 * p;
-    for (i, knot) in knots.iter_mut().enumerate().take(m + 1) {
-        if i <= p {
-            *knot = 0.0;
-        } else if i >= m - p {
-            *knot = 1.0;
-        } else {
-            *knot = ((i - p) as f64) / (internal.max(1) as f64);
+    if n > 512 {
+        return Err("[CHECK] nurbs exceeds 512 control points".into());
+    }
+    if ctrl.iter().any(|c| !c.is_finite()) {
+        return Err("[CHECK] nurbs control points must be finite".into());
+    }
+    if opts.degree == 0 || opts.degree >= n {
+        return Err(format!(
+            "[CHECK] nurbs degree {} must be within 1..{n}",
+            opts.degree
+        ));
+    }
+    if opts.resolution_per_span == 0 || opts.resolution_per_span > 256 {
+        return Err(format!(
+            "[CHECK] nurbs resolution_per_span {} must be within 1..=256",
+            opts.resolution_per_span
+        ));
+    }
+    let base_w: Vec<f64> = match weights {
+        None => vec![1.0; n],
+        Some(ws) => {
+            if ws.len() != n {
+                return Err(format!(
+                    "[CHECK] nurbs weights length {} does not match control point count {n}",
+                    ws.len()
+                ));
+            }
+            if ws.iter().any(|w| !w.is_finite() || *w <= 0.0) {
+                return Err("[CHECK] nurbs weights must be finite and > 0".into());
+            }
+            ws.to_vec()
         }
-    }
-    let u = u.clamp(0.0, 1.0);
-    if u >= 1.0 {
-        let mut b = vec![0.0f64; n];
-        b[n - 1] = 1.0;
-        return b;
-    }
-    let mut basis = vec![0.0f64; n];
-    for i in 0..n {
-        if u >= knots[i] && u < knots[i + 1] {
-            basis[i] = 1.0;
+    };
+    let (eff_ctrl, eff_w): (Vec<Vec3>, Vec<f64>) = if opts.cyclic {
+        let mut c = ctrl.to_vec();
+        let mut w = base_w;
+        for i in 0..opts.degree {
+            c.push(ctrl[i % n]);
+            w.push(w[i % n]);
         }
-    }
-    for d in 1..=p {
-        let mut next = vec![0.0f64; n];
-        for i in 0..n {
-            let d1 = knots[i + d] - knots[i];
-            let t1 = if d1.abs() > 1e-12 { ((u - knots[i]) / d1) * basis[i] } else { 0.0 };
-            let t2 = if i + 1 < n {
-                let d2 = knots[i + d + 1] - knots[i + 1];
-                if d2.abs() > 1e-12 { ((knots[i + d + 1] - u) / d2) * basis[i + 1] } else { 0.0 }
-            } else {
-                0.0
-            };
-            next[i] = t1 + t2;
+        (c, w)
+    } else {
+        (ctrl.to_vec(), base_w)
+    };
+    let eff_n = eff_ctrl.len();
+    let knots = nurbs_build_knots(
+        eff_n,
+        opts.degree,
+        opts.knot_mode,
+        opts.cyclic,
+        &opts.custom_knots,
+    )?;
+    let spans = if opts.cyclic { n } else { n - opts.degree };
+    let total_segments = spans * opts.resolution_per_span;
+    if opts.cyclic {
+        Ok(eval_nurbs_with_knots_core(
+            &eff_ctrl,
+            &eff_w,
+            opts.degree,
+            &knots,
+            total_segments,
+            false,
+        ))
+    } else {
+        let mut out = eval_nurbs_with_knots_core(
+            &eff_ctrl,
+            &eff_w,
+            opts.degree,
+            &knots,
+            total_segments,
+            true,
+        );
+        if opts.knot_mode == NurbsKnotMode::ClampedUniform {
+            if let Some(last) = out.last_mut() {
+                *last = eff_ctrl[eff_n - 1];
+            }
         }
-        basis = next;
+        Ok(out)
     }
-    basis
+}
+
+/// Per-span-resolution NURBS evaluation with validated degree and
+/// weights (audit C12 residual): `resolution_per_span` samples per
+/// knot span (Blender curve resolution semantics), degree is taken
+/// verbatim (1..n-1, no silent cap at 5), and weights must be
+/// finite and positive with length matching the control points.
+pub fn eval_nurbs_3d_ex(
+    ctrl: &[Vec3],
+    weights: Option<&[f64]>,
+    degree: usize,
+    resolution_per_span: usize,
+) -> Result<Vec<Vec3>, String> {
+    eval_nurbs_3d_opts(
+        ctrl,
+        weights,
+        &NurbsCurveOptions {
+            degree,
+            resolution_per_span,
+            ..NurbsCurveOptions::default()
+        },
+    )
 }
 
 pub(crate) fn poly_area_2d(pts: &[(f64, f64)]) -> f64 {
@@ -656,7 +886,27 @@ pub fn make_extrude_2d_with_holes(
     Ok(m)
 }
 
-/// Advanced 3D rail sweep supporting linear taper (`scale_end`) and progressive twist (`twist_deg`).
+pub(crate) fn arc_length_params(path: &[Vec3], closed: bool) -> Vec<f64> {
+    let n = path.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut cum = vec![0.0f64; n];
+    for i in 1..n {
+        cum[i] = cum[i - 1] + (path[i] - path[i - 1]).len();
+    }
+    let mut total = *cum.last().unwrap_or(&0.0);
+    if closed && n >= 2 {
+        total += (path[0] - path[n - 1]).len();
+    }
+    if total > 1e-12 {
+        cum.into_iter().map(|s| s / total).collect()
+    } else {
+        (0..n).map(|i| i as f64 / (n - 1).max(1) as f64).collect()
+    }
+}
+
+/// Advanced 3D rail sweep supporting arc-length linear taper (`scale_end`) and progressive twist (`twist_deg`, `C18`).
 pub fn make_sweep_advanced(
     profile_2d: &[(f64, f64)],
     path: &[Vec3],
@@ -674,17 +924,22 @@ pub fn make_sweep_advanced(
     if path.len() > 256 {
         return Err("sweep path exceeds 256 points".into());
     }
+    if !scale_end.is_finite() || scale_end <= 0.0 || !twist_deg.is_finite() {
+        return Err(format!(
+            "[CHECK] sweep: scale_end ({scale_end}) must be finite and > 0, twist_deg ({twist_deg}) finite"
+        ));
+    }
     let mut prof = profile_2d.to_vec();
     if poly_area_2d(&prof) < 0.0 {
         prof.reverse();
     }
     let n = path.len();
+    let u_params = arc_length_params(path, closed);
     let mut m = PolyMesh::new();
     let twist_rad = twist_deg.to_radians();
-    let sc_end = scale_end.clamp(0.05, 10.0);
     let rings = crate::primitives::add_sweep_rings(&mut m, path, closed, Vec3::Z, "sweep", &|i| {
-        let u = (i as f64) / ((n - 1).max(1) as f64);
-        let sc = 1.0 + (sc_end - 1.0) * u;
+        let u = u_params[i];
+        let sc = 1.0 + (scale_end - 1.0) * u;
         let (st, ct) = (twist_rad * u).sin_cos();
         prof.iter().map(|&(px, py)| ((px * ct - py * st) * sc, (px * st + py * ct) * sc)).collect()
     })?;
@@ -789,15 +1044,23 @@ pub fn make_curve_tube(
         return Err("curve tube taper values must be finite and non-negative".into());
     }
 
+    if !spec.scale_end.is_finite() || spec.scale_end < 0.0 || !spec.twist_deg.is_finite() {
+        return Err(format!(
+            "[CHECK] curve tube scale_end ({}) must be finite and >= 0 and twist_deg finite",
+            spec.scale_end
+        ));
+    }
+
     let mut prof = chaikin_closed_profile(profile_2d, spec.bevel_resolution);
     if poly_area_2d(&prof) < 0.0 {
         prof.reverse();
     }
     let n = centers.len();
+    let u_params = arc_length_params(centers, closed);
     let twist_rad = spec.twist_deg.to_radians();
     let taper_at = |u: f64| -> f64 {
         if spec.taper_curve.is_empty() {
-            1.0 + (spec.scale_end.clamp(0.0, 10.0) - 1.0) * u
+            1.0 + (spec.scale_end - 1.0) * u
         } else {
             let last = spec.taper_curve.len() - 1;
             let x = (u * last as f64).clamp(0.0, last as f64);
@@ -809,7 +1072,7 @@ pub fn make_curve_tube(
     };
     let mut m = PolyMesh::new();
     let rings = crate::primitives::add_sweep_rings(&mut m, centers, closed, Vec3::Z, "curve_tube", &|i| {
-        let u = (i as f64) / ((n - 1).max(1) as f64);
+        let u = u_params[i];
         let sc = radii[i] * spec.bevel_depth * taper_at(u);
         let (st, ct) = (twist_rad * u).sin_cos();
         prof.iter()

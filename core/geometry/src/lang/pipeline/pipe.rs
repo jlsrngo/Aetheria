@@ -1114,9 +1114,61 @@ impl<'a> Parser<'a> {
                             .or_else(|| pos.get(1))
                             .ok_or(format!("{ctx}: deform('curve') missing path=[(x,y,z),...]"))?
                             .as_vec3_list(&ctx)?;
-                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(2)), &ctx)?;
-                        crate::core::deform::deform_curve(&mesh, &path, axis, op_id)
-                            .map_err(|e| format!("{ctx}: {e}"))
+                        let axis_val = kw.get("axis").or_else(|| pos.get(2));
+                        let (axis, neg_from_str) = match axis_val {
+                            Some(Val::Str(s)) => {
+                                let t = s.trim().to_ascii_lowercase();
+                                if let Some(ch) = t.strip_prefix('-') {
+                                    let c = ch.chars().next().ok_or_else(|| format!("{ctx}: empty deform axis"))?;
+                                    (c, true)
+                                } else {
+                                    (axis_letter(axis_val, &ctx)?, false)
+                                }
+                            }
+                            _ => (axis_letter(axis_val, &ctx)?, false),
+                        };
+                        let negative = neg_from_str
+                            || kw
+                                .get("negative")
+                                .or_else(|| kw.get("axis_negative"))
+                                .map(|v| v.as_bool(&ctx))
+                                .transpose()?
+                                .unwrap_or(false);
+                        let stretch = kw
+                            .get("stretch")
+                            .map(|v| v.as_bool(&ctx))
+                            .transpose()?
+                            .unwrap_or(true);
+                        let radii: Option<Vec<f64>> = kw
+                            .get("radii")
+                            .map(|v| match v {
+                                Val::List(items) => {
+                                    items.iter().map(|it| it.as_num(&ctx)).collect::<Result<Vec<_>, _>>()
+                                }
+                                _ => Err(format!("{ctx}: radii must be list of numbers")),
+                            })
+                            .transpose()?;
+                        let tilts: Option<Vec<f64>> = kw
+                            .get("tilts")
+                            .or_else(|| kw.get("tilts_deg"))
+                            .map(|v| match v {
+                                Val::List(items) => {
+                                    items.iter().map(|it| it.as_num(&ctx)).collect::<Result<Vec<_>, _>>()
+                                }
+                                _ => Err(format!("{ctx}: tilts must be list of numbers")),
+                            })
+                            .transpose()?;
+                        crate::core::deform::deform_curve_ex(
+                            &mesh,
+                            &path,
+                            axis,
+                            negative,
+                            radii.as_deref(),
+                            tilts.as_deref(),
+                            stretch,
+                            op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))
                     }
                     "lattice" => {
                         let pts = kw
@@ -1270,10 +1322,33 @@ impl<'a> Parser<'a> {
                                 .unwrap_or(0.0),
                             &ctx,
                         )?;
-                        crate::core::deform::deform_simple(
-                            &mesh, mode, axis, angle, factor, subdivs, op_id,
-                        )
-                        .map_err(|e| format!("{ctx}: {e}"))
+                        let origin = kw
+                            .get("origin")
+                            .map(|v| v.as_vec3(&ctx))
+                            .transpose()?;
+                        let amount_is_radians = kw
+                            .get("radians")
+                            .or_else(|| kw.get("amount_is_radians"))
+                            .map(|v| v.as_bool(&ctx))
+                            .transpose()?
+                            .unwrap_or(false);
+                        if origin.is_some() || amount_is_radians {
+                            let opts = crate::core::deform::SimpleDeformOptions {
+                                origin,
+                                amount_is_radians,
+                                allow_negative_scale: true,
+                                ..crate::core::deform::SimpleDeformOptions::default()
+                            };
+                            crate::core::deform::deform_simple_opts(
+                                &mesh, mode, axis, angle, factor, subdivs, &opts, op_id,
+                            )
+                            .map_err(|e| format!("{ctx}: {e}"))
+                        } else {
+                            crate::core::deform::deform_simple(
+                                &mesh, mode, axis, angle, factor, subdivs, op_id,
+                            )
+                            .map_err(|e| format!("{ctx}: {e}"))
+                        }
                     }
                 }
             }

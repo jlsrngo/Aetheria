@@ -23,10 +23,13 @@ pub use basic::{
     try_make_cylinder, try_make_sphere, try_make_torus,
 };
 pub use extra::{make_monkey, make_quadsphere};
-pub use nurbs_patch::make_nurbs_patch;
+pub use nurbs_patch::{make_nurbs_patch, make_nurbs_patch_ex, NurbsPatchOptions};
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
 pub use text_gear::{make_gear, make_text_3d};
-pub use ttf_text::make_text_3d_from_ttf;
+pub use ttf_text::{
+    make_text_3d_from_ttf, make_text_3d_from_ttf_ex, TextAlignX, TextAlignY, TextOverflow,
+    TtfTextOptions,
+};
 pub use thread_sweep::{make_sweep, make_thread, thread_ring_count};
 pub use tube_loft::{
     make_arc_tube, make_extrude_2d, make_loft, make_loft_ext, make_loft_ext_with_budget,

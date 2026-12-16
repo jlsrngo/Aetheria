@@ -184,15 +184,55 @@ impl<'a> Parser<'a> {
                         _ => Err(format!("{ctx}: weights must be list of numbers")),
                     })
                     .transpose()?;
-                // Audit C12: resolution= selects per-span sampling with
-                // validated degree/weights; segs= keeps legacy totals.
+                let cyclic = kw
+                    .get("cyclic")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let knot_mode_opt = kw
+                    .get("knot_mode")
+                    .or_else(|| kw.get("knots"))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+                        "clamped" | "clamped_uniform" => Ok(crate::core::curves::NurbsKnotMode::ClampedUniform),
+                        "uniform" => Ok(crate::core::curves::NurbsKnotMode::Uniform),
+                        "bezier" => Ok(crate::core::curves::NurbsKnotMode::Bezier),
+                        other => Err(format!("{ctx}: unknown knot_mode '{other}'")),
+                    })
+                    .transpose()?;
+                // Audit C12/C14: resolution= selects per-span sampling with
+                // validated degree/weights/cyclic/knots; segs= keeps legacy totals.
                 let pts = if let Some(res_v) = kw.get("resolution") {
                     let resolution = whole_count(res_v.as_num(&ctx)?, &ctx)?;
-                    crate::core::curves::eval_nurbs_3d_ex(
+                    crate::core::curves::eval_nurbs_3d_opts(
                         &ctrl,
                         weights.as_deref(),
-                        degree,
-                        resolution,
+                        &crate::core::curves::NurbsCurveOptions {
+                            degree,
+                            resolution_per_span: resolution,
+                            cyclic,
+                            knot_mode: knot_mode_opt.unwrap_or_default(),
+                            custom_knots: Vec::new(),
+                        },
+                    )
+                } else if cyclic || knot_mode_opt.is_some() {
+                    let resolution = kw
+                        .get("segs")
+                        .or_else(|| kw.get("segments"))
+                        .map(|v| whole_count(v.as_num(&ctx)?, &ctx))
+                        .transpose()?
+                        .unwrap_or(12);
+                    crate::core::curves::eval_nurbs_3d_opts(
+                        &ctrl,
+                        weights.as_deref(),
+                        &crate::core::curves::NurbsCurveOptions {
+                            degree,
+                            resolution_per_span: resolution,
+                            cyclic,
+                            knot_mode: knot_mode_opt.unwrap_or_default(),
+                            custom_knots: Vec::new(),
+                        },
                     )
                 } else {
                     let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;

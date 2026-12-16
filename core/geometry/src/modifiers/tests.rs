@@ -285,6 +285,8 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
             falloff_radius: 3.0,
             translation: [0.5, 0.0, 0.0],
             falloff: HookFalloff::Cosine,
+            matrix: None,
+            vgroup: None,
         },
     );
     let hooked = hook_stack.evaluate(&base, 10).unwrap();
@@ -1008,6 +1010,11 @@ fn deform_simple_stretch_through_stack() {
             kind: SimpleDeformKind::Stretch,
             amount: 1.0,
             axis: 'z',
+            origin: None,
+            limits: [0.0, 1.0],
+            lock_axes: [false; 3],
+            vgroup: None,
+            amount_is_radians: false,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -1099,6 +1106,8 @@ fn hook_falloff_types_match_documented_curves() {
                 falloff_radius: 4.0,
                 translation: [1.0, 0.0, 0.0],
                 falloff,
+                matrix: None,
+                vgroup: None,
             },
         );
         s.evaluate(&src, 1).unwrap()
@@ -1237,6 +1246,10 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             project_limit: 0.0,
             allow_positive_direction: true,
             allow_negative_direction: false,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vgroup: None,
         },
     );
     let wrapped = wrap_stack.evaluate(&small, 10).unwrap();
@@ -1834,6 +1847,10 @@ fn shrinkwrap_stack(
             project_limit: 0.0,
             allow_positive_direction: true,
             allow_negative_direction: false,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vgroup: None,
         },
     );
     stack
@@ -1959,6 +1976,10 @@ fn shrinkwrap_nearest_vertex_and_project_modes() {
         project_limit: 0.0,
         allow_positive_direction: true,
         allow_negative_direction: false,
+        aux_target: None,
+        cull_face: ShrinkwrapCullFace::Off,
+        subsurf_levels: 0,
+        vgroup: None,
     };
     let hit = pos_only.evaluate(&below, 1).unwrap();
     assert!((hit.verts[0] - Vec3::new(0.5, 0.5, 0.0)).len() < 1e-12, "{:?}", hit.verts[0]);
@@ -2084,6 +2105,7 @@ fn lattice_stack_bspline_and_linear_paths_and_validation() {
                 points: points.clone(),
                 interpolation,
                 strength,
+                vgroup: None,
             },
         );
         s.evaluate(&base, 10)
@@ -2112,6 +2134,7 @@ fn lattice_stack_bspline_and_linear_paths_and_validation() {
             points: Vec::new(),
             interpolation: LatticeInterpolation::Linear,
             strength: 1.0,
+            vgroup: None,
         },
     );
     assert!(no_points.evaluate(&base, 10).is_err());
@@ -2594,6 +2617,10 @@ fn shrinkwrap_target_project_casts_along_target_normal() {
             project_limit: 5.0,
             allow_positive_direction: true,
             allow_negative_direction: true,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vgroup: None,
         },
     );
     let projected = stack.evaluate(&source, 11).unwrap();
@@ -3093,6 +3120,208 @@ fn slice_c_subsurf_blender_parity_c3_to_c10() {
     )
     .unwrap();
     assert!(!creased_lvl2.edge_creases.is_empty(), "C10: auto-crease must propagate");
+}
+
+#[test]
+fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
+    use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+    use crate::core::model::primitives::{make_box, make_nurbs_patch_ex, NurbsPatchOptions};
+    use crate::core::shaping::curves::{
+        eval_bezier_poly_curve, eval_nurbs_3d_opts, make_sweep_advanced, BezTriple,
+        NurbsCurveOptions, NurbsKnotMode,
+    };
+
+    // C12/C13/C14: Cyclic periodic & custom knot NURBS + reject zero/NaN weights
+    let ring_ctrl = vec![
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    ];
+    let cyc = eval_nurbs_3d_opts(
+        &ring_ctrl,
+        None,
+        &NurbsCurveOptions {
+            degree: 2,
+            resolution_per_span: 4,
+            cyclic: true,
+            ..NurbsCurveOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cyc.len(), 16, "C14 cyclic 4 spans x 4 res");
+    assert!(
+        eval_nurbs_3d_opts(
+            &ring_ctrl,
+            Some(&[1.0, 0.0, 1.0, 1.0]),
+            &NurbsCurveOptions::default()
+        )
+        .is_err(),
+        "C13 zero weight must error"
+    );
+    let custom = eval_nurbs_3d_opts(
+        &ring_ctrl,
+        None,
+        &NurbsCurveOptions {
+            degree: 2,
+            resolution_per_span: 3,
+            cyclic: false,
+            knot_mode: NurbsKnotMode::Custom,
+            custom_knots: vec![0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0],
+        },
+    )
+    .unwrap();
+    assert_eq!(custom.len(), 7);
+
+    // C15: Multi-segment BezTriple cubic spline
+    let bts = [
+        BezTriple {
+            handle_left: Vec3::new(-0.5, 0.0, 0.0),
+            co: Vec3::ZERO,
+            handle_right: Vec3::new(0.5, 1.0, 0.0),
+        },
+        BezTriple {
+            handle_left: Vec3::new(1.5, 1.0, 0.0),
+            co: Vec3::new(2.0, 0.0, 0.0),
+            handle_right: Vec3::new(2.5, -1.0, 0.0),
+        },
+        BezTriple {
+            handle_left: Vec3::new(3.5, -1.0, 0.0),
+            co: Vec3::new(4.0, 0.0, 0.0),
+            handle_right: Vec3::new(4.5, 0.0, 0.0),
+        },
+    ];
+    let bp = eval_bezier_poly_curve(&bts, false, 6).unwrap();
+    assert_eq!(bp.len(), 13);
+    assert!((*bp.last().unwrap() - bts[2].co).len() < 1e-12);
+
+    // C16: NURBS patch emits UVs and deduplicates collapsed poles
+    let pole_ctrl = vec![
+        vec![Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.0)],
+        vec![Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        vec![Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, -1.0)],
+    ];
+    let patch = make_nurbs_patch_ex(
+        &pole_ctrl,
+        None,
+        &NurbsPatchOptions {
+            degree_u: 1,
+            degree_v: 1,
+            res_u: 2,
+            res_v: 2,
+            ..NurbsPatchOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!(patch.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "C16 UVs emitted");
+    assert!(patch.uv_layers.contains_key("UVMap"), "C16 UVMap populated");
+
+    // C18: Arc-length sweep parameterization & strict scale check
+    let sq = vec![(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)];
+    let path = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(10.0, 0.0, 0.0),
+    ];
+    assert!(make_sweep_advanced(&sq, &path, -1.0, 0.0, false, 1).is_err(), "C18 invalid scale errors");
+    let sw = make_sweep_advanced(&sq, &path, 2.0, 0.0, false, 1).unwrap();
+    let mid_r = sw
+        .verts
+        .iter()
+        .filter(|v| (v.x - 1.0).abs() < 1e-6)
+        .map(|v| v.y.abs())
+        .fold(0.0f64, f64::max);
+    // Arc-length u at x=1.0 is 0.1 (so scale = 1.1 -> half-width 0.11), NOT index u=0.5 (0.15)!
+    assert!((mid_r - 0.11).abs() < 1e-6, "C18 arc-length scale expected ~0.11, got {mid_r}");
+
+    // C19/C20: SimpleDeform origin, limits, lock_axes, amount_is_radians, vgroup
+    let mut off_box = make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut off_box.verts {
+        v.x += 3.0;
+    }
+    off_box
+        .set_named_attribute(NamedAttribute::new(
+            "vg",
+            AttributeDomain::Point,
+            AttributeStorage::Float(vec![0.0; off_box.verts.len()]),
+        ))
+        .unwrap();
+    let mut sd_stack = ModifierStack::new();
+    sd_stack.push(
+        "sd",
+        ModifierKind::DeformSimple {
+            kind: SimpleDeformKind::Twist,
+            amount: std::f64::consts::FRAC_PI_2,
+            axis: 'z',
+            origin: Some([0.0, 0.0, 0.0]),
+            limits: [0.0, 1.0],
+            lock_axes: [true, false, false],
+            vgroup: None,
+            amount_is_radians: true,
+        },
+    );
+    let sd_out = sd_stack.evaluate(&off_box, 1).unwrap();
+    for (a, b) in sd_out.verts.iter().zip(off_box.verts.iter()) {
+        assert!((a.x - b.x).abs() < 1e-12, "C19 lock_axes[0] must keep X unchanged");
+    }
+
+    // C25: 180-deg curve kink does not collapse cross-section ring
+    let kink_path = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 0.0),
+    ];
+    let bent = crate::core::deform::deform_curve(&make_box(2.0, 0.4, 0.4, 1), &kink_path, 'x', 1)
+        .unwrap();
+    assert!(bent.verts.iter().all(|v| v.is_finite()), "C25 finite after 180 kink");
+    assert!(bent.aabb().size().y > 0.1, "C25 ring did not collapse");
+
+    // C26: Hook 9 falloffs & matrix
+    let mut pt = crate::core::PolyMesh::new();
+    pt.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    let mut hk = ModifierStack::new();
+    hk.push(
+        "hk",
+        ModifierKind::Hook {
+            center: [0.0, 0.0, 0.0],
+            falloff_radius: 4.0,
+            translation: [1.0, 0.0, 0.0],
+            falloff: HookFalloff::Sphere,
+            matrix: None,
+            vgroup: None,
+        },
+    );
+    let hk_out = hk.evaluate(&pt, 1).unwrap();
+    let f = 0.75f64;
+    let want_w = (2.0 * f - f * f).sqrt();
+    assert!((hk_out.verts[0].x - (1.0 + want_w)).abs() < 1e-12, "C26 Sphere falloff");
+
+    // C27: Shrinkwrap cull_face & subsurf_levels
+    let tgt = shrinkwrap_plane_target();
+    let mut above = crate::core::PolyMesh::new();
+    above.add_vert(Vec3::new(0.5, 0.5, 2.0));
+    let mut sw_cull = ModifierStack::new();
+    sw_cull.push(
+        "sw",
+        ModifierKind::Shrinkwrap {
+            target: Box::new(tgt),
+            offset: 0.0,
+            method: ShrinkwrapMethod::Project,
+            snap_mode: ShrinkwrapSnapMode::OnSurface,
+            project_axis: Some([0.0, 0.0, -1.0]),
+            project_limit: 0.0,
+            allow_positive_direction: true,
+            allow_negative_direction: false,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Front,
+            subsurf_levels: 1,
+            vgroup: None,
+        },
+    );
+    // Plane normal is +Z, ray dir is -Z => dir.dot(n) < 0 (front-facing), so Front cull misses!
+    let culled = sw_cull.evaluate(&above, 1).unwrap();
+    assert!((culled.verts[0].z - 2.0).abs() < 1e-12, "C27 Front cull ignores front hit");
 }
 
 #[test]

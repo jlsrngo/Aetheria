@@ -810,42 +810,75 @@ pub(crate) fn apply_wave(
     Ok(out)
 }
 
-pub(crate) fn apply_hook(
+pub(crate) fn apply_hook_ex(
     mesh: &PolyMesh,
     center: [f64; 3],
     falloff_radius: f64,
     translation: [f64; 3],
     falloff: HookFalloff,
+    matrix: Option<[[f64; 4]; 4]>,
+    vertex_weights: Option<&[f64]>,
 ) -> Result<PolyMesh, String> {
-    if !(falloff_radius > 0.0 && falloff_radius.is_finite())
+    if !falloff_radius.is_finite()
+        || (falloff != HookFalloff::None && falloff_radius <= 0.0)
+        || (falloff == HookFalloff::None && falloff_radius < 0.0)
         || translation.iter().any(|v| !v.is_finite())
         || center.iter().any(|v| !v.is_finite())
     {
         return Err(
-            "[CHECK] hook modifier needs finite center/translation and falloff_radius > 0".into(),
+            "[CHECK] hook modifier needs finite center/translation and non-negative falloff_radius".into(),
         );
+    }
+    if let Some(mat) = matrix {
+        if mat.iter().flatten().any(|x| !x.is_finite()) {
+            return Err("[CHECK] hook modifier matrix must be finite".into());
+        }
     }
     let c = Vec3::new(center[0], center[1], center[2]);
     let t = Vec3::new(translation[0], translation[1], translation[2]);
     let mut out = mesh.clone();
-    for v in out.verts.iter_mut() {
-        let d = (*v - c).len();
-        if d >= falloff_radius {
+    for (i, v) in out.verts.iter_mut().enumerate() {
+        let vg = vertex_weights
+            .and_then(|vw| vw.get(i).copied())
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        if vg <= 0.0 {
             continue;
         }
-        // Audit C26 (partial): falloff curves with f = 1 - d/radius.
-        // Smooth is Blender's default (3f^2 - 2f^3); Cosine preserves
-        // the legacy engine curve. Sphere/Root/Sharp/Custom deferred.
-        let f = (1.0 - d / falloff_radius).clamp(0.0, 1.0);
-        let w = match falloff {
+        let d = (*v - c).len();
+        if falloff != HookFalloff::None && falloff_radius > 0.0 && d >= falloff_radius {
+            continue;
+        }
+        // Blender MOD_hook.cc falloff curves (`f = 1 - d/radius`).
+        let f = if falloff_radius > 0.0 {
+            (1.0 - d / falloff_radius).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let curve_w = match falloff {
+            HookFalloff::None => 1.0,
             HookFalloff::Smooth => f * f * (3.0 - 2.0 * f),
+            HookFalloff::Sphere => (2.0 * f - f * f).max(0.0).sqrt(),
+            HookFalloff::Root => f.sqrt(),
+            HookFalloff::InverseSquare => f * f,
+            HookFalloff::Sharp => f * f,
             HookFalloff::Linear => f,
             HookFalloff::Constant => 1.0,
             HookFalloff::Cosine => {
-                0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius).cos())
+                0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius.max(1e-12)).cos())
             }
         };
-        *v = *v + t * w;
+        let w = curve_w * vg;
+        let goal = if let Some(mat) = matrix {
+            let p = *v - c;
+            let tx = mat[0][0] * p.x + mat[0][1] * p.y + mat[0][2] * p.z + mat[0][3];
+            let ty = mat[1][0] * p.x + mat[1][1] * p.y + mat[1][2] * p.z + mat[1][3];
+            let tz = mat[2][0] * p.x + mat[2][1] * p.y + mat[2][2] * p.z + mat[2][3];
+            c + Vec3::new(tx, ty, tz) + t
+        } else {
+            *v + t
+        };
+        *v = *v + (goal - *v) * w;
     }
     Ok(out)
 }

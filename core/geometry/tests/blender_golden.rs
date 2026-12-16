@@ -592,6 +592,10 @@ fn blender_golden_k14_shrinkwrap_nearest_matches() {
             project_limit: 0.0,
             allow_positive_direction: true,
             allow_negative_direction: true,
+            aux_target: None,
+            cull_face: Default::default(),
+            subsurf_levels: 0,
+            vgroup: None,
         },
     );
     let out = stack.evaluate(&src, 1).expect("shrinkwrap modifier");
@@ -933,6 +937,10 @@ fn blender_golden_k14_shrinkwrap_target_project_matches() {
             project_limit: 0.0,
             allow_positive_direction: true,
             allow_negative_direction: true,
+            aux_target: None,
+            cull_face: Default::default(),
+            subsurf_levels: 0,
+            vgroup: None,
         },
     );
     let out = stack.evaluate(&src, 1).expect("Shrinkwrap TargetProject");

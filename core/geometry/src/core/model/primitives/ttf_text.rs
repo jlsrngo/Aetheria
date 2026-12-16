@@ -404,11 +404,74 @@ fn point_in_polygon(pt: (f64, f64), poly: &[(f64, f64)]) -> bool {
     inside
 }
 
-/// Extruded text from a TrueType font supplied by the caller (GEO-08).
-/// Glyphs are laid out by advance widths along +X (baseline at y=0, total
-/// advance centered on x=0), scaled so the font em equals `height`, and
-/// extruded from z=0 to z=`depth`. Callers supply the font bytes — this
-/// crate bundles no font asset (owner asset decision).
+/// Horizontal text alignment (Blender Text `align_x`, `C17`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlignX {
+    Left,
+    #[default]
+    Center,
+    Right,
+    Justify,
+}
+
+/// Vertical text alignment (Blender Text `align_y`, `C17`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlignY {
+    Top,
+    #[default]
+    TopBaseline,
+    Middle,
+    Bottom,
+    BottomBaseline,
+}
+
+/// Overflow policy when `box_width` is set (Blender Text `overflow`, `C17`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextOverflow {
+    #[default]
+    Overflow,
+    Scale,
+    Truncate,
+}
+
+/// Full Blender-parity Text3D options (`C17`): spacing, shear, align, overflow, and curve-follow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TtfTextOptions {
+    pub height: f64,
+    pub depth: f64,
+    pub char_spacing: f64,
+    pub word_spacing: f64,
+    pub line_spacing: f64,
+    pub shear: f64,
+    pub align_x: TextAlignX,
+    pub align_y: TextAlignY,
+    pub overflow: TextOverflow,
+    pub box_width: Option<f64>,
+    pub curve_on: Option<Vec<Vec3>>,
+}
+
+impl Default for TtfTextOptions {
+    fn default() -> Self {
+        Self {
+            height: 1.0,
+            depth: 0.1,
+            char_spacing: 1.0,
+            word_spacing: 1.0,
+            line_spacing: 1.0,
+            shear: 0.0,
+            align_x: TextAlignX::Center,
+            align_y: TextAlignY::TopBaseline,
+            overflow: TextOverflow::Overflow,
+            box_width: None,
+            curve_on: None,
+        }
+    }
+}
+
+/// Extruded text from a TrueType font supplied by the caller (`C17`).
 pub fn make_text_3d_from_ttf(
     text: &str,
     font_bytes: &[u8],
@@ -416,122 +479,240 @@ pub fn make_text_3d_from_ttf(
     depth: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    make_text_3d_from_ttf_ex(
+        text,
+        font_bytes,
+        &TtfTextOptions {
+            height,
+            depth,
+            ..TtfTextOptions::default()
+        },
+        op_id,
+    )
+}
+
+pub fn make_text_3d_from_ttf_ex(
+    text: &str,
+    font_bytes: &[u8],
+    opts: &TtfTextOptions,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if text.trim().is_empty() {
         return Err("[CHECK] ttf text3d requires non-empty text".into());
     }
-    if text.chars().count() > 64 {
-        return Err("[CHECK] ttf text3d exceeds maximum of 64 characters".into());
+    if text.chars().count() > 4096 {
+        return Err("[CHECK] ttf text3d exceeds maximum of 4096 characters".into());
     }
-    if !height.is_finite() || !depth.is_finite() || height <= 1e-5 || depth <= 1e-5 {
-        return Err("[CHECK] ttf text3d height and depth must be positive".into());
+    if !opts.height.is_finite()
+        || !opts.depth.is_finite()
+        || opts.height <= 1e-5
+        || opts.depth <= 1e-5
+        || !opts.char_spacing.is_finite()
+        || !opts.word_spacing.is_finite()
+        || !opts.line_spacing.is_finite()
+        || !opts.shear.is_finite()
+    {
+        return Err("[CHECK] ttf text3d numeric parameters must be finite and height/depth > 0".into());
     }
     let font = TtfFont::parse(font_bytes)?;
-    let scale = height / font.units_per_em;
-    let gids: Vec<u16> = text.chars().map(|c| font.glyph_id(c)).collect();
-    let total_advance: f64 = gids.iter().map(|&g| font.advance(g)).sum::<f64>() * scale;
+    let raw_scale = opts.height / font.units_per_em;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let n_lines = lines.len();
 
     let mut mesh = PolyMesh::new();
-    let mut pen_x = -total_advance * 0.5;
-    for &gid in &gids {
-        let advance = font.advance(gid) * scale;
-        let outlines = font.glyph_outlines(gid, 0)?;
-        if !outlines.is_empty() {
-            // Scale/translate contours into text space.
-            let contours: Vec<Vec<(f64, f64)>> = outlines
-                .iter()
-                .map(|c| c.iter().map(|&(x, y)| (pen_x + x * scale, y * scale)).collect())
-                .collect();
-            let depths: Vec<usize> = contours
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    contours
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, o)| *j != i && !o.is_empty() && point_in_polygon(c[0], o))
-                        .count()
-                })
-                .collect();
-            // Normalize orientations for the triangulator: outer contours
-            // CCW (positive area), holes CW. (TTF storage is typically the
-            // opposite convention.)
-            let mut contours = contours;
-            for (i, c) in contours.iter_mut().enumerate() {
-                let want_positive = depths[i] % 2 == 0;
-                let area = signed_area(c);
-                if (want_positive && area < 0.0) || (!want_positive && area > 0.0) {
-                    c.reverse();
+    let curve_samples: Option<(Vec<Vec3>, Vec<f64>)> = if let Some(path) = &opts.curve_on {
+        if path.len() < 2 {
+            return Err("[CHECK] ttf text3d curve_on requires at least 2 points".into());
+        }
+        let mut cum = vec![0.0f64; path.len()];
+        for i in 1..path.len() {
+            cum[i] = cum[i - 1] + (path[i] - path[i - 1]).len();
+        }
+        Some((path.clone(), cum))
+    } else {
+        None
+    };
+
+    let y_shift = match opts.align_y {
+        TextAlignY::TopBaseline => 0.0,
+        TextAlignY::Top => -opts.height,
+        TextAlignY::Middle => ((n_lines.saturating_sub(1)) as f64 * opts.height * opts.line_spacing) * 0.5,
+        TextAlignY::Bottom | TextAlignY::BottomBaseline => {
+            (n_lines.saturating_sub(1)) as f64 * opts.height * opts.line_spacing
+        }
+    };
+
+    for (li, line) in lines.iter().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        let raw_advs: Vec<f64> = chars
+            .iter()
+            .map(|&ch| {
+                let g = font.glyph_id(ch);
+                let mut adv = font.advance(g) * raw_scale * opts.char_spacing.max(0.0);
+                if ch == ' ' {
+                    adv *= opts.word_spacing.max(0.0);
                 }
+                adv
+            })
+            .collect();
+        let raw_width: f64 = raw_advs.iter().sum();
+        let (x_scale, char_limit) = if let Some(bw) = opts.box_width.filter(|w| w.is_finite() && *w > 0.0) {
+            match opts.overflow {
+                TextOverflow::Scale if raw_width > bw && raw_width > 1e-12 => (bw / raw_width, chars.len()),
+                TextOverflow::Truncate => {
+                    let mut sum = 0.0;
+                    let mut keep = 0;
+                    for &a in &raw_advs {
+                        if sum + a > bw {
+                            break;
+                        }
+                        sum += a;
+                        keep += 1;
+                    }
+                    (1.0, keep)
+                }
+                _ => (1.0, chars.len()),
             }
-            // Create back (z=0) and front (z=depth) vertices per contour.
-            let mut contour_ids: Vec<(Vec<usize>, Vec<usize>)> = Vec::with_capacity(contours.len());
-            for c in &contours {
-                let mut back = Vec::with_capacity(c.len());
-                let mut front = Vec::with_capacity(c.len());
-                for &(x, y) in c {
-                    back.push(mesh.add_vert(Vec3::new(x, y, 0.0)));
-                }
-                for &(x, y) in c {
-                    front.push(mesh.add_vert(Vec3::new(x, y, depth)));
-                }
-                contour_ids.push((back, front));
+        } else {
+            (1.0, chars.len())
+        };
+        let scale = raw_scale * x_scale;
+        let line_width: f64 = raw_advs[..char_limit].iter().sum::<f64>() * x_scale;
+        let spaces = chars[..char_limit].iter().filter(|&&c| c == ' ').count();
+        let extra_justify = if opts.align_x == TextAlignX::Justify && spaces > 0 {
+            if let Some(bw) = opts.box_width.filter(|w| w.is_finite() && *w > line_width) {
+                (bw - line_width) / spaces as f64
+            } else {
+                0.0
             }
-            // Group holes (odd depth) under their smallest containing outer.
-            let outers: Vec<usize> = (0..contours.len()).filter(|&i| depths[i] % 2 == 0).collect();
-            for &oi in &outers {
-                let hole_indices: Vec<usize> = contours
+        } else {
+            0.0
+        };
+        let mut pen_x = match opts.align_x {
+            TextAlignX::Left | TextAlignX::Justify => 0.0,
+            TextAlignX::Center => -line_width * 0.5,
+            TextAlignX::Right => -line_width,
+        };
+        let pen_y = y_shift - (li as f64) * opts.height * opts.line_spacing;
+
+        for (ci, &ch) in chars[..char_limit].iter().enumerate() {
+            let gid = font.glyph_id(ch);
+            let advance = raw_advs[ci] * x_scale + if ch == ' ' { extra_justify } else { 0.0 };
+            let outlines = font.glyph_outlines(gid, 0)?;
+            if !outlines.is_empty() {
+                let mut contours: Vec<Vec<(f64, f64)>> = outlines
+                    .iter()
+                    .map(|c| {
+                        c.iter()
+                            .map(|&(x, y)| {
+                                let lx = x * scale + opts.shear * (y * scale);
+                                let ly = y * scale;
+                                (pen_x + lx, pen_y + ly)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let depths: Vec<usize> = contours
                     .iter()
                     .enumerate()
-                    .filter(|(hi, _)| {
-                        depths[*hi] % 2 == 1
-                            && point_in_polygon(contours[*hi][0], &contours[oi])
-                            && outers
-                                .iter()
-                                .filter(|&&oj| point_in_polygon(contours[*hi][0], &contours[oj]))
-                                .all(|&oj| signed_area(&contours[oi]).abs() <= signed_area(&contours[oj]).abs())
+                    .map(|(i, c)| {
+                        contours
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, o)| *j != i && !o.is_empty() && point_in_polygon(c[0], o))
+                            .count()
                     })
-                    .map(|(hi, _)| hi)
                     .collect();
-                let holes: Vec<(Vec<(f64, f64)>, Vec<usize>)> = hole_indices
-                    .iter()
-                    .map(|&hi| (contours[hi].clone(), contour_ids[hi].1.clone()))
-                    .collect();
-                let front_tris = triangulate_polygon_with_holes_2d(
-                    &contours[oi],
-                    &contour_ids[oi].1,
-                    &holes,
-                );
-                for t in &front_tris {
-                    mesh.add_face(smallvec![t[0], t[1], t[2]], op_id, None);
+                for (i, c) in contours.iter_mut().enumerate() {
+                    let want_positive = depths[i] % 2 == 0;
+                    let area = signed_area(c);
+                    if (want_positive && area < 0.0) || (!want_positive && area > 0.0) {
+                        c.reverse();
+                    }
                 }
-                // Back cap: same triangulation on back indices, reversed.
-                let back_holes: Vec<(Vec<(f64, f64)>, Vec<usize>)> = hole_indices
-                    .iter()
-                    .map(|&hi| (contours[hi].clone(), contour_ids[hi].0.clone()))
-                    .collect();
-                let back_tris = triangulate_polygon_with_holes_2d(
-                    &contours[oi],
-                    &contour_ids[oi].0,
-                    &back_holes,
-                );
-                for t in &back_tris {
-                    mesh.add_face(smallvec![t[0], t[2], t[1]], op_id, None);
+                let place_pt = |gx: f64, gy: f64, gz: f64| -> Vec3 {
+                    if let Some((ref path, ref cum)) = curve_samples {
+                        let s = gx.max(0.0);
+                        let last = path.len() - 1;
+                        let total = cum[last].max(1e-9);
+                        let s_clamped = s.min(total);
+                        let idx = cum.partition_point(|&c| c < s_clamped).saturating_sub(1).min(last - 1);
+                        let seg_l = (cum[idx + 1] - cum[idx]).max(1e-9);
+                        let frac = ((s_clamped - cum[idx]) / seg_l).clamp(0.0, 1.0);
+                        let pos = path[idx] * (1.0 - frac) + path[idx + 1] * frac;
+                        let tang = (path[idx + 1] - path[idx]).normalized();
+                        let binorm = Vec3::new(-tang.y, tang.x, 0.0).normalized();
+                        let normal = Vec3::Z;
+                        let extra = if s > total { tang * (s - total) } else { Vec3::ZERO };
+                        pos + extra + binorm * gy + normal * gz
+                    } else {
+                        Vec3::new(gx, gy, gz)
+                    }
+                };
+                let mut contour_ids: Vec<(Vec<usize>, Vec<usize>)> = Vec::with_capacity(contours.len());
+                for c in &contours {
+                    let mut back = Vec::with_capacity(c.len());
+                    let mut front = Vec::with_capacity(c.len());
+                    for &(x, y) in c {
+                        back.push(mesh.add_vert(place_pt(x, y, 0.0)));
+                        front.push(mesh.add_vert(place_pt(x, y, opts.depth)));
+                    }
+                    contour_ids.push((back, front));
                 }
-            }
-            // Side walls per contour edge.
-            for (back_ids, front_ids) in &contour_ids {
-                let m = back_ids.len();
-                for k in 0..m {
-                    let kn = (k + 1) % m;
-                    mesh.add_face(
-                        smallvec![back_ids[k], back_ids[kn], front_ids[kn], front_ids[k]],
-                        op_id,
-                        None,
+                let outers: Vec<usize> = (0..contours.len()).filter(|&i| depths[i] % 2 == 0).collect();
+                for &oi in &outers {
+                    let hole_indices: Vec<usize> = contours
+                        .iter()
+                        .enumerate()
+                        .filter(|(hi, _)| {
+                            depths[*hi] % 2 == 1
+                                && point_in_polygon(contours[*hi][0], &contours[oi])
+                                && outers
+                                    .iter()
+                                    .filter(|&&oj| point_in_polygon(contours[*hi][0], &contours[oj]))
+                                    .all(|&oj| signed_area(&contours[oi]).abs() <= signed_area(&contours[oj]).abs())
+                        })
+                        .map(|(hi, _)| hi)
+                        .collect();
+                    let holes: Vec<(Vec<(f64, f64)>, Vec<usize>)> = hole_indices
+                        .iter()
+                        .map(|&hi| (contours[hi].clone(), contour_ids[hi].1.clone()))
+                        .collect();
+                    let front_tris = triangulate_polygon_with_holes_2d(
+                        &contours[oi],
+                        &contour_ids[oi].1,
+                        &holes,
                     );
+                    for t in &front_tris {
+                        mesh.add_face(smallvec![t[0], t[1], t[2]], op_id, None);
+                    }
+                    let back_holes: Vec<(Vec<(f64, f64)>, Vec<usize>)> = hole_indices
+                        .iter()
+                        .map(|&hi| (contours[hi].clone(), contour_ids[hi].0.clone()))
+                        .collect();
+                    let back_tris = triangulate_polygon_with_holes_2d(
+                        &contours[oi],
+                        &contour_ids[oi].0,
+                        &back_holes,
+                    );
+                    for t in &back_tris {
+                        mesh.add_face(smallvec![t[0], t[2], t[1]], op_id, None);
+                    }
+                }
+                for (back_ids, front_ids) in &contour_ids {
+                    let m = back_ids.len();
+                    for k in 0..m {
+                        let kn = (k + 1) % m;
+                        mesh.add_face(
+                            smallvec![back_ids[k], back_ids[kn], front_ids[kn], front_ids[k]],
+                            op_id,
+                            None,
+                        );
+                    }
                 }
             }
+            pen_x += advance;
         }
-        pen_x += advance;
     }
     if mesh.faces.is_empty() {
         return Err("[CHECK] ttf text3d produced no geometry (unsupported glyphs?)".into());
@@ -566,5 +747,33 @@ mod tests {
         assert!(inv.watertight && inv.non_manifold_edges == 0, "extruded glyphs must be watertight: {inv:?}");
         assert!(inv.volume > 0.0, "extruded glyph volume must be positive: {}", inv.volume);
         assert!(m.verts.iter().all(|v| v.z >= -1e-9 && v.z <= 0.5 + 1e-9), "extrusion depth bounds");
+
+        // C17: extended spacing, align_x, shear, multi-line, and text_on_curve.
+        let long_txt = "ABC\nDEF ".repeat(10);
+        assert!(long_txt.chars().count() > 64);
+        let m_ex = make_text_3d_from_ttf_ex(
+            &long_txt,
+            &font,
+            &TtfTextOptions {
+                height: 1.0,
+                depth: 0.2,
+                char_spacing: 1.2,
+                word_spacing: 1.5,
+                line_spacing: 1.25,
+                shear: 0.2,
+                align_x: TextAlignX::Left,
+                align_y: TextAlignY::TopBaseline,
+                overflow: TextOverflow::Overflow,
+                box_width: None,
+                curve_on: Some(vec![
+                    Vec3::ZERO,
+                    Vec3::new(10.0, 5.0, 0.0),
+                    Vec3::new(20.0, 0.0, 0.0),
+                ]),
+            },
+            2,
+        )
+        .unwrap();
+        assert!(!m_ex.faces.is_empty());
     }
 }

@@ -5,7 +5,7 @@ use crate::core::selector::FaceSelector;
 use crate::core::PolyMesh;
 
 use super::helpers::{closest_point_on_triangle, local_vertex_normals};
-use super::types::{MultiresLayer, ShrinkwrapMethod, ShrinkwrapSnapMode};
+use super::types::{MultiresLayer, ShrinkwrapCullFace, ShrinkwrapMethod, ShrinkwrapSnapMode};
 
 /// Blender Triangulate modifier defaults: Beauty quad criterion + ngon
 /// ear-clip via the shared `triangulate_faces` kernel (parity K9).
@@ -21,18 +21,22 @@ pub(crate) fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64, op_id: u32
         .unwrap_or_else(|_| mesh.clone())
 }
 
-/// Resolved shrinkwrap parameters (kernel parity K14).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ShrinkwrapOptions {
+/// Resolved shrinkwrap parameters (kernel parity K14 + `C27` controls).
+#[derive(Debug, Clone)]
+pub(crate) struct ShrinkwrapOptions<'a> {
     pub method: ShrinkwrapMethod,
     pub snap_mode: ShrinkwrapSnapMode,
     pub project_axis: Option<Vec3>,
     pub project_limit: f64,
     pub allow_positive: bool,
     pub allow_negative: bool,
+    pub aux_target: Option<&'a PolyMesh>,
+    pub cull_face: ShrinkwrapCullFace,
+    pub subsurf_levels: u8,
+    pub vertex_weights: Option<&'a [f64]>,
 }
 
-impl Default for ShrinkwrapOptions {
+impl Default for ShrinkwrapOptions<'_> {
     fn default() -> Self {
         Self {
             method: ShrinkwrapMethod::NearestSurface,
@@ -41,6 +45,10 @@ impl Default for ShrinkwrapOptions {
             project_limit: 0.0,
             allow_positive: true,
             allow_negative: false,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vertex_weights: None,
         }
     }
 }
@@ -732,6 +740,7 @@ fn shrinkwrap_ray_hit(
     origin: Vec3,
     dir: Vec3,
     vnormals: &[Vec3],
+    cull_face: ShrinkwrapCullFace,
 ) -> Option<(f64, ShrinkHit)> {
     // Möller–Trumbore over fan triangles; `dir` must be unit length.
     let mut best: Option<(f64, ShrinkHit)> = None;
@@ -771,6 +780,21 @@ fn shrinkwrap_ray_hit(
             let fnrm = e1.cross(e2).normalized();
             if fnrm.len_sq() < 1e-24 {
                 continue;
+            }
+            match cull_face {
+                ShrinkwrapCullFace::Off => {}
+                ShrinkwrapCullFace::Front => {
+                    // Front-face cull ignores hits facing toward the ray (`dir.dot(fnrm) < 0`).
+                    if dir.dot(fnrm) < 0.0 {
+                        continue;
+                    }
+                }
+                ShrinkwrapCullFace::Back => {
+                    // Back-face cull ignores hits facing away from the ray (`dir.dot(fnrm) > 0`).
+                    if dir.dot(fnrm) > 0.0 {
+                        continue;
+                    }
+                }
             }
             let bary = [1.0 - u - v, u, v];
             let smooth = shrinkwrap_smooth_normal(tri, bary, vnormals, fnrm);
@@ -872,7 +896,7 @@ pub(crate) fn apply_shrinkwrap_ex(
     mesh: &PolyMesh,
     target: &PolyMesh,
     offset: f64,
-    opts: ShrinkwrapOptions,
+    opts: ShrinkwrapOptions<'_>,
 ) -> Result<PolyMesh, String> {
     if !offset.is_finite() {
         return Err("[CHECK] Shrinkwrap offset must be finite".into());
@@ -893,19 +917,48 @@ pub(crate) fn apply_shrinkwrap_ex(
     if target.faces.is_empty() || mesh.verts.is_empty() {
         return Ok(out);
     }
-    let vnormals = shrinkwrap_vertex_normals(target);
-    let bvh = ShrinkwrapBvh::build(target);
+    // Optional target pre-subdivision (`C27`: Blender Shrinkwrap subsurfLevels).
+    let subdiv_target_buf;
+    let eff_target = if opts.subsurf_levels > 0 && !target.faces.is_empty() {
+        subdiv_target_buf = subsurf_catmull_clark_creased(
+            target,
+            opts.subsurf_levels.min(4) as usize,
+            None,
+            0,
+        );
+        &subdiv_target_buf
+    } else {
+        target
+    };
+    let aux_subdiv_buf: Option<PolyMesh> = opts
+        .aux_target
+        .filter(|t| !t.faces.is_empty() && opts.subsurf_levels > 0)
+        .map(|t| subsurf_catmull_clark_creased(t, opts.subsurf_levels.min(4) as usize, None, 0));
+    let eff_aux = aux_subdiv_buf
+        .as_ref()
+        .or_else(|| opts.aux_target.filter(|t| !t.faces.is_empty()));
+    let aux_vnormals = eff_aux.map(shrinkwrap_vertex_normals);
+    let vnormals = shrinkwrap_vertex_normals(eff_target);
+    let bvh = ShrinkwrapBvh::build(eff_target);
     let mesh_vnormals = if opts.method == ShrinkwrapMethod::Project && project_axis.is_none() {
         shrinkwrap_vertex_normals(mesh)
     } else {
         Vec::new()
     };
     for (i, v) in out.verts.iter_mut().enumerate() {
+        let vg = opts
+            .vertex_weights
+            .and_then(|vw| vw.get(i).copied())
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        if vg <= 0.0 {
+            continue;
+        }
         let p = *v;
         let new = match opts.method {
             ShrinkwrapMethod::NearestVertex => {
                 let mut best: Option<(f64, Vec3)> = None;
-                for &tp in &target.verts {
+                for &tp in &eff_target.verts {
                     let d2 = (p - tp).len_sq();
                     if best.as_ref().is_none_or(|(bd, _)| d2 < *bd) {
                         best = Some((d2, tp));
@@ -934,12 +987,30 @@ pub(crate) fn apply_shrinkwrap_ex(
                 } else {
                     let mut best: Option<(f64, ShrinkHit)> = None;
                     if opts.allow_positive {
-                        best = shrinkwrap_ray_hit(target, p, axis, &vnormals);
+                        best = shrinkwrap_ray_hit(eff_target, p, axis, &vnormals, opts.cull_face);
+                        if let (Some(at), Some(ref avn)) = (eff_aux, &aux_vnormals) {
+                            if let Some(h) = shrinkwrap_ray_hit(at, p, axis, avn, opts.cull_face) {
+                                if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
+                                    best = Some(h);
+                                }
+                            }
+                        }
                     }
                     if opts.allow_negative {
-                        if let Some(h) = shrinkwrap_ray_hit(target, p, axis * -1.0, &vnormals) {
+                        if let Some(h) =
+                            shrinkwrap_ray_hit(eff_target, p, axis * -1.0, &vnormals, opts.cull_face)
+                        {
                             if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
                                 best = Some(h);
+                            }
+                        }
+                        if let (Some(at), Some(ref avn)) = (eff_aux, &aux_vnormals) {
+                            if let Some(h) =
+                                shrinkwrap_ray_hit(at, p, axis * -1.0, avn, opts.cull_face)
+                            {
+                                if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
+                                    best = Some(h);
+                                }
                             }
                         }
                     }
@@ -968,7 +1039,7 @@ pub(crate) fn apply_shrinkwrap_ex(
                 }
             }
         };
-        *v = new;
+        *v = p + (new - p) * vg;
     }
     Ok(out)
 }

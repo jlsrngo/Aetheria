@@ -80,18 +80,30 @@ pub enum DecimateMode {
     Dissolve,
 }
 
-/// Hook falloff curve (Blender Hook falloff types; audit C26 partial).
-/// `Smooth` is Blender's default. `Cosine` preserves this engine's
-/// legacy curve for existing scenes. Sphere/Root/Sharp/Custom
-/// curves are not yet represented.
+/// Hook falloff curve (Blender Hook falloff types, `C26`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookFalloff {
+    None,
     #[default]
     Smooth,
+    Sphere,
+    Root,
+    InverseSquare,
+    Sharp,
     Linear,
     Constant,
     Cosine,
+}
+
+/// Front/back face culling for Shrinkwrap `Project` mode (Blender `cull_face`, `C27`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShrinkwrapCullFace {
+    #[default]
+    Off,
+    Front,
+    Back,
 }
 
 /// Single non-destructive modifier descriptor evaluated procedurally against a base [`PolyMesh`].
@@ -209,11 +221,26 @@ pub enum ModifierKind {
     },
     DeformSimple {
         kind: SimpleDeformKind,
-        /// Bend/Twist: total angle in degrees. Taper/Stretch:
-        /// dimensionless factor (audit C20).
+        /// Bend/Twist: total angle (degrees unless `amount_is_radians = true`).
+        /// Taper/Stretch: dimensionless factor (audit C20).
         amount: f64,
         #[serde(default = "default_axis_char")]
         axis: char,
+        /// Explicit pivot point; `None` uses mesh AABB center (`C19`).
+        #[serde(default)]
+        origin: Option<[f64; 3]>,
+        /// Normalized deformation limits `[lo, hi]` within `[0, 1]` (`C19`).
+        #[serde(default = "default_unit_limits")]
+        limits: [f64; 2],
+        /// Lock `[X, Y, Z]` axes against non-axial displacement (`C19`).
+        #[serde(default)]
+        lock_axes: [bool; 3],
+        /// Vertex-group name gating deformation strength (`C19`).
+        #[serde(default)]
+        vgroup: Option<String>,
+        /// Interpret `amount` for Bend/Twist in radians instead of degrees (`C20`).
+        #[serde(default)]
+        amount_is_radians: bool,
     },
     Repair {
         #[serde(default = "default_weld_eps")]
@@ -255,6 +282,9 @@ pub enum ModifierKind {
         /// Deformation strength in [0, 1] (Blender lattice strength).
         #[serde(default = "default_one_f64")]
         strength: f64,
+        /// Optional vertex-group attribute gating lattice deformation (`C23`).
+        #[serde(default)]
+        vgroup: Option<String>,
     },
     Curve {
         path: Vec<[f64; 3]>,
@@ -367,13 +397,19 @@ pub enum ModifierKind {
         #[serde(default)]
         center: [f64; 2],
     },
-    /// Falloff-weighted translation hook (Blender Hook).
+    /// Falloff-weighted transform hook (Blender Hook, `C26`).
     Hook {
         center: [f64; 3],
         falloff_radius: f64,
         translation: [f64; 3],
         #[serde(default)]
         falloff: HookFalloff,
+        /// Optional 4x4 transform matrix applied around `center` (`C26`).
+        #[serde(default)]
+        matrix: Option<[[f64; 4]; 4]>,
+        /// Optional vertex-group attribute gating hook weight (`C26`).
+        #[serde(default)]
+        vgroup: Option<String>,
     },
     /// Procedural texture displacement (Blender Displace, trig texture v1).
     Displace {
@@ -445,6 +481,18 @@ pub enum ModifierKind {
         allow_positive_direction: bool,
         #[serde(default)]
         allow_negative_direction: bool,
+        /// Auxiliary target mesh for multi-target raycast in `Project` mode (`C27`).
+        #[serde(default)]
+        aux_target: Option<Box<PolyMesh>>,
+        /// Front/back face culling in `Project` mode (`C27`).
+        #[serde(default)]
+        cull_face: ShrinkwrapCullFace,
+        /// Pre-subdivision levels applied to target before projection (`C27`).
+        #[serde(default)]
+        subsurf_levels: u8,
+        /// Optional vertex-group attribute gating shrinkwrap displacement (`C27`).
+        #[serde(default)]
+        vgroup: Option<String>,
     },
     /// Replaces edges with beams (Blender Wireframe).
     Wireframe {
@@ -670,6 +718,10 @@ fn default_subsurf_quality() -> u8 {
     3
 }
 
+fn default_unit_limits() -> [f64; 2] {
+    [0.0, 1.0]
+}
+
 impl PartialEq for ModifierKind {
     fn eq(&self, other: &Self) -> bool {
         use ModifierKind::*;
@@ -775,13 +827,32 @@ impl PartialEq for ModifierKind {
                     kind: a,
                     amount: b,
                     axis: c,
+                    origin: o1,
+                    limits: l1,
+                    lock_axes: k1,
+                    vgroup: v1,
+                    amount_is_radians: r1,
                 },
                 DeformSimple {
                     kind: d,
                     amount: e,
                     axis: f,
+                    origin: o2,
+                    limits: l2,
+                    lock_axes: k2,
+                    vgroup: v2,
+                    amount_is_radians: r2,
                 },
-            ) => a == d && b == e && c == f,
+            ) => {
+                a == d
+                    && b == e
+                    && c == f
+                    && o1 == o2
+                    && l1 == l2
+                    && k1 == k2
+                    && v1 == v2
+                    && r1 == r2
+            }
             (Repair { weld_eps: a }, Repair { weld_eps: b }) => a == b,
             (
                 Array {
@@ -818,6 +889,7 @@ impl PartialEq for ModifierKind {
                     points: a2,
                     interpolation: a3,
                     strength: a4,
+                    vgroup: a5,
                 },
                 Lattice {
                     corners: b,
@@ -825,8 +897,9 @@ impl PartialEq for ModifierKind {
                     points: b2,
                     interpolation: b3,
                     strength: b4,
+                    vgroup: b5,
                 },
-            ) => a == b && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4,
+            ) => a == b && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5,
             (
                 Curve {
                     path: a,
@@ -948,14 +1021,18 @@ impl PartialEq for ModifierKind {
                     falloff_radius: b,
                     translation: c,
                     falloff: g,
+                    matrix: m1,
+                    vgroup: v1,
                 },
                 Hook {
                     center: d,
                     falloff_radius: e,
                     translation: f,
                     falloff: h,
+                    matrix: m2,
+                    vgroup: v2,
                 },
-            ) => a == d && b == e && c == f && g == h,
+            ) => a == d && b == e && c == f && g == h && m1 == m2 && v1 == v2,
             (
                 Displace {
                     strength: a,
@@ -1014,6 +1091,10 @@ impl PartialEq for ModifierKind {
                     project_limit: f,
                     allow_positive_direction: g,
                     allow_negative_direction: h,
+                    aux_target: at1,
+                    cull_face: cf1,
+                    subsurf_levels: sl1,
+                    vgroup: vg1,
                 },
                 Shrinkwrap {
                     target: i,
@@ -1024,6 +1105,10 @@ impl PartialEq for ModifierKind {
                     project_limit: n,
                     allow_positive_direction: o,
                     allow_negative_direction: p,
+                    aux_target: at2,
+                    cull_face: cf2,
+                    subsurf_levels: sl2,
+                    vgroup: vg2,
                 },
             ) => {
                 b == j
@@ -1033,6 +1118,11 @@ impl PartialEq for ModifierKind {
                     && f == n
                     && g == o
                     && h == p
+                    && cf1 == cf2
+                    && sl1 == sl2
+                    && vg1 == vg2
+                    && at1.as_ref().map(|x| (x.verts.len(), x.faces.len()))
+                        == at2.as_ref().map(|x| (x.verts.len(), x.faces.len()))
                     && a.verts.len() == i.verts.len()
                     && a.faces.len() == i.faces.len()
             }
