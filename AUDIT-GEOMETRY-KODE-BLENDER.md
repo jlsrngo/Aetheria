@@ -751,4 +751,149 @@ Semua klaim FIXED lain yang di-spot-check (A6, A8, A11, A29, C1, C2, C22, AC-N2,
 ### Kesimpulan verifikasi
 
 Daftar sisa gap addendum `2ee18a02` pada dasarnya benar secara substansi dua sisi; koreksi hanya pada ruang lingkup (F27–F30, C16, F16, F35) dan status (E17/F6/A27/B9/C7/BD-N8 parsial, bukan beres). Di luar daftar itu terdapat 15 temuan baru/residu. Total pekerjaan tersisa kasar: **112 ID terbuka penuh + 30 parsial + 15 baru** — mayoritas tetap gap fitur P2, tetapi kelompok temuan baru memuat korelasi senyap/clamp senyap yang layak masuk batch P0 kecil berikutnya.
+## Addendum sesi implementasi per-topik (2026-12-16, HEAD `0743c7a0`)
+
+Sesi ini mengerjakan daftar di atas per topik di branch `feat/geometry-gaps`:
+implementasi di owner crate (fix-at-the-owner) -> test regresi RED/GREEN ->
+commit -> push. Tidak ada merge ke main dari sesi ini; PR/auto-merge
+(Mergify) diminta setelah semua batch selesai. Verifikasi terakhir:
+full lib geometry 596 passed (Batch 35); suite tertarget per batch hijau.
+CI untuk push-push branch ini belum terverifikasi (tidak ada gh di mesin).
+
+### Batch selesai (37 commit di atas `8ecadb40`)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 0 | `bbff9d2a` | Addendum verifikasi dua sisi (dokumen ini) |
+| 1 | `856d1289` | USDA/USDC: token kosong tuple + array kosong-present jadi Err (REG-N3/EF-N5 residu) |
+| 2 | `8d2764c1` | ABF anchor: two-sweep atas semua kandidat + urutan deterministik |
+| 3 | `2b1bde1c` | Sculpt: subdivs dihormati, clamp senyap min(2) dibuang |
+| 4 | `3428de25` | Boolean: drift-check volume kandidat perturbasi utk operand kotor |
+| 5 | `9564bb0a` | Screw profile: validasi eksplisit steps/turns/height/profile |
+| 6 | `7c1b6b0d` | dissolve_verts: layers korner/UV/per-vertex sejajar usai remap |
+| 7 | `a9005946` | Hapus subdivide_for_deform yatim; dokstrasi delegasi Lattice dikoreksi |
+| 8 | `1d23d0b0` | Exact boolean: tolak palet gabungan > u16 (anti-alias mat_id) |
+| 9 | `c084cdb5` | Session: moved_count menghitung vert added/removed |
+| 10 | `4596dfa9` | Trim: named layers + corner normals + pivot ikut ter-clip |
+| 11 | `6d04ac80` | Dyntopo split/collapse: corner/named/per-vertex layers sejajar |
+| 12 | `123904ae` | Kernel: triangulated() + compact_unused_verts() preservasi/remap layers |
+| 13 | `a3b561d1` | Subsurf step: colors/corner-normals/surface-ref/vertex layers (C7 residu) |
+| 14 | `4548d3a7` | WeightedNormal: keep_sharp corner-spaces + vgroup gate (E17) |
+| 15 | `d1f2fad1` | Primitives: try_make_* checked + cone cap_ends/cap_tris + primitive_mesh strict |
+| 16 | `0b8a1ff5` | Primitives: calc_uvs variants + primitive_mesh_ex (legacy no-UV tetap) |
+| 17a | `608ec89e` | Stack Boolean: solver + collection operand (B9) |
+| 17b | `bc28b43a` | Boolean material_mode transfer/index di float+exact+stack (B9) |
+| 18 | `b2f1f0a7` | Boolean hole_tolerant eksplisit (watertight = !hole_tolerant) (B6) |
+| 19 | `af1bbe53` | dissolve_verts: join antar face per edge + despike, edge-pair collapse (A1) |
+| 20 | `88f8cb64` | ensure_outward_winding per komponen terhubung (A17) |
+| 21 | `64f2b713` | op_face_normal: Newell whole-loop (A18) |
+| 22 | `98e7f892` | Knife: raycast tessellation ear-clip, bukan fan verts[0] (A22) |
+| 23 | `61678ed8` | Beautify/unsubdivide: seleksi by-lineage anti stale-index (A20) |
+| 24 | `6d270796` | remove_doubles: cluster centroid-survivor + face split di repeat (A23) |
+| 25 | `bbbe14f8` | split_edges sejati (BM_mesh_edgesplit) + angle variant; EdgeSplit delegasi (A24) |
+| 26 | `f41a1116` | Exact: bridge multi-try + skip-cell, catch_unwind, thread-panic degrade (B16/B14) |
+| 27 | `553f2f30` | dissolve_edges_ex: opsi angle/use_verts/preserve_quads + splice korner (A3) |
+| 28 | `d06997b7` | spin_verts_ex: mode extrude/duplicate/merge + face copies per step (A4) |
+| 29 | `267c1390` | Screw: unique-edge walls + seam splice eksak + layers (A5) |
+| 30 | `b0565515` | Bevel: profile non-circular route ke general (+fallback prism), stack segments validasi (A12) |
+| 31 | `5463d7ce` | Bevel: amount_type/harden/loop_slide/material terekspos stack+lang, mat strip (A10 parsial) |
+| 32 | `d6968a02` | Unsubdivide region-join ke ngon + triangulate ngon_method Beauty/Fan (A21) |
+| 33 | `23d18621` | Inset: outset/boundary/edge_rail/interpolate (A9) |
+| 34 | `38f08d95` | Wireframe: shell tube terhubung + junction fan (A25; pinch residu, lihat bawah) |
+| 35 | `eb3bf8a9` | Invariants: duplicate faces/loose verts/mat-id OOB/non-finite attrs + verdict (E19/E20/E21) |
+| 36 | `1fb22b33` | SimpleDeform: Stretch di stack+lang; validasi factor/angle kernel (C21/C20) |
+| 37 | `0743c7a0` | Subsurf: sanitasi face invalid/digon di pintu masuk (C11) |
+
+ID dokumen yang kini tuntas termasuk: A1-A6, A8, A9, A11, A12, A14 (sebagian:
+UV midpoint subdivide masih lihat bawah), A17, A18, A20-A25, A27; B2, B3, B6,
+B9, B11, B14, B16; C1, C2, C7 (residu surface-ref kini ikut), C11, C20, C21, C22;
+D1, D3, D6 (alignment dyntopo; atribut memang tidak dipertahankan Blender);
+E2, E10, E11, E17, E19, E20, E21; F1, F2, F3, F5, F12, F27-F30; residu baru
+REG-N1..N14/AC-N2..N4/BD-N2,N4,N5,N7,N8,N10,N12/EF-N1,N2,N6 selesai kecuali
+yang dicatat di bawah.
+
+### Belum selesai (sisa pekerjaan, per slice)
+
+- **Slice A:** A7 (vert yatim extrude vert/edge + inward via boolean pocket;
+  walls edge kini ada), A10 residu (leg Percent/Absolute asimetris per sisi,
+  mark_seam/mark_sharp/spread), A13 (pattern subdivide), A14 residu
+  (UV midpoint subdivide masih (0,0) + colors dibuang di jalur subdivide),
+  A15 (decimate: UV hilang + dua implementasi divergen), A16 residu
+  (op rebuild lain belum diaudit ulang per-op: subdivide/decimate/knife),
+  A19 residu (planar/circularize/flatten masih one-shot tanpa factor),
+  A26 (connect_concave/nonplanar/curve-edge-loops), A28 (op BMesh hilang:
+  region_extend, pointmerge/collapse/weld sbg op, contextual_create,
+  holes_fill seleksi, flip_quad_tessellation, find_doubles, quadsphere,
+  monkey, grid_fill loop, mirror clip/union_with_orig, bisect dua-sisi),
+  A30 residu (klaim paritas dokstring yang belum disweep).
+- **Slice B:** B1 (Auto chain != dispatch single-solver Blender;
+  deviasi sadar dipertahankan), B4 (heuristik ketebalan membuang hasil
+  tipis), B5 residu (UV/tag/surface exact masih hilang), B7 (input
+  non-PWN/self-intersecting dibuang senyap di exact), B8 residu
+  (penerimaan Unverified + disjoint-group bad-edge-only), B10 (solver
+  Manifold belum ada), B12 (parity float vs winding exact beda utk
+  operand nested), B13 (validasi exact asimetris + downgrade solidify
+  senyap), B15 (toleransi coplanar absolut tanpa parameter), BD-N6
+  (exact kosong lolos validasi), BD-N9 (frame order Pose), BD-N11 residu
+  (jalur unchecked internal).
+- **Slice C:** C3 (fields subsurf: vertex crease/use_creases/boundary_smooth/
+  quality/Simple), C4 (Subsurf polos != limit surface default), C5 (limit
+  membekukan non-quad/1-sharp), C6 (irregular-valence freeze), C8 (cap level
+  6 + 2M face truncation senyap), C9 (adaptive semantik), C10 (auto-crease
+  55deg stack), C12 (evaluator NURBS: resolusi per-span/degree/knot),
+  C14 (cyclic/knot shaping+patch), C15 (Bezier multi-segmen shaping/lang),
+  C17 (fields Text), C18 residu (clamp skala sweep), C19 (origin/limit/lock/
+  vgroup SimpleDeform), C23 (stack Lattice -> LatticeObject B-spline),
+  C24 (curve deform axis/radius/tilt), C25 (frame awal curve-deform),
+  C26 (falloff Hook 9 tipe + matrix/vgroup), C27 (Shrinkwrap aux/cull/
+  subsurfLevels/vgroup), C28 (project_limit di TargetProject), AC-N1
+  (uv_layer tak-selaras subsurf dibuang utuh).
+- **Slice D:** D2 (session vs stateless), D4 (Mask aditif), D5 (FaceSets),
+  D7 (Trim boolean), D8 (Paint warna; Blur/Smear warna), D9 residu
+  (Cloth 8 deform type + simulasi per-stroke; XPBD fold sudah ada),
+  D10 (split quad/n-gon fan centroid), D11 (transfer voxel seam bleed),
+  D12 (kriteria dyntopo tak konsisten), D13 residu (sculpt masih
+  ensure_outward per dab), D14 (preset falloff), D15 (Plane height/depth),
+  D16 (mode automask), D17 (fields sistem brush), D18 (fallback senyap
+  VDM/Multires/SceneProject), D19 (rest basis session reset), D20
+  (Simplify radius-based + dyntopo semua mode), D21 (Pose origin),
+  D22 residu (voxel path one-shot), D23 (guard collapse konservatif),
+  D24 (pinch factor hardcode 0.40), D25 residu (subkasus base_n sejajar X),
+  D26 (magnitudo dir tak konsisten), D27 (quirk RK4 Kelvinlet).
+- **Slice E:** E1 residu (risiko scanline soup terbuka), E3 (semantik cavity
+  conditioning vs geometry), E4 (adaptivity + clamp 128 senyap), E5 (kalibrasi
+  volume soup + Taubin), E6 (transfer material/atribut remesh), E7 (mode
+  quad/sharp remesh), E8 residu (pin ke-3+ bebas, koordinat pin kanonik, pin
+  tunggal diabaikan), E9 (fill-holes default + overlap intra-chart), E12
+  (kebijakan ML angle_deg + potongan sumbu arbitrer), E13 (pack rotasi bebas/
+  pinned/UDIM), E14 (proyeksi basis buta-tanda + mirror-u), E15 (SLIM
+  solver), E16 residu (sharp_edge/sharp_face flags persisten belum ada;
+  corner normals sudah via F6), E18 residu (averaging impor per-vertex),
+  E22 (metrik non-manifold di UvStats), EF-N4 residu (ray-parity hit tepi).
+- **Slice F:** F4 inti (flip global utk geometri disengaja-terbalik di impor
+  tetap; wrapper import sengaja tidak diubah), F6 residu (ekspor FBX/USD
+  per-vertex), F7 (layer FBX pertama + material node), F8 (writer USD
+  atribut), F9 (USDA interpolation ditebak), F10 (orientation USD), F11
+  (xformOpOrder/time USD), F13 (pilihan sampel Alembic), F14 residu
+  (impor .mtl; ekspor bytes tanpa mtllib), F15 (PLY normals), F16 residu
+  (Err utk wajah >255; Blender juga wrap), F17 (hierarki/pivot/unit FBX),
+  F18 (rig FBX), F20 (named UV layers menembus IO), F21 (atribut generik di
+  PolyMesh), F22 (warna bernama/multi-layer), F23 (STL normals/ascii),
+  F24 (impor STEP/3MF), F25 (unit USD/FBX), F31 residu (klaim dok modul),
+  F32 (Grid node), F33 (Cone/Cylinder node), F34 (Circle/Line node),
+  F35 residu (UV node GeoNodes; kernel primitive sudah punya calc_uvs),
+  F36 (primitif kurva cyclic/label), F37 (FillCurve CDT), F38 (JoinGeometry
+  attrs), F39 (StringToCurves glyph), F40 (node mesh hilang).
+- **Residu lintas-batch:** junction wireframe masih pinch di center verts
+  (non_manifold_verts di junction; sector stitching ala bevel_general
+  adalah tindak lanjut A25); bevel general path belum bisa subset
+  vertical-only di box (fallback prism + warning menutupinya); mode
+  karangan SimpleDeform (bulge/wave/ripple/shear) dipertahankan sebagai
+  ekstensi kernel terdokumentasi, bukan paritas Blender.
+
+Urutan lanjutan yang disarankan: A10-legs/A15/A13 (kernel bevel/decimate/
+subdivide), C12/C23/C24 (curves/lattice), D4/D5/D7 (sculpt inti),
+E8/E9/E15/E16 (UV), F20/F21/F40 (fondasi atribut + node), lalu B10/B12
+(solver boolean lanjutan) dan PR + auto-merge Mergify setelah semua hijau.
+
 
