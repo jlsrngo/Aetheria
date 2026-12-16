@@ -45,6 +45,15 @@ pub struct SurfaceLobeSummary {
     pub coat_weight: f32,
     pub coat_roughness: f32,
     pub sheen_weight: f32,
+    pub coat_ior: f32,
+    pub sheen_roughness: f32,
+    pub subsurface_scale: f32,
+    pub specular_ior_level: f32,
+    pub anisotropic: f32,
+    pub thin_film_thickness: f32,
+    pub thin_film_ior: f32,
+    pub transmission_dispersion: f32,
+    pub transmission_dispersion_abbe_number: f32,
 }
 
 impl Default for SurfaceLobeSummary {
@@ -56,6 +65,15 @@ impl Default for SurfaceLobeSummary {
             coat_weight: 0.0,
             coat_roughness: 0.03,
             sheen_weight: 0.0,
+            coat_ior: 1.5,
+            sheen_roughness: 0.5,
+            subsurface_scale: 0.05,
+            specular_ior_level: 0.5,
+            anisotropic: 0.0,
+            thin_film_thickness: 0.0,
+            thin_film_ior: 1.33,
+            transmission_dispersion: 0.0,
+            transmission_dispersion_abbe_number: 20.0,
         }
     }
 }
@@ -496,7 +514,7 @@ fn bake_material_with_threads(
     let chunk_px = rows_per_chunk * w;
     let chunk_rgba = chunk_px * 4;
     let has_emissive_atomic = std::sync::atomic::AtomicBool::new(false);
-    let lobe_acc_mutex = std::sync::Mutex::new(([0.0f64; 6], 0u64));
+    let lobe_acc_mutex = std::sync::Mutex::new(([0.0f64; 14], 0u64));
 
     let uv_delta_for_world_step = |ts: &TriSetup, step: [f32; 3]| -> [f32; 2] {
         if ts.g_det.abs() <= 1e-16 {
@@ -558,7 +576,7 @@ fn bake_material_with_threads(
                 };
                 let mut last_fi: u32 = u32::MAX;
                 let mut local_emissive = false;
-                let mut local_lobes = [0.0f64; 6];
+                let mut local_lobes = [0.0f64; 14];
                 let mut local_lobe_count = 0u64;
 
                 for (local_idx, hit_opt) in win_c.iter().enumerate() {
@@ -650,6 +668,14 @@ fn bake_material_with_threads(
                     local_lobes[3] += ev.coat_weight as f64;
                     local_lobes[4] += ev.coat_roughness as f64;
                     local_lobes[5] += ev.sheen_weight as f64;
+                    local_lobes[6] += ev.coat_ior as f64;
+                    local_lobes[7] += ev.sheen_roughness as f64;
+                    local_lobes[8] += ev.subsurface_scale as f64;
+                    local_lobes[9] += ev.specular_ior_level as f64;
+                    local_lobes[10] += ev.anisotropic as f64;
+                    local_lobes[11] += ev.thin_film_thickness as f64;
+                    local_lobes[12] += ev.thin_film_ior as f64;
+                    local_lobes[13] += ev.transmission_dispersion as f64;
                     local_lobe_count += 1;
                     let px_off = local_idx * 4;
                     alb_c[px_off] = clamp_u8(linear_to_srgb(ev.base_color[0]));
@@ -736,7 +762,7 @@ fn bake_material_with_threads(
                 }
                 if local_lobe_count > 0 {
                     if let Ok(mut guard) = lobe_acc_ref.lock() {
-                        for i in 0..6 {
+                        for i in 0..14 {
                             guard.0[i] += local_lobes[i];
                         }
                         guard.1 += local_lobe_count;
@@ -801,6 +827,15 @@ fn bake_material_with_threads(
                 coat_weight: (sums[3] * inv) as f32,
                 coat_roughness: (sums[4] * inv) as f32,
                 sheen_weight: (sums[5] * inv) as f32,
+                coat_ior: (sums[6] * inv) as f32,
+                sheen_roughness: (sums[7] * inv) as f32,
+                subsurface_scale: (sums[8] * inv) as f32,
+                specular_ior_level: (sums[9] * inv) as f32,
+                anisotropic: (sums[10] * inv) as f32,
+                thin_film_thickness: (sums[11] * inv) as f32,
+                thin_film_ior: (sums[12] * inv) as f32,
+                transmission_dispersion: (sums[13] * inv) as f32,
+                transmission_dispersion_abbe_number: 20.0,
             })
         }
     });
@@ -861,14 +896,7 @@ pub fn bake_material_pass(
     let w = base.width as usize;
     let h = base.height as usize;
     let mut out = TextureRgba::filled(base.width, base.height, [0, 0, 0, 0]);
-    let lobes = base.surface_lobes.unwrap_or(SurfaceLobeSummary {
-        ior: 1.5,
-        subsurface_weight: 0.0,
-        transmission_weight: 0.0,
-        coat_weight: 0.0,
-        coat_roughness: 0.03,
-        sheen_weight: 0.0,
-    });
+    let lobes = base.surface_lobes.unwrap_or_default();
     let lighting_scale = match (filter.direct, filter.indirect) {
         (true, true) => 1.0,
         (true, false) => 0.72,
@@ -1276,6 +1304,8 @@ mod tests {
                 anisotropic_rotation: None,
                 transmission_roughness: None,
                 transmission_dispersion: None,
+                transmission_dispersion_scale: None,
+                transmission_dispersion_abbe_number: None,
                 thin_film_thickness: None,
                 thin_film_ior: None,
                 thin_walled: None,

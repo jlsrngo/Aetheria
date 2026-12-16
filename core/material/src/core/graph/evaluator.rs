@@ -111,6 +111,8 @@ pub struct EvalResult {
     pub coat_normal: Option<[f32; 3]>,
     pub transmission_roughness: f32,
     pub transmission_dispersion: f32,
+    pub transmission_dispersion_scale: f32,
+    pub transmission_dispersion_abbe_number: f32,
     pub thin_film_thickness: f32,
     pub thin_film_ior: f32,
     pub thin_walled: bool,
@@ -417,6 +419,27 @@ enum CompiledOp {
     HairInfo {
         output: crate::core::graph::ir::HairInfoOutput,
     },
+    ParticleInfo {
+        output: crate::core::graph::ir::ParticleInfoOutput,
+    },
+    PointInfo {
+        output: crate::core::graph::ir::PointInfoOutput,
+    },
+    UvAlongStroke {
+        use_tips: bool,
+    },
+    Squeeze {
+        value: CompiledInput,
+        width: Option<CompiledInput>,
+        center: Option<CompiledInput>,
+    },
+    RadialTiling {
+        coord: Option<CompiledInput>,
+        sides: f32,
+        roundness: f32,
+        normalize: bool,
+        space: CoordSpace,
+    },
     GradientTexture {
         coord: Option<CompiledInput>,
         kind: crate::core::graph::ir::GradientTextureKind,
@@ -644,6 +667,8 @@ struct PrincipledSocketBindings {
     coat_normal: Option<CompiledInput>,
     transmission_roughness: Option<CompiledInput>,
     transmission_dispersion: Option<CompiledInput>,
+    transmission_dispersion_scale: Option<CompiledInput>,
+    transmission_dispersion_abbe_number: Option<CompiledInput>,
     thin_film_thickness: Option<CompiledInput>,
     thin_film_ior: Option<CompiledInput>,
     thin_walled: Option<CompiledInput>,
@@ -687,6 +712,8 @@ pub struct CompiledGraph {
     out_coat_normal: Option<CompiledInput>,
     out_transmission_roughness: Option<CompiledInput>,
     out_transmission_dispersion: Option<CompiledInput>,
+    out_transmission_dispersion_scale: Option<CompiledInput>,
+    out_transmission_dispersion_abbe_number: Option<CompiledInput>,
     out_thin_film_thickness: Option<CompiledInput>,
     out_thin_film_ior: Option<CompiledInput>,
     out_thin_walled: Option<CompiledInput>,
@@ -1639,6 +1666,67 @@ fn eval_op(
                     77,
                 )),
             }
+        }
+        CompiledOp::ParticleInfo { output } => {
+            use crate::core::graph::ir::ParticleInfoOutput as P;
+            match output {
+                P::Index => ParamValue::Scalar(sample.mat_id as f32),
+                P::Random => ParamValue::Scalar(crate::core::synthesis::noise3d::hash3_f32(
+                    sample.mat_id as i32,
+                    sample.position_obj[0].floor() as i32,
+                    sample.position_obj[1].floor() as i32,
+                    131,
+                )),
+                P::Age | P::Lifetime => ParamValue::Scalar(0.0),
+                P::Size => ParamValue::Scalar(1.0),
+                P::Location => ParamValue::Vec3(sample.position_world),
+                P::Velocity | P::AngularVelocity => ParamValue::Vec3([0.0, 0.0, 0.0]),
+            }
+        }
+        CompiledOp::PointInfo { output } => {
+            use crate::core::graph::ir::PointInfoOutput as P;
+            match output {
+                P::Position => ParamValue::Vec3(sample.position_world),
+                P::Radius => ParamValue::Scalar(0.05),
+                P::Random => ParamValue::Scalar(crate::core::synthesis::noise3d::hash3_f32(
+                    sample.position_obj[0].floor() as i32,
+                    sample.position_obj[1].floor() as i32,
+                    sample.position_obj[2].floor() as i32,
+                    157,
+                )),
+            }
+        }
+        CompiledOp::UvAlongStroke { use_tips } => {
+            let v = if *use_tips {
+                sample.boundary_dist.clamp(0.0, 1.0)
+            } else {
+                sample.uv[1]
+            };
+            ParamValue::Vec3([sample.uv[0], v, 0.0])
+        }
+        CompiledOp::Squeeze { value, width, center } => {
+            let v = value.eval(regs).as_scalar();
+            let w = width.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(1.0);
+            let c = center.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(0.0);
+            let e = (-(v - c) * w).clamp(-40.0, 40.0).exp();
+            ParamValue::Scalar(1.0 / (1.0 + e))
+        }
+        CompiledOp::RadialTiling { coord, sides, roundness, normalize, space } => {
+            let c = resolve_coord(coord, *space, sample, regs);
+            let n = sides.max(1.0).round();
+            let r = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            let theta = c[1].atan2(c[0]);
+            let sector = std::f32::consts::TAU / n;
+            let local_a = ((theta + sector * 0.5).rem_euclid(sector)) - sector * 0.5;
+            let poly_r = (sector * 0.5).cos() / local_a.cos().max(1e-5);
+            let eff_r = r / (1.0 + (poly_r - 1.0) * (1.0 - roundness.clamp(0.0, 1.0)));
+            let seg_id = ((theta + std::f32::consts::PI) / sector).floor();
+            let u = if *normalize {
+                (local_a / (sector * 0.5)) * 0.5 + 0.5
+            } else {
+                local_a
+            };
+            ParamValue::Vec3([u.clamp(0.0, 1.0), eff_r, seg_id / n])
         }
         // K-MAT13 textures.
         CompiledOp::GradientTexture { coord, kind, space } => {
@@ -2763,6 +2851,21 @@ impl CompiledGraph {
                     size_in_pixels: *size_in_pixels,
                 },
                 NodeOp::HairInfo { output } => CompiledOp::HairInfo { output: *output },
+                NodeOp::ParticleInfo { output } => CompiledOp::ParticleInfo { output: *output },
+                NodeOp::PointInfo { output } => CompiledOp::PointInfo { output: *output },
+                NodeOp::UvAlongStroke { use_tips } => CompiledOp::UvAlongStroke { use_tips: *use_tips },
+                NodeOp::Squeeze { value, width, center } => CompiledOp::Squeeze {
+                    value: lower_in(value),
+                    width: width.as_ref().map(lower_in),
+                    center: center.as_ref().map(lower_in),
+                },
+                NodeOp::RadialTiling { coord, sides, roundness, normalize, space } => CompiledOp::RadialTiling {
+                    coord: coord.as_ref().map(lower_in),
+                    sides: *sides,
+                    roundness: *roundness,
+                    normalize: *normalize,
+                    space: *space,
+                },
                 NodeOp::GradientTexture { coord, kind, space } => CompiledOp::GradientTexture {
                     coord: coord.as_ref().map(lower_in),
                     kind: *kind,
@@ -2878,6 +2981,8 @@ impl CompiledGraph {
                     transmission_weight,
                     transmission_roughness,
                     transmission_dispersion,
+                    transmission_dispersion_scale,
+                    transmission_dispersion_abbe_number,
                     coat_weight,
                     coat_roughness,
                     coat_ior,
@@ -2923,6 +3028,8 @@ impl CompiledGraph {
                             coat_normal: coat_normal.as_ref().map(lower_in),
                             transmission_roughness: transmission_roughness.as_ref().map(lower_in),
                             transmission_dispersion: transmission_dispersion.as_ref().map(lower_in),
+                            transmission_dispersion_scale: transmission_dispersion_scale.as_ref().map(lower_in),
+                            transmission_dispersion_abbe_number: transmission_dispersion_abbe_number.as_ref().map(lower_in),
                             thin_film_thickness: thin_film_thickness.as_ref().map(lower_in),
                             thin_film_ior: thin_film_ior.as_ref().map(lower_in),
                             thin_walled: thin_walled.as_ref().map(lower_in),
@@ -2987,7 +3094,20 @@ impl CompiledGraph {
                 | NodeOp::Transparent { color }
                 | NodeOp::Sheen { color, .. }
                 | NodeOp::Specular { color, .. }
-                | NodeOp::Hair { color, .. }
+                | NodeOp::BsdfMetallic { base_color: color, .. }
+                | NodeOp::SubsurfaceScattering { color, .. }
+                | NodeOp::Hair { color, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(color),
+                    emission: None,
+                    emission_strength: None,
+                    toon: None,
+                },
+                NodeOp::EeveeSpecular { base_color, emissive_color, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(base_color),
+                    emission: emissive_color.as_ref().map(lower_in),
+                    emission_strength: None,
+                    toon: None,
+                },
                 | NodeOp::PrincipledHair { color, .. }
                 | NodeOp::VolumePrincipled { color, .. }
                 | NodeOp::VolumeAbsorption { color, .. }
@@ -3037,6 +3157,15 @@ impl CompiledGraph {
                 },
                 NodeOp::ShaderToRgb { input } => CompiledOp::Passthrough(lower_in(input)),
                 NodeOp::OutputAov { input, .. } => CompiledOp::Passthrough(lower_in(input)),
+                NodeOp::OutputLight { surface, volume } => surface
+                    .as_ref()
+                    .or(volume.as_ref())
+                    .map(|i| CompiledOp::Passthrough(lower_in(i)))
+                    .unwrap_or_else(|| CompiledOp::Const(ParamValue::Vec3([1.0, 1.0, 1.0]))),
+                NodeOp::OutputLineStyle { color, .. } => CompiledOp::Passthrough(lower_in(color)),
+                NodeOp::LightAccumulation => CompiledOp::AmbientOcclusion,
+                NodeOp::LightEvaluation => CompiledOp::Const(ParamValue::Vec3([1.0, 1.0, 1.0])),
+                NodeOp::ShadowRaycast { .. } => CompiledOp::AmbientOcclusion,
                 NodeOp::Raycast { output } => CompiledOp::Raycast { output: *output },
                 NodeOp::LightInfo { output } => CompiledOp::LightInfo { output: *output },
                 NodeOp::NormalDot { a, b } => CompiledOp::NormalDot {
@@ -3297,6 +3426,8 @@ impl CompiledGraph {
             out_coat_normal: root_pr.and_then(|p| p.coat_normal.clone()),
             out_transmission_roughness: root_pr.and_then(|p| p.transmission_roughness.clone()),
             out_transmission_dispersion: root_pr.and_then(|p| p.transmission_dispersion.clone()),
+            out_transmission_dispersion_scale: root_pr.and_then(|p| p.transmission_dispersion_scale.clone()),
+            out_transmission_dispersion_abbe_number: root_pr.and_then(|p| p.transmission_dispersion_abbe_number.clone()),
             out_thin_film_thickness: root_pr.and_then(|p| p.thin_film_thickness.clone()),
             out_thin_film_ior: root_pr.and_then(|p| p.thin_film_ior.clone()),
             out_thin_walled: root_pr.and_then(|p| p.thin_walled.clone()),
@@ -3501,8 +3632,20 @@ impl CompiledGraph {
             transmission_dispersion: self
                 .out_transmission_dispersion
                 .as_ref()
+                .or(self.out_transmission_dispersion_scale.as_ref())
                 .map(|t| t.eval(regs).as_scalar().max(0.0))
                 .unwrap_or(0.0),
+            transmission_dispersion_scale: self
+                .out_transmission_dispersion_scale
+                .as_ref()
+                .or(self.out_transmission_dispersion.as_ref())
+                .map(|t| t.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            transmission_dispersion_abbe_number: self
+                .out_transmission_dispersion_abbe_number
+                .as_ref()
+                .map(|t| t.eval(regs).as_scalar().max(1.0))
+                .unwrap_or(20.0),
             thin_film_thickness: self
                 .out_thin_film_thickness
                 .as_ref()
