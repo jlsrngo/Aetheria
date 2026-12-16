@@ -403,6 +403,63 @@ fn kmot_sim18_curve_spline_attrs_and_scene_time() {
 }
 
 #[test]
+fn material_selection_field_matches_slot() {
+    // Audit F40 residual: Blender Material Selection field node was
+    // missing (MaterialIndex alone cannot express slot equality).
+    let store = |input: &str, name: &str, domain: &str, field: FieldExpr| GeoNodeKind::StoreNamedAttribute {
+        input: input.into(),
+        name: name.into(),
+        domain: domain.into(),
+        value_field: Box::new(field),
+    };
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "setmat",
+                GeoNodeKind::SetMaterial {
+                    input: "box".into(),
+                    material_index: Box::new(FieldExpr::Index),
+                },
+            ),
+            (
+                "sel1",
+                store(
+                    "setmat",
+                    "sel1",
+                    "face",
+                    FieldExpr::MaterialSelection {
+                        index: Box::new(FieldExpr::Const { value: 1.0 }),
+                    },
+                ),
+            ),
+            (
+                "sel0",
+                store(
+                    "sel1",
+                    "sel0",
+                    "face",
+                    FieldExpr::MaterialSelection {
+                        index: Box::new(FieldExpr::Const { value: 0.0 }),
+                    },
+                ),
+            ),
+        ],
+        "sel0",
+    );
+    let attrs = match eval(&g, "sel0") {
+        GeoValue::Attributed { attributes, .. } => attributes,
+        other => panic!("expected Attributed {other:?}"),
+    };
+    let floats = |name: &str| match &attrs.get(name).unwrap().storage {
+        AttributeStorage::Float(v) => v.clone(),
+        other => panic!("{name} storage {other:?}"),
+    };
+    assert_eq!(floats("sel1"), vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(floats("sel0"), vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+}
+
+#[test]
 fn kmot_sim18_input_mesh_topology_fields() {
     // Blender Input Mesh Face/Edge Neighbors + Edge Vertices fields:
     // cube faces each neighbor 4 faces; cube edges touch 2 faces and
