@@ -1081,3 +1081,12 @@ F20/F21/F40, B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40, B10.
+
+### Lanjutan batch 27 (HEAD `9ea67481`, lib 634 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 27 | `9ea67481` | F37: FillCurve membangun n-gon lalu ear-clip triangulate (aman cekung, tanpa vertex centroid) alih-alih fan centroid yang tumpah keluar kurva cekung. Residu: CDT Blender menangani hole/intersection kurva — di luar scope |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40, B10.
