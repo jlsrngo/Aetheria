@@ -967,4 +967,18 @@ edges untuk ring/line Blender — terblok fondasi E16/F21).
 Urutan lanjut berikutnya: BD-N6 (setelah probe), A10-legs,
 C12/C23/C24, D4/D5/D7, E8/E9/E15/E16, F20/F21/F40, B10/B12.
 
+### Lanjutan batch 11-13 (HEAD `e25cdf0b`, lib 617 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 11 | `970da187` | E8 (LSCM): semua user pin di chart ditahan di UV proyeksi planarnya lewat solve (sebelumnya hanya pasangan terjauh yang jadi anchor, pin lain bebas, pin tunggal diabaikan, koordinat diganti kanonik). ABF++ masih anchor-pair — residu E8 |
+| 12 | `f445f41f` | F23: impor STL (binari + ASCII) mempertahankan facet normal sebagai corner_normals per-face; normal nol/tak-finite tetap absen |
+| 13 | `e25cdf0b` | E9 PARSIAL: fill_holes default true di jalur polos unwrap_lscm (opts None) dan unwrap_abf (lepas dari gate apply_options), sesuai default Blender. Pemeriksaan overlap intra-chart tetap residu E9 |
+
+BD-N6 dan A10-legs tetap ditunda dengan alasan yang sama seperti
+batch 9-10 (fixture bridge-gagal belum terbukti; leg asimetris
+butuh plumbing + differential). Urutan lanjut berikutnya:
+BD-N6 (setelah probe), A10-legs, C12/C23/C24, D4/D5/D7,
+E15/E16, F20/F21/F40, B10/B12.
+
 
