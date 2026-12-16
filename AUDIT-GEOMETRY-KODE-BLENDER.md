@@ -1135,3 +1135,12 @@ F20/F21/F40 (node berikutnya), B10.
 
 Urutan lanjut berikutnya: A10-legs, D7, E15,
 F20/F21/F40 (sisa), B10.
+### Lanjutan batch 33 (HEAD `dba48fd5`, lib 640 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 33 | `dba48fd5` | F40 PARSIAL: node Set Geometry Name menset atribut nama di PolyMesh.name (mesh); curve/points tidak punya field nama jadi pass-through. Residu F40: Geometry Materials (+ Bone Info di luar fokus) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40 (Geometry Materials), B10.
+
