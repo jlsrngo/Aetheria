@@ -86,6 +86,250 @@ pub fn apply_eq(
     Ok(out)
 }
 
+/// Unnormalized radix-2 Cooley-Tukey FFT/IFFT matching FFTW sign conventions
+/// (`inverse = false`: `-i*2*pi*k*n/N`; `inverse = true`: `+i*2*pi*k*n/N`).
+fn fft_in_place(buf: &mut [(f64, f64)], inverse: bool) {
+    let n = buf.len();
+    debug_assert!(n.is_power_of_two());
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            buf.swap(i, j);
+        }
+    }
+    let sign = if inverse { 1.0 } else { -1.0 };
+    let mut len = 2usize;
+    while len <= n {
+        let half = len >> 1;
+        let ang = sign * std::f64::consts::TAU / len as f64;
+        let (w_sin, w_cos) = ang.sin_cos();
+        let mut start = 0usize;
+        while start < n {
+            let (mut wr, mut wi) = (1.0f64, 0.0f64);
+            for k in 0..half {
+                let (ur, ui) = buf[start + k];
+                let (vr, vi) = buf[start + k + half];
+                let tr = vr * wr - vi * wi;
+                let ti = vr * wi + vi * wr;
+                buf[start + k] = (ur + tr, ui + ti);
+                buf[start + k + half] = (ur - tr, ui - ti);
+                let next_wr = wr * w_cos - wi * w_sin;
+                wi = wr * w_sin + wi * w_cos;
+                wr = next_wr;
+            }
+            start += len;
+        }
+        len <<= 1;
+    }
+}
+
+/// Monotone cubic Hermite (Fritsch-Carlson) interpolation mirroring
+/// Blender's smooth `CurveMapping` evaluation between `(freq_hz, gain_db)` points.
+fn eval_eq_curve_db(sorted: &[[f64; 2]], freq: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    if sorted.len() == 1 || freq <= sorted[0][0] {
+        return sorted[0][1];
+    }
+    let last = sorted.len() - 1;
+    if freq >= sorted[last][0] {
+        return sorted[last][1];
+    }
+    let mut lo = 0usize;
+    let mut hi = last;
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if sorted[mid][0] <= freq {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let n = sorted.len();
+    let slope = |i: usize| -> f64 {
+        let dx = sorted[i + 1][0] - sorted[i][0];
+        if dx > 1e-9 {
+            (sorted[i + 1][1] - sorted[i][1]) / dx
+        } else {
+            0.0
+        }
+    };
+    let tangent = |i: usize| -> f64 {
+        if i == 0 {
+            slope(0)
+        } else if i == n - 1 {
+            slope(n - 2)
+        } else {
+            let d0 = slope(i - 1);
+            let d1 = slope(i);
+            if d0 * d1 <= 0.0 {
+                0.0
+            } else {
+                0.5 * (d0 + d1)
+            }
+        }
+    };
+    let x0 = sorted[lo][0];
+    let x1 = sorted[lo + 1][0];
+    let dx = (x1 - x0).max(1e-9);
+    let t = ((freq - x0) / dx).clamp(0.0, 1.0);
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    h00 * sorted[lo][1] + h10 * dx * tangent(lo) + h01 * sorted[lo + 1][1] + h11 * dx * tangent(lo + 1)
+}
+
+/// Arbitrary frequency-vs-dB curve equalizer matching Blender 5.3.1's
+/// `SOUND_EQUALIZER` modifier (`audaspace/src/fx/Equalizer.cpp`): builds a
+/// 1000-bin `20 kHz` gain table clamped to `±35 dB`, Hamming-windows a 2048-tap
+/// linear-phase response, extracts a causal 1024-tap minimum-phase FIR via
+/// homomorphic cepstral factoring, and applies FFT overlap-add convolution.
+pub fn apply_eq_curve(
+    samples: &[f32],
+    sample_rate: u32,
+    curve_points: &[[f32; 2]],
+) -> Result<Vec<f32>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] EQ curve sample rate must be > 0".into());
+    }
+    for &[freq, db] in curve_points {
+        if !freq.is_finite() || !db.is_finite() || freq < 0.0 {
+            return Err(format!(
+                "[CHECK] EQ curve points must be finite with freq_hz >= 0 (got [{freq}, {db}])"
+            ));
+        }
+    }
+    if samples.is_empty() || curve_points.is_empty() {
+        return Ok(samples.to_vec());
+    }
+
+    const SIZE_DEF: usize = 1000;
+    const MAX_FREQ: f64 = 20_000.0;
+    const MAX_DB: f64 = 35.0;
+    const FILTER_LEN: usize = 2048;
+    const L_WORK: usize = 32768;
+
+    let mut pts: Vec<[f64; 2]> = curve_points
+        .iter()
+        .map(|&[f, d]| [f as f64, (d as f64).clamp(-MAX_DB, MAX_DB)])
+        .collect();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
+
+    let interval = MAX_FREQ / SIZE_DEF as f64;
+    let mut buf_eq = [0.0f64; SIZE_DEF];
+    for (i, slot) in buf_eq.iter_mut().enumerate() {
+        *slot = eval_eq_curve_db(&pts, i as f64 * interval).clamp(-MAX_DB, MAX_DB);
+    }
+
+    // Build squared-magnitude linear-phase impulse response with exact Hermitian symmetry.
+    let sr = sample_rate as f64;
+    let mut spec = vec![(0.0f64, 0.0f64); FILTER_LEN];
+    let delay_samples = (FILTER_LEN - 1) as f64 * 0.5;
+    for i in 0..=(FILTER_LEN / 2) {
+        let freq = (i as f64 / FILTER_LEN as f64) * sr;
+        let db = if freq <= 0.0 {
+            buf_eq[0]
+        } else if freq >= MAX_FREQ {
+            buf_eq[SIZE_DEF - 1]
+        } else {
+            let idx = ((freq / interval) as usize).min(SIZE_DEF - 1);
+            buf_eq[idx]
+        };
+        let mut gain = 10.0_f64.powf(db / 20.0);
+        if i >= FILTER_LEN / 2 - 1 {
+            gain = 0.0;
+        }
+        gain *= gain;
+        let phi = -std::f64::consts::TAU * (i as f64) * delay_samples / FILTER_LEN as f64;
+        let (re, im) = (gain * phi.cos(), gain * phi.sin());
+        if i == 0 || i == FILTER_LEN / 2 {
+            spec[i] = (gain, 0.0);
+        } else {
+            spec[i] = (re, im);
+            spec[FILTER_LEN - i] = (re, -im);
+        }
+    }
+    fft_in_place(&mut spec, true);
+
+    let mut b2 = vec![0.0f64; FILTER_LEN];
+    for i in 0..FILTER_LEN {
+        let win = 0.54 - 0.46 * (std::f64::consts::TAU * i as f64 / (FILTER_LEN - 1) as f64).cos();
+        b2[i] = (spec[i].0 * win) / FILTER_LEN as f64;
+    }
+
+    // Homomorphic minimum-phase extraction (Equalizer.cpp::minimumPhaseFilterHomomorphic).
+    let mut work = vec![(0.0f64, 0.0f64); L_WORK];
+    for i in 0..FILTER_LEN {
+        work[i].0 = b2[i];
+    }
+    fft_in_place(&mut work, false);
+    let threshold = 1.0e-7_f64;
+    for slot in &mut work {
+        let m = slot.0.hypot(slot.1).max(threshold);
+        *slot = (0.5 * m.ln(), 0.0);
+    }
+    fft_in_place(&mut work, true);
+    work[0] = (work[0].0 / L_WORK as f64, 0.0);
+    for slot in &mut work[1..(L_WORK / 2)] {
+        *slot = (2.0 * slot.0 / L_WORK as f64, 0.0);
+    }
+    work[L_WORK / 2] = (work[L_WORK / 2].0 / L_WORK as f64, 0.0);
+    for slot in &mut work[(L_WORK / 2 + 1)..] {
+        *slot = (0.0, 0.0);
+    }
+    fft_in_place(&mut work, false);
+    for slot in &mut work {
+        let e = slot.0.exp();
+        *slot = (e * slot.1.cos(), e * slot.1.sin());
+    }
+    fft_in_place(&mut work, true);
+
+    let ir_len = FILTER_LEN / 2;
+    let mut ir_fft = vec![(0.0f64, 0.0f64); FILTER_LEN];
+    for i in 0..ir_len {
+        ir_fft[i].0 = work[i].0 / L_WORK as f64;
+    }
+    fft_in_place(&mut ir_fft, false);
+
+    // Causal FFT overlap-add convolution (block = 1024, FFT = 2048).
+    let block = ir_len;
+    let mut out = vec![0.0f32; samples.len()];
+    let mut blk_buf = vec![(0.0f64, 0.0f64); FILTER_LEN];
+    let inv_n = 1.0 / FILTER_LEN as f64;
+    let mut pos = 0usize;
+    while pos < samples.len() {
+        let take = block.min(samples.len() - pos);
+        blk_buf.fill((0.0, 0.0));
+        for i in 0..take {
+            blk_buf[i].0 = samples[pos + i] as f64;
+        }
+        fft_in_place(&mut blk_buf, false);
+        for i in 0..FILTER_LEN {
+            let (ar, ai) = blk_buf[i];
+            let (br, bi) = ir_fft[i];
+            blk_buf[i] = (ar * br - ai * bi, ar * bi + ai * br);
+        }
+        fft_in_place(&mut blk_buf, true);
+        let write_len = FILTER_LEN.min(samples.len() - pos);
+        for i in 0..write_len {
+            out[pos + i] += (blk_buf[i].0 * inv_n) as f32;
+        }
+        pos += block;
+    }
+    Ok(out)
+}
+
 /// Dynamics compressor (K-CMP11.2 SoundCompressor): one-pole envelope
 /// follower with attack/release coefficients from milliseconds,
 /// static threshold/ratio curve plus makeup gain.
@@ -159,7 +403,7 @@ pub fn apply_echo(
     if !mix.is_finite() || !(0.0..=1.0).contains(&mix) {
         return Err("[CHECK] echo mix must be within 0..=1".into());
     }
-    let delay = ((delay_ms * 0.001) * sample_rate as f32).round() as usize;
+    let delay = ((delay_ms * 0.001) * sample_rate as f32).floor() as usize;
     let mut wet = vec![0.0f32; samples.len()];
     let mut out = vec![0.0f32; samples.len()];
     for i in 0..samples.len() {
@@ -205,6 +449,36 @@ pub fn apply_pitch(
     Ok(out)
 }
 
+/// Duration-preserving pitch shift (`SEQ_MOD_SOUND_PITCH`): stretches duration
+/// inversely by `1 / factor` via WSOLA (`pitch_correct_time_stretch`) then
+/// resamples by `factor = 2^((semitones + cents/100)/12)` so duration matches
+/// Blender's `aud::TimeStretchPitchScale(sound, 1.0, pitch_scale, ...)`
+/// while shifting frequency by `factor`.
+pub fn apply_pitch_preserve_duration(
+    samples: &[f32],
+    sample_rate: u32,
+    semitones: f32,
+    cents: f32,
+) -> Result<Vec<f32>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] pitch modifier sample rate must be > 0".into());
+    }
+    if !semitones.is_finite() || !cents.is_finite() {
+        return Err("[CHECK] pitch semitones/cents must be finite".into());
+    }
+    let factor = 2f32.powf((semitones + cents / 100.0) / 12.0);
+    if !(factor > 0.0) || !factor.is_finite() {
+        return Err("[CHECK] pitch factor must be positive".into());
+    }
+    if samples.is_empty() || (factor - 1.0).abs() < 1e-6 {
+        return Ok(samples.to_vec());
+    }
+    let stretched = pitch_correct_time_stretch(samples, 1.0 / factor, sample_rate)?;
+    let mut resampled = apply_pitch(&stretched, semitones, cents)?;
+    resampled.resize(samples.len(), 0.0);
+    Ok(resampled)
+}
+
 /// Pitch-preserving time-stretch (K-CMP13.2, WSOLA): output length
 /// scales by `1/speed` (speed 2 = twice as fast/short, 0.5 = half
 /// speed/long) while pitch stays at the input pitch — the
@@ -233,7 +507,11 @@ pub fn pitch_correct_time_stretch(
         return Ok(samples.to_vec());
     }
     let out_len = ((samples.len() as f32) / speed).round().max(1.0) as usize;
-    let win = samples.len().min(1024);
+    let win = if samples.len() >= 32 {
+        (samples.len() / 2).min(1024)
+    } else {
+        samples.len()
+    };
     if win < 16 {
         // Documented fallback for tiny inputs: linear resampling.
         let mut out = Vec::with_capacity(out_len);
@@ -336,6 +614,9 @@ pub fn apply_sound_modifiers(
     for modifier in modifiers {
         cur = match modifier {
             StripModifier::SoundEqualizer { bands } => apply_eq(&cur, sample_rate, bands)?,
+            StripModifier::SoundEqualizerCurve { points } => {
+                apply_eq_curve(&cur, sample_rate, points)?
+            }
             StripModifier::SoundCompressor {
                 threshold_db,
                 ratio,
@@ -357,7 +638,7 @@ pub fn apply_sound_modifiers(
                 mix,
             } => apply_echo(&cur, sample_rate, *delay_ms, *feedback, *mix)?,
             StripModifier::SoundPitch { semitones, cents } => {
-                apply_pitch(&cur, *semitones, *cents)?
+                apply_pitch_preserve_duration(&cur, sample_rate, *semitones, *cents)?
             }
             _ => cur,
         };
@@ -467,7 +748,34 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(chained.len(), 500, "video modifier passes through audio path");
+        assert_eq!(chained.len(), 1000, "SoundPitch modifier preserves duration like Blender");
+        let f = est_freq(&chained, 8000);
+        assert!((f - 200.0).abs() < 30.0, "SoundPitch +12st freq {f} Hz");
+    }
+
+    #[test]
+    fn pitch_modifier_preserves_duration_plus_7_semitones() {
+        let sr = 48000u32;
+        let input = sine(440.0, sr, sr as usize, 0.5);
+        let out = apply_sound_modifiers(
+            &input,
+            sr,
+            &[StripModifier::SoundPitch {
+                semitones: 7.0,
+                cents: 0.0,
+            }],
+        )
+        .unwrap();
+        assert_eq!(out.len(), sr as usize);
+        let f = est_freq(&out, sr);
+        let expected = 440.0 * 2f32.powf(7.0 / 12.0);
+        assert!(
+            (f - expected).abs() < 25.0,
+            "SoundPitch +7st freq {f} Hz (expected {expected:.2} Hz)"
+        );
+        let tail = &out[out.len() - (sr as usize / 5)..];
+        let tail_rms = rms(tail);
+        assert!(tail_rms > 0.15, "SoundPitch tail rms {tail_rms}");
     }
 
     fn est_freq(samples: &[f32], sr: u32) -> f32 {
@@ -506,5 +814,52 @@ mod tests {
         assert!(pitch_correct_time_stretch(&input, 0.0, 8000).is_err());
         assert!(pitch_correct_time_stretch(&input, -1.0, 8000).is_err());
         assert!(pitch_correct_time_stretch(&input, 0.5, 0).is_err());
+    }
+
+    #[test]
+    fn eq_curve_fft_multi_band_matches_arbitrary_response() {
+        let sr = 48_000u32;
+        let multi: Vec<f32> = (0..sr as usize)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                0.25 * ((std::f32::consts::TAU * 100.0 * t).sin()
+                    + (std::f32::consts::TAU * 1000.0 * t).sin()
+                    + (std::f32::consts::TAU * 4000.0 * t).sin())
+            })
+            .collect();
+        let out = apply_sound_modifiers(
+            &multi,
+            sr,
+            &[StripModifier::SoundEqualizerCurve {
+                points: vec![
+                    [30.0, -12.0],
+                    [100.0, -12.0],
+                    [400.0, 0.0],
+                    [1000.0, 6.0],
+                    [2200.0, 0.0],
+                    [4000.0, -12.0],
+                    [20000.0, -12.0],
+                ],
+            }],
+        )
+        .unwrap();
+        assert_eq!(out.len(), multi.len());
+        let tone_mag = |sig: &[f32], freq: f32| -> f32 {
+            let tail = &sig[sig.len() / 2..];
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            for (i, &x) in tail.iter().enumerate() {
+                let ph = std::f64::consts::TAU * freq as f64 * i as f64 / sr as f64;
+                re += x as f64 * ph.cos();
+                im += x as f64 * ph.sin();
+            }
+            (2.0 * re.hypot(im) / tail.len() as f64) as f32
+        };
+        let m100 = tone_mag(&out, 100.0);
+        let m1000 = tone_mag(&out, 1000.0);
+        let m4000 = tone_mag(&out, 4000.0);
+        assert!(m100 < 0.085, "100 Hz should be cut (~-12 dB -> ~0.063), got {m100}");
+        assert!((m1000 - 0.50).abs() < 0.05, "1000 Hz should boost (+6 dB -> ~0.50), got {m1000}");
+        assert!(m4000 < 0.085, "4000 Hz should be cut (~-12 dB -> ~0.063), got {m4000}");
     }
 }

@@ -14,7 +14,70 @@ from typing import List, Sequence
 
 
 def db_to_linear(gain_db: float) -> float:
-    return 10.0 ** (gain_db / 20.0)
+    return 10.0 ** (float(gain_db) / 20.0)
+
+
+def equal_power_pan_gains(pan: float) -> tuple[float, float]:
+    """Equal-power stereo pan law matching Blender/Audaspace ChannelMapperReader."""
+    p = max(-1.0, min(1.0, float(pan)))
+    angle = (p + 1.0) * math.pi / 4.0
+    return math.cos(angle), math.sin(angle)
+
+
+def overlay_stereo_bus(
+    target_l: List[float],
+    target_r: List[float],
+    samples: Sequence[tuple[float, float]],
+    src_sr: int,
+    dst_sr: int,
+    start_sec: float,
+    end_sec: float | None = None,
+    in_offset_sec: float = 0.0,
+    gain: float = 1.0,
+    pan: float = 0.0,
+    fade_in_sec: float = 0.0,
+    fade_out_sec: float = 0.0,
+) -> None:
+    """Linearly resamples and overlays stereo `(L, R)` samples onto a stereo bus."""
+    if not samples or src_sr <= 0 or dst_sr <= 0:
+        return
+    num_samples = min(len(target_l), len(target_r))
+    start_idx = max(0, int(start_sec * dst_sr))
+    in_offset_src = max(0, int(float(in_offset_sec) * src_sr))
+    if in_offset_src >= len(samples):
+        return
+    avail_src = len(samples) - in_offset_src
+    ratio = dst_sr / float(src_sr)
+    out_len = int(avail_src * ratio)
+    if end_sec is not None:
+        clip_len = max(0, int((float(end_sec) - float(start_sec)) * dst_sr))
+        out_len = min(out_len, clip_len)
+    if out_len <= 0:
+        return
+
+    fi_samples = max(0, int(float(fade_in_sec) * dst_sr))
+    fo_samples = max(0, int(float(fade_out_sec) * dst_sr))
+    l_pan, r_pan = equal_power_pan_gains(pan)
+    max_src = len(samples) - 1
+    for i in range(out_len):
+        dest = start_idx + i
+        if dest >= num_samples:
+            break
+        env = 1.0
+        if fi_samples > 0 and i < fi_samples:
+            env *= i / float(fi_samples)
+        if fo_samples > 0 and i >= out_len - fo_samples:
+            env *= max(0.0, (out_len - 1 - i) / float(fo_samples))
+        pos = in_offset_src + (i / ratio)
+        idx0 = min(max_src, int(pos))
+        idx1 = min(max_src, idx0 + 1)
+        frac = pos - int(pos)
+        sl0, sr0 = samples[idx0]
+        sl1, sr1 = samples[idx1]
+        sl = sl0 + (sl1 - sl0) * frac
+        sr_v = sr0 + (sr1 - sr0) * frac
+        target_l[dest] += sl * gain * env * l_pan
+        target_r[dest] += sr_v * gain * env * r_pan
 
 
 @dataclass
@@ -83,11 +146,7 @@ def mix_tracks(
     for track in audible:
         frames = _track_frame_count(track)
         gain = db_to_linear(track.gain_db)
-        pan = max(-1.0, min(1.0, track.pan))
-        # Equal-power pan law.
-        angle = (pan + 1.0) * math.pi / 4.0
-        lgain = math.cos(angle)
-        rgain = math.sin(angle)
+        lgain, rgain = equal_power_pan_gains(track.pan)
         step = 2 if track.stereo else 1
         for i in range(frames):
             env = _envelope(track, i, frames)

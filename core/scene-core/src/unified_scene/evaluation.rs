@@ -1312,6 +1312,7 @@ impl UnifiedScene {
         // semantics: excluded entities produce no part this frame).
         let active_layer = self.active_view_layer_spec().cloned();
         if active_layer.as_ref().is_some_and(|l| !l.use_for_rendering) {
+            let evaluated_speakers = self.evaluate_audio_speakers_at(time_s, &parts);
             return Ok(EvaluatedSceneFrame {
                 time_s,
                 poses,
@@ -1326,6 +1327,7 @@ impl UnifiedScene {
                 particles: BTreeMap::new(),
                 hair_strands: BTreeMap::new(),
                 volume_grids: BTreeMap::new(),
+                evaluated_speakers,
             });
         }
         for id in &self.build_order {
@@ -1810,6 +1812,8 @@ impl UnifiedScene {
             }
         }
 
+        let evaluated_speakers = self.evaluate_audio_speakers_at(time_s, &parts);
+
         Ok(EvaluatedSceneFrame {
             time_s,
             poses,
@@ -1823,7 +1827,51 @@ impl UnifiedScene {
             particles,
             hair_strands,
             volume_grids,
+            evaluated_speakers,
         })
+    }
+
+    fn evaluate_audio_speakers_at(
+        &self,
+        time_s: f32,
+        parts: &BTreeMap<String, EvaluatedPartGeometry>,
+    ) -> Vec<crate::sequencer::audio_mix::EvaluatedSceneSpeaker> {
+        let dt = 1.0 / 60.0f32;
+        self.audio_speakers
+            .iter()
+            .map(|spk| {
+                let entity_centroid = spk
+                    .attach_entity
+                    .as_ref()
+                    .and_then(|eid| parts.get(eid))
+                    .and_then(|part| {
+                        let verts = &part.mesh_data.vertices;
+                        if verts.is_empty() {
+                            None
+                        } else {
+                            let inv = 1.0 / verts.len() as f32;
+                            let mut sum = [0.0f32; 3];
+                            for v in verts {
+                                sum[0] += v.pos[0];
+                                sum[1] += v.pos[1];
+                                sum[2] += v.pos[2];
+                            }
+                            Some([sum[0] * inv, sum[1] * inv, sum[2] * inv])
+                        }
+                    });
+                let world_position = entity_centroid.unwrap_or_else(|| spk.position_at(time_s));
+                let velocity = spk.velocity_at(time_s, dt);
+                crate::sequencer::audio_mix::EvaluatedSceneSpeaker {
+                    id: spk.id.clone(),
+                    active: spk.is_active_at(time_s),
+                    world_position,
+                    velocity,
+                    forward: spk.forward_at(time_s),
+                    volume: spk.volume,
+                    pitch: spk.pitch,
+                }
+            })
+            .collect()
     }
 }
 

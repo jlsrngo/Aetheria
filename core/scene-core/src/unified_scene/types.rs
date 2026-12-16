@@ -179,6 +179,8 @@ pub struct EvaluatedSceneFrame {
     pub hair_strands: BTreeMap<String, Vec<Vec<[f32; 3]>>>,
     /// K-SIM7 live volumetric gas grids by name (`MOT-02`).
     pub volume_grids: BTreeMap<String, render_cpu::cpu::volume::VolumeGridBox>,
+    /// Evaluated 3D NLA sound speakers for this timestamp (world pos, velocity, active state).
+    pub evaluated_speakers: Vec<crate::sequencer::audio_mix::EvaluatedSceneSpeaker>,
 }
 
 /// Unified multi-kernel scene graph linking Construction, Forma, Rig, Motion, Material Core, and Render.
@@ -315,6 +317,12 @@ pub struct UnifiedScene {
     /// K-GP17: include onion ghost strokes in evaluated frames
     /// (viewport preview only; final render/export keeps it off).
     pub gp_onion_preview: bool,
+    /// Optional VSE audio/video timeline mixed down into exported renders.
+    pub vse_audio_stack: Option<crate::sequencer::StripStack>,
+    /// Decoded mono PCM sources keyed by strip/speaker `id` (`48 kHz` canonical).
+    pub vse_audio_sources: BTreeMap<String, Vec<f32>>,
+    /// Scene-level 3D NLA sound speakers evaluated per-frame (spatial + Doppler).
+    pub audio_speakers: Vec<crate::sequencer::audio_mix::SceneSpeaker>,
 }
 
 /// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).
