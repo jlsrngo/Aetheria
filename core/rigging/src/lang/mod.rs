@@ -953,12 +953,16 @@ fn execute_stmt(
                 .map(|v| v.as_num())
                 .transpose()?
                 .unwrap_or(0.0);
+            let expression = get_arg(args, 6, "expression")
+                .map(|v| v.as_str().map(str::to_string))
+                .transpose()?;
             rig.drivers.push(DriverInstance {
                 name,
                 variables: vec![DriverVariable::SingleProp { control: ctrl }],
                 combination: DriverCombination::Single,
                 scale,
                 offset,
+                expression,
                 target: DriverTarget::BoneChannel { bone, channel },
             });
         }
@@ -1023,7 +1027,7 @@ fn execute_stmt(
             let out = crate::core::generate::rigify::generate_rigify(&meta)?;
             rig.skeleton = out.skeleton;
             for entry in out.constraints {
-                rig.constraints.push(entry.kind);
+                rig.constraint_entries.push(entry);
             }
         }
         "twist" => {
@@ -1174,7 +1178,7 @@ fn eval_rig_script_inner(
 
     let obs = RigObservation {
         bone_count: working.skeleton.bones.len(),
-        constraint_count: working.constraints.len(),
+        constraint_count: working.constraints.len() + working.constraint_entries.len(),
         control_count: working.controls.len(),
         binding_count: working.bindings.len(),
         bone_names,
@@ -1242,7 +1246,7 @@ mod tests {
         eval_rig_script(&mut rig, "generate(metarig=\"human\")").unwrap();
         assert!(rig.skeleton.bones.contains_key("DEF-spine"));
         assert!(rig.skeleton.bones.contains_key("super_face"));
-        assert!(!rig.constraints.is_empty());
+        assert!(!rig.constraint_entries.is_empty());
 
         // Track constraint created via script affects evaluate() poses
         // (stack-evaluated kind wired through RigSystem::evaluate).
