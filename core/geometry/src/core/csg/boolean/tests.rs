@@ -590,6 +590,42 @@ fn exact_boolean_preserves_both_operand_materials() {
 }
 
 #[test]
+fn exact_boolean_interpolates_source_corner_uvs() {
+    // Audit B5 residual: exact arrangement must retain/interpolate source
+    // corner UVs instead of emitting every generated triangle without UVs.
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    for f in &mut a.faces {
+        f.uvs = f
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| [0.2 + i as f32 * 0.1, 0.3 + i as f32 * 0.1])
+            .collect();
+    }
+    for f in &mut b.faces {
+        f.uvs = f
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| [0.6 + i as f32 * 0.05, 0.1 + i as f32 * 0.05])
+            .collect();
+    }
+    let out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Exact, false, false).unwrap();
+    assert!(
+        out.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+        "B5: every exact-result face must retain a UV at each corner"
+    );
+    assert!(
+        out.faces.iter().flat_map(|f| &f.uvs).all(|uv| uv[0].is_finite() && uv[1].is_finite()),
+        "B5: exact-result UVs must stay finite"
+    );
+}
+
+#[test]
 fn b4_thickness_heuristic_discards_valid_thin_intersect() {
     // Audit B4: thickness < 5e-4*b_ext + 1e-4 discards result as artifact.
     // Large cutter (10×10×10) intersect thin plate (2×2×0.1) fully inside

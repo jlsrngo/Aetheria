@@ -604,6 +604,7 @@ pub fn boolean_op(
 /// is true, exact solver uses winding-number classification with a small offset
 /// to handle open/non-manifold inputs; when false (watertight assumption), it
 /// uses strict ray-parity classification.
+#[allow(dead_code)]
 pub fn boolean_op_ex(
     a: &PolyMesh,
     b: &PolyMesh,

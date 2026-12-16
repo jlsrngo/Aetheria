@@ -267,6 +267,32 @@ struct ExactTri {
     /// Source face material slot, already offset into the merged palette
     /// (audit B5: exact results previously lost all per-face materials).
     mat_id: u16,
+    /// Source triangle corner UVs when its face has a complete UV loop.
+    /// Arrangement vertices interpolate these barycentrically (audit B5).
+    uvs: Option<[[f32; 2]; 3]>,
+}
+
+/// Interpolate source corner UVs at exact projected point `p`.
+/// Exact geometry remains rational; UVs are stored as f32 in PolyMesh, so
+/// output uses stable f64 barycentric evaluation before narrowing to f32.
+fn interpolate_tri_uv(tri: &ExactTri, p: &ExactPt2) -> Option<[f32; 2]> {
+    let uvs = tri.uvs?;
+    let (ax, ay) = tri.v2[0].to_f64();
+    let (bx, by) = tri.v2[1].to_f64();
+    let (cx, cy) = tri.v2[2].to_f64();
+    let (px, py) = p.to_f64();
+    let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+    if !denom.is_finite() || denom.abs() <= 1e-30 {
+        return None;
+    }
+    let wa = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom;
+    let wb = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom;
+    let wc = 1.0 - wa - wb;
+    let uv = [
+        wa * uvs[0][0] as f64 + wb * uvs[1][0] as f64 + wc * uvs[2][0] as f64,
+        wa * uvs[0][1] as f64 + wb * uvs[1][1] as f64 + wc * uvs[2][1] as f64,
+    ];
+    (uv[0].is_finite() && uv[1].is_finite()).then_some([uv[0] as f32, uv[1] as f32])
 }
 
 /// 1D parameter `t` of collinear point `p` along `a -> b`.
@@ -1125,7 +1151,10 @@ fn collect_exact_tris(
 ) {
     let exact_verts: Vec<ExactVec3> = mesh.verts.iter().map(|&v| ExactVec3::from_vec3(v)).collect();
     for (fi, _f) in mesh.faces.iter().enumerate() {
-        for [ia, ib, ic] in mesh.triangulate_face(fi) {
+        for ([ia, ib, ic], [ca, cb, cc]) in mesh
+            .triangulate_face(fi)
+            .into_iter()
+            .zip(mesh.triangulate_face_corners(fi)) {
             if ia == ib || ib == ic || ic == ia {
                 continue;
             }
@@ -1158,6 +1187,11 @@ fn collect_exact_tris(
             let vf = [mesh.verts[ia], mesh.verts[ib], mesh.verts[ic]];
             let aabb_min = vf[0].min(vf[1]).min(vf[2]);
             let aabb_max = vf[0].max(vf[1]).max(vf[2]);
+            let uvs = if _f.uvs.len() == _f.verts.len() {
+                Some([_f.uvs[ca], _f.uvs[cb], _f.uvs[cc]])
+            } else {
+                None
+            };
             out_tris.push(ExactTri {
                 v: [va, vb, vc],
                 v_f64: vf,
@@ -1171,6 +1205,7 @@ fn collect_exact_tris(
                 v2,
                 mesh_id,
                 mat_id: mat_remap.get(_f.mat_id as usize).copied().unwrap_or(0),
+                uvs,
             });
         }
     }
@@ -1317,7 +1352,7 @@ where
     // Global exact 3D vertex table -> guarantees zero T-junctions across planes.
     let mut global_vmap: BTreeMap<ExactVec3, usize> = BTreeMap::new();
     let mut global_verts: Vec<Vec3> = Vec::new();
-    let mut out_faces: Vec<([usize; 3], u16)> = Vec::new();
+    let mut out_faces: Vec<([usize; 3], u16, Option<[[f32; 2]; 3]>)> = Vec::new();
 
     for (pi, (plane, drop_axis, proj_orient)) in planes.iter().enumerate() {
         let (pmin, pmax) = plane_aabb[pi];
@@ -1409,16 +1444,16 @@ where
             // Check which input triangles on plane `pi` cover this cell's interior sample point.
             let mut covered = false;
             let mut delta_w = [0i32; 2];
-            let mut cell_mat: Option<u16> = None;
+            let mut cell_source: Option<usize> = None;
             for &ti in &plane_tris[pi] {
                 let t = &tris[ti];
                 if point_in_tri_strict_2d(&t.v2[0], &t.v2[1], &t.v2[2], &cell.sample_pt, t.tri_proj_sign) {
                     covered = true;
                     delta_w[t.mesh_id as usize] += t.plane_sign;
-                    // First covering source triangle supplies the material
-                    // (deterministic on coplanar overlaps; audit B5).
-                    if cell_mat.is_none() {
-                        cell_mat = Some(t.mat_id);
+                    // First covering source triangle supplies per-face data
+                    // deterministically on coplanar overlaps (audit B5).
+                    if cell_source.is_none() {
+                        cell_source = Some(ti);
                     }
                 }
             }
@@ -1466,6 +1501,7 @@ where
             let want_dir = if !in_pos { 1 } else { -1 };
             // Cell triangles are 2D CCW, which corresponds to `proj_orient * plane_n`.
             let flip = (*proj_orient * want_dir) < 0;
+            let source = &tris[cell_source.expect("covered cell has source triangle")];
 
             for [a2, b2, c2] in cell.tris {
                 let p3 = [
@@ -1488,11 +1524,17 @@ where
                 if idx[0] == idx[1] || idx[1] == idx[2] || idx[2] == idx[0] {
                     continue;
                 }
-                let mat = cell_mat.unwrap_or(0);
+                let corner_uvs = [
+                    interpolate_tri_uv(source, &a2),
+                    interpolate_tri_uv(source, &b2),
+                    interpolate_tri_uv(source, &c2),
+                ];
+                let uvs = corner_uvs.iter().copied().collect::<Option<Vec<_>>>()
+                    .and_then(|uvs| <[[f32; 2]; 3]>::try_from(uvs).ok());
                 if flip {
-                    out_faces.push(([idx[0], idx[2], idx[1]], mat));
+                    out_faces.push(([idx[0], idx[2], idx[1]], source.mat_id, uvs.map(|uvs| [uvs[0], uvs[2], uvs[1]])));
                 } else {
-                    out_faces.push((idx, mat));
+                    out_faces.push((idx, source.mat_id, uvs));
                 }
             }
         }
@@ -1510,9 +1552,12 @@ where
     for v in global_verts {
         out.add_vert(v);
     }
-    for ([a, b, c], mat_id) in out_faces {
+    for ([a, b, c], mat_id, uvs) in out_faces {
         let fi = out.add_face(smallvec![a, b, c], op_id, None);
         out.faces[fi].mat_id = mat_id;
+        if let Some(uvs) = uvs {
+            out.faces[fi].uvs = uvs.into_iter().collect();
+        }
     }
     Ok(out)
 }
