@@ -100,9 +100,10 @@ pub(crate) struct EmissiveTriEntry {
     pub(crate) geom_n: Vec3,
 }
 
-/// Light table for fast direct light sampling (analytic lights + emissive mesh triangles, `REN-03`).
+/// Light table for fast direct light sampling (analytic lights via `LightTree` + emissive mesh triangles, `REN-03`).
 pub(crate) struct LightSampler {
     pub(crate) cdf: Vec<f32>,
+    pub(crate) light_tree: Option<crate::cpu::path::light_tree::LightTree>,
     pub(crate) total_power: f32,
     pub(crate) emissive_tris: Vec<EmissiveTriEntry>,
     pub(crate) emissive_cdf: Vec<f32>,
@@ -113,6 +114,7 @@ pub(crate) struct LightSampler {
 impl LightSampler {
     pub(crate) fn build(lights: &[Light]) -> Self {
         let mut cdf = Vec::with_capacity(lights.len());
+        let mut energies = Vec::with_capacity(lights.len());
         let mut acc = 0.0f32;
         for l in lights {
             let p = match l.kind {
@@ -122,6 +124,18 @@ impl LightSampler {
             .max(1e-4);
             acc += p;
             cdf.push(acc);
+            let (position, radius) = match l.kind {
+                LightKind::Point { radius } | LightKind::Spot { radius, .. } | LightKind::AreaDisk { radius, .. } => {
+                    (l.pos, radius.max(0.0))
+                }
+                LightKind::AreaRect { size_x, size_y, .. } => (l.pos, size_x.max(size_y).max(0.0) * 0.5),
+                LightKind::Sun { .. } => (l.dir * -1000.0, 1.0),
+            };
+            energies.push(crate::cpu::path::light_tree::LightEnergy {
+                position,
+                energy: p as f64,
+                radius: radius as f64,
+            });
         }
         if acc > 0.0 {
             let inv = 1.0 / acc;
@@ -132,8 +146,10 @@ impl LightSampler {
                 *last = 1.0;
             }
         }
+        let light_tree = crate::cpu::path::light_tree::LightTree::build(&energies).ok();
         Self {
             cdf,
+            light_tree,
             total_power: acc,
             emissive_tris: Vec::new(),
             emissive_cdf: Vec::new(),
@@ -196,6 +212,11 @@ impl LightSampler {
     }
 
     pub(crate) fn pick(&self, u: f32) -> (usize, f32) {
+        if let Some(tree) = &self.light_tree {
+            if let Some((idx, pdf)) = tree.pick(u as f64) {
+                return (idx, (pdf as f32).max(1e-6));
+            }
+        }
         if self.cdf.is_empty() {
             return (0, 0.0);
         }
@@ -205,6 +226,11 @@ impl LightSampler {
 
     #[inline(always)]
     pub(crate) fn prob(&self, idx: usize) -> f32 {
+        if let Some(tree) = &self.light_tree {
+            if idx < self.cdf.len() {
+                return (tree.pdf_of(idx) as f32).max(1e-6);
+            }
+        }
         if idx >= self.cdf.len() {
             return 0.0;
         }

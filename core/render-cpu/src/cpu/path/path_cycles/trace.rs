@@ -99,7 +99,7 @@ pub(crate) fn trace_path(
     e_energy: &mut f64,
     sh_hits: &mut u64,
     sh_tests: &mut u64,
-) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32)>) {
+) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32, Vec3)>) {
     trace_path_with_guide_record(
         scene,
         bvh,
@@ -140,7 +140,7 @@ pub(crate) fn trace_path_with_guide_record(
     e_energy: &mut f64,
     sh_hits: &mut u64,
     sh_tests: &mut u64,
-) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32)>) {
+) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32, Vec3)>) {
     let start = *sampler;
     let mut dispersive_hit = false;
     let mut trace_band = |band, sampler: &mut ZSobolSampler, hit: &mut bool| {
@@ -199,7 +199,7 @@ pub(crate) fn trace_path_band(
     sh_tests: &mut u64,
     band: usize,
     dispersive_hit: &mut bool,
-) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32)>) {
+) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32, Vec3)>) {
     let mut radiance = Vec3::ZERO;
     let mut throughput = Vec3::ONE;
     let mut primary_info = None;
@@ -574,6 +574,8 @@ pub(crate) fn trace_path_band(
             let bypass = sp.roughness < 0.05
                 || sp.transmission_weight > 0.5
                 || (sp.flags & LOBE_EMISSION) != 0;
+            let spec_alb = sp.specular_color * (0.04 * sp.specular_weight.clamp(0.0, 1.0) * (1.0 - sp.metalness))
+                + sp.base_color * sp.metalness;
             primary_info = Some((
                 sp.base_color,
                 sp.shading_n,
@@ -584,6 +586,7 @@ pub(crate) fn trace_path_band(
                 pos,
                 uv,
                 tri.mat_idx,
+                spec_alb,
             ));
 
             // K-REN7 holdout: primary rays punch out (alpha 0, no shading).
