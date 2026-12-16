@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 
 /// Explicit unwrap controls (kernel K-MAT1, Blender `UnwrapOptions`):
 /// manual edge seams (never crossed during chart segmentation), vertex pins
-/// (2 anchors drive the LSCM/ABF++ solve; all pins are held fixed through ARAP
-/// relaxation and minimize-stretch), internal hole filling (`fill_holes`),
+/// (LSCM holds every pin at its planar-projection UV through the solve and
+/// ARAP/minimize polish; ABF++ still anchors on the farthest pin pair —
+/// audit E8 residu), internal hole filling (`fill_holes`),
 /// Level-1 Catmull-Clark proxy unwrapping (`use_subsurf_data`), non-square
 /// image aspect correction, and minimize-stretch polish iterations.
 #[derive(Debug, Clone, PartialEq)]
