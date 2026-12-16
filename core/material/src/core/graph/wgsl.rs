@@ -888,6 +888,7 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
             | NodeOp::Transparent { color }
             | NodeOp::Sheen { color, .. }
             | NodeOp::Specular { color, .. }
+            | NodeOp::BsdfMetallic { base_color: color, .. }
             | NodeOp::SubsurfaceScattering { color, .. }
             | NodeOp::EeveeSpecular { base_color: color, .. }
             | NodeOp::Hair { color, .. }
@@ -1425,6 +1426,34 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                 PointInfoOutput::Radius => ("0.05".into(), Kind::Scalar),
                 PointInfoOutput::Random => ("wave_hash3(position_obj, 157.0)".into(), Kind::Scalar),
             },
+            NodeOp::UvAlongStroke { use_tips } => {
+                let v = if *use_tips { "clamp(boundary_dist, 0.0, 1.0)" } else { "uv.y" };
+                (format!("vec3<f32>(uv.x, {v}, 0.0)"), Kind::Vec3)
+            }
+            NodeOp::Squeeze { value, width, center } => {
+                let v = em.as_scalar(value);
+                let w = width.as_ref().map(|i| em.as_scalar(i)).unwrap_or_else(|| "1.0".into());
+                let c = center.as_ref().map(|i| em.as_scalar(i)).unwrap_or_else(|| "0.0".into());
+                (format!("(1.0 / (1.0 + exp(-clamp(({v} - {c}) * {w}, -40.0, 40.0))))"), Kind::Scalar)
+            }
+            NodeOp::RadialTiling { coord, sides, roundness, normalize, space } => {
+                let c = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                (
+                    format!(
+                        "radial_tiling_eval({c}, {}, {}, {}u)",
+                        f32_lit(*sides),
+                        f32_lit(*roundness),
+                        if *normalize { 1u32 } else { 0u32 },
+                    ),
+                    Kind::Vec3,
+                )
+            }
             NodeOp::MagicTexture { coord, scale, distortion, depth, space } => {
                 let c = coord
                     .as_ref()
@@ -1676,6 +1705,22 @@ fn voronoi_cells_eval(c: vec3<f32>, sc: f32, jit: f32, seed: f32, mode: u32, sm:
   if (mode == 3u) { return clamp(f2 - f1, 0.0, 1.0); }
   return clamp(f1, 0.0, 1.0);
 }
+fn radial_tiling_eval(c: vec3<f32>, sides_in: f32, roundness: f32, norm_flag: u32) -> vec3<f32> {
+  let n = max(round(sides_in), 1.0);
+  let r = length(c.xy);
+  let theta = atan2(c.y, c.x);
+  let sector = 6.2831853 / n;
+  let sh = sector * 0.5;
+  let la_raw = (theta + sh) - floor((theta + sh) / sector) * sector - sh;
+  let poly_r = cos(sh) / max(cos(la_raw), 1e-5);
+  let eff_r = r / (1.0 + (poly_r - 1.0) * (1.0 - clamp(roundness, 0.0, 1.0)));
+  let seg_id = floor((theta + 3.14159265) / sector);
+  var u = la_raw;
+  if (norm_flag != 0u) {
+    u = clamp((la_raw / sh) * 0.5 + 0.5, 0.0, 1.0);
+  }
+  return vec3<f32>(u, eff_r, seg_id / n);
+}
 fn rgb_to_hsl(c: vec3<f32>) -> vec3<f32> {
   let mx = max(c.x, max(c.y, c.z));
   let mn = min(c.x, min(c.y, c.z));
@@ -1778,6 +1823,22 @@ fn voronoi_cells_eval(c: vec3<f32>, sc: f32, jit: f32, seed: f32, mode: u32, sm:
   if (mode == 2u && h > 1e-5) { return clamp(sf1, 0.0, 1.0); }
   if (mode == 3u) { return clamp(f2 - f1, 0.0, 1.0); }
   return clamp(f1, 0.0, 1.0);
+}
+fn radial_tiling_eval(c: vec3<f32>, sides_in: f32, roundness: f32, norm_flag: u32) -> vec3<f32> {
+  let n = max(round(sides_in), 1.0);
+  let r = length(c.xy);
+  let theta = atan2(c.y, c.x);
+  let sector = 6.2831853 / n;
+  let sh = sector * 0.5;
+  let la_raw = (theta + sh) - floor((theta + sh) / sector) * sector - sh;
+  let poly_r = cos(sh) / max(cos(la_raw), 1e-5);
+  let eff_r = r / (1.0 + (poly_r - 1.0) * (1.0 - clamp(roundness, 0.0, 1.0)));
+  let seg_id = floor((theta + 3.14159265) / sector);
+  var u = la_raw;
+  if (norm_flag != 0u) {
+    u = clamp((la_raw / sh) * 0.5 + 0.5, 0.0, 1.0);
+  }
+  return vec3<f32>(u, eff_r, seg_id / n);
 }
 fn hsv_adjust(c: vec3<f32>, hue: f32, saturation: f32, value: f32) -> vec3<f32> {
   var hsv = rgb_to_hsv(c);
@@ -2115,6 +2176,38 @@ mod tests {
         let ev = cg.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
         assert!((ev.transmission_dispersion_scale - 0.35).abs() < 1e-5);
         assert!((ev.transmission_dispersion_abbe_number - 45.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn mat06_mat08_radial_tiling_squeeze_metallic_uv_stroke_and_mips() {
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "rt": { "op": "radial_tiling", "sides": 6.0, "roundness": 0.25, "normalize": true },
+            "sq": { "op": "squeeze", "value": "rt", "width": 2.0, "center": 0.5 },
+            "uvs": { "op": "uv_along_stroke", "use_tips": true },
+            "met": { "op": "bsdf_metallic", "base_color": "uvs", "roughness": "sq" },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "met", "roughness": "sq", "metallic": "c", "height": "sq", "ao": "c" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-08 graph");
+        let wgsl = compile_graph_wgsl(&graph).expect("WGSL must compile RadialTiling + Squeeze + UvAlongStroke + BsdfMetallic");
+        assert!(wgsl.contains("radial_tiling_eval"));
+        let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat08_extra").unwrap();
+        let ev = cg.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
+        assert!(ev.roughness.is_finite() && ev.base_color.iter().all(|c| c.is_finite()));
+
+        let img = ImageTextureData {
+            width: 4,
+            height: 4,
+            pixels: vec![[0.5, 0.25, 0.125]; 16],
+            ..Default::default()
+        };
+        let mips = img.generate_mip_pyramid();
+        assert_eq!(mips.len(), 3);
+        assert_eq!((mips[0].0, mips[1].0, mips[2].0), (4, 2, 1));
     }
 }
 

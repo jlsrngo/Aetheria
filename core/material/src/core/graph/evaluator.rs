@@ -425,6 +425,21 @@ enum CompiledOp {
     PointInfo {
         output: crate::core::graph::ir::PointInfoOutput,
     },
+    UvAlongStroke {
+        use_tips: bool,
+    },
+    Squeeze {
+        value: CompiledInput,
+        width: Option<CompiledInput>,
+        center: Option<CompiledInput>,
+    },
+    RadialTiling {
+        coord: Option<CompiledInput>,
+        sides: f32,
+        roundness: f32,
+        normalize: bool,
+        space: CoordSpace,
+    },
     GradientTexture {
         coord: Option<CompiledInput>,
         kind: crate::core::graph::ir::GradientTextureKind,
@@ -1681,6 +1696,38 @@ fn eval_op(
                 )),
             }
         }
+        CompiledOp::UvAlongStroke { use_tips } => {
+            let v = if *use_tips {
+                sample.boundary_dist.clamp(0.0, 1.0)
+            } else {
+                sample.uv[1]
+            };
+            ParamValue::Vec3([sample.uv[0], v, 0.0])
+        }
+        CompiledOp::Squeeze { value, width, center } => {
+            let v = value.eval(regs).as_scalar();
+            let w = width.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(1.0);
+            let c = center.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(0.0);
+            let e = (-(v - c) * w).clamp(-40.0, 40.0).exp();
+            ParamValue::Scalar(1.0 / (1.0 + e))
+        }
+        CompiledOp::RadialTiling { coord, sides, roundness, normalize, space } => {
+            let c = resolve_coord(coord, *space, sample, regs);
+            let n = sides.max(1.0).round();
+            let r = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            let theta = c[1].atan2(c[0]);
+            let sector = std::f32::consts::TAU / n;
+            let local_a = ((theta + sector * 0.5).rem_euclid(sector)) - sector * 0.5;
+            let poly_r = (sector * 0.5).cos() / local_a.cos().max(1e-5);
+            let eff_r = r / (1.0 + (poly_r - 1.0) * (1.0 - roundness.clamp(0.0, 1.0)));
+            let seg_id = ((theta + std::f32::consts::PI) / sector).floor();
+            let u = if *normalize {
+                (local_a / (sector * 0.5)) * 0.5 + 0.5
+            } else {
+                local_a
+            };
+            ParamValue::Vec3([u.clamp(0.0, 1.0), eff_r, seg_id / n])
+        }
         // K-MAT13 textures.
         CompiledOp::GradientTexture { coord, kind, space } => {
             let c = resolve_coord(coord, *space, sample, regs);
@@ -2806,6 +2853,19 @@ impl CompiledGraph {
                 NodeOp::HairInfo { output } => CompiledOp::HairInfo { output: *output },
                 NodeOp::ParticleInfo { output } => CompiledOp::ParticleInfo { output: *output },
                 NodeOp::PointInfo { output } => CompiledOp::PointInfo { output: *output },
+                NodeOp::UvAlongStroke { use_tips } => CompiledOp::UvAlongStroke { use_tips: *use_tips },
+                NodeOp::Squeeze { value, width, center } => CompiledOp::Squeeze {
+                    value: lower_in(value),
+                    width: width.as_ref().map(lower_in),
+                    center: center.as_ref().map(lower_in),
+                },
+                NodeOp::RadialTiling { coord, sides, roundness, normalize, space } => CompiledOp::RadialTiling {
+                    coord: coord.as_ref().map(lower_in),
+                    sides: *sides,
+                    roundness: *roundness,
+                    normalize: *normalize,
+                    space: *space,
+                },
                 NodeOp::GradientTexture { coord, kind, space } => CompiledOp::GradientTexture {
                     coord: coord.as_ref().map(lower_in),
                     kind: *kind,
@@ -3034,6 +3094,7 @@ impl CompiledGraph {
                 | NodeOp::Transparent { color }
                 | NodeOp::Sheen { color, .. }
                 | NodeOp::Specular { color, .. }
+                | NodeOp::BsdfMetallic { base_color: color, .. }
                 | NodeOp::SubsurfaceScattering { color, .. }
                 | NodeOp::Hair { color, .. } => CompiledOp::BsdfColor {
                     color: lower_in(color),

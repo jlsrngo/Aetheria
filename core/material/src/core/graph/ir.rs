@@ -428,6 +428,42 @@ impl ImageTextureData {
         self.alpha = alpha;
         Ok(())
     }
+
+    /// Builds a box-filtered mipmap pyramid down to 1x1 for `Smart` filtering (`MAT-06`).
+    pub fn generate_mip_pyramid(&self) -> Vec<(u32, u32, Vec<[f32; 3]>)> {
+        if self.width == 0 || self.height == 0 || self.pixels.is_empty() {
+            return Vec::new();
+        }
+        let mut levels = vec![(self.width, self.height, self.pixels.clone())];
+        while let Some((pw, ph, prev)) = levels.last() {
+            if *pw <= 1 && *ph <= 1 {
+                break;
+            }
+            let nw = (*pw / 2).max(1);
+            let nh = (*ph / 2).max(1);
+            let mut next = Vec::with_capacity((nw as usize) * (nh as usize));
+            for y in 0..nh {
+                for x in 0..nw {
+                    let sx0 = (x * 2).min(*pw - 1) as usize;
+                    let sx1 = (x * 2 + 1).min(*pw - 1) as usize;
+                    let sy0 = (y * 2).min(*ph - 1) as usize;
+                    let sy1 = (y * 2 + 1).min(*ph - 1) as usize;
+                    let w_u = *pw as usize;
+                    let c00 = prev[sy0 * w_u + sx0];
+                    let c10 = prev[sy0 * w_u + sx1];
+                    let c01 = prev[sy1 * w_u + sx0];
+                    let c11 = prev[sy1 * w_u + sx1];
+                    next.push([
+                        0.25 * (c00[0] + c10[0] + c01[0] + c11[0]),
+                        0.25 * (c00[1] + c10[1] + c01[1] + c11[1]),
+                        0.25 * (c00[2] + c10[2] + c01[2] + c11[2]),
+                    ]);
+                }
+            }
+            levels.push((nw, nh, next));
+        }
+        levels
+    }
 }
 
 fn default_true_img() -> bool {
@@ -442,6 +478,10 @@ pub enum RepeatMode {
     Radial,
     Mirror,
     AlongBoundary,
+}
+
+fn default_radial_sides() -> f32 {
+    6.0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1236,6 +1276,32 @@ pub enum NodeOp {
         #[serde(default)]
         output: PointInfoOutput,
     },
+    /// UV Along Stroke (`MAT-08`, Blender `ShaderNodeUVAlongStroke`).
+    UvAlongStroke {
+        #[serde(default)]
+        use_tips: bool,
+    },
+    /// Squeeze Value (`MAT-08`, Blender `ShaderNodeSqueeze`).
+    Squeeze {
+        value: NodeInput,
+        #[serde(default)]
+        width: Option<NodeInput>,
+        #[serde(default)]
+        center: Option<NodeInput>,
+    },
+    /// Radial Tiling (`MAT-08`, Blender `ShaderNodeRadialTiling`).
+    RadialTiling {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default = "default_radial_sides")]
+        sides: f32,
+        #[serde(default)]
+        roundness: f32,
+        #[serde(default)]
+        normalize: bool,
+        #[serde(default)]
+        space: CoordSpace,
+    },
 
     // --- K-MAT13 texture nodes ---
     GradientTexture {
@@ -1527,6 +1593,20 @@ pub enum NodeOp {
         radius: Option<NodeInput>,
         #[serde(default)]
         ior: Option<NodeInput>,
+    },
+    /// Metallic BSDF (`MAT-08`, Blender `ShaderNodeBsdfMetallic` F82 conductor).
+    BsdfMetallic {
+        base_color: NodeInput,
+        #[serde(default)]
+        edge_tint: Option<NodeInput>,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+        #[serde(default)]
+        ior: Option<NodeInput>,
+        #[serde(default)]
+        extinction: Option<NodeInput>,
+        #[serde(default)]
+        distribution: GlossyDistribution,
     },
     #[serde(alias = "fiber_bsdf")]
     Hair {
@@ -1957,7 +2037,19 @@ impl NodeOp {
             | NodeOp::Wireframe { .. }
             | NodeOp::HairInfo { .. }
             | NodeOp::ParticleInfo { .. }
-            | NodeOp::PointInfo { .. } => {}
+            | NodeOp::PointInfo { .. }
+            | NodeOp::UvAlongStroke { .. } => {}
+            NodeOp::Squeeze { value, width, center } => {
+                out.push(value);
+                for o in [width, center].into_iter().flatten() {
+                    out.push(o);
+                }
+            }
+            NodeOp::RadialTiling { coord, .. } => {
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+            }
             NodeOp::GradientTexture { coord, .. }
             | NodeOp::WhiteNoise { coord, .. }
             | NodeOp::MagicTexture { coord, .. } => {
@@ -2125,6 +2217,12 @@ impl NodeOp {
             NodeOp::SubsurfaceScattering { color, scale, radius, ior } => {
                 out.push(color);
                 for o in [scale, radius, ior].into_iter().flatten() {
+                    out.push(o);
+                }
+            }
+            NodeOp::BsdfMetallic { base_color, edge_tint, roughness, ior, extinction, .. } => {
+                out.push(base_color);
+                for o in [edge_tint, roughness, ior, extinction].into_iter().flatten() {
                     out.push(o);
                 }
             }
@@ -2751,7 +2849,14 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
         | NodeOp::Wireframe { .. }
         | NodeOp::HairInfo { .. }
         | NodeOp::ParticleInfo { .. }
-        | NodeOp::PointInfo { .. } => {}
+        | NodeOp::PointInfo { .. }
+        | NodeOp::UvAlongStroke { .. } => {}
+        NodeOp::Squeeze { value, width, center } => {
+            f(value);
+            opt(width, f);
+            opt(center, f);
+        }
+        NodeOp::RadialTiling { coord, .. } => opt(coord, f),
         NodeOp::GradientTexture { coord, .. }
         | NodeOp::WhiteNoise { coord, .. }
         | NodeOp::MagicTexture { coord, .. }
@@ -2893,6 +2998,13 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             opt(scale, f);
             opt(radius, f);
             opt(ior, f);
+        }
+        NodeOp::BsdfMetallic { base_color, edge_tint, roughness, ior, extinction, .. } => {
+            f(base_color);
+            opt(edge_tint, f);
+            opt(roughness, f);
+            opt(ior, f);
+            opt(extinction, f);
         }
         NodeOp::Glass { color, roughness, ior, .. } | NodeOp::Refraction { color, roughness, ior, .. } => {
             f(color);
