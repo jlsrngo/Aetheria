@@ -304,18 +304,51 @@ fn checker_fac(p: vec3<f32>, sc: f32) -> f32 {
   let parity = i32(c.x) + i32(c.y) + i32(c.z);
   return f32(parity & 1);
 }
-fn brick_mortar_fac(p: vec3<f32>, sc: f32, bw: f32, rh: f32, off: f32, m_size: f32) -> vec2<f32> {
-  let su = p.x * sc;
-  let sv = p.y * sc;
-  let row = floor(sv / max(rh, 1e-4));
-  let stagger = select(0.0, bw * off, (i32(row) & 1) == 0);
+fn brick_mortar_fac(
+  p: vec3<f32>,
+  sc: f32,
+  bw: f32,
+  rh: f32,
+  off: f32,
+  off_freq: i32,
+  sq: f32,
+  sq_freq: i32,
+  m_size: f32,
+  m_smooth: f32,
+  bias: f32,
+  seed: f32
+) -> vec2<f32> {
+  let s_sc = max(sc, 1e-5);
+  let s_bw = max(bw, 1e-4);
+  let s_rh = max(rh, 1e-4);
+  let su = p.x * s_sc;
+  let sv = p.y * s_sc;
+  let row_f = floor(sv / s_rh);
+  let row = i32(row_f);
+  let ofreq = max(off_freq, 1);
+  let sfreq = max(sq_freq, 1);
+  let row_mod = ((row % ofreq) + ofreq) % ofreq;
+  let sq_mod = ((row % sfreq) + sfreq) % sfreq;
+  let stagger = select(0.0, s_bw * off, row_mod == 0);
+  let eff_bw = select(s_bw, s_bw * max(sq, 0.05), sq_mod == 0);
   let bu = su + stagger;
-  let col = floor(bu / max(bw, 1e-4));
-  let fx = bu - col * bw;
-  let fy = sv - row * rh;
-  let md = min(min(fx, bw - fx), min(fy, rh - fy));
-  let mf = select(0.0, 1.0, md < m_size * 0.5);
-  let rnd = fract(sin(dot(vec2<f32>(col, row), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+  let col_f = floor(bu / eff_bw);
+  let col = i32(col_f);
+  let fx = bu - col_f * eff_bw;
+  let fy = sv - row_f * s_rh;
+  let md = min(min(fx, eff_bw - fx), min(fy, s_rh - fy));
+  let m_half = clamp(m_size, 0.0, 0.5) * 0.5;
+  let sm = max(m_smooth, 0.0);
+  var mf = 0.0;
+  if (m_half > 0.0) {
+    if (sm <= 1e-6) {
+      mf = select(0.0, 1.0, md < m_half);
+    } else {
+      let t = clamp((m_half + sm - md) / sm, 0.0, 1.0);
+      mf = t * t * (3.0 - 2.0 * t);
+    }
+  }
+  let rnd = clamp(fract(sin(dot(vec2<f32>(f32(col), f32(row)), vec2<f32>(12.9898, 78.233)) + seed * 19.19) * 43758.5453) + bias, 0.0, 1.0);
   return vec2<f32>(mf, rnd);
 }
 fn pow_flag(a: f32, b: f32) -> f32 {
@@ -445,6 +478,69 @@ fn inv_euler_xyz_rotate(p: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
   let x2 = cy * x1 + sy * p.z;
   let z2 = -sy * x1 + cy * p.z;
   return vec3<f32>(x2, cx * y1 - sx * z2, sx * y1 + cx * z2);
+}
+fn quat_norm(q: vec4<f32>) -> vec4<f32> {
+  let l = length(q);
+  if (l <= 1e-12) { return vec4<f32>(1.0, 0.0, 0.0, 0.0); }
+  return q / l;
+}
+fn quat_from_euler(r: vec3<f32>) -> vec4<f32> {
+  let hx = r.x * 0.5; let hy = r.y * 0.5; let hz = r.z * 0.5;
+  let sx = sin(hx); let cx = cos(hx);
+  let sy = sin(hy); let cy = cos(hy);
+  let sz = sin(hz); let cz = cos(hz);
+  return quat_norm(vec4<f32>(
+    cx * cy * cz + sx * sy * sz,
+    sx * cy * cz - cx * sy * sz,
+    cx * sy * cz + sx * cy * sz,
+    cx * cy * sz - sx * sy * cz
+  ));
+}
+fn quat_rotate_vec(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+  let u = q.yzw;
+  let s = q.x;
+  return 2.0 * dot(u, v) * u + (s * s - dot(u, u)) * v + 2.0 * s * cross(u, v);
+}
+fn quat_to_euler(q: vec4<f32>) -> vec3<f32> {
+  let w = q.x; let x = q.y; let y = q.z; let z = q.w;
+  let sinr = 2.0 * (w * x + y * z);
+  let cosr = 1.0 - 2.0 * (x * x + y * y);
+  let rx = atan2(sinr, cosr);
+  let sinp = clamp(2.0 * (w * y - z * x), -1.0, 1.0);
+  let ry = asin(sinp);
+  let siny = 2.0 * (w * z + x * y);
+  let cosy = 1.0 - 2.0 * (y * y + z * z);
+  return vec3<f32>(rx, ry, atan2(siny, cosy));
+}
+fn vector_rotate_op(v: vec3<f32>, rot: vec3<f32>, ang: f32, mode: i32) -> vec3<f32> {
+  var q = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+  if (mode == 0) {
+    q = quat_from_euler(rot);
+  } else if (mode == 1) {
+    let ax = normalize_or_zero(rot);
+    let ax_s = select(vec3<f32>(1.0, 0.0, 0.0), ax, length(rot) > 1e-12);
+    let h = ang * 0.5;
+    q = quat_norm(vec4<f32>(cos(h), ax_s * sin(h)));
+  } else {
+    q = quat_norm(vec4<f32>(ang, rot));
+  }
+  return quat_rotate_vec(q, v);
+}
+fn mix_rotation_op(a_euler: vec3<f32>, b_euler: vec3<f32>, t_in: f32) -> vec3<f32> {
+  let qa = quat_from_euler(a_euler);
+  var qb = quat_from_euler(b_euler);
+  let t = clamp(t_in, 0.0, 1.0);
+  var d = dot(qa, qb);
+  if (d < 0.0) { qb = -qb; d = -d; }
+  var q = qa;
+  if (d > 0.999999) {
+    q = quat_norm(mix(qa, qb, t));
+  } else {
+    let th = acos(clamp(d, -1.0, 1.0));
+    let st = sin(th);
+    q = quat_norm(qa * (sin((1.0 - t) * th) / st) + qb * (sin(t * th) / st));
+  }
+  return quat_to_euler(q);
 }
 "#;
 
@@ -1008,9 +1104,15 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     Kind::Vec3,
                 )
             }
-            NodeOp::MixRotation { a: _, b: _, t: _ } => {
-                return Err(unsupported(nid, "mix_rotation"));
-            }
+            NodeOp::MixRotation { a, b, t } => (
+                format!(
+                    "mix_rotation_op({}, {}, {})",
+                    em.as_vec3(a),
+                    em.as_vec3(b),
+                    em.as_scalar(t)
+                ),
+                Kind::Vec3,
+            ),
             NodeOp::Mapping { vector, location, rotation, scale, vector_type, space } => {
                 let v = vector
                     .as_ref()
@@ -1062,7 +1164,25 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     ),
                 }
             }
-            NodeOp::BrickTexture { coord, color1, color2, mortar, scale, mortar_size, brick_width, row_height, offset, output, space, .. } => {
+            NodeOp::BrickTexture {
+                coord,
+                color1,
+                color2,
+                mortar,
+                scale,
+                mortar_size,
+                mortar_smooth,
+                bias,
+                brick_width,
+                row_height,
+                offset,
+                offset_frequency,
+                squash,
+                squash_frequency,
+                output,
+                space,
+                seed,
+            } => {
                 let c = coord
                     .as_ref()
                     .map(|i| em.as_vec3(i))
@@ -1071,12 +1191,18 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                         _ => "position_obj".into(),
                     });
                 let mf = format!(
-                    "brick_mortar_fac({c}, {}, {}, {}, {}, {})",
+                    "brick_mortar_fac({c}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     f32_lit(*scale),
                     f32_lit(*brick_width),
                     f32_lit(*row_height),
                     f32_lit(*offset),
-                    f32_lit(*mortar_size)
+                    (*offset_frequency).max(1),
+                    f32_lit(*squash),
+                    (*squash_frequency).max(1),
+                    f32_lit(*mortar_size),
+                    f32_lit(*mortar_smooth),
+                    f32_lit(*bias),
+                    f32_lit(*seed as f32),
                 );
                 match output {
                     TextureColorOrFac::Fac => (format!("{mf}.x"), Kind::Scalar),
@@ -1210,8 +1336,22 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     }
                 }
             }
-            NodeOp::VectorRotate { .. } => {
-                return Err(unsupported(nid, "vector_rotate"));
+            NodeOp::VectorRotate { vector, rotation, angle, mode } => {
+                let v = em.as_vec3(vector);
+                let r = rotation
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| "vec3<f32>(0.0)".into());
+                let a = angle
+                    .as_ref()
+                    .map(|i| em.as_scalar(i))
+                    .unwrap_or_else(|| "0.0".into());
+                let m = match mode {
+                    VectorRotateMode::EulerXyz => 0,
+                    VectorRotateMode::AxisAngle => 1,
+                    VectorRotateMode::Quaternion => 2,
+                };
+                (format!("vector_rotate_op({v}, {r}, {a}, {m})"), Kind::Vec3)
             }
             NodeOp::Bump { .. } => {
                 return Err(unsupported(nid, "bump (finite-difference taps are CPU-bake only)"));
@@ -1604,6 +1744,44 @@ mod tests {
         assert!((ev.specular_ior_level - 0.65).abs() < 1e-5);
         assert!((ev.anisotropic - 0.45).abs() < 1e-5);
         assert_eq!(ev.tangent, Some([0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn mat02_mat03_vector_rotate_mix_rotation_and_brick_wgsl() {
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "vr": { "op": "vector_rotate", "vector": [1.0, 0.0, 0.0], "rotation": [0.0, 0.0, 1.0], "angle": 1.57, "mode": "axis_angle" },
+            "mr": { "op": "mix_rotation", "a": [0.0, 0.0, 0.0], "b": [0.0, 0.0, 1.57], "t": 0.5 },
+            "brk": {
+              "op": "brick_texture",
+              "coord": "vr",
+              "color1": "mr",
+              "color2": [0.2, 0.4, 0.6],
+              "mortar": [0.05, 0.05, 0.05],
+              "scale": 3.0,
+              "mortar_size": 0.04,
+              "mortar_smooth": 0.02,
+              "bias": 0.1,
+              "brick_width": 0.5,
+              "row_height": 0.25,
+              "offset": 0.5,
+              "offset_frequency": 3,
+              "squash": 1.5,
+              "squash_frequency": 4,
+              "output": "color",
+              "seed": 11
+            },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "brk", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-02/MAT-03 graph");
+        let wgsl = compile_graph_wgsl(&graph).expect("VectorRotate + MixRotation + Brick WGSL must compile");
+        assert!(wgsl.contains("vector_rotate_op"));
+        assert!(wgsl.contains("mix_rotation_op"));
+        assert!(wgsl.contains("brick_mortar_fac("));
     }
 }
 
