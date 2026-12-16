@@ -1154,6 +1154,38 @@ fn read_glb_geometry(
                 None => None,
             };
 
+            // Audit F20 residual: extra UV sets TEXCOORD_1..7 import
+            // as named uv_layers "UVMap.k" (glTF carries no names).
+            let mut extra_uvs: Vec<(usize, Vec<[f32; 2]>)> = Vec::new();
+            for k in 1..=7usize {
+                let key = format!("TEXCOORD_{k}");
+                if let Some(acc_i) = prim
+                    .get("attributes")
+                    .and_then(|a| a.get(&key))
+                    .and_then(|v| v.as_u64())
+                {
+                    if let Some(rows) = glb_read_f64_accessor::<2>(
+                        bin,
+                        accessors,
+                        buffer_views,
+                        acc_i,
+                        pos_count,
+                        "VEC2",
+                        &key,
+                    )? {
+                        extra_uvs.push((
+                            k,
+                            rows.into_iter()
+                                .map(|uv| [
+                                    if uv[0].is_finite() { uv[0] as f32 } else { 0.0 },
+                                    if uv[1].is_finite() { (1.0 - uv[1]) as f32 } else { 0.0 },
+                                ])
+                                .collect(),
+                        ));
+                    }
+                }
+            }
+
             // Optional NORMAL (audit F5): inverse-transpose world transform,
             // then the same Y-up conversion as positions; accumulated per
             // welded vertex and normalized at part finalization.
@@ -1398,6 +1430,16 @@ fn read_glb_geometry(
                     }
                     if let Some(ref uvs) = local_uvs {
                         out.faces[fi].uvs = vec![uvs[col_ord[0]], uvs[col_ord[1]], uvs[col_ord[2]]];
+                    }
+                    for (k, rows) in &extra_uvs {
+                        out.uv_layers
+                            .entry(format!("UVMap.{k}"))
+                            .or_default()
+                            .push(vec![
+                                rows[col_ord[0]],
+                                rows[col_ord[1]],
+                                rows[col_ord[2]],
+                            ]);
                     }
                     // Audit F6: keep glTF split normals per corner
                     // (weld averaging into vertex_normals remains as the
@@ -1948,6 +1990,45 @@ mod tests {
                 .all(|f| f.corner_normals.len() == f.verts.len()),
             "F6: GLB roundtrip must preserve per-corner normals"
         );
+    }
+
+    #[test]
+    fn glb_roundtrip_preserves_second_uv_layer_as_texcoord_1() {
+        // Audit F20 residual: named UV layers never reached IO.
+        // Extra aligned layers export as TEXCOORD_1.. and import
+        // back as uv_layers["UVMap.1"] (glTF has no layer names).
+        let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for f in &mut m.faces {
+            f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        }
+        m.uv_layers.insert(
+            "LightMap".to_string(),
+            m.faces
+                .iter()
+                .map(|f| f.uvs.iter().map(|uv| [1.0 - uv[0], uv[1]]).collect())
+                .collect(),
+        );
+        let bytes = crate::core::export::export_mesh_bytes(&m, "glb").unwrap();
+        let back = read_glb_bytes(&bytes).unwrap();
+        assert!(
+            back.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+            "TEXCOORD_0 survives"
+        );
+        let layer = back
+            .uv_layers
+            .get("UVMap.1")
+            .expect("second layer imported as UVMap.1");
+        assert_eq!(layer.len(), back.faces.len());
+        assert!(layer.iter().all(|row| row.len() == 3));
+        for (fi, f) in back.faces.iter().enumerate() {
+            for ci in 0..f.verts.len() {
+                assert!(
+                    ((f.uvs[ci][0] + layer[fi][ci][0]) - 1.0).abs() < 1e-6,
+                    "layer uv complements active uv at face {fi} corner {ci}"
+                );
+                assert!((f.uvs[ci][1] - layer[fi][ci][1]).abs() < 1e-6);
+            }
+        }
     }
 
     #[test]

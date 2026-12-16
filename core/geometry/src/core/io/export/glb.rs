@@ -225,6 +225,9 @@ struct PackedGlbPrim {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
+    /// Extra named UV layers parallel to uvs (audit F20), exported
+    /// as TEXCOORD_1.. in order.
+    uv_layers: Vec<Vec<[f32; 2]>>,
     colors: Vec<[u16; 4]>,
     indices: Vec<u32>,
     bmin: [f32; 3],
@@ -264,11 +267,35 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
     }
     let corner_normals = mesh.compute_corner_normals();
 
-    type WeldKey = ([i64; 3], [i64; 3], [u32; 2], [u16; 4]);
+    // Audit F20 residual: named UV layers beyond the active layer
+    // export as TEXCOORD_1.. (glTF has no layer names). Only fully
+    // aligned layers qualify; a layer mirroring Face::uvs exactly is
+    // skipped (it would duplicate TEXCOORD_0).
+    let active_name = mesh.active_uv_layer.as_deref();
+    let extra_layers: Vec<&Vec<Vec<[f32; 2]>>> = mesh
+        .uv_layers
+        .iter()
+        .filter(|(name, rows)| {
+            Some(name.as_str()) != active_name
+                && rows.len() == mesh.faces.len()
+                && rows
+                    .iter()
+                    .zip(mesh.faces.iter())
+                    .all(|(row, f)| row.len() == f.verts.len())
+                && !rows
+                    .iter()
+                    .zip(mesh.faces.iter())
+                    .all(|(row, f)| row == &f.uvs)
+        })
+        .map(|(_, rows)| rows)
+        .collect();
+
+    type WeldKey = ([i64; 3], [i64; 3], [u32; 2], [u16; 4], Vec<u32>);
     struct GroupBuilder {
         positions: Vec<[f32; 3]>,
         normals: Vec<[f32; 3]>,
         uvs: Vec<[f32; 2]>,
+        uv_layers: Vec<Vec<[f32; 2]>>, 
         colors: Vec<[u16; 4]>,
         indices: Vec<u32>,
         bmin: [f32; 3],
@@ -281,6 +308,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
+            uv_layers: vec![Vec::new(); extra_layers.len()],
             colors: Vec::new(),
             indices: Vec::new(),
             bmin: [f32::INFINITY; 3],
@@ -367,6 +395,33 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                         x.to_bits()
                     }
                 };
+                let extra_opts: Vec<Option<[f32; 2]>> = if emit_group_uvs {
+                    extra_layers
+                        .iter()
+                        .map(|rows| {
+                            let u = rows[fi][ci];
+                            Some([
+                                if u[0].is_finite() { u[0] } else { 0.0 },
+                                1.0 - if u[1].is_finite() { u[1] } else { 0.0 },
+                            ])
+                        })
+                        .collect()
+                } else {
+                    vec![None; extra_layers.len()]
+                };
+                let mut extra_key: Vec<u32> = Vec::with_capacity(extra_opts.len() * 2);
+                for eo in &extra_opts {
+                    match eo {
+                        Some(uv) => {
+                            extra_key.push(uv_bits(uv[0]));
+                            extra_key.push(uv_bits(uv[1]));
+                        }
+                        None => {
+                            extra_key.push(0);
+                            extra_key.push(0);
+                        }
+                    }
+                }
                 let uv_key = match uv_opt {
                     Some(uv) => [uv_bits(uv[0]), uv_bits(uv[1])],
                     None => [0, 0],
@@ -385,6 +440,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     ],
                     uv_key,
                     col_key,
+                    extra_key,
                 );
                 let idx = *grp.cache.entry(key).or_insert_with(|| {
                     let id = grp.positions.len() as u32;
@@ -396,6 +452,11 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     grp.normals.push(n);
                     if let Some(uv) = uv_opt {
                         grp.uvs.push(uv);
+                    }
+                    for (li, eo) in extra_opts.iter().enumerate() {
+                        if let Some(uv) = eo {
+                            grp.uv_layers[li].push(*uv);
+                        }
                     }
                     if let Some(col) = col_opt {
                         grp.colors.push(col);
@@ -419,6 +480,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             positions: g.positions,
             normals: g.normals,
             uvs: g.uvs,
+            uv_layers: g.uv_layers,
             colors: g.colors,
             indices: g.indices,
             bmin: g.bmin,
@@ -500,6 +562,20 @@ pub(crate) fn write_named_glb_bytes(
             None
         };
 
+        // Audit F20: extra UV layers as TEXCOORD_1.. slices (only
+        // when the primitive carries TEXCOORD_0 data).
+        let mut extra_slices: Vec<(usize, usize)> = Vec::new();
+        if has_uvs {
+            for layer in &p.uv_layers {
+                let off = bin.len();
+                for uv in layer.iter() {
+                    bin.extend_from_slice(&uv[0].to_le_bytes());
+                    bin.extend_from_slice(&uv[1].to_le_bytes());
+                }
+                extra_slices.push((off, layer.len() * 8));
+            }
+        }
+
         let col_slice = if !p.colors.is_empty() {
             let col_off = bin.len();
             for col in &p.colors {
@@ -569,6 +645,22 @@ pub(crate) fn write_named_glb_bytes(
             None
         };
 
+        let mut extra_accs: Vec<usize> = Vec::new();
+        for (off, blen) in &extra_slices {
+            let ebv = bv_idx;
+            let eacc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{blen},"target":34962}}"#
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{ebv},"componentType":5126,"count":{},"type":"VEC2"}}"#,
+                p.uvs.len(),
+            ));
+            extra_accs.push(eacc);
+        }
+
         let col_acc_opt = if let Some((col_off, col_blen)) = col_slice {
             let col_bv = bv_idx;
             let col_acc = acc_idx;
@@ -601,6 +693,9 @@ pub(crate) fn write_named_glb_bytes(
         let mut attrs = format!(r#"{{"POSITION":{pos_acc},"NORMAL":{nrm_acc}"#);
         if let Some(uv_acc) = uv_acc_opt {
             attrs.push_str(&format!(r#","TEXCOORD_0":{uv_acc}"#));
+        }
+        for (li, eacc) in extra_accs.iter().enumerate() {
+            attrs.push_str(&format!(r#","TEXCOORD_{}":{eacc}"#, li + 1));
         }
         if let Some(col_acc) = col_acc_opt {
             attrs.push_str(&format!(r#","COLOR_0":{col_acc}"#));
