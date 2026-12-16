@@ -1179,3 +1179,13 @@ Sesi audit-geometry batch 1-35 selesai. Total progress:
 
 **Branch status:** eat/geometry-gaps siap review/merge (642 tests passing, F40 complete, dokumentasi lengkap per batch). Rekomendasi: merge ? tackle tema atribut sebagai proyek terpisah (cross-crate impact besar).
 
+
+### Lanjutan batch 39 (HEAD `8a418961`, lib 645 passed)
+
+| Batch | Commit | Isi |
+|---|---|---|
+| 39 | `8a418961` | B5 LENGKAP: exact IMesh arrangement retain/interpolate source corner UVs barycentric (ExactTri carry source uvs saat face loop lengkap, interpolate f64 stabil ke arrangement vertices, output faces semua corner ada UV finite saat source punya) |
+
+Urutan lanjut berikutnya: A10-legs, D7, E15,
+F20/F21/F40 (sisa), B10.
+
