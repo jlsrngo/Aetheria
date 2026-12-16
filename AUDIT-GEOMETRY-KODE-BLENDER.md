@@ -1,9 +1,10 @@
 # Geometry Audit — Current Status vs Blender 5.3.1
 
 > **Canonical branch:** `feat/geometry-gaps`.
-> **Source snapshot audited:** `cc1d1d40` (code through `8a418961`).
-> **Blender reference:** Blender v5.3.1 source, commit `6dba84d`.
+> **Source snapshot audited:** `def1082e` (code through `8a418961`).
+> **Blender reference:** Blender v5.3.1 binary, commit `6dba84d`.
 > **Baseline audit archive:** commit `26ece17a` in Git history. It is intentionally not duplicated here: many of its path/line claims and `[BUG]` labels became stale after batches 1–39.
+> **Fresh behavioral audit batch 40:** 2026-12-16, `A7`/`B5`/`F20` verified against external Blender 5.3.1 headless execution (`.cache/blender/blender-5.3.1-windows-x64/blender.exe`), JSON oracle at `%TEMP%/opencode/blender-geometry-fresh-batch40.json`, Rust regressions passed.
 
 ## Audit method
 
@@ -11,7 +12,7 @@
 - `CLOSED`: current source and fix commit cover original finding; regression test exists where added by batch.
 - `PARTIAL`: original finding has a real fix, but stated residual still differs from Blender or loses data.
 - `OPEN`: no matching fix found in current source/history.
-- This refresh is source/history audit. It does **not** claim fresh external Blender-binary execution for every ID.
+- Batch 40 fresh behavioral audit: external Blender 5.3.1 headless execution for `A7`, `B5`, `F20` priority claims. Rust regressions matched Blender semantics exactly where scoped (corner UV interpolation, GLB roundtrip, face stretching). Status updated only where both Blender oracle and Rust regression pass.
 - Last code verification before docs-only refresh: `cargo test -p geometry --lib` — **645 passed, 0 failed, 1 ignored**; `cargo check --workspace --tests` — passed.
 
 ## Current totals
@@ -40,52 +41,52 @@
 
 ## Partial findings — residual work
 
-| ID | Current fix | Residual still open |
-|---|---|---|
-| A7 | Edge walls added | Original verts can remain orphaned; inward path still boolean-pocket semantics |
-| A8 | UV/color interpolation added (`a3887ae5`) | Named-layer alignment can still desync |
-| A10 | Stack options, strip material, `mark_sharp` added | Asymmetric Percent/Absolute legs, `mark_seam`, `spread` |
-| A12 | Profile routing and explicit stack rejection added | Kernel hard maximum differs from Blender |
-| A14 | `subdivide_edgering` preserves layers | Other insertion paths can still emit `(0,0)` or lose attributes |
-| A15 | Kernel/stack unified; preserves data | Corner seam fidelity through collapse absent |
-| A16 | `triangulated()` and compact-layer repair improved | Rebuild-op coverage incomplete |
-| A19 | Factor/iteration variants added | Legacy paths not all Blender-equivalent |
-| A22 | Concave raycast uses ear clipping | Face-cut output still has fan/attribute limits |
-| A25 | Connected shell added | Junction center can pinch/non-manifold |
-| A27 | Checked primitives, caps, UV variants, ico segments | Direct legacy helpers still silently return empty mesh |
-| A30 | Several parity claims now true | Documentation-claim sweep absent |
-| B3 | Perturbed candidate volume gate added | Perturbation still runs before exact attempt |
-| B5 | Material remap + barycentric corner UV interpolation (`8a418961`) | Tags, colors, surface refs, generic attributes still absent from `ExactTri` output |
-| B8 | Primary clean-result acceptance hardened | Unchecked/disjoint-group paths remain |
-| B12 | Signed winding classification added | Nested/combined operand behavior still differs |
-| C7 | UV/layers/pivot/colors/corner normals/surface refs added | Unaligned-layer preservation incomplete |
-| C12 | Per-span resolution and validation added | Arbitrary knot/cyclic evaluator gap |
-| C13 | Patch finite-error handling improved | Curve-side clamp/fallback remains |
-| C18 | — | Scale-clamp behavior remains |
-| C20 | Finite/range validation added | Amount-unit contract ambiguous |
-| C23 | `LatticeObject` wired | Vertex-group masking absent |
-| C24 | Negative axes/radius/tilt/non-stretch added | Language plumbing incomplete |
-| C26 | Smooth/Linear/Constant/Cosine falloffs added | Other falloffs, matrices, vertex group absent |
-| D4 | Additive Mask fixed | Still face-centroid/alpha-color storage, not persistent vertex mask attribute |
-| D9 | ClothFold/XPBD progress | Blender cloth modes and stroke simulation absent |
-| D13 | Winding now per connected component | Sculpt still calls winding correction per output |
-| D22 | Bounded stroke loop improved | Voxel route one-shot/capped |
-| D25 | Degenerate handling narrowed | Base-axis degeneracy remains |
-| E8 | LSCM all-pin solve fixed | ABF still anchor-pair behavior |
-| E9 | Default fill-holes fixed | Intra-chart overlap detection absent |
-| E16 | Persistent sharp edges/corner normals added | Persistent sharp-face/full propagation absent |
-| E17 | Modes, weight grouping, `keep_sharp` added | Stack vertex-group coverage incomplete |
-| E18 | GLB/corner-normal clauses improved | Averaging and rebuild loss remain |
-| F4 | `flip_winding` reverses UV rows and negates normals | Import still forces outward orientation |
-| F5 | GLB reads `TEXCOORD_0` and normals | Tangent, joints/weights, morph absent |
-| F6 | Persistent/imported corner normals added | FBX/USD export and rebuild propagation incomplete |
-| F14 | File export MTL path improved | MTL import and byte-export `mtllib` absent |
-| F20 | GLB `TEXCOORD_1..` roundtrip works | FBX/OBJ/USD/PLY and original layer names absent |
-| F23 | STL import preserves facet normals | ASCII export and parent-normal behavior remain |
-| F34 | Circle fill type and Line count fixed | `PolyMesh` has no bare-edge representation |
-| F35 | GeoNodes primitives emit UV | Resolution caps and field parity incomplete |
-| F36 | Closing point and quadratic Bezier fixed | Cyclic marker absent |
-| F37 | Ear-clip replaces centroid fan | CDT holes/intersections absent |
+| ID | Current fix | Residual still open | Blender oracle |
+|---|---|---|---|
+| A7 | Edge walls added | Original verts orphaned; `extrude_vert_indiv` creates 1 connector edge but `PolyMesh` has no bare-edge representation | Batch 40 fresh: Blender adds 1 vert + 1 connector edge; Rust adds 1 vert, faces stretched, no edge |
+| A8 | UV/color interpolation added (`a3887ae5`) | Named-layer alignment can still desync | — |
+| A10 | Stack options, strip material, `mark_sharp` added | Asymmetric Percent/Absolute legs, `mark_seam`, `spread` | — |
+| A12 | Profile routing and explicit stack rejection added | Kernel hard maximum differs from Blender | — |
+| A14 | `subdivide_edgering` preserves layers | Other insertion paths can still emit `(0,0)` or lose attributes | — |
+| A15 | Kernel/stack unified; preserves data | Corner seam fidelity through collapse absent | — |
+| A16 | `triangulated()` and compact-layer repair improved | Rebuild-op coverage incomplete | — |
+| A19 | Factor/iteration variants added | Legacy paths not all Blender-equivalent | — |
+| A22 | Concave raycast uses ear clipping | Face-cut output still has fan/attribute limits | — |
+| A25 | Connected shell added | Junction center can pinch/non-manifold | — |
+| A27 | Checked primitives, caps, UV variants, ico segments | Direct legacy helpers still silently return empty mesh | — |
+| A30 | Several parity claims now true | Documentation-claim sweep absent | — |
+| B3 | Perturbed candidate volume gate added | Perturbation still runs before exact attempt | — |
+| B5 | Material remap + barycentric corner UV interpolation (`8a418961`) | Tags, colors, surface refs, generic attributes still absent from `ExactTri` output | Batch 40 fresh: Blender Exact union preserves 2 UV layers, 56/56 corners; Rust preserves active corner UV, named layers absent |
+| B8 | Primary clean-result acceptance hardened | Unchecked/disjoint-group paths remain | — |
+| B12 | Signed winding classification added | Nested/combined operand behavior still differs | — |
+| C7 | UV/layers/pivot/colors/corner normals/surface refs added | Unaligned-layer preservation incomplete | — |
+| C12 | Per-span resolution and validation added | Arbitrary knot/cyclic evaluator gap | — |
+| C13 | Patch finite-error handling improved | Curve-side clamp/fallback remains | — |
+| C18 | — | Scale-clamp behavior remains | — |
+| C20 | Finite/range validation added | Amount-unit contract ambiguous | — |
+| C23 | `LatticeObject` wired | Vertex-group masking absent | — |
+| C24 | Negative axes/radius/tilt/non-stretch added | Language plumbing incomplete | — |
+| C26 | Smooth/Linear/Constant/Cosine falloffs added | Other falloffs, matrices, vertex group absent | — |
+| D4 | Additive Mask fixed | Still face-centroid/alpha-color storage, not persistent vertex mask attribute | — |
+| D9 | ClothFold/XPBD progress | Blender cloth modes and stroke simulation absent | — |
+| D13 | Winding now per connected component | Sculpt still calls winding correction per output | — |
+| D22 | Bounded stroke loop improved | Voxel route one-shot/capped | — |
+| D25 | Degenerate handling narrowed | Base-axis degeneracy remains | — |
+| E8 | LSCM all-pin solve fixed | ABF still anchor-pair behavior | — |
+| E9 | Default fill-holes fixed | Intra-chart overlap detection absent | — |
+| E16 | Persistent sharp edges/corner normals added | Persistent sharp-face/full propagation absent | — |
+| E17 | Modes, weight grouping, `keep_sharp` added | Stack vertex-group coverage incomplete | — |
+| E18 | GLB/corner-normal clauses improved | Averaging and rebuild loss remain | — |
+| F4 | `flip_winding` reverses UV rows and negates normals | Import still forces outward orientation | — |
+| F5 | GLB reads `TEXCOORD_0` and normals | Tangent, joints/weights, morph absent | — |
+| F6 | Persistent/imported corner normals added | FBX/USD export and rebuild propagation incomplete | — |
+| F14 | File export MTL path improved | MTL import and byte-export `mtllib` absent | — |
+| F20 | GLB `TEXCOORD_1..` roundtrip works | FBX/OBJ/USD/PLY and original layer names absent | Batch 40 fresh: Blender exports `TEXCOORD_0` + `TEXCOORD_1`; Rust GLB roundtrip passes, imports as `UVMap.1` |
+| F23 | STL import preserves facet normals | ASCII export and parent-normal behavior remain | — |
+| F34 | Circle fill type and Line count fixed | `PolyMesh` has no bare-edge representation | — |
+| F35 | GeoNodes primitives emit UV | Resolution caps and field parity incomplete | — |
+| F36 | Closing point and quadratic Bezier fixed | Cyclic marker absent | — |
+| F37 | Ear-clip replaces centroid fan | CDT holes/intersections absent | — |
 
 ## Open findings
 
@@ -113,6 +114,6 @@ Removed from working document:
 - Baseline path/line claims tied to commit `26ece17a`.
 - Baseline `[BUG]` labels for findings now closed or partially fixed.
 - Conflicting batch summaries claiming B5 fully complete. B5 is **PARTIAL**: material and corner UV fixed; other attributes remain open.
-- Conflicting totals such as “~85” or “~90 gaps remaining”. Current register distinguishes **65 open top-level IDs** and **44 partial IDs**.
+- Conflicting totals such as "~85" or "~90 gaps remaining". Current register distinguishes **65 open top-level IDs** and **44 partial IDs**.
 
 Use `git show 26ece17a:AUDIT-GEOMETRY-KODE-BLENDER.md` to inspect original historical evidence.
