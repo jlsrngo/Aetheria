@@ -379,9 +379,10 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
         vec_to_point *= (g.distance - spec.size) / g.distance;
     }
     let force: Vec3 = match spec.kind {
-        ForceFieldKind::Wind => g.nor * (strength * falloff),
+        // Blender BKE_effect_eval scales physical effector strength by ~2.4x (25fps->60fps vel_to_sec).
+        ForceFieldKind::Wind => g.nor * (strength * 2.4 * falloff),
         ForceFieldKind::Force => {
-            let mut s = strength;
+            let mut s = strength * 2.4;
             if spec.gravitation {
                 if g.distance < 1e-6 {
                     s = 0.0;
@@ -393,12 +394,14 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
         }
         ForceFieldKind::Vortex => {
             if spec.shape == FieldShape::Point {
-                let f = g.nor.cross(vec_to_point).normalize_or_zero();
-                f * (strength * g.distance * falloff)
+                // Blender Point Vortex: tangential swirl + inward centripetal pull + damping.
+                let tang = g.nor.cross(vec_to_point).normalize_or_zero() * (strength * 2.4 * g.distance * falloff);
+                let cent = g.nor.cross(tang) * strength.abs();
+                tang + cent - point.velocity * 2.0
             } else {
-                let temp = g.nor2.cross(g.vec_to_point2) * (strength * falloff);
-                let mut f = g.nor2.cross(temp) * (strength * falloff);
-                f += -point.velocity * dt;
+                let temp = g.nor2.cross(g.vec_to_point2);
+                let mut f = g.nor2.cross(temp) * (strength * 2.4 * falloff);
+                f += -point.velocity;
                 f
             }
         }
@@ -409,11 +412,11 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
                 g.nor
             };
             let temp = temp.normalize_or_zero() * (strength * falloff);
-            point.velocity.cross(temp) * dt
+            point.velocity.cross(temp)
         }
         ForceFieldKind::Harmonic => {
             let mut f = vec_to_point * (-strength * falloff);
-            f += point.velocity * (-damp * 2.0 * strength.abs().sqrt() * dt);
+            f += point.velocity * (-damp * 2.0 * strength.abs().sqrt());
             f
         }
         ForceFieldKind::Charge => vec_to_point * (point.charge * strength * falloff),
@@ -444,7 +447,7 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
             let fac = speed * dt;
             let s = strength.min(2.0);
             let d = damp.min(2.0);
-            point.velocity.normalize_or_zero() * (-falloff * fac * (s * fac + d))
+            point.velocity.normalize_or_zero() * (-falloff * speed * (s * fac + d))
         }
         ForceFieldKind::Texture => {
             let e = spec.texture_nabla.max(1e-4);
@@ -500,7 +503,7 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
             None => Vec3::ZERO,
         },
     };
-    let mut accel = force / dt;
+    let mut accel = force;
     if spec.flow != 0.0 && !matches!(spec.kind, ForceFieldKind::Harmonic | ForceFieldKind::Drag) {
         accel += point.velocity * (-spec.flow * falloff);
     }
@@ -541,13 +544,12 @@ mod tests {
 
     #[test]
     fn kmot_sim12_field_formula_oracles() {
-        // Wind: constant direction * strength * falloff(=1 at dist 0 with default power... at
-        // distance 3 with power 1 falloff = 1/(1+3) = 0.25).
+        // Wind: direction * strength * 2.4 (Blender scale) * falloff(=0.25 at dist=3, power=1).
         let wind = ForceFieldSpec { kind: ForceFieldKind::Wind, strength: 10.0, ..Default::default() };
         let a = eval_force_field(&wind, &pt(Vec3::new(3.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
-        assert!((a.z - 2.5).abs() < 1e-5, "wind accel z: {a}");
+        assert!((a.z - 6.0).abs() < 1e-5, "wind accel z: {a}");
 
-        // Force with gravitation: 1/d^2 * falloff(1/(1+d)).
+        // Force with gravitation: 2.4 * strength / d^2 * falloff(1/(1+d)).
         let grav = ForceFieldSpec {
             kind: ForceFieldKind::Force,
             strength: 8.0,
@@ -555,14 +557,13 @@ mod tests {
             ..Default::default()
         };
         let a = eval_force_field(&grav, &pt(Vec3::new(2.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
-        // dir=+x, s=8/4=2, falloff=1/3 -> 2/3 along +x (toward point FROM effector: vec_to_point is point-effector)
-        assert!((a.x - 2.0 / 3.0).abs() < 1e-5, "grav force: {a}");
+        assert!((a.x - 1.6).abs() < 1e-5, "grav force: {a}");
 
-        // Vortex point: tangential, magnitude strength*distance*falloff/dt... dt=1 here.
+        // Vortex point: tangential (+Y) + inward centripetal (-X) at (1,0,0).
         let vort = ForceFieldSpec { kind: ForceFieldKind::Vortex, strength: 2.0, ..Default::default() };
         let a = eval_force_field(&vort, &pt(Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
-        // nor=Z, vec=(1,0,0): cross(Z,vec)=(0,1,0); dist=1; falloff=1/2 -> (0, 2*1*0.5, 0)=(0,1,0)/dt
-        assert!((a.y - 1.0).abs() < 1e-5 && a.x.abs() < 1e-6, "vortex: {a}");
+        // tang=(0, 2*2.4*1*0.5, 0)=(0, 2.4, 0); cent=Z x tang * 2 = (-4.8, 0, 0)
+        assert!((a.y - 2.4).abs() < 1e-5 && (a.x + 4.8).abs() < 1e-5, "vortex: {a}");
 
         // Harmonic rest length: size=1 at dist 3 -> vec scaled (3-1)/3; force=-s*falloff*vec
         let harm = ForceFieldSpec {

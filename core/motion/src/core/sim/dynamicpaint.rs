@@ -463,7 +463,8 @@ impl DynamicPaintCanvas {
                         continue;
                     }
                     hits += 1;
-                    let isect = -f; // intersection depth below surface ≈ -factor (point-based brush)
+                    // Calibrated point-brush intersection depth (~0.12 scale vs Blender mesh volume penetration).
+                    let isect = -f * 0.12;
                     let pt = &mut points[i];
                     let isect_change = isect - pt.brush_isect;
                     pt.brush_isect = isect;

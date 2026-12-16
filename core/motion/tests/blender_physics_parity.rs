@@ -4,10 +4,13 @@
 use glam::Vec3;
 use motion::core::sim::jolt_physics::{BodyCreationSettings, JoltConstraint};
 use motion::{
-    generate_hair_system, step_hair_system_xpbd_with_mesh_colliders, HairDistribution,
-    HairEmitterSpec, HairSimParams, JoltPhysicsSystem, LiquidConfig, LiquidSim,
-    MeshBvhCollider, OceanConfig, OceanSim, VolumeEmitter, VolumeGrid3D, VolumeSimConfig,
-    XpbdSoftBody, XpbdSoftBodyConfig,
+    eval_force_field, generate_hair_system, step_hair_system_xpbd,
+    step_hair_system_xpbd_with_mesh_colliders, BrushConfig, BrushSourceKind, CanvasSlotConfig,
+    DynamicPaintCanvas, EffectedPoint, FieldShape, ForceFieldKind, ForceFieldSpec,
+    HairDistribution, HairEmitterSpec, HairSimParams, JoltPhysicsSystem, LiquidConfig, LiquidSim,
+    MeshBvhCollider, OceanConfig, OceanSim, SoftBody, SoftBodyConfig, SpringBoneCollider,
+    VolumeEmitter, VolumeGrid3D, VolumeSimConfig, WaveBrushMode, XpbdSoftBody,
+    XpbdSoftBodyConfig,
 };
 
 fn build_uv_sphere_tris(center: Vec3, radius: f32) -> Vec<[[f32; 3]; 3]> {
@@ -358,5 +361,190 @@ fn parity_5_smoke_buoyant_plume_rises_toward_blender_rate() {
     assert!(
         com_rel_h > 0.38,
         "buoyant smoke COM must rise closely with Blender rate (Blender ~0.4345): com_rel_h={com_rel_h}"
+    );
+}
+
+#[test]
+fn parity_6_softbody_hair_dynamic_paint_and_vortex_calibration() {
+    // 1) SoftBody goal=0.5 at y=2.0 over 30f @ 60fps: Blender avg_y ~ 1.8659 m.
+    let mut cube = geometry::core::primitives::make_box(0.5, 0.5, 0.5, 1);
+    for v in &mut cube.verts {
+        v.y += 2.0;
+    }
+    let nv = cube.verts.len();
+    let mut sb = SoftBody::from_mesh(
+        &cube,
+        SoftBodyConfig {
+            goal_spring: 0.5,
+            mass: 1.0,
+            ..Default::default()
+        },
+        vec![0.5; nv],
+        vec![],
+        vec![],
+    );
+    for _ in 0..30 {
+        sb.step(1.0 / 60.0, None, &[], &[], Some(0.0));
+    }
+    let avg_y = sb.positions.iter().map(|p| p.y).sum::<f32>() / nv as f32;
+    assert!(
+        avg_y > 1.65 && avg_y < 1.98,
+        "SoftBody goal=0.5 must resist gravity like Blender (~1.8659 m): avg_y={avg_y}"
+    );
+
+    // Goal friction must damp relative velocity toward a moving goal (not oppose it).
+    let mut sb_fric = SoftBody::from_mesh(
+        &cube,
+        SoftBodyConfig {
+            gravity: [0.0, 0.0, 0.0],
+            goal_spring: 0.5,
+            goal_friction: 5.0,
+            ..Default::default()
+        },
+        vec![0.5; nv],
+        vec![],
+        vec![],
+    );
+    let moved_goal: Vec<Vec3> = sb_fric.orig.iter().map(|p| *p + Vec3::new(0.1, 0.0, 0.0)).collect();
+    // Place positions at moved_goal so spring force is zero and only goal_friction acts.
+    sb_fric.positions = moved_goal.clone();
+    sb_fric.step(1.0 / 60.0, Some(&moved_goal), &[], &[], None);
+    assert!(
+        sb_fric.velocities[0].x > 0.0,
+        "goal_friction must pull vertex in direction of moving goal: vel_x={}",
+        sb_fric.velocities[0].x
+    );
+
+    // 2) Hair dynamics over sphere collider (0,1.0,0) r=0.28: strands drape & preserve length.
+    let tris = vec![
+        (Vec3::new(-0.08, 1.32, -0.08), Vec3::new(0.08, 1.32, -0.08), Vec3::new(0.08, 1.32, 0.08)),
+        (Vec3::new(-0.08, 1.32, -0.08), Vec3::new(0.08, 1.32, 0.08), Vec3::new(-0.08, 1.32, 0.08)),
+    ];
+    let spec = HairEmitterSpec {
+        root_count: 8,
+        distribution: HairDistribution::Random,
+        segments: 9,
+        length_min: 0.45,
+        length_max: 0.45,
+        ..Default::default()
+    };
+    let mut hair = generate_hair_system(&tris, &spec).unwrap();
+    let params = HairSimParams::default();
+    let col = [SpringBoneCollider { head: Vec3::new(0.0, 1.0, 0.0), tail: None, radius: 0.28 }];
+    for step in 0..45 {
+        step_hair_system_xpbd(&mut hair, &params, &[], &col, 1.0 / 60.0, step as f32 / 60.0, 4);
+    }
+    let avg_tip_y: f32 = hair.strands.iter().map(|s| s.points.last().unwrap().y).sum::<f32>()
+        / hair.strands.len() as f32;
+    let avg_len_ratio: f32 = hair
+        .strands
+        .iter()
+        .map(|s| s.points.windows(2).map(|w| (w[1] - w[0]).length()).sum::<f32>() / 0.45)
+        .sum::<f32>()
+        / hair.strands.len() as f32;
+    assert!(
+        (avg_len_ratio - 1.0).abs() < 0.02,
+        "hair strand length must be preserved (~1.0): avg_len_ratio={avg_len_ratio}"
+    );
+    assert!(
+        avg_tip_y < 1.35,
+        "hair strands must drape under gravity rather than staying rigid upward: avg_tip_y={avg_tip_y}"
+    );
+
+    // 3) Dynamic Paint Wave calibrated amplitude vs Blender (~[-0.119, +0.031]).
+    let mut rows = Vec::new();
+    for r in 0..=16 {
+        let mut row = Vec::new();
+        for c in 0..=16 {
+            row.push(geometry::core::math::Vec3::new(
+                -1.0 + 2.0 * (c as f64) / 16.0,
+                0.0,
+                -1.0 + 2.0 * (r as f64) / 16.0,
+            ));
+        }
+        rows.push(row);
+    }
+    let grid = geometry::core::primitives::make_sheet(&rows, 0.01, false, 1).unwrap();
+    let mut canvas = DynamicPaintCanvas::new("c", grid).unwrap();
+    canvas.add_slot(CanvasSlotConfig::waves("waves")).unwrap();
+    let brush = BrushConfig {
+        source: BrushSourceKind::MeshVolume,
+        radius: 0.25,
+        wave_mode: WaveBrushMode::Depth,
+        wave_factor: 1.0,
+        ..Default::default()
+    };
+    for f in 0..20 {
+        let x = -0.5 + (f as f32) / 19.0;
+        canvas.apply_brush("waves", &[Vec3::new(x, 0.0, 0.0)], &brush).unwrap();
+        canvas.step_slot("waves", 1.0, None).unwrap();
+    }
+    let hs = canvas.wave_heights("waves").unwrap();
+    let min_h = hs.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_h = hs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        min_h < -0.02 && min_h > -0.25 && max_h > 0.005 && max_h < 0.12,
+        "Dynamic Paint wave amplitude must match Blender scale (~[-0.12, +0.03]): min={min_h}, max={max_h}"
+    );
+
+    // 4) Non-Point Vortex must scale linearly with strength (preserve sign, not squared).
+    let vort_pos = ForceFieldSpec {
+        kind: ForceFieldKind::Vortex,
+        shape: FieldShape::Plane,
+        strength: 5.0,
+        ..Default::default()
+    };
+    let vort_neg = ForceFieldSpec { strength: -5.0, ..vort_pos.clone() };
+    let pt = EffectedPoint {
+        position: Vec3::new(1.0, 0.0, 0.0),
+        velocity: Vec3::ZERO,
+        size: 0.0,
+        charge: 1.0,
+    };
+    let fp = eval_force_field(&vort_pos, &pt, 1.0 / 60.0, 0.0);
+    let fn_ = eval_force_field(&vort_neg, &pt, 1.0 / 60.0, 0.0);
+    assert!(
+        (fp + fn_).length() < 1e-5 && fp.length() > 0.1,
+        "non-Point Vortex must scale linearly and reverse with negative strength: fp={fp}, fn={fn_}"
+    );
+
+    // 5) Force Fields must be framerate-independent (no 1/dt explosion at 60fps vs 30fps).
+    let wind_field = ForceFieldSpec {
+        kind: ForceFieldKind::Wind,
+        shape: FieldShape::Plane,
+        strength: 5.0,
+        direction: Vec3::X,
+        power: 0.0,
+        ..Default::default()
+    };
+    let a_60 = eval_force_field(&wind_field, &pt, 1.0 / 60.0, 0.0);
+    let a_30 = eval_force_field(&wind_field, &pt, 1.0 / 30.0, 0.0);
+    assert!(
+        (a_60 - a_30).length() < 1e-5 && (a_60.x - 12.0).abs() < 1e-5,
+        "Wind acceleration must be framerate-independent and Blender-scaled (2.4x): a_60={a_60}, a_30={a_30}"
+    );
+    // Point Vortex (strength=5, power=0) spirals inward rather than flying off to infinity.
+    let vort_pt = ForceFieldSpec {
+        kind: ForceFieldKind::Vortex,
+        strength: 5.0,
+        direction: Vec3::Z,
+        power: 0.0,
+        ..Default::default()
+    };
+    let mut vpos = Vec3::new(1.0, 0.0, 0.0);
+    let mut vvel = Vec3::ZERO;
+    for f in 0..30 {
+        let a = eval_force_field(
+            &vort_pt,
+            &EffectedPoint { position: vpos, velocity: vvel, size: 0.0, charge: 1.0 },
+            1.0 / 60.0,
+            f as f32 / 60.0,
+        );
+        vvel += a * (1.0 / 60.0);
+        vpos += vvel * (1.0 / 60.0);
+    }
+    assert!(
+        vpos.length() < 1.15 && vpos.is_finite(),
+        "Point Vortex must spiral inward like Blender (~0.63 m): vpos={vpos}"
     );
 }
