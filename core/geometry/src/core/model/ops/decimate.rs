@@ -26,6 +26,7 @@ pub fn decimate_mesh(
     // corner colors, corner normals, and multi-UV layers without averaging across seams).
     let nv0 = mesh.verts.len();
     let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    let color_names: Vec<String> = mesh.color_layers.keys().cloned().collect();
     let has_any_uv = mesh.faces.iter().any(|f| f.uvs.len() == f.verts.len() && !f.uvs.is_empty());
     let has_any_col = mesh.faces.iter().any(|f| f.colors.len() == f.verts.len() && !f.colors.is_empty());
     let has_any_cn = mesh.faces.iter().any(|f| f.corner_normals.len() == f.verts.len() && !f.corner_normals.is_empty());
@@ -33,6 +34,14 @@ pub fn decimate_mesh(
         .iter()
         .map(|name| {
             mesh.uv_layers
+                .get(name)
+                .is_some_and(|l| l.len() == mesh.faces.len() && !l.is_empty())
+        })
+        .collect();
+    let has_color_layer: Vec<bool> = color_names
+        .iter()
+        .map(|name| {
+            mesh.color_layers
                 .get(name)
                 .is_some_and(|l| l.len() == mesh.faces.len() && !l.is_empty())
         })
@@ -68,6 +77,7 @@ pub fn decimate_mesh(
     let mut tri_cols: Vec<Option<[[f32; 4]; 3]>> = Vec::new();
     let mut tri_cns: Vec<Option<[Vec3; 3]>> = Vec::new();
     let mut tri_layers: Vec<Vec<Option<[[f32; 2]; 3]>>> = vec![Vec::new(); layer_names.len()];
+    let mut tri_color_layers: Vec<Vec<Option<[[f32; 4]; 3]>>> = vec![Vec::new(); color_names.len()];
     let mut tri_face_set: Vec<u32> = Vec::new();
     let mut tri_sharp_face: Vec<bool> = Vec::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
@@ -96,6 +106,18 @@ pub fn decimate_mesh(
                         None
                     };
                     tri_layers[li].push(row_opt);
+                }
+                for (ci, name) in color_names.iter().enumerate() {
+                    let row_opt = if has_color_layer[ci] {
+                        mesh.color_layers
+                            .get(name)
+                            .and_then(|l| l.get(fi))
+                            .filter(|row| row.len() == arity)
+                            .map(|row| [row[ca], row[cb], row[cc]])
+                    } else {
+                        None
+                    };
+                    tri_color_layers[ci].push(row_opt);
                 }
             }
         }
@@ -558,12 +580,19 @@ pub fn decimate_mesh(
     out.pivot = mesh.pivot;
     out.name = mesh.name.clone();
     out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.active_color_layer = mesh.active_color_layer.clone();
     let mut remap: Vec<Option<usize>> = vec![None; verts.len()];
     let mut out_orig: Vec<usize> = Vec::new();
     let mut out_layers: BTreeMap<String, Vec<Vec<[f32; 2]>>> = BTreeMap::new();
     for (li, has) in has_layer.iter().enumerate() {
         if *has {
             out_layers.insert(layer_names[li].clone(), Vec::new());
+        }
+    }
+    let mut out_color_layers: BTreeMap<String, Vec<Vec<[f32; 4]>>> = BTreeMap::new();
+    for (ci, has) in has_color_layer.iter().enumerate() {
+        if *has {
+            out_color_layers.insert(color_names[ci].clone(), Vec::new());
         }
     }
     for (ti, (t, mat_id, tags)) in tris.into_iter().enumerate() {
@@ -612,8 +641,18 @@ pub fn decimate_mesh(
                     .push(row);
             }
         }
+        for (ci, has) in has_color_layer.iter().enumerate() {
+            if *has {
+                let row = tri_color_layers[ci][ti].map(|a| a.to_vec()).unwrap_or_default();
+                out_color_layers
+                    .get_mut(&color_names[ci])
+                    .expect("decimate output color layer seeded above")
+                    .push(row);
+            }
+        }
     }
     out.uv_layers = out_layers;
+    out.color_layers = out_color_layers;
     if !vert_normals_work.is_empty() {
         out.vertex_normals = out_orig.iter().map(|&oi| vert_normals_work[oi]).collect();
     }

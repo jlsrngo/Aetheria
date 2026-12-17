@@ -58,6 +58,7 @@ struct CornerData {
     col: Option<[f32; 4]>,
     cn: Option<Vec3>,
     layers: Vec<[f32; 2]>,
+    color_layers: Vec<[f32; 4]>,
 }
 
 fn lerp_corner(a: &CornerData, b: &CornerData, t: f64) -> CornerData {
@@ -88,12 +89,24 @@ fn lerp_corner(a: &CornerData, b: &CornerData, t: f64) -> CornerData {
         .zip(b.layers.iter())
         .map(|(la, lb)| [la[0] + (lb[0] - la[0]) * t32, la[1] + (lb[1] - la[1]) * t32])
         .collect();
+    let color_layers = a
+        .color_layers
+        .iter()
+        .zip(b.color_layers.iter())
+        .map(|(ca, cb)| [
+            ca[0] + (cb[0] - ca[0]) * t32,
+            ca[1] + (cb[1] - ca[1]) * t32,
+            ca[2] + (cb[2] - ca[2]) * t32,
+            ca[3] + (cb[3] - ca[3]) * t32,
+        ])
+        .collect();
     CornerData {
         pos: a.pos + (b.pos - a.pos) * t,
         uv,
         col,
         cn,
         layers,
+        color_layers,
     }
 }
 
@@ -166,10 +179,15 @@ pub fn subdivide_edge_list(
     out.name = mesh.name.clone();
     out.surfaces = mesh.surfaces.clone();
     out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.active_color_layer = mesh.active_color_layer.clone();
 
     let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
     for lname in &layer_names {
         out.uv_layers.insert(lname.clone(), Vec::new());
+    }
+    let color_names: Vec<String> = mesh.color_layers.keys().cloned().collect();
+    for cname in &color_names {
+        out.color_layers.insert(cname.clone(), Vec::new());
     }
 
     // Vertex normals for smooth/fractal along-normal displacement.
@@ -331,6 +349,14 @@ pub fn subdivide_edge_list(
             };
             out.uv_layers.get_mut(lname).expect("seeded").push(row);
         }
+        for (ci, cname) in color_names.iter().enumerate() {
+            let row = if corners.iter().all(|c| ci < c.color_layers.len()) && corners.iter().any(|c| !c.color_layers.is_empty()) {
+                corners.iter().map(|c| c.color_layers[ci]).collect()
+            } else {
+                Vec::new()
+            };
+            out.color_layers.get_mut(cname).expect("seeded").push(row);
+        }
     };
 
     // 2. Per-face subdivision pattern routing.
@@ -350,6 +376,16 @@ pub fn subdivide_edge_list(
                     .filter_map(|ln| {
                         mesh.uv_layers
                             .get(ln)
+                            .and_then(|l| l.get(fi))
+                            .filter(|r| r.len() == m)
+                            .map(|r| r[ci])
+                    })
+                    .collect(),
+                color_layers: color_names
+                    .iter()
+                    .filter_map(|cn| {
+                        mesh.color_layers
+                            .get(cn)
                             .and_then(|l| l.get(fi))
                             .filter(|r| r.len() == m)
                             .map(|r| r[ci])
@@ -378,6 +414,15 @@ pub fn subdivide_edge_list(
                     .cloned()
                     .unwrap_or_default();
                 out.uv_layers.get_mut(lname).expect("seeded").push(row);
+            }
+            for cname in &color_names {
+                let row = mesh
+                    .color_layers
+                    .get(cname)
+                    .and_then(|l| l.get(fi))
+                    .cloned()
+                    .unwrap_or_default();
+                out.color_layers.get_mut(cname).expect("seeded").push(row);
             }
             continue;
         }

@@ -112,11 +112,7 @@ pub fn remove_doubles(mesh: &PolyMesh, dist: f64, op_id: u32) -> Result<PolyMesh
     let mut out = mesh.clone();
     out.verts = verts;
     out.faces.clear();
-    let mut new_uv_layers: BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
-        .uv_layers
-        .keys()
-        .map(|k| (k.clone(), Vec::new()))
-        .collect();
+    let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::with_capacity(mesh.faces.len());
     for (fi, face) in mesh.faces.iter().enumerate() {
         let arity = face.verts.len();
         let mut entries: Vec<(usize, usize)> = Vec::with_capacity(arity);
@@ -155,53 +151,13 @@ pub fn remove_doubles(mesh: &PolyMesh, dist: f64, op_id: u32) -> Result<PolyMesh
                 nf.corner_normals.clear();
             }
             out.faces.push(nf);
-            for (name, orig_layers) in &mesh.uv_layers {
-                let entry = match orig_layers.get(fi) {
-                    Some(uvs) if uvs.len() == arity => {
-                        sub.iter().map(|e| uvs[e.1]).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                new_uv_layers
-                    .get_mut(name)
-                    .expect("uv layer seeded above")
-                    .push(entry);
-            }
+            face_sources.push((fi, sub.iter().map(|e| e.1).collect()));
         }
     }
-    out.uv_layers = new_uv_layers;
-    // Per-vertex layers follow the survivor map; creases remap/drop.
-    if mesh.vertex_normals.len() == mesh.verts.len() {
-        out.vertex_normals = targets.iter().map(|&old| mesh.vertex_normals[old]).collect();
-    } else {
-        out.vertex_normals.clear();
-    }
-    if mesh.skin_vertices.len() == mesh.verts.len() {
-        out.skin_vertices = targets
-            .iter()
-            .map(|&old| mesh.skin_vertices[old].clone())
-            .collect();
-    } else {
-        out.skin_vertices.clear();
-    }
-    if !mesh.edge_creases.is_empty() {
-        let mut new_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
-        for (&(a, b), &w) in &mesh.edge_creases {
-            if a >= remap.len() || b >= remap.len() {
-                continue;
-            }
-            let (na, nb) = (compact[&remap[a]], compact[&remap[b]]);
-            if na == nb {
-                continue;
-            }
-            let key = if na <= nb { (na, nb) } else { (nb, na) };
-            let e = new_creases.entry(key).or_insert(w);
-            if w > *e {
-                *e = w;
-            }
-        }
-        out.edge_creases = new_creases;
-    }
+    PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
+    PolyMesh::remap_vertex_attrs(mesh, &mut out, &targets);
+    let old_to_new: Vec<usize> = remap.iter().map(|&r| compact[&r]).collect();
+    PolyMesh::remap_edge_attrs(mesh, &mut out, &old_to_new);
     Ok(out)
 }
 

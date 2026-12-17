@@ -109,13 +109,22 @@ fn sanitize_subsurf_input(mesh: &PolyMesh) -> PolyMesh {
     let mut clean = mesh.clone();
     let mut faces = Vec::with_capacity(mesh.faces.len());
     let mut kept_indices = Vec::with_capacity(mesh.faces.len());
+    let mut kept_corners: Vec<usize> = Vec::new();
+    let mut corner_base = 0usize;
     let mut layer_rows: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
         .uv_layers
         .keys()
         .map(|name| (name.clone(), Vec::new()))
         .collect();
+    let mut color_rows: std::collections::BTreeMap<String, Vec<Vec<[f32; 4]>>> = mesh
+        .color_layers
+        .keys()
+        .map(|name| (name.clone(), Vec::new()))
+        .collect();
     clean.sharp_faces.clear();
     for (fi, face) in mesh.faces.iter().enumerate() {
+        let base_c = corner_base;
+        corner_base += face.verts.len();
         if keep[fi] {
             let new_fi = faces.len();
             if mesh.sharp_faces.contains(&fi) {
@@ -123,8 +132,14 @@ fn sanitize_subsurf_input(mesh: &PolyMesh) -> PolyMesh {
             }
             faces.push(face.clone());
             kept_indices.push(fi);
+            kept_corners.extend(base_c..(base_c + face.verts.len()));
             for (name, layer) in &mesh.uv_layers {
                 if let Some(out_layer) = layer_rows.get_mut(name) {
+                    out_layer.push(layer.get(fi).cloned().unwrap_or_default());
+                }
+            }
+            for (name, layer) in &mesh.color_layers {
+                if let Some(out_layer) = color_rows.get_mut(name) {
                     out_layer.push(layer.get(fi).cloned().unwrap_or_default());
                 }
             }
@@ -134,16 +149,30 @@ fn sanitize_subsurf_input(mesh: &PolyMesh) -> PolyMesh {
     for (name, rows) in layer_rows {
         clean.uv_layers.insert(name, rows);
     }
-    // Reindex Face-domain NamedAttributes when invalid faces were dropped.
+    for (name, rows) in color_rows {
+        clean.color_layers.insert(name, rows);
+    }
+    // Reindex Face & FaceCorner NamedAttributes when invalid faces were dropped.
     let mut reindexed = Vec::new();
     for (_, attr) in clean.named_attributes.iter() {
-        if attr.domain == crate::core::model::attributes::AttributeDomain::Face {
-            let s = attr.storage.reindex(&kept_indices);
-            reindexed.push(crate::core::model::attributes::NamedAttribute::new(
-                attr.name.clone(),
-                attr.domain,
-                s,
-            ));
+        match attr.domain {
+            crate::core::model::attributes::AttributeDomain::Face => {
+                let s = attr.storage.reindex(&kept_indices);
+                reindexed.push(crate::core::model::attributes::NamedAttribute::new(
+                    attr.name.clone(),
+                    attr.domain,
+                    s,
+                ));
+            }
+            crate::core::model::attributes::AttributeDomain::FaceCorner => {
+                let s = attr.storage.reindex(&kept_corners);
+                reindexed.push(crate::core::model::attributes::NamedAttribute::new(
+                    attr.name.clone(),
+                    attr.domain,
+                    s,
+                ));
+            }
+            _ => {}
         }
     }
     for attr in reindexed {
@@ -417,6 +446,9 @@ fn catmull_clark_step(
     out.surfaces = mesh.surfaces.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.name = mesh.name.clone();
+    out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.active_color_layer = mesh.active_color_layer.clone();
     out.verts.reserve(n_verts + n_faces + n_edges);
     out.faces.reserve(n_faces * 4);
 
@@ -636,21 +668,17 @@ fn catmull_clark_step(
             }
         })
         .collect();
-    // Audit C7: keep ALL named UV layers (including partially populated / unaligned ones).
-    let mut out_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
-        .uv_layers
-        .keys()
+    // Audit C7: keep ALL named UV & color layers (including partially populated / unaligned ones).
+    let uv_layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    let mut out_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = uv_layer_names
+        .iter()
         .map(|name| (name.clone(), Vec::with_capacity(n_faces * 4)))
         .collect();
-    let _uv_smooth = opts.uv_smooth;
-    let quad_uvs = |src: &[[f32; 2]], ci: usize, avg: [f32; 2]| -> Vec<[f32; 2]> {
-        let k = src.len();
-        let uv_curr = src[ci];
-        let uv_next = src[(ci + 1) % k];
-        let uv_prev = src[(ci + k - 1) % k];
-        let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-        vec![uv_curr, mid(uv_curr, uv_next), avg, mid(uv_prev, uv_curr)]
-    };
+    let color_layer_names: Vec<String> = mesh.color_layers.keys().cloned().collect();
+    let mut out_color_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 4]>>> = color_layer_names
+        .iter()
+        .map(|name| (name.clone(), Vec::with_capacity(n_faces * 4)))
+        .collect();
 
     let quad_cols = |src: &[[f32; 4]], ci: usize, avg: [f32; 4]| -> Vec<[f32; 4]> {
         let k = src.len();
@@ -681,8 +709,44 @@ fn catmull_clark_step(
         vec![n_curr, mid(n_curr, n_next), avg, mid(n_prev, n_curr)]
     };
 
-    // Track source face index per emitted quad for Face-domain attribute propagation & sharp_faces.
+    let active_uv_quads = subdivide_uv_channel(
+        mesh,
+        |fi| {
+            let f = &mesh.faces[fi];
+            (f.uvs.len() == f.verts.len() && !f.uvs.is_empty()).then(|| f.uvs.as_slice())
+        },
+        opts.uv_smooth,
+        linear,
+    );
+    let named_uv_quads: Vec<(String, Vec<Vec<[f32; 2]>>)> = uv_layer_names
+        .iter()
+        .map(|name| {
+            let layer = &mesh.uv_layers[name];
+            let quads = subdivide_uv_channel(
+                mesh,
+                |fi| {
+                    layer
+                        .get(fi)
+                        .filter(|r| r.len() == mesh.faces[fi].verts.len() && !r.is_empty())
+                        .map(|r| r.as_slice())
+                },
+                opts.uv_smooth,
+                linear,
+            );
+            (name.clone(), quads)
+        })
+        .collect();
+
+    // Track source face/corner provenance per emitted quad for attribute propagation & sharp_faces.
     let mut emitted_src_faces: Vec<usize> = Vec::with_capacity(n_faces * 4);
+    let mut emitted_src_corners: Vec<(usize, usize)> = Vec::with_capacity(n_faces * 4);
+    let mut face_corner_bases = Vec::with_capacity(n_faces);
+    let mut cbase_acc = 0usize;
+    for f in &mesh.faces {
+        face_corner_bases.push(cbase_acc);
+        cbase_acc += f.verts.len();
+    }
+    let mut corner_global_cursor = 0usize;
 
     // 6. Emit one quad per face corner using O(log E) binary search in sorted `edge_keys`
     for (fi, f) in mesh.faces.iter().enumerate() {
@@ -690,6 +754,8 @@ fn catmull_clark_step(
         let k = f.verts.len();
         let src_sharp = mesh.sharp_faces.contains(&fi);
         for ci in 0..k {
+            let gci = corner_global_cursor;
+            corner_global_cursor += 1;
             let v_curr = f.verts[ci];
             let v_next = f.verts[(ci + 1) % k];
             let v_prev = f.verts[(ci + k - 1) % k];
@@ -714,9 +780,7 @@ fn catmull_clark_step(
             nf.tags = f.tags.clone();
             nf.mat_id = f.mat_id;
             nf.face_set = f.face_set;
-            if f.uvs.len() == k && k > 0 {
-                nf.uvs = quad_uvs(&f.uvs, ci, face_uv_avg[fi]);
-            }
+            nf.uvs = active_uv_quads[gci].clone();
             nf.surface = f.surface;
             if f.colors.len() == k && k > 0 {
                 nf.colors = quad_cols(&f.colors, ci, face_col_avg[fi]);
@@ -724,19 +788,25 @@ fn catmull_clark_step(
             if f.corner_normals.len() == k && k > 0 {
                 nf.corner_normals = quad_cns(&f.corner_normals, ci, face_cn_avg[fi]);
             }
-            for (name, layer) in &mesh.uv_layers {
-                let row = if let Some(src) = layer.get(fi).filter(|r| r.len() == k && k > 0) {
-                    let mut s = [0.0f32; 2];
-                    for uv in src.iter() {
-                        s[0] += uv[0];
-                        s[1] += uv[1];
+            for (name, quads) in &named_uv_quads {
+                if let Some(out_layer) = out_layers.get_mut(name) {
+                    out_layer.push(quads[gci].clone());
+                }
+            }
+            for cname in &color_layer_names {
+                let row = if let Some(src) = mesh.color_layers[cname].get(fi).filter(|r| r.len() == k && k > 0) {
+                    let mut s = [0.0f32; 4];
+                    for col in src.iter() {
+                        for idx in 0..4 {
+                            s[idx] += col[idx];
+                        }
                     }
                     let inv = 1.0 / k as f32;
-                    quad_uvs(src, ci, [s[0] * inv, s[1] * inv])
+                    quad_cols(src, ci, [s[0] * inv, s[1] * inv, s[2] * inv, s[3] * inv])
                 } else {
                     Vec::new()
                 };
-                if let Some(out_layer) = out_layers.get_mut(name) {
+                if let Some(out_layer) = out_color_layers.get_mut(cname) {
                     out_layer.push(row);
                 }
             }
@@ -745,17 +815,62 @@ fn catmull_clark_step(
                 out.sharp_faces.insert(out_fi);
             }
             emitted_src_faces.push(fi);
+            emitted_src_corners.push((fi, ci));
             out.faces.push(nf);
         }
     }
+    let _ = &face_uv_avg;
+    // Propagate loose (non-face) edges by inserting midpoints into `out`.
+    let mut loose_mid_sources: Vec<(usize, usize)> = Vec::new();
+    for &(la, lb) in &mesh.loose_edges {
+        if la >= n_verts || lb >= n_verts || la == lb {
+            continue;
+        }
+        let (u, v) = if la < lb { (la, lb) } else { (lb, la) };
+        let key = ((u as u64) << 32) | (v as u64);
+        let mid_idx = if let Ok(ei) = edge_keys.binary_search(&key) {
+            edge_pt_base + ei
+        } else {
+            let idx = out.add_vert((mesh.verts[u] + mesh.verts[v]) * 0.5);
+            if mesh.vertex_normals.len() == n_verts {
+                let n = mesh.vertex_normals[u] + mesh.vertex_normals[v];
+                out.vertex_normals.push(if n.len_sq() > 1e-24 { n.normalized() } else { Vec3::ZERO });
+            }
+            if mesh.sculpt_mask.len() == n_verts {
+                out.sculpt_mask.push(0.5 * (mesh.sculpt_mask[u] + mesh.sculpt_mask[v]));
+            }
+            if mesh.skin_vertices.len() == n_verts {
+                out.skin_vertices.push(crate::core::mesh::SkinVertex {
+                    radius: [
+                        0.5 * (mesh.skin_vertices[u].radius[0] + mesh.skin_vertices[v].radius[0]),
+                        0.5 * (mesh.skin_vertices[u].radius[1] + mesh.skin_vertices[v].radius[1]),
+                    ],
+                    root: false,
+                });
+            }
+            loose_mid_sources.push((u, v));
+            idx
+        };
+        out.add_loose_edge(u, mid_idx);
+        out.add_loose_edge(mid_idx, v);
+    }
     out.uv_layers = out_layers;
     out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.color_layers = out_color_layers;
+    out.active_color_layer = mesh.active_color_layer.clone();
     out.pivot = mesh.pivot;
 
-    // Subdivide Point & Face NamedAttributes directly across parent -> face -> edge points.
+    // Subdivide Point, Edge, Face & FaceCorner NamedAttributes.
     if !mesh.named_attributes.is_empty() {
         use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
         let mut pending = Vec::new();
+        let src_edge_idx: std::collections::HashMap<(usize, usize), usize> =
+            crate::core::model::attributes::mesh_edge_list(mesh)
+                .into_iter()
+                .enumerate()
+                .map(|(i, k)| (k, i))
+                .collect();
+        let dst_edges = crate::core::model::attributes::mesh_edge_list(&out);
         for (name, attr) in mesh.named_attributes.iter() {
             if matches!(&attr.storage, AttributeStorage::Single(_)) {
                 pending.push(attr.clone());
@@ -764,35 +879,65 @@ fn catmull_clark_step(
             match attr.domain {
                 AttributeDomain::Point => {
                     let mut s = attr.storage.empty_like();
-                    let w1 = [1.0, 0.0, 0.0];
                     for vi in 0..n_verts {
-                        s.push_barycentric_from(&attr.storage, [vi, vi, vi], w1);
+                        s.push_weighted_from(&attr.storage, &[vi], &[1.0]);
                     }
                     for f in &mesh.faces {
-                        let m = f.verts.len().max(1);
-                        let inv = 1.0 / m as f64;
-                        if m == 3 {
-                            s.push_barycentric_from(
-                                &attr.storage,
-                                [f.verts[0], f.verts[1], f.verts[2]],
-                                [inv, inv, inv],
-                            );
-                        } else {
-                            // General polygon face center average using balanced vertex tri weights.
-                            let v0 = f.verts[0];
-                            s.push_barycentric_from(&attr.storage, [v0, v0, v0], w1);
-                        }
+                        s.push_average_from(&attr.storage, &f.verts);
                     }
                     for &key in &edge_keys {
                         let u = (key >> 32) as usize;
                         let v = (key & 0xFFFF_FFFF) as usize;
-                        s.push_barycentric_from(&attr.storage, [u, v, v], [0.5, 0.25, 0.25]);
+                        s.push_weighted_from(&attr.storage, &[u, v], &[0.5, 0.5]);
+                    }
+                    for &(u, v) in &loose_mid_sources {
+                        s.push_weighted_from(&attr.storage, &[u, v], &[0.5, 0.5]);
                     }
                     pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Point, s));
+                }
+                AttributeDomain::Edge => {
+                    let mut s = attr.storage.empty_like();
+                    for &(a, b) in &dst_edges {
+                        let ep = if a >= edge_pt_base && a < edge_pt_base + n_edges {
+                            Some(a - edge_pt_base)
+                        } else if b >= edge_pt_base && b < edge_pt_base + n_edges {
+                            Some(b - edge_pt_base)
+                        } else {
+                            None
+                        };
+                        let mapped = ep.and_then(|ei| {
+                            let key = edge_keys[ei];
+                            let u = (key >> 32) as usize;
+                            let v = (key & 0xFFFF_FFFF) as usize;
+                            src_edge_idx.get(&(u, v)).copied()
+                        });
+                        if let Some(old_ei) = mapped {
+                            s.push_weighted_from(&attr.storage, &[old_ei], &[1.0]);
+                        } else {
+                            s.push_default(1);
+                        }
+                    }
+                    pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Edge, s));
                 }
                 AttributeDomain::Face => {
                     let s = attr.storage.reindex(&emitted_src_faces);
                     pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Face, s));
+                }
+                AttributeDomain::FaceCorner => {
+                    let mut s = attr.storage.empty_like();
+                    for &(sfi, sci) in &emitted_src_corners {
+                        let k = mesh.faces[sfi].verts.len();
+                        let base = face_corner_bases[sfi];
+                        let c_cur = base + sci;
+                        let c_nxt = base + (sci + 1) % k;
+                        let c_prv = base + (sci + k - 1) % k;
+                        let f_corners: Vec<usize> = (0..k).map(|i| base + i).collect();
+                        s.push_weighted_from(&attr.storage, &[c_cur], &[1.0]);
+                        s.push_weighted_from(&attr.storage, &[c_cur, c_nxt], &[0.5, 0.5]);
+                        s.push_average_from(&attr.storage, &f_corners);
+                        s.push_weighted_from(&attr.storage, &[c_prv, c_cur], &[0.5, 0.5]);
+                    }
+                    pending.push(NamedAttribute::new(name.clone(), AttributeDomain::FaceCorner, s));
                 }
                 _ => {}
             }
@@ -802,6 +947,319 @@ fn catmull_clark_step(
         }
     }
     out
+}
+
+#[inline]
+fn uv_chart_key(vi: usize, uv: [f32; 2]) -> (usize, i64, i64) {
+    (
+        vi,
+        (uv[0] as f64 * 100_000.0).round() as i64,
+        (uv[1] as f64 * 100_000.0).round() as i64,
+    )
+}
+
+fn collect_uv_chart_verts<'a>(
+    mesh: &PolyMesh,
+    get_face_uvs: &impl Fn(usize) -> Option<&'a [[f32; 2]]>,
+) -> (
+    Vec<Vec<usize>>,
+    Vec<[f64; 2]>,
+    Vec<[f64; 2]>,
+) {
+    let mut key_to_id: std::collections::HashMap<(usize, i64, i64), usize> =
+        std::collections::HashMap::new();
+    let mut uid_uv: Vec<[f64; 2]> = Vec::new();
+    let mut face_uids: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
+    let mut face_avgs: Vec<[f64; 2]> = Vec::with_capacity(mesh.faces.len());
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        if let Some(uvs) = get_face_uvs(fi) {
+            let k = uvs.len();
+            let mut row = Vec::with_capacity(k);
+            let mut avg = [0.0f64; 2];
+            for (ci, &uv) in uvs.iter().enumerate() {
+                avg[0] += uv[0] as f64;
+                avg[1] += uv[1] as f64;
+                let key = uv_chart_key(f.verts[ci], uv);
+                let id = *key_to_id.entry(key).or_insert_with(|| {
+                    let nid = uid_uv.len();
+                    uid_uv.push([uv[0] as f64, uv[1] as f64]);
+                    nid
+                });
+                row.push(id);
+            }
+            let inv = 1.0 / k.max(1) as f64;
+            face_avgs.push([avg[0] * inv, avg[1] * inv]);
+            face_uids.push(row);
+        } else {
+            face_uids.push(Vec::new());
+            face_avgs.push([0.0, 0.0]);
+        }
+    }
+    (face_uids, uid_uv, face_avgs)
+}
+
+fn subdivide_uv_channel<'a>(
+    mesh: &PolyMesh,
+    get_face_uvs: impl Fn(usize) -> Option<&'a [[f32; 2]]>,
+    uv_smooth: SubsurfUvSmooth,
+    linear: bool,
+) -> Vec<Vec<[f32; 2]>> {
+    let total_corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
+    if linear || uv_smooth == SubsurfUvSmooth::None {
+        let mut out = Vec::with_capacity(total_corners);
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            if let Some(src) = get_face_uvs(fi) {
+                let k = src.len();
+                let mut avg = [0.0f32; 2];
+                for uv in src {
+                    avg[0] += uv[0];
+                    avg[1] += uv[1];
+                }
+                let inv = 1.0 / k.max(1) as f32;
+                let favg = [avg[0] * inv, avg[1] * inv];
+                for ci in 0..k {
+                    let c = src[ci];
+                    let n = src[(ci + 1) % k];
+                    let p = src[(ci + k - 1) % k];
+                    out.push(vec![
+                        c,
+                        [(c[0] + n[0]) * 0.5, (c[1] + n[1]) * 0.5],
+                        favg,
+                        [(p[0] + c[0]) * 0.5, (p[1] + c[1]) * 0.5],
+                    ]);
+                }
+            } else {
+                out.extend(std::iter::repeat_with(Vec::new).take(f.verts.len()));
+            }
+        }
+        return out;
+    }
+
+    let (face_uids, uid_uv, face_avgs) = collect_uv_chart_verts(mesh, &get_face_uvs);
+    let nu = uid_uv.len();
+    let mut directed: std::collections::HashMap<(usize, usize), Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut u_face_sum = vec![[0.0f64; 2]; nu];
+    let mut u_face_cnt = vec![0u32; nu];
+    for (fi, fuids) in face_uids.iter().enumerate() {
+        let k = fuids.len();
+        for ci in 0..k {
+            let a = fuids[ci];
+            let b = fuids[(ci + 1) % k];
+            u_face_sum[a][0] += face_avgs[fi][0];
+            u_face_sum[a][1] += face_avgs[fi][1];
+            u_face_cnt[a] += 1;
+            directed.entry((a, b)).or_default().push(fi);
+        }
+    }
+
+    let mut edge_mid_pos: std::collections::HashMap<(usize, usize), [f64; 2]> =
+        std::collections::HashMap::new();
+    let mut u_edge_sum = vec![[0.0f64; 2]; nu];
+    let mut u_edge_cnt = vec![0u32; nu];
+    let mut u_bnd_sum = vec![[0.0f64; 2]; nu];
+    let mut u_bnd_cnt = vec![0u32; nu];
+
+    for (&(a, b), fs_ab) in &directed {
+        if a > b && directed.contains_key(&(b, a)) {
+            continue;
+        }
+        let fs_ba = directed.get(&(b, a));
+        let key = if a < b { (a, b) } else { (b, a) };
+        let pa = uid_uv[a];
+        let pb = uid_uv[b];
+        let raw_mid = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5];
+        u_edge_sum[a][0] += raw_mid[0];
+        u_edge_sum[a][1] += raw_mid[1];
+        u_edge_cnt[a] += 1;
+        u_edge_sum[b][0] += raw_mid[0];
+        u_edge_sum[b][1] += raw_mid[1];
+        u_edge_cnt[b] += 1;
+
+        if fs_ab.len() == 1 && fs_ba.is_some_and(|v| v.len() == 1) {
+            let f0 = fs_ab[0];
+            let f1 = fs_ba.unwrap()[0];
+            edge_mid_pos.insert(
+                key,
+                [
+                    0.25 * (pa[0] + pb[0] + face_avgs[f0][0] + face_avgs[f1][0]),
+                    0.25 * (pa[1] + pb[1] + face_avgs[f0][1] + face_avgs[f1][1]),
+                ],
+            );
+        } else {
+            edge_mid_pos.insert(key, raw_mid);
+            u_bnd_sum[a][0] += pb[0];
+            u_bnd_sum[a][1] += pb[1];
+            u_bnd_cnt[a] += 1;
+            u_bnd_sum[b][0] += pa[0];
+            u_bnd_sum[b][1] += pa[1];
+            u_bnd_cnt[b] += 1;
+        }
+    }
+
+    let mut new_uid_uv = uid_uv.clone();
+    for u in 0..nu {
+        let p = uid_uv[u];
+        if u_bnd_cnt[u] > 0 {
+            let smooth_bnd = match uv_smooth {
+                SubsurfUvSmooth::KeepBoundaries => false,
+                SubsurfUvSmooth::KeepCorners => u_bnd_cnt[u] == 2 && u_face_cnt[u] >= 2,
+                SubsurfUvSmooth::All => u_bnd_cnt[u] == 2,
+                SubsurfUvSmooth::None => false,
+            };
+            if smooth_bnd {
+                new_uid_uv[u] = [
+                    (u_bnd_sum[u][0] + 6.0 * p[0]) * 0.125,
+                    (u_bnd_sum[u][1] + 6.0 * p[1]) * 0.125,
+                ];
+            }
+        } else if u_face_cnt[u] > 0 && u_edge_cnt[u] == u_face_cnt[u] {
+            let n = u_face_cnt[u] as f64;
+            let inv = 1.0 / n;
+            let q = [u_face_sum[u][0] * inv, u_face_sum[u][1] * inv];
+            let r = [u_edge_sum[u][0] * inv, u_edge_sum[u][1] * inv];
+            new_uid_uv[u] = [
+                (q[0] + 2.0 * r[0] + (n - 3.0) * p[0]) * inv,
+                (q[1] + 2.0 * r[1] + (n - 3.0) * p[1]) * inv,
+            ];
+        }
+    }
+
+    let mut out = Vec::with_capacity(total_corners);
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let fuids = &face_uids[fi];
+        if fuids.is_empty() {
+            out.extend(std::iter::repeat_with(Vec::new).take(f.verts.len()));
+            continue;
+        }
+        let k = fuids.len();
+        let favg = [face_avgs[fi][0] as f32, face_avgs[fi][1] as f32];
+        for ci in 0..k {
+            let u_cur = fuids[ci];
+            let u_nxt = fuids[(ci + 1) % k];
+            let u_prv = fuids[(ci + k - 1) % k];
+            let kn = if u_cur < u_nxt { (u_cur, u_nxt) } else { (u_nxt, u_cur) };
+            let kp = if u_prv < u_cur { (u_prv, u_cur) } else { (u_cur, u_prv) };
+            let c = [new_uid_uv[u_cur][0] as f32, new_uid_uv[u_cur][1] as f32];
+            let en = edge_mid_pos[&kn];
+            let ep = edge_mid_pos[&kp];
+            out.push(vec![
+                c,
+                [en[0] as f32, en[1] as f32],
+                favg,
+                [ep[0] as f32, ep[1] as f32],
+            ]);
+        }
+    }
+    out
+}
+
+fn limit_smooth_uv_channel<'a>(
+    mesh: &PolyMesh,
+    get_face_uvs: impl Fn(usize) -> Option<&'a [[f32; 2]]>,
+    uv_smooth: SubsurfUvSmooth,
+) -> Vec<Vec<[f32; 2]>> {
+    let (face_uids, uid_uv, _) = collect_uv_chart_verts(mesh, &get_face_uvs);
+    let nu = uid_uv.len();
+    let mut u_diag_sum = vec![[0.0f64; 2]; nu];
+    let mut u_diag_cnt = vec![0u32; nu];
+    let mut u_face_cnt = vec![0u32; nu];
+    let mut directed: std::collections::HashMap<(usize, usize), u32> =
+        std::collections::HashMap::new();
+    for (fi, fuids) in face_uids.iter().enumerate() {
+        let k = fuids.len();
+        if k == 0 {
+            continue;
+        }
+        let fc = if k != 4 {
+            let mut s = [0.0f64; 2];
+            for &u in fuids {
+                s[0] += uid_uv[u][0];
+                s[1] += uid_uv[u][1];
+            }
+            [s[0] / k as f64, s[1] / k as f64]
+        } else {
+            [0.0, 0.0]
+        };
+        let _ = fi;
+        for ci in 0..k {
+            let u = fuids[ci];
+            let v = fuids[(ci + 1) % k];
+            u_face_cnt[u] += 1;
+            if k == 4 {
+                let d = uid_uv[fuids[(ci + 2) % 4]];
+                u_diag_sum[u][0] += d[0];
+                u_diag_sum[u][1] += d[1];
+            } else {
+                u_diag_sum[u][0] += fc[0];
+                u_diag_sum[u][1] += fc[1];
+            }
+            u_diag_cnt[u] += 1;
+            *directed.entry((u, v)).or_insert(0) += 1;
+        }
+    }
+
+    let mut u_nbr_sum = vec![[0.0f64; 2]; nu];
+    let mut u_edge_cnt = vec![0u32; nu];
+    let mut u_bnd_sum = vec![[0.0f64; 2]; nu];
+    let mut u_bnd_cnt = vec![0u32; nu];
+    for (&(a, b), &c_ab) in &directed {
+        if a > b && directed.contains_key(&(b, a)) {
+            continue;
+        }
+        let c_ba = directed.get(&(b, a)).copied().unwrap_or(0);
+        let pa = uid_uv[a];
+        let pb = uid_uv[b];
+        u_nbr_sum[a][0] += pb[0];
+        u_nbr_sum[a][1] += pb[1];
+        u_edge_cnt[a] += 1;
+        u_nbr_sum[b][0] += pa[0];
+        u_nbr_sum[b][1] += pa[1];
+        u_edge_cnt[b] += 1;
+        if !(c_ab == 1 && c_ba == 1) {
+            u_bnd_sum[a][0] += pb[0];
+            u_bnd_sum[a][1] += pb[1];
+            u_bnd_cnt[a] += 1;
+            u_bnd_sum[b][0] += pa[0];
+            u_bnd_sum[b][1] += pa[1];
+            u_bnd_cnt[b] += 1;
+        }
+    }
+
+    let mut lim_uv = uid_uv.clone();
+    for u in 0..nu {
+        let p = uid_uv[u];
+        if u_bnd_cnt[u] > 0 {
+            let smooth_bnd = match uv_smooth {
+                SubsurfUvSmooth::KeepBoundaries => false,
+                SubsurfUvSmooth::KeepCorners => u_bnd_cnt[u] == 2 && u_face_cnt[u] >= 2,
+                SubsurfUvSmooth::All => u_bnd_cnt[u] == 2,
+                SubsurfUvSmooth::None => false,
+            };
+            if smooth_bnd {
+                lim_uv[u] = [
+                    (p[0] * 4.0 + u_bnd_sum[u][0]) / 6.0,
+                    (p[1] * 4.0 + u_bnd_sum[u][1]) / 6.0,
+                ];
+            }
+        } else if u_diag_cnt[u] >= 3 && u_edge_cnt[u] == u_diag_cnt[u] {
+            let n = u_diag_cnt[u] as f64;
+            let inv = 1.0 / (n * (n + 5.0));
+            lim_uv[u] = [
+                (p[0] * n * n + 4.0 * u_nbr_sum[u][0] + u_diag_sum[u][0]) * inv,
+                (p[1] * n * n + 4.0 * u_nbr_sum[u][1] + u_diag_sum[u][1]) * inv,
+            ];
+        }
+    }
+
+    face_uids
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|u| [lim_uv[u][0] as f32, lim_uv[u][1] as f32])
+                .collect()
+        })
+        .collect()
 }
 
 /// Project vertices of a subdivided quad cage onto their exact OpenSubdiv/Halstead
@@ -888,7 +1346,7 @@ fn apply_catmull_clark_limit_surface(
         v_edge_cnt[u] += 1;
         v_nbr_sum[v] += mesh.verts[u];
         v_edge_cnt[v] += 1;
-        if edge_alpha > 0.25 {
+        if edge_alpha > 1e-6 {
             v_sharp_sum[u] += mesh.verts[v];
             v_sharp_cnt[u] += 1;
             v_sharp_alpha[u] += edge_alpha;
@@ -929,6 +1387,36 @@ fn apply_catmull_clark_limit_surface(
             lim = lim * (1.0 - va) + p * va;
         }
         out.verts[vi] = lim;
+    }
+    if opts.uv_smooth != SubsurfUvSmooth::None {
+        let lim_uvs = limit_smooth_uv_channel(
+            mesh,
+            |fi| {
+                let f = &mesh.faces[fi];
+                (f.uvs.len() == f.verts.len() && !f.uvs.is_empty()).then(|| f.uvs.as_slice())
+            },
+            opts.uv_smooth,
+        );
+        for (fi, uvs) in lim_uvs.into_iter().enumerate() {
+            if !uvs.is_empty() {
+                out.faces[fi].uvs = uvs;
+            }
+        }
+        let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+        for name in layer_names {
+            let layer = &mesh.uv_layers[&name];
+            let lim_rows = limit_smooth_uv_channel(
+                mesh,
+                |fi| {
+                    layer
+                        .get(fi)
+                        .filter(|r| r.len() == mesh.faces[fi].verts.len() && !r.is_empty())
+                        .map(|r| r.as_slice())
+                },
+                opts.uv_smooth,
+            );
+            out.uv_layers.insert(name, lim_rows);
+        }
     }
     out
 }

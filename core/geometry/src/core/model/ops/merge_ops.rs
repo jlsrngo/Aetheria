@@ -122,16 +122,12 @@ pub fn weld_verts(
         remap[i] = cur;
     }
     let mut out = mesh.clone();
-    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
-    let old_layers = std::mem::take(&mut out.uv_layers);
-    let old_sharp_faces = std::mem::take(&mut out.sharp_faces);
-    for lname in &layer_names {
-        out.uv_layers.insert(lname.clone(), Vec::new());
-    }
     let mut clean_faces = Vec::with_capacity(out.faces.len());
+    let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::with_capacity(out.faces.len());
     for (fi, f) in mesh.faces.iter().enumerate() {
         let m = f.verts.len();
         let mut verts = SmallVec::<[usize; 4]>::new();
+        let mut corners = Vec::new();
         let mut uvs = Vec::new();
         let mut cols = Vec::new();
         let mut cns = Vec::new();
@@ -142,6 +138,7 @@ pub fn weld_verts(
             let rv = remap[v];
             if verts.last().copied() != Some(rv) {
                 verts.push(rv);
+                corners.push(ci);
                 if has_uv { uvs.push(f.uvs[ci]); }
                 if has_col { cols.push(f.colors[ci]); }
                 if has_cn { cns.push(f.corner_normals[ci]); }
@@ -149,6 +146,7 @@ pub fn weld_verts(
         }
         if verts.len() > 1 && verts.first() == verts.last() {
             verts.pop();
+            corners.pop();
             if has_uv { uvs.pop(); }
             if has_col { cols.pop(); }
             if has_cn { cns.pop(); }
@@ -162,50 +160,12 @@ pub fn weld_verts(
         if has_uv { nf.uvs = uvs; }
         if has_col { nf.colors = cols; }
         if has_cn { nf.corner_normals = cns; }
-        let nfi = clean_faces.len();
         clean_faces.push(nf);
-        if old_sharp_faces.contains(&fi) {
-            out.sharp_faces.insert(nfi);
-        }
-        for lname in &layer_names {
-            let row = old_layers
-                .get(lname)
-                .and_then(|l| l.get(fi))
-                .cloned()
-                .unwrap_or_default();
-            let trimmed = if row.len() == m && row.len() >= clean_faces[nfi].verts.len() {
-                row[..clean_faces[nfi].verts.len()].to_vec()
-            } else {
-                Vec::new()
-            };
-            out.uv_layers.get_mut(lname).expect("seeded").push(trimmed);
-        }
+        face_sources.push((fi, corners));
     }
     out.faces = clean_faces;
-    out.edge_creases = mesh
-        .edge_creases
-        .iter()
-        .filter_map(|(&(a, b), &w)| {
-            let (na, nb) = (remap[a], remap[b]);
-            (na != nb).then_some((edge_key(na, nb), w))
-        })
-        .collect();
-    out.sharp_edges = mesh
-        .sharp_edges
-        .iter()
-        .filter_map(|&(a, b)| {
-            let (na, nb) = (remap[a], remap[b]);
-            (na != nb).then_some(edge_key(na, nb))
-        })
-        .collect();
-    out.uv_seams = mesh
-        .uv_seams
-        .iter()
-        .filter_map(|&(a, b)| {
-            let (na, nb) = (remap[a], remap[b]);
-            (na != nb).then_some(edge_key(na, nb))
-        })
-        .collect();
+    PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
+    PolyMesh::remap_edge_attrs(mesh, &mut out, &remap);
     out.compact_unused_verts();
     Ok(out)
 }

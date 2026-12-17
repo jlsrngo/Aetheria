@@ -299,7 +299,7 @@ fn inset_individual(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
     out.surfaces = mesh.surfaces.clone();
-    // Audit A8: carry named UV layers (aligned ones) + active layer/pivot.
+    // Audit A8: carry named UV & color layers (aligned ones) + active layer/pivot.
     out.uv_layers = mesh
         .uv_layers
         .iter()
@@ -307,12 +307,20 @@ fn inset_individual(
         .map(|(name, _)| (name.clone(), Vec::new()))
         .collect();
     out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.color_layers = mesh
+        .color_layers
+        .iter()
+        .filter(|(_, l)| l.len() == mesh.faces.len())
+        .map(|(name, _)| (name.clone(), Vec::new()))
+        .collect();
+    out.active_color_layer = mesh.active_color_layer.clone();
     out.pivot = mesh.pivot;
     out.name = mesh.name.clone();
     out.uv_seams = mesh.uv_seams.clone();
     out.edge_creases = mesh.edge_creases.clone();
     out.sharp_edges = mesh.sharp_edges.clone();
     let layer_names: Vec<String> = out.uv_layers.keys().cloned().collect();
+    let color_names: Vec<String> = out.color_layers.keys().cloned().collect();
 
     for (fi, f) in mesh.faces.iter().enumerate() {
         if !sel_set.contains(&fi) {
@@ -329,6 +337,15 @@ fn inset_individual(
                     .cloned()
                     .unwrap_or_default();
                 out.uv_layers.get_mut(name).expect("seeded").push(row);
+            }
+            for cname in &color_names {
+                let row = mesh
+                    .color_layers
+                    .get(cname)
+                    .and_then(|l| l.get(fi))
+                    .cloned()
+                    .unwrap_or_default();
+                out.color_layers.get_mut(cname).expect("seeded").push(row);
             }
             continue;
         }
@@ -422,6 +439,16 @@ fn inset_individual(
                 })
                 .collect()
         };
+        let interp_color_with = |src: &[[f32; 4]]| -> Vec<[f32; 4]> {
+            inner_weights
+                .iter()
+                .enumerate()
+                .map(|(i, w)| match w {
+                    Some((ci, ws)) => interp_color4(src, *ci, *ws),
+                    None => src[i],
+                })
+                .collect()
+        };
         let inner_uvs: Option<Vec<[f32; 2]>> = (f.uvs.len() == n).then(|| {
             if opts.interpolate {
                 interp_with(&f.uvs)
@@ -431,14 +458,7 @@ fn inset_individual(
         });
         let inner_colors: Option<Vec<[f32; 4]>> = (f.colors.len() == n).then(|| {
             if opts.interpolate {
-                inner_weights
-                    .iter()
-                    .enumerate()
-                    .map(|(i, w)| match w {
-                        Some((ci, ws)) => interp_color4(&f.colors, *ci, *ws),
-                        None => f.colors[i],
-                    })
-                    .collect()
+                interp_color_with(&f.colors)
             } else {
                 f.colors.clone()
             }
@@ -452,6 +472,22 @@ fn inset_individual(
                     (layer.len() == mesh.faces.len() && layer[fi].len() == n).then(|| {
                         let inner = if opts.interpolate {
                             interp_with(&layer[fi])
+                        } else {
+                            layer[fi].clone()
+                        };
+                        (layer[fi].clone(), inner)
+                    })
+                });
+                (name, entry)
+            })
+            .collect();
+        let inner_color_data: Vec<(&String, Option<(Vec<[f32; 4]>, Vec<[f32; 4]>)>)> = color_names
+            .iter()
+            .map(|name| {
+                let entry = mesh.color_layers.get(name).and_then(|layer| {
+                    (layer.len() == mesh.faces.len() && layer[fi].len() == n).then(|| {
+                        let inner = if opts.interpolate {
+                            interp_color_with(&layer[fi])
                         } else {
                             layer[fi].clone()
                         };
@@ -493,6 +529,17 @@ fn inset_individual(
                     out_layer.push(row);
                 }
             }
+            for (cname, data) in &inner_color_data {
+                if let Some(out_layer) = out.color_layers.get_mut(*cname) {
+                    let row = match data {
+                        Some((src_vals, inner_vals)) => {
+                            vec![src_vals[i], src_vals[j], inner_vals[j], inner_vals[i]]
+                        }
+                        None => Vec::new(),
+                    };
+                    out_layer.push(row);
+                }
+            }
         }
         // Inner face
         let mut inner_tags = f.tags.clone();
@@ -513,6 +560,15 @@ fn inset_individual(
         }
         for (name, data) in &inner_layer_data {
             if let Some(out_layer) = out.uv_layers.get_mut(*name) {
+                let row = match data {
+                    Some((_src_vals, inner_vals)) => inner_vals.clone(),
+                    None => Vec::new(),
+                };
+                out_layer.push(row);
+            }
+        }
+        for (cname, data) in &inner_color_data {
+            if let Some(out_layer) = out.color_layers.get_mut(*cname) {
                 let row = match data {
                     Some((_src_vals, inner_vals)) => inner_vals.clone(),
                     None => Vec::new(),
@@ -774,6 +830,21 @@ fn inset_region(
                         }
                     }
                 }
+                for (cname, layer) in &mesh.color_layers {
+                    if opts.interpolate
+                        && layer.len() == mesh.faces.len()
+                        && layer[fi].len() == src_face.verts.len()
+                    {
+                        if let Some((bi, ws)) = fan_barycentric(mesh, fi, p) {
+                            let new_col = interp_color4(&layer[fi], bi, ws);
+                            if let Some(out_layer) = out.color_layers.get_mut(cname) {
+                                if ci < out_layer[fi].len() {
+                                    out_layer[fi][ci] = new_col;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         out.faces[fi].op_id = op_id;
@@ -854,8 +925,35 @@ fn inset_region(
                     }
                 }
             }
+            let color_names: Vec<String> = out.color_layers.keys().cloned().collect();
+            for cname in &color_names {
+                let cols = mesh
+                    .color_layers
+                    .get(cname)
+                    .filter(|l| l.len() == mesh.faces.len() && l[fi].len() == src_face.verts.len())
+                    .map(|l| {
+                        if opts.interpolate {
+                            rim_quad_colors(mesh, fi, &l[fi], ci_u, ci_v, pu, pv).unwrap_or_else(|| {
+                                vec![l[fi][ci_u], l[fi][ci_v], l[fi][ci_v], l[fi][ci_u]]
+                            })
+                        } else {
+                            vec![l[fi][ci_u], l[fi][ci_v], l[fi][ci_v], l[fi][ci_u]]
+                        }
+                    })
+                    .unwrap_or_default();
+                if let Some(out_layer) = out.color_layers.get_mut(cname) {
+                    if out_layer.len() == expected_len {
+                        out_layer.push(cols);
+                    }
+                }
+            }
         } else {
             for out_layer in out.uv_layers.values_mut() {
+                if out_layer.len() == expected_len {
+                    out_layer.push(Vec::new());
+                }
+            }
+            for out_layer in out.color_layers.values_mut() {
                 if out_layer.len() == expected_len {
                     out_layer.push(Vec::new());
                 }
