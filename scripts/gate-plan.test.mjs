@@ -127,6 +127,7 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   const docsCi = computeCiPlan(["README.md", ".mergify.yml"]);
   assert.equal(docsCi.outputs.frontend, "false");
   assert.equal(docsCi.outputs.rust, "false");
+  assert.equal(docsCi.outputs.rust_matrix, '["preflight"]');
   assert.equal(docsCi.outputs.build_engine, "false");
   assert.equal(docsCi.outputs.gp, "false");
   assert.equal(docsCi.outputs.visual, "false");
@@ -144,15 +145,31 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   assert.equal(gpuCi.outputs.rust, "true");
   assert.equal(gpuCi.outputs.cargo_workspace, "false");
   assert.equal(gpuCi.outputs.test_crates_args, "-p render-gpu");
+  assert.equal(gpuCi.outputs.rust_matrix, '["preflight","engine-crates"]');
+  assert.equal(gpuCi.outputs.rust_engine_crates_args, "-p render-gpu");
+  assert.equal(gpuCi.outputs.rust_app_crates_args, "");
   assert.equal(gpuCi.outputs.setup_python, "false");
   assert.equal(gpuCi.outputs.setup_ffmpeg, "false");
   assert.equal(gpuCi.outputs.build_engine, "false");
   assert.equal(gpuCi.outputs.visual, "true");
   assert.equal(gpuCi.outputs.gp, "false");
 
+  const geoCi = computeCiPlan(["core/geometry/src/core/model/ops.rs"]);
+  assert.equal(
+    geoCi.outputs.rust_matrix,
+    '["preflight","geometry-kernel","geometry-slow","geometry-fast","engine-crates","app-crates"]',
+  );
+  assert.equal(geoCi.outputs.rust_engine_crates_args, "-p material -p rigging -p motion");
+  assert.equal(geoCi.outputs.rust_app_crates_args, "-p scene-core");
+
   const forcedCi = computeCiPlan(["README.md"], { forceFull: true });
   assert.equal(forcedCi.outputs.frontend, "true");
   assert.equal(forcedCi.outputs.rust, "true");
   assert.equal(forcedCi.outputs.cargo_workspace, "true");
+  assert.equal(
+    forcedCi.outputs.rust_matrix,
+    '["preflight","geometry-kernel","geometry-slow","geometry-fast","engine-crates","app-crates"]',
+  );
+  assert.match(forcedCi.outputs.rust_app_crates_args, /^--workspace --exclude geometry /);
   assert.equal(forcedCi.outputs.build_engine, "true");
 });
