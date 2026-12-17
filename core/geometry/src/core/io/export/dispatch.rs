@@ -8,7 +8,7 @@ use crate::core::io::alembic::{
     AlembicObjectSample,
 };
 
-use super::super::fbx::write_fbx_ascii_bytes_with_unit;
+use super::super::fbx::write_fbx_binary_bytes_with_unit;
 use super::super::ply::{write_ply, write_ply_bytes};
 use super::blend::write_blend_with_unit;
 use super::glb::{write_glb_bytes_with_unit, write_named_glb};
@@ -48,7 +48,7 @@ pub fn export_mesh_bytes_with_unit(
         "stl" => write_stl_binary_bytes(mesh),
         "3mf" => write_3mf_bytes_with_unit(mesh, unit),
         "step" | "stp" => write_step_bytes_with_unit(mesh, unit),
-        "fbx" => write_fbx_ascii_bytes_with_unit(mesh, unit),
+        "fbx" => write_fbx_binary_bytes_with_unit(mesh, unit),
         "abc" => write_alembic_ogawa_bytes(&[single_sample(mesh)], AlembicExportOptions::default()),
         "usda" | "usd" => {
             let usd_opts = AlembicExportOptions {
@@ -94,7 +94,7 @@ pub(crate) fn export_mesh_with_name(
         "3mf" => write_3mf_with_unit(mesh, path, unit),
         "step" | "stp" => write_step_with_unit(mesh, path, unit),
         "fbx" => {
-            let bytes = write_fbx_ascii_bytes_with_unit(mesh, unit)?;
+            let bytes = write_fbx_binary_bytes_with_unit(mesh, unit)?;
             std::fs::write(path, bytes).map_err(|e| format!("write .fbx file failed: {e}"))
         }
         "abc" => write_alembic_ogawa_file(path, &[single_sample(mesh)], AlembicExportOptions::default()),

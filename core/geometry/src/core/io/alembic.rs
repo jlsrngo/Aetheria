@@ -79,6 +79,8 @@ pub struct ParsedAlembicMesh {
     pub uv_indices: Vec<i32>,
     /// Extra named UV GeomParams (`name`, `uv_samples`, `uv_indices`) (`F20`).
     pub extra_uv_layers: Vec<(String, Vec<Vec<[f32; 2]>>, Vec<i32>)>,
+    /// Face-varying or vertex color attribute samples (`name`, `samples`, `indices`) from `.arbGeomParams`.
+    pub color_layers: Vec<(String, Vec<Vec<[f32; 4]>>, Vec<i32>)>,
 }
 
 /// Parsed archive returned by [`read_alembic_ogawa_bytes`].
@@ -166,6 +168,7 @@ enum PropType {
 #[derive(Clone, Copy)]
 enum PodType {
     Boolean = 0,
+    Uint32 = 5,
     Int32 = 6,
     Float32 = 10,
     Float64 = 11,
@@ -181,6 +184,8 @@ fn encode_object_header(out: &mut Vec<u8>, name: &str, inline_meta: &str) {
     write_u32_str(out, name);
     out.push(0xFFu8); // inline metadata indicator
     write_u32_str(out, inline_meta);
+    // AbcCoreOgawa ObjectHeader always appends 16-byte properties hash + 16-byte children hash.
+    out.extend_from_slice(&[0u8; 32]);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,10 +200,14 @@ fn encode_property_header(
     inline_meta: &str,
 ) {
     let first_zero = num_samples <= 1;
+    let has_ts = time_sampling_idx != 0;
     // size_hint = 2 => u32 lengths/indices (`INT_BASED_ON_SIZE_HINT`)
     let mut info: u32 = (prop_type as u32) & 0x3;
     info |= (2u32 & 0x3) << 2;
     info |= ((pod as u32) & 0xF) << 4;
+    if has_ts {
+        info |= 1u32 << 8; // has non-zero timeSamplingIndex (AbcCoreOgawa spec)
+    }
     if num_samples > 1 {
         info |= 1u32 << 9; // changed indices present
     }
@@ -211,11 +220,13 @@ fn encode_property_header(
 
     out.extend_from_slice(&info.to_le_bytes());
     if !matches!(prop_type, PropType::Compound) {
-        out.extend_from_slice(&time_sampling_idx.to_le_bytes());
         out.extend_from_slice(&num_samples.to_le_bytes());
         if !first_zero {
             out.extend_from_slice(&1u32.to_le_bytes()); // first_changed_index
             out.extend_from_slice(&(num_samples.saturating_sub(1)).to_le_bytes()); // last_changed_index
+        }
+        if has_ts {
+            out.extend_from_slice(&time_sampling_idx.to_le_bytes());
         }
     }
     write_u32_str(out, name);
@@ -343,13 +354,14 @@ fn pack_f64_slice(vals: &[f64]) -> Vec<u8> {
     b
 }
 
-fn write_array_property_samples(ogawa: &mut OgawaBuilder, samples: &[Vec<u8>], counts: &[u64]) -> u64 {
+fn write_array_property_samples(ogawa: &mut OgawaBuilder, samples: &[Vec<u8>], _counts: &[u64]) -> u64 {
     let mut children = Vec::with_capacity(samples.len() * 2);
-    for (s_bytes, &elem_cnt) in samples.iter().zip(counts.iter()) {
+    for s_bytes in samples {
         let data_ref = ogawa.write_hashed_data(s_bytes);
-        let dim_ref = ogawa.write_data(&elem_cnt.to_le_bytes());
+        // Official AbcCoreOgawa 1D arrays use `DATA_FLAG_BIT` (offset 0 = empty data sentinel)
+        // for dimensions so AwImpl infers the 1D count from `payload_bytes / (pod_size * extent)`.
         children.push(data_ref);
-        children.push(dim_ref);
+        children.push(DATA_FLAG_BIT);
     }
     ogawa.write_group(&children)
 }
@@ -504,7 +516,7 @@ pub fn write_alembic_ogawa_bytes(
             n_mesh_samples,
             mesh_ts_idx,
             "P",
-            "",
+            "geoScope=vtx;interpretation=point",
         );
         encode_property_header(
             &mut geom_hdr,
@@ -534,7 +546,7 @@ pub fn write_alembic_ogawa_bytes(
             n_mesh_samples,
             mesh_ts_idx,
             ".selfBnds",
-            "",
+            "interpretation=box",
         );
         encode_property_header(
             &mut geom_hdr,
@@ -545,9 +557,9 @@ pub fn write_alembic_ogawa_bytes(
             mesh_ts_idx,
             "N",
             if use_fvr_normals {
-                "geoScope=fvr;interpretation=normal"
+                "arrayExtent=1;geoScope=fvr;interpretation=normal;isGeomParam=true;podExtent=3;podName=float32_t"
             } else {
-                "interpretation=normal"
+                "arrayExtent=1;geoScope=vtx;interpretation=normal;isGeomParam=true;podExtent=3;podName=float32_t"
             },
         );
         let mut geom_children = vec![p_grp, fc_grp, fi_grp, bnds_grp, n_grp];
@@ -595,7 +607,7 @@ pub fn write_alembic_ogawa_bytes(
                 write_array_property_samples(&mut ogawa, &[pack_i32_slice(&idxs)], &[vals_cnt]);
             let mut uv_hdr = Vec::new();
             encode_property_header(&mut uv_hdr, PropType::Array, PodType::Float32, 2, 1, 0, ".vals", "");
-            encode_property_header(&mut uv_hdr, PropType::Array, PodType::Int32, 1, 1, 0, ".indices", "");
+            encode_property_header(&mut uv_hdr, PropType::Array, PodType::Uint32, 1, 1, 0, ".indices", "");
             let uv_hdr_ref = ogawa.write_data(&uv_hdr);
             let uv_grp = ogawa.write_group(&[vals_grp, idx_grp, uv_hdr_ref]);
             geom_children.push(uv_grp);
@@ -607,7 +619,7 @@ pub fn write_alembic_ogawa_bytes(
                 0,
                 0,
                 &uv_name,
-                "geoScope=fvr;interpretation=uv",
+                "arrayExtent=1;geoScope=fvr;interpretation=vector;isGeomParam=true;podExtent=2;podName=float32_t",
             );
         }
 
@@ -625,7 +637,7 @@ pub fn write_alembic_ogawa_bytes(
             0,
             0,
             ".geom",
-            "schema=AbcGeom_PolyMesh_v1;schemaObjTitle=AbcGeom_PolyMesh_v1:.geom",
+            "schema=AbcGeom_PolyMesh_v1;schemaBaseType=AbcGeom_GeomBase_v1;schemaObjTitle=AbcGeom_PolyMesh_v1:.geom",
         );
         let shape_prop_hdr_ref = ogawa.write_data(&shape_prop_hdr);
         let shape_props_grp = ogawa.write_group(&[geom_compound_grp, shape_prop_hdr_ref]);
@@ -689,10 +701,11 @@ pub fn write_alembic_ogawa_bytes(
         encode_object_header(
             &mut xf_children_hdrs,
             &shape_name,
-            "schema=AbcGeom_PolyMesh_v1;schemaObjTitle=AbcGeom_PolyMesh_v1:.geom",
+            "schema=AbcGeom_PolyMesh_v1;schemaBaseType=AbcGeom_GeomBase_v1;schemaObjTitle=AbcGeom_PolyMesh_v1:.geom",
         );
         let xf_children_hdr_ref = ogawa.write_data(&xf_children_hdrs);
-        let xf_obj_grp = ogawa.write_group(&[shape_obj_grp, xf_props_grp, xf_children_hdr_ref]);
+        // AbcCoreOgawa ObjectGroup order: [.prop, child_objects..., ObjectHeaders].
+        let xf_obj_grp = ogawa.write_group(&[xf_props_grp, shape_obj_grp, xf_children_hdr_ref]);
         top_child_groups.push(xf_obj_grp);
 
         encode_object_header(
@@ -702,12 +715,13 @@ pub fn write_alembic_ogawa_bytes(
         );
     }
 
-    // kTop Object Group: [child Xform objects..., top .prop, child ObjectHeaders]
+    // kTop Object Group: [top .prop, child Xform objects..., child ObjectHeaders]
     let top_props_hdr_ref = ogawa.write_data(&[]);
     let top_props_grp = ogawa.write_group(&[top_props_hdr_ref]);
     let top_obj_hdr_ref = ogawa.write_data(&top_obj_headers);
-    let mut ktop_children = top_child_groups;
+    let mut ktop_children = Vec::with_capacity(top_child_groups.len() + 2);
     ktop_children.push(top_props_grp);
+    ktop_children.extend(top_child_groups);
     ktop_children.push(top_obj_hdr_ref);
     let c2_top_group = ogawa.write_group(&ktop_children);
 
@@ -865,15 +879,18 @@ fn parse_property_header_names(hdr: &[u8]) -> Vec<String> {
         cur += 4;
         let ptype = info & 0x3;
         let width = [1usize, 2, 4, 8][((info >> 2) & 0x3) as usize];
+        let has_ts = (info >> 8) & 1 == 1;
         let changed = (info >> 9) & 1 == 1;
         let first_zero = (info >> 11) & 1 == 1;
         let meta_idx = (info >> 20) & 0xFF;
         if ptype != 0 {
-            read_sized(hdr, &mut cur, width);
-            read_sized(hdr, &mut cur, width);
+            read_sized(hdr, &mut cur, width); // next_sample_index
             if changed && !first_zero {
-                read_sized(hdr, &mut cur, width);
-                read_sized(hdr, &mut cur, width);
+                read_sized(hdr, &mut cur, width); // first_changed_index
+                read_sized(hdr, &mut cur, width); // last_changed_index
+            }
+            if has_ts {
+                read_sized(hdr, &mut cur, width); // time_sampling_index
             }
         }
         let Some(name_len) = read_sized(hdr, &mut cur, width) else { break };
@@ -909,8 +926,9 @@ fn parse_object_header_names(hdr: &[u8]) -> Vec<String> {
         cur += 1;
         if meta_idx == 0xFF {
             let Ok(_inline) = read_u32_str(hdr, &mut cur) else { break };
-        } else if hdr.len() - cur >= 32 {
-            cur += 32; // object guid
+        }
+        if hdr.len() - cur >= 32 {
+            cur += 32; // 16-byte props hash + 16-byte children hash
         }
         names.push(name);
     }
@@ -1042,31 +1060,26 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
     let top_hdr_bytes = read_ogawa_data(data, *ktop_children.last().unwrap())?;
     let top_names = parse_object_header_names(&top_hdr_bytes);
     let ktop_body = &ktop_children[..ktop_children.len() - 1];
-    let mut selected: Vec<(String, u64)> = Vec::new();
-    for &cref in ktop_body {
-        if cref == 0 || cref & DATA_FLAG_BIT != 0 {
-            continue;
+    // Collect top-level object groups (skipping `kTop`'s own `.prop` compound whether it sits first or last).
+    let obj_groups: Vec<u64> = ktop_body
+        .iter()
+        .copied()
+        .filter(|&cref| {
+            cref != 0
+                && cref & DATA_FLAG_BIT == 0
+                && (find_compound_with_names(data, cref, &["P", ".faceCounts"]).is_some()
+                    || find_compound_with_names(data, cref, &[".vals", ".inherits"]).is_some())
+        })
+        .collect();
+    let selected: Vec<(String, u64)> = if !top_names.is_empty() && obj_groups.len() == top_names.len() {
+        top_names.iter().cloned().zip(obj_groups).collect()
+    } else {
+        let mut s = Vec::new();
+        for (i, &cref) in obj_groups.iter().enumerate() {
+            s.push((top_names.get(i).cloned().unwrap_or_default(), cref));
         }
-        if let Ok((_, Some(hdr))) = ogawa_group_body(data, cref) {
-            let own = parse_object_header_names(&hdr);
-            if let Some(nm) = own.first() {
-                if top_names.iter().any(|t| t == nm) {
-                    selected.push((nm.clone(), cref));
-                }
-            }
-        }
-    }
-    if selected.len() != top_names.len() || top_names.is_empty() {
-        let n = ktop_body.len().saturating_sub(1);
-        selected = (0..n)
-            .map(|i| {
-                (
-                    top_names.get(i).cloned().unwrap_or_default(),
-                    ktop_body[i],
-                )
-            })
-            .collect();
-    }
+        s
+    };
     let mut parsed_objects = Vec::with_capacity(selected.len());
 
     for (obj_name, obj_ref) in selected {
@@ -1088,9 +1101,10 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                 .or_else(|| geom_body.get(legacy_idx).copied())
         };
 
-        // Xform `.vals` samples by name (optional; absent = identity).
+        // Xform `.vals` samples by name — require `.inherits` alongside `.vals` so
+        // UV/color GeomParam compounds inside `.geom` are never mistaken for an Xform.
         let mut xform_samples = Vec::new();
-        if let Some((xf_ref, xf_names)) = find_compound_with_names(data, obj_ref, &[".vals"]) {
+        if let Some((xf_ref, xf_names)) = find_compound_with_names(data, obj_ref, &[".vals", ".inherits"]) {
             if let Ok(map) = compound_child_map(data, xf_ref, &xf_names) {
                 if let Some(&vals_ref) = map.get(".vals") {
                     if let Ok(vals_grp) = read_ogawa_group(data, vals_ref) {
@@ -1099,14 +1113,16 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                                 continue;
                             }
                             let raw = read_ogawa_data(data, sref)?;
-                            if raw.len() >= 16 + 128 {
+                            if raw.len() == 16 + 128 {
                                 let mut m = [0.0f64; 16];
                                 for j in 0..16 {
                                     m[j] = f64::from_le_bytes(
                                         raw[16 + j * 8..16 + j * 8 + 8].try_into().unwrap(),
                                     );
                                 }
-                                xform_samples.push(m);
+                                if m.iter().all(|v| v.is_finite()) {
+                                    xform_samples.push(m);
+                                }
                             }
                         }
                     }
@@ -1220,7 +1236,7 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
         for gname in &geom_names {
             if matches!(
                 gname.as_str(),
-                "P" | ".faceCounts" | ".faceIndices" | ".selfBnds" | "N" | "uv" | ".velocities"
+                "P" | ".faceCounts" | ".faceIndices" | ".selfBnds" | "N" | "uv" | ".velocities" | ".arbGeomParams" | ".userProperties"
             ) {
                 continue;
             }
@@ -1229,6 +1245,88 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                     if let Ok((vals, idxs)) = read_uv_compound(cref) {
                         if !vals.is_empty() {
                             extra_uv_layers.push((gname.clone(), vals, idxs));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Color GeomParams from `.arbGeomParams` (direct Array property or `.vals`+`.indices` Compound).
+        let mut color_layers: Vec<(String, Vec<Vec<[f32; 4]>>, Vec<i32>)> = Vec::new();
+        let decode_color_samples = |grp: &[u64]| -> Result<Vec<Vec<[f32; 4]>>, String> {
+            let mut out = Vec::new();
+            for &r in &array_sample_refs(grp) {
+                let raw = read_ogawa_data(data, r)?;
+                if raw.len() < 16 {
+                    continue;
+                }
+                let payload = &raw[16..];
+                if !payload.is_empty() && payload.len() % 16 == 0 {
+                    out.push(
+                        payload
+                            .chunks_exact(16)
+                            .map(|c| {
+                                [
+                                    f32::from_le_bytes(c[0..4].try_into().unwrap()),
+                                    f32::from_le_bytes(c[4..8].try_into().unwrap()),
+                                    f32::from_le_bytes(c[8..12].try_into().unwrap()),
+                                    f32::from_le_bytes(c[12..16].try_into().unwrap()),
+                                ]
+                            })
+                            .collect(),
+                    );
+                } else if !payload.is_empty() && payload.len() % 12 == 0 {
+                    out.push(
+                        payload
+                            .chunks_exact(12)
+                            .map(|c| {
+                                [
+                                    f32::from_le_bytes(c[0..4].try_into().unwrap()),
+                                    f32::from_le_bytes(c[4..8].try_into().unwrap()),
+                                    f32::from_le_bytes(c[8..12].try_into().unwrap()),
+                                    1.0,
+                                ]
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            Ok(out)
+        };
+        if let Some(&arb_ref) = geom_map.get(".arbGeomParams") {
+            if arb_ref != 0 && arb_ref & DATA_FLAG_BIT == 0 {
+                if let Ok((_, Some(ahdr))) = ogawa_group_body(data, arb_ref) {
+                    let anames = parse_property_header_names(&ahdr);
+                    if let Ok(amap) = compound_child_map(data, arb_ref, &anames) {
+                        for aname in &anames {
+                            let Some(&aref) = amap.get(aname) else { continue };
+                            if aref == 0 || aref & DATA_FLAG_BIT != 0 {
+                                continue;
+                            }
+                            if let Ok((_, Some(chdr))) = ogawa_group_body(data, aref) {
+                                let cnames = parse_property_header_names(&chdr);
+                                if let Ok(cmap) = compound_child_map(data, aref, &cnames) {
+                                    if let Some(&vref) = cmap.get(".vals") {
+                                        if let Ok(vgrp) = read_ogawa_group(data, vref) {
+                                            let cols = decode_color_samples(&vgrp)?;
+                                            let idxs = match cmap.get(".indices") {
+                                                Some(&iref) => read_i32_first(&read_ogawa_group(data, iref)?)?,
+                                                None => Vec::new(),
+                                            };
+                                            if !cols.is_empty() {
+                                                color_layers.push((aname.clone(), cols, idxs));
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                            if let Ok(cgrp) = read_ogawa_group(data, aref) {
+                                let cols = decode_color_samples(&cgrp)?;
+                                if !cols.is_empty() {
+                                    color_layers.push((aname.clone(), cols, Vec::new()));
+                                }
+                            }
                         }
                     }
                 }
@@ -1259,6 +1357,11 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                             eidxs[off..off + c].reverse();
                         }
                     }
+                    for (_, _, cidxs) in &mut color_layers {
+                        if off + c <= cidxs.len() {
+                            cidxs[off..off + c].reverse();
+                        }
+                    }
                 }
                 off += c;
             }
@@ -1278,6 +1381,7 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             uv_samples,
             uv_indices,
             extra_uv_layers,
+            color_layers,
         });
     }
 

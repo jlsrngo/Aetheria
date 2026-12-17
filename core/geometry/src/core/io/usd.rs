@@ -571,6 +571,8 @@ fn read_usda_bytes_with_limits(
         }
     }
 
+    let mut color_layer_name_found: Option<String> = None;
+
     for prim in prims.iter().filter(|p| p.type_name == "Mesh") {
         let body = &text[prim.body_start..prim.body_end];
         let direct_body = &body[..body.find("def ").unwrap_or(body.len())];
@@ -745,24 +747,63 @@ fn read_usda_bytes_with_limits(
             None => Vec::new(),
         };
 
-        let col_interp = extract_attr_interp(body, "primvars:displayColor");
-        let colors_raw: Vec<[f32; 4]> = match extract_bracket_array(body, "primvars:displayColor") {
-            Some(s) => {
-                let mut out = Vec::new();
-                for v in parse_tuples(s)? {
-                    if v.len() < 3 || !v[..3].iter().all(|c| c.is_finite()) {
-                        return Err("USDA primvars:displayColor contains an invalid tuple".into());
+        let mut color_key = String::new();
+        let mut color_layer_name = "displayColor".to_string();
+        if extract_bracket_array(body, "primvars:displayColor").is_some() {
+            color_key = "primvars:displayColor".to_string();
+        } else {
+            for line in direct_body.lines() {
+                let t = line.trim();
+                for prefix in [
+                    "color3f[] primvars:",
+                    "color4f[] primvars:",
+                    "color3d[] primvars:",
+                    "color4d[] primvars:",
+                ] {
+                    if let Some(after) = t.strip_prefix(prefix) {
+                        let attr_part = after.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
+                        if !attr_part.is_empty() && !attr_part.ends_with(":indices") {
+                            color_key = format!("primvars:{attr_part}");
+                            color_layer_name = attr_part.to_string();
+                            break;
+                        }
                     }
-                    let a = v.get(3).copied().unwrap_or(1.0);
-                    out.push([v[0] as f32, v[1] as f32, v[2] as f32, a as f32]);
                 }
-                out
+                if !color_key.is_empty() {
+                    break;
+                }
             }
-            None => Vec::new(),
+        }
+        if !color_key.is_empty() {
+            color_layer_name_found.get_or_insert_with(|| color_layer_name.clone());
+        }
+        let col_interp = if color_key.is_empty() { None } else { extract_attr_interp(body, &color_key) };
+        let colors_raw: Vec<[f32; 4]> = if color_key.is_empty() {
+            Vec::new()
+        } else {
+            match extract_bracket_array(body, &color_key) {
+                Some(s) => {
+                    let mut out = Vec::new();
+                    for v in parse_tuples(s)? {
+                        if v.len() < 3 || !v[..3].iter().all(|c| c.is_finite()) {
+                            return Err(format!("USDA {color_key} contains an invalid tuple"));
+                        }
+                        let a = v.get(3).copied().unwrap_or(1.0);
+                        out.push([v[0] as f32, v[1] as f32, v[2] as f32, a as f32]);
+                    }
+                    out
+                }
+                None => Vec::new(),
+            }
         };
-        let color_indices: Vec<usize> = match extract_bracket_array(body, "primvars:displayColor:indices") {
-            Some(s) => parse_usize_list(s, "primvars:displayColor:indices")?,
-            None => Vec::new(),
+        let color_indices: Vec<usize> = if color_key.is_empty() {
+            Vec::new()
+        } else {
+            let idx_k = format!("{color_key}:indices");
+            match extract_bracket_array(body, &idx_k) {
+                Some(s) => parse_usize_list(s, &idx_k)?,
+                None => Vec::new(),
+            }
         };
 
         let mut bb = Aabb::empty();
@@ -921,8 +962,9 @@ fn read_usda_bytes_with_limits(
     }
     if mesh.faces.iter().all(|f| !f.colors.is_empty()) && !mesh.faces.is_empty() {
         let cols: Vec<Vec<[f32; 4]>> = mesh.faces.iter().map(|f| f.colors.clone()).collect();
-        mesh.color_layers.insert("displayColor".into(), cols);
-        mesh.active_color_layer = Some("displayColor".into());
+        let layer_key = color_layer_name_found.unwrap_or_else(|| "displayColor".to_string());
+        mesh.color_layers.insert(layer_key.clone(), cols);
+        mesh.active_color_layer = Some(layer_key);
     }
     if normal_cnt.iter().any(|&c| c > 0) {
         mesh.vertex_normals = (0..mesh.verts.len())
@@ -1341,6 +1383,50 @@ fn usdc_vec3_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<V
     Ok(out)
 }
 
+fn usdc_vec4_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<[f32; 4]>, String> {
+    if !rep.is_array() {
+        return Err("USDC expected vec4 array".into());
+    }
+    if rep.payload == 0 {
+        return Ok(Vec::new());
+    }
+    let elem_size: usize = match rep.ty {
+        27 => 32,
+        28 => 16,
+        _ => return Err(format!("USDC unsupported vec4 array type {}", rep.ty)),
+    };
+    let mut pos = usdc_payload_pos(rep)?;
+    let count = usdc_array_count(bytes, &mut pos, ver)?;
+    let total = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| "USDC vec4 array size overflow".to_string())?;
+    let data = usdc_slice(bytes, &mut pos, total)?;
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let chunk = &data[k * elem_size..(k + 1) * elem_size];
+        let c = if rep.ty == 27 {
+            [
+                f64::from_le_bytes(chunk[0..8].try_into().unwrap()) as f32,
+                f64::from_le_bytes(chunk[8..16].try_into().unwrap()) as f32,
+                f64::from_le_bytes(chunk[16..24].try_into().unwrap()) as f32,
+                f64::from_le_bytes(chunk[24..32].try_into().unwrap()) as f32,
+            ]
+        } else {
+            [
+                f32::from_le_bytes(chunk[0..4].try_into().unwrap()),
+                f32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+                f32::from_le_bytes(chunk[8..12].try_into().unwrap()),
+                f32::from_le_bytes(chunk[12..16].try_into().unwrap()),
+            ]
+        };
+        if !c.iter().all(|v| v.is_finite()) {
+            return Err("USDC vec4 array contains a non-finite value".into());
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
 fn usdc_vec2_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<[f32; 2]>, String> {
     if !rep.is_array() {
         return Err("USDC expected vec2 array".into());
@@ -1607,6 +1693,7 @@ struct UsdcPrimInfo {
     path: String,
     type_name: Option<String>,
     attrs: HashMap<String, UsdcRep>,
+    attr_type_names: HashMap<String, String>,
     attr_order: Vec<String>,
     time_samples: HashMap<String, UsdcRep>,
     interpolations: HashMap<String, String>,
@@ -1791,6 +1878,7 @@ fn read_usdc_bytes_with_limits(
             path: path.to_string(),
             type_name: None,
             attrs: HashMap::new(),
+            attr_type_names: HashMap::new(),
             attr_order: Vec::new(),
             time_samples: HashMap::new(),
             interpolations: HashMap::new(),
@@ -1849,6 +1937,14 @@ fn read_usdc_bytes_with_limits(
                         "default" => {
                             prims[idx].attrs.entry(attr.to_string()).or_insert(*rep);
                         }
+                        "typeName" => {
+                            if let Ok(tn) = usdc_token(&tokens, *rep) {
+                                prims[idx]
+                                    .attr_type_names
+                                    .entry(attr.to_string())
+                                    .or_insert(tn);
+                            }
+                        }
                         "timeSamples" => {
                             prims[idx].time_samples.entry(attr.to_string()).or_insert(*rep);
                         }
@@ -1883,6 +1979,7 @@ fn read_usdc_bytes_with_limits(
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
     let mut uv_layers_acc: BTreeMap<String, Vec<Vec<[f32; 2]>>> = BTreeMap::new();
     let mut uv_layer_order: Vec<String> = Vec::new();
+    let mut usdc_color_layer_name: Option<String> = None;
 
     for prim in prims
         .iter()
@@ -2113,10 +2210,38 @@ fn read_usdc_bytes_with_limits(
             _ => Vec::new(),
         };
 
-        // Audit F22: `primvars:displayColor`.
-        let col_interp = prim.interpolations.get("primvars:displayColor").cloned();
-        let colors_raw: Vec<[f32; 4]> = match prim.attrs.get("primvars:displayColor") {
-            Some(&rep) if rep.is_array() && (rep.ty == 23 || rep.ty == 24) => {
+        // Audit F22: `primvars:displayColor` or custom color3*/color4* primvars (e.g. Blender `primvars:Col`).
+        let color_attr: Option<String> = if prim.attrs.contains_key("primvars:displayColor") {
+            Some("primvars:displayColor".to_string())
+        } else {
+            prim.attr_order.iter().find(|attr| {
+                if !attr.starts_with("primvars:") || attr.ends_with(":indices") || *attr == "primvars:normals" {
+                    return false;
+                }
+                let tn = prim.attr_type_names.get(*attr).map(String::as_str).unwrap_or("");
+                let is_color_tn = tn.starts_with("color");
+                let is_vec_rep = prim.attrs.get(*attr).is_some_and(|rep| rep.is_array() && matches!(rep.ty, 23 | 24 | 27 | 28));
+                is_color_tn && is_vec_rep
+            }).cloned().or_else(|| {
+                prim.attr_order.iter().find(|attr| {
+                    attr.starts_with("primvars:")
+                        && !attr.ends_with(":indices")
+                        && *attr != "primvars:normals"
+                        && *attr != "primvars:st"
+                        && prim.attrs.get(*attr).is_some_and(|rep| rep.is_array() && (rep.ty == 27 || rep.ty == 28))
+                }).cloned()
+            })
+        };
+        if let Some(ref ca) = color_attr {
+            let short = ca.strip_prefix("primvars:").unwrap_or(ca);
+            usdc_color_layer_name.get_or_insert_with(|| short.to_string());
+        }
+        let col_interp = color_attr.as_ref().and_then(|a| prim.interpolations.get(a).cloned());
+        let colors_raw: Vec<[f32; 4]> = match color_attr.as_ref().and_then(|a| prim.attrs.get(a).copied()) {
+            Some(rep) if rep.is_array() && (rep.ty == 27 || rep.ty == 28) => {
+                usdc_vec4_array(bytes, rep, ver)?
+            }
+            Some(rep) if rep.is_array() && (rep.ty == 23 || rep.ty == 24) => {
                 usdc_vec3_array(bytes, rep, ver)?
                     .into_iter()
                     .map(|c| [c.x as f32, c.y as f32, c.z as f32, 1.0])
@@ -2124,9 +2249,13 @@ fn read_usdc_bytes_with_limits(
             }
             _ => Vec::new(),
         };
-        let color_indices: Vec<usize> = match prim.attrs.get("primvars:displayColor:indices") {
+        let color_indices: Vec<usize> = match color_attr
+            .as_ref()
+            .and_then(|a| prim.attrs.get(&format!("{a}:indices")))
+        {
             Some(&rep) => {
-                usdc_checked_usize(&usdc_int_array(bytes, rep, ver)?, "primvars:displayColor:indices")?
+                let idx_k = format!("{}:indices", color_attr.as_deref().unwrap_or("primvars:displayColor"));
+                usdc_checked_usize(&usdc_int_array(bytes, rep, ver)?, &idx_k)?
             }
             None => Vec::new(),
         };
@@ -2286,8 +2415,9 @@ fn read_usdc_bytes_with_limits(
     }
     if mesh.faces.iter().all(|f| !f.colors.is_empty()) && !mesh.faces.is_empty() {
         let cols: Vec<Vec<[f32; 4]>> = mesh.faces.iter().map(|f| f.colors.clone()).collect();
-        mesh.color_layers.insert("displayColor".into(), cols);
-        mesh.active_color_layer = Some("displayColor".into());
+        let layer_key = usdc_color_layer_name.unwrap_or_else(|| "displayColor".to_string());
+        mesh.color_layers.insert(layer_key.clone(), cols);
+        mesh.active_color_layer = Some(layer_key);
     }
     if normal_cnt.iter().any(|&c| c > 0) {
         mesh.vertex_normals = (0..mesh.verts.len())

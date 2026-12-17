@@ -817,23 +817,34 @@ fn cdt_bridge_hole(
     let e1 = (best_edge + 1) % n;
     let mut v_idx = if outer[e0].1[0] >= outer[e1].1[0] { e0 } else { e1 };
     let v_cand = outer[v_idx].1;
-    // Check if any reflex vertex of outer falls strictly inside triangle (M, best_ix, v_cand).
-    let tri_ccw = cdt_cross2(m_pt, best_ix, v_cand) >= 0.0;
-    let (ta, tb, tc) = if tri_ccw {
-        (m_pt, best_ix, v_cand)
-    } else {
-        (m_pt, v_cand, best_ix)
-    };
-    let mut best_dist = f64::INFINITY;
-    for (idx, &(_, q)) in outer.iter().enumerate() {
-        if idx == v_idx || (q[0] - m_pt[0]).abs() < 1e-12 && (q[1] - m_pt[1]).abs() < 1e-12 {
-            continue;
-        }
-        if cdt_point_in_tri(q, ta, tb, tc) {
-            let d = (q[0] - m_pt[0]).hypot(q[1] - m_pt[1]);
-            if d < best_dist {
-                best_dist = d;
-                v_idx = idx;
+    // If the +X ray hit an existing vertex directly (`best_ix == v_cand`), it is
+    // strictly visible along the ray and forms a degenerate line — no reflex search needed.
+    if (best_ix[0] - v_cand[0]).hypot(best_ix[1] - v_cand[1]) > 1e-12 {
+        // Check if any vertex of outer falls inside non-degenerate triangle (M, best_ix, v_cand),
+        // picking minimum angle from +X (tie-broken by nearest distance, per Eberly).
+        let tri_ccw = cdt_cross2(m_pt, best_ix, v_cand) >= 0.0;
+        let (ta, tb, tc) = if tri_ccw {
+            (m_pt, best_ix, v_cand)
+        } else {
+            (m_pt, v_cand, best_ix)
+        };
+        let mut best_ang = (v_cand[1] - m_pt[1]).abs().atan2((v_cand[0] - m_pt[0]).max(1e-12));
+        let mut best_dist = (v_cand[0] - m_pt[0]).hypot(v_cand[1] - m_pt[1]);
+        for (idx, &(_, q)) in outer.iter().enumerate() {
+            if idx == v_idx || q[0] < m_pt[0] - 1e-12 {
+                continue;
+            }
+            if (q[0] - m_pt[0]).abs() < 1e-12 && (q[1] - m_pt[1]).abs() < 1e-12 {
+                continue;
+            }
+            if cdt_point_in_tri(q, ta, tb, tc) {
+                let ang = (q[1] - m_pt[1]).abs().atan2((q[0] - m_pt[0]).max(1e-12));
+                let d = (q[0] - m_pt[0]).hypot(q[1] - m_pt[1]);
+                if ang < best_ang - 1e-12 || ((ang - best_ang).abs() <= 1e-12 && d < best_dist) {
+                    best_ang = ang;
+                    best_dist = d;
+                    v_idx = idx;
+                }
             }
         }
     }

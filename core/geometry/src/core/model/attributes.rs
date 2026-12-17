@@ -29,7 +29,7 @@ pub enum AttributeDomain {
 
 /// Typed attribute storage (all values aligned 1:1 with the domain elements).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum AttributeStorage {
     Float(Vec<f64>),
     Float2(Vec<[f64; 2]>),

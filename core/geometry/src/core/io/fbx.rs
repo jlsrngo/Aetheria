@@ -2520,6 +2520,450 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
     Ok(s.into_bytes())
 }
 
+fn bin_fbx_node<F: FnOnce(&mut Vec<u8>)>(
+    buf: &mut Vec<u8>,
+    name: &str,
+    props: &[(u8, Vec<u8>)],
+    children: Option<F>,
+) {
+    let header_pos = buf.len();
+    buf.extend_from_slice(&[0u8; 13]);
+    buf[header_pos + 12] = name.len() as u8;
+    buf.extend_from_slice(name.as_bytes());
+    let prop_start = buf.len();
+    for (ty, payload) in props {
+        buf.push(*ty);
+        buf.extend_from_slice(payload);
+    }
+    let prop_len = (buf.len() - prop_start) as u32;
+    if let Some(f) = children {
+        f(buf);
+        buf.extend_from_slice(&[0u8; 13]);
+    }
+    let end_off = buf.len() as u32;
+    buf[header_pos..header_pos + 4].copy_from_slice(&end_off.to_le_bytes());
+    buf[header_pos + 4..header_pos + 8].copy_from_slice(&(props.len() as u32).to_le_bytes());
+    buf[header_pos + 8..header_pos + 12].copy_from_slice(&prop_len.to_le_bytes());
+}
+
+fn fbx_p_i32(v: i32) -> (u8, Vec<u8>) {
+    (b'I', v.to_le_bytes().to_vec())
+}
+fn fbx_p_i64(v: i64) -> (u8, Vec<u8>) {
+    (b'L', v.to_le_bytes().to_vec())
+}
+fn fbx_p_f64(v: f64) -> (u8, Vec<u8>) {
+    (b'D', v.to_le_bytes().to_vec())
+}
+fn fbx_p_bool(v: u8) -> (u8, Vec<u8>) {
+    (b'C', vec![v])
+}
+fn fbx_p_str_raw(s: &[u8]) -> (u8, Vec<u8>) {
+    let mut out = Vec::with_capacity(4 + s.len());
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s);
+    (b'S', out)
+}
+fn fbx_p_str(s: &str) -> (u8, Vec<u8>) {
+    fbx_p_str_raw(s.as_bytes())
+}
+fn fbx_p_bin_name(name: &str, class: &str) -> (u8, Vec<u8>) {
+    let mut s = Vec::with_capacity(name.len() + 2 + class.len());
+    s.extend_from_slice(name.as_bytes());
+    s.extend_from_slice(&[0u8, 1u8]);
+    s.extend_from_slice(class.as_bytes());
+    fbx_p_str_raw(&s)
+}
+fn fbx_p_raw(r: &[u8]) -> (u8, Vec<u8>) {
+    let mut out = Vec::with_capacity(4 + r.len());
+    out.extend_from_slice(&(r.len() as u32).to_le_bytes());
+    out.extend_from_slice(r);
+    (b'R', out)
+}
+fn fbx_p_f64_arr(vals: &[f64]) -> (u8, Vec<u8>) {
+    let raw_len = vals.len() * 8;
+    let mut out = Vec::with_capacity(12 + raw_len);
+    out.extend_from_slice(&(vals.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(raw_len as u32).to_le_bytes());
+    for &v in vals {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    (b'd', out)
+}
+fn fbx_p_i32_arr(vals: &[i32]) -> (u8, Vec<u8>) {
+    let raw_len = vals.len() * 4;
+    let mut out = Vec::with_capacity(12 + raw_len);
+    out.extend_from_slice(&(vals.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(raw_len as u32).to_le_bytes());
+    for &v in vals {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    (b'i', out)
+}
+fn fbx_prop70_int(buf: &mut Vec<u8>, name: &str, v: i32) {
+    let no_c: Option<fn(&mut Vec<u8>)> = None;
+    bin_fbx_node(
+        buf,
+        "P",
+        &[fbx_p_str(name), fbx_p_str("int"), fbx_p_str("Integer"), fbx_p_str(""), fbx_p_i32(v)],
+        no_c,
+    );
+}
+fn fbx_prop70_f64(buf: &mut Vec<u8>, name: &str, ptype: &str, label: &str, v: f64) {
+    let no_c: Option<fn(&mut Vec<u8>)> = None;
+    bin_fbx_node(
+        buf,
+        "P",
+        &[fbx_p_str(name), fbx_p_str(ptype), fbx_p_str(label), fbx_p_str(""), fbx_p_f64(v)],
+        no_c,
+    );
+}
+
+/// Writes a Binary FBX 7.4 scene in meters (`Unit::Meter`).
+pub fn write_fbx_binary_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
+    write_fbx_binary_bytes_with_unit(mesh, Unit::Meter)
+}
+
+/// Writes a Binary FBX 7.4 scene readable by Blender, Unreal, Unity, and Aetheria.
+pub fn write_fbx_binary_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("[CHECK] FBX export: empty mesh".into());
+    }
+    let has_vnorm =
+        mesh.vertex_normals.len() == mesh.verts.len() && !mesh.vertex_normals.is_empty();
+    let any_mat = !mesh.materials.is_empty() || mesh.faces.iter().any(|f| f.mat_id > 0);
+    let unit_scale_factor = unit.meters_per_unit() * 100.0;
+    let no_c: Option<fn(&mut Vec<u8>)> = None;
+
+    let verts_f64: Vec<f64> = mesh.verts.iter().flat_map(|v| [v.x, v.y, v.z]).collect();
+    let mut poly_i32: Vec<i32> = Vec::new();
+    for f in &mesh.faces {
+        let n = f.verts.len();
+        for (i, &vi) in f.verts.iter().enumerate() {
+            poly_i32.push(if i + 1 == n { -(vi as i32) - 1 } else { vi as i32 });
+        }
+    }
+
+    let mut norm_f64: Vec<f64> = Vec::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let fn_ = mesh.face_normal(fi);
+        let fn_unit = if fn_.len_sq() > 1e-18 { fn_.normalized() } else { Vec3::Z };
+        for (k, &vi) in f.verts.iter().enumerate() {
+            let n = if f.corner_normals.len() == f.verts.len() {
+                let cn = f.corner_normals[k];
+                if cn.len_sq() > 1e-18 { cn.normalized() } else { fn_unit }
+            } else if has_vnorm {
+                let vn = mesh.vertex_normals[vi];
+                if vn.len_sq() > 1e-18 { vn.normalized() } else { fn_unit }
+            } else {
+                fn_unit
+            };
+            norm_f64.extend_from_slice(&[n.x, n.y, n.z]);
+        }
+    }
+
+    let mut uv_sets: Vec<(String, Vec<&[[f32; 2]]>)> = Vec::new();
+    if !mesh.uv_layers.is_empty() {
+        let mut names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+        if let Some(act) = &mesh.active_uv_layer {
+            if let Some(pos) = names.iter().position(|n| n == act) {
+                let active_nm = names.remove(pos);
+                names.insert(0, active_nm);
+            }
+        }
+        for nm in names {
+            if let Some(per_face) = mesh.uv_layers.get(&nm) {
+                if per_face.len() == mesh.faces.len()
+                    && per_face.iter().zip(&mesh.faces).all(|(u, f)| u.len() == f.verts.len())
+                {
+                    let refs: Vec<&[[f32; 2]]> = per_face.iter().map(|v| v.as_slice()).collect();
+                    uv_sets.push((nm, refs));
+                }
+            }
+        }
+    }
+    if uv_sets.is_empty()
+        && mesh.faces.iter().all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len())
+    {
+        let nm = mesh.active_uv_layer.clone().unwrap_or_else(|| "UVMap".to_string());
+        let refs: Vec<&[[f32; 2]]> = mesh.faces.iter().map(|f| f.uvs.as_slice()).collect();
+        uv_sets.push((nm, refs));
+    }
+
+    let mut color_sets: Vec<(String, Vec<&[[f32; 4]]>)> = Vec::new();
+    if !mesh.color_layers.is_empty() {
+        for (nm, per_face) in &mesh.color_layers {
+            if per_face.len() == mesh.faces.len()
+                && per_face.iter().zip(&mesh.faces).all(|(c, f)| c.len() == f.verts.len())
+            {
+                let refs: Vec<&[[f32; 4]]> = per_face.iter().map(|v| v.as_slice()).collect();
+                color_sets.push((nm.clone(), refs));
+            }
+        }
+    }
+    if color_sets.is_empty()
+        && mesh.faces.iter().all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len())
+    {
+        let nm = mesh.active_color_layer.clone().unwrap_or_else(|| "Col".to_string());
+        let refs: Vec<&[[f32; 4]]> = mesh.faces.iter().map(|f| f.colors.as_slice()).collect();
+        color_sets.push((nm, refs));
+    }
+
+    let mut used_mats: Vec<u16> = Vec::new();
+    if any_mat {
+        for mid in 0..mesh.materials.len() {
+            used_mats.push(mid as u16);
+        }
+        for f in &mesh.faces {
+            if !used_mats.contains(&f.mat_id) {
+                used_mats.push(f.mat_id);
+            }
+        }
+    }
+
+    let mut bin = Vec::with_capacity(4096 + verts_f64.len() * 8 + norm_f64.len() * 8);
+    bin.extend_from_slice(FBX_BINARY_MAGIC);
+    bin.extend_from_slice(&[0x1A, 0x00]);
+    bin.extend_from_slice(&7400u32.to_le_bytes());
+
+    bin_fbx_node(&mut bin, "FBXHeaderExtension", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "FBXHeaderVersion", &[fbx_p_i32(1003)], no_c);
+        bin_fbx_node(b, "FBXVersion", &[fbx_p_i32(7400)], no_c);
+        bin_fbx_node(b, "EncryptionType", &[fbx_p_i32(0)], no_c);
+        bin_fbx_node(b, "Creator", &[fbx_p_str("Aetheria Geometry Kernel")], no_c);
+    }));
+    bin_fbx_node(&mut bin, "FileId", &[fbx_p_raw(&[0x41u8; 16])], no_c);
+    bin_fbx_node(&mut bin, "CreationTime", &[fbx_p_str("1970-01-01 00:00:00:000")], no_c);
+    bin_fbx_node(&mut bin, "Creator", &[fbx_p_str("Aetheria Geometry Kernel")], no_c);
+
+    bin_fbx_node(&mut bin, "GlobalSettings", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "Version", &[fbx_p_i32(1000)], no_c);
+        bin_fbx_node(b, "Properties70", &[], Some(|pb: &mut Vec<u8>| {
+            fbx_prop70_int(pb, "UpAxis", 2);
+            fbx_prop70_int(pb, "UpAxisSign", 1);
+            fbx_prop70_int(pb, "FrontAxis", 1);
+            fbx_prop70_int(pb, "FrontAxisSign", 1);
+            fbx_prop70_int(pb, "CoordAxis", 0);
+            fbx_prop70_int(pb, "CoordAxisSign", 1);
+            fbx_prop70_int(pb, "OriginalUpAxis", 2);
+            fbx_prop70_int(pb, "OriginalUpAxisSign", 1);
+            fbx_prop70_f64(pb, "UnitScaleFactor", "double", "Number", unit_scale_factor);
+            fbx_prop70_f64(pb, "OriginalUnitScaleFactor", "double", "Number", unit_scale_factor);
+        }));
+    }));
+
+    bin_fbx_node(&mut bin, "Documents", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "Count", &[fbx_p_i32(1)], no_c);
+        bin_fbx_node(b, "Document", &[fbx_p_i64(3900000), fbx_p_bin_name("Scene", "Scene"), fbx_p_str("Scene")], Some(|db: &mut Vec<u8>| {
+            bin_fbx_node(db, "RootNode", &[fbx_p_i64(0)], no_c);
+        }));
+    }));
+    bin_fbx_node(&mut bin, "References", &[], Some(|_: &mut Vec<u8>| {}));
+
+    let def_count = 3 + if used_mats.is_empty() { 0 } else { 1 };
+    bin_fbx_node(&mut bin, "Definitions", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "Version", &[fbx_p_i32(100)], no_c);
+        bin_fbx_node(b, "Count", &[fbx_p_i32(def_count)], no_c);
+        bin_fbx_node(b, "ObjectType", &[fbx_p_str("GlobalSettings")], Some(|ob: &mut Vec<u8>| {
+            bin_fbx_node(ob, "Count", &[fbx_p_i32(1)], no_c);
+        }));
+        bin_fbx_node(b, "ObjectType", &[fbx_p_str("Geometry")], Some(|ob: &mut Vec<u8>| {
+            bin_fbx_node(ob, "Count", &[fbx_p_i32(1)], no_c);
+        }));
+        bin_fbx_node(b, "ObjectType", &[fbx_p_str("Model")], Some(|ob: &mut Vec<u8>| {
+            bin_fbx_node(ob, "Count", &[fbx_p_i32(1)], no_c);
+        }));
+        if !used_mats.is_empty() {
+            bin_fbx_node(b, "ObjectType", &[fbx_p_str("Material")], Some(|ob: &mut Vec<u8>| {
+                bin_fbx_node(ob, "Count", &[fbx_p_i32(used_mats.len() as i32)], no_c);
+            }));
+        }
+    }));
+
+    bin_fbx_node(&mut bin, "Objects", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(
+            b,
+            "Geometry",
+            &[fbx_p_i64(3900100), fbx_p_bin_name("Mesh", "Geometry"), fbx_p_str("Mesh")],
+            Some(|gb: &mut Vec<u8>| {
+                bin_fbx_node(gb, "GeometryVersion", &[fbx_p_i32(124)], no_c);
+                bin_fbx_node(gb, "Vertices", &[fbx_p_f64_arr(&verts_f64)], no_c);
+                bin_fbx_node(gb, "PolygonVertexIndex", &[fbx_p_i32_arr(&poly_i32)], no_c);
+
+                bin_fbx_node(gb, "LayerElementNormal", &[fbx_p_i32(0)], Some(|nb: &mut Vec<u8>| {
+                    bin_fbx_node(nb, "Version", &[fbx_p_i32(101)], no_c);
+                    bin_fbx_node(nb, "Name", &[fbx_p_str("")], no_c);
+                    bin_fbx_node(nb, "MappingInformationType", &[fbx_p_str("ByPolygonVertex")], no_c);
+                    bin_fbx_node(nb, "ReferenceInformationType", &[fbx_p_str("Direct")], no_c);
+                    bin_fbx_node(nb, "Normals", &[fbx_p_f64_arr(&norm_f64)], no_c);
+                }));
+
+                for (li, (lname, per_face)) in uv_sets.iter().enumerate() {
+                    let mut uv_f64 = Vec::new();
+                    let mut uv_idx = Vec::new();
+                    for fuvs in per_face {
+                        for uv in *fuvs {
+                            uv_idx.push((uv_f64.len() / 2) as i32);
+                            uv_f64.push(uv[0] as f64);
+                            uv_f64.push(uv[1] as f64);
+                        }
+                    }
+                    bin_fbx_node(gb, "LayerElementUV", &[fbx_p_i32(li as i32)], Some(|ub: &mut Vec<u8>| {
+                        bin_fbx_node(ub, "Version", &[fbx_p_i32(101)], no_c);
+                        bin_fbx_node(ub, "Name", &[fbx_p_str(lname)], no_c);
+                        bin_fbx_node(ub, "MappingInformationType", &[fbx_p_str("ByPolygonVertex")], no_c);
+                        bin_fbx_node(ub, "ReferenceInformationType", &[fbx_p_str("IndexToDirect")], no_c);
+                        bin_fbx_node(ub, "UV", &[fbx_p_f64_arr(&uv_f64)], no_c);
+                        bin_fbx_node(ub, "UVIndex", &[fbx_p_i32_arr(&uv_idx)], no_c);
+                    }));
+                }
+
+                for (ci, (cname, per_face)) in color_sets.iter().enumerate() {
+                    let mut col_f64 = Vec::new();
+                    let mut col_idx = Vec::new();
+                    for fcols in per_face {
+                        for c in *fcols {
+                            col_idx.push((col_f64.len() / 4) as i32);
+                            col_f64.extend_from_slice(&[c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+                        }
+                    }
+                    bin_fbx_node(gb, "LayerElementColor", &[fbx_p_i32(ci as i32)], Some(|cb: &mut Vec<u8>| {
+                        bin_fbx_node(cb, "Version", &[fbx_p_i32(101)], no_c);
+                        bin_fbx_node(cb, "Name", &[fbx_p_str(cname)], no_c);
+                        bin_fbx_node(cb, "MappingInformationType", &[fbx_p_str("ByPolygonVertex")], no_c);
+                        bin_fbx_node(cb, "ReferenceInformationType", &[fbx_p_str("IndexToDirect")], no_c);
+                        bin_fbx_node(cb, "Colors", &[fbx_p_f64_arr(&col_f64)], no_c);
+                        bin_fbx_node(cb, "ColorIndex", &[fbx_p_i32_arr(&col_idx)], no_c);
+                    }));
+                }
+
+                if any_mat {
+                    let mat_vals: Vec<i32> = mesh.faces.iter().map(|f| f.mat_id as i32).collect();
+                    bin_fbx_node(gb, "LayerElementMaterial", &[fbx_p_i32(0)], Some(|mb: &mut Vec<u8>| {
+                        bin_fbx_node(mb, "Version", &[fbx_p_i32(101)], no_c);
+                        bin_fbx_node(mb, "Name", &[fbx_p_str("")], no_c);
+                        bin_fbx_node(mb, "MappingInformationType", &[fbx_p_str("ByPolygon")], no_c);
+                        bin_fbx_node(mb, "ReferenceInformationType", &[fbx_p_str("IndexToDirect")], no_c);
+                        bin_fbx_node(mb, "Materials", &[fbx_p_i32_arr(&mat_vals)], no_c);
+                    }));
+                }
+
+                bin_fbx_node(gb, "Layer", &[fbx_p_i32(0)], Some(|lb: &mut Vec<u8>| {
+                    bin_fbx_node(lb, "Version", &[fbx_p_i32(100)], no_c);
+                    bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                        bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementNormal")], no_c);
+                        bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(0)], no_c);
+                    }));
+                    for li in 0..uv_sets.len() {
+                        bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                            bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementUV")], no_c);
+                            bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(li as i32)], no_c);
+                        }));
+                    }
+                    for ci in 0..color_sets.len() {
+                        bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                            bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementColor")], no_c);
+                            bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(ci as i32)], no_c);
+                        }));
+                    }
+                    if any_mat {
+                        bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                            bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementMaterial")], no_c);
+                            bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(0)], no_c);
+                        }));
+                    }
+                }));
+            }),
+        );
+
+        bin_fbx_node(
+            b,
+            "Model",
+            &[fbx_p_i64(3900200), fbx_p_bin_name("Mesh", "Model"), fbx_p_str("Mesh")],
+            Some(|mb: &mut Vec<u8>| {
+                bin_fbx_node(mb, "Version", &[fbx_p_i32(232)], no_c);
+                bin_fbx_node(mb, "Properties70", &[], Some(|pb: &mut Vec<u8>| {
+                    for prop in ["Lcl Translation", "Lcl Rotation"] {
+                        bin_fbx_node(pb, "P", &[
+                            fbx_p_str(prop), fbx_p_str(prop), fbx_p_str(""), fbx_p_str("A"),
+                            fbx_p_f64(0.0), fbx_p_f64(0.0), fbx_p_f64(0.0),
+                        ], no_c);
+                    }
+                    bin_fbx_node(pb, "P", &[
+                        fbx_p_str("Lcl Scaling"), fbx_p_str("Lcl Scaling"), fbx_p_str(""), fbx_p_str("A"),
+                        fbx_p_f64(1.0), fbx_p_f64(1.0), fbx_p_f64(1.0),
+                    ], no_c);
+                }));
+                bin_fbx_node(mb, "MultiLayer", &[fbx_p_i32(0)], no_c);
+                bin_fbx_node(mb, "MultiTake", &[fbx_p_i32(0)], no_c);
+                bin_fbx_node(mb, "Shading", &[fbx_p_bool(1)], no_c);
+                bin_fbx_node(mb, "Culling", &[fbx_p_str("CullingOff")], no_c);
+            }),
+        );
+
+        if any_mat {
+            for &mid in &used_mats {
+                let mat_opt = mesh.materials.get(mid as usize);
+                let raw_name = mat_opt
+                    .map(|m| m.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| format!("Material_{mid}"));
+                let safe: String = raw_name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                    .collect();
+                let node_id = 3900300i64 + mid as i64;
+                let (col, em, met, rgh) = mat_opt
+                    .map(|m| (m.color, m.emissive, m.metallic, m.roughness))
+                    .unwrap_or(([0.78, 0.80, 0.84, 1.0], [0.0, 0.0, 0.0], 0.0, 0.55));
+                bin_fbx_node(
+                    b,
+                    "Material",
+                    &[fbx_p_i64(node_id), fbx_p_bin_name(&safe, "Material"), fbx_p_str("")],
+                    Some(|mb: &mut Vec<u8>| {
+                        bin_fbx_node(mb, "Version", &[fbx_p_i32(102)], no_c);
+                        bin_fbx_node(mb, "Properties70", &[], Some(|pb: &mut Vec<u8>| {
+                            bin_fbx_node(pb, "P", &[
+                                fbx_p_str("DiffuseColor"), fbx_p_str("Color"), fbx_p_str(""), fbx_p_str("A"),
+                                fbx_p_f64(col[0] as f64), fbx_p_f64(col[1] as f64), fbx_p_f64(col[2] as f64),
+                            ], no_c);
+                            bin_fbx_node(pb, "P", &[
+                                fbx_p_str("EmissiveColor"), fbx_p_str("Color"), fbx_p_str(""), fbx_p_str("A"),
+                                fbx_p_f64(em[0] as f64), fbx_p_f64(em[1] as f64), fbx_p_f64(em[2] as f64),
+                            ], no_c);
+                            fbx_prop70_f64(pb, "Metallic", "double", "Number", met as f64);
+                            fbx_prop70_f64(pb, "Roughness", "double", "Number", rgh as f64);
+                        }));
+                    }),
+                );
+            }
+        }
+    }));
+
+    bin_fbx_node(&mut bin, "Connections", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "C", &[fbx_p_str("OO"), fbx_p_i64(3900100), fbx_p_i64(3900200)], no_c);
+        bin_fbx_node(b, "C", &[fbx_p_str("OO"), fbx_p_i64(3900200), fbx_p_i64(0)], no_c);
+        if any_mat {
+            for &mid in &used_mats {
+                bin_fbx_node(
+                    b,
+                    "C",
+                    &[fbx_p_str("OO"), fbx_p_i64(3900300i64 + mid as i64), fbx_p_i64(3900200)],
+                    no_c,
+                );
+            }
+        }
+    }));
+    bin_fbx_node(&mut bin, "Takes", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "Current", &[fbx_p_str("")], no_c);
+    }));
+    // Root null sentinel.
+    bin.extend_from_slice(&[0u8; 13]);
+    Ok(bin)
+}
+
 fn extract_fbx_scene(bytes: &[u8], max_bytes: usize) -> Result<ParsedFbxScene, String> {
     if bytes.len() > max_bytes {
         return Err(format!("FBX exceeds max size ({max_bytes} bytes)"));

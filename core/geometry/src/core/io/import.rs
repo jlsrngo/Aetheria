@@ -2135,6 +2135,35 @@ fn read_abc_bytes_with_limits(
                         .map(|k| xf_dir(ns[cursor + (cnt - 1 - k)]))
                         .collect();
                 }
+                // Populate vertex/corner colors from Alembic `.arbGeomParams`.
+                for (li, (cname, csamps, cidxs)) in obj.color_layers.iter().enumerate() {
+                    if let Some(cvals) = csamps.get(sample_index.min(csamps.len().saturating_sub(1))) {
+                        let mut fcols: Vec<[f32; 4]> = Vec::with_capacity(cnt);
+                        for k in 0..cnt {
+                            let c = if !cidxs.is_empty() {
+                                cidxs.get(cursor + k).and_then(|&ix| cvals.get(ix.max(0) as usize).copied())
+                            } else if cvals.len() == total_corners {
+                                cvals.get(cursor + (cnt - 1 - k)).copied()
+                            } else {
+                                face_indices
+                                    .get(cursor + k)
+                                    .and_then(|&vi| cvals.get(vi.max(0) as usize).copied())
+                            };
+                            if let Some(cv) = c {
+                                fcols.push(cv);
+                            }
+                        }
+                        if fcols.len() == cnt {
+                            if li == 0 {
+                                mesh.faces[nf].colors = fcols.clone();
+                            }
+                            mesh.color_layers.entry(cname.clone()).or_default().push(fcols);
+                            if mesh.active_color_layer.is_none() {
+                                mesh.active_color_layer = Some(cname.clone());
+                            }
+                        }
+                    }
+                }
             }
             cursor += cnt;
         }

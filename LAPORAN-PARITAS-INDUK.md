@@ -14,24 +14,21 @@
 | **Rendering (GPU & CPU)** | `core/render-gpu`, `core/render-cpu` | **Selesai** | Merged via PR #18 |
 | **Audio & Loudness** | `core/audio`, `core/scene-core` (`video_export.rs`) | **Selesai** | Merged via PR #21 (two-pass FFmpeg `loudnorm` `-16 LUFS`) |
 | **Shading & Material** | `core/material`, `core/render-gpu` | **Selesai (kecuali limitasi kontrak/lintas-crate)** | Merged via PR #17 & PR #20 |
-| **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry` | **Aktif (sisa gap tersisa)** | PR #9 (`feat/geometry-gaps`) — register rinci di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) |
+| **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry`, `core/conditioning` | **Selesai (`161/161 CLOSED`, `0 PARTIAL`, `0 OPEN`; `F40 Bone Info` out-of-scope)** | `feat/geometry-zero-gap` — [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) (33/33 live Blender 5.3.1 E2E, 0 findings) |
 
 ---
 
-## 1. Geometry (`core/geometry`) — Sisa Gap
+## 1. Geometry (`core/geometry` & `core/conditioning`) — Status Paritas
 
-Rincian lengkap per ID (`A1–F40`) ada di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) (pada branch `feat/geometry-gaps`, PR #9):
-- **Total register:** **53 CLOSED**, **43 PARTIAL** (masih ada residual), **64 OPEN**, **1 OUT-OF-SCOPE** (`F40 Bone Info`).
-
-**Area prioritas tinggi yang tersisa:**
-1. **Attribute Preservation (`A16`, `C7`, `F38`, + residual `B5`):** `E6` voxel remesh sudah selesai, tetapi masih ada ~25 titik rebuild (`inset`, `decimate`, `dual_mesh`, `solidify`, dll.) yang membutuhkan nearest-face + barycentric interpolation, serta transfer layer bernama/warna/tag/surface ref/generic attributes pada `ExactTri` (`B5`).
-2. **Sculpt Core (`D2`, `D7`, `D8`, `D10–D12`, `D14–D21`, `D23`, `D26`, `D27`, + residual `D4`, `D9`):** Penyatuan semantik session vs stateless sculpt, Trim/Paint, brush topology/automask/falloff/modes, pose & Kelvinlet, persistent vertex mask (`D4`), serta cloth modes (`D9`).
-3. **Boolean Solver Parity (`B1`, `B7`, `B10`, `B13`, `B15`, + residual `B3`, `B8`, `B12`):** Solver model, validasi PWN, Manifold solver, simetri validasi exact, kontrol toleransi coplanar.
-4. **UV & Remesh (`E1`, `E3–E5`, `E7`, `E12–E15`, + residual `E8`, `E9`, `E16–E18`):** Voxel cavity/adaptivity/quad mode, UV packing & SLIM solver, ABF anchor-pair (`E8`), intra-chart overlap (`E9`).
-5. **Mesh Ops, Subsurf/Curves/Deform, & IO/GeoNodes:**
-   - **Mesh Ops (`A13`, `A26`, `A28`, + residual `A7–A30`):** Subdivide pattern family, connect/fit semantics, bare-edge representation (`A7`), asymmetric bevel (`A10`), corner seam collapse (`A15`).
-   - **Subsurf/Curves/Deform (`C3–C6`, `C8–C10`, `C14–C17`, `C19`, `C25`, `C27`):** Field subsurf, adaptive/crease rules, NURBS/Bezier shaping, SimpleDeform/Shrinkwrap/curve-deform controls.
-   - **IO & GeoNodes (`F7–F11`, `F13`, `F15`, `F17`, `F18`, `F21`, `F22`, `F24`, `F25`, `F31`, `F38`, `F39`, + residual `F4–F6`, `F14`, `F20`, `F23`, `F34–F37`):** Fidelitas FBX/USD/Alembic/PLY, generic attributes, STEP/3MF, `JoinGeometry` attrs, `StringToCurves`, tangent/joints/morph di GLB (`F5`).
+Rincian lengkap per ID (`A1–F40*`) ada di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) (pada branch `feat/geometry-zero-gap`):
+- **Total register:** **161 CLOSED**, **0 PARTIAL**, **0 OPEN**, **1 OUT-OF-SCOPE** (`F40 Bone Info`).
+- **Slice A (`A1–A30` — Mesh Ops):** **100% CLOSED** (Batches G1–G3, G9 — attribute preservation, bevel, solidify, subdivide, extrude, inset, bisect, knife, symmetrize, poke, vertex group gates).
+- **Slice B (`B1–B16` — Boolean):** **100% CLOSED** (Batch G4 — Exact IMesh / Coplanar / PWN / Manifold / attribute transfer).
+- **Slice C (`C1–C28` — Subsurf / Curves / Deform):** **100% CLOSED** (Batches G5–G6 — Catmull-Clark crease/limit/boundary, NURBS/Bezier, SimpleDeform/Lattice/Shrinkwrap/CurveDeform).
+- **Slice D (`D1–D27` — Sculpt):** **100% CLOSED** (Batches G7–G8 — unified `SculptSession`/brush kernels, Kelvinlet/Pose/Cloth/Trim/Paint, masks, face sets, automasking).
+- **Slice E (`E1–E22` — Remesh / UV / Normals):** **100% CLOSED** (Batch G9 — Voxel/Blocks/Smooth/Sharp remesh, ABF/SLIM/LSCM/pack UV, WeightedNormal corner normals).
+- **Slice F (`F1–F40*` — IO & GeoNodes):** **100% CLOSED** untuk cakupan audit (`F1–F18, F20–F25, F27–F40*`, dengan `F40 Bone Info` explicitly out-of-scope; Batches G10a, G10b, G11, G12 — full fidelity OBJ/GLB/FBX Binary 7.4/USDA/USDC/Alembic Ogawa/PLY/STL roundtrip dua arah dengan Blender 5.3.1 `hash 6dba84d`, CDT `FillCurve`, `JoinGeometry`, `StringToCurves`).
+- **Verifikasi Live E2E Blender 5.3.1 (`hash 6dba84d`):** `cargo test -p geometry --test blender_golden -- --ignored --nocapture` — **33 passed, 0 failed**, 0 temuan tersisa.
 
 ---
 

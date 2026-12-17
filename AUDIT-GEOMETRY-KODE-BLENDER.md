@@ -13,7 +13,7 @@
 - `PARTIAL`: original finding has a real fix, but stated residual still differs from Blender or loses data.
 - `OPEN`: no matching fix found in current source/history.
 - Batch 40 fresh behavioral audit: external Blender 5.3.1 headless execution for `A7`, `B5`, `F20` priority claims. Rust regressions matched Blender semantics exactly where scoped (corner UV interpolation, GLB roundtrip, face stretching). Status updated only where both Blender oracle and Rust regression pass.
-- Last verified batch snapshot (Batch G11): `cargo check --workspace --tests` — passed (0 errors, 0 warnings); `cargo test -p geometry --lib --quiet` — **686 passed, 0 failed, 1 ignored (`openvdb::tests`)**; `cargo test -p geometry --test obj_comments --quiet` — **2 passed, 0 failed**; `cargo test -p conditioning --lib --quiet` — **43 passed, 0 failed**.
+> **Last verified batch snapshot (Batch G12):** Live headless Blender v5.3.1 (`hash 6dba84d`) differential E2E & bidirectional IO roundtrip loop finished with **0 remaining real findings** (`blender_golden`: **33 passed, 0 failed**; bidirectional `.obj`, `.glb`, `.fbx` Binary 7.4, `.usda`, `.usdc`, `.abc` Ogawa, `.ply`, `.stl` verified). See `Current totals` below.
 
 ## Current totals
 
@@ -52,7 +52,7 @@ _None (`0` open items remaining across Slices A–F; `F40 Bone Info` remains exp
 1. **Slices A–E complete:** Batch G9 closed A16 and all Slice E items E1–E22 (`676` geometry lib tests + `43` conditioning lib tests passing).
 2. **IO data fidelity (Batch G10):** Complete (G10a closed F4, F5, F14, F21–F24; G10b closed F6–F11, F13, F15, F17, F18, F20, F25, F31 — `685` geometry lib tests passing).
 3. **GeoNodes parity (Batch G11):** Complete (closed F34–F39 — `686` geometry lib tests passing).
-4. **Live Blender 5.3.1 E2E loop & PR (Batch G12):** Running headless Blender 5.3.1 differential oracle loop across Slices A–F until 0 findings.
+4. **Live Blender 5.3.1 E2E loop & PR (Batch G12):** **Complete (0 findings across 33 `blender_golden` tests)** — aligned `SimpleDeform` test fixtures to subdivided Blender inputs (`blender_golden.rs`), fixed `FillCurve` Eberly hole bridging (`cdt_bridge_hole` collinear ray-vertex guard in `eval_mesh.rs`), added USDA/USDC custom `color3*`/`color4*` primvar decoding (`primvars:Col`, Vec4f/Vec4d in `usd.rs`), fixed Alembic Ogawa `hasTimeSampling`/`.prop`-first/32-byte `ObjectHeader`/`PodType::Uint32`/`.arbGeomParams` color layers (`alembic.rs` + `import.rs`), added Binary FBX 7.4 exporter (`write_fbx_binary_bytes_with_unit` in `fbx.rs` + `dispatch.rs`), and fixed `AttributeStorage::Single` `#[serde(tag = "kind", content = "value")]` recursive serialization (`attributes.rs`).
 
 ## Historical notes removed
 
