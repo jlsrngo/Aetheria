@@ -28,6 +28,7 @@ pub fn bisect_plane_ex(
 
     let mut out = mesh.clone();
     let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    let color_names: Vec<String> = mesh.color_layers.keys().cloned().collect();
     let vn_ok = out.vertex_normals.len() == out.verts.len();
     let mask_ok = out.sculpt_mask.len() == out.verts.len();
 
@@ -42,6 +43,10 @@ pub fn bisect_plane_ex(
     // Clip every face polygon against the cutting plane into pos/neg sides.
     let mut split_faces: Vec<Face> = Vec::new();
     let mut split_layers: BTreeMap<String, Vec<Vec<[f32; 2]>>> = layer_names
+        .iter()
+        .map(|k| (k.clone(), Vec::new()))
+        .collect();
+    let mut split_color_layers: BTreeMap<String, Vec<Vec<[f32; 4]>>> = color_names
         .iter()
         .map(|k| (k.clone(), Vec::new()))
         .collect();
@@ -78,6 +83,15 @@ pub fn bisect_plane_ex(
                         .unwrap_or_default();
                     split_layers.get_mut(lname).expect("seeded").push(row);
                 }
+                for cname in &color_names {
+                    let row = mesh
+                        .color_layers
+                        .get(cname)
+                        .and_then(|l| l.get(fi))
+                        .cloned()
+                        .unwrap_or_default();
+                    split_color_layers.get_mut(cname).expect("seeded").push(row);
+                }
             }
             continue;
         }
@@ -90,6 +104,7 @@ pub fn bisect_plane_ex(
             col: Option<[f32; 4]>,
             cn: Option<Vec3>,
             layers: Vec<[f32; 2]>,
+            color_layers: Vec<[f32; 4]>,
         }
         let corner_of = |ci: usize| -> ClipPt {
             ClipPt {
@@ -102,6 +117,16 @@ pub fn bisect_plane_ex(
                     .filter_map(|ln| {
                         mesh.uv_layers
                             .get(ln)
+                            .and_then(|l| l.get(fi))
+                            .filter(|r| r.len() == m)
+                            .map(|r| r[ci])
+                    })
+                    .collect(),
+                color_layers: color_names
+                    .iter()
+                    .filter_map(|cn| {
+                        mesh.color_layers
+                            .get(cn)
                             .and_then(|l| l.get(fi))
                             .filter(|r| r.len() == m)
                             .map(|r| r[ci])
@@ -169,6 +194,17 @@ pub fn bisect_plane_ex(
                         .zip(cj.layers.iter())
                         .map(|(a, b)| [a[0] + (b[0] - a[0]) * t32, a[1] + (b[1] - a[1]) * t32])
                         .collect(),
+                    color_layers: ci
+                        .color_layers
+                        .iter()
+                        .zip(cj.color_layers.iter())
+                        .map(|(a, b)| [
+                            a[0] + (b[0] - a[0]) * t32,
+                            a[1] + (b[1] - a[1]) * t32,
+                            a[2] + (b[2] - a[2]) * t32,
+                            a[3] + (b[3] - a[3]) * t32,
+                        ])
+                        .collect(),
                 };
                 pos_pts.push(cp.clone());
                 neg_pts.push(cp);
@@ -213,6 +249,14 @@ pub fn bisect_plane_ex(
                 };
                 split_layers.get_mut(lname).expect("seeded").push(row);
             }
+            for (ci, cname) in color_names.iter().enumerate() {
+                let row = if dedup.iter().all(|p| ci < p.color_layers.len()) {
+                    dedup.iter().map(|p| p.color_layers[ci]).collect()
+                } else {
+                    Vec::new()
+                };
+                split_color_layers.get_mut(cname).expect("seeded").push(row);
+            }
         };
         if !clear_outer {
             emit_side(pos_pts);
@@ -224,6 +268,7 @@ pub fn bisect_plane_ex(
 
     out.faces = split_faces;
     out.uv_layers = split_layers;
+    out.color_layers = split_color_layers;
     out.sharp_faces = split_sharp_faces;
 
     if use_fill && (clear_inner != clear_outer) {

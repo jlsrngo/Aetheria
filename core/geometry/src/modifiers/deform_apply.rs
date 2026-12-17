@@ -85,6 +85,13 @@ pub(crate) fn apply_screw(
         .map(|(name, _)| (name.clone(), Vec::new()))
         .collect();
     out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.color_layers = mesh
+        .color_layers
+        .iter()
+        .filter(|(_, l)| l.len() == mesh.faces.len())
+        .map(|(name, _)| (name.clone(), Vec::new()))
+        .collect();
+    out.active_color_layer = mesh.active_color_layer.clone();
     let vn_aligned = mesh.vertex_normals.len() == n;
     let skin_aligned = mesh.skin_vertices.len() == n;
     for s in 0..ring_count {
@@ -152,6 +159,17 @@ pub(crate) fn apply_screw(
                     Vec::new()
                 };
                 if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                    out_layer.push(entry);
+                }
+            }
+            for (name, layer) in &mesh.color_layers {
+                let entry = if layer.len() == mesh.faces.len() && layer[fi].len() == m {
+                    let src = &layer[fi];
+                    vec![src[pa], src[pa], src[pb], src[pb]]
+                } else {
+                    Vec::new()
+                };
+                if let Some(out_layer) = out.color_layers.get_mut(name) {
                     out_layer.push(entry);
                 }
             }

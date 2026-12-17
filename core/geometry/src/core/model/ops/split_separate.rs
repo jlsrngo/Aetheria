@@ -12,7 +12,6 @@ fn submesh_from_faces(mesh: &PolyMesh, faces_mask: &[bool]) -> PolyMesh {
     out.pivot = mesh.pivot;
     out.name = mesh.name.clone();
     out.surfaces = mesh.surfaces.clone();
-    out.active_uv_layer = mesh.active_uv_layer.clone();
     out.vertex_normals = mesh.vertex_normals.clone();
     out.skin_vertices = mesh.skin_vertices.clone();
     out.sculpt_mask = mesh.sculpt_mask.clone();
@@ -20,19 +19,22 @@ fn submesh_from_faces(mesh: &PolyMesh, faces_mask: &[bool]) -> PolyMesh {
     out.edge_creases = mesh.edge_creases.clone();
     out.sharp_edges = mesh.sharp_edges.clone();
     out.uv_seams = mesh.uv_seams.clone();
-    for lname in mesh.uv_layers.keys() {
-        out.uv_layers.insert(lname.clone(), Vec::new());
-    }
-    for (nfi, &ofi) in kept.iter().enumerate() {
-        out.faces.push(mesh.faces[ofi].clone());
-        if mesh.sharp_faces.contains(&ofi) {
-            out.sharp_faces.insert(nfi);
-        }
-        for (lname, src_rows) in &mesh.uv_layers {
-            let row = src_rows.get(ofi).cloned().unwrap_or_default();
-            out.uv_layers.get_mut(lname).expect("seeded").push(row);
+    for attr in mesh.named_attributes.attributes.values() {
+        if matches!(
+            attr.domain,
+            crate::core::model::attributes::AttributeDomain::Point
+                | crate::core::model::attributes::AttributeDomain::Edge
+        ) {
+            let _ = out.set_named_attribute(attr.clone());
         }
     }
+    let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::with_capacity(kept.len());
+    for &ofi in &kept {
+        let f = &mesh.faces[ofi];
+        out.faces.push(f.clone());
+        face_sources.push((ofi, (0..f.verts.len()).collect()));
+    }
+    PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
     out.compact_unused_verts();
     out
 }

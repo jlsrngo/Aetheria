@@ -123,21 +123,21 @@ fn segment_center_distance(p: Vec3, q: Vec3, center: Vec3) -> f64 {
 /// faces outside the brush region keep their exact original loop).
 /// Push the aligned named-layer entries for an untouched (cloned) face
 /// during dyntopo split rebuilding.
-fn push_untouched_layer_entries(
-    out: &mut PolyMesh,
-    mesh: &PolyMesh,
+fn push_untouched_layer_entries<T: Clone>(
+    dst_layers: &mut BTreeMap<String, Vec<Vec<T>>>,
+    src_layers: &BTreeMap<String, Vec<Vec<T>>>,
     layer_names: &[String],
     fi: usize,
     arity: usize,
 ) {
     for name in layer_names {
-        let entry = match mesh.uv_layers.get(name).and_then(|l| l.get(fi)) {
-            Some(uvs) if uvs.len() == arity => uvs.clone(),
+        let entry = match src_layers.get(name).and_then(|l| l.get(fi)) {
+            Some(vals) if vals.len() == arity => vals.clone(),
             _ => Vec::new(),
         };
-        out.uv_layers
+        dst_layers
             .get_mut(name)
-            .expect("uv layer seeded by caller")
+            .expect("layer seeded by caller")
             .push(entry);
     }
 }
@@ -155,8 +155,12 @@ pub fn split_long_edges(
     // (audit residual: split left vertex_normals/skin at pre-split length).
     let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
     let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
+    let mask_aligned = mesh.sculpt_mask.len() == mesh.verts.len();
     let mut mid_normals: Vec<Vec3> = Vec::new();
     let mut mid_skin: Vec<crate::core::mesh::SkinVertex> = Vec::new();
+    let mut mid_masks: Vec<f32> = Vec::new();
+    let mut mid_vcreases: Vec<Option<f32>> = Vec::new();
+    let mut mid_pairs: Vec<(usize, usize)> = Vec::new();
     for (a, b) in collect_edges(mesh) {
         let (va, vb) = (mesh.verts[a], mesh.verts[b]);
         if segment_center_distance(va, vb, center) <= radius
@@ -164,6 +168,7 @@ pub fn split_long_edges(
         {
             midpoints.insert((a, b), verts.len());
             verts.push((va + vb) * 0.5);
+            mid_pairs.push((a, b));
             mid_normals.push(if vn_aligned {
                 let n = mesh.vertex_normals[a] + mesh.vertex_normals[b];
                 if n.len_sq() > 1e-24 {
@@ -189,6 +194,11 @@ pub fn split_long_edges(
                     root: false,
                 }
             });
+            if mask_aligned {
+                mid_masks.push(0.5 * (mesh.sculpt_mask[a] + mesh.sculpt_mask[b]));
+            }
+            let cw = 0.5 * (mesh.vertex_crease(a) + mesh.vertex_crease(b));
+            mid_vcreases.push((cw > 1e-6).then_some(cw));
         }
     }
     if midpoints.is_empty() {
@@ -197,7 +207,8 @@ pub fn split_long_edges(
     let mut out = mesh.clone();
     out.verts = verts;
     out.faces.clear();
-    // Audit residual: named UV layers are rebuilt aligned with the rebuilt
+    out.sharp_faces.clear();
+    // Audit residual: named UV & color layers are rebuilt aligned with the rebuilt
     // face list below (the clone kept the pre-split face count).
     let mut layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
     layer_names.sort();
@@ -206,8 +217,32 @@ pub fn split_long_edges(
             l.clear();
         }
     }
+    let mut color_names: Vec<String> = mesh.color_layers.keys().cloned().collect();
+    color_names.sort();
+    for name in &color_names {
+        if let Some(l) = out.color_layers.get_mut(name) {
+            l.clear();
+        }
+    }
+
+    let mut face_corner_bases = Vec::with_capacity(mesh.faces.len());
+    let mut cbase_acc = 0usize;
+    for f in &mesh.faces {
+        face_corner_bases.push(cbase_acc);
+        cbase_acc += f.verts.len();
+    }
+    let mut emitted_src_faces: Vec<usize> = Vec::with_capacity(mesh.faces.len() * 2);
+    type CornerOrigin = smallvec::SmallVec<[(usize, f64); 2]>;
+    let mut emitted_corner_origins: Vec<CornerOrigin> = Vec::new();
+    let has_fc_named = mesh.named_attributes.attributes.values().any(|a| {
+        a.domain == crate::core::model::attributes::AttributeDomain::FaceCorner
+            && !matches!(a.storage, crate::core::model::attributes::AttributeStorage::Single(_))
+    });
 
     let push_tri = |out: &mut PolyMesh,
+                    emitted_src_faces: &mut Vec<usize>,
+                    emitted_corner_origins: &mut Vec<CornerOrigin>,
+                    fi: usize,
                     template: &crate::core::mesh::Face,
                     a: usize,
                     b: usize,
@@ -215,7 +250,9 @@ pub fn split_long_edges(
                     uv_lookup: &BTreeMap<usize, [f32; 2]>,
                     col_lookup: &BTreeMap<usize, [f32; 4]>,
                     cn_lookup: &BTreeMap<usize, Vec3>,
-                    named_lookups: &[BTreeMap<usize, [f32; 2]>]| {
+                    named_lookups: &[BTreeMap<usize, [f32; 2]>],
+                    color_lookups: &[BTreeMap<usize, [f32; 4]>],
+                    fc_lookup: &BTreeMap<usize, CornerOrigin>| {
         if a == b || b == c || a == c {
             return;
         }
@@ -248,7 +285,17 @@ pub fn split_long_edges(
             nf.corner_normals.clear();
         }
         nf.op_id = op_id;
+        let out_fi = out.faces.len();
         out.faces.push(nf);
+        if mesh.sharp_faces.contains(&fi) {
+            out.sharp_faces.insert(out_fi);
+        }
+        emitted_src_faces.push(fi);
+        if has_fc_named {
+            for vi in [a, b, c] {
+                emitted_corner_origins.push(fc_lookup.get(&vi).cloned().unwrap_or_default());
+            }
+        }
         for (li, name) in layer_names.iter().enumerate() {
             let entry: Vec<[f32; 2]> = if named_lookups[li].is_empty() {
                 Vec::new()
@@ -263,13 +310,39 @@ pub fn split_long_edges(
                 .expect("uv layer seeded above")
                 .push(entry);
         }
+        for (ci, name) in color_names.iter().enumerate() {
+            let entry: Vec<[f32; 4]> = if color_lookups[ci].is_empty() {
+                Vec::new()
+            } else {
+                [a, b, c]
+                    .into_iter()
+                    .map(|vi| color_lookups[ci].get(&vi).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]))
+                    .collect()
+            };
+            out.color_layers
+                .get_mut(name)
+                .expect("color layer seeded above")
+                .push(entry);
+        }
     };
 
     for (fi, face) in mesh.faces.iter().enumerate() {
         let m = face.verts.len();
         if m < 3 {
+            let out_fi = out.faces.len();
             out.faces.push(face.clone());
-            push_untouched_layer_entries(&mut out, mesh, &layer_names, fi, m);
+            if mesh.sharp_faces.contains(&fi) {
+                out.sharp_faces.insert(out_fi);
+            }
+            emitted_src_faces.push(fi);
+            if has_fc_named {
+                let base = face_corner_bases[fi];
+                for i in 0..m {
+                    emitted_corner_origins.push(smallvec::smallvec![(base + i, 1.0)]);
+                }
+            }
+            push_untouched_layer_entries(&mut out.uv_layers, &mesh.uv_layers, &layer_names, fi, m);
+            push_untouched_layer_entries(&mut out.color_layers, &mesh.color_layers, &color_names, fi, m);
             continue;
         }
         let mut edge_mids: Vec<Option<usize>> = Vec::with_capacity(m);
@@ -285,8 +358,20 @@ pub fn split_long_edges(
             edge_mids.push(mid);
         }
         if split_count == 0 {
+            let out_fi = out.faces.len();
             out.faces.push(face.clone());
-            push_untouched_layer_entries(&mut out, mesh, &layer_names, fi, m);
+            if mesh.sharp_faces.contains(&fi) {
+                out.sharp_faces.insert(out_fi);
+            }
+            emitted_src_faces.push(fi);
+            if has_fc_named {
+                let base = face_corner_bases[fi];
+                for i in 0..m {
+                    emitted_corner_origins.push(smallvec::smallvec![(base + i, 1.0)]);
+                }
+            }
+            push_untouched_layer_entries(&mut out.uv_layers, &mesh.uv_layers, &layer_names, fi, m);
+            push_untouched_layer_entries(&mut out.color_layers, &mesh.color_layers, &color_names, fi, m);
             continue;
         }
         let mut uv_lookup: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
@@ -355,65 +440,102 @@ pub fn split_long_edges(
                 lk
             })
             .collect();
+        let color_lookups: Vec<BTreeMap<usize, [f32; 4]>> = color_names
+            .iter()
+            .map(|name| {
+                let mut lk: BTreeMap<usize, [f32; 4]> = BTreeMap::new();
+                if let Some(cols) = mesh.color_layers.get(name).and_then(|l| l.get(fi)) {
+                    if cols.len() == m {
+                        for i in 0..m {
+                            lk.insert(face.verts[i], cols[i]);
+                            if let Some(mid) = edge_mids[i] {
+                                let c0 = cols[i];
+                                let c1 = cols[(i + 1) % m];
+                                lk.insert(
+                                    mid,
+                                    [
+                                        0.5 * (c0[0] + c1[0]),
+                                        0.5 * (c0[1] + c1[1]),
+                                        0.5 * (c0[2] + c1[2]),
+                                        0.5 * (c0[3] + c1[3]),
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                }
+                lk
+            })
+            .collect();
+        let mut fc_lookup: BTreeMap<usize, CornerOrigin> = BTreeMap::new();
+        if has_fc_named {
+            let base = face_corner_bases[fi];
+            for i in 0..m {
+                fc_lookup.insert(face.verts[i], smallvec::smallvec![(base + i, 1.0)]);
+                if let Some(mid) = edge_mids[i] {
+                    fc_lookup.insert(mid, smallvec::smallvec![(base + i, 0.5), (base + (i + 1) % m, 0.5)]);
+                }
+            }
+        }
         if m == 3 {
             let (v0, v1, v2) = (face.verts[0], face.verts[1], face.verts[2]);
             match (edge_mids[0], edge_mids[1], edge_mids[2]) {
                 (Some(m0), Some(m1), Some(m2)) => {
                     // 3 split edges -> 4 Loop sub-triangles
-                    push_tri(&mut out, face, v0, m0, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                    push_tri(&mut out, face, m0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                    push_tri(&mut out, face, m2, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                    push_tri(&mut out, face, m0, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, m0, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m2, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                 }
                 (Some(m0), None, None) => {
-                    push_tri(&mut out, face, v0, m0, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                    push_tri(&mut out, face, m0, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, m0, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                 }
                 (None, Some(m1), None) => {
-                    push_tri(&mut out, face, v1, m1, v0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                    push_tri(&mut out, face, m1, v2, v0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v1, m1, v0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m1, v2, v0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                 }
                 (None, None, Some(m2)) => {
-                    push_tri(&mut out, face, v2, m2, v1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                    push_tri(&mut out, face, m2, v0, v1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v2, m2, v1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m2, v0, v1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                 }
                 (Some(m0), Some(m1), None) => {
                     // Shared corner is v1; remaining quad is (m0, m1, v2, v0)
-                    push_tri(&mut out, face, m0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
                     let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
                     if d_m0_v2 <= d_m1_v0 {
-                        push_tri(&mut out, face, v0, m0, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                        push_tri(&mut out, face, m0, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, m0, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     } else {
-                        push_tri(&mut out, face, v0, m0, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                        push_tri(&mut out, face, v0, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, m0, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     }
                 }
                 (None, Some(m1), Some(m2)) => {
                     // Shared corner is v2; remaining quad is (v0, v1, m1, m2)
-                    push_tri(&mut out, face, m1, v2, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m1, v2, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
                     let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
                     if d_m1_v0 <= d_m2_v1 {
-                        push_tri(&mut out, face, v0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                        push_tri(&mut out, face, v0, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     } else {
-                        push_tri(&mut out, face, v1, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                        push_tri(&mut out, face, v0, v1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v1, m1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, v1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     }
                 }
                 (Some(m0), None, Some(m2)) => {
                     // Shared corner is v0; remaining quad is (m0, v1, v2, m2)
-                    push_tri(&mut out, face, m2, v0, m0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                    push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m2, v0, m0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
                     let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
                     if d_m0_v2 <= d_m2_v1 {
-                        push_tri(&mut out, face, m0, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                        push_tri(&mut out, face, m0, v2, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, v2, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     } else {
-                        push_tri(&mut out, face, m0, v1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
-                        push_tri(&mut out, face, m2, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, v1, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
+                        push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m2, v1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     }
                 }
                 (None, None, None) => unreachable!(),
@@ -430,7 +552,7 @@ pub fn split_long_edges(
                 }
             }
             for [ta, tb, tc] in ear_clip_loop_tris(&out.verts, &loop_verts) {
-                push_tri(&mut out, face, ta, tb, tc, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+                push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, ta, tb, tc, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
             }
         }
     }
@@ -446,6 +568,101 @@ pub fn split_long_edges(
         out.skin_vertices.extend(mid_skin);
     } else {
         out.skin_vertices.clear();
+    }
+    if mask_aligned {
+        out.sculpt_mask = mesh.sculpt_mask.clone();
+        out.sculpt_mask.extend(mid_masks);
+    } else {
+        out.sculpt_mask.clear();
+    }
+    let orig_nv = mesh.verts.len();
+    for (idx, w_opt) in mid_vcreases.iter().enumerate() {
+        if let Some(w) = *w_opt {
+            out.set_vertex_crease(orig_nv + idx, w);
+        }
+    }
+    for (&ek, &mid) in &midpoints {
+        if out.sharp_edges.remove(&ek) {
+            out.sharp_edges.insert(if ek.0 < mid { (ek.0, mid) } else { (mid, ek.0) });
+            out.sharp_edges.insert(if mid < ek.1 { (mid, ek.1) } else { (ek.1, mid) });
+        }
+        if out.uv_seams.remove(&ek) {
+            out.uv_seams.insert(if ek.0 < mid { (ek.0, mid) } else { (mid, ek.0) });
+            out.uv_seams.insert(if mid < ek.1 { (mid, ek.1) } else { (ek.1, mid) });
+        }
+        if let Some(w) = out.edge_creases.remove(&ek) {
+            out.set_edge_crease(ek.0, mid, w);
+            out.set_edge_crease(mid, ek.1, w);
+        }
+    }
+    if !mesh.named_attributes.is_empty() {
+        use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+        let src_edge_idx: BTreeMap<(usize, usize), usize> =
+            crate::core::model::attributes::mesh_edge_list(mesh)
+                .into_iter()
+                .enumerate()
+                .map(|(i, k)| (k, i))
+                .collect();
+        let mut child_to_parent_edge: BTreeMap<(usize, usize), usize> = src_edge_idx.clone();
+        for (&(a, b), &mid) in &midpoints {
+            if let Some(&old_ei) = src_edge_idx.get(&(a, b)) {
+                child_to_parent_edge.insert(if a < mid { (a, mid) } else { (mid, a) }, old_ei);
+                child_to_parent_edge.insert(if mid < b { (mid, b) } else { (b, mid) }, old_ei);
+            }
+        }
+        let dst_edges = crate::core::model::attributes::mesh_edge_list(&out);
+        let mut pending = Vec::new();
+        for (name, attr) in mesh.named_attributes.iter() {
+            if matches!(&attr.storage, AttributeStorage::Single(_)) {
+                pending.push(attr.clone());
+                continue;
+            }
+            match attr.domain {
+                AttributeDomain::Point => {
+                    let mut s = attr.storage.clone();
+                    for &(a, b) in &mid_pairs {
+                        s.push_weighted_from(&attr.storage, &[a, b], &[0.5, 0.5]);
+                    }
+                    pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Point, s));
+                }
+                AttributeDomain::Edge => {
+                    let mut s = attr.storage.empty_like();
+                    for ek in &dst_edges {
+                        if let Some(&old_ei) = child_to_parent_edge.get(ek) {
+                            s.push_weighted_from(&attr.storage, &[old_ei], &[1.0]);
+                        } else {
+                            s.push_default(1);
+                        }
+                    }
+                    pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Edge, s));
+                }
+                AttributeDomain::Face => {
+                    let s = attr.storage.reindex(&emitted_src_faces);
+                    pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Face, s));
+                }
+                AttributeDomain::FaceCorner => {
+                    let mut s = attr.storage.empty_like();
+                    for origs in &emitted_corner_origins {
+                        if origs.len() == 1 {
+                            s.push_weighted_from(&attr.storage, &[origs[0].0], &[origs[0].1]);
+                        } else if origs.len() == 2 {
+                            s.push_weighted_from(
+                                &attr.storage,
+                                &[origs[0].0, origs[1].0],
+                                &[origs[0].1, origs[1].1],
+                            );
+                        } else {
+                            s.push_default(1);
+                        }
+                    }
+                    pending.push(NamedAttribute::new(name.clone(), AttributeDomain::FaceCorner, s));
+                }
+                _ => {}
+            }
+        }
+        for attr in pending {
+            let _ = out.set_named_attribute(attr);
+        }
     }
     out
 }
@@ -752,11 +969,12 @@ pub fn collapse_short_edges(
     op_id: u32,
 ) -> PolyMesh {
     let mut work = mesh.clone();
-    // Audit residual: named UV layers are filtered in lockstep with
-    // uvs/colors during collapses (taken out so the face loop can mutate
-    // both collections without borrow conflicts).
-    let layer_names: Vec<String> = work.uv_layers.keys().cloned().collect();
-    let mut uv_layers = std::mem::take(&mut work.uv_layers);
+    // Audit residual: track per-face `(orig_fi, Vec<(orig_fi, orig_ci)>)` across collapses so all
+    // face/corner channels (`uv_layers`, `color_layers`, `sharp_faces`, `Face`/`FaceCorner` attrs)
+    // remap via canonical helpers after vertex compaction.
+    let mut face_origins: Vec<(usize, Vec<(usize, usize)>)> = (0..work.faces.len())
+        .map(|fi| (fi, (0..work.faces[fi].verts.len()).map(|c| (fi, c)).collect()))
+        .collect();
     let mut deleted: BTreeSet<usize> = BTreeSet::new();
     loop {
         let Some((kept, del)) = try_collapse_one(&work, center, radius, min_edge_length) else {
@@ -769,16 +987,18 @@ pub fn collapse_short_edges(
                 let keep_col = face.colors.len() == face.verts.len();
                 let keep_cn = face.corner_normals.len() == face.verts.len();
                 let has_kept = face.verts.contains(&kept);
-                let orig_verts: Vec<usize> = face.verts.iter().copied().collect();
-                let arity = orig_verts.len();
-                let mut new_verts: Vec<usize> = Vec::with_capacity(face.verts.len());
+                let arity = face.verts.len();
+                let mut new_verts: Vec<usize> = Vec::with_capacity(arity);
                 let mut new_uvs: Vec<[f32; 2]> = Vec::new();
                 let mut new_cols: Vec<[f32; 4]> = Vec::new();
                 let mut new_cns: Vec<Vec3> = Vec::new();
+                let mut new_corig: Vec<(usize, usize)> = Vec::with_capacity(arity);
+                let old_corig = &face_origins[fi].1;
                 for (ci, &v) in face.verts.iter().enumerate() {
                     if v == del {
                         if !has_kept {
                             new_verts.push(kept);
+                            new_corig.push(old_corig[ci]);
                             if keep_uv {
                                 new_uvs.push(face.uvs[ci]);
                             }
@@ -791,6 +1011,7 @@ pub fn collapse_short_edges(
                         }
                     } else {
                         new_verts.push(v);
+                        new_corig.push(old_corig[ci]);
                         if keep_uv {
                             new_uvs.push(face.uvs[ci]);
                         }
@@ -803,6 +1024,7 @@ pub fn collapse_short_edges(
                     }
                 }
                 face.verts = new_verts.into_iter().collect();
+                face_origins[fi].1 = new_corig;
                 if keep_uv {
                     face.uvs = new_uvs;
                 }
@@ -812,50 +1034,22 @@ pub fn collapse_short_edges(
                 if keep_cn {
                     face.corner_normals = new_cns;
                 }
-                for name in &layer_names {
-                    if let Some(entry) =
-                        uv_layers.get_mut(name).and_then(|l| l.get_mut(fi))
-                    {
-                        if entry.len() == arity {
-                            let src = entry.clone();
-                            let mut filtered: Vec<[f32; 2]> = Vec::with_capacity(arity);
-                            for (ci, &v) in orig_verts.iter().enumerate() {
-                                if v == del {
-                                    if !has_kept {
-                                        filtered.push(src[ci]);
-                                    }
-                                } else {
-                                    filtered.push(src[ci]);
-                                }
-                            }
-                            *entry = filtered;
-                        }
-                    }
-                }
             }
         }
-        // Drop degenerate faces and their named-layer entries in lockstep
-        // (plain retain left orphan layer rows behind).
+        // Drop degenerate faces and their origin rows in lockstep.
         {
             let mut i = work.faces.len();
             while i > 0 {
                 i -= 1;
                 if work.faces[i].verts.len() < 3 {
                     work.faces.remove(i);
-                    for name in &layer_names {
-                        if let Some(l) = uv_layers.get_mut(name) {
-                            if i < l.len() {
-                                l.remove(i);
-                            }
-                        }
-                    }
+                    face_origins.remove(i);
                 }
             }
         }
         deleted.insert(del);
     }
     if deleted.is_empty() {
-        work.uv_layers = uv_layers;
         return work;
     }
     // Compact away collapsed vertices, preserving the order (and positions)
@@ -874,49 +1068,15 @@ pub fn collapse_short_edges(
             *v = remap[*v];
         }
     }
-    // Per-vertex layers and creases follow the compaction remap
-    // (audit residual: they kept pre-compaction indexing/length).
     let mut old_of_new: Vec<usize> = vec![usize::MAX; work.verts.len()];
     for (old, &new_i) in remap.iter().enumerate() {
         if new_i != usize::MAX {
             old_of_new[new_i] = old;
         }
     }
-    if mesh.vertex_normals.len() == mesh.verts.len() {
-        work.vertex_normals = old_of_new
-            .iter()
-            .map(|&old| mesh.vertex_normals[old])
-            .collect();
-    } else {
-        work.vertex_normals.clear();
-    }
-    if mesh.skin_vertices.len() == mesh.verts.len() {
-        work.skin_vertices = old_of_new
-            .iter()
-            .map(|&old| mesh.skin_vertices[old].clone())
-            .collect();
-    } else {
-        work.skin_vertices.clear();
-    }
-    if !work.edge_creases.is_empty() {
-        let mut new_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
-        for (&(a, b), &w) in &work.edge_creases {
-            if a >= remap.len() || b >= remap.len() {
-                continue;
-            }
-            let (na, nb) = (remap[a], remap[b]);
-            if na == usize::MAX || nb == usize::MAX || na == nb {
-                continue;
-            }
-            let key = if na <= nb { (na, nb) } else { (nb, na) };
-            let e = new_creases.entry(key).or_insert(w);
-            if w > *e {
-                *e = w;
-            }
-        }
-        work.edge_creases = new_creases;
-    }
-    work.uv_layers = uv_layers;
+    PolyMesh::remap_face_corner_attrs_from_corner_origins(mesh, &mut work, &face_origins);
+    PolyMesh::remap_vertex_attrs(mesh, &mut work, &old_of_new);
+    PolyMesh::remap_edge_attrs(mesh, &mut work, &remap);
     work
 }
 

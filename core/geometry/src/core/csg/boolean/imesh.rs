@@ -273,12 +273,16 @@ struct ExactTri {
     /// Named UV layers from source face (audit B5 residual: Blender preserves
     /// multiple TEXCOORD_N; Rust must carry named layers alongside active UV).
     uv_layers: std::collections::BTreeMap<String, [[f32; 2]; 3]>,
+    color_layers: std::collections::BTreeMap<String, [[f32; 4]; 3]>,
     tags: smallvec::SmallVec<[String; 2]>,
     colors: Option<[[f32; 4]; 3]>,
     corner_normals: Option<[Vec3; 3]>,
     surface: Option<SurfaceRef>,
     face_set: u32,
     is_sharp: bool,
+    src_mesh_idx: usize,
+    src_face_idx: usize,
+    src_corner_abs: [usize; 3],
 }
 
 struct ExactFaceOut {
@@ -291,20 +295,36 @@ struct ExactFaceOut {
     surface: Option<SurfaceRef>,
     face_set: u32,
     is_sharp: bool,
+    src_mesh_idx: usize,
+    src_face_idx: usize,
+    src_corner_abs: [usize; 3],
+    bary_weights: Option<[[f64; 3]; 3]>,
 }
 
 fn tri_barycentric(tri: &ExactTri, p: &ExactPt2) -> Option<[f64; 3]> {
-    let (ax, ay) = tri.v2[0].to_f64();
-    let (bx, by) = tri.v2[1].to_f64();
-    let (cx, cy) = tri.v2[2].to_f64();
-    let (px, py) = p.to_f64();
-    let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
-    if !denom.is_finite() || denom.abs() <= 1e-30 {
+    let ab = tri.v2[1].sub(&tri.v2[0]);
+    let ac = tri.v2[2].sub(&tri.v2[0]);
+    let ap = p.sub(&tri.v2[0]);
+    let (abx, aby) = ab.to_f64();
+    let (acx, acy) = ac.to_f64();
+    let (apx, apy) = ap.to_f64();
+    let denom = abx * acy - aby * acx;
+    if denom.is_finite() && denom.abs() > 1e-30 {
+        let wb = (apx * acy - apy * acx) / denom;
+        let wc = (abx * apy - aby * apx) / denom;
+        let wa = 1.0 - wb - wc;
+        if wa.is_finite() && wb.is_finite() && wc.is_finite() {
+            return Some([wa, wb, wc]);
+        }
+    }
+    // Exact BigRat fallback for extreme scales / coordinates.
+    let det = ab.cross(&ac);
+    if det.is_zero() {
         return None;
     }
-    let wa = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom;
-    let wb = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom;
-    let wc = 1.0 - wa - wb;
+    let wb = ap.cross(&ac).div(&det).to_f64();
+    let wc = ab.cross(&ap).div(&det).to_f64();
+    let wa = 1.0 - wb - wc;
     if wa.is_finite() && wb.is_finite() && wc.is_finite() {
         Some([wa, wb, wc])
     } else {
@@ -1206,6 +1226,7 @@ pub(crate) fn mesh_is_pwn(mesh: &PolyMesh) -> bool {
 
 fn collect_exact_tris(
     mesh: &PolyMesh,
+    src_mesh_idx: usize,
     mesh_id: u8,
     mat_remap: &[u16],
     surf_offset: u32,
@@ -1214,7 +1235,10 @@ fn collect_exact_tris(
     out_tris: &mut Vec<ExactTri>,
 ) {
     let exact_verts: Vec<ExactVec3> = mesh.verts.iter().map(|&v| ExactVec3::from_vec3(v)).collect();
+    let mut corner_base = 0usize;
     for (fi, _f) in mesh.faces.iter().enumerate() {
+        let base_c = corner_base;
+        corner_base += _f.verts.len();
         let is_sharp = mesh.sharp_faces.contains(&fi);
         let surface = _f
             .surface
@@ -1282,6 +1306,14 @@ fn collect_exact_tris(
                     }
                 }
             }
+            let mut color_layers = std::collections::BTreeMap::new();
+            for (layer_name, layer_faces) in &mesh.color_layers {
+                if let Some(face_cols) = layer_faces.get(fi) {
+                    if face_cols.len() == _f.verts.len() {
+                        color_layers.insert(layer_name.clone(), [face_cols[ca], face_cols[cb], face_cols[cc]]);
+                    }
+                }
+            }
             out_tris.push(ExactTri {
                 v: [va, vb, vc],
                 v_f64: vf,
@@ -1297,12 +1329,16 @@ fn collect_exact_tris(
                 mat_id: mat_remap.get(_f.mat_id as usize).copied().unwrap_or(0),
                 uvs,
                 uv_layers,
+                color_layers,
                 tags: _f.tags.clone(),
                 colors,
                 corner_normals,
                 surface,
                 face_set: _f.face_set,
                 is_sharp,
+                src_mesh_idx,
+                src_face_idx: fi,
+                src_corner_abs: [base_c + ca, base_c + cb, base_c + cc],
             });
         }
     }
@@ -1389,6 +1425,7 @@ where
         merged_surfaces.extend_from_slice(&mesh.surfaces);
         collect_exact_tris(
             mesh,
+            idx,
             mid,
             &remaps[idx],
             surf_offset,
@@ -1461,12 +1498,18 @@ where
     let mut global_vmap: BTreeMap<ExactVec3, usize> = BTreeMap::new();
     let mut global_verts: Vec<Vec3> = Vec::new();
     let mut out_faces: Vec<ExactFaceOut> = Vec::new();
-    // Named UV layers from both operands (audit B5 residual).
+    // Named UV & color layers from both operands (audit B5 residual).
     let mut all_layer_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut all_color_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for t in &tris {
         all_layer_names.extend(t.uv_layers.keys().cloned());
+        all_color_names.extend(t.color_layers.keys().cloned());
     }
     let mut out_uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = all_layer_names
+        .iter()
+        .map(|name| (name.clone(), Vec::new()))
+        .collect();
+    let mut out_color_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 4]>>> = all_color_names
         .iter()
         .map(|name| (name.clone(), Vec::new()))
         .collect();
@@ -1688,6 +1731,35 @@ where
                         }
                     }
                 }
+                let mut layer_cols: std::collections::BTreeMap<String, Vec<[f32; 4]>> =
+                    std::collections::BTreeMap::new();
+                for cname in &all_color_names {
+                    if let Some(src_layer_cols) = source.color_layers.get(cname) {
+                        if let (Some(w0), Some(w1), Some(w2)) = (w[0], w[1], w[2]) {
+                            let interpolated = [
+                                interpolate_tri_color_bary(w0, *src_layer_cols),
+                                interpolate_tri_color_bary(w1, *src_layer_cols),
+                                interpolate_tri_color_bary(w2, *src_layer_cols),
+                            ];
+                            if let Some(cols_vec) = interpolated.iter().copied().collect::<Option<Vec<_>>>() {
+                                layer_cols.insert(
+                                    cname.clone(),
+                                    if flip {
+                                        vec![cols_vec[0], cols_vec[2], cols_vec[1]]
+                                    } else {
+                                        cols_vec
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                let bary_weights = match (w[0], w[1], w[2]) {
+                    (Some(w0), Some(w1), Some(w2)) => {
+                        Some(if flip { [w0, w2, w1] } else { [w0, w1, w2] })
+                    }
+                    _ => None,
+                };
                 let reversed_from_source = (source.plane_sign * want_dir) < 0;
                 let out_idx = if flip { [idx[0], idx[2], idx[1]] } else { idx };
                 let surface = if reversed_from_source {
@@ -1705,11 +1777,20 @@ where
                     surface,
                     face_set: source.face_set,
                     is_sharp: source.is_sharp,
+                    src_mesh_idx: source.src_mesh_idx,
+                    src_face_idx: source.src_face_idx,
+                    src_corner_abs: source.src_corner_abs,
+                    bary_weights,
                 });
-                // Push named layer UVs (empty vec if layer absent from source).
+                // Push named layer UVs and colors (empty vec if layer absent from source).
                 for layer_name in &all_layer_names {
                     out_uv_layers.get_mut(layer_name).unwrap().push(
                         layer_uvs.get(layer_name).cloned().unwrap_or_else(Vec::new)
+                    );
+                }
+                for cname in &all_color_names {
+                    out_color_layers.get_mut(cname).unwrap().push(
+                        layer_cols.get(cname).cloned().unwrap_or_else(Vec::new)
                     );
                 }
             }
@@ -1729,14 +1810,18 @@ where
         .iter()
         .find_map(|(m, _)| m.active_uv_layer.clone());
     out.uv_layers = out_uv_layers;
+    out.active_color_layer = meshes
+        .iter()
+        .find_map(|(m, _)| m.active_color_layer.clone());
+    out.color_layers = out_color_layers;
     for v in global_verts {
         out.add_vert(v);
     }
-    for ef in out_faces {
+    for ef in &out_faces {
         let fi = out.add_face(smallvec![ef.idx[0], ef.idx[1], ef.idx[2]], op_id, None);
         let f = &mut out.faces[fi];
         f.mat_id = ef.mat_id;
-        f.tags = ef.tags;
+        f.tags = ef.tags.clone();
         f.surface = ef.surface;
         f.face_set = ef.face_set;
         if let Some(uvs) = ef.uvs {
@@ -1759,6 +1844,61 @@ where
         let srcs: Vec<&PolyMesh> = meshes.iter().map(|(m, _)| *m).collect();
         let combined = crate::core::model::attribute_transfer::combine_attribute_sources(&srcs);
         out.transfer_attributes_with_policy(&combined, false, false);
+        // Override Face & FaceCorner named attributes with exact per-sub-tri provenance from `out_faces`.
+        use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+        let mut fc_names: BTreeMap<String, AttributeDomain> = BTreeMap::new();
+        for &(m, _) in meshes {
+            for (name, attr) in m.named_attributes.iter() {
+                if matches!(attr.domain, AttributeDomain::Face | AttributeDomain::FaceCorner) {
+                    fc_names.entry(name.clone()).or_insert(attr.domain);
+                }
+            }
+        }
+        let mut exact_pending: Vec<NamedAttribute> = Vec::new();
+        for (name, domain) in fc_names {
+            let Some(template_attr) = meshes.iter().find_map(|(m, _)| m.named_attributes.get(&name)) else {
+                continue;
+            };
+            if matches!(template_attr.storage, AttributeStorage::Single(_)) {
+                exact_pending.push(template_attr.clone());
+                continue;
+            }
+            let mut dst_s = template_attr.storage.empty_like();
+            for ef in &out_faces {
+                let src_attr = meshes
+                    .get(ef.src_mesh_idx)
+                    .and_then(|(m, _)| m.named_attributes.get(&name))
+                    .filter(|a| a.domain == domain);
+                match domain {
+                    AttributeDomain::Face => {
+                        if let Some(sa) = src_attr {
+                            dst_s.push_weighted_from(&sa.storage, &[ef.src_face_idx], &[1.0]);
+                        } else {
+                            dst_s.push_default(1);
+                        }
+                    }
+                    AttributeDomain::FaceCorner => {
+                        if let Some(sa) = src_attr {
+                            let ws = ef.bary_weights.unwrap_or([
+                                [1.0, 0.0, 0.0],
+                                [0.0, 1.0, 0.0],
+                                [0.0, 0.0, 1.0],
+                            ]);
+                            for w in ws {
+                                dst_s.push_barycentric_from(&sa.storage, ef.src_corner_abs, w);
+                            }
+                        } else {
+                            dst_s.push_default(3);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            exact_pending.push(NamedAttribute::new(name, domain, dst_s));
+        }
+        for attr in exact_pending {
+            let _ = out.set_named_attribute(attr);
+        }
     }
     Ok(out)
 }

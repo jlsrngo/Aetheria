@@ -122,9 +122,25 @@ pub fn triangulate_faces_ex(
     let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
     let mut out = mesh.clone();
     let mut new_faces: Vec<Face> = Vec::new();
+    let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::with_capacity(mesh.faces.len());
     for (fi, face) in mesh.faces.iter().enumerate() {
         if selected.contains(&fi) && face.verts.len() > 3 {
             let uv_map = op_uv_map(face);
+            let push_tri_from_src = |nf_list: &mut Vec<Face>, src_list: &mut Vec<(usize, Vec<usize>)>, tri: SmallVec<[usize; 4]>| {
+                let corners: Vec<usize> = tri
+                    .iter()
+                    .map(|gv| face.verts.iter().position(|v| v == gv).unwrap_or(0))
+                    .collect();
+                let mut nf = op_make_face(face, tri, op_id, &uv_map);
+                if face.colors.len() == face.verts.len() {
+                    nf.colors = corners.iter().map(|&c| face.colors[c]).collect();
+                }
+                if face.corner_normals.len() == face.verts.len() {
+                    nf.corner_normals = corners.iter().map(|&c| face.corner_normals[c]).collect();
+                }
+                nf_list.push(nf);
+                src_list.push((fi, corners));
+            };
             if face.verts.len() > 4 && ngon_method == NgonTriangulateMethod::Fan {
                 for i in 1..face.verts.len() - 1 {
                     let tri = smallvec::smallvec![
@@ -132,18 +148,20 @@ pub fn triangulate_faces_ex(
                         face.verts[i],
                         face.verts[i + 1]
                     ];
-                    new_faces.push(op_make_face(face, tri, op_id, &uv_map));
+                    push_tri_from_src(&mut new_faces, &mut face_sources, tri);
                 }
             } else {
                 for tri in op_triangulate_face_with_method(mesh, face, method) {
-                    new_faces.push(op_make_face(face, tri, op_id, &uv_map));
+                    push_tri_from_src(&mut new_faces, &mut face_sources, tri);
                 }
             }
         } else {
             new_faces.push(face.clone());
+            face_sources.push((fi, (0..face.verts.len()).collect()));
         }
     }
     out.faces = new_faces;
+    PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
     Ok(out)
 }
 /// Unsubdivides the selected face region back into ngons (Blender BMesh

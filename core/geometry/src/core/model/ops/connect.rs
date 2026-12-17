@@ -66,6 +66,7 @@ pub fn connect_concave(
         out.uv_layers.insert(lname.clone(), Vec::new());
     }
     let mut new_faces: Vec<Face> = Vec::new();
+    let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
         let f_sharp = old_sharp_faces.contains(&fi);
         if selected.contains(&fi) && face.verts.len() > 3 && !op_concave_corners(mesh, face).is_empty() {
@@ -79,33 +80,24 @@ pub fn connect_concave(
                     .iter()
                     .filter_map(|v| face.verts.iter().position(|fv| fv == v))
                     .collect();
+                face_sources.push((fi, corners));
                 new_faces.push(nf);
                 if f_sharp {
                     out.sharp_faces.insert(nfi);
                 }
-                for lname in &layer_names {
-                    let row = old_layers
-                        .get(lname)
-                        .and_then(|l| l.get(fi))
-                        .filter(|r| r.len() == face.verts.len() && corners.len() == new_faces[nfi].verts.len())
-                        .map(|r| corners.iter().map(|&ci| r[ci]).collect())
-                        .unwrap_or_default();
-                    out.uv_layers.get_mut(lname).expect("seeded").push(row);
-                }
             }
         } else {
             let nfi = new_faces.len();
+            face_sources.push((fi, (0..face.verts.len()).collect()));
             new_faces.push(face.clone());
             if f_sharp {
                 out.sharp_faces.insert(nfi);
             }
-            for lname in &layer_names {
-                let row = old_layers.get(lname).and_then(|l| l.get(fi)).cloned().unwrap_or_default();
-                out.uv_layers.get_mut(lname).expect("seeded").push(row);
-            }
         }
     }
+    let _ = (old_layers, layer_names);
     out.faces = new_faces;
+    PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
     Ok(out)
 }
 /// Splits selected non-planar faces along their sharpest dihedral diagonals until sub-faces are
@@ -179,6 +171,7 @@ pub fn connect_nonplanar_ex(
         worst
     };
     let mut new_faces: Vec<Face> = Vec::new();
+    let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
         let f_sharp = old_sharp_faces.contains(&fi);
         if selected.contains(&fi) && face.verts.len() > 3 && !op_is_planar(mesh, face, 1e-6) {
@@ -218,33 +211,24 @@ pub fn connect_nonplanar_ex(
                     .iter()
                     .filter_map(|v| face.verts.iter().position(|fv| fv == v))
                     .collect();
+                face_sources.push((fi, corners));
                 new_faces.push(nf);
                 if f_sharp {
                     out.sharp_faces.insert(nfi);
                 }
-                for lname in &layer_names {
-                    let row = old_layers
-                        .get(lname)
-                        .and_then(|l| l.get(fi))
-                        .filter(|r| r.len() == face.verts.len() && corners.len() == new_faces[nfi].verts.len())
-                        .map(|r| corners.iter().map(|&ci| r[ci]).collect())
-                        .unwrap_or_default();
-                    out.uv_layers.get_mut(lname).expect("seeded").push(row);
-                }
             }
         } else {
             let nfi = new_faces.len();
+            face_sources.push((fi, (0..face.verts.len()).collect()));
             new_faces.push(face.clone());
             if f_sharp {
                 out.sharp_faces.insert(nfi);
             }
-            for lname in &layer_names {
-                let row = old_layers.get(lname).and_then(|l| l.get(fi)).cloned().unwrap_or_default();
-                out.uv_layers.get_mut(lname).expect("seeded").push(row);
-            }
         }
     }
+    let _ = (old_layers, layer_names);
     out.faces = new_faces;
+    PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
     Ok(out)
 }
 
