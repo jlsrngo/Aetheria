@@ -382,6 +382,8 @@ impl ModifierStack {
                     loop_slide,
                     material,
                     mark_sharp,
+                    mark_seam,
+                    spread,
                 } => {
                     let amount_type = match amount_type.trim().to_ascii_lowercase().as_str() {
                         "offset" => BevelAmountType::Offset,
@@ -442,8 +444,8 @@ impl ModifierStack {
                                 loop_slide: *loop_slide,
                                 material: *material,
                                 mark_sharp: *mark_sharp,
-                                mark_seam: false,
-                                spread: 0.0,
+                                mark_seam: *mark_seam,
+                                spread: *spread,
                             },
                             op_id,
                         )?
@@ -762,9 +764,9 @@ impl ModifierStack {
                         }
                     };
                     if *use_self {
-                        if solver_kind != BoolSolver::Auto {
+                        if !matches!(solver_kind, BoolSolver::Auto | BoolSolver::Exact) {
                             return Err(
-                                "[CHECK] boolean modifier: self-union does not support an explicit solver (kernel self-union is exact-only)"
+                                "[CHECK] boolean modifier: self-union only supports auto or exact solver (kernel self-union is exact-only)"
                                     .into(),
                             );
                         }

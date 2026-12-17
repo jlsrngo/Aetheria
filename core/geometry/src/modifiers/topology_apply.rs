@@ -1193,126 +1193,23 @@ pub(crate) fn apply_wireframe(
     if !(thickness > 0.0 && thickness.is_finite()) || !offset.is_finite() {
         return Err("[CHECK] wireframe thickness must be positive/finite and offset finite".into());
     }
-    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+    if mesh.verts.is_empty() || (mesh.faces.is_empty() && mesh.loose_edges.is_empty()) {
         return Ok(PolyMesh::new());
     }
-    use std::collections::{BTreeMap, HashMap};
-    let mut edge_halfs: BTreeMap<(usize, usize), Vec<(usize, usize, usize, usize, usize)>> =
-        BTreeMap::new();
-    for (fi, face) in mesh.faces.iter().enumerate() {
-        let m = face.verts.len();
-        if m < 3 {
-            continue;
-        }
-        for k in 0..m {
-            let a = face.verts[k];
-            let b = face.verts[(k + 1) % m];
-            if a == b || a >= mesh.verts.len() || b >= mesh.verts.len() {
-                continue;
-            }
-            let key = if a < b { (a, b) } else { (b, a) };
-            edge_halfs
-                .entry(key)
-                .or_default()
-                .push((fi, a, b, k, (k + 1) % m));
-        }
-    }
-    let is_closed_manifold = !edge_halfs.is_empty()
-        && edge_halfs.values().all(|h| h.len() == 2)
-        && mesh.faces.iter().all(|f| f.verts.len() >= 3);
-
-    if is_closed_manifold {
-        let mut out = PolyMesh::new();
-        out.materials = mesh.materials.clone();
-        let normals = local_vertex_normals(mesh);
-        let d_out = (1.0 + offset) * thickness * 0.5;
-        let d_in = (1.0 - offset) * thickness * 0.5;
-        let d_face = thickness * 0.5;
-        let mut v_out = Vec::with_capacity(mesh.verts.len());
-        let mut v_in = Vec::with_capacity(mesh.verts.len());
-        for (vi, &p) in mesh.verts.iter().enumerate() {
-            v_out.push(out.add_vert(p + normals[vi] * d_out));
-        }
-        for (vi, &p) in mesh.verts.iter().enumerate() {
-            v_in.push(out.add_vert(p - normals[vi] * d_in));
-        }
-        let mut face_corner_verts: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
-        let mut face_centers: Vec<Vec3> = Vec::with_capacity(mesh.faces.len());
-        for face in &mesh.faces {
-            let m = face.verts.len();
-            let fn_raw = (0..m).fold(Vec3::ZERO, |acc, k| {
-                let p0 = mesh.verts[face.verts[k]];
-                let p1 = mesh.verts[face.verts[(k + 1) % m]];
-                acc + p0.cross(p1)
-            });
-            let fn_i = if fn_raw.len_sq() > 1e-18 {
-                fn_raw.normalized()
-            } else {
-                Vec3::Z
-            };
-            let f_cen = face.verts.iter().fold(Vec3::ZERO, |acc, &v| acc + mesh.verts[v])
-                * (1.0 / m as f64);
-            face_centers.push(f_cen);
-            let mut f_corners = Vec::with_capacity(m);
-            for k in 0..m {
-                let vp = mesh.verts[face.verts[(k + m - 1) % m]];
-                let vc = mesh.verts[face.verts[k]];
-                let vn = mesh.verts[face.verts[(k + 1) % m]];
-                let e1 = (vn - vc).normalized();
-                let e2 = (vp - vc).normalized();
-                let n1 = fn_i.cross(e1).normalized();
-                let n2 = e2.cross(fn_i).normalized();
-                let denom = (1.0 + n1.dot(n2)).max(0.25);
-                let inset = (n1 + n2) * (d_face / denom);
-                let pt = vc + inset + fn_i * (offset * thickness * 0.5);
-                f_corners.push(out.add_vert(pt));
-            }
-            face_corner_verts.push(f_corners);
-        }
-
-        let mut push_oriented_quad = |quad: [usize; 4], ref_in: Vec3, mat_id: u16| {
-            let p0 = out.verts[quad[0]];
-            let p1 = out.verts[quad[1]];
-            let p2 = out.verts[quad[2]];
-            let n = (p1 - p0).cross(p2 - p0);
-            let qcen = (p0 + p1 + p2 + out.verts[quad[3]]) * 0.25;
-            let verts = if n.dot(qcen - ref_in) >= 0.0 {
-                smallvec::smallvec![quad[0], quad[1], quad[2], quad[3]]
-            } else {
-                smallvec::smallvec![quad[0], quad[3], quad[2], quad[1]]
-            };
-            let fi = out.add_face(verts, op_id, Some("wireframe"));
-            out.faces[fi].mat_id = mat_id;
-        };
-
-        for (&(u, v), halfs) in &edge_halfs {
-            // Find half-edge (u -> v) in face L and (v -> u) in face R.
-            let (l, r) = if halfs[0].1 == u && halfs[0].2 == v {
-                (halfs[0], halfs[1])
-            } else {
-                (halfs[1], halfs[0])
-            };
-            let (fl, _, _, cla, clb) = l;
-            let (fr, _, _, cr0, cr1) = r;
-            let (cra, crb) = if r.1 == u { (cr0, cr1) } else { (cr1, cr0) };
-            let fla = face_corner_verts[fl][cla];
-            let flb = face_corner_verts[fl][clb];
-            let fra = face_corner_verts[fr][cra];
-            let frb = face_corner_verts[fr][crb];
-            let emid = (mesh.verts[u] + mesh.verts[v]) * 0.5;
-            let mat = mesh.faces[fl].mat_id;
-            // 4 diamond cross-section tube walls meeting flush at corner vertices & face insets.
-            push_oriented_quad([v_out[u], v_out[v], flb, fla], emid, mat);
-            push_oriented_quad([fla, flb, v_in[v], v_in[u]], emid, mat);
-            push_oriented_quad([v_in[u], v_in[v], frb, fra], emid, mat);
-            push_oriented_quad([fra, frb, v_out[v], v_out[u]], emid, mat);
-        }
-        let _ = HashMap::<usize, usize>::new();
+    // Delegate face-backed wireframe construction to the canonical kernel owner (`edge_ops::wireframe_faces`, audit A25 / G-A-05).
+    if !mesh.faces.is_empty() {
+        let mut out = crate::core::model::ops::wireframe_faces(
+            mesh,
+            &crate::FaceSelector::All,
+            thickness,
+            offset,
+            op_id,
+        )?;
         out.ensure_outward_winding();
         return Ok(out);
     }
 
-    // Fallback beam struts for open boundary / non-manifold wire meshes.
+    // Fallback beam struts for pure loose-edge wireframes with zero faces.
     use crate::core::model::primitives::make_box;
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();

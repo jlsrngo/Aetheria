@@ -604,10 +604,14 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
         if preserve_src
             && (!mesh.uv_layers.is_empty()
+                || !mesh.color_layers.is_empty()
                 || !mesh.sculpt_mask.is_empty()
                 || !mesh.vertex_creases.is_empty()
                 || !mesh.named_attributes.is_empty()
-                || !mesh.sharp_faces.is_empty())
+                || !mesh.sharp_faces.is_empty()
+                || mesh.faces.iter().any(|f| {
+                    !f.uvs.is_empty() || !f.colors.is_empty() || !f.corner_normals.is_empty()
+                }))
         {
             let saved_mats: Vec<u16> = out.faces.iter().map(|f| f.mat_id).collect();
             let saved_sharp = out.sharp_edges.clone();

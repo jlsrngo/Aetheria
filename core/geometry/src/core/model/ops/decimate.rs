@@ -470,7 +470,18 @@ pub fn decimate_mesh(
                     }
                 }
                 if let Some(ref mut cols) = tri_cols[ti] {
-                    if let Some(&(ca, cb)) = chart_cols.first() {
+                    let cur = cols[c_end];
+                    let col_match = |a: [f32; 4], b: [f32; 4]| {
+                        (a[0] - b[0]).abs() < 1e-4
+                            && (a[1] - b[1]).abs() < 1e-4
+                            && (a[2] - b[2]).abs() < 1e-4
+                            && (a[3] - b[3]).abs() < 1e-4
+                    };
+                    if let Some(&(ca, cb)) = chart_cols
+                        .iter()
+                        .find(|&&(ca, cb)| col_match(cur, if is_v { cb } else { ca }))
+                        .or_else(|| chart_cols.first())
+                    {
                         cols[c_end] = [
                             ca[0] + (cb[0] - ca[0]) * t32,
                             ca[1] + (cb[1] - ca[1]) * t32,
@@ -480,7 +491,12 @@ pub fn decimate_mesh(
                     }
                 }
                 if let Some(ref mut cns) = tri_cns[ti] {
-                    if let Some(&[na, nb]) = chart_cns.first() {
+                    let cur = cns[c_end];
+                    if let Some(&[na, nb]) = chart_cns
+                        .iter()
+                        .find(|&&[na, nb]| (if is_v { nb } else { na }).dot(cur) > 0.999)
+                        .or_else(|| chart_cns.first())
+                    {
                         let n = na * (1.0 - t) + nb * t;
                         cns[c_end] = if n.len_sq() > 1e-24 { n.normalized() } else { na };
                     }

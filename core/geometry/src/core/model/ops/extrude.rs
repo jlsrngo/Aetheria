@@ -21,6 +21,60 @@ fn apply_wall_attributes(mesh: &PolyMesh, src_fi: usize, ci: usize, wall: &mut F
     }
 }
 
+fn push_wall_layers(
+    src_mesh: &PolyMesh,
+    out: &mut PolyMesh,
+    src_fi: usize,
+    ci: usize,
+    wall_fi: usize,
+    face_sources: &mut Vec<(usize, Vec<usize>)>,
+) {
+    if src_mesh.sharp_faces.contains(&src_fi) {
+        out.sharp_faces.insert(wall_fi);
+    }
+    let n = src_mesh.faces[src_fi].verts.len();
+    let corners = if n > 0 && ci < n {
+        let cj = (ci + 1) % n;
+        vec![ci, cj, cj, ci]
+    } else {
+        Vec::new()
+    };
+    while face_sources.len() < wall_fi {
+        face_sources.push((src_fi, Vec::new()));
+    }
+    if face_sources.len() == wall_fi {
+        face_sources.push((src_fi, corners.clone()));
+    } else {
+        face_sources[wall_fi] = (src_fi, corners.clone());
+    }
+    for (name, src_rows) in &src_mesh.uv_layers {
+        let entry = match src_rows.get(src_fi) {
+            Some(row) if !corners.is_empty() && row.len() == n => {
+                corners.iter().map(|&c| row[c]).collect()
+            }
+            _ => Vec::new(),
+        };
+        if let Some(out_layer) = out.uv_layers.get_mut(name) {
+            if out_layer.len() == wall_fi {
+                out_layer.push(entry);
+            }
+        }
+    }
+    for (name, src_rows) in &src_mesh.color_layers {
+        let entry = match src_rows.get(src_fi) {
+            Some(row) if !corners.is_empty() && row.len() == n => {
+                corners.iter().map(|&c| row[c]).collect()
+            }
+            _ => Vec::new(),
+        };
+        if let Some(out_layer) = out.color_layers.get_mut(name) {
+            if out_layer.len() == wall_fi {
+                out_layer.push(entry);
+            }
+        }
+    }
+}
+
 /// Extrude selected faces along their average normal (or explicit offset vector),
 /// replacing the selected patch with clean side walls and an extruded cap.
 pub fn extrude_faces(
@@ -66,6 +120,9 @@ pub fn extrude_faces(
     }
 
     let mut out = mesh.clone();
+    let mut face_sources: Vec<(usize, Vec<usize>)> = (0..mesh.faces.len())
+        .map(|fi| (fi, (0..mesh.faces[fi].verts.len()).collect()))
+        .collect();
     // Collect boundary directed edges of the selected region
     let mut sel_dir_edges: HashSet<(usize, usize)> = HashSet::new();
     let mut sel_verts: HashSet<usize> = HashSet::new();
@@ -131,7 +188,11 @@ pub fn extrude_faces(
         let wall_fi = out.add_face(smallvec![u, v, nv, nu], op_id, Some("wall"));
         if let Some(&(src_fi, ci)) = edge_source.get(&(u, v)) {
             apply_wall_attributes(&mesh, src_fi, ci, &mut out.faces[wall_fi]);
+            push_wall_layers(mesh, &mut out, src_fi, ci, wall_fi, &mut face_sources);
         }
+    }
+    if !mesh.named_attributes.is_empty() {
+        PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
     }
 
     out.compact_unused_verts();
@@ -165,6 +226,9 @@ pub fn extrude_faces_individual(
     }
 
     let mut out = mesh.clone();
+    let mut face_sources: Vec<(usize, Vec<usize>)> = (0..mesh.faces.len())
+        .map(|fi| (fi, (0..mesh.faces[fi].verts.len()).collect()))
+        .collect();
     for &fi in &sorted_selected {
         let n = mesh.face_normal(fi).normalized();
         if n.len_sq() < 1e-12 {
@@ -190,6 +254,7 @@ pub fn extrude_faces_individual(
             let wall_fi = out.add_face(smallvec![u, v, nv, nu], op_id, Some("wall"));
             // Audit A6: walls inherit material/UV/color from their face.
             apply_wall_attributes(&mesh, fi, i, &mut out.faces[wall_fi]);
+            push_wall_layers(mesh, &mut out, fi, i, wall_fi, &mut face_sources);
         }
         out.faces[fi].verts = new_verts;
         if let Some(sr) = out.faces[fi].surface {
@@ -202,6 +267,9 @@ pub fn extrude_faces_individual(
         }
         out.faces[fi].add_tag("cap");
         out.faces[fi].op_id = op_id;
+    }
+    if !mesh.named_attributes.is_empty() {
+        PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
     }
 
     out.compact_unused_verts();
