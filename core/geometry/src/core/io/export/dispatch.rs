@@ -49,7 +49,13 @@ pub fn export_mesh_bytes_with_unit(
         "3mf" => write_3mf_bytes_with_unit(mesh, unit),
         "step" | "stp" => write_step_bytes_with_unit(mesh, unit),
         "fbx" => write_fbx_binary_bytes_with_unit(mesh, unit),
-        "abc" => write_alembic_ogawa_bytes(&[single_sample(mesh)], AlembicExportOptions::default()),
+        "abc" => write_alembic_ogawa_bytes(
+            &[single_sample(mesh)],
+            AlembicExportOptions {
+                meters_per_unit: unit.meters_per_unit(),
+                ..Default::default()
+            },
+        ),
         "usda" | "usd" => {
             let usd_opts = AlembicExportOptions {
                 meters_per_unit: unit.meters_per_unit(),
@@ -97,7 +103,14 @@ pub(crate) fn export_mesh_with_name(
             let bytes = write_fbx_binary_bytes_with_unit(mesh, unit)?;
             std::fs::write(path, bytes).map_err(|e| format!("write .fbx file failed: {e}"))
         }
-        "abc" => write_alembic_ogawa_file(path, &[single_sample(mesh)], AlembicExportOptions::default()),
+        "abc" => write_alembic_ogawa_file(
+            path,
+            &[single_sample(mesh)],
+            AlembicExportOptions {
+                meters_per_unit: unit.meters_per_unit(),
+                ..Default::default()
+            },
+        ),
         "usda" | "usd" => {
             let usd_opts = AlembicExportOptions {
                 meters_per_unit: unit.meters_per_unit(),

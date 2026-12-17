@@ -260,7 +260,8 @@ fn shelf_pack(mesh: &mut PolyMesh, margin: f32) -> UvStats {
     let max_dim = sizes.iter().map(|(w, h)| w.max(*h)).fold(1e-6f64, f64::max);
     let policy = crate::uv_policy::UvPolicy::baseline();
     let try_bin = |side: f64| -> Option<Vec<(f64, f64, bool)>> {
-        let pad = margin * side;
+        // Match Blender `PACK_MARGIN_SCALED` (smart_project / pack_islands): margin scales by 0.4 of bin width.
+        let pad = margin * 0.4 * side;
         super::pack::try_pack_maxrects(&sizes, side, pad, &policy)
     };
     let mut lo = total_area.sqrt().max(max_dim).max(1e-6);
@@ -368,14 +369,15 @@ fn mesh_center(mesh: &PolyMesh) -> Vec3 {
 }
 
 /// K-MAT2 Cube Projection (Blender `UV_OT_cube_project`): per-face
-/// axis-dominant planar projection `0.5 + (co-center)/cube_size`, packed.
+/// axis-dominant planar projection `0.5 + (co-center)/cube_size`, matching
+/// Blender's unpacked default (`pack_islands = false`).
 pub fn cube_project(
     mesh: &mut PolyMesh,
     cube_size: f64,
     center: Option<Vec3>,
     margin: f32,
 ) -> Result<UvStats, String> {
-    cube_project_ex(mesh, cube_size, center, margin, true)
+    cube_project_ex(mesh, cube_size, center, margin, false)
 }
 
 /// [`cube_project`] with explicit island-packing toggle: `pack_islands = false`
@@ -692,7 +694,14 @@ pub fn smart_uv_project(
         group_of[fi] = best_i;
     }
     for (gi, pn) in project_normals.iter().enumerate() {
-        let (tu, tv) = signed_projection_basis(*pn);
+        let max_axis = pn.x.abs().max(pn.y.abs()).max(pn.z.abs());
+        let (tu, tv) = if max_axis >= 1.0 - 1e-6 {
+            signed_projection_basis(*pn)
+        } else if let Ok((t1, t2, _)) = basis_from_axis(*pn) {
+            (t1, t2)
+        } else {
+            signed_projection_basis(*pn)
+        };
         for fi in 0..nf {
             if group_of[fi] != gi || areas[fi] <= 1e-12 {
                 continue;
@@ -890,29 +899,24 @@ pub fn follow_active_quads(
             let spacing = match mode {
                 FollowMode::Even => active_even,
                 FollowMode::Length | FollowMode::LengthAverage => {
-                    // Neighbor side lengths (from ea/eb to opposite corners).
+                    // Neighbor true adjacent edge lengths from ea/eb to opposite corners.
                     let others: Vec<usize> = nverts.iter().copied().filter(|&v| v != ea && v != eb).collect();
-                    let mut sides: Vec<f64> = others
+                    let sides: Vec<f64> = others
                         .iter()
                         .map(|&o| {
-                            let anchor = if nverts.iter().position(|&v| v == o).map(|i| {
-                                let prev = nverts[(i + nverts.len() - 1) % nverts.len()];
-                                prev == ea || prev == eb
-                            }).unwrap_or(false) {
-                                ea
+                            let pos = nverts.iter().position(|&v| v == o).unwrap();
+                            let prev = nverts[(pos + nverts.len() - 1) % nverts.len()];
+                            let next = nverts[(pos + 1) % nverts.len()];
+                            if prev == ea || next == ea {
+                                (mesh.verts[o] - mesh.verts[ea]).len()
+                            } else if prev == eb || next == eb {
+                                (mesh.verts[o] - mesh.verts[eb]).len()
                             } else {
-                                eb
-                            };
-                            let _ = anchor;
-                            0.5 * ((mesh.verts[o] - mesh.verts[ea]).len() + (mesh.verts[o] - mesh.verts[eb]).len())
+                                (mesh.verts[o] - mesh.verts[ea]).len().min((mesh.verts[o] - mesh.verts[eb]).len())
+                            }
                         })
                         .collect();
-                    if mode == FollowMode::Length {
-                        sides.sort_by(|a, b| a.total_cmp(b));
-                    }
-                    let s3 = if mode == FollowMode::Length {
-                        sides.first().copied().unwrap_or(1.0)
-                    } else if sides.is_empty() {
+                    let s3 = if sides.is_empty() {
                         1.0
                     } else {
                         sides.iter().sum::<f64>() / sides.len() as f64
