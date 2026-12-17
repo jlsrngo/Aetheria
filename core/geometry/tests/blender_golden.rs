@@ -796,28 +796,36 @@ fn blender_golden_uv_smart_and_cube_project_match() {
     let b_smart_area = golden_uv_area(&golden_v, "uv_smart_project");
     let o_smart_area = mesh_uv_area(&cube_smart);
     eprintln!("uv_smart_project: area ours={o_smart_area:.4} blender={b_smart_area:.4}");
-    assert!(o_smart_area > 0.35 && b_smart_area > 0.35, "smart_uv_project coverage");
+    assert!(
+        (o_smart_area - b_smart_area).abs() < 1e-3,
+        "smart_uv_project coverage ours={o_smart_area} vs Blender={b_smart_area}"
+    );
 
+    // Default `cube_project` matches Blender's unpacked overlapping projection (`6.0`).
     let mut cube_proj = make_box(2.0, 2.0, 2.0, 1);
     let cube_stats = geometry::core::surface::uv::cube_project(&mut cube_proj, 2.0, None, 0.0)
         .expect("cube_project");
     assert_eq!(cube_stats.charts, 6, "cube_project on cube must produce 6 islands");
     assert_eq!(cube_stats.inverted_tris, 0, "cube_project must have 0 inverted tris");
-    assert!(
-        geometry::core::surface::uv::select_overlap(&cube_proj).is_empty(),
-        "our packed cube_project must have 0 UV overlap"
-    );
     let b_cube_area = golden_uv_area(&golden_v, "uv_cube_project");
     let o_cube_area = mesh_uv_area(&cube_proj);
-    eprintln!("uv_cube_project: area ours={o_cube_area:.4} (packed) blender={b_cube_area:.4} (6 overlapped unit faces)");
+    eprintln!("uv_cube_project: area ours={o_cube_area:.4} blender={b_cube_area:.4}");
     assert!((b_cube_area - 6.0).abs() < 1e-4, "Blender cube_project golden must be 6.0");
-    assert!(o_cube_area > 0.55, "packed cube_project utilization must exceed 0.55: {o_cube_area}");
+    assert!(
+        (o_cube_area - b_cube_area).abs() < 1e-4,
+        "default cube_project area {o_cube_area} vs Blender {b_cube_area}"
+    );
 
-    let mut cube_unpacked = make_box(2.0, 2.0, 2.0, 1);
-    geometry::core::surface::uv::cube_project_ex(&mut cube_unpacked, 2.0, None, 0.0, false)
-        .expect("cube_project_ex unpacked");
-    let o_unpacked_area = mesh_uv_area(&cube_unpacked);
-    assert!((o_unpacked_area - b_cube_area).abs() < 1e-4, "unpacked cube_project area {o_unpacked_area} vs Blender {b_cube_area}");
+    // Explicit packed mode via `cube_project_ex(..., true)` packs all 6 islands overlap-free.
+    let mut cube_packed = make_box(2.0, 2.0, 2.0, 1);
+    geometry::core::surface::uv::cube_project_ex(&mut cube_packed, 2.0, None, 0.0, true)
+        .expect("cube_project_ex packed");
+    assert!(
+        geometry::core::surface::uv::select_overlap(&cube_packed).is_empty(),
+        "packed cube_project_ex must have 0 UV overlap"
+    );
+    let o_packed_area = mesh_uv_area(&cube_packed);
+    assert!(o_packed_area > 0.55, "packed cube_project_ex utilization must exceed 0.55: {o_packed_area}");
 }
 
 #[test]
@@ -1059,7 +1067,7 @@ fn blender_golden_uv_projections_and_abf_options_match() {
     let o_fq_area = mesh_uv_area(&fq);
     eprintln!("uv_follow_active_quads: area ours={o_fq_area:.5} blender={b_fq_area:.5}");
     assert!(
-        (o_fq_area - b_fq_area).abs() < 0.03,
+        (o_fq_area - b_fq_area).abs() < 1e-4,
         "follow_active_quads UV area ours={o_fq_area} vs Blender={b_fq_area}"
     );
 
@@ -1883,6 +1891,9 @@ for ext, fn in cases:
   mx = [max(v[i] for v in verts) for i in range(3)]
   print(f'BLENDER_IMPORT {ext}: verts={len(verts)} faces={len(me.polygons)} mn={mn} mx={mx} uvs={len(me.uv_layers)} cols={len(me.color_attributes)}')
   assert len(verts) >= 8 and len(me.polygons) >= 6, f'{ext} bad counts'
+  if ext != 'stl':
+    assert len(me.uv_layers) > 0, f'{ext} missing UV layer in Blender'
+    assert len(me.color_attributes) > 0, f'{ext} missing color attribute in Blender'
   for i in range(3):
     assert abs(mn[i] + 1.0) < 0.02 and abs(mx[i] - 1.0) < 0.02, f'{ext} bounds {mn} {mx}'
   meshes[0].evaluated_get(dg).to_mesh_clear()

@@ -383,6 +383,11 @@ pub fn write_alembic_ogawa_bytes(
         return Err("[CHECK] Alembic export requires at least one object".into());
     }
     let fps = opts.fps.max(1.0);
+    let unit_scale = if opts.meters_per_unit.is_finite() && opts.meters_per_unit > 0.0 {
+        opts.meters_per_unit
+    } else {
+        1.0
+    };
     let max_frames = objects
         .iter()
         .map(|o| o.mesh_frames.len().max(o.xform_frames.len()).max(1))
@@ -440,7 +445,12 @@ pub fn write_alembic_ogawa_bytes(
             let pts: Vec<[f32; 3]> = frame_mesh
                 .verts
                 .iter()
-                .map(|p| to_alembic_pt([p.x, p.y, p.z], opts.yup))
+                .map(|p| {
+                    to_alembic_pt(
+                        [p.x * unit_scale, p.y * unit_scale, p.z * unit_scale],
+                        opts.yup,
+                    )
+                })
                 .collect();
             let mut bmin = [f64::INFINITY; 3];
             let mut bmax = [f64::NEG_INFINITY; 3];
@@ -605,8 +615,16 @@ pub fn write_alembic_ogawa_bytes(
                 write_array_property_samples(&mut ogawa, &[pack_f32_pairs(&vals)], &[vals_cnt]);
             let idx_grp =
                 write_array_property_samples(&mut ogawa, &[pack_i32_slice(&idxs)], &[vals_cnt]);
+            let src_uv_name = if uv_name == "uv" {
+                base_mesh.active_uv_layer.as_deref().unwrap_or("UVMap")
+            } else {
+                uv_name.as_str()
+            };
+            let uv_meta = format!(
+                "arrayExtent=1;geoScope=fvr;interpretation=vector;isGeomParam=true;podExtent=2;podName=float32_t;sourceName={src_uv_name}"
+            );
             let mut uv_hdr = Vec::new();
-            encode_property_header(&mut uv_hdr, PropType::Array, PodType::Float32, 2, 1, 0, ".vals", "");
+            encode_property_header(&mut uv_hdr, PropType::Array, PodType::Float32, 2, 1, 0, ".vals", &uv_meta);
             encode_property_header(&mut uv_hdr, PropType::Array, PodType::Uint32, 1, 1, 0, ".indices", "");
             let uv_hdr_ref = ogawa.write_data(&uv_hdr);
             let uv_grp = ogawa.write_group(&[vals_grp, idx_grp, uv_hdr_ref]);
@@ -619,7 +637,72 @@ pub fn write_alembic_ogawa_bytes(
                 0,
                 0,
                 &uv_name,
-                "arrayExtent=1;geoScope=fvr;interpretation=vector;isGeomParam=true;podExtent=2;podName=float32_t",
+                &uv_meta,
+            );
+        }
+
+        // Emit vertex/face-varying RGBA color attributes inside `.arbGeomParams` matching Blender 5.3.1.
+        let mut color_layers_to_emit: Vec<(String, Vec<&[[f32; 4]]>)> = Vec::new();
+        let active_col_name = base_mesh.active_color_layer.as_deref().unwrap_or("Col").to_string();
+        if base_mesh.faces.iter().all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len()) {
+            color_layers_to_emit.push((
+                active_col_name.clone(),
+                base_mesh.faces.iter().map(|f| f.colors.as_slice()).collect(),
+            ));
+        }
+        for (cname, per_face) in &base_mesh.color_layers {
+            if per_face.len() == base_mesh.faces.len()
+                && per_face.iter().zip(&base_mesh.faces).all(|(c, f)| c.len() == f.verts.len())
+            {
+                let already = color_layers_to_emit.iter().any(|(existing, _)| existing == cname);
+                if !already {
+                    color_layers_to_emit.push((
+                        cname.clone(),
+                        per_face.iter().map(|c| c.as_slice()).collect(),
+                    ));
+                }
+            }
+        }
+        if !color_layers_to_emit.is_empty() {
+            let mut arb_children: Vec<u64> = Vec::with_capacity(color_layers_to_emit.len() + 1);
+            let mut arb_hdr = Vec::new();
+            for (cname, per_face) in color_layers_to_emit {
+                let mut col_bytes = Vec::with_capacity(base_mesh.faces.len() * 4 * 16);
+                let mut col_cnt = 0u64;
+                for fcols in per_face {
+                    for rgba in fcols.iter().rev() {
+                        for comp in rgba {
+                            col_bytes.extend_from_slice(&comp.to_le_bytes());
+                        }
+                        col_cnt += 1;
+                    }
+                }
+                let col_grp = write_array_property_samples(&mut ogawa, &[col_bytes], &[col_cnt]);
+                arb_children.push(col_grp);
+                encode_property_header(
+                    &mut arb_hdr,
+                    PropType::Array,
+                    PodType::Float32,
+                    4,
+                    1,
+                    0,
+                    &cname,
+                    "arrayExtent=1;geoScope=fvr;interpretation=rgba;isGeomParam=true;podExtent=4;podName=float32_t",
+                );
+            }
+            let arb_hdr_ref = ogawa.write_data(&arb_hdr);
+            arb_children.push(arb_hdr_ref);
+            let arb_grp = ogawa.write_group(&arb_children);
+            geom_children.push(arb_grp);
+            encode_property_header(
+                &mut geom_hdr,
+                PropType::Compound,
+                PodType::Boolean,
+                0,
+                0,
+                0,
+                ".arbGeomParams",
+                "",
             );
         }
 
@@ -654,7 +737,13 @@ pub fn write_alembic_ogawa_bytes(
         let xf_ts_idx = if n_xf > 1 { 1 } else { 0 };
         let xf_samples: Vec<Vec<u8>> = xframes
             .iter()
-            .map(|&m| pack_f64_slice(&convert_xform_to_yup(m, opts.yup)))
+            .map(|&m| {
+                let mut ms = m;
+                ms[12] *= unit_scale;
+                ms[13] *= unit_scale;
+                ms[14] *= unit_scale;
+                pack_f64_slice(&convert_xform_to_yup(ms, opts.yup))
+            })
             .collect();
         let vals_grp = write_scalar_property_samples(&mut ogawa, &xf_samples);
         let inherits_grp = write_scalar_property_samples(&mut ogawa, &[vec![1u8]]);
