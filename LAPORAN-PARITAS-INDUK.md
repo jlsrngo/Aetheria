@@ -14,21 +14,17 @@
 | **Rendering (GPU & CPU)** | `core/render-gpu`, `core/render-cpu` | **Selesai** | Merged via PR #18 |
 | **Audio & Loudness** | `core/audio`, `core/scene-core` (`video_export.rs`) | **Selesai** | Merged via PR #21 (two-pass FFmpeg `loudnorm` `-16 LUFS`) |
 | **Shading & Material** | `core/material`, `core/render-gpu` | **Selesai (kecuali limitasi kontrak/lintas-crate)** | Merged via PR #17 & PR #20 |
-| **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry`, `core/conditioning` | **Selesai (`161/161 CLOSED`, `0 PARTIAL`, `0 OPEN`; `F40 Bone Info` out-of-scope)** | `feat/geometry-zero-gap` — [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) (33/33 live Blender 5.3.1 E2E, 0 findings) |
+| **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry`, `core/conditioning` | **Belum Selesai / Partial (CI Blocker + Gap Teknis A–F)** | PR #26 (`feat/geometry-zero-gap`) `BLOCKED` (`enhanced_remesh_tests` gagal di CI) — rincian lengkap di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) |
 
 ---
 
 ## 1. Geometry (`core/geometry` & `core/conditioning`) — Status Paritas
 
-Rincian lengkap per ID (`A1–F40*`) ada di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) (pada branch `feat/geometry-zero-gap`):
-- **Total register:** **161 CLOSED**, **0 PARTIAL**, **0 OPEN**, **1 OUT-OF-SCOPE** (`F40 Bone Info`).
-- **Slice A (`A1–A30` — Mesh Ops):** **100% CLOSED** (Batches G1–G3, G9 — attribute preservation, bevel, solidify, subdivide, extrude, inset, bisect, knife, symmetrize, poke, vertex group gates).
-- **Slice B (`B1–B16` — Boolean):** **100% CLOSED** (Batch G4 — Exact IMesh / Coplanar / PWN / Manifold / attribute transfer).
-- **Slice C (`C1–C28` — Subsurf / Curves / Deform):** **100% CLOSED** (Batches G5–G6 — Catmull-Clark crease/limit/boundary, NURBS/Bezier, SimpleDeform/Lattice/Shrinkwrap/CurveDeform).
-- **Slice D (`D1–D27` — Sculpt):** **100% CLOSED** (Batches G7–G8 — unified `SculptSession`/brush kernels, Kelvinlet/Pose/Cloth/Trim/Paint, masks, face sets, automasking).
-- **Slice E (`E1–E22` — Remesh / UV / Normals):** **100% CLOSED** (Batch G9 — Voxel/Blocks/Smooth/Sharp remesh, ABF/SLIM/LSCM/pack UV, WeightedNormal corner normals).
-- **Slice F (`F1–F40*` — IO & GeoNodes):** **100% CLOSED** untuk cakupan audit (`F1–F18, F20–F25, F27–F40*`, dengan `F40 Bone Info` explicitly out-of-scope; Batches G10a, G10b, G11, G12 — full fidelity OBJ/GLB/FBX Binary 7.4/USDA/USDC/Alembic Ogawa/PLY/STL roundtrip dua arah dengan Blender 5.3.1 `hash 6dba84d`, CDT `FillCurve`, `JoinGeometry`, `StringToCurves`).
-- **Verifikasi Live E2E Blender 5.3.1 (`hash 6dba84d`):** `cargo test -p geometry --test blender_golden -- --ignored --nocapture` — **33 passed, 0 failed**, 0 temuan tersisa.
+Audit forensik ulang (2026-12-17, commit `f384f87b`) menarik klaim `161/161 CLOSED / 0 temuan` sebelumnya karena ditemukan kegagalan CI aktif, bug live E2E Blender 5.3.1, gap algoritma/atribut, dan asersi longgar di suite uji. Rincian file, baris, dan rencana perbaikan 5 batch ada di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md):
+- **Blocker CI Aktif (PR #26):** `Rust Workspace Tests` (`run 49951689969`) gagal di `core/geometry/tests/enhanced_remesh_tests.rs:68` (`e3b_e3c_cylinder_and_sphere_volume_and_determinism`: `silinder vol_rel_err=0.548% > 0.5%`).
+- **Anomali Live E2E Blender 5.3.1:** Export `.abc` menghasilkan `uvs=0 cols=0` di Blender; export `.ply` menghasilkan `uvs=0`; `follow_active_quads` (`0.21755` vs `0.19355`) punya bug jarak diagonal (`let _ = anchor;`); `smart_uv_project` (`0.5891` vs `0.6358`) snap ke sumbu kardinal; `cube_project` default memanggil packing; `Remesh` belum punya `octree_depth` dualcon (`v=386` vs `v=296`) maupun Quadriflow asli di `RemeshMode::Quad`; selisih topologi pada `decimate_05` (`112` vs `90`) & `skin_l_elbow` (`16v/14f` vs `28v/26f`).
+- **Gap Kode Utama (`Slice A–F`):** Hilangnya `color_layers` di `ops/`, `modifiers/`, dan Exact Boolean (`imesh.rs`), bug `subdivide_edges_ex` (`Path`/`StraightCut`), `spin_verts_ex` membuat sekat internal, `Subsurf` mengabaikan `uv_smooth`/`quality` dan merusak `Point` `NamedAttribute` pada quad/ngon, `SimpleDeform bend` mengabaikan `limits`, ~15 mode Sculpt men-clamp `direction < 0` menjadi no-op & Dyntopo tidak menyinkronkan `sculpt_mask`, `GeometryNodeGraph` terputus dari `lang/`, multi-spline `AttributedCurve` rusak, `CurveToMesh` mengabaikan `radius`/`tilt`, `StringToCurves` masih tabel garis ASCII, `Bone Info` (`F40`) absen, serta belum ada writer `.usdc` / rig+animasi FBX / tekstur GLB di `core/geometry/src/core/io/`.
+- **Kelemahan Suite Uji:** Seluruh `blender_golden.rs` masih `#[ignore]`, banyak skenario hanya mengecek AABB/volume toleransi besar (hingga `1.25`) atau mem-print angka golden tanpa `assert`, dan `openvdb_real_fixtures_parse` menelan error pada 4 dari 6 fixture.
 
 ---
 
