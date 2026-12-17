@@ -732,10 +732,11 @@ pub(super) fn compute_sculpt_automask_weights(
             }
         }
         if flags.face_sets && !base.faces.is_empty() {
-            let seed_fs = base.faces[best_fi].face_set;
+            let fs_ids = super::face_sets::face_set_ids(base);
+            let seed_fs = fs_ids[best_fi];
             let mut in_fs = vec![false; nv];
-            for face in &base.faces {
-                if face.face_set == seed_fs {
+            for (fi, face) in base.faces.iter().enumerate() {
+                if fs_ids[fi] == seed_fs {
                     for &vi in &face.verts {
                         if vi < nv {
                             in_fs[vi] = true;
@@ -1097,6 +1098,27 @@ pub fn deform_sculpt_ex(
     validate_sculpt_mode_inputs(base.verts.len(), mode, &params)?;
     if params.symmetry.iter().any(|&b| b) {
         let passes = symmetry_mirror_passes(params.symmetry);
+        if mode == SculptMode::FaceSets {
+            let mut cur = base;
+            if !cur.faces.is_empty() {
+                let new_id = cur.faces.iter().map(|f| f.face_set).max().unwrap_or(0) + 1;
+                let hue = (new_id as f64 * 0.618_033_988_75).fract();
+                let (r, g, b) = hsv_to_rgb(hue, 0.75, 0.95);
+                let sym_centers: Vec<Vec3> = passes.iter().map(|&s| mirror_vec(center, s)).collect();
+                for face in &mut cur.faces {
+                    let centroid = face
+                        .verts
+                        .iter()
+                        .fold(Vec3::ZERO, |acc, &vi| acc + cur.verts[vi])
+                        * (1.0 / face.verts.len().max(1) as f64);
+                    if sym_centers.iter().any(|&c| (centroid - c).len() < radius) {
+                        face.face_set = new_id;
+                        face.colors = vec![[r as f32, g as f32, b as f32, 1.0]; face.verts.len()];
+                    }
+                }
+            }
+            return Ok(cur);
+        }
         let mut cur = base;
         for signs in passes {
             let sym_center = mirror_vec(center, signs);
@@ -1888,8 +1910,10 @@ pub(super) fn sculpt_multires_displacements(
     bp: &[Vec3],
     smear: bool,
 ) -> Vec<(usize, Vec3)> {
-    let s = strength.clamp(0.0, 1.0);
-    let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+    let sign = if strength < 0.0 { -1.0 } else { 1.0 };
+    let s = strength.clamp(-1.0, 1.0);
+    let s_abs = strength.abs().clamp(0.0, 1.0);
+    let stroke = (if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X }) * sign;
     let mut updates = Vec::new();
     for &i in affected {
         let d = (verts[i] - center).len();
@@ -1916,7 +1940,7 @@ pub(super) fn sculpt_multires_displacements(
             }
             if wsum > 1e-12 {
                 let target_disp = dsum * (1.0 / wsum);
-                updates.push((i, (bp[i] + cur_disp + (target_disp - cur_disp) * (s * w)) - verts[i]));
+                updates.push((i, (bp[i] + cur_disp + (target_disp - cur_disp) * (s_abs * w)) - verts[i]));
             }
         }
     }
@@ -1939,7 +1963,7 @@ pub(super) fn sculpt_scene_project_displacements(
     } else {
         sculpt_avg_normal(verts, normals, affected, center, radius, falloff)
     };
-    let s = strength.clamp(0.0, 1.0);
+    let s = strength.clamp(-1.0, 1.0);
     let mut updates = Vec::new();
     for &i in affected {
         let v = verts[i];
@@ -2398,6 +2422,13 @@ fn sculpt_trim_boolean(
     }
 }
 
+fn sync_sculpt_active_color_layer(out: &mut PolyMesh) {
+    if let Some(ref active) = out.active_color_layer.clone() {
+        let rows: Vec<Vec<[f32; 4]>> = out.faces.iter().map(|f| f.colors.clone()).collect();
+        out.color_layers.insert(active.clone(), rows);
+    }
+}
+
 fn sculpt_paint_colors(
     out: &mut PolyMesh,
     in_affected: &[bool],
@@ -2405,10 +2436,16 @@ fn sculpt_paint_colors(
     radius: f64,
     strength: f64,
     falloff: SculptFalloff,
+    hardness: f64,
     color: [f32; 4],
 ) {
     let nv = out.verts.len();
-    let s = strength.clamp(0.0, 1.0);
+    let eff_color = if strength < 0.0 {
+        [1.0 - color[0], 1.0 - color[1], 1.0 - color[2], color[3]]
+    } else {
+        color
+    };
+    let s = strength.abs().clamp(0.0, 1.0);
     let mut vw = vec![0.0f32; nv];
     for i in 0..nv {
         if !in_affected[i] {
@@ -2416,7 +2453,7 @@ fn sculpt_paint_colors(
         }
         let d = (out.verts[i] - center).len();
         if d < radius {
-            vw[i] = (falloff.evaluate(d, radius) * s).clamp(0.0, 1.0) as f32;
+            vw[i] = (falloff.evaluate_hardness(d, radius, hardness) * s).clamp(0.0, 1.0) as f32;
         }
     }
     for face in &mut out.faces {
@@ -2427,11 +2464,12 @@ fn sculpt_paint_colors(
             if vi < nv && vw[vi] > 0.0 {
                 let t = vw[vi];
                 for ch in 0..4 {
-                    face.colors[ci][ch] = face.colors[ci][ch] + (color[ch] - face.colors[ci][ch]) * t;
+                    face.colors[ci][ch] = face.colors[ci][ch] + (eff_color[ch] - face.colors[ci][ch]) * t;
                 }
             }
         }
     }
+    sync_sculpt_active_color_layer(out);
 }
 
 fn sculpt_color_blur_smear(
@@ -2442,10 +2480,12 @@ fn sculpt_color_blur_smear(
     strength: f64,
     dir: Vec3,
     falloff: SculptFalloff,
+    hardness: f64,
     smear: bool,
 ) {
     let nv = out.verts.len();
-    let s = strength.clamp(0.0, 1.0);
+    let sign = if strength < 0.0 { -1.0 } else { 1.0 };
+    let s = strength.abs().clamp(0.0, 1.0);
     let mut vcol = vec![[0.0f64; 4]; nv];
     let mut vcnt = vec![0.0f64; nv];
     for face in &out.faces {
@@ -2474,7 +2514,7 @@ fn sculpt_color_blur_smear(
         }
     }
     let adj = sculpt_adjacency(out);
-    let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+    let stroke = (if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X }) * sign;
     let mut next_col = vcol.clone();
     for i in 0..nv {
         if !in_affected[i] || adj[i].is_empty() {
@@ -2484,7 +2524,7 @@ fn sculpt_color_blur_smear(
         if d >= radius {
             continue;
         }
-        let w = falloff.evaluate(d, radius);
+        let w = falloff.evaluate_hardness(d, radius, hardness);
         let mut avg = [0.0f64; 4];
         let mut wsum = 0.0f64;
         for &nb in &adj[i] {
@@ -2520,6 +2560,7 @@ fn sculpt_color_blur_smear(
             }
         }
     }
+    sync_sculpt_active_color_layer(out);
 }
 
 fn sculpt_ray_hit_mesh(target: &PolyMesh, origin: Vec3, dir: Vec3) -> Option<(f64, Vec3)> {
@@ -2687,7 +2728,7 @@ fn deform_sculpt_inner(
                     Vec3::Z
                 }
             };
-            let s = strength.clamp(0.0, 1.0);
+            let s = strength.clamp(-1.0, 1.0);
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -2709,7 +2750,7 @@ fn deform_sculpt_inner(
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let pinch = (center - *v) * (crease_pinch * strength.abs().min(0.85) * w);
                     let indent = normals[i] * (-strength * w);
                     *v = *v + pinch + indent;
@@ -2731,7 +2772,7 @@ fn deform_sculpt_inner(
                     if d >= radius {
                         continue;
                     }
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let mut avg = Vec3::ZERO;
                     for &ni in &adjacency[i] {
                         avg = avg + orig[ni];
@@ -2740,33 +2781,43 @@ fn deform_sculpt_inner(
                     out.verts[i] = orig[i] + (orig[i] - avg) * (s * w);
                 }
             } else {
-                // Blender `iteration_strengths`: strength clamped to
-                // [0, 1] maps to at most 4 iterations, the last one scaled
-                // by the fractional remainder (audit D3: strength must
-                // scale displacement, e.g. 0.01 is a ~4% dab, not a full
-                // smoothing pass).
+                // Localized Taubin smooth over `affected` vertices only (`G-D-02`, O(|affected|)).
                 let s = strength.clamp(0.0, 1.0);
                 let count = (s * 4.0) as usize;
                 let last = 4.0 * (s - count as f64 / 4.0);
                 let mut factors: Vec<f64> = vec![1.0; count];
                 factors.push(last);
+                let adjacency = sculpt_adjacency(&out);
                 for f in factors {
                     if f <= 0.0 {
                         continue;
                     }
                     let orig = out.verts.clone();
-                    crate::ops::taubin_smooth_in_place(&mut out, 1, 0.5, -0.53);
-                    for i in 0..out.verts.len() {
-                        // §9: affected-set membership replaces the per-vertex
-                        // distance test; vertices outside still restore the
-                        // pre-smooth position.
-                        if !in_affected[i] {
-                            out.verts[i] = orig[i];
+                    let mut mid = orig.clone();
+                    for &i in &affected {
+                        if adjacency[i].is_empty() {
+                            continue;
+                        }
+                        let mut avg = Vec3::ZERO;
+                        for &ni in &adjacency[i] {
+                            avg = avg + orig[ni];
+                        }
+                        avg = avg * (1.0 / adjacency[i].len() as f64);
+                        mid[i] = orig[i] + (avg - orig[i]) * 0.5;
+                    }
+                    for &i in &affected {
+                        if adjacency[i].is_empty() {
                             continue;
                         }
                         let d = (orig[i] - center).len();
-                        let w = falloff.evaluate(d, radius);
-                        out.verts[i] = orig[i] + (out.verts[i] - orig[i]) * (w * f);
+                        let w = falloff.evaluate_hardness(d, radius, params.hardness);
+                        let mut avg = Vec3::ZERO;
+                        for &ni in &adjacency[i] {
+                            avg = avg + mid[ni];
+                        }
+                        avg = avg * (1.0 / adjacency[i].len() as f64);
+                        let taubin = mid[i] + (avg - mid[i]) * (-0.53);
+                        out.verts[i] = orig[i] + (taubin - orig[i]) * (w * f);
                     }
                 }
             }
@@ -2992,15 +3043,15 @@ fn deform_sculpt_inner(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = falloff.evaluate(d, radius);
-                let mut avg = Vec3::ZERO;
-                for &ni in &adjacency[i] {
-                    avg = avg + orig[ni];
-                }
-                avg = avg * (1.0 / adjacency[i].len() as f64);
+                let avg: Vec3 = adjacency[i]
+                    .iter()
+                    .map(|&ni| orig[ni])
+                    .fold(Vec3::ZERO, |a, b| a + b)
+                    * (1.0 / adjacency[i].len() as f64);
                 let delta = avg - orig[i];
                 let tangential = delta - normals[i] * delta.dot(normals[i]);
-                out.verts[i] = orig[i] + tangential * (strength.clamp(0.0, 1.0) * w);
+                let w = falloff.evaluate_hardness(d, radius, params.hardness);
+                out.verts[i] = orig[i] + tangential * (strength.clamp(-1.0, 1.0) * w);
             }
         }
         SculptMode::DrawSharp => {
@@ -3511,13 +3562,13 @@ fn deform_sculpt_inner(
             // Rake topology along the stroke: slide each vertex toward its
             // neighbor most aligned with the stroke direction (BMesh topology rake).
             let stroke = if dir.len_sq() > 1e-12 {
-                dir.normalized()
+                dir.normalized() * if strength < 0.0 { -1.0 } else { 1.0 }
             } else {
-                Vec3::X
+                Vec3::X * if strength < 0.0 { -1.0 } else { 1.0 }
             };
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
-            let s = strength.clamp(0.0, 1.0);
+            let s = strength.abs().clamp(0.0, 1.0);
             for i in 0..out.verts.len() {
                 if !in_affected[i] {
                     continue;
@@ -3526,7 +3577,7 @@ fn deform_sculpt_inner(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = falloff.evaluate(d, radius);
+                let w = falloff.evaluate_hardness(d, radius, params.hardness);
                 let tangential = stroke - normals[i] * stroke.dot(normals[i]);
                 let tlen = tangential.len();
                 if tlen <= 1e-12 {
@@ -3576,10 +3627,10 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::EnhanceDetails => {
-            // Unsharp-mask detail: amplify deviation from the neighbor average.
+            // Unsharp-mask detail: amplify (or smooth when negative) deviation from the neighbor average.
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
-            let s = strength.clamp(0.0, 1.0);
+            let s = strength.clamp(-1.0, 1.0);
             for i in 0..out.verts.len() {
                 if !in_affected[i] {
                     continue;
@@ -3588,7 +3639,7 @@ fn deform_sculpt_inner(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = falloff.evaluate(d, radius);
+                let w = falloff.evaluate_hardness(d, radius, params.hardness);
                 let mut avg = Vec3::ZERO;
                 for &ni in &adjacency[i] {
                     avg = avg + orig[ni];
@@ -3669,7 +3720,7 @@ fn deform_sculpt_inner(
         SculptMode::SmoothMask => {
             // Vertex-mask blur over persistent `PolyMesh::sculpt_mask`
             // (Blender `smooth_mask.cc`, kernel parity K11).
-            let s = strength.clamp(0.0, 1.0);
+            let s = strength.abs().clamp(0.0, 1.0);
             let nv = out.verts.len();
             if out.sculpt_mask.len() != nv {
                 out.sculpt_mask.resize(nv, 0.0);
@@ -3684,7 +3735,7 @@ fn deform_sculpt_inner(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = falloff.evaluate(d, radius);
+                let w = falloff.evaluate_hardness(d, radius, params.hardness);
                 let mut seen = std::collections::BTreeSet::new();
                 let mut sum = 0.0f64;
                 let mut n = 0.0f64;
@@ -3709,7 +3760,7 @@ fn deform_sculpt_inner(
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
             let brush_avg = sculpt_avg_normal(&orig, &normals, &affected, center, radius, falloff);
-            let s = strength.clamp(0.0, 1.0);
+            let s = strength.abs().clamp(0.0, 1.0);
             for i in 0..out.verts.len() {
                 if !in_affected[i] {
                     continue;
@@ -3718,7 +3769,7 @@ fn deform_sculpt_inner(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = falloff.evaluate(d, radius);
+                let w = falloff.evaluate_hardness(d, radius, params.hardness);
                 let mut avg = Vec3::ZERO;
                 for &ni in &adjacency[i] {
                     avg = avg + orig[ni];
@@ -3742,13 +3793,12 @@ fn deform_sculpt_inner(
                     strength,
                     dir,
                     falloff,
+                    params.hardness,
                     false,
                 );
             } else {
-                // Local neighbor-average smoothing (Blender Blur brush family):
-                // verts are pulled toward the mean of their mesh neighbors,
-                // scaled by falloff and clamped strength.
-                let s = strength.clamp(0.0, 1.0);
+                // Local neighbor-average smoothing (negative strength enhances).
+                let s = strength.clamp(-1.0, 1.0);
                 let orig = out.verts.clone();
                 let adj = sculpt_adjacency(&out);
                 for i in 0..out.verts.len() {
@@ -3759,7 +3809,7 @@ fn deform_sculpt_inner(
                     if d >= radius {
                         continue;
                     }
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let avg = adj[i].iter().map(|&ni| orig[ni]).fold(Vec3::ZERO, |acc, v| acc + v)
                         * (1.0 / adj[i].len() as f64);
                     out.verts[i] = orig[i] + (avg - orig[i]) * (s * w);
@@ -3796,7 +3846,7 @@ fn deform_sculpt_inner(
                 }
                 if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
             };
-            let s = strength.clamp(0.0, 1.0);
+            let s = strength.clamp(-1.0, 1.0);
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -3821,6 +3871,7 @@ fn deform_sculpt_inner(
                     strength,
                     dir,
                     falloff,
+                    params.hardness,
                     true,
                 );
             } else {
@@ -3868,7 +3919,7 @@ fn deform_sculpt_inner(
                 }
                 if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
             };
-            let s = strength.clamp(0.0, 1.0);
+            let s = strength.clamp(-1.0, 1.0);
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -3896,7 +3947,7 @@ fn deform_sculpt_inner(
                     }
                     let d = (*v - center).len();
                     if d < radius {
-                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                        sum = sum + normals[i] * falloff.evaluate_hardness(d, radius, params.hardness);
                     }
                 }
                 if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
@@ -3913,7 +3964,7 @@ fn deform_sculpt_inner(
         }
         SculptMode::Simplify => {
             // Topology simplification in the brush region (`detail_size` when > 0, else radius ratio; D20).
-            let s = strength.clamp(0.0, 1.0);
+            let s = strength.abs().clamp(0.0, 1.0);
             if s > 0.0 {
                 let min_edge = if params.simplify_detail_size.is_finite()
                     && params.simplify_detail_size > 0.0
@@ -3934,14 +3985,13 @@ fn deform_sculpt_inner(
         SculptMode::TopologySlide => {
             // Topology slide (kernel parity K11): slide each vertex along the
             // surface toward its neighbor most aligned with the stroke
-            // direction (tangent-flow displacement along existing edges),
-            // instead of translating freely in the tangent plane.
-            let stroke_dir = if dir.len_sq() > 1e-12 {
+            // direction (or reversed when inverted).
+            let stroke_dir = (if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
                 Vec3::X
-            };
-            let s = strength.clamp(0.0, 1.0);
+            }) * if strength < 0.0 { -1.0 } else { 1.0 };
+            let s = strength.abs().clamp(0.0, 1.0);
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
             for i in 0..out.verts.len() {
@@ -3952,7 +4002,7 @@ fn deform_sculpt_inner(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = falloff.evaluate(d, radius);
+                let w = falloff.evaluate_hardness(d, radius, params.hardness);
                 let tangential = stroke_dir - normals[i] * stroke_dir.dot(normals[i]);
                 let tlen = tangential.len();
                 if tlen <= 1e-12 {
@@ -3986,6 +4036,7 @@ fn deform_sculpt_inner(
                 radius,
                 strength,
                 falloff,
+                params.hardness,
                 params.brush_color.unwrap_or([1.0, 0.0, 0.0, 1.0]),
             );
         }
@@ -5231,5 +5282,79 @@ mod tests {
         for (a, b) in g1.verts.iter().zip(&g5.verts) {
             assert!((*a - *b).len() < 1e-12, "D26: Grab dir magnitude must normalize");
         }
+
+        // Batch 4 parity: negative direction & hardness in Smooth/Flatten/EnhanceDetails/Paint.
+        let mut paint_mesh = make_box(2.0, 2.0, 2.0, 1);
+        paint_mesh.color_layers.insert(
+            "Col".into(),
+            paint_mesh
+                .faces
+                .iter()
+                .map(|f| vec![[0.0, 0.0, 0.0, 1.0]; f.verts.len()])
+                .collect(),
+        );
+        paint_mesh.active_color_layer = Some("Col".into());
+        let painted = deform_sculpt_ex(
+            &paint_mesh,
+            SculptMode::Paint,
+            Vec3::new(0.0, 0.0, 1.0),
+            2.0,
+            0.5,
+            Vec3::Z,
+            0,
+            SculptParams {
+                direction: -1.0,
+                hardness: 0.75,
+                brush_color: Some([1.0, 0.0, 0.0, 1.0]),
+                ..Default::default()
+            },
+            9,
+        )
+        .unwrap();
+        assert_eq!(
+            painted.faces[0].colors[0],
+            painted.color_layers.get("Col").unwrap()[0][0],
+            "Sculpt Paint must sync active color_layer"
+        );
+        let flat_neg = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Flatten,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.7,
+            0.4,
+            Vec3::Z,
+            0,
+            SculptParams {
+                direction: -1.0,
+                hardness: 0.5,
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert!(
+            flat_neg.verts.iter().zip(&sphere.verts).any(|(a, b)| (*a - *b).len() > 1e-4),
+            "Flatten with negative direction must move vertices rather than clamping to 0"
+        );
+        let sm_hard = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Smooth,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.7,
+            0.5,
+            Vec3::Z,
+            0,
+            SculptParams {
+                direction: -1.0,
+                hardness: 0.8,
+                ..Default::default()
+            },
+            11,
+        )
+        .unwrap();
+        assert!(
+            sm_hard.verts.iter().zip(&sphere.verts).any(|(a, b)| (*a - *b).len() > 1e-4),
+            "Smooth with negative direction must apply rather than NO-OP"
+        );
     }
 }

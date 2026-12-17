@@ -107,6 +107,9 @@ pub fn deform_simple_opts(
     let _ = subdivs;
     let mut out = mesh.clone();
     out.vertex_normals.clear();
+    for f in &mut out.faces {
+        f.corner_normals.clear();
+    }
     let bb = out.aabb();
     let c = opts.origin.unwrap_or_else(|| bb.center());
     let sz = bb.size();
@@ -188,32 +191,40 @@ pub fn deform_simple_opts(
         }
         "bend" => {
             if total_rad.abs() > 1e-5 {
-                let bend_span = match axis {
-                    'z' | 'Z' => sz.x.max(1e-6),
-                    _ => sz.z.max(1e-6),
+                let (bend_min, bend_span, c_bend) = match axis {
+                    'z' | 'Z' => (bb.min.x, sz.x.max(1e-6), c.x),
+                    _ => (bb.min.z, sz.z.max(1e-6), c.z),
                 };
                 let radius = bend_span / total_rad;
                 for v in &mut out.verts {
                     let orig = *v;
                     let rel = *v - c;
+                    let coord_b = match axis {
+                        'z' | 'Z' => v.x,
+                        _ => v.z,
+                    };
+                    let u_raw = (coord_b - bend_min) / bend_span;
+                    let u_lim = u_raw.clamp(lim_lo, lim_hi);
+                    let rel_clamped = (bend_min + u_lim * bend_span) - c_bend;
+                    let rel_b = match axis {
+                        'z' | 'Z' => rel.x,
+                        _ => rel.z,
+                    };
+                    let overhang = rel_b - rel_clamped;
+                    let theta = rel_clamped / radius;
+                    let (s, cs) = theta.sin_cos();
                     let mut dst = match axis {
                         'x' | 'X' => {
-                            let theta = rel.z / radius;
                             let r = radius - rel.y;
-                            let (s, cs) = theta.sin_cos();
-                            Vec3::new(orig.x, c.y + radius - r * cs, c.z + r * s)
+                            Vec3::new(orig.x, c.y + radius - r * cs - overhang * s, c.z + r * s + overhang * cs)
                         }
                         'y' | 'Y' => {
-                            let theta = rel.z / radius;
                             let r = radius - rel.x;
-                            let (s, cs) = theta.sin_cos();
-                            Vec3::new(c.x + radius - r * cs, orig.y, c.z + r * s)
+                            Vec3::new(c.x + radius - r * cs - overhang * s, orig.y, c.z + r * s + overhang * cs)
                         }
                         _ => {
-                            let theta = rel.x / radius;
                             let r = radius - rel.y;
-                            let (s, cs) = theta.sin_cos();
-                            Vec3::new(c.x + r * s, c.y + radius - r * cs, orig.z)
+                            Vec3::new(c.x + r * s + overhang * cs, c.y + radius - r * cs - overhang * s, orig.z)
                         }
                     };
                     if opts.lock_axes[0] { dst.x = orig.x; }
@@ -270,10 +281,13 @@ pub fn deform_simple_opts(
                 };
                 let sc = (1.0 + 0.5 * k * (norm * norm - 1.0)).max(min_scale);
                 let raw_rel = *v - c;
+                let ax_out = |coord: f64, c_ax: f64, eff_ax: f64| -> f64 {
+                    c_ax + (eff_ax - c_ax) * axial + (coord - eff_ax)
+                };
                 let mut dst = match axis {
-                    'x' | 'X' => Vec3::new(c.x + raw_rel.x * axial, c.y + raw_rel.y * sc, c.z + raw_rel.z * sc),
-                    'y' | 'Y' => Vec3::new(c.x + raw_rel.x * sc, c.y + raw_rel.y * axial, c.z + raw_rel.z * sc),
-                    _ => Vec3::new(c.x + raw_rel.x * sc, c.y + raw_rel.y * sc, c.z + raw_rel.z * axial),
+                    'x' | 'X' => Vec3::new(ax_out(orig.x, c.x, eff_coord), c.y + raw_rel.y * sc, c.z + raw_rel.z * sc),
+                    'y' | 'Y' => Vec3::new(c.x + raw_rel.x * sc, ax_out(orig.y, c.y, eff_coord), c.z + raw_rel.z * sc),
+                    _ => Vec3::new(c.x + raw_rel.x * sc, c.y + raw_rel.y * sc, ax_out(orig.z, c.z, eff_coord)),
                 };
                 if opts.lock_axes[0] { dst.x = orig.x; }
                 if opts.lock_axes[1] { dst.y = orig.y; }
@@ -339,7 +353,9 @@ pub fn deform_simple_opts(
         other => return Err(format!("deform: unknown mode '{other}' (expected bend|twist|taper|bulge|stretch|wave|ripple|shear|curve|lattice|worley)")),
     }
 
-    out.ensure_outward_winding();
+    if crate::invariants::MeshInvariants::compute(&out).watertight {
+        out.ensure_outward_winding();
+    }
     Ok(out)
 }
 
@@ -413,6 +429,9 @@ pub fn deform_curve_ex(
     // Audit C22: OnlyDeform — no forced triangulate/subdivide.
     let mut out = mesh.clone();
     out.vertex_normals.clear();
+    for f in &mut out.faces {
+        f.corner_normals.clear();
+    }
     let bb = out.aabb();
     let c = bb.center();
     let sz = bb.size();
@@ -564,7 +583,9 @@ pub fn deform_curve_ex(
         *v = base + (rn * lx + rb * ly) * radius;
     }
 
-    out.ensure_outward_winding();
+    if crate::invariants::MeshInvariants::compute(&out).watertight {
+        out.ensure_outward_winding();
+    }
     Ok(out)
 }
 
@@ -581,6 +602,9 @@ pub fn deform_lattice(
     // Audit C22: OnlyDeform — no forced triangulate/subdivide.
     let mut out = mesh.clone();
     out.vertex_normals.clear();
+    for f in &mut out.faces {
+        f.corner_normals.clear();
+    }
     let bb = out.aabb();
     let sz = bb.size();
     let sx = sz.x.max(1e-6);
@@ -599,7 +623,9 @@ pub fn deform_lattice(
         let c1 = c01 * (1.0 - w) + c11 * w;
         *v = c0 * (1.0 - t) + c1 * t;
     }
-    out.ensure_outward_winding();
+    if crate::invariants::MeshInvariants::compute(&out).watertight {
+        out.ensure_outward_winding();
+    }
     Ok(out)
 }
 

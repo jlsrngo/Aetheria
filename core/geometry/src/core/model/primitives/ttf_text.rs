@@ -34,6 +34,8 @@ struct TtfFont<'a> {
     num_h_metrics: usize,
     index_to_loc_format: i16,
     cmap4_off: usize,
+    cmap12_off: Option<usize>,
+    kern0_off: Option<usize>,
     glyf_off: usize,
     loca_off: usize,
     hmtx_off: usize,
@@ -88,22 +90,41 @@ impl<'a> TtfFont<'a> {
         let n_sub = be_u16(data, cmap_off + 2)? as usize;
         let mut chosen: Option<usize> = None;
         let mut fallback: Option<usize> = None;
+        let mut cmap12_off: Option<usize> = None;
         for i in 0..n_sub {
             let rec = cmap_off + 4 + i * 8;
             let platform = be_u16(data, rec)?;
             let _encoding = be_u16(data, rec + 2)?;
             let sub_off = cmap_off + be_u32(data, rec + 4)? as usize;
-            if be_u16(data, sub_off)? == 4 {
+            let fmt = be_u16(data, sub_off)?;
+            if fmt == 4 {
                 if platform == 3 || platform == 0 {
-                    chosen = Some(sub_off);
-                    break;
-                }
-                if fallback.is_none() {
+                    if chosen.is_none() {
+                        chosen = Some(sub_off);
+                    }
+                } else if fallback.is_none() {
                     fallback = Some(sub_off);
                 }
+            } else if fmt == 12 && cmap12_off.is_none() {
+                cmap12_off = Some(sub_off);
             }
         }
         let cmap4_off = chosen.or(fallback).ok_or("[CHECK] ttf: no format-4 cmap subtable".to_string())?;
+        let kern0_off = find_table(data, b"kern").ok().and_then(|(koff, _)| {
+            let n_tables = be_u16(data, koff + 2).ok()? as usize;
+            let mut pos = koff + 4;
+            for _ in 0..n_tables {
+                let len = be_u16(data, pos + 2).ok()? as usize;
+                let cov = be_u16(data, pos + 4).ok()?;
+                let fmt = cov >> 8;
+                let is_horiz = (cov & 1) != 0;
+                if fmt == 0 && is_horiz && len >= 14 {
+                    return Some(pos + 6);
+                }
+                pos = pos.checked_add(len.max(6))?;
+            }
+            None
+        });
         Ok(Self {
             data,
             units_per_em,
@@ -111,6 +132,8 @@ impl<'a> TtfFont<'a> {
             num_h_metrics,
             index_to_loc_format,
             cmap4_off,
+            cmap12_off,
+            kern0_off,
             glyf_off,
             loca_off,
             hmtx_off,
@@ -120,6 +143,28 @@ impl<'a> TtfFont<'a> {
     fn glyph_id(&self, ch: char) -> u16 {
         let code = ch as u32;
         if code > 0xFFFF {
+            if let Some(c12) = self.cmap12_off {
+                if let Ok(n_groups) = be_u32(self.data, c12 + 12) {
+                    let groups_base = c12 + 16;
+                    for gi in 0..(n_groups as usize) {
+                        let off = groups_base + gi * 12;
+                        let (Ok(s), Ok(e), Ok(g0)) = (
+                            be_u32(self.data, off),
+                            be_u32(self.data, off + 4),
+                            be_u32(self.data, off + 8),
+                        ) else {
+                            break;
+                        };
+                        if code >= s && code <= e {
+                            let gid = g0 + (code - s);
+                            if (gid as usize) < self.num_glyphs {
+                                return gid as u16;
+                            }
+                            return 0;
+                        }
+                    }
+                }
+            }
             return 0;
         }
         let base = self.cmap4_off;
@@ -161,6 +206,35 @@ impl<'a> TtfFont<'a> {
     fn advance(&self, gid: u16) -> f64 {
         let idx = (gid as usize).min(self.num_h_metrics - 1);
         be_u16(self.data, self.hmtx_off + idx * 4).unwrap_or(0) as f64
+    }
+
+    fn kerning(&self, left_gid: u16, right_gid: u16) -> f64 {
+        let Some(k0) = self.kern0_off else {
+            return 0.0;
+        };
+        let Ok(n_pairs) = be_u16(self.data, k0) else {
+            return 0.0;
+        };
+        let target = ((left_gid as u32) << 16) | (right_gid as u32);
+        let pairs_base = k0 + 8;
+        let mut lo = 0usize;
+        let mut hi = n_pairs as usize;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let off = pairs_base + mid * 6;
+            let Ok(pair) = be_u32(self.data, off) else {
+                break;
+            };
+            if pair == target {
+                return be_i16(self.data, off + 4).unwrap_or(0) as f64;
+            }
+            if pair < target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        0.0
     }
 
     fn glyph_range(&self, gid: u16) -> Result<(usize, usize), String> {
@@ -271,16 +345,17 @@ impl<'a> TtfFont<'a> {
                 pos += 4;
                 v
             } else {
-                let v = (
-                    (*self.data.get(pos).ok_or("[CHECK] ttf: composite args out of bounds")?) as i8 as f64,
-                    (*self.data.get(pos + 1).ok_or("[CHECK] ttf: composite args out of bounds")?) as i8 as f64,
+                let (b0, b1) = (
+                    *self.data.get(pos).ok_or("[CHECK] ttf: composite args out of bounds")?,
+                    *self.data.get(pos + 1).ok_or("[CHECK] ttf: composite args out of bounds")?,
                 );
                 pos += 2;
-                v
+                if flags & 0x0002 != 0 {
+                    (b0 as i8 as f64, b1 as i8 as f64)
+                } else {
+                    (b0 as f64, b1 as f64)
+                }
             };
-            if flags & 0x0002 == 0 {
-                return Err("[CHECK] ttf: composite point-matching args unsupported".into());
-            }
             let (m00, m01, m10, m11) = if flags & 0x0008 != 0 {
                 let s = be_i16(self.data, pos)? as f64 / 16384.0;
                 pos += 2;
@@ -300,12 +375,23 @@ impl<'a> TtfFont<'a> {
             } else {
                 (1.0, 0.0, 0.0, 1.0)
             };
-            let (ox, oy) = if flags & 0x0800 != 0 {
+            let comp_contours = self.glyph_outlines(comp_gid, depth + 1)?;
+            let (ox, oy) = if flags & 0x0002 == 0 {
+                let parent_pt = contours.iter().flatten().nth(a1 as usize).copied();
+                let child_pt = comp_contours.iter().flatten().nth(a2 as usize).copied();
+                match (parent_pt, child_pt) {
+                    (Some((px, py)), Some((cx, cy))) => (
+                        px - (m00 * cx + m01 * cy),
+                        py - (m10 * cx + m11 * cy),
+                    ),
+                    _ => (0.0, 0.0),
+                }
+            } else if flags & 0x0800 != 0 {
                 (m00 * a1 + m01 * a2, m10 * a1 + m11 * a2)
             } else {
                 (a1, a2)
             };
-            for contour in self.glyph_outlines(comp_gid, depth + 1)? {
+            for contour in comp_contours {
                 contours.push(
                     contour
                         .into_iter()
@@ -544,11 +630,18 @@ pub fn make_text_3d_from_ttf_ex(
 
     for (li, line) in lines.iter().enumerate() {
         let chars: Vec<char> = line.chars().collect();
+        let gids: Vec<u16> = chars.iter().map(|&ch| font.glyph_id(ch)).collect();
         let raw_advs: Vec<f64> = chars
             .iter()
-            .map(|&ch| {
-                let g = font.glyph_id(ch);
-                let mut adv = font.advance(g) * raw_scale * opts.char_spacing.max(0.0);
+            .enumerate()
+            .map(|(i, &ch)| {
+                let g = gids[i];
+                let kern = if i + 1 < gids.len() {
+                    font.kerning(g, gids[i + 1])
+                } else {
+                    0.0
+                };
+                let mut adv = (font.advance(g) + kern) * raw_scale * opts.char_spacing.max(0.0);
                 if ch == ' ' {
                     adv *= opts.word_spacing.max(0.0);
                 }
@@ -717,7 +810,9 @@ pub fn make_text_3d_from_ttf_ex(
     if mesh.faces.is_empty() {
         return Err("[CHECK] ttf text3d produced no geometry (unsupported glyphs?)".into());
     }
-    mesh.ensure_outward_winding();
+    if crate::invariants::MeshInvariants::compute(&mesh).watertight {
+        mesh.ensure_outward_winding();
+    }
     Ok(mesh)
 }
 

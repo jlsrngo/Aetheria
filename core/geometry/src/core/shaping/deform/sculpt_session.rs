@@ -559,7 +559,7 @@ impl SculptSession {
                 } else {
                     self.avg_normal_over(&affected, center, radius, falloff)
                 };
-                let s = strength.clamp(0.0, 1.0);
+                let s = strength.clamp(-1.0, 1.0);
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
@@ -877,7 +877,11 @@ impl SculptSession {
             }
             SculptMode::SlideRelax | SculptMode::SurfaceSmooth | SculptMode::EnhanceDetails => {
                 let adj = self.adjacency.as_deref().unwrap_or(&[]);
-                let s = strength.clamp(0.0, 1.0);
+                let s = if mode == SculptMode::SurfaceSmooth {
+                    strength.abs().clamp(0.0, 1.0)
+                } else {
+                    strength.clamp(-1.0, 1.0)
+                };
                 let brush_avg = if mode == SculptMode::SurfaceSmooth {
                     self.avg_normal_over(&affected, center, radius, falloff)
                 } else {
@@ -889,7 +893,7 @@ impl SculptSession {
                     if d >= radius || adj[i].is_empty() {
                         continue;
                     }
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let mut avg = Vec3::ZERO;
                     for &ni in &adj[i] {
                         avg += self.mesh.verts[ni];
@@ -916,14 +920,14 @@ impl SculptSession {
             SculptMode::TopologySlide | SculptMode::TopologyRake => {
                 let adj = self.adjacency.as_deref().unwrap_or(&[]);
                 let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
-                let s = strength.clamp(0.0, 1.0);
+                let s = strength.clamp(-1.0, 1.0);
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
                     if d >= radius || adj[i].is_empty() {
                         continue;
                     }
-                    let w = falloff.evaluate(d, radius);
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
                     let tangential = stroke - self.normals[i] * stroke.dot(self.normals[i]);
                     let tlen = tangential.len();
                     if tlen <= 1e-12 {
