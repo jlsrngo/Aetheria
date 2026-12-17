@@ -22,7 +22,7 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
             amount_type: "offset".into(),
             harden_normals: false,
             loop_slide: false,
-            material: -1, mark_sharp: false,
+            material: -1, mark_sharp: false, mark_seam: false, spread: 0.0,
         },
     );
     stack.push(
@@ -843,22 +843,25 @@ fn boolean_solver_and_collection_through_stack() {
     );
     let err = bad_stack.evaluate(&a, 10).unwrap_err();
     assert!(err.contains("unknown solver"), "got: {err}");
-    // Self-union rejects an explicit solver.
-    let mut self_stack = ModifierStack::new();
-    self_stack.push(
-        "bool",
-        ModifierKind::Boolean {
-            other: Box::new(b.clone()),
-            op: "union".into(),
-            use_self: true,
-            solver: "exact".into(),
-            collection: Vec::new(),
-            material_mode: "transfer".into(),
-            hole_tolerant: false,
-            double_threshold: 1e-6,
-        },
-    );
-    assert!(self_stack.evaluate(&a, 10).is_err());
+    // Self-union allows auto/exact and rejects float/manifold.
+    for (solver_name, want_ok) in [("exact", true), ("float", false)] {
+        let mut self_stack = ModifierStack::new();
+        self_stack.push(
+            "bool",
+            ModifierKind::Boolean {
+                other: Box::new(b.clone()),
+                op: "union".into(),
+                use_self: true,
+                solver: solver_name.into(),
+                collection: Vec::new(),
+                material_mode: "transfer".into(),
+                hole_tolerant: false,
+                double_threshold: 1e-6,
+            },
+        );
+        let res = self_stack.evaluate(&a, 10);
+        assert_eq!(res.is_ok(), want_ok, "use_self with solver={solver_name}: {:?}", res.err());
+    }
     // Collection operand: disjoint union of two offset boxes as operand.
     let mut c2 = make_box(2.0, 2.0, 2.0, 3);
     for v in c2.verts.iter_mut() {
@@ -967,7 +970,7 @@ fn bevel_stack_exposes_amount_type_and_harden() {
             amount_type: "percent".into(),
             harden_normals: true,
             loop_slide: false,
-            material: -1, mark_sharp: false,
+            material: -1, mark_sharp: false, mark_seam: false, spread: 0.0,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -991,7 +994,7 @@ fn bevel_stack_exposes_amount_type_and_harden() {
             amount_type: "bogus".into(),
             harden_normals: false,
             loop_slide: false,
-            material: -1, mark_sharp: false,
+            material: -1, mark_sharp: false, mark_seam: false, spread: 0.0,
         },
     );
     assert!(bad.evaluate(&base, 10).unwrap_err().contains("amount_type"));
@@ -1044,7 +1047,7 @@ fn bevel_stack_rejects_zero_segments() {
             amount_type: "offset".into(),
             harden_normals: false,
             loop_slide: false,
-            material: -1, mark_sharp: false,
+            material: -1, mark_sharp: false, mark_seam: false, spread: 0.0,
         },
     );
     assert!(stack.evaluate(&base, 10).is_err());
@@ -1074,7 +1077,7 @@ fn bevel_stack_rejects_segments_above_kernel_max() {
                 amount_type: "offset".into(),
                 harden_normals: false,
                 loop_slide: false,
-                material: -1, mark_sharp: false,
+                material: -1, mark_sharp: false, mark_seam: false, spread: 0.0,
             },
         );
         s

@@ -67,14 +67,68 @@ pub fn connect_concave(
     }
     let mut new_faces: Vec<Face> = Vec::new();
     let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::new();
+    let is_convex_poly = |poly: &[usize], n_ref: Vec3| -> bool {
+        let k = poly.len();
+        if k < 3 {
+            return false;
+        }
+        let mut uniq = poly.to_vec();
+        uniq.sort_unstable();
+        uniq.dedup();
+        if uniq.len() != k {
+            return false;
+        }
+        for i in 0..k {
+            let p_prev = mesh.verts[poly[(i + k - 1) % k]];
+            let p_curr = mesh.verts[poly[i]];
+            let p_next = mesh.verts[poly[(i + 1) % k]];
+            if (p_curr - p_prev).cross(p_next - p_curr).dot(n_ref) < -1e-7 {
+                return false;
+            }
+        }
+        true
+    };
     for (fi, face) in mesh.faces.iter().enumerate() {
         let f_sharp = old_sharp_faces.contains(&fi);
         if selected.contains(&fi) && face.verts.len() > 3 && !op_concave_corners(mesh, face).is_empty() {
             let uv_map = op_uv_map(face);
+            let fn_raw = mesh.face_normal(fi);
+            let fn_u = if fn_raw.len_sq() > 1e-24 { fn_raw.normalized() } else { Vec3::Z };
             let tris = op_triangulate_face(mesh, face);
-            for tri in tris {
+            let mut polys: Vec<Vec<usize>> = tris.into_iter().map(|t| t.into_iter().collect()).collect();
+            // Greedy Blender `BM_face_convex_dissolve`: merge adjacent coplanar polygons whose
+            // shared diagonal dissolves into a strictly convex polygon.
+            loop {
+                let mut best_merge: Option<(usize, usize, Vec<usize>)> = None;
+                'search: for i in 0..polys.len() {
+                    let pi = &polys[i];
+                    for e in 0..pi.len() {
+                        let (a, b) = (pi[e], pi[(e + 1) % pi.len()]);
+                        for j in (i + 1)..polys.len() {
+                            let pj = &polys[j];
+                            let has_rev = (0..pj.len()).any(|je| pj[je] == b && pj[(je + 1) % pj.len()] == a);
+                            if !has_rev {
+                                continue;
+                            }
+                            if let Some(merged) = super::merge_face_pair(pi, pj, (a, b)) {
+                                if is_convex_poly(&merged, fn_u) {
+                                    best_merge = Some((i, j, merged));
+                                    break 'search;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((i, j, merged)) = best_merge {
+                    polys[i] = merged;
+                    polys.remove(j);
+                } else {
+                    break;
+                }
+            }
+            for poly in polys {
                 let nfi = new_faces.len();
-                let nf = op_make_face(face, tri, op_id, &uv_map);
+                let nf = op_make_face(face, SmallVec::from_vec(poly), op_id, &uv_map);
                 let corners: Vec<usize> = nf
                     .verts
                     .iter()
@@ -305,8 +359,8 @@ mod tests {
         }
         lpoly.add_face(smallvec![0, 1, 2, 3, 4, 5], 1, None);
         let c_out = connect_concave(&lpoly, &FaceSelector::All, 2).unwrap();
-        assert_eq!(c_out.faces.len(), 4, "convex tris of 6-vert L-poly: {}", c_out.faces.len());
-        assert!(c_out.faces.iter().all(|f| f.verts.len() == 3));
+        assert_eq!(c_out.faces.len(), 2, "2 convex quads of 6-vert L-poly: {}", c_out.faces.len());
+        assert!(c_out.faces.iter().all(|f| f.verts.len() == 4));
 
         // Non-planar quad with dihedral angle ~ 54 deg: below limit -> kept, above -> split.
         let mut np = PolyMesh::new();

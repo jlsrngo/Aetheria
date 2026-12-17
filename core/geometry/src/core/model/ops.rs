@@ -795,23 +795,19 @@ pub fn spin_verts_ex(
             }
         };
         for step in 1..=steps {
-            let is_final_merge = merge && step == steps;
-            if !is_final_merge {
+            // Emit end-cap faces only on the final step when NOT merging 360deg
+            // (eliminates interior partition baffles on intermediate steps, audit A4 / G-A-04).
+            let emit_end_cap = !merge && step == steps;
+            if emit_end_cap {
                 for (fi, face) in mesh.faces.iter().enumerate() {
-                    if !incident[fi] {
+                    if !incident[fi] || !face.verts.iter().all(|vi| selected.contains(vi)) {
                         continue;
                     }
                     let mut nf = face.clone();
                     nf.verts = face
                         .verts
                         .iter()
-                        .map(|&vi| {
-                            if selected.contains(&vi) {
-                                step_maps[step - 1][&vi]
-                            } else {
-                                vi
-                            }
-                        })
+                        .map(|&vi| step_maps[step - 1][&vi])
                         .collect();
                     nf.op_id = op_id;
                     if face.corner_normals.len() == face.verts.len() {
@@ -3452,8 +3448,8 @@ mod bmesh_ops_tests {
         )
         .unwrap();
         let concave_done = connect_concave(&hex, &FaceSelector::All, 3).unwrap();
-        assert!(concave_done.faces.len() > 1);
-        assert!(concave_done.faces.iter().all(|f| f.verts.len() == 3));
+        assert!(concave_done.faces.len() > 1 && concave_done.faces.len() <= 3, "U-poly into <= 3 convex quads, got {}", concave_done.faces.len());
+        assert!(concave_done.faces.iter().all(|f| f.verts.len() >= 3 && f.verts.len() <= 4));
         let mut warped = base.clone();
         warped.verts[top_verts[0]].z += 0.5;
         let warped_done = connect_nonplanar(&warped, &FaceSelector::Top, 3).unwrap();

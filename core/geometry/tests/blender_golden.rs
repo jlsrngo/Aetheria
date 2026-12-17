@@ -1757,6 +1757,8 @@ fn blender_golden_audit_round4_sculpt_remesh_normals() {
             loop_slide: false,
             material: -1,
             mark_sharp: false,
+            mark_seam: false,
+            spread: 0.0,
         },
     );
     wn_st.push(

@@ -204,6 +204,12 @@ pub enum ModifierKind {
         /// Mark bevel strip boundary edges sharp (Blender `mark_sharp`).
         #[serde(default)]
         mark_sharp: bool,
+        /// Mark bevel strip boundary edges as UV seams (Blender `mark_seam`).
+        #[serde(default)]
+        mark_seam: bool,
+        /// Tension/spread scaling factor for bevel profiles (Blender `spread`).
+        #[serde(default)]
+        spread: f64,
     },
     Solidify {
         thickness: f64,
@@ -789,6 +795,8 @@ impl PartialEq for ModifierKind {
                     loop_slide: ls1,
                     material: ma1,
                     mark_sharp: ms1,
+                    mark_seam: mse1,
+                    spread: sp1,
                     ..
                 },
                 Bevel {
@@ -800,6 +808,8 @@ impl PartialEq for ModifierKind {
                     loop_slide: ls2,
                     material: ma2,
                     mark_sharp: ms2,
+                    mark_seam: mse2,
+                    spread: sp2,
                     ..
                 },
             ) => {
@@ -811,6 +821,8 @@ impl PartialEq for ModifierKind {
                     && ls1 == ls2
                     && ma1 == ma2
                     && ms1 == ms2
+                    && mse1 == mse2
+                    && sp1 == sp2
             }
             (
                 Solidify {
