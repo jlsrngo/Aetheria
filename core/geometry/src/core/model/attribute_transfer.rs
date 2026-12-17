@@ -380,6 +380,295 @@ impl PolyMesh {
         }
     }
 
+    /// Remaps all per-vertex channels (`vertex_normals`, `skin_vertices`, `sculpt_mask`,
+    /// `vertex_creases`, and `Point` `named_attributes`) using `new_to_old[new_vi] = old_vi`.
+    pub(crate) fn remap_vertex_attrs(src: &PolyMesh, dst: &mut PolyMesh, new_to_old: &[usize]) {
+        if src.vertex_normals.len() == src.verts.len() {
+            dst.vertex_normals = new_to_old
+                .iter()
+                .map(|&old| src.vertex_normals.get(old).copied().unwrap_or(Vec3::ZERO))
+                .collect();
+        } else {
+            dst.vertex_normals.clear();
+        }
+        if src.skin_vertices.len() == src.verts.len() {
+            dst.skin_vertices = new_to_old
+                .iter()
+                .filter_map(|&old| src.skin_vertices.get(old).cloned())
+                .collect();
+        } else {
+            dst.skin_vertices.clear();
+        }
+        if src.sculpt_mask.len() == src.verts.len() {
+            dst.sculpt_mask = new_to_old
+                .iter()
+                .map(|&old| src.sculpt_mask.get(old).copied().unwrap_or(0.0))
+                .collect();
+        } else {
+            dst.sculpt_mask.clear();
+        }
+        dst.vertex_creases.clear();
+        if !src.vertex_creases.is_empty() {
+            for (new_v, &old_v) in new_to_old.iter().enumerate() {
+                if let Some(&w) = src.vertex_creases.get(&old_v) {
+                    dst.vertex_creases.insert(new_v, w);
+                }
+            }
+        }
+        let mut pending = Vec::new();
+        for (name, sattr) in src.named_attributes.iter() {
+            if sattr.domain == AttributeDomain::Point {
+                let s = sattr.storage.reindex(new_to_old);
+                pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Point, s));
+            }
+        }
+        for attr in pending {
+            let _ = dst.set_named_attribute(attr);
+        }
+    }
+
+    /// Remaps edge marks (`edge_creases`, `sharp_edges`, `uv_seams`) and `Edge` `named_attributes`
+    /// under `old_to_new[old_vi] = new_vi` (`usize::MAX` for removed vertices).
+    pub(crate) fn remap_edge_attrs(src: &PolyMesh, dst: &mut PolyMesh, old_to_new: &[usize]) {
+        dst.edge_creases.clear();
+        for (&(a, b), &w) in &src.edge_creases {
+            if a >= old_to_new.len() || b >= old_to_new.len() {
+                continue;
+            }
+            let (na, nb) = (old_to_new[a], old_to_new[b]);
+            if na == usize::MAX || nb == usize::MAX || na == nb {
+                continue;
+            }
+            let key = edge_key(na, nb);
+            let e = dst.edge_creases.entry(key).or_insert(w);
+            if w > *e {
+                *e = w;
+            }
+        }
+        dst.sharp_edges = src
+            .sharp_edges
+            .iter()
+            .filter_map(|&(a, b)| {
+                let (na, nb) = (*old_to_new.get(a)?, *old_to_new.get(b)?);
+                (na != usize::MAX && nb != usize::MAX && na != nb).then_some(edge_key(na, nb))
+            })
+            .collect();
+        dst.uv_seams = src
+            .uv_seams
+            .iter()
+            .filter_map(|&(a, b)| {
+                let (na, nb) = (*old_to_new.get(a)?, *old_to_new.get(b)?);
+                (na != usize::MAX && nb != usize::MAX && na != nb).then_some(edge_key(na, nb))
+            })
+            .collect();
+        let edge_attrs: Vec<(&String, &NamedAttribute)> = src
+            .named_attributes
+            .iter()
+            .filter(|(_, a)| a.domain == AttributeDomain::Edge && !matches!(a.storage, AttributeStorage::Single(_)))
+            .collect();
+        if !edge_attrs.is_empty() {
+            let src_edges = mesh_edge_list(src);
+            let mut old_lookup: HashMap<(usize, usize), usize> = HashMap::with_capacity(src_edges.len());
+            for (ei, &(a, b)) in src_edges.iter().enumerate() {
+                if a < old_to_new.len() && b < old_to_new.len() {
+                    let (na, nb) = (old_to_new[a], old_to_new[b]);
+                    if na != usize::MAX && nb != usize::MAX && na != nb {
+                        old_lookup.entry(edge_key(na, nb)).or_insert(ei);
+                    }
+                }
+            }
+            let dst_edges = mesh_edge_list(dst);
+            let mut pending = Vec::new();
+            for (name, sattr) in edge_attrs {
+                let mut out_s = sattr.storage.empty_like();
+                for &ek in &dst_edges {
+                    if let Some(&old_ei) = old_lookup.get(&ek) {
+                        out_s.push_weighted_from(&sattr.storage, &[old_ei], &[1.0]);
+                    } else {
+                        out_s.push_default(1);
+                    }
+                }
+                pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Edge, out_s));
+            }
+            for attr in pending {
+                let _ = dst.set_named_attribute(attr);
+            }
+        }
+    }
+
+    /// Remaps edge marks & `Edge` `named_attributes` for vertex-splitting ops (`split_edges_core`)
+    /// where multiple new vertices share `new_to_old[new_vi] = old_vi`.
+    pub(crate) fn remap_edge_attrs_from_verts(src: &PolyMesh, dst: &mut PolyMesh, new_to_old: &[usize]) {
+        dst.edge_creases.clear();
+        dst.sharp_edges.clear();
+        dst.uv_seams.clear();
+        let src_edge_attrs: Vec<(&String, &NamedAttribute)> = src
+            .named_attributes
+            .iter()
+            .filter(|(_, a)| a.domain == AttributeDomain::Edge && !matches!(a.storage, AttributeStorage::Single(_)))
+            .collect();
+        let mut src_edge_idx: HashMap<(usize, usize), usize> = HashMap::new();
+        if !src_edge_attrs.is_empty() {
+            for (ei, &ek) in mesh_edge_list(src).iter().enumerate() {
+                src_edge_idx.insert(ek, ei);
+            }
+        }
+        let dst_edges = mesh_edge_list(dst);
+        for &(a, b) in &dst_edges {
+            if a >= new_to_old.len() || b >= new_to_old.len() {
+                continue;
+            }
+            let (oa, ob) = (new_to_old[a], new_to_old[b]);
+            if oa == ob {
+                continue;
+            }
+            let ok = edge_key(oa, ob);
+            let nk = edge_key(a, b);
+            if let Some(&w) = src.edge_creases.get(&ok) {
+                dst.edge_creases.insert(nk, w);
+            }
+            if src.sharp_edges.contains(&ok) {
+                dst.sharp_edges.insert(nk);
+            }
+            if src.uv_seams.contains(&ok) {
+                dst.uv_seams.insert(nk);
+            }
+        }
+        if !src_edge_attrs.is_empty() {
+            let mut pending = Vec::new();
+            for (name, sattr) in src_edge_attrs {
+                let mut out_s = sattr.storage.empty_like();
+                for &(a, b) in &dst_edges {
+                    let ok = if a < new_to_old.len() && b < new_to_old.len() && new_to_old[a] != new_to_old[b] {
+                        Some(edge_key(new_to_old[a], new_to_old[b]))
+                    } else {
+                        None
+                    };
+                    if let Some(old_ei) = ok.and_then(|k| src_edge_idx.get(&k).copied()) {
+                        out_s.push_weighted_from(&sattr.storage, &[old_ei], &[1.0]);
+                    } else {
+                        out_s.push_default(1);
+                    }
+                }
+                pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Edge, out_s));
+            }
+            for attr in pending {
+                let _ = dst.set_named_attribute(attr);
+            }
+        }
+    }
+
+    /// Rebuilds face/corner layers (`uv_layers`, `color_layers`, `sharp_faces`, `Face`/`FaceCorner`
+    /// `named_attributes`) on `dst` from exact corner mappings `face_sources[dst_fi] = (src_fi, corners)`.
+    pub(crate) fn remap_face_corner_attrs_from_sources(
+        src: &PolyMesh,
+        dst: &mut PolyMesh,
+        face_sources: &[(usize, Vec<usize>)],
+    ) {
+        let origins: Vec<(usize, Vec<(usize, usize)>)> = face_sources
+            .iter()
+            .map(|(sfi, corners)| (*sfi, corners.iter().map(|&c| (*sfi, c)).collect()))
+            .collect();
+        Self::remap_face_corner_attrs_from_corner_origins(src, dst, &origins);
+    }
+
+    /// Rebuilds face/corner layers on `dst` when a single output face draws corners from
+    /// arbitrary `(src_fi, src_corner_idx)` pairs (e.g. `dissolve_limited` merging faces).
+    pub(crate) fn remap_face_corner_attrs_from_corner_origins(
+        src: &PolyMesh,
+        dst: &mut PolyMesh,
+        face_origins: &[(usize, Vec<(usize, usize)>)],
+    ) {
+        dst.uv_layers.clear();
+        for (lname, src_rows) in &src.uv_layers {
+            let rows = face_origins
+                .iter()
+                .map(|(_, corners)| {
+                    let mut out_row = Vec::with_capacity(corners.len());
+                    for &(sfi, c) in corners {
+                        if let Some(srow) = src_rows.get(sfi) {
+                            if src.faces.get(sfi).is_some_and(|sf| srow.len() == sf.verts.len()) {
+                                if let Some(&uv) = srow.get(c) {
+                                    out_row.push(uv);
+                                    continue;
+                                }
+                            }
+                        }
+                        return Vec::new();
+                    }
+                    out_row
+                })
+                .collect();
+            dst.uv_layers.insert(lname.clone(), rows);
+        }
+        dst.color_layers.clear();
+        for (lname, src_rows) in &src.color_layers {
+            let rows = face_origins
+                .iter()
+                .map(|(_, corners)| {
+                    let mut out_row = Vec::with_capacity(corners.len());
+                    for &(sfi, c) in corners {
+                        if let Some(srow) = src_rows.get(sfi) {
+                            if src.faces.get(sfi).is_some_and(|sf| srow.len() == sf.verts.len()) {
+                                if let Some(&col) = srow.get(c) {
+                                    out_row.push(col);
+                                    continue;
+                                }
+                            }
+                        }
+                        return Vec::new();
+                    }
+                    out_row
+                })
+                .collect();
+            dst.color_layers.insert(lname.clone(), rows);
+        }
+        dst.active_uv_layer = src.active_uv_layer.clone();
+        dst.active_color_layer = src.active_color_layer.clone();
+        dst.sharp_faces.clear();
+        for (dst_fi, (src_fi, _)) in face_origins.iter().enumerate() {
+            if src.sharp_faces.contains(src_fi) {
+                dst.sharp_faces.insert(dst_fi);
+            }
+        }
+        if !src.named_attributes.is_empty() {
+            let mut src_corner_offsets = Vec::with_capacity(src.faces.len());
+            let mut acc = 0usize;
+            for sf in &src.faces {
+                src_corner_offsets.push(acc);
+                acc += sf.verts.len();
+            }
+            let face_idx: Vec<usize> = face_origins.iter().map(|&(sfi, _)| sfi).collect();
+            let corner_idx: Vec<usize> = face_origins
+                .iter()
+                .flat_map(|(_, corners)| {
+                    corners.iter().map(|&(sfi, c)| src_corner_offsets.get(sfi).copied().unwrap_or(0) + c)
+                })
+                .collect();
+            let mut pending = Vec::new();
+            for (name, sattr) in src.named_attributes.iter() {
+                if matches!(sattr.storage, AttributeStorage::Single(_)) {
+                    pending.push(sattr.clone());
+                    continue;
+                }
+                match sattr.domain {
+                    AttributeDomain::Face => {
+                        let s = sattr.storage.reindex(&face_idx);
+                        pending.push(NamedAttribute::new(name.clone(), AttributeDomain::Face, s));
+                    }
+                    AttributeDomain::FaceCorner => {
+                        let s = sattr.storage.reindex(&corner_idx);
+                        pending.push(NamedAttribute::new(name.clone(), AttributeDomain::FaceCorner, s));
+                    }
+                    _ => {}
+                }
+            }
+            for attr in pending {
+                let _ = dst.set_named_attribute(attr);
+            }
+        }
+    }
+
     /// Transfers all mesh attribute domains from `src` onto `self` by closest-point barycentric
     /// projection onto `src`'s surface. Intended for topology-rebuilding passes (Remesh, Boolean,
     /// Dyntopo, Subsurf fallback, Trim).
@@ -831,5 +1120,217 @@ mod tests {
         } else {
             panic!("expected Float height_z");
         }
+    }
+
+    #[test]
+    fn batch2_systemic_attribute_parity_and_subsurf_uv_smooth() {
+        use crate::core::model::ops::*;
+        use crate::core::model::primitives::make_box;
+        use crate::core::shaping::dyntopo::{collapse_short_edges, split_long_edges};
+        use crate::core::boolean::{imesh_boolean_op, BoolOp};
+        use crate::{EdgeSelector, FaceSelector};
+
+        let mut src = make_box(2.0, 2.0, 2.0, 1);
+        src.active_color_layer = Some("Col".into());
+        src.color_layers.insert(
+            "Col".into(),
+            src.faces
+                .iter()
+                .enumerate()
+                .map(|(fi, f)| vec![[fi as f32 * 0.1, 0.25, 0.75, 1.0]; f.verts.len()])
+                .collect(),
+        );
+        src.sculpt_mask = (0..src.verts.len()).map(|i| (i as f32) / 8.0).collect();
+        src.set_vertex_crease(0, 0.5);
+        src.mark_sharp_edges(&[(0, 1)]);
+        src.mark_uv_seams(&[(0, 1)]);
+        src.set_edge_crease(0, 1, 0.75);
+        src.sharp_faces.insert(0);
+        src.set_named_attribute(NamedAttribute::new(
+            "pt_w",
+            AttributeDomain::Point,
+            AttributeStorage::Float((0..src.verts.len()).map(|i| i as f64 + 1.0).collect()),
+        ))
+        .unwrap();
+        let edge_count = mesh_edge_list(&src).len();
+        src.set_named_attribute(NamedAttribute::new(
+            "ed_w",
+            AttributeDomain::Edge,
+            AttributeStorage::Float((0..edge_count).map(|i| i as f64 + 10.0).collect()),
+        ))
+        .unwrap();
+        src.set_named_attribute(NamedAttribute::new(
+            "fc_id",
+            AttributeDomain::Face,
+            AttributeStorage::Int((0..src.faces.len()).map(|i| i as i64 + 100).collect()),
+        ))
+        .unwrap();
+        let tot_c: usize = src.faces.iter().map(|f| f.verts.len()).sum();
+        src.set_named_attribute(NamedAttribute::new(
+            "corner_v",
+            AttributeDomain::FaceCorner,
+            AttributeStorage::Float((0..tot_c).map(|i| i as f64).collect()),
+        ))
+        .unwrap();
+
+        // G-A-01: ops preserve color_layers + active_color_layer + named_attributes cleanly.
+        let tri = triangulate_faces(&src, &FaceSelector::All, 2).unwrap();
+        assert_eq!(tri.color_layers["Col"].len(), tri.faces.len());
+        assert_eq!(tri.active_color_layer.as_deref(), Some("Col"));
+        let ins = inset_faces_with_options(
+            &src,
+            &FaceSelector::All,
+            InsetOptions { amount: 0.1, individual: true, ..Default::default() },
+            3,
+        )
+        .unwrap();
+        let ins_reg = inset_faces_with_options(
+            &src,
+            &FaceSelector::Sides,
+            InsetOptions { amount: 0.1, individual: false, ..Default::default() },
+            3,
+        )
+        .unwrap();
+        assert_eq!(ins_reg.color_layers["Col"].len(), ins_reg.faces.len());
+        assert_eq!(ins.color_layers["Col"].len(), ins.faces.len());
+        let sub_e = subdivide_edges_ex(&src, &EdgeSelector::All, SubdivideOptions::default(), 4).unwrap();
+        assert_eq!(sub_e.color_layers["Col"].len(), sub_e.faces.len());
+        let dec = decimate_mesh(&tri, 0.75, None, 5).unwrap();
+        assert_eq!(dec.color_layers["Col"].len(), dec.faces.len());
+        let split = split_edges(&src, &EdgeSelector::All, 6).unwrap();
+        assert_eq!(split.sculpt_mask.len(), split.verts.len());
+        assert_eq!(split.color_layers["Col"].len(), split.faces.len());
+        assert!(!split.uv_seams.is_empty());
+
+        // G-D-03: dyntopo split_long_edges & collapse_short_edges preserve masks, creases, seams, color_layers, named_attrs.
+        let sp = split_long_edges(&tri, Vec3::ZERO, 10.0, 0.5, 7);
+        assert_eq!(sp.sculpt_mask.len(), sp.verts.len());
+        assert_eq!(sp.color_layers["Col"].len(), sp.faces.len());
+        assert!(!sp.sharp_edges.is_empty() && !sp.uv_seams.is_empty() && !sp.edge_creases.is_empty());
+        assert_eq!(
+            sp.named_attributes.get("pt_w").unwrap().storage.len(),
+            sp.verts.len()
+        );
+        let cl = collapse_short_edges(&sp, Vec3::ZERO, 10.0, 1.5, 8);
+        assert_eq!(cl.sculpt_mask.len(), cl.verts.len());
+        assert_eq!(cl.color_layers["Col"].len(), cl.faces.len());
+
+        // G-B-02: Exact boolean preserves color_layers & exact Face/FaceCorner named attributes.
+        let mut b = src.clone();
+        for v in &mut b.verts {
+            v.x += 1.0;
+        }
+        let bool_out = imesh_boolean_op(&src, &b, BoolOp::Union, 9, false, false).unwrap();
+        assert_eq!(bool_out.active_color_layer.as_deref(), Some("Col"));
+        assert_eq!(bool_out.color_layers["Col"].len(), bool_out.faces.len());
+        assert_eq!(
+            bool_out.named_attributes.get("fc_id").unwrap().storage.len(),
+            bool_out.faces.len()
+        );
+
+        // G-C-01: Blender 5.3.1 Subsurf uv_smooth exact parity on 2x2 quad grid
+        // (`center` UV moved to (0.7, 0.7), `left_mid` boundary UV moved to (0.0, 0.2)).
+        let mut g = PolyMesh::new();
+        for iy in 0..=2 {
+            for ix in 0..=2 {
+                g.add_vert(Vec3::new(ix as f64 - 1.0, iy as f64 - 1.0, 0.0));
+            }
+        }
+        let uvs_base = [
+            [0.0f32, 0.0],
+            [0.5, 0.0],
+            [1.0, 0.0],
+            [0.0, 0.2],
+            [0.7, 0.7],
+            [1.0, 0.5],
+            [0.0, 1.0],
+            [0.5, 1.0],
+            [1.0, 1.0],
+        ];
+        for (a, b, c, d) in [(0, 1, 4, 3), (1, 2, 5, 4), (4, 5, 8, 7), (3, 4, 7, 6)] {
+            let fi = g.add_face(smallvec::smallvec![a, b, c, d], 1, None);
+            g.faces[fi].uvs = vec![uvs_base[a], uvs_base[b], uvs_base[c], uvs_base[d]];
+        }
+        g.set_named_attribute(NamedAttribute::new(
+            "g_pt",
+            AttributeDomain::Point,
+            AttributeStorage::Float((0..g.verts.len()).map(|i| i as f64).collect()),
+        ))
+        .unwrap();
+        let g_edges = mesh_edge_list(&g).len();
+        g.set_named_attribute(NamedAttribute::new(
+            "g_edge",
+            AttributeDomain::Edge,
+            AttributeStorage::Float((0..g_edges).map(|i| i as f64 + 1.0).collect()),
+        ))
+        .unwrap();
+        let g_corners: usize = g.faces.iter().map(|f| f.verts.len()).sum();
+        g.set_named_attribute(NamedAttribute::new(
+            "g_fc",
+            AttributeDomain::FaceCorner,
+            AttributeStorage::Float((0..g_corners).map(|i| i as f64).collect()),
+        ))
+        .unwrap();
+
+        let center_uv_at = |m: &PolyMesh, v_idx: usize| -> [f32; 2] {
+            for f in &m.faces {
+                if let Some(pos) = f.verts.iter().position(|&v| v == v_idx) {
+                    return f.uvs[pos];
+                }
+            }
+            panic!("missing vertex {v_idx}");
+        };
+        let sub_none = try_subsurf_with_options(
+            &g,
+            &SubsurfOptions { uv_smooth: SubsurfUvSmooth::None, ..Default::default() },
+            10,
+        )
+        .unwrap();
+        let c_none = center_uv_at(&sub_none, 4);
+        assert!((c_none[0] - 0.7).abs() < 1e-5 && (c_none[1] - 0.7).abs() < 1e-5, "{c_none:?}");
+        // Verify quad/ngon Point average + Edge + FaceCorner named_attributes propagation:
+        let out_c: usize = sub_none.faces.iter().map(|f| f.verts.len()).sum();
+        assert_eq!(sub_none.named_attributes.get("g_fc").unwrap().storage.len(), out_c);
+        assert_eq!(
+            sub_none.named_attributes.get("g_edge").unwrap().storage.len(),
+            mesh_edge_list(&sub_none).len()
+        );
+        if let AttributeStorage::Float(ref pts) = sub_none.named_attributes.get("g_pt").unwrap().storage {
+            // Face 0 has vertices [0, 1, 4, 3] -> mean = 2.0 (previously bugged to verts[0] = 0.0!)
+            assert!((pts[9] - 2.0).abs() < 1e-9, "quad center Point avg expected 2.0, got {}", pts[9]);
+        }
+
+        let sub_kb = try_subsurf_with_options(
+            &g,
+            &SubsurfOptions { uv_smooth: SubsurfUvSmooth::KeepBoundaries, ..Default::default() },
+            11,
+        )
+        .unwrap();
+        let c_kb = center_uv_at(&sub_kb, 4);
+        let l_kb = center_uv_at(&sub_kb, 3);
+        assert!((c_kb[0] - 0.588889).abs() < 1e-4 && (c_kb[1] - 0.555556).abs() < 1e-4, "kb center {c_kb:?}");
+        assert!((l_kb[0] - 0.0).abs() < 1e-5 && (l_kb[1] - 0.2).abs() < 1e-5, "kb left_mid {l_kb:?}");
+
+        let sub_kc = try_subsurf_with_options(
+            &g,
+            &SubsurfOptions { uv_smooth: SubsurfUvSmooth::KeepCorners, ..Default::default() },
+            12,
+        )
+        .unwrap();
+        let c_kc = center_uv_at(&sub_kc, 4);
+        let l_kc = center_uv_at(&sub_kc, 3);
+        let o_kc = center_uv_at(&sub_kc, 0);
+        assert!((c_kc[0] - 0.588889).abs() < 1e-4 && (c_kc[1] - 0.555556).abs() < 1e-4, "kc center {c_kc:?}");
+        assert!((l_kc[0] - 0.0).abs() < 1e-5 && (l_kc[1] - 0.3).abs() < 1e-5, "kc left_mid {l_kc:?}");
+        assert!((o_kc[0] - 0.0).abs() < 1e-5 && (o_kc[1] - 0.0).abs() < 1e-5, "kc corner {o_kc:?}");
+
+        let sub_all = try_subsurf_with_options(
+            &g,
+            &SubsurfOptions { uv_smooth: SubsurfUvSmooth::All, ..Default::default() },
+            13,
+        )
+        .unwrap();
+        let o_all = center_uv_at(&sub_all, 0);
+        assert!(o_all[0] > 0.01 && o_all[1] > 0.01, "All must smooth boundary corner {o_all:?}");
     }
 }

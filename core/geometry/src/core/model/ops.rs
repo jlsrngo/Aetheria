@@ -365,11 +365,7 @@ pub fn dissolve_verts(
         let mut collapsed = src.clone();
         collapsed.verts.clear();
         collapsed.faces.clear();
-        let mut new_uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = src
-            .uv_layers
-            .keys()
-            .map(|k| (k.clone(), Vec::new()))
-            .collect();
+        let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::with_capacity(src.faces.len());
         for (fi, face) in src.faces.iter().enumerate() {
             let arity = face.verts.len();
             let mut mapped: Vec<usize> = Vec::new();
@@ -407,61 +403,22 @@ pub fn dissolve_verts(
             }
             nf.op_id = op_id;
             collapsed.faces.push(nf);
-            for (name, orig_layers) in &src.uv_layers {
-                let filtered = match orig_layers.get(fi) {
-                    Some(uvs) if uvs.len() == arity => filter_corners(uvs, &kept),
-                    _ => Vec::new(),
-                };
-                new_uv_layers
-                    .get_mut(name)
-                    .expect("uv layer seeded above")
-                    .push(filtered);
-            }
+            face_sources.push((fi, kept));
         }
-        collapsed.uv_layers = new_uv_layers;
         collapsed.verts = verts;
         let mut old_of_new: Vec<usize> = vec![0; collapsed.verts.len()];
         for (&old, &new_i) in &compact {
             old_of_new[new_i] = old;
         }
-        if src.vertex_normals.len() == src.verts.len() {
-            collapsed.vertex_normals = old_of_new
-                .iter()
-                .map(|&old| src.vertex_normals[old])
-                .collect();
-        } else {
-            collapsed.vertex_normals.clear();
-        }
-        if src.skin_vertices.len() == src.verts.len() {
-            collapsed.skin_vertices = old_of_new
-                .iter()
-                .map(|&old| src.skin_vertices[old].clone())
-                .collect();
-        } else {
-            collapsed.skin_vertices.clear();
-        }
-        if !src.edge_creases.is_empty() {
-            let mut new_creases: std::collections::BTreeMap<(usize, usize), f32> =
-                std::collections::BTreeMap::new();
-            for (&(a, b), &w) in &src.edge_creases {
-                if a >= remap.len() || b >= remap.len() {
-                    continue;
-                }
-                let (ra, rb) = (remap[a], remap[b]);
-                if ra == rb {
-                    continue;
-                }
-                let (Some(&na), Some(&nb)) = (compact.get(&ra), compact.get(&rb)) else {
-                    continue;
-                };
-                let key = if na <= nb { (na, nb) } else { (nb, na) };
-                let e = new_creases.entry(key).or_insert(w);
-                if w > *e {
-                    *e = w;
-                }
+        let mut old_to_new: Vec<usize> = vec![usize::MAX; src.verts.len()];
+        for (old, &root) in remap.iter().enumerate() {
+            if let Some(&ni) = compact.get(&root) {
+                old_to_new[old] = ni;
             }
-            collapsed.edge_creases = new_creases;
         }
+        PolyMesh::remap_face_corner_attrs_from_sources(&src, &mut collapsed, &face_sources);
+        PolyMesh::remap_vertex_attrs(&src, &mut collapsed, &old_of_new);
+        PolyMesh::remap_edge_attrs(&src, &mut collapsed, &old_to_new);
         out = collapsed;
     }
 
@@ -584,45 +541,54 @@ fn join_pair_across_edge(out: &mut PolyMesh, a: usize, b: usize, op_id: u32) {
     } else {
         nf.corner_normals.clear();
     }
-    let mut merged_layers: Vec<(String, Vec<[f32; 2]>)> = Vec::new();
-    for name in out.uv_layers.keys().cloned().collect::<Vec<_>>() {
-        let e1 = out.uv_layers.get(&name).and_then(|l| l.get(f1));
-        let e2 = out.uv_layers.get(&name).and_then(|l| l.get(f2));
-        let entry = match (e1, e2) {
-            (Some(a1), Some(a2)) if a1.len() == k1 && a2.len() == k2 => seq
-                .iter()
-                .map(|e| if e.0 == 0 { a1[e.1] } else { a2[e.1] })
-                .collect(),
-            _ => Vec::new(),
-        };
-        merged_layers.push((name, entry));
+    fn splice_named_layers<T: Copy>(
+        layers: &mut std::collections::BTreeMap<String, Vec<Vec<T>>>,
+        f1: usize,
+        k1: usize,
+        f2: usize,
+        k2: usize,
+        seq: &[(u8, usize)],
+    ) {
+        let (keep, drop) = if f1 < f2 { (f1, f2) } else { (f2, f1) };
+        for l in layers.values_mut() {
+            let entry = match (l.get(f1), l.get(f2)) {
+                (Some(a1), Some(a2)) if a1.len() == k1 && a2.len() == k2 => seq
+                    .iter()
+                    .map(|e| if e.0 == 0 { a1[e.1] } else { a2[e.1] })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if drop < l.len() {
+                l.remove(drop);
+            }
+            if keep < l.len() {
+                l[keep] = entry;
+            }
+        }
     }
-    if f1 < f2 {
-        out.faces[f1] = nf;
-        out.faces.remove(f2);
-        for (name, entry) in merged_layers {
-            if let Some(l) = out.uv_layers.get_mut(&name) {
-                if f2 < l.len() {
-                    l.remove(f2);
-                }
-                if f1 < l.len() {
-                    l[f1] = entry;
-                }
+    let (keep, drop) = if f1 < f2 { (f1, f2) } else { (f2, f1) };
+    let sharp_merged = out.sharp_faces.contains(&f1) || out.sharp_faces.contains(&f2);
+    out.faces[keep] = nf;
+    out.faces.remove(drop);
+    splice_named_layers(&mut out.uv_layers, f1, k1, f2, k2, &seq);
+    splice_named_layers(&mut out.color_layers, f1, k1, f2, k2, &seq);
+    out.sharp_faces = out
+        .sharp_faces
+        .iter()
+        .filter_map(|&fi| {
+            if fi == drop {
+                None
+            } else if fi == keep {
+                sharp_merged.then_some(keep)
+            } else if fi > drop {
+                Some(fi - 1)
+            } else {
+                Some(fi)
             }
-        }
-    } else {
-        out.faces[f2] = nf;
-        out.faces.remove(f1);
-        for (name, entry) in merged_layers {
-            if let Some(l) = out.uv_layers.get_mut(&name) {
-                if f1 < l.len() {
-                    l.remove(f1);
-                }
-                if f2 < l.len() {
-                    l[f2] = entry;
-                }
-            }
-        }
+        })
+        .collect();
+    if sharp_merged {
+        out.sharp_faces.insert(keep);
     }
 }
 /// Options for spin_verts_ex (Blender BMesh spin operator slots).
@@ -742,6 +708,7 @@ pub fn spin_verts_ex(
     let mut out = mesh.clone();
     let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
     let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
+    let mask_aligned = mesh.sculpt_mask.len() == mesh.verts.len();
     let push_vert_row = |out: &mut PolyMesh, src_vi: usize, step: usize| {
         if vn_aligned {
             let ang = total_rad * step as f64 / steps as f64;
@@ -751,10 +718,17 @@ pub fn spin_verts_ex(
         if skin_aligned {
             out.skin_vertices.push(mesh.skin_vertices[src_vi].clone());
         }
+        if mask_aligned {
+            out.sculpt_mask.push(mesh.sculpt_mask[src_vi]);
+        }
+        if let Some(&w) = mesh.vertex_creases.get(&src_vi) {
+            let new_vi = out.verts.len();
+            out.vertex_creases.insert(new_vi, w);
+        }
     };
-    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
     let mut new_faces: Vec<Face> = Vec::new();
-    let mut new_layer_entries: Vec<Vec<Vec<[f32; 2]>>> = Vec::new();
+    let mut new_face_sources: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut new_vert_origins: Vec<usize> = (0..mesh.verts.len()).collect();
     let incident: Vec<bool> = mesh
         .faces
         .iter()
@@ -776,6 +750,7 @@ pub fn spin_verts_ex(
                     .map(|&vi| {
                         *map.entry(vi).or_insert_with(|| {
                             push_vert_row(&mut out, vi, step);
+                            new_vert_origins.push(vi);
                             let id = out.verts.len();
                             out.verts.push(rotate_at(vi, step));
                             id
@@ -790,18 +765,7 @@ pub fn spin_verts_ex(
                     }
                 }
                 new_faces.push(nf);
-                new_layer_entries.push(
-                    layer_names
-                        .iter()
-                        .map(|name| {
-                            mesh.uv_layers
-                                .get(name)
-                                .and_then(|l| l.get(fi))
-                                .cloned()
-                                .unwrap_or_default()
-                        })
-                        .collect(),
-                );
+                new_face_sources.push((fi, (0..face.verts.len()).collect()));
             }
         }
     } else {
@@ -813,6 +777,7 @@ pub fn spin_verts_ex(
             let mut map = std::collections::BTreeMap::new();
             for &vi in &selected {
                 push_vert_row(&mut out, vi, step);
+                new_vert_origins.push(vi);
                 let id = out.verts.len();
                 out.verts.push(rotate_at(vi, step));
                 map.insert(vi, id);
@@ -856,18 +821,7 @@ pub fn spin_verts_ex(
                         }
                     }
                     new_faces.push(nf);
-                    new_layer_entries.push(
-                        layer_names
-                            .iter()
-                            .map(|name| {
-                                mesh.uv_layers
-                                    .get(name)
-                                    .and_then(|l| l.get(fi))
-                                    .cloned()
-                                    .unwrap_or_default()
-                            })
-                            .collect(),
-                    );
+                    new_face_sources.push((fi, (0..face.verts.len()).collect()));
                 }
             }
             // Walls between ring step-1 and ring step.
@@ -924,20 +878,7 @@ pub fn spin_verts_ex(
                         nf.corner_normals.clear();
                     }
                     new_faces.push(nf);
-                    new_layer_entries.push(
-                        layer_names
-                            .iter()
-                            .map(|name| {
-                                let src = mesh.uv_layers.get(name).and_then(|l| l.get(fi));
-                                match src {
-                                    Some(uvs) if uvs.len() == m => {
-                                        vec![uvs[i], uvs[i], uvs[(i + 1) % m], uvs[(i + 1) % m]]
-                                    }
-                                    _ => Vec::new(),
-                                }
-                            })
-                            .collect(),
-                    );
+                    new_face_sources.push((fi, vec![i, i, (i + 1) % m, (i + 1) % m]));
                 }
             }
         }
@@ -948,18 +889,30 @@ pub fn spin_verts_ex(
     if !skin_aligned {
         out.skin_vertices.clear();
     }
-    // Append emitted faces and their aligned named-layer entries.
-    for (name, _orig) in &mesh.uv_layers {
-        if let Some(l) = out.uv_layers.get_mut(name) {
-            for entry in new_layer_entries.iter().map(|e| {
-                let li = layer_names.iter().position(|n| n == name).unwrap();
-                e[li].clone()
-            }) {
-                l.push(entry);
-            }
+    if !mask_aligned {
+        out.sculpt_mask.clear();
+    }
+    // Reindex Point named_attributes across newly appended vertices while keeping rotated normals.
+    let mut point_pending = Vec::new();
+    for (name, sattr) in mesh.named_attributes.iter() {
+        if sattr.domain == crate::core::model::attributes::AttributeDomain::Point {
+            let s = sattr.storage.reindex(&new_vert_origins);
+            point_pending.push(crate::core::model::attributes::NamedAttribute::new(
+                name.clone(),
+                crate::core::model::attributes::AttributeDomain::Point,
+                s,
+            ));
         }
     }
+    for attr in point_pending {
+        let _ = out.set_named_attribute(attr);
+    }
+    let all_face_sources: Vec<(usize, Vec<usize>)> = (0..mesh.faces.len())
+        .map(|fi| (fi, (0..mesh.faces[fi].verts.len()).collect()))
+        .chain(new_face_sources)
+        .collect();
     out.faces.extend(new_faces);
+    PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &all_face_sources);
     Ok(out)
 }
 
@@ -1469,6 +1422,14 @@ pub fn dissolve_limited(
     let limit_rad = opts.angle_limit_deg.clamp(0.0, 90.0).to_radians();
     let threshold = -limit_rad.cos();
     let mut out = mesh.clone();
+    // Track original (src_fi, src_corner) for every face corner so chained face joins
+    // and degree-2 vertex collapses remap UV/color layers, sharp_faces, and NamedAttributes cleanly.
+    let mut face_origins: Vec<(usize, Vec<(usize, usize)>)> = mesh
+        .faces
+        .iter()
+        .enumerate()
+        .map(|(fi, f)| (fi, (0..f.verts.len()).map(|ci| (fi, ci)).collect()))
+        .collect();
     let candidate_edges: Vec<(usize, usize)> = sel.select(mesh);
 
     #[derive(PartialEq)]
@@ -1544,17 +1505,61 @@ pub fn dissolve_limited(
         if !distinct {
             continue;
         }
-        let mut uv_map = op_uv_map(&out.faces[f1].clone());
-        uv_map.extend(op_uv_map(&out.faces[f2].clone()));
-        let merged_face = op_make_face(
-            &out.faces[f1].clone(),
-            merged.into_iter().collect(),
-            op_id,
-            &uv_map,
-        );
+        let f1_ref = &out.faces[f1];
+        let f2_ref = &out.faces[f2];
+        let f1_orig_base = face_origins[f1].0;
+        let orig_corner_for = |v: usize| -> Option<(usize, usize)> {
+            if let Some(pos) = f1_ref.verts.iter().position(|&x| x == v) {
+                return face_origins[f1].1.get(pos).copied();
+            }
+            if let Some(pos) = f2_ref.verts.iter().position(|&x| x == v) {
+                return face_origins[f2].1.get(pos).copied();
+            }
+            None
+        };
+        let mut merged_origins: Vec<(usize, usize)> = Vec::with_capacity(merged.len());
+        let mut merged_uvs: Vec<[f32; 2]> = Vec::with_capacity(merged.len());
+        let mut merged_cols: Vec<[f32; 4]> = Vec::with_capacity(merged.len());
+        let mut merged_cns: Vec<Vec3> = Vec::with_capacity(merged.len());
+        let had_uvs = f1_ref.uvs.len() == f1_ref.verts.len() || f2_ref.uvs.len() == f2_ref.verts.len();
+        let had_cols = f1_ref.colors.len() == f1_ref.verts.len() || f2_ref.colors.len() == f2_ref.verts.len();
+        let had_cns = f1_ref.corner_normals.len() == f1_ref.verts.len() || f2_ref.corner_normals.len() == f2_ref.verts.len();
+        for &v in &merged {
+            let oc = orig_corner_for(v).unwrap_or((f1_orig_base, 0));
+            merged_origins.push(oc);
+            if had_uvs {
+                let uv = f1_ref.verts.iter().position(|&x| x == v)
+                    .and_then(|p| f1_ref.uvs.get(p).copied())
+                    .or_else(|| f2_ref.verts.iter().position(|&x| x == v).and_then(|p| f2_ref.uvs.get(p).copied()))
+                    .unwrap_or([0.0, 0.0]);
+                merged_uvs.push(uv);
+            }
+            if had_cols {
+                let col = f1_ref.verts.iter().position(|&x| x == v)
+                    .and_then(|p| f1_ref.colors.get(p).copied())
+                    .or_else(|| f2_ref.verts.iter().position(|&x| x == v).and_then(|p| f2_ref.colors.get(p).copied()))
+                    .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+                merged_cols.push(col);
+            }
+            if had_cns {
+                let cn = f1_ref.verts.iter().position(|&x| x == v)
+                    .and_then(|p| f1_ref.corner_normals.get(p).copied())
+                    .or_else(|| f2_ref.verts.iter().position(|&x| x == v).and_then(|p| f2_ref.corner_normals.get(p).copied()))
+                    .unwrap_or(Vec3::Z);
+                merged_cns.push(cn);
+            }
+        }
+        let mut merged_face = f1_ref.clone();
+        merged_face.verts = merged.into_iter().collect();
+        merged_face.op_id = op_id;
+        merged_face.uvs = if had_uvs { merged_uvs } else { Vec::new() };
+        merged_face.colors = if had_cols { merged_cols } else { Vec::new() };
+        merged_face.corner_normals = if had_cns { merged_cns } else { Vec::new() };
         let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
         out.faces.remove(hi);
+        face_origins.remove(hi);
         out.faces[lo] = merged_face;
+        face_origins[lo] = (f1_orig_base, merged_origins);
     }
 
     // Vert phase: degree-2 vertices (edge pairs) by bm_vert_edge_face_angle.
@@ -1618,7 +1623,7 @@ pub fn dissolve_limited(
         if !valid {
             continue;
         }
-        for face in &mut out.faces {
+        for (fi, face) in out.faces.iter_mut().enumerate() {
             if let Some(pos) = face.verts.iter().position(|&x| x == v) {
                 face.verts.remove(pos);
                 if face.uvs.len() == face.verts.len() + 1 {
@@ -1626,6 +1631,12 @@ pub fn dissolve_limited(
                 }
                 if face.colors.len() == face.verts.len() + 1 {
                     face.colors.remove(pos);
+                }
+                if face.corner_normals.len() == face.verts.len() + 1 {
+                    face.corner_normals.remove(pos);
+                }
+                if pos < face_origins[fi].1.len() {
+                    face_origins[fi].1.remove(pos);
                 }
                 face.op_id = op_id;
             }
@@ -1643,10 +1654,12 @@ pub fn dissolve_limited(
     if dead.iter().any(|&d| d) {
         let mut remap = vec![usize::MAX; out.verts.len()];
         let mut verts = Vec::new();
+        let mut new_to_old = Vec::new();
         for (i, &p) in out.verts.iter().enumerate() {
             if !dead[i] {
                 remap[i] = verts.len();
                 verts.push(p);
+                new_to_old.push(i);
             }
         }
         out.verts = verts;
@@ -1655,7 +1668,10 @@ pub fn dissolve_limited(
                 *vi = remap[*vi];
             }
         }
+        PolyMesh::remap_vertex_attrs(mesh, &mut out, &new_to_old);
+        PolyMesh::remap_edge_attrs(mesh, &mut out, &remap);
     }
+    PolyMesh::remap_face_corner_attrs_from_corner_origins(mesh, &mut out, &face_origins);
     Ok(out)
 }
 
@@ -1806,7 +1822,7 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         }
     }
     out.faces = new_faces;
-    // Rebuild aligned uv_layers so they stay face-aligned (audit AC-N2);
+    // Rebuild aligned uv_layers, color_layers, and sharp_faces (audit AC-N2 / A16);
     // joined faces get an empty (absent) entry.
     for layer in out.uv_layers.values_mut() {
         if layer.len() == mesh.faces.len() {
@@ -1816,6 +1832,19 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
                 .collect();
         }
     }
+    for layer in out.color_layers.values_mut() {
+        if layer.len() == mesh.faces.len() {
+            *layer = src_of
+                .iter()
+                .map(|src| src.map(|fi| layer[fi].clone()).unwrap_or_default())
+                .collect();
+        }
+    }
+    out.sharp_faces = src_of
+        .iter()
+        .enumerate()
+        .filter_map(|(new_fi, src)| src.and_then(|old_fi| mesh.sharp_faces.contains(&old_fi).then_some(new_fi)))
+        .collect();
     Ok(out)
 }
 

@@ -105,33 +105,60 @@ pub(crate) fn apply_data_transfer(mesh: &PolyMesh, source: &PolyMesh) -> PolyMes
         best
     };
 
-    // Prepare destination UV layers matching `source.uv_layers`.
-    let layer_names: Vec<String> = source.uv_layers.keys().cloned().collect();
-    for lname in &layer_names {
-        let mut layer_faces: Vec<Vec<[f32; 2]>> = Vec::with_capacity(out.faces.len());
-        let src_layer = &source.uv_layers[lname];
-        for face in &mesh.faces {
-            let mut fuvs = Vec::with_capacity(face.verts.len());
-            for &vi in &face.verts {
-                let q = mesh.verts[vi];
-                let (sfi, c, bary) = closest_on_source(q);
-                let uv = if let Some(s_uvs) = src_layer.get(sfi) {
-                    if s_uvs.len() == source.faces[sfi].verts.len() && !s_uvs.is_empty() {
-                        interp_uv3(s_uvs[c[0]], s_uvs[c[1]], s_uvs[c[2]], bary)
+    // Prepare destination UV and color layers matching `source.uv_layers` / `source.color_layers`.
+    fn transfer_named_layers<T: Copy>(
+        out_mesh: &PolyMesh,
+        source: &PolyMesh,
+        src_layers: &std::collections::BTreeMap<String, Vec<Vec<T>>>,
+        closest_on_source: &dyn Fn(Vec3) -> (usize, [usize; 3], [f64; 3]),
+        interp: fn(T, T, T, [f64; 3]) -> T,
+        fallback: T,
+    ) -> std::collections::BTreeMap<String, Vec<Vec<T>>> {
+        let mut dst = std::collections::BTreeMap::new();
+        for (lname, src_layer) in src_layers {
+            let mut layer_faces: Vec<Vec<T>> = Vec::with_capacity(out_mesh.faces.len());
+            for face in &out_mesh.faces {
+                let mut row = Vec::with_capacity(face.verts.len());
+                for &vi in &face.verts {
+                    let (sfi, c, bary) = closest_on_source(out_mesh.verts[vi]);
+                    let val = if let Some(s_vals) = src_layer.get(sfi) {
+                        if s_vals.len() == source.faces[sfi].verts.len() && !s_vals.is_empty() {
+                            interp(s_vals[c[0]], s_vals[c[1]], s_vals[c[2]], bary)
+                        } else {
+                            fallback
+                        }
                     } else {
-                        [0.0, 0.0]
-                    }
-                } else {
-                    [0.0, 0.0]
-                };
-                fuvs.push(uv);
+                        fallback
+                    };
+                    row.push(val);
+                }
+                layer_faces.push(row);
             }
-            layer_faces.push(fuvs);
+            dst.insert(lname.clone(), layer_faces);
         }
-        out.uv_layers.insert(lname.clone(), layer_faces);
+        dst
     }
+    out.uv_layers = transfer_named_layers(
+        &out,
+        source,
+        &source.uv_layers,
+        &closest_on_source,
+        interp_uv3,
+        [0.0, 0.0],
+    );
     if out.active_uv_layer.is_none() {
         out.active_uv_layer = source.active_uv_layer.clone();
+    }
+    out.color_layers = transfer_named_layers(
+        &out,
+        source,
+        &source.color_layers,
+        &closest_on_source,
+        interp_color3,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    if out.active_color_layer.is_none() {
+        out.active_color_layer = source.active_color_layer.clone();
     }
 
     for (fi, face) in out.faces.iter_mut().enumerate() {

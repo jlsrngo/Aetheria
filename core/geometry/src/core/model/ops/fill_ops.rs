@@ -32,6 +32,11 @@ pub fn contextual_create(
             layer.push(vec![[0.0, 0.0]; out.faces[fi].verts.len()]);
         }
     }
+    for layer in out.color_layers.values_mut() {
+        if layer.len() == fi {
+            layer.push(vec![[1.0, 1.0, 1.0, 1.0]; out.faces[fi].verts.len()]);
+        }
+    }
     Ok(out)
 }
 
@@ -112,6 +117,11 @@ pub fn holes_fill_selected(
                 layer.push(vec![[0.0, 0.0]; k]);
             }
         }
+        for layer in out.color_layers.values_mut() {
+            if layer.len() == fi {
+                layer.push(vec![[1.0, 1.0, 1.0, 1.0]; k]);
+            }
+        }
     }
     Ok(out)
 }
@@ -188,6 +198,11 @@ pub fn grid_fill_loop(
             for layer in out.uv_layers.values_mut() {
                 if layer.len() == fi {
                     layer.push(vec![[0.0, 0.0]; 4]);
+                }
+            }
+            for layer in out.color_layers.values_mut() {
+                if layer.len() == fi {
+                    layer.push(vec![[1.0, 1.0, 1.0, 1.0]; 4]);
                 }
             }
         }

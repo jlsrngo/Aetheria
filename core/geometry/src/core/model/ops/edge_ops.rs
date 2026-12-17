@@ -153,48 +153,8 @@ fn split_edges_core(
         out.faces.push(nf);
     }
     out.verts = verts;
-    // Per-vertex layers follow the split copies (source vert rows).
-    if mesh.vertex_normals.len() == mesh.verts.len() {
-        out.vertex_normals = source_of_new
-            .iter()
-            .map(|&old| mesh.vertex_normals[old])
-            .collect();
-    } else {
-        out.vertex_normals.clear();
-    }
-    if mesh.skin_vertices.len() == mesh.verts.len() {
-        out.skin_vertices = source_of_new
-            .iter()
-            .map(|&old| mesh.skin_vertices[old].clone())
-            .collect();
-    } else {
-        out.skin_vertices.clear();
-    }
-    if !mesh.edge_creases.is_empty() {
-        let mut copies: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
-        for (new_i, &old) in source_of_new.iter().enumerate() {
-            copies[old].push(new_i);
-        }
-        let mut new_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
-        for (&(a, b), &w) in &mesh.edge_creases {
-            if a >= copies.len() || b >= copies.len() {
-                continue;
-            }
-            for &ca in &copies[a] {
-                for &cb in &copies[b] {
-                    if ca == cb {
-                        continue;
-                    }
-                    let key = if ca <= cb { (ca, cb) } else { (cb, ca) };
-                    let e = new_creases.entry(key).or_insert(w);
-                    if w > *e {
-                        *e = w;
-                    }
-                }
-            }
-        }
-        out.edge_creases = new_creases;
-    }
+    PolyMesh::remap_vertex_attrs(mesh, &mut out, &source_of_new);
+    PolyMesh::remap_edge_attrs_from_verts(mesh, &mut out, &source_of_new);
     out
 }
 
@@ -231,7 +191,12 @@ fn edgering_spliced_face(
     corners: &[(usize, EdgeringCorner)],
     op_id: u32,
     uv_layers: &BTreeMap<String, Vec<Vec<[f32; 2]>>>,
-) -> Option<(Face, BTreeMap<String, Vec<[f32; 2]>>)> {
+    color_layers: &BTreeMap<String, Vec<Vec<[f32; 4]>>>,
+) -> Option<(
+    Face,
+    BTreeMap<String, Vec<[f32; 2]>>,
+    BTreeMap<String, Vec<[f32; 4]>>,
+)> {
     let arity = template.verts.len();
     let mut kept: Vec<&(usize, EdgeringCorner)> = Vec::with_capacity(corners.len());
     for c in corners {
@@ -318,7 +283,23 @@ fn edgering_spliced_face(
         };
         layers.insert(name.clone(), row);
     }
-    Some((f, layers))
+    let mut col_layers: BTreeMap<String, Vec<[f32; 4]>> = BTreeMap::new();
+    for (name, layer) in color_layers {
+        let row = match layer.get(fi) {
+            Some(row) if row.len() == arity => kept
+                .iter()
+                .map(|c| match c.1 {
+                    EdgeringCorner::Orig(p) => row[p],
+                    EdgeringCorner::Lerp { from, to, t } => {
+                        edgering_lerp4(row[from], row[to], t as f32)
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        col_layers.insert(name.clone(), row);
+    }
+    Some((f, layers, col_layers))
 }
 
 /// Subdivides selected edges into `cuts` segments (Blender BMesh
@@ -458,6 +439,11 @@ pub fn subdivide_edgering(
         .keys()
         .map(|k| (k.clone(), Vec::new()))
         .collect();
+    let mut new_color_layers: BTreeMap<String, Vec<Vec<[f32; 4]>>> = mesh
+        .color_layers
+        .keys()
+        .map(|k| (k.clone(), Vec::new()))
+        .collect();
     for (fi, face) in mesh.faces.iter().enumerate() {
         let m = face.verts.len();
         if m == 4 {
@@ -511,14 +497,25 @@ pub fn subdivide_edgering(
                             b_pts[j + 1].clone(),
                             b_pts[j].clone(),
                         ];
-                        if let Some((nf, layers)) =
-                            edgering_spliced_face(face, fi, &quad, op_id, &mesh.uv_layers)
-                        {
+                        if let Some((nf, layers, col_layers)) = edgering_spliced_face(
+                            face,
+                            fi,
+                            &quad,
+                            op_id,
+                            &mesh.uv_layers,
+                            &mesh.color_layers,
+                        ) {
                             new_faces.push(nf);
                             for (name, row) in layers {
                                 new_layers
                                     .get_mut(&name)
                                     .expect("uv layer seeded above")
+                                    .push(row);
+                            }
+                            for (name, row) in col_layers {
+                                new_color_layers
+                                    .get_mut(&name)
+                                    .expect("color layer seeded above")
                                     .push(row);
                             }
                         }
@@ -554,14 +551,25 @@ pub fn subdivide_edgering(
             }
         }
         if changed {
-            if let Some((nf, layers)) =
-                edgering_spliced_face(face, fi, &corners, op_id, &mesh.uv_layers)
-            {
+            if let Some((nf, layers, col_layers)) = edgering_spliced_face(
+                face,
+                fi,
+                &corners,
+                op_id,
+                &mesh.uv_layers,
+                &mesh.color_layers,
+            ) {
                 new_faces.push(nf);
                 for (name, row) in layers {
                     new_layers
                         .get_mut(&name)
                         .expect("uv layer seeded above")
+                        .push(row);
+                }
+                for (name, row) in col_layers {
+                    new_color_layers
+                        .get_mut(&name)
+                        .expect("color layer seeded above")
                         .push(row);
                 }
             }
@@ -574,10 +582,18 @@ pub fn subdivide_edgering(
                     .expect("uv layer seeded above")
                     .push(row);
             }
+            for (name, layer) in &mesh.color_layers {
+                let row = layer.get(fi).cloned().unwrap_or_default();
+                new_color_layers
+                    .get_mut(name)
+                    .expect("color layer seeded above")
+                    .push(row);
+            }
         }
     }
     out.faces = new_faces;
     out.uv_layers = new_layers;
+    out.color_layers = new_color_layers;
     out.sharp_faces.clear();
     let mut face_orig: Vec<usize> = Vec::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
@@ -1040,6 +1056,9 @@ pub fn wireframe_faces(
         let fi = out.add_face(verts, op_id, None);
         out.faces[fi].mat_id = mat;
         for layer in out.uv_layers.values_mut() {
+            layer.push(Vec::new());
+        }
+        for layer in out.color_layers.values_mut() {
             layer.push(Vec::new());
         }
         fi

@@ -126,6 +126,14 @@ pub fn delete_selected(
             .collect();
         out.uv_layers.insert(lname, new_rows);
     }
+    let old_color_layers = std::mem::take(&mut out.color_layers);
+    for (cname, rows) in old_color_layers {
+        let new_rows: Vec<Vec<[f32; 4]>> = kept_indices
+            .iter()
+            .map(|&ofi| rows.get(ofi).cloned().unwrap_or_default())
+            .collect();
+        out.color_layers.insert(cname, new_rows);
+    }
     if !out.named_attributes.is_empty() {
         use crate::core::model::attributes::AttributeDomain;
         for attr in out.named_attributes.attributes.values_mut() {

@@ -568,6 +568,7 @@ pub fn knife_cut(
     // Barycentrically transfer per-corner colors, corner_normals, multi-UV layers,
     // sculpt_mask, vertex_creases, and named_attributes onto the new cut rings/vertices.
     let mut need_transfer = !mesh.uv_layers.is_empty()
+        || !mesh.color_layers.is_empty()
         || !mesh.sculpt_mask.is_empty()
         || !mesh.vertex_creases.is_empty()
         || !mesh.named_attributes.is_empty()

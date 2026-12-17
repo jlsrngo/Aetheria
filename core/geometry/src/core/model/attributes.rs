@@ -232,25 +232,27 @@ impl AttributeStorage {
         }
     }
 
-    /// Pushes one barycentrically interpolated (or nearest discrete) sample from `src`.
-    pub fn push_barycentric_from(
+    /// Pushes one element computed as an arbitrary weighted combination of `src` indices.
+    pub fn push_weighted_from(
         &mut self,
         src: &Self,
-        indices: [usize; 3],
-        weights: [f64; 3],
+        indices: &[usize],
+        weights: &[f64],
     ) {
-        if let AttributeStorage::Single(inner) = src {
-            self.push_barycentric_from(inner, [0, 0, 0], [1.0, 0.0, 0.0]);
+        if indices.is_empty() || weights.is_empty() {
+            self.push_default(1);
             return;
         }
-        let best_k = if weights[0] >= weights[1] && weights[0] >= weights[2] {
-            0
-        } else if weights[1] >= weights[2] {
-            1
-        } else {
-            2
-        };
-        let best_i = indices[best_k];
+        if let AttributeStorage::Single(inner) = src {
+            self.push_weighted_from(inner, &[0], &[1.0]);
+            return;
+        }
+        let best_i = indices
+            .iter()
+            .zip(weights.iter())
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(&i, _)| i)
+            .unwrap_or(indices[0]);
         match (self, src) {
             (AttributeStorage::Float(dst), AttributeStorage::Float(s)) => {
                 let val = indices
@@ -318,6 +320,27 @@ impl AttributeStorage {
             }
             _ => {}
         }
+    }
+
+    /// Appends one element computed as the uniform average of `src` at `indices`.
+    pub fn push_average_from(&mut self, src: &Self, indices: &[usize]) {
+        if indices.is_empty() {
+            self.push_default(1);
+            return;
+        }
+        let inv = 1.0 / indices.len() as f64;
+        let weights = vec![inv; indices.len()];
+        self.push_weighted_from(src, indices, &weights);
+    }
+
+    /// Pushes one barycentrically interpolated (or nearest discrete) sample from `src`.
+    pub fn push_barycentric_from(
+        &mut self,
+        src: &Self,
+        indices: [usize; 3],
+        weights: [f64; 3],
+    ) {
+        self.push_weighted_from(src, &indices, &weights);
     }
 
     /// Float view of length `expected_len` (Single broadcasts; strings become zeros).
