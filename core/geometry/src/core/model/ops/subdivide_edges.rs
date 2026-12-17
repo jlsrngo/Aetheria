@@ -270,20 +270,19 @@ pub fn subdivide_edge_list(
             let t = i as f64 / segs as f64;
             let mut p = pa + (pb - pa) * t;
             if opts.smooth.abs() > 1e-12 && elen > 1e-12 {
-                // Cubic Hermite tangent projection smooth arc matching Blender smooth factor.
+                // Cubic Hermite tangent projection smooth arc matching Blender `subd_mid_smooth`.
                 let ed = (pb - pa) / elen;
-                let ta = (ed - na * ed.dot(na)).normalized();
-                let tb = (ed - nb * ed.dot(nb)).normalized();
+                let ta = ed - na * ed.dot(na);
+                let tb = ed - nb * ed.dot(nb);
                 let h_off = (na * (pb - pa).dot(na) * -0.5 + nb * (pa - pb).dot(nb) * -0.5)
                     + (ta - tb) * (elen * 0.25);
-                let _ = h_off;
                 let arch = 4.0 * t * (1.0 - t);
                 let bend = na + nb;
+                p += h_off * (0.25 * arch * opts.smooth);
                 if bend.len_sq() > 1e-24 {
-                    // Normal curvature term from endpoint normal divergence.
                     let curv = (na - nb).dot(ed);
-                    let mag = opts.smooth * 0.125 * elen * arch * curv.abs().max(0.25 * opts.smooth.signum() * 0.0 + 0.25);
-                    p += bend.normalized() * (if curv < 0.0 { -mag } else { mag });
+                    let mag = opts.smooth * 0.125 * elen * arch * curv;
+                    p += bend.normalized() * mag;
                 }
             }
             let vi = add_interp_vert(&mut out, p, a, b, t, &mut new_vertex_origins);
@@ -538,50 +537,69 @@ pub fn subdivide_edge_list(
             let opp = (face.verts[fourth], cdata[fourth].clone());
             match opts.quad_corner_type {
                 SubdivideQuadCornerType::StraightCut | SubdivideQuadCornerType::Path => {
-                    for i in 0..segs {
-                        if i == 0 && opts.quad_corner_type == SubdivideQuadCornerType::StraightCut {
-                            let c_mid_0 = &c_in[segs - 1];
-                            let c_mid_1 = &c_out[1];
-                            emit_face(
-                                &mut out,
-                                vec![c_mid_0.0, c_in[segs].0, c_mid_1.0],
-                                vec![c_mid_0.1.clone(), c_in[segs].1.clone(), c_mid_1.1.clone()],
-                                face,
-                                fi,
-                            );
-                        }
-                    }
-                    // Strip ribbons connecting mirrored steps + clean corner remainder.
-                    for k in 1..segs {
-                        let a0 = &c_in[segs - k];
-                        let a1 = &c_in[segs - k + 1];
-                        let b0 = &c_out[k];
-                        let b1 = &c_out[k - 1];
-                        if k == 1 && opts.quad_corner_type == SubdivideQuadCornerType::StraightCut {
-                            let _ = (a0, a1, b0, b1);
-                        } else {
-                            emit_face(
-                                &mut out,
-                                vec![a0.0, a1.0, b1.0, b0.0],
-                                vec![a0.1.clone(), a1.1.clone(), b1.1.clone(), b0.1.clone()],
-                                face,
-                                fi,
-                            );
-                        }
-                    }
+                    // Corner triangle across `second` (`c_in[segs] == c_out[0]`), zero degenerate quads.
                     emit_face(
                         &mut out,
-                        vec![c_in[0].0, c_in[1].0, c_out[segs - 1].0, c_out[segs].0, opp.0],
-                        vec![
-                            c_in[0].1.clone(),
-                            c_in[1].1.clone(),
-                            c_out[segs - 1].1.clone(),
-                            c_out[segs].1.clone(),
-                            opp.1.clone(),
-                        ],
+                        vec![c_in[segs - 1].0, c_in[segs].0, c_out[1].0],
+                        vec![c_in[segs - 1].1.clone(), c_in[segs].1.clone(), c_out[1].1.clone()],
                         face,
                         fi,
                     );
+                    // Interior diagonal quad strips between `c_in[1..segs-1]` and `c_out[1..segs-1]`.
+                    for k in 1..(segs - 1) {
+                        let a0 = &c_in[segs - k - 1];
+                        let a1 = &c_in[segs - k];
+                        let b0 = &c_out[k];
+                        let b1 = &c_out[k + 1];
+                        emit_face(
+                            &mut out,
+                            vec![a0.0, a1.0, b0.0, b1.0],
+                            vec![a0.1.clone(), a1.1.clone(), b0.1.clone(), b1.1.clone()],
+                            face,
+                            fi,
+                        );
+                    }
+                    if opts.quad_corner_type == SubdivideQuadCornerType::StraightCut {
+                        // Single far pentagon `[first, c_in[1], c_out[segs-1], third, opp]`.
+                        emit_face(
+                            &mut out,
+                            vec![c_in[0].0, c_in[1].0, c_out[segs - 1].0, c_out[segs].0, opp.0],
+                            vec![
+                                c_in[0].1.clone(),
+                                c_in[1].1.clone(),
+                                c_out[segs - 1].1.clone(),
+                                c_out[segs].1.clone(),
+                                opp.1.clone(),
+                            ],
+                            face,
+                            fi,
+                        );
+                    } else {
+                        // Path mode connects far cut pair across to `opp` without leaving an n-gon.
+                        emit_face(
+                            &mut out,
+                            vec![c_in[0].0, c_in[1].0, c_out[segs - 1].0, opp.0],
+                            vec![
+                                c_in[0].1.clone(),
+                                c_in[1].1.clone(),
+                                c_out[segs - 1].1.clone(),
+                                opp.1.clone(),
+                            ],
+                            face,
+                            fi,
+                        );
+                        emit_face(
+                            &mut out,
+                            vec![c_out[segs - 1].0, c_out[segs].0, opp.0],
+                            vec![
+                                c_out[segs - 1].1.clone(),
+                                c_out[segs].1.clone(),
+                                opp.1.clone(),
+                            ],
+                            face,
+                            fi,
+                        );
+                    }
                 }
                 SubdivideQuadCornerType::InnerVert => {
                     // Add center anchor connecting both cut midpoints + opposite uncut corner.
@@ -839,16 +857,31 @@ mod tests {
         assert_eq!(two_cuts.faces.len(), 2);
         assert!(two_cuts.faces.iter().all(|f| f.verts.len() == 4));
 
-        // Adjacent-edge Fan & InnerVert patterns on single quad.
-        for ctype in [SubdivideQuadCornerType::Fan, SubdivideQuadCornerType::InnerVert] {
-            let corner_out = subdivide_edge_list(
-                &q,
-                &[(0, 1), (1, 2)],
-                SubdivideOptions { quad_corner_type: ctype, ..Default::default() },
-                5,
-            )
-            .unwrap();
-            assert!(corner_out.faces.len() >= 3);
+        // Adjacent-edge Fan, InnerVert, StraightCut & Path patterns on single quad (cuts=1 & cuts=2).
+        for ctype in [
+            SubdivideQuadCornerType::Fan,
+            SubdivideQuadCornerType::InnerVert,
+            SubdivideQuadCornerType::StraightCut,
+            SubdivideQuadCornerType::Path,
+        ] {
+            for cuts in [1usize, 2] {
+                let corner_out = subdivide_edge_list(
+                    &q,
+                    &[(0, 1), (1, 2)],
+                    SubdivideOptions { cuts, quad_corner_type: ctype, ..Default::default() },
+                    5,
+                )
+                .unwrap();
+                assert!(corner_out.faces.len() >= 2, "{ctype:?} cuts={cuts}");
+                for f in &corner_out.faces {
+                    let mut u = f.verts.clone();
+                    u.sort_unstable();
+                    u.dedup();
+                    assert_eq!(u.len(), f.verts.len(), "degenerate repeated vert in {ctype:?} cuts={cuts}: {:?}", f.verts);
+                }
+                let inv = crate::invariants::MeshInvariants::compute(&corner_out);
+                assert_eq!(inv.non_manifold_edges, 0, "{ctype:?} cuts={cuts}: {inv:?}");
+            }
         }
     }
 }

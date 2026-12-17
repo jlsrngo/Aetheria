@@ -1105,14 +1105,82 @@ fn ray_aabb_hit_conservative(orig: Vec3, dir: Vec3, bmin: Vec3, bmax: Vec3, pad:
     tmax >= 0.0
 }
 
+struct ExactBvhNode {
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+    start: usize,
+    count: usize,
+    left: usize,
+    right: usize,
+}
+
+struct ExactTriBvh {
+    nodes: Vec<ExactBvhNode>,
+    order: Vec<usize>,
+}
+
+impl ExactTriBvh {
+    fn build(tris: &[ExactTri]) -> Self {
+        let mut order: Vec<usize> = (0..tris.len()).collect();
+        let mut nodes = Vec::with_capacity(tris.len().saturating_mul(2).max(1));
+        fn rec(tris: &[ExactTri], order: &mut [usize], base: usize, nodes: &mut Vec<ExactBvhNode>) -> usize {
+            let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+            let mut bmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for &ti in order.iter() {
+                bmin = bmin.min(tris[ti].aabb_min);
+                bmax = bmax.max(tris[ti].aabb_max);
+            }
+            let idx = nodes.len();
+            nodes.push(ExactBvhNode {
+                aabb_min: bmin,
+                aabb_max: bmax,
+                start: base,
+                count: order.len(),
+                left: usize::MAX,
+                right: usize::MAX,
+            });
+            if order.len() <= 8 {
+                return idx;
+            }
+            let ext = bmax - bmin;
+            let axis = if ext.x >= ext.y && ext.x >= ext.z {
+                0
+            } else if ext.y >= ext.z {
+                1
+            } else {
+                2
+            };
+            let mid = order.len() / 2;
+            order.select_nth_unstable_by(mid, |&a, &b| {
+                let ca = tris[a].aabb_min.to_array()[axis] + tris[a].aabb_max.to_array()[axis];
+                let cb = tris[b].aabb_min.to_array()[axis] + tris[b].aabb_max.to_array()[axis];
+                ca.total_cmp(&cb)
+            });
+            let (lo, hi) = order.split_at_mut(mid);
+            let left = rec(tris, lo, base, nodes);
+            let right = rec(tris, hi, base + mid, nodes);
+            nodes[idx].left = left;
+            nodes[idx].right = right;
+            nodes[idx].count = 0;
+            idx
+        }
+        if !order.is_empty() {
+            rec(tris, &mut order, 0, &mut nodes);
+        }
+        Self { nodes, order }
+    }
+}
+
 /// Exact integer winding number `[w_mesh0, w_mesh1]` on the `+plane.normal()` side
 /// of interior point `q`, using a generic exact ray that misses all triangle edges
-/// and vertices. Returns `None` only if all candidate rays hit degeneracies.
+/// and vertices, accelerated via `ExactTriBvh` (`O(log N)` expected per ray, `G-B-03`).
+/// Returns `None` only if all candidate rays hit degeneracies.
 fn exact_ray_winding_pos(
     q: &ExactVec3,
     plane_idx: usize,
     plane_normal: &ExactVec3,
     tris: &[ExactTri],
+    bvh: &ExactTriBvh,
     extent: f64,
 ) -> Option<[i32; 2]> {
     const DIRS: [[i64; 3]; 14] = [
@@ -1133,6 +1201,7 @@ fn exact_ray_winding_pos(
     ];
     let q_f64 = q.to_vec3();
     let pad = 1e-4 * extent.max(1.0);
+    let mut stack: Vec<usize> = Vec::with_capacity(64);
     for raw in DIRS {
         let mut d = ExactVec3::from_i64(raw[0], raw[1], raw[2]);
         let nd = plane_normal.dot(&d).sign();
@@ -1145,48 +1214,64 @@ fn exact_ray_winding_pos(
         let d_f64 = d.to_vec3();
         let mut w = [0i32; 2];
         let mut degenerate = false;
-        for t in tris {
-            if t.plane_idx == plane_idx {
+        stack.clear();
+        if !bvh.nodes.is_empty() {
+            stack.push(0);
+        }
+        'bvh_walk: while let Some(ni) = stack.pop() {
+            let node = &bvh.nodes[ni];
+            if !ray_aabb_hit_conservative(q_f64, d_f64, node.aabb_min, node.aabb_max, pad) {
                 continue;
             }
-            if !ray_aabb_hit_conservative(q_f64, d_f64, t.aabb_min, t.aabb_max, pad) {
+            if node.count == 0 && node.left != usize::MAX {
+                stack.push(node.right);
+                stack.push(node.left);
                 continue;
             }
-            let denom = t.normal.dot(&d);
-            let denom_s = denom.sign();
-            if denom_s == 0 {
-                // Parallel to triangle plane: degenerate iff q lies on that plane.
-                if t.normal.dot(&q.sub(&t.v[0])).is_zero() {
-                    degenerate = true;
-                    break;
+            for &ti in &bvh.order[node.start..(node.start + node.count)] {
+                let t = &tris[ti];
+                if t.plane_idx == plane_idx {
+                    continue;
                 }
-                continue;
-            }
-            let t_num = t.normal.dot(&t.v[0].sub(q));
-            let t_param = t_num.div(&denom);
-            let ts = t_param.sign();
-            if ts < 0 {
-                continue;
-            }
-            if ts == 0 {
-                degenerate = true;
-                break;
-            }
-            let hit = q.add(&d.scale(&t_param));
-            let h2 = hit.proj2(t.drop_axis);
-            let s0 = orient2d_rat(&t.v2[0], &t.v2[1], &h2);
-            let s1 = orient2d_rat(&t.v2[1], &t.v2[2], &h2);
-            let s2 = orient2d_rat(&t.v2[2], &t.v2[0], &h2);
-            if s0 == t.tri_proj_sign && s1 == t.tri_proj_sign && s2 == t.tri_proj_sign {
-                w[t.mesh_id as usize] += denom_s;
-            } else if (s0 == 0 || s1 == 0 || s2 == 0)
-                && (s0 == 0 || s0 == t.tri_proj_sign)
-                && (s1 == 0 || s1 == t.tri_proj_sign)
-                && (s2 == 0 || s2 == t.tri_proj_sign)
-            {
-                // Hit an edge or vertex of `t`: switch to another ray direction.
-                degenerate = true;
-                break;
+                if !ray_aabb_hit_conservative(q_f64, d_f64, t.aabb_min, t.aabb_max, pad) {
+                    continue;
+                }
+                let denom = t.normal.dot(&d);
+                let denom_s = denom.sign();
+                if denom_s == 0 {
+                    // Parallel to triangle plane: degenerate iff q lies on that plane.
+                    if t.normal.dot(&q.sub(&t.v[0])).is_zero() {
+                        degenerate = true;
+                        break 'bvh_walk;
+                    }
+                    continue;
+                }
+                let t_num = t.normal.dot(&t.v[0].sub(q));
+                let t_param = t_num.div(&denom);
+                let ts = t_param.sign();
+                if ts < 0 {
+                    continue;
+                }
+                if ts == 0 {
+                    degenerate = true;
+                    break 'bvh_walk;
+                }
+                let hit = q.add(&d.scale(&t_param));
+                let h2 = hit.proj2(t.drop_axis);
+                let s0 = orient2d_rat(&t.v2[0], &t.v2[1], &h2);
+                let s1 = orient2d_rat(&t.v2[1], &t.v2[2], &h2);
+                let s2 = orient2d_rat(&t.v2[2], &t.v2[0], &h2);
+                if s0 == t.tri_proj_sign && s1 == t.tri_proj_sign && s2 == t.tri_proj_sign {
+                    w[t.mesh_id as usize] += denom_s;
+                } else if (s0 == 0 || s1 == 0 || s2 == 0)
+                    && (s0 == 0 || s0 == t.tri_proj_sign)
+                    && (s1 == 0 || s1 == t.tri_proj_sign)
+                    && (s2 == 0 || s2 == t.tri_proj_sign)
+                {
+                    // Hit an edge or vertex of `t`: switch to another ray direction.
+                    degenerate = true;
+                    break 'bvh_walk;
+                }
             }
         }
         if !degenerate {
@@ -1494,6 +1579,9 @@ where
         arr
     };
 
+    // BVH over all input ExactTris to accelerate ray-winding classification (`G-B-03`).
+    let tri_bvh = ExactTriBvh::build(&tris);
+
     // Global exact 3D vertex table -> guarantees zero T-junctions across planes.
     let mut global_vmap: BTreeMap<ExactVec3, usize> = BTreeMap::new();
     let mut global_verts: Vec<Vec3> = Vec::new();
@@ -1622,7 +1710,7 @@ where
             }
             let q3 = plane.lift2(&cell.sample_pt, *drop_axis);
             let (w_pos, w_neg) = if closed_input {
-                let Some(wp) = exact_ray_winding_pos(&q3, pi, &plane_n, &tris, extent) else {
+                let Some(wp) = exact_ray_winding_pos(&q3, pi, &plane_n, &tris, &tri_bvh, extent) else {
                     return Err("[CHECK] exact IMesh arrangement: ray classification failed to find generic ray".into());
                 };
                 let wn = [wp[0] + delta_w[0], wp[1] + delta_w[1]];
