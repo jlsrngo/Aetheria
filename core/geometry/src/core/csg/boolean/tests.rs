@@ -43,6 +43,7 @@ fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let stacked = stack.evaluate(&soup, 1).unwrap();
@@ -721,4 +722,192 @@ fn b6_hole_tolerant_flag_exposed() {
             (vf - ve).abs() < 1e-2,
             "float signed-crossing classification must match exact winding (micro-perturbation drift ~1e-4 rel allowed): float={vf} exact={ve}"
         );
+    }
+
+    #[test]
+    fn slice_b_manifold_solver_pwn_coplanar_and_hollow_parity() {
+        use crate::core::primitives::make_box;
+        use crate::invariants::MeshInvariants;
+
+        // B1 / B10: Manifold solver succeeds on clean closed 2-manifold boxes and rejects open shells.
+        let mut a = make_box(2.0, 2.0, 2.0, 1);
+        let mut b = make_box(2.0, 2.0, 2.0, 1);
+        for v in &mut b.verts {
+            v.x += 1.0;
+        }
+        let m_out = boolean_op_with_solver(
+            &a,
+            &b,
+            BoolOp::Union,
+            None,
+            1,
+            BoolSolver::Manifold,
+            false,
+            false,
+        )
+        .unwrap();
+        let minv = MeshInvariants::compute(&m_out);
+        assert!(minv.watertight && minv.non_manifold_edges == 0);
+        assert!((minv.volume.abs() - 12.0).abs() < 1e-6);
+
+        let mut open = make_box(2.0, 2.0, 2.0, 1);
+        open.faces.pop();
+        let err = boolean_op_with_solver(
+            &open,
+            &b,
+            BoolOp::Union,
+            None,
+            1,
+            BoolSolver::Manifold,
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert!(err.contains("[CHECK] manifold boolean"), "got: {err}");
+
+        // B7: mesh_is_pwn rejects even-degree non-PWN (inconsistent face orientation on an edge).
+        let mut flipped = make_box(2.0, 2.0, 2.0, 1);
+        flipped.faces[0].verts.reverse();
+        assert!(!super::imesh::mesh_is_pwn(&flipped));
+        let pwn_err = super::imesh::imesh_boolean_op(&flipped, &b, BoolOp::Union, 1, false, false)
+            .unwrap_err();
+        assert!(pwn_err.contains("PWN"), "got: {pwn_err}");
+
+        // B3: Auto on coplanar touching boxes returns exact volume without perturbation drift!
+        let coplanar_b = make_box(2.0, 2.0, 2.0, 1);
+        for f in &mut a.faces {
+            f.mat_id = 0;
+        }
+        let mut c2 = coplanar_b.clone();
+        for v in &mut c2.verts {
+            v.x += 1.0;
+        }
+        let auto_out = boolean_op(&a, &c2, BoolOp::Difference, None, 1).unwrap();
+        let auto_vol = MeshInvariants::compute(&auto_out).volume.abs();
+        assert!(
+            (auto_vol - 4.0).abs() < 1e-7,
+            "coplanar Auto diff must avoid perturbation drift: {auto_vol}"
+        );
+
+        // B12: Nested hollow shell (`inner.flip_winding()`) subtracts inner cavity (64 - 8 = 56).
+        let mut hollow = make_box(4.0, 4.0, 4.0, 1);
+        let mut cavity = make_box(2.0, 2.0, 2.0, 1);
+        cavity.flip_winding();
+        hollow.append_mesh(&cavity);
+        let tiny_tool = make_box(0.5, 0.5, 0.5, 1);
+        for solver in [BoolSolver::Exact, BoolSolver::Manifold, BoolSolver::Float] {
+            let mut shifted = tiny_tool.clone();
+            for v in &mut shifted.verts {
+                v.x += 1.5;
+            }
+            let u = boolean_op_with_solver(&hollow, &shifted, BoolOp::Union, None, 1, solver, false, false)
+                .unwrap();
+            let vol = MeshInvariants::compute(&u).volume.abs();
+            assert!((vol - 56.0).abs() < 1e-2, "solver={solver:?} hollow vol={vol}");
+        }
+
+        // B15: double_threshold validation & custom tolerance scaling.
+        let bad_dt = boolean_op_opts(
+            &a,
+            &b,
+            BoolOp::Union,
+            None,
+            1,
+            BoolOptions {
+                double_threshold: -1.0,
+                ..BoolOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(bad_dt.contains("double_threshold"), "got: {bad_dt}");
+        let ok_dt = boolean_op_opts(
+            &a,
+            &b,
+            BoolOp::Union,
+            None,
+            1,
+            BoolOptions {
+                solver: BoolSolver::Float,
+                double_threshold: 1e-5,
+                ..BoolOptions::default()
+            },
+        )
+        .unwrap();
+        assert!((MeshInvariants::compute(&ok_dt).volume.abs() - 12.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn slice_b_b5_full_attribute_preservation_exact_and_float() {
+        use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+        use crate::core::primitives::make_box;
+        use crate::mesh::Material;
+
+        let setup_mesh = |dx: f64, mat_name: &str, tag: &str, mask_val: f32, mask_name: &str| {
+            let mut m = make_box(2.0, 2.0, 2.0, 1);
+            for v in &mut m.verts {
+                v.x += dx;
+            }
+            m.materials = vec![Material {
+                name: mat_name.into(),
+                ..Default::default()
+            }];
+            m.active_uv_layer = Some("UVMap".into());
+            let mut layer2 = Vec::with_capacity(m.faces.len());
+            for (fi, f) in m.faces.iter_mut().enumerate() {
+                f.tags.push(tag.into());
+                f.face_set = (dx as u32) + 3;
+                f.uvs = (0..f.verts.len())
+                    .map(|c| [c as f32 * 0.25, fi as f32 * 0.1])
+                    .collect();
+                f.colors = (0..f.verts.len())
+                    .map(|c| [c as f32 * 0.2, 0.8, 0.4, 1.0])
+                    .collect();
+                f.corner_normals = vec![crate::math::Vec3::Y; f.verts.len()];
+                layer2.push(
+                    (0..f.verts.len())
+                        .map(|c| [0.5 + c as f32 * 0.1, 0.25])
+                        .collect(),
+                );
+            }
+            m.uv_layers.insert("LightMap".into(), layer2);
+            m.mark_sharp_faces(&[0]);
+            m.sculpt_mask = vec![mask_val; m.verts.len()];
+            m.set_vertex_crease(0, 0.75);
+            m.uv_seams.insert(crate::core::model::mesh::edge_key(0, 1));
+            m.set_named_attribute(NamedAttribute::new(
+                mask_name,
+                AttributeDomain::Point,
+                AttributeStorage::Float(vec![mask_val as f64; m.verts.len()]),
+            ))
+            .unwrap();
+            m
+        };
+
+        let a = setup_mesh(0.0, "MatA", "tag_a", 0.4, "custom_attr");
+        let b = setup_mesh(1.0, "MatB", "tag_b", 0.9, "custom_attr");
+
+        for solver in [BoolSolver::Exact, BoolSolver::Float] {
+            let out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, solver, false, false)
+                .unwrap();
+            assert_eq!(out.materials.len(), 2, "solver={solver:?}");
+            assert!(out.uv_layers.contains_key("LightMap"), "solver={solver:?}");
+            assert!(!out.sharp_faces.is_empty(), "solver={solver:?}");
+            assert_eq!(out.sculpt_mask.len(), out.verts.len(), "solver={solver:?}");
+            assert!(out.named_attributes.get("custom_attr").is_some(), "solver={solver:?}");
+            assert!(
+                out.faces.iter().all(|f| f.colors.len() == f.verts.len()),
+                "solver={solver:?} corner colors missing"
+            );
+            assert!(
+                out.faces.iter().all(|f| f.corner_normals.len() == f.verts.len()),
+                "solver={solver:?} corner normals missing"
+            );
+            if solver == BoolSolver::Exact {
+                assert!(
+                    out.faces.iter().any(|f| f.tags.iter().any(|t| t == "tag_b")),
+                    "exact tags lost"
+                );
+                assert!(out.faces.iter().any(|f| f.face_set == 4), "exact face_set lost");
+            }
+        }
     }

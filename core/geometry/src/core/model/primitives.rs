@@ -8,6 +8,7 @@ use smallvec::smallvec;
 use std::f64::consts::PI;
 
 pub mod basic;
+pub mod extra;
 pub mod loft_refine;
 pub mod nurbs_patch;
 pub mod sheet;
@@ -17,13 +18,18 @@ pub mod tube_loft;
 pub mod ttf_text;
 
 pub use basic::{
-    make_box, make_box_ex, make_cone, make_cone_ex, make_cylinder, make_revolve, make_sphere,
-    make_sphere_ex, make_torus, make_torus_ex, try_make_box, try_make_sphere, try_make_torus,
+    make_box, make_box_ex, make_cone, make_cone_ex, make_cylinder, make_cylinder_ex, make_revolve,
+    make_sphere, make_sphere_ex, make_torus, make_torus_ex, try_make_box, try_make_cone,
+    try_make_cylinder, try_make_sphere, try_make_torus,
 };
-pub use nurbs_patch::make_nurbs_patch;
+pub use extra::{make_monkey, make_quadsphere};
+pub use nurbs_patch::{make_nurbs_patch, make_nurbs_patch_ex, NurbsPatchOptions};
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
 pub use text_gear::{make_gear, make_text_3d};
-pub use ttf_text::make_text_3d_from_ttf;
+pub use ttf_text::{
+    make_text_3d_from_ttf, make_text_3d_from_ttf_ex, TextAlignX, TextAlignY, TextOverflow,
+    TtfTextOptions,
+};
 pub use thread_sweep::{make_sweep, make_thread, thread_ring_count};
 pub use tube_loft::{
     make_arc_tube, make_extrude_2d, make_loft, make_loft_ext, make_loft_ext_with_budget,

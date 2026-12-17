@@ -1,13 +1,15 @@
 //! Modifier stack evaluation dispatch.
-use crate::core::boolean::{boolean_op_with_solver, BoolOp, BoolSolver};
+use crate::core::boolean::{boolean_op_opts, BoolOp, BoolOptions, BoolSolver};
 use crate::core::deform::{
-    deform_curve_ex, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
+    deform_curve_ex, deform_lattice, deform_simple_opts, solidify_mesh_ex, symmetrize_mesh,
+    SimpleDeformOptions,
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{
-    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, mark_bevel_boundary_sharp, dissolve_limited,
-    mirror_mesh, subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, unsubdivide_faces,
-    BevelAmountType, BevelOptions, DissolveLimitedOptions,
+    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices,
+    dissolve_limited, mark_bevel_boundary_sharp, mirror_mesh, subsurf_catmull_clark_ex,
+    try_subsurf_with_options, unsubdivide_faces, BevelAmountType, BevelOptions,
+    DissolveLimitedOptions, SubsurfOptions,
 };
 use crate::core::repair::repair_topology;
 use crate::core::model::attributes::{AttributeDomain, AttributeStorage};
@@ -18,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::deform_apply::*;
 use super::topology_apply::*;
 use super::transfer_apply::*;
-use super::types::{DecimateMode, EvaluatedMesh, ModifierEntry, ModifierKind, SimpleDeformKind};
+use super::types::{DecimateMode, EvaluatedMesh, ModifierEntry, ModifierKind};
 use crate::core::shaping::dyntopo::{dyntopo_retessellate_local, DyntopoSettings};
 
 /// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
@@ -35,27 +37,41 @@ pub struct ModifierStack {
 /// local split/collapse over the whole mesh. Deviation from Blender: true
 /// adaptive subdivision is screen-space dicing at render time; this stack
 /// has no camera, so density adapts by world-space edge length instead.
-fn adaptive_retessellate(mesh: &PolyMesh, levels: u8, op_id: u32) -> Result<PolyMesh, String> {
+fn adaptive_retessellate(
+    mesh: &PolyMesh,
+    levels: u8,
+    dicing_rate: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !dicing_rate.is_finite() || dicing_rate <= 0.0 {
+        return Err(format!(
+            "[CHECK] subsurf adaptive: dicing_rate must be finite and > 0 (got {dicing_rate})"
+        ));
+    }
     let diag = mesh.aabb().size().len();
     if !(diag > 0.0) || !diag.is_finite() {
         return Ok(mesh.clone());
     }
-    // Half the approximate uniform edge length at this level, so adaptive
-    // evaluation visibly densifies regions whose edges exceed it.
-    let target = diag / ((1usize << (levels.min(6) as usize)) as f64 * 4.0);
+    // Curvature & dicing-rate scaled edge target (`C9`): lower dicing_rate = denser mesh.
+    let target = (diag / ((1usize << (levels.min(8) as usize)) as f64 * 4.0)) * dicing_rate;
     let settings = DyntopoSettings {
         max_edge_length: target,
         voxel_size: target,
     };
     let center = mesh.aabb().center();
-    Ok(dyntopo_retessellate_local(mesh, center, diag, &settings, op_id)?.0)
+    let mut out = dyntopo_retessellate_local(mesh, center, diag, &settings, op_id)?.0;
+    if crate::core::model::attribute_transfer::mesh_has_transferable_attrs(mesh, true) {
+        out.transfer_attributes_nearest_barycentric(mesh);
+    }
+    Ok(out)
 }
 
 fn with_authoring_creases(
     mesh: &PolyMesh,
     creases: &[(usize, usize, f32)],
+    vertex_creases: &[(usize, f32)],
 ) -> Result<Option<PolyMesh>, String> {
-    if creases.is_empty() {
+    if creases.is_empty() && vertex_creases.is_empty() {
         return Ok(None);
     }
     let mut out = mesh.clone();
@@ -68,7 +84,63 @@ fn with_authoring_creases(
         }
         out.set_edge_crease(va, vb, w);
     }
+    for &(vi, w) in vertex_creases {
+        if vi >= out.verts.len() {
+            return Err(format!(
+                "[CHECK] subsurf vertex_creases: vertex index {vi} out of range for {} verts",
+                out.verts.len()
+            ));
+        }
+        out.set_vertex_crease(vi, w);
+    }
     Ok(Some(out))
+}
+
+fn apply_deform_simple(
+    cur: &PolyMesh,
+    kind: &crate::modifiers::SimpleDeformKind,
+    amount: f64,
+    axis: char,
+    opts: &SimpleDeformOptions,
+    vweights: Option<&[f64]>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let (mode_str, angle, factor) = match kind {
+        crate::modifiers::SimpleDeformKind::Bend => ("bend", amount, 0.0),
+        crate::modifiers::SimpleDeformKind::Twist => ("twist", amount, 0.0),
+        crate::modifiers::SimpleDeformKind::Taper => ("taper", 0.0, amount),
+        crate::modifiers::SimpleDeformKind::Stretch => ("stretch", 0.0, amount),
+    };
+    let mut out = deform_simple_opts(cur, mode_str, axis, angle, factor, 6, opts, op_id)?;
+    if let Some(vw) = vweights {
+        for (i, v) in out.verts.iter_mut().enumerate() {
+            let w = vw.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+            *v = cur.verts[i] + (*v - cur.verts[i]) * w;
+        }
+    }
+    Ok(out)
+}
+
+fn resolve_vertex_group_weights(
+    cur: &PolyMesh,
+    attributes: &crate::core::model::attributes::GeometryAttributes,
+    vgroup: Option<&str>,
+) -> Option<Vec<f64>> {
+    let name = vgroup?;
+    let attr = attributes
+        .get(name)
+        .or_else(|| cur.named_attributes.get(name))?;
+    if attr.domain != AttributeDomain::Point {
+        return None;
+    }
+    match &attr.storage {
+        AttributeStorage::Float(v) if v.len() == cur.verts.len() => Some(v.clone()),
+        AttributeStorage::Single(inner) => match &**inner {
+            AttributeStorage::Float(v) if v.len() == 1 => Some(vec![v[0]; cur.verts.len()]),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Blender Build modifier semantics (GEO-07): reveal the first
@@ -245,18 +317,31 @@ impl ModifierStack {
                     creases,
                     render_levels,
                     adaptive,
+                    subdivision_type,
+                    use_limit_surface,
+                    use_creases,
+                    boundary_smooth,
+                    uv_smooth,
+                    quality,
+                    vertex_creases,
+                    dicing_rate,
                 } => {
                     let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
-                    let merged = with_authoring_creases(&cur, creases)?;
+                    let merged = with_authoring_creases(&cur, creases, vertex_creases)?;
                     let src = merged.as_ref().unwrap_or(&cur);
-                    let mut result = subsurf_catmull_clark_creased(
-                        src,
-                        lvl.clamp(0, 6) as usize,
-                        crease_sharp.then_some(55.0),
-                        op_id,
-                    );
+                    let opts = SubsurfOptions {
+                        subdivision_type: *subdivision_type,
+                        levels: lvl as usize,
+                        quality: *quality as usize,
+                        use_creases: *use_creases,
+                        use_limit_surface: *use_limit_surface,
+                        boundary_smooth: *boundary_smooth,
+                        uv_smooth: *uv_smooth,
+                        auto_crease_deg: crease_sharp.then_some(55.0),
+                    };
+                    let mut result = try_subsurf_with_options(src, &opts, op_id)?;
                     if is_render && *adaptive && lvl > 0 {
-                        result = adaptive_retessellate(&result, lvl, op_id)?;
+                        result = adaptive_retessellate(&result, lvl, *dicing_rate, op_id)?;
                     }
                     result
                 }
@@ -269,7 +354,7 @@ impl ModifierStack {
                     adaptive,
                 } => {
                     let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
-                    let merged = with_authoring_creases(&cur, creases)?;
+                    let merged = with_authoring_creases(&cur, creases, &[])?;
                     let src = merged.as_ref().unwrap_or(&cur);
                     let mut result = subsurf_catmull_clark_ex(
                         src,
@@ -279,7 +364,7 @@ impl ModifierStack {
                         op_id,
                     );
                     if is_render && *adaptive && lvl > 0 {
-                        result = adaptive_retessellate(&result, lvl, op_id)?;
+                        result = adaptive_retessellate(&result, lvl, 1.0, op_id)?;
                     }
                     result
                 }
@@ -319,9 +404,9 @@ impl ModifierStack {
                     if *segments == 0 {
                         return Err("[CHECK] bevel modifier: segments must be at least 1".into());
                     }
-                    if *segments > 8 {
+                    if *segments > 128 {
                         return Err(format!(
-                            "[CHECK] bevel modifier: segments {} exceeds kernel maximum 8 (supported range 1..=8)",
+                            "[CHECK] bevel modifier: segments {} exceeds kernel maximum 128 (supported range 1..=128)",
                             *segments
                         ));
                     }
@@ -357,6 +442,8 @@ impl ModifierStack {
                                 loop_slide: *loop_slide,
                                 material: *material,
                                 mark_sharp: *mark_sharp,
+                                mark_seam: false,
+                                spread: 0.0,
                             },
                             op_id,
                         )?
@@ -378,14 +465,25 @@ impl ModifierStack {
                     *rim_crease,
                     op_id,
                 )?,
-                ModifierKind::DeformSimple { kind, amount, axis } => {
-                    let (mode_str, angle_deg, factor) = match kind {
-                        SimpleDeformKind::Bend => ("bend", *amount, 0.0),
-                        SimpleDeformKind::Twist => ("twist", *amount, 0.0),
-                        SimpleDeformKind::Taper => ("taper", 0.0, *amount),
-                        SimpleDeformKind::Stretch => ("stretch", 0.0, *amount),
+                ModifierKind::DeformSimple {
+                    kind,
+                    amount,
+                    axis,
+                    origin,
+                    limits,
+                    lock_axes,
+                    vgroup,
+                    amount_is_radians,
+                } => {
+                    let vw = resolve_vertex_group_weights(&cur, &attributes, vgroup.as_deref());
+                    let opts = SimpleDeformOptions {
+                        origin: origin.map(|o| Vec3::new(o[0], o[1], o[2])),
+                        limits: *limits,
+                        lock_axes: *lock_axes,
+                        amount_is_radians: *amount_is_radians,
+                        allow_negative_scale: true,
                     };
-                    deform_simple(&cur, mode_str, *axis, angle_deg, factor, 6, op_id)?
+                    apply_deform_simple(&cur, kind, *amount, *axis, &opts, vw.as_deref(), op_id)?
                 }
                 ModifierKind::Repair { weld_eps } => {
                     let (repaired, _rep) = repair_topology(&cur, *weld_eps, 0.02, true, op_id);
@@ -425,23 +523,29 @@ impl ModifierStack {
                     points,
                     interpolation,
                     strength,
+                    vgroup,
                 } => {
-                    // Audit C23: [1,1,1] + no explicit points keeps the
-                    // legacy 8-corner mesh-bbox trilinear path exactly;
-                    // higher resolutions deform through LatticeObject
-                    // (volume = componentwise bbox of corners).
                     if !strength.is_finite() || *strength < 0.0 || *strength > 1.0 {
                         return Err(format!(
                             "[CHECK] lattice modifier: strength {strength} must be finite and within 0..=1"
                         ));
                     }
+                    let vw = resolve_vertex_group_weights(&cur, &attributes, vgroup.as_deref());
                     let blend = |orig: &PolyMesh, deformed: PolyMesh| -> PolyMesh {
-                        if *strength >= 1.0 {
+                        if *strength >= 1.0 && vw.is_none() {
                             deformed
                         } else {
                             let mut out = deformed;
-                            for (v, o) in out.verts.iter_mut().zip(orig.verts.iter()) {
-                                *v = *o + (*v - *o) * *strength;
+                            for (i, (v, o)) in
+                                out.verts.iter_mut().zip(orig.verts.iter()).enumerate()
+                            {
+                                let vg = vw
+                                    .as_ref()
+                                    .and_then(|w| w.get(i).copied())
+                                    .unwrap_or(1.0)
+                                    .clamp(0.0, 1.0);
+                                let fac = (*strength * vg).clamp(0.0, 1.0);
+                                *v = *o + (*v - *o) * fac;
                             }
                             out
                         }
@@ -605,7 +709,20 @@ impl ModifierStack {
                     falloff_radius,
                     translation,
                     falloff,
-                } => apply_hook(&cur, *center, *falloff_radius, *translation, *falloff)?,
+                    matrix,
+                    vgroup,
+                } => {
+                    let vw = resolve_vertex_group_weights(&cur, &attributes, vgroup.as_deref());
+                    apply_hook_ex(
+                        &cur,
+                        *center,
+                        *falloff_radius,
+                        *translation,
+                        *falloff,
+                        *matrix,
+                        vw.as_deref(),
+                    )?
+                }
                 ModifierKind::Displace {
                     strength,
                     mid_level,
@@ -622,14 +739,16 @@ impl ModifierStack {
                     collection,
                     material_mode,
                     hole_tolerant,
+                    double_threshold,
                 } => {
                     let solver_kind = match solver.trim().to_ascii_lowercase().as_str() {
                         "auto" => BoolSolver::Auto,
                         "exact" => BoolSolver::Exact,
                         "float" => BoolSolver::Float,
+                        "manifold" => BoolSolver::Manifold,
                         other_solver => {
                             return Err(format!(
-                                "[CHECK] boolean modifier: unknown solver '{other_solver}' (expected auto/exact/float)"
+                                "[CHECK] boolean modifier: unknown solver '{other_solver}' (expected auto/exact/float/manifold)"
                             ))
                         }
                     };
@@ -688,15 +807,18 @@ impl ModifierStack {
                         }
                         merged
                     };
-                    boolean_op_with_solver(
+                    boolean_op_opts(
                         &cur,
                         &operand,
                         kind,
                         Some("boolean"),
                         op_id,
-                        solver_kind,
-                        index_materials,
-                        *hole_tolerant,
+                        BoolOptions {
+                            solver: solver_kind,
+                            index_materials,
+                            hole_tolerant: *hole_tolerant,
+                            double_threshold: *double_threshold,
+                        },
                     )?
                     }
                 }
@@ -709,21 +831,32 @@ impl ModifierStack {
                     project_limit,
                     allow_positive_direction,
                     allow_negative_direction,
-                } => apply_shrinkwrap_ex(
-                    &cur,
-                    target,
-                    *offset,
-                    ShrinkwrapOptions {
-                        method: *method,
-                        snap_mode: *snap_mode,
-                        project_axis: project_axis
-                            .as_ref()
-                            .map(|a| Vec3::new(a[0], a[1], a[2])),
-                        project_limit: *project_limit,
-                        allow_positive: *allow_positive_direction,
-                        allow_negative: *allow_negative_direction,
-                    },
-                )?,
+                    aux_target,
+                    cull_face,
+                    subsurf_levels,
+                    vgroup,
+                } => {
+                    let vw = resolve_vertex_group_weights(&cur, &attributes, vgroup.as_deref());
+                    apply_shrinkwrap_ex(
+                        &cur,
+                        target,
+                        *offset,
+                        ShrinkwrapOptions {
+                            method: *method,
+                            snap_mode: *snap_mode,
+                            project_axis: project_axis
+                                .as_ref()
+                                .map(|a| Vec3::new(a[0], a[1], a[2])),
+                            project_limit: *project_limit,
+                            allow_positive: *allow_positive_direction,
+                            allow_negative: *allow_negative_direction,
+                            aux_target: aux_target.as_deref(),
+                            cull_face: *cull_face,
+                            subsurf_levels: *subsurf_levels,
+                            vertex_weights: vw.as_deref(),
+                        },
+                    )?
+                }
                 ModifierKind::Wireframe { thickness, offset } => {
                     apply_wireframe(&cur, *thickness, *offset, op_id)?
                 }
@@ -739,9 +872,23 @@ impl ModifierStack {
                         unsubdivide_faces(&cur, &FaceSelector::All, op_id)?
                     }
                 },
-                ModifierKind::Remesh { voxel_size } => {
-                    crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
-                }
+                ModifierKind::Remesh {
+                    voxel_size,
+                    mode,
+                    adaptivity,
+                    smooth_iters,
+                } => crate::core::remesh::remesh_with_mode(
+                    &cur,
+                    &crate::core::remesh::VoxelRemeshOptions {
+                        voxel_size: *voxel_size,
+                        smooth_iters: *smooth_iters,
+                        adaptivity: *adaptivity,
+                        mode: *mode,
+                        preserve_cavities: true,
+                        calibrate_volume: true,
+                    },
+                    op_id,
+                )?,
                 ModifierKind::WeightedNormal {
                     weight,
                     mode,
@@ -751,37 +898,29 @@ impl ModifierStack {
                     invert_vertex_group,
                 } => {
                     // Audit E17: bake Blender-style weighted corner normals
-                    // into the evaluated custom-normals channel.
-                    // Vertex-group weights resolve from the evaluated
-                    // point-Float attribute named by vgroup (Blender
-                    // vgroup); an unresolvable name gates nothing.
-                    let vertex_weights: Option<Vec<f64>> = vgroup.as_ref().and_then(|name| {
-                        let attr = attributes.get(name)?;
-                        if attr.domain != AttributeDomain::Point {
-                            return None;
-                        }
-                        match &attr.storage {
-                            AttributeStorage::Float(v) if v.len() == cur.verts.len() => {
-                                Some(v.clone())
-                            }
-                            AttributeStorage::Single(inner) => match &**inner {
-                                AttributeStorage::Float(v) if v.len() == 1 => {
-                                    Some(vec![v[0]; cur.verts.len()])
-                                }
-                                _ => None,
-                            },
-                            _ => None,
-                        }
-                    });
-                    corner_custom_normals = Some(cur.compute_weighted_corner_normals_ex(
+                    // into the evaluated custom-normals channel AND face
+                    // corner_normals so both `evaluate` and `evaluate_evaluated`
+                    // preserve them identically.
+                    let vertex_weights =
+                        resolve_vertex_group_weights(&cur, &attributes, vgroup.as_deref());
+                    let computed = cur.compute_weighted_corner_normals_ex(
                         *mode,
                         *weight,
                         *thresh,
                         *keep_sharp,
                         vertex_weights.as_deref(),
                         *invert_vertex_group,
-                    ));
+                    );
                     let mut out = cur.clone();
+                    let mut cursor = 0usize;
+                    for f in &mut out.faces {
+                        let n = f.verts.len();
+                        if cursor + n <= computed.len() {
+                            f.corner_normals = computed[cursor..cursor + n].to_vec();
+                        }
+                        cursor += n;
+                    }
+                    corner_custom_normals = Some(computed);
                     if *weight > 0.0 {
                         out.weighted_normals = true;
                     }
@@ -832,9 +971,18 @@ impl ModifierStack {
                     factor,
                 } => apply_surface(&cur, target, *offset, *factor),
                 ModifierKind::NormalEdit { mode, center, axis } => {
-                    corner_custom_normals =
-                        Some(normal_edit_corner_normals(&cur, mode, *center, *axis)?);
-                    cur.clone()
+                    let computed = normal_edit_corner_normals(&cur, mode, *center, *axis)?;
+                    let mut out = cur.clone();
+                    let mut cursor = 0usize;
+                    for f in &mut out.faces {
+                        let n = f.verts.len();
+                        if cursor + n <= computed.len() {
+                            f.corner_normals = computed[cursor..cursor + n].to_vec();
+                        }
+                        cursor += n;
+                    }
+                    corner_custom_normals = Some(computed);
+                    out
                 }
             };
             if let Some(normals) = &corner_custom_normals {

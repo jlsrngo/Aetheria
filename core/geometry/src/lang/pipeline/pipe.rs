@@ -74,6 +74,8 @@ fn parse_sculpt_mode(s: &str, ctx: &str) -> Result<crate::core::deform::SculptMo
         "smear" => Ok(SculptMode::Smear),
         "trim" => Ok(SculptMode::Trim),
         "simplify" => Ok(SculptMode::Simplify),
+        "paint" => Ok(SculptMode::Paint),
+        "cloth" => Ok(SculptMode::Cloth),
         _ => Err(format!("{ctx}: unknown sculpt mode '{s}'")),
     }
 }
@@ -211,6 +213,29 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
+                let solver_opt = kw
+                    .get("solver")
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+                        "auto" => Ok(crate::core::boolean::BoolSolver::Auto),
+                        "exact" => Ok(crate::core::boolean::BoolSolver::Exact),
+                        "float" => Ok(crate::core::boolean::BoolSolver::Float),
+                        "manifold" => Ok(crate::core::boolean::BoolSolver::Manifold),
+                        other => Err(format!(
+                            "{ctx}: unknown boolean solver '{other}' (expected auto/exact/float/manifold)"
+                        )),
+                    })
+                    .transpose()?;
+                let double_threshold = kw
+                    .get("double_threshold")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?;
+                let hole_tolerant = kw
+                    .get("hole_tolerant")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
                 if placements.len() * others.len() > MAX_BATCH_POINTS {
                     return Err(format!(
                         "{ctx}: {} tools x {} placements exceeds limit ({MAX_BATCH_POINTS})",
@@ -251,6 +276,19 @@ impl<'a> Parser<'a> {
                     if smooth_k > 0.0 {
                         mesh = crate::core::remesh::sdf_boolean_blend(
                             &mesh, &inst, kind, smooth_k, voxel_size, op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))?;
+                    } else if solver_opt.is_some() || double_threshold.is_some() || hole_tolerant {
+                        let mut opts = crate::core::boolean::BoolOptions::default();
+                        if let Some(s) = solver_opt {
+                            opts.solver = s;
+                        }
+                        if let Some(dt) = double_threshold {
+                            opts.double_threshold = dt;
+                        }
+                        opts.hole_tolerant = hole_tolerant;
+                        mesh = crate::core::boolean::boolean_op_opts(
+                            &mesh, &inst, kind, None, op_id, opts,
                         )
                         .map_err(|e| format!("{ctx}: {e}"))?;
                     } else {
@@ -390,6 +428,16 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
+                let mark_seam = kw
+                    .get("mark_seam")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let spread = kw
+                    .get("spread")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
                 let opts = crate::core::ops::BevelOptions {
                     width: w,
                     segments: segs,
@@ -402,6 +450,8 @@ impl<'a> Parser<'a> {
                     loop_slide,
                     material,
                     mark_sharp,
+                    mark_seam,
+                    spread,
                 };
                 let (out, warn) = crate::core::ops::bevel_edges_ex(&mesh, &sel, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
@@ -532,6 +582,27 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
+                let simple = kw
+                    .get("simple")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let use_limit = kw
+                    .get("limit")
+                    .or_else(|| kw.get("use_limit_surface"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let use_creases = kw
+                    .get("use_creases")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(true);
+                let quality = kw
+                    .get("quality")
+                    .map(|v| whole_count(v.as_num(&ctx)?, &ctx))
+                    .transpose()?
+                    .unwrap_or(3);
                 let eff_lv = lv.min(4);
                 if self.scene.max_faces_per_part > 0 && eff_lv > 0 {
                     let corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
@@ -539,14 +610,26 @@ impl<'a> Parser<'a> {
                         corners.saturating_mul(4usize.saturating_pow((eff_lv - 1) as u32));
                     if est_faces > self.scene.max_faces_per_part {
                         return Err(format!(
-                            "{ctx}: subsurf({lv}) would produce ~{est_faces} faces, exceeding max_faces_per_part ({})",
+                            "{ctx}: subsurf({eff_lv}) would produce ~{est_faces} faces, exceeding max_faces_per_part ({})",
                             self.scene.max_faces_per_part
                         ));
                     }
                 }
-                Ok(crate::core::ops::subsurf_catmull_clark_creased(
-                    &mesh, lv, crease_deg, op_id,
-                ))
+                let opts = crate::core::ops::SubsurfOptions {
+                    subdivision_type: if simple {
+                        crate::core::ops::SubsurfType::Simple
+                    } else {
+                        crate::core::ops::SubsurfType::CatmullClark
+                    },
+                    levels: eff_lv,
+                    quality,
+                    use_creases,
+                    use_limit_surface: use_limit,
+                    auto_crease_deg: crease_deg,
+                    ..crate::core::ops::SubsurfOptions::default()
+                };
+                crate::core::ops::try_subsurf_with_options(&mesh, &opts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))
             }
             "move" | "translate" => {
                 let v = if pos.len() == 1 {
@@ -1034,9 +1117,61 @@ impl<'a> Parser<'a> {
                             .or_else(|| pos.get(1))
                             .ok_or(format!("{ctx}: deform('curve') missing path=[(x,y,z),...]"))?
                             .as_vec3_list(&ctx)?;
-                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(2)), &ctx)?;
-                        crate::core::deform::deform_curve(&mesh, &path, axis, op_id)
-                            .map_err(|e| format!("{ctx}: {e}"))
+                        let axis_val = kw.get("axis").or_else(|| pos.get(2));
+                        let (axis, neg_from_str) = match axis_val {
+                            Some(Val::Str(s)) => {
+                                let t = s.trim().to_ascii_lowercase();
+                                if let Some(ch) = t.strip_prefix('-') {
+                                    let c = ch.chars().next().ok_or_else(|| format!("{ctx}: empty deform axis"))?;
+                                    (c, true)
+                                } else {
+                                    (axis_letter(axis_val, &ctx)?, false)
+                                }
+                            }
+                            _ => (axis_letter(axis_val, &ctx)?, false),
+                        };
+                        let negative = neg_from_str
+                            || kw
+                                .get("negative")
+                                .or_else(|| kw.get("axis_negative"))
+                                .map(|v| v.as_bool(&ctx))
+                                .transpose()?
+                                .unwrap_or(false);
+                        let stretch = kw
+                            .get("stretch")
+                            .map(|v| v.as_bool(&ctx))
+                            .transpose()?
+                            .unwrap_or(true);
+                        let radii: Option<Vec<f64>> = kw
+                            .get("radii")
+                            .map(|v| match v {
+                                Val::List(items) => {
+                                    items.iter().map(|it| it.as_num(&ctx)).collect::<Result<Vec<_>, _>>()
+                                }
+                                _ => Err(format!("{ctx}: radii must be list of numbers")),
+                            })
+                            .transpose()?;
+                        let tilts: Option<Vec<f64>> = kw
+                            .get("tilts")
+                            .or_else(|| kw.get("tilts_deg"))
+                            .map(|v| match v {
+                                Val::List(items) => {
+                                    items.iter().map(|it| it.as_num(&ctx)).collect::<Result<Vec<_>, _>>()
+                                }
+                                _ => Err(format!("{ctx}: tilts must be list of numbers")),
+                            })
+                            .transpose()?;
+                        crate::core::deform::deform_curve_ex(
+                            &mesh,
+                            &path,
+                            axis,
+                            negative,
+                            radii.as_deref(),
+                            tilts.as_deref(),
+                            stretch,
+                            op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))
                     }
                     "lattice" => {
                         let pts = kw
@@ -1190,10 +1325,33 @@ impl<'a> Parser<'a> {
                                 .unwrap_or(0.0),
                             &ctx,
                         )?;
-                        crate::core::deform::deform_simple(
-                            &mesh, mode, axis, angle, factor, subdivs, op_id,
-                        )
-                        .map_err(|e| format!("{ctx}: {e}"))
+                        let origin = kw
+                            .get("origin")
+                            .map(|v| v.as_vec3(&ctx))
+                            .transpose()?;
+                        let amount_is_radians = kw
+                            .get("radians")
+                            .or_else(|| kw.get("amount_is_radians"))
+                            .map(|v| v.as_bool(&ctx))
+                            .transpose()?
+                            .unwrap_or(false);
+                        if origin.is_some() || amount_is_radians {
+                            let opts = crate::core::deform::SimpleDeformOptions {
+                                origin,
+                                amount_is_radians,
+                                allow_negative_scale: true,
+                                ..crate::core::deform::SimpleDeformOptions::default()
+                            };
+                            crate::core::deform::deform_simple_opts(
+                                &mesh, mode, axis, angle, factor, subdivs, &opts, op_id,
+                            )
+                            .map_err(|e| format!("{ctx}: {e}"))
+                        } else {
+                            crate::core::deform::deform_simple(
+                                &mesh, mode, axis, angle, factor, subdivs, op_id,
+                            )
+                            .map_err(|e| format!("{ctx}: {e}"))
+                        }
                     }
                 }
             }

@@ -175,8 +175,17 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
     Ok(out)
 }
 
+/// Export to Wavefront `.obj` bytes with companion `mtllib model.mtl` header when materials exist (`F14`).
 pub fn write_obj_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
-    write_obj_bytes_inner(mesh, None)
+    let mtllib = if has_non_default_materials(mesh) { Some("model.mtl") } else { None };
+    write_obj_bytes_inner(mesh, mtllib)
+}
+
+/// Export `(obj_bytes, optional_mtl_bytes)` pair with synchronized `mtllib model.mtl` header (`F14`).
+pub fn write_obj_with_mtl_bytes(mesh: &PolyMesh) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+    let mtl = write_mtl_bytes(mesh)?;
+    let obj = write_obj_bytes_inner(mesh, mtl.as_ref().map(|_| "model.mtl"))?;
+    Ok((obj, mtl))
 }
 
 /// Export a multi-object named scene to Wavefront `.obj` bytes with `o <name>`, `vt`, and `vn`.

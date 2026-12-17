@@ -11,11 +11,37 @@ fn check_axis(axis: char) -> Result<(), String> {
     }
 }
 
-/// Non-linear Simple Deform modifiers matching Blender's SimpleDeform
-/// math for bend/twist/taper/stretch; bulge/wave/ripple/shear are kernel
-/// extensions (not Blender SimpleDeform modes). Out-of-range factors and
-/// non-finite angle/factor values are explicit errors, never clamped
-/// (audit C20).
+/// Blender SimpleDeform options (`C19`, `C20`): origin pivot, normalized `[0..=1]`
+/// limits, axis locks, and explicit angle units (radians vs degrees).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimpleDeformOptions {
+    /// Pivot point; `None` uses the mesh bounding-box center (legacy behavior),
+    /// `Some(pt)` matches Blender's object origin (`Vec3::ZERO` in local space).
+    pub origin: Option<Vec3>,
+    /// Lower and upper normalized deformation limits along the deform axis in `[0, 1]`.
+    pub limits: [f64; 2],
+    /// Lock X/Y/Z coordinates against non-axial deformation (`MOD_simpledeform.cc`).
+    pub lock_axes: [bool; 3],
+    /// Explicit angle unit contract (`C20`): true interprets `angle` as radians, false as degrees.
+    pub amount_is_radians: bool,
+    /// When true (`deform_simple_opts` Blender mode), allows unconstrained taper/stretch scale
+    /// without silent `0.05` floor clamping (`C20`).
+    pub allow_negative_scale: bool,
+}
+
+impl Default for SimpleDeformOptions {
+    fn default() -> Self {
+        Self {
+            origin: None,
+            limits: [0.0, 1.0],
+            lock_axes: [false; 3],
+            amount_is_radians: false,
+            allow_negative_scale: false,
+        }
+    }
+}
+
+/// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`, `stretch` + extensions).
 pub fn deform_simple(
     mesh: &PolyMesh,
     mode: &str,
@@ -23,81 +49,144 @@ pub fn deform_simple(
     angle_deg: f64,
     factor: f64,
     subdivs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    deform_simple_opts(
+        mesh,
+        mode,
+        axis,
+        angle_deg,
+        factor,
+        subdivs,
+        &SimpleDeformOptions::default(),
+        op_id,
+    )
+}
+
+/// Blender-parity SimpleDeform with origin, normalized limits, axis locks, and unit selection (`C19`/`C20`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "deform kernel entry taking mode, axis, scalar parameters, and option bundle"
+)]
+pub fn deform_simple_opts(
+    mesh: &PolyMesh,
+    mode: &str,
+    axis: char,
+    angle: f64,
+    factor: f64,
+    subdivs: usize,
+    opts: &SimpleDeformOptions,
     _op_id: u32,
 ) -> Result<PolyMesh, String> {
     check_axis(axis)?;
     if mesh.faces.is_empty() {
         return Err("deform: empty mesh".into());
     }
-    if !angle_deg.is_finite() || !factor.is_finite() {
+    if !angle.is_finite() || !factor.is_finite() {
         return Err(format!(
-            "deform: angle and factor must be finite (got angle={angle_deg}, factor={factor})"
+            "deform: angle and factor must be finite (got angle={angle}, factor={factor})"
         ));
     }
+    if !opts.limits[0].is_finite()
+        || !opts.limits[1].is_finite()
+        || opts.limits[0] < 0.0
+        || opts.limits[1] > 1.0
+        || opts.limits[0] > opts.limits[1]
+    {
+        return Err(format!(
+            "[CHECK] deform: limits {:?} must be finite, ordered, and within [0, 1]",
+            opts.limits
+        ));
+    }
+    if let Some(o) = opts.origin {
+        if !o.is_finite() {
+            return Err("[CHECK] deform: origin must be finite".into());
+        }
+    }
     let m_low = mode.to_lowercase();
-    // Audit C22: OnlyDeform semantics — deform existing vertices in
-    // place; topology, n-gons, UVs/colors/layers are preserved exactly.
-    // `subdivs` is accepted for API compatibility and ignored (add an
-    // explicit subdivision step upstream if smooth curvature is wanted).
     let _ = subdivs;
     let mut out = mesh.clone();
     out.vertex_normals.clear();
     let bb = out.aabb();
-    let c = bb.center();
+    let c = opts.origin.unwrap_or_else(|| bb.center());
     let sz = bb.size();
+    let total_rad = if opts.amount_is_radians {
+        angle
+    } else {
+        angle.to_radians()
+    };
 
     let (min_t, span_t) = match axis {
         'x' | 'X' => (bb.min.x, sz.x.max(1e-6)),
         'y' | 'Y' => (bb.min.y, sz.y.max(1e-6)),
         _ => (bb.min.z, sz.z.max(1e-6)),
     };
+    let lim_lo = opts.limits[0];
+    let lim_hi = opts.limits[1];
+    let lim_coord = |coord: f64| -> (f64, f64) {
+        let u_raw = (coord - min_t) / span_t;
+        let u_lim = u_raw.clamp(lim_lo, lim_hi);
+        let eff_coord = min_t + u_lim * span_t;
+        (u_lim, eff_coord)
+    };
+    let min_scale = if opts.allow_negative_scale { f64::NEG_INFINITY } else { 0.05 };
 
     match m_low.as_str() {
         "twist" => {
-            let total_rad = angle_deg.to_radians();
             for v in &mut out.verts {
-                let rel = *v - c;
-                let u = match axis {
-                    'x' | 'X' => (v.x - min_t) / span_t - 0.5,
-                    'y' | 'Y' => (v.y - min_t) / span_t - 0.5,
-                    _ => (v.z - min_t) / span_t - 0.5,
+                let orig = *v;
+                let (u_lim, eff_coord) = match axis {
+                    'x' | 'X' => lim_coord(v.x),
+                    'y' | 'Y' => lim_coord(v.y),
+                    _ => lim_coord(v.z),
                 };
+                let c_piv = c;
+                let rel = match axis {
+                    'x' | 'X' => Vec3::new(eff_coord, v.y, v.z) - c_piv,
+                    'y' | 'Y' => Vec3::new(v.x, eff_coord, v.z) - c_piv,
+                    _ => Vec3::new(v.x, v.y, eff_coord) - c_piv,
+                };
+                let u = u_lim - ((eff_origin_frac(axis, c, min_t, span_t)));
                 let (s, cs) = (u * total_rad).sin_cos();
-                *v = match axis {
-                    'x' | 'X' => Vec3::new(v.x, c.y + rel.y * cs - rel.z * s, c.z + rel.y * s + rel.z * cs),
-                    'y' | 'Y' => Vec3::new(c.x + rel.x * cs + rel.z * s, v.y, c.z - rel.x * s + rel.z * cs),
-                    _ => Vec3::new(c.x + rel.x * cs - rel.y * s, c.y + rel.x * s + rel.y * cs, v.z),
+                let mut dst = match axis {
+                    'x' | 'X' => Vec3::new(orig.x, c_piv.y + rel.y * cs - rel.z * s, c_piv.z + rel.y * s + rel.z * cs),
+                    'y' | 'Y' => Vec3::new(c_piv.x + rel.x * cs + rel.z * s, orig.y, c_piv.z - rel.x * s + rel.z * cs),
+                    _ => Vec3::new(c_piv.x + rel.x * cs - rel.y * s, c_piv.y + rel.x * s + rel.y * cs, orig.z),
                 };
+                if opts.lock_axes[0] { dst.x = orig.x; }
+                if opts.lock_axes[1] { dst.y = orig.y; }
+                if opts.lock_axes[2] { dst.z = orig.z; }
+                *v = dst;
             }
         }
         "taper" => {
-            // Blender `MOD_simpledeform`: normalized symmetric coordinate u in [-0.5, 0.5]
-            // centered on the bounding box center (`sc = 1.0 + factor * u`).
             if !(-1.95..=8.0).contains(&factor) {
                 return Err(format!("deform: taper factor {factor} outside supported range -1.95..=8"));
             }
             let k = factor;
+            let orig_frac = eff_origin_frac(axis, c, min_t, span_t);
             for v in &mut out.verts {
+                let orig = *v;
+                let (u_lim, _) = match axis {
+                    'x' | 'X' => lim_coord(v.x),
+                    'y' | 'Y' => lim_coord(v.y),
+                    _ => lim_coord(v.z),
+                };
+                let u = u_lim - orig_frac;
+                let sc = (1.0 + k * u).max(min_scale);
                 let rel = *v - c;
-                let u = match axis {
-                    'x' | 'X' => (v.x - min_t) / span_t - 0.5,
-                    'y' | 'Y' => (v.y - min_t) / span_t - 0.5,
-                    _ => (v.z - min_t) / span_t - 0.5,
+                let mut dst = match axis {
+                    'x' | 'X' => Vec3::new(orig.x, c.y + rel.y * sc, c.z + rel.z * sc),
+                    'y' | 'Y' => Vec3::new(c.x + rel.x * sc, orig.y, c.z + rel.z * sc),
+                    _ => Vec3::new(c.x + rel.x * sc, c.y + rel.y * sc, orig.z),
                 };
-                let sc = (1.0 + k * u).max(0.05);
-                *v = match axis {
-                    'x' | 'X' => Vec3::new(v.x, c.y + rel.y * sc, c.z + rel.z * sc),
-                    'y' | 'Y' => Vec3::new(c.x + rel.x * sc, v.y, c.z + rel.z * sc),
-                    _ => Vec3::new(c.x + rel.x * sc, c.y + rel.y * sc, v.z),
-                };
+                if opts.lock_axes[0] { dst.x = orig.x; }
+                if opts.lock_axes[1] { dst.y = orig.y; }
+                if opts.lock_axes[2] { dst.z = orig.z; }
+                *v = dst;
             }
         }
         "bend" => {
-            // Blender `MOD_simpledeform` `simpleDeform_bend`:
-            // - Z axis stays fixed; bends along X in XY plane toward +Y
-            // - X axis stays fixed; bends along Z in ZY plane toward +Y
-            // - Y axis stays fixed; bends along Z in ZX plane toward +X
-            let total_rad = angle_deg.to_radians();
             if total_rad.abs() > 1e-5 {
                 let bend_span = match axis {
                     'z' | 'Z' => sz.x.max(1e-6),
@@ -105,27 +194,32 @@ pub fn deform_simple(
                 };
                 let radius = bend_span / total_rad;
                 for v in &mut out.verts {
+                    let orig = *v;
                     let rel = *v - c;
-                    match axis {
+                    let mut dst = match axis {
                         'x' | 'X' => {
                             let theta = rel.z / radius;
                             let r = radius - rel.y;
                             let (s, cs) = theta.sin_cos();
-                            *v = Vec3::new(v.x, c.y + radius - r * cs, c.z + r * s);
+                            Vec3::new(orig.x, c.y + radius - r * cs, c.z + r * s)
                         }
                         'y' | 'Y' => {
                             let theta = rel.z / radius;
                             let r = radius - rel.x;
                             let (s, cs) = theta.sin_cos();
-                            *v = Vec3::new(c.x + radius - r * cs, v.y, c.z + r * s);
+                            Vec3::new(c.x + radius - r * cs, orig.y, c.z + r * s)
                         }
                         _ => {
                             let theta = rel.x / radius;
                             let r = radius - rel.y;
                             let (s, cs) = theta.sin_cos();
-                            *v = Vec3::new(c.x + r * s, c.y + radius - r * cs, v.z);
+                            Vec3::new(c.x + r * s, c.y + radius - r * cs, orig.z)
                         }
-                    }
+                    };
+                    if opts.lock_axes[0] { dst.x = orig.x; }
+                    if opts.lock_axes[1] { dst.y = orig.y; }
+                    if opts.lock_axes[2] { dst.z = orig.z; }
+                    *v = dst;
                 }
             }
         }
@@ -150,9 +244,6 @@ pub fn deform_simple(
             }
         }
         "stretch" => {
-            // Blender `MOD_simpledeform.cc` `simpleDeform_stretch`:
-            // Axial stretch `(1 + 0.5 * factor)` centered at bounds center `c`,
-            // quadratic waist scale `1 + 0.5 * factor * (u_norm^2 - 1)` for `u_norm in [-1, 1]`.
             if !(-1.5..=4.0).contains(&factor) {
                 return Err(format!("deform: stretch factor {factor} outside supported range -1.5..=4"));
             }
@@ -160,18 +251,34 @@ pub fn deform_simple(
             let axial = 1.0 + 0.5 * k;
             let half = (0.5 * span_t).max(1e-6);
             for v in &mut out.verts {
-                let rel = *v - c;
+                let orig = *v;
+                let (u_lim, eff_coord) = match axis {
+                    'x' | 'X' => lim_coord(v.x),
+                    'y' | 'Y' => lim_coord(v.y),
+                    _ => lim_coord(v.z),
+                };
+                let _ = u_lim;
+                let rel = match axis {
+                    'x' | 'X' => Vec3::new(eff_coord, v.y, v.z) - c,
+                    'y' | 'Y' => Vec3::new(v.x, eff_coord, v.z) - c,
+                    _ => Vec3::new(v.x, v.y, eff_coord) - c,
+                };
                 let norm = match axis {
                     'x' | 'X' => (rel.x / half).clamp(-1.0, 1.0),
                     'y' | 'Y' => (rel.y / half).clamp(-1.0, 1.0),
                     _ => (rel.z / half).clamp(-1.0, 1.0),
                 };
-                let sc = (1.0 + 0.5 * k * (norm * norm - 1.0)).max(0.05);
-                *v = match axis {
-                    'x' | 'X' => Vec3::new(c.x + rel.x * axial, c.y + rel.y * sc, c.z + rel.z * sc),
-                    'y' | 'Y' => Vec3::new(c.x + rel.x * sc, c.y + rel.y * axial, c.z + rel.z * sc),
-                    _ => Vec3::new(c.x + rel.x * sc, c.y + rel.y * sc, c.z + rel.z * axial),
+                let sc = (1.0 + 0.5 * k * (norm * norm - 1.0)).max(min_scale);
+                let raw_rel = *v - c;
+                let mut dst = match axis {
+                    'x' | 'X' => Vec3::new(c.x + raw_rel.x * axial, c.y + raw_rel.y * sc, c.z + raw_rel.z * sc),
+                    'y' | 'Y' => Vec3::new(c.x + raw_rel.x * sc, c.y + raw_rel.y * axial, c.z + raw_rel.z * sc),
+                    _ => Vec3::new(c.x + raw_rel.x * sc, c.y + raw_rel.y * sc, c.z + raw_rel.z * axial),
                 };
+                if opts.lock_axes[0] { dst.x = orig.x; }
+                if opts.lock_axes[1] { dst.y = orig.y; }
+                if opts.lock_axes[2] { dst.z = orig.z; }
+                *v = dst;
             }
         }
         "wave" => {
@@ -234,6 +341,16 @@ pub fn deform_simple(
 
     out.ensure_outward_winding();
     Ok(out)
+}
+
+#[inline]
+fn eff_origin_frac(axis: char, c: Vec3, min_t: f64, span_t: f64) -> f64 {
+    let coord = match axis {
+        'x' | 'X' => c.x,
+        'y' | 'Y' => c.y,
+        _ => c.z,
+    };
+    (coord - min_t) / span_t
 }
 
 /// Deform a mesh smoothly along a 3D polyline/curve using twist-free parallel transport frames.
@@ -310,38 +427,61 @@ pub fn deform_curve_ex(
         return Err("deform_curve path has zero length".into());
     }
 
-    // Build parallel-transport frames (T, N, B) along path
+    // Build parallel-transport frames (T, N, B) along path with C25 180-deg kink safety.
     let n = path.len();
     let mut tangents = Vec::with_capacity(n);
+    let mut prev_t = Vec3::X;
     for i in 0..n {
         let t = if i == 0 {
             path[1] - path[0]
         } else if i == n - 1 {
             path[n - 1] - path[n - 2]
         } else {
-            path[i + 1] - path[i - 1]
+            let chord = path[i + 1] - path[i - 1];
+            if chord.len_sq() > 1e-18 {
+                chord
+            } else {
+                path[i] - path[i - 1]
+            }
         };
-        tangents.push(t.normalized());
+        let unit_t = if t.len_sq() > 1e-18 {
+            t.normalized()
+        } else {
+            prev_t
+        };
+        prev_t = unit_t;
+        tangents.push(unit_t);
     }
+    let ortho_fallback = |t: Vec3| -> Vec3 {
+        let ref_v = if t.z.abs() < 0.9 { Vec3::Z } else { Vec3::Y };
+        let c = t.cross(ref_v);
+        if c.len_sq() > 1e-18 {
+            c.normalized()
+        } else {
+            t.cross(Vec3::X).normalized()
+        }
+    };
     let mut normals = Vec::with_capacity(n);
     let mut binormals = Vec::with_capacity(n);
-    let mut cur_n = if tangents[0].z.abs() < 0.9 {
-        tangents[0].cross(Vec3::Z).normalized()
-    } else {
-        tangents[0].cross(Vec3::Y).normalized()
-    };
+    let mut cur_n = ortho_fallback(tangents[0]);
     let mut cur_b = tangents[0].cross(cur_n).normalized();
     normals.push(cur_n);
     binormals.push(cur_b);
     for i in 1..n {
+        let dot_t = tangents[i - 1].dot(tangents[i]).clamp(-1.0, 1.0);
         let ax = tangents[i - 1].cross(tangents[i]);
         let sa = ax.len();
         if sa > 1e-9 {
             let k = ax / sa;
-            let ang = sa.atan2(tangents[i - 1].dot(tangents[i]).clamp(-1.0, 1.0));
+            let ang = sa.atan2(dot_t);
             let (s, cs) = ang.sin_cos();
             cur_n =
                 (cur_n * cs + k.cross(cur_n) * s + k * (k.dot(cur_n) * (1.0 - cs))).normalized();
+            cur_b = tangents[i].cross(cur_n).normalized();
+        } else if dot_t < -0.99 {
+            // 180-deg kink: reflect across orthogonal normal plane so frame flips deterministically
+            // instead of collapsing or becoming tangent-parallel (audit C25).
+            cur_n = -cur_n;
             cur_b = tangents[i].cross(cur_n).normalized();
         }
         normals.push(cur_n);
@@ -398,8 +538,18 @@ pub fn deform_curve_ex(
             let seg_l = (cum[idx + 1] - cum[idx]).max(1e-9);
             let frac = ((target_s - cum[idx]) / seg_l).clamp(0.0, 1.0);
             let p = path[idx] * (1.0 - frac) + path[idx + 1] * frac;
-            let nn = (normals[idx] * (1.0 - frac) + normals[idx + 1] * frac).normalized();
-            let nb = (binormals[idx] * (1.0 - frac) + binormals[idx + 1] * frac).normalized();
+            let raw_nn = normals[idx] * (1.0 - frac) + normals[idx + 1] * frac;
+            let nn = if raw_nn.len_sq() > 1e-12 {
+                raw_nn.normalized()
+            } else {
+                normals[idx]
+            };
+            let raw_nb = binormals[idx] * (1.0 - frac) + binormals[idx + 1] * frac;
+            let nb = if raw_nb.len_sq() > 1e-12 {
+                raw_nb.normalized()
+            } else {
+                binormals[idx]
+            };
             let radius = radii
                 .map(|r| r[idx] * (1.0 - frac) + r[idx + 1] * frac)
                 .unwrap_or(1.0);

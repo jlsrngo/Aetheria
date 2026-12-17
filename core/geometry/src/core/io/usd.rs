@@ -1,31 +1,164 @@
 //! Pure-Rust USD mesh importer for ASCII (`.usda`) and binary crate
 //! (`.usdc`, PXR-USDC) stages.
 //!
-//! `.usdc` support (GEO-03) decodes the structural sections (TOKENS,
-//! FIELDS, FIELDSETS, PATHS, SPECS) of crate-version >= 0.4 files:
-//! TfFastCompression (chunked LZ4) streams, Sdf_IntegerCompression delta
-//! coding, `ValueRep` payloads (inline / array / compressed-int /
-//! lookup-table float arrays), prim/attribute specs, and compound
-//! property paths. Time-sampled attribute values are not decoded.
-//!
-//! Supports `def Mesh` geometry (`points`, `faceVertexCounts`, `faceVertexIndices`,
-//! `primvars:st` + optional `:indices`, `normals`/`primvars:normals` with
-//! vertex/faceVarying/uniform/constant interpolation), per-prim and
-//! ancestor-chain `xformOp:translate/rotateXYZ/scale` (composed
-//! innermost-first), stage `upAxis` Y-up -> Z-up alignment, and
-//! static/time-sampled meshes exported by
-//! [`super::alembic::export_usda_animation`] (ASCII path). Normals are stored
-//! per-vertex (`PolyMesh::vertex_normals`); shading still derives normals
-//! from geometry and smooth angle.
+//! Supports `def Mesh` geometry (`points` + `.timeSamples`, `faceVertexCounts`,
+//! `faceVertexIndices`, `orientation = "leftHanded"` winding), `primvars:st` +
+//! additional named `primvars:*` UV layers (`F20`), `normals` / `primvars:normals`
+//! with explicit `uniform`/`constant`/`faceVarying`/`vertex` interpolation (`F9`),
+//! `primvars:displayColor` (`F22`), per-prim & ancestor-chain `xformOpOrder`
+//! matrices including `xformOp:transform` (`.timeSamples` indexed by `sample_index`,
+//! `F11`/`F13`), stage `upAxis`, and `metersPerUnit` scaling (`F25`).
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+
+fn usd_m4_identity() -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn usd_m4_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut out = [0.0f64; 16];
+    for col in 0..4 {
+        for row in 0..4 {
+            out[col * 4 + row] = (0..4).map(|k| a[k * 4 + row] * b[col * 4 + k]).sum();
+        }
+    }
+    out
+}
+
+fn usd_m4_translate(t: [f64; 3]) -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        t[0], t[1], t[2], 1.0,
+    ]
+}
+
+fn usd_m4_scale(s: [f64; 3]) -> [f64; 16] {
+    [
+        s[0], 0.0, 0.0, 0.0,
+        0.0, s[1], 0.0, 0.0,
+        0.0, 0.0, s[2], 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn usd_m4_rot_xyz(deg: [f64; 3]) -> [f64; 16] {
+    let (rx, ry, rz) = (deg[0].to_radians(), deg[1].to_radians(), deg[2].to_radians());
+    let (sx, cx) = (rx.sin(), rx.cos());
+    let (sy, cy) = (ry.sin(), ry.cos());
+    let (sz, cz) = (rz.sin(), rz.cos());
+    [
+        cz * cy,
+        sz * cy,
+        -sy,
+        0.0,
+        cz * sy * sx - sz * cx,
+        sz * sy * sx + cz * cx,
+        cy * sx,
+        0.0,
+        cz * sy * cx + sz * sx,
+        sz * sy * cx - cz * sx,
+        cy * cx,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+}
+
+fn usd_m4_inverse(m: &[f64; 16]) -> Option<[f64; 16]> {
+    let mut aug = [[0.0f64; 8]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            aug[r][c] = m[c * 4 + r];
+        }
+        aug[r][4 + r] = 1.0;
+    }
+    for col in 0..4 {
+        let mut piv = col;
+        let mut best = aug[col][col].abs();
+        for r in col + 1..4 {
+            let v = aug[r][col].abs();
+            if v > best {
+                best = v;
+                piv = r;
+            }
+        }
+        if best < 1e-18 {
+            return None;
+        }
+        aug.swap(col, piv);
+        let div = aug[col][col];
+        for j in 0..8 {
+            aug[col][j] /= div;
+        }
+        for r in 0..4 {
+            if r != col {
+                let f = aug[r][col];
+                for j in 0..8 {
+                    aug[r][j] -= f * aug[col][j];
+                }
+            }
+        }
+    }
+    let mut out = [0.0f64; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[c * 4 + r] = aug[r][4 + c];
+        }
+    }
+    Some(out)
+}
+
+fn usd_m4_transform_pt(m: &[f64; 16], v: Vec3) -> Vec3 {
+    Vec3::new(
+        m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12],
+        m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13],
+        m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14],
+    )
+}
+
+fn usd_m4_normal_mat3(m: &[f64; 16]) -> [f64; 9] {
+    let (a00, a01, a02) = (m[0], m[4], m[8]);
+    let (a10, a11, a12) = (m[1], m[5], m[9]);
+    let (a20, a21, a22) = (m[2], m[6], m[10]);
+    let c00 = a11 * a22 - a12 * a21;
+    let c01 = -(a10 * a22 - a12 * a20);
+    let c02 = a10 * a21 - a11 * a20;
+    let c10 = -(a01 * a22 - a02 * a21);
+    let c11 = a00 * a22 - a02 * a20;
+    let c12 = -(a00 * a21 - a01 * a20);
+    let c20 = a01 * a12 - a02 * a11;
+    let c21 = -(a00 * a12 - a02 * a10);
+    let c22 = a00 * a11 - a01 * a10;
+    let det = a00 * c00 + a01 * c01 + a02 * c02;
+    let sign = if det < 0.0 { -1.0 } else { 1.0 };
+    [
+        c00 * sign, c01 * sign, c02 * sign,
+        c10 * sign, c11 * sign, c12 * sign,
+        c20 * sign, c21 * sign, c22 * sign,
+    ]
+}
+
+fn usd_m3_dir(n3: &[f64; 9], v: Vec3) -> Vec3 {
+    Vec3::new(
+        n3[0] * v.x + n3[1] * v.y + n3[2] * v.z,
+        n3[3] * v.x + n3[4] * v.y + n3[5] * v.z,
+        n3[6] * v.x + n3[7] * v.y + n3[8] * v.z,
+    )
+}
 
 fn parse_tuples(inner: &str) -> Result<Vec<Vec<f64>>, String> {
-    // Audit REG-N3: unparseable tokens or empty tuples are errors, never
-    // silently dropped (dropping shifts every following tuple's index).
     let mut out = Vec::new();
     let mut i = 0usize;
     let b = inner.as_bytes();
@@ -41,9 +174,6 @@ fn parse_tuples(inner: &str) -> Result<Vec<Vec<f64>>, String> {
                 for tok in inner[start..end].split(',') {
                     let tok = tok.trim();
                     if tok.is_empty() {
-                        // REG-N3 residual: dropping an empty token turns
-                        // a 4-token tuple into an accepted 3-token tuple
-                        // with shifted semantics (e.g. (1,,0,9) -> (1,0,9)).
                         return Err("USDA tuple contains an empty entry".into());
                     }
                     vals.push(
@@ -68,15 +198,17 @@ fn extract_bracket_array<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     let mut search = 0usize;
     while let Some(rel) = body[search..].find(key) {
         let pos = search + rel;
+        let prev_ok = pos == 0
+            || body.as_bytes()[pos - 1].is_ascii_whitespace()
+            || body.as_bytes()[pos - 1] == b':';
         let after = &body[pos + key.len()..];
         let after_trim = after.trim_start();
-        if let Some(eq_rest) = after_trim.strip_prefix('=') {
-            if let Some(lb) = eq_rest.find('[') {
-                let s = pos + key.len() + (after.len() - after_trim.len()) + (eq_rest.len() - eq_rest.trim_start().len());
-                let start = s + eq_rest[eq_rest.len() - eq_rest.trim_start().len()..].find('[').unwrap_or(lb) + 1;
-                let _ = start;
-                if let Some(rb) = eq_rest[lb + 1..].find(']') {
-                    return Some(&eq_rest[lb + 1..lb + 1 + rb]);
+        if prev_ok && after_trim.starts_with('=') {
+            if let Some(eq_rest) = after_trim.strip_prefix('=') {
+                if let Some(lb) = eq_rest.find('[') {
+                    if let Some(rb) = eq_rest[lb + 1..].find(']') {
+                        return Some(&eq_rest[lb + 1..lb + 1 + rb]);
+                    }
                 }
             }
         }
@@ -85,43 +217,314 @@ fn extract_bracket_array<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn extract_timesample_first_array<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+fn extract_attr_interp(body: &str, key: &str) -> Option<String> {
+    let mut search = 0usize;
+    while let Some(rel) = body[search..].find(key) {
+        let pos = search + rel;
+        let prev_ok = pos == 0 || body.as_bytes()[pos - 1].is_ascii_whitespace();
+        let after = &body[pos + key.len()..];
+        let after_trim = after.trim_start();
+        if prev_ok && (after_trim.starts_with('=') || after_trim.starts_with(".timeSamples")) {
+            let close_pos = if after_trim.starts_with(".timeSamples") {
+                after_trim.find('{').and_then(|b| {
+                    let mut d = 0usize;
+                    for (off, ch) in after_trim[b..].char_indices() {
+                        match ch {
+                            '{' => d += 1,
+                            '}' => {
+                                d -= 1;
+                                if d == 0 {
+                                    return Some(b + off + 1);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    None
+                })
+            } else {
+                after_trim.find(']').map(|i| i + 1)
+            };
+            if let Some(end_off) = close_pos {
+                let tail = after_trim[end_off..].trim_start();
+                if let Some(meta_rest) = tail.strip_prefix('(') {
+                    if let Some(close_m) = meta_rest.find(')') {
+                        let meta = &meta_rest[..close_m];
+                        if let Some(ir) = meta.find("interpolation") {
+                            let rest = &meta[ir + "interpolation".len()..];
+                            if let Some(eq) = rest.find('=') {
+                                let q = rest[eq + 1..].trim();
+                                if let Some(inner) = q.strip_prefix('"').and_then(|s| s.split('"').next()) {
+                                    return Some(inner.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        search = pos + key.len();
+    }
+    None
+}
+
+fn extract_timesample_array_at<'a>(body: &'a str, key: &str, sample_index: usize) -> Option<&'a str> {
     let idx = body.find(key)?;
     let brace = body[idx..].find('{')? + idx;
-    let close = body[brace..].find('}')? + brace;
+    let mut depth = 0usize;
+    let mut close = body.len();
+    for (off, ch) in body[brace..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = brace + off;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
     let block = &body[brace + 1..close];
-    let lb = block.find('[')?;
-    let rb = block[lb + 1..].find(']')? + lb + 1;
-    Some(&block[lb + 1..rb])
+    let mut entries: Vec<(f64, &'a str)> = Vec::new();
+    let mut cur = 0usize;
+    while let Some(col_rel) = block[cur..].find(':') {
+        let col = cur + col_rel;
+        let line_start = block[..col].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let t_tok = block[line_start..col].trim();
+        let after = &block[col + 1..];
+        let Some(lb_rel) = after.find('[') else {
+            cur = col + 1;
+            continue;
+        };
+        let lb = col + 1 + lb_rel;
+        let Some(rb_rel) = block[lb + 1..].find(']') else { break };
+        let rb = lb + 1 + rb_rel;
+        if let Ok(t) = t_tok.parse::<f64>() {
+            entries.push((t, &block[lb + 1..rb]));
+        }
+        cur = rb + 1;
+    }
+    if entries.is_empty() {
+        let lb = block.find('[')?;
+        let rb = block[lb + 1..].find(']')? + lb + 1;
+        return Some(&block[lb + 1..rb]);
+    }
+    entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(entries[sample_index.min(entries.len() - 1)].1)
 }
 
 fn extract_xform_vec3(body: &str, key: &str) -> Option<[f64; 3]> {
     for needle in [format!("{key} ="), format!("{key}=")] {
-        let start = body.find(&needle)? + needle.len();
-        let rest = &body[start..];
-        let lp = rest.find('(')?;
-        let rp = rest[lp..].find(')')? + lp;
-        let vals: Vec<f64> = rest[lp + 1..rp]
-            .split(',')
-            .filter_map(|s| s.trim().parse::<f64>().ok())
-            .collect();
-        if vals.len() >= 3 && vals[..3].iter().all(|v| v.is_finite()) {
-            return Some([vals[0], vals[1], vals[2]]);
+        if let Some(found) = body.find(&needle) {
+            let start = found + needle.len();
+            let rest = &body[start..];
+            let lp = rest.find('(')?;
+            let rp = rest[lp..].find(')')? + lp;
+            let vals: Vec<f64> = rest[lp + 1..rp]
+                .split(',')
+                .filter_map(|s| s.trim().parse::<f64>().ok())
+                .collect();
+            if vals.len() >= 3 && vals[..3].iter().all(|v| v.is_finite()) {
+                return Some([vals[0], vals[1], vals[2]]);
+            }
         }
     }
     None
 }
 
+fn extract_xform_f64(body: &str, key: &str) -> Option<f64> {
+    for needle in [format!("{key} ="), format!("{key}=")] {
+        if let Some(found) = body.find(&needle) {
+            let start = found + needle.len();
+            let line = body[start..].lines().next().unwrap_or("");
+            if let Ok(v) = line.trim().parse::<f64>() {
+                if v.is_finite() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_mat4_tuples(inner: &str) -> Option<[f64; 16]> {
+    let rows = parse_tuples(inner).ok()?;
+    if rows.len() < 4 || rows.iter().take(4).any(|r| r.len() < 4) {
+        return None;
+    }
+    let mut m = [0.0f64; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            let v = rows[c][r];
+            if !v.is_finite() {
+                return None;
+            }
+            m[c * 4 + r] = v;
+        }
+    }
+    Some(m)
+}
+
+fn extract_xform_mat4(body: &str, key: &str, sample_index: usize) -> Option<[f64; 16]> {
+    let ts_key = format!("{key}.timeSamples");
+    if let Some(idx) = body.find(&ts_key) {
+        if let Some(brace_rel) = body[idx..].find('{') {
+            let brace = idx + brace_rel;
+            let mut depth = 0usize;
+            let mut close = body.len();
+            for (off, ch) in body[brace..].char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = brace + off;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let block = &body[brace + 1..close];
+            let mut entries: Vec<(f64, [f64; 16])> = Vec::new();
+            let mut cur = 0usize;
+            while let Some(col_rel) = block[cur..].find(':') {
+                let col = cur + col_rel;
+                let line_start = block[..col].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                let t_tok = block[line_start..col].trim();
+                let after = &block[col + 1..];
+                if let Some(op_rel) = after.find('(') {
+                    let op = col + 1 + op_rel;
+                    let mut pdepth = 0usize;
+                    let mut cl = op;
+                    for (off, ch) in block[op..].char_indices() {
+                        match ch {
+                            '(' => pdepth += 1,
+                            ')' => {
+                                pdepth -= 1;
+                                if pdepth == 0 {
+                                    cl = op + off;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let (Ok(t), Some(mat)) = (t_tok.parse::<f64>(), parse_mat4_tuples(&block[op + 1..cl])) {
+                        entries.push((t, mat));
+                    }
+                    cur = cl + 1;
+                } else {
+                    cur = col + 1;
+                }
+            }
+            if !entries.is_empty() {
+                entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+                return Some(entries[sample_index.min(entries.len() - 1)].1);
+            }
+        }
+    }
+    for needle in [format!("{key} ="), format!("{key}=")] {
+        if let Some(found) = body.find(&needle) {
+            let rest = &body[found + needle.len()..];
+            let op = rest.find('(')?;
+            let mut pdepth = 0usize;
+            let mut cl = op;
+            for (off, ch) in rest[op..].char_indices() {
+                match ch {
+                    '(' => pdepth += 1,
+                    ')' => {
+                        pdepth -= 1;
+                        if pdepth == 0 {
+                            cl = op + off;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(mat) = parse_mat4_tuples(&rest[op + 1..cl]) {
+                return Some(mat);
+            }
+        }
+    }
+    None
+}
+
+fn eval_usda_level_matrix(direct: &str, sample_index: usize) -> [f64; 16] {
+    let order: Vec<String> = extract_bracket_array(direct, "xformOpOrder")
+        .map(|s| {
+            s.split(',')
+                .filter_map(|t| t.trim().strip_prefix('"').and_then(|x| x.strip_suffix('"')))
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let eval_op = |op_token: &str| -> Option<[f64; 16]> {
+        let (invert, base) = match op_token.strip_prefix("!invert!") {
+            Some(rest) => (true, rest),
+            None => (false, op_token),
+        };
+        let mat = if base == "xformOp:transform" || base.starts_with("xformOp:transform:") {
+            extract_xform_mat4(direct, base, sample_index)?
+        } else if base == "xformOp:translate" || base.starts_with("xformOp:translate:") {
+            usd_m4_translate(extract_xform_vec3(direct, base)?)
+        } else if base == "xformOp:rotateXYZ" || base.starts_with("xformOp:rotateXYZ:") {
+            usd_m4_rot_xyz(extract_xform_vec3(direct, base)?)
+        } else if base == "xformOp:rotateX" || base.starts_with("xformOp:rotateX:") {
+            usd_m4_rot_xyz([extract_xform_f64(direct, base)?, 0.0, 0.0])
+        } else if base == "xformOp:rotateY" || base.starts_with("xformOp:rotateY:") {
+            usd_m4_rot_xyz([0.0, extract_xform_f64(direct, base)?, 0.0])
+        } else if base == "xformOp:rotateZ" || base.starts_with("xformOp:rotateZ:") {
+            usd_m4_rot_xyz([0.0, 0.0, extract_xform_f64(direct, base)?])
+        } else if base == "xformOp:scale" || base.starts_with("xformOp:scale:") {
+            usd_m4_scale(extract_xform_vec3(direct, base)?)
+        } else {
+            return None;
+        };
+        Some(if invert { usd_m4_inverse(&mat).unwrap_or(mat) } else { mat })
+    };
+
+    if order.is_empty() {
+        if let Some(m) = extract_xform_mat4(direct, "xformOp:transform", sample_index) {
+            return m;
+        }
+        let mut out = usd_m4_identity();
+        for op in ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"] {
+            if let Some(m) = eval_op(op) {
+                out = usd_m4_mul(&out, &m);
+            }
+        }
+        return out;
+    }
+
+    let mut out = usd_m4_identity();
+    for op in &order {
+        if let Some(m) = eval_op(op) {
+            out = usd_m4_mul(&out, &m);
+        }
+    }
+    out
+}
+
 fn read_usda_bytes_with_limits(
     text: &str,
     max_faces: usize,
+    sample_index: usize,
 ) -> Result<PolyMesh, String> {
     let yup = text.contains("upAxis = \"Y\"");
+    let meters_per_unit = {
+        let hdr_end = text.find("def ").unwrap_or(text.len());
+        extract_xform_f64(&text[..hdr_end], "metersPerUnit").unwrap_or(1.0)
+    };
     let mut mesh = PolyMesh::new();
     let mut normal_acc: Vec<Vec3> = Vec::new();
     let mut normal_cnt: Vec<u32> = Vec::new();
-    // Pre-scan every prim (any type) with its brace interval so Mesh prims
-    // can resolve their ancestor xform chain (GEO-03).
+    let mut uv_layers_acc: BTreeMap<String, Vec<Vec<[f32; 2]>>> = BTreeMap::new();
+    let mut uv_layer_order: Vec<String> = Vec::new();
     struct PrimInfo {
         type_name: String,
         start: usize,
@@ -168,13 +571,17 @@ fn read_usda_bytes_with_limits(
         }
     }
 
+    let mut color_layer_name_found: Option<String> = None;
+
     for prim in prims.iter().filter(|p| p.type_name == "Mesh") {
         let body = &text[prim.body_start..prim.body_end];
-        // Ancestor xform chain (GEO-03): mesh prim first, then each
-        // enclosing prim outward; each level applies T + R*(S ∘ p).
-        type XformOps = (Option<[f64; 3]>, Option<[f64; 3]>, Option<[f64; 3]>);
-        let mut chain: Vec<XformOps> = Vec::new();
-        {
+        let direct_body = &body[..body.find("def ").unwrap_or(body.len())];
+        let left_handed = direct_body.lines().any(|l| {
+            let t = l.trim();
+            t.contains("orientation") && t.contains("\"leftHanded\"")
+        });
+
+        let level_mats: Vec<[f64; 16]> = {
             let mut ancestors: Vec<&PrimInfo> = prims
                 .iter()
                 .filter(|p| p.start < prim.start && prim.end <= p.end)
@@ -182,23 +589,24 @@ fn read_usda_bytes_with_limits(
             ancestors.sort_by_key(|p| p.end - p.start);
             let mut levels: Vec<&PrimInfo> = vec![prim];
             levels.extend(ancestors);
-            for lvl in levels {
-                let full = &text[lvl.body_start..lvl.body_end];
-                let direct_end = full.find("def ").unwrap_or(full.len());
-                let direct = &full[..direct_end];
-                chain.push((
-                    extract_xform_vec3(direct, "xformOp:translate"),
-                    extract_xform_vec3(direct, "xformOp:rotateXYZ"),
-                    extract_xform_vec3(direct, "xformOp:scale"),
-                ));
-            }
+            levels
+                .into_iter()
+                .map(|lvl| {
+                    let full = &text[lvl.body_start..lvl.body_end];
+                    let direct = &full[..full.find("def ").unwrap_or(full.len())];
+                    eval_usda_level_matrix(direct, sample_index)
+                })
+                .collect()
+        };
+        let mut world_m = usd_m4_identity();
+        for lm in &level_mats {
+            world_m = usd_m4_mul(lm, &world_m);
         }
+        let nmat3 = usd_m4_normal_mat3(&world_m);
 
         let pts_raw = extract_bracket_array(body, "points")
-            .or_else(|| extract_timesample_first_array(body, "points.timeSamples"));
+            .or_else(|| extract_timesample_array_at(body, "points.timeSamples", sample_index));
         let Some(pts_str) = pts_raw else { continue };
-        // Audit F30: invalid tuples must error instead of being dropped,
-        // which would silently shift every subsequent point index.
         let mut orig_pts: Vec<Vec3> = Vec::new();
         for v in parse_tuples(pts_str)? {
             if v.len() < 3 || !v[0].is_finite() || !v[1].is_finite() || !v[2].is_finite() {
@@ -206,60 +614,26 @@ fn read_usda_bytes_with_limits(
             }
             orig_pts.push(Vec3::new(v[0], v[1], v[2]));
         }
-        // Local TRS per chain level (GEO-03): p' = T + Rz*Ry*Rx * (S ∘ p),
-        // innermost prim first, then the stage upAxis conversion.
         let raw_pts: Vec<Vec3> = orig_pts
             .iter()
             .map(|&p| {
-                let mut q = p;
-                for (ct, cr, cs) in &chain {
-                    q = Vec3::new(
-                        q.x * cs.map_or(1.0, |s| s[0]),
-                        q.y * cs.map_or(1.0, |s| s[1]),
-                        q.z * cs.map_or(1.0, |s| s[2]),
-                    );
-                    if let Some(r) = cr {
-                        let (rx, ry, rz) = (
-                            r[0].to_radians(),
-                            r[1].to_radians(),
-                            r[2].to_radians(),
-                        );
-                        let (sx, cx) = (rx.sin(), rx.cos());
-                        let (sy, cy) = (ry.sin(), ry.cos());
-                        let (sz, cz) = (rz.sin(), rz.cos());
-                        q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
-                        q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
-                        q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
-                    }
-                    if let Some(t) = ct {
-                        q = q + Vec3::new(t[0], t[1], t[2]);
-                    }
-                }
-                if yup {
-                    Vec3::new(q.x, -q.z, q.y)
-                } else {
-                    q
-                }
+                let q = usd_m4_transform_pt(&world_m, p) * meters_per_unit;
+                if yup { Vec3::new(q.x, -q.z, q.y) } else { q }
             })
             .collect();
-        // Audit EF-N5: a Mesh prim with points but no topology attributes
-        // is corrupt — error instead of silently skipping the prim.
+
         let Some(counts_str) = extract_bracket_array(body, "faceVertexCounts") else {
             return Err("USDA Mesh prim is missing faceVertexCounts".into());
         };
         let Some(indices_str) = extract_bracket_array(body, "faceVertexIndices") else {
             return Err("USDA Mesh prim is missing faceVertexIndices".into());
         };
-        // Audit F30: unparseable count/index tokens must error instead of
-        // being dropped (dropping shifts all subsequent face indices).
         let parse_usize_list = |s: &str, what: &str| -> Result<Vec<usize>, String> {
             let mut out = Vec::new();
             let toks: Vec<&str> = s.split(',').collect();
             for (idx, tok) in toks.iter().enumerate() {
                 let tok = tok.trim();
                 if tok.is_empty() {
-                    // Only a trailing comma is tolerated (audit EF-N5);
-                    // a mid-list empty entry would shift every index.
                     if idx + 1 == toks.len() {
                         continue;
                     }
@@ -274,9 +648,6 @@ fn read_usda_bytes_with_limits(
         };
         let counts = parse_usize_list(counts_str, "faceVertexCounts")?;
         let indices = parse_usize_list(indices_str, "faceVertexIndices")?;
-        // EF-N5 residual: present-but-empty arrays are corrupt, same
-        // class as the missing-attribute errors above — never silently
-        // skip the prim (that would import the stage without it).
         if raw_pts.is_empty() {
             return Err("USDA Mesh prim has empty points".into());
         }
@@ -286,32 +657,84 @@ fn read_usda_bytes_with_limits(
         if indices.is_empty() {
             return Err("USDA Mesh prim has empty faceVertexIndices".into());
         }
-        // Re-audit residual of F30: st/normals tuples and their indices
-        // are parsed strictly too — dropping an invalid entry would
-        // shift every following corner's UV/normal assignment.
-        let uvs: Vec<[f32; 2]> = match extract_bracket_array(body, "primvars:st") {
-            Some(s) => {
-                let mut out = Vec::new();
+
+        struct ParsedUsdaUv {
+            name: String,
+            uvs: Vec<[f32; 2]>,
+            indices: Vec<usize>,
+            interp: Option<String>,
+        }
+        let mut parsed_uvs: Vec<ParsedUsdaUv> = Vec::new();
+        {
+            let mut uv_names: Vec<String> = Vec::new();
+            for line in direct_body.lines() {
+                let t = line.trim();
+                if t.starts_with("texCoord2f[] primvars:") {
+                    if let Some(after_tc) = t.strip_prefix("texCoord2f[] primvars:") {
+                        let attr_part = after_tc.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
+                        if !attr_part.is_empty() && !uv_names.contains(&attr_part.to_string()) {
+                            uv_names.push(attr_part.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(st_pos) = uv_names.iter().position(|n| n == "st") {
+                let st = uv_names.remove(st_pos);
+                uv_names.insert(0, st);
+            } else if extract_bracket_array(body, "primvars:st").is_some() {
+                uv_names.insert(0, "st".to_string());
+            }
+            for un in uv_names {
+                let key = format!("primvars:{un}");
+                let idx_key = format!("primvars:{un}:indices");
+                let Some(s) = extract_bracket_array(body, &key) else { continue };
+                let mut uvs_vec = Vec::new();
                 for v in parse_tuples(s)? {
                     if v.len() < 2 || !v[0].is_finite() || !v[1].is_finite() {
-                        return Err("USDA primvars:st contains an invalid tuple".into());
+                        return Err(format!("USDA {key} contains an invalid tuple"));
                     }
-                    out.push([v[0] as f32, v[1] as f32]);
+                    uvs_vec.push([v[0] as f32, v[1] as f32]);
                 }
-                out
+                let uv_idx = match extract_bracket_array(body, &idx_key) {
+                    Some(is) => parse_usize_list(is, &idx_key)?,
+                    None => Vec::new(),
+                };
+                let interp = extract_attr_interp(body, &key);
+                let layer_name = if un == "st" { "UVMap".to_string() } else { un };
+                if !uv_layer_order.contains(&layer_name) {
+                    uv_layer_order.push(layer_name.clone());
+                    let prev_faces = mesh.faces.len();
+                    let mut rows = Vec::with_capacity(prev_faces);
+                    for f in &mesh.faces {
+                        rows.push(vec![[0.0, 0.0]; f.verts.len()]);
+                    }
+                    uv_layers_acc.insert(layer_name.clone(), rows);
+                }
+                parsed_uvs.push(ParsedUsdaUv {
+                    name: layer_name,
+                    uvs: uvs_vec,
+                    indices: uv_idx,
+                    interp,
+                });
             }
-            None => Vec::new(),
+        }
+
+        let (n_key, n_idx_key) = if extract_bracket_array(body, "primvars:normals").is_some()
+            || extract_timesample_array_at(body, "primvars:normals.timeSamples", sample_index).is_some()
+        {
+            ("primvars:normals", "primvars:normals:indices")
+        } else {
+            ("normals", "normals:indices")
         };
-        let uv_indices: Vec<usize> = match extract_bracket_array(body, "primvars:st:indices") {
-            Some(s) => parse_usize_list(s, "primvars:st:indices")?,
-            None => Vec::new(),
-        };
-        let normals_raw: Vec<Vec3> = match extract_bracket_array(body, "primvars:normals") {
+        let n_interp = extract_attr_interp(body, n_key);
+        let normals_raw: Vec<Vec3> = match extract_bracket_array(body, n_key)
+            .or_else(|| extract_timesample_array_at(body, &format!("{n_key}.timeSamples"), sample_index))
+        {
             Some(s) => {
                 let mut out = Vec::new();
                 for v in parse_tuples(s)? {
                     if v.len() < 3 || !v[..3].iter().all(|n| n.is_finite()) {
-                        return Err("USDA primvars:normals contains an invalid tuple".into());
+                        return Err(format!("USDA {n_key} contains an invalid tuple"));
                     }
                     out.push(Vec3::new(v[0], v[1], v[2]));
                 }
@@ -319,11 +742,69 @@ fn read_usda_bytes_with_limits(
             }
             None => Vec::new(),
         };
-        let normal_indices: Vec<usize> =
-            match extract_bracket_array(body, "primvars:normals:indices") {
-                Some(s) => parse_usize_list(s, "primvars:normals:indices")?,
+        let normal_indices: Vec<usize> = match extract_bracket_array(body, n_idx_key) {
+            Some(s) => parse_usize_list(s, n_idx_key)?,
+            None => Vec::new(),
+        };
+
+        let mut color_key = String::new();
+        let mut color_layer_name = "displayColor".to_string();
+        if extract_bracket_array(body, "primvars:displayColor").is_some() {
+            color_key = "primvars:displayColor".to_string();
+        } else {
+            for line in direct_body.lines() {
+                let t = line.trim();
+                for prefix in [
+                    "color3f[] primvars:",
+                    "color4f[] primvars:",
+                    "color3d[] primvars:",
+                    "color4d[] primvars:",
+                ] {
+                    if let Some(after) = t.strip_prefix(prefix) {
+                        let attr_part = after.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
+                        if !attr_part.is_empty() && !attr_part.ends_with(":indices") {
+                            color_key = format!("primvars:{attr_part}");
+                            color_layer_name = attr_part.to_string();
+                            break;
+                        }
+                    }
+                }
+                if !color_key.is_empty() {
+                    break;
+                }
+            }
+        }
+        if !color_key.is_empty() {
+            color_layer_name_found.get_or_insert_with(|| color_layer_name.clone());
+        }
+        let col_interp = if color_key.is_empty() { None } else { extract_attr_interp(body, &color_key) };
+        let colors_raw: Vec<[f32; 4]> = if color_key.is_empty() {
+            Vec::new()
+        } else {
+            match extract_bracket_array(body, &color_key) {
+                Some(s) => {
+                    let mut out = Vec::new();
+                    for v in parse_tuples(s)? {
+                        if v.len() < 3 || !v[..3].iter().all(|c| c.is_finite()) {
+                            return Err(format!("USDA {color_key} contains an invalid tuple"));
+                        }
+                        let a = v.get(3).copied().unwrap_or(1.0);
+                        out.push([v[0] as f32, v[1] as f32, v[2] as f32, a as f32]);
+                    }
+                    out
+                }
                 None => Vec::new(),
-            };
+            }
+        };
+        let color_indices: Vec<usize> = if color_key.is_empty() {
+            Vec::new()
+        } else {
+            let idx_k = format!("{color_key}:indices");
+            match extract_bracket_array(body, &idx_k) {
+                Some(s) => parse_usize_list(s, &idx_k)?,
+                None => Vec::new(),
+            }
+        };
 
         let mut bb = Aabb::empty();
         for &p in &raw_pts {
@@ -337,14 +818,15 @@ fn read_usda_bytes_with_limits(
         };
         let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(raw_pts.len());
         let mut cursor = 0usize;
-        for &cnt in &counts {
+        for (face_idx, &cnt) in counts.iter().enumerate() {
             if cursor + cnt > indices.len() {
                 return Err("USDA faceVertexIndices shorter than sum of faceVertexCounts".into());
             }
             let slice = &indices[cursor..cursor + cnt];
             let mut ring: SmallVec<[usize; 4]> = SmallVec::with_capacity(cnt);
-            let mut ring_uvs: Vec<[f32; 2]> = Vec::new();
+            let mut ring_uvs_per_layer: Vec<Vec<[f32; 2]>> = vec![Vec::new(); parsed_uvs.len()];
             let mut ring_cns: Vec<Vec3> = Vec::new();
+            let mut ring_cols: Vec<[f32; 4]> = Vec::new();
             for (k, &vi) in slice.iter().enumerate() {
                 if vi >= raw_pts.len() {
                     return Err(format!("USDA face vertex index {vi} out of range"));
@@ -360,35 +842,18 @@ fn read_usda_bytes_with_limits(
                 if !normals_raw.is_empty() {
                     let ni = if !normal_indices.is_empty() {
                         normal_indices.get(cursor + k).copied().unwrap_or(vi)
-                    } else if normals_raw.len() == indices.len() {
-                        cursor + k
                     } else {
-                        vi
+                        match n_interp.as_deref() {
+                            Some("uniform") => face_idx.min(normals_raw.len() - 1),
+                            Some("constant") => 0,
+                            Some("faceVarying") => cursor + k,
+                            Some("vertex") => vi,
+                            _ if normals_raw.len() == indices.len() => cursor + k,
+                            _ => vi,
+                        }
                     };
                     if let Some(&n0) = normals_raw.get(ni) {
-                        // Normal matrix across the chain: per level
-                        // R * (n / S) (no translation), then Y-up conversion.
-                        let mut q = n0;
-                        for (_ct, cr, cs) in &chain {
-                            q = Vec3::new(
-                                q.x / cs.map_or(1.0, |s| if s[0] != 0.0 { s[0] } else { 1.0 }),
-                                q.y / cs.map_or(1.0, |s| if s[1] != 0.0 { s[1] } else { 1.0 }),
-                                q.z / cs.map_or(1.0, |s| if s[2] != 0.0 { s[2] } else { 1.0 }),
-                            );
-                            if let Some(r) = cr {
-                                let (rx, ry, rz) = (
-                                    r[0].to_radians(),
-                                    r[1].to_radians(),
-                                    r[2].to_radians(),
-                                );
-                                let (sx, cx) = (rx.sin(), rx.cos());
-                                let (sy, cy) = (ry.sin(), ry.cos());
-                                let (sz, cz) = (rz.sin(), rz.cos());
-                                q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
-                                q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
-                                q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
-                            }
-                        }
+                        let mut q = usd_m3_dir(&nmat3, n0);
                         if yup {
                             q = Vec3::new(q.x, -q.z, q.y);
                         }
@@ -406,36 +871,84 @@ fn read_usda_bytes_with_limits(
                     if let Some(q) = corner_q {
                         ring_cns.push(if q.len_sq() > 1e-18 { q.normalized() } else { q });
                     }
-                    if !uvs.is_empty() {
-                        let ui = if !uv_indices.is_empty() {
-                            uv_indices.get(cursor + k).copied().unwrap_or(vi)
-                        } else if uvs.len() == indices.len() {
-                            cursor + k
+                    for (ui_layer, uvl) in parsed_uvs.iter().enumerate() {
+                        if !uvl.uvs.is_empty() {
+                            let ui = if !uvl.indices.is_empty() {
+                                uvl.indices.get(cursor + k).copied().unwrap_or(vi)
+                            } else {
+                                match uvl.interp.as_deref() {
+                                    Some("uniform") => face_idx.min(uvl.uvs.len() - 1),
+                                    Some("constant") => 0,
+                                    Some("faceVarying") => cursor + k,
+                                    Some("vertex") => vi,
+                                    _ if uvl.uvs.len() == indices.len() => cursor + k,
+                                    _ => vi,
+                                }
+                            };
+                            if let Some(&uv) = uvl.uvs.get(ui) {
+                                ring_uvs_per_layer[ui_layer].push(uv);
+                            }
+                        }
+                    }
+                    if !colors_raw.is_empty() {
+                        let ci = if !color_indices.is_empty() {
+                            color_indices.get(cursor + k).copied().unwrap_or(vi)
                         } else {
-                            vi
+                            match col_interp.as_deref() {
+                                Some("uniform") => face_idx.min(colors_raw.len() - 1),
+                                Some("constant") => 0,
+                                Some("faceVarying") => cursor + k,
+                                Some("vertex") => vi,
+                                _ if colors_raw.len() == indices.len() => cursor + k,
+                                _ => vi,
+                            }
                         };
-                        if let Some(&uv) = uvs.get(ui) {
-                            ring_uvs.push(uv);
+                        if let Some(&col) = colors_raw.get(ci) {
+                            ring_cols.push(col);
                         }
                     }
                 }
             }
             if ring.len() >= 3 && ring.first() == ring.last() {
                 ring.pop();
-                ring_uvs.pop();
+                for ruv in &mut ring_uvs_per_layer {
+                    ruv.pop();
+                }
                 ring_cns.pop();
+                ring_cols.pop();
+            }
+            if left_handed && ring.len() >= 3 {
+                ring.reverse();
+                for ruv in &mut ring_uvs_per_layer {
+                    ruv.reverse();
+                }
+                ring_cns.reverse();
+                ring_cols.reverse();
             }
             if ring.len() >= 3 {
                 if mesh.faces.len() >= max_faces {
                     return Err(format!("USD exceeds max face budget ({max_faces})"));
                 }
                 let mut f = Face::new(ring, mesh.alloc_lineage(), 0).with_tag("imported");
-                if ring_uvs.len() == f.verts.len() {
-                    f.uvs = ring_uvs;
+                let ncorners = f.verts.len();
+                if let Some(first_uv) = ring_uvs_per_layer.first() {
+                    if first_uv.len() == ncorners {
+                        f.uvs = first_uv.clone();
+                    }
                 }
-                // Audit F6: per-corner split normals verbatim.
-                if ring_cns.len() == f.verts.len() {
+                for (name, rows) in &mut uv_layers_acc {
+                    let matched = parsed_uvs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, l)| &l.name == name)
+                        .and_then(|(li, _)| (ring_uvs_per_layer[li].len() == ncorners).then(|| ring_uvs_per_layer[li].clone()));
+                    rows.push(matched.unwrap_or_else(|| vec![[0.0, 0.0]; ncorners]));
+                }
+                if ring_cns.len() == ncorners {
                     f.corner_normals = ring_cns;
+                }
+                if ring_cols.len() == ncorners {
+                    f.colors = ring_cols;
                 }
                 mesh.faces.push(f);
             }
@@ -443,6 +956,16 @@ fn read_usda_bytes_with_limits(
         }
     }
 
+    if let Some(first_uv) = uv_layer_order.first() {
+        mesh.active_uv_layer = Some(first_uv.clone());
+        mesh.uv_layers = uv_layers_acc;
+    }
+    if mesh.faces.iter().all(|f| !f.colors.is_empty()) && !mesh.faces.is_empty() {
+        let cols: Vec<Vec<[f32; 4]>> = mesh.faces.iter().map(|f| f.colors.clone()).collect();
+        let layer_key = color_layer_name_found.unwrap_or_else(|| "displayColor".to_string());
+        mesh.color_layers.insert(layer_key.clone(), cols);
+        mesh.active_color_layer = Some(layer_key);
+    }
     if normal_cnt.iter().any(|&c| c > 0) {
         mesh.vertex_normals = (0..mesh.verts.len())
             .map(|i| {
@@ -860,6 +1383,50 @@ fn usdc_vec3_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<V
     Ok(out)
 }
 
+fn usdc_vec4_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<[f32; 4]>, String> {
+    if !rep.is_array() {
+        return Err("USDC expected vec4 array".into());
+    }
+    if rep.payload == 0 {
+        return Ok(Vec::new());
+    }
+    let elem_size: usize = match rep.ty {
+        27 => 32,
+        28 => 16,
+        _ => return Err(format!("USDC unsupported vec4 array type {}", rep.ty)),
+    };
+    let mut pos = usdc_payload_pos(rep)?;
+    let count = usdc_array_count(bytes, &mut pos, ver)?;
+    let total = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| "USDC vec4 array size overflow".to_string())?;
+    let data = usdc_slice(bytes, &mut pos, total)?;
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let chunk = &data[k * elem_size..(k + 1) * elem_size];
+        let c = if rep.ty == 27 {
+            [
+                f64::from_le_bytes(chunk[0..8].try_into().unwrap()) as f32,
+                f64::from_le_bytes(chunk[8..16].try_into().unwrap()) as f32,
+                f64::from_le_bytes(chunk[16..24].try_into().unwrap()) as f32,
+                f64::from_le_bytes(chunk[24..32].try_into().unwrap()) as f32,
+            ]
+        } else {
+            [
+                f32::from_le_bytes(chunk[0..4].try_into().unwrap()),
+                f32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+                f32::from_le_bytes(chunk[8..12].try_into().unwrap()),
+                f32::from_le_bytes(chunk[12..16].try_into().unwrap()),
+            ]
+        };
+        if !c.iter().all(|v| v.is_finite()) {
+            return Err("USDC vec4 array contains a non-finite value".into());
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
 fn usdc_vec2_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<[f32; 2]>, String> {
     if !rep.is_array() {
         return Err("USDC expected vec2 array".into());
@@ -1015,6 +1582,105 @@ fn usdc_float_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<
     Ok(out)
 }
 
+fn usdc_scalar_f64(bytes: &[u8], rep: UsdcRep) -> Result<f64, String> {
+    if rep.is_array() {
+        return Err("USDC expected scalar float/double".into());
+    }
+    if rep.is_inlined() {
+        return Ok(match rep.ty {
+            8 | 9 => f32::from_bits(rep.payload as u32) as f64,
+            _ => (rep.payload as i32) as f64,
+        });
+    }
+    let mut pos = usdc_payload_pos(rep)?;
+    if rep.ty == 8 {
+        let s = usdc_slice(bytes, &mut pos, 4)?;
+        Ok(f32::from_le_bytes(s.try_into().unwrap()) as f64)
+    } else {
+        let s = usdc_slice(bytes, &mut pos, 8)?;
+        Ok(f64::from_le_bytes(s.try_into().unwrap()))
+    }
+}
+
+fn usdc_matrix4d_scalar(bytes: &[u8], rep: UsdcRep) -> Result<[f64; 16], String> {
+    if rep.is_array() || rep.is_inlined() {
+        return Err("USDC expected non-inlined scalar Matrix4d".into());
+    }
+    let mut pos = usdc_payload_pos(rep)?;
+    let s = usdc_slice(bytes, &mut pos, 128)?;
+    let mut m = [0.0f64; 16];
+    for i in 0..16 {
+        let v = f64::from_le_bytes(s[i * 8..i * 8 + 8].try_into().unwrap());
+        if !v.is_finite() {
+            return Err("USDC Matrix4d contains non-finite value".into());
+        }
+        m[i] = v;
+    }
+    Ok(m)
+}
+
+fn usdc_token_array(
+    bytes: &[u8],
+    tokens: &[String],
+    rep: UsdcRep,
+    ver: UsdcVersion,
+) -> Result<Vec<String>, String> {
+    if !rep.is_array() {
+        return Err("USDC expected token array".into());
+    }
+    if rep.payload == 0 {
+        return Ok(Vec::new());
+    }
+    let mut pos = usdc_payload_pos(rep)?;
+    let count = usdc_array_count(bytes, &mut pos, ver)?;
+    let idxs = if rep.is_compressed() && count >= 16 {
+        usdc_read_compressed_ints(bytes, &mut pos, count, false)?
+    } else {
+        let total = count.checked_mul(4).ok_or("USDC token array overflow")?;
+        let data = usdc_slice(bytes, &mut pos, total)?;
+        (0..count)
+            .map(|k| u32::from_le_bytes(data[k * 4..k * 4 + 4].try_into().unwrap()) as i64)
+            .collect()
+    };
+    let mut out = Vec::with_capacity(idxs.len());
+    for ix in idxs {
+        if let Some(tok) = usize::try_from(ix).ok().and_then(|i| tokens.get(i)) {
+            out.push(tok.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn usdc_timesample_rep_at(
+    bytes: &[u8],
+    ts_rep: UsdcRep,
+    ver: UsdcVersion,
+    sample_index: usize,
+) -> Option<UsdcRep> {
+    // OpenUSD crate TimeSamples layout: [times_rep: u64 (at payload+0?)] or recursive ValueRep.
+    // Standard OpenUSD TimeSamples encodes times_rep: u64 + values_offset + value reps.
+    if ts_rep.is_inlined() || ts_rep.payload == 0 {
+        return None;
+    }
+    let pos0 = usdc_payload_pos(ts_rep).ok()?;
+    let times_rep_raw = u64::from_le_bytes(bytes.get(pos0..pos0 + 8)?.try_into().ok()?);
+    let times_rep = usdc_decode_rep(times_rep_raw);
+    let times = usdc_float_array(bytes, times_rep, ver).ok()?;
+    if times.is_empty() {
+        return None;
+    }
+    let sidx = sample_index.min(times.len() - 1);
+    let voff_rel = i64::from_le_bytes(bytes.get(pos0 + 8..pos0 + 16)?.try_into().ok()?);
+    let vstart = (pos0 as i64 + 8 + voff_rel) as usize;
+    let num_vals = usize::try_from(u64::from_le_bytes(bytes.get(vstart..vstart + 8)?.try_into().ok()?)).ok()?;
+    if sidx >= num_vals {
+        return None;
+    }
+    let rep_pos = vstart + 8 + sidx * 8;
+    let raw = u64::from_le_bytes(bytes.get(rep_pos..rep_pos + 8)?.try_into().ok()?);
+    Some(usdc_decode_rep(raw))
+}
+
 fn usdc_checked_usize(values: &[i64], what: &str) -> Result<Vec<usize>, String> {
     let mut out = Vec::with_capacity(values.len());
     for &v in values {
@@ -1027,10 +1693,17 @@ struct UsdcPrimInfo {
     path: String,
     type_name: Option<String>,
     attrs: HashMap<String, UsdcRep>,
+    attr_type_names: HashMap<String, String>,
+    attr_order: Vec<String>,
+    time_samples: HashMap<String, UsdcRep>,
     interpolations: HashMap<String, String>,
 }
 
-fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMesh, String> {
+fn read_usdc_bytes_with_limits(
+    bytes: &[u8],
+    max_faces: usize,
+    sample_index: usize,
+) -> Result<PolyMesh, String> {
     let sections = read_usdc_toc(bytes)?;
     if bytes.len() < 11 {
         return Err("USDC missing bootstrap version".into());
@@ -1205,6 +1878,9 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
             path: path.to_string(),
             type_name: None,
             attrs: HashMap::new(),
+            attr_type_names: HashMap::new(),
+            attr_order: Vec::new(),
+            time_samples: HashMap::new(),
             interpolations: HashMap::new(),
         });
         by_path.insert(path.to_string(), i);
@@ -1253,10 +1929,24 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
                 let Some(dot) = path.rfind('.') else { continue };
                 let (parent, attr) = (&path[..dot], &path[dot + 1..]);
                 let idx = prim_index(parent, &mut prims, &mut prim_by_path);
+                if !prims[idx].attr_order.iter().any(|a| a == attr) {
+                    prims[idx].attr_order.push(attr.to_string());
+                }
                 for (name, rep) in &spec_fields {
                     match name.as_str() {
                         "default" => {
                             prims[idx].attrs.entry(attr.to_string()).or_insert(*rep);
+                        }
+                        "typeName" => {
+                            if let Ok(tn) = usdc_token(&tokens, *rep) {
+                                prims[idx]
+                                    .attr_type_names
+                                    .entry(attr.to_string())
+                                    .or_insert(tn);
+                            }
+                        }
+                        "timeSamples" => {
+                            prims[idx].time_samples.entry(attr.to_string()).or_insert(*rep);
                         }
                         "interpolation" => {
                             if let Ok(v) = usdc_token(&tokens, *rep) {
@@ -1278,17 +1968,29 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
         Some(rep) => usdc_token(&tokens, *rep)? == "Y",
         None => false,
     };
+    let meters_per_unit = match root_fields.get("metersPerUnit") {
+        Some(&rep) => usdc_scalar_f64(bytes, rep).unwrap_or(1.0),
+        None => 1.0,
+    };
 
     let mut mesh = PolyMesh::new();
     let mut normal_acc: Vec<Vec3> = Vec::new();
     let mut normal_cnt: Vec<u32> = Vec::new();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    let mut uv_layers_acc: BTreeMap<String, Vec<Vec<[f32; 2]>>> = BTreeMap::new();
+    let mut uv_layer_order: Vec<String> = Vec::new();
+    let mut usdc_color_layer_name: Option<String> = None;
 
     for prim in prims
         .iter()
         .filter(|p| p.type_name.as_deref() == Some("Mesh"))
     {
-        let Some(&points_rep) = prim.attrs.get("points") else {
+        let points_rep = prim
+            .time_samples
+            .get("points")
+            .and_then(|&ts| usdc_timesample_rep_at(bytes, ts, ver, sample_index))
+            .or_else(|| prim.attrs.get("points").copied());
+        let Some(points_rep) = points_rep else {
             continue;
         };
         let Some(&counts_rep) = prim.attrs.get("faceVertexCounts") else {
@@ -1312,9 +2014,14 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
         if indices.is_empty() {
             return Err("USDC Mesh prim has empty faceVertexIndices".into());
         }
-        // Ancestor xform chain, innermost prim first (GEO-03).
-        let mut chain: Vec<(Option<[f64; 3]>, Option<[f64; 3]>, Option<[f64; 3]>)> = Vec::new();
-        {
+        let left_handed = prim
+            .attrs
+            .get("orientation")
+            .and_then(|&rep| usdc_token(&tokens, rep).ok())
+            .is_some_and(|t| t == "leftHanded");
+
+        // Ancestor xform chain, innermost prim first (GEO-03, F11).
+        let level_mats: Vec<[f64; 16]> = {
             let mut levels: Vec<String> = vec![prim.path.clone()];
             let mut cur = prim.path.clone();
             while let Some(idx) = cur.rfind('/') {
@@ -1325,82 +2032,159 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
                 cur.truncate(idx);
                 levels.push(cur.clone());
             }
-            for lvl in &levels {
-                let mut t = None;
-                let mut r = None;
-                let mut s = None;
-                if let Some(&pi) = prim_by_path.get(lvl) {
-                    let anc = &prims[pi];
-                    if let Some(&rep) = anc.attrs.get("xformOp:translate") {
-                        t = Some(usdc_vec3_scalar(bytes, rep)?);
+            levels
+                .iter()
+                .filter_map(|lvl| prim_by_path.get(lvl).map(|&pi| &prims[pi]))
+                .map(|anc| {
+                    let order: Vec<String> = anc
+                        .attrs
+                        .get("xformOpOrder")
+                        .and_then(|&rep| usdc_token_array(bytes, &tokens, rep, ver).ok())
+                        .unwrap_or_default();
+                    let eval_op = |op_tok: &str| -> Option<[f64; 16]> {
+                        let (invert, base) = match op_tok.strip_prefix("!invert!") {
+                            Some(rest) => (true, rest),
+                            None => (false, op_tok),
+                        };
+                        let attr_rep = anc
+                            .time_samples
+                            .get(base)
+                            .and_then(|&ts| usdc_timesample_rep_at(bytes, ts, ver, sample_index))
+                            .or_else(|| anc.attrs.get(base).copied())?;
+                        let mat = if base == "xformOp:transform" || base.starts_with("xformOp:transform:") {
+                            usdc_matrix4d_scalar(bytes, attr_rep).ok()?
+                        } else if base == "xformOp:translate" || base.starts_with("xformOp:translate:") {
+                            usd_m4_translate(usdc_vec3_scalar(bytes, attr_rep).ok()?)
+                        } else if base == "xformOp:rotateXYZ" || base.starts_with("xformOp:rotateXYZ:") {
+                            usd_m4_rot_xyz(usdc_vec3_scalar(bytes, attr_rep).ok()?)
+                        } else if base == "xformOp:rotateX" || base.starts_with("xformOp:rotateX:") {
+                            usd_m4_rot_xyz([usdc_scalar_f64(bytes, attr_rep).ok()?, 0.0, 0.0])
+                        } else if base == "xformOp:rotateY" || base.starts_with("xformOp:rotateY:") {
+                            usd_m4_rot_xyz([0.0, usdc_scalar_f64(bytes, attr_rep).ok()?, 0.0])
+                        } else if base == "xformOp:rotateZ" || base.starts_with("xformOp:rotateZ:") {
+                            usd_m4_rot_xyz([0.0, 0.0, usdc_scalar_f64(bytes, attr_rep).ok()?])
+                        } else if base == "xformOp:scale" || base.starts_with("xformOp:scale:") {
+                            usd_m4_scale(usdc_vec3_scalar(bytes, attr_rep).ok()?)
+                        } else {
+                            return None;
+                        };
+                        Some(if invert { usd_m4_inverse(&mat).unwrap_or(mat) } else { mat })
+                    };
+                    if order.is_empty() {
+                        if let Some(m) = eval_op("xformOp:transform") {
+                            return m;
+                        }
+                        let mut out = usd_m4_identity();
+                        for op in ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"] {
+                            if let Some(m) = eval_op(op) {
+                                out = usd_m4_mul(&out, &m);
+                            }
+                        }
+                        out
+                    } else {
+                        let mut out = usd_m4_identity();
+                        for op in &order {
+                            if let Some(m) = eval_op(op) {
+                                out = usd_m4_mul(&out, &m);
+                            }
+                        }
+                        out
                     }
-                    if let Some(&rep) = anc.attrs.get("xformOp:rotateXYZ") {
-                        r = Some(usdc_vec3_scalar(bytes, rep)?);
-                    }
-                    if let Some(&rep) = anc.attrs.get("xformOp:scale") {
-                        s = Some(usdc_vec3_scalar(bytes, rep)?);
+                })
+                .collect()
+        };
+        let mut world_m = usd_m4_identity();
+        for lm in &level_mats {
+            world_m = usd_m4_mul(lm, &world_m);
+        }
+        let nmat3 = usd_m4_normal_mat3(&world_m);
+
+        let raw_pts: Vec<Vec3> = orig_pts
+            .iter()
+            .map(|&p| {
+                let q = usd_m4_transform_pt(&world_m, p) * meters_per_unit;
+                if yup { Vec3::new(q.x, -q.z, q.y) } else { q }
+            })
+            .collect();
+
+        // Audit F20: collect primary `primvars:st` + any extra Vec2f `primvars:*` UV layers.
+        struct ParsedUsdcUv {
+            name: String,
+            uvs: Vec<[f32; 2]>,
+            indices: Vec<usize>,
+            interp: Option<String>,
+        }
+        let mut parsed_uvs: Vec<ParsedUsdcUv> = Vec::new();
+        {
+            let mut uv_attrs: Vec<String> = Vec::new();
+            if prim.attrs.contains_key("primvars:st") {
+                uv_attrs.push("primvars:st".to_string());
+            }
+            for attr in &prim.attr_order {
+                if attr.starts_with("primvars:")
+                    && attr != "primvars:st"
+                    && !attr.ends_with(":indices")
+                    && attr != "primvars:normals"
+                    && attr != "primvars:displayColor"
+                {
+                    if let Some(&rep) = prim.attrs.get(attr) {
+                        if rep.is_array() && (rep.ty == 19 || rep.ty == 20) {
+                            uv_attrs.push(attr.clone());
+                        }
                     }
                 }
-                chain.push((t, r, s));
+            }
+            for attr in uv_attrs {
+                let Some(&rep) = prim.attrs.get(&attr) else { continue };
+                let uvs = usdc_vec2_array(bytes, rep, ver)?;
+                let idx_key = format!("{attr}:indices");
+                let uv_idx = match prim.attrs.get(&idx_key) {
+                    Some(&irep) => usdc_checked_usize(&usdc_int_array(bytes, irep, ver)?, &idx_key)?,
+                    None => Vec::new(),
+                };
+                let interp = prim.interpolations.get(&attr).cloned();
+                let short = attr.strip_prefix("primvars:").unwrap_or(&attr);
+                let layer_name = if short == "st" {
+                    "UVMap".to_string()
+                } else {
+                    short.to_string()
+                };
+                if !uv_layer_order.contains(&layer_name) {
+                    uv_layer_order.push(layer_name.clone());
+                    let prev_faces = mesh.faces.len();
+                    let mut rows = Vec::with_capacity(prev_faces);
+                    for f in &mesh.faces {
+                        rows.push(vec![[0.0, 0.0]; f.verts.len()]);
+                    }
+                    uv_layers_acc.insert(layer_name.clone(), rows);
+                }
+                parsed_uvs.push(ParsedUsdcUv {
+                    name: layer_name,
+                    uvs,
+                    indices: uv_idx,
+                    interp,
+                });
             }
         }
-        let apply_chain = |p: Vec3, with_translation: bool| -> Vec3 {
-            let mut q = p;
-            for (ct, cr, cs) in &chain {
-                if with_translation {
-                    q = Vec3::new(
-                        q.x * cs.map_or(1.0, |s| s[0]),
-                        q.y * cs.map_or(1.0, |s| s[1]),
-                        q.z * cs.map_or(1.0, |s| s[2]),
-                    );
-                } else {
-                    q = Vec3::new(
-                        q.x / cs.map_or(1.0, |s| if s[0] != 0.0 { s[0] } else { 1.0 }),
-                        q.y / cs.map_or(1.0, |s| if s[1] != 0.0 { s[1] } else { 1.0 }),
-                        q.z / cs.map_or(1.0, |s| if s[2] != 0.0 { s[2] } else { 1.0 }),
-                    );
-                }
-                if let Some(r) = cr {
-                    let (rx, ry, rz) = (r[0].to_radians(), r[1].to_radians(), r[2].to_radians());
-                    let (sx, cx) = (rx.sin(), rx.cos());
-                    let (sy, cy) = (ry.sin(), ry.cos());
-                    let (sz, cz) = (rz.sin(), rz.cos());
-                    q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
-                    q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
-                    q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
-                }
-                if with_translation {
-                    if let Some(t) = ct {
-                        q = q + Vec3::new(t[0], t[1], t[2]);
-                    }
-                }
-            }
-            if yup {
-                Vec3::new(q.x, -q.z, q.y)
-            } else {
-                q
-            }
-        };
-        let raw_pts: Vec<Vec3> = orig_pts.iter().map(|&p| apply_chain(p, true)).collect();
 
-        let uvs: Vec<[f32; 2]> = match prim.attrs.get("primvars:st") {
-            Some(&rep) => usdc_vec2_array(bytes, rep, ver)?,
-            None => Vec::new(),
-        };
-        let uv_indices: Vec<usize> = match prim.attrs.get("primvars:st:indices") {
-            Some(&rep) => {
-                usdc_checked_usize(&usdc_int_array(bytes, rep, ver)?, "primvars:st:indices")?
-            }
-            None => Vec::new(),
-        };
         let (normals_name, normals_raw, normal_interp): (Option<&str>, Vec<Vec3>, Option<String>) =
-            if let Some(&rep) = prim.attrs.get("primvars:normals") {
+            if let Some(rep) = prim
+                .time_samples
+                .get("primvars:normals")
+                .and_then(|&ts| usdc_timesample_rep_at(bytes, ts, ver, sample_index))
+                .or_else(|| prim.attrs.get("primvars:normals").copied())
+            {
                 (
                     Some("primvars:normals"),
                     usdc_vec3_array(bytes, rep, ver)?,
                     prim.interpolations.get("primvars:normals").cloned(),
                 )
-            } else if let Some(&rep) = prim.attrs.get("normals") {
+            } else if let Some(rep) = prim
+                .time_samples
+                .get("normals")
+                .and_then(|&ts| usdc_timesample_rep_at(bytes, ts, ver, sample_index))
+                .or_else(|| prim.attrs.get("normals").copied())
+            {
                 (
                     Some("normals"),
                     usdc_vec3_array(bytes, rep, ver)?,
@@ -1426,6 +2210,56 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
             _ => Vec::new(),
         };
 
+        // Audit F22: `primvars:displayColor` or custom color3*/color4* primvars (e.g. Blender `primvars:Col`).
+        let color_attr: Option<String> = if prim.attrs.contains_key("primvars:displayColor") {
+            Some("primvars:displayColor".to_string())
+        } else {
+            prim.attr_order.iter().find(|attr| {
+                if !attr.starts_with("primvars:") || attr.ends_with(":indices") || *attr == "primvars:normals" {
+                    return false;
+                }
+                let tn = prim.attr_type_names.get(*attr).map(String::as_str).unwrap_or("");
+                let is_color_tn = tn.starts_with("color");
+                let is_vec_rep = prim.attrs.get(*attr).is_some_and(|rep| rep.is_array() && matches!(rep.ty, 23 | 24 | 27 | 28));
+                is_color_tn && is_vec_rep
+            }).cloned().or_else(|| {
+                prim.attr_order.iter().find(|attr| {
+                    attr.starts_with("primvars:")
+                        && !attr.ends_with(":indices")
+                        && *attr != "primvars:normals"
+                        && *attr != "primvars:st"
+                        && prim.attrs.get(*attr).is_some_and(|rep| rep.is_array() && (rep.ty == 27 || rep.ty == 28))
+                }).cloned()
+            })
+        };
+        if let Some(ref ca) = color_attr {
+            let short = ca.strip_prefix("primvars:").unwrap_or(ca);
+            usdc_color_layer_name.get_or_insert_with(|| short.to_string());
+        }
+        let col_interp = color_attr.as_ref().and_then(|a| prim.interpolations.get(a).cloned());
+        let colors_raw: Vec<[f32; 4]> = match color_attr.as_ref().and_then(|a| prim.attrs.get(a).copied()) {
+            Some(rep) if rep.is_array() && (rep.ty == 27 || rep.ty == 28) => {
+                usdc_vec4_array(bytes, rep, ver)?
+            }
+            Some(rep) if rep.is_array() && (rep.ty == 23 || rep.ty == 24) => {
+                usdc_vec3_array(bytes, rep, ver)?
+                    .into_iter()
+                    .map(|c| [c.x as f32, c.y as f32, c.z as f32, 1.0])
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let color_indices: Vec<usize> = match color_attr
+            .as_ref()
+            .and_then(|a| prim.attrs.get(&format!("{a}:indices")))
+        {
+            Some(&rep) => {
+                let idx_k = format!("{}:indices", color_attr.as_deref().unwrap_or("primvars:displayColor"));
+                usdc_checked_usize(&usdc_int_array(bytes, rep, ver)?, &idx_k)?
+            }
+            None => Vec::new(),
+        };
+
         let mut bb = Aabb::empty();
         for &p in &raw_pts {
             bb.include(p);
@@ -1443,8 +2277,9 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
             }
             let slice = &indices[cursor..cursor + cnt];
             let mut ring: SmallVec<[usize; 4]> = SmallVec::with_capacity(cnt);
-            let mut ring_uvs: Vec<[f32; 2]> = Vec::new();
+            let mut ring_uvs_per_layer: Vec<Vec<[f32; 2]>> = vec![Vec::new(); parsed_uvs.len()];
             let mut ring_cns: Vec<Vec3> = Vec::new();
+            let mut ring_cols: Vec<[f32; 4]> = Vec::new();
             for (k, &vi) in slice.iter().enumerate() {
                 if vi >= raw_pts.len() {
                     return Err(format!("USDC face vertex index {vi} out of range"));
@@ -1471,7 +2306,10 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
                         }
                     };
                     if let Some(&n0) = normals_raw.get(ni) {
-                        let q = apply_chain(n0, false);
+                        let mut q = usd_m3_dir(&nmat3, n0);
+                        if yup {
+                            q = Vec3::new(q.x, -q.z, q.y);
+                        }
                         if normal_acc.len() <= mapped {
                             normal_acc.resize(mapped + 1, Vec3::ZERO);
                             normal_cnt.resize(mapped + 1, 0);
@@ -1486,36 +2324,84 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
                     if let Some(q) = corner_q {
                         ring_cns.push(if q.len_sq() > 1e-18 { q.normalized() } else { q });
                     }
-                    if !uvs.is_empty() {
-                        let ui = if !uv_indices.is_empty() {
-                            uv_indices.get(cursor + k).copied().unwrap_or(vi)
-                        } else if uvs.len() == indices.len() {
-                            cursor + k
+                    for (ui_layer, uvl) in parsed_uvs.iter().enumerate() {
+                        if !uvl.uvs.is_empty() {
+                            let ui = if !uvl.indices.is_empty() {
+                                uvl.indices.get(cursor + k).copied().unwrap_or(vi)
+                            } else {
+                                match uvl.interp.as_deref() {
+                                    Some("uniform") => face_idx.min(uvl.uvs.len() - 1),
+                                    Some("constant") => 0,
+                                    Some("faceVarying") => cursor + k,
+                                    Some("vertex") => vi,
+                                    _ if uvl.uvs.len() == indices.len() => cursor + k,
+                                    _ => vi,
+                                }
+                            };
+                            if let Some(&uv) = uvl.uvs.get(ui) {
+                                ring_uvs_per_layer[ui_layer].push(uv);
+                            }
+                        }
+                    }
+                    if !colors_raw.is_empty() {
+                        let ci = if !color_indices.is_empty() {
+                            color_indices.get(cursor + k).copied().unwrap_or(vi)
                         } else {
-                            vi
+                            match col_interp.as_deref() {
+                                Some("uniform") => face_idx.min(colors_raw.len() - 1),
+                                Some("constant") => 0,
+                                Some("faceVarying") => cursor + k,
+                                Some("vertex") => vi,
+                                _ if colors_raw.len() == indices.len() => cursor + k,
+                                _ => vi,
+                            }
                         };
-                        if let Some(&uv) = uvs.get(ui) {
-                            ring_uvs.push(uv);
+                        if let Some(&col) = colors_raw.get(ci) {
+                            ring_cols.push(col);
                         }
                     }
                 }
             }
             if ring.len() >= 3 && ring.first() == ring.last() {
                 ring.pop();
-                ring_uvs.pop();
+                for ruv in &mut ring_uvs_per_layer {
+                    ruv.pop();
+                }
                 ring_cns.pop();
+                ring_cols.pop();
+            }
+            if left_handed && ring.len() >= 3 {
+                ring.reverse();
+                for ruv in &mut ring_uvs_per_layer {
+                    ruv.reverse();
+                }
+                ring_cns.reverse();
+                ring_cols.reverse();
             }
             if ring.len() >= 3 {
                 if mesh.faces.len() >= max_faces {
                     return Err(format!("USDC exceeds max face budget ({max_faces})"));
                 }
                 let mut f = Face::new(ring, mesh.alloc_lineage(), 0).with_tag("imported");
-                if ring_uvs.len() == f.verts.len() {
-                    f.uvs = ring_uvs;
+                let ncorners = f.verts.len();
+                if let Some(first_uv) = ring_uvs_per_layer.first() {
+                    if first_uv.len() == ncorners {
+                        f.uvs = first_uv.clone();
+                    }
                 }
-                // Audit F6: per-corner split normals verbatim.
-                if ring_cns.len() == f.verts.len() {
+                for (name, rows) in &mut uv_layers_acc {
+                    let matched = parsed_uvs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, l)| &l.name == name)
+                        .and_then(|(li, _)| (ring_uvs_per_layer[li].len() == ncorners).then(|| ring_uvs_per_layer[li].clone()));
+                    rows.push(matched.unwrap_or_else(|| vec![[0.0, 0.0]; ncorners]));
+                }
+                if ring_cns.len() == ncorners {
                     f.corner_normals = ring_cns;
+                }
+                if ring_cols.len() == ncorners {
+                    f.colors = ring_cols;
                 }
                 mesh.faces.push(f);
             }
@@ -1523,6 +2409,16 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
         }
     }
 
+    if let Some(first_uv) = uv_layer_order.first() {
+        mesh.active_uv_layer = Some(first_uv.clone());
+        mesh.uv_layers = uv_layers_acc;
+    }
+    if mesh.faces.iter().all(|f| !f.colors.is_empty()) && !mesh.faces.is_empty() {
+        let cols: Vec<Vec<[f32; 4]>> = mesh.faces.iter().map(|f| f.colors.clone()).collect();
+        let layer_key = usdc_color_layer_name.unwrap_or_else(|| "displayColor".to_string());
+        mesh.color_layers.insert(layer_key.clone(), cols);
+        mesh.active_color_layer = Some(layer_key);
+    }
     if normal_cnt.iter().any(|&c| c > 0) {
         mesh.vertex_normals = (0..mesh.verts.len())
             .map(|i| {
@@ -1545,24 +2441,34 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
     Ok(mesh)
 }
 
+/// Import a USD (`.usda` ASCII stage or `.usdc` PXR-USDC binary crate) mesh with sample selection.
+pub fn read_usd_bytes_with_options(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_faces: usize,
+    sample_index: usize,
+) -> Result<PolyMesh, String> {
+    if bytes.len() > max_bytes {
+        return Err(format!("USD exceeds max size ({max_bytes} bytes)"));
+    }
+    if bytes.starts_with(b"PXR-USDC") {
+        read_usdc_bytes_with_limits(bytes, max_faces, sample_index)
+    } else {
+        let text = std::str::from_utf8(bytes).map_err(|e| format!("USD ASCII invalid UTF-8: {e}"))?;
+        if !text.trim_start().starts_with("#usda") {
+            return Err("USD missing '#usda' or 'PXR-USDC' header".into());
+        }
+        read_usda_bytes_with_limits(text, max_faces, sample_index)
+    }
+}
+
 /// Import a USD (`.usda` ASCII stage or `.usdc` PXR-USDC binary crate) mesh with limits.
 pub fn read_usd_bytes_with_limits(
     bytes: &[u8],
     max_bytes: usize,
     max_faces: usize,
 ) -> Result<PolyMesh, String> {
-    if bytes.len() > max_bytes {
-        return Err(format!("USD exceeds max size ({max_bytes} bytes)"));
-    }
-    if bytes.starts_with(b"PXR-USDC") {
-        read_usdc_bytes_with_limits(bytes, max_faces)
-    } else {
-        let text = std::str::from_utf8(bytes).map_err(|e| format!("USD ASCII invalid UTF-8: {e}"))?;
-        if !text.trim_start().starts_with("#usda") {
-            return Err("USD missing '#usda' or 'PXR-USDC' header".into());
-        }
-        read_usda_bytes_with_limits(text, max_faces)
-    }
+    read_usd_bytes_with_options(bytes, max_bytes, max_faces, 0)
 }
 
 #[cfg(test)]
@@ -1864,5 +2770,59 @@ def Xform "Outer" {
                 m.verts
             );
         }
+    }
+
+    #[test]
+    fn f9_f10_f11_f13_f20_f22_f25_usda_full_fidelity() {
+        let usda = r#"#usda 1.0
+(
+    upAxis = "Z"
+    metersPerUnit = 0.01
+)
+def Xform "Root" {
+    uniform token[] xformOpOrder = ["xformOp:transform"]
+    matrix4d xformOp:transform.timeSamples = {
+        0: ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (100, 0, 0, 1) ),
+        1: ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (500, 0, 0, 1) ),
+    }
+    def Mesh "Quad" {
+        uniform token orientation = "leftHanded"
+        point3f[] points.timeSamples = {
+            0: [(0, 0, 0), (100, 0, 0), (100, 100, 0), (0, 100, 0)],
+            1: [(0, 0, 0), (200, 0, 0), (200, 200, 0), (0, 200, 0)],
+        }
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        normal3f[] normals = [(0, 0, -1)] (
+            interpolation = "constant"
+        )
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        texCoord2f[] primvars:LightMap = [(0.5, 0.5)] (
+            interpolation = "constant"
+        )
+        color3f[] primvars:displayColor = [(1, 0, 0)] (
+            interpolation = "constant"
+        )
+    }
+}
+"#;
+        let m0 = read_usd_bytes_with_options(usda.as_bytes(), 1024 * 1024, 1000, 0).unwrap();
+        // metersPerUnit = 0.01 -> sample 0: x = (100 + [0, 100]) * 0.01 = [1.0, 2.0]
+        let bb0 = m0.aabb();
+        assert!((bb0.min.x - 1.0).abs() < 1e-6 && (bb0.max.x - 2.0).abs() < 1e-6, "got {bb0:?}");
+        // orientation = leftHanded reverses ring [0,1,2,3] -> [3,2,1,0], flipping geometric normal -Z
+        assert!(m0.face_normal(0).z < -0.5, "expected reversed winding, got {:?}", m0.face_normal(0));
+        // F9 constant plain normals
+        assert!(m0.vertex_normals.iter().all(|n| n.z < -0.99));
+        // F20 named UV layers + F22 displayColor
+        assert!(m0.uv_layers.contains_key("LightMap"));
+        assert!((m0.faces[0].colors[0][0] - 1.0).abs() < 1e-6);
+
+        // F11 + F13 timeSamples at sample_index = 1: x = (500 + [0, 200]) * 0.01 = [5.0, 7.0]
+        let m1 = read_usd_bytes_with_options(usda.as_bytes(), 1024 * 1024, 1000, 1).unwrap();
+        let bb1 = m1.aabb();
+        assert!((bb1.min.x - 5.0).abs() < 1e-6 && (bb1.max.x - 7.0).abs() < 1e-6, "got {bb1:?}");
     }
 }

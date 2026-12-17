@@ -64,11 +64,49 @@ pub fn make_box_ex(
     m.faces[f_right].surface = Some(SurfaceRef::new(s_right, true));
     if calc_uvs {
         let unit = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let mut rows = Vec::with_capacity(m.faces.len());
         for f in &mut m.faces {
             f.uvs = (0..f.verts.len()).map(|c| unit[c % 4]).collect();
+            rows.push(f.uvs.clone());
         }
+        m.uv_layers.insert("UVMap".to_string(), rows);
+        m.active_uv_layer = Some("UVMap".to_string());
     }
     Ok(m)
+}
+
+/// Checked cylinder constructor (audit A27): explicit `[CHECK]` error on invalid parameters.
+pub fn try_make_cylinder(
+    radius: f64,
+    height: f64,
+    segs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    make_cone_ex(radius, radius, height, segs, true, false, false, op_id)
+}
+
+/// Cylinder variant with Blender `cap_ends`, `cap_tris`, and `calc_uvs` options (audit A27).
+pub fn make_cylinder_ex(
+    radius: f64,
+    height: f64,
+    segs: usize,
+    cap_ends: bool,
+    cap_tris: bool,
+    calc_uvs: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    make_cone_ex(radius, radius, height, segs, cap_ends, cap_tris, calc_uvs, op_id)
+}
+
+/// Checked cone constructor (audit A27).
+pub fn try_make_cone(
+    r_bot: f64,
+    r_top: f64,
+    height: f64,
+    segs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    make_cone_ex(r_bot, r_top, height, segs, true, false, false, op_id)
 }
 
 /// Regular N-sided prism (or cylinder when segs is large) aligned with Z, centered at origin.
@@ -144,7 +182,11 @@ pub fn make_cone_ex(
     calc_uvs: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let segs = segs.clamp(3, 128);
+    if segs < 3 {
+        return Err(format!(
+            "[CHECK] cone segments must be >= 3 (got {segs})"
+        ));
+    }
     let hz = height * 0.5;
     let mut m = PolyMesh::new();
 
@@ -197,14 +239,19 @@ pub fn make_cone_ex(
             if calc_uvs {
                 m.faces[fi].uvs = vec![
                     [i as f32 / segs as f32, 0.0],
-                    [j as f32 / segs as f32, 0.0],
-                    [(i + j) as f32 / (2.0 * segs as f32), 1.0],
+                    [(i + 1) as f32 / segs as f32, 0.0],
+                    [(2 * i + 1) as f32 / (2.0 * segs as f32), 1.0],
                 ];
             }
         }
         if cap_ends {
             let bot_rev: Vec<usize> = bot_ring.iter().rev().copied().collect();
             emit_cone_cap(&mut m, &bot_rev, -hz, -Vec3::Z, cap_tris, calc_uvs, r_bot, op_id);
+        }
+        if calc_uvs {
+            let rows: Vec<Vec<[f32; 2]>> = m.faces.iter().map(|f| f.uvs.clone()).collect();
+            m.uv_layers.insert("UVMap".to_string(), rows);
+            m.active_uv_layer = Some("UVMap".to_string());
         }
         return Ok(m);
     }
@@ -235,14 +282,19 @@ pub fn make_cone_ex(
             }
             if calc_uvs {
                 m.faces[fi].uvs = vec![
-                    [(i + j) as f32 / (2.0 * segs as f32), 0.0],
-                    [j as f32 / segs as f32, 1.0],
+                    [(2 * i + 1) as f32 / (2.0 * segs as f32), 0.0],
+                    [(i + 1) as f32 / segs as f32, 1.0],
                     [i as f32 / segs as f32, 1.0],
                 ];
             }
         }
         if cap_ends {
             emit_cone_cap(&mut m, &top_ring, hz, Vec3::Z, cap_tris, calc_uvs, r_top, op_id);
+        }
+        if calc_uvs {
+            let rows: Vec<Vec<[f32; 2]>> = m.faces.iter().map(|f| f.uvs.clone()).collect();
+            m.uv_layers.insert("UVMap".to_string(), rows);
+            m.active_uv_layer = Some("UVMap".to_string());
         }
         return Ok(m);
     }
@@ -291,7 +343,7 @@ pub fn make_cone_ex(
         }
         if calc_uvs {
             let u0 = i as f32 / segs as f32;
-            let u1 = j as f32 / segs as f32;
+            let u1 = (i + 1) as f32 / segs as f32;
             m.faces[fi].uvs = vec![[u0, 0.0], [u1, 0.0], [u1, 1.0], [u0, 1.0]];
         }
     }
@@ -299,6 +351,11 @@ pub fn make_cone_ex(
         let bot_rev: Vec<usize> = bot_ring.iter().rev().copied().collect();
         emit_cone_cap(&mut m, &bot_rev, -hz, -Vec3::Z, cap_tris, calc_uvs, r_bot, op_id);
         emit_cone_cap(&mut m, &top_ring, hz, Vec3::Z, cap_tris, calc_uvs, r_top, op_id);
+    }
+    if calc_uvs {
+        let rows: Vec<Vec<[f32; 2]>> = m.faces.iter().map(|f| f.uvs.clone()).collect();
+        m.uv_layers.insert("UVMap".to_string(), rows);
+        m.active_uv_layer = Some("UVMap".to_string());
     }
     Ok(m)
 }
@@ -335,8 +392,8 @@ pub fn make_sphere_ex(
             "[CHECK] sphere radius must be finite and > 0 (got {radius})"
         ));
     }
-    let u_segs = u_segs.clamp(4, 96);
-    let v_segs = v_segs.clamp(3, 48);
+    let u_segs = u_segs.clamp(3, 512);
+    let v_segs = v_segs.clamp(2, 256);
     let mut m = PolyMesh::new();
     let south = m.add_vert(Vec3::new(0.0, 0.0, -radius));
     let north = m.add_vert(Vec3::new(0.0, 0.0, radius));
@@ -406,6 +463,11 @@ pub fn make_sphere_ex(
             f.surface = Some(sr);
         }
     }
+    if calc_uvs {
+        let rows: Vec<Vec<[f32; 2]>> = m.faces.iter().map(|f| f.uvs.clone()).collect();
+        m.uv_layers.insert("UVMap".to_string(), rows);
+        m.active_uv_layer = Some("UVMap".to_string());
+    }
     Ok(m)
 }
 
@@ -441,8 +503,8 @@ pub fn make_torus_ex(
             "[CHECK] torus radii must be finite and > 0 (got major={major_r}, minor={minor_r})"
         ));
     }
-    let major_segs = major_segs.clamp(3, 96);
-    let minor_segs = minor_segs.clamp(3, 48);
+    let major_segs = major_segs.clamp(3, 512);
+    let minor_segs = minor_segs.clamp(3, 256);
     let mut m = PolyMesh::new();
     let mut rings = Vec::with_capacity(major_segs);
     for i in 0..major_segs {
@@ -482,6 +544,11 @@ pub fn make_torus_ex(
         for f in &mut m.faces {
             f.surface = Some(sr);
         }
+    }
+    if calc_uvs {
+        let rows: Vec<Vec<[f32; 2]>> = m.faces.iter().map(|f| f.uvs.clone()).collect();
+        m.uv_layers.insert("UVMap".to_string(), rows);
+        m.active_uv_layer = Some("UVMap".to_string());
     }
     Ok(m)
 }

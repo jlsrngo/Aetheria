@@ -13,16 +13,18 @@ use crate::uv_policy::{predict_policy_arm_cached, UvPolicy, UV_POLICY_ARMS};
 use std::collections::VecDeque;
 
 use super::charts::{
-    recompute_uv_stats, segment_charts, split_connected_components, subsurf_contour_positions,
+    chart_has_2d_overlap, collect_chart_tris, recompute_uv_stats, segment_charts,
+    split_connected_components, subsurf_contour_positions,
 };
 use super::cuts::{
     generate_cut_candidates, partition_chart_by_cut, SplitOracleCandidate, SplitOracleGroup,
 };
 use super::lscm::solve_chart_lscm_ex;
-use super::minimize::minimize_stretch_chart;
-use super::pack::try_pack_maxrects;
+use super::minimize::{minimize_stretch_chart, minimize_stretch_slim_chart};
+use super::pack::{pack_uvs_with_options, try_pack_maxrects, UvPackOptions};
 use super::types::{
     count_non_manifold_edges, validate_unwrap_mesh, Chart, UnwrapOptions, UvMeshPrep, UvStats,
+    UvUnwrapMethod,
 };
 
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
@@ -59,6 +61,9 @@ pub fn unwrap_with_options(
     }
     options.validate(mesh.verts.len())?;
     validate_unwrap_mesh(mesh)?;
+    if options.method == UvUnwrapMethod::AngleBased {
+        return super::abf::unwrap_abf_with_options(mesh, options);
+    }
     if options.use_subsurf_data {
         let orig_verts = mesh.verts.clone();
         mesh.verts = subsurf_contour_positions(mesh);
@@ -142,20 +147,24 @@ fn unwrap_lscm_inner(
     opts: Option<UnwrapOptions>,
 ) -> Result<UvStats, String> {
     validate_unwrap_mesh(mesh)?;
-    let no_seams = std::collections::BTreeSet::new();
+    let mut combined_seams: std::collections::BTreeSet<(usize, usize)> =
+        mesh.uv_seams.iter().copied().collect();
+    if let Some(o) = &opts {
+        combined_seams.extend(o.seams.iter().copied());
+    }
+    let seams_ref = &combined_seams;
     let no_pins = std::collections::BTreeSet::new();
-    let seams_ref: &std::collections::BTreeSet<(usize, usize)> =
-        opts.as_ref().map(|o| &o.seams).unwrap_or(&no_seams);
     let pins_ref: &std::collections::BTreeSet<usize> =
         opts.as_ref().map(|o| &o.pinned_verts).unwrap_or(&no_pins);
     // Audit E9 residual: plain unwrap_lscm (opts None) previously
     // defaulted fill_holes to false; Blender's Fill Holes defaults
     // true (node_geo_uv_unwrap), matching UnwrapOptions::default.
     let fill_holes = opts.as_ref().map_or(true, |o| o.fill_holes);
+    let cos_angle = angle_deg.clamp(5.0, 179.0).to_radians().cos();
     let seed_dot_min = if angle_deg >= 179.0 {
         -1.0
     } else {
-        policy.seed_dot_min
+        cos_angle.min(policy.seed_dot_min)
     };
     let chart_face_lists = segment_charts(
         mesh,
@@ -181,9 +190,15 @@ fn unwrap_lscm_inner(
     let inv_max_depth: usize = 10;
     while let Some((fl, depth)) = pending.pop_front() {
         let ch = solve_chart_lscm_ex(mesh, &fl, pins_ref, fill_holes);
+        let ch_has_overlap = if ch.bad_tris == 0 && fl.len() >= 2 && depth < inv_max_depth {
+            let tris = collect_chart_tris(mesh, &ch);
+            chart_has_2d_overlap(&tris, &ch.uvs, true)
+        } else {
+            false
+        };
 
-        // Priority 1: eliminate any inverted or collapsed UV triangles by splitting offending charts
-        if ch.bad_tris > 0 && fl.len() >= 2 && depth < inv_max_depth {
+        // Priority 1: eliminate any inverted, collapsed, or self-overlapping UV triangles (`E9`)
+        if (ch.bad_tris > 0 || ch_has_overlap) && fl.len() >= 2 && depth < inv_max_depth {
             let mut bad_faces = Vec::new();
             let mut good_faces = Vec::new();
             for (lfi, &fi) in ch.faces.iter().enumerate() {
@@ -426,7 +441,7 @@ fn unwrap_lscm_inner(
     // K-MAT1 post stages: Blender minimize-stretch polish (pins held fixed)
     // and non-square image aspect correction, both before atlas packing.
     if let Some(o) = &opts {
-        if o.minimize_stretch_iterations > 0 {
+        if o.method == UvUnwrapMethod::MinimumStretch || o.minimize_stretch_iterations > 0 {
             for ch in charts.iter_mut() {
                 let mut local_to_global = vec![usize::MAX; ch.uvs.len()];
                 let mut tris: Vec<[usize; 3]> = Vec::new();
@@ -446,15 +461,27 @@ fn unwrap_lscm_inner(
                     .iter()
                     .map(|g| o.pinned_verts.contains(g))
                     .collect();
-                for it in 0..o.minimize_stretch_iterations {
-                    minimize_stretch_chart(
+                if o.method == UvUnwrapMethod::MinimumStretch {
+                    let slim_iters = o.minimize_stretch_iterations.max(8);
+                    minimize_stretch_slim_chart(
                         mesh,
                         &local_to_global,
                         &tris,
                         &mut ch.uvs,
                         &pinned_mask,
-                        0x4D4154 ^ (it as u64).wrapping_mul(0x100_0000_01B3),
+                        slim_iters,
                     );
+                } else {
+                    for it in 0..o.minimize_stretch_iterations {
+                        minimize_stretch_chart(
+                            mesh,
+                            &local_to_global,
+                            &tris,
+                            &mut ch.uvs,
+                            &pinned_mask,
+                            0x4D4154 ^ (it as u64).wrapping_mul(0x100_0000_01B3),
+                        );
+                    }
                 }
                 // Re-derive the packing bbox after the polish moved verts.
                 let mut mn = [f64::INFINITY; 2];
@@ -486,11 +513,7 @@ fn unwrap_lscm_inner(
     let max_dim: f64 = sizes.iter().map(|(w, h)| w.max(*h)).fold(0.0, f64::max);
     // Guard NaN/non-finite margins and cap fractional margin so N * m_frac^2 <= 0.45,
     // guaranteeing finite-bin packing feasibility even for >400 charts.
-    let mut m_frac = if margin.is_finite() {
-        (margin as f64).clamp(0.0, 0.05)
-    } else {
-        0.0
-    };
+    let mut m_frac = UnwrapOptions::clamp_margin(margin);
     if !sizes.is_empty() && m_frac > 0.0 {
         let max_feasible = (0.45 / sizes.len() as f64).sqrt();
         if m_frac > max_feasible {
@@ -653,6 +676,18 @@ fn unwrap_lscm_inner(
         }
     }
 
+    if let Some(o) = &opts {
+        if o.udim_tiles > 1 || (o.rotation_step_deg - 90.0).abs() > 1e-6 {
+            let p_opts = UvPackOptions {
+                margin,
+                rotation_step_deg: o.rotation_step_deg,
+                lock_pinned: false,
+                udim_tiles: o.udim_tiles,
+            };
+            return pack_uvs_with_options(mesh, &p_opts, Some(&o.pinned_verts));
+        }
+    }
+
     let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
         let mean_rho = density_sum / density_w_sum;
         let var_rho = (density_sq_sum / density_w_sum - mean_rho * mean_rho).max(0.0);
@@ -674,4 +709,82 @@ fn unwrap_lscm_inner(
         texel_cv,
         non_manifold_edges: count_non_manifold_edges(mesh),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::primitives::{make_box, make_sphere};
+    use super::super::pack::{pack_uvs_with_options, UvPackOptions};
+
+    #[test]
+    fn unwrap_minimum_stretch_slim_udim_and_pack_lock_pinned() {
+        // E15: UvUnwrapMethod::MinimumStretch runs SLIM solver cleanly without flips.
+        let mut sphere = make_sphere(1.0, 12, 8, 1);
+        let opts = UnwrapOptions {
+            method: UvUnwrapMethod::MinimumStretch,
+            angle_deg: 66.0,
+            minimize_stretch_iterations: 8,
+            ..Default::default()
+        };
+        let st = unwrap_with_options(&mut sphere, &opts).expect("SLIM unwrap");
+        assert_eq!(st.inverted_tris, 0);
+        assert!(st.utilization > 0.1 && st.mean_stretch >= 1.0);
+
+        // E13: udim_tiles = 2 distributes cube faces across tiles 1001 and 1002.
+        let mut cube = make_box(2.0, 2.0, 2.0, 1);
+        let udim_opts = UnwrapOptions {
+            angle_deg: 45.0,
+            udim_tiles: 2,
+            margin: 0.02,
+            ..Default::default()
+        };
+        unwrap_with_options(&mut cube, &udim_opts).expect("UDIM unwrap");
+        assert!(
+            cube.faces.iter().flat_map(|f| f.uvs.iter()).any(|uv| uv[0] >= 1.0),
+            "E13: udim_tiles=2 must place some islands in second UDIM tile (u >= 1.0)"
+        );
+
+        // E13: lock_pinned keeps pinned island immobile during re-pack.
+        let mut two_quads = PolyMesh::new();
+        for &(x, y, z) in &[
+            (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0),
+            (0.0, 0.0, 2.0), (1.0, 0.0, 2.0), (1.0, 1.0, 2.0), (0.0, 1.0, 2.0),
+        ] {
+            two_quads.add_vert(Vec3::new(x, y, z));
+        }
+        let mut f0 = crate::mesh::Face::new(smallvec::smallvec![0, 1, 2, 3], 1, 0);
+        f0.uvs = vec![[0.05, 0.05], [0.25, 0.05], [0.25, 0.25], [0.05, 0.25]];
+        let mut f1 = crate::mesh::Face::new(smallvec::smallvec![4, 5, 6, 7], 1, 0);
+        f1.uvs = vec![[0.10, 0.10], [0.40, 0.10], [0.40, 0.40], [0.10, 0.40]];
+        two_quads.faces.push(f0);
+        two_quads.faces.push(f1);
+        let pinned_before = two_quads.faces[0].uvs.clone();
+        let mut pins = std::collections::BTreeSet::new();
+        pins.insert(0);
+        pack_uvs_with_options(
+            &mut two_quads,
+            &UvPackOptions {
+                margin: 0.02,
+                rotation_step_deg: 45.0,
+                lock_pinned: true,
+                udim_tiles: 1,
+            },
+            Some(&pins),
+        )
+        .expect("pack lock_pinned");
+        assert_eq!(two_quads.faces[0].uvs, pinned_before, "E13: pinned island must stay fixed");
+        assert!(super::super::edit::select_overlap(&two_quads).is_empty(), "E13: unlocked island avoids locked island");
+    }
+
+    #[test]
+    fn chart_has_2d_overlap_detects_bow_overlap_with_positive_areas() {
+        // E9: positive-area triangles crossing in 2D UV space are caught by chart_has_2d_overlap.
+        let tris = [[0, 1, 2], [3, 4, 5]];
+        let uvs = [
+            [0.0, 0.0], [2.0, 0.0], [1.0, 2.0],
+            [0.0, 1.0], [2.0, 1.0], [1.0, -1.0],
+        ];
+        assert!(chart_has_2d_overlap(&tris, &uvs, true));
+    }
 }

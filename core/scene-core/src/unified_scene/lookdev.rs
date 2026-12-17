@@ -62,6 +62,14 @@ fn parse_viewport_sculpt_mode(name: &str) -> Result<geometry::core::deform::Scul
         "smooth_mask" | "smoothmask" => Ok(SculptMode::SmoothMask),
         "surface_smooth" | "surfacesmooth" => Ok(SculptMode::SurfaceSmooth),
         "topology_slide" | "topologyslide" => Ok(SculptMode::TopologySlide),
+        "blur" => Ok(SculptMode::Blur),
+        "blob" => Ok(SculptMode::Blob),
+        "plane" => Ok(SculptMode::Plane),
+        "smear" => Ok(SculptMode::Smear),
+        "trim" => Ok(SculptMode::Trim),
+        "simplify" => Ok(SculptMode::Simplify),
+        "paint" => Ok(SculptMode::Paint),
+        "cloth" => Ok(SculptMode::Cloth),
         other => Err(format!("[CHECK] Unknown sculpt brush '{other}'")),
     }
 }

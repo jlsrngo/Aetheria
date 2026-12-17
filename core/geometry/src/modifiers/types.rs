@@ -80,18 +80,30 @@ pub enum DecimateMode {
     Dissolve,
 }
 
-/// Hook falloff curve (Blender Hook falloff types; audit C26 partial).
-/// `Smooth` is Blender's default. `Cosine` preserves this engine's
-/// legacy curve for existing scenes. Sphere/Root/Sharp/Custom
-/// curves are not yet represented.
+/// Hook falloff curve (Blender Hook falloff types, `C26`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookFalloff {
+    None,
     #[default]
     Smooth,
+    Sphere,
+    Root,
+    InverseSquare,
+    Sharp,
     Linear,
     Constant,
     Cosine,
+}
+
+/// Front/back face culling for Shrinkwrap `Project` mode (Blender `cull_face`, `C27`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShrinkwrapCullFace {
+    #[default]
+    Off,
+    Front,
+    Back,
 }
 
 /// Single non-destructive modifier descriptor evaluated procedurally against a base [`PolyMesh`].
@@ -107,23 +119,39 @@ pub enum ModifierKind {
         crease_sharp: bool,
         /// Authoring per-edge crease weights `(v0, v1, weight 0..=1)` merged
         /// into `PolyMesh::edge_creases` before subdivision (GEO-02).
-        /// Legacy global behavior is kept when empty + `crease_sharp`.
         #[serde(default)]
         creases: Vec<(usize, usize, f32)>,
         /// Blender `render_levels`: levels used by `evaluate_for_render`;
-        /// `None` = use `levels`. Deviation: UnifiedScene currently
-        /// evaluates stacks once for preview+final, so production paths
-        /// apply viewport `levels` (see stack.rs `evaluate_for_render`).
+        /// `None` = use `levels`.
         #[serde(default)]
         render_levels: Option<u8>,
-        /// Adaptive tessellation in render evaluation (GEO-02): after the
-        /// uniform Catmull-Clark levels, retessellate toward a target edge
-        /// length derived from the effective levels (dyntopo split/collapse).
-        /// Deviation: Blender adaptive subdivision is screen-space dicing
-        /// at render time; this stack has no camera, so adaptation here is
-        /// world-space edge-length density over the whole mesh, render-only.
+        /// Adaptive tessellation in render evaluation (`use_adaptive_subsurf`).
         #[serde(default)]
         adaptive: bool,
+        /// Blender `subdivision_type`: `CatmullClark` (default) or `Simple` (`C3`).
+        #[serde(default)]
+        subdivision_type: crate::core::ops::SubsurfType,
+        /// OpenSubdiv limit-surface evaluation (`use_limit_surface`, default `true` per Blender, `C4`).
+        #[serde(default = "default_enabled")]
+        use_limit_surface: bool,
+        /// Whether edge & vertex creases are respected (`use_creases`, default `true`, `C3`/`C10`).
+        #[serde(default = "default_enabled")]
+        use_creases: bool,
+        /// Boundary smoothing mode (`All` or `KeepCorners`, `C3`).
+        #[serde(default)]
+        boundary_smooth: crate::core::ops::SubsurfBoundarySmooth,
+        /// UV corner/boundary smoothing mode (`KeepCorners` default, `C3`/`C7`).
+        #[serde(default)]
+        uv_smooth: crate::core::ops::SubsurfUvSmooth,
+        /// Tangent/evaluation quality (`1..=10`, default `3`, `C3`).
+        #[serde(default = "default_subsurf_quality")]
+        quality: u8,
+        /// Per-vertex crease weights `(vertex_index, weight 0..=1)` (`C3`).
+        #[serde(default)]
+        vertex_creases: Vec<(usize, f32)>,
+        /// Cycles adaptive dicing scale (`1.0` default, lower = denser, `C9`).
+        #[serde(default = "default_one_f64")]
+        dicing_rate: f64,
     },
     /// Catmull-Clark subdivision with explicit OpenSubdiv limit-surface evaluation
     /// (`use_limit_surface = true` matches Blender's UI default).
@@ -193,11 +221,26 @@ pub enum ModifierKind {
     },
     DeformSimple {
         kind: SimpleDeformKind,
-        /// Bend/Twist: total angle in degrees. Taper/Stretch:
-        /// dimensionless factor (audit C20).
+        /// Bend/Twist: total angle (degrees unless `amount_is_radians = true`).
+        /// Taper/Stretch: dimensionless factor (audit C20).
         amount: f64,
         #[serde(default = "default_axis_char")]
         axis: char,
+        /// Explicit pivot point; `None` uses mesh AABB center (`C19`).
+        #[serde(default)]
+        origin: Option<[f64; 3]>,
+        /// Normalized deformation limits `[lo, hi]` within `[0, 1]` (`C19`).
+        #[serde(default = "default_unit_limits")]
+        limits: [f64; 2],
+        /// Lock `[X, Y, Z]` axes against non-axial displacement (`C19`).
+        #[serde(default)]
+        lock_axes: [bool; 3],
+        /// Vertex-group name gating deformation strength (`C19`).
+        #[serde(default)]
+        vgroup: Option<String>,
+        /// Interpret `amount` for Bend/Twist in radians instead of degrees (`C20`).
+        #[serde(default)]
+        amount_is_radians: bool,
     },
     Repair {
         #[serde(default = "default_weld_eps")]
@@ -239,6 +282,9 @@ pub enum ModifierKind {
         /// Deformation strength in [0, 1] (Blender lattice strength).
         #[serde(default = "default_one_f64")]
         strength: f64,
+        /// Optional vertex-group attribute gating lattice deformation (`C23`).
+        #[serde(default)]
+        vgroup: Option<String>,
     },
     Curve {
         path: Vec<[f64; 3]>,
@@ -351,13 +397,19 @@ pub enum ModifierKind {
         #[serde(default)]
         center: [f64; 2],
     },
-    /// Falloff-weighted translation hook (Blender Hook).
+    /// Falloff-weighted transform hook (Blender Hook, `C26`).
     Hook {
         center: [f64; 3],
         falloff_radius: f64,
         translation: [f64; 3],
         #[serde(default)]
         falloff: HookFalloff,
+        /// Optional 4x4 transform matrix applied around `center` (`C26`).
+        #[serde(default)]
+        matrix: Option<[[f64; 4]; 4]>,
+        /// Optional vertex-group attribute gating hook weight (`C26`).
+        #[serde(default)]
+        vgroup: Option<String>,
     },
     /// Procedural texture displacement (Blender Displace, trig texture v1).
     Displace {
@@ -402,6 +454,10 @@ pub enum ModifierKind {
         /// inputs (audit B6 residual). Self-union auto-detects.
         #[serde(default)]
         hole_tolerant: bool,
+        /// Coplanar/weld threshold for boolean intersections (Blender
+        /// `double_threshold`, default `1e-6`, audit B15).
+        #[serde(default = "default_bool_double_threshold")]
+        double_threshold: f64,
     },
     /// Projects vertices onto a target mesh surface (Blender Shrinkwrap;
     /// kernel parity K14: method + snap-mode aware, see `ShrinkwrapMethod` /
@@ -425,6 +481,18 @@ pub enum ModifierKind {
         allow_positive_direction: bool,
         #[serde(default)]
         allow_negative_direction: bool,
+        /// Auxiliary target mesh for multi-target raycast in `Project` mode (`C27`).
+        #[serde(default)]
+        aux_target: Option<Box<PolyMesh>>,
+        /// Front/back face culling in `Project` mode (`C27`).
+        #[serde(default)]
+        cull_face: ShrinkwrapCullFace,
+        /// Pre-subdivision levels applied to target before projection (`C27`).
+        #[serde(default)]
+        subsurf_levels: u8,
+        /// Optional vertex-group attribute gating shrinkwrap displacement (`C27`).
+        #[serde(default)]
+        vgroup: Option<String>,
     },
     /// Replaces edges with beams (Blender Wireframe).
     Wireframe {
@@ -441,9 +509,15 @@ pub enum ModifierKind {
         #[serde(default)]
         mode: DecimateMode,
     },
-    /// Voxel remesh (Blender Remesh modifier, voxel mode).
+    /// Remesh modifier (Blender Remesh modifier: Voxel, Sharp, Smooth, Blocks, Quad).
     Remesh {
         voxel_size: f64,
+        #[serde(default)]
+        mode: crate::core::remesh::RemeshMode,
+        #[serde(default)]
+        adaptivity: f64,
+        #[serde(default)]
+        smooth_iters: usize,
     },
     /// Blender WeightedNormal: custom corner normals aggregated by
     /// face/angle weight groups (audit E17). Legacy JSON with only
@@ -642,6 +716,18 @@ fn default_bool_material_mode() -> String {
     "transfer".to_string()
 }
 
+fn default_bool_double_threshold() -> f64 {
+    1e-6
+}
+
+fn default_subsurf_quality() -> u8 {
+    3
+}
+
+fn default_unit_limits() -> [f64; 2] {
+    [0.0, 1.0]
+}
+
 impl PartialEq for ModifierKind {
     fn eq(&self, other: &Self) -> bool {
         use ModifierKind::*;
@@ -654,6 +740,14 @@ impl PartialEq for ModifierKind {
                     creases: e,
                     render_levels: f,
                     adaptive: i,
+                    subdivision_type: st1,
+                    use_limit_surface: ls1,
+                    use_creases: uc1,
+                    boundary_smooth: bs1,
+                    uv_smooth: us1,
+                    quality: q1,
+                    vertex_creases: vc1,
+                    dicing_rate: dr1,
                 },
                 Subsurf {
                     levels: c,
@@ -661,8 +755,30 @@ impl PartialEq for ModifierKind {
                     creases: g,
                     render_levels: h,
                     adaptive: j,
+                    subdivision_type: st2,
+                    use_limit_surface: ls2,
+                    use_creases: uc2,
+                    boundary_smooth: bs2,
+                    uv_smooth: us2,
+                    quality: q2,
+                    vertex_creases: vc2,
+                    dicing_rate: dr2,
                 },
-            ) => a == c && b == d && e == g && f == h && i == j,
+            ) => {
+                a == c
+                    && b == d
+                    && e == g
+                    && f == h
+                    && i == j
+                    && st1 == st2
+                    && ls1 == ls2
+                    && uc1 == uc2
+                    && bs1 == bs2
+                    && us1 == us2
+                    && q1 == q2
+                    && vc1 == vc2
+                    && dr1 == dr2
+            }
             (
                 Bevel {
                     width: a,
@@ -717,13 +833,32 @@ impl PartialEq for ModifierKind {
                     kind: a,
                     amount: b,
                     axis: c,
+                    origin: o1,
+                    limits: l1,
+                    lock_axes: k1,
+                    vgroup: v1,
+                    amount_is_radians: r1,
                 },
                 DeformSimple {
                     kind: d,
                     amount: e,
                     axis: f,
+                    origin: o2,
+                    limits: l2,
+                    lock_axes: k2,
+                    vgroup: v2,
+                    amount_is_radians: r2,
                 },
-            ) => a == d && b == e && c == f,
+            ) => {
+                a == d
+                    && b == e
+                    && c == f
+                    && o1 == o2
+                    && l1 == l2
+                    && k1 == k2
+                    && v1 == v2
+                    && r1 == r2
+            }
             (Repair { weld_eps: a }, Repair { weld_eps: b }) => a == b,
             (
                 Array {
@@ -760,6 +895,7 @@ impl PartialEq for ModifierKind {
                     points: a2,
                     interpolation: a3,
                     strength: a4,
+                    vgroup: a5,
                 },
                 Lattice {
                     corners: b,
@@ -767,8 +903,9 @@ impl PartialEq for ModifierKind {
                     points: b2,
                     interpolation: b3,
                     strength: b4,
+                    vgroup: b5,
                 },
-            ) => a == b && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4,
+            ) => a == b && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5,
             (
                 Curve {
                     path: a,
@@ -890,14 +1027,18 @@ impl PartialEq for ModifierKind {
                     falloff_radius: b,
                     translation: c,
                     falloff: g,
+                    matrix: m1,
+                    vgroup: v1,
                 },
                 Hook {
                     center: d,
                     falloff_radius: e,
                     translation: f,
                     falloff: h,
+                    matrix: m2,
+                    vgroup: v2,
                 },
-            ) => a == d && b == e && c == f && g == h,
+            ) => a == d && b == e && c == f && g == h && m1 == m2 && v1 == v2,
             (
                 Displace {
                     strength: a,
@@ -921,6 +1062,7 @@ impl PartialEq for ModifierKind {
                     collection: c1,
                     material_mode: mm1,
                     hole_tolerant: ht1,
+                    double_threshold: dt1,
                 },
                 Boolean {
                     other: c,
@@ -930,6 +1072,7 @@ impl PartialEq for ModifierKind {
                     collection: c2,
                     material_mode: mm2,
                     hole_tolerant: ht2,
+                    double_threshold: dt2,
                 },
             ) => {
                 b == d
@@ -937,6 +1080,7 @@ impl PartialEq for ModifierKind {
                     && s1 == s2
                     && mm1 == mm2
                     && ht1 == ht2
+                    && dt1 == dt2
                     && a.verts.len() == c.verts.len()
                     && a.faces.len() == c.faces.len()
                     && c1.len() == c2.len()
@@ -953,6 +1097,10 @@ impl PartialEq for ModifierKind {
                     project_limit: f,
                     allow_positive_direction: g,
                     allow_negative_direction: h,
+                    aux_target: at1,
+                    cull_face: cf1,
+                    subsurf_levels: sl1,
+                    vgroup: vg1,
                 },
                 Shrinkwrap {
                     target: i,
@@ -963,6 +1111,10 @@ impl PartialEq for ModifierKind {
                     project_limit: n,
                     allow_positive_direction: o,
                     allow_negative_direction: p,
+                    aux_target: at2,
+                    cull_face: cf2,
+                    subsurf_levels: sl2,
+                    vgroup: vg2,
                 },
             ) => {
                 b == j
@@ -972,6 +1124,11 @@ impl PartialEq for ModifierKind {
                     && f == n
                     && g == o
                     && h == p
+                    && cf1 == cf2
+                    && sl1 == sl2
+                    && vg1 == vg2
+                    && at1.as_ref().map(|x| (x.verts.len(), x.faces.len()))
+                        == at2.as_ref().map(|x| (x.verts.len(), x.faces.len()))
                     && a.verts.len() == i.verts.len()
                     && a.faces.len() == i.faces.len()
             }
@@ -989,7 +1146,20 @@ impl PartialEq for ModifierKind {
                 Decimate { ratio: a, mode: m1 },
                 Decimate { ratio: b, mode: m2 },
             ) => a == b && m1 == m2,
-            (Remesh { voxel_size: a }, Remesh { voxel_size: b }) => a == b,
+            (
+                Remesh {
+                    voxel_size: a,
+                    mode: ma,
+                    adaptivity: aa,
+                    smooth_iters: sa,
+                },
+                Remesh {
+                    voxel_size: b,
+                    mode: mb,
+                    adaptivity: ab,
+                    smooth_iters: sb,
+                },
+            ) => a == b && ma == mb && aa == ab && sa == sb,
             (
                 WeightedNormal {
                     weight: a,

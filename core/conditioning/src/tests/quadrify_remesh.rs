@@ -760,3 +760,74 @@ fn landmark_constraints_survive_retopo_flips() {
         );
     }
 }
+
+#[test]
+fn voxel_remesh_with_options_and_isotropic_preserve_uvs_and_cavities() {
+    use crate::math::{Vec2, Vec3};
+    use crate::mesh::Mesh;
+    use crate::remesh::remesh_isotropic;
+    use crate::voxel::voxel_remesh_with_options;
+
+    // E7: isotropic remesh preserves UVs, vertex colors, and splits open boundary edges.
+    let mut quad_patch = Mesh::new("open_patch");
+    for &(x, y) in &[
+        (0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0),
+        (1.0, 0.0), (2.0, 1.0), (1.0, 2.0), (0.0, 1.0),
+    ] {
+        quad_patch.verts.push(Vec3::new(x, y, 0.0));
+        quad_patch.colors.push([(x / 2.0) as f32, (y / 2.0) as f32, 0.5, 1.0]);
+    }
+    quad_patch.tris = vec![
+        [0, 4, 7], [4, 1, 5], [5, 2, 6], [6, 3, 7],
+        [4, 5, 7], [5, 6, 7],
+    ];
+    quad_patch.uvs = quad_patch
+        .tris
+        .iter()
+        .map(|&t| {
+            [
+                Vec2::new(quad_patch.verts[t[0]].x * 0.5, quad_patch.verts[t[0]].y * 0.5),
+                Vec2::new(quad_patch.verts[t[1]].x * 0.5, quad_patch.verts[t[1]].y * 0.5),
+                Vec2::new(quad_patch.verts[t[2]].x * 0.5, quad_patch.verts[t[2]].y * 0.5),
+            ]
+        })
+        .collect();
+    let v_before = quad_patch.verts.len();
+    remesh_isotropic(&mut quad_patch, 32, 2);
+    assert_eq!(quad_patch.uvs.len(), quad_patch.tris.len(), "E7: UVs reprojected after remesh_isotropic");
+    assert_eq!(quad_patch.colors.len(), quad_patch.verts.len(), "E7: colors reprojected after remesh_isotropic");
+    assert!(quad_patch.verts.len() > v_before, "E7: boundary edges split toward target_tris");
+
+    // E3: voxel_remesh_with_options preserves internal cavity when preserve_cavities=true.
+    let mut shell = Mesh::new("cavity_box");
+    let add_box = |m: &mut Mesh, half: f64, flip: bool| {
+        let base = m.verts.len();
+        for &(x, y, z) in &[
+            (-half, -half, -half), (half, -half, -half), (half, half, -half), (-half, half, -half),
+            (-half, -half, half), (half, -half, half), (half, half, half), (-half, half, half),
+        ] {
+            m.verts.push(Vec3::new(x, y, z));
+        }
+        let faces = [
+            [0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4],
+            [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7],
+        ];
+        for f in faces {
+            if flip {
+                m.tris.push([base + f[0], base + f[2], base + f[1]]);
+                m.tris.push([base + f[0], base + f[3], base + f[2]]);
+            } else {
+                m.tris.push([base + f[0], base + f[1], base + f[2]]);
+                m.tris.push([base + f[0], base + f[2], base + f[3]]);
+            }
+        }
+    };
+    add_box(&mut shell, 2.0, false);
+    add_box(&mut shell, 0.8, true);
+    let mut preserved = shell.clone();
+    voxel_remesh_with_options(&mut preserved, 24, 1, true, true);
+    let mut pruned = shell;
+    voxel_remesh_with_options(&mut pruned, 24, 1, true, false);
+    assert_eq!(pruned.stats().components, 1, "E3: preserve_cavities=false prunes cavity");
+    assert_eq!(preserved.stats().components, 2, "E3: preserve_cavities=true retains both shell boundaries");
+}

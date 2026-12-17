@@ -333,14 +333,27 @@ fn fit_bounds(mesh: &mut PolyMesh) {
     }
 }
 
-fn axis_dominant(n: Vec3) -> (usize, usize) {
+/// Signed right-handed tangent basis matching Blender's `axis_dominant_v3_to_m3`:
+/// selects the strongest cardinal normal direction and produces orthonormal `(tu, tv)`
+/// with `(tu x tv) . n > 0` so UVs are never mirrored or inside-out (`E14`).
+fn signed_projection_basis(n: Vec3) -> (Vec3, Vec3) {
     let a = n.to_array().map(|c| c.abs());
     if a[2] >= a[0] && a[2] >= a[1] {
-        (0, 1)
+        if n.z >= 0.0 {
+            (Vec3::X, Vec3::Y)
+        } else {
+            (-Vec3::X, Vec3::Y)
+        }
     } else if a[1] >= a[0] {
-        (0, 2)
+        if n.y >= 0.0 {
+            (-Vec3::X, Vec3::Z)
+        } else {
+            (Vec3::X, Vec3::Z)
+        }
+    } else if n.x >= 0.0 {
+        (Vec3::Y, Vec3::Z)
     } else {
-        (1, 2)
+        (-Vec3::Y, Vec3::Z)
     }
 }
 
@@ -380,16 +393,16 @@ pub fn cube_project_ex(
     if !cube_size.is_finite() || cube_size < 0.0 {
         return Err(format!("[CHECK] cube_project cube_size {cube_size} invalid"));
     }
-    let loc = center.unwrap_or(Vec3::ZERO).to_array();
+    let loc = center.unwrap_or(Vec3::ZERO);
     for fi in 0..mesh.faces.len() {
         let n = mesh.face_normal(fi);
-        let (cox, coy) = axis_dominant(n);
+        let (tu, tv) = signed_projection_basis(n);
         let uvs: Vec<[f64; 2]> = mesh.faces[fi]
             .verts
             .iter()
             .map(|&gv| {
-                let c = mesh.verts[gv].to_array();
-                [0.5 + (c[cox] - loc[cox]) / cube_size, 0.5 + (c[coy] - loc[coy]) / cube_size]
+                let d = mesh.verts[gv] - loc;
+                [0.5 + d.dot(tu) / cube_size, 0.5 + d.dot(tv) / cube_size]
             })
             .collect();
         set_face_uvs(mesh, fi, &uvs);
@@ -679,7 +692,7 @@ pub fn smart_uv_project(
         group_of[fi] = best_i;
     }
     for (gi, pn) in project_normals.iter().enumerate() {
-        let (cox, coy) = axis_dominant(*pn);
+        let (tu, tv) = signed_projection_basis(*pn);
         for fi in 0..nf {
             if group_of[fi] != gi || areas[fi] <= 1e-12 {
                 continue;
@@ -688,8 +701,8 @@ pub fn smart_uv_project(
                 .verts
                 .iter()
                 .map(|&gv| {
-                    let c = mesh.verts[gv].to_array();
-                    [c[cox], c[coy]]
+                    let c = mesh.verts[gv];
+                    [c.dot(tu), c.dot(tv)]
                 })
                 .collect();
             set_face_uvs(mesh, fi, &uvs);
@@ -965,5 +978,19 @@ mod tests {
         // On-axis: u = 0.5 pole rule.
         let (u, _, reg) = map_to_tube(0.0, 0.0, 0.25);
         assert!(!reg && (u - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cube_project_signed_right_handed_basis_avoids_mirrored_faces() {
+        // E14: signed basis yields right-handed non-mirrored UVs for opposite faces too.
+        let mut cube = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let st = cube_project_ex(&mut cube, 2.0, None, 0.0, false).expect("cube project");
+        assert_eq!(st.inverted_tris, 0);
+        for (fi, f) in cube.faces.iter().enumerate() {
+            let n = cube.face_normal(fi);
+            let (tu, tv) = signed_projection_basis(n);
+            assert!(tu.cross(tv).dot(n) > 0.5, "E14: right-handed basis for {n:?}");
+            assert!(f.uvs.len() == f.verts.len());
+        }
     }
 }

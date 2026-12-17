@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::mesh::PolyMesh;
 use crate::core::model::primitives::make_box;
 
-/// Parameters for building a text object solid.
+/// Parameters for building a text object solid (extended for Blender Text3D alignment/spacing/shear, `C17`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextObjectSpec {
@@ -22,6 +22,18 @@ pub struct TextObjectSpec {
     pub extrude: f64,
     /// Extra advance between characters, in pixel units (`0.0` default = 1 unit gap).
     pub tracking: f64,
+    #[serde(default = "default_one")]
+    pub space_word: f64,
+    #[serde(default = "default_one")]
+    pub line_spacing: f64,
+    #[serde(default)]
+    pub shear: f64,
+    #[serde(default)]
+    pub align_x: crate::core::model::primitives::ttf_text::TextAlignX,
+}
+
+fn default_one() -> f64 {
+    1.0
 }
 
 impl TextObjectSpec {
@@ -31,6 +43,10 @@ impl TextObjectSpec {
             size,
             extrude: size * 0.1,
             tracking: 0.0,
+            space_word: 1.0,
+            line_spacing: 1.0,
+            shear: 0.0,
+            align_x: crate::core::model::primitives::ttf_text::TextAlignX::Left,
         }
     }
 }
@@ -105,40 +121,49 @@ pub fn build_text_object(spec: &TextObjectSpec) -> Result<PolyMesh, String> {
     };
     let unit = spec.size / 7.0;
     let advance = (5.0 + 1.0 + spec.tracking.max(0.0)) * unit;
-    let line_height = spec.size * 1.25;
+    let line_height = spec.size * 1.25 * spec.line_spacing.max(0.1);
+    let space_adv = advance * spec.space_word.max(0.0);
 
     let mut mesh = PolyMesh::new();
-    let mut cursor_x = 0.0f64;
     let mut baseline_y = 0.0f64;
     let mut op_id = 0u32;
-    for ch in spec.body.chars() {
-        if ch == '\n' {
-            cursor_x = 0.0;
-            baseline_y -= line_height;
-            continue;
-        }
-        let upper = ch.to_ascii_uppercase();
-        let rows = glyph_rows(upper).ok_or_else(|| {
-            format!("[CHECK] Unsupported character '{ch}' in text object (built-in 5x7 font)")
-        })?;
-        for (r, row) in rows.iter().enumerate() {
-            for (c, bit) in row.bytes().enumerate() {
-                if bit != b'1' {
-                    continue;
+    for line in spec.body.split('\n') {
+        let line_w: f64 = line
+            .chars()
+            .map(|c| if c == ' ' { space_adv } else { advance })
+            .sum();
+        let mut cursor_x = match spec.align_x {
+            crate::core::model::primitives::ttf_text::TextAlignX::Left
+            | crate::core::model::primitives::ttf_text::TextAlignX::Justify => 0.0,
+            crate::core::model::primitives::ttf_text::TextAlignX::Center => -line_w * 0.5,
+            crate::core::model::primitives::ttf_text::TextAlignX::Right => -line_w,
+        };
+        for ch in line.chars() {
+            let upper = ch.to_ascii_uppercase();
+            let rows = glyph_rows(upper).ok_or_else(|| {
+                format!("[CHECK] Unsupported character '{ch}' in text object (built-in 5x7 font)")
+            })?;
+            for (r, row) in rows.iter().enumerate() {
+                for (c, bit) in row.bytes().enumerate() {
+                    if bit != b'1' {
+                        continue;
+                    }
+                    let ly = ((6 - r) as f64 + 0.5) * unit;
+                    let cx = cursor_x + (c as f64 + 0.5) * unit + spec.shear * ly;
+                    let cy = baseline_y + ly;
+                    let mut pixel = make_box(unit * 0.92, unit * 0.92, extrude, op_id);
+                    for v in pixel.verts.iter_mut() {
+                        v.x += cx;
+                        v.y += cy;
+                        v.z += extrude * 0.5;
+                    }
+                    mesh.append_mesh(&pixel);
                 }
-                let cx = cursor_x + (c as f64 + 0.5) * unit;
-                let cy = baseline_y + ((6 - r) as f64 + 0.5) * unit;
-                let mut pixel = make_box(unit * 0.92, unit * 0.92, extrude, op_id);
-                for v in pixel.verts.iter_mut() {
-                    v.x += cx;
-                    v.y += cy;
-                    v.z += extrude * 0.5;
-                }
-                mesh.append_mesh(&pixel);
             }
+            cursor_x += if ch == ' ' { space_adv } else { advance };
+            op_id += 1;
         }
-        cursor_x += advance;
-        op_id += 1;
+        baseline_y -= line_height;
     }
     if mesh.verts.is_empty() {
         return Err("[CHECK] Text object produced no geometry (blank body?)".into());

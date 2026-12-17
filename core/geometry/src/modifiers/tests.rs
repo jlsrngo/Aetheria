@@ -33,6 +33,14 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
 
@@ -277,6 +285,8 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
             falloff_radius: 3.0,
             translation: [0.5, 0.0, 0.0],
             falloff: HookFalloff::Cosine,
+            matrix: None,
+            vgroup: None,
         },
     );
     let hooked = hook_stack.evaluate(&base, 10).unwrap();
@@ -416,6 +426,14 @@ fn subsurf_preserves_uvs_and_layers() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -506,6 +524,14 @@ fn subsurf_preserves_colors_corner_normals_and_vertex_layers() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -556,6 +582,14 @@ fn subsurf_crease_writeback_inverts_sqrt_mapping() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -600,6 +634,14 @@ fn subsurf_level_zero_disables_in_stack() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     assert_eq!(stack.evaluate(&base, 10).unwrap().faces.len(), base.faces.len());
@@ -613,6 +655,14 @@ fn subsurf_level_zero_disables_in_stack() {
             creases: Vec::new(),
             render_levels: Some(0),
             adaptive: true,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     assert_eq!(rstack.evaluate_render(&base, 10).unwrap().faces.len(), base.faces.len());
@@ -747,6 +797,7 @@ fn boolean_solver_and_collection_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let exact = exact_stack.evaluate(&a, 10).unwrap();
@@ -755,9 +806,9 @@ fn boolean_solver_and_collection_through_stack() {
         "exact union volume {}",
         exact.signed_volume()
     );
-    // Unknown solver errors explicitly.
-    let mut bad_stack = ModifierStack::new();
-    bad_stack.push(
+    // Unknown solver errors explicitly (while manifold now succeeds on closed 2-manifold PWN solids).
+    let mut manifold_stack = ModifierStack::new();
+    manifold_stack.push(
         "bool",
         ModifierKind::Boolean {
             other: Box::new(b.clone()),
@@ -767,6 +818,27 @@ fn boolean_solver_and_collection_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
+        },
+    );
+    let manifold = manifold_stack.evaluate(&a, 10).unwrap();
+    assert!(
+        (manifold.signed_volume().abs() - 12.0).abs() < 1e-6,
+        "manifold union volume {}",
+        manifold.signed_volume()
+    );
+    let mut bad_stack = ModifierStack::new();
+    bad_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "bogus_solver".into(),
+            collection: Vec::new(),
+            material_mode: "transfer".into(),
+            hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let err = bad_stack.evaluate(&a, 10).unwrap_err();
@@ -783,6 +855,7 @@ fn boolean_solver_and_collection_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     assert!(self_stack.evaluate(&a, 10).is_err());
@@ -802,6 +875,7 @@ fn boolean_solver_and_collection_through_stack() {
             collection: vec![Box::new(b.clone()), Box::new(c2)],
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let united = coll_stack.evaluate(&a, 10).unwrap();
@@ -845,6 +919,7 @@ fn boolean_material_mode_index_through_stack() {
             collection: Vec::new(),
             material_mode: "index".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let out = stack.evaluate(&a, 10).unwrap();
@@ -862,6 +937,7 @@ fn boolean_material_mode_index_through_stack() {
             collection: Vec::new(),
             material_mode: "bogus".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     assert!(bad
@@ -934,6 +1010,11 @@ fn deform_simple_stretch_through_stack() {
             kind: SimpleDeformKind::Stretch,
             amount: 1.0,
             axis: 'z',
+            origin: None,
+            limits: [0.0, 1.0],
+            lock_axes: [false; 3],
+            vgroup: None,
+            amount_is_radians: false,
         },
     );
     let out = stack.evaluate(&base, 10).unwrap();
@@ -998,10 +1079,10 @@ fn bevel_stack_rejects_segments_above_kernel_max() {
         );
         s
     };
-    let err = mk(9, false).evaluate(&base, 10).unwrap_err();
+    let err = mk(129, false).evaluate(&base, 10).unwrap_err();
     assert!(err.contains("segments"), "{err}");
-    assert!(mk(9, true).evaluate(&base, 10).is_err(), "vertex_only path too");
-    assert!(mk(8, false).evaluate(&base, 10).is_ok());
+    assert!(mk(129, true).evaluate(&base, 10).is_err(), "vertex_only path too");
+    assert!(mk(12, false).evaluate(&base, 10).is_ok());
     assert!(mk(1, true).evaluate(&base, 10).is_ok());
 }
 
@@ -1025,6 +1106,8 @@ fn hook_falloff_types_match_documented_curves() {
                 falloff_radius: 4.0,
                 translation: [1.0, 0.0, 0.0],
                 falloff,
+                matrix: None,
+                vgroup: None,
             },
         );
         s.evaluate(&src, 1).unwrap()
@@ -1070,6 +1153,7 @@ fn boolean_hole_tolerant_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let err = strict.evaluate(&a, 10).unwrap_err();
@@ -1085,6 +1169,7 @@ fn boolean_hole_tolerant_through_stack() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: true,
+            double_threshold: 1e-6,
         },
     );
     let out = tolerant.evaluate(&a, 10).unwrap();
@@ -1112,6 +1197,7 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let united = bool_stack.evaluate(&a, 10).unwrap();
@@ -1130,6 +1216,7 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             collection: Vec::new(),
             material_mode: "transfer".into(),
             hole_tolerant: false,
+            double_threshold: 1e-6,
         },
     );
     let typo_err = typo_stack.evaluate(&a, 10).unwrap_err();
@@ -1159,6 +1246,10 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             project_limit: 0.0,
             allow_positive_direction: true,
             allow_negative_direction: false,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vgroup: None,
         },
     );
     let wrapped = wrap_stack.evaluate(&small, 10).unwrap();
@@ -1204,7 +1295,15 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
 
     // Remesh voxel produces a watertight-ish finer mesh from a coarse box.
     let mut remesh_stack = ModifierStack::new();
-    remesh_stack.push("remesh", ModifierKind::Remesh { voxel_size: 0.3 });
+    remesh_stack.push(
+        "remesh",
+        ModifierKind::Remesh {
+            voxel_size: 0.3,
+            mode: crate::core::remesh::RemeshMode::Voxel,
+            adaptivity: 0.0,
+            smooth_iters: 0,
+        },
+    );
     let remeshed = remesh_stack.evaluate(&a, 10).unwrap();
     assert!(remeshed.verts.len() > a.verts.len());
     assert!(!remeshed.faces.is_empty());
@@ -1756,6 +1855,10 @@ fn shrinkwrap_stack(
             project_limit: 0.0,
             allow_positive_direction: true,
             allow_negative_direction: false,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vgroup: None,
         },
     );
     stack
@@ -1881,6 +1984,10 @@ fn shrinkwrap_nearest_vertex_and_project_modes() {
         project_limit: 0.0,
         allow_positive_direction: true,
         allow_negative_direction: false,
+        aux_target: None,
+        cull_face: ShrinkwrapCullFace::Off,
+        subsurf_levels: 0,
+        vgroup: None,
     };
     let hit = pos_only.evaluate(&below, 1).unwrap();
     assert!((hit.verts[0] - Vec3::new(0.5, 0.5, 0.0)).len() < 1e-12, "{:?}", hit.verts[0]);
@@ -2006,6 +2113,7 @@ fn lattice_stack_bspline_and_linear_paths_and_validation() {
                 points: points.clone(),
                 interpolation,
                 strength,
+                vgroup: None,
             },
         );
         s.evaluate(&base, 10)
@@ -2034,6 +2142,7 @@ fn lattice_stack_bspline_and_linear_paths_and_validation() {
             points: Vec::new(),
             interpolation: LatticeInterpolation::Linear,
             strength: 1.0,
+            vgroup: None,
         },
     );
     assert!(no_points.evaluate(&base, 10).is_err());
@@ -2516,6 +2625,10 @@ fn shrinkwrap_target_project_casts_along_target_normal() {
             project_limit: 5.0,
             allow_positive_direction: true,
             allow_negative_direction: true,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vgroup: None,
         },
     );
     let projected = stack.evaluate(&source, 11).unwrap();
@@ -2683,6 +2796,14 @@ fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let sub5 = stack.evaluate(&make_box(2.0, 2.0, 2.0, 1), 10).unwrap();
@@ -2716,6 +2837,14 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             creases,
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let authored_out = authored.evaluate(&base, 10).unwrap();
@@ -2729,6 +2858,14 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             creases: Vec::new(),
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let smooth_out = smooth.evaluate(&base, 10).unwrap();
@@ -2754,6 +2891,14 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             creases: vec![(9999, 0, 1.0)],
             render_levels: None,
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let err = bad.evaluate(&base, 10).unwrap_err();
@@ -2774,6 +2919,14 @@ fn geo02_render_levels_only_apply_on_render_evaluation() {
             creases: Vec::new(),
             render_levels: Some(2),
             adaptive: false,
+            subdivision_type: Default::default(),
+            use_limit_surface: true,
+            use_creases: true,
+            boundary_smooth: Default::default(),
+            uv_smooth: Default::default(),
+            quality: 3,
+            vertex_creases: Vec::new(),
+            dicing_rate: 1.0,
         },
     );
     let viewport = stack.evaluate(&base, 10).unwrap();
@@ -2798,6 +2951,14 @@ fn geo02_adaptive_render_evaluation_adds_density_only_for_render() {
                 creases: Vec::new(),
                 render_levels: None,
                 adaptive,
+                subdivision_type: Default::default(),
+                use_limit_surface: true,
+                use_creases: true,
+                boundary_smooth: Default::default(),
+                uv_smooth: Default::default(),
+                quality: 3,
+                vertex_creases: Vec::new(),
+                dicing_rate: 1.0,
             },
         );
         stack
@@ -2812,6 +2973,363 @@ fn geo02_adaptive_render_evaluation_adds_density_only_for_render() {
     );
     let rendered_plain = mk(false).evaluate_render(&base, 10).unwrap();
     assert_eq!(rendered_plain.faces.len(), 24, "non-adaptive render keeps uniform levels");
+}
+
+#[test]
+fn slice_c_subsurf_blender_parity_c3_to_c10() {
+    use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+    use crate::core::model::mesh::edge_key;
+    use crate::core::model::primitives::make_box;
+    use crate::core::ops::{
+        try_subsurf_with_options, SubsurfBoundarySmooth, SubsurfOptions, SubsurfType,
+    };
+
+    let mut cube = make_box(2.0, 2.0, 2.0, 1);
+    cube.set_vertex_crease(0, 1.0);
+    cube.mark_sharp_faces(&[0]);
+    cube.sharp_edges.insert(edge_key(0, 1));
+    cube.uv_seams.insert(edge_key(0, 1));
+    cube.sculpt_mask = vec![0.5; cube.verts.len()];
+    // Unaligned uv_layer (C7: partial rows must stay aligned instead of dropped).
+    cube.uv_layers.insert(
+        "PartialUV".into(),
+        vec![
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            Vec::new(),
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        ],
+    );
+    cube.set_named_attribute(NamedAttribute::new(
+        "tag_face",
+        AttributeDomain::Face,
+        AttributeStorage::Int((0..cube.faces.len() as i64).collect()),
+    ))
+    .unwrap();
+
+    // C3/C4: Limit surface (default) vs Cage vs Simple + Vertex crease pinning + use_creases=false
+    let lim_out = try_subsurf_with_options(&cube, &SubsurfOptions::default(), 1).unwrap();
+    assert!((cube.verts[0] - lim_out.verts[0]).len() < 1e-6, "vertex crease=1 must pin vertex 0");
+    assert!(lim_out.verts[6].len() < cube.verts[6].len(), "smooth vertex 6 shrinks onto limit surface");
+    assert!(!lim_out.sharp_faces.is_empty(), "C7: sharp_faces propagated");
+    assert!(!lim_out.sharp_edges.is_empty(), "C7: sharp_edges split & propagated");
+    assert!(!lim_out.uv_seams.is_empty(), "C7: uv_seams split & propagated");
+    assert_eq!(lim_out.sculpt_mask.len(), lim_out.verts.len(), "C7: sculpt_mask subdivided");
+    let partial_layer = lim_out.uv_layers.get("PartialUV").expect("C7: unaligned layer preserved");
+    assert_eq!(partial_layer.len(), lim_out.faces.len());
+    assert!(lim_out.named_attributes.get("tag_face").is_some(), "C7: Face NamedAttribute preserved");
+
+    let no_crease = try_subsurf_with_options(
+        &cube,
+        &SubsurfOptions {
+            use_creases: false,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!(no_crease.vertex_creases.is_empty() && no_crease.edge_creases.is_empty());
+    assert!(no_crease.verts[0].len() < cube.verts[0].len() - 0.1, "use_creases=false ignores vertex crease");
+
+    let simple = try_subsurf_with_options(
+        &cube,
+        &SubsurfOptions {
+            subdivision_type: SubsurfType::Simple,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!((simple.verts[6] - cube.verts[6]).len() < 1e-6, "C3: Simple preserves corner positions");
+
+    // C3: boundary_smooth KeepCorners vs All on a single quad
+    let mut quad = crate::core::PolyMesh::new();
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        quad.add_vert(crate::math::Vec3::new(x, y, 0.0));
+    }
+    quad.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+    let keep_c = try_subsurf_with_options(
+        &quad,
+        &SubsurfOptions {
+            boundary_smooth: SubsurfBoundarySmooth::KeepCorners,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!((keep_c.verts[0] - quad.verts[0]).len() < 1e-6, "KeepCorners pins quad boundary corners");
+
+    // C6: 1-crease dart vertex must NOT freeze on step or limit!
+    let mut dart_box = make_box(2.0, 2.0, 2.0, 1);
+    dart_box.set_edge_crease(0, 1, 1.0);
+    let dart_out = try_subsurf_with_options(&dart_box, &SubsurfOptions::default(), 1).unwrap();
+    let smooth_ref = try_subsurf_with_options(
+        &make_box(2.0, 2.0, 2.0, 1),
+        &SubsurfOptions::default(),
+        1,
+    )
+    .unwrap();
+    assert!(
+        (dart_out.verts[0] - dart_box.verts[0]).len() > 0.2
+            && (dart_out.verts[0] - smooth_ref.verts[6]).len() > 1e-3,
+        "C6: dart vertex moves onto smooth rule instead of freezing: {:?}",
+        dart_out.verts[0]
+    );
+
+    // C5: non-quad face + limit surface does not freeze vertices of non-quad corner
+    let mut pent = crate::core::PolyMesh::new();
+    for i in 0..5 {
+        let a = (i as f64) * std::f64::consts::TAU / 5.0;
+        pent.add_vert(crate::math::Vec3::new(a.cos(), a.sin(), 0.0));
+    }
+    pent.add_face(smallvec::smallvec![0, 1, 2, 3, 4], 1, None);
+    let pent_lim = try_subsurf_with_options(
+        &pent,
+        &SubsurfOptions {
+            levels: 1,
+            use_limit_surface: true,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert_eq!(pent_lim.faces.len(), 5);
+
+    // C8: levels > 10 & quality=0 error explicitly instead of silent truncation
+    let bad_lvl = try_subsurf_with_options(
+        &cube,
+        &SubsurfOptions {
+            levels: 11,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap_err();
+    assert!(bad_lvl.contains("[CHECK] subsurf"), "got: {bad_lvl}");
+    let bad_q = try_subsurf_with_options(
+        &cube,
+        &SubsurfOptions {
+            quality: 0,
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap_err();
+    assert!(bad_q.contains("[CHECK] subsurf"), "got: {bad_q}");
+
+    // C10: opt-in auto_crease_deg propagates sharpness across multiple levels
+    let creased_lvl2 = try_subsurf_with_options(
+        &make_box(2.0, 2.0, 2.0, 1),
+        &SubsurfOptions {
+            levels: 2,
+            auto_crease_deg: Some(55.0),
+            ..SubsurfOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!(!creased_lvl2.edge_creases.is_empty(), "C10: auto-crease must propagate");
+}
+
+#[test]
+fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
+    use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+    use crate::core::model::primitives::{make_box, make_nurbs_patch_ex, NurbsPatchOptions};
+    use crate::core::shaping::curves::{
+        eval_bezier_poly_curve, eval_nurbs_3d_opts, make_sweep_advanced, BezTriple,
+        NurbsCurveOptions, NurbsKnotMode,
+    };
+
+    // C12/C13/C14: Cyclic periodic & custom knot NURBS + reject zero/NaN weights
+    let ring_ctrl = vec![
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    ];
+    let cyc = eval_nurbs_3d_opts(
+        &ring_ctrl,
+        None,
+        &NurbsCurveOptions {
+            degree: 2,
+            resolution_per_span: 4,
+            cyclic: true,
+            ..NurbsCurveOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cyc.len(), 16, "C14 cyclic 4 spans x 4 res");
+    assert!(
+        eval_nurbs_3d_opts(
+            &ring_ctrl,
+            Some(&[1.0, 0.0, 1.0, 1.0]),
+            &NurbsCurveOptions::default()
+        )
+        .is_err(),
+        "C13 zero weight must error"
+    );
+    let custom = eval_nurbs_3d_opts(
+        &ring_ctrl,
+        None,
+        &NurbsCurveOptions {
+            degree: 2,
+            resolution_per_span: 3,
+            cyclic: false,
+            knot_mode: NurbsKnotMode::Custom,
+            custom_knots: vec![0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0],
+        },
+    )
+    .unwrap();
+    assert_eq!(custom.len(), 7);
+
+    // C15: Multi-segment BezTriple cubic spline
+    let bts = [
+        BezTriple {
+            handle_left: Vec3::new(-0.5, 0.0, 0.0),
+            co: Vec3::ZERO,
+            handle_right: Vec3::new(0.5, 1.0, 0.0),
+        },
+        BezTriple {
+            handle_left: Vec3::new(1.5, 1.0, 0.0),
+            co: Vec3::new(2.0, 0.0, 0.0),
+            handle_right: Vec3::new(2.5, -1.0, 0.0),
+        },
+        BezTriple {
+            handle_left: Vec3::new(3.5, -1.0, 0.0),
+            co: Vec3::new(4.0, 0.0, 0.0),
+            handle_right: Vec3::new(4.5, 0.0, 0.0),
+        },
+    ];
+    let bp = eval_bezier_poly_curve(&bts, false, 6).unwrap();
+    assert_eq!(bp.len(), 13);
+    assert!((*bp.last().unwrap() - bts[2].co).len() < 1e-12);
+
+    // C16: NURBS patch emits UVs and deduplicates collapsed poles
+    let pole_ctrl = vec![
+        vec![Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.0)],
+        vec![Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        vec![Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, -1.0)],
+    ];
+    let patch = make_nurbs_patch_ex(
+        &pole_ctrl,
+        None,
+        &NurbsPatchOptions {
+            degree_u: 1,
+            degree_v: 1,
+            res_u: 2,
+            res_v: 2,
+            ..NurbsPatchOptions::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!(patch.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "C16 UVs emitted");
+    assert!(patch.uv_layers.contains_key("UVMap"), "C16 UVMap populated");
+
+    // C18: Arc-length sweep parameterization & strict scale check
+    let sq = vec![(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)];
+    let path = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(10.0, 0.0, 0.0),
+    ];
+    assert!(make_sweep_advanced(&sq, &path, -1.0, 0.0, false, 1).is_err(), "C18 invalid scale errors");
+    let sw = make_sweep_advanced(&sq, &path, 2.0, 0.0, false, 1).unwrap();
+    let mid_r = sw
+        .verts
+        .iter()
+        .filter(|v| (v.x - 1.0).abs() < 1e-6)
+        .map(|v| v.y.abs())
+        .fold(0.0f64, f64::max);
+    // Arc-length u at x=1.0 is 0.1 (so scale = 1.1 -> half-width 0.11), NOT index u=0.5 (0.15)!
+    assert!((mid_r - 0.11).abs() < 1e-6, "C18 arc-length scale expected ~0.11, got {mid_r}");
+
+    // C19/C20: SimpleDeform origin, limits, lock_axes, amount_is_radians, vgroup
+    let mut off_box = make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut off_box.verts {
+        v.x += 3.0;
+    }
+    off_box
+        .set_named_attribute(NamedAttribute::new(
+            "vg",
+            AttributeDomain::Point,
+            AttributeStorage::Float(vec![0.0; off_box.verts.len()]),
+        ))
+        .unwrap();
+    let mut sd_stack = ModifierStack::new();
+    sd_stack.push(
+        "sd",
+        ModifierKind::DeformSimple {
+            kind: SimpleDeformKind::Twist,
+            amount: std::f64::consts::FRAC_PI_2,
+            axis: 'z',
+            origin: Some([0.0, 0.0, 0.0]),
+            limits: [0.0, 1.0],
+            lock_axes: [true, false, false],
+            vgroup: None,
+            amount_is_radians: true,
+        },
+    );
+    let sd_out = sd_stack.evaluate(&off_box, 1).unwrap();
+    for (a, b) in sd_out.verts.iter().zip(off_box.verts.iter()) {
+        assert!((a.x - b.x).abs() < 1e-12, "C19 lock_axes[0] must keep X unchanged");
+    }
+
+    // C25: 180-deg curve kink does not collapse cross-section ring
+    let kink_path = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 0.0),
+    ];
+    let bent = crate::core::deform::deform_curve(&make_box(2.0, 0.4, 0.4, 1), &kink_path, 'x', 1)
+        .unwrap();
+    assert!(bent.verts.iter().all(|v| v.is_finite()), "C25 finite after 180 kink");
+    assert!(bent.aabb().size().y > 0.1, "C25 ring did not collapse");
+
+    // C26: Hook 9 falloffs & matrix
+    let mut pt = crate::core::PolyMesh::new();
+    pt.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    let mut hk = ModifierStack::new();
+    hk.push(
+        "hk",
+        ModifierKind::Hook {
+            center: [0.0, 0.0, 0.0],
+            falloff_radius: 4.0,
+            translation: [1.0, 0.0, 0.0],
+            falloff: HookFalloff::Sphere,
+            matrix: None,
+            vgroup: None,
+        },
+    );
+    let hk_out = hk.evaluate(&pt, 1).unwrap();
+    let f = 0.75f64;
+    let want_w = (2.0 * f - f * f).sqrt();
+    assert!((hk_out.verts[0].x - (1.0 + want_w)).abs() < 1e-12, "C26 Sphere falloff");
+
+    // C27: Shrinkwrap cull_face & subsurf_levels
+    let tgt = shrinkwrap_plane_target();
+    let mut above = crate::core::PolyMesh::new();
+    above.add_vert(Vec3::new(0.5, 0.5, 2.0));
+    let mut sw_cull = ModifierStack::new();
+    sw_cull.push(
+        "sw",
+        ModifierKind::Shrinkwrap {
+            target: Box::new(tgt),
+            offset: 0.0,
+            method: ShrinkwrapMethod::Project,
+            snap_mode: ShrinkwrapSnapMode::OnSurface,
+            project_axis: Some([0.0, 0.0, -1.0]),
+            project_limit: 0.0,
+            allow_positive_direction: true,
+            allow_negative_direction: false,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Front,
+            subsurf_levels: 1,
+            vgroup: None,
+        },
+    );
+    // Plane normal is +Z, ray dir is -Z => dir.dot(n) < 0 (front-facing), so Front cull misses!
+    let culled = sw_cull.evaluate(&above, 1).unwrap();
+    assert!((culled.verts[0].z - 2.0).abs() < 1e-12, "C27 Front cull ignores front hit");
 }
 
 #[test]

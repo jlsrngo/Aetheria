@@ -49,8 +49,9 @@ pub fn connect_pair(
 ) -> Result<PolyMesh, String> {
     connect_verts(mesh, pairs, op_id)
 }
-/// Connects concave corners within selected faces by triangulating faces that
-/// have at least two concave corners (Blender BMesh `connect_concave`).
+/// Connects concave corners within selected faces (Blender BMesh `connect_concave`):
+/// splits any selected face with at least 1 concave corner into minimal convex polygons
+/// (ear-clip triangulation followed by greedy convex merging), preserving corner attributes.
 pub fn connect_concave(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -58,45 +59,292 @@ pub fn connect_concave(
 ) -> Result<PolyMesh, String> {
     let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
     let mut out = mesh.clone();
+    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    let old_layers = std::mem::take(&mut out.uv_layers);
+    let old_sharp_faces = std::mem::take(&mut out.sharp_faces);
+    for lname in &layer_names {
+        out.uv_layers.insert(lname.clone(), Vec::new());
+    }
     let mut new_faces: Vec<Face> = Vec::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
-        if selected.contains(&fi) && op_concave_corners(mesh, face).len() >= 2 {
+        let f_sharp = old_sharp_faces.contains(&fi);
+        if selected.contains(&fi) && face.verts.len() > 3 && !op_concave_corners(mesh, face).is_empty() {
             let uv_map = op_uv_map(face);
-            for tri in op_triangulate_face(mesh, face) {
-                new_faces.push(op_make_face(face, tri, op_id, &uv_map));
+            let tris = op_triangulate_face(mesh, face);
+            for tri in tris {
+                let nfi = new_faces.len();
+                let nf = op_make_face(face, tri, op_id, &uv_map);
+                let corners: Vec<usize> = nf
+                    .verts
+                    .iter()
+                    .filter_map(|v| face.verts.iter().position(|fv| fv == v))
+                    .collect();
+                new_faces.push(nf);
+                if f_sharp {
+                    out.sharp_faces.insert(nfi);
+                }
+                for lname in &layer_names {
+                    let row = old_layers
+                        .get(lname)
+                        .and_then(|l| l.get(fi))
+                        .filter(|r| r.len() == face.verts.len() && corners.len() == new_faces[nfi].verts.len())
+                        .map(|r| corners.iter().map(|&ci| r[ci]).collect())
+                        .unwrap_or_default();
+                    out.uv_layers.get_mut(lname).expect("seeded").push(row);
+                }
             }
         } else {
+            let nfi = new_faces.len();
             new_faces.push(face.clone());
+            if f_sharp {
+                out.sharp_faces.insert(nfi);
+            }
+            for lname in &layer_names {
+                let row = old_layers.get(lname).and_then(|l| l.get(fi)).cloned().unwrap_or_default();
+                out.uv_layers.get_mut(lname).expect("seeded").push(row);
+            }
         }
     }
     out.faces = new_faces;
     Ok(out)
 }
-/// Triangulates selected non-planar faces through their local plane
-/// (Blender BMesh `connect_nonplanar` connectivity equivalent).
+/// Splits selected non-planar faces along their sharpest dihedral diagonals until sub-faces are
+/// flatter than `angle_limit_rad` (Blender `bmo_connect_nonplanar`).
 pub fn connect_nonplanar(
     mesh: &PolyMesh,
     sel: &FaceSelector,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    connect_nonplanar_ex(mesh, sel, 1e-4, op_id)
+}
+
+/// Angle-threshold variant of [`connect_nonplanar`] (audit A26).
+pub fn connect_nonplanar_ex(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    angle_limit_rad: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !angle_limit_rad.is_finite() || angle_limit_rad < 0.0 {
+        return Err("[CHECK] connect_nonplanar_ex angle_limit_rad must be finite and >= 0".into());
+    }
     let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
     let mut out = mesh.clone();
+    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    let old_layers = std::mem::take(&mut out.uv_layers);
+    let old_sharp_faces = std::mem::take(&mut out.sharp_faces);
+    for lname in &layer_names {
+        out.uv_layers.insert(lname.clone(), Vec::new());
+    }
+    let tri_nrm = |a: Vec3, b: Vec3, c: Vec3| -> Vec3 {
+        let n = (b - a).cross(c - a);
+        if n.len_sq() > 1e-24 { n.normalized() } else { Vec3::Z }
+    };
+    let poly_max_angle = |poly: &[usize]| -> Option<(usize, usize, f64)> {
+        let k = poly.len();
+        if k < 4 {
+            return None;
+        }
+        let mut worst: Option<(usize, usize, f64)> = None;
+        for i in 0..k {
+            for j in (i + 2)..k {
+                if i == 0 && j == k - 1 {
+                    continue;
+                }
+                let mut l1 = Vec::new();
+                let mut x = i;
+                loop {
+                    l1.push(poly[x]);
+                    if x == j { break; }
+                    x = (x + 1) % k;
+                }
+                let mut l2 = Vec::new();
+                let mut y = j;
+                loop {
+                    l2.push(poly[y]);
+                    if y == i { break; }
+                    y = (y + 1) % k;
+                }
+                if l1.len() < 3 || l2.len() < 3 {
+                    continue;
+                }
+                let n1 = tri_nrm(mesh.verts[l1[0]], mesh.verts[l1[1]], mesh.verts[l1[2]]);
+                let n2 = tri_nrm(mesh.verts[l2[0]], mesh.verts[l2[1]], mesh.verts[l2[2]]);
+                let ang = n1.dot(n2).clamp(-1.0, 1.0).acos();
+                if worst.is_none_or(|(_, _, w)| ang > w) {
+                    worst = Some((i, j, ang));
+                }
+            }
+        }
+        worst
+    };
     let mut new_faces: Vec<Face> = Vec::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
-        if selected.contains(&fi)
-            && face.verts.len() > 3
-            && !op_is_planar(mesh, face, 1e-6)
-        {
+        let f_sharp = old_sharp_faces.contains(&fi);
+        if selected.contains(&fi) && face.verts.len() > 3 && !op_is_planar(mesh, face, 1e-6) {
             let uv_map = op_uv_map(face);
-            for tri in op_triangulate_face(mesh, face) {
-                new_faces.push(op_make_face(face, tri, op_id, &uv_map));
+            let mut queue: Vec<Vec<usize>> = vec![face.verts.iter().copied().collect()];
+            let mut result_polys: Vec<Vec<usize>> = Vec::new();
+            while let Some(poly) = queue.pop() {
+                if let Some((i, j, max_ang)) = poly_max_angle(&poly) {
+                    if max_ang > angle_limit_rad {
+                        let k = poly.len();
+                        let mut l1 = Vec::new();
+                        let mut x = i;
+                        loop {
+                            l1.push(poly[x]);
+                            if x == j { break; }
+                            x = (x + 1) % k;
+                        }
+                        let mut l2 = Vec::new();
+                        let mut y = j;
+                        loop {
+                            l2.push(poly[y]);
+                            if y == i { break; }
+                            y = (y + 1) % k;
+                        }
+                        queue.push(l1);
+                        queue.push(l2);
+                        continue;
+                    }
+                }
+                result_polys.push(poly);
+            }
+            for poly in result_polys {
+                let nfi = new_faces.len();
+                let nf = op_make_face(face, SmallVec::from_vec(poly), op_id, &uv_map);
+                let corners: Vec<usize> = nf
+                    .verts
+                    .iter()
+                    .filter_map(|v| face.verts.iter().position(|fv| fv == v))
+                    .collect();
+                new_faces.push(nf);
+                if f_sharp {
+                    out.sharp_faces.insert(nfi);
+                }
+                for lname in &layer_names {
+                    let row = old_layers
+                        .get(lname)
+                        .and_then(|l| l.get(fi))
+                        .filter(|r| r.len() == face.verts.len() && corners.len() == new_faces[nfi].verts.len())
+                        .map(|r| corners.iter().map(|&ci| r[ci]).collect())
+                        .unwrap_or_default();
+                    out.uv_layers.get_mut(lname).expect("seeded").push(row);
+                }
             }
         } else {
+            let nfi = new_faces.len();
             new_faces.push(face.clone());
+            if f_sharp {
+                out.sharp_faces.insert(nfi);
+            }
+            for lname in &layer_names {
+                let row = old_layers.get(lname).and_then(|l| l.get(fi)).cloned().unwrap_or_default();
+                out.uv_layers.get_mut(lname).expect("seeded").push(row);
+            }
         }
     }
     out.faces = new_faces;
     Ok(out)
+}
+
+/// Multi-segment cubic Hermite spline loft between two equal-length vertex loops
+/// (Blender BMesh `bmo_curve_edge_loops_between_selected`, audit A26).
+pub fn curve_edge_loops_spline(
+    mesh: &PolyMesh,
+    loop_a: &[usize],
+    loop_b: &[usize],
+    cuts: usize,
+    smoothness: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if loop_a.len() < 3 || loop_a.len() != loop_b.len() {
+        return Err("[CHECK] curve_edge_loops_spline needs loops of equal length >= 3".into());
+    }
+    if cuts == 0 || !smoothness.is_finite() {
+        return Err("[CHECK] curve_edge_loops_spline cuts must be >= 1 and smoothness finite".into());
+    }
+    let n = loop_a.len();
+    let compute_loop_norm = |l: &[usize]| -> Vec3 {
+        let mut acc = Vec3::ZERO;
+        let c = l.iter().fold(Vec3::ZERO, |s, &vi| s + mesh.verts[vi]) * (1.0 / l.len() as f64);
+        for i in 0..l.len() {
+            let a = mesh.verts[l[i]] - c;
+            let b = mesh.verts[l[(i + 1) % l.len()]] - c;
+            acc += a.cross(b);
+        }
+        if acc.len_sq() > 1e-24 { acc.normalized() } else { Vec3::Z }
+    };
+    let na = compute_loop_norm(loop_a);
+    let nb = compute_loop_norm(loop_b);
+    let nb_aligned = if na.dot(nb) < 0.0 { -nb } else { nb };
+
+    let mut out = mesh.clone();
+    let segs = cuts + 1;
+    let mut rings: Vec<Vec<usize>> = Vec::with_capacity(segs + 1);
+    rings.push(loop_a.to_vec());
+    for s in 1..segs {
+        let t = s as f64 / segs as f64;
+        let h00 = 2.0 * t * t * t - 3.0 * t * t + 1.0;
+        let h10 = t * t * t - 2.0 * t * t + t;
+        let h01 = -2.0 * t * t * t + 3.0 * t * t;
+        let h11 = t * t * t - t * t;
+        let mut ring = Vec::with_capacity(n);
+        for i in 0..n {
+            let p0 = mesh.verts[loop_a[i]];
+            let p1 = mesh.verts[loop_b[i]];
+            let span = (p1 - p0).len();
+            let t0 = na * (span * smoothness);
+            let t1 = nb_aligned * (span * smoothness);
+            let p = p0 * h00 + t0 * h10 + p1 * h01 + t1 * h11;
+            ring.push(out.add_vert(p));
+        }
+        rings.push(ring);
+    }
+    rings.push(loop_b.to_vec());
+    for r in 0..segs {
+        out = fill_edgeloop(&out, &rings[r], &rings[r + 1], op_id)?;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_concave_nonplanar_ex_and_spline_bridge_work() {
+        // 1 concave corner L-polygon (6 verts): connect_concave splits into 2 convex quads!
+        let mut lpoly = PolyMesh::new();
+        for (x, y) in [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)] {
+            lpoly.add_vert(Vec3::new(x, y, 0.0));
+        }
+        lpoly.add_face(smallvec![0, 1, 2, 3, 4, 5], 1, None);
+        let c_out = connect_concave(&lpoly, &FaceSelector::All, 2).unwrap();
+        assert_eq!(c_out.faces.len(), 4, "convex tris of 6-vert L-poly: {}", c_out.faces.len());
+        assert!(c_out.faces.iter().all(|f| f.verts.len() == 3));
+
+        // Non-planar quad with dihedral angle ~ 54 deg: below limit -> kept, above -> split.
+        let mut np = PolyMesh::new();
+        for (x, y, z) in [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 1.0), (0.0, 1.0, 0.0)] {
+            np.add_vert(Vec3::new(x, y, z));
+        }
+        np.add_face(smallvec![0, 1, 2, 3], 1, None);
+        let kept = connect_nonplanar_ex(&np, &FaceSelector::All, 1.5, 3).unwrap();
+        assert_eq!(kept.faces.len(), 1);
+        let split = connect_nonplanar_ex(&np, &FaceSelector::All, 0.1, 3).unwrap();
+        assert_eq!(split.faces.len(), 2);
+
+        // Curve edge loops spline between two open square loops.
+        let mut tubes = PolyMesh::new();
+        for z in [0.0, 2.0] {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                tubes.add_vert(Vec3::new(x, y, z));
+            }
+        }
+        let bridged = curve_edge_loops_spline(&tubes, &[0, 1, 2, 3], &[4, 5, 6, 7], 3, 0.4, 4).unwrap();
+        assert_eq!(bridged.faces.len(), 16, "4 sides * 4 rings = 16 quads");
+    }
 }
 /// Connects an ordered chain of vertices with face splits along consecutive
 /// pairs (Blender BMesh flow `curve_edge_loops_between_selected`: the ordered

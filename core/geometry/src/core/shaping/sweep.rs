@@ -302,10 +302,9 @@ pub fn make_tapered_curve_sweep(
     let mut stations = Vec::with_capacity(scale_keys.len());
     for &(u, raw_s) in scale_keys {
         if !raw_s.is_finite() || raw_s <= 0.0 {
-            return Err(format!("tapered sweep scale={raw_s} must be finite and positive"));
+            return Err(format!("[CHECK] tapered sweep scale={raw_s} must be finite and positive"));
         }
-        let sc = raw_s.clamp(0.02, 20.0);
-        let scaled: Vec<(f64, f64)> = profile_2d.iter().map(|&(x, y)| (x * sc, y * sc)).collect();
+        let scaled: Vec<(f64, f64)> = profile_2d.iter().map(|&(x, y)| (x * raw_s, y * raw_s)).collect();
         stations.push((u, scaled));
     }
     make_variable_profile_sweep(&stations, path, twist_deg, closed, op_id)

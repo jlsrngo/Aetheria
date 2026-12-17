@@ -28,8 +28,9 @@ pub mod subsurf;
 pub mod vcolor;
 pub use bevel::{
     bevel_edges, bevel_edges_ex, bevel_edges_with_curve_profile, bevel_edges_with_profile,
-    bevel_edges_with_warning, bevel_edges_weighted, mark_bevel_boundary_sharp,
-    bevel_vertices, bevel_vertices_with_warning, BevelAmountType, BevelMiter, BevelOptions,
+    bevel_edges_with_warning, bevel_edges_weighted, mark_bevel_boundary_seam,
+    mark_bevel_boundary_sharp, bevel_vertices, bevel_vertices_with_warning, BevelAmountType,
+    BevelMiter, BevelOptions,
 };
 pub use decimate::decimate_mesh;
 pub use dual_mesh::dual_mesh;
@@ -46,24 +47,32 @@ pub use smooth_repair::{
 };
 pub use subsurf::{
     shell_solid, subdivide_mesh_linear, subsurf_catmull_clark, subsurf_catmull_clark_creased,
-    subsurf_catmull_clark_ex,
+    subsurf_catmull_clark_ex, try_subsurf_with_options, SubsurfBoundarySmooth, SubsurfOptions,
+    SubsurfType, SubsurfUvSmooth,
 };
 pub use vcolor::{op_vcolor, VColorParams};
+pub mod bisect_mirror;
 pub mod cleanup;
 pub mod connect;
 pub mod convert;
 pub mod create;
 pub mod edge_ops;
+pub mod fill_ops;
 pub mod knife;
+pub mod merge_ops;
 pub mod placement;
+pub mod region_extend;
+pub mod split_separate;
+pub mod subdivide_edges;
 pub mod transform_verts;
 
+pub use bisect_mirror::{bisect_plane_ex, mirror_mesh_ex};
 pub use cleanup::{
     fill_attribute_alpha, flip_faces, recalc_outside_normals, remove_doubles, smooth_laplacian_verts,
 };
 pub use connect::{
-    connect_concave, connect_nonplanar, connect_pair, connect_verts,
-    curve_edge_loops_between_selected, edgenet_faces, fill_edgeloop,
+    connect_concave, connect_nonplanar, connect_nonplanar_ex, connect_pair, connect_verts,
+    curve_edge_loops_between_selected, curve_edge_loops_spline, edgenet_faces, fill_edgeloop,
 };
 pub use convert::{
     mesh_convert, triangulate_faces, triangulate_faces_ex, triangulate_faces_with_method,
@@ -74,17 +83,31 @@ pub use create::{
 };
 pub use edge_ops::{
     beautify_faces, beautify_faces_with_method, edge_loop_from_edge, rotate_edges, split_edges,
-    split_edges_by_angle, subdivide_edgering, wireframe_faces, BeautifyMethod,
+    split_edges_by_angle, subdivide_edgering, subdivide_edgering_ex, wireframe_faces,
+    BeautifyMethod, EdgeRingInterp,
+};
+pub use fill_ops::{
+    contextual_create, flip_quad_tessellation, grid_fill_loop, holes_fill_selected,
 };
 pub use knife::knife_cut;
+pub use merge_ops::{collapse_edges, find_doubles, pointmerge_verts, weld_verts};
 pub use placement::{
     apply_proportional_translation, proportional_weights, slide_vert_along_edge,
     subdivide_fractal, ProportionalFalloff,
 };
+pub use region_extend::{
+    delete_selected, region_extend_faces, region_extend_verts, DeleteMode,
+};
+pub use split_separate::{
+    duplicate_verts_edges_faces, separate_selected_faces, split_selected_faces,
+};
+pub use subdivide_edges::{
+    subdivide_edge_list, subdivide_edges_ex, SubdivideOptions, SubdivideQuadCornerType,
+};
 pub use transform_verts::{
     circularize_verts, circularize_verts_ex, fit_edge_loops_to_annotation, flatten_verts,
-    flatten_verts_ex, offset_edgeloops, planar_faces, planar_faces_ex,
-    relax_edge_loops, space_edge_loops_evenly,
+    flatten_verts_ex, offset_edgeloops, offset_edgeloops_ex, planar_faces, planar_faces_ex,
+    relax_edge_loops, relax_edge_loops_ex, space_edge_loops_evenly, space_edge_loops_evenly_ex,
 };
 
 /// Center calculation mode for [`poke_faces_with_mode`]
@@ -2942,25 +2965,22 @@ mod bmesh_ops_tests {
     #[test]
     fn wireframe_connected_shell_box() {
         // Audit A25: wireframe emitted one disjoint box per edge. The
-        // shell must be one welded tube network: shared junction
-        // squares at mesh verts (32 verts / 48 strip quads on a box),
-        // watertight with no caps needed at valence-3 junctions.
+        // Blender wireframe parity (audit A25): pinch-free 2-manifold frame
+        // matches live Blender bmesh.ops.wireframe on a cube: 40 verts, 48 quads,
+        // 0 boundary edges, 0 non-manifold edges.
         let base = make_box(2.0, 2.0, 2.0, 1);
         let out = wireframe_faces(&base, &FaceSelector::All, 0.2, 0.0, 3).unwrap();
-        assert_eq!(out.verts.len(), 104, "8 junction centers + 12 edges x 2 ends x 4 corners");
-        assert_eq!(out.faces.len(), 144, "48 strip quads + 96 junction fan tris");
+        assert_eq!(out.verts.len(), 40, "16 outer corner pairs + 24 inner inset corners");
+        assert_eq!(out.faces.len(), 48, "24 inner-to-neg + 24 inner-to-pos quads");
         let inv = crate::invariants::MeshInvariants::compute(&out);
-        // Junctions pinch at center verts (residual: proper sector
-        // stitching between tubes is a follow-up); the shell is one
-        // closed-boundary network with no floating boxes.
         assert_eq!(inv.boundary_edges, 0, "{inv:?}");
         assert_eq!(inv.non_manifold_edges, 0, "{inv:?}");
     }
 
     #[test]
     fn wireframe_boundary_terminal_caps() {
-        // Audit A25: open tube ends at valence-1 selected verts get cap
-        // quads so the shell closes instead of floating box ends.
+        // Audit A25: open single-face wireframe emits outer boundary caps so
+        // the shell closes watertight (12 verts, 12 quads, 0 boundary/non-manifold).
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2972,10 +2992,8 @@ mod bmesh_ops_tests {
         }
         m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
         let out = wireframe_faces(&m, &FaceSelector::All, 0.2, 0.0, 3).unwrap();
-        // Closed rectangular frame: 4 junction squares (16 verts), 16 strip
-        // quads, no terminals (every corner has valence 2 in the frame).
-        assert_eq!(out.verts.len(), 36, "4 junction centers + 4 edges x 2 ends x 4 corners");
-        assert_eq!(out.faces.len(), 48, "16 strip quads + 32 fan tris");
+        assert_eq!(out.verts.len(), 12, "8 outer corner pairs + 4 inner corners");
+        assert_eq!(out.faces.len(), 12, "8 bevel quads + 4 boundary caps");
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert_eq!(inv.boundary_edges, 0, "{inv:?}");
         assert_eq!(inv.non_manifold_edges, 0, "{inv:?}");

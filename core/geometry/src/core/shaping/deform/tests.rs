@@ -291,13 +291,10 @@ fn snake_hook_thumb_pose_and_slide_relax_change_geometry() {
         );
     }
 
-    // Mask paints alpha near the brush center only.
+    // Mask paints per-vertex weights into PolyMesh::sculpt_mask near brush center.
     let masked = deform_sculpt(&base, SculptMode::Mask, top, 0.8, 1.0, Vec3::ZERO, 0, 13).unwrap();
-    let any_masked = masked
-        .faces
-        .iter()
-        .any(|f| f.colors.iter().any(|c| c[3] > 0.5));
-    assert!(any_masked, "mask brush must paint alpha near the top");
+    let any_masked = masked.sculpt_mask.iter().any(|&m| m > 0.5);
+    assert!(any_masked, "mask brush must paint sculpt_mask near the top");
 
     // FaceSets paints faces within the brush radius with a fresh
     // persistent id and one deterministic color (audit D5; was
@@ -365,8 +362,9 @@ fn remaining_brushes_change_geometry_as_documented() {
         }
     }
 
-    // Draw vector displacement moves along +X near the top.
-    let dvd = deform_sculpt(
+    // Draw vector displacement moves along tangent +X near the top when explicit VDM vectors are supplied.
+    let vdisp = vec![Vec3::new(1.0, 0.0, 0.0); base.verts.len()];
+    let dvd = deform_sculpt_ex(
         &base,
         SculptMode::DrawVectorDisplacement,
         top,
@@ -374,34 +372,58 @@ fn remaining_brushes_change_geometry_as_documented() {
         0.3,
         Vec3::X,
         0,
+        SculptParams {
+            vector_displacement: Some(&vdisp),
+            ..Default::default()
+        },
         26,
     )
     .unwrap();
     assert!(moved_any(&base, &dvd));
-    let top_vert = dvd
+    let top_idx = base
         .verts
         .iter()
-        .max_by(|a, b| a.y.partial_cmp(&b.y).unwrap())
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (**a - top).len_sq().partial_cmp(&(**b - top).len_sq()).unwrap())
+        .map(|(i, _)| i)
         .unwrap();
+    let top_vert = dvd.verts[top_idx];
     assert!(
-        top_vert.x > 0.05,
-        "top verts displaced toward +X: {top_vert:?}"
+        top_vert.x - base.verts[top_idx].x > 0.05,
+        "top vert displaced toward +X: {:?} -> {top_vert:?}",
+        base.verts[top_idx]
     );
 
     // Enhance details / multires eraser / smear move verts on a displaced sphere.
     let displaced_base =
         deform_sculpt(&base, SculptMode::Inflate, top, 1.2, 0.2, Vec3::ZERO, 0, 27).unwrap();
+    let enh = deform_sculpt(&displaced_base, SculptMode::EnhanceDetails, top, 1.0, 0.7, Vec3::X, 0, 28).unwrap();
+    assert!(moved_any(&displaced_base, &enh), "EnhanceDetails must move verts");
     for (mode, seed) in [
-        (SculptMode::EnhanceDetails, 28),
         (SculptMode::MultiresDisplacementEraser, 29),
         (SculptMode::MultiresDisplacementSmear, 30),
     ] {
-        let out = deform_sculpt(&displaced_base, mode, top, 1.0, 0.7, Vec3::X, 0, seed).unwrap();
+        let out = deform_sculpt_ex(
+            &displaced_base,
+            mode,
+            top,
+            1.0,
+            0.7,
+            Vec3::X,
+            0,
+            SculptParams {
+                base_positions: Some(&base.verts),
+                ..Default::default()
+            },
+            seed,
+        )
+        .unwrap();
         assert!(moved_any(&displaced_base, &out), "{mode:?} must move verts");
     }
 
-    // Scene project flattens toward the brush plane (verts near top move in Y toward center plane y=1... plane through top perpendicular Y: y values shrink toward 1 from above-side verts).
-    let projected = deform_sculpt(
+    // Scene project projects vertices onto target mesh along ray direction.
+    let proj_tgt = make_sphere(0.6, 16, 8, 1);
+    let projected = deform_sculpt_ex(
         &base,
         SculptMode::SceneProject,
         top,
@@ -409,12 +431,16 @@ fn remaining_brushes_change_geometry_as_documented() {
         1.0,
         Vec3::Y,
         0,
+        SculptParams {
+            project_target: Some(&proj_tgt),
+            ..Default::default()
+        },
         31,
     )
     .unwrap();
     assert!(moved_any(&base, &projected));
 
-    // SmoothMask blurs painted alpha: after Mask, SmoothMask spreads alpha to neighbors.
+    // SmoothMask blurs painted sculpt_mask: after Mask, SmoothMask spreads weights to neighbors.
     let masked = deform_sculpt(
         &base,
         SculptMode::Mask,
@@ -437,26 +463,13 @@ fn remaining_brushes_change_geometry_as_documented() {
         33,
     )
     .unwrap();
-    let max_alpha_before = masked
-        .faces
-        .iter()
-        .flat_map(|f| f.colors.iter())
-        .map(|c| c[3])
-        .fold(0.0f32, f32::max);
-    let nonzero_before = masked
-        .faces
-        .iter()
-        .filter(|f| f.colors.iter().any(|c| c[3] > 0.01))
-        .count();
-    let nonzero_after = smoothed
-        .faces
-        .iter()
-        .filter(|f| f.colors.iter().any(|c| c[3] > 0.01))
-        .count();
-    assert!(max_alpha_before > 0.5);
+    let max_mask_before = masked.sculpt_mask.iter().copied().fold(0.0f32, f32::max);
+    let nonzero_before = masked.sculpt_mask.iter().filter(|&&m| m > 0.01).count();
+    let nonzero_after = smoothed.sculpt_mask.iter().filter(|&&m| m > 0.01).count();
+    assert!(max_mask_before > 0.5);
     assert!(
         nonzero_after >= nonzero_before,
-        "smooth mask spreads alpha: {nonzero_before} -> {nonzero_after}"
+        "smooth mask spreads weights: {nonzero_before} -> {nonzero_after}"
     );
 }
 

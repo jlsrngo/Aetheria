@@ -8,7 +8,7 @@ use crate::core::io::alembic::{
     AlembicObjectSample,
 };
 
-use super::super::fbx::write_fbx_ascii_bytes;
+use super::super::fbx::write_fbx_binary_bytes_with_unit;
 use super::super::ply::{write_ply, write_ply_bytes};
 use super::blend::write_blend_with_unit;
 use super::glb::{write_glb_bytes_with_unit, write_named_glb};
@@ -25,8 +25,8 @@ fn single_sample(mesh: &PolyMesh) -> AlembicObjectSample<'_> {
     }
 }
 
-/// Export by extension string (`glb`, `obj`, `ply`, `stl`, `3mf`, `step`, `stp`, `abc`, `usda`) into memory bytes,
-/// treating model coordinates as metres.
+/// Export by extension string (`glb`, `obj`, `ply`, `stl`, `3mf`, `step`, `stp`, `fbx`, `abc`, `usda`, `usd`)
+/// into memory bytes, treating model coordinates as metres.
 pub fn export_mesh_bytes(mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
     export_mesh_bytes_with_unit(mesh, ext, Unit::Meter)
 }
@@ -48,26 +48,29 @@ pub fn export_mesh_bytes_with_unit(
         "stl" => write_stl_binary_bytes(mesh),
         "3mf" => write_3mf_bytes_with_unit(mesh, unit),
         "step" | "stp" => write_step_bytes_with_unit(mesh, unit),
-        "fbx" => write_fbx_ascii_bytes(mesh),
+        "fbx" => write_fbx_binary_bytes_with_unit(mesh, unit),
         "abc" => write_alembic_ogawa_bytes(&[single_sample(mesh)], AlembicExportOptions::default()),
         "usda" | "usd" => {
-            export_usda_animation(&[single_sample(mesh)], AlembicExportOptions::default())
-                .map(|txt| txt.into_bytes())
+            let usd_opts = AlembicExportOptions {
+                meters_per_unit: unit.meters_per_unit(),
+                ..Default::default()
+            };
+            export_usda_animation(&[single_sample(mesh)], usd_opts).map(|txt| txt.into_bytes())
         }
         other => Err(format!(
-            "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx)"
+            "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step, .stp, .abc, .usda, .usd, .fbx)"
         )),
     }
 }
 
-/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, and .blend on native),
-/// treating model coordinates as metres.
+/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, .fbx, .abc, .usda, .usd,
+/// and .blend on native), treating model coordinates as metres.
 pub fn export_mesh(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
     export_mesh_with_unit(mesh, path, Unit::Meter)
 }
 
-/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, and .blend on native)
-/// for a model authored in `unit` (see [`export_mesh_bytes_with_unit`] for per-format behaviour).
+/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, .fbx, .abc, .usda, .usd,
+/// and .blend on native) for a model authored in `unit` (see [`export_mesh_bytes_with_unit`]).
 pub fn export_mesh_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
     export_mesh_with_name(mesh, path, unit, "sculta_mesh")
 }
@@ -91,21 +94,25 @@ pub(crate) fn export_mesh_with_name(
         "3mf" => write_3mf_with_unit(mesh, path, unit),
         "step" | "stp" => write_step_with_unit(mesh, path, unit),
         "fbx" => {
-            let bytes = write_fbx_ascii_bytes(mesh)?;
+            let bytes = write_fbx_binary_bytes_with_unit(mesh, unit)?;
             std::fs::write(path, bytes).map_err(|e| format!("write .fbx file failed: {e}"))
         }
         "abc" => write_alembic_ogawa_file(path, &[single_sample(mesh)], AlembicExportOptions::default()),
         "usda" | "usd" => {
-            let txt = export_usda_animation(&[single_sample(mesh)], AlembicExportOptions::default())?;
+            let usd_opts = AlembicExportOptions {
+                meters_per_unit: unit.meters_per_unit(),
+                ..Default::default()
+            };
+            let txt = export_usda_animation(&[single_sample(mesh)], usd_opts)?;
             std::fs::write(path, txt).map_err(|e| format!("write .usda file failed: {e}"))
         }
         #[cfg(not(target_arch = "wasm32"))]
         "blend" => write_blend_with_unit(mesh, path, unit),
         _ => {
             #[cfg(not(target_arch = "wasm32"))]
-            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx, .blend";
+            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .stp, .abc, .usda, .usd, .fbx, .blend";
             #[cfg(target_arch = "wasm32")]
-            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx";
+            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .stp, .abc, .usda, .usd, .fbx";
             Err(format!(
                 "unsupported export extension '.{ext}' (supported: {supported})"
             ))

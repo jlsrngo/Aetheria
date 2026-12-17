@@ -224,19 +224,38 @@ pub(crate) fn segment_charts(
             out.push(chart);
             continue;
         }
+        let mut bb_min = Vec3::splat(f64::INFINITY);
+        let mut bb_max = Vec3::splat(f64::NEG_INFINITY);
         let mut mean_c = Vec3::ZERO;
         for &fi in &chart {
-            mean_c += prep.face_c[fi];
+            let c = prep.face_c[fi];
+            bb_min = bb_min.min(c);
+            bb_max = bb_max.max(c);
+            mean_c += c;
         }
         mean_c = mean_c / (chart.len() as f64);
+        let ext = bb_max - bb_min;
+        let axis = if ext.x >= ext.y && ext.x >= ext.z {
+            0
+        } else if ext.y >= ext.z {
+            1
+        } else {
+            2
+        };
+        let split_val = mean_c.to_array()[axis];
         let mut left = Vec::new();
         let mut right = Vec::new();
-        for fi in chart {
-            if prep.face_c[fi].x <= mean_c.x {
+        for &fi in &chart {
+            if prep.face_c[fi].to_array()[axis] <= split_val {
                 left.push(fi);
             } else {
                 right.push(fi);
             }
+        }
+        if left.is_empty() || right.is_empty() {
+            let mid = chart.len() / 2;
+            left = chart[..mid].to_vec();
+            right = chart[mid..].to_vec();
         }
         for half in [left, right] {
             if !half.is_empty() {
@@ -259,6 +278,115 @@ fn has_chart_boundary(mesh: &PolyMesh, faces: &[usize]) -> bool {
         }
     }
     ec.values().any(|&c| c == 1)
+}
+
+pub(crate) fn seg_cross_strict(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| -> f64 {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    const EPS: f64 = 1e-10;
+    ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
+        && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS))
+}
+
+pub(crate) fn pt_in_tri_strict(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+    let orient = |u: [f64; 2], v: [f64; 2], w: [f64; 2]| -> f64 {
+        (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    };
+    let d1 = orient(a, b, p);
+    let d2 = orient(b, c, p);
+    let d3 = orient(c, a, p);
+    const EPS: f64 = 1e-10;
+    (d1 > EPS && d2 > EPS && d3 > EPS) || (d1 < -EPS && d2 < -EPS && d3 < -EPS)
+}
+
+/// Collect chart-local triangulated indices for `ch`.
+pub(crate) fn collect_chart_tris(mesh: &PolyMesh, ch: &super::types::Chart) -> Vec<[usize; 3]> {
+    let mut tris = Vec::new();
+    for (lfi, &fi) in ch.faces.iter().enumerate() {
+        let lv = &ch.face_local_verts[lfi];
+        for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+            tris.push([lv[ca], lv[cb], lv[cc]]);
+        }
+    }
+    tris
+}
+
+/// Detect intra-chart 2D triangle-triangle overlap (segment crossing or vertex
+/// containment) even when every triangle has positive signed area (`E9`).
+pub(crate) fn chart_has_2d_overlap(
+    tris: &[[usize; 3]],
+    uvs: &[[f64; 2]],
+    skip_shared_verts: bool,
+) -> bool {
+    let n = tris.len();
+    if n < 2 || n > 2048 {
+        return false;
+    }
+    let mut bboxes: Vec<[f64; 4]> = Vec::with_capacity(n);
+    for &[a, b, c] in tris {
+        let (pa, pb, pc) = (uvs[a], uvs[b], uvs[c]);
+        bboxes.push([
+            pa[0].min(pb[0]).min(pc[0]),
+            pa[1].min(pb[1]).min(pc[1]),
+            pa[0].max(pb[0]).max(pc[0]),
+            pa[1].max(pb[1]).max(pc[1]),
+        ]);
+    }
+    for i in 0..n {
+        let ti = tris[i];
+        let bi = bboxes[i];
+        let pi = [uvs[ti[0]], uvs[ti[1]], uvs[ti[2]]];
+        for j in (i + 1)..n {
+            let bj = bboxes[j];
+            if bi[2] <= bj[0] + 1e-10
+                || bj[2] <= bi[0] + 1e-10
+                || bi[3] <= bj[1] + 1e-10
+                || bj[3] <= bi[1] + 1e-10
+            {
+                continue;
+            }
+            let tj = tris[j];
+            if skip_shared_verts
+                && (ti[0] == tj[0]
+                    || ti[0] == tj[1]
+                    || ti[0] == tj[2]
+                    || ti[1] == tj[0]
+                    || ti[1] == tj[1]
+                    || ti[1] == tj[2]
+                    || ti[2] == tj[0]
+                    || ti[2] == tj[1]
+                    || ti[2] == tj[2])
+            {
+                continue;
+            }
+            let pj = [uvs[tj[0]], uvs[tj[1]], uvs[tj[2]]];
+            for ei in 0..3 {
+                let (ia, ib) = (pi[ei], pi[(ei + 1) % 3]);
+                for ej in 0..3 {
+                    let (ja, jb) = (pj[ej], pj[(ej + 1) % 3]);
+                    if seg_cross_strict(ia, ib, ja, jb) {
+                        return true;
+                    }
+                }
+            }
+            for &v in &pi {
+                if pt_in_tri_strict(v, pj[0], pj[1], pj[2]) {
+                    return true;
+                }
+            }
+            for &v in &pj {
+                if pt_in_tri_strict(v, pi[0], pi[1], pi[2]) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Count non-degenerate 3D triangles that have inverted or collapsed 2D UV area.

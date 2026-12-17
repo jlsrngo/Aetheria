@@ -5,7 +5,7 @@ use crate::analytic::{AnalyticSurface, SurfaceRef};
 use crate::math::{Aabb, Vec3};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type LineageId = u64;
 
@@ -294,6 +294,13 @@ pub struct PolyMesh {
     /// K-MAT4 active UV layer name (`None` = legacy unnamed active `Face::uvs`).
     #[serde(default)]
     pub active_uv_layer: Option<String>,
+    /// Multi-layer per-corner RGBA colors aligned with `faces` (`F22`: Blender Color attributes).
+    /// `Face::colors` remains the active-layer alias for backward compatibility.
+    #[serde(default)]
+    pub color_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 4]>>>,
+    /// Active color layer name (`None` = legacy unnamed active `Face::colors`).
+    #[serde(default)]
+    pub active_color_layer: Option<String>,
     /// Per-edge semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, canonical `(min_v, max_v)` key).
     #[serde(default)]
     pub edge_creases: BTreeMap<(usize, usize), f32>,
@@ -301,7 +308,26 @@ pub struct PolyMesh {
     /// audit E16, Blender edge sharp). Corner normals never smooth
     /// across these edges. Empty = legacy smooth-angle behavior only.
     #[serde(default)]
-    pub sharp_edges: std::collections::BTreeSet<(usize, usize)>,
+    pub sharp_edges: BTreeSet<(usize, usize)>,
+    /// Undirected bare wireframe edges not covered by any face (audit A7/F35:
+    /// `extrude_verts`, `MeshLine`, `MeshCircle`, wire edges).
+    #[serde(default)]
+    pub loose_edges: BTreeSet<(usize, usize)>,
+    /// Per-vertex semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, Blender `crease_vert`, C3).
+    #[serde(default)]
+    pub vertex_creases: BTreeMap<usize, f32>,
+    /// Persistent flat-shaded face indices (Blender `sharp_face` attribute, audit E16).
+    #[serde(default)]
+    pub sharp_faces: BTreeSet<usize>,
+    /// Persistent per-vertex sculpt mask aligned with `verts` (`0.0..=1.0`, audit D4).
+    #[serde(default)]
+    pub sculpt_mask: Vec<f32>,
+    /// Persistent UV seam edge flags (canonical `(min_v, max_v)` keys, Blender `uv_seam`, A10/E14).
+    #[serde(default)]
+    pub uv_seams: BTreeSet<(usize, usize)>,
+    /// Persistent named attributes attached to this mesh (F21/GeoNodes).
+    #[serde(default)]
+    pub named_attributes: crate::core::model::attributes::GeometryAttributes,
     /// Per-vertex skin layer aligned with `verts` when non-empty (GEO-07).
     #[serde(default)]
     pub skin_vertices: Vec<SkinVertex>,
@@ -352,8 +378,16 @@ impl PolyMesh {
             surfaces: Vec::new(),
             uv_layers: std::collections::BTreeMap::new(),
             active_uv_layer: None,
-            edge_creases: std::collections::BTreeMap::new(),
-            sharp_edges: std::collections::BTreeSet::new(),
+            color_layers: std::collections::BTreeMap::new(),
+            active_color_layer: None,
+            edge_creases: BTreeMap::new(),
+            sharp_edges: BTreeSet::new(),
+            loose_edges: BTreeSet::new(),
+            vertex_creases: BTreeMap::new(),
+            sharp_faces: BTreeSet::new(),
+            sculpt_mask: Vec::new(),
+            uv_seams: BTreeSet::new(),
+            named_attributes: crate::core::model::attributes::GeometryAttributes::new(),
             skin_vertices: Vec::new(),
             vertex_normals: Vec::new(),
             next_lineage: 1,
@@ -396,6 +430,96 @@ impl PolyMesh {
     #[inline]
     pub fn is_sharp_edge(&self, a: usize, b: usize) -> bool {
         self.sharp_edges.contains(&edge_key(a, b))
+    }
+
+    /// Insert an undirected bare wireframe edge `(a, b)` into `loose_edges`.
+    pub fn add_loose_edge(&mut self, a: usize, b: usize) {
+        if a != b && a < self.verts.len() && b < self.verts.len() {
+            self.loose_edges.insert(edge_key(a, b));
+        }
+    }
+
+    /// Assign a semi-sharp Catmull-Clark vertex crease weight (`0.0..=1.0`).
+    /// Weights `<= 0.0` remove the crease entry.
+    pub fn set_vertex_crease(&mut self, vi: usize, weight: f32) {
+        if vi >= self.verts.len() || !weight.is_finite() {
+            return;
+        }
+        let w = weight.clamp(0.0, 1.0);
+        if w <= 1e-6 {
+            self.vertex_creases.remove(&vi);
+        } else {
+            self.vertex_creases.insert(vi, w);
+        }
+    }
+
+    /// Read the semi-sharp vertex crease weight (`0.0..=1.0`) for vertex `vi`.
+    #[inline]
+    pub fn vertex_crease(&self, vi: usize) -> f32 {
+        self.vertex_creases.get(&vi).copied().unwrap_or(0.0)
+    }
+
+    /// Mark faces as flat-shaded / sharp (`sharp_faces`, Blender `sharp_face`, E16).
+    pub fn mark_sharp_faces(&mut self, faces: &[usize]) {
+        for &fi in faces {
+            if fi < self.faces.len() {
+                self.sharp_faces.insert(fi);
+            }
+        }
+    }
+
+    /// Whether face `fi` is sharp/flat-shaded via `sharp_faces` or legacy `flat_shaded` tag.
+    #[inline]
+    pub fn is_face_sharp(&self, fi: usize) -> bool {
+        self.sharp_faces.contains(&fi)
+            || self.faces.get(fi).map_or(false, |f| f.has_tag("flat_shaded"))
+    }
+
+    /// Mark edges as UV seams (`uv_seams`, canonical `(min_v, max_v)` keys).
+    pub fn mark_uv_seams(&mut self, edges: &[(usize, usize)]) {
+        for &(a, b) in edges {
+            if a != b && a < self.verts.len() && b < self.verts.len() {
+                self.uv_seams.insert(edge_key(a, b));
+            }
+        }
+    }
+
+    /// Whether edge `(a, b)` is marked as a UV seam.
+    #[inline]
+    pub fn is_uv_seam(&self, a: usize, b: usize) -> bool {
+        self.uv_seams.contains(&edge_key(a, b))
+    }
+
+    /// Set the persistent sculpt mask on vertex `vi` (lazily allocating `sculpt_mask`).
+    pub fn set_sculpt_mask(&mut self, vi: usize, value: f32) {
+        if vi >= self.verts.len() || !value.is_finite() {
+            return;
+        }
+        if self.sculpt_mask.len() != self.verts.len() {
+            self.sculpt_mask.resize(self.verts.len(), 0.0);
+        }
+        self.sculpt_mask[vi] = value.clamp(0.0, 1.0);
+    }
+
+    /// Validates and sets/replaces a named attribute directly on this mesh.
+    pub fn set_named_attribute(
+        &mut self,
+        attribute: crate::core::model::attributes::NamedAttribute,
+    ) -> Result<(), String> {
+        if attribute.name.trim().is_empty() {
+            return Err("[CHECK] Attribute name must not be empty".into());
+        }
+        attribute.validate_on_mesh(self, 0)?;
+        self.named_attributes
+            .attributes
+            .insert(attribute.name.clone(), attribute);
+        Ok(())
+    }
+
+    /// Read persistent sculpt mask value at vertex `vi` (`0.0` when absent).
+    #[inline]
+    pub fn sculpt_mask_value(&self, vi: usize) -> f32 {
+        self.sculpt_mask.get(vi).copied().unwrap_or(0.0)
     }
 
     /// Append an exact [`AnalyticSurface`] entry to this mesh's surface table and return its ID.
@@ -487,7 +611,7 @@ impl PolyMesh {
             // Faces tagged `flat_shaded` (e.g. hardened bevel strips,
             // Blender `harden_normals`) keep their exact face normal at
             // every corner regardless of the smooth angle.
-            if fn0_valid && f.has_tag("flat_shaded") {
+            if fn0_valid && self.is_face_sharp(fi) {
                 out.push(vec![fn0.normalized(); f.verts.len()]);
                 continue;
             }
@@ -497,8 +621,11 @@ impl PolyMesh {
                 if let Some(ct) = cos_thresh {
                     if fn0_valid && vi < v_faces.len() {
                         for &(nfi, nci) in &v_faces[vi] {
-                            // Audit E16: never smooth across a sharp edge
-                            // shared with this incident face.
+                            // Audit E16: sharp faces never contribute to neighbor
+                            // smoothing, and sharp edges split smoothing across them.
+                            if nfi != fi && self.is_face_sharp(nfi) {
+                                continue;
+                            }
                             if !self.sharp_edges.is_empty()
                                 && nfi != fi
                                 && self.faces[nfi].verts.iter().any(|&w| {
@@ -699,9 +826,12 @@ impl PolyMesh {
                 }
                 let (f1, c1lo, c1hi) = inc[0];
                 let (f2, c2lo, c2hi) = inc[1];
-                if self.faces[f1].has_tag("flat_shaded")
-                    || self.faces[f2].has_tag("flat_shaded")
-                {
+                if self.is_face_sharp(f1) || self.is_face_sharp(f2) {
+                    continue;
+                }
+                let e_lo = self.faces[f1].verts[c1lo];
+                let e_hi = self.faces[f1].verts[c1hi];
+                if self.is_sharp_edge(e_lo, e_hi) {
                     continue;
                 }
                 let smooth = match cos_thresh {
@@ -1121,26 +1251,43 @@ impl PolyMesh {
     }
 
     pub fn triangulated(&self) -> PolyMesh {
+        use crate::core::model::attributes::{mesh_edge_list, AttributeDomain, NamedAttribute};
         let mut out = PolyMesh::new();
         out.verts = self.verts.clone();
         out.materials = self.materials.clone();
         out.smooth_angle_deg = self.smooth_angle_deg;
         out.weighted_normals = self.weighted_normals;
         out.pivot = self.pivot;
+        out.name = self.name.clone();
         out.surfaces = self.surfaces.clone();
         out.next_lineage = self.next_lineage;
-        // Audit A16/E18/F6 residual: vertex layers, creases, active layer
-        // and named UV layers ride along aligned (verts copy 1:1, so
-        // per-vertex layers clone directly; named layers rebuild per
-        // emitted triangle below).
+        // Audit A16/E18/F6 residual: preserve all aligned vertex, edge, seam,
+        // crease, mask, face-set, sharp-face, and UV/named-attribute layers.
         out.edge_creases = self.edge_creases.clone();
         out.sharp_edges = self.sharp_edges.clone();
+        out.loose_edges = self.loose_edges.clone();
+        out.vertex_creases = self.vertex_creases.clone();
+        out.uv_seams = self.uv_seams.clone();
+        out.sculpt_mask = self.sculpt_mask.clone();
         out.skin_vertices = self.skin_vertices.clone();
         out.vertex_normals = self.vertex_normals.clone();
         out.active_uv_layer = self.active_uv_layer.clone();
         let layer_names: Vec<String> = self.uv_layers.keys().cloned().collect();
         for name in &layer_names {
             out.uv_layers.insert(name.clone(), Vec::new());
+        }
+        out.active_color_layer = self.active_color_layer.clone();
+        let color_layer_names: Vec<String> = self.color_layers.keys().cloned().collect();
+        for name in &color_layer_names {
+            out.color_layers.insert(name.clone(), Vec::new());
+        }
+        let mut tri_to_face: Vec<usize> = Vec::with_capacity(self.faces.len() * 2);
+        let mut tri_corner_map: Vec<usize> = Vec::with_capacity(self.faces.len() * 6);
+        let mut src_corner_offsets: Vec<usize> = Vec::with_capacity(self.faces.len());
+        let mut c_acc = 0usize;
+        for f in &self.faces {
+            src_corner_offsets.push(c_acc);
+            c_acc += f.verts.len();
         }
         for (fi, f) in self.faces.iter().enumerate() {
             let arity = f.verts.len();
@@ -1154,54 +1301,97 @@ impl PolyMesh {
                     _ => Vec::new(),
                 })
                 .collect();
-            let has_named = named_entries.iter().any(|v| !v.is_empty());
-            if has_uvs || has_colors || has_cn || has_named {
-                for [ca, cb, cc] in self.triangulate_face_corners(fi) {
-                    let tri = [f.verts[ca], f.verts[cb], f.verts[cc]];
-                    let mut nf = Face::new(SmallVec::from_slice(&tri), f.lineage, f.op_id);
-                    nf.tags = f.tags.clone();
-                    nf.mat_id = f.mat_id;
-                    if has_uvs {
-                        nf.uvs = vec![f.uvs[ca], f.uvs[cb], f.uvs[cc]];
-                    }
-                    if has_colors {
-                        nf.colors = vec![f.colors[ca], f.colors[cb], f.colors[cc]];
-                    }
-                    if has_cn {
-                        nf.corner_normals =
-                            vec![f.corner_normals[ca], f.corner_normals[cb], f.corner_normals[cc]];
-                    }
-                    nf.surface = f.surface;
-                    out.faces.push(nf);
-                    for (li, name) in layer_names.iter().enumerate() {
-                        let entry = if named_entries[li].is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![
-                                named_entries[li][ca],
-                                named_entries[li][cb],
-                                named_entries[li][cc],
-                            ]
-                        };
-                        out.uv_layers
-                            .get_mut(name)
-                            .expect("uv layer seeded above")
-                            .push(entry);
-                    }
+            let color_entries: Vec<Vec<[f32; 4]>> = color_layer_names
+                .iter()
+                .map(|name| match self.color_layers.get(name).and_then(|l| l.get(fi)) {
+                    Some(cols) if cols.len() == arity => cols.clone(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            let f_sharp = self.sharp_faces.contains(&fi);
+            let f_base = src_corner_offsets[fi];
+            for [ca, cb, cc] in self.triangulate_face_corners(fi) {
+                let tri = [f.verts[ca], f.verts[cb], f.verts[cc]];
+                let mut nf = Face::new(SmallVec::from_slice(&tri), f.lineage, f.op_id);
+                nf.tags = f.tags.clone();
+                nf.mat_id = f.mat_id;
+                nf.face_set = f.face_set;
+                if has_uvs {
+                    nf.uvs = vec![f.uvs[ca], f.uvs[cb], f.uvs[cc]];
                 }
-            } else {
-                for tri in self.triangulate_face(fi) {
-                    let mut nf = Face::new(SmallVec::from_slice(&tri), f.lineage, f.op_id);
-                    nf.tags = f.tags.clone();
-                    nf.mat_id = f.mat_id;
-                    nf.surface = f.surface;
-                    out.faces.push(nf);
-                    for name in &layer_names {
-                        out.uv_layers
-                            .get_mut(name)
-                            .expect("uv layer seeded above")
-                            .push(Vec::new());
+                if has_colors {
+                    nf.colors = vec![f.colors[ca], f.colors[cb], f.colors[cc]];
+                }
+                if has_cn {
+                    nf.corner_normals =
+                        vec![f.corner_normals[ca], f.corner_normals[cb], f.corner_normals[cc]];
+                }
+                nf.surface = f.surface;
+                let out_fi = out.faces.len();
+                out.faces.push(nf);
+                if f_sharp {
+                    out.sharp_faces.insert(out_fi);
+                }
+                tri_to_face.push(fi);
+                tri_corner_map.extend_from_slice(&[f_base + ca, f_base + cb, f_base + cc]);
+                for (li, name) in layer_names.iter().enumerate() {
+                    let entry = if named_entries[li].is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![
+                            named_entries[li][ca],
+                            named_entries[li][cb],
+                            named_entries[li][cc],
+                        ]
+                    };
+                    out.uv_layers
+                        .get_mut(name)
+                        .expect("uv layer seeded above")
+                        .push(entry);
+                }
+                for (li, name) in color_layer_names.iter().enumerate() {
+                    let entry = if color_entries[li].is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![
+                            color_entries[li][ca],
+                            color_entries[li][cb],
+                            color_entries[li][cc],
+                        ]
+                    };
+                    out.color_layers
+                        .get_mut(name)
+                        .expect("color layer seeded above")
+                        .push(entry);
+                }
+            }
+        }
+        if !self.named_attributes.is_empty() {
+            let src_edge_idx: HashMap<(usize, usize), usize> = mesh_edge_list(self)
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| (e, i))
+                .collect();
+            let dst_edges = mesh_edge_list(&out);
+            for (name, attr) in self.named_attributes.iter() {
+                let next_storage = match attr.domain {
+                    AttributeDomain::Point | AttributeDomain::Instance | AttributeDomain::Curve | AttributeDomain::Layer => {
+                        Some(attr.storage.clone())
                     }
+                    AttributeDomain::Face => Some(attr.storage.reindex(&tri_to_face)),
+                    AttributeDomain::FaceCorner => Some(attr.storage.reindex(&tri_corner_map)),
+                    AttributeDomain::Edge => {
+                        let edge_map: Vec<usize> = dst_edges
+                            .iter()
+                            .map(|e| src_edge_idx.get(e).copied().unwrap_or(0))
+                            .collect();
+                        Some(attr.storage.reindex(&edge_map))
+                    }
+                };
+                if let Some(storage) = next_storage {
+                    let _ = out.set_named_attribute(
+                        NamedAttribute::new(name.clone(), attr.domain, storage),
+                    );
                 }
             }
         }
@@ -1247,13 +1437,63 @@ impl PolyMesh {
         // preserves outward canonical normals across reflections, so `SurfaceRef::same_sense` stays
         // unchanged when reversing vertex order here.
         if s.x * s.y * s.z < 0.0 {
-            for f in &mut self.faces {
-                f.verts.reverse();
-                if f.uvs.len() == f.verts.len() {
-                    f.uvs.reverse();
+            let all: Vec<usize> = (0..self.faces.len()).collect();
+            self.reverse_face_list_data(&all, false, false);
+        }
+    }
+
+    fn reverse_face_list_data(
+        &mut self,
+        face_indices: &[usize],
+        negate_corner_normals: bool,
+        flip_surfaces: bool,
+    ) {
+        if face_indices.is_empty() {
+            return;
+        }
+        let mut corner_offsets = Vec::with_capacity(self.faces.len());
+        let mut acc = 0usize;
+        for f in &self.faces {
+            corner_offsets.push(acc);
+            acc += f.verts.len();
+        }
+        for &fi in face_indices {
+            let f = &mut self.faces[fi];
+            f.verts.reverse();
+            if f.uvs.len() == f.verts.len() {
+                f.uvs.reverse();
+            }
+            if f.colors.len() == f.verts.len() {
+                f.colors.reverse();
+            }
+            if f.corner_normals.len() == f.verts.len() {
+                f.corner_normals.reverse();
+                if negate_corner_normals {
+                    for n in &mut f.corner_normals {
+                        *n = -*n;
+                    }
                 }
-                if f.colors.len() == f.verts.len() {
-                    f.colors.reverse();
+            }
+            if flip_surfaces {
+                if let Some(sr) = f.surface {
+                    f.surface = Some(sr.flipped());
+                }
+            }
+            for layer in self.uv_layers.values_mut() {
+                if let Some(fuvs) = layer.get_mut(fi) {
+                    fuvs.reverse();
+                }
+            }
+            for layer in self.color_layers.values_mut() {
+                if let Some(fcols) = layer.get_mut(fi) {
+                    fcols.reverse();
+                }
+            }
+            let start = corner_offsets[fi];
+            let k = f.verts.len();
+            for attr in self.named_attributes.attributes.values_mut() {
+                if attr.domain == crate::core::model::attributes::AttributeDomain::FaceCorner {
+                    attr.storage.reverse_slice(start, k);
                 }
             }
         }
@@ -1270,34 +1510,8 @@ impl PolyMesh {
     }
 
     pub fn flip_winding(&mut self) {
-        for f in &mut self.faces {
-            f.verts.reverse();
-            if f.uvs.len() == f.verts.len() {
-                f.uvs.reverse();
-            }
-            if f.colors.len() == f.verts.len() {
-                f.colors.reverse();
-            }
-            // Audit F6: split normals are per-corner — reverse with the
-            // corner order and negate with the winding.
-            if f.corner_normals.len() == f.verts.len() {
-                f.corner_normals.reverse();
-                for n in &mut f.corner_normals {
-                    *n = -*n;
-                }
-            }
-            if let Some(sr) = f.surface {
-                f.surface = Some(sr.flipped());
-            }
-        }
-        // Audit EF-N3/F4 residual: named UV layers are per-corner too and
-        // stored vertex normals must negate, or both desync from the
-        // flipped faces.
-        for layer in self.uv_layers.values_mut() {
-            for fuvs in layer.iter_mut() {
-                fuvs.reverse();
-            }
-        }
+        let all: Vec<usize> = (0..self.faces.len()).collect();
+        self.reverse_face_list_data(&all, true, true);
         for n in &mut self.vertex_normals {
             *n = -*n;
         }
@@ -1397,32 +1611,10 @@ impl PolyMesh {
                 }
             }
         }
-        for (fi, f) in self.faces.iter_mut().enumerate() {
-            if !flipped_roots.contains(&find(&mut parent, fi)) {
-                continue;
-            }
-            f.verts.reverse();
-            if f.uvs.len() == f.verts.len() {
-                f.uvs.reverse();
-            }
-            if f.colors.len() == f.verts.len() {
-                f.colors.reverse();
-            }
-            if f.corner_normals.len() == f.verts.len() {
-                f.corner_normals.reverse();
-                for n in &mut f.corner_normals {
-                    *n = -*n;
-                }
-            }
-            if let Some(sr) = f.surface {
-                f.surface = Some(sr.flipped());
-            }
-            for layer in self.uv_layers.values_mut() {
-                if let Some(fuvs) = layer.get_mut(fi) {
-                    fuvs.reverse();
-                }
-            }
-        }
+        let flipped_face_indices: Vec<usize> = (0..nf)
+            .filter(|fi| flipped_roots.contains(&find(&mut parent, *fi)))
+            .collect();
+        self.reverse_face_list_data(&flipped_face_indices, true, true);
         for (vi, n) in self.vertex_normals.iter_mut().enumerate() {
             if !vert_mixed[vi] {
                 if let Some(Some(root)) = vert_root.get(vi) {
@@ -1442,49 +1634,66 @@ impl PolyMesh {
         if nv == 0 {
             return;
         }
+        let pre_edges = if self
+            .named_attributes
+            .iter()
+            .any(|(_, a)| a.domain == crate::core::model::attributes::AttributeDomain::Edge)
+        {
+            Some(crate::core::model::attributes::mesh_edge_list(self))
+        } else {
+            None
+        };
         let WeldRemap {
             verts: new_verts,
             remap,
             ..
         } = weld_remap(&self.verts, tol);
         self.verts = new_verts;
+        let old_face_attrs = if !self.named_attributes.is_empty() || !self.uv_layers.is_empty() || !self.color_layers.is_empty() || !self.sharp_faces.is_empty() {
+            Some((
+                std::mem::take(&mut self.uv_layers),
+                std::mem::take(&mut self.color_layers),
+                std::mem::take(&mut self.sharp_faces),
+            ))
+        } else {
+            None
+        };
         let mut clean_faces: Vec<Face> = Vec::with_capacity(self.faces.len());
-        for mut f in self.faces.drain(..) {
-            let has_uvs = f.uvs.len() == f.verts.len();
-            let has_colors = f.colors.len() == f.verts.len();
+        let mut kept_old_faces: Vec<usize> = Vec::with_capacity(self.faces.len());
+        let mut kept_local_corners: Vec<SmallVec<[usize; 4]>> = Vec::with_capacity(self.faces.len());
+        let mut kept_corner_map: Vec<usize> = Vec::new();
+        let mut corner_acc = 0usize;
+        for (old_fi, mut f) in self.faces.drain(..).enumerate() {
+            let old_len = f.verts.len();
+            let has_uvs = f.uvs.len() == old_len;
+            let has_colors = f.colors.len() == old_len;
+            let has_cn = f.corner_normals.len() == old_len;
             let mut dedup: SmallVec<[usize; 4]> = SmallVec::new();
-            let mut dedup_uvs: Vec<[f32; 2]> = Vec::with_capacity(f.uvs.len());
-            let mut dedup_colors: Vec<[f32; 4]> = Vec::with_capacity(f.colors.len());
+            let mut dedup_corners: SmallVec<[usize; 4]> = SmallVec::new();
             for (idx, &vi) in f.verts.iter().enumerate() {
                 let nvi = remap[vi];
                 if dedup.last().copied() != Some(nvi) {
                     dedup.push(nvi);
-                    if has_uvs {
-                        dedup_uvs.push(f.uvs[idx]);
-                    }
-                    if has_colors {
-                        dedup_colors.push(f.colors[idx]);
-                    }
+                    dedup_corners.push(idx);
                 }
             }
             if dedup.len() > 1 && dedup.first() == dedup.last() {
                 dedup.pop();
-                if has_uvs {
-                    dedup_uvs.pop();
-                }
-                if has_colors {
-                    dedup_colors.pop();
-                }
+                dedup_corners.pop();
             }
             if dedup.len() < 3 {
+                corner_acc += old_len;
                 continue;
             }
             f.verts = dedup;
             if has_uvs {
-                f.uvs = dedup_uvs;
+                f.uvs = dedup_corners.iter().map(|&c| f.uvs[c]).collect();
             }
             if has_colors {
-                f.colors = dedup_colors;
+                f.colors = dedup_corners.iter().map(|&c| f.colors[c]).collect();
+            }
+            if has_cn {
+                f.corner_normals = dedup_corners.iter().map(|&c| f.corner_normals[c]).collect();
             }
             let v0 = self.verts[f.verts[0]];
             let mut area2 = Vec3::ZERO;
@@ -1493,19 +1702,227 @@ impl PolyMesh {
             }
             if area2.len_sq() > 1e-24 {
                 clean_faces.push(f);
+                kept_old_faces.push(old_fi);
+                for &c in &dedup_corners {
+                    kept_corner_map.push(corner_acc + c);
+                }
+                kept_local_corners.push(dedup_corners);
             }
+            corner_acc += old_len;
         }
         self.faces = clean_faces;
+        if let Some((old_uvs, old_cols, old_sharp_faces)) = old_face_attrs {
+            for (new_fi, &old_fi) in kept_old_faces.iter().enumerate() {
+                if old_sharp_faces.contains(&old_fi) {
+                    self.sharp_faces.insert(new_fi);
+                }
+            }
+            for (lname, old_rows) in old_uvs {
+                let new_rows: Vec<Vec<[f32; 2]>> = kept_old_faces
+                    .iter()
+                    .enumerate()
+                    .map(|(new_fi, &old_fi)| match old_rows.get(old_fi) {
+                        Some(srow) if !srow.is_empty() => kept_local_corners[new_fi]
+                            .iter()
+                            .filter_map(|&c| srow.get(c).copied())
+                            .collect(),
+                        _ => Vec::new(),
+                    })
+                    .collect();
+                self.uv_layers.insert(lname, new_rows);
+            }
+            for (lname, old_rows) in old_cols {
+                let new_rows: Vec<Vec<[f32; 4]>> = kept_old_faces
+                    .iter()
+                    .enumerate()
+                    .map(|(new_fi, &old_fi)| match old_rows.get(old_fi) {
+                        Some(srow) if !srow.is_empty() => kept_local_corners[new_fi]
+                            .iter()
+                            .filter_map(|&c| srow.get(c).copied())
+                            .collect(),
+                        _ => Vec::new(),
+                    })
+                    .collect();
+                self.color_layers.insert(lname, new_rows);
+            }
+            use crate::core::model::attributes::AttributeDomain;
+            for attr in self.named_attributes.attributes.values_mut() {
+                match attr.domain {
+                    AttributeDomain::Face => attr.storage = attr.storage.reindex(&kept_old_faces),
+                    AttributeDomain::FaceCorner => {
+                        attr.storage = attr.storage.reindex(&kept_corner_map);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let nv = self.verts.len();
+        self.remap_vertex_and_edge_layers(&remap, nv, pre_edges.as_deref());
         self.compact_unused_verts();
     }
 
+    fn remap_edge_set(set: &BTreeSet<(usize, usize)>, remap: &[usize]) -> BTreeSet<(usize, usize)> {
+        let mut out = BTreeSet::new();
+        for &(a, b) in set {
+            if a >= remap.len() || b >= remap.len() {
+                continue;
+            }
+            let (na, nb) = (remap[a], remap[b]);
+            if na != usize::MAX && nb != usize::MAX && na != nb {
+                out.insert(edge_key(na, nb));
+            }
+        }
+        out
+    }
+
+    fn remap_vertex_and_edge_layers(
+        &mut self,
+        remap: &[usize],
+        new_verts_len: usize,
+        old_edges: Option<&[(usize, usize)]>,
+    ) {
+        if self.vertex_normals.len() == remap.len() {
+            let old = std::mem::take(&mut self.vertex_normals);
+            let mut next = vec![Vec3::ZERO; new_verts_len];
+            for (old_i, &new_i) in remap.iter().enumerate() {
+                if new_i < new_verts_len {
+                    next[new_i] = old[old_i];
+                }
+            }
+            self.vertex_normals = next;
+        } else {
+            self.vertex_normals.clear();
+        }
+        if self.skin_vertices.len() == remap.len() {
+            let old = std::mem::take(&mut self.skin_vertices);
+            let mut next = vec![SkinVertex::default(); new_verts_len];
+            for (old_i, &new_i) in remap.iter().enumerate() {
+                if new_i < new_verts_len {
+                    next[new_i] = old[old_i];
+                }
+            }
+            self.skin_vertices = next;
+        } else {
+            self.skin_vertices.clear();
+        }
+        if self.sculpt_mask.len() == remap.len() {
+            let old = std::mem::take(&mut self.sculpt_mask);
+            let mut next = vec![0.0f32; new_verts_len];
+            for (old_i, &new_i) in remap.iter().enumerate() {
+                if new_i < new_verts_len {
+                    next[new_i] = next[new_i].max(old[old_i]);
+                }
+            }
+            self.sculpt_mask = next;
+        } else {
+            self.sculpt_mask.clear();
+        }
+        if !self.vertex_creases.is_empty() {
+            let mut next = BTreeMap::new();
+            for (&v, &w) in &self.vertex_creases {
+                if let Some(&nv) = remap.get(v) {
+                    if nv < new_verts_len {
+                        let e = next.entry(nv).or_insert(w);
+                        if w > *e {
+                            *e = w;
+                        }
+                    }
+                }
+            }
+            self.vertex_creases = next;
+        }
+        if !self.edge_creases.is_empty() {
+            let mut next = BTreeMap::new();
+            for (&(a, b), &w) in &self.edge_creases {
+                if a >= remap.len() || b >= remap.len() {
+                    continue;
+                }
+                let (na, nb) = (remap[a], remap[b]);
+                if na != usize::MAX && nb != usize::MAX && na != nb {
+                    let key = edge_key(na, nb);
+                    let e = next.entry(key).or_insert(w);
+                    if w > *e {
+                        *e = w;
+                    }
+                }
+            }
+            self.edge_creases = next;
+        }
+        if !self.sharp_edges.is_empty() {
+            self.sharp_edges = Self::remap_edge_set(&self.sharp_edges, remap);
+        }
+        if !self.uv_seams.is_empty() {
+            self.uv_seams = Self::remap_edge_set(&self.uv_seams, remap);
+        }
+        if !self.loose_edges.is_empty() {
+            self.loose_edges = Self::remap_edge_set(&self.loose_edges, remap);
+        }
+        if !self.named_attributes.is_empty() {
+            use crate::core::model::attributes::{mesh_edge_list, AttributeDomain};
+            let new_edges = if self
+                .named_attributes
+                .iter()
+                .any(|(_, a)| a.domain == AttributeDomain::Edge)
+            {
+                Some(mesh_edge_list(self))
+            } else {
+                None
+            };
+            let old_edge_map: Option<HashMap<(usize, usize), usize>> = old_edges.map(|oe| {
+                oe.iter()
+                    .enumerate()
+                    .filter_map(|(i, &(a, b))| {
+                        let (na, nb) = (remap.get(a).copied()?, remap.get(b).copied()?);
+                        if na != usize::MAX && nb != usize::MAX && na != nb {
+                            Some((edge_key(na, nb), i))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            });
+            for attr in self.named_attributes.attributes.values_mut() {
+                match attr.domain {
+                    AttributeDomain::Point => {
+                        attr.storage = attr.storage.remap_indices(remap, new_verts_len);
+                    }
+                    AttributeDomain::Edge => {
+                        if let (Some(ne), Some(oem)) = (&new_edges, &old_edge_map) {
+                            let idx: Vec<usize> = ne
+                                .iter()
+                                .map(|ek| oem.get(ek).copied().unwrap_or(0))
+                                .collect();
+                            attr.storage = attr.storage.reindex(&idx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub fn compact_unused_verts(&mut self) {
+        let pre_edges = if self
+            .named_attributes
+            .iter()
+            .any(|(_, a)| a.domain == crate::core::model::attributes::AttributeDomain::Edge)
+        {
+            Some(crate::core::model::attributes::mesh_edge_list(self))
+        } else {
+            None
+        };
         let mut used = vec![false; self.verts.len()];
         for f in &self.faces {
             for &vi in &f.verts {
                 if vi < used.len() {
                     used[vi] = true;
                 }
+            }
+        }
+        for &(a, b) in &self.loose_edges {
+            if a < used.len() && b < used.len() && a != b {
+                used[a] = true;
+                used[b] = true;
             }
         }
         let mut remap = vec![usize::MAX; self.verts.len()];
@@ -1522,65 +1939,113 @@ impl PolyMesh {
                 *vi = remap[*vi];
             }
         }
-        // Audit A16 residual: per-vertex layers and crease keys follow the
-        // same remap instead of keeping pre-compaction indexing/length.
-        if self.vertex_normals.len() == remap.len() {
-            let old_normals = std::mem::take(&mut self.vertex_normals);
-            self.vertex_normals = remap
-                .iter()
-                .enumerate()
-                .filter(|(_, &n)| n != usize::MAX)
-                .map(|(old, _)| old_normals[old])
-                .collect();
-        } else {
-            self.vertex_normals.clear();
-        }
-        if self.skin_vertices.len() == remap.len() {
-            let old_skin = std::mem::take(&mut self.skin_vertices);
-            self.skin_vertices = remap
-                .iter()
-                .enumerate()
-                .filter(|(_, &n)| n != usize::MAX)
-                .map(|(old, _)| old_skin[old].clone())
-                .collect();
-        } else {
-            self.skin_vertices.clear();
-        }
-        if !self.edge_creases.is_empty() {
-            let mut new_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
-            for (&(a, b), &w) in &self.edge_creases {
-                if a >= remap.len() || b >= remap.len() {
-                    continue;
-                }
-                let (na, nb) = (remap[a], remap[b]);
-                if na == usize::MAX || nb == usize::MAX || na == nb {
-                    continue;
-                }
-                let key = if na <= nb { (na, nb) } else { (nb, na) };
-                let e = new_creases.entry(key).or_insert(w);
-                if w > *e {
-                    *e = w;
-                }
-            }
-            self.edge_creases = new_creases;
-        }
+        let nv = self.verts.len();
+        self.remap_vertex_and_edge_layers(&remap, nv, pre_edges.as_deref());
     }
 
-    /// Merge another mesh's geometry, materials, and analytic surfaces into self (disjoint append, no boolean).
+    /// Merge another mesh's geometry, materials, attributes, and analytic surfaces into self (disjoint append, no boolean).
     pub fn append_mesh(&mut self, other: &PolyMesh) {
         let offset = self.verts.len();
+        let face_offset = self.faces.len();
+        let self_edges_pre = if self
+            .named_attributes
+            .iter()
+            .any(|(_, a)| a.domain == crate::core::model::attributes::AttributeDomain::Edge)
+            || other
+                .named_attributes
+                .iter()
+                .any(|(_, a)| a.domain == crate::core::model::attributes::AttributeDomain::Edge)
+        {
+            Some(crate::core::model::attributes::mesh_edge_list(self))
+        } else {
+            None
+        };
+        let self_corner_pre: usize = self.faces.iter().map(|f| f.verts.len()).sum();
+        let other_corner_len: usize = other.faces.iter().map(|f| f.verts.len()).sum();
+
         self.verts.extend_from_slice(&other.verts);
-        if !self.vertex_normals.is_empty() {
-            // Keep imported normals aligned with verts (appended verts get
-            // zero normals; `other`'s normals are not carried over).
-            self.vertex_normals.resize(self.verts.len(), Vec3::ZERO);
+        let new_nv = self.verts.len();
+        if !self.vertex_normals.is_empty() || !other.vertex_normals.is_empty() {
+            self.vertex_normals.resize(offset, Vec3::ZERO);
+            if other.vertex_normals.len() == other.verts.len() {
+                self.vertex_normals.extend_from_slice(&other.vertex_normals);
+            } else {
+                self.vertex_normals.resize(new_nv, Vec3::ZERO);
+            }
         }
-        if !self.skin_vertices.is_empty() {
-            // Keep the skin layer aligned with verts: appended verts without
-            // skin data get the zero entry (excluded from the skeleton when
-            // the layer is used); `other`'s skin data is not carried over.
-            self.skin_vertices.resize(self.verts.len(), SkinVertex::default());
+        if !self.skin_vertices.is_empty() || !other.skin_vertices.is_empty() {
+            self.skin_vertices.resize(offset, SkinVertex::default());
+            if other.skin_vertices.len() == other.verts.len() {
+                self.skin_vertices.extend_from_slice(&other.skin_vertices);
+            } else {
+                self.skin_vertices.resize(new_nv, SkinVertex::default());
+            }
         }
+        if !self.sculpt_mask.is_empty() || !other.sculpt_mask.is_empty() {
+            self.sculpt_mask.resize(offset, 0.0);
+            if other.sculpt_mask.len() == other.verts.len() {
+                self.sculpt_mask.extend_from_slice(&other.sculpt_mask);
+            } else {
+                self.sculpt_mask.resize(new_nv, 0.0);
+            }
+        }
+        for (&(a, b), &w) in &other.edge_creases {
+            self.set_edge_crease(a + offset, b + offset, w);
+        }
+        for &(a, b) in &other.sharp_edges {
+            self.sharp_edges.insert(edge_key(a + offset, b + offset));
+        }
+        for &(a, b) in &other.uv_seams {
+            self.uv_seams.insert(edge_key(a + offset, b + offset));
+        }
+        for &(a, b) in &other.loose_edges {
+            self.loose_edges.insert(edge_key(a + offset, b + offset));
+        }
+        for (&v, &w) in &other.vertex_creases {
+            self.set_vertex_crease(v + offset, w);
+        }
+        for &fi in &other.sharp_faces {
+            self.sharp_faces.insert(fi + face_offset);
+        }
+        if self.active_uv_layer.is_none() && other.active_uv_layer.is_some() {
+            self.active_uv_layer = other.active_uv_layer.clone();
+        }
+        if !self.uv_layers.is_empty() || !other.uv_layers.is_empty() {
+            let mut all_layers: BTreeSet<String> = self.uv_layers.keys().cloned().collect();
+            all_layers.extend(other.uv_layers.keys().cloned());
+            for lname in all_layers {
+                let dst_rows = self.uv_layers.entry(lname.clone()).or_default();
+                if dst_rows.len() < face_offset {
+                    dst_rows.resize_with(face_offset, Vec::new);
+                }
+                if let Some(orows) = other.uv_layers.get(&lname) {
+                    dst_rows.extend(orows.iter().cloned());
+                }
+                if dst_rows.len() < face_offset + other.faces.len() {
+                    dst_rows.resize_with(face_offset + other.faces.len(), Vec::new);
+                }
+            }
+        }
+        if self.active_color_layer.is_none() && other.active_color_layer.is_some() {
+            self.active_color_layer = other.active_color_layer.clone();
+        }
+        if !self.color_layers.is_empty() || !other.color_layers.is_empty() {
+            let mut all_cols: BTreeSet<String> = self.color_layers.keys().cloned().collect();
+            all_cols.extend(other.color_layers.keys().cloned());
+            for lname in all_cols {
+                let dst_rows = self.color_layers.entry(lname.clone()).or_default();
+                if dst_rows.len() < face_offset {
+                    dst_rows.resize_with(face_offset, Vec::new);
+                }
+                if let Some(orows) = other.color_layers.get(&lname) {
+                    dst_rows.extend(orows.iter().cloned());
+                }
+                if dst_rows.len() < face_offset + other.faces.len() {
+                    dst_rows.resize_with(face_offset + other.faces.len(), Vec::new);
+                }
+            }
+        }
+
         let surf_offset = self.surfaces.len() as u32;
         self.surfaces.extend_from_slice(&other.surfaces);
         let default_other_mat = if other.materials.is_empty() && !self.materials.is_empty() && !other.faces.is_empty() {
@@ -1611,6 +2076,75 @@ impl PolyMesh {
             }
             nf.lineage = self.alloc_lineage();
             self.faces.push(nf);
+        }
+
+        if !self.named_attributes.is_empty() || !other.named_attributes.is_empty() {
+            use crate::core::model::attributes::{AttributeDomain, NamedAttribute};
+            let mut attr_names: BTreeSet<String> =
+                self.named_attributes.names().into_iter().map(str::to_string).collect();
+            for n in other.named_attributes.names() {
+                attr_names.insert(n.to_string());
+            }
+            let _ = self_edges_pre;
+            for name in attr_names {
+                match (
+                    self.named_attributes.get(&name).cloned(),
+                    other.named_attributes.get(&name).cloned(),
+                ) {
+                    (Some(mut sa), Some(oa)) if sa.domain == oa.domain => {
+                        if let Some(expected_self) = match sa.domain {
+                            AttributeDomain::Point => Some(offset),
+                            AttributeDomain::Face => Some(face_offset),
+                            AttributeDomain::FaceCorner => Some(self_corner_pre),
+                            AttributeDomain::Edge => self_edges_pre.as_ref().map(|e| e.len()),
+                            _ => None,
+                        } {
+                            let cur = sa.storage.len();
+                            if cur < expected_self {
+                                sa.storage.push_default(expected_self - cur);
+                            }
+                            if sa.storage.append_from(&oa.storage).is_ok() {
+                                let _ = self.set_named_attribute(sa);
+                            }
+                        }
+                    }
+                    (Some(mut sa), None) => {
+                        let pad = match sa.domain {
+                            AttributeDomain::Point => other.verts.len(),
+                            AttributeDomain::Face => other.faces.len(),
+                            AttributeDomain::FaceCorner => other_corner_len,
+                            AttributeDomain::Edge => {
+                                crate::core::model::attributes::mesh_edge_list(other).len()
+                            }
+                            _ => 0,
+                        };
+                        if !matches!(
+                            sa.storage,
+                            crate::core::model::attributes::AttributeStorage::Single(_)
+                        ) {
+                            sa.storage.push_default(pad);
+                            let _ = self.set_named_attribute(sa);
+                        }
+                    }
+                    (None, Some(oa)) => {
+                        let pad = match oa.domain {
+                            AttributeDomain::Point => offset,
+                            AttributeDomain::Face => face_offset,
+                            AttributeDomain::FaceCorner => self_corner_pre,
+                            AttributeDomain::Edge => self_edges_pre.as_ref().map_or(0, |e| e.len()),
+                            _ => 0,
+                        };
+                        let mut combined = oa.storage.empty_like();
+                        combined.push_default(pad);
+                        if combined.append_from(&oa.storage).is_ok() {
+                            let _ = self.set_named_attribute(
+                                NamedAttribute::new(name, oa.domain, combined),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -2109,5 +2643,87 @@ mod corner_normal_tests {
             true,
         );
         assert_eq!(inverted[0], inverted[4], "inverted gate includes vert 0 again");
+    }
+
+    #[test]
+    fn sharp_faces_match_blender_corner_normals_and_survive_triangulation() {
+        let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        m.smooth_angle_deg = Some(180.0);
+        // Pick one face (e.g. +Z top face) as flat-shaded via `sharp_faces`.
+        let top_fi = m
+            .faces
+            .iter()
+            .enumerate()
+            .max_by(|(a, _), (b, _)| m.face_normal(*a).z.total_cmp(&m.face_normal(*b).z))
+            .map(|(i, _)| i)
+            .unwrap();
+        m.mark_sharp_faces(&[top_fi]);
+        let cn = m.compute_corner_normals();
+        let top_n = m.face_normal(top_fi).normalized();
+        for n in &cn[top_fi] {
+            assert!((*n - top_n).len() < 1e-9, "sharp face keeps its own flat normal");
+        }
+        // Adjacent face sharing an edge with top_fi must exclude top_fi from smoothing,
+        // matching live Blender cube `use_smooth=False` behavior.
+        let adj_fi = m
+            .faces
+            .iter()
+            .enumerate()
+            .find(|(fi, f)| {
+                *fi != top_fi
+                    && f.verts.iter().filter(|v| m.faces[top_fi].verts.contains(v)).count() == 2
+            })
+            .map(|(i, _)| i)
+            .unwrap();
+        let shared_corner = m.faces[adj_fi]
+            .verts
+            .iter()
+            .position(|v| m.faces[top_fi].verts.contains(v))
+            .unwrap();
+        assert!(
+            cn[adj_fi][shared_corner].z.abs() < 1e-6,
+            "neighbor at shared sharp_face vertex must not tilt toward top_fi: {:?}",
+            cn[adj_fi][shared_corner]
+        );
+        let tri = m.triangulated();
+        assert_eq!(tri.sharp_faces.len(), 2, "triangulated sharp quad yields 2 sharp tris");
+    }
+
+    #[test]
+    fn append_mesh_preserves_layers_loose_edges_masks_and_named_attrs() {
+        use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+        let mut a = crate::core::primitives::make_box(1.0, 1.0, 1.0, 1);
+        a.sculpt_mask = vec![0.25; a.verts.len()];
+        a.mark_uv_seams(&[(0, 1)]);
+        a.set_vertex_crease(0, 0.5);
+        a.mark_sharp_faces(&[0]);
+        a.set_named_attribute(NamedAttribute::new(
+            "weight",
+            AttributeDomain::Point,
+            AttributeStorage::Float(vec![1.5; a.verts.len()]),
+        ))
+        .unwrap();
+        let mut b = crate::core::primitives::make_box(1.0, 1.0, 1.0, 2);
+        b.translate(Vec3::new(3.0, 0.0, 0.0));
+        let bv = b.add_vert(Vec3::new(5.0, 0.0, 0.0));
+        b.add_loose_edge(0, bv);
+        b.sculpt_mask = vec![0.75; b.verts.len()];
+        b.mark_sharp_faces(&[0]);
+        b.set_named_attribute(NamedAttribute::new(
+            "weight",
+            AttributeDomain::Point,
+            AttributeStorage::Float(vec![2.5; b.verts.len()]),
+        ))
+        .unwrap();
+        a.append_mesh(&b);
+        assert_eq!(a.sculpt_mask.len(), a.verts.len());
+        assert_eq!(a.loose_edges.len(), 1);
+        assert_eq!(a.sharp_faces.len(), 2);
+        assert_eq!(a.uv_seams.len(), 1);
+        assert!((a.vertex_crease(0) - 0.5).abs() < 1e-6);
+        let attr = a.named_attributes.get("weight").unwrap();
+        assert_eq!(attr.storage.len(), a.verts.len());
+        a.compact_unused_verts();
+        assert_eq!(a.loose_edges.len(), 1, "loose edge endpoint survives compaction");
     }
 }

@@ -14,8 +14,9 @@ pub use face_sets::{
     grow_face_set, relax_face_set_boundary,
 };
 pub use sculpt::{
-    deform_sculpt, deform_sculpt_ex, deform_sculpt_stroke, SculptBoundaryDeform,
-    SculptElasticDeform, SculptFalloff, SculptMode, SculptParams, SculptPoseMode,
+    deform_sculpt, deform_sculpt_ex, deform_sculpt_stroke, SculptAutomaskFlags,
+    SculptBoundaryDeform, SculptClothDeform, SculptElasticDeform, SculptFalloff, SculptMode,
+    SculptParams, SculptPoseMode, SculptPoseOrigin, SculptTrimMode,
 };
 pub use sculpt_session::SculptSession;
 
@@ -27,7 +28,8 @@ mod solidify;
 mod tests;
 
 pub use deformers::{
-    deform_curve, deform_curve_ex, deform_lattice, deform_simple, screw_profile, symmetrize_mesh,
+    deform_curve, deform_curve_ex, deform_lattice, deform_simple, deform_simple_opts,
+    screw_profile, symmetrize_mesh, SimpleDeformOptions,
 };
 pub use noise::{deform_noise, deform_worley, worley_noise_3d};
 pub use solidify::{solidify_mesh, solidify_mesh_ex, solidify_mesh_nonmanifold};

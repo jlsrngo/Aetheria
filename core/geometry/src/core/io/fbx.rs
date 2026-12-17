@@ -1,23 +1,30 @@
-//! Pure-Rust FBX (`.fbx` binary v7100–v7700 and ASCII) mesh importer.
+//! Pure-Rust FBX (`.fbx` binary v7100–v7700 and ASCII v7400) mesh & rig importer/exporter.
 //!
-//! Parses `Geometry` `"Mesh"` nodes (`Vertices`, `PolygonVertexIndex`,
-//! `LayerElementUV` `UV`/`UVIndex`), applies connected `Model` local
-//! TRS transforms (`Lcl Translation`/`Lcl Rotation`/`Lcl Scaling`), and
-//! constructs clean welded [`PolyMesh`] geometry with UVs and material slots.
+//! Imports `Geometry` `"Mesh"` nodes (`Vertices`, `PolygonVertexIndex`, named
+//! `LayerElementUV` layers, `LayerElementNormal` (`ByPolygonVertex`, `ByVertice`,
+//! `ByPolygon`, `AllSame`), `LayerElementColor`, `LayerElementTangent`),
+//! `Material` slots (`OO` Material->Model connections), full `Model` parent
+//! hierarchies with pivots/PreRotation/PostRotation/Geometric offsets, and
+//! `GlobalSettings` `UpAxis` + `UnitScaleFactor` normalization into Z-up
+//! meter-scale [`PolyMesh`] geometry.
 //!
 //! [`read_fbx_rigged_bytes_with_limits`] additionally returns the rig
-//! side-channel (GEO-03): `LimbNode` bones with local TRS, parent links
-//! and bind-pose/TransformLink matrices, Skin/Cluster deformer weights
-//! remapped onto the welded mesh vertices, and `AnimationCurve` keyframes
-//! (times converted from FBX KTime ticks at 46186158000/second) resolved
-//! through their `OP` connections to `Lcl Translation/Rotation/Scaling`
-//! channels. Blendshape deformers are not interpreted.
+//! side-channel (GEO-03): `LimbNode` bones transformed into engine space,
+//! bind-pose (`TransformLink` preferred, `BindPose` fallback), Skin/Cluster
+//! weights remapped onto welded vertices, and `AnimationCurve` keyframes
+//! filtered by active `AnimationStack`/`Takes.Current`.
+//!
+//! [`write_fbx_ascii_bytes`] / [`write_fbx_ascii_bytes_with_unit`] export
+//! Z-up FBX 7.4 ASCII with `UnitScaleFactor`, `ByPolygonVertex` split normals,
+//! named UV layers, vertex colors, and material slots.
 
+use crate::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
 use crate::math::{Aabb, Vec3};
-use crate::mesh::{Face, PolyMesh};
+use crate::mesh::{Face, Material, PolyMesh};
 use crate::nodes::io_formats::inflate_zlib_limited;
+use crate::units::Unit;
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const FBX_BINARY_MAGIC: &[u8; 21] = b"Kaydara FBX Binary  \x00";
 
@@ -205,17 +212,79 @@ fn read_fbx_node(b: &[u8], pos: &mut usize, v7500: bool, depth: usize) -> Result
     Ok(Some(FbxNode { name, props, children }))
 }
 
-struct ParsedFbxGeom {
-    id: i64,
-    verts: Vec<Vec3>,
-    poly_idx: Vec<i32>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FbxElemMap {
+    ByPolygonVertex,
+    ByVertex,
+    ByPolygon,
+    AllSame,
+}
+
+impl FbxElemMap {
+    fn parse(s: &str) -> Self {
+        match s.trim() {
+            "ByVertice" | "ByVertex" => Self::ByVertex,
+            "ByPolygon" => Self::ByPolygon,
+            "AllSame" => Self::AllSame,
+            _ => Self::ByPolygonVertex,
+        }
+    }
+}
+
+struct ParsedFbxUvLayer {
+    name: String,
     uvs: Vec<[f32; 2]>,
     uv_idx: Vec<i32>,
-    uv_by_vert: bool,
+    mapping: FbxElemMap,
+}
+
+struct ParsedFbxColorLayer {
+    name: String,
+    colors: Vec<[f32; 4]>,
+    col_idx: Vec<i32>,
+    mapping: FbxElemMap,
+}
+
+struct ParsedFbxTangentLayer {
+    tangents: Vec<[f64; 4]>,
+    idx: Vec<i32>,
+    mapping: FbxElemMap,
+}
+
+#[derive(Clone)]
+struct ParsedFbxMaterial {
+    name: String,
+    diffuse: [f32; 4],
+    emissive: [f32; 3],
+    metallic: f32,
+    roughness: f32,
+}
+
+impl Default for ParsedFbxMaterial {
+    fn default() -> Self {
+        Self {
+            name: "Material".into(),
+            diffuse: [0.78, 0.80, 0.84, 1.0],
+            emissive: [0.0, 0.0, 0.0],
+            metallic: 0.0,
+            roughness: 0.55,
+        }
+    }
+}
+
+struct ParsedFbxGeom {
+    id: i64,
+    name: String,
+    verts: Vec<Vec3>,
+    poly_idx: Vec<i32>,
+    uv_layers: Vec<ParsedFbxUvLayer>,
     normals: Vec<Vec3>,
     norm_idx: Vec<i32>,
-    norm_by_vert: bool,
+    norm_mapping: FbxElemMap,
+    color_layers: Vec<ParsedFbxColorLayer>,
+    tangent_layer: Option<ParsedFbxTangentLayer>,
     mat_indices: Vec<i32>,
+    mat_mapping: FbxElemMap,
 }
 
 /// One `LimbNode` bone from an FBX rig (GEO-03).
@@ -266,11 +335,210 @@ pub struct FbxRiggedMesh {
     pub animations: Vec<FbxAnimCurve>,
 }
 
+#[derive(Clone)]
 struct ParsedFbxModel {
     id: i64,
     name: String,
     subtype: String,
-    trs: ([f64; 3], [f64; 3], [f64; 3]),
+    lcl_t: [f64; 3],
+    lcl_r: [f64; 3],
+    lcl_s: [f64; 3],
+    pre_rot: [f64; 3],
+    post_rot: [f64; 3],
+    rot_off: [f64; 3],
+    rot_piv: [f64; 3],
+    scl_off: [f64; 3],
+    scl_piv: [f64; 3],
+    geom_t: [f64; 3],
+    geom_r: [f64; 3],
+    geom_s: [f64; 3],
+}
+
+impl ParsedFbxModel {
+    fn new(id: i64, name: String, subtype: String) -> Self {
+        Self {
+            id,
+            name,
+            subtype,
+            lcl_t: [0.0, 0.0, 0.0],
+            lcl_r: [0.0, 0.0, 0.0],
+            lcl_s: [1.0, 1.0, 1.0],
+            pre_rot: [0.0, 0.0, 0.0],
+            post_rot: [0.0, 0.0, 0.0],
+            rot_off: [0.0, 0.0, 0.0],
+            rot_piv: [0.0, 0.0, 0.0],
+            scl_off: [0.0, 0.0, 0.0],
+            scl_piv: [0.0, 0.0, 0.0],
+            geom_t: [0.0, 0.0, 0.0],
+            geom_r: [0.0, 0.0, 0.0],
+            geom_s: [1.0, 1.0, 1.0],
+        }
+    }
+
+    fn apply_prop(&mut self, prop: &str, v: [f64; 3]) {
+        match prop {
+            "Lcl Translation" => self.lcl_t = v,
+            "Lcl Rotation" => self.lcl_r = v,
+            "Lcl Scaling" => self.lcl_s = v,
+            "PreRotation" => self.pre_rot = v,
+            "PostRotation" => self.post_rot = v,
+            "RotationOffset" => self.rot_off = v,
+            "RotationPivot" => self.rot_piv = v,
+            "ScalingOffset" => self.scl_off = v,
+            "ScalingPivot" => self.scl_piv = v,
+            "GeometricTranslation" => self.geom_t = v,
+            "GeometricRotation" => self.geom_r = v,
+            "GeometricScaling" => self.geom_s = v,
+            _ => {}
+        }
+    }
+
+    fn local_matrix(&self) -> [f64; 16] {
+        // FBX SDK standard node local matrix:
+        // M = T * Roff * Rp * Rpre * R * Rpost^-1 * Rp^-1 * Soff * Sp * S * Sp^-1
+        let t = fbx_m4_translate(self.lcl_t);
+        let roff = fbx_m4_translate(self.rot_off);
+        let rp = fbx_m4_translate(self.rot_piv);
+        let rp_inv = fbx_m4_translate([-self.rot_piv[0], -self.rot_piv[1], -self.rot_piv[2]]);
+        let rpre = fbx_m4_rot_xyz(self.pre_rot);
+        let r = fbx_m4_rot_xyz(self.lcl_r);
+        let rpost_inv = fbx_m4_transpose_3x3(&fbx_m4_rot_xyz(self.post_rot));
+        let soff = fbx_m4_translate(self.scl_off);
+        let sp = fbx_m4_translate(self.scl_piv);
+        let sp_inv = fbx_m4_translate([-self.scl_piv[0], -self.scl_piv[1], -self.scl_piv[2]]);
+        let s = fbx_m4_scale(self.lcl_s);
+        let mut m = fbx_m4_mul(&t, &roff);
+        m = fbx_m4_mul(&m, &rp);
+        m = fbx_m4_mul(&m, &rpre);
+        m = fbx_m4_mul(&m, &r);
+        m = fbx_m4_mul(&m, &rpost_inv);
+        m = fbx_m4_mul(&m, &rp_inv);
+        m = fbx_m4_mul(&m, &soff);
+        m = fbx_m4_mul(&m, &sp);
+        m = fbx_m4_mul(&m, &s);
+        fbx_m4_mul(&m, &sp_inv)
+    }
+
+    fn geometric_matrix(&self) -> [f64; 16] {
+        let gt = fbx_m4_translate(self.geom_t);
+        let gr = fbx_m4_rot_xyz(self.geom_r);
+        let gs = fbx_m4_scale(self.geom_s);
+        let m = fbx_m4_mul(&gt, &gr);
+        fbx_m4_mul(&m, &gs)
+    }
+}
+
+fn fbx_m4_identity() -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn fbx_m4_translate(t: [f64; 3]) -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        t[0], t[1], t[2], 1.0,
+    ]
+}
+
+fn fbx_m4_scale(s: [f64; 3]) -> [f64; 16] {
+    [
+        s[0], 0.0, 0.0, 0.0,
+        0.0, s[1], 0.0, 0.0,
+        0.0, 0.0, s[2], 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn fbx_m4_rot_xyz(deg: [f64; 3]) -> [f64; 16] {
+    // Column-major R = Rz * Ry * Rx
+    let (rx, ry, rz) = (deg[0].to_radians(), deg[1].to_radians(), deg[2].to_radians());
+    let (sx, cx) = (rx.sin(), rx.cos());
+    let (sy, cy) = (ry.sin(), ry.cos());
+    let (sz, cz) = (rz.sin(), rz.cos());
+    [
+        cz * cy,
+        sz * cy,
+        -sy,
+        0.0,
+        cz * sy * sx - sz * cx,
+        sz * sy * sx + cz * cx,
+        cy * sx,
+        0.0,
+        cz * sy * cx + sz * sx,
+        sz * sy * cx - cz * sx,
+        cy * cx,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+}
+
+fn fbx_m4_transpose_3x3(m: &[f64; 16]) -> [f64; 16] {
+    [
+        m[0], m[4], m[8], 0.0,
+        m[1], m[5], m[9], 0.0,
+        m[2], m[6], m[10], 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn fbx_m4_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut out = [0.0f64; 16];
+    for col in 0..4 {
+        for row in 0..4 {
+            out[col * 4 + row] = (0..4)
+                .map(|k| a[k * 4 + row] * b[col * 4 + k])
+                .sum();
+        }
+    }
+    out
+}
+
+fn fbx_m4_transform_point(m: &[f64; 16], v: Vec3) -> Vec3 {
+    Vec3::new(
+        m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12],
+        m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13],
+        m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14],
+    )
+}
+
+fn fbx_m4_normal_mat3(m: &[f64; 16]) -> [f64; 9] {
+    // Cofactor transpose (inverse transpose up to positive determinant scale).
+    let (a00, a01, a02) = (m[0], m[4], m[8]);
+    let (a10, a11, a12) = (m[1], m[5], m[9]);
+    let (a20, a21, a22) = (m[2], m[6], m[10]);
+    let c00 = a11 * a22 - a12 * a21;
+    let c01 = -(a10 * a22 - a12 * a20);
+    let c02 = a10 * a21 - a11 * a20;
+    let c10 = -(a01 * a22 - a02 * a21);
+    let c11 = a00 * a22 - a02 * a20;
+    let c12 = -(a00 * a21 - a01 * a20);
+    let c20 = a01 * a12 - a02 * a11;
+    let c21 = -(a00 * a12 - a02 * a10);
+    let c22 = a00 * a11 - a01 * a10;
+    let det = a00 * c00 + a01 * c01 + a02 * c02;
+    let sign = if det < 0.0 { -1.0 } else { 1.0 };
+    [
+        c00 * sign, c01 * sign, c02 * sign,
+        c10 * sign, c11 * sign, c12 * sign,
+        c20 * sign, c21 * sign, c22 * sign,
+    ]
+}
+
+fn fbx_m3_transform_dir(n3: &[f64; 9], v: Vec3) -> Vec3 {
+    Vec3::new(
+        n3[0] * v.x + n3[1] * v.y + n3[2] * v.z,
+        n3[3] * v.x + n3[4] * v.y + n3[5] * v.z,
+        n3[6] * v.x + n3[7] * v.y + n3[8] * v.z,
+    )
 }
 
 struct ParsedFbxCluster {
@@ -331,6 +599,56 @@ impl FbxAxisDecl {
         )
     }
 
+    fn convert_vec3_arr(&self, v: [f64; 3]) -> [f64; 3] {
+        let out = self.convert(Vec3::new(v[0], v[1], v[2]));
+        [out.x, out.y, out.z]
+    }
+
+    fn convert_channel(&self, ch: &str) -> (&'static str, f64) {
+        let src_axis = match ch {
+            "d|X" | "X" => 0,
+            "d|Y" | "Y" => 1,
+            "d|Z" | "Z" => 2,
+            _ => return ("d|X", 1.0),
+        };
+        if self.coord == src_axis {
+            ("d|X", self.coord_sign)
+        } else if self.front == src_axis {
+            ("d|Y", self.front_sign)
+        } else {
+            ("d|Z", self.up_sign)
+        }
+    }
+
+    fn convert_bind_mat(&self, m: [f64; 16], unit_scale: f64) -> [f64; 16] {
+        // Conjugate 3x3 basis B * M3 * B^T and convert row-vector translation [12..14].
+        let bx = |v: [f64; 3]| self.convert_vec3_arr(v);
+        let b_inv = |v: [f64; 3]| -> [f64; 3] {
+            let mut out = [0.0f64; 3];
+            out[self.coord as usize] = v[0] * self.coord_sign;
+            out[self.front as usize] = v[1] * self.front_sign;
+            out[self.up as usize] = v[2] * self.up_sign;
+            out
+        };
+        let mul3 = |v: [f64; 3]| -> [f64; 3] {
+            [
+                m[0] * v[0] + m[4] * v[1] + m[8] * v[2],
+                m[1] * v[0] + m[5] * v[1] + m[9] * v[2],
+                m[2] * v[0] + m[6] * v[1] + m[10] * v[2],
+            ]
+        };
+        let c0 = bx(mul3(b_inv([1.0, 0.0, 0.0])));
+        let c1 = bx(mul3(b_inv([0.0, 1.0, 0.0])));
+        let c2 = bx(mul3(b_inv([0.0, 0.0, 1.0])));
+        let t = bx([m[12], m[13], m[14]]);
+        [
+            c0[0], c0[1], c0[2], m[3],
+            c1[0], c1[1], c1[2], m[7],
+            c2[0], c2[1], c2[2], m[11],
+            t[0] * unit_scale, t[1] * unit_scale, t[2] * unit_scale, m[15],
+        ]
+    }
+
     fn det_sign(&self) -> f64 {
         let p = [self.coord, self.front, self.up];
         let mut inversions = 0i32;
@@ -347,12 +665,13 @@ impl FbxAxisDecl {
 }
 
 struct ParsedFbxScene {
-    geoms: Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>,
+    geoms: Vec<(ParsedFbxGeom, [f64; 16], Vec<ParsedFbxMaterial>)>,
     bones: Vec<FbxBone>,
     /// Skin clusters keyed by index into `geoms`.
     clusters_by_geom: HashMap<usize, Vec<ParsedFbxCluster>>,
     curves: Vec<FbxAnimCurve>,
     axis: Option<FbxAxisDecl>,
+    unit_scale: f64,
 }
 
 const FBX_KTIME_TICKS_PER_SEC: f64 = 46186158000.0;
@@ -366,19 +685,50 @@ fn fbx_mat16(values: &[f64]) -> Option<[f64; 16]> {
     Some(m)
 }
 
+/// Resolve full world transform + geometric offset matrix for each geometry object
+/// across parent `Model -> Model` `OO` chains (audit F7).
+fn resolve_model_world_matrix(
+    model_id: i64,
+    model_by_id: &HashMap<i64, &ParsedFbxModel>,
+    parent_of: &HashMap<i64, i64>,
+) -> [f64; 16] {
+    let mut chain: Vec<&ParsedFbxModel> = Vec::new();
+    let mut visited: HashSet<i64> = HashSet::new();
+    let mut cur = Some(model_id);
+    while let Some(mid) = cur {
+        if !visited.insert(mid) {
+            break;
+        }
+        let Some(&m) = model_by_id.get(&mid) else { break };
+        chain.push(m);
+        cur = parent_of.get(&mid).copied();
+    }
+    let mut world = fbx_m4_identity();
+    for m in chain.into_iter().rev() {
+        world = fbx_m4_mul(&world, &m.local_matrix());
+    }
+    world
+}
+
 /// Resolve bones / skin clusters / animation curves from the raw FBX
 /// object and connection tables shared by the binary and ASCII paths.
 /// `geom_index_by_id` maps a geometry object id to its position in
 /// `ParsedFbxScene::geoms`. Unresolvable rig fragments are skipped so a
 /// plain mesh import never regresses on rig-only oddities.
+#[allow(clippy::too_many_arguments)]
 fn resolve_fbx_rig(
     models: &[ParsedFbxModel],
     deformers: &HashMap<i64, (String, String)>, // id -> (name, subtype)
     clusters_raw: &HashMap<i64, ParsedFbxCluster>,
     bind_matrices: &HashMap<i64, [f64; 16]>,
     curve_data: &HashMap<i64, (Vec<f64>, Vec<f64>)>, // id -> (times_sec, values)
+    anim_stacks: &[(i64, String)],
+    anim_layers: &HashSet<i64>,
+    takes_current: Option<&str>,
     conns: &[ParsedFbxConn],
     geom_index_by_id: &HashMap<i64, usize>,
+    axis: Option<FbxAxisDecl>,
+    unit_scale: f64,
 ) -> (Vec<FbxBone>, HashMap<usize, Vec<ParsedFbxCluster>>, Vec<FbxAnimCurve>) {
     let model_by_id: HashMap<i64, &ParsedFbxModel> =
         models.iter().map(|m| (m.id, m)).collect();
@@ -443,6 +793,7 @@ fn resolve_fbx_rig(
         }
     }
 
+    let mut bone_is_root: HashMap<i64, bool> = HashMap::new();
     let mut bones: Vec<FbxBone> = Vec::new();
     for m in models.iter().filter(|m| m.subtype == "LimbNode") {
         let parent_id = conns.iter().find_map(|c| {
@@ -452,27 +803,83 @@ fn resolve_fbx_rig(
                 None
             }
         });
-        let mut bind_world = bind_matrices.get(&m.id).copied();
-        if bind_world.is_none() {
-            // Fall back to this bone's cluster TransformLink.
-            for (cid, bid) in &cluster_bone {
-                if *bid == m.id {
-                    if let Some(raw) = clusters_raw.get(cid) {
-                        bind_world = raw.transform_link;
-                    }
+        bone_is_root.insert(m.id, parent_id.is_none());
+        // Audit F17: prefer skin Cluster TransformLink over Pose BindPose
+        // (TransformLink reflects the weighted skeleton bind state; BindPose is fallback).
+        let mut bind_world: Option<[f64; 16]> = None;
+        for (cid, bid) in &cluster_bone {
+            if *bid == m.id {
+                if let Some(tl) = clusters_raw.get(cid).and_then(|raw| raw.transform_link) {
+                    bind_world = Some(tl);
                     break;
                 }
+            }
+        }
+        if bind_world.is_none() {
+            bind_world = bind_matrices.get(&m.id).copied();
+        }
+        // Audit F18 + F25: scale translations to meters and convert root/world bind space to Z-up.
+        let mut tr = [
+            m.lcl_t[0] * unit_scale,
+            m.lcl_t[1] * unit_scale,
+            m.lcl_t[2] * unit_scale,
+        ];
+        let mut rot = m.lcl_r;
+        if let Some(ax) = axis {
+            if parent_id.is_none() {
+                tr = ax.convert_vec3_arr(tr);
+                rot = ax.convert_vec3_arr(rot);
+            }
+            if let Some(bw) = bind_world {
+                bind_world = Some(ax.convert_bind_mat(bw, unit_scale));
+            }
+        } else if (unit_scale - 1.0).abs() > 1e-12 {
+            if let Some(mut bw) = bind_world {
+                bw[12] *= unit_scale;
+                bw[13] *= unit_scale;
+                bw[14] *= unit_scale;
+                bind_world = Some(bw);
             }
         }
         bones.push(FbxBone {
             id: m.id,
             name: m.name.clone(),
             parent_id,
-            translation: m.trs.0,
-            rotation_deg: m.trs.1,
-            scale: m.trs.2,
+            translation: tr,
+            rotation_deg: rot,
+            scale: m.lcl_s,
             bind_world,
         });
+    }
+
+    // Audit F17: select active AnimationStack (from Takes.Current, else first stack)
+    // and collect active AnimationLayer ids to filter multi-take curve sets cleanly.
+    let active_stack_id: Option<i64> = if anim_stacks.is_empty() {
+        None
+    } else if let Some(cur_name) = takes_current.filter(|s| !s.is_empty()) {
+        anim_stacks
+            .iter()
+            .find(|(_, name)| name == cur_name || name.ends_with(cur_name))
+            .or_else(|| anim_stacks.first())
+            .map(|(id, _)| *id)
+    } else {
+        anim_stacks.first().map(|(id, _)| *id)
+    };
+    let mut active_layers: HashSet<i64> = HashSet::new();
+    if let Some(stack_id) = active_stack_id {
+        for c in conns.iter().filter(|c| c.kind == "OO") {
+            if c.parent == stack_id && anim_layers.contains(&c.child) {
+                active_layers.insert(c.child);
+            }
+        }
+    }
+    let mut node_layers: HashMap<i64, Vec<i64>> = HashMap::new();
+    if !active_layers.is_empty() {
+        for c in conns.iter().filter(|c| c.kind == "OO") {
+            if anim_layers.contains(&c.parent) {
+                node_layers.entry(c.child).or_default().push(c.parent);
+            }
+        }
     }
 
     // Animation curves: OP curve -> curve-node ("d|X"…) and
@@ -482,6 +889,13 @@ fn resolve_fbx_rig(
     for c in conns.iter().filter(|c| c.kind == "OP") {
         let Some(property) = &c.property else { continue };
         if model_by_id.contains_key(&c.parent) {
+            if !active_layers.is_empty() {
+                if let Some(layers) = node_layers.get(&c.child) {
+                    if !layers.iter().any(|lid| active_layers.contains(lid)) {
+                        continue;
+                    }
+                }
+            }
             node_target.insert(c.child, (c.parent, property.clone()));
         } else if property.starts_with("d|") {
             curve_channel.insert(c.child, (c.parent, property.clone()));
@@ -498,12 +912,40 @@ fn resolve_fbx_rig(
         if times.len() != values.len() || times.is_empty() {
             continue;
         }
+        let is_root = bone_is_root.get(target_id).copied().unwrap_or(true);
+        let mut out_channel = channel.clone();
+        let mut out_values = values.clone();
+        if property == "Lcl Translation" {
+            let sgn = if let (Some(ax), true) = (axis, is_root) {
+                let (mapped_ch, s) = ax.convert_channel(channel);
+                out_channel = mapped_ch.to_string();
+                s
+            } else {
+                1.0
+            };
+            let k = sgn * unit_scale;
+            if (k - 1.0).abs() > 1e-12 {
+                for v in &mut out_values {
+                    *v *= k;
+                }
+            }
+        } else if property == "Lcl Rotation" && is_root {
+            if let Some(ax) = axis {
+                let (mapped_ch, s) = ax.convert_channel(channel);
+                out_channel = mapped_ch.to_string();
+                if s < 0.0 {
+                    for v in &mut out_values {
+                        *v = -*v;
+                    }
+                }
+            }
+        }
         curves.push(FbxAnimCurve {
             target_id: *target_id,
             property: property.clone(),
-            channel: channel.clone(),
+            channel: out_channel,
             times_sec: times.clone(),
-            values: values.clone(),
+            values: out_values,
         });
     }
 
@@ -570,18 +1012,21 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
     }
 
     let mut geoms = Vec::new();
-    let mut model_trs: HashMap<i64, ([f64; 3], [f64; 3], [f64; 3])> = HashMap::new();
-    let mut geom_to_model: HashMap<i64, i64> = HashMap::new();
     let mut models: Vec<ParsedFbxModel> = Vec::new();
+    let mut materials_by_id: HashMap<i64, ParsedFbxMaterial> = HashMap::new();
     let mut deformers: HashMap<i64, (String, String)> = HashMap::new();
     let mut clusters_raw: HashMap<i64, ParsedFbxCluster> = HashMap::new();
     let mut bind_matrices: HashMap<i64, [f64; 16]> = HashMap::new();
     let mut curve_data: HashMap<i64, (Vec<f64>, Vec<f64>)> = HashMap::new();
+    let mut anim_stacks: Vec<(i64, String)> = Vec::new();
+    let mut anim_layers: HashSet<i64> = HashSet::new();
+    let mut takes_current: Option<String> = None;
     let mut conns: Vec<ParsedFbxConn> = Vec::new();
-    // Declared axis system pieces (audit F1); signs default +1.
+    // Declared axis system & unit scale pieces (audit F1, F25); signs default +1.
     let (mut ax_coord, mut ax_front, mut ax_up): (Option<i32>, Option<i32>, Option<i32>) =
         (None, None, None);
     let (mut ax_cs, mut ax_fs, mut ax_us) = (1.0f64, 1.0f64, 1.0f64);
+    let mut unit_scale_factor: Option<f64> = None;
 
     for root in &roots {
         if root.name == "Objects" {
@@ -596,15 +1041,19 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                         FbxProp::I32(id) => Some(*id as i64),
                         _ => None,
                     }).unwrap_or(0);
+                    let geom_name = fbx_prop_str(obj.props.get(1))
+                        .map(|r| fbx_display_name(&r))
+                        .unwrap_or_default();
                     let mut verts = Vec::new();
                     let mut poly_idx = Vec::new();
-                    let mut uvs = Vec::new();
-                    let mut uv_idx = Vec::new();
-                    let mut uv_by_vert = false;
+                    let mut uv_layers: Vec<ParsedFbxUvLayer> = Vec::new();
                     let mut normals: Vec<Vec3> = Vec::new();
                     let mut norm_idx: Vec<i32> = Vec::new();
-                    let mut norm_by_vert = false;
+                    let mut norm_mapping = FbxElemMap::ByPolygonVertex;
+                    let mut color_layers: Vec<ParsedFbxColorLayer> = Vec::new();
+                    let mut tangent_layer: Option<ParsedFbxTangentLayer> = None;
                     let mut mat_indices = Vec::new();
+                    let mut mat_mapping = FbxElemMap::ByPolygon;
                     for child in &obj.children {
                         if child.name == "Vertices" {
                             if let Some(FbxProp::F64Arr(arr)) = child.props.first() {
@@ -621,12 +1070,21 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                                     poly_idx = arr;
                                 }
                             }
-                        } else if child.name == "LayerElementUV" && uvs.is_empty() {
+                        } else if child.name == "LayerElementUV" {
+                            let mut layer_name = String::new();
+                            let mut uvs = Vec::new();
+                            let mut uv_idx = Vec::new();
+                            let mut mapping = FbxElemMap::ByPolygonVertex;
                             for sub in &child.children {
                                 match sub.name.as_str() {
+                                    "Name" => {
+                                        if let Some(FbxProp::Str(s)) = sub.props.first() {
+                                            layer_name = s.trim().to_string();
+                                        }
+                                    }
                                     "MappingInformationType" => {
                                         if let Some(FbxProp::Str(s)) = sub.props.first() {
-                                            uv_by_vert = s == "ByVertice" || s == "ByVertex";
+                                            mapping = FbxElemMap::parse(s);
                                         }
                                     }
                                     "UV" => {
@@ -646,12 +1104,27 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                                     _ => {}
                                 }
                             }
+                            if !uvs.is_empty() {
+                                if layer_name.is_empty() {
+                                    layer_name = if uv_layers.is_empty() {
+                                        "UVMap".to_string()
+                                    } else {
+                                        format!("UVMap.{}", uv_layers.len())
+                                    };
+                                }
+                                uv_layers.push(ParsedFbxUvLayer {
+                                    name: layer_name,
+                                    uvs,
+                                    uv_idx,
+                                    mapping,
+                                });
+                            }
                         } else if child.name == "LayerElementNormal" && normals.is_empty() {
                             for sub in &child.children {
                                 match sub.name.as_str() {
                                     "MappingInformationType" => {
                                         if let Some(FbxProp::Str(s)) = sub.props.first() {
-                                            norm_by_vert = s == "ByVertice" || s == "ByVertex";
+                                            norm_mapping = FbxElemMap::parse(s);
                                         }
                                     }
                                     "Normals" => {
@@ -677,20 +1150,137 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                                     _ => {}
                                 }
                             }
-                        } else if child.name == "LayerElementMaterial" {
+                        } else if child.name == "LayerElementColor" {
+                            let mut layer_name = String::new();
+                            let mut colors = Vec::new();
+                            let mut col_idx = Vec::new();
+                            let mut mapping = FbxElemMap::ByPolygonVertex;
                             for sub in &child.children {
-                                if sub.name == "Materials" {
-                                    if let Some(p0) = sub.props.first() {
-                                        if let Some(arr) = prop_ints_i32(p0) {
-                                            mat_indices = arr;
+                                match sub.name.as_str() {
+                                    "Name" => {
+                                        if let Some(FbxProp::Str(s)) = sub.props.first() {
+                                            layer_name = s.trim().to_string();
                                         }
                                     }
+                                    "MappingInformationType" => {
+                                        if let Some(FbxProp::Str(s)) = sub.props.first() {
+                                            mapping = FbxElemMap::parse(s);
+                                        }
+                                    }
+                                    "Colors" => {
+                                        if let Some(FbxProp::F64Arr(arr)) = sub.props.first() {
+                                            if arr.len() % 4 == 0 {
+                                                colors = arr
+                                                    .chunks_exact(4)
+                                                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+                                                    .collect();
+                                            } else if arr.len() % 3 == 0 {
+                                                colors = arr
+                                                    .chunks_exact(3)
+                                                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, 1.0])
+                                                    .collect();
+                                            }
+                                        }
+                                    }
+                                    "ColorsIndex" | "ColorIndex" => {
+                                        if let Some(p0) = sub.props.first() {
+                                            if let Some(arr) = prop_ints_i32(p0) {
+                                                col_idx = arr;
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !colors.is_empty() {
+                                if layer_name.is_empty() {
+                                    layer_name = if color_layers.is_empty() {
+                                        "Col".to_string()
+                                    } else {
+                                        format!("Col.{}", color_layers.len())
+                                    };
+                                }
+                                color_layers.push(ParsedFbxColorLayer {
+                                    name: layer_name,
+                                    colors,
+                                    col_idx,
+                                    mapping,
+                                });
+                            }
+                        } else if child.name == "LayerElementTangent" && tangent_layer.is_none() {
+                            let mut tangents = Vec::new();
+                            let mut idx = Vec::new();
+                            let mut mapping = FbxElemMap::ByPolygonVertex;
+                            for sub in &child.children {
+                                match sub.name.as_str() {
+                                    "MappingInformationType" => {
+                                        if let Some(FbxProp::Str(s)) = sub.props.first() {
+                                            mapping = FbxElemMap::parse(s);
+                                        }
+                                    }
+                                    "Tangents" => {
+                                        if let Some(FbxProp::F64Arr(arr)) = sub.props.first() {
+                                            if arr.len() % 4 == 0 && !arr.is_empty() {
+                                                tangents = arr
+                                                    .chunks_exact(4)
+                                                    .map(|c| [c[0], c[1], c[2], c[3]])
+                                                    .collect();
+                                            } else {
+                                                tangents = arr
+                                                    .chunks_exact(3)
+                                                    .map(|c| [c[0], c[1], c[2], 1.0])
+                                                    .collect();
+                                            }
+                                        }
+                                    }
+                                    "TangentsIndex" => {
+                                        if let Some(p0) = sub.props.first() {
+                                            if let Some(arr) = prop_ints_i32(p0) {
+                                                idx = arr;
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !tangents.is_empty() {
+                                tangent_layer = Some(ParsedFbxTangentLayer { tangents, idx, mapping });
+                            }
+                        } else if child.name == "LayerElementMaterial" {
+                            for sub in &child.children {
+                                match sub.name.as_str() {
+                                    "MappingInformationType" => {
+                                        if let Some(FbxProp::Str(s)) = sub.props.first() {
+                                            mat_mapping = FbxElemMap::parse(s);
+                                        }
+                                    }
+                                    "Materials" => {
+                                        if let Some(p0) = sub.props.first() {
+                                            if let Some(arr) = prop_ints_i32(p0) {
+                                                mat_indices = arr;
+                                            }
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
                     }
                     if !verts.is_empty() && !poly_idx.is_empty() {
-                        geoms.push(ParsedFbxGeom { id, verts, poly_idx, uvs, uv_idx, uv_by_vert, normals, norm_idx, norm_by_vert, mat_indices });
+                        geoms.push(ParsedFbxGeom {
+                            id,
+                            name: geom_name,
+                            verts,
+                            poly_idx,
+                            uv_layers,
+                            normals,
+                            norm_idx,
+                            norm_mapping,
+                            color_layers,
+                            tangent_layer,
+                            mat_indices,
+                            mat_mapping,
+                        });
                     }
                 } else if obj.name == "Model" {
                     let id = obj.props.first().and_then(|p| match p {
@@ -698,7 +1288,9 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                         FbxProp::I32(id) => Some(*id as i64),
                         _ => None,
                     }).unwrap_or(0);
-                    let mut trs = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+                    let raw_name = fbx_prop_str(obj.props.get(1)).unwrap_or_default();
+                    let subtype = fbx_prop_str(obj.props.get(2)).unwrap_or_default();
+                    let mut m = ParsedFbxModel::new(id, fbx_display_name(&raw_name), subtype);
                     for sub in &obj.children {
                         if sub.name == "Properties70" {
                             for p70 in &sub.children {
@@ -712,24 +1304,77 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                                 ) else {
                                     continue;
                                 };
-                                match p70.props.first() {
-                                    Some(FbxProp::Str(s)) if s == "Lcl Translation" => trs.0 = [x, y, z],
-                                    Some(FbxProp::Str(s)) if s == "Lcl Rotation" => trs.1 = [x, y, z],
-                                    Some(FbxProp::Str(s)) if s == "Lcl Scaling" => trs.2 = [x, y, z],
+                                if let Some(FbxProp::Str(s)) = p70.props.first() {
+                                    m.apply_prop(s.as_str(), [x, y, z]);
+                                }
+                            }
+                        }
+                    }
+                    models.push(m);
+                } else if obj.name == "Material" {
+                    let id = obj.props.first().and_then(prop_id).unwrap_or(0);
+                    let raw_name = fbx_prop_str(obj.props.get(1)).unwrap_or_default();
+                    let mut mat = ParsedFbxMaterial {
+                        name: fbx_display_name(&raw_name),
+                        ..Default::default()
+                    };
+                    for sub in &obj.children {
+                        if sub.name == "Properties70" {
+                            for p70 in &sub.children {
+                                if p70.name != "P" {
+                                    continue;
+                                }
+                                match fbx_prop_str(p70.props.first()).as_deref() {
+                                    Some("DiffuseColor") | Some("Diffuse") if p70.props.len() >= 7 => {
+                                        if let (Some(r), Some(g), Some(b)) = (
+                                            prop_f64(&p70.props[4]),
+                                            prop_f64(&p70.props[5]),
+                                            prop_f64(&p70.props[6]),
+                                        ) {
+                                            mat.diffuse = [r as f32, g as f32, b as f32, 1.0];
+                                        }
+                                    }
+                                    Some("EmissiveColor") | Some("Emissive") if p70.props.len() >= 7 => {
+                                        if let (Some(r), Some(g), Some(b)) = (
+                                            prop_f64(&p70.props[4]),
+                                            prop_f64(&p70.props[5]),
+                                            prop_f64(&p70.props[6]),
+                                        ) {
+                                            mat.emissive = [r as f32, g as f32, b as f32];
+                                        }
+                                    }
+                                    Some("Roughness") if p70.props.len() >= 5 => {
+                                        if let Some(v) = prop_f64(&p70.props[4]) {
+                                            mat.roughness = (v as f32).clamp(0.0, 1.0);
+                                        }
+                                    }
+                                    Some("Shininess") | Some("ShininessExponent") if p70.props.len() >= 5 => {
+                                        if let Some(v) = prop_f64(&p70.props[4]) {
+                                            mat.roughness = (1.0 - ((v as f32).max(0.0).sqrt() / 10.0)).clamp(0.04, 1.0);
+                                        }
+                                    }
+                                    Some("Metallic") | Some("ReflectionFactor") if p70.props.len() >= 5 => {
+                                        if let Some(v) = prop_f64(&p70.props[4]) {
+                                            mat.metallic = (v as f32).clamp(0.0, 1.0);
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
                         }
                     }
-                    model_trs.insert(id, trs);
-                    let raw_name = fbx_prop_str(obj.props.get(1)).unwrap_or_default();
-                    let subtype = fbx_prop_str(obj.props.get(2)).unwrap_or_default();
-                    models.push(ParsedFbxModel {
-                        id,
-                        name: fbx_display_name(&raw_name),
-                        subtype,
-                        trs,
-                    });
+                    materials_by_id.insert(id, mat);
+                } else if obj.name == "AnimationStack" {
+                    if let Some(id) = obj.props.first().and_then(prop_id) {
+                        let nm = fbx_prop_str(obj.props.get(1))
+                            .map(|r| fbx_display_name(&r))
+                            .unwrap_or_default();
+                        anim_stacks.push((id, nm));
+                    }
+                } else if obj.name == "AnimationLayer" {
+                    if let Some(id) = obj.props.first().and_then(prop_id) {
+                        anim_layers.insert(id);
+                    }
                 } else if obj.name == "Pose" {
                     let subtype = fbx_prop_str(obj.props.get(2)).unwrap_or_default();
                     if subtype == "BindPose" {
@@ -844,8 +1489,21 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                             Some("CoordAxisSign") => ax_cs = val.unwrap_or(1.0),
                             Some("FrontAxisSign") => ax_fs = val.unwrap_or(1.0),
                             Some("UpAxisSign") => ax_us = val.unwrap_or(1.0),
+                            Some("UnitScaleFactor") => {
+                                if let Some(v) = val.filter(|v| v.is_finite() && *v > 0.0) {
+                                    unit_scale_factor = Some(v);
+                                }
+                            }
                             _ => {}
                         }
+                    }
+                }
+            }
+        } else if root.name == "Takes" {
+            for sub in &root.children {
+                if sub.name == "Current" {
+                    if let Some(s) = fbx_prop_str(sub.props.first()).filter(|s| !s.is_empty()) {
+                        takes_current = Some(s);
                     }
                 }
             }
@@ -856,9 +1514,6 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                     let child = c.props.get(1).and_then(prop_id);
                     let parent = c.props.get(2).and_then(prop_id);
                     if let (Some(kind), Some(child), Some(parent)) = (kind, child, parent) {
-                        if kind == "OO" {
-                            geom_to_model.insert(child, parent);
-                        }
                         conns.push(ParsedFbxConn {
                             kind,
                             child,
@@ -871,40 +1526,72 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
         }
     }
 
-    let geoms: Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))> = geoms
+    let model_by_id: HashMap<i64, &ParsedFbxModel> = models.iter().map(|m| (m.id, m)).collect();
+    let mut model_parent: HashMap<i64, i64> = HashMap::new();
+    let mut geom_to_model: HashMap<i64, i64> = HashMap::new();
+    let mut model_mats: HashMap<i64, Vec<ParsedFbxMaterial>> = HashMap::new();
+    for c in conns.iter().filter(|c| c.kind == "OO") {
+        if model_by_id.contains_key(&c.child) && model_by_id.contains_key(&c.parent) {
+            model_parent.entry(c.child).or_insert(c.parent);
+        } else if model_by_id.contains_key(&c.parent) {
+            if let Some(mat) = materials_by_id.get(&c.child) {
+                model_mats.entry(c.parent).or_default().push(mat.clone());
+            } else {
+                geom_to_model.entry(c.child).or_insert(c.parent);
+            }
+        }
+    }
+    let geoms: Vec<(ParsedFbxGeom, [f64; 16], Vec<ParsedFbxMaterial>)> = geoms
         .into_iter()
         .map(|g| {
-            let trs = geom_to_model
-                .get(&g.id)
-                .and_then(|mid| model_trs.get(mid).copied())
-                .unwrap_or(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]));
-            (g, trs)
+            let mid_opt = geom_to_model.get(&g.id).copied();
+            let mat4 = if let Some(mid) = mid_opt {
+                let world = resolve_model_world_matrix(mid, &model_by_id, &model_parent);
+                let gm = model_by_id
+                    .get(&mid)
+                    .map(|m| m.geometric_matrix())
+                    .unwrap_or_else(fbx_m4_identity);
+                fbx_m4_mul(&world, &gm)
+            } else {
+                fbx_m4_identity()
+            };
+            let mats = mid_opt
+                .and_then(|mid| model_mats.get(&mid).cloned())
+                .unwrap_or_default();
+            (g, mat4, mats)
         })
         .collect();
     let geom_index_by_id: HashMap<i64, usize> = geoms
         .iter()
         .enumerate()
-        .map(|(i, (g, _))| (g.id, i))
+        .map(|(i, (g, _, _))| (g.id, i))
         .collect();
+    let unit_scale = unit_scale_factor.map(|u| u / 100.0).unwrap_or(1.0);
+    let axis = match (ax_coord, ax_front, ax_up) {
+        (Some(c), Some(f), Some(u)) => FbxAxisDecl::new(c, ax_cs, f, ax_fs, u, ax_us),
+        _ => None,
+    };
     let (bones, clusters_by_geom, curves) = resolve_fbx_rig(
         &models,
         &deformers,
         &clusters_raw,
         &bind_matrices,
         &curve_data,
+        &anim_stacks,
+        &anim_layers,
+        takes_current.as_deref(),
         &conns,
         &geom_index_by_id,
+        axis,
+        unit_scale,
     );
-    let axis = match (ax_coord, ax_front, ax_up) {
-        (Some(c), Some(f), Some(u)) => FbxAxisDecl::new(c, ax_cs, f, ax_fs, u, ax_us),
-        _ => None,
-    };
     Ok(ParsedFbxScene {
         geoms,
         bones,
         clusters_by_geom,
         curves,
         axis,
+        unit_scale,
     })
 }
 
@@ -957,7 +1644,39 @@ fn parse_ascii_lcl(body: &str, prop: &str) -> Option<[f64; 3]> {
     None
 }
 
-/// Last integer token on the Properties70 line naming `name` (audit F1
+fn ascii_prop_f64(block: &str, name: &str) -> Option<f64> {
+    let needle = format!("\"{name}\"");
+    for line in block.lines() {
+        if line.contains(&needle) {
+            for tok in line
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|t| !t.is_empty())
+                .rev()
+            {
+                if let Ok(v) = tok.trim_matches('"').parse::<f64>() {
+                    if v.is_finite() {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn ascii_prop_str(block: &str, name: &str) -> Option<String> {
+    let needle = format!("\"{name}\"");
+    for line in block.lines() {
+        if line.contains(&needle) {
+            if let Some(last) = ascii_header_quoted(line).into_iter().last() {
+                if !last.is_empty() && last != name {
+                    return Some(last);
+                }
+            }
+        }
+    }
+    None
+}
 /// ASCII axis parsing): `P: "UpAxis", "int", "Integer", "", 1`.
 fn ascii_prop_int(block: &str, name: &str) -> Option<i32> {
     let needle = format!("\"{name}\"");
@@ -1030,93 +1749,79 @@ fn ascii_scan_blocks<'a>(text: &'a str, keyword: &str) -> Vec<(String, &'a str)>
 }
 
 fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
-    let mut out = Vec::new();
-    // ASCII FBX geometry->model matching uses the shared name suffix
-    // after "::"; header ids are still captured for rig resolution.
-    let mut model_trs_by_name: HashMap<String, ([f64; 3], [f64; 3], [f64; 3])> = HashMap::new();
+    let mut raw_geoms: Vec<ParsedFbxGeom> = Vec::new();
     let mut models: Vec<ParsedFbxModel> = Vec::new();
-    {
-        let mut search = 0usize;
-        while let Some(rel) = text[search..].find("Model:") {
-            let start = search + rel;
-            let Some(brace_rel) = text[start..].find('{') else { break };
-            let brace = start + brace_rel;
-            let header = &text[start..brace];
-            let mut depth = 0usize;
-            let mut end = text.len();
-            for (off, ch) in text[brace..].char_indices() {
-                match ch {
-                    '{' => depth += 1,
-                    '}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            end = brace + off + 1;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            search = end;
-            let Some(name) = header.split("::").nth(1).and_then(|s| s.split('"').next()) else {
-                continue;
-            };
-            let name = name.trim().to_string();
-            if name.is_empty() {
-                continue;
-            }
-            let body = &text[brace..end];
-            let mut trs = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
-            if let Some(v) = parse_ascii_lcl(body, "Lcl Translation") {
-                trs.0 = v;
-            }
-            if let Some(v) = parse_ascii_lcl(body, "Lcl Rotation") {
-                trs.1 = v;
-            }
-            if let Some(v) = parse_ascii_lcl(body, "Lcl Scaling") {
-                trs.2 = v;
-            }
-            let subtype = ascii_header_quoted(header)
-                .last()
-                .cloned()
-                .unwrap_or_default();
-            if let Some(id) = ascii_header_id(header, "Model:") {
-                models.push(ParsedFbxModel {
-                    id,
-                    name: name.clone(),
-                    subtype,
-                    trs,
-                });
-            }
-            model_trs_by_name.insert(name, trs);
+    let mut model_id_by_name: HashMap<String, i64> = HashMap::new();
+    let mut next_synthetic_id = -1000i64;
+    for (header, body) in ascii_scan_blocks(text, "Model:") {
+        let Some(name) = header.split("::").nth(1).and_then(|s| s.split('"').next()) else {
+            continue;
+        };
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            continue;
         }
+        let subtype = ascii_header_quoted(&header).last().cloned().unwrap_or_default();
+        let id = ascii_header_id(&header, "Model:").unwrap_or_else(|| {
+            next_synthetic_id -= 1;
+            next_synthetic_id
+        });
+        let mut m = ParsedFbxModel::new(id, name.clone(), subtype);
+        for prop_name in [
+            "Lcl Translation",
+            "Lcl Rotation",
+            "Lcl Scaling",
+            "PreRotation",
+            "PostRotation",
+            "RotationOffset",
+            "RotationPivot",
+            "ScalingOffset",
+            "ScalingPivot",
+            "GeometricTranslation",
+            "GeometricRotation",
+            "GeometricScaling",
+        ] {
+            if let Some(v) = parse_ascii_lcl(body, prop_name) {
+                m.apply_prop(prop_name, v);
+            }
+        }
+        model_id_by_name.entry(name).or_insert(id);
+        models.push(m);
     }
-    let mut search_from = 0usize;
-    while let Some(rel) = text[search_from..].find("Geometry:") {
-        let start = search_from + rel;
-        let Some(brace_rel) = text[start..].find('{') else { break };
-        let brace = start + brace_rel;
-        let header = &text[start..brace];
-        let mut depth = 0usize;
-        let mut end = text.len();
-        for (off, ch) in text[brace..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = brace + off + 1;
-                        break;
-                    }
-                }
-                _ => {}
-            }
+
+    let mut materials_by_id: HashMap<i64, ParsedFbxMaterial> = HashMap::new();
+    for (header, body) in ascii_scan_blocks(text, "Material:") {
+        let Some(id) = ascii_header_id(&header, "Material:") else { continue };
+        let mname = ascii_header_quoted(&header)
+            .first()
+            .map(|q| q.split("::").nth(1).unwrap_or(q.as_str()).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Material_{id}"));
+        let mut mat = ParsedFbxMaterial {
+            name: mname,
+            ..Default::default()
+        };
+        if let Some(c) = parse_ascii_lcl(body, "DiffuseColor").or_else(|| parse_ascii_lcl(body, "Diffuse")) {
+            mat.diffuse = [c[0] as f32, c[1] as f32, c[2] as f32, 1.0];
         }
-        search_from = end;
+        if let Some(e) = parse_ascii_lcl(body, "EmissiveColor").or_else(|| parse_ascii_lcl(body, "Emissive")) {
+            mat.emissive = [e[0] as f32, e[1] as f32, e[2] as f32];
+        }
+        if let Some(r) = ascii_prop_f64(body, "Roughness") {
+            mat.roughness = (r as f32).clamp(0.0, 1.0);
+        } else if let Some(sh) = ascii_prop_f64(body, "Shininess").or_else(|| ascii_prop_f64(body, "ShininessExponent")) {
+            mat.roughness = (1.0 - ((sh as f32).max(0.0).sqrt() / 10.0)).clamp(0.04, 1.0);
+        }
+        if let Some(mt) = ascii_prop_f64(body, "Metallic").or_else(|| ascii_prop_f64(body, "ReflectionFactor")) {
+            mat.metallic = (mt as f32).clamp(0.0, 1.0);
+        }
+        materials_by_id.insert(id, mat);
+    }
+
+    for (header, body) in ascii_scan_blocks(text, "Geometry:") {
         if !header.contains("\"Mesh\"") {
             continue;
         }
-        let body = &text[brace..end];
         let mut verts = Vec::new();
         if let Some(vp) = find_block_payload(body, "Vertices:") {
             let nums: Vec<f64> = parse_ascii_numbers(vp);
@@ -1130,30 +1835,67 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
         let poly_idx: Vec<i32> = find_block_payload(body, "PolygonVertexIndex:")
             .map(parse_ascii_numbers)
             .unwrap_or_default();
-        let mut uvs = Vec::new();
-        let mut uv_idx = Vec::new();
-        let mut uv_by_vert = false;
-        let mut normals: Vec<Vec3> = Vec::new();
-        let mut norm_idx: Vec<i32> = Vec::new();
-        let mut norm_by_vert = false;
-        if let Some(uv_blk) = body.find("LayerElementUV:").and_then(|u| {
-            let b0 = body[u..].find('{')? + u;
-            Some(&body[b0..])
-        }) {
-            uv_by_vert = uv_blk.contains("\"ByVertice\"") || uv_blk.contains("\"ByVertex\"");
-            if let Some(u_pay) = find_block_payload(uv_blk, "UV:") {
-                let nums: Vec<f64> = parse_ascii_numbers(u_pay);
-                uvs = nums.chunks_exact(2).map(|c| [c[0] as f32, c[1] as f32]).collect();
-            }
-            if let Some(ui_pay) = find_block_payload(uv_blk, "UVIndex:") {
-                uv_idx = parse_ascii_numbers(ui_pay);
+
+        let mut uv_layers: Vec<ParsedFbxUvLayer> = Vec::new();
+        for (_uh, uv_blk) in ascii_scan_blocks(body, "LayerElementUV:") {
+            let mapping = ascii_prop_str(uv_blk, "MappingInformationType")
+                .map(|s| FbxElemMap::parse(&s))
+                .unwrap_or_else(|| {
+                    if uv_blk.contains("\"ByVertice\"") || uv_blk.contains("\"ByVertex\"") {
+                        FbxElemMap::ByVertex
+                    } else if uv_blk.contains("\"ByPolygon\"") {
+                        FbxElemMap::ByPolygon
+                    } else if uv_blk.contains("\"AllSame\"") {
+                        FbxElemMap::AllSame
+                    } else {
+                        FbxElemMap::ByPolygonVertex
+                    }
+                });
+            let mut layer_name = uv_blk
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("Name:").map(|r| r.trim().trim_matches('"').to_string()))
+                .unwrap_or_default();
+            let uvs: Vec<[f32; 2]> = find_block_payload(uv_blk, "UV:")
+                .map(|u_pay| {
+                    parse_ascii_numbers::<f64>(u_pay)
+                        .chunks_exact(2)
+                        .map(|c| [c[0] as f32, c[1] as f32])
+                        .collect()
+                })
+                .unwrap_or_default();
+            let uv_idx: Vec<i32> = find_block_payload(uv_blk, "UVIndex:")
+                .map(parse_ascii_numbers)
+                .unwrap_or_default();
+            if !uvs.is_empty() {
+                if layer_name.is_empty() {
+                    layer_name = if uv_layers.is_empty() {
+                        "UVMap".to_string()
+                    } else {
+                        format!("UVMap.{}", uv_layers.len())
+                    };
+                }
+                uv_layers.push(ParsedFbxUvLayer {
+                    name: layer_name,
+                    uvs,
+                    uv_idx,
+                    mapping,
+                });
             }
         }
-        if let Some(n_blk) = body.find("LayerElementNormal:").and_then(|u| {
-            let b0 = body[u..].find('{')? + u;
-            Some(&body[b0..])
-        }) {
-            norm_by_vert = n_blk.contains("\"ByVertice\"") || n_blk.contains("\"ByVertex\"");
+
+        let mut normals: Vec<Vec3> = Vec::new();
+        let mut norm_idx: Vec<i32> = Vec::new();
+        let mut norm_mapping = FbxElemMap::ByPolygonVertex;
+        if let Some((_, n_blk)) = ascii_scan_blocks(body, "LayerElementNormal:").into_iter().next() {
+            norm_mapping = if n_blk.contains("\"ByVertice\"") || n_blk.contains("\"ByVertex\"") {
+                FbxElemMap::ByVertex
+            } else if n_blk.contains("\"ByPolygon\"") {
+                FbxElemMap::ByPolygon
+            } else if n_blk.contains("\"AllSame\"") {
+                FbxElemMap::AllSame
+            } else {
+                FbxElemMap::ByPolygonVertex
+            };
             if let Some(n_pay) = find_block_payload(n_blk, "Normals:") {
                 let nums: Vec<f64> = parse_ascii_numbers(n_pay);
                 // Audit EF-N1: same rule as the binary path — a non-finite
@@ -1169,6 +1911,95 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
                 norm_idx = parse_ascii_numbers(ni_pay);
             }
         }
+
+        let mut color_layers: Vec<ParsedFbxColorLayer> = Vec::new();
+        for (_, c_blk) in ascii_scan_blocks(body, "LayerElementColor:") {
+            let mapping = if c_blk.contains("\"ByVertice\"") || c_blk.contains("\"ByVertex\"") {
+                FbxElemMap::ByVertex
+            } else if c_blk.contains("\"ByPolygon\"") {
+                FbxElemMap::ByPolygon
+            } else if c_blk.contains("\"AllSame\"") {
+                FbxElemMap::AllSame
+            } else {
+                FbxElemMap::ByPolygonVertex
+            };
+            let mut layer_name = c_blk
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("Name:").map(|r| r.trim().trim_matches('"').to_string()))
+                .unwrap_or_default();
+            let colors: Vec<[f32; 4]> = find_block_payload(c_blk, "Colors:")
+                .map(|pay| {
+                    let nums = parse_ascii_numbers::<f64>(pay);
+                    if nums.len() % 4 == 0 {
+                        nums.chunks_exact(4)
+                            .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+                            .collect()
+                    } else {
+                        nums.chunks_exact(3)
+                            .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, 1.0])
+                            .collect()
+                    }
+                })
+                .unwrap_or_default();
+            let col_idx: Vec<i32> = find_block_payload(c_blk, "ColorsIndex:")
+                .or_else(|| find_block_payload(c_blk, "ColorIndex:"))
+                .map(parse_ascii_numbers)
+                .unwrap_or_default();
+            if !colors.is_empty() {
+                if layer_name.is_empty() {
+                    layer_name = if color_layers.is_empty() {
+                        "Col".to_string()
+                    } else {
+                        format!("Col.{}", color_layers.len())
+                    };
+                }
+                color_layers.push(ParsedFbxColorLayer {
+                    name: layer_name,
+                    colors,
+                    col_idx,
+                    mapping,
+                });
+            }
+        }
+
+        let mut tangent_layer: Option<ParsedFbxTangentLayer> = None;
+        if let Some((_, t_blk)) = ascii_scan_blocks(body, "LayerElementTangent:").into_iter().next() {
+            let mapping = if t_blk.contains("\"ByVertice\"") || t_blk.contains("\"ByVertex\"") {
+                FbxElemMap::ByVertex
+            } else if t_blk.contains("\"AllSame\"") {
+                FbxElemMap::AllSame
+            } else {
+                FbxElemMap::ByPolygonVertex
+            };
+            let tangents: Vec<[f64; 4]> = find_block_payload(t_blk, "Tangents:")
+                .map(|pay| {
+                    let nums = parse_ascii_numbers::<f64>(pay);
+                    if nums.len() % 4 == 0 && !nums.is_empty() {
+                        nums.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect()
+                    } else {
+                        nums.chunks_exact(3).map(|c| [c[0], c[1], c[2], 1.0]).collect()
+                    }
+                })
+                .unwrap_or_default();
+            let idx: Vec<i32> = find_block_payload(t_blk, "TangentsIndex:")
+                .map(parse_ascii_numbers)
+                .unwrap_or_default();
+            if !tangents.is_empty() {
+                tangent_layer = Some(ParsedFbxTangentLayer { tangents, idx, mapping });
+            }
+        }
+
+        let mut mat_indices = Vec::new();
+        let mut mat_mapping = FbxElemMap::ByPolygon;
+        if let Some((_, m_blk)) = ascii_scan_blocks(body, "LayerElementMaterial:").into_iter().next() {
+            if m_blk.contains("\"AllSame\"") {
+                mat_mapping = FbxElemMap::AllSame;
+            }
+            if let Some(mp) = find_block_payload(m_blk, "Materials:") {
+                mat_indices = parse_ascii_numbers(mp);
+            }
+        }
+
         if !verts.is_empty() && !poly_idx.is_empty() {
             let geom_name = header
                 .split("::")
@@ -1176,29 +2007,51 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
                 .and_then(|s| s.split('"').next())
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
-            let trs = model_trs_by_name
-                .get(&geom_name)
-                .copied()
-                .unwrap_or(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]));
-            let geom_id = ascii_header_id(header, "Geometry:").unwrap_or(0);
-            out.push((
-                ParsedFbxGeom {
-                    id: geom_id,
-                    verts,
-                    poly_idx,
-                    uvs,
-                    uv_idx,
-                    uv_by_vert,
-                    normals,
-                    norm_idx,
-                    norm_by_vert,
-                    mat_indices: Vec::new(),
-                },
-                trs,
-            ));
+            let geom_id = ascii_header_id(&header, "Geometry:").unwrap_or(0);
+            raw_geoms.push(ParsedFbxGeom {
+                id: geom_id,
+                name: geom_name,
+                verts,
+                poly_idx,
+                uv_layers,
+                normals,
+                norm_idx,
+                norm_mapping,
+                color_layers,
+                tangent_layer,
+                mat_indices,
+                mat_mapping,
+            });
         }
     }
-    // --- Rig side-channel (GEO-03): deformers, bind pose, curves, conns ---
+    // --- Rig side-channel (GEO-03): deformers, bind pose, stacks, curves, conns ---
+    let mut anim_stacks: Vec<(i64, String)> = Vec::new();
+    for (header, _body) in ascii_scan_blocks(text, "AnimationStack:") {
+        if let Some(id) = ascii_header_id(&header, "AnimationStack:") {
+            let sname = ascii_header_quoted(&header)
+                .first()
+                .map(|q| q.split("::").nth(1).unwrap_or(q.as_str()).trim().to_string())
+                .unwrap_or_default();
+            anim_stacks.push((id, sname));
+        }
+    }
+    let mut anim_layers: HashSet<i64> = HashSet::new();
+    for (header, _body) in ascii_scan_blocks(text, "AnimationLayer:") {
+        if let Some(id) = ascii_header_id(&header, "AnimationLayer:") {
+            anim_layers.insert(id);
+        }
+    }
+    let takes_current = ascii_scan_blocks(text, "Takes:")
+        .into_iter()
+        .next()
+        .and_then(|(_h, body)| {
+            body.lines().find_map(|l| {
+                let t = l.trim();
+                t.strip_prefix("Current:")
+                    .and_then(|r| ascii_header_quoted(r).into_iter().next())
+                    .filter(|s| !s.is_empty())
+            })
+        });
     let mut deformers: HashMap<i64, (String, String)> = HashMap::new();
     let mut clusters_raw: HashMap<i64, ParsedFbxCluster> = HashMap::new();
     for (header, body) in ascii_scan_blocks(text, "Deformer:") {
@@ -1306,22 +2159,52 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
             });
         }
     }
+    let model_by_id: HashMap<i64, &ParsedFbxModel> = models.iter().map(|m| (m.id, m)).collect();
+    let mut model_parent: HashMap<i64, i64> = HashMap::new();
+    let mut geom_to_model: HashMap<i64, i64> = HashMap::new();
+    let mut model_mats: HashMap<i64, Vec<ParsedFbxMaterial>> = HashMap::new();
+    for c in conns.iter().filter(|c| c.kind == "OO") {
+        if model_by_id.contains_key(&c.child) && model_by_id.contains_key(&c.parent) {
+            model_parent.entry(c.child).or_insert(c.parent);
+        } else if model_by_id.contains_key(&c.parent) {
+            if let Some(mat) = materials_by_id.get(&c.child) {
+                model_mats.entry(c.parent).or_default().push(mat.clone());
+            } else {
+                geom_to_model.entry(c.child).or_insert(c.parent);
+            }
+        }
+    }
+    let out: Vec<(ParsedFbxGeom, [f64; 16], Vec<ParsedFbxMaterial>)> = raw_geoms
+        .into_iter()
+        .map(|g| {
+            let mid_opt = geom_to_model
+                .get(&g.id)
+                .copied()
+                .or_else(|| model_id_by_name.get(&g.name).copied());
+            let mat4 = if let Some(mid) = mid_opt {
+                let world = resolve_model_world_matrix(mid, &model_by_id, &model_parent);
+                let gm = model_by_id
+                    .get(&mid)
+                    .map(|m| m.geometric_matrix())
+                    .unwrap_or_else(fbx_m4_identity);
+                fbx_m4_mul(&world, &gm)
+            } else {
+                fbx_m4_identity()
+            };
+            let mats = mid_opt
+                .and_then(|mid| model_mats.get(&mid).cloned())
+                .unwrap_or_default();
+            (g, mat4, mats)
+        })
+        .collect();
     let geom_index_by_id: HashMap<i64, usize> = out
         .iter()
         .enumerate()
-        .map(|(i, (g, _))| (g.id, i))
+        .map(|(i, (g, _, _))| (g.id, i))
         .collect();
-    let (bones, clusters_by_geom, curves) = resolve_fbx_rig(
-        &models,
-        &deformers,
-        &clusters_raw,
-        &bind_matrices,
-        &curve_data,
-        &conns,
-        &geom_index_by_id,
-    );
-    // Audit F1: declared axis system from GlobalSettings (ASCII scrape).
-    let axis = ascii_scan_blocks(text, "GlobalSettings:")
+    let gs_block = ascii_scan_blocks(text, "GlobalSettings:");
+    // Audit F1 + F25: declared axis system & UnitScaleFactor from GlobalSettings.
+    let axis = gs_block
         .first()
         .and_then(|(_h, body)| {
             let coord = ascii_prop_int(body, "CoordAxis")?;
@@ -1336,46 +2219,53 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
                 ascii_prop_int(body, "UpAxisSign").unwrap_or(1) as f64,
             )
         });
+    let unit_scale = gs_block
+        .first()
+        .and_then(|(_h, body)| ascii_prop_f64(body, "UnitScaleFactor"))
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|u| u / 100.0)
+        .unwrap_or(1.0);
+    let (bones, clusters_by_geom, curves) = resolve_fbx_rig(
+        &models,
+        &deformers,
+        &clusters_raw,
+        &bind_matrices,
+        &curve_data,
+        &anim_stacks,
+        &anim_layers,
+        takes_current.as_deref(),
+        &conns,
+        &geom_index_by_id,
+        axis,
+        unit_scale,
+    );
     Ok(ParsedFbxScene {
         geoms: out,
         bones,
         clusters_by_geom,
         curves,
         axis,
+        unit_scale,
     })
 }
 
-/// Writes an ASCII FBX 7.4 scene (single Mesh geometry + identity Model)
-/// readable by this crate's ASCII importer and standard FBX parsers
-/// (GEO-03 export side). Normals come from `vertex_normals` when aligned,
-/// else accumulated face normals; a UV layer is emitted only when every
-/// face carries per-corner UVs; material slots are emitted when used.
+/// Writes an ASCII FBX 7.4 scene in meters (`Unit::Meter`).
 pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
+    write_fbx_ascii_bytes_with_unit(mesh, Unit::Meter)
+}
+
+/// Writes an ASCII FBX 7.4 scene (single Mesh geometry + identity Model)
+/// readable by this crate's ASCII importer and standard FBX parsers.
+/// Emits declared `UnitScaleFactor`, `ByPolygonVertex` split/corner normals,
+/// all named UV layers, vertex colors, and PBR material slots.
+pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Err("[CHECK] FBX export: empty mesh".into());
     }
-    let normals: Vec<Vec3> =
-        if mesh.vertex_normals.len() == mesh.verts.len() && !mesh.vertex_normals.is_empty() {
-            mesh.vertex_normals
-                .iter()
-                .map(|&n| if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::Z })
-                .collect()
-        } else {
-            let mut acc = vec![Vec3::ZERO; mesh.verts.len()];
-            for fi in 0..mesh.faces.len() {
-                let n = mesh.face_normal(fi);
-                for &vi in &mesh.faces[fi].verts {
-                    if vi < acc.len() {
-                        acc[vi] = acc[vi] + n;
-                    }
-                }
-            }
-            acc.iter()
-                .map(|&n| if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::Z })
-                .collect()
-        };
-    let all_uv = mesh.faces.iter().all(|f| f.uvs.len() == f.verts.len());
-    let any_mat = mesh.materials.len() > 1 || mesh.faces.iter().any(|f| f.mat_id > 0);
+    let has_vnorm =
+        mesh.vertex_normals.len() == mesh.verts.len() && !mesh.vertex_normals.is_empty();
+    let any_mat = !mesh.materials.is_empty() || mesh.faces.iter().any(|f| f.mat_id > 0);
+    let unit_scale_factor = unit.meters_per_unit() * 100.0;
 
     let fmt = |v: f64| -> String { format!("{v}") };
     let mut s = String::new();
@@ -1389,7 +2279,10 @@ pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     s.push_str("        P: \"FrontAxisSign\", \"int\", \"Integer\", \"\", 1\n");
     s.push_str("        P: \"CoordAxis\", \"int\", \"Integer\", \"\", 0\n");
     s.push_str("        P: \"CoordAxisSign\", \"int\", \"Integer\", \"\", 1\n");
-    s.push_str("        P: \"UnitScaleFactor\", \"double\", \"Number\", \"\", 1\n");
+    s.push_str(&format!(
+        "        P: \"UnitScaleFactor\", \"double\", \"Number\", \"\", {}\n",
+        fmt(unit_scale_factor)
+    ));
     s.push_str("    }\n}\n");
     s.push_str("Documents:  {\n    Count: 1\n    Document: 3900000, \"Unnamed\", \"Scene\" {\n        RootNode: 0\n    }\n}\n");
     s.push_str("References:  {\n}\n");
@@ -1423,30 +2316,73 @@ pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         poly_vals.len(),
         poly_vals.join(",")
     ));
+    // Audit F6: always emit ByPolygonVertex normals so split corner normals roundtrip.
     s.push_str("        LayerElementNormal: 0 {\n");
     s.push_str("            Version: 101\n            Name: \"\"\n");
-    s.push_str("            MappingInformationType: \"ByVertice\"\n");
+    s.push_str("            MappingInformationType: \"ByPolygonVertex\"\n");
     s.push_str("            ReferenceInformationType: \"Direct\"\n");
-    let norm_nums: Vec<String> = normals
-        .iter()
-        .flat_map(|n| [fmt(n.x), fmt(n.y), fmt(n.z)])
-        .collect();
+    let mut norm_nums: Vec<String> = Vec::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let fn_ = mesh.face_normal(fi);
+        let fn_unit = if fn_.len_sq() > 1e-18 { fn_.normalized() } else { Vec3::Z };
+        for (k, &vi) in f.verts.iter().enumerate() {
+            let n = if f.corner_normals.len() == f.verts.len() {
+                let cn = f.corner_normals[k];
+                if cn.len_sq() > 1e-18 { cn.normalized() } else { fn_unit }
+            } else if has_vnorm {
+                let vn = mesh.vertex_normals[vi];
+                if vn.len_sq() > 1e-18 { vn.normalized() } else { fn_unit }
+            } else {
+                fn_unit
+            };
+            norm_nums.push(fmt(n.x));
+            norm_nums.push(fmt(n.y));
+            norm_nums.push(fmt(n.z));
+        }
+    }
     s.push_str(&format!(
         "            Normals: *{} {{ a: {} }}\n",
         norm_nums.len(),
         norm_nums.join(",")
     ));
     s.push_str("        }\n");
-    if all_uv {
-        s.push_str("        LayerElementUV: 0 {\n");
-        s.push_str("            Version: 101\n            Name: \"\"\n");
+
+    // Audit F20: collect named UV layers (active first) or fallback primary Face::uvs.
+    let mut uv_sets: Vec<(String, Vec<&[[f32; 2]]>)> = Vec::new();
+    if !mesh.uv_layers.is_empty() {
+        let mut names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+        if let Some(act) = &mesh.active_uv_layer {
+            if let Some(pos) = names.iter().position(|n| n == act) {
+                let active_nm = names.remove(pos);
+                names.insert(0, active_nm);
+            }
+        }
+        for nm in names {
+            if let Some(per_face) = mesh.uv_layers.get(&nm) {
+                if per_face.len() == mesh.faces.len()
+                    && per_face.iter().zip(&mesh.faces).all(|(u, f)| u.len() == f.verts.len())
+                {
+                    let refs: Vec<&[[f32; 2]]> = per_face.iter().map(|v| v.as_slice()).collect();
+                    uv_sets.push((nm, refs));
+                }
+            }
+        }
+    }
+    if uv_sets.is_empty() && mesh.faces.iter().all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len()) {
+        let nm = mesh.active_uv_layer.clone().unwrap_or_else(|| "UVMap".to_string());
+        let refs: Vec<&[[f32; 2]]> = mesh.faces.iter().map(|f| f.uvs.as_slice()).collect();
+        uv_sets.push((nm, refs));
+    }
+    for (li, (lname, per_face)) in uv_sets.iter().enumerate() {
+        s.push_str(&format!("        LayerElementUV: {li} {{\n"));
+        s.push_str(&format!("            Version: 101\n            Name: \"{lname}\"\n"));
         s.push_str("            MappingInformationType: \"ByPolygonVertex\"\n");
         s.push_str("            ReferenceInformationType: \"IndexToDirect\"\n");
         let mut uv_nums: Vec<String> = Vec::new();
         let mut uv_idx: Vec<String> = Vec::new();
-        for f in &mesh.faces {
-            for uv in &f.uvs {
-                uv_idx.push(uv_nums.len().to_string());
+        for fuvs in per_face {
+            for uv in *fuvs {
+                uv_idx.push((uv_nums.len() / 2).to_string());
                 uv_nums.push(fmt(uv[0] as f64));
                 uv_nums.push(fmt(uv[1] as f64));
             }
@@ -1463,6 +2399,53 @@ pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         ));
         s.push_str("        }\n");
     }
+
+    // Audit F22: export color layers or primary Face::colors.
+    let mut color_sets: Vec<(String, Vec<&[[f32; 4]]>)> = Vec::new();
+    if !mesh.color_layers.is_empty() {
+        for (nm, per_face) in &mesh.color_layers {
+            if per_face.len() == mesh.faces.len()
+                && per_face.iter().zip(&mesh.faces).all(|(c, f)| c.len() == f.verts.len())
+            {
+                let refs: Vec<&[[f32; 4]]> = per_face.iter().map(|v| v.as_slice()).collect();
+                color_sets.push((nm.clone(), refs));
+            }
+        }
+    }
+    if color_sets.is_empty() && mesh.faces.iter().all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len()) {
+        let nm = mesh.active_color_layer.clone().unwrap_or_else(|| "Col".to_string());
+        let refs: Vec<&[[f32; 4]]> = mesh.faces.iter().map(|f| f.colors.as_slice()).collect();
+        color_sets.push((nm, refs));
+    }
+    for (ci, (cname, per_face)) in color_sets.iter().enumerate() {
+        s.push_str(&format!("        LayerElementColor: {ci} {{\n"));
+        s.push_str(&format!("            Version: 101\n            Name: \"{cname}\"\n"));
+        s.push_str("            MappingInformationType: \"ByPolygonVertex\"\n");
+        s.push_str("            ReferenceInformationType: \"IndexToDirect\"\n");
+        let mut col_nums: Vec<String> = Vec::new();
+        let mut col_idx: Vec<String> = Vec::new();
+        for fcols in per_face {
+            for c in *fcols {
+                col_idx.push((col_nums.len() / 4).to_string());
+                col_nums.push(fmt(c[0] as f64));
+                col_nums.push(fmt(c[1] as f64));
+                col_nums.push(fmt(c[2] as f64));
+                col_nums.push(fmt(c[3] as f64));
+            }
+        }
+        s.push_str(&format!(
+            "            Colors: *{} {{ a: {} }}\n",
+            col_nums.len(),
+            col_nums.join(",")
+        ));
+        s.push_str(&format!(
+            "            ColorIndex: *{} {{ a: {} }}\n",
+            col_idx.len(),
+            col_idx.join(",")
+        ));
+        s.push_str("        }\n");
+    }
+
     if any_mat {
         let mat_vals: Vec<String> = mesh.faces.iter().map(|f| f.mat_id.to_string()).collect();
         s.push_str("        LayerElementMaterial: 0 {\n");
@@ -1493,15 +2476,17 @@ pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     // Material nodes (only when material slots are used)
     let mut used_mats: Vec<u16> = Vec::new();
     if any_mat {
+        for mid in 0..mesh.materials.len() {
+            used_mats.push(mid as u16);
+        }
         for f in &mesh.faces {
             if !used_mats.contains(&f.mat_id) {
                 used_mats.push(f.mat_id);
             }
         }
         for &mid in &used_mats {
-            let raw_name = mesh
-                .materials
-                .get(mid as usize)
+            let mat_opt = mesh.materials.get(mid as usize);
+            let raw_name = mat_opt
                 .map(|m| m.name.clone())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| format!("Material_{mid}"));
@@ -1510,8 +2495,12 @@ pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
                 .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
                 .collect();
             let node_id = 3900300i64 + mid as i64;
+            let (col, em, met, rgh) = mat_opt
+                .map(|m| (m.color, m.emissive, m.metallic, m.roughness))
+                .unwrap_or(([0.78, 0.80, 0.84, 1.0], [0.0, 0.0, 0.0], 0.0, 0.55));
             s.push_str(&format!(
-                "    Material: {node_id}, \"Material::{safe}\", \"\" {{\n        Version: 102\n    }}\n"
+                "    Material: {node_id}, \"Material::{safe}\", \"\" {{\n        Version: 102\n        Properties70:  {{\n            P: \"DiffuseColor\", \"Color\", \"\", \"A\", {}, {}, {}\n            P: \"EmissiveColor\", \"Color\", \"\", \"A\", {}, {}, {}\n            P: \"Metallic\", \"double\", \"Number\", \"\", {}\n            P: \"Roughness\", \"double\", \"Number\", \"\", {}\n        }}\n    }}\n",
+                col[0], col[1], col[2], em[0], em[1], em[2], met, rgh
             ));
         }
     }
@@ -1531,6 +2520,450 @@ pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     Ok(s.into_bytes())
 }
 
+fn bin_fbx_node<F: FnOnce(&mut Vec<u8>)>(
+    buf: &mut Vec<u8>,
+    name: &str,
+    props: &[(u8, Vec<u8>)],
+    children: Option<F>,
+) {
+    let header_pos = buf.len();
+    buf.extend_from_slice(&[0u8; 13]);
+    buf[header_pos + 12] = name.len() as u8;
+    buf.extend_from_slice(name.as_bytes());
+    let prop_start = buf.len();
+    for (ty, payload) in props {
+        buf.push(*ty);
+        buf.extend_from_slice(payload);
+    }
+    let prop_len = (buf.len() - prop_start) as u32;
+    if let Some(f) = children {
+        f(buf);
+        buf.extend_from_slice(&[0u8; 13]);
+    }
+    let end_off = buf.len() as u32;
+    buf[header_pos..header_pos + 4].copy_from_slice(&end_off.to_le_bytes());
+    buf[header_pos + 4..header_pos + 8].copy_from_slice(&(props.len() as u32).to_le_bytes());
+    buf[header_pos + 8..header_pos + 12].copy_from_slice(&prop_len.to_le_bytes());
+}
+
+fn fbx_p_i32(v: i32) -> (u8, Vec<u8>) {
+    (b'I', v.to_le_bytes().to_vec())
+}
+fn fbx_p_i64(v: i64) -> (u8, Vec<u8>) {
+    (b'L', v.to_le_bytes().to_vec())
+}
+fn fbx_p_f64(v: f64) -> (u8, Vec<u8>) {
+    (b'D', v.to_le_bytes().to_vec())
+}
+fn fbx_p_bool(v: u8) -> (u8, Vec<u8>) {
+    (b'C', vec![v])
+}
+fn fbx_p_str_raw(s: &[u8]) -> (u8, Vec<u8>) {
+    let mut out = Vec::with_capacity(4 + s.len());
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s);
+    (b'S', out)
+}
+fn fbx_p_str(s: &str) -> (u8, Vec<u8>) {
+    fbx_p_str_raw(s.as_bytes())
+}
+fn fbx_p_bin_name(name: &str, class: &str) -> (u8, Vec<u8>) {
+    let mut s = Vec::with_capacity(name.len() + 2 + class.len());
+    s.extend_from_slice(name.as_bytes());
+    s.extend_from_slice(&[0u8, 1u8]);
+    s.extend_from_slice(class.as_bytes());
+    fbx_p_str_raw(&s)
+}
+fn fbx_p_raw(r: &[u8]) -> (u8, Vec<u8>) {
+    let mut out = Vec::with_capacity(4 + r.len());
+    out.extend_from_slice(&(r.len() as u32).to_le_bytes());
+    out.extend_from_slice(r);
+    (b'R', out)
+}
+fn fbx_p_f64_arr(vals: &[f64]) -> (u8, Vec<u8>) {
+    let raw_len = vals.len() * 8;
+    let mut out = Vec::with_capacity(12 + raw_len);
+    out.extend_from_slice(&(vals.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(raw_len as u32).to_le_bytes());
+    for &v in vals {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    (b'd', out)
+}
+fn fbx_p_i32_arr(vals: &[i32]) -> (u8, Vec<u8>) {
+    let raw_len = vals.len() * 4;
+    let mut out = Vec::with_capacity(12 + raw_len);
+    out.extend_from_slice(&(vals.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(raw_len as u32).to_le_bytes());
+    for &v in vals {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    (b'i', out)
+}
+fn fbx_prop70_int(buf: &mut Vec<u8>, name: &str, v: i32) {
+    let no_c: Option<fn(&mut Vec<u8>)> = None;
+    bin_fbx_node(
+        buf,
+        "P",
+        &[fbx_p_str(name), fbx_p_str("int"), fbx_p_str("Integer"), fbx_p_str(""), fbx_p_i32(v)],
+        no_c,
+    );
+}
+fn fbx_prop70_f64(buf: &mut Vec<u8>, name: &str, ptype: &str, label: &str, v: f64) {
+    let no_c: Option<fn(&mut Vec<u8>)> = None;
+    bin_fbx_node(
+        buf,
+        "P",
+        &[fbx_p_str(name), fbx_p_str(ptype), fbx_p_str(label), fbx_p_str(""), fbx_p_f64(v)],
+        no_c,
+    );
+}
+
+/// Writes a Binary FBX 7.4 scene in meters (`Unit::Meter`).
+pub fn write_fbx_binary_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
+    write_fbx_binary_bytes_with_unit(mesh, Unit::Meter)
+}
+
+/// Writes a Binary FBX 7.4 scene readable by Blender, Unreal, Unity, and Aetheria.
+pub fn write_fbx_binary_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("[CHECK] FBX export: empty mesh".into());
+    }
+    let has_vnorm =
+        mesh.vertex_normals.len() == mesh.verts.len() && !mesh.vertex_normals.is_empty();
+    let any_mat = !mesh.materials.is_empty() || mesh.faces.iter().any(|f| f.mat_id > 0);
+    let unit_scale_factor = unit.meters_per_unit() * 100.0;
+    let no_c: Option<fn(&mut Vec<u8>)> = None;
+
+    let verts_f64: Vec<f64> = mesh.verts.iter().flat_map(|v| [v.x, v.y, v.z]).collect();
+    let mut poly_i32: Vec<i32> = Vec::new();
+    for f in &mesh.faces {
+        let n = f.verts.len();
+        for (i, &vi) in f.verts.iter().enumerate() {
+            poly_i32.push(if i + 1 == n { -(vi as i32) - 1 } else { vi as i32 });
+        }
+    }
+
+    let mut norm_f64: Vec<f64> = Vec::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let fn_ = mesh.face_normal(fi);
+        let fn_unit = if fn_.len_sq() > 1e-18 { fn_.normalized() } else { Vec3::Z };
+        for (k, &vi) in f.verts.iter().enumerate() {
+            let n = if f.corner_normals.len() == f.verts.len() {
+                let cn = f.corner_normals[k];
+                if cn.len_sq() > 1e-18 { cn.normalized() } else { fn_unit }
+            } else if has_vnorm {
+                let vn = mesh.vertex_normals[vi];
+                if vn.len_sq() > 1e-18 { vn.normalized() } else { fn_unit }
+            } else {
+                fn_unit
+            };
+            norm_f64.extend_from_slice(&[n.x, n.y, n.z]);
+        }
+    }
+
+    let mut uv_sets: Vec<(String, Vec<&[[f32; 2]]>)> = Vec::new();
+    if !mesh.uv_layers.is_empty() {
+        let mut names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+        if let Some(act) = &mesh.active_uv_layer {
+            if let Some(pos) = names.iter().position(|n| n == act) {
+                let active_nm = names.remove(pos);
+                names.insert(0, active_nm);
+            }
+        }
+        for nm in names {
+            if let Some(per_face) = mesh.uv_layers.get(&nm) {
+                if per_face.len() == mesh.faces.len()
+                    && per_face.iter().zip(&mesh.faces).all(|(u, f)| u.len() == f.verts.len())
+                {
+                    let refs: Vec<&[[f32; 2]]> = per_face.iter().map(|v| v.as_slice()).collect();
+                    uv_sets.push((nm, refs));
+                }
+            }
+        }
+    }
+    if uv_sets.is_empty()
+        && mesh.faces.iter().all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len())
+    {
+        let nm = mesh.active_uv_layer.clone().unwrap_or_else(|| "UVMap".to_string());
+        let refs: Vec<&[[f32; 2]]> = mesh.faces.iter().map(|f| f.uvs.as_slice()).collect();
+        uv_sets.push((nm, refs));
+    }
+
+    let mut color_sets: Vec<(String, Vec<&[[f32; 4]]>)> = Vec::new();
+    if !mesh.color_layers.is_empty() {
+        for (nm, per_face) in &mesh.color_layers {
+            if per_face.len() == mesh.faces.len()
+                && per_face.iter().zip(&mesh.faces).all(|(c, f)| c.len() == f.verts.len())
+            {
+                let refs: Vec<&[[f32; 4]]> = per_face.iter().map(|v| v.as_slice()).collect();
+                color_sets.push((nm.clone(), refs));
+            }
+        }
+    }
+    if color_sets.is_empty()
+        && mesh.faces.iter().all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len())
+    {
+        let nm = mesh.active_color_layer.clone().unwrap_or_else(|| "Col".to_string());
+        let refs: Vec<&[[f32; 4]]> = mesh.faces.iter().map(|f| f.colors.as_slice()).collect();
+        color_sets.push((nm, refs));
+    }
+
+    let mut used_mats: Vec<u16> = Vec::new();
+    if any_mat {
+        for mid in 0..mesh.materials.len() {
+            used_mats.push(mid as u16);
+        }
+        for f in &mesh.faces {
+            if !used_mats.contains(&f.mat_id) {
+                used_mats.push(f.mat_id);
+            }
+        }
+    }
+
+    let mut bin = Vec::with_capacity(4096 + verts_f64.len() * 8 + norm_f64.len() * 8);
+    bin.extend_from_slice(FBX_BINARY_MAGIC);
+    bin.extend_from_slice(&[0x1A, 0x00]);
+    bin.extend_from_slice(&7400u32.to_le_bytes());
+
+    bin_fbx_node(&mut bin, "FBXHeaderExtension", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "FBXHeaderVersion", &[fbx_p_i32(1003)], no_c);
+        bin_fbx_node(b, "FBXVersion", &[fbx_p_i32(7400)], no_c);
+        bin_fbx_node(b, "EncryptionType", &[fbx_p_i32(0)], no_c);
+        bin_fbx_node(b, "Creator", &[fbx_p_str("Aetheria Geometry Kernel")], no_c);
+    }));
+    bin_fbx_node(&mut bin, "FileId", &[fbx_p_raw(&[0x41u8; 16])], no_c);
+    bin_fbx_node(&mut bin, "CreationTime", &[fbx_p_str("1970-01-01 00:00:00:000")], no_c);
+    bin_fbx_node(&mut bin, "Creator", &[fbx_p_str("Aetheria Geometry Kernel")], no_c);
+
+    bin_fbx_node(&mut bin, "GlobalSettings", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "Version", &[fbx_p_i32(1000)], no_c);
+        bin_fbx_node(b, "Properties70", &[], Some(|pb: &mut Vec<u8>| {
+            fbx_prop70_int(pb, "UpAxis", 2);
+            fbx_prop70_int(pb, "UpAxisSign", 1);
+            fbx_prop70_int(pb, "FrontAxis", 1);
+            fbx_prop70_int(pb, "FrontAxisSign", 1);
+            fbx_prop70_int(pb, "CoordAxis", 0);
+            fbx_prop70_int(pb, "CoordAxisSign", 1);
+            fbx_prop70_int(pb, "OriginalUpAxis", 2);
+            fbx_prop70_int(pb, "OriginalUpAxisSign", 1);
+            fbx_prop70_f64(pb, "UnitScaleFactor", "double", "Number", unit_scale_factor);
+            fbx_prop70_f64(pb, "OriginalUnitScaleFactor", "double", "Number", unit_scale_factor);
+        }));
+    }));
+
+    bin_fbx_node(&mut bin, "Documents", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "Count", &[fbx_p_i32(1)], no_c);
+        bin_fbx_node(b, "Document", &[fbx_p_i64(3900000), fbx_p_bin_name("Scene", "Scene"), fbx_p_str("Scene")], Some(|db: &mut Vec<u8>| {
+            bin_fbx_node(db, "RootNode", &[fbx_p_i64(0)], no_c);
+        }));
+    }));
+    bin_fbx_node(&mut bin, "References", &[], Some(|_: &mut Vec<u8>| {}));
+
+    let def_count = 3 + if used_mats.is_empty() { 0 } else { 1 };
+    bin_fbx_node(&mut bin, "Definitions", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "Version", &[fbx_p_i32(100)], no_c);
+        bin_fbx_node(b, "Count", &[fbx_p_i32(def_count)], no_c);
+        bin_fbx_node(b, "ObjectType", &[fbx_p_str("GlobalSettings")], Some(|ob: &mut Vec<u8>| {
+            bin_fbx_node(ob, "Count", &[fbx_p_i32(1)], no_c);
+        }));
+        bin_fbx_node(b, "ObjectType", &[fbx_p_str("Geometry")], Some(|ob: &mut Vec<u8>| {
+            bin_fbx_node(ob, "Count", &[fbx_p_i32(1)], no_c);
+        }));
+        bin_fbx_node(b, "ObjectType", &[fbx_p_str("Model")], Some(|ob: &mut Vec<u8>| {
+            bin_fbx_node(ob, "Count", &[fbx_p_i32(1)], no_c);
+        }));
+        if !used_mats.is_empty() {
+            bin_fbx_node(b, "ObjectType", &[fbx_p_str("Material")], Some(|ob: &mut Vec<u8>| {
+                bin_fbx_node(ob, "Count", &[fbx_p_i32(used_mats.len() as i32)], no_c);
+            }));
+        }
+    }));
+
+    bin_fbx_node(&mut bin, "Objects", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(
+            b,
+            "Geometry",
+            &[fbx_p_i64(3900100), fbx_p_bin_name("Mesh", "Geometry"), fbx_p_str("Mesh")],
+            Some(|gb: &mut Vec<u8>| {
+                bin_fbx_node(gb, "GeometryVersion", &[fbx_p_i32(124)], no_c);
+                bin_fbx_node(gb, "Vertices", &[fbx_p_f64_arr(&verts_f64)], no_c);
+                bin_fbx_node(gb, "PolygonVertexIndex", &[fbx_p_i32_arr(&poly_i32)], no_c);
+
+                bin_fbx_node(gb, "LayerElementNormal", &[fbx_p_i32(0)], Some(|nb: &mut Vec<u8>| {
+                    bin_fbx_node(nb, "Version", &[fbx_p_i32(101)], no_c);
+                    bin_fbx_node(nb, "Name", &[fbx_p_str("")], no_c);
+                    bin_fbx_node(nb, "MappingInformationType", &[fbx_p_str("ByPolygonVertex")], no_c);
+                    bin_fbx_node(nb, "ReferenceInformationType", &[fbx_p_str("Direct")], no_c);
+                    bin_fbx_node(nb, "Normals", &[fbx_p_f64_arr(&norm_f64)], no_c);
+                }));
+
+                for (li, (lname, per_face)) in uv_sets.iter().enumerate() {
+                    let mut uv_f64 = Vec::new();
+                    let mut uv_idx = Vec::new();
+                    for fuvs in per_face {
+                        for uv in *fuvs {
+                            uv_idx.push((uv_f64.len() / 2) as i32);
+                            uv_f64.push(uv[0] as f64);
+                            uv_f64.push(uv[1] as f64);
+                        }
+                    }
+                    bin_fbx_node(gb, "LayerElementUV", &[fbx_p_i32(li as i32)], Some(|ub: &mut Vec<u8>| {
+                        bin_fbx_node(ub, "Version", &[fbx_p_i32(101)], no_c);
+                        bin_fbx_node(ub, "Name", &[fbx_p_str(lname)], no_c);
+                        bin_fbx_node(ub, "MappingInformationType", &[fbx_p_str("ByPolygonVertex")], no_c);
+                        bin_fbx_node(ub, "ReferenceInformationType", &[fbx_p_str("IndexToDirect")], no_c);
+                        bin_fbx_node(ub, "UV", &[fbx_p_f64_arr(&uv_f64)], no_c);
+                        bin_fbx_node(ub, "UVIndex", &[fbx_p_i32_arr(&uv_idx)], no_c);
+                    }));
+                }
+
+                for (ci, (cname, per_face)) in color_sets.iter().enumerate() {
+                    let mut col_f64 = Vec::new();
+                    let mut col_idx = Vec::new();
+                    for fcols in per_face {
+                        for c in *fcols {
+                            col_idx.push((col_f64.len() / 4) as i32);
+                            col_f64.extend_from_slice(&[c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+                        }
+                    }
+                    bin_fbx_node(gb, "LayerElementColor", &[fbx_p_i32(ci as i32)], Some(|cb: &mut Vec<u8>| {
+                        bin_fbx_node(cb, "Version", &[fbx_p_i32(101)], no_c);
+                        bin_fbx_node(cb, "Name", &[fbx_p_str(cname)], no_c);
+                        bin_fbx_node(cb, "MappingInformationType", &[fbx_p_str("ByPolygonVertex")], no_c);
+                        bin_fbx_node(cb, "ReferenceInformationType", &[fbx_p_str("IndexToDirect")], no_c);
+                        bin_fbx_node(cb, "Colors", &[fbx_p_f64_arr(&col_f64)], no_c);
+                        bin_fbx_node(cb, "ColorIndex", &[fbx_p_i32_arr(&col_idx)], no_c);
+                    }));
+                }
+
+                if any_mat {
+                    let mat_vals: Vec<i32> = mesh.faces.iter().map(|f| f.mat_id as i32).collect();
+                    bin_fbx_node(gb, "LayerElementMaterial", &[fbx_p_i32(0)], Some(|mb: &mut Vec<u8>| {
+                        bin_fbx_node(mb, "Version", &[fbx_p_i32(101)], no_c);
+                        bin_fbx_node(mb, "Name", &[fbx_p_str("")], no_c);
+                        bin_fbx_node(mb, "MappingInformationType", &[fbx_p_str("ByPolygon")], no_c);
+                        bin_fbx_node(mb, "ReferenceInformationType", &[fbx_p_str("IndexToDirect")], no_c);
+                        bin_fbx_node(mb, "Materials", &[fbx_p_i32_arr(&mat_vals)], no_c);
+                    }));
+                }
+
+                bin_fbx_node(gb, "Layer", &[fbx_p_i32(0)], Some(|lb: &mut Vec<u8>| {
+                    bin_fbx_node(lb, "Version", &[fbx_p_i32(100)], no_c);
+                    bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                        bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementNormal")], no_c);
+                        bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(0)], no_c);
+                    }));
+                    for li in 0..uv_sets.len() {
+                        bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                            bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementUV")], no_c);
+                            bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(li as i32)], no_c);
+                        }));
+                    }
+                    for ci in 0..color_sets.len() {
+                        bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                            bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementColor")], no_c);
+                            bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(ci as i32)], no_c);
+                        }));
+                    }
+                    if any_mat {
+                        bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                            bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementMaterial")], no_c);
+                            bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(0)], no_c);
+                        }));
+                    }
+                }));
+            }),
+        );
+
+        bin_fbx_node(
+            b,
+            "Model",
+            &[fbx_p_i64(3900200), fbx_p_bin_name("Mesh", "Model"), fbx_p_str("Mesh")],
+            Some(|mb: &mut Vec<u8>| {
+                bin_fbx_node(mb, "Version", &[fbx_p_i32(232)], no_c);
+                bin_fbx_node(mb, "Properties70", &[], Some(|pb: &mut Vec<u8>| {
+                    for prop in ["Lcl Translation", "Lcl Rotation"] {
+                        bin_fbx_node(pb, "P", &[
+                            fbx_p_str(prop), fbx_p_str(prop), fbx_p_str(""), fbx_p_str("A"),
+                            fbx_p_f64(0.0), fbx_p_f64(0.0), fbx_p_f64(0.0),
+                        ], no_c);
+                    }
+                    bin_fbx_node(pb, "P", &[
+                        fbx_p_str("Lcl Scaling"), fbx_p_str("Lcl Scaling"), fbx_p_str(""), fbx_p_str("A"),
+                        fbx_p_f64(1.0), fbx_p_f64(1.0), fbx_p_f64(1.0),
+                    ], no_c);
+                }));
+                bin_fbx_node(mb, "MultiLayer", &[fbx_p_i32(0)], no_c);
+                bin_fbx_node(mb, "MultiTake", &[fbx_p_i32(0)], no_c);
+                bin_fbx_node(mb, "Shading", &[fbx_p_bool(1)], no_c);
+                bin_fbx_node(mb, "Culling", &[fbx_p_str("CullingOff")], no_c);
+            }),
+        );
+
+        if any_mat {
+            for &mid in &used_mats {
+                let mat_opt = mesh.materials.get(mid as usize);
+                let raw_name = mat_opt
+                    .map(|m| m.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| format!("Material_{mid}"));
+                let safe: String = raw_name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                    .collect();
+                let node_id = 3900300i64 + mid as i64;
+                let (col, em, met, rgh) = mat_opt
+                    .map(|m| (m.color, m.emissive, m.metallic, m.roughness))
+                    .unwrap_or(([0.78, 0.80, 0.84, 1.0], [0.0, 0.0, 0.0], 0.0, 0.55));
+                bin_fbx_node(
+                    b,
+                    "Material",
+                    &[fbx_p_i64(node_id), fbx_p_bin_name(&safe, "Material"), fbx_p_str("")],
+                    Some(|mb: &mut Vec<u8>| {
+                        bin_fbx_node(mb, "Version", &[fbx_p_i32(102)], no_c);
+                        bin_fbx_node(mb, "Properties70", &[], Some(|pb: &mut Vec<u8>| {
+                            bin_fbx_node(pb, "P", &[
+                                fbx_p_str("DiffuseColor"), fbx_p_str("Color"), fbx_p_str(""), fbx_p_str("A"),
+                                fbx_p_f64(col[0] as f64), fbx_p_f64(col[1] as f64), fbx_p_f64(col[2] as f64),
+                            ], no_c);
+                            bin_fbx_node(pb, "P", &[
+                                fbx_p_str("EmissiveColor"), fbx_p_str("Color"), fbx_p_str(""), fbx_p_str("A"),
+                                fbx_p_f64(em[0] as f64), fbx_p_f64(em[1] as f64), fbx_p_f64(em[2] as f64),
+                            ], no_c);
+                            fbx_prop70_f64(pb, "Metallic", "double", "Number", met as f64);
+                            fbx_prop70_f64(pb, "Roughness", "double", "Number", rgh as f64);
+                        }));
+                    }),
+                );
+            }
+        }
+    }));
+
+    bin_fbx_node(&mut bin, "Connections", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "C", &[fbx_p_str("OO"), fbx_p_i64(3900100), fbx_p_i64(3900200)], no_c);
+        bin_fbx_node(b, "C", &[fbx_p_str("OO"), fbx_p_i64(3900200), fbx_p_i64(0)], no_c);
+        if any_mat {
+            for &mid in &used_mats {
+                bin_fbx_node(
+                    b,
+                    "C",
+                    &[fbx_p_str("OO"), fbx_p_i64(3900300i64 + mid as i64), fbx_p_i64(3900200)],
+                    no_c,
+                );
+            }
+        }
+    }));
+    bin_fbx_node(&mut bin, "Takes", &[], Some(|b: &mut Vec<u8>| {
+        bin_fbx_node(b, "Current", &[fbx_p_str("")], no_c);
+    }));
+    // Root null sentinel.
+    bin.extend_from_slice(&[0u8; 13]);
+    Ok(bin)
+}
+
 fn extract_fbx_scene(bytes: &[u8], max_bytes: usize) -> Result<ParsedFbxScene, String> {
     if bytes.len() > max_bytes {
         return Err(format!("FBX exceeds max size ({max_bytes} bytes)"));
@@ -1546,41 +2979,65 @@ fn extract_fbx_scene(bytes: &[u8], max_bytes: usize) -> Result<ParsedFbxScene, S
 /// Build the welded mesh from parsed geometries, also returning the
 /// original-vertex -> welded-vertex map per geometry (for skin weights).
 fn build_fbx_mesh(
-    geoms: Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>,
+    geoms: Vec<(ParsedFbxGeom, [f64; 16], Vec<ParsedFbxMaterial>)>,
     max_faces: usize,
     axis: Option<FbxAxisDecl>,
+    unit_scale: f64,
 ) -> Result<(PolyMesh, Vec<Vec<Option<usize>>>), String> {
     if geoms.is_empty() {
         return Err("FBX contained no mesh geometry".into());
     }
+    let resolve_elem_idx = |mapping: FbxElemMap, idx_arr: &[i32], vi: usize, pvi: usize, face_idx: usize| -> usize {
+        let raw_i = match mapping {
+            FbxElemMap::ByVertex => vi,
+            FbxElemMap::ByPolygon => face_idx,
+            FbxElemMap::AllSame => 0,
+            FbxElemMap::ByPolygonVertex => pvi,
+        };
+        if !idx_arr.is_empty() && !matches!(mapping, FbxElemMap::AllSame) {
+            idx_arr.get(raw_i).copied().unwrap_or(-1).max(0) as usize
+        } else {
+            raw_i
+        }
+    };
+
     let mut mesh = PolyMesh::new();
     let mut normal_acc: Vec<Vec3> = Vec::new();
     let mut normal_cnt: Vec<u32> = Vec::new();
+    let mut tangent_acc: Vec<[f64; 4]> = Vec::new();
+    let mut tangent_cnt: Vec<u32> = Vec::new();
     let mut vert_maps: Vec<Vec<Option<usize>>> = Vec::with_capacity(geoms.len());
-    for (geom, (t, r_deg, s)) in geoms {
+    // Accumulate named UV & Color layers across all faces before assigning.
+    let mut face_uv_maps: BTreeMap<String, Vec<Vec<[f32; 2]>>> = BTreeMap::new();
+    let mut uv_layer_order: Vec<String> = Vec::new();
+    let mut face_col_maps: BTreeMap<String, Vec<Vec<[f32; 4]>>> = BTreeMap::new();
+    let mut col_layer_order: Vec<String> = Vec::new();
+
+    for (geom, mat4, mats) in geoms {
+        let mat_base = mesh.materials.len();
+        for pm in mats {
+            mesh.materials.push(Material {
+                name: pm.name,
+                color: pm.diffuse,
+                metallic: pm.metallic,
+                roughness: pm.roughness,
+                emissive: pm.emissive,
+                ..Material::default()
+            });
+        }
+        let nmat3 = fbx_m4_normal_mat3(&mat4);
         let mut bb = Aabb::empty();
-        let shift = Vec3::new(t[0], t[1], t[2]);
-        let scl = Vec3::new(s[0], s[1], s[2]);
-        let (rx, ry, rz) = (
-            r_deg[0].to_radians(),
-            r_deg[1].to_radians(),
-            r_deg[2].to_radians(),
-        );
-        let (sx, cx) = (rx.sin(), rx.cos());
-        let (sy, cy) = (ry.sin(), ry.cos());
-        let (sz, cz) = (rz.sin(), rz.cos());
-        let shifted: Vec<Vec3> = geom.verts.iter().map(|&v| {
-            // FBX local TRS: p' = T + Rz*Ry*Rx * (S ∘ p) (XYZ Euler order).
-            let mut p = Vec3::new(v.x * scl.x, v.y * scl.y, v.z * scl.z);
-            p = Vec3::new(p.x, p.y * cx - p.z * sx, p.y * sx + p.z * cx);
-            p = Vec3::new(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
-            p = Vec3::new(p.x * cz - p.y * sz, p.x * sz + p.y * cz, p.z);
-            let p = p + shift;
-            // Audit F1: declared file axes -> engine Z-up, after model TRS.
-            let p = axis.map(|a| a.convert(p)).unwrap_or(p);
-            bb.include(p);
-            p
-        }).collect();
+        let shifted: Vec<Vec3> = geom
+            .verts
+            .iter()
+            .map(|&v| {
+                let p = fbx_m4_transform_point(&mat4, v);
+                // Audit F1 + F25: declared file axes -> engine Z-up, scaled to meters.
+                let p = axis.map(|a| a.convert(p)).unwrap_or(p) * unit_scale;
+                bb.include(p);
+                p
+            })
+            .collect();
         let extent = bb.size().len();
         let quant = if bb.is_valid() && extent.is_finite() && extent > 0.0 {
             (1e5 / extent.clamp(1e-12, 1.0)).min(1e12)
@@ -1590,9 +3047,33 @@ fn build_fbx_mesh(
         let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(shifted.len());
         let mut vert_map: Vec<Option<usize>> = vec![None; shifted.len()];
         let mut cur_verts: SmallVec<[usize; 4]> = SmallVec::new();
-        let mut cur_uvs: Vec<[f32; 2]> = Vec::new();
+        let mut cur_uvs: Vec<Vec<[f32; 2]>> = vec![Vec::new(); geom.uv_layers.len()];
+        let mut cur_cols: Vec<Vec<[f32; 4]>> = vec![Vec::new(); geom.color_layers.len()];
         let mut cur_cns: Vec<Vec3> = Vec::new();
         let mut face_idx = 0usize;
+
+        for uv_l in &geom.uv_layers {
+            if !uv_layer_order.contains(&uv_l.name) {
+                uv_layer_order.push(uv_l.name.clone());
+                let prev_faces = mesh.faces.len();
+                let mut rows = Vec::with_capacity(prev_faces);
+                for f in &mesh.faces {
+                    rows.push(vec![[0.0, 0.0]; f.verts.len()]);
+                }
+                face_uv_maps.insert(uv_l.name.clone(), rows);
+            }
+        }
+        for col_l in &geom.color_layers {
+            if !col_layer_order.contains(&col_l.name) {
+                col_layer_order.push(col_l.name.clone());
+                let prev_faces = mesh.faces.len();
+                let mut rows = Vec::with_capacity(prev_faces);
+                for f in &mesh.faces {
+                    rows.push(vec![[1.0, 1.0, 1.0, 1.0]; f.verts.len()]);
+                }
+                face_col_maps.insert(col_l.name.clone(), rows);
+            }
+        }
 
         for (pvi, &raw_i) in geom.poly_idx.iter().enumerate() {
             let is_end = raw_i < 0;
@@ -1610,36 +3091,10 @@ fn build_fbx_mesh(
             if vert_map[vi].is_none() {
                 vert_map[vi] = Some(mapped);
             }
-            let corner_uv = if !geom.uvs.is_empty() {
-                let ui = if geom.uv_by_vert {
-                    vi
-                } else if !geom.uv_idx.is_empty() {
-                    geom.uv_idx.get(pvi).copied().unwrap_or(-1).max(0) as usize
-                } else {
-                    pvi
-                };
-                geom.uvs.get(ui).copied()
-            } else {
-                None
-            };
             let corner_normal = if !geom.normals.is_empty() {
-                let ni = if geom.norm_by_vert {
-                    vi
-                } else if !geom.norm_idx.is_empty() {
-                    geom.norm_idx.get(pvi).copied().unwrap_or(-1).max(0) as usize
-                } else {
-                    pvi
-                };
+                let ni = resolve_elem_idx(geom.norm_mapping, &geom.norm_idx, vi, pvi, face_idx);
                 geom.normals.get(ni).copied().map(|n| {
-                    // Normal matrix for TRS: R * (n / S), translation-free.
-                    let mut q = Vec3::new(
-                        n.x / if scl.x != 0.0 { scl.x } else { 1.0 },
-                        n.y / if scl.y != 0.0 { scl.y } else { 1.0 },
-                        n.z / if scl.z != 0.0 { scl.z } else { 1.0 },
-                    );
-                    q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
-                    q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
-                    q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
+                    let q = fbx_m3_transform_dir(&nmat3, n);
                     axis.map(|a| a.convert(q)).unwrap_or(q)
                 })
             } else {
@@ -1653,10 +3108,36 @@ fn build_fbx_mesh(
                 normal_acc[mapped] = normal_acc[mapped] + n;
                 normal_cnt[mapped] += 1;
             }
+            if let Some(tl) = &geom.tangent_layer {
+                let ti = resolve_elem_idx(tl.mapping, &tl.idx, vi, pvi, face_idx);
+                if let Some(&t_raw) = tl.tangents.get(ti) {
+                    let tv = fbx_m3_transform_dir(&nmat3, Vec3::new(t_raw[0], t_raw[1], t_raw[2]));
+                    let tv = axis.map(|a| a.convert(tv)).unwrap_or(tv);
+                    let tv = if tv.len_sq() > 1e-18 { tv.normalized() } else { Vec3::X };
+                    if tangent_acc.len() <= mapped {
+                        tangent_acc.resize(mapped + 1, [0.0; 4]);
+                        tangent_cnt.resize(mapped + 1, 0);
+                    }
+                    tangent_acc[mapped][0] += tv.x;
+                    tangent_acc[mapped][1] += tv.y;
+                    tangent_acc[mapped][2] += tv.z;
+                    tangent_acc[mapped][3] += t_raw[3];
+                    tangent_cnt[mapped] += 1;
+                }
+            }
             if cur_verts.last().copied() != Some(mapped) {
                 cur_verts.push(mapped);
-                if let Some(uv) = corner_uv {
-                    cur_uvs.push(uv);
+                for (li, uvl) in geom.uv_layers.iter().enumerate() {
+                    let ui = resolve_elem_idx(uvl.mapping, &uvl.uv_idx, vi, pvi, face_idx);
+                    if let Some(&uv) = uvl.uvs.get(ui) {
+                        cur_uvs[li].push(uv);
+                    }
+                }
+                for (ci, coll) in geom.color_layers.iter().enumerate() {
+                    let ki = resolve_elem_idx(coll.mapping, &coll.col_idx, vi, pvi, face_idx);
+                    if let Some(&col) = coll.colors.get(ki) {
+                        cur_cols[ci].push(col);
+                    }
                 }
                 if let Some(n) = corner_normal {
                     cur_cns.push(if n.len_sq() > 1e-18 { n.normalized() } else { n });
@@ -1665,7 +3146,12 @@ fn build_fbx_mesh(
             if is_end {
                 if cur_verts.len() >= 3 && cur_verts.first() == cur_verts.last() {
                     cur_verts.pop();
-                    cur_uvs.pop();
+                    for uvec in &mut cur_uvs {
+                        uvec.pop();
+                    }
+                    for cvec in &mut cur_cols {
+                        cvec.pop();
+                    }
                     cur_cns.pop();
                 }
                 if cur_verts.len() >= 3 {
@@ -1674,25 +3160,71 @@ fn build_fbx_mesh(
                     }
                     let mut f = Face::new(std::mem::take(&mut cur_verts), mesh.alloc_lineage(), 0)
                         .with_tag("imported");
-                    if cur_uvs.len() == f.verts.len() {
-                        f.uvs = std::mem::take(&mut cur_uvs);
+                    let ncorners = f.verts.len();
+                    if let Some(first_uvs) = cur_uvs.first() {
+                        if first_uvs.len() == ncorners {
+                            f.uvs = first_uvs.clone();
+                        }
+                    }
+                    for (name, rows) in &mut face_uv_maps {
+                        let matched = geom
+                            .uv_layers
+                            .iter()
+                            .enumerate()
+                            .find(|(_, l)| &l.name == name)
+                            .and_then(|(li, _)| (cur_uvs[li].len() == ncorners).then(|| cur_uvs[li].clone()));
+                        rows.push(matched.unwrap_or_else(|| vec![[0.0, 0.0]; ncorners]));
+                    }
+                    if let Some(first_cols) = cur_cols.first() {
+                        if first_cols.len() == ncorners {
+                            f.colors = first_cols.clone();
+                        }
+                    }
+                    for (name, rows) in &mut face_col_maps {
+                        let matched = geom
+                            .color_layers
+                            .iter()
+                            .enumerate()
+                            .find(|(_, l)| &l.name == name)
+                            .and_then(|(ci, _)| (cur_cols[ci].len() == ncorners).then(|| cur_cols[ci].clone()));
+                        rows.push(matched.unwrap_or_else(|| vec![[1.0, 1.0, 1.0, 1.0]; ncorners]));
                     }
                     // Audit F6: per-corner split normals verbatim.
-                    if cur_cns.len() == f.verts.len() {
+                    if cur_cns.len() == ncorners {
                         f.corner_normals = std::mem::take(&mut cur_cns);
                     }
-                    if let Some(&mid) = geom.mat_indices.get(face_idx) {
-                        f.mat_id = mid.max(0) as u16;
+                    let mat_slot = if geom.mat_mapping == FbxElemMap::AllSame {
+                        geom.mat_indices.first().copied()
+                    } else {
+                        geom.mat_indices.get(face_idx).copied()
+                    };
+                    if let Some(mid) = mat_slot {
+                        f.mat_id = (mat_base + mid.max(0) as usize) as u16;
+                    } else if mat_base > 0 && mat_base < mesh.materials.len() {
+                        f.mat_id = mat_base as u16;
                     }
                     mesh.faces.push(f);
                 }
                 cur_verts.clear();
-                cur_uvs.clear();
+                for uvec in &mut cur_uvs {
+                    uvec.clear();
+                }
+                for cvec in &mut cur_cols {
+                    cvec.clear();
+                }
                 cur_cns.clear();
                 face_idx += 1;
             }
         }
         vert_maps.push(vert_map);
+    }
+    if let Some(first_uv) = uv_layer_order.first() {
+        mesh.active_uv_layer = Some(first_uv.clone());
+        mesh.uv_layers = face_uv_maps;
+    }
+    if let Some(first_col) = col_layer_order.first() {
+        mesh.active_color_layer = Some(first_col.clone());
+        mesh.color_layers = face_col_maps;
     }
     if normal_cnt.iter().any(|&c| c > 0) {
         mesh.vertex_normals = (0..mesh.verts.len())
@@ -1701,6 +3233,25 @@ fn build_fbx_mesh(
                 if a.len_sq() > 1e-18 { a.normalized() } else { Vec3::ZERO }
             })
             .collect();
+    }
+    if tangent_cnt.iter().any(|&c| c > 0) {
+        let mut quats = Vec::with_capacity(mesh.verts.len());
+        for i in 0..mesh.verts.len() {
+            let cnt = tangent_cnt.get(i).copied().unwrap_or(0);
+            if cnt > 0 {
+                let a = tangent_acc[i];
+                let tv = Vec3::new(a[0], a[1], a[2]);
+                let tv = if tv.len_sq() > 1e-18 { tv.normalized() } else { Vec3::X };
+                let w = if (a[3] / cnt as f64) < 0.0 { -1.0 } else { 1.0 };
+                quats.push([tv.x, tv.y, tv.z, w]);
+            } else {
+                quats.push([1.0, 0.0, 0.0, 1.0]);
+            }
+        }
+        mesh.named_attributes.attributes.insert(
+            "tangent".into(),
+            NamedAttribute::new("tangent", AttributeDomain::Point, AttributeStorage::Quaternion(quats)),
+        );
     }
     if mesh.faces.is_empty() {
         return Err("FBX contained no valid polygon faces".into());
@@ -1724,7 +3275,7 @@ pub fn read_fbx_bytes_with_limits(
     max_faces: usize,
 ) -> Result<PolyMesh, String> {
     let scene = extract_fbx_scene(bytes, max_bytes)?;
-    Ok(build_fbx_mesh(scene.geoms, max_faces, scene.axis)?.0)
+    Ok(build_fbx_mesh(scene.geoms, max_faces, scene.axis, scene.unit_scale)?.0)
 }
 
 /// Import a binary or ASCII `.fbx` with its rig side-channel (GEO-03):
@@ -1743,8 +3294,9 @@ pub fn read_fbx_rigged_bytes_with_limits(
         clusters_by_geom,
         curves,
         axis,
+        unit_scale,
     } = scene;
-    let (mesh, vert_maps) = build_fbx_mesh(geoms, max_faces, axis)?;
+    let (mesh, vert_maps) = build_fbx_mesh(geoms, max_faces, axis, unit_scale)?;
     let mut skin_weights: Vec<FbxSkinWeight> = Vec::new();
     // Deterministic order: geometry index, then cluster, then index list.
     let mut geom_keys: Vec<usize> = clusters_by_geom.keys().copied().collect();
@@ -2398,5 +3950,182 @@ Connections:  {
         assert!(crate::nodes::io_formats::inflate_zlib_limited(&stream, 1024).is_err());
         let ok = crate::nodes::io_formats::inflate_zlib_limited(&stream, 200_000).expect("under cap");
         assert_eq!(ok.len(), 100_000);
+    }
+
+    #[test]
+    fn f6_f20_f22_f25_fbx_roundtrips_split_normals_multi_uv_colors_materials_and_units() {
+        let mut m = crate::core::primitives::make_box_ex(2.0, 2.0, 2.0, true, 1).unwrap();
+        m.materials.push(Material {
+            name: "Gold".into(),
+            color: [0.9, 0.7, 0.2, 1.0],
+            metallic: 0.9,
+            roughness: 0.2,
+            ..Material::default()
+        });
+        m.materials.push(Material {
+            name: "Slate".into(),
+            color: [0.2, 0.3, 0.4, 1.0],
+            metallic: 0.1,
+            roughness: 0.8,
+            ..Material::default()
+        });
+        m.faces[0].mat_id = 0;
+        m.faces[1].mat_id = 1;
+        // Distinct per-corner split normals on face 0 (tilted inward corner)
+        let n0 = Vec3::new(0.0, 0.0, -1.0);
+        let n_tilted = Vec3::new(0.6, 0.0, -0.8).normalized();
+        m.faces[0].corner_normals = vec![n0, n_tilted, n0, n0];
+
+        let lm_uvs: Vec<Vec<[f32; 2]>> = m
+            .faces
+            .iter()
+            .map(|f| vec![[0.25, 0.75]; f.verts.len()])
+            .collect();
+        let base_uvs: Vec<Vec<[f32; 2]>> = m.faces.iter().map(|f| f.uvs.clone()).collect();
+        m.uv_layers.insert("UVMap".into(), base_uvs);
+        m.uv_layers.insert("LightMap".into(), lm_uvs);
+        m.active_uv_layer = Some("UVMap".into());
+
+        let cols: Vec<Vec<[f32; 4]>> = m
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(fi, f)| {
+                let r = if fi == 0 { 0.8 } else { 0.2 };
+                vec![[r, 0.4, 0.6, 1.0]; f.verts.len()]
+            })
+            .collect();
+        m.color_layers.insert("Col".into(), cols);
+        m.active_color_layer = Some("Col".into());
+        m.faces[0].colors = vec![[0.8, 0.4, 0.6, 1.0]; m.faces[0].verts.len()];
+
+        let bytes = write_fbx_ascii_bytes_with_unit(&m, Unit::Centimeter).unwrap();
+        let back = read_fbx_bytes_with_limits(&bytes, 2 * 1024 * 1024, 10_000).unwrap();
+
+        // UnitScaleFactor = 1.0 (cm) -> scaled to meters (0.01 * extent 2.0 = 0.02m)
+        let bb = back.aabb();
+        let sz = bb.size();
+        assert!((sz.x - 0.02).abs() < 1e-6, "expected 0.02m size, got {sz:?}");
+        // Multi-UV layer names preserved
+        assert!(back.uv_layers.contains_key("UVMap"), "missing UVMap: {:?}", back.uv_layers.keys());
+        assert!(back.uv_layers.contains_key("LightMap"), "missing LightMap: {:?}", back.uv_layers.keys());
+        assert!((back.uv_layers["LightMap"][0][0][0] - 0.25).abs() < 1e-5);
+        // Color layer preserved
+        assert!(back.color_layers.contains_key("Col"));
+        assert!((back.color_layers["Col"][0][0][0] - 0.8).abs() < 1e-5);
+        // Materials parsed
+        assert_eq!(back.materials.len(), 2);
+        assert_eq!(back.materials[0].name, "Gold");
+        assert!((back.materials[0].metallic - 0.9).abs() < 1e-5);
+        // Split corner normals preserved per corner (distinct corner 1 vs corner 0)
+        assert_eq!(back.faces[0].corner_normals.len(), 4);
+        assert!(
+            (back.faces[0].corner_normals[0] - back.faces[0].corner_normals[1]).len() > 0.2,
+            "expected split corner normals: {:?}",
+            back.faces[0].corner_normals
+        );
+    }
+
+    #[test]
+    fn f7_f17_f18_fbx_hierarchy_pivots_tangents_transformlink_and_animstack() {
+        let ascii = br#"; FBX 7.4.0 project file
+GlobalSettings:  {
+    Properties70:  {
+        P: "UpAxis", "int", "Integer", "", 1
+        P: "UpAxisSign", "int", "Integer", "", 1
+        P: "FrontAxis", "int", "Integer", "", 2
+        P: "FrontAxisSign", "int", "Integer", "", 1
+        P: "CoordAxis", "int", "Integer", "", 0
+        P: "CoordAxisSign", "int", "Integer", "", 1
+        P: "UnitScaleFactor", "double", "Number", "", 100
+    }
+}
+Objects:  {
+    Geometry: 1001, "Geometry::GeoA", "Mesh" {
+        Vertices: *12 { a: 0,0,0, 1,0,0, 1,1,0, 0,1,0 }
+        PolygonVertexIndex: *4 { a: 0,1,2,-4 }
+        LayerElementTangent: 0 {
+            MappingInformationType: "ByVertice"
+            Tangents: *12 { a: 1,0,0, 1,0,0, 1,0,0, 1,0,0 }
+        }
+    }
+    Model: 2000, "Model::ParentGrp", "Null" {
+        Properties70:  {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 10, 0, 0
+        }
+    }
+    Model: 2001, "Model::ChildMesh", "Mesh" {
+        Properties70:  {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 0, 5, 0
+            P: "GeometricTranslation", "Vector3D", "", "", 1, 0, 0
+        }
+    }
+    Model: 3001, "Model::RootBone", "LimbNode" {
+        Properties70:  {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 0, 3, 0
+        }
+    }
+    Pose: 4001, "Pose::Bind", "BindPose" {
+        PoseNode:  {
+            Node: 3001
+            Matrix: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 99,0,0,1 }
+        }
+    }
+    Deformer: 5001, "Deformer::Skin", "Skin" {}
+    Deformer: 5002, "Deformer::RootCluster", "Cluster" {
+        Indexes: *2 { a: 0,1 }
+        Weights: *2 { a: 1,1 }
+        TransformLink: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,7,0,1 }
+    }
+    AnimationStack: 6001, "AnimStack::Idle", "" {}
+    AnimationStack: 6002, "AnimStack::Walk", "" {}
+    AnimationLayer: 6101, "AnimLayer::IdleL", "" {}
+    AnimationLayer: 6102, "AnimLayer::WalkL", "" {}
+    AnimationCurveNode: 7001, "AnimCurveNode::T", "" {}
+    AnimationCurveNode: 7002, "AnimCurveNode::T", "" {}
+    AnimationCurve: 8001, "AnimCurve::", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 0,999 }
+    }
+    AnimationCurve: 8002, "AnimCurve::", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 0,4 }
+    }
+}
+Connections:  {
+    C: "OO", 1001, 2001
+    C: "OO", 2001, 2000
+    C: "OO", 5001, 1001
+    C: "OO", 5002, 5001
+    C: "OO", 3001, 5002
+    C: "OO", 6101, 6001
+    C: "OO", 6102, 6002
+    C: "OO", 7001, 6101
+    C: "OO", 7002, 6102
+    C: "OP", 8001, 7001, "d|Y"
+    C: "OP", 7001, 3001, "Lcl Translation"
+    C: "OP", 8002, 7002, "d|Y"
+    C: "OP", 7002, 3001, "Lcl Translation"
+}
+Takes:  {
+    Current: "Walk"
+}
+"#;
+        let rig = read_fbx_rigged_bytes_with_limits(ascii, 1024 * 1024, 1000).unwrap();
+        // Hierarchy + GeometricTranslation: X = 10 + 1 = 11, Y-up y=5 -> Z-up z=5
+        assert!(rig.mesh.verts.iter().any(|v| (v.x - 11.0).abs() < 1e-6 && (v.z - 5.0).abs() < 1e-6));
+        assert!(rig.mesh.named_attributes.get("tangent").is_some(), "expected FBX tangent attribute");
+
+        // F17: TransformLink wins over BindPose (converted to Z-up z=7)
+        let root = &rig.bones[0];
+        let bw = root.bind_world.expect("bind_world");
+        assert!((bw[14] - 7.0).abs() < 1e-6, "TransformLink Z-up translation expected 7.0, got {:?}", bw);
+        // F18: RootBone Lcl Translation Y-up (0,3,0) -> Z-up (0,0,3)
+        assert!((root.translation[2] - 3.0).abs() < 1e-6, "got {:?}", root.translation);
+
+        // F17 active AnimStack + F18 Y-up curve d|Y -> d|Z
+        assert_eq!(rig.animations.len(), 1);
+        assert_eq!(rig.animations[0].channel, "d|Z");
+        assert_eq!(rig.animations[0].values, vec![0.0, 4.0]);
     }
 }

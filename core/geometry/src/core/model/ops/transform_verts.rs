@@ -178,16 +178,32 @@ pub fn planar_faces_ex(
     Ok(out)
 }
 /// Offsets edge loops outward in their face planes by `dist` from the loop
-/// centroid (Blender BMesh `offset_edgeloops`; approximation: radial offset
-/// in the average face plane of each vertex).
+/// centroid (Blender BMesh `offset_edgeloops`; delegates to [`offset_edgeloops_ex`]).
 pub fn offset_edgeloops(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
     dist: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    offset_edgeloops_ex(mesh, loops, dist, 1.0, op_id)
+}
+
+/// Checked `offset_edgeloops` with blend factor (`0..=1`, audit A19).
+pub fn offset_edgeloops_ex(
+    mesh: &PolyMesh,
+    loops: &[Vec<usize>],
+    dist: f64,
+    factor: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !dist.is_finite() || !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
+        return Err(format!(
+            "[CHECK] offset_edgeloops dist ({dist}) must be finite and factor ({factor}) in 0..=1"
+        ));
+    }
     let normals = mesh.compute_corner_normals();
     let mut out = mesh.clone();
+    out.clear_surfaces();
     for loop_verts in loops {
         if loop_verts.len() < 3 {
             return Err("[CHECK] offset_edgeloops loop needs at least 3 verts".into());
@@ -196,7 +212,6 @@ pub fn offset_edgeloops(
             .iter()
             .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
             * (1.0 / loop_verts.len() as f64);
-        // Average vertex normal over faces touching each loop vertex.
         for &vi in loop_verts {
             if vi >= out.verts.len() {
                 return Err(format!("[CHECK] offset_edgeloops index {vi} out of range"));
@@ -219,7 +234,7 @@ pub fn offset_edgeloops(
             let radial = out.verts[vi] - centroid;
             let in_plane = radial - n * radial.dot(n);
             if in_plane.len() > 1e-15 {
-                out.verts[vi] = out.verts[vi] + in_plane.normalized() * dist;
+                out.verts[vi] = out.verts[vi] + in_plane.normalized() * (dist * factor);
             }
         }
     }
@@ -227,15 +242,38 @@ pub fn offset_edgeloops(
     Ok(out)
 }
 /// Laplacian-relaxes loop vertices toward their loop-edge midpoints
-/// (Blender BMesh `relax_edge_loops`).
+/// (Blender BMesh `relax_edge_loops`; delegates to [`relax_edge_loops_ex`]).
 pub fn relax_edge_loops(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
     iterations: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    relax_edge_loops_ex(mesh, loops, iterations, 1.0, true, op_id)
+}
+
+/// Checked `relax_edge_loops` with blend factor and `closed` flag (audit A19):
+/// open chains pin endpoints so boundary ends stay anchored like Blender LoopTools.
+pub fn relax_edge_loops_ex(
+    mesh: &PolyMesh,
+    loops: &[Vec<usize>],
+    iterations: usize,
+    factor: f64,
+    closed: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
+        return Err(format!(
+            "[CHECK] relax_edge_loops factor must be finite and within 0..=1 (got {factor})"
+        ));
+    }
+    if iterations == 0 || iterations > 64 {
+        return Err(format!(
+            "[CHECK] relax_edge_loops iterations {iterations} must be in 1..=64"
+        ));
+    }
     let mut out = mesh.clone();
-    let iters = iterations.clamp(1, 64);
+    out.clear_surfaces();
     for loop_verts in loops {
         if loop_verts.len() < 3 {
             return Err("[CHECK] relax_edge_loops loop needs at least 3 verts".into());
@@ -245,28 +283,48 @@ pub fn relax_edge_loops(
                 return Err(format!("[CHECK] relax_edge_loops index {vi} out of range"));
             }
         }
-        for _ in 0..iters {
+        for _ in 0..iterations {
             let orig: Vec<Vec3> = loop_verts.iter().map(|&vi| out.verts[vi]).collect();
             let n = orig.len();
             for (i, &vi) in loop_verts.iter().enumerate() {
+                if !closed && (i == 0 || i == n - 1) {
+                    continue;
+                }
                 let prev = orig[(i + n - 1) % n];
                 let next = orig[(i + 1) % n];
                 let mid = (prev + next) * 0.5;
-                out.verts[vi] = mid;
+                out.verts[vi] = orig[i] + (mid - orig[i]) * factor;
             }
         }
     }
     let _ = op_id;
     Ok(out)
 }
-/// Redistributes loop vertices evenly along the closed loop polyline by
-/// arc length, preserving order (Blender BMesh `space_edge_loops_evenly`).
+/// Redistributes loop vertices evenly along a loop polyline by arc length
+/// (Blender BMesh `space_edge_loops_evenly`; delegates to [`space_edge_loops_evenly_ex`]).
 pub fn space_edge_loops_evenly(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    space_edge_loops_evenly_ex(mesh, loops, 1.0, true, op_id)
+}
+
+/// Checked `space_edge_loops_evenly` with blend factor and `closed` flag (audit A19).
+pub fn space_edge_loops_evenly_ex(
+    mesh: &PolyMesh,
+    loops: &[Vec<usize>],
+    factor: f64,
+    closed: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
+        return Err(format!(
+            "[CHECK] space_edge_loops_evenly factor must be finite and within 0..=1 (got {factor})"
+        ));
+    }
     let mut out = mesh.clone();
+    out.clear_surfaces();
     for loop_verts in loops {
         if loop_verts.len() < 3 {
             return Err("[CHECK] space_edge_loops_evenly loop needs at least 3 verts".into());
@@ -278,18 +336,25 @@ pub fn space_edge_loops_evenly(
         }
         let pts: Vec<Vec3> = loop_verts.iter().map(|&vi| out.verts[vi]).collect();
         let n = pts.len();
-        let seg_lens: Vec<f64> = (0..n).map(|i| (pts[(i + 1) % n] - pts[i]).len()).collect();
+        let seg_count = if closed { n } else { n - 1 };
+        let seg_lens: Vec<f64> = (0..seg_count)
+            .map(|i| (pts[(i + 1) % n] - pts[i]).len())
+            .collect();
         let total: f64 = seg_lens.iter().sum();
         if total <= 1e-15 {
             continue;
         }
-        let step = total / n as f64;
+        let step = total / seg_count as f64;
         let mut targets: Vec<Vec3> = Vec::with_capacity(n);
         let mut seg = 0usize;
         let mut seg_start = 0.0f64;
         for k in 0..n {
+            if !closed && k == n - 1 {
+                targets.push(pts[n - 1]);
+                continue;
+            }
             let target = k as f64 * step;
-            while seg < n - 1 && seg_start + seg_lens[seg] < target {
+            while seg + 1 < seg_count && seg_start + seg_lens[seg] < target {
                 seg_start += seg_lens[seg];
                 seg += 1;
             }
@@ -298,7 +363,7 @@ pub fn space_edge_loops_evenly(
             targets.push(pts[seg] + (pts[(seg + 1) % n] - pts[seg]) * t);
         }
         for (i, &vi) in loop_verts.iter().enumerate() {
-            out.verts[vi] = targets[i];
+            out.verts[vi] = pts[i] + (targets[i] - pts[i]) * factor;
         }
     }
     let _ = op_id;

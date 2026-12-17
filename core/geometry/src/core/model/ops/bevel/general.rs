@@ -111,23 +111,31 @@ pub(crate) fn bevel_profile_samples_curve(
     Ok(out_v)
 }
 
-pub(crate) fn bevel_general_polyhedron(
+pub(crate) fn bevel_general_polyhedron_ex(
     mesh: &PolyMesh,
     selected_edges: &[(usize, usize)],
     opts: BevelOptions,
     profile_curve: Option<&[[f64; 2]]>,
     edge_weights: Option<&HashMap<(usize, usize), f64>>,
+    face_edge_scales: Option<&HashMap<(usize, (usize, usize)), f64>>,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<f64>), String> {
     let width = opts.width;
     let segments = opts.segments;
     let super_r = opts.super_r;
-    // Per-edge width multiplier lookup (missing edges default to 1.0).
+    // Per-edge / per-(face, edge) width multiplier lookup (missing defaults to 1.0).
     let w_of = |a: usize, b: usize| -> f64 {
         edge_weights
             .and_then(|m| m.get(&edge_key(a, b)))
             .copied()
             .unwrap_or(1.0)
+    };
+    let side_w_of = |fi: usize, a: usize, b: usize| -> f64 {
+        let ek = edge_key(a, b);
+        face_edge_scales
+            .and_then(|m| m.get(&(fi, ek)))
+            .copied()
+            .unwrap_or_else(|| w_of(a, b))
     };
     let sel_set: HashSet<(usize, usize)> = selected_edges.iter().copied().collect();
     let mut out = PolyMesh::new();
@@ -517,8 +525,11 @@ pub(crate) fn bevel_general_polyhedron(
                     let sin2 = u_mid.cross(u_out).len();
                     let frac = if affected_verts.contains(&w_mid) { 0.4995 } else { 0.85 };
                     if sin1 > 1e-3 && sin2 > 1e-3 && turn1 * turn2 > 0.0 {
-                        let (wi, wo) = if edge_weights.is_some() {
-                            (width * w_of(vi, w_in), width * w_of(vi, w_out))
+                        let (wi, wo) = if edge_weights.is_some() || face_edge_scales.is_some() {
+                            (
+                                width * side_w_of(first_rec.0, vi, w_in),
+                                width * side_w_of(last_rec.0, vi, w_out),
+                            )
                         } else {
                             (width, width)
                         };
@@ -538,14 +549,17 @@ pub(crate) fn bevel_general_polyhedron(
                 None
             };
             let mut disp = slide_disp.unwrap_or(dir_scale * max_w);
-            if edge_weights.is_some() && slide_disp.is_none() {
-                // Per-edge weights (Blender bevel weights): coplanar
+            if opts.spread > 1e-9 && slide_disp.is_none() {
+                disp = disp * (1.0 + 0.5 * opts.spread);
+            }
+            if (edge_weights.is_some() || face_edge_scales.is_some()) && slide_disp.is_none() {
+                // Per-edge / per-(face, edge) weights: coplanar
                 // sectors solve the exact offset-line meeting point
                 // (`offset_meet` with unequal offsets); other sectors
                 // scale by the mean bounding-edge weight. The result
                 // is clamped against the sector spokes like `max_w`.
-                let ew_in = w_of(vi, w_in);
-                let ew_out = w_of(vi, w_out);
+                let ew_in = side_w_of(first_rec.0, vi, w_in);
+                let ew_out = side_w_of(last_rec.0, vi, w_out);
                 let meet = if all_coplanar {
                     let mut n_avg = Vec3::ZERO;
                     for &idx in &sec_indices {
@@ -1223,10 +1237,11 @@ mod tests {
         let center = Vec3::new(0.5, 1.0, 2.0);
         let width = 0.25;
         let run = |slide: bool| {
-            bevel_general_polyhedron(
+            bevel_general_polyhedron_ex(
                 &mesh,
                 &[(4, 8), (6, 8)],
                 BevelOptions { width, segments: 1, loop_slide: slide, ..Default::default() },
+                None,
                 None,
                 None,
                 1,
@@ -1287,8 +1302,8 @@ mod tests {
         let width = 0.25;
         let weights: HashMap<(usize, usize), f64> = HashMap::from([((4, 8), 1.0), ((6, 8), 0.25)]);
         let opts = BevelOptions { width, segments: 1, ..Default::default() };
-        let (weighted, _) = bevel_general_polyhedron(&mesh, &[(4, 8), (6, 8)], opts, None, Some(&weights), 1).unwrap();
-        let (plain, _) = bevel_general_polyhedron(&mesh, &[(4, 8), (6, 8)], opts, None, None, 1).unwrap();
+        let (weighted, _) = bevel_general_polyhedron_ex(&mesh, &[(4, 8), (6, 8)], opts, None, Some(&weights), None, 1).unwrap();
+        let (plain, _) = bevel_general_polyhedron_ex(&mesh, &[(4, 8), (6, 8)], opts, None, None, None, 1).unwrap();
         for m in [&weighted, &plain] {
             let inv = crate::invariants::MeshInvariants::compute(m);
             assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
@@ -1351,6 +1366,8 @@ mod tests {
                     loop_slide: false,
                     material: -1,
                     mark_sharp: false,
+                    mark_seam: false,
+                    spread: 0.0,
                 },
                 7,
             )

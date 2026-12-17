@@ -2,20 +2,59 @@
 //! analogue of the existing 1D [`crate::shaping::curves::eval_nurbs_3d`]
 //! (Blender surface `Nurb{pntsu/pntsv, orderu/orderv, knots}`).
 
-use crate::core::shaping::curves::nurbs_basis_weights;
+use crate::core::shaping::curves::{nurbs_basis_with_knots, NurbsKnotMode};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
-use smallvec::smallvec;
 
-/// Builds a watertight-edge (open sheet) quad mesh by evaluating a
-/// tensor-product B-spline/NURBS patch over a `nu x nv` control grid
-/// (`ctrl[i][j]`, optional rational `weights[i][j]`).
-///
-/// Degrees are clamped per axis to `1..=min(n-1, 5)` (same policy as
-/// `eval_nurbs_3d`); knots are clamped uniform (arbitrary user knot vectors
-/// are a documented deviation — control points are absolute coordinates,
-/// so no additional placement transform is applied). Resolutions clamp to
-/// `1..=128` per axis. The sheet is open: boundary edges are unshared.
+/// Full NURBS surface patch options supporting cyclic wrapping and knot modes (`C14`, `C16`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NurbsPatchOptions {
+    pub degree_u: usize,
+    pub degree_v: usize,
+    pub res_u: usize,
+    pub res_v: usize,
+    pub cyclic_u: bool,
+    pub cyclic_v: bool,
+    pub knot_mode_u: NurbsKnotMode,
+    pub knot_mode_v: NurbsKnotMode,
+}
+
+impl Default for NurbsPatchOptions {
+    fn default() -> Self {
+        Self {
+            degree_u: 3,
+            degree_v: 3,
+            res_u: 16,
+            res_v: 16,
+            cyclic_u: false,
+            cyclic_v: false,
+            knot_mode_u: NurbsKnotMode::ClampedUniform,
+            knot_mode_v: NurbsKnotMode::ClampedUniform,
+        }
+    }
+}
+
+fn axis_knots(n: usize, p: usize, cyclic: bool, mode: NurbsKnotMode) -> Vec<f64> {
+    let m = n + p + 1;
+    if cyclic || mode == NurbsKnotMode::Uniform {
+        return (0..m).map(|i| i as f64 / (m - 1).max(1) as f64).collect();
+    }
+    let mut knots = vec![0.0f64; m];
+    let internal = (n - p).max(1);
+    for (i, knot) in knots.iter_mut().enumerate() {
+        if i <= p {
+            *knot = 0.0;
+        } else if i >= n {
+            *knot = 1.0;
+        } else {
+            *knot = ((i - p) as f64) / (internal as f64);
+        }
+    }
+    knots
+}
+
+/// Builds a watertight-edge quad/triangle mesh by evaluating a tensor-product B-spline/NURBS patch,
+/// emitting per-corner UVs (`0..=1`) and deduplicating collapsed pole vertices (`C13`/`C14`/`C16`).
 pub fn make_nurbs_patch(
     ctrl: &[Vec<Vec3>],
     weights: Option<&[Vec<f64>]>,
@@ -25,21 +64,41 @@ pub fn make_nurbs_patch(
     res_v: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let nu = ctrl.len();
-    if nu < 2 {
+    make_nurbs_patch_ex(
+        ctrl,
+        weights,
+        &NurbsPatchOptions {
+            degree_u,
+            degree_v,
+            res_u,
+            res_v,
+            ..NurbsPatchOptions::default()
+        },
+        op_id,
+    )
+}
+
+pub fn make_nurbs_patch_ex(
+    ctrl: &[Vec<Vec3>],
+    weights: Option<&[Vec<f64>]>,
+    opts: &NurbsPatchOptions,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let nu_raw = ctrl.len();
+    if nu_raw < 2 {
         return Err("[CHECK] nurbs patch requires at least 2 control rows".into());
     }
-    if nu > 128 {
-        return Err("[CHECK] nurbs patch exceeds 128 control rows".into());
+    if nu_raw > 256 {
+        return Err("[CHECK] nurbs patch exceeds 256 control rows".into());
     }
-    let nv = ctrl[0].len();
-    if nv < 2 {
+    let nv_raw = ctrl[0].len();
+    if nv_raw < 2 {
         return Err("[CHECK] nurbs patch requires at least 2 control columns".into());
     }
-    if nv > 128 {
-        return Err("[CHECK] nurbs patch exceeds 128 control columns".into());
+    if nv_raw > 256 {
+        return Err("[CHECK] nurbs patch exceeds 256 control columns".into());
     }
-    if ctrl.iter().any(|row| row.len() != nv) {
+    if ctrl.iter().any(|row| row.len() != nv_raw) {
         return Err("[CHECK] nurbs patch control grid is ragged".into());
     }
     if ctrl
@@ -50,64 +109,117 @@ pub fn make_nurbs_patch(
         return Err("[CHECK] nurbs patch control points must be finite".into());
     }
     if let Some(ws) = weights {
-        if ws.len() != nu || ws.iter().any(|row| row.len() != nv) {
+        if ws.len() != nu_raw || ws.iter().any(|row| row.len() != nv_raw) {
             return Err("[CHECK] nurbs patch weights shape must match control grid".into());
         }
-        if ws.iter().flatten().any(|w| !w.is_finite()) {
-            return Err("[CHECK] nurbs patch weights must be finite".into());
+        if ws.iter().flatten().any(|w| !w.is_finite() || *w <= 0.0) {
+            return Err("[CHECK] nurbs patch weights must be finite and > 0".into());
         }
     }
-    let du = degree_u.clamp(1, (nu - 1).min(5));
-    let dv = degree_v.clamp(1, (nv - 1).min(5));
-    let ru = res_u.clamp(1, 128);
-    let rv = res_v.clamp(1, 128);
+    if opts.res_u == 0 || opts.res_v == 0 || opts.res_u > 256 || opts.res_v > 256 {
+        return Err("[CHECK] nurbs patch resolution must be within 1..=256".into());
+    }
+    let du = opts.degree_u.clamp(1, nu_raw - 1);
+    let dv = opts.degree_v.clamp(1, nv_raw - 1);
 
+    // Wrap cyclic rows/columns cleanly before basis evaluation.
+    let nu_eff = if opts.cyclic_u { nu_raw + du } else { nu_raw };
+    let nv_eff = if opts.cyclic_v { nv_raw + dv } else { nv_raw };
+    let ku = axis_knots(nu_eff, du, opts.cyclic_u, opts.knot_mode_u);
+    let kv = axis_knots(nv_eff, dv, opts.cyclic_v, opts.knot_mode_v);
+
+    let ru = opts.res_u;
+    let rv = opts.res_v;
+    let cols = if opts.cyclic_u { ru } else { ru + 1 };
+    let rows = if opts.cyclic_v { rv } else { rv + 1 };
     let mut mesh = PolyMesh::new();
-    for iv in 0..=rv {
-        let v = iv as f64 / rv as f64;
-        let bv = nurbs_basis_weights(nv, dv, v);
-        for iu in 0..=ru {
-            let u = iu as f64 / ru as f64;
-            let bu = nurbs_basis_weights(nu, du, u);
+    mesh.active_uv_layer = Some("UVMap".into());
+    let mut grid_pts: Vec<(Vec3, [f32; 2])> = Vec::with_capacity(cols * rows);
+    for iv in 0..rows {
+        let fv = iv as f64 / rv as f64;
+        let v = kv[dv] + (kv[nv_eff] - kv[dv]) * fv;
+        let bv = nurbs_basis_with_knots(nv_eff, dv, &kv, v);
+        for iu in 0..cols {
+            let fu = iu as f64 / ru as f64;
+            let u = ku[du] + (ku[nu_eff] - ku[du]) * fu;
+            let bu = nurbs_basis_with_knots(nu_eff, du, &ku, u);
             let mut num = Vec3::ZERO;
             let mut den = 0.0f64;
-            for i in 0..nu {
+            for i in 0..nu_eff {
                 if bu[i] == 0.0 {
                     continue;
                 }
-                for j in 0..nv {
+                let ci = i % nu_raw;
+                for j in 0..nv_eff {
                     if bv[j] == 0.0 {
                         continue;
                     }
-                    let w = weights.map(|ws| ws[i][j]).unwrap_or(1.0).max(1e-6);
+                    let cj = j % nv_raw;
+                    let w = weights.map(|ws| ws[ci][cj]).unwrap_or(1.0);
                     let bw = bu[i] * bv[j] * w;
-                    num = num + ctrl[i][j] * bw;
+                    num += ctrl[ci][cj] * bw;
                     den += bw;
                 }
             }
-            let p = if den.abs() > 1e-12 {
+            let p = if den.abs() > 1e-14 {
                 num / den
             } else {
-                ctrl[nu - 1][nv - 1]
+                ctrl[nu_raw - 1][nv_raw - 1]
             };
-            mesh.add_vert(p);
+            grid_pts.push((p, [fu as f32, fv as f32]));
         }
     }
-    let idx = |iu: usize, iv: usize| iv * (ru + 1) + iu;
+
+    // Deduplicate collapsed pole rows/columns (`C16`) without merging non-pole grid points.
+    let mut v_remap: Vec<usize> = vec![0; grid_pts.len()];
+    let mut row_pole: Vec<Option<usize>> = vec![None; rows];
+    for iv in 0..rows {
+        let row_start = iv * cols;
+        let p0 = grid_pts[row_start].0;
+        let is_collapsed_row = (1..cols).all(|iu| (grid_pts[row_start + iu].0 - p0).len_sq() < 1e-22);
+        if is_collapsed_row {
+            let pid = mesh.add_vert(p0);
+            row_pole[iv] = Some(pid);
+            for iu in 0..cols {
+                v_remap[row_start + iu] = pid;
+            }
+        } else {
+            for iu in 0..cols {
+                v_remap[row_start + iu] = mesh.add_vert(grid_pts[row_start + iu].0);
+            }
+        }
+    }
+
+    let mut uv_rows = Vec::with_capacity(ru * rv);
     for iv in 0..rv {
+        let iv_next = if opts.cyclic_v { (iv + 1) % rows } else { iv + 1 };
+        let uv_v1 = (iv + 1) as f32 / rv as f32;
         for iu in 0..ru {
-            mesh.add_face(
-                smallvec![
-                    idx(iu, iv),
-                    idx(iu + 1, iv),
-                    idx(iu + 1, iv + 1),
-                    idx(iu, iv + 1)
-                ],
-                op_id,
-                None,
-            );
+            let iu_next = if opts.cyclic_u { (iu + 1) % cols } else { iu + 1 };
+            let uv_u1 = (iu + 1) as f32 / ru as f32;
+            let raw = [
+                (v_remap[iv * cols + iu], [iu as f32 / ru as f32, iv as f32 / rv as f32]),
+                (v_remap[iv * cols + iu_next], [uv_u1, iv as f32 / rv as f32]),
+                (v_remap[iv_next * cols + iu_next], [uv_u1, uv_v1]),
+                (v_remap[iv_next * cols + iu], [iu as f32 / ru as f32, uv_v1]),
+            ];
+            let mut dedup: smallvec::SmallVec<[(usize, [f32; 2]); 4]> = smallvec::SmallVec::new();
+            for item in raw {
+                if !dedup.iter().any(|&(vi, _)| vi == item.0) {
+                    dedup.push(item);
+                }
+            }
+            if dedup.len() < 3 {
+                continue;
+            }
+            let verts: smallvec::SmallVec<[usize; 4]> = dedup.iter().map(|&(vi, _)| vi).collect();
+            let uvs: Vec<[f32; 2]> = dedup.iter().map(|&(_, uv)| uv).collect();
+            let fi = mesh.add_face(verts, op_id, None);
+            mesh.faces[fi].uvs = uvs.clone();
+            uv_rows.push(uvs);
         }
     }
+    mesh.uv_layers.insert("UVMap".into(), uv_rows);
     Ok(mesh)
 }
 

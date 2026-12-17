@@ -6,7 +6,7 @@ use super::field::default_one_f64;
 use super::*;
 use crate::core::attributes::GeometryAttributes;
 use crate::core::math::Vec3;
-use crate::core::{Material, PolyMesh};
+use crate::core::PolyMesh;
 use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
@@ -698,6 +698,21 @@ pub enum GeoNodeKind {
     MeshPrimitiveIcoSphere {
         radius: f64,
         subdivisions: usize,
+    },
+    /// Subdivided box primitive (Blender Mesh Primitive Cube).
+    MeshPrimitiveCube {
+        #[serde(default = "default_one_f64")]
+        sx: f64,
+        #[serde(default = "default_one_f64")]
+        sy: f64,
+        #[serde(default = "default_one_f64")]
+        sz: f64,
+        #[serde(default = "default_two_usize")]
+        verts_x: usize,
+        #[serde(default = "default_two_usize")]
+        verts_y: usize,
+        #[serde(default = "default_two_usize")]
+        verts_z: usize,
     },
     /// Disc primitive: center fan mesh (Blender Mesh Primitive Circle).
     MeshPrimitiveCircle {
@@ -1472,6 +1487,14 @@ pub enum GeoNodeKind {
         input: String,
         #[serde(default = "default_one_f64")]
         size: f64,
+        #[serde(default)]
+        align_x: String,
+        #[serde(default = "default_one_f64")]
+        character_spacing: f64,
+        #[serde(default = "default_one_f64")]
+        word_spacing: f64,
+        #[serde(default = "default_one_f64")]
+        line_spacing: f64,
     },
     ListLength {
         input: String,
@@ -1617,6 +1640,9 @@ fn default_poisson_iters() -> usize {
 
 fn default_one_usize() -> usize {
     1
+}
+fn default_two_usize() -> usize {
+    2
 }
 fn default_line_count() -> usize {
     2
@@ -1767,26 +1793,8 @@ pub(super) fn transform_mesh(mesh: &PolyMesh, translate: Vec3, rotate_deg: [f64;
     out
 }
 
-pub(super) fn append_mesh(dst: &mut PolyMesh, src: &PolyMesh, op_id: u32) {
-    let v_off = dst.verts.len();
-    let m_off = dst.materials.len() as u16;
-    dst.verts.extend(src.verts.iter().copied());
-    if src.materials.is_empty() && dst.materials.is_empty() {
-        dst.materials.push(Material::default());
-    }
-    dst.materials.extend(src.materials.iter().cloned());
-    for f in &src.faces {
-        let verts: smallvec::SmallVec<[usize; 4]> =
-            f.verts.iter().map(|&vi| vi + v_off).collect();
-        let fi = dst.add_face(verts, op_id, None);
-        let dst_f = &mut dst.faces[fi];
-        dst_f.uvs = f.uvs.clone();
-        dst_f.mat_id = if src.materials.is_empty() {
-            0
-        } else {
-            f.mat_id + m_off
-        };
-    }
+pub(super) fn append_mesh(dst: &mut PolyMesh, src: &PolyMesh, _op_id: u32) {
+    dst.append_mesh(src);
 }
 
 pub(crate) fn distribute_points_on_mesh(
@@ -2202,7 +2210,10 @@ impl GeometryNodeGraph {
     pub(super) fn coerce_to_mesh(val: GeoValue) -> Result<PolyMesh, String> {
         match val {
             GeoValue::Mesh(m) => Ok(m),
-            GeoValue::Attributed { mesh, .. } => Ok(mesh),
+            GeoValue::Attributed { mut mesh, attributes } => {
+                mesh.named_attributes.merge_from(&attributes);
+                Ok(mesh)
+            }
             GeoValue::Instances(list) => {
                 let mut combined = PolyMesh::new();
                 for (idx, inst) in list.iter().enumerate() {
@@ -2328,8 +2339,18 @@ impl GeometryNodeGraph {
         cache: &mut BTreeMap<String, GeoValue>,
     ) -> Result<(PolyMesh, GeometryAttributes), String> {
         match self.eval_node(input, external, visiting, cache)? {
-            GeoValue::Attributed { mesh, attributes } => Ok((mesh, attributes)),
-            other => Ok((Self::coerce_to_mesh(other)?, GeometryAttributes::new())),
+            GeoValue::Attributed { mut mesh, mut attributes } => {
+                let mut merged = mesh.named_attributes.clone();
+                merged.merge_from(&attributes);
+                mesh.named_attributes = merged.clone();
+                attributes = merged;
+                Ok((mesh, attributes))
+            }
+            other => {
+                let mesh = Self::coerce_to_mesh(other)?;
+                let attrs = mesh.named_attributes.clone();
+                Ok((mesh, attrs))
+            }
         }
     }
 
@@ -2405,6 +2426,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::MeshPrimitiveCone { .. } => eval_primitives::eval_mesh_primitive_cone(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MeshPrimitiveCylinder { .. } => eval_primitives::eval_mesh_primitive_cylinder(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MeshPrimitiveIcoSphere { .. } => eval_primitives::eval_mesh_primitive_ico_sphere(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::MeshPrimitiveCube { .. } => eval_primitives::eval_mesh_primitive_cube(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MeshPrimitiveCircle { .. } => eval_primitives::eval_mesh_primitive_circle(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MeshPrimitiveLine { .. } => eval_primitives::eval_mesh_primitive_line(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::DistributePointsInGrid { .. } => eval_points::eval_distribute_points_in_grid(self, node_id, kind, external, visiting, cache),

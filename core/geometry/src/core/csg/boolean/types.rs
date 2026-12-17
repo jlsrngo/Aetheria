@@ -3,6 +3,38 @@ use super::prelude::*;
 
 pub(crate) const PLANE_EPS: f64 = 1e-7;
 
+/// Tolerance bundle derived from Blender-style `double_threshold` (`1e-6` default).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BoolTolerances {
+    pub(crate) plane_eps: f64,
+    pub(crate) coplanar_eps: f64,
+    pub(crate) weld_eps: f64,
+}
+
+impl Default for BoolTolerances {
+    fn default() -> Self {
+        Self::from_double_threshold(1e-6)
+    }
+}
+
+impl BoolTolerances {
+    pub(crate) fn from_double_threshold(double_threshold: f64) -> Self {
+        if double_threshold <= 0.0 {
+            Self {
+                plane_eps: 1e-12,
+                coplanar_eps: 1e-12,
+                weld_eps: 1e-12,
+            }
+        } else {
+            Self {
+                plane_eps: (double_threshold * 0.1).clamp(1e-12, 1e-3),
+                coplanar_eps: (double_threshold * 10.0).clamp(1e-12, 1e-2),
+                weld_eps: double_threshold.clamp(1e-12, 1e-2),
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoolOp {
     Union,

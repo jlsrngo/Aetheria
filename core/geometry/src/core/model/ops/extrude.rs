@@ -209,16 +209,15 @@ pub fn extrude_faces_individual(
     Ok(out)
 }
 
-/// Extrudes selected vertices (Blender BMesh `extrude_vert_indiv`, kernel parity K3):
-/// each selected vertex is duplicated at `+offset`, and every face incident to
-/// it is remapped onto the duplicate (the Blender duplicate-and-move outcome —
-/// incident faces stretch to the moved vertex; the original vertex remains,
-/// connected only by the new implicit edge).
+/// Extrudes selected vertices (Blender BMesh `extrude_vert_indiv`, audit A7):
+/// creates a duplicate vertex at `+offset` and a bare wireframe edge in
+/// `PolyMesh::loose_edges` connecting `(v, nv)` without stretching or detaching
+/// any existing incident faces.
 pub fn extrude_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
     offset: Vec3,
-    op_id: u32,
+    _op_id: u32,
 ) -> Result<PolyMesh, String> {
     if !offset.is_finite() {
         return Err("[CHECK] extrude_verts offset must be finite".into());
@@ -235,30 +234,17 @@ pub fn extrude_verts(
         }
     }
     let mut out = mesh.clone();
-    let mut dup: HashMap<usize, usize> = HashMap::new();
     for &v in &selected {
         let nv = out.add_vert(mesh.verts[v] + offset);
-        dup.insert(v, nv);
-    }
-    for face in &mut out.faces {
-        let mut touched = false;
-        for vi in &mut face.verts {
-            if let Some(&nv) = dup.get(vi) {
-                *vi = nv;
-                touched = true;
-            }
-        }
-        if touched {
-            face.op_id = op_id;
-        }
+        out.add_loose_edge(v, nv);
     }
     Ok(out)
 }
 
-/// Extrudes selected edges (Blender BMesh `extrude_edge_only`, kernel parity K3):
-/// edge endpoints are duplicated at `+offset`, faces incident to a selected
-/// edge are remapped onto the duplicates, and a wall quad connects each
-/// original edge to its duplicate (winding taken from an incident face).
+/// Extrudes selected edges (Blender BMesh `extrude_edge_only`, kernel parity K3 / audit A7):
+/// original faces stay attached to their original vertices; each selected edge creates
+/// a wall quad connecting `(a, b)` to duplicated `(db, da)` at `+offset` with winding
+/// consistent with any incident face.
 pub fn extrude_edges(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -274,8 +260,6 @@ pub fn extrude_edges(
     if edges.is_empty() {
         return Err("extrude_edges: edge selector matched 0 edges".into());
     }
-    let edge_set: HashSet<(usize, usize)> = edges.iter().copied().collect();
-    // Incident faces per edge (for remapping and wall winding/material).
     let map = edge_face_map(mesh);
     let mut out = mesh.clone();
     let mut dup: HashMap<usize, usize> = HashMap::new();
@@ -285,22 +269,6 @@ pub fn extrude_edges(
     for v in endpoints {
         let nv = out.add_vert(mesh.verts[v] + offset);
         dup.insert(v, nv);
-    }
-    for face in &mut out.faces {
-        let m = face.verts.len();
-        let incident = (0..m).any(|i| {
-            let a = face.verts[i];
-            let b = face.verts[(i + 1) % m];
-            edge_set.contains(&(a.min(b), a.max(b)))
-        });
-        if incident {
-            for vi in &mut face.verts {
-                if let Some(&nv) = dup.get(vi) {
-                    *vi = nv;
-                }
-            }
-            face.op_id = op_id;
-        }
     }
     for &(a, b) in &edges {
         let (da, db) = (dup[&a], dup[&b]);
@@ -312,7 +280,9 @@ pub fn extrude_edges(
                 let fv = &mesh.faces[fi].verts;
                 let m = fv.len();
                 let forward = (0..m).any(|i| fv[i] == a && fv[(i + 1) % m] == b);
-                if !forward {
+                if forward {
+                    // Wall quad shares edge `(a, b)` in opposite half-edge direction `(b -> a)`
+                    // for consistent manifold orientation with Blender `extrude_edge_only`.
                     verts = smallvec![b, a, da, db];
                 }
             }
@@ -398,20 +368,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extrude_verts_pulls_incident_faces_to_duplicate() {
+    fn extrude_verts_creates_loose_connector_edge_like_blender() {
         let base = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let orig = base.verts[0];
-        let out = extrude_verts(&base, &[0], Vec3::new(0.0, 0.0, 1.0), 5).unwrap();
+        let edges_before = crate::core::model::attributes::mesh_edge_list(&base).len();
+        let mut out = extrude_verts(&base, &[0], Vec3::new(0.0, 0.0, 1.0), 5).unwrap();
         assert_eq!(out.verts.len(), base.verts.len() + 1);
         let dup_idx = base.verts.len();
         assert_eq!(out.verts[dup_idx], orig + Vec3::new(0.0, 0.0, 1.0));
-        // Every face that contained vertex 0 now contains the duplicate; the
-        // original vertex itself remains in the vertex list.
+        // Blender parity: original vertex keeps its incident faces; new vertex has
+        // 0 faces and 1 bare connector edge `(0, dup_idx)` in `loose_edges`.
         let before = base.faces.iter().filter(|f| f.verts.contains(&0)).count();
-        let after = out.faces.iter().filter(|f| f.verts.contains(&dup_idx)).count();
+        let after = out.faces.iter().filter(|f| f.verts.contains(&0)).count();
         assert_eq!(before, after);
-        assert!(before >= 2);
-        assert!(!out.faces.iter().any(|f| f.verts.contains(&0)));
+        assert!(!out.faces.iter().any(|f| f.verts.contains(&dup_idx)));
+        assert!(out.loose_edges.contains(&(0, dup_idx)));
+        assert_eq!(
+            crate::core::model::attributes::mesh_edge_list(&out).len(),
+            edges_before + 1
+        );
+        out.compact_unused_verts();
+        assert_eq!(out.verts.len(), base.verts.len() + 1, "loose edge endpoint survives compact");
         // Errors: empty selection, out-of-range index, non-finite offset.
         assert!(extrude_verts(&base, &[], Vec3::Z, 5).is_err());
         assert!(extrude_verts(&base, &[999], Vec3::Z, 5).is_err());
@@ -419,9 +396,9 @@ mod tests {
     }
 
     #[test]
-    fn extrude_edges_builds_wall_and_moves_incident_face() {
-        // Single quad: extruding all four edges up by 1 yields the moved cap
-        // plus four walls (an open tube).
+    fn extrude_edges_builds_wall_and_keeps_original_face_manifold() {
+        // Single quad: extruding all four edges up by 1 yields the original base
+        // quad at z=0 plus four walls up to z=1 (matching Blender `extrude_edge_only`).
         let mut mesh = PolyMesh::new();
         for &(x, y) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             mesh.add_vert(Vec3::new(x, y, 0.0));
@@ -429,18 +406,9 @@ mod tests {
         mesh.faces.push(Face::new(smallvec![0, 1, 2, 3], 1, 1));
         let out = extrude_edges(&mesh, &EdgeSelector::All, Vec3::new(0.0, 0.0, 1.0), 5).unwrap();
         assert_eq!(out.verts.len(), 8);
-        assert_eq!(out.faces.len(), 5, "cap + 4 walls");
+        assert_eq!(out.faces.len(), 5, "base quad + 4 walls");
         assert_eq!(out.faces.iter().filter(|f| f.has_tag("wall")).count(), 4);
-        // Cap references only duplicated vertices (indices >= 4), all at z=1.
-        let cap = out
-            .faces
-            .iter()
-            .find(|f| f.verts.iter().all(|&v| v >= 4))
-            .expect("moved cap");
-        assert_eq!(cap.verts.len(), 4);
-        for &v in &cap.verts {
-            assert!((out.verts[v].z - 1.0).abs() < 1e-12);
-        }
+        assert_eq!(out.faces[0].verts.as_slice(), &[0, 1, 2, 3]);
         assert!(extrude_edges(
             &mesh,
             &EdgeSelector::All,

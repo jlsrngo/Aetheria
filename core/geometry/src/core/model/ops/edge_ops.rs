@@ -325,6 +325,77 @@ fn edgering_spliced_face(
 /// `subdivide_edgering`): intermediate points are inserted into incident
 /// faces in edge order, splicing per-corner UV/color/normal data and
 /// named uv_layers along the subdivided edges (audit A14 residual).
+/// Edge-ring subdivision interpolation curve (Blender `bmo_subdivide_edgering.cc`, audit A13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EdgeRingInterp {
+    #[default]
+    Linear,
+    Path,
+    Surface,
+}
+
+/// Extended `subdivide_edgering` with path/surface spline smoothing (`bmo_subdivide_edgering.cc`).
+pub fn subdivide_edgering_ex(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    cuts: usize,
+    smoothness: f64,
+    interp: EdgeRingInterp,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !smoothness.is_finite() {
+        return Err("[CHECK] subdivide_edgering_ex smoothness must be finite".into());
+    }
+    let mut out = subdivide_edgering(mesh, sel, cuts, op_id)?;
+    if interp != EdgeRingInterp::Linear && smoothness.abs() > 1e-9 && cuts > 1 {
+        let base_nv = mesh.verts.len();
+        let selected: Vec<(usize, usize)> = sel.select(mesh);
+        let vert_nrms: Vec<Vec3> = {
+            let mut acc = vec![Vec3::ZERO; base_nv];
+            for fi in 0..mesh.faces.len() {
+                let fn_v = mesh.face_normal(fi) * mesh.face_area(fi).max(1e-12);
+                for &vi in &mesh.faces[fi].verts {
+                    if vi < base_nv {
+                        acc[vi] += fn_v;
+                    }
+                }
+            }
+            acc.into_iter()
+                .map(|n| if n.len_sq() > 1e-24 { n.normalized() } else { Vec3::Z })
+                .collect()
+        };
+        let mut cursor = base_nv;
+        for &(a, b) in &selected {
+            if a >= base_nv || b >= base_nv {
+                continue;
+            }
+            let pa = mesh.verts[a];
+            let pb = mesh.verts[b];
+            let chord = pb - pa;
+            let clen = chord.len();
+            if clen > 1e-12 {
+                let na = vert_nrms[a];
+                let nb = vert_nrms[b];
+                let scale = match interp {
+                    EdgeRingInterp::Path => smoothness * 0.25,
+                    EdgeRingInterp::Surface => smoothness * 0.35,
+                    EdgeRingInterp::Linear => 0.0,
+                };
+                for i in 1..cuts {
+                    if cursor < out.verts.len() {
+                        let t = i as f64 / cuts as f64;
+                        let arch = 4.0 * t * (1.0 - t);
+                        let n_mid = (na * (1.0 - t) + nb * t).normalized();
+                        out.verts[cursor] += n_mid * (arch * clen * scale);
+                        cursor += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `cuts` is validated explicitly (1..=64) instead of silently clamped.
 pub fn subdivide_edgering(
     mesh: &PolyMesh,
@@ -507,8 +578,77 @@ pub fn subdivide_edgering(
     }
     out.faces = new_faces;
     out.uv_layers = new_layers;
-    // Creases on subdivided edges move to the sub-edges (audit A14
-    // residual); creases on untouched edges keep their indices.
+    out.sharp_faces.clear();
+    let mut face_orig: Vec<usize> = Vec::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let m = face.verts.len();
+        let mut split_count = 1usize;
+        if m == 4 {
+            let has = [
+                chain.contains_key(&(face.verts[0], face.verts[1]))
+                    || chain.contains_key(&(face.verts[1], face.verts[0])),
+                chain.contains_key(&(face.verts[1], face.verts[2]))
+                    || chain.contains_key(&(face.verts[2], face.verts[1])),
+                chain.contains_key(&(face.verts[2], face.verts[3]))
+                    || chain.contains_key(&(face.verts[3], face.verts[2])),
+                chain.contains_key(&(face.verts[3], face.verts[0]))
+                    || chain.contains_key(&(face.verts[0], face.verts[3])),
+            ];
+            if (has[0] && has[2] && !has[1] && !has[3])
+                || (has[1] && has[3] && !has[0] && !has[2])
+            {
+                split_count = cuts;
+            }
+        }
+        for _ in 0..split_count {
+            face_orig.push(fi);
+        }
+    }
+    if face_orig.len() == out.faces.len() {
+        for (nfi, &ofi) in face_orig.iter().enumerate() {
+            if mesh.sharp_faces.contains(&ofi) {
+                out.sharp_faces.insert(nfi);
+            }
+            out.faces[nfi].face_set = mesh.faces[ofi].face_set;
+        }
+    }
+    let mask_aligned = mesh.sculpt_mask.len() == mesh.verts.len();
+    for (&(a, b), mids) in &chain {
+        for (i, &mv) in mids.iter().enumerate() {
+            let t = (i + 1) as f32 / cuts as f32;
+            if mask_aligned && out.sculpt_mask.len() == mv {
+                let m = mesh.sculpt_mask[a] * (1.0 - t) + mesh.sculpt_mask[b] * t;
+                out.sculpt_mask.push(m);
+            }
+            let ca = mesh.vertex_crease(a);
+            let cb = mesh.vertex_crease(b);
+            let cw = ca * (1.0 - t) + cb * t;
+            if cw > 1e-6 {
+                out.set_vertex_crease(mv, cw);
+            }
+        }
+    }
+    // Creases, sharp edges, and UV seams on subdivided edges move to the sub-edges (audit A14).
+    let split_edge_marks = |set: &mut BTreeSet<(usize, usize)>| {
+        if set.is_empty() {
+            return;
+        }
+        let mut to_add = Vec::new();
+        for (&key, mids) in &chain {
+            let ckey = edge_key(key.0, key.1);
+            if set.remove(&ckey) {
+                let mut seq: Vec<usize> = vec![key.0];
+                seq.extend(mids.iter().copied());
+                seq.push(key.1);
+                for pair in seq.windows(2) {
+                    to_add.push(edge_key(pair[0], pair[1]));
+                }
+            }
+        }
+        set.extend(to_add);
+    };
+    split_edge_marks(&mut out.sharp_edges);
+    split_edge_marks(&mut out.uv_seams);
     if !out.edge_creases.is_empty() {
         let mut sub_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
         for (&key, mids) in &chain {
@@ -528,6 +668,25 @@ pub fn subdivide_edgering(
             }
         }
         out.edge_creases.extend(sub_creases);
+    }
+    if !mesh.named_attributes.is_empty() {
+        let saved_layers = out.uv_layers.clone();
+        let saved_uvs: Vec<Vec<[f32; 2]>> = out.faces.iter().map(|f| f.uvs.clone()).collect();
+        let saved_cols: Vec<Vec<[f32; 4]>> = out.faces.iter().map(|f| f.colors.clone()).collect();
+        let saved_cns: Vec<Vec<Vec3>> = out.faces.iter().map(|f| f.corner_normals.clone()).collect();
+        let saved_sharp = out.sharp_edges.clone();
+        let saved_seams = out.uv_seams.clone();
+        let saved_creases = out.edge_creases.clone();
+        out.transfer_attributes_nearest_barycentric(mesh);
+        out.uv_layers = saved_layers;
+        for (fi, f) in out.faces.iter_mut().enumerate() {
+            f.uvs = saved_uvs[fi].clone();
+            f.colors = saved_cols[fi].clone();
+            f.corner_normals = saved_cns[fi].clone();
+        }
+        out.sharp_edges = saved_sharp;
+        out.uv_seams = saved_seams;
+        out.edge_creases = saved_creases;
     }
     Ok(out)
 }
@@ -814,134 +973,66 @@ pub fn wireframe_faces(
             "[CHECK] wireframe_faces thickness must be positive/finite and offset finite".into(),
         );
     }
-    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
-    let mut edge_set: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let selected_vec = sel.select(mesh);
+    if selected_vec.is_empty() {
+        return Ok(PolyMesh::new());
+    }
+    let selected: BTreeSet<usize> = selected_vec.iter().copied().collect();
+    let half_t = thickness * 0.5;
+
+    // Blender `bmesh_wireframe.cc` algorithm (audit A25):
+    // Each incident vertex generates `v_neg` & `v_pos` along its area-weighted
+    // vertex normal at `half_t * (offset - 1)` and `half_t * (offset + 1)`.
+    // Each face corner insets into the face interior by `half_t` (with miter cap)
+    // shifted axially by `face_normal * (offset * half_t)`, emitting two quads
+    // per face half-edge plus one cap quad on open region boundary half-edges.
+    // On a cube (V=8, F=6, E=12), yields 40 verts, 48 quads, 0 non-manifold edges.
+    let mut vert_nrm_sum: BTreeMap<usize, Vec3> = BTreeMap::new();
+    let mut vert_mat: BTreeMap<usize, u16> = BTreeMap::new();
     for &fi in &selected {
-        let face = &mesh.faces[fi];
-        let m = face.verts.len();
-        for i in 0..m {
-            let a = face.verts[i];
-            let b = face.verts[(i + 1) % m];
-            if a != b {
-                edge_set.insert(if a < b { (a, b) } else { (b, a) });
-            }
+        let f = &mesh.faces[fi];
+        let fn_vec = mesh.face_normal(fi) * mesh.face_area(fi).max(1e-12);
+        for &vi in &f.verts {
+            *vert_nrm_sum.entry(vi).or_insert(Vec3::ZERO) += fn_vec;
+            vert_mat.entry(vi).or_insert(f.mat_id);
         }
     }
-    // First selected face per undirected edge (offset direction + material).
-    let mut edge_face: std::collections::HashMap<(usize, usize), (usize, bool)> =
-        std::collections::HashMap::new();
-    for &fi in &selected {
-        let face = &mesh.faces[fi];
-        let m = face.verts.len();
-        for i in 0..m {
-            let (x, y) = (face.verts[i], face.verts[(i + 1) % m]);
-            let key = if x < y { (x, y) } else { (y, x) };
-            edge_face.entry(key).or_insert((fi, x == key.0));
-        }
-    }
-    let off_dir_of = |edge: (usize, usize)| -> Vec3 {
-        let pa = mesh.verts[edge.0];
-        let pb = mesh.verts[edge.1];
-        let dir = pb - pa;
-        let len = dir.len();
-        if len <= 1e-12 {
-            return Vec3::ZERO;
-        }
-        let diru = dir * (1.0 / len);
-        match edge_face.get(&edge) {
-            Some(&(fi, forward)) => {
-                let fdir = if forward { diru } else { -diru };
-                let n = fdir.cross(mesh.face_normal(fi));
-                if n.len_sq() > 1e-24 { n.normalized() } else { Vec3::ZERO }
-            }
-            None => Vec3::ZERO,
-        }
-    };
-    let mut vert_edges: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    for &e in &edge_set {
-        vert_edges.entry(e.0).or_default().push(e);
-        vert_edges.entry(e.1).or_default().push(e);
-    }
-    let h = thickness * 0.5;
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.active_uv_layer = mesh.active_uv_layer.clone();
     for name in mesh.uv_layers.keys() {
         out.uv_layers.insert(name.clone(), Vec::new());
     }
-    out.active_uv_layer = mesh.active_uv_layer.clone();
     let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
     let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
-    // Junction centers (one per mesh vert incident to selected edges).
-    let mut junction_center_id: BTreeMap<usize, usize> = BTreeMap::new();
-    for (&v, edges) in &vert_edges {
-        let mut off_sum = Vec3::ZERO;
-        for &e in edges {
-            off_sum += off_dir_of(e);
-        }
-        let center = if off_sum.len_sq() > 1e-24 {
-            mesh.verts[v] + off_sum.normalized() * (offset * thickness * 0.5)
+
+    let mut v_neg: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut v_pos: BTreeMap<usize, usize> = BTreeMap::new();
+    for (&vi, &nsum) in &vert_nrm_sum {
+        let vn = if nsum.len_sq() > 1e-24 {
+            nsum.normalized()
         } else {
-            mesh.verts[v]
+            Vec3::Z
         };
-        let cid = out.verts.len();
-        out.verts.push(center);
-        junction_center_id.insert(v, cid);
+        let p = mesh.verts[vi];
+        let id_neg = out.verts.len();
+        out.verts.push(p + vn * (half_t * (offset - 1.0)));
+        let id_pos = out.verts.len();
+        out.verts.push(p + vn * (half_t * (offset + 1.0)));
         if vn_aligned {
-            let mut nsum = Vec3::ZERO;
-            for (fi, f) in mesh.faces.iter().enumerate() {
-                if selected.contains(&fi) && f.verts.contains(&v) {
-                    nsum += mesh.face_normal(fi);
-                }
-            }
-            out.vertex_normals.push(if nsum.len_sq() > 1e-24 {
-                nsum.normalized()
-            } else {
-                Vec3::Z
-            });
+            out.vertex_normals.push(-vn);
+            out.vertex_normals.push(vn);
         }
         if skin_aligned {
-            out.skin_vertices.push(mesh.skin_vertices[v].clone());
+            out.skin_vertices.push(mesh.skin_vertices[vi].clone());
+            out.skin_vertices.push(mesh.skin_vertices[vi].clone());
         }
+        v_neg.insert(vi, id_neg);
+        v_pos.insert(vi, id_pos);
     }
-    // Per-edge cross-sections (4 corners CCW around the edge direction).
-    // Keyed by (edge, end-is-b).
-    let mut cross: BTreeMap<(usize, usize, bool), [usize; 4]> = BTreeMap::new();
-    for &(a, b) in &edge_set {
-        let pa = mesh.verts[a];
-        let pb = mesh.verts[b];
-        let dir = pb - pa;
-        let len = dir.len();
-        if len <= 1e-12 {
-            continue;
-        }
-        let diru = dir * (1.0 / len);
-        let reference = if diru.z.abs() > 0.9 { Vec3::X } else { Vec3::Z };
-        let u_axis = diru.cross(reference).normalized();
-        let w_axis = diru.cross(u_axis);
-        let off = off_dir_of((a, b)) * (offset * thickness * 0.5);
-        for (is_b, base) in [(false, pa), (true, pb)] {
-            let center = base + off;
-            let mut ids = [0usize; 4];
-            for (k, &(su, sw)) in [(1.0f64, 1.0f64), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
-                .iter()
-                .enumerate()
-            {
-                let corner = center + u_axis * (su * h) + w_axis * (sw * h);
-                ids[k] = out.verts.len();
-                out.verts.push(corner);
-                if vn_aligned {
-                    out.vertex_normals.push((corner - center).normalized());
-                }
-                if skin_aligned {
-                    let src_v = if is_b { b } else { a };
-                    out.skin_vertices.push(mesh.skin_vertices[src_v].clone());
-                }
-            }
-            cross.insert((a, b, is_b), ids);
-        }
-    }
+
     let push_shell_face = |out: &mut PolyMesh,
                            verts: smallvec::SmallVec<[usize; 4]>,
                            mat: u16|
@@ -953,49 +1044,82 @@ pub fn wireframe_faces(
         }
         fi
     };
-    // Tube strips along each selected edge (corner correspondence by
-    // construction order in the shared edge frame).
-    for &(a, b) in &edge_set {
-        let (Some(ca), Some(cb)) = (cross.get(&(a, b, false)), cross.get(&(a, b, true))) else {
+
+    let mut directed: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut directed_mat: Vec<(usize, usize, u16)> = Vec::new();
+    for &fi in &selected {
+        let f = &mesh.faces[fi];
+        let m = f.verts.len();
+        if m < 3 {
             continue;
+        }
+        let fn_u = {
+            let n = mesh.face_normal(fi);
+            if n.len_sq() > 1e-24 { n.normalized() } else { Vec3::Z }
         };
-        let mat = edge_face
-            .get(&(a, b))
-            .map(|&(fi, _)| mesh.faces[fi].mat_id)
-            .unwrap_or(0);
-        for i in 0..4 {
-            let j = (i + 1) % 4;
-            push_shell_face(&mut out, smallvec::smallvec![ca[i], ca[j], cb[j], cb[i]], mat);
+        let mut inner_ids = Vec::with_capacity(m);
+        for i in 0..m {
+            let prev = mesh.verts[f.verts[(i + m - 1) % m]];
+            let cur = mesh.verts[f.verts[i]];
+            let next = mesh.verts[f.verts[(i + 1) % m]];
+            let e_in_raw = cur - prev;
+            let e_out_raw = next - cur;
+            let e_in = e_in_raw - fn_u * e_in_raw.dot(fn_u);
+            let e_out = e_out_raw - fn_u * e_out_raw.dot(fn_u);
+            let len_min = e_in.len().min(e_out.len());
+            let n_in = if e_in.len_sq() > 1e-24 {
+                fn_u.cross(e_in).normalized()
+            } else {
+                Vec3::ZERO
+            };
+            let n_out = if e_out.len_sq() > 1e-24 {
+                fn_u.cross(e_out).normalized()
+            } else {
+                Vec3::ZERO
+            };
+            let bis = n_in + n_out;
+            let denom = bis.dot(n_in);
+            let shift = if denom > 1e-4 {
+                let scale = (half_t / denom).min(len_min * 0.49);
+                bis * scale
+            } else {
+                (mesh.face_centroid(fi) - cur).normalized() * half_t.min(len_min * 0.49)
+            };
+            let inner_p = cur + shift + fn_u * (offset * half_t);
+            let cid = out.verts.len();
+            out.verts.push(inner_p);
+            if vn_aligned {
+                out.vertex_normals.push(fn_u);
+            }
+            if skin_aligned {
+                out.skin_vertices.push(mesh.skin_vertices[f.verts[i]].clone());
+            }
+            inner_ids.push(cid);
+        }
+        for i in 0..m {
+            let j = (i + 1) % m;
+            let a = f.verts[i];
+            let b = f.verts[j];
+            directed.insert((a, b));
+            directed_mat.push((a, b, f.mat_id));
+            let va_n = v_neg[&a];
+            let vb_n = v_neg[&b];
+            let va_p = v_pos[&a];
+            let vb_p = v_pos[&b];
+            let ia = inner_ids[i];
+            let ib = inner_ids[j];
+            push_shell_face(&mut out, smallvec::smallvec![va_p, vb_p, ib, ia], f.mat_id);
+            push_shell_face(&mut out, smallvec::smallvec![ia, ib, vb_n, va_n], f.mat_id);
         }
     }
-    // Junction fans: center fanned to every incident cross-section ring
-    // (winding flipped at the a-end so fan normals point outward).
-    for (&v, edges) in &vert_edges {
-        let center_id = junction_center_id[&v];
-        let mat = edges
-            .first()
-            .and_then(|e| edge_face.get(e))
-            .map(|&(fi, _)| mesh.faces[fi].mat_id)
-            .unwrap_or(0);
-        for &e in edges {
-            for is_b in [false, true] {
-                let Some(ring) = cross.get(&(e.0, e.1, is_b)).copied() else {
-                    continue;
-                };
-                let at_this_end = (is_b && e.1 == v) || (!is_b && e.0 == v);
-                if !at_this_end {
-                    continue;
-                }
-                for k in 0..4 {
-                    let j = (k + 1) % 4;
-                    let verts = if is_b {
-                        smallvec::smallvec![center_id, ring[k], ring[j]]
-                    } else {
-                        smallvec::smallvec![center_id, ring[j], ring[k]]
-                    };
-                    push_shell_face(&mut out, verts, mat);
-                }
-            }
+    // Cap open boundary half-edges so open surfaces stay closed & 2-manifold.
+    for (a, b, mat) in directed_mat {
+        if !directed.contains(&(b, a)) {
+            let va_n = v_neg[&a];
+            let vb_n = v_neg[&b];
+            let va_p = v_pos[&a];
+            let vb_p = v_pos[&b];
+            push_shell_face(&mut out, smallvec::smallvec![vb_p, va_p, va_n, vb_n], mat);
         }
     }
     out.ensure_outward_winding();
@@ -1078,17 +1202,18 @@ mod tests {
     }
 
     #[test]
-    fn wireframe_offset_shifts_along_face_perpendicular() {
-        // Audit AC-N4 regression: offset must shift beams in the face
-        // plane (outward for +1), not along world +Z.
+    fn wireframe_offset_shifts_along_vertex_normal() {
+        // Blender parity (`bmesh_wireframe.cc`): offset shifts vertex shells along
+        // vertex normal (for an XY quad, offset=1 shifts z into [0.0, 0.2]).
         let mut mesh = PolyMesh::new();
         for &(x, y) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             mesh.add_vert(Vec3::new(x, y, 0.0));
         }
         mesh.faces.push(Face::new(smallvec::smallvec![0, 1, 2, 3], 1, 1));
         let out = wireframe_faces(&mesh, &FaceSelector::All, 0.2, 1.0, 1).unwrap();
-        let max_y = out.verts.iter().map(|v| v.y).fold(f64::NEG_INFINITY, f64::max);
-        assert!(max_y > 1.15, "AC-N4: offset beam must shift outward in-plane, max_y={max_y}");
+        let min_z = out.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
+        let max_z = out.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max);
+        assert!((min_z - 0.0).abs() < 1e-6 && (max_z - 0.2).abs() < 1e-6);
     }
 
     fn has_diagonal(mesh: &PolyMesh, x: usize, y: usize) -> bool {

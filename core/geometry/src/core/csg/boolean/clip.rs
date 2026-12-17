@@ -6,13 +6,18 @@ use super::*;
 /// given vertex signed distances `d` to that plane. Returns `None` if all vertices are
 /// strictly on one side of the plane.
 #[inline]
-pub(crate) fn tri_plane_interval(v: &[Vec3; 3], d: [f64; 3], dir: Vec3) -> Option<(f64, f64)> {
+pub(crate) fn tri_plane_interval(
+    v: &[Vec3; 3],
+    d: [f64; 3],
+    dir: Vec3,
+    plane_eps: f64,
+) -> Option<(f64, f64)> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     let mut any = false;
     for i in 0..3 {
         let di = d[i];
-        if di.abs() <= PLANE_EPS {
+        if di.abs() <= plane_eps {
             let t = dir.dot(v[i]);
             lo = lo.min(t);
             hi = hi.max(t);
@@ -20,7 +25,7 @@ pub(crate) fn tri_plane_interval(v: &[Vec3; 3], d: [f64; 3], dir: Vec3) -> Optio
         }
         let j = (i + 1) % 3;
         let dj = d[j];
-        if (di > PLANE_EPS && dj < -PLANE_EPS) || (di < -PLANE_EPS && dj > PLANE_EPS) {
+        if (di > plane_eps && dj < -plane_eps) || (di < -plane_eps && dj > plane_eps) {
             let s = (di / (di - dj)).clamp(0.0, 1.0);
             let p = v[i].lerp(v[j], s);
             let t = dir.dot(p);
@@ -38,7 +43,7 @@ pub(crate) fn tri_plane_interval(v: &[Vec3; 3], d: [f64; 3], dir: Vec3) -> Optio
 
 /// Fast 2D Separating Axis Test for two coplanar triangles sharing normal `n`.
 #[inline]
-pub(crate) fn coplanar_tris_overlap(ta: &Tri, tb: &Tri) -> bool {
+pub(crate) fn coplanar_tris_overlap(ta: &Tri, tb: &Tri, plane_eps: f64) -> bool {
     let n = ta.normal;
     for (p, q) in [(ta, tb), (tb, ta)] {
         for i in 0..3 {
@@ -56,9 +61,9 @@ pub(crate) fn coplanar_tris_overlap(ta: &Tri, tb: &Tri) -> bool {
             }
             let en = en / l;
             let w = en.dot(a);
-            if en.dot(q.v[0]) - w > PLANE_EPS
-                && en.dot(q.v[1]) - w > PLANE_EPS
-                && en.dot(q.v[2]) - w > PLANE_EPS
+            if en.dot(q.v[0]) - w > plane_eps
+                && en.dot(q.v[1]) - w > plane_eps
+                && en.dot(q.v[2]) - w > plane_eps
             {
                 return false;
             }
@@ -69,11 +74,11 @@ pub(crate) fn coplanar_tris_overlap(ta: &Tri, tb: &Tri) -> bool {
 
 /// Split a convex polygon (moved by value with cached AABB — zero clones when unsplit!) by plane
 /// `(n, w)` ONLY IF its AABB overlaps `cut_aabb` AND its cut segment along `line_dir` overlaps
-/// `[seg_lo, seg_hi]` (within `1e-5`). Prevents O(k^2) distant shattering!
+/// `[seg_lo, seg_hi]` (within `coplanar_eps`). Prevents O(k^2) distant shattering!
 #[inline]
 #[expect(
     clippy::too_many_arguments,
-    reason = "hot inner-loop plane clipper taking precomputed plane, segment, and AABB bounds"
+    reason = "hot inner-loop plane clipper taking precomputed plane, segment, AABB, and tolerance bounds"
 )]
 pub(crate) fn split_poly_by_plane_guarded(
     poly: PolyVerts,
@@ -84,9 +89,11 @@ pub(crate) fn split_poly_by_plane_guarded(
     seg_lo: f64,
     seg_hi: f64,
     cut_aabb: &Aabb,
+    plane_eps: f64,
+    coplanar_eps: f64,
     out: &mut Vec<(PolyVerts, Aabb)>,
 ) {
-    if !p_bb.overlaps(cut_aabb, 1e-5) {
+    if !p_bb.overlaps(cut_aabb, coplanar_eps) {
         out.push((poly, p_bb));
         return;
     }
@@ -97,9 +104,9 @@ pub(crate) fn split_poly_by_plane_guarded(
     for &v in &poly {
         let d = n.dot(v) - w;
         dists.push(d);
-        if d > PLANE_EPS {
+        if d > plane_eps {
             has_pos = true;
-        } else if d < -PLANE_EPS {
+        } else if d < -plane_eps {
             has_neg = true;
         }
     }
@@ -114,14 +121,14 @@ pub(crate) fn split_poly_by_plane_guarded(
     let mut crossings: SmallVec<[(usize, Vec3); 2]> = SmallVec::new();
     for i in 0..len {
         let di = dists[i];
-        if di.abs() <= PLANE_EPS {
+        if di.abs() <= plane_eps {
             let t = line_dir.dot(poly[i]);
             p_lo = p_lo.min(t);
             p_hi = p_hi.max(t);
         }
         let j = (i + 1) % len;
         let dj = dists[j];
-        if (di > PLANE_EPS && dj < -PLANE_EPS) || (di < -PLANE_EPS && dj > PLANE_EPS) {
+        if (di > plane_eps && dj < -plane_eps) || (di < -plane_eps && dj > plane_eps) {
             let s = (di / (di - dj)).clamp(0.0, 1.0);
             let p = poly[i].lerp(poly[j], s);
             crossings.push((i, p));
@@ -130,7 +137,7 @@ pub(crate) fn split_poly_by_plane_guarded(
             p_hi = p_hi.max(t);
         }
     }
-    if p_hi < seg_lo - 1e-5 || p_lo > seg_hi + 1e-5 {
+    if p_hi < seg_lo - coplanar_eps || p_lo > seg_hi + coplanar_eps {
         out.push((poly, p_bb));
         return;
     }
@@ -143,11 +150,11 @@ pub(crate) fn split_poly_by_plane_guarded(
     for i in 0..len {
         let di = dists[i];
         let vi = poly[i];
-        if di >= -PLANE_EPS {
+        if di >= -plane_eps {
             front.push(vi);
             f_bb.include(vi);
         }
-        if di <= PLANE_EPS {
+        if di <= plane_eps {
             back.push(vi);
             b_bb.include(vi);
         }
@@ -179,6 +186,10 @@ pub(crate) struct CutPlane {
 
 /// Clip a single triangle `ta` against ONLY the deduplicated local planes of opposing triangles
 /// `other_tris[cand]` that ACTUALLY intersect `ta` in 3D (Möller 1997 interval test + plane merge).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "local triangle clip worker threading caller scratch buffers and tolerance configuration"
+)]
 pub(crate) fn subdivide_tri_local(
     ta: &Tri,
     cands: &[u32],
@@ -187,24 +198,27 @@ pub(crate) fn subdivide_tri_local(
     scratch_b: &mut Vec<(PolyVerts, Aabb)>,
     cuts: &mut Vec<CutPlane>,
     coplanar_cands: &mut Vec<u32>,
+    tol: &BoolTolerances,
 ) -> bool {
     scratch_a.clear();
     cuts.clear();
     coplanar_cands.clear();
+    let plane_eps = tol.plane_eps;
+    let coplanar_eps = tol.coplanar_eps;
 
     for &ci in cands {
         let tb = &other_tris[ci as usize];
         let d0 = ta.normal.dot(tb.v[0]) - ta.w;
         let d1 = ta.normal.dot(tb.v[1]) - ta.w;
         let d2 = ta.normal.dot(tb.v[2]) - ta.w;
-        if (d0 > PLANE_EPS && d1 > PLANE_EPS && d2 > PLANE_EPS)
-            || (d0 < -PLANE_EPS && d1 < -PLANE_EPS && d2 < -PLANE_EPS)
+        if (d0 > plane_eps && d1 > plane_eps && d2 > plane_eps)
+            || (d0 < -plane_eps && d1 < -plane_eps && d2 < -plane_eps)
         {
             continue;
         }
         let dot_n = ta.normal.dot(tb.normal).abs();
         if dot_n > 1.0 - 1e-6 {
-            if !coplanar_tris_overlap(ta, tb) {
+            if !coplanar_tris_overlap(ta, tb, plane_eps) {
                 continue;
             }
             coplanar_cands.push(ci);
@@ -235,8 +249,8 @@ pub(crate) fn subdivide_tri_local(
             let e0 = tb.normal.dot(ta.v[0]) - tb.w;
             let e1 = tb.normal.dot(ta.v[1]) - tb.w;
             let e2 = tb.normal.dot(ta.v[2]) - tb.w;
-            if (e0 > PLANE_EPS && e1 > PLANE_EPS && e2 > PLANE_EPS)
-                || (e0 < -PLANE_EPS && e1 < -PLANE_EPS && e2 < -PLANE_EPS)
+            if (e0 > plane_eps && e1 > plane_eps && e2 > plane_eps)
+                || (e0 < -plane_eps && e1 < -plane_eps && e2 < -plane_eps)
             {
                 continue;
             }
@@ -246,13 +260,15 @@ pub(crate) fn subdivide_tri_local(
                 continue;
             }
             let line_dir = line_dir / llen;
-            let Some((tb_lo, tb_hi)) = tri_plane_interval(&tb.v, [d0, d1, d2], line_dir) else {
+            let Some((tb_lo, tb_hi)) = tri_plane_interval(&tb.v, [d0, d1, d2], line_dir, plane_eps)
+            else {
                 continue;
             };
-            let Some((ta_lo, ta_hi)) = tri_plane_interval(&ta.v, [e0, e1, e2], line_dir) else {
+            let Some((ta_lo, ta_hi)) = tri_plane_interval(&ta.v, [e0, e1, e2], line_dir, plane_eps)
+            else {
                 continue;
             };
-            if ta_hi < tb_lo - 1e-5 || tb_hi < ta_lo - 1e-5 {
+            if ta_hi < tb_lo - coplanar_eps || tb_hi < ta_lo - coplanar_eps {
                 continue;
             }
             push_or_merge_cut(cuts, tb.normal, tb.w, line_dir, tb_lo, tb_hi, tb.aabb);
@@ -285,6 +301,8 @@ pub(crate) fn subdivide_tri_local(
                 cut.seg_lo,
                 cut.seg_hi,
                 &cut.aabb,
+                plane_eps,
+                coplanar_eps,
                 scratch_b,
             );
         }

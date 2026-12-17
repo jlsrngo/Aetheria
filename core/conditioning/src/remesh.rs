@@ -1,7 +1,7 @@
 //! Pure-Rust Botsch-Kobbelt incremental isotropic remeshing with BVH surface re-projection.
 
 use crate::bvh::TriBvh;
-use crate::math::Vec3;
+use crate::math::{Vec2, Vec3};
 use crate::mesh::Mesh;
 use std::collections::{HashMap, HashSet};
 
@@ -12,6 +12,12 @@ pub fn remesh_isotropic(mesh: &mut Mesh, target_tris: usize, iters: usize) {
     if mesh.tris.len() < 4 || target_tris < 12 {
         return;
     }
+    let had_uvs = mesh.uvs.len() == mesh.tris.len() && !mesh.tris.is_empty();
+    let had_colors = mesh.colors.len() == mesh.verts.len() && !mesh.verts.is_empty();
+    let orig_uvs = if had_uvs { mesh.uvs.clone() } else { Vec::new() };
+    let orig_colors = if had_colors { mesh.colors.clone() } else { Vec::new() };
+    let orig_tris = if had_colors { mesh.tris.clone() } else { Vec::new() };
+
     let ref_bvh = TriBvh::build(mesh);
     let area = mesh.surface_area().max(1e-8);
     let target_l = (4.0 * area / (3.0_f64.sqrt() * target_tris as f64))
@@ -31,6 +37,41 @@ pub fn remesh_isotropic(mesh: &mut Mesh, target_tris: usize, iters: usize) {
     mesh.uvs.clear();
     mesh.colors.clear();
     crate::repair::compact_unused_verts(mesh);
+
+    if had_uvs && !ref_bvh.is_empty() {
+        let mut new_uvs = Vec::with_capacity(mesh.tris.len());
+        for &t in &mesh.tris {
+            let mut corner_uvs = [Vec2::new(0.0, 0.0); 3];
+            for k in 0..3 {
+                if let Some((_, _, src_ti, b, _)) = ref_bvh.closest_point_bary(mesh.verts[t[k]]) {
+                    let tri_uv = orig_uvs[src_ti];
+                    corner_uvs[k] = Vec2::new(
+                        tri_uv[0].x * b[0] + tri_uv[1].x * b[1] + tri_uv[2].x * b[2],
+                        tri_uv[0].y * b[0] + tri_uv[1].y * b[1] + tri_uv[2].y * b[2],
+                    );
+                }
+            }
+            new_uvs.push(corner_uvs);
+        }
+        mesh.uvs = new_uvs;
+    }
+    if had_colors && !ref_bvh.is_empty() {
+        let mut new_colors = Vec::with_capacity(mesh.verts.len());
+        for &v in &mesh.verts {
+            if let Some((_, _, src_ti, b, _)) = ref_bvh.closest_point_bary(v) {
+                let st = orig_tris[src_ti];
+                let (c0, c1, c2) = (orig_colors[st[0]], orig_colors[st[1]], orig_colors[st[2]]);
+                let mut rgba = [0.0f32; 4];
+                for ch in 0..4 {
+                    rgba[ch] = (c0[ch] as f64 * b[0] + c1[ch] as f64 * b[1] + c2[ch] as f64 * b[2]) as f32;
+                }
+                new_colors.push(rgba);
+            } else {
+                new_colors.push([1.0; 4]);
+            }
+        }
+        mesh.colors = new_colors;
+    }
 }
 
 /// Cos(35°) threshold for sharp crease feature preservation during remeshing.
@@ -58,7 +99,7 @@ fn split_long_edges(mesh: &mut Mesh, max_len: f64, tri_cap: usize) {
     let mut long_edges: Vec<((usize, usize), f64)> = edge_faces
         .iter()
         .filter_map(|(&(u, v), fs)| {
-            if fs.len() != 2 {
+            if fs.len() != 1 && fs.len() != 2 {
                 return None;
             }
             let d2 = (mesh.verts[v] - mesh.verts[u]).len_sq();
@@ -86,12 +127,12 @@ fn split_long_edges(mesh: &mut Mesh, max_len: f64, tri_cap: usize) {
         let Some(fs) = edge_faces.get(&(u, v)) else {
             continue;
         };
-        if fs.len() != 2 {
+        if fs.len() != 1 && fs.len() != 2 {
             continue;
         }
         let f0 = fs[0];
-        let f1 = fs[1];
-        if touched[f0] || touched[f1] {
+        let f1_opt = fs.get(1).copied();
+        if touched[f0] || f1_opt.is_some_and(|f1| touched[f1]) {
             continue;
         }
 
@@ -112,25 +153,39 @@ fn split_long_edges(mesh: &mut Mesh, max_len: f64, tri_cap: usize) {
         };
 
         let Some((t0a, t0b)) = split_tri(mesh.tris[f0]) else {
+            mesh.verts.pop();
             continue;
         };
-        let Some((t1a, t1b)) = split_tri(mesh.tris[f1]) else {
-            continue;
-        };
-        mesh.tris[f0] = t0a;
-        mesh.tris[f1] = t1a;
-        additions.push(t0b);
-        additions.push(t1b);
-        if keep_mats {
-            add_mats.push(mesh.tri_mat[f0]);
-            add_mats.push(mesh.tri_mat[f1]);
+        if let Some(f1) = f1_opt {
+            let Some((t1a, t1b)) = split_tri(mesh.tris[f1]) else {
+                mesh.verts.pop();
+                continue;
+            };
+            mesh.tris[f0] = t0a;
+            mesh.tris[f1] = t1a;
+            additions.push(t0b);
+            additions.push(t1b);
+            if keep_mats {
+                add_mats.push(mesh.tri_mat[f0]);
+                add_mats.push(mesh.tri_mat[f1]);
+            }
+            if keep_parts {
+                add_parts.push(mesh.tri_part[f0]);
+                add_parts.push(mesh.tri_part[f1]);
+            }
+            touched[f0] = true;
+            touched[f1] = true;
+        } else {
+            mesh.tris[f0] = t0a;
+            additions.push(t0b);
+            if keep_mats {
+                add_mats.push(mesh.tri_mat[f0]);
+            }
+            if keep_parts {
+                add_parts.push(mesh.tri_part[f0]);
+            }
+            touched[f0] = true;
         }
-        if keep_parts {
-            add_parts.push(mesh.tri_part[f0]);
-            add_parts.push(mesh.tri_part[f1]);
-        }
-        touched[f0] = true;
-        touched[f1] = true;
     }
 
     mesh.tris.extend(additions);
@@ -449,13 +504,17 @@ fn tangential_smooth_and_project(mesh: &mut Mesh, ref_bvh: &TriBvh, lambda: f64)
         }
     }
 
-    // Identify boundary vertices (pinned) and crease vertices (1D-smoothed along crease or pinned at corners)
+    // Identify boundary vertices (1D-smoothed along interior boundary edges, pinned at corners)
+    // and crease vertices (1D-smoothed along crease or pinned at corners).
     let mut is_boundary = vec![false; n_v];
+    let mut boundary_nbrs: Vec<Vec<usize>> = vec![Vec::new(); n_v];
     let mut crease_nbrs: Vec<Vec<usize>> = vec![Vec::new(); n_v];
     for (&(a, b), ns) in &edge_faces {
         if ns.len() == 1 {
             is_boundary[a] = true;
             is_boundary[b] = true;
+            boundary_nbrs[a].push(b);
+            boundary_nbrs[b].push(a);
         } else if ns.len() == 2 && ns[0].dot(ns[1]) < CREASE_COS {
             crease_nbrs[a].push(b);
             crease_nbrs[b].push(a);
@@ -464,7 +523,26 @@ fn tangential_smooth_and_project(mesh: &mut Mesh, ref_bvh: &TriBvh, lambda: f64)
 
     let mut next_verts = mesh.verts.clone();
     for vi in 0..n_v {
-        if nbrs[vi].is_empty() || is_boundary[vi] {
+        if nbrs[vi].is_empty() {
+            continue;
+        }
+        if is_boundary[vi] {
+            if boundary_nbrs[vi].len() == 2 && crease_nbrs[vi].is_empty() {
+                let p0 = mesh.verts[boundary_nbrs[vi][0]];
+                let p1 = mesh.verts[boundary_nbrs[vi][1]];
+                let mid = (p0 + p1) * 0.5;
+                let tangent = (p1 - p0).norm();
+                if tangent.len_sq() > 1e-12 {
+                    let disp = mid - mesh.verts[vi];
+                    let slide = tangent * disp.dot(tangent);
+                    let cand = mesh.verts[vi] + slide * (lambda * 0.5);
+                    if let Some((proj, _, _, _)) = ref_bvh.closest_point(cand) {
+                        next_verts[vi] = proj;
+                    } else {
+                        next_verts[vi] = cand;
+                    }
+                }
+            }
             continue;
         }
         let c_cnt = crease_nbrs[vi].len();

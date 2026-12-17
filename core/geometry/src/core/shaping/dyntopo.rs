@@ -57,12 +57,49 @@ fn collect_edges(mesh: &PolyMesh) -> Vec<(usize, usize)> {
     edges.into_iter().collect()
 }
 
-/// Longest edge with both endpoints inside `radius` of `center` (whole mesh when `radius` is infinite).
+/// Returns `true` when edges in the given mode may run dynamic topology
+/// retessellation (Blender `BKE_brush_supports_dyntopo`).
+pub fn brush_supports_dyntopo(mode: SculptMode) -> bool {
+    !matches!(
+        mode,
+        SculptMode::Grab
+            | SculptMode::ElasticDeform
+            | SculptMode::Pose
+            | SculptMode::Mask
+            | SculptMode::SmoothMask
+            | SculptMode::Paint
+            | SculptMode::FaceSets
+            | SculptMode::Rotate
+            | SculptMode::Thumb
+            | SculptMode::ClayThumb
+            | SculptMode::Cloth
+            | SculptMode::ClothFold
+            | SculptMode::Boundary
+            | SculptMode::SlideRelax
+            | SculptMode::MultiresDisplacementEraser
+            | SculptMode::MultiresDisplacementSmear
+            | SculptMode::SceneProject
+            | SculptMode::Blur
+            | SculptMode::Smear
+            | SculptMode::Trim
+            | SculptMode::Simplify
+    )
+}
+
+#[inline]
+fn edge_in_region(va: Vec3, vb: Vec3, center: Vec3, radius: f64) -> bool {
+    if !radius.is_finite() {
+        return true;
+    }
+    segment_center_distance(va, vb, center) <= radius
+}
+
+/// Longest edge intersecting `radius` of `center` (whole mesh when `radius` is infinite).
 pub fn longest_edge_in_region(mesh: &PolyMesh, center: Vec3, radius: f64) -> f64 {
     let mut longest = 0.0f64;
     for (a, b) in collect_edges(mesh) {
         let (va, vb) = (mesh.verts[a], mesh.verts[b]);
-        if (va - center).len() <= radius && (vb - center).len() <= radius {
+        if edge_in_region(va, vb, center, radius) {
             longest = longest.max((vb - va).len());
         }
     }
@@ -162,14 +199,13 @@ pub fn split_long_edges(
     out.faces.clear();
     // Audit residual: named UV layers are rebuilt aligned with the rebuilt
     // face list below (the clone kept the pre-split face count).
-    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    let mut layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    layer_names.sort();
     for name in &layer_names {
         if let Some(l) = out.uv_layers.get_mut(name) {
             l.clear();
         }
     }
-    let mut centroid_normals: Vec<Vec3> = Vec::new();
-    let mut centroid_skin: Vec<crate::core::mesh::SkinVertex> = Vec::new();
 
     let push_tri = |out: &mut PolyMesh,
                     template: &crate::core::mesh::Face,
@@ -300,7 +336,7 @@ pub fn split_long_edges(
                 }
             }
         }
-        let mut named_lookups: Vec<BTreeMap<usize, [f32; 2]>> = layer_names
+        let named_lookups: Vec<BTreeMap<usize, [f32; 2]>> = layer_names
             .iter()
             .map(|name| {
                 let mut lk: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
@@ -383,87 +419,9 @@ pub fn split_long_edges(
                 (None, None, None) => unreachable!(),
             }
         } else {
-            // Quad / n-gon: insert face centroid and emit watertight triangle fan
-            let mut centroid = Vec3::ZERO;
-            for &vi in &face.verts {
-                centroid += out.verts[vi];
-            }
-            centroid = centroid * (1.0 / m as f64);
-            let fc = out.verts.len();
-            out.verts.push(centroid);
-            if face.uvs.len() == m {
-                let mut sum = [0.0f32; 2];
-                for u in &face.uvs {
-                    sum[0] += u[0];
-                    sum[1] += u[1];
-                }
-                uv_lookup.insert(fc, [sum[0] / m as f32, sum[1] / m as f32]);
-            }
-            if face.colors.len() == m {
-                let mut sum = [0.0f32; 4];
-                for c in &face.colors {
-                    for k in 0..4 {
-                        sum[k] += c[k];
-                    }
-                }
-                col_lookup.insert(fc, [sum[0] / m as f32, sum[1] / m as f32, sum[2] / m as f32, sum[3] / m as f32]);
-            }
-            if face.corner_normals.len() == m {
-                let mut sum = Vec3::ZERO;
-                for n in &face.corner_normals {
-                    sum += *n;
-                }
-                cn_lookup.insert(
-                    fc,
-                    if sum.len_sq() > 1e-24 {
-                        sum.normalized()
-                    } else {
-                        face.corner_normals[0]
-                    },
-                );
-            }
-            for (li, name) in layer_names.iter().enumerate() {
-                if let Some(uvs) = mesh.uv_layers.get(name).and_then(|l| l.get(fi)) {
-                    if uvs.len() == m {
-                        let mut sum = [0.0f32; 2];
-                        for u in uvs {
-                            sum[0] += u[0];
-                            sum[1] += u[1];
-                        }
-                        named_lookups[li].insert(fc, [sum[0] / m as f32, sum[1] / m as f32]);
-                    }
-                }
-            }
-            centroid_normals.push(if vn_aligned {
-                let mut sum = Vec3::ZERO;
-                for &vi in &face.verts {
-                    sum += mesh.vertex_normals[vi];
-                }
-                if sum.len_sq() > 1e-24 {
-                    sum.normalized()
-                } else {
-                    Vec3::ZERO
-                }
-            } else {
-                Vec3::ZERO
-            });
-            centroid_skin.push(if skin_aligned {
-                let mut r = [0.0f32; 2];
-                for &vi in &face.verts {
-                    r[0] += mesh.skin_vertices[vi].radius[0];
-                    r[1] += mesh.skin_vertices[vi].radius[1];
-                }
-                crate::core::mesh::SkinVertex {
-                    radius: [r[0] / m as f32, r[1] / m as f32],
-                    root: false,
-                }
-            } else {
-                crate::core::mesh::SkinVertex {
-                    radius: [0.3, 0.3],
-                    root: false,
-                }
-            });
-
+            // Quad / n-gon: ear-clip directly over the ordered perimeter loop
+            // (originals + edge midpoints) so concave faces never spawn centroids
+            // outside the polygon (`D10`, Blender `pbvh_bmesh.cc`).
             let mut loop_verts = Vec::with_capacity(m + split_count);
             for i in 0..m {
                 loop_verts.push(face.verts[i]);
@@ -471,29 +429,124 @@ pub fn split_long_edges(
                     loop_verts.push(mid);
                 }
             }
-            let l = loop_verts.len();
-            for i in 0..l {
-                push_tri(&mut out, face, fc, loop_verts[i], loop_verts[(i + 1) % l], &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
+            for [ta, tb, tc] in ear_clip_loop_tris(&out.verts, &loop_verts) {
+                push_tri(&mut out, face, ta, tb, tc, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups);
             }
         }
     }
-    // Per-vertex layers: originals + midpoint rows + centroid rows, in the
-    // exact order out.verts was appended (audit residual).
+    // Per-vertex layers: originals + midpoint rows in exact append order.
     if vn_aligned {
         out.vertex_normals = mesh.vertex_normals.clone();
         out.vertex_normals.extend(mid_normals);
-        out.vertex_normals.extend(centroid_normals);
     } else {
         out.vertex_normals.clear();
     }
     if skin_aligned {
         out.skin_vertices = mesh.skin_vertices.clone();
         out.skin_vertices.extend(mid_skin);
-        out.skin_vertices.extend(centroid_skin);
     } else {
         out.skin_vertices.clear();
     }
     out
+}
+
+fn ear_clip_loop_tris(verts: &[Vec3], loop_verts: &[usize]) -> Vec<[usize; 3]> {
+    let n_pts = loop_verts.len();
+    if n_pts < 3 {
+        return Vec::new();
+    }
+    if n_pts == 3 {
+        return vec![[loop_verts[0], loop_verts[1], loop_verts[2]]];
+    }
+    let mut poly_n = Vec3::ZERO;
+    for i in 0..n_pts {
+        let a = verts[loop_verts[i]];
+        let b = verts[loop_verts[(i + 1) % n_pts]];
+        poly_n.x += (a.y - b.y) * (a.z + b.z);
+        poly_n.y += (a.z - b.z) * (a.x + b.x);
+        poly_n.z += (a.x - b.x) * (a.y + b.y);
+    }
+    if poly_n.len_sq() <= 1e-24 {
+        return (1..n_pts - 1)
+            .map(|k| [loop_verts[0], loop_verts[k], loop_verts[k + 1]])
+            .collect();
+    }
+    poly_n = poly_n.normalized();
+    let h = if poly_n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+    let u = h.cross(poly_n).normalized();
+    let mut v = poly_n.cross(u).normalized();
+    let proj = |p: Vec3, v_axis: Vec3| -> [f64; 2] { [p.dot(u), p.dot(v_axis)] };
+    let area2 = |pts: &[[f64; 2]]| -> f64 {
+        let mut s = 0.0;
+        for i in 0..pts.len() {
+            let a = pts[i];
+            let b = pts[(i + 1) % pts.len()];
+            s += a[0] * b[1] - a[1] * b[0];
+        }
+        s
+    };
+    let mut pts2d: Vec<[f64; 2]> = loop_verts.iter().map(|&vi| proj(verts[vi], v)).collect();
+    if area2(&pts2d) < 0.0 {
+        v = v * -1.0;
+        pts2d = loop_verts.iter().map(|&vi| proj(verts[vi], v)).collect();
+    }
+    let cross2 = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| -> f64 {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let in_tri = |p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]| -> bool {
+        let c1 = cross2(a, b, p);
+        let c2 = cross2(b, c, p);
+        let c3 = cross2(c, a, p);
+        c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12
+    };
+    let mut rem: Vec<usize> = (0..n_pts).collect();
+    let mut tris = Vec::with_capacity(n_pts - 2);
+    while rem.len() > 3 {
+        let k_len = rem.len();
+        let mut clipped = None;
+        for idx in 0..k_len {
+            let ip = rem[(idx + k_len - 1) % k_len];
+            let ic = rem[idx];
+            let inx = rem[(idx + 1) % k_len];
+            let (a, b, c) = (pts2d[ip], pts2d[ic], pts2d[inx]);
+            if cross2(a, b, c) <= 1e-12 {
+                continue;
+            }
+            let blocked = rem
+                .iter()
+                .any(|&other| other != ip && other != ic && other != inx && in_tri(pts2d[other], a, b, c));
+            if !blocked {
+                clipped = Some(idx);
+                tris.push([loop_verts[ip], loop_verts[ic], loop_verts[inx]]);
+                break;
+            }
+        }
+        if let Some(idx) = clipped {
+            rem.remove(idx);
+        } else {
+            let mut best = 0usize;
+            let mut best_area = f64::NEG_INFINITY;
+            for idx in 0..k_len {
+                let ip = rem[(idx + k_len - 1) % k_len];
+                let ic = rem[idx];
+                let inx = rem[(idx + 1) % k_len];
+                let cr = cross2(pts2d[ip], pts2d[ic], pts2d[inx]);
+                if cr > best_area {
+                    best_area = cr;
+                    best = idx;
+                }
+            }
+            let ip = rem[(best + k_len - 1) % k_len];
+            let ic = rem[best];
+            let inx = rem[(best + 1) % k_len];
+            tris.push([loop_verts[ip], loop_verts[ic], loop_verts[inx]]);
+            rem.remove(best);
+        }
+    }
+    if rem.len() == 3 {
+        tris.push([loop_verts[rem[0]], loop_verts[rem[1]], loop_verts[rem[2]]]);
+    }
+    tris
 }
 
 /// Blender PBVH collapse threshold factor: `min_edge_len = max_edge_len * 0.4`
@@ -577,11 +630,7 @@ fn try_collapse_one(
         .filter_map(|&(a, b)| {
             let (va, vb) = (mesh.verts[a], mesh.verts[b]);
             let len = (vb - va).len();
-            if len > 1e-12
-                && len < min_edge_length
-                && (va - center).len() <= radius
-                && (vb - center).len() <= radius
-            {
+            if len < min_edge_length && edge_in_region(va, vb, center, radius) {
                 Some((len, a, b))
             } else {
                 None
@@ -645,7 +694,9 @@ fn try_collapse_one(
                 let e2 = mesh.verts[new_verts[i + 1]] - mesh.verts[new_verts[0]];
                 new_n += e1.cross(e2);
             }
-            if new_n.len_sq() <= 1e-24 || new_n.dot(old_n) <= 0.0 {
+            if new_n.len_sq() > 1e-24
+                && new_n.dot(old_n) < -1e-6 * old_n.len() * new_n.len()
+            {
                 ok = false;
                 break;
             }
@@ -896,7 +947,7 @@ pub fn dyntopo_retessellate_local(
     let mut current = mesh.clone();
     let mut changed = false;
     let min_edge = settings.max_edge_length * EDGE_LENGTH_MIN_FACTOR;
-    for _ in 0..16 {
+    for _ in 0..64 {
         let collapsed = collapse_short_edges(&current, center, radius, min_edge, op_id);
         let mut did = false;
         if collapsed.verts.len() != current.verts.len() {
@@ -933,103 +984,10 @@ pub fn needs_retessellation(
 /// attributes present and approximately positioned. Skin/crease data is
 /// not transferred (topology changed).
 fn transfer_nearest_attributes(orig: &PolyMesh, out: &mut PolyMesh) {
-    let mut uv_of: Vec<Option<[f32; 2]>> = vec![None; orig.verts.len()];
-    let mut col_of: Vec<Option<[f32; 4]>> = vec![None; orig.verts.len()];
-    for f in &orig.faces {
-        if f.uvs.len() == f.verts.len() {
-            for (ci, &vi) in f.verts.iter().enumerate() {
-                if uv_of[vi].is_none() {
-                    uv_of[vi] = Some(f.uvs[ci]);
-                }
-            }
-        }
-        if f.colors.len() == f.verts.len() {
-            for (ci, &vi) in f.verts.iter().enumerate() {
-                if col_of[vi].is_none() {
-                    col_of[vi] = Some(f.colors[ci]);
-                }
-            }
-        }
-    }
-    let skin_of: Vec<Option<crate::mesh::SkinVertex>> =
-        if orig.skin_vertices.len() == orig.verts.len() && !orig.skin_vertices.is_empty() {
-            orig.skin_vertices.iter().copied().map(Some).collect()
-        } else {
-            vec![None; orig.verts.len()]
-        };
-    let skin_cands: Vec<usize> = {
-        let all: Vec<usize> = skin_of
-            .iter()
-            .enumerate()
-            .filter_map(|(i, v)| v.is_some().then_some(i))
-            .collect();
-        let step = (all.len() / 2048).max(1);
-        all.into_iter().step_by(step).collect()
-    };
-    let candidates = |table: &[Option<[f32; 2]>]| -> Vec<usize> {
-        let all: Vec<usize> = table.iter().enumerate().filter_map(|(i, v)| v.is_some().then_some(i)).collect();
-        let step = (all.len() / 2048).max(1);
-        all.into_iter().step_by(step).collect()
-    };
-    let uv_cands: Vec<usize> = candidates(&uv_of.iter().map(|o| o.map(|_| [0.0f32; 2])).collect::<Vec<_>>());
-    let mut col_table: Vec<Option<[f32; 2]>> = vec![None; orig.verts.len()];
-    for (i, c) in col_of.iter().enumerate() {
-        col_table[i] = c.map(|v| [v[0], v[1]]);
-    }
-    let col_cands: Vec<usize> = candidates(&col_table);
-    if uv_cands.is_empty() && col_cands.is_empty() && skin_cands.is_empty() {
-        return;
-    }
-    let nearest = |p: Vec3, cands: &[usize]| -> Option<usize> {
-        let mut best: Option<(f64, usize)> = None;
-        for &ci in cands {
-            let d = (orig.verts[ci] - p).len_sq();
-            if best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, ci));
-            }
-        }
-        best.map(|(_, i)| i)
-    };
-    let out_uv: Vec<Option<[f32; 2]>> = out
-        .verts
-        .iter()
-        .map(|&p| nearest(p, &uv_cands).and_then(|ci| uv_of[ci]))
-        .collect();
-    let out_col: Vec<Option<[f32; 4]>> = out
-        .verts
-        .iter()
-        .map(|&p| nearest(p, &col_cands).and_then(|ci| col_of[ci]))
-        .collect();
-    if !skin_cands.is_empty() {
-        out.skin_vertices = out
-            .verts
-            .iter()
-            .map(|&p| {
-                nearest(p, &skin_cands)
-                    .and_then(|ci| skin_of[ci])
-                    .unwrap_or_default()
-            })
-            .collect();
-    }
-    for f in &mut out.faces {
-        if f.verts.iter().all(|&vi| out_uv[vi].is_some()) {
-            f.uvs = f.verts.iter().map(|&vi| out_uv[vi].unwrap()).collect();
-        }
-        if f.verts.iter().all(|&vi| out_col[vi].is_some()) {
-            f.colors = f.verts.iter().map(|&vi| out_col[vi].unwrap()).collect();
-        }
-    }
+    out.transfer_attributes_nearest_barycentric(orig);
 }
 
 /// Retessellates `mesh` when it has over-long edges anywhere; otherwise returns a clone.
-///
-/// Deviation (GEO-05): this legacy global path voxel-remeshes via
-/// `remesh_voxel`; UVs/colors/skin are carried through by
-/// nearest-source-vertex transfer (approximate at seams) while crease
-/// data is not transferred (topology changed). The stroke path
-/// (`sculpt_dyntopo`) uses
-/// [`dyntopo_retessellate_local`], whose split/collapse steps carry
-/// per-corner UVs/colors through (seam-safe).
 pub fn dyntopo_retessellate(
     mesh: &PolyMesh,
     settings: &DyntopoSettings,
@@ -1054,14 +1012,16 @@ pub fn dyntopo_retessellate(
     let voxel = settings.voxel_size.min(settings.max_edge_length);
     let mut out = remesh_voxel(mesh, voxel, op_id)?;
     transfer_nearest_attributes(mesh, &mut out);
+    // D22: verify convergence after voxel step and refine any residual over-long edges.
+    if needs_retessellation(&out, center, f64::INFINITY, settings) {
+        let (refined, _) = dyntopo_retessellate_local(&out, center, f64::INFINITY, settings, op_id)?;
+        out = refined;
+    }
     Ok(out)
 }
 
 /// One dyntopo sculpt stroke: apply the sculpt deformer, then retessellate
-/// locally inside the brush sphere (collapse short edges, split long edges —
-/// see [`dyntopo_retessellate_local`]). Unlike the former implementation this
-/// never falls back to a whole-mesh voxel remesh, so geometry outside the
-/// brush region is preserved exactly. Returns `(result_mesh, retessellated)`.
+/// locally inside the brush sphere if `brush_supports_dyntopo(mode)` is true.
 pub fn sculpt_dyntopo(
     mesh: &PolyMesh,
     mode: SculptMode,
@@ -1073,6 +1033,9 @@ pub fn sculpt_dyntopo(
     op_id: u32,
 ) -> Result<(PolyMesh, bool), String> {
     let current = deform_sculpt(mesh, mode, center, radius, strength, dir, 0, op_id)?;
+    if !brush_supports_dyntopo(mode) {
+        return Ok((current, false));
+    }
     dyntopo_retessellate_local(&current, center, radius, settings, op_id)
 }
 
@@ -1107,7 +1070,7 @@ mod tests {
 
         let (sculpted, retessellated) = sculpt_dyntopo(
             &coarse,
-            SculptMode::Grab,
+            SculptMode::Draw,
             center,
             3.0,
             0.5,
@@ -1116,7 +1079,7 @@ mod tests {
             2,
         )
         .unwrap();
-        assert!(retessellated, "coarse box stroke must trigger retessellation");
+        assert!(retessellated, "coarse box Draw stroke must trigger retessellation");
         assert!(
             sculpted.verts.len() > coarse.verts.len() * 4,
             "retessellated verts {} vs coarse {}",
@@ -1124,9 +1087,24 @@ mod tests {
             coarse.verts.len()
         );
         let (mn, mx) = bounds(&sculpted);
-        // Pull +Y by stroke strength in the top region; overall extent stays near the box.
-        assert!(mx.y > 2.0, "grab must lift the top: max y={}", mx.y);
+        // Draw pushes +Y along top normals; overall extent lifts at top.
+        assert!(mx.y > 2.0, "Draw must lift the top: max y={}", mx.y);
         assert!(mn.y > -2.6 && mx.x < 2.6 && mn.x > -2.6);
+
+        // D20: Non-dyntopo brushes (e.g. Grab, Mask, Pose) do not retessellate.
+        let (grab_out, grab_retess) = sculpt_dyntopo(
+            &coarse,
+            SculptMode::Grab,
+            center,
+            3.0,
+            0.5,
+            Vec3::Y,
+            &settings,
+            3,
+        )
+        .unwrap();
+        assert!(!grab_retess, "D20: Grab must be excluded from dyntopo retessellation");
+        assert_eq!(grab_out.verts.len(), coarse.verts.len());
     }
 
     #[test]
@@ -1462,5 +1440,29 @@ mod tests {
             out.skin_vertices.iter().all(|s| *s == crate::mesh::SkinVertex { radius: [0.1, 0.2], root: false }),
             "transferred skin entries must equal the constant source entry"
         );
+    }
+
+    #[test]
+    fn dyntopo_concave_ngon_earclip_and_degenerate_collapse() {
+        // D10: L-shaped concave hexagon must triangulate inside the concavity
+        // without creating a centroid vertex outside the polygon.
+        let mut concave = PolyMesh::new();
+        for p in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(4.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(1.0, 4.0, 0.0),
+            Vec3::new(0.0, 4.0, 0.0),
+        ] {
+            concave.add_vert(p);
+        }
+        concave.add_face(vec![0, 1, 2, 3, 4, 5], 1, None);
+        let out = split_long_edges(&concave, Vec3::new(2.0, 0.0, 0.0), 1.5, 1.5, 42);
+        assert!(out.faces.iter().all(|f| f.verts.len() == 3));
+        let total_area: f64 = (0..out.faces.len()).map(|fi| out.face_area(fi)).sum();
+        assert!((total_area - 7.0).abs() < 1e-6, "concave L area must stay 7.0, got {total_area}");
+        // No vertex may lie strictly in the empty top-right quadrant (x>1.01 && y>1.01).
+        assert!(out.verts.iter().all(|v| !(v.x > 1.01 && v.y > 1.01)));
     }
 }

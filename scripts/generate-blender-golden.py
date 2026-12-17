@@ -808,6 +808,158 @@ scr_mod = oscr_o.modifiers.new(name="Screw", type="SCREW")
 scr_mod.axis = "Z"; scr_mod.angle = math.tau; scr_mod.steps = 12; scr_mod.render_steps = 12; scr_mod.use_merge_vertices = True
 result["screw_360"] = apply_and_dump(oscr_o)
 
+# --- 27. Slice E: Remesh (BLOCKS / SMOOTH / SHARP) & WeightedNormal ---
+for r_mode, key in [("BLOCKS", "remesh_blocks_d3"), ("SMOOTH", "remesh_smooth_d3"), ("SHARP", "remesh_sharp_d3")]:
+    mrm, orm, bmrm = make_cube(key)
+    bmrm.to_mesh(mrm); bmrm.free()
+    rm_mod = orm.modifiers.new(name="Remesh", type="REMESH")
+    rm_mod.mode = r_mode
+    rm_mod.octree_depth = 3
+    result[key] = apply_and_dump(orm)
+
+# WeightedNormal after Bevel (face_area_with_angle, keep_sharp=True)
+mwn, own, bmwn = make_cube("WeightedNormalCube")
+bmwn.to_mesh(mwn); bmwn.free()
+bev_wn = own.modifiers.new(name="Bevel", type="BEVEL")
+bev_wn.width = 0.2; bev_wn.segments = 1
+wn_mod = own.modifiers.new(name="WeightedNormal", type="WEIGHTED_NORMAL")
+wn_mod.mode = "FACE_AREA_WITH_ANGLE"
+wn_mod.weight = 50
+wn_mod.keep_sharp = True
+dg_wn = bpy.context.evaluated_depsgraph_get()
+ev_wn = own.evaluated_get(dg_wn)
+em_wn = ev_wn.to_mesh()
+corner_normals_wn = [[float(cn.vector.x), float(cn.vector.y), float(cn.vector.z)] for cn in em_wn.corner_normals]
+result["weighted_normal_cube"] = {
+    "verts": [[float(v.co.x), float(v.co.y), float(v.co.z)] for v in em_wn.vertices],
+    "faces": [list(p.vertices) for p in em_wn.polygons],
+    "corner_normals": corner_normals_wn,
+}
+ev_wn.to_mesh_clear()
+
+# --- 28. Slice D: Displace along normal (Inflate oracle) & Smooth ---
+minf, oinf, bminf = make_cube("SculptInflateCube")
+bmesh.ops.subdivide_edges(bminf, edges=list(bminf.edges), cuts=3, use_grid_fill=True)
+bminf.to_mesh(minf); bminf.free()
+d_mod = oinf.modifiers.new(name="Displace", type="DISPLACE")
+d_mod.direction = "NORMAL"; d_mod.mid_level = 0.0; d_mod.strength = 0.15
+result["sculpt_inflate_015"] = apply_and_dump(oinf)
+
+# --- 29. Slice F GeoNodes F34-F39 ---
+def eval_gn_mesh_and_edges(name, build_fn):
+    m, o, bm = make_cube(name)
+    bm.to_mesh(m); bm.free()
+    gn = o.modifiers.new(name="GN", type="NODES")
+    ng = bpy.data.node_groups.new(name + "_Tree", "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    no = ng.nodes.new("NodeGroupOutput")
+    out_sock = build_fn(ng)
+    ng.links.new(out_sock, no.inputs[0])
+    gn.node_group = ng
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = o.evaluated_get(dg)
+    em = ev.to_mesh()
+    data = {
+        "verts": [[float(v.co.x), float(v.co.y), float(v.co.z)] for v in em.vertices],
+        "edges": [[int(e.vertices[0]), int(e.vertices[1])] for e in em.edges],
+        "faces": [list(p.vertices) for p in em.polygons],
+    }
+    ev.to_mesh_clear()
+    return data
+
+def build_circle_none(ng):
+    n = ng.nodes.new("GeometryNodeMeshCircle")
+    n.fill_type = "NONE"
+    n.inputs["Vertices"].default_value = 12
+    n.inputs["Radius"].default_value = 1.5
+    return n.outputs["Mesh"]
+
+def build_mesh_line(ng):
+    n = ng.nodes.new("GeometryNodeMeshLine")
+    n.mode = "OFFSET"
+    n.inputs["Count"].default_value = 8
+    n.inputs["Start Location"].default_value = (0.0, 0.0, 0.0)
+    n.inputs["Offset"].default_value = (0.25, 0.5, 0.0)
+    return n.outputs["Mesh"]
+
+def build_mesh_cube_sub3(ng):
+    n = ng.nodes.new("GeometryNodeMeshCube")
+    n.inputs["Size"].default_value = (2.0, 3.0, 4.0)
+    n.inputs["Vertices X"].default_value = 3
+    n.inputs["Vertices Y"].default_value = 3
+    n.inputs["Vertices Z"].default_value = 3
+    return n.outputs["Mesh"]
+
+def build_curve_circle_fill(ng):
+    c = ng.nodes.new("GeometryNodeCurvePrimitiveCircle")
+    c.inputs["Resolution"].default_value = 16
+    c.inputs["Radius"].default_value = 1.0
+    f = ng.nodes.new("GeometryNodeFillCurve")
+    f.inputs["Mode"].default_value = "N-gons"
+    ng.links.new(c.outputs["Curve"], f.inputs["Curve"])
+    return f.outputs["Mesh"]
+
+def build_fill_curve_annulus(ng):
+    co = ng.nodes.new("GeometryNodeCurvePrimitiveCircle")
+    co.inputs["Resolution"].default_value = 32
+    co.inputs["Radius"].default_value = 2.0
+    ci = ng.nodes.new("GeometryNodeCurvePrimitiveCircle")
+    ci.inputs["Resolution"].default_value = 24
+    ci.inputs["Radius"].default_value = 1.0
+    jg = ng.nodes.new("GeometryNodeJoinGeometry")
+    ng.links.new(co.outputs["Curve"], jg.inputs["Geometry"])
+    ng.links.new(ci.outputs["Curve"], jg.inputs["Geometry"])
+    fc = ng.nodes.new("GeometryNodeFillCurve")
+    fc.inputs["Mode"].default_value = "N-gons"
+    ng.links.new(jg.outputs["Geometry"], fc.inputs["Curve"])
+    return fc.outputs["Mesh"]
+
+def build_string_to_curves_fill(ng):
+    st = ng.nodes.new("GeometryNodeStringToCurves")
+    st.inputs["String"].default_value = "AO"
+    st.inputs["Size"].default_value = 1.0
+    ri = ng.nodes.new("GeometryNodeRealizeInstances")
+    ng.links.new(st.outputs["Curve Instances"], ri.inputs["Geometry"])
+    fc = ng.nodes.new("GeometryNodeFillCurve")
+    ng.links.new(ri.outputs["Geometry"], fc.inputs["Curve"])
+    return fc.outputs["Mesh"]
+
+result["gn_mesh_circle_none"] = eval_gn_mesh_and_edges("GNMeshCircleNone", build_circle_none)
+result["gn_mesh_line"] = eval_gn_mesh_and_edges("GNMeshLine", build_mesh_line)
+result["gn_mesh_cube_sub3"] = eval_gn_mesh_and_edges("GNMeshCubeSub3", build_mesh_cube_sub3)
+result["gn_curve_circle_fill"] = eval_gn_mesh_and_edges("GNCurveCircleFill", build_curve_circle_fill)
+result["gn_fill_curve_annulus"] = eval_gn_mesh_and_edges("GNFillAnnulus", build_fill_curve_annulus)
+result["gn_string_to_curves_fill"] = eval_gn_mesh_and_edges("GNStringFill", build_string_to_curves_fill)
+
+# --- 30. Slice F IO: Live Blender 5.3.1 exports across all 7 interchange formats ---
+IO_DIR = os.path.join(os.path.dirname(OUT), "blender_io_golden")
+os.makedirs(IO_DIR, exist_ok=True)
+bpy.ops.object.select_all(action="DESELECT")
+mio, oio, bmio = make_cube("GoldenIOBox", size=2.0)
+bmio.to_mesh(mio); bmio.free()
+uv_layer = mio.uv_layers.new(name="UVMap")
+ca = mio.color_attributes.new(name="Col", type="FLOAT_COLOR", domain="CORNER")
+for p in mio.polygons:
+    for li in p.loop_indices:
+        ca.data[li].color = (0.2, 0.6, 0.9, 1.0)
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.cube_project(cube_size=1.0)
+bpy.ops.object.mode_set(mode="OBJECT")
+oio.select_set(True)
+bpy.context.view_layer.objects.active = oio
+result["io_golden_ref"] = dump_mesh(mio)
+
+bpy.ops.wm.obj_export(filepath=os.path.join(IO_DIR, "golden_mesh.obj"), export_selected_objects=True, export_uv=True, export_normals=True, export_colors=True, export_materials=True)
+bpy.ops.export_scene.gltf(filepath=os.path.join(IO_DIR, "golden_mesh.glb"), use_selection=True, export_attributes=True, export_yup=True)
+bpy.ops.export_scene.fbx(filepath=os.path.join(IO_DIR, "golden_mesh.fbx"), use_selection=True, colors_type="SRGB")
+bpy.ops.wm.usd_export(filepath=os.path.join(IO_DIR, "golden_mesh.usda"), selected_objects_only=True, export_uvmaps=True, export_mesh_colors=True, export_normals=True)
+bpy.ops.wm.usd_export(filepath=os.path.join(IO_DIR, "golden_mesh.usdc"), selected_objects_only=True, export_uvmaps=True, export_mesh_colors=True, export_normals=True)
+bpy.ops.wm.alembic_export(filepath=os.path.join(IO_DIR, "golden_mesh.abc"), selected=True, uvs=True, normals=True, vcolors=True)
+bpy.ops.wm.ply_export(filepath=os.path.join(IO_DIR, "golden_mesh.ply"), export_selected_objects=True, export_uv=True, export_normals=True, export_colors="SRGB", ascii_format=True)
+bpy.ops.wm.stl_export(filepath=os.path.join(IO_DIR, "golden_mesh.stl"), export_selected_objects=True, ascii_format=False)
+result["io_golden_dir"] = IO_DIR
+
 with open(OUT, "w", encoding="utf-8") as f:
     json.dump(result, f)
 

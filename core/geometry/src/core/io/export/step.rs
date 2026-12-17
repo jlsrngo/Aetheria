@@ -48,17 +48,27 @@ struct StepShell {
     faces: Vec<usize>,
     bounds: crate::math::Aabb,
     volume: f64,
+    is_open: bool,
 }
 
 impl StepShell {
     fn new(mesh: &PolyMesh, faces: Vec<usize>) -> Self {
         let mut bounds = crate::math::Aabb::empty();
         let mut volume = 0.0;
+        let mut edge_counts: std::collections::HashMap<(usize, usize), usize> =
+            std::collections::HashMap::new();
         let origin = faces
             .iter()
             .find_map(|&fi| mesh.faces[fi].verts.first())
             .map_or(Vec3::ZERO, |&vi| mesh.verts[vi]);
         for &fi in &faces {
+            let fv = &mesh.faces[fi].verts;
+            for i in 0..fv.len() {
+                let a = fv[i];
+                let b = fv[(i + 1) % fv.len()];
+                let key = if a <= b { (a, b) } else { (b, a) };
+                *edge_counts.entry(key).or_insert(0) += 1;
+            }
             for [a, b, c] in mesh.triangulate_face(fi) {
                 let [a, b, c] = [a, b, c].map(|vi| mesh.verts[vi]);
                 for p in [a, b, c] {
@@ -67,10 +77,12 @@ impl StepShell {
                 volume += (a - origin).dot((b - origin).cross(c - origin)) / 6.0;
             }
         }
+        let is_open = edge_counts.values().any(|&c| c != 2);
         Self {
             faces,
             bounds,
             volume,
+            is_open,
         }
     }
 
@@ -115,6 +127,7 @@ fn append_step_solids(
     solid_name: &str,
     s: &mut String,
     next_id: &mut usize,
+    allow_open: bool,
 ) -> Result<Vec<crate::step_brep::StepSolidInfo>, String> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Ok(Vec::new());
@@ -123,13 +136,13 @@ fn append_step_solids(
         .into_iter()
         .map(|faces| StepShell::new(mesh, faces))
         .collect();
-    if shells.len() == 1 && shells[0].volume > 0.0 {
+    if shells.len() == 1 && !shells[0].is_open && shells[0].volume > 0.0 {
         if let Some(info) =
             crate::step_brep::append_analytic_step_solid(mesh, solid_name, s, next_id)
         {
             return Ok(vec![info]);
         }
-    } else if shells.len() > 1 && shells.iter().all(|sh| sh.volume > 0.0) {
+    } else if shells.len() > 1 && shells.iter().all(|sh| !sh.is_open && sh.volume > 0.0) {
         let saved_len = s.len();
         let saved_id = *next_id;
         let mut lifted = Vec::with_capacity(shells.len());
@@ -242,7 +255,7 @@ fn append_step_solids(
     let mut shell_face_mats: Vec<Vec<(usize, u16)>> = vec![Vec::new(); shells.len()];
     for (shell_id, fv, mat_id) in &mut planar_faces {
         // STEP voids reference an outward closed shell with reversed orientation.
-        if shells[*shell_id].volume < 0.0 {
+        if !shells[*shell_id].is_open && shells[*shell_id].volume < 0.0 {
             fv.reverse();
         }
         let n = fv.len();
@@ -329,23 +342,27 @@ fn append_step_solids(
     }
 
     let mut shell_ids = Vec::with_capacity(shells.len());
-    for faces in face_ids {
+    for (i, faces) in face_ids.iter().enumerate() {
         if faces.is_empty() {
             return Err(format!("empty STEP shell in '{solid_name}'"));
         }
         let id = alloc();
         let refs: Vec<_> = faces.iter().map(|f| format!("#{f}")).collect();
-        s.push_str(&format!("#{id}=CLOSED_SHELL('',({}));\n", refs.join(",")));
+        if shells[i].is_open {
+            s.push_str(&format!("#{id}=OPEN_SHELL('',({}));\n", refs.join(",")));
+        } else {
+            s.push_str(&format!("#{id}=CLOSED_SHELL('',({}));\n", refs.join(",")));
+        }
         shell_ids.push(id);
     }
     let mut voids = vec![Vec::new(); shells.len()];
     let mut void_mats: Vec<Vec<(usize, u16)>> = vec![Vec::new(); shells.len()];
-    for (i, shell) in shells.iter().enumerate().filter(|(_, sh)| sh.volume < 0.0) {
+    for (i, shell) in shells.iter().enumerate().filter(|(_, sh)| !sh.is_open && sh.volume < 0.0) {
         let sample = mesh.verts[mesh.faces[shell.faces[0]].verts[0]];
         let (owner, _) = shells
             .iter()
             .enumerate()
-            .filter(|(_, outer)| outer.volume > 0.0 && outer.contains(mesh, sample))
+            .filter(|(_, outer)| !outer.is_open && outer.volume > 0.0 && outer.contains(mesh, sample))
             .min_by(|(_, a), (_, b)| a.volume.total_cmp(&b.volume))
             .ok_or_else(|| format!("orphan inward STEP shell in '{solid_name}'"))?;
         let id = alloc();
@@ -358,7 +375,21 @@ fn append_step_solids(
     }
     let name = step_escape_str(solid_name);
     let mut solids = Vec::new();
-    for (i, shell) in shells.iter().enumerate().filter(|(_, sh)| sh.volume >= 0.0) {
+    if !allow_open && shells.iter().any(|sh| sh.is_open) {
+        return Err(format!("open STEP shell in '{solid_name}' cannot form a closed solid"));
+    }
+    for (i, shell) in shells.iter().enumerate().filter(|(_, sh)| (allow_open && sh.is_open) || (!sh.is_open && sh.volume >= 0.0)) {
+        if shell.is_open && allow_open {
+            let id = alloc();
+            let outer = shell_ids[i];
+            s.push_str(&format!("#{id}=SHELL_BASED_SURFACE_MODEL('{name}',(#{outer}));\n"));
+            let fm = std::mem::take(&mut shell_face_mats[i]);
+            solids.push(crate::step_brep::StepSolidInfo {
+                msb_id: id,
+                face_mats: fm,
+            });
+            continue;
+        }
         if shell.volume == 0.0 {
             return Err(format!("zero-volume STEP shell in '{solid_name}'"));
         }
@@ -498,6 +529,19 @@ pub fn write_scene_step_bytes_with_unit(
     parts: &[(&str, &PolyMesh)],
     unit: Unit,
 ) -> Result<Vec<u8>, String> {
+    write_scene_step_bytes_inner(parts, unit, true)
+}
+
+/// Export a strictly closed manifold solid STEP (AP214) byte buffer declaring `unit`.
+pub fn write_step_solid_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
+    write_scene_step_bytes_inner(&[("sculta_part", mesh)], unit, false)
+}
+
+fn write_scene_step_bytes_inner(
+    parts: &[(&str, &PolyMesh)],
+    unit: Unit,
+    allow_open: bool,
+) -> Result<Vec<u8>, String> {
     let non_empty: Vec<(&str, &PolyMesh)> = parts
         .iter()
         .copied()
@@ -545,7 +589,7 @@ pub fn write_scene_step_bytes_with_unit(
     let mut emitted: Vec<(&str, Vec<crate::step_brep::StepSolidInfo>, &PolyMesh)> =
         Vec::with_capacity(non_empty.len());
     for &(name, mesh) in &non_empty {
-        let infos = append_step_solids(mesh, name, &mut s, &mut next_id)?;
+        let infos = append_step_solids(mesh, name, &mut s, &mut next_id, allow_open)?;
         if !infos.is_empty() {
             emitted.push((name, infos, mesh));
         }

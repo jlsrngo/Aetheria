@@ -14,135 +14,145 @@ use smallvec::smallvec;
 
 use super::dual::refine_remesh_dual_contouring_qef;
 
-/// Transfer per-face material and per-corner UV/color from source mesh to target mesh
-/// via nearest-face projection (audit E6 voxel remesh attribute preservation).
-fn transfer_attributes_nearest(src: &PolyMesh, dst: &mut PolyMesh) {
-    if dst.faces.is_empty() {
-        return;
+/// Blender Remesh modifier / kernel mode (`E7`, `MOD_remesh.cc`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum RemeshMode {
+    #[default]
+    Voxel,
+    Sharp,
+    Smooth,
+    Blocks,
+    Quad,
+}
+
+/// Options for configurable voxel / dual-contour / quad remeshing (`E1, E3–E5, E7`).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VoxelRemeshOptions {
+    pub voxel_size: f64,
+    pub smooth_iters: usize,
+    pub adaptivity: f64,
+    pub mode: RemeshMode,
+    pub preserve_cavities: bool,
+    pub calibrate_volume: bool,
+}
+
+impl Default for VoxelRemeshOptions {
+    fn default() -> Self {
+        Self {
+            voxel_size: 0.1,
+            smooth_iters: 0,
+            adaptivity: 0.0,
+            mode: RemeshMode::Voxel,
+            preserve_cavities: true,
+            calibrate_volume: true,
+        }
     }
-    // Build src face centers for nearest lookup.
-    let src_centers: Vec<Vec3> = (0..src.faces.len()).map(|fi| src.face_centroid(fi)).collect();
-    
-    for dst_fi in 0..dst.faces.len() {
-        let dst_center = dst.face_centroid(dst_fi);
-        // Find nearest src face by center distance.
-        let mut best_src_fi = 0;
-        let mut best_dist_sq = (src_centers[0] - dst_center).len_sq();
-        for (src_fi, &sc) in src_centers.iter().enumerate().skip(1) {
-            let d = (sc - dst_center).len_sq();
-            if d < best_dist_sq {
-                best_dist_sq = d;
-                best_src_fi = src_fi;
-            }
+}
+
+fn mesh_has_boundary_edges(mesh: &PolyMesh) -> bool {
+    let mut ecounts: std::collections::HashMap<(usize, usize), usize> =
+        std::collections::HashMap::with_capacity(mesh.faces.len() * 2);
+    for f in &mesh.faces {
+        let m = f.verts.len();
+        for k in 0..m {
+            let (a, b) = (f.verts[k], f.verts[(k + 1) % m]);
+            let key = if a < b { (a, b) } else { (b, a) };
+            *ecounts.entry(key).or_insert(0) += 1;
         }
-        
-        // Transfer material.
-        dst.faces[dst_fi].mat_id = src.faces[best_src_fi].mat_id;
-        
-        // Project dst face corner UVs from src face barycentric (if src has UVs).
-        if !src.faces[best_src_fi].uvs.is_empty() && src.faces[best_src_fi].uvs.len() == src.faces[best_src_fi].verts.len() {
-            let src_face = &src.faces[best_src_fi];
-            let tri_count = src_face.verts.len().saturating_sub(2);
-            if tri_count > 0 {
-                // Fan triangulation from first vertex.
-                let v0 = src.verts[src_face.verts[0]];
-                let uv0 = src_face.uvs[0];
-                let dst_verts_copy: Vec<usize> = dst.faces[dst_fi].verts.iter().copied().collect();
-                dst.faces[dst_fi].uvs.clear();
-                for &dst_vi in &dst_verts_copy {
-                    let p = dst.verts[dst_vi];
-                    // Find barycentric coords in src face fan triangulation.
-                    let mut found_uv = None;
-                    for i in 0..tri_count {
-                        let v1 = src.verts[src_face.verts[i + 1]];
-                        let v2 = src.verts[src_face.verts[i + 2]];
-                        let uv1 = src_face.uvs[i + 1];
-                        let uv2 = src_face.uvs[i + 2];
-                        
-                        // Barycentric coords of p in triangle (v0, v1, v2).
-                        let e1 = v1 - v0;
-                        let e2 = v2 - v0;
-                        let ep = p - v0;
-                        let d00 = e1.dot(e1);
-                        let d01 = e1.dot(e2);
-                        let d11 = e2.dot(e2);
-                        let d20 = ep.dot(e1);
-                        let d21 = ep.dot(e2);
-                        let denom = d00 * d11 - d01 * d01;
-                        if denom.abs() > 1e-12 {
-                            let w1 = (d11 * d20 - d01 * d21) / denom;
-                            let w2 = (d00 * d21 - d01 * d20) / denom;
-                            let w0 = 1.0 - w1 - w2;
-                            // Accept if inside triangle (w0, w1, w2 all >= -eps).
-                            if w0 >= -0.01 && w1 >= -0.01 && w2 >= -0.01 {
-                                let u = w0 * uv0[0] as f64 + w1 * uv1[0] as f64 + w2 * uv2[0] as f64;
-                                let v = w0 * uv0[1] as f64 + w1 * uv1[1] as f64 + w2 * uv2[1] as f64;
-                                found_uv = Some([u as f32, v as f32]);
-                                break;
-                            }
-                        }
-                    }
-                    dst.faces[dst_fi].uvs.push(found_uv.unwrap_or([0.0, 0.0]));
-                }
-            }
+    }
+    ecounts.values().any(|&c| c == 1)
+}
+
+/// Pre-seal open boundary loops with oriented cap fans on a working copy so open
+/// shells voxelize consistently across all scanline axes (`E1`).
+fn seal_open_shells_for_voxel(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
+    let mut next: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    let mut ecounts: std::collections::HashMap<(usize, usize), usize> =
+        std::collections::HashMap::with_capacity(mesh.faces.len() * 2);
+    for f in &mesh.faces {
+        let m = f.verts.len();
+        for k in 0..m {
+            let (a, b) = (f.verts[k], f.verts[(k + 1) % m]);
+            let key = if a < b { (a, b) } else { (b, a) };
+            *ecounts.entry(key).or_insert(0) += 1;
         }
-        
-        // Transfer colors (if src has colors).
-        if !src.faces[best_src_fi].colors.is_empty() && src.faces[best_src_fi].colors.len() == src.faces[best_src_fi].verts.len() {
-            let src_face = &src.faces[best_src_fi];
-            let tri_count = src_face.verts.len().saturating_sub(2);
-            if tri_count > 0 {
-                let v0 = src.verts[src_face.verts[0]];
-                let col0 = src_face.colors[0];
-                let dst_verts_copy: Vec<usize> = dst.faces[dst_fi].verts.iter().copied().collect();
-                dst.faces[dst_fi].colors.clear();
-                for &dst_vi in &dst_verts_copy {
-                    let p = dst.verts[dst_vi];
-                    let mut found_col = None;
-                    for i in 0..tri_count {
-                        let v1 = src.verts[src_face.verts[i + 1]];
-                        let v2 = src.verts[src_face.verts[i + 2]];
-                        let col1 = src_face.colors[i + 1];
-                        let col2 = src_face.colors[i + 2];
-                        
-                        let e1 = v1 - v0;
-                        let e2 = v2 - v0;
-                        let ep = p - v0;
-                        let d00 = e1.dot(e1);
-                        let d01 = e1.dot(e2);
-                        let d11 = e2.dot(e2);
-                        let d20 = ep.dot(e1);
-                        let d21 = ep.dot(e2);
-                        let denom = d00 * d11 - d01 * d01;
-                        if denom.abs() > 1e-12 {
-                            let w1 = (d11 * d20 - d01 * d21) / denom;
-                            let w2 = (d00 * d21 - d01 * d20) / denom;
-                            let w0 = 1.0 - w1 - w2;
-                            if w0 >= -0.01 && w1 >= -0.01 && w2 >= -0.01 {
-                                let r = (w0 * col0[0] as f64 + w1 * col1[0] as f64 + w2 * col2[0] as f64).clamp(0.0, 1.0);
-                                let g = (w0 * col0[1] as f64 + w1 * col1[1] as f64 + w2 * col2[1] as f64).clamp(0.0, 1.0);
-                                let b = (w0 * col0[2] as f64 + w1 * col1[2] as f64 + w2 * col2[2] as f64).clamp(0.0, 1.0);
-                                let a = (w0 * col0[3] as f64 + w1 * col1[3] as f64 + w2 * col2[3] as f64).clamp(0.0, 1.0);
-                                found_col = Some([r as f32, g as f32, b as f32, a as f32]);
-                                break;
-                            }
-                        }
-                    }
-                    dst.faces[dst_fi].colors.push(found_col.unwrap_or([1.0, 1.0, 1.0, 1.0]));
-                }
+    }
+    for f in &mesh.faces {
+        let m = f.verts.len();
+        for k in 0..m {
+            let (a, b) = (f.verts[k], f.verts[(k + 1) % m]);
+            let key = if a < b { (a, b) } else { (b, a) };
+            if ecounts.get(&key).copied().unwrap_or(0) == 1 {
+                next.entry(b).or_default().push(a);
             }
         }
     }
+    if next.is_empty() {
+        return mesh.clone();
+    }
+    let mut out = mesh.clone();
+    let mut used_edges: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let mut starts: Vec<usize> = next.keys().copied().collect();
+    starts.sort_unstable();
+    for s in starts {
+        let Some(nbrs) = next.get(&s) else { continue };
+        for &n0 in nbrs {
+            if !used_edges.insert((s, n0)) {
+                continue;
+            }
+            let mut ring = vec![s, n0];
+            let mut cur = n0;
+            for _ in 0..out.verts.len().max(8) {
+                if cur == s {
+                    break;
+                }
+                let nxt = next
+                    .get(&cur)
+                    .and_then(|v| v.iter().copied().find(|&u| !used_edges.contains(&(cur, u))));
+                let Some(nxt) = nxt else { break };
+                used_edges.insert((cur, nxt));
+                if nxt == s {
+                    break;
+                }
+                ring.push(nxt);
+                cur = nxt;
+            }
+            if ring.len() >= 3 && cur == s {
+                let sv: smallvec::SmallVec<[usize; 4]> = ring.into_iter().collect();
+                out.add_face(sv, op_id, None);
+            }
+        }
+    }
+    out
 }
 
 /// Fast exact X-scanline Jordan-curve ray-triangle parity voxelizer + Surface Nets dual contourer.
 /// Computes exact triangle crossings per `(y, z)` scanline in O(T * tri_bbox_yz + N^3) — 20x-100x faster
 /// than brute-force O(N^3 * T) winding numbers while staying 100% watertight and deterministic!
 pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<PolyMesh, String> {
+    remesh_voxel_core(mesh, voxel_size, true, true, true, op_id)
+}
+
+fn remesh_voxel_core(
+    mesh: &PolyMesh,
+    voxel_size: f64,
+    smooth_surface_nets: bool,
+    calibrate_closed_vol: bool,
+    preserve_cavities: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("remesh: empty mesh".into());
     }
-    let bb = mesh.aabb();
+    let has_boundary = mesh_has_boundary_edges(mesh);
+    let sealed;
+    let work_src: &PolyMesh = if has_boundary {
+        sealed = seal_open_shells_for_voxel(mesh, op_id);
+        &sealed
+    } else {
+        mesh
+    };
+    let bb = work_src.aabb();
     let sz = bb.size();
     let diag = sz.len().max(1e-4);
     let mut h = if voxel_size.is_finite() && voxel_size > 1e-5 {
@@ -151,8 +161,8 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         diag / 28.0
     };
     let max_axis = sz.x.max(sz.y).max(sz.z);
-    if max_axis / h > 128.0 {
-        h = max_axis / 128.0;
+    if max_axis / h > 512.0 {
+        h = max_axis / 512.0;
     }
     let max_h = diag * 2.0;
     if !h.is_finite() || h > max_h {
@@ -257,11 +267,11 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         }
     }
 
-    for fi in 0..mesh.faces.len() {
-        for [ia, ib, ic] in mesh.triangulate_face(fi) {
-            let v0 = mesh.verts[ia];
-            let v1 = mesh.verts[ib];
-            let v2 = mesh.verts[ic];
+    for fi in 0..work_src.faces.len() {
+        for [ia, ib, ic] in work_src.triangulate_face(fi) {
+            let v0 = work_src.verts[ia];
+            let v1 = work_src.verts[ib];
+            let v2 = work_src.verts[ic];
 
             project_tri_scanlines(
                 v0.x,
@@ -640,7 +650,12 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
                     }
                 }
                 if cnt > 0 {
-                    let vi = out.add_vert(sum / (cnt as f64));
+                    let pos = if smooth_surface_nets {
+                        sum / (cnt as f64)
+                    } else {
+                        Vec3::new(px0 + 0.5 * h, py0 + 0.5 * h, pz0 + 0.5 * h)
+                    };
+                    let vi = out.add_vert(pos);
                     cell_vert[idx3(x, y, z)] = vi as u32;
                 }
             }
@@ -701,40 +716,42 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         return Err("remesh produced empty surface (voxel_size may be too large)".into());
     }
 
-    // Taubin smoothing passes (volume-preserving)
-    let taubin_lambda: f64 = 0.2863;
-    let taubin_mu: f64 = -0.3008;
-    let taubin_passes: usize = 2;
-    let nv = out.verts.len();
-    let mut nbrs: Vec<Vec<usize>> = vec![Vec::with_capacity(6); nv];
-    for f in &out.faces {
-        let k = f.verts.len();
-        for i in 0..k {
-            let a = f.verts[i];
-            let b = f.verts[(i + 1) % k];
-            if !nbrs[a].contains(&b) {
-                nbrs[a].push(b);
-            }
-            if !nbrs[b].contains(&a) {
-                nbrs[b].push(a);
+    if smooth_surface_nets {
+        // Taubin smoothing passes (volume-preserving)
+        let taubin_lambda: f64 = 0.2863;
+        let taubin_mu: f64 = -0.3008;
+        let taubin_passes: usize = 2;
+        let nv = out.verts.len();
+        let mut nbrs: Vec<Vec<usize>> = vec![Vec::with_capacity(6); nv];
+        for f in &out.faces {
+            let k = f.verts.len();
+            for i in 0..k {
+                let a = f.verts[i];
+                let b = f.verts[(i + 1) % k];
+                if !nbrs[a].contains(&b) {
+                    nbrs[a].push(b);
+                }
+                if !nbrs[b].contains(&a) {
+                    nbrs[b].push(a);
+                }
             }
         }
-    }
-    let mut prev = vec![Vec3::ZERO; nv];
-    for _ in 0..taubin_passes {
-        for &factor in &[taubin_lambda, taubin_mu] {
-            prev.copy_from_slice(&out.verts);
-            for vi in 0..nv {
-                let nb = &nbrs[vi];
-                if nb.is_empty() {
-                    continue;
+        let mut prev = vec![Vec3::ZERO; nv];
+        for _ in 0..taubin_passes {
+            for &factor in &[taubin_lambda, taubin_mu] {
+                prev.copy_from_slice(&out.verts);
+                for vi in 0..nv {
+                    let nb = &nbrs[vi];
+                    if nb.is_empty() {
+                        continue;
+                    }
+                    let mut avg = Vec3::ZERO;
+                    for &ni in nb {
+                        avg += prev[ni];
+                    }
+                    avg = avg / (nb.len() as f64);
+                    out.verts[vi] = prev[vi] + (avg - prev[vi]) * factor;
                 }
-                let mut avg = Vec3::ZERO;
-                for &ni in nb {
-                    avg += prev[ni];
-                }
-                avg = avg / (nb.len() as f64);
-                out.verts[vi] = prev[vi] + (avg - prev[vi]) * factor;
             }
         }
     }
@@ -784,41 +801,210 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         }
     }
     
-    // Audit E6: transfer material per-face + UV/color via nearest-face barycentric projection.
-    transfer_attributes_nearest(&mesh, &mut out);
-    
-    // Two-pass damped surface-normal volume calibration to match input volume with zero topology change.
-    let target_vol = mesh.signed_volume().abs();
-    let vol_cal_gain: f64 = 0.9641;
-    let vol_cal_gain2: f64 = 0.9641;
-    if target_vol > 1e-6 {
-        let mut v_norm = vec![Vec3::ZERO; out.verts.len()];
-        for &gain in &[vol_cal_gain, vol_cal_gain2] {
-            let cur_vol = out.signed_volume().abs();
-            if cur_vol < 1e-6 || (target_vol - cur_vol).abs() / target_vol < 1e-4 {
-                break;
-            }
-            v_norm.fill(Vec3::ZERO);
-            let mut area_sum = 0.0f64;
-            for fi in 0..out.faces.len() {
-                let fa = out.face_area(fi);
-                let fn_ = out.face_normal(fi) * fa;
-                area_sum += fa;
-                for &vi in &out.faces[fi].verts {
-                    v_norm[vi] += fn_;
+    // A16 / E6: barycentric attribute projection across ALL PolyMesh domains.
+    out.transfer_attributes_nearest_barycentric(mesh);
+
+    // Optional trapped cavity pruning (`E3`, shared parity semantics).
+    if !preserve_cavities {
+        prune_trapped_cavity_shells(&mut out);
+    }
+
+    // E5: calibrate volume ONLY on closed manifold solids when requested,
+    // never on open triangle soups whose algebraic volume is undefined.
+    if calibrate_closed_vol && !has_boundary {
+        let target_vol = mesh.signed_volume().abs();
+        let vol_cal_gain: f64 = 0.9641;
+        let vol_cal_gain2: f64 = 0.9641;
+        if target_vol > 1e-6 {
+            let mut v_norm = vec![Vec3::ZERO; out.verts.len()];
+            for &gain in &[vol_cal_gain, vol_cal_gain2] {
+                let cur_vol = out.signed_volume().abs();
+                if cur_vol < 1e-6 || (target_vol - cur_vol).abs() / target_vol < 1e-4 {
+                    break;
                 }
-            }
-            if area_sum > 1e-6 {
-                let delta = ((target_vol - cur_vol) / area_sum * gain).clamp(-h * 0.45, h * 0.45);
-                for (vi, v) in out.verts.iter_mut().enumerate() {
-                    let l = v_norm[vi].len();
-                    if l > 1e-12 {
-                        *v += (v_norm[vi] / l) * delta;
+                v_norm.fill(Vec3::ZERO);
+                let mut area_sum = 0.0f64;
+                for fi in 0..out.faces.len() {
+                    let fa = out.face_area(fi);
+                    let fn_ = out.face_normal(fi) * fa;
+                    area_sum += fa;
+                    for &vi in &out.faces[fi].verts {
+                        v_norm[vi] += fn_;
+                    }
+                }
+                if area_sum > 1e-6 {
+                    let delta = ((target_vol - cur_vol) / area_sum * gain).clamp(-h * 0.45, h * 0.45);
+                    for (vi, v) in out.verts.iter_mut().enumerate() {
+                        let l = v_norm[vi].len();
+                        if l > 1e-12 {
+                            *v += (v_norm[vi] / l) * delta;
+                        }
                     }
                 }
             }
         }
     }
+    Ok(out)
+}
+
+fn prune_trapped_cavity_shells(mesh: &mut PolyMesh) {
+    let comps = crate::boolean::connected_face_groups(mesh);
+    if comps.len() <= 1 {
+        return;
+    }
+    let ray_hits_face = |p: Vec3, fi: usize| -> bool {
+        let dir = Vec3::new(1.0, 0.371, 0.529);
+        for [ia, ib, ic] in mesh.triangulate_face(fi) {
+            let (a, b, c) = (mesh.verts[ia], mesh.verts[ib], mesh.verts[ic]);
+            let e1 = b - a;
+            let e2 = c - a;
+            let pv = dir.cross(e2);
+            let det = e1.dot(pv);
+            if det.abs() < 1e-14 {
+                continue;
+            }
+            let inv_det = 1.0 / det;
+            let tv = p - a;
+            let u = tv.dot(pv) * inv_det;
+            if !(1e-9..=1.0 - 1e-9).contains(&u) {
+                continue;
+            }
+            let qv = tv.cross(e1);
+            let v = dir.dot(qv) * inv_det;
+            if v < 1e-9 || u + v > 1.0 - 1e-9 {
+                continue;
+            }
+            if e2.dot(qv) * inv_det > 1e-9 {
+                return true;
+            }
+        }
+        false
+    };
+    let mut keep_face = vec![true; mesh.faces.len()];
+    let mut dropped = false;
+    for (ci, comp) in comps.iter().enumerate() {
+        let mut sverts: Vec<usize> = comp.iter().flat_map(|&fi| mesh.faces[fi].verts.iter().copied()).collect();
+        sverts.sort_unstable();
+        sverts.dedup();
+        if sverts.is_empty() {
+            continue;
+        }
+        let samples: Vec<Vec3> = if sverts.len() <= 8 {
+            sverts.iter().map(|&vi| mesh.verts[vi]).collect()
+        } else {
+            let last = sverts.len() - 1;
+            (0..8).map(|k| mesh.verts[sverts[k * last / 7]]).collect()
+        };
+        let inside_other = comps.iter().enumerate().any(|(cj, other)| {
+            cj != ci
+                && samples.iter().all(|&p| {
+                    let hits = other.iter().filter(|&&fi| ray_hits_face(p, fi)).count();
+                    hits % 2 == 1
+                })
+        });
+        if inside_other {
+            dropped = true;
+            for &fi in comp {
+                keep_face[fi] = false;
+            }
+        }
+    }
+    if !dropped {
+        return;
+    }
+    let kept_faces: Vec<crate::mesh::Face> = mesh
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|&(fi, _)| keep_face[fi])
+        .map(|(_, f)| f.clone())
+        .collect();
+    mesh.faces = kept_faces;
+    mesh.compact_unused_verts();
+}
+
+fn adaptivity_collapse_coplanar(mesh: &mut PolyMesh, adaptivity: f64, op_id: u32) {
+    let a = adaptivity.clamp(0.0, 1.0);
+    if a <= 1e-6 || mesh.faces.len() < 8 {
+        return;
+    }
+    let cos_flat = (a * 18.0).to_radians().cos();
+    let ratio = (1.0 - a * 0.75).clamp(0.20, 1.0);
+    let mut marked = mesh.clone();
+    let adj = marked.build_adjacency();
+    for (&edge, flist) in &adj.edge_faces {
+        if flist.len() == 2 {
+            let n0 = marked.face_normal(flist[0]);
+            let n1 = marked.face_normal(flist[1]);
+            if n0.dot(n1) < cos_flat {
+                marked.sharp_edges.insert(edge);
+            }
+        }
+    }
+    if let Ok(dec) = crate::ops::decimate_mesh(&marked, ratio, None, op_id) {
+        if !dec.faces.is_empty() && dec.verts.len() < mesh.verts.len() {
+            let mut out = dec;
+            out.transfer_attributes_nearest_barycentric(mesh);
+            *mesh = out;
+        }
+    }
+}
+
+/// Configurable remesher entry supporting `Voxel`, `Sharp`, `Smooth`, `Blocks`,
+/// and `Quad` modes, `adaptivity` (E4), cavity control (E3), and full attribute
+/// preservation (A16).
+pub fn remesh_with_mode(
+    mesh: &PolyMesh,
+    opts: &VoxelRemeshOptions,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !opts.voxel_size.is_finite() {
+        return Err("[CHECK] remesh_with_mode: voxel_size must be finite".into());
+    }
+    let smooth_sn = !matches!(opts.mode, RemeshMode::Blocks);
+    let calibrate = opts.calibrate_volume && matches!(opts.mode, RemeshMode::Voxel | RemeshMode::Smooth);
+    let mut out = remesh_voxel_core(
+        mesh,
+        opts.voxel_size,
+        smooth_sn,
+        calibrate,
+        opts.preserve_cavities,
+        op_id,
+    )?;
+    let bb = mesh.aabb();
+    let sz = bb.size();
+    let diag = sz.len().max(1e-4);
+    let mut h = if opts.voxel_size.is_finite() && opts.voxel_size > 1e-5 {
+        opts.voxel_size
+    } else {
+        diag / 28.0
+    };
+    let max_axis = sz.x.max(sz.y).max(sz.z);
+    if max_axis / h > 512.0 {
+        h = max_axis / 512.0;
+    }
+    match opts.mode {
+        RemeshMode::Voxel => {
+            if opts.smooth_iters > 0 {
+                crate::ops::taubin_smooth_in_place(&mut out, opts.smooth_iters.min(24), 0.5, -0.53);
+            }
+        }
+        RemeshMode::Sharp => {
+            refine_remesh_dual_contouring_qef(mesh, &mut out, h);
+        }
+        RemeshMode::Smooth => {
+            let iters = opts.smooth_iters.max(2).min(24);
+            crate::ops::taubin_smooth_in_place(&mut out, iters, 0.5, -0.53);
+        }
+        RemeshMode::Blocks => {}
+        RemeshMode::Quad => {
+            refine_remesh_dual_contouring_qef(mesh, &mut out, h);
+        }
+    }
+    if opts.adaptivity > 0.0 && !matches!(opts.mode, RemeshMode::Blocks | RemeshMode::Quad) {
+        adaptivity_collapse_coplanar(&mut out, opts.adaptivity, op_id);
+    }
+    out.transfer_attributes_nearest_barycentric(mesh);
     Ok(out)
 }
 
@@ -830,7 +1016,7 @@ pub fn remesh_voxel_ext(
     smooth_iters: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let mut out = remesh_voxel(mesh, voxel_size, op_id)?;
+    let mut out = remesh_voxel_core(mesh, voxel_size, true, false, true, op_id)?;
     let bb = mesh.aabb();
     let sz = bb.size();
     let diag = sz.len().max(1e-4);
@@ -840,14 +1026,30 @@ pub fn remesh_voxel_ext(
         diag / 28.0
     };
     let max_axis = sz.x.max(sz.y).max(sz.z);
-    if max_axis / h > 128.0 {
-        h = max_axis / 128.0;
+    if max_axis / h > 512.0 {
+        h = max_axis / 512.0;
     }
     refine_remesh_dual_contouring_qef(mesh, &mut out, h);
     if smooth_iters > 0 {
+        // E5: protect sharp dihedral ridges (> 35 deg) from Taubin blurring after QEF snapping.
+        let orig_verts = out.verts.clone();
+        let adj = out.build_adjacency();
+        let sharp_cos = 35.0f64.to_radians().cos();
+        let mut sharp_v = vec![false; out.verts.len()];
+        for (&(a, b), flist) in &adj.edge_faces {
+            if flist.len() == 2 && out.face_normal(flist[0]).dot(out.face_normal(flist[1])) < sharp_cos {
+                sharp_v[a] = true;
+                sharp_v[b] = true;
+            }
+        }
         crate::ops::taubin_smooth_in_place(&mut out, smooth_iters.min(24), 0.5, -0.53);
-        out.ensure_outward_winding();
+        for (vi, is_s) in sharp_v.into_iter().enumerate() {
+            if is_s {
+                out.verts[vi] = orig_verts[vi];
+            }
+        }
     }
+    out.transfer_attributes_nearest_barycentric(mesh);
     Ok(out)
 }
 
@@ -887,5 +1089,81 @@ mod tests {
             out.faces.iter().flat_map(|f| &f.colors).all(|c| c.iter().all(|&v| v.is_finite())),
             "E6: transferred colors must be finite"
         );
+    }
+
+    #[test]
+    fn remesh_with_mode_supports_sharp_blocks_quad_adaptivity_and_preserves_cavities() {
+        let mut cube = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        cube.skin_vertices = vec![crate::mesh::SkinVertex {
+            radius: [0.25, 0.25],
+            root: false,
+        }; cube.verts.len()];
+        let sharp = remesh_with_mode(
+            &cube,
+            &VoxelRemeshOptions {
+                voxel_size: 0.35,
+                mode: RemeshMode::Sharp,
+                adaptivity: 0.0,
+                preserve_cavities: true,
+                ..Default::default()
+            },
+            1,
+        )
+        .expect("Sharp remesh");
+        assert!(!sharp.faces.is_empty());
+        assert_eq!(sharp.skin_vertices.len(), sharp.verts.len(), "A16: skin_vertices preserved");
+
+        let adaptive = remesh_with_mode(
+            &cube,
+            &VoxelRemeshOptions {
+                voxel_size: 0.35,
+                mode: RemeshMode::Voxel,
+                adaptivity: 0.8,
+                ..Default::default()
+            },
+            2,
+        )
+        .expect("Adaptive remesh");
+        assert!(adaptive.faces.len() < sharp.faces.len(), "E4: adaptivity collapses coplanar faces");
+
+        let quad = remesh_with_mode(
+            &cube,
+            &VoxelRemeshOptions {
+                voxel_size: 0.4,
+                mode: RemeshMode::Quad,
+                ..Default::default()
+            },
+            3,
+        )
+        .expect("Quad remesh");
+        assert!(quad.faces.iter().all(|f| f.verts.len() == 4), "E7: Quad mode emits Surface-Nets quads");
+
+        // E3: nested outer + inner cavity box (inner shell wound inward).
+        let outer = crate::core::primitives::make_box(4.0, 4.0, 4.0, 1);
+        let mut inner = crate::core::primitives::make_box(1.5, 1.5, 1.5, 1);
+        inner.flip_winding();
+        let mut nested = outer;
+        nested.append_mesh(&inner);
+        let kept = remesh_with_mode(
+            &nested,
+            &VoxelRemeshOptions {
+                voxel_size: 0.28,
+                preserve_cavities: true,
+                ..Default::default()
+            },
+            4,
+        )
+        .expect("Cavity preserve");
+        let pruned = remesh_with_mode(
+            &nested,
+            &VoxelRemeshOptions {
+                voxel_size: 0.28,
+                preserve_cavities: false,
+                ..Default::default()
+            },
+            5,
+        )
+        .expect("Cavity prune");
+        assert!(kept.faces.len() > pruned.faces.len(), "E3: preserve_cavities=true retains inner cavity walls");
     }
 }

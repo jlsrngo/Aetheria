@@ -1,14 +1,16 @@
 //! Pure-Rust Polygon File Format (`.ply`) importer and binary/ASCII exporter.
 //!
 //! Supports `ascii`, `binary_little_endian`, and `binary_big_endian` PLY v1.0
-//! headers with arbitrary vertex properties (`x/y/z`, `nx/ny/nz`,
-//! `s/t` or `u/v` or `texture_u/texture_v`, `red/green/blue/alpha`) and
-//! polygon/triangle face lists (`vertex_indices` / `vertex_index` + per-face `texcoord`).
+//! headers with vertex properties (`x/y/z`, `nx/ny/nz`, `s/t` or `u/v` or
+//! `texture_u/texture_v`, `red/green/blue/alpha`, and custom scalar attributes
+//! stored on [`PolyMesh::named_attributes`]) and polygon/triangle face lists
+//! (`vertex_indices` / `vertex_index` + per-face `texcoord`).
 
+use crate::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
 
@@ -246,8 +248,10 @@ pub fn read_ply_bytes_with_limits(
     }
 
     let mut raw_verts: Vec<Vec3> = Vec::new();
+    let mut raw_norms: Vec<Option<Vec3>> = Vec::new();
     let mut raw_uvs: Vec<Option<[f32; 2]>> = Vec::new();
     let mut raw_cols: Vec<Option<[f32; 4]>> = Vec::new();
+    let mut raw_custom: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut raw_bb = Aabb::empty();
     let mut raw_faces: Vec<(SmallVec<[usize; 4]>, Vec<[f32; 2]>)> = Vec::new();
 
@@ -266,6 +270,8 @@ pub fn read_ply_bytes_with_limits(
                 let mut toks = line.split_whitespace();
                 if elem.name == "vertex" {
                     let (mut vx, mut vy, mut vz) = (0.0, 0.0, 0.0);
+                    let (mut nx, mut ny, mut nz, mut has_nx, mut has_ny, mut has_nz) =
+                        (0.0, 0.0, 0.0, false, false, false);
                     let (mut vu, mut vv, mut has_u, mut has_v) = (0.0f32, 0.0f32, false, false);
                     let (mut r, mut g, mut b, mut a, mut has_col) = (1.0f32, 1.0f32, 1.0f32, 1.0f32, false);
                     for p in &elem.props {
@@ -277,13 +283,18 @@ pub fn read_ply_bytes_with_limits(
                                     "x" => vx = val,
                                     "y" => vy = val,
                                     "z" => vz = val,
+                                    "nx" => { nx = val; has_nx = true; }
+                                    "ny" => { ny = val; has_ny = true; }
+                                    "nz" => { nz = val; has_nz = true; }
                                     "s" | "u" | "texture_u" => { vu = val as f32; has_u = true; }
                                     "t" | "v" | "texture_v" => { vv = val as f32; has_v = true; }
                                     "red" | "r" => { r = if t.is_normalized_color() { (val / t.max_color_val()) as f32 } else { val as f32 }; has_col = true; }
                                     "green" | "g" => { g = if t.is_normalized_color() { (val / t.max_color_val()) as f32 } else { val as f32 }; has_col = true; }
                                     "blue" | "b" => { b = if t.is_normalized_color() { (val / t.max_color_val()) as f32 } else { val as f32 }; has_col = true; }
                                     "alpha" | "a" => { a = if t.is_normalized_color() { (val / t.max_color_val()) as f32 } else { val as f32 }; }
-                                    _ => {}
+                                    other => {
+                                        raw_custom.entry(other.to_string()).or_default().push(val);
+                                    }
                                 }
                             }
                             PlyPropKind::List(ct, _) => {
@@ -297,6 +308,10 @@ pub fn read_ply_bytes_with_limits(
                     let pt = Vec3::new(vx, vy, vz);
                     raw_bb.include(pt);
                     raw_verts.push(pt);
+                    raw_norms.push((has_nx && has_ny && has_nz).then(|| {
+                        let n = Vec3::new(nx, ny, nz);
+                        if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::ZERO }
+                    }));
                     raw_uvs.push((has_u && has_v).then_some([vu, vv]));
                     raw_cols.push(has_col.then_some([r, g, b, a]));
                 } else if elem.name == "face" {
@@ -368,6 +383,8 @@ pub fn read_ply_bytes_with_limits(
             for _ in 0..elem.count {
                 if elem.name == "vertex" {
                     let (mut vx, mut vy, mut vz) = (0.0, 0.0, 0.0);
+                    let (mut nx, mut ny, mut nz, mut has_nx, mut has_ny, mut has_nz) =
+                        (0.0, 0.0, 0.0, false, false, false);
                     let (mut vu, mut vv, mut has_u, mut has_v) = (0.0f32, 0.0f32, false, false);
                     let (mut r, mut g, mut b, mut a, mut has_col) = (1.0f32, 1.0f32, 1.0f32, 1.0f32, false);
                     for p in &elem.props {
@@ -378,13 +395,18 @@ pub fn read_ply_bytes_with_limits(
                                     "x" => vx = val,
                                     "y" => vy = val,
                                     "z" => vz = val,
+                                    "nx" => { nx = val; has_nx = true; }
+                                    "ny" => { ny = val; has_ny = true; }
+                                    "nz" => { nz = val; has_nz = true; }
                                     "s" | "u" | "texture_u" => { vu = val as f32; has_u = true; }
                                     "t" | "v" | "texture_v" => { vv = val as f32; has_v = true; }
                                     "red" | "r" => { r = if t.is_normalized_color() { (val / t.max_color_val()) as f32 } else { val as f32 }; has_col = true; }
                                     "green" | "g" => { g = if t.is_normalized_color() { (val / t.max_color_val()) as f32 } else { val as f32 }; has_col = true; }
                                     "blue" | "b" => { b = if t.is_normalized_color() { (val / t.max_color_val()) as f32 } else { val as f32 }; has_col = true; }
                                     "alpha" | "a" => { a = if t.is_normalized_color() { (val / t.max_color_val()) as f32 } else { val as f32 }; }
-                                    _ => {}
+                                    other => {
+                                        raw_custom.entry(other.to_string()).or_default().push(val);
+                                    }
                                 }
                             }
                             PlyPropKind::List(ct, it) => {
@@ -400,6 +422,10 @@ pub fn read_ply_bytes_with_limits(
                     let pt = Vec3::new(vx, vy, vz);
                     raw_bb.include(pt);
                     raw_verts.push(pt);
+                    raw_norms.push((has_nx && has_ny && has_nz).then(|| {
+                        let n = Vec3::new(nx, ny, nz);
+                        if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::ZERO }
+                    }));
                     raw_uvs.push((has_u && has_v).then_some([vu, vv]));
                     raw_cols.push(has_col.then_some([r, g, b, a]));
                 } else if elem.name == "face" {
@@ -480,13 +506,21 @@ pub fn read_ply_bytes_with_limits(
     };
     let mut mesh = PolyMesh::new();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(raw_verts.len());
+    let mut norm_acc: Vec<Vec3> = Vec::new();
+    let mut norm_cnt: Vec<u32> = Vec::new();
+    let mut custom_acc: BTreeMap<String, Vec<f64>> = raw_custom
+        .keys()
+        .map(|k| (k.clone(), Vec::new()))
+        .collect();
     for (fverts, fuvs) in raw_faces {
         let mut ring: SmallVec<[usize; 4]> = SmallVec::with_capacity(fverts.len());
         let mut ring_uvs: Vec<[f32; 2]> = Vec::new();
         let mut ring_cols: Vec<[f32; 4]> = Vec::new();
+        let mut ring_norms: Vec<Vec3> = Vec::new();
         let has_corner_uv = fuvs.len() == fverts.len();
         let has_vert_uv = fverts.iter().all(|&vi| raw_uvs[vi].is_some());
         let has_vert_col = fverts.iter().all(|&vi| raw_cols[vi].is_some());
+        let has_vert_norm = fverts.iter().all(|&vi| raw_norms[vi].is_some());
 
         for (k, &vi) in fverts.iter().enumerate() {
             let p = raw_verts[vi];
@@ -495,7 +529,27 @@ pub fn read_ply_bytes_with_limits(
                 (p.y * quant).round() as i64,
                 (p.z * quant).round() as i64,
             );
-            let mapped = *weld.entry(key).or_insert_with(|| mesh.add_vert(p));
+            let mapped = *weld.entry(key).or_insert_with(|| {
+                let id = mesh.add_vert(p);
+                for (cname, src) in &raw_custom {
+                    let v = src.get(vi).copied().unwrap_or(0.0);
+                    if let Some(dst) = custom_acc.get_mut(cname) {
+                        if dst.len() <= id {
+                            dst.resize(id + 1, 0.0);
+                        }
+                        dst[id] = v;
+                    }
+                }
+                id
+            });
+            if let Some(n) = raw_norms[vi] {
+                if norm_acc.len() <= mapped {
+                    norm_acc.resize(mapped + 1, Vec3::ZERO);
+                    norm_cnt.resize(mapped + 1, 0);
+                }
+                norm_acc[mapped] += n;
+                norm_cnt[mapped] += 1;
+            }
             if ring.last().copied() != Some(mapped) {
                 ring.push(mapped);
                 if has_corner_uv {
@@ -506,12 +560,16 @@ pub fn read_ply_bytes_with_limits(
                 if has_vert_col {
                     ring_cols.push(raw_cols[vi].unwrap());
                 }
+                if has_vert_norm {
+                    ring_norms.push(raw_norms[vi].unwrap());
+                }
             }
         }
         if ring.len() >= 3 && ring.first() == ring.last() {
             ring.pop();
             ring_uvs.pop();
             ring_cols.pop();
+            ring_norms.pop();
         }
         if ring.len() >= 3 {
             let mut face = Face::new(ring, mesh.alloc_lineage(), 0).with_tag("imported");
@@ -521,11 +579,41 @@ pub fn read_ply_bytes_with_limits(
             if ring_cols.len() == face.verts.len() {
                 face.colors = ring_cols;
             }
+            if ring_norms.len() == face.verts.len() {
+                face.corner_normals = ring_norms;
+            }
             mesh.faces.push(face);
         }
     }
     if mesh.faces.is_empty() {
         return Err("PLY contained no valid non-degenerate faces".into());
+    }
+    if norm_cnt.iter().any(|&c| c > 0) {
+        mesh.vertex_normals = (0..mesh.verts.len())
+            .map(|i| {
+                let a = norm_acc.get(i).copied().unwrap_or(Vec3::ZERO);
+                if a.len_sq() > 1e-18 { a.normalized() } else { Vec3::ZERO }
+            })
+            .collect();
+    }
+    if !mesh.faces.is_empty() && mesh.faces.iter().all(|f| !f.uvs.is_empty()) {
+        let uvs: Vec<Vec<[f32; 2]>> = mesh.faces.iter().map(|f| f.uvs.clone()).collect();
+        mesh.uv_layers.insert("UVMap".into(), uvs);
+        mesh.active_uv_layer = Some("UVMap".into());
+    }
+    if !mesh.faces.is_empty() && mesh.faces.iter().all(|f| !f.colors.is_empty()) {
+        let cols: Vec<Vec<[f32; 4]>> = mesh.faces.iter().map(|f| f.colors.clone()).collect();
+        mesh.color_layers.insert("Col".into(), cols);
+        mesh.active_color_layer = Some("Col".into());
+    }
+    for (cname, mut vals) in custom_acc {
+        if vals.len() == mesh.verts.len() && !cname.is_empty() {
+            vals.resize(mesh.verts.len(), 0.0);
+            mesh.named_attributes.attributes.insert(
+                cname.clone(),
+                NamedAttribute::new(cname, AttributeDomain::Point, AttributeStorage::Float(vals)),
+            );
+        }
     }
     let inv = crate::invariants::MeshInvariants::compute(&mesh);
     if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
@@ -567,12 +655,16 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         }
     }
 
+    let has_vnorm = mesh.vertex_normals.len() == mesh.verts.len() && !mesh.vertex_normals.is_empty();
     let mut v_nrm = vec![Vec3::ZERO; mesh.verts.len()];
     let mut v_col = vec![[255u8; 4]; mesh.verts.len()];
     for (fi, f) in mesh.faces.iter().enumerate() {
-        let n = mesh.face_normal(fi);
+        let fn_ = mesh.face_normal(fi);
+        let has_cn = f.corner_normals.len() == f.verts.len();
         for (ci, &vi) in f.verts.iter().enumerate() {
-            v_nrm[vi] += n;
+            if !has_vnorm {
+                v_nrm[vi] += if has_cn { f.corner_normals[ci] } else { fn_ };
+            }
             if has_col {
                 let c = f.colors[ci];
                 v_col[vi] = [
@@ -584,10 +676,38 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
             }
         }
     }
-    for n in &mut v_nrm {
-        let len = n.len();
-        *n = if len > 1e-12 { *n * (1.0 / len) } else { Vec3::Z };
+    if has_vnorm {
+        for (i, n) in mesh.vertex_normals.iter().enumerate() {
+            v_nrm[i] = if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::Z };
+        }
+    } else {
+        for n in &mut v_nrm {
+            let len = n.len();
+            *n = if len > 1e-12 { *n * (1.0 / len) } else { Vec3::Z };
+        }
     }
+
+    let custom_float_attrs: Vec<(String, &[f64])> = mesh
+        .named_attributes
+        .iter()
+        .filter_map(|(nm, attr)| {
+            if attr.domain != AttributeDomain::Point {
+                return None;
+            }
+            if let AttributeStorage::Float(vals) = &attr.storage {
+                if vals.len() == mesh.verts.len() {
+                    let safe: String = nm
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                        .collect();
+                    if !safe.is_empty() {
+                        return Some((safe, vals.as_slice()));
+                    }
+                }
+            }
+            None
+        })
+        .collect();
 
     let mut out = Vec::with_capacity(512 + mesh.verts.len() * 32 + mesh.faces.len() * 32);
     writeln!(out, "ply").map_err(|e| e.to_string())?;
@@ -606,6 +726,9 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         writeln!(out, "property uchar blue").map_err(|e| e.to_string())?;
         writeln!(out, "property uchar alpha").map_err(|e| e.to_string())?;
     }
+    for (cname, _) in &custom_float_attrs {
+        writeln!(out, "property float {cname}").map_err(|e| e.to_string())?;
+    }
     writeln!(out, "element face {}", mesh.faces.len()).map_err(|e| e.to_string())?;
     writeln!(out, "property list uchar uint vertex_indices").map_err(|e| e.to_string())?;
     if has_uv {
@@ -620,6 +743,9 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         }
         if has_col {
             out.extend_from_slice(&v_col[vi]);
+        }
+        for (_, vals) in &custom_float_attrs {
+            out.extend_from_slice(&(vals[vi] as f32).to_le_bytes());
         }
     }
     for f in &mesh.faces {
@@ -698,5 +824,49 @@ mod tests {
         // largest legal face, 127 with texcoords (2 floats per vert).
         assert!(write_ply_bytes(&ngon(255, false)).is_ok());
         assert!(write_ply_bytes(&ngon(127, true)).is_ok());
+    }
+
+    #[test]
+    fn f15_f21_ply_roundtrips_stored_normals_and_custom_attributes() {
+        let mut quad = PolyMesh::new();
+        for p in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ] {
+            quad.add_vert(p);
+        }
+        quad.add_face(vec![0, 1, 2, 3], 0, None);
+        // Stored custom normals intentionally tilted away from geometric +Z
+        let tilted = Vec3::new(0.6, 0.0, 0.8).normalized();
+        quad.vertex_normals = vec![tilted; 4];
+        quad.named_attributes.attributes.insert(
+            "temperature".into(),
+            NamedAttribute::new(
+                "temperature",
+                AttributeDomain::Point,
+                AttributeStorage::Float(vec![1.5, 2.5, 3.5, 4.5]),
+            ),
+        );
+
+        let bin = write_ply_bytes(&quad).unwrap();
+        let back = read_ply_bytes_with_limits(&bin, 1024 * 1024, 1000).unwrap();
+        assert_eq!(back.vertex_normals.len(), 4);
+        assert!(
+            back.vertex_normals.iter().all(|n| (n.x - 0.6).abs() < 1e-5 && (n.z - 0.8).abs() < 1e-5),
+            "expected preserved stored vertex normals, got {:?}",
+            back.vertex_normals
+        );
+        let temp = back
+            .named_attributes
+            .get("temperature")
+            .expect("missing custom PLY float attribute");
+        assert_eq!(temp.domain, AttributeDomain::Point);
+        if let AttributeStorage::Float(v) = &temp.storage {
+            assert_eq!(v, &vec![1.5, 2.5, 3.5, 4.5]);
+        } else {
+            panic!("expected Float storage");
+        }
     }
 }

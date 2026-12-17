@@ -1,10 +1,11 @@
-//! Pure-Rust, zero-external-crate 3D asset importers (`.glb`, `.obj`, `.ply`, `.stl`).
+//! Pure-Rust, zero-external-crate 3D asset importers
+//! (`.glb`, `.obj` + `.mtl`, `.ply`, `.stl`, `.fbx`, `.usd`/`.usda`/`.usdc`, `.abc`, `.3mf`, `.step`/`.stp`).
 //! Designed for fast, deterministic headless server item processing & CAD round-tripping.
 
 use super::alembic::read_alembic_ogawa_bytes;
 use super::fbx::read_fbx_bytes_with_limits;
 use super::ply::read_ply_bytes_with_limits;
-use super::usd::read_usd_bytes_with_limits;
+use super::usd::{read_usd_bytes_with_limits, read_usd_bytes_with_options};
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, Material, PolyMesh};
 use serde_json::Value;
@@ -21,9 +22,12 @@ pub struct ImportOptions {
     pub max_bytes: usize,
     pub max_faces: usize,
     pub yup: Option<bool>,
-    /// Alembic sample index to import (GEO-03; 0 = first sample, clamped
-    /// to the last available). Ignored by other formats.
+    /// Alembic/USD sample index to import (`0` = first sample, clamped
+    /// to the last available).
     pub sample_index: usize,
+    /// Automatically invert closed shells whose signed volume is negative (`F4`).
+    /// Defaults to `false` to preserve imported face winding faithfully (Blender parity).
+    pub fix_winding: bool,
 }
 
 impl Default for ImportOptions {
@@ -33,6 +37,7 @@ impl Default for ImportOptions {
             max_faces: MAX_IMPORT_FACES,
             yup: None,
             sample_index: 0,
+            fix_winding: false,
         }
     }
 }
@@ -93,15 +98,147 @@ fn obj_to_engine(x: f64, y: f64, z: f64) -> Vec3 {
     Vec3::new(x, -z, y)
 }
 
+/// Parse Wavefront `.mtl` material definitions into a name -> `Material` lookup (`F14`).
+pub fn parse_mtl_str(mtl_text: &str) -> HashMap<String, Material> {
+    let mut map: HashMap<String, Material> = HashMap::new();
+    let mut cur: Option<Material> = None;
+    let flush = |cur: &mut Option<Material>, map: &mut HashMap<String, Material>| {
+        if let Some(m) = cur.take() {
+            if !m.name.is_empty() {
+                map.insert(m.name.clone(), m);
+            }
+        }
+    };
+    for line in mtl_text.lines() {
+        let l = line.split('#').next().unwrap_or("").trim();
+        if l.is_empty() {
+            continue;
+        }
+        let mut parts = l.split_whitespace();
+        let Some(tag) = parts.next() else { continue };
+        match tag {
+            "newmtl" => {
+                flush(&mut cur, &mut map);
+                let name = parts.collect::<Vec<_>>().join(" ");
+                cur = Some(Material {
+                    name,
+                    ..Material::default()
+                });
+            }
+            "Kd" => {
+                if let Some(m) = cur.as_mut() {
+                    if let (Some(r), Some(g), Some(b)) = (
+                        parts.next().and_then(|s| s.parse::<f32>().ok()),
+                        parts.next().and_then(|s| s.parse::<f32>().ok()),
+                        parts.next().and_then(|s| s.parse::<f32>().ok()),
+                    ) {
+                        m.color[0] = r.clamp(0.0, 1.0);
+                        m.color[1] = g.clamp(0.0, 1.0);
+                        m.color[2] = b.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "Ke" => {
+                if let Some(m) = cur.as_mut() {
+                    if let (Some(r), Some(g), Some(b)) = (
+                        parts.next().and_then(|s| s.parse::<f32>().ok()),
+                        parts.next().and_then(|s| s.parse::<f32>().ok()),
+                        parts.next().and_then(|s| s.parse::<f32>().ok()),
+                    ) {
+                        let peak = r.max(g).max(b);
+                        if peak > 1.0 {
+                            m.emissive = [r / peak, g / peak, b / peak];
+                            m.emissive_strength = peak;
+                        } else {
+                            m.emissive = [r.max(0.0), g.max(0.0), b.max(0.0)];
+                            m.emissive_strength = 1.0;
+                        }
+                    }
+                }
+            }
+            "d" => {
+                if let Some(m) = cur.as_mut() {
+                    if let Some(alpha) = parts.next().and_then(|s| s.parse::<f32>().ok()) {
+                        m.color[3] = alpha.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "Tr" => {
+                if let Some(m) = cur.as_mut() {
+                    if let Some(tr) = parts.next().and_then(|s| s.parse::<f32>().ok()) {
+                        m.color[3] = (1.0 - tr).clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "Ns" => {
+                if let Some(m) = cur.as_mut() {
+                    if let Some(ns) = parts.next().and_then(|s| s.parse::<f32>().ok()) {
+                        m.roughness = (1.0 - (ns.clamp(0.0, 1000.0) / 1000.0).sqrt()).clamp(0.04, 1.0);
+                    }
+                }
+            }
+            "Pm" => {
+                if let Some(m) = cur.as_mut() {
+                    if let Some(pm) = parts.next().and_then(|s| s.parse::<f32>().ok()) {
+                        m.metallic = pm.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "Pr" => {
+                if let Some(m) = cur.as_mut() {
+                    if let Some(pr) = parts.next().and_then(|s| s.parse::<f32>().ok()) {
+                        m.roughness = pr.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "Ni" => {
+                if let Some(m) = cur.as_mut() {
+                    if let Some(ni) = parts.next().and_then(|s| s.parse::<f32>().ok()) {
+                        if ni.is_finite() && ni > 0.0 {
+                            m.ior = ni;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut cur, &mut map);
+    map
+}
+
 /// Import a Wavefront `.obj` mesh from bytes (supports `v [r g b]`, `vt`, `vn`, `usemtl`,
 /// `o`/`g`, negative indices, and n-gons) with default limits (`256 MiB`, `5M` faces).
 pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     read_obj_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
 }
 
+/// Import a Wavefront `.obj` mesh from bytes paired with an optional `.mtl` byte buffer (`F14`).
+pub fn read_obj_with_mtl_bytes(
+    obj_bytes: &[u8],
+    mtl_bytes: Option<&[u8]>,
+    max_bytes: usize,
+    max_faces: usize,
+) -> Result<PolyMesh, String> {
+    let mtl_map = match mtl_bytes {
+        Some(b) => std::str::from_utf8(b).ok().map(parse_mtl_str).unwrap_or_default(),
+        None => HashMap::new(),
+    };
+    read_obj_bytes_inner(obj_bytes, &mtl_map, max_bytes, max_faces)
+}
+
 /// Import a Wavefront `.obj` mesh from bytes with explicit size and face limits.
 pub fn read_obj_bytes_with_limits(
     bytes: &[u8],
+    max_bytes: usize,
+    max_faces: usize,
+) -> Result<PolyMesh, String> {
+    read_obj_bytes_inner(bytes, &HashMap::new(), max_bytes, max_faces)
+}
+
+fn read_obj_bytes_inner(
+    bytes: &[u8],
+    mtl_map: &HashMap<String, Material>,
     max_bytes: usize,
     max_faces: usize,
 ) -> Result<PolyMesh, String> {
@@ -240,11 +377,18 @@ pub fn read_obj_bytes_with_limits(
     let mut mesh = PolyMesh::new();
     mesh.materials = mat_names
         .into_iter()
-        .map(|name| Material { name, ..Material::default() })
+        .map(|name| {
+            mtl_map
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| Material { name, ..Material::default() })
+        })
         .collect();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(raw_verts.len());
     let mut normal_acc: Vec<Vec3> = Vec::new();
     let mut normal_cnt: Vec<u32> = Vec::new();
+    let mut normal_first: Vec<Option<Vec3>> = Vec::new();
+    let mut normal_smooth: Vec<bool> = Vec::new();
     for raw_face in raw_faces {
         let has_uvs = raw_face.corners.iter().all(|c| c.1.is_some());
         let has_cols = raw_face.corners.iter().all(|c| raw_vcols[c.0].is_some());
@@ -260,8 +404,19 @@ pub fn read_obj_bytes_with_limits(
                 if normal_acc.len() <= mapped {
                     normal_acc.resize(mapped + 1, Vec3::ZERO);
                     normal_cnt.resize(mapped + 1, 0);
+                    normal_first.resize(mapped + 1, None);
+                    normal_smooth.resize(mapped + 1, true);
                 }
-                normal_acc[mapped] = normal_acc[mapped] + raw_normals[vni];
+                let rn = raw_normals[vni];
+                let rn_unit = if rn.len_sq() > 1e-18 { rn.normalized() } else { Vec3::ZERO };
+                if let Some(first) = normal_first[mapped] {
+                    if rn_unit.len_sq() > 1e-18 && first.len_sq() > 1e-18 && first.dot(rn_unit) < 0.999 {
+                        normal_smooth[mapped] = false;
+                    }
+                } else if rn_unit.len_sq() > 1e-18 {
+                    normal_first[mapped] = Some(rn_unit);
+                }
+                normal_acc[mapped] = normal_acc[mapped] + rn;
                 normal_cnt[mapped] += 1;
             }
             if face_verts.last().copied() != Some(mapped) {
@@ -305,16 +460,56 @@ pub fn read_obj_bytes_with_limits(
     if mesh.faces.is_empty() {
         return Err("OBJ contained no valid faces".into());
     }
-    if normal_cnt.iter().any(|&c| c > 0) {
+    // Populate smooth vertex_normals ONLY on vertices whose incident corners agree;
+    // split corners keep `face.corner_normals` authoritative without diagonal
+    // averaging across sharp edges (`E18`), and mark split-normal seams in
+    // `mesh.sharp_edges` (`E16`).
+    let any_smooth = normal_cnt
+        .iter()
+        .enumerate()
+        .any(|(i, &c)| c > 0 && normal_smooth.get(i).copied().unwrap_or(false));
+    if any_smooth {
         mesh.vertex_normals = (0..mesh.verts.len())
             .map(|i| {
+                if !normal_smooth.get(i).copied().unwrap_or(false) {
+                    return Vec3::ZERO;
+                }
                 let a = normal_acc.get(i).copied().unwrap_or(Vec3::ZERO);
                 if a.len_sq() > 1e-18 { a.normalized() } else { Vec3::ZERO }
             })
             .collect();
     }
+    if normal_cnt.iter().any(|&c| c > 0) {
+        let mut edge_corner_ns: HashMap<(usize, usize), Vec<[Vec3; 2]>> = HashMap::new();
+        for f in &mesh.faces {
+            if f.corner_normals.len() != f.verts.len() {
+                continue;
+            }
+            let n = f.verts.len();
+            for k in 0..n {
+                let va = f.verts[k];
+                let vb = f.verts[(k + 1) % n];
+                let na = f.corner_normals[k];
+                let nb = f.corner_normals[(k + 1) % n];
+                let pair = if va <= vb { [na, nb] } else { [nb, na] };
+                let key = if va <= vb { (va, vb) } else { (vb, va) };
+                edge_corner_ns.entry(key).or_default().push(pair);
+            }
+        }
+        for (edge, pairs) in edge_corner_ns {
+            if pairs.len() >= 2 {
+                let ref_pair = pairs[0];
+                let differs = pairs[1..].iter().any(|p| {
+                    (ref_pair[0].len_sq() > 1e-18 && p[0].len_sq() > 1e-18 && ref_pair[0].dot(p[0]) < 0.999)
+                        || (ref_pair[1].len_sq() > 1e-18 && p[1].len_sq() > 1e-18 && ref_pair[1].dot(p[1]) < 0.999)
+                });
+                if differs {
+                    mesh.sharp_edges.insert(edge);
+                }
+            }
+        }
+    }
     drop_unused_default_slot(&mut mesh);
-    ensure_outward_winding_if_closed(&mut mesh);
     Ok(mesh)
 }
 
@@ -381,7 +576,6 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
             if mesh.faces.is_empty() {
                 return Err("binary STL contained no valid triangles".into());
             }
-            ensure_outward_winding_if_closed(&mut mesh);
             return Ok(mesh);
         }
     }
@@ -450,7 +644,6 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() {
         return Err("STL contained no valid triangles".into());
     }
-    ensure_outward_winding_if_closed(&mut mesh);
     Ok(mesh)
 }
 
@@ -512,6 +705,14 @@ fn mat4_transform_normal(m: &[[f64; 4]; 4], n: Vec3) -> Vec3 {
         (c00 * n.x + c01 * n.y + c02 * n.z) / det,
         (c10 * n.x + c11 * n.y + c12 * n.z) / det,
         (c20 * n.x + c21 * n.y + c22 * n.z) / det,
+    )
+}
+
+fn mat4_transform_vec(m: &[[f64; 4]; 4], v: Vec3) -> Vec3 {
+    Vec3::new(
+        m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z,
+        m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z,
+        m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z,
     )
 }
 
@@ -1135,6 +1336,172 @@ fn read_glb_geometry(
                 None
             };
 
+            // Optional extra COLOR_1..3 layers (`F22`), TANGENT (`F5`), JOINTS_0/WEIGHTS_0 (`F5`),
+            // morph targets (`F5`), and custom _* Point attributes (`F21`).
+            let mut extra_colors: Vec<(usize, Vec<[f32; 4]>)> = Vec::new();
+            for ck in 1..=3usize {
+                let ckey = format!("COLOR_{ck}");
+                if let Some(cacc_i) = prim
+                    .get("attributes")
+                    .and_then(|a| a.get(&ckey))
+                    .and_then(|v| v.as_u64())
+                {
+                    if let Ok(Some(rows)) = glb_read_f64_accessor::<4>(bin, accessors, buffer_views, cacc_i, pos_count, "VEC4", &ckey) {
+                        extra_colors.push((
+                            ck,
+                            rows.into_iter()
+                                .map(|c| crate::export::linear_rgba_to_srgb([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]))
+                                .collect(),
+                        ));
+                    } else if let Ok(Some(rows)) = glb_read_f64_accessor::<3>(bin, accessors, buffer_views, cacc_i, pos_count, "VEC3", &ckey) {
+                        extra_colors.push((
+                            ck,
+                            rows.into_iter()
+                                .map(|c| crate::export::linear_rgba_to_srgb([c[0] as f32, c[1] as f32, c[2] as f32, 1.0]))
+                                .collect(),
+                        ));
+                    }
+                }
+            }
+            if let Some(t_acc_i) = prim.get("attributes").and_then(|a| a.get("TANGENT")).and_then(|v| v.as_u64()) {
+                if let Some(rows) = glb_read_f64_accessor::<4>(bin, accessors, buffer_views, t_acc_i, pos_count, "VEC4", "TANGENT")? {
+                    let entry = out.named_attributes.attributes.entry("tangent".into()).or_insert_with(|| {
+                        crate::core::model::attributes::NamedAttribute::new(
+                            "tangent",
+                            crate::core::model::attributes::AttributeDomain::Point,
+                            crate::core::model::attributes::AttributeStorage::Quaternion(Vec::new()),
+                        )
+                    });
+                    if let crate::core::model::attributes::AttributeStorage::Quaternion(ref mut q) = entry.storage {
+                        q.resize(out.verts.len(), [1.0, 1.0, 0.0, 0.0]);
+                        for (li, &wn) in local_v.iter().enumerate() {
+                            let tv = mat4_transform_vec(&world_m, Vec3::new(rows[li][0], rows[li][1], rows[li][2]));
+                            let conv_t = if convert_yup { Vec3::new(tv.x, -tv.z, tv.y) } else { tv };
+                            let u = if conv_t.len_sq() > 1e-18 { conv_t.normalized() } else { Vec3::X };
+                            if wn < q.len() {
+                                q[wn] = [rows[li][3], u.x, u.y, u.z];
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(j_acc_i) = prim.get("attributes").and_then(|a| a.get("JOINTS_0")).and_then(|v| v.as_u64()) {
+                if let Some(rows) = glb_read_f64_accessor::<4>(bin, accessors, buffer_views, j_acc_i, pos_count, "VEC4", "JOINTS_0")? {
+                    let entry = out.named_attributes.attributes.entry("gltf_joints_0".into()).or_insert_with(|| {
+                        crate::core::model::attributes::NamedAttribute::new(
+                            "gltf_joints_0",
+                            crate::core::model::attributes::AttributeDomain::Point,
+                            crate::core::model::attributes::AttributeStorage::Quaternion(Vec::new()),
+                        )
+                    });
+                    if let crate::core::model::attributes::AttributeStorage::Quaternion(ref mut q) = entry.storage {
+                        q.resize(out.verts.len(), [0.0; 4]);
+                        for (li, &wn) in local_v.iter().enumerate() {
+                            if wn < q.len() {
+                                q[wn] = rows[li];
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(w_acc_i) = prim.get("attributes").and_then(|a| a.get("WEIGHTS_0")).and_then(|v| v.as_u64()) {
+                if let Some(rows) = glb_read_f64_accessor::<4>(bin, accessors, buffer_views, w_acc_i, pos_count, "VEC4", "WEIGHTS_0")? {
+                    let entry = out.named_attributes.attributes.entry("gltf_weights_0".into()).or_insert_with(|| {
+                        crate::core::model::attributes::NamedAttribute::new(
+                            "gltf_weights_0",
+                            crate::core::model::attributes::AttributeDomain::Point,
+                            crate::core::model::attributes::AttributeStorage::Quaternion(Vec::new()),
+                        )
+                    });
+                    if let crate::core::model::attributes::AttributeStorage::Quaternion(ref mut q) = entry.storage {
+                        q.resize(out.verts.len(), [0.0; 4]);
+                        for (li, &wn) in local_v.iter().enumerate() {
+                            if wn < q.len() {
+                                q[wn] = rows[li];
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(targets_arr) = prim.get("targets").and_then(|v| v.as_array()) {
+                for (ti, tval) in targets_arr.iter().enumerate() {
+                    if let Some(p_acc_i) = tval.get("POSITION").and_then(|v| v.as_u64()) {
+                        if let Some(rows) = glb_read_f64_accessor::<3>(bin, accessors, buffer_views, p_acc_i, pos_count, "VEC3", "TARGET_POSITION")? {
+                            let mname = format!("morph_target_{ti}");
+                            let entry = out.named_attributes.attributes.entry(mname.clone()).or_insert_with(|| {
+                                crate::core::model::attributes::NamedAttribute::new(
+                                    mname,
+                                    crate::core::model::attributes::AttributeDomain::Point,
+                                    crate::core::model::attributes::AttributeStorage::Float3(Vec::new()),
+                                )
+                            });
+                            if let crate::core::model::attributes::AttributeStorage::Float3(ref mut vecs) = entry.storage {
+                                vecs.resize(out.verts.len(), Vec3::ZERO);
+                                for (li, &wn) in local_v.iter().enumerate() {
+                                    let dv = mat4_transform_vec(&world_m, Vec3::new(rows[li][0], rows[li][1], rows[li][2]));
+                                    let conv_d = if convert_yup { Vec3::new(dv.x, -dv.z, dv.y) } else { dv };
+                                    if wn < vecs.len() {
+                                        vecs[wn] = conv_d;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(attr_obj) = prim.get("attributes").and_then(|v| v.as_object()) {
+                for (key, acc_val) in attr_obj {
+                    if !key.starts_with('_') {
+                        continue;
+                    }
+                    let Some(acc_i) = acc_val.as_u64() else { continue };
+                    let acc_type = accessors.get(acc_i as usize).and_then(|a| a.get("type")).and_then(|t| t.as_str()).unwrap_or("");
+                    match acc_type {
+                        "SCALAR" => {
+                            if let Ok(Some(rows)) = glb_read_f64_accessor::<1>(bin, accessors, buffer_views, acc_i, pos_count, "SCALAR", key) {
+                                let entry = out.named_attributes.attributes.entry(key.clone()).or_insert_with(|| {
+                                    crate::core::model::attributes::NamedAttribute::new(
+                                        key.clone(),
+                                        crate::core::model::attributes::AttributeDomain::Point,
+                                        crate::core::model::attributes::AttributeStorage::Float(Vec::new()),
+                                    )
+                                });
+                                if let crate::core::model::attributes::AttributeStorage::Float(ref mut vals) = entry.storage {
+                                    vals.resize(out.verts.len(), 0.0);
+                                    for (li, &wn) in local_v.iter().enumerate() {
+                                        if wn < vals.len() {
+                                            vals[wn] = rows[li][0];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "VEC3" => {
+                            if let Ok(Some(rows)) = glb_read_f64_accessor::<3>(bin, accessors, buffer_views, acc_i, pos_count, "VEC3", key) {
+                                let entry = out.named_attributes.attributes.entry(key.clone()).or_insert_with(|| {
+                                    crate::core::model::attributes::NamedAttribute::new(
+                                        key.clone(),
+                                        crate::core::model::attributes::AttributeDomain::Point,
+                                        crate::core::model::attributes::AttributeStorage::Float3(Vec::new()),
+                                    )
+                                });
+                                if let crate::core::model::attributes::AttributeStorage::Float3(ref mut vals) = entry.storage {
+                                    vals.resize(out.verts.len(), Vec3::ZERO);
+                                    for (li, &wn) in local_v.iter().enumerate() {
+                                        let v = mat4_transform_vec(&world_m, Vec3::new(rows[li][0], rows[li][1], rows[li][2]));
+                                        let cv = if convert_yup { Vec3::new(v.x, -v.z, v.y) } else { v };
+                                        if wn < vals.len() {
+                                            vals[wn] = cv;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
             // Optional TEXCOORD_0 (audit F5): per-POSITION UVs with V
             // flipped back (glTF V-down -> engine V-up, mirroring exporter).
             let local_uvs: Option<Vec<[f32; 2]>> = match prim
@@ -1441,6 +1808,16 @@ fn read_glb_geometry(
                                 rows[col_ord[2]],
                             ]);
                     }
+                    for (ck, rows) in &extra_colors {
+                        out.color_layers
+                            .entry(format!("Color.{ck}"))
+                            .or_default()
+                            .push(vec![
+                                rows[col_ord[0]],
+                                rows[col_ord[1]],
+                                rows[col_ord[2]],
+                            ]);
+                    }
                     // Audit F6: keep glTF split normals per corner
                     // (weld averaging into vertex_normals remains as the
                     // legacy channel).
@@ -1462,7 +1839,6 @@ fn read_glb_geometry(
                     suffix += 1;
                 }
                 drop_unused_default_slot(&mut out);
-                ensure_outward_winding_if_closed(&mut out);
                 normalize_vertex_normals(&mut out);
                 parts.push((unique, std::mem::take(&mut out)));
             } else {
@@ -1475,7 +1851,6 @@ fn read_glb_geometry(
     }
     if !separate_parts && !out.faces.is_empty() {
         drop_unused_default_slot(&mut out);
-        ensure_outward_winding_if_closed(&mut out);
         normalize_vertex_normals(&mut out);
         parts.push((String::new(), out));
     }
@@ -1590,12 +1965,27 @@ fn read_abc_bytes_with_limits(
     for obj in archive.objects {
         let sidx = sample_index.min(obj.point_samples.len().saturating_sub(1));
         let Some(pts0) = obj.point_samples.get(sidx) else { continue };
+        // F13: independently clamp per-property sample indices so mixed-cadence caches decode consistently.
+        let ns_idx = sample_index.min(obj.normal_samples.len().saturating_sub(1));
+        let uv_sidx = sample_index.min(obj.uv_samples.len().saturating_sub(1));
+        let fc_sidx = sample_index.min(obj.face_count_samples.len().saturating_sub(1));
+        let fi_sidx = sample_index.min(obj.face_index_samples.len().saturating_sub(1));
+        let face_counts: &[i32] = obj
+            .face_count_samples
+            .get(fc_sidx)
+            .map(Vec::as_slice)
+            .unwrap_or(&obj.face_counts);
+        let face_indices: &[i32] = obj
+            .face_index_samples
+            .get(fi_sidx)
+            .map(Vec::as_slice)
+            .unwrap_or(&obj.face_indices);
         // GEO-03: apply the selected sample's xform (column-major 4x4,
         // same convention as the writer) in file space before the
         // Y-up -> Z-up conversion; stored normals get the same transform.
         let xf = obj
             .xform_samples
-            .get(sidx)
+            .get(sample_index.min(obj.xform_samples.len().saturating_sub(1)))
             .or_else(|| obj.xform_samples.first())
             .copied();
         // Direction transform shared by stored normals (xform + Y-up).
@@ -1629,7 +2019,7 @@ fn read_abc_bytes_with_limits(
         }
         // GEO-03: carry the stored per-vertex normals of the selected
         // sample through the same xform + Y-up conversion as the points.
-        if let Some(ns) = obj.normal_samples.get(sidx).filter(|ns| ns.len() == pts0.len()) {
+        if let Some(ns) = obj.normal_samples.get(ns_idx).filter(|ns| ns.len() == pts0.len()) {
             mesh.vertex_normals.resize(mesh.verts.len(), Vec3::ZERO);
             for (j, n) in ns.iter().enumerate() {
                 let tn = xf_dir(*n);
@@ -1639,19 +2029,18 @@ fn read_abc_bytes_with_limits(
         // Audit F12: face-varying (per-corner) normals — when the sample
         // is corner-count sized (Blender writes N with geoScope=fvr),
         // average per vertex through the same xform + Y-up conversion.
-        let total_corners: usize = obj.face_counts.iter().map(|&c| c.max(0) as usize).sum();
-        let ns_fvr = obj.normal_samples.get(sidx).filter(|ns| {
+        let total_corners: usize = face_counts.iter().map(|&c| c.max(0) as usize).sum();
+        let ns_fvr = obj.normal_samples.get(ns_idx).filter(|ns| {
             ns.len() == total_corners && total_corners > 0 && ns.len() != pts0.len()
         });
         if mesh.vertex_normals.len() < base + pts0.len() {
             if let Some(ns) = ns_fvr {
                 mesh.vertex_normals.resize(base + pts0.len(), Vec3::ZERO);
                 let mut ccursor = 0usize;
-                for &cnt_i in &obj.face_counts {
+                for &cnt_i in face_counts {
                     let cnt = cnt_i.max(0) as usize;
                     for k in 0..cnt {
-                        let vi = obj
-                            .face_indices
+                        let vi = face_indices
                             .get(ccursor + k)
                             .copied()
                             .unwrap_or(0)
@@ -1671,18 +2060,18 @@ fn read_abc_bytes_with_limits(
                 }
             }
         }
-        let uv_vals = obj.uv_samples.get(sidx);
+        let uv_vals = obj.uv_samples.get(uv_sidx);
         let mut cursor = 0usize;
-        for &cnt_i in &obj.face_counts {
+        for &cnt_i in face_counts {
             let cnt = cnt_i.max(0) as usize;
-            if cursor + cnt > obj.face_indices.len() {
+            if cursor + cnt > face_indices.len() {
                 return Err("ABC face_indices shorter than face_counts sum".into());
             }
             if cnt >= 3 {
                 if mesh.faces.len() >= max_faces {
                     return Err(format!("ABC exceeds max face budget ({max_faces})"));
                 }
-                let ring: SmallVec<[usize; 4]> = obj.face_indices[cursor..cursor + cnt]
+                let ring: SmallVec<[usize; 4]> = face_indices[cursor..cursor + cnt]
                     .iter()
                     .map(|&i| base + i.max(0) as usize)
                     .collect();
@@ -1712,6 +2101,32 @@ fn read_abc_bytes_with_limits(
                         mesh.faces[nf].uvs = uvs;
                     }
                 }
+                // Audit F20: populate extra named UV GeomParams into mesh.uv_layers.
+                for (lname, extra_samples, extra_indices) in &obj.extra_uv_layers {
+                    if let Some(vals) = extra_samples.get(sample_index.min(extra_samples.len().saturating_sub(1))) {
+                        let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(cnt);
+                        let mut complete = true;
+                        for k in 0..cnt {
+                            let uv = if !extra_indices.is_empty() {
+                                extra_indices
+                                    .get(cursor + k)
+                                    .and_then(|&ix| vals.get(ix.max(0) as usize).copied())
+                            } else {
+                                vals.get(cursor + k).copied()
+                            };
+                            match uv {
+                                Some(u) => uvs.push(u),
+                                None => {
+                                    complete = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if complete && uvs.len() == cnt {
+                            mesh.uv_layers.entry(lname.clone()).or_default().push(uvs);
+                        }
+                    }
+                }
                 // Audit F6: face-varying normals stored per corner.
                 // File order is CW; the reader reversed face_indices to
                 // CCW, so imported corner k maps to file corner cnt-1-k.
@@ -1720,49 +2135,423 @@ fn read_abc_bytes_with_limits(
                         .map(|k| xf_dir(ns[cursor + (cnt - 1 - k)]))
                         .collect();
                 }
+                // Populate vertex/corner colors from Alembic `.arbGeomParams`.
+                for (li, (cname, csamps, cidxs)) in obj.color_layers.iter().enumerate() {
+                    if let Some(cvals) = csamps.get(sample_index.min(csamps.len().saturating_sub(1))) {
+                        let mut fcols: Vec<[f32; 4]> = Vec::with_capacity(cnt);
+                        for k in 0..cnt {
+                            let c = if !cidxs.is_empty() {
+                                cidxs.get(cursor + k).and_then(|&ix| cvals.get(ix.max(0) as usize).copied())
+                            } else if cvals.len() == total_corners {
+                                cvals.get(cursor + (cnt - 1 - k)).copied()
+                            } else {
+                                face_indices
+                                    .get(cursor + k)
+                                    .and_then(|&vi| cvals.get(vi.max(0) as usize).copied())
+                            };
+                            if let Some(cv) = c {
+                                fcols.push(cv);
+                            }
+                        }
+                        if fcols.len() == cnt {
+                            if li == 0 {
+                                mesh.faces[nf].colors = fcols.clone();
+                            }
+                            mesh.color_layers.entry(cname.clone()).or_default().push(fcols);
+                            if mesh.active_color_layer.is_none() {
+                                mesh.active_color_layer = Some(cname.clone());
+                            }
+                        }
+                    }
+                }
             }
             cursor += cnt;
         }
     }
+    if !mesh.faces.is_empty() && mesh.faces.iter().all(|f| !f.uvs.is_empty()) {
+        let uvs: Vec<Vec<[f32; 2]>> = mesh.faces.iter().map(|f| f.uvs.clone()).collect();
+        mesh.uv_layers.entry("UVMap".into()).or_insert(uvs);
+        mesh.active_uv_layer.get_or_insert_with(|| "UVMap".into());
+    }
     if mesh.faces.is_empty() {
         return Err("ABC contained no valid polygon faces".into());
     }
-    ensure_outward_winding_if_closed(&mut mesh);
     Ok(mesh)
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `ply`, `stl`, `fbx`, `usd`, `usda`, `usdc`, `abc`)
+fn xml_attr_val<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        if let Some(pos) = tag.find(&needle) {
+            let rest = &tag[pos + needle.len()..];
+            if let Some(end) = rest.find(quote) {
+                return Some(&rest[..end]);
+            }
+        }
+    }
+    None
+}
+
+fn hex_rgba_3mf(s: &str) -> Option<[f32; 4]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() == 6 || h.len() == 8 {
+        let r = u8::from_str_radix(&h[0..2], 16).ok()? as f32 / 255.0;
+        let g = u8::from_str_radix(&h[2..4], 16).ok()? as f32 / 255.0;
+        let b = u8::from_str_radix(&h[4..6], 16).ok()? as f32 / 255.0;
+        let a = if h.len() == 8 { u8::from_str_radix(&h[6..8], 16).ok()? as f32 / 255.0 } else { 1.0 };
+        return Some([r, g, b, a]);
+    }
+    None
+}
+
+/// Pure-Rust 3MF (`.3mf`) importer supporting OPC ZIP Store/Deflate packages, `<vertex>`, `<triangle>`,
+/// `<basematerials>/<base displaycolor=...>`, and `<model unit=...>` (`F24`).
+pub fn read_3mf_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(format!("3MF exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    }
+    let mut off = 0usize;
+    let mut model_xml: Option<String> = None;
+    while off + 30 <= bytes.len() {
+        let sig = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        if sig != 0x0403_4B50 {
+            if let Some(next_off) = bytes[off..].windows(4).position(|w| w == 0x0403_4B50u32.to_le_bytes()) {
+                off += next_off;
+                continue;
+            }
+            break;
+        }
+        let method = u16::from_le_bytes([bytes[off + 8], bytes[off + 9]]);
+        let comp_sz = u32::from_le_bytes([bytes[off + 18], bytes[off + 19], bytes[off + 20], bytes[off + 21]]) as usize;
+        let uncomp_sz = u32::from_le_bytes([bytes[off + 22], bytes[off + 23], bytes[off + 24], bytes[off + 25]]) as usize;
+        let name_len = u16::from_le_bytes([bytes[off + 26], bytes[off + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[off + 28], bytes[off + 29]]) as usize;
+        let data_start = off + 30 + name_len + extra_len;
+        if data_start > bytes.len() {
+            break;
+        }
+        let name = String::from_utf8_lossy(&bytes[off + 30..off + 30 + name_len]).to_ascii_lowercase();
+        let data_end = if comp_sz > 0 {
+            data_start.saturating_add(comp_sz).min(bytes.len())
+        } else {
+            bytes[data_start..]
+                .windows(4)
+                .position(|w| w == 0x0403_4B50u32.to_le_bytes() || w == 0x0201_4B50u32.to_le_bytes())
+                .map(|p| data_start + p)
+                .unwrap_or(bytes.len())
+        };
+        if name.ends_with(".model") {
+            let raw = &bytes[data_start..data_end];
+            let decoded = match method {
+                0 => raw.to_vec(),
+                8 => crate::nodes::io_formats::inflate_deflate_limited(
+                    raw,
+                    Some(uncomp_sz.max(MAX_IMPORT_BYTES.min(64 * 1024 * 1024))),
+                )
+                .map_err(|e| format!("3MF deflate failed: {e}"))?,
+                _ => return Err(format!("3MF unsupported ZIP compression method {method}")),
+            };
+            model_xml = Some(String::from_utf8(decoded).map_err(|e| format!("3MF model UTF-8: {e}"))?);
+            break;
+        }
+        off = data_end.max(data_start + 1);
+    }
+    let xml = model_xml.ok_or("3MF archive contained no .model entry")?;
+    let mut mesh = PolyMesh::new();
+    let mut base_groups: HashMap<String, Vec<Material>> = HashMap::new();
+    let mut cur_bm_id: Option<String> = None;
+    let mut mat_slot_map: HashMap<(String, usize), u16> = HashMap::new();
+    let mut object_vert_offset: usize = 0;
+
+    let mut pos = 0usize;
+    while let Some(lt) = xml[pos..].find('<') {
+        let abs_lt = pos + lt;
+        let Some(gt) = xml[abs_lt..].find('>') else { break };
+        let tag = xml[abs_lt + 1..abs_lt + gt].trim();
+        pos = abs_lt + gt + 1;
+        if tag.starts_with("basematerials") {
+            cur_bm_id = xml_attr_val(tag, "id").map(str::to_string);
+            if let Some(ref bid) = cur_bm_id {
+                base_groups.entry(bid.clone()).or_default();
+            }
+        } else if tag.starts_with("/basematerials") {
+            cur_bm_id = None;
+        } else if tag.starts_with("base ") || tag == "base" {
+            if let Some(ref bid) = cur_bm_id {
+                let name = xml_attr_val(tag, "name").unwrap_or("3mf_mat").to_string();
+                let color = xml_attr_val(tag, "displaycolor")
+                    .and_then(hex_rgba_3mf)
+                    .unwrap_or([0.8, 0.8, 0.8, 1.0]);
+                base_groups.entry(bid.clone()).or_default().push(Material {
+                    name,
+                    color,
+                    ..Material::default()
+                });
+            }
+        } else if tag.starts_with("object") {
+            object_vert_offset = mesh.verts.len();
+        } else if tag.starts_with("vertex") {
+            let x: f64 = xml_attr_val(tag, "x").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let y: f64 = xml_attr_val(tag, "y").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let z: f64 = xml_attr_val(tag, "z").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                return Err("3MF contains non-finite vertex".into());
+            }
+            mesh.add_vert(Vec3::new(x, y, z));
+        } else if tag.starts_with("triangle") {
+            if mesh.faces.len() >= MAX_IMPORT_FACES {
+                return Err(format!("3MF exceeds max face budget ({MAX_IMPORT_FACES})"));
+            }
+            let v1 = xml_attr_val(tag, "v1").and_then(|s| s.parse::<usize>().ok());
+            let v2 = xml_attr_val(tag, "v2").and_then(|s| s.parse::<usize>().ok());
+            let v3 = xml_attr_val(tag, "v3").and_then(|s| s.parse::<usize>().ok());
+            if let (Some(a), Some(b), Some(c)) = (v1, v2, v3) {
+                let va = object_vert_offset + a;
+                let vb = object_vert_offset + b;
+                let vc = object_vert_offset + c;
+                if va < mesh.verts.len() && vb < mesh.verts.len() && vc < mesh.verts.len() && va != vb && vb != vc && va != vc {
+                    let fi = mesh.add_face(SmallVec::from_slice(&[va, vb, vc]), 0, Some("imported"));
+                    if let (Some(pid), Some(p1)) = (xml_attr_val(tag, "pid"), xml_attr_val(tag, "p1").and_then(|s| s.parse::<usize>().ok())) {
+                        if let Some(m) = base_groups.get(pid).and_then(|list| list.get(p1)) {
+                            let slot = *mat_slot_map.entry((pid.to_string(), p1)).or_insert_with(|| {
+                                mesh.add_material(m.clone())
+                            });
+                            mesh.faces[fi].mat_id = slot;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if mesh.faces.is_empty() {
+        return Err("3MF contained no valid triangles".into());
+    }
+    Ok(mesh)
+}
+
+fn step_split_top_args(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut start = 0usize;
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => in_str = !in_str,
+            b'(' if !in_str => depth += 1,
+            b')' if !in_str => depth = (depth - 1).max(0),
+            b',' if !in_str && depth == 0 => {
+                out.push(body[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(body[start..].trim().to_string());
+    out
+}
+
+fn step_parse_refs(expr: &str) -> Vec<usize> {
+    expr.split(|c: char| c == ',' || c == '(' || c == ')' || c.is_whitespace())
+        .filter_map(|t| t.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()))
+        .collect()
+}
+
+/// Pure-Rust faceted/B-Rep ISO 10303-21 STEP importer (`CLOSED_SHELL` & `OPEN_SHELL` `ADVANCED_FACE`s) (`F24`).
+pub fn read_step_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(format!("STEP exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "STEP must be valid UTF-8 ASCII".to_string())?;
+    let mut entities: HashMap<usize, (String, String)> = HashMap::new();
+    let mut merged = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            merged.push_str(trimmed);
+            merged.push(' ');
+        }
+    }
+    for stmt in merged.split(';') {
+        let s = stmt.trim();
+        if !s.starts_with('#') {
+            continue;
+        }
+        let Some(eq) = s.find('=') else { continue };
+        let Ok(id) = s[1..eq].trim().parse::<usize>() else { continue };
+        let rhs = s[eq + 1..].trim();
+        let Some(open) = rhs.find('(') else { continue };
+        let Some(close) = rhs.rfind(')') else { continue };
+        if close <= open {
+            continue;
+        }
+        let etype = rhs[..open].trim().to_ascii_uppercase();
+        let args = rhs[open + 1..close].trim().to_string();
+        entities.insert(id, (etype, args));
+    }
+
+    let mut cartesian: HashMap<usize, Vec3> = HashMap::new();
+    let mut vertex_pt: HashMap<usize, usize> = HashMap::new();
+    let mut edge_curve: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut oriented_edge: HashMap<usize, (usize, bool)> = HashMap::new();
+    let mut edge_loops: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut poly_loops: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut face_outer_bounds: HashMap<usize, usize> = HashMap::new();
+    let mut advanced_faces: Vec<usize> = Vec::new();
+    let mut bb = Aabb::empty();
+
+    for (&id, (etype, args)) in &entities {
+        let parts = step_split_top_args(args);
+        match etype.as_str() {
+            "CARTESIAN_POINT" if parts.len() >= 2 => {
+                let coords: Vec<f64> = parts[1]
+                    .trim_matches(|c| c == '(' || c == ')')
+                    .split(',')
+                    .filter_map(|v| v.trim().parse::<f64>().ok())
+                    .collect();
+                if coords.len() == 3 && coords.iter().all(|v| v.is_finite()) {
+                    let p = Vec3::new(coords[0], coords[1], coords[2]);
+                    bb.include(p);
+                    cartesian.insert(id, p);
+                }
+            }
+            "VERTEX_POINT" if parts.len() >= 2 => {
+                if let Some(&cp) = step_parse_refs(&parts[1]).first() {
+                    vertex_pt.insert(id, cp);
+                }
+            }
+            "EDGE_CURVE" if parts.len() >= 3 => {
+                if let (Some(&v0), Some(&v1)) = (step_parse_refs(&parts[1]).first(), step_parse_refs(&parts[2]).first()) {
+                    edge_curve.insert(id, (v0, v1));
+                }
+            }
+            "ORIENTED_EDGE" if parts.len() >= 5 => {
+                if let Some(&eid) = step_parse_refs(&parts[3]).first() {
+                    let sense = !parts[4].contains(".F.");
+                    oriented_edge.insert(id, (eid, sense));
+                }
+            }
+            "EDGE_LOOP" if parts.len() >= 2 => {
+                edge_loops.insert(id, step_parse_refs(&parts[1]));
+            }
+            "POLY_LOOP" if parts.len() >= 2 => {
+                poly_loops.insert(id, step_parse_refs(&parts[1]));
+            }
+            "FACE_OUTER_BOUND" | "FACE_BOUND" if parts.len() >= 2 => {
+                if let Some(&lid) = step_parse_refs(&parts[1]).first() {
+                    face_outer_bounds.insert(id, lid);
+                }
+            }
+            "ADVANCED_FACE" => {
+                if let Some(fb) = parts.get(1).and_then(|s| step_parse_refs(s).into_iter().next()) {
+                    advanced_faces.push(fb);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let quant = weld_quant_from_aabb(&bb);
+    let mut mesh = PolyMesh::new();
+    let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    for fb_id in advanced_faces {
+        if mesh.faces.len() >= MAX_IMPORT_FACES {
+            return Err(format!("STEP exceeds max face budget ({MAX_IMPORT_FACES})"));
+        }
+        let Some(&loop_id) = face_outer_bounds.get(&fb_id) else { continue };
+        let mut ring_pts: Vec<Vec3> = Vec::new();
+        if let Some(cp_refs) = poly_loops.get(&loop_id) {
+            for r in cp_refs {
+                if let Some(&p) = cartesian.get(r) {
+                    ring_pts.push(p);
+                }
+            }
+        } else if let Some(oe_refs) = edge_loops.get(&loop_id) {
+            for &oe_id in oe_refs {
+                let Some(&(ec_id, sense)) = oriented_edge.get(&oe_id) else { continue };
+                let Some(&(vp0, vp1)) = edge_curve.get(&ec_id) else { continue };
+                let start_vp = if sense { vp0 } else { vp1 };
+                if let Some(&cp) = vertex_pt.get(&start_vp) {
+                    if let Some(&p) = cartesian.get(&cp) {
+                        ring_pts.push(p);
+                    }
+                }
+            }
+        }
+        let mut ring: SmallVec<[usize; 4]> = SmallVec::new();
+        for p in ring_pts {
+            let vi = *weld.entry(weld_key_q(p, quant)).or_insert_with(|| mesh.add_vert(p));
+            if ring.last().copied() != Some(vi) {
+                ring.push(vi);
+            }
+        }
+        if ring.len() >= 3 && ring.first() == ring.last() {
+            ring.pop();
+        }
+        if ring.len() >= 3 {
+            mesh.add_face(ring, 0, Some("imported"));
+        }
+    }
+    if mesh.faces.is_empty() {
+        return Err("STEP contained no triangulated/BREP faces".into());
+    }
+    Ok(mesh)
+}
+
+/// Import mesh bytes by format extension
+/// (`glb`, `obj`, `ply`, `stl`, `fbx`, `usd`, `usda`, `usdc`, `abc`, `3mf`, `step`, `stp`)
 /// with explicit resource limits and options.
 pub fn import_mesh_bytes_with_options(
     bytes: &[u8],
     ext: &str,
     opts: &ImportOptions,
 ) -> Result<PolyMesh, String> {
-    match ext.trim_start_matches('.').to_lowercase().as_str() {
+    let mut mesh = match ext.trim_start_matches('.').to_lowercase().as_str() {
         "glb" => {
             if bytes.len() > opts.max_bytes {
                 return Err(format!("GLB exceeds max size ({} bytes)", opts.max_bytes));
             }
-            read_glb_bytes_with_opts(bytes, opts.yup)
+            read_glb_bytes_with_opts(bytes, opts.yup)?
         }
-        "obj" => read_obj_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
-        "ply" => read_ply_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
-        "fbx" => read_fbx_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
-        "usd" | "usda" | "usdc" => read_usd_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
-        "abc" => read_abc_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces, opts.yup, opts.sample_index),
+        "obj" => read_obj_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
+        "ply" => read_ply_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
+        "fbx" => read_fbx_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
+        "usd" | "usda" | "usdc" => read_usd_bytes_with_options(bytes, opts.max_bytes, opts.max_faces, opts.sample_index)?,
+        "abc" => read_abc_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces, opts.yup, opts.sample_index)?,
+        "3mf" => {
+            if bytes.len() > opts.max_bytes {
+                return Err(format!("3MF exceeds max size ({} bytes)", opts.max_bytes));
+            }
+            read_3mf_bytes(bytes)?
+        }
+        "step" | "stp" => {
+            if bytes.len() > opts.max_bytes {
+                return Err(format!("STEP exceeds max size ({} bytes)", opts.max_bytes));
+            }
+            read_step_bytes(bytes)?
+        }
         "stl" => {
             if bytes.len() > opts.max_bytes {
                 return Err(format!("STL exceeds max size ({} bytes)", opts.max_bytes));
             }
-            read_stl_bytes(bytes)
+            read_stl_bytes(bytes)?
         }
-        other => Err(format!(
-            "unsupported import extension '.{other}' (supported: .glb, .obj, .ply, .stl, .fbx, .usd, .usda, .usdc, .abc)"
-        )),
+        other => {
+            return Err(format!(
+                "unsupported import extension '.{other}' (supported: .glb, .obj, .ply, .stl, .fbx, .usd, .usda, .usdc, .abc, .3mf, .step, .stp)"
+            ));
+        }
+    };
+    if opts.fix_winding {
+        ensure_outward_winding_if_closed(&mut mesh);
     }
+    Ok(mesh)
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `ply`, `stl`) with optional `yup` override for `.glb`.
+/// Import mesh bytes by format extension (`glb`, `obj`, `ply`, `stl`, `fbx`, `usd`, `usda`, `usdc`, `abc`, `3mf`, `step`, `stp`)
+/// with optional `yup` override for `.glb`.
 pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
     import_mesh_bytes_with_options(
         bytes,
@@ -1774,18 +2563,40 @@ pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -
     )
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `stl`).
+/// Import mesh bytes by format extension.
 pub fn import_mesh_bytes(bytes: &[u8], ext: &str) -> Result<PolyMesh, String> {
     import_mesh_bytes_with_opts(bytes, ext, None)
 }
 
-/// Import mesh file from disk by extension (`.glb`, `.obj`, `.stl`) with optional `yup` override for `.glb`.
+/// Import mesh file from disk by extension (loading companion `.mtl` for `.obj` when referenced by `mtllib`).
 pub fn import_mesh_with_opts(path: &Path, yup: Option<bool>) -> Result<PolyMesh, String> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("");
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if ext.eq_ignore_ascii_case("obj") {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            let mut combined_mtl = String::new();
+            for line in text.lines() {
+                let l = line.split('#').next().unwrap_or("").trim();
+                if let Some(rest) = l.strip_prefix("mtllib") {
+                    let rel = rest.trim();
+                    if !rel.is_empty() {
+                        if let Some(dir) = path.parent() {
+                            if let Ok(m) = std::fs::read_to_string(dir.join(rel)) {
+                                combined_mtl.push_str(&m);
+                                combined_mtl.push('\n');
+                            }
+                        }
+                    }
+                }
+            }
+            if !combined_mtl.is_empty() {
+                return read_obj_with_mtl_bytes(&bytes, Some(combined_mtl.as_bytes()), MAX_IMPORT_BYTES, MAX_IMPORT_FACES);
+            }
+        }
+    }
     import_mesh_bytes_with_opts(&bytes, ext, yup)
 }
 
@@ -2090,5 +2901,204 @@ mod tests {
             "{:?}",
             m2.faces[0].corner_normals
         );
+    }
+
+    #[test]
+    fn obj_import_preserves_split_normals_and_marks_sharp_edges() {
+        // E16/E18: two perpendicular quads sharing an edge with split OBJ normals
+        // preserve per-corner normals and mark the sharp seam in `sharp_edges`
+        // instead of synthesizing a blurred 45-deg vertex normal at shared corners.
+        let obj = "\
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0 0 1
+v 0 1 1
+vn 0 0 1
+vn 1 0 0
+f 1//1 2//1 3//1 4//1
+f 1//2 4//2 6//2 5//2
+";
+        let m = import_mesh_bytes(obj.as_bytes(), "obj").unwrap();
+        assert_eq!(m.faces.len(), 2);
+        // OBJ Y-up -> engine Z-up converts vn (0,0,1) to (0,-1,0) and (1,0,0) to (1,0,0).
+        assert!(m.faces[0].corner_normals.iter().all(|n| (n.y + 1.0).abs() < 1e-6));
+        assert!(m.faces[1].corner_normals.iter().all(|n| (n.x - 1.0).abs() < 1e-6));
+        assert!(!m.sharp_edges.is_empty(), "E16: split-normal crease must populate sharp_edges");
+        assert!(
+            m.vertex_normals.is_empty() || m.vertex_normals.iter().any(|n| n.len_sq() < 1e-12),
+            "E18: shared sharp corners must not synthesize diagonal averaged vertex_normals"
+        );
+    }
+
+    #[test]
+    fn f4_import_preserves_inward_winding_unless_fix_winding_enabled() {
+        let mut flipped = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        flipped.flip_winding();
+        assert!(flipped.signed_volume() < -7.9);
+        let obj = crate::core::io::export::write_obj_bytes(&flipped).unwrap();
+
+        let kept = import_mesh_bytes_with_options(&obj, "obj", &ImportOptions::default()).unwrap();
+        assert!(
+            kept.signed_volume() < -7.9,
+            "F4: default import must preserve intentional inward winding, got {}",
+            kept.signed_volume()
+        );
+
+        let fixed = import_mesh_bytes_with_options(
+            &obj,
+            "obj",
+            &ImportOptions {
+                fix_winding: true,
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            fixed.signed_volume() > 7.9,
+            "F4: fix_winding=true flips closed negative-volume shell outward, got {}",
+            fixed.signed_volume()
+        );
+    }
+
+    #[test]
+    fn f5_f20_f21_f22_glb_roundtrips_tangent_joints_morph_color_layers_and_custom_attrs() {
+        use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+        let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let nv = m.verts.len();
+        m.set_named_attribute(NamedAttribute::new(
+            "tangent",
+            AttributeDomain::Point,
+            AttributeStorage::Quaternion(vec![[-1.0, 1.0, 0.0, 0.0]; nv]),
+        ))
+        .unwrap();
+        m.set_named_attribute(NamedAttribute::new(
+            "gltf_joints_0",
+            AttributeDomain::Point,
+            AttributeStorage::Quaternion(vec![[1.0, 2.0, 0.0, 0.0]; nv]),
+        ))
+        .unwrap();
+        m.set_named_attribute(NamedAttribute::new(
+            "gltf_weights_0",
+            AttributeDomain::Point,
+            AttributeStorage::Quaternion(vec![[0.75, 0.25, 0.0, 0.0]; nv]),
+        ))
+        .unwrap();
+        m.set_named_attribute(NamedAttribute::new(
+            "morph_target_0",
+            AttributeDomain::Point,
+            AttributeStorage::Float3(vec![Vec3::new(0.0, 0.0, 0.5); nv]),
+        ))
+        .unwrap();
+        m.set_named_attribute(NamedAttribute::new(
+            "heat",
+            AttributeDomain::Point,
+            AttributeStorage::Float((0..nv).map(|i| i as f64 * 0.1).collect()),
+        ))
+        .unwrap();
+        for f in &mut m.faces {
+            f.colors = vec![[1.0, 0.2, 0.2, 1.0]; f.verts.len()];
+        }
+        m.color_layers.insert(
+            "MaskCol".into(),
+            m.faces
+                .iter()
+                .map(|f| vec![[0.1, 0.8, 0.3, 1.0]; f.verts.len()])
+                .collect(),
+        );
+
+        let glb = crate::core::io::export::export_mesh_bytes(&m, "glb").unwrap();
+        let back = import_mesh_bytes(&glb, "glb").unwrap();
+        assert!(back.named_attributes.get("tangent").is_some(), "F5: TANGENT imported");
+        assert!(back.named_attributes.get("gltf_joints_0").is_some(), "F5: JOINTS_0 imported");
+        assert!(back.named_attributes.get("gltf_weights_0").is_some(), "F5: WEIGHTS_0 imported");
+        assert!(back.named_attributes.get("morph_target_0").is_some(), "F5: morph target imported");
+        assert!(back.named_attributes.get("_heat").is_some(), "F21: custom scalar attribute roundtripped");
+        assert!(!back.color_layers.is_empty(), "F22: extra COLOR_1 color_layer preserved");
+    }
+
+    #[test]
+    fn f14_f23_f24_obj_mtl_stl_ascii_3mf_and_open_step_roundtrip() {
+        // F14: OBJ + MTL material roundtrip
+        let mut cube = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        cube.materials.push(Material {
+            name: "copper".into(),
+            color: [0.85, 0.45, 0.25, 0.9],
+            metallic: 0.92,
+            roughness: 0.22,
+            ..Material::default()
+        });
+        let (obj_b, mtl_opt) = crate::core::io::export::write_obj_with_mtl_bytes(&cube).unwrap();
+        let mtl_b = mtl_opt.expect("companion mtl");
+        let obj_txt = std::str::from_utf8(&obj_b).unwrap();
+        assert!(obj_txt.contains("mtllib model.mtl"));
+        let obj_re = read_obj_with_mtl_bytes(&obj_b, Some(&mtl_b), MAX_IMPORT_BYTES, MAX_IMPORT_FACES).unwrap();
+        assert_eq!(obj_re.materials[0].name, "copper");
+        assert!((obj_re.materials[0].color[0] - 0.85).abs() < 1e-3);
+        assert!((obj_re.materials[0].metallic - 0.92).abs() < 1e-3);
+
+        // F23: ASCII STL roundtrip with per-subtri normals on a non-planar quad
+        let mut twist = PolyMesh::new();
+        twist.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        twist.add_vert(Vec3::new(1.0, 0.0, 0.0));
+        twist.add_vert(Vec3::new(1.0, 1.0, 0.5));
+        twist.add_vert(Vec3::new(0.0, 1.0, 0.0));
+        twist.add_face(SmallVec::from_slice(&[0, 1, 2, 3]), 0, None);
+        let stl_ascii = crate::core::io::export::write_stl_ascii_bytes(&twist).unwrap();
+        let stl_txt = std::str::from_utf8(&stl_ascii).unwrap();
+        assert!(stl_txt.contains("solid aetheria_mesh") && stl_txt.contains("facet normal"));
+        let stl_back = read_stl_bytes(&stl_ascii).unwrap();
+        assert_eq!(stl_back.faces.len(), 2);
+        let n0 = stl_back.faces[0].corner_normals[0];
+        let n1 = stl_back.faces[1].corner_normals[0];
+        assert!((n0 - n1).len() > 0.05, "F23: non-planar sub-tris keep distinct normals: {n0:?} vs {n1:?}");
+
+        // F24: 3MF material roundtrip + open STEP export/import roundtrip
+        let mf_bytes = crate::core::io::export::write_3mf_bytes_with_unit(&cube, crate::units::Unit::Millimeter).unwrap();
+        let mf_back = import_mesh_bytes(&mf_bytes, "3mf").unwrap();
+        assert_eq!(mf_back.verts.len(), 8);
+        assert_eq!(mf_back.faces.len(), 12);
+        assert!(!mf_back.materials.is_empty(), "F24: 3MF basematerials restored");
+
+        let step_open = crate::core::io::export::write_step_bytes(&twist).unwrap();
+        let step_txt = std::str::from_utf8(&step_open).unwrap();
+        assert!(step_txt.contains("OPEN_SHELL") && step_txt.contains("SHELL_BASED_SURFACE_MODEL"));
+        let step_back = import_mesh_bytes(&step_open, "step").unwrap();
+        assert_eq!(step_back.faces.len(), 2, "F24: non-planar quad triangulates into 2 planar STEP faces");
+        assert_eq!(step_back.verts.len(), 4);
+    }
+
+    #[test]
+    fn f21_geonodes_named_attributes_sync_with_polymesh() {
+        use crate::nodes::{FieldExpr, GeoNodeKind, GeometryNodeGraph};
+        use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+        let mut cube = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        cube.set_named_attribute(NamedAttribute::new(
+            "pre_attr",
+            AttributeDomain::Point,
+            AttributeStorage::Float(vec![2.5; cube.verts.len()]),
+        ))
+        .unwrap();
+        let mut nodes = std::collections::BTreeMap::new();
+        nodes.insert("in".to_string(), GeoNodeKind::ExternalMesh { input_key: "m".into() });
+        nodes.insert(
+            "store".to_string(),
+            GeoNodeKind::StoreNamedAttribute {
+                input: "in".into(),
+                name: "post_attr".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::Const { value: 4.0 }),
+            },
+        );
+        let g = GeometryNodeGraph {
+            nodes,
+            output_node: "store".into(),
+        };
+        let mut ext = std::collections::BTreeMap::new();
+        ext.insert("m".into(), cube);
+        let out_mesh = g.evaluate_mesh(&ext).unwrap();
+        assert!(out_mesh.named_attributes.get("pre_attr").is_some(), "F21: input mesh named_attributes preserved");
+        assert!(out_mesh.named_attributes.get("post_attr").is_some(), "F21: GeoNodes attribute synced to PolyMesh");
     }
 }

@@ -4,14 +4,14 @@
 use super::graph::GeometryNodeGraph;
 use super::*;
 use super::rotation_field::quat_to_euler_xyz;
-use super::graph::{append_mesh, transform_mesh};
+use super::graph::transform_mesh;
 use crate::core::boolean::{boolean_op, BoolOp};
 use crate::core::deform::solidify_mesh;
 use crate::core::ops::subsurf_catmull_clark_creased;
 use crate::core::sweep::make_tapered_curve_sweep;
 use crate::core::Material;
 
-use crate::core::attributes::{AttributeStorage, GeometryAttributes, NamedAttribute};
+use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 use smallvec::smallvec;
@@ -507,15 +507,177 @@ pub(super) fn eval_join_geometry(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::JoinGeometry { inputs } = kind else { unreachable!() };
-    Ok(    {
-                let mut combined = PolyMesh::new();
-                for (idx, inp) in inputs.iter().enumerate() {
-                    let v = graph.eval_node(inp, external, visiting, cache)?;
-                    let m = GeometryNodeGraph::coerce_to_mesh(v)?;
-                    append_mesh(&mut combined, &m, (idx as u32) + 1);
+    if inputs.is_empty() {
+        return Ok(GeoValue::Mesh(PolyMesh::new()));
+    }
+    let mut vals: Vec<GeoValue> = Vec::with_capacity(inputs.len());
+    for inp in inputs {
+        vals.push(graph.eval_node(inp, external, visiting, cache)?);
+    }
+
+    // F38: Preserve homogeneous Points, Instances, and Curve domains (+ attributes/offsets);
+    // otherwise merge meshes via `PolyMesh::append_mesh` preserving ALL domains/layers/loose_edges.
+    if vals.iter().all(|v| matches!(v, GeoValue::Points(_))) {
+        let mut all_pts = Vec::new();
+        for v in vals {
+            if let GeoValue::Points(pts) = v {
+                all_pts.extend(pts);
+            }
+        }
+        return Ok(GeoValue::Points(all_pts));
+    }
+    if vals.iter().all(|v| matches!(v, GeoValue::Instances(_))) {
+        let mut all_insts = Vec::new();
+        for v in vals {
+            if let GeoValue::Instances(insts) = v {
+                all_insts.extend(insts);
+            }
+        }
+        return Ok(GeoValue::Instances(all_insts));
+    }
+    if vals
+        .iter()
+        .all(|v| matches!(v, GeoValue::Curve(_) | GeoValue::AttributedCurve { .. }))
+    {
+        let mut points = Vec::new();
+        let mut handles_left = Vec::new();
+        let mut handles_right = Vec::new();
+        let mut spline_offsets: Vec<i64> = Vec::new();
+        let mut cyclic_flags: Vec<bool> = Vec::new();
+        let mut spline_type = CurveSplineType::Poly;
+        let mut merged_attrs = GeometryAttributes::new();
+        let mut point_attrs_all_match = true;
+        let mut common_point_attrs: Option<Vec<String>> = None;
+
+        for (vi, v) in vals.iter().enumerate() {
+            match v {
+                GeoValue::Curve(pts) => {
+                    spline_offsets.push(points.len() as i64);
+                    cyclic_flags.push(false);
+                    points.extend_from_slice(pts);
+                    handles_left.extend_from_slice(pts);
+                    handles_right.extend_from_slice(pts);
+                    if !pts.is_empty() {
+                        point_attrs_all_match = false;
+                    }
                 }
-                GeoValue::Mesh(combined)
-            })
+                GeoValue::AttributedCurve {
+                    points: pts,
+                    handles_left: hl,
+                    handles_right: hr,
+                    spline_type: st,
+                    attributes,
+                } => {
+                    if vi == 0 {
+                        spline_type = *st;
+                    }
+                    let base = points.len();
+                    if let Some(AttributeStorage::Int(offs)) =
+                        attributes.get("spline_offsets").map(|a| &a.storage)
+                    {
+                        let cyc = match attributes.get("cyclic").map(|a| &a.storage) {
+                            Some(AttributeStorage::Bool(b)) => Some(b),
+                            _ => None,
+                        };
+                        for (si, &off) in offs.iter().enumerate() {
+                            spline_offsets.push(base as i64 + off.max(0));
+                            let is_c = cyc
+                                .and_then(|b| b.get(si).copied().or_else(|| b.first().copied()))
+                                .unwrap_or(false);
+                            cyclic_flags.push(is_c);
+                        }
+                    } else {
+                        spline_offsets.push(base as i64);
+                        let is_c = match attributes.get("cyclic").map(|a| &a.storage) {
+                            Some(AttributeStorage::Bool(b)) => b.first().copied().unwrap_or(false),
+                            _ => false,
+                        };
+                        cyclic_flags.push(is_c);
+                    }
+                    points.extend_from_slice(pts);
+                    if hl.len() == pts.len() {
+                        handles_left.extend_from_slice(hl);
+                    } else {
+                        handles_left.extend_from_slice(pts);
+                    }
+                    if hr.len() == pts.len() {
+                        handles_right.extend_from_slice(hr);
+                    } else {
+                        handles_right.extend_from_slice(pts);
+                    }
+                    let mut pkeys: Vec<String> = attributes
+                        .iter()
+                        .filter(|(_, a)| a.domain == AttributeDomain::Point)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    pkeys.sort();
+                    if let Some(prev) = &common_point_attrs {
+                        if prev != &pkeys {
+                            point_attrs_all_match = false;
+                        }
+                    } else {
+                        common_point_attrs = Some(pkeys);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if point_attrs_all_match {
+            if let Some(pkeys) = common_point_attrs {
+                for key in pkeys {
+                    let mut acc: Option<AttributeStorage> = None;
+                    for v in &vals {
+                        if let GeoValue::AttributedCurve { attributes, .. } = v {
+                            if let Some(a) = attributes.get(&key) {
+                                match &mut acc {
+                                    None => acc = Some(a.storage.clone()),
+                                    Some(dst) => {
+                                        let _ = dst.append_from(&a.storage);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(storage) = acc {
+                        merged_attrs.attributes.insert(
+                            key.clone(),
+                            NamedAttribute::new(key, AttributeDomain::Point, storage),
+                        );
+                    }
+                }
+            }
+        }
+        merged_attrs.attributes.insert(
+            "spline_offsets".into(),
+            NamedAttribute::new("spline_offsets", AttributeDomain::Curve, AttributeStorage::Int(spline_offsets)),
+        );
+        merged_attrs.attributes.insert(
+            "cyclic".into(),
+            NamedAttribute::new("cyclic", AttributeDomain::Curve, AttributeStorage::Bool(cyclic_flags)),
+        );
+        return Ok(GeoValue::AttributedCurve {
+            points,
+            handles_left,
+            handles_right,
+            spline_type,
+            attributes: merged_attrs,
+        });
+    }
+
+    let mut combined = PolyMesh::new();
+    for v in vals {
+        let m = GeometryNodeGraph::coerce_to_mesh(v)?;
+        combined.append_mesh(&m);
+    }
+    if combined.named_attributes.is_empty() {
+        Ok(GeoValue::Mesh(combined))
+    } else {
+        let attributes = combined.named_attributes.clone();
+        Ok(GeoValue::Attributed {
+            mesh: combined,
+            attributes,
+        })
+    }
 }
 
 pub(super) fn eval_set_material_color(
@@ -550,6 +712,388 @@ pub(super) fn eval_set_material_color(
             })
 }
 
+// ---- Audit F37: 2D CDT helpers (holes, self-intersections, Delaunay flips) ----
+
+fn cdt_signed_area_2d(pts: &[[f64; 2]]) -> f64 {
+    let n = pts.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut s = 0.0;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        s += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1];
+    }
+    0.5 * s
+}
+
+fn cdt_point_in_poly_2d(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    let mut j = n.saturating_sub(1);
+    for i in 0..n {
+        let (xi, yi) = (poly[i][0], poly[i][1]);
+        let (xj, yj) = (poly[j][0], poly[j][1]);
+        if ((yi > p[1]) != (yj > p[1]))
+            && (p[0] < (xj - xi) * (p[1] - yi) / (yj - yi + 1e-30) + xi)
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn cdt_cross2(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn cdt_seg_proper_intersect(
+    a: [f64; 2],
+    b: [f64; 2],
+    c: [f64; 2],
+    d: [f64; 2],
+) -> Option<(f64, f64, [f64; 2])> {
+    let (dx1, dy1) = (b[0] - a[0], b[1] - a[1]);
+    let (dx2, dy2) = (d[0] - c[0], d[1] - c[1]);
+    let denom = dx1 * dy2 - dy1 * dx2;
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let (rx, ry) = (c[0] - a[0], c[1] - a[1]);
+    let t = (rx * dy2 - ry * dx2) / denom;
+    let u = (rx * dy1 - ry * dx1) / denom;
+    if t > 1e-9 && t < 1.0 - 1e-9 && u > 1e-9 && u < 1.0 - 1e-9 {
+        Some((t, u, [a[0] + t * dx1, a[1] + t * dy1]))
+    } else {
+        None
+    }
+}
+
+fn cdt_point_in_tri(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+    let c1 = cdt_cross2(a, b, p);
+    let c2 = cdt_cross2(b, c, p);
+    let c3 = cdt_cross2(c, a, p);
+    c1 >= -1e-10 && c2 >= -1e-10 && c3 >= -1e-10
+}
+
+/// Eberly visible-vertex bridge merging hole (CW) into outer (CCW) ring.
+fn cdt_bridge_hole(
+    outer: Vec<(usize, [f64; 2])>,
+    hole: Vec<(usize, [f64; 2])>,
+) -> Vec<(usize, [f64; 2])> {
+    if hole.is_empty() || outer.is_empty() {
+        return outer;
+    }
+    // Find rightmost vertex M on hole.
+    let (m_hi, &(_, m_pt)) = hole
+        .iter()
+        .enumerate()
+        .max_by(|(_, (_, a)), (_, (_, b))| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
+        .unwrap();
+
+    // Intersect horizontal +X ray from M against all outer edges [p0, p1]
+    let n = outer.len();
+    let mut best_x = f64::INFINITY;
+    let mut best_edge = 0usize;
+    let mut best_ix = [m_pt[0] + 1.0, m_pt[1]];
+    for i in 0..n {
+        let p0 = outer[i].1;
+        let p1 = outer[(i + 1) % n].1;
+        if (p0[1] <= m_pt[1] && p1[1] >= m_pt[1]) || (p1[1] <= m_pt[1] && p0[1] >= m_pt[1]) {
+            let dy = p1[1] - p0[1];
+            if dy.abs() < 1e-14 {
+                continue;
+            }
+            let x_int = p0[0] + (m_pt[1] - p0[1]) * (p1[0] - p0[0]) / dy;
+            if x_int >= m_pt[0] - 1e-12 && x_int < best_x {
+                best_x = x_int;
+                best_edge = i;
+                best_ix = [x_int, m_pt[1]];
+            }
+        }
+    }
+    let e0 = best_edge;
+    let e1 = (best_edge + 1) % n;
+    let mut v_idx = if outer[e0].1[0] >= outer[e1].1[0] { e0 } else { e1 };
+    let v_cand = outer[v_idx].1;
+    // If the +X ray hit an existing vertex directly (`best_ix == v_cand`), it is
+    // strictly visible along the ray and forms a degenerate line — no reflex search needed.
+    if (best_ix[0] - v_cand[0]).hypot(best_ix[1] - v_cand[1]) > 1e-12 {
+        // Check if any vertex of outer falls inside non-degenerate triangle (M, best_ix, v_cand),
+        // picking minimum angle from +X (tie-broken by nearest distance, per Eberly).
+        let tri_ccw = cdt_cross2(m_pt, best_ix, v_cand) >= 0.0;
+        let (ta, tb, tc) = if tri_ccw {
+            (m_pt, best_ix, v_cand)
+        } else {
+            (m_pt, v_cand, best_ix)
+        };
+        let mut best_ang = (v_cand[1] - m_pt[1]).abs().atan2((v_cand[0] - m_pt[0]).max(1e-12));
+        let mut best_dist = (v_cand[0] - m_pt[0]).hypot(v_cand[1] - m_pt[1]);
+        for (idx, &(_, q)) in outer.iter().enumerate() {
+            if idx == v_idx || q[0] < m_pt[0] - 1e-12 {
+                continue;
+            }
+            if (q[0] - m_pt[0]).abs() < 1e-12 && (q[1] - m_pt[1]).abs() < 1e-12 {
+                continue;
+            }
+            if cdt_point_in_tri(q, ta, tb, tc) {
+                let ang = (q[1] - m_pt[1]).abs().atan2((q[0] - m_pt[0]).max(1e-12));
+                let d = (q[0] - m_pt[0]).hypot(q[1] - m_pt[1]);
+                if ang < best_ang - 1e-12 || ((ang - best_ang).abs() <= 1e-12 && d < best_dist) {
+                    best_ang = ang;
+                    best_dist = d;
+                    v_idx = idx;
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(outer.len() + hole.len() + 2);
+    for (i, item) in outer.iter().enumerate() {
+        out.push(*item);
+        if i == v_idx {
+            for k in 0..hole.len() {
+                out.push(hole[(m_hi + k) % hole.len()]);
+            }
+            out.push(hole[m_hi]);
+            out.push(*item);
+        }
+    }
+    out
+}
+
+fn cdt_ear_clip(ring: &[(usize, [f64; 2])]) -> Vec<[usize; 3]> {
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+    let mut work: Vec<(usize, [f64; 2])> = ring.to_vec();
+    let mut tris = Vec::with_capacity(work.len().saturating_sub(2));
+    let mut guard = 0usize;
+    let limit = work.len() * work.len() + 8;
+    while work.len() > 3 && guard < limit {
+        guard += 1;
+        let m = work.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let prev = (i + m - 1) % m;
+            let next = (i + 1) % m;
+            let (ia, pa) = work[prev];
+            let (ib, pb) = work[i];
+            let (ic, pc) = work[next];
+            if ia == ib || ib == ic || ic == ia {
+                work.remove(i);
+                clipped = true;
+                break;
+            }
+            if cdt_cross2(pa, pb, pc) <= 1e-12 {
+                continue;
+            }
+            let any_inside = (0..m).any(|k| {
+                if k == prev || k == i || k == next {
+                    return false;
+                }
+                let (ik, pk) = work[k];
+                if ik == ia || ik == ib || ik == ic {
+                    return false;
+                }
+                cdt_point_in_tri(pk, pa, pb, pc)
+            });
+            if !any_inside {
+                tris.push([ia, ib, ic]);
+                work.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if work.len() == 3 && work[0].0 != work[1].0 && work[1].0 != work[2].0 && work[2].0 != work[0].0 {
+        if cdt_cross2(work[0].1, work[1].1, work[2].1).abs() > 1e-12 {
+            tris.push([work[0].0, work[1].0, work[2].0]);
+        }
+    }
+    tris
+}
+
+fn cdt_in_circumcircle(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> bool {
+    let (ax, ay) = (a[0] - p[0], a[1] - p[1]);
+    let (bx, by) = (b[0] - p[0], b[1] - p[1]);
+    let (cx, cy) = (c[0] - p[0], c[1] - p[1]);
+    let det = (ax * ax + ay * ay) * (bx * cy - cx * by)
+        - (bx * bx + by * by) * (ax * cy - cx * ay)
+        + (cx * cx + cy * cy) * (ax * by - bx * ay);
+    det > 1e-10
+}
+
+fn cdt_lawson_relax(
+    tris: &mut Vec<[usize; 3]>,
+    pts2d: &[[f64; 2]],
+    constrained: &std::collections::HashSet<(usize, usize)>,
+) {
+    let key = |u: usize, v: usize| if u < v { (u, v) } else { (v, u) };
+    let max_iters = (tris.len() * 4).max(8);
+    for _ in 0..max_iters {
+        let mut flipped = false;
+        'outer: for i in 0..tris.len() {
+            for e in 0..3 {
+                let u = tris[i][e];
+                let v = tris[i][(e + 1) % 3];
+                let opp_i = tris[i][(e + 2) % 3];
+                if constrained.contains(&key(u, v)) {
+                    continue;
+                }
+                for j in (i + 1)..tris.len() {
+                    let pos_v = tris[j].iter().position(|&x| x == v);
+                    let pos_u = tris[j].iter().position(|&x| x == u);
+                    if let (Some(pv), Some(pu)) = (pos_v, pos_u) {
+                        if (pv + 1) % 3 != pu {
+                            continue;
+                        }
+                        let opp_j = tris[j][3 - pv - pu];
+                        if opp_j == opp_i {
+                            continue;
+                        }
+                        let (pa, pb, pc, pd) = (pts2d[u], pts2d[v], pts2d[opp_i], pts2d[opp_j]);
+                        // Check quad (opp_i, u, opp_j, v) is strictly convex and violates Delaunay circle.
+                        if cdt_cross2(pa, pc, pd) > 1e-12
+                            && cdt_cross2(pd, pb, pc) > 1e-12
+                            && cdt_in_circumcircle(pa, pb, pc, pd)
+                        {
+                            tris[i] = [opp_i, u, opp_j];
+                            tris[j] = [opp_i, opp_j, v];
+                            flipped = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        if !flipped {
+            break;
+        }
+    }
+}
+
+/// Splits intersecting 2D closed loops into disjoint simple even-odd bounded regions.
+fn cdt_resolve_self_intersections(loops: &[Vec<[f64; 2]>]) -> Vec<Vec<[f64; 2]>> {
+    let mut segs: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    for lp in loops {
+        for i in 0..lp.len() {
+            segs.push((lp[i], lp[(i + 1) % lp.len()]));
+        }
+    }
+    let mut has_crossing = false;
+    let mut splits: Vec<Vec<(f64, [f64; 2])>> = vec![Vec::new(); segs.len()];
+    for i in 0..segs.len() {
+        for j in (i + 1)..segs.len() {
+            if let Some((t, u, ip)) = cdt_seg_proper_intersect(segs[i].0, segs[i].1, segs[j].0, segs[j].1) {
+                has_crossing = true;
+                splits[i].push((t, ip));
+                splits[j].push((u, ip));
+            }
+        }
+    }
+    if !has_crossing {
+        return loops.to_vec();
+    }
+
+    // Deduplicate all subsegment vertices & build planar graph to trace simple cycles.
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    let mut snap = |p: [f64; 2]| -> usize {
+        if let Some(pos) = pts.iter().position(|&q| (q[0] - p[0]).hypot(q[1] - p[1]) < 1e-8) {
+            pos
+        } else {
+            let id = pts.len();
+            pts.push(p);
+            id
+        }
+    };
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for (si, &(a, b)) in segs.iter().enumerate() {
+        splits[si].sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut chain = Vec::with_capacity(splits[si].len() + 2);
+        chain.push(snap(a));
+        for &(_, p) in &splits[si] {
+            let id = snap(p);
+            if chain.last().copied() != Some(id) {
+                chain.push(id);
+            }
+        }
+        let end_id = snap(b);
+        if chain.last().copied() != Some(end_id) {
+            chain.push(end_id);
+        }
+        for w in chain.windows(2) {
+            if w[0] != w[1] {
+                edges.push((w[0], w[1]));
+            }
+        }
+    }
+    let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); pts.len()];
+    for &(u, v) in &edges {
+        if !adj[u].iter().any(|x| x.0 == v) {
+            adj[u].push((v, (pts[v][1] - pts[u][1]).atan2(pts[v][0] - pts[u][0])));
+        }
+        if !adj[v].iter().any(|x| x.0 == u) {
+            adj[v].push((u, (pts[u][1] - pts[v][1]).atan2(pts[u][0] - pts[v][0])));
+        }
+    }
+    for nbrs in &mut adj {
+        nbrs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    }
+    let mut used = std::collections::HashSet::<(usize, usize)>::new();
+    let mut regions: Vec<Vec<[f64; 2]>> = Vec::new();
+    for u0 in 0..pts.len() {
+        for &(v0, _) in &adj[u0] {
+            if !used.insert((u0, v0)) {
+                continue;
+            }
+            let mut cyc = vec![u0];
+            let mut prev = u0;
+            let mut cur = v0;
+            let mut closed = false;
+            for _ in 0..(edges.len() * 2 + 4) {
+                cyc.push(cur);
+                if cur == u0 {
+                    closed = true;
+                    break;
+                }
+                let nbrs = &adj[cur];
+                let Some(pos) = nbrs.iter().position(|x| x.0 == prev) else { break };
+                // Next turn clockwise in CCW-sorted star traces bounded CCW region.
+                let next = nbrs[(pos + nbrs.len() - 1) % nbrs.len()].0;
+                used.insert((cur, next));
+                prev = cur;
+                cur = next;
+            }
+            if closed && cyc.len() >= 4 {
+                cyc.pop();
+                let poly: Vec<[f64; 2]> = cyc.into_iter().map(|i| pts[i]).collect();
+                if cdt_signed_area_2d(&poly) > 1e-10 {
+                    // Pick an interior point via triangle ear / centroid check and apply even-odd parity.
+                    let cent = [
+                        poly.iter().map(|p| p[0]).sum::<f64>() / poly.len() as f64,
+                        poly.iter().map(|p| p[1]).sum::<f64>() / poly.len() as f64,
+                    ];
+                    let test_pt = if cdt_point_in_poly_2d(cent, &poly) {
+                        cent
+                    } else {
+                        [(poly[0][0] + poly[1][0] + poly[2][0]) / 3.0, (poly[0][1] + poly[1][1] + poly[2][1]) / 3.0]
+                    };
+                    let parity = loops.iter().filter(|lp| cdt_point_in_poly_2d(test_pt, lp)).count();
+                    if parity % 2 == 1 {
+                        regions.push(poly);
+                    }
+                }
+            }
+        }
+    }
+    regions
+}
+
 pub(super) fn eval_fill_curve(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -559,24 +1103,215 @@ pub(super) fn eval_fill_curve(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::FillCurve { curve } = kind else { unreachable!() };
-    Ok(    {
-                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
-                    .map_err(|_| format!("[CHECK] FillCurve '{node_id}' expected Curve input"))?;
-                if pts.len() < 3 {
-                    return Err("[CHECK] FillCurve needs at least 3 points".into());
+    let val = graph.eval_node(curve, external, visiting, cache)?;
+    let mut raw_splines: Vec<Vec<Vec3>> = Vec::new();
+    match val {
+        GeoValue::Curve(pts) => raw_splines.push(pts),
+        GeoValue::AttributedCurve {
+            points,
+            handles_left,
+            handles_right,
+            spline_type,
+            attributes,
+        } => {
+            if let Some(AttributeStorage::Int(offs)) = attributes.get("spline_offsets").map(|a| &a.storage) {
+                if !offs.is_empty() && spline_type == CurveSplineType::Poly {
+                    for i in 0..offs.len() {
+                        let start = offs[i].max(0) as usize;
+                        let end = offs.get(i + 1).map(|&o| o.max(0) as usize).unwrap_or(points.len());
+                        if start < end && end <= points.len() {
+                            raw_splines.push(points[start..end].to_vec());
+                        }
+                    }
                 }
-                // Audit F37 residual: build the n-gon and ear-clip
-                // triangulate it (concave-safe) instead of fanning
-                // from the vertex centroid, which spilled outside
-                // concave curves and added a center vertex. Blender
-                // uses CDT (handles holes/intersections); simple
-                // concave polygons are exact here.
-                let mut mesh = PolyMesh::new();
-                mesh.verts = pts.clone();
-                let ring: smallvec::SmallVec<[usize; 4]> = (0..pts.len()).collect();
-                mesh.add_face(ring, 1, None);
-                GeoValue::Mesh(mesh.triangulated())
+            }
+            if raw_splines.is_empty() {
+                let sampled = super::curve::sample_attributed_curve(
+                    &points,
+                    &handles_left,
+                    &handles_right,
+                    spline_type,
+                    &attributes,
+                );
+                raw_splines.push(sampled);
+            }
+        }
+        GeoValue::List(items) => {
+            for item in items {
+                if let Ok(pts) = GeometryNodeGraph::curve_points_of(item) {
+                    raw_splines.push(pts);
+                }
+            }
+        }
+        _ => return Err(format!("[CHECK] FillCurve '{node_id}' expected Curve input")),
+    }
+
+    let mut clean_3d: Vec<Vec<Vec3>> = Vec::new();
+    for sp in raw_splines {
+        let mut c: Vec<Vec3> = Vec::with_capacity(sp.len());
+        for p in sp {
+            if c.last().is_none_or(|&prev| (prev - p).len_sq() > 1e-18) {
+                c.push(p);
+            }
+        }
+        if c.len() >= 2 && (c[0] - c[c.len() - 1]).len_sq() < 1e-18 {
+            c.pop();
+        }
+        if c.len() >= 3 {
+            clean_3d.push(c);
+        }
+    }
+    if clean_3d.is_empty() {
+        return Err("[CHECK] FillCurve needs at least 3 points".into());
+    }
+
+    // Determine projection basis: keep exact XY if planar in Z, else Newell plane basis.
+    let z0 = clean_3d[0][0].z;
+    let is_xy = clean_3d
+        .iter()
+        .all(|lp| lp.iter().all(|p| (p.z - z0).abs() < 1e-8));
+    let (origin, ex, ey) = if is_xy {
+        (Vec3::new(0.0, 0.0, z0), Vec3::X, Vec3::Y)
+    } else {
+        let mut n = Vec3::ZERO;
+        let lp = &clean_3d[0];
+        for i in 0..lp.len() {
+            let a = lp[i];
+            let b = lp[(i + 1) % lp.len()];
+            n.x += (a.y - b.y) * (a.z + b.z);
+            n.y += (a.z - b.z) * (a.x + b.x);
+            n.z += (a.x - b.x) * (a.y + b.y);
+        }
+        let n = if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::Z };
+        let ref_v = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let u = ref_v.cross(n).normalized();
+        let v = n.cross(u).normalized();
+        (clean_3d[0][0], u, v)
+    };
+
+    let loops_2d_raw: Vec<Vec<[f64; 2]>> = clean_3d
+        .iter()
+        .map(|lp| {
+            lp.iter()
+                .map(|&p| {
+                    let d = p - origin;
+                    [d.dot(ex), d.dot(ey)]
+                })
+                .collect()
+        })
+        .collect();
+
+    // Audit F37: split self-intersections / cross-intersections before nesting & CDT bridging.
+    let regions_2d = cdt_resolve_self_intersections(&loops_2d_raw);
+    let mut ccw_loops: Vec<Vec<[f64; 2]>> = Vec::with_capacity(regions_2d.len());
+    for mut lp in regions_2d {
+        let area = cdt_signed_area_2d(&lp);
+        if area.abs() <= 1e-14 {
+            continue;
+        }
+        if area < 0.0 {
+            lp.reverse();
+        }
+        ccw_loops.push(lp);
+    }
+    if ccw_loops.is_empty() {
+        return Err("[CHECK] FillCurve contour has zero area".into());
+    }
+
+    // Nesting parity classification: depth even = outer contour, depth odd = inner hole.
+    let mut depths: Vec<usize> = vec![0; ccw_loops.len()];
+    let mut parent_of: Vec<Option<usize>> = vec![None; ccw_loops.len()];
+    for i in 0..ccw_loops.len() {
+        let probe = ccw_loops[i][0];
+        let mut best_parent: Option<(usize, f64)> = None;
+        for j in 0..ccw_loops.len() {
+            if i == j {
+                continue;
+            }
+            if cdt_point_in_poly_2d(probe, &ccw_loops[j]) {
+                depths[i] += 1;
+                let aj = cdt_signed_area_2d(&ccw_loops[j]);
+                if best_parent.is_none_or(|(_, best_a)| aj < best_a) {
+                    best_parent = Some((j, aj));
+                }
+            }
+        }
+        parent_of[i] = best_parent.map(|(j, _)| j);
+    }
+
+    let mut mesh = PolyMesh::new();
+    let mut pts2d: Vec<[f64; 2]> = Vec::new();
+    let mut vert_of = |p2: [f64; 2]| -> usize {
+        if let Some(pos) = pts2d.iter().position(|&q| (q[0] - p2[0]).hypot(q[1] - p2[1]) < 1e-10) {
+            return pos;
+        }
+        let id = mesh.add_vert(origin + ex * p2[0] + ey * p2[1]);
+        pts2d.push(p2);
+        id
+    };
+    let mut constrained: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let ek = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
+
+    let mut indexed_loops: Vec<Vec<(usize, [f64; 2])>> = Vec::with_capacity(ccw_loops.len());
+    for (li, lp) in ccw_loops.iter().enumerate() {
+        let mut ordered = lp.clone();
+        if depths[li] % 2 == 1 {
+            // Holes must wind CW for Eberly bridging.
+            ordered.reverse();
+        }
+        let ring: Vec<(usize, [f64; 2])> = ordered.iter().map(|&p| (vert_of(p), p)).collect();
+        for k in 0..ring.len() {
+            constrained.insert(ek(ring[k].0, ring[(k + 1) % ring.len()].0));
+        }
+        indexed_loops.push(ring);
+    }
+
+    let mut all_tris: Vec<[usize; 3]> = Vec::new();
+    for i in 0..indexed_loops.len() {
+        if depths[i] % 2 != 0 {
+            continue;
+        }
+        let mut outer = indexed_loops[i].clone();
+        let mut holes: Vec<Vec<(usize, [f64; 2])>> = indexed_loops
+            .iter()
+            .enumerate()
+            .filter(|(hi, _)| depths[*hi] % 2 == 1 && parent_of[*hi] == Some(i))
+            .map(|(_, h)| h.clone())
+            .collect();
+        // Sort holes by max X descending so successive bridges never cross prior holes.
+        holes.sort_by(|a, b| {
+            let max_x = |h: &[(usize, [f64; 2])]| h.iter().map(|(_, p)| p[0]).fold(f64::NEG_INFINITY, f64::max);
+            max_x(b).total_cmp(&max_x(a))
+        });
+        for hole in holes {
+            outer = cdt_bridge_hole(outer, hole);
+        }
+        all_tris.extend(cdt_ear_clip(&outer));
+    }
+
+    cdt_lawson_relax(&mut all_tris, &pts2d, &constrained);
+
+    let (mut min_u, mut max_u, mut min_v, mut max_v) =
+        (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for &p in &pts2d {
+        min_u = min_u.min(p[0]);
+        max_u = max_u.max(p[0]);
+        min_v = min_v.min(p[1]);
+        max_v = max_v.max(p[1]);
+    }
+    let su = (max_u - min_u).max(1e-9);
+    let sv = (max_v - min_v).max(1e-9);
+    for tri in all_tris {
+        let fi = mesh.add_face(smallvec![tri[0], tri[1], tri[2]], 1, None);
+        mesh.faces[fi].uvs = tri
+            .iter()
+            .map(|&vi| {
+                let p = pts2d[vi];
+                [((p[0] - min_u) / su) as f32, ((p[1] - min_v) / sv) as f32]
             })
+            .collect();
+    }
+    Ok(GeoValue::Mesh(mesh))
 }
 
 pub(super) fn eval_set_material(

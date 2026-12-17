@@ -29,7 +29,7 @@ pub enum AttributeDomain {
 
 /// Typed attribute storage (all values aligned 1:1 with the domain elements).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum AttributeStorage {
     Float(Vec<f64>),
     Float2(Vec<[f64; 2]>),
@@ -56,6 +56,267 @@ impl AttributeStorage {
             AttributeStorage::Quaternion(v) => v.len(),
             AttributeStorage::String(v) => v.len(),
             AttributeStorage::Single(inner) => inner.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Creates an empty storage of the same concrete kind as `self`.
+    pub fn empty_like(&self) -> Self {
+        match self {
+            AttributeStorage::Float(_) => AttributeStorage::Float(Vec::new()),
+            AttributeStorage::Float2(_) => AttributeStorage::Float2(Vec::new()),
+            AttributeStorage::Float3(_) => AttributeStorage::Float3(Vec::new()),
+            AttributeStorage::Int(_) => AttributeStorage::Int(Vec::new()),
+            AttributeStorage::Bool(_) => AttributeStorage::Bool(Vec::new()),
+            AttributeStorage::Color(_) => AttributeStorage::Color(Vec::new()),
+            AttributeStorage::Quaternion(_) => AttributeStorage::Quaternion(Vec::new()),
+            AttributeStorage::String(_) => AttributeStorage::String(Vec::new()),
+            AttributeStorage::Single(inner) => inner.empty_like(),
+        }
+    }
+
+    /// Expands `Single` into a flat array of `count` copies; clones already-flat arrays.
+    pub fn expanded_to(&self, count: usize) -> Self {
+        match self {
+            AttributeStorage::Single(inner) => match &**inner {
+                AttributeStorage::Float(v) => AttributeStorage::Float(vec![v.first().copied().unwrap_or(0.0); count]),
+                AttributeStorage::Float2(v) => AttributeStorage::Float2(vec![v.first().copied().unwrap_or([0.0; 2]); count]),
+                AttributeStorage::Float3(v) => AttributeStorage::Float3(vec![v.first().copied().unwrap_or(Vec3::ZERO); count]),
+                AttributeStorage::Int(v) => AttributeStorage::Int(vec![v.first().copied().unwrap_or(0); count]),
+                AttributeStorage::Bool(v) => AttributeStorage::Bool(vec![v.first().copied().unwrap_or(false); count]),
+                AttributeStorage::Color(v) => AttributeStorage::Color(vec![v.first().copied().unwrap_or([0.0; 4]); count]),
+                AttributeStorage::Quaternion(v) => AttributeStorage::Quaternion(vec![v.first().copied().unwrap_or([1.0, 0.0, 0.0, 0.0]); count]),
+                AttributeStorage::String(v) => AttributeStorage::String(vec![v.first().cloned().unwrap_or_default(); count]),
+                AttributeStorage::Single(_) => AttributeStorage::Float(vec![0.0; count]),
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// Appends `count` default values (promoting `Single` to a concrete buffer first if needed).
+    pub fn push_default(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        match self {
+            AttributeStorage::Float(v) => v.resize(v.len() + count, 0.0),
+            AttributeStorage::Float2(v) => v.resize(v.len() + count, [0.0; 2]),
+            AttributeStorage::Float3(v) => v.resize(v.len() + count, Vec3::ZERO),
+            AttributeStorage::Int(v) => v.resize(v.len() + count, 0),
+            AttributeStorage::Bool(v) => v.resize(v.len() + count, false),
+            AttributeStorage::Color(v) => v.resize(v.len() + count, [0.0; 4]),
+            AttributeStorage::Quaternion(v) => v.resize(v.len() + count, [1.0, 0.0, 0.0, 0.0]),
+            AttributeStorage::String(v) => v.resize(v.len() + count, String::new()),
+            AttributeStorage::Single(inner) => {
+                let mut concrete = inner.expanded_to(1);
+                concrete.push_default(count);
+                *self = concrete;
+            }
+        }
+    }
+
+    /// Appends all elements from `other` into `self` (expanding `Single` when appending arrays).
+    pub fn append_from(&mut self, other: &Self) -> Result<(), String> {
+        if let AttributeStorage::Single(inner) = self {
+            *self = inner.expanded_to(1);
+        }
+        if let AttributeStorage::Single(inner) = other {
+            return self.append_from(inner);
+        }
+        match (self, other) {
+            (AttributeStorage::Float(a), AttributeStorage::Float(b)) => a.extend_from_slice(b),
+            (AttributeStorage::Float2(a), AttributeStorage::Float2(b)) => a.extend_from_slice(b),
+            (AttributeStorage::Float3(a), AttributeStorage::Float3(b)) => a.extend_from_slice(b),
+            (AttributeStorage::Int(a), AttributeStorage::Int(b)) => a.extend_from_slice(b),
+            (AttributeStorage::Bool(a), AttributeStorage::Bool(b)) => a.extend_from_slice(b),
+            (AttributeStorage::Color(a), AttributeStorage::Color(b)) => a.extend_from_slice(b),
+            (AttributeStorage::Quaternion(a), AttributeStorage::Quaternion(b)) => a.extend_from_slice(b),
+            (AttributeStorage::String(a), AttributeStorage::String(b)) => a.extend(b.iter().cloned()),
+            _ => return Err("[CHECK] Incompatible attribute storage types during append".into()),
+        }
+        Ok(())
+    }
+
+    /// Remaps element indices via `remap[old] -> new` (`usize::MAX` drops the entry).
+    pub fn remap_indices(&self, remap: &[usize], new_len: usize) -> Self {
+        if matches!(self, AttributeStorage::Single(_)) {
+            return self.clone();
+        }
+        fn fill_vec<T: Clone + Default>(src: &[T], remap: &[usize], new_len: usize) -> Vec<T> {
+            let mut out = vec![T::default(); new_len];
+            for (old, &new_i) in remap.iter().enumerate() {
+                if new_i < new_len && old < src.len() {
+                    out[new_i] = src[old].clone();
+                }
+            }
+            out
+        }
+        match self {
+            AttributeStorage::Float(v) => AttributeStorage::Float(fill_vec(v, remap, new_len)),
+            AttributeStorage::Float2(v) => AttributeStorage::Float2(fill_vec(v, remap, new_len)),
+            AttributeStorage::Float3(v) => {
+                let mut out = vec![Vec3::ZERO; new_len];
+                for (old, &new_i) in remap.iter().enumerate() {
+                    if new_i < new_len && old < v.len() {
+                        out[new_i] = v[old];
+                    }
+                }
+                AttributeStorage::Float3(out)
+            }
+            AttributeStorage::Int(v) => AttributeStorage::Int(fill_vec(v, remap, new_len)),
+            AttributeStorage::Bool(v) => AttributeStorage::Bool(fill_vec(v, remap, new_len)),
+            AttributeStorage::Color(v) => AttributeStorage::Color(fill_vec(v, remap, new_len)),
+            AttributeStorage::Quaternion(v) => {
+                let mut out = vec![[1.0, 0.0, 0.0, 0.0]; new_len];
+                for (old, &new_i) in remap.iter().enumerate() {
+                    if new_i < new_len && old < v.len() {
+                        out[new_i] = v[old];
+                    }
+                }
+                AttributeStorage::Quaternion(out)
+            }
+            AttributeStorage::String(v) => AttributeStorage::String(fill_vec(v, remap, new_len)),
+            AttributeStorage::Single(_) => unreachable!(),
+        }
+    }
+
+    /// Gathers elements indexed by `old_indices` into a new storage of `old_indices.len()`.
+    pub fn reindex(&self, old_indices: &[usize]) -> Self {
+        if matches!(self, AttributeStorage::Single(_)) {
+            return self.clone();
+        }
+        fn pick<T: Clone + Default>(src: &[T], idx: &[usize]) -> Vec<T> {
+            idx.iter()
+                .map(|&i| src.get(i).cloned().unwrap_or_default())
+                .collect()
+        }
+        match self {
+            AttributeStorage::Float(v) => AttributeStorage::Float(pick(v, old_indices)),
+            AttributeStorage::Float2(v) => AttributeStorage::Float2(pick(v, old_indices)),
+            AttributeStorage::Float3(v) => AttributeStorage::Float3(
+                old_indices
+                    .iter()
+                    .map(|&i| v.get(i).copied().unwrap_or(Vec3::ZERO))
+                    .collect(),
+            ),
+            AttributeStorage::Int(v) => AttributeStorage::Int(pick(v, old_indices)),
+            AttributeStorage::Bool(v) => AttributeStorage::Bool(pick(v, old_indices)),
+            AttributeStorage::Color(v) => AttributeStorage::Color(pick(v, old_indices)),
+            AttributeStorage::Quaternion(v) => AttributeStorage::Quaternion(
+                old_indices
+                    .iter()
+                    .map(|&i| v.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]))
+                    .collect(),
+            ),
+            AttributeStorage::String(v) => AttributeStorage::String(pick(v, old_indices)),
+            AttributeStorage::Single(_) => unreachable!(),
+        }
+    }
+
+    /// Reverses the sub-slice `[start..start + len]` (e.g. when flipping face corner winding).
+    pub fn reverse_slice(&mut self, start: usize, len: usize) {
+        let end = start.saturating_add(len);
+        match self {
+            AttributeStorage::Float(v) if end <= v.len() => v[start..end].reverse(),
+            AttributeStorage::Float2(v) if end <= v.len() => v[start..end].reverse(),
+            AttributeStorage::Float3(v) if end <= v.len() => v[start..end].reverse(),
+            AttributeStorage::Int(v) if end <= v.len() => v[start..end].reverse(),
+            AttributeStorage::Bool(v) if end <= v.len() => v[start..end].reverse(),
+            AttributeStorage::Color(v) if end <= v.len() => v[start..end].reverse(),
+            AttributeStorage::Quaternion(v) if end <= v.len() => v[start..end].reverse(),
+            AttributeStorage::String(v) if end <= v.len() => v[start..end].reverse(),
+            _ => {}
+        }
+    }
+
+    /// Pushes one barycentrically interpolated (or nearest discrete) sample from `src`.
+    pub fn push_barycentric_from(
+        &mut self,
+        src: &Self,
+        indices: [usize; 3],
+        weights: [f64; 3],
+    ) {
+        if let AttributeStorage::Single(inner) = src {
+            self.push_barycentric_from(inner, [0, 0, 0], [1.0, 0.0, 0.0]);
+            return;
+        }
+        let best_k = if weights[0] >= weights[1] && weights[0] >= weights[2] {
+            0
+        } else if weights[1] >= weights[2] {
+            1
+        } else {
+            2
+        };
+        let best_i = indices[best_k];
+        match (self, src) {
+            (AttributeStorage::Float(dst), AttributeStorage::Float(s)) => {
+                let val = indices
+                    .iter()
+                    .zip(weights.iter())
+                    .map(|(&i, &w)| s.get(i).copied().unwrap_or(0.0) * w)
+                    .sum();
+                dst.push(val);
+            }
+            (AttributeStorage::Float2(dst), AttributeStorage::Float2(s)) => {
+                let mut acc = [0.0f64; 2];
+                for (&i, &w) in indices.iter().zip(weights.iter()) {
+                    let p = s.get(i).copied().unwrap_or([0.0; 2]);
+                    acc[0] += p[0] * w;
+                    acc[1] += p[1] * w;
+                }
+                dst.push(acc);
+            }
+            (AttributeStorage::Float3(dst), AttributeStorage::Float3(s)) => {
+                let mut acc = Vec3::ZERO;
+                for (&i, &w) in indices.iter().zip(weights.iter()) {
+                    acc += s.get(i).copied().unwrap_or(Vec3::ZERO) * w;
+                }
+                dst.push(acc);
+            }
+            (AttributeStorage::Color(dst), AttributeStorage::Color(s)) => {
+                let mut acc = [0.0f64; 4];
+                for (&i, &w) in indices.iter().zip(weights.iter()) {
+                    let c = s.get(i).copied().unwrap_or([0.0; 4]);
+                    for ch in 0..4 {
+                        acc[ch] += c[ch] as f64 * w;
+                    }
+                }
+                dst.push([acc[0] as f32, acc[1] as f32, acc[2] as f32, acc[3] as f32]);
+            }
+            (AttributeStorage::Quaternion(dst), AttributeStorage::Quaternion(s)) => {
+                let qref = s.get(indices[0]).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]);
+                let mut acc = [0.0f64; 4];
+                for (&i, &w) in indices.iter().zip(weights.iter()) {
+                    let mut q = s.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]);
+                    let dot = q[0] * qref[0] + q[1] * qref[1] + q[2] * qref[2] + q[3] * qref[3];
+                    if dot < 0.0 {
+                        q = [-q[0], -q[1], -q[2], -q[3]];
+                    }
+                    for k in 0..4 {
+                        acc[k] += q[k] * w;
+                    }
+                }
+                let n2 = acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2] + acc[3] * acc[3];
+                if n2 > 1e-24 {
+                    let inv = 1.0 / n2.sqrt();
+                    dst.push([acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv]);
+                } else {
+                    dst.push([1.0, 0.0, 0.0, 0.0]);
+                }
+            }
+            (AttributeStorage::Int(dst), AttributeStorage::Int(s)) => {
+                dst.push(s.get(best_i).copied().unwrap_or(0));
+            }
+            (AttributeStorage::Bool(dst), AttributeStorage::Bool(s)) => {
+                dst.push(s.get(best_i).copied().unwrap_or(false));
+            }
+            (AttributeStorage::String(dst), AttributeStorage::String(s)) => {
+                dst.push(s.get(best_i).cloned().unwrap_or_default());
+            }
+            _ => {}
         }
     }
 
@@ -149,7 +410,7 @@ impl NamedAttribute {
     }
 }
 
-/// Derived undirected edge list of a mesh (each once, sorted endpoints).
+/// Derived sorted undirected edge list of a mesh (face edges union `loose_edges`).
 pub fn mesh_edge_list(mesh: &PolyMesh) -> Vec<(usize, usize)> {
     let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
     for face in &mesh.faces {
@@ -162,6 +423,12 @@ pub fn mesh_edge_list(mesh: &PolyMesh) -> Vec<(usize, usize)> {
             }
         }
     }
+    let nv = mesh.verts.len();
+    for &(a, b) in &mesh.loose_edges {
+        if a != b && a < nv && b < nv {
+            edges.insert(if a < b { (a, b) } else { (b, a) });
+        }
+    }
     edges.into_iter().collect()
 }
 
@@ -169,7 +436,7 @@ pub fn mesh_edge_list(mesh: &PolyMesh) -> Vec<(usize, usize)> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeometryAttributes {
-    pub(crate) attributes: BTreeMap<String, NamedAttribute>,
+    pub attributes: BTreeMap<String, NamedAttribute>,
 }
 
 impl GeometryAttributes {
@@ -191,8 +458,31 @@ impl GeometryAttributes {
         self.attributes.get(name)
     }
 
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut NamedAttribute> {
+        self.attributes.get_mut(name)
+    }
+
     pub fn remove(&mut self, name: &str) -> Option<NamedAttribute> {
         self.attributes.remove(name)
+    }
+
+    /// Merge all attributes from `other` into `self` (`other` overwrites matching names).
+    pub fn merge_from(&mut self, other: &Self) {
+        for (k, v) in &other.attributes {
+            self.attributes.insert(k.clone(), v.clone());
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &NamedAttribute)> {
+        self.attributes.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut NamedAttribute)> {
+        self.attributes.iter_mut()
+    }
+
+    pub fn clear(&mut self) {
+        self.attributes.clear();
     }
 
     pub fn names(&self) -> Vec<&str> {
