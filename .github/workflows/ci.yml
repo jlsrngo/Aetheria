@@ -33,6 +33,9 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       cargo_workspace: ${{ steps.filter.outputs.cargo_workspace }}
       test_crates_args: ${{ steps.filter.outputs.test_crates_args }}
+      rust_matrix: ${{ steps.filter.outputs.rust_matrix }}
+      rust_engine_crates_args: ${{ steps.filter.outputs.rust_engine_crates_args }}
+      rust_app_crates_args: ${{ steps.filter.outputs.rust_app_crates_args }}
       python_test_dirs: ${{ steps.filter.outputs.python_test_dirs }}
       setup_python: ${{ steps.filter.outputs.setup_python }}
       setup_ffmpeg: ${{ steps.filter.outputs.setup_ffmpeg }}
@@ -156,20 +159,26 @@ jobs:
         working-directory: apps
 
   rust-tests:
-    name: Rust Workspace Tests
+    name: Rust Workspace Tests (${{ matrix.shard }})
     runs-on: windows-latest
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.rust_matrix) }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.shard }}
 
       - name: Setup Python
         id: setup-python
-        if: needs.changes.outputs.setup_python == 'true'
+        if: needs.changes.outputs.setup_python == 'true' && (matrix.shard == 'preflight' || matrix.shard == 'engine-crates' || matrix.shard == 'app-crates')
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -177,34 +186,34 @@ jobs:
           cache-dependency-path: requirements-ci.txt
 
       - name: Bind AETHERIA_PYTHON to verified CI interpreter
-        if: needs.changes.outputs.setup_python == 'true'
+        if: needs.changes.outputs.setup_python == 'true' && (matrix.shard == 'preflight' || matrix.shard == 'engine-crates' || matrix.shard == 'app-crates')
         shell: pwsh
         run: |
           "AETHERIA_PYTHON=${{ steps.setup-python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install Python image-processing dependencies
-        if: needs.changes.outputs.setup_python == 'true'
+        if: needs.changes.outputs.setup_python == 'true' && (matrix.shard == 'preflight' || matrix.shard == 'engine-crates' || matrix.shard == 'app-crates')
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-ci.txt
 
       - name: Verify Python image-processing runtime
-        if: needs.changes.outputs.setup_python == 'true'
+        if: needs.changes.outputs.setup_python == 'true' && (matrix.shard == 'preflight' || matrix.shard == 'engine-crates' || matrix.shard == 'app-crates')
         shell: pwsh
         run: |
           python --version
           python -c "import sys, cv2, numpy; print('Executable:', sys.executable); print('OpenCV:', cv2.__version__); print('NumPy:', numpy.__version__)"
 
       - name: Cache FFmpeg binary
-        if: needs.changes.outputs.setup_ffmpeg == 'true'
+        if: needs.changes.outputs.setup_ffmpeg == 'true' && (matrix.shard == 'preflight' || matrix.shard == 'app-crates')
         uses: actions/cache@v4
         with:
           path: .cache/ffmpeg
           key: ffmpeg-win64-gpl-v1
 
       - name: Install and bind FFmpeg binary
-        if: needs.changes.outputs.setup_ffmpeg == 'true'
+        if: needs.changes.outputs.setup_ffmpeg == 'true' && (matrix.shard == 'preflight' || matrix.shard == 'app-crates')
         shell: pwsh
         run: |
           $ffmpegDir = Join-Path $env:GITHUB_WORKSPACE ".cache\ffmpeg\bin"
@@ -229,7 +238,7 @@ jobs:
           & $ffmpegBin -version | Select-Object -First 1
 
       - name: Run Python audio tests
-        if: needs.changes.outputs.python_test_dirs != ''
+        if: matrix.shard == 'preflight' && needs.changes.outputs.python_test_dirs != ''
         shell: pwsh
         run: |
           $dirs = "${{ needs.changes.outputs.python_test_dirs }}" -split '\s+' | Where-Object { $_ }
@@ -240,41 +249,80 @@ jobs:
           }
 
       - name: Run targeted native 6-engine, audio, and project-registry tests
-        if: needs.changes.outputs.targeted_smoke == 'true'
+        if: matrix.shard == 'preflight' && needs.changes.outputs.targeted_smoke == 'true'
         shell: pwsh
         run: |
-          cargo test -p llm-runtime --lib -- tool::rig_studio:: tool::film_audio:: film::project_registry:: --nocapture
+          cargo test -p llm-runtime --no-fail-fast --lib -- tool::rig_studio:: tool::film_audio:: film::project_registry:: --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p scene-core --lib -- bridges::hullyeah_bridge:: depsgraph:: datablocks:: --nocapture
+          cargo test -p scene-core --no-fail-fast --lib -- bridges::hullyeah_bridge:: depsgraph:: datablocks:: --nocapture
 
       - name: Preflight check full Rust workspace compilation & lints
+        if: matrix.shard == 'preflight'
         shell: pwsh
         run: cargo check --workspace --tests
 
-      - name: Run Rust tests (full workspace or impacted crates)
+      - name: Run Rust test shard (${{ matrix.shard }})
+        if: matrix.shard != 'preflight'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path scratch | Out-Null
-          if ("${{ needs.changes.outputs.cargo_workspace }}" -eq "true") {
-            Write-Host "Running full Rust workspace tests..."
-            cargo test --workspace 2>&1 | Tee-Object -FilePath scratch/rust-tests.log
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            $crateArgs = "${{ needs.changes.outputs.test_crates_args }}" -split '\s+' | Where-Object { $_ }
-            if ($crateArgs.Count -gt 0) {
-              Write-Host "Running targeted Rust crate tests: cargo test $($crateArgs -join ' ')"
-              cargo test @crateArgs 2>&1 | Tee-Object -FilePath scratch/rust-tests.log
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            } else {
-              Write-Host "No Rust crate tests scheduled beyond workspace preflight check."
-            }
+          $shard = "${{ matrix.shard }}"
+          $logPath = "scratch/rust-tests-$shard.log"
+
+          if ($shard -eq "geometry-kernel") {
+            Write-Host "Running geometry kernel_tests shard..."
+            cargo test -p geometry --no-fail-fast --test kernel_tests 2>&1 | Tee-Object -FilePath $logPath
+            exit $LASTEXITCODE
           }
 
+          if ($shard -eq "geometry-slow") {
+            Write-Host "Running geometry slow integration shards (print_library_pipeline, lang_audit_regressions)..."
+            cargo test -p geometry --no-fail-fast --test print_library_pipeline --test lang_audit_regressions 2>&1 | Tee-Object -FilePath $logPath
+            exit $LASTEXITCODE
+          }
+
+          if ($shard -eq "geometry-fast") {
+            $heavy = @("kernel_tests", "print_library_pipeline", "lang_audit_regressions")
+            $fastTests = @(Get-ChildItem -Path "core/geometry/tests" -Filter "*.rs" | ForEach-Object { $_.BaseName } | Where-Object { $heavy -notcontains $_ } | Sort-Object)
+            $geoArgs = @("-p", "geometry", "--no-fail-fast", "--lib")
+            foreach ($t in $fastTests) {
+              $geoArgs += @("--test", $t)
+            }
+            Write-Host "Running geometry lib + $($fastTests.Count) fast integration tests + doctests..."
+            cargo test @geoArgs 2>&1 | Tee-Object -FilePath $logPath
+            $code = $LASTEXITCODE
+            cargo test -p geometry --no-fail-fast --doc 2>&1 | Tee-Object -FilePath $logPath -Append
+            if ($LASTEXITCODE -ne 0 -and $code -eq 0) { $code = $LASTEXITCODE }
+            exit $code
+          }
+
+          if ($shard -eq "engine-crates") {
+            $rawArgs = "${{ needs.changes.outputs.rust_engine_crates_args }}" -split '\s+' | Where-Object { $_ }
+            if ($rawArgs.Count -gt 0) {
+              Write-Host "Running engine crate shard: cargo test --no-fail-fast $($rawArgs -join ' ')"
+              cargo test --no-fail-fast @rawArgs 2>&1 | Tee-Object -FilePath $logPath
+              exit $LASTEXITCODE
+            }
+            exit 0
+          }
+
+          if ($shard -eq "app-crates") {
+            $rawArgs = "${{ needs.changes.outputs.rust_app_crates_args }}" -split '\s+' | Where-Object { $_ }
+            if ($rawArgs.Count -gt 0) {
+              Write-Host "Running app & scene crate shard: cargo test --no-fail-fast $($rawArgs -join ' ')"
+              cargo test --no-fail-fast @rawArgs 2>&1 | Tee-Object -FilePath $logPath
+              exit $LASTEXITCODE
+            }
+            exit 0
+          }
+
+          throw "Unknown rust-tests shard: $shard"
+
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() && matrix.shard != 'preflight'
         with:
-          name: rust-tests-log
-          path: scratch/rust-tests.log
+          name: rust-tests-${{ matrix.shard }}-log
+          path: scratch/rust-tests-${{ matrix.shard }}.log
           retention-days: 7
 
   engine-build:

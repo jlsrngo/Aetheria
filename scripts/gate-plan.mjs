@@ -35,6 +35,16 @@ const VISUAL_CRATE_PATTERN =
 const E2E_TRIGGER_PATTERN = /^apps\/|^e2e\/|^src-tauri\/|^core\/studio-host\//i;
 const PYTHON_CRATES = new Set(["conditioning", "scene-core", "llm-runtime", "studio-host"]);
 const FFMPEG_CRATES = new Set(["scene-core", "llm-runtime", "studio-host"]);
+const ENGINE_CORE_CRATES = [
+  "geometry-wasm",
+  "conditioning",
+  "material",
+  "rigging",
+  "motion",
+  "render-cpu",
+  "render-gpu",
+];
+const ENGINE_CORE_CRATE_SET = new Set(ENGINE_CORE_CRATES);
 
 /**
  * Normalizes a git path to lowercase-safe forward-slash form (preserving original case for execution).
@@ -450,6 +460,34 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
     plan.pythonTestDirs.length > 0;
 
   const crates = plan.crates;
+  const engineCrates = plan.cargoWorkspace
+    ? ENGINE_CORE_CRATES
+    : ENGINE_CORE_CRATES.filter((c) => crates.includes(c));
+  const appCrates = crates.filter((c) => c !== "geometry" && !ENGINE_CORE_CRATE_SET.has(c));
+  const includeGeometry = plan.cargoWorkspace || crates.includes("geometry");
+
+  const rustShards = [];
+  if (rust) {
+    rustShards.push("preflight");
+    if (includeGeometry) {
+      rustShards.push("geometry-kernel", "geometry-slow", "geometry-fast");
+    }
+    if (plan.cargoWorkspace || engineCrates.length > 0) {
+      rustShards.push("engine-crates");
+    }
+    if (plan.cargoWorkspace || appCrates.length > 0) {
+      rustShards.push("app-crates");
+    }
+  } else {
+    // Non-empty fallback so GitHub Actions `fromJSON` matrix syntax never fails when job `if:` skips `rust-tests`.
+    rustShards.push("preflight");
+  }
+
+  const rustEngineCratesArgs = engineCrates.map((c) => `-p ${c}`).join(" ");
+  const rustAppCratesArgs = plan.cargoWorkspace
+    ? ["--workspace", "--exclude", "geometry", ...ENGINE_CORE_CRATES.map((c) => `--exclude ${c}`)].join(" ")
+    : appCrates.map((c) => `-p ${c}`).join(" ");
+
   const setupPython =
     plan.cargoWorkspace ||
     plan.pythonTestDirs.length > 0 ||
@@ -474,6 +512,9 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
       rust: String(rust),
       cargo_workspace: String(plan.cargoWorkspace),
       test_crates_args: crates.map((c) => `-p ${c}`).join(" "),
+      rust_matrix: JSON.stringify(rustShards),
+      rust_engine_crates_args: rustEngineCratesArgs,
+      rust_app_crates_args: rustAppCratesArgs,
       python_test_dirs: plan.pythonTestDirs.join(" "),
       setup_python: String(setupPython),
       setup_ffmpeg: String(setupFfmpeg),
