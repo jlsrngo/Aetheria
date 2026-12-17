@@ -1688,8 +1688,9 @@ where
                         }
                     }
                 }
+                let reversed_from_source = (source.plane_sign * want_dir) < 0;
                 let out_idx = if flip { [idx[0], idx[2], idx[1]] } else { idx };
-                let surface = if flip {
+                let surface = if reversed_from_source {
                     source.surface.map(SurfaceRef::flipped)
                 } else {
                     source.surface
