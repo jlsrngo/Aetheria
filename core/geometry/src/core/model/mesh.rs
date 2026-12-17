@@ -1438,11 +1438,16 @@ impl PolyMesh {
         // unchanged when reversing vertex order here.
         if s.x * s.y * s.z < 0.0 {
             let all: Vec<usize> = (0..self.faces.len()).collect();
-            self.reverse_face_list_data(&all, false);
+            self.reverse_face_list_data(&all, false, false);
         }
     }
 
-    fn reverse_face_list_data(&mut self, face_indices: &[usize], negate_corner_normals: bool) {
+    fn reverse_face_list_data(
+        &mut self,
+        face_indices: &[usize],
+        negate_corner_normals: bool,
+        flip_surfaces: bool,
+    ) {
         if face_indices.is_empty() {
             return;
         }
@@ -1469,8 +1474,10 @@ impl PolyMesh {
                     }
                 }
             }
-            if let Some(sr) = f.surface {
-                f.surface = Some(sr.flipped());
+            if flip_surfaces {
+                if let Some(sr) = f.surface {
+                    f.surface = Some(sr.flipped());
+                }
             }
             for layer in self.uv_layers.values_mut() {
                 if let Some(fuvs) = layer.get_mut(fi) {
@@ -1504,7 +1511,7 @@ impl PolyMesh {
 
     pub fn flip_winding(&mut self) {
         let all: Vec<usize> = (0..self.faces.len()).collect();
-        self.reverse_face_list_data(&all, true);
+        self.reverse_face_list_data(&all, true, true);
         for n in &mut self.vertex_normals {
             *n = -*n;
         }
@@ -1607,7 +1614,7 @@ impl PolyMesh {
         let flipped_face_indices: Vec<usize> = (0..nf)
             .filter(|fi| flipped_roots.contains(&find(&mut parent, *fi)))
             .collect();
-        self.reverse_face_list_data(&flipped_face_indices, true);
+        self.reverse_face_list_data(&flipped_face_indices, true, true);
         for (vi, n) in self.vertex_normals.iter_mut().enumerate() {
             if !vert_mixed[vi] {
                 if let Some(Some(root)) = vert_root.get(vi) {

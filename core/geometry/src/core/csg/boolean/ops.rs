@@ -120,6 +120,145 @@ fn perturbation_drift_sane(a: &PolyMesh, b: &PolyMesh, base: &PolyMesh, cand: &P
 /// dissolve (Blender dissolve_verts join semantics), keeping the
 /// mesh watertight. Accepted only when the final mesh is strictly
 /// valid, clean-sounding, and volume-sane.
+/// Absorb a collinear degenerate triangle `fi` (`a -> mid -> c -> a` with
+/// longest edge `c -> a`) into the adjacent face `fj` sharing `a -> c` by
+/// inserting `mid` into `fj`'s loop (`a -> c` becomes `a -> mid -> c`) and
+/// deleting `fi`. Preserves manifold topology and exact geometry.
+fn absorb_collinear_sliver(cand: &mut PolyMesh, fi: usize) -> bool {
+    if fi >= cand.faces.len() || cand.faces[fi].verts.len() != 3 {
+        return false;
+    }
+    let fv = [
+        cand.faces[fi].verts[0],
+        cand.faces[fi].verts[1],
+        cand.faces[fi].verts[2],
+    ];
+    let mut best_k = 0usize;
+    let mut best_len_sq = -1.0f64;
+    for k in 0..3 {
+        let a = fv[k];
+        let c = fv[(k + 2) % 3];
+        let l2 = (cand.verts[c] - cand.verts[a]).len_sq();
+        if l2 > best_len_sq {
+            best_len_sq = l2;
+            best_k = k;
+        }
+    }
+    if best_len_sq <= 1e-30 {
+        return false;
+    }
+    let a = fv[best_k];
+    let mid = fv[(best_k + 1) % 3];
+    let c = fv[(best_k + 2) % 3];
+    if a == mid || mid == c || a == c {
+        return false;
+    }
+
+    let mut target: Option<(usize, usize)> = None;
+    for (fj, f) in cand.faces.iter().enumerate() {
+        if fj == fi {
+            continue;
+        }
+        let n = f.verts.len();
+        if n < 3 {
+            continue;
+        }
+        for j in 0..n {
+            if f.verts[j] == a && f.verts[(j + 1) % n] == c {
+                if target.is_some() {
+                    return false;
+                }
+                target = Some((fj, j));
+            }
+        }
+    }
+    let Some((fj, j)) = target else {
+        return false;
+    };
+    if cand.faces[fj].verts.contains(&mid) {
+        return false;
+    }
+
+    let ac = cand.verts[c] - cand.verts[a];
+    let t = ((cand.verts[mid] - cand.verts[a]).dot(ac) / best_len_sq).clamp(0.0, 1.0) as f32;
+    let n = cand.faces[fj].verts.len();
+    let j_next = (j + 1) % n;
+    cand.faces[fj].verts.insert(j + 1, mid);
+    if cand.faces[fj].uvs.len() == n {
+        let u0 = cand.faces[fj].uvs[j];
+        let u1 = cand.faces[fj].uvs[j_next];
+        let uv = [u0[0] + (u1[0] - u0[0]) * t, u0[1] + (u1[1] - u0[1]) * t];
+        cand.faces[fj].uvs.insert(j + 1, uv);
+    }
+    if cand.faces[fj].colors.len() == n {
+        let c0 = cand.faces[fj].colors[j];
+        let c1 = cand.faces[fj].colors[j_next];
+        let col = [
+            c0[0] + (c1[0] - c0[0]) * t,
+            c0[1] + (c1[1] - c0[1]) * t,
+            c0[2] + (c1[2] - c0[2]) * t,
+            c0[3] + (c1[3] - c0[3]) * t,
+        ];
+        cand.faces[fj].colors.insert(j + 1, col);
+    }
+    if cand.faces[fj].corner_normals.len() == n {
+        let n0 = cand.faces[fj].corner_normals[j];
+        let n1 = cand.faces[fj].corner_normals[j_next];
+        let nm = n0.lerp(n1, t as f64);
+        let nm = if nm.len_sq() > 1e-24 { nm.normalized() } else { n0 };
+        cand.faces[fj].corner_normals.insert(j + 1, nm);
+    }
+    for layer in cand.uv_layers.values_mut() {
+        if let Some(fuvs) = layer.get_mut(fj) {
+            if fuvs.len() == n {
+                let u0 = fuvs[j];
+                let u1 = fuvs[j_next];
+                let uv = [u0[0] + (u1[0] - u0[0]) * t, u0[1] + (u1[1] - u0[1]) * t];
+                fuvs.insert(j + 1, uv);
+            }
+        }
+        if fi < layer.len() {
+            layer.remove(fi);
+        }
+    }
+    for layer in cand.color_layers.values_mut() {
+        if let Some(fcols) = layer.get_mut(fj) {
+            if fcols.len() == n {
+                let c0 = fcols[j];
+                let c1 = fcols[j_next];
+                let col = [
+                    c0[0] + (c1[0] - c0[0]) * t,
+                    c0[1] + (c1[1] - c0[1]) * t,
+                    c0[2] + (c1[2] - c0[2]) * t,
+                    c0[3] + (c1[3] - c0[3]) * t,
+                ];
+                fcols.insert(j + 1, col);
+            }
+        }
+        if fi < layer.len() {
+            layer.remove(fi);
+        }
+    }
+    if !cand.sharp_faces.is_empty() {
+        let updated: std::collections::BTreeSet<usize> = cand
+            .sharp_faces
+            .iter()
+            .filter_map(|&idx| {
+                if idx == fi {
+                    None
+                } else if idx > fi {
+                    Some(idx - 1)
+                } else {
+                    Some(idx)
+                }
+            })
+            .collect();
+        cand.sharp_faces = updated;
+    }
+    cand.faces.remove(fi);
+    true
+}
+
 fn try_dissolve_slivers(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh) -> Option<PolyMesh> {
     let mut cand = m.clone();
     for _ in 0..32 {
@@ -128,6 +267,15 @@ fn try_dissolve_slivers(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh) ->
             break;
         }
         let fi = (0..cand.faces.len()).find(|&fi| cand.face_area(fi) < 1e-12)?;
+        if absorb_collinear_sliver(&mut cand, fi) {
+            let ninv = crate::invariants::MeshInvariants::compute(&cand);
+            if ninv.degenerate_faces < inv.degenerate_faces
+                && ninv.boundary_edges == inv.boundary_edges
+                && ninv.non_manifold_edges == 0
+            {
+                continue;
+            }
+        }
         let verts: Vec<usize> = cand.faces[fi].verts.iter().copied().collect();
         let mut progressed = false;
         for &vi in &verts {
@@ -177,7 +325,7 @@ fn try_weld_degenerate(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh, sca
             }
         }
     }
-    for mult in [3e-5, 1e-4, 3e-4] {
+    for mult in [1e-8, 1e-6, 1e-5, 3e-5, 1e-4, 3e-4] {
         let tol = (mult * scale).max(1e-9);
         // Never weld with a tolerance comparable to an operand's smallest
         // dimension, which would collapse an entire small cutter/feature.

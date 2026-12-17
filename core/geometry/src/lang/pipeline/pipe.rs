@@ -603,13 +603,14 @@ impl<'a> Parser<'a> {
                     .map(|v| whole_count(v.as_num(&ctx)?, &ctx))
                     .transpose()?
                     .unwrap_or(3);
-                if self.scene.max_faces_per_part > 0 && lv > 0 {
+                let eff_lv = lv.min(4);
+                if self.scene.max_faces_per_part > 0 && eff_lv > 0 {
                     let corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
                     let est_faces =
-                        corners.saturating_mul(4usize.saturating_pow((lv.min(10) - 1) as u32));
+                        corners.saturating_mul(4usize.saturating_pow((eff_lv - 1) as u32));
                     if est_faces > self.scene.max_faces_per_part {
                         return Err(format!(
-                            "{ctx}: subsurf({lv}) would produce ~{est_faces} faces, exceeding max_faces_per_part ({})",
+                            "{ctx}: subsurf({eff_lv}) would produce ~{est_faces} faces, exceeding max_faces_per_part ({})",
                             self.scene.max_faces_per_part
                         ));
                     }
@@ -620,7 +621,7 @@ impl<'a> Parser<'a> {
                     } else {
                         crate::core::ops::SubsurfType::CatmullClark
                     },
-                    levels: lv,
+                    levels: eff_lv,
                     quality,
                     use_creases,
                     use_limit_surface: use_limit,

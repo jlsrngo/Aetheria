@@ -683,7 +683,7 @@ impl<'a> Parser<'a> {
                     Some(v) => {
                         let n = whole_count(v.as_num(&ctx)?, &ctx)?;
                         warn_if_clamped(self.scene, "sphere", "rings", n, 3, 48);
-                        n
+                        n.clamp(3, 48)
                     }
                     None => (segs / 2).max(12),
                 };
