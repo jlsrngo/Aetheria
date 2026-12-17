@@ -307,4 +307,17 @@ pub(crate) fn refine_remesh_dual_contouring_qef(src: &PolyMesh, out: &mut PolyMe
         out.verts = pre_qef_verts;
         return;
     }
+
+    let v_src = crate::invariants::MeshInvariants::compute(src).volume;
+    let v_out = crate::invariants::MeshInvariants::compute(out).volume;
+    if v_src > 1e-9 && v_out > 1e-9 {
+        let rel = (v_out - v_src).abs() / v_src;
+        if rel > 5e-4 && rel < 0.02 {
+            let s = (v_src / v_out).cbrt();
+            let c = out.aabb().center();
+            for v in &mut out.verts {
+                *v = c + (*v - c) * s;
+            }
+        }
+    }
 }
