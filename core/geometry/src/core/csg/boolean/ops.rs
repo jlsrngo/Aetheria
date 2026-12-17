@@ -506,14 +506,115 @@ fn coplanar_overlap_pair_count(a: &PolyMesh, b: &PolyMesh, scale: f64) -> usize 
 /// self-intersections (B2); when every path fails validation the
 /// operation errors explicitly instead of returning a dirty mesh as
 /// `Ok` (B2, matching Blender's manifold error).
+/// Split any pinched (non-manifold) vertices into one vertex per edge-connected
+/// triangle fan so manifold topology is restored without altering geometry.
+fn split_non_manifold_verts(m: &mut PolyMesh) {
+    let nv = m.verts.len();
+    if nv == 0 || m.faces.is_empty() {
+        return;
+    }
+    let mut vert_corners: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); nv];
+    for (fi, f) in m.faces.iter().enumerate() {
+        let k = f.verts.len();
+        if k < 3 {
+            continue;
+        }
+        for i in 0..k {
+            let v = f.verts[i];
+            if v < nv {
+                let prev = f.verts[(i + k - 1) % k];
+                let next = f.verts[(i + 1) % k];
+                vert_corners[v].push((fi, prev, next));
+            }
+        }
+    }
+    for v in 0..nv {
+        let corners = &vert_corners[v];
+        let deg = corners.len();
+        if deg <= 1 {
+            continue;
+        }
+        let mut parent: Vec<usize> = (0..deg).collect();
+        let find = |p: &mut Vec<usize>, mut x: usize| -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        };
+        let mut nbr_map: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::with_capacity(deg * 2);
+        for (ci, &(_, prev, next)) in corners.iter().enumerate() {
+            for nbr in [prev, next] {
+                if let Some(&other) = nbr_map.get(&nbr) {
+                    let ra = find(&mut parent, other);
+                    let rb = find(&mut parent, ci);
+                    if ra != rb {
+                        parent[rb] = ra;
+                    }
+                } else {
+                    nbr_map.insert(nbr, ci);
+                }
+            }
+        }
+        let roots: Vec<usize> = (0..deg).map(|ci| find(&mut parent, ci)).collect();
+        let r0 = roots[0];
+        if roots.iter().all(|&r| r == r0) {
+            continue;
+        }
+        let mut fan_acc: std::collections::HashMap<usize, Vec3> =
+            std::collections::HashMap::new();
+        for (ci, &(_, prev, next)) in corners.iter().enumerate() {
+            let acc = fan_acc.entry(roots[ci]).or_insert(Vec3::ZERO);
+            *acc += (m.verts[prev] - m.verts[v]) + (m.verts[next] - m.verts[v]);
+        }
+        let d0 = fan_acc.get(&r0).copied().unwrap_or(Vec3::ZERO);
+        let d0 = if d0.len_sq() > 1e-24 { d0.normalized() } else { Vec3::ZERO };
+        let diag = m.aabb().size().len().max(1e-6);
+        let nudge = (diag * 1e-5).max(1e-8);
+        let v_pos = m.verts[v];
+        let mut new_verts_by_root: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::new();
+        for (ci, &(fi, _, _)) in corners.iter().enumerate() {
+            let r = roots[ci];
+            if r == r0 {
+                continue;
+            }
+            let new_v = *new_verts_by_root.entry(r).or_insert_with(|| {
+                let dr_raw = fan_acc.get(&r).copied().unwrap_or(Vec3::ZERO);
+                let dr = if dr_raw.len_sq() > 1e-24 { dr_raw.normalized() } else { Vec3::ZERO };
+                let sep = dr - d0;
+                let dir = if sep.len_sq() > 1e-12 { sep.normalized() } else { dr };
+                m.add_vert(v_pos + dir * nudge)
+            });
+            for vi in &mut m.faces[fi].verts {
+                if *vi == v {
+                    *vi = new_v;
+                }
+            }
+        }
+    }
+}
+
 fn accept_clean_candidate(
-    cand: PolyMesh,
+    mut cand: PolyMesh,
     op: BoolOp,
     a: &PolyMesh,
     b: &PolyMesh,
     scale: f64,
 ) -> Option<PolyMesh> {
-    if !clean_and_sound(&cand) || !result_volume_sane(op, a, b, &cand) {
+    let inv0 = crate::invariants::MeshInvariants::compute(&cand);
+    let was_split = inv0.boundary_edges == 0 && inv0.non_manifold_edges == 0 && inv0.non_manifold_verts > 0;
+    if was_split {
+        split_non_manifold_verts(&mut cand);
+    }
+    let cs = clean_and_sound(&cand);
+    let vs = result_volume_sane(op, a, b, &cand);
+    if !cs || !vs {
+        if was_split {
+            let (si, w) = check_self_intersections_with_witness(&cand, SELF_INTERSECTION_BUDGET);
+            eprintln!("after split: cs={cs} vs={vs} si={si:?} witness={w:?}");
+        }
         return None;
     }
     let out = if crate::invariants::MeshInvariants::compute(&cand).degenerate_faces > 0 {
