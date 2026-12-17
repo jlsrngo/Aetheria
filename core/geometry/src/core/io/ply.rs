@@ -647,41 +647,22 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
                 f.verts.len()
             ));
         }
-        if has_uv && f.verts.len() > 127 {
-            return Err(format!(
-                "[CHECK] ply export: face with {} verts exceeds uchar texcoord count max 255 (2 floats per vert, max 127 verts)",
-                f.verts.len()
-            ));
-        }
     }
 
     let has_vnorm = mesh.vertex_normals.len() == mesh.verts.len() && !mesh.vertex_normals.is_empty();
-    let mut v_nrm = vec![Vec3::ZERO; mesh.verts.len()];
-    let mut v_col = vec![[255u8; 4]; mesh.verts.len()];
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let fn_ = mesh.face_normal(fi);
-        let has_cn = f.corner_normals.len() == f.verts.len();
-        for (ci, &vi) in f.verts.iter().enumerate() {
-            if !has_vnorm {
-                v_nrm[vi] += if has_cn { f.corner_normals[ci] } else { fn_ };
-            }
-            if has_col {
-                let c = f.colors[ci];
-                v_col[vi] = [
-                    (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (c[3].clamp(0.0, 1.0) * 255.0).round() as u8,
-                ];
-            }
-        }
-    }
+    let mut smooth_vnorm = vec![Vec3::ZERO; mesh.verts.len()];
     if has_vnorm {
         for (i, n) in mesh.vertex_normals.iter().enumerate() {
-            v_nrm[i] = if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::Z };
+            smooth_vnorm[i] = if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::Z };
         }
     } else {
-        for n in &mut v_nrm {
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            let fn_ = mesh.face_normal(fi);
+            for &vi in &f.verts {
+                smooth_vnorm[vi] += fn_;
+            }
+        }
+        for n in &mut smooth_vnorm {
             let len = n.len();
             *n = if len > 1e-12 { *n * (1.0 / len) } else { Vec3::Z };
         }
@@ -709,11 +690,76 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         })
         .collect();
 
-    let mut out = Vec::with_capacity(512 + mesh.verts.len() * 32 + mesh.faces.len() * 32);
+    // Blender 5.3.1 PLY importer reads UVs strictly from per-vertex `property float s`/`t`
+    // and deduplicates vertices by (pos, normal, color, uv) across UV/color/normal seams.
+    #[derive(Clone, Copy)]
+    struct PlyVert {
+        src_vi: usize,
+        p: Vec3,
+        n: Vec3,
+        col: [u8; 4],
+        uv: [f32; 2],
+    }
+    let mut ply_verts: Vec<PlyVert> = Vec::with_capacity(mesh.verts.len());
+    let mut vert_map: HashMap<(usize, [i32; 3], [u8; 4], [u32; 2]), u32> =
+        HashMap::with_capacity(mesh.verts.len());
+    let mut ply_faces: Vec<Vec<u32>> = Vec::with_capacity(mesh.faces.len());
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let fn_ = mesh.face_normal(fi);
+        let has_cn = f.corner_normals.len() == f.verts.len();
+        let mut f_ring = Vec::with_capacity(f.verts.len());
+        for (ci, &vi) in f.verts.iter().enumerate() {
+            let n = if has_cn {
+                let cn = f.corner_normals[ci];
+                if cn.len_sq() > 1e-18 { cn.normalized() } else { smooth_vnorm[vi] }
+            } else if has_vnorm {
+                smooth_vnorm[vi]
+            } else if mesh.smooth_angle_deg.is_some() && !mesh.sharp_faces.contains(&fi) {
+                smooth_vnorm[vi]
+            } else if fn_.len_sq() > 1e-18 {
+                fn_
+            } else {
+                smooth_vnorm[vi]
+            };
+            let col = if has_col {
+                let c = f.colors[ci];
+                [
+                    (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+                ]
+            } else {
+                [255u8; 4]
+            };
+            let uv = if has_uv { f.uvs[ci] } else { [0.0f32; 2] };
+            let nq = [
+                (n.x * 1e5).round() as i32,
+                (n.y * 1e5).round() as i32,
+                (n.z * 1e5).round() as i32,
+            ];
+            let uvq = [uv[0].to_bits(), uv[1].to_bits()];
+            let pvi = *vert_map.entry((vi, nq, col, uvq)).or_insert_with(|| {
+                let idx = ply_verts.len() as u32;
+                ply_verts.push(PlyVert {
+                    src_vi: vi,
+                    p: mesh.verts[vi],
+                    n,
+                    col,
+                    uv,
+                });
+                idx
+            });
+            f_ring.push(pvi);
+        }
+        ply_faces.push(f_ring);
+    }
+
+    let mut out = Vec::with_capacity(512 + ply_verts.len() * 40 + mesh.faces.len() * 32);
     writeln!(out, "ply").map_err(|e| e.to_string())?;
     writeln!(out, "format binary_little_endian 1.0").map_err(|e| e.to_string())?;
     writeln!(out, "comment Exported by Aetheria geometry").map_err(|e| e.to_string())?;
-    writeln!(out, "element vertex {}", mesh.verts.len()).map_err(|e| e.to_string())?;
+    writeln!(out, "element vertex {}", ply_verts.len()).map_err(|e| e.to_string())?;
     writeln!(out, "property float x").map_err(|e| e.to_string())?;
     writeln!(out, "property float y").map_err(|e| e.to_string())?;
     writeln!(out, "property float z").map_err(|e| e.to_string())?;
@@ -726,40 +772,44 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         writeln!(out, "property uchar blue").map_err(|e| e.to_string())?;
         writeln!(out, "property uchar alpha").map_err(|e| e.to_string())?;
     }
+    if has_uv {
+        writeln!(out, "property float s").map_err(|e| e.to_string())?;
+        writeln!(out, "property float t").map_err(|e| e.to_string())?;
+    }
     for (cname, _) in &custom_float_attrs {
         writeln!(out, "property float {cname}").map_err(|e| e.to_string())?;
     }
-    writeln!(out, "element face {}", mesh.faces.len()).map_err(|e| e.to_string())?;
+    writeln!(out, "element face {}", ply_faces.len()).map_err(|e| e.to_string())?;
     writeln!(out, "property list uchar uint vertex_indices").map_err(|e| e.to_string())?;
-    if has_uv {
-        writeln!(out, "property list uchar float texcoord").map_err(|e| e.to_string())?;
-    }
     writeln!(out, "end_header").map_err(|e| e.to_string())?;
 
-    for (vi, p) in mesh.verts.iter().enumerate() {
-        let n = v_nrm[vi];
-        for c in [p.x as f32, p.y as f32, p.z as f32, n.x as f32, n.y as f32, n.z as f32] {
+    for pv in &ply_verts {
+        for c in [
+            pv.p.x as f32,
+            pv.p.y as f32,
+            pv.p.z as f32,
+            pv.n.x as f32,
+            pv.n.y as f32,
+            pv.n.z as f32,
+        ] {
             out.extend_from_slice(&c.to_le_bytes());
         }
         if has_col {
-            out.extend_from_slice(&v_col[vi]);
-        }
-        for (_, vals) in &custom_float_attrs {
-            out.extend_from_slice(&(vals[vi] as f32).to_le_bytes());
-        }
-    }
-    for f in &mesh.faces {
-        let cnt = f.verts.len().min(255) as u8;
-        out.push(cnt);
-        for &vi in f.verts.iter().take(cnt as usize) {
-            out.extend_from_slice(&(vi as u32).to_le_bytes());
+            out.extend_from_slice(&pv.col);
         }
         if has_uv {
-            out.push(cnt.saturating_mul(2));
-            for uv in f.uvs.iter().take(cnt as usize) {
-                out.extend_from_slice(&uv[0].to_le_bytes());
-                out.extend_from_slice(&uv[1].to_le_bytes());
-            }
+            out.extend_from_slice(&pv.uv[0].to_le_bytes());
+            out.extend_from_slice(&pv.uv[1].to_le_bytes());
+        }
+        for (_, vals) in &custom_float_attrs {
+            out.extend_from_slice(&(vals[pv.src_vi] as f32).to_le_bytes());
+        }
+    }
+    for f_ring in &ply_faces {
+        let cnt = f_ring.len().min(255) as u8;
+        out.push(cnt);
+        for &pvi in f_ring.iter().take(cnt as usize) {
+            out.extend_from_slice(&pvi.to_le_bytes());
         }
     }
     Ok(out)
@@ -818,12 +868,11 @@ mod tests {
         }
         let err = write_ply_bytes(&ngon(300, false)).unwrap_err();
         assert!(err.contains("255"), "got: {err}");
-        let err2 = write_ply_bytes(&ngon(200, true)).unwrap_err();
-        assert!(err2.contains("texcoord"), "got: {err2}");
-        // In-range exports still work; 255 verts without UV is the
-        // largest legal face, 127 with texcoords (2 floats per vert).
+        let err_uv = write_ply_bytes(&ngon(300, true)).unwrap_err();
+        assert!(err_uv.contains("255"), "got: {err_uv}");
+        // In-range exports still work up to 255 verts even with UVs (per-vertex s/t).
         assert!(write_ply_bytes(&ngon(255, false)).is_ok());
-        assert!(write_ply_bytes(&ngon(127, true)).is_ok());
+        assert!(write_ply_bytes(&ngon(255, true)).is_ok());
     }
 
     #[test]

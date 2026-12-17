@@ -308,11 +308,11 @@ fn kmot_mat2_follow_active_quads_straightens_bent_strip() {
     let ustart = |fi: usize| m.faces[fi].uvs.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min);
     assert!(ustart(quads[3]) > ustart(quads[0]) + 1.5, "strip must advance in u");
     assert!((vspan(quads[3]) - vspan(quads[0])).abs() < 0.05, "Even mode keeps strip width: {} vs {}", vspan(quads[3]), vspan(quads[0]));
-    // Length mode on the wide last quad: its across distance doubles.
+    // Length mode on the flared last quad: Blender computes true side-edge
+    // advance sqrt(0.5^2 + 1^2) = 1.118034 (wider than Even = 1.0).
     m.faces[quads[0]].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     follow_active_quads(&mut m, quads[0], FollowMode::Length).unwrap();
     let last_w = {
-        // Across-distance of last quad: distance between its two row edges.
         let f = &m.faces[quads[3]];
         let d = |a: usize, b: usize| {
             let (p, q) = (f.uvs[a], f.uvs[b]);
@@ -320,7 +320,10 @@ fn kmot_mat2_follow_active_quads_straightens_bent_strip() {
         };
         d(0, 1).max(d(1, 2))
     };
-    assert!(last_w > 1.4, "Length mode must widen the 2x quad, got across={last_w}");
+    assert!(
+        (last_w - 1.118034).abs() < 1e-3 && last_w > 1.05,
+        "Length mode must match Blender side advance ~1.118034, got across={last_w}"
+    );
 }
 
 #[test]
