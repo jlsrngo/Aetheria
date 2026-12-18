@@ -88,6 +88,7 @@ pub struct GeoInstance {
     pub pos: Vec3,
     pub normal: Vec3,
     pub yaw_rad: f64,
+    pub rot_deg: [f64; 3],
     pub scale: Vec3,
 }
 

@@ -614,7 +614,7 @@ pub enum FieldExpr {
         #[serde(default)]
         seed_offset: u64,
     },
-    /// Blender Map Range node as a field (linear mode; inverse/stepped deferred).
+    /// Blender Map Range node as a field (linear mode).
     MapRange {
         value: Box<FieldExpr>,
         from_min: f64,
@@ -623,6 +623,35 @@ pub enum FieldExpr {
         to_max: f64,
         #[serde(default = "default_true_bool_field")]
         clamp_result: bool,
+    },
+    /// Blender Map Range node with full interpolation modes (`linear`, `stepped`, `smoothstep`, `smootherstep`).
+    MapRangeMode {
+        value: Box<FieldExpr>,
+        from_min: f64,
+        from_max: f64,
+        to_min: f64,
+        to_max: f64,
+        #[serde(default)]
+        interpolation_type: String,
+        #[serde(default = "default_steps_field")]
+        steps: f64,
+        #[serde(default = "default_true_bool_field")]
+        clamp_result: bool,
+    },
+    /// Blender Noise Texture node (3D/4D FBM value noise with octaves, roughness, lacunarity).
+    NoiseTexture {
+        #[serde(default = "default_one_f64")]
+        scale: f64,
+        #[serde(default = "default_noise_detail")]
+        detail: f64,
+        #[serde(default = "default_half_f64")]
+        roughness: f64,
+        #[serde(default = "default_two_f64")]
+        lacunarity: f64,
+        #[serde(default)]
+        w: f64,
+        #[serde(default)]
+        seed_offset: u64,
     },
     /// Voronoi F1 distance field (Blender Voronoi Texture Distance output,
     /// feature points jittered per unit cell by hash).
@@ -639,6 +668,54 @@ fn default_round_mode() -> String {
 }
 fn default_true_bool_field() -> bool {
     true
+}
+fn default_steps_field() -> f64 {
+    4.0
+}
+fn default_noise_detail() -> f64 {
+    2.0
+}
+fn default_half_f64() -> f64 {
+    0.5
+}
+fn default_two_f64() -> f64 {
+    2.0
+}
+
+fn value_noise_4d_fbm(p: Vec3, w: f64, scale: f64, detail: f64, roughness: f64, lacunarity: f64, seed: u64) -> f64 {
+    let sc = if scale.is_finite() { scale.max(1e-4) } else { 1.0 };
+    let octs = detail.clamp(0.0, 15.0);
+    let n_full = (octs.floor() as usize).saturating_add(1).min(15);
+    let rem = octs - octs.floor();
+    let rough = roughness.clamp(0.0, 1.0);
+    let lac = lacunarity.clamp(0.1, 8.0);
+    let mut sp = p * sc;
+    let mut sw = w * sc;
+    let mut amp = 1.0;
+    let mut sum = 0.0;
+    let mut max_amp = 0.0;
+    for oct in 0..=n_full {
+        let oct_seed = seed ^ (oct as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let iw0 = sw.floor() as i64;
+        let fw = sw - iw0 as f64;
+        let uw = fw * fw * (3.0 - 2.0 * fw);
+        let v0 = value_noise_3d(sp, oct_seed ^ (iw0 as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
+        let v1 = if uw.abs() > 1e-12 {
+            value_noise_3d(sp, oct_seed ^ ((iw0 + 1) as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93))
+        } else {
+            v0
+        };
+        let sample = v0 + (v1 - v0) * uw;
+        let w_oct = if oct < n_full { amp } else { amp * rem };
+        if w_oct > 1e-12 {
+            sum += sample * w_oct;
+            max_amp += w_oct;
+        }
+        sp = sp * lac;
+        sw *= lac;
+        amp *= rough;
+    }
+    if max_amp > 1e-12 { sum / max_amp } else { 0.5 }
 }
 
 fn voronoi_f1(p: Vec3, seed: u64) -> f64 {
@@ -927,6 +1004,54 @@ impl FieldExpr {
                 }
                 to_min + t * (to_max - to_min)
             }
+            Self::MapRangeMode {
+                value,
+                from_min,
+                from_max,
+                to_min,
+                to_max,
+                interpolation_type,
+                steps,
+                clamp_result,
+            } => {
+                let denom = from_max - from_min;
+                let mut t = if denom.abs() < 1e-30 { 0.0 } else { (value.eval(ctx) - from_min) / denom };
+                if *clamp_result {
+                    t = t.clamp(0.0, 1.0);
+                }
+                let mapped = match interpolation_type.trim().to_ascii_lowercase().as_str() {
+                    "stepped" | "step" => {
+                        let n = steps.round().max(1.0);
+                        (t.clamp(0.0, 1.0) * n).floor() / n
+                    }
+                    "smoothstep" => {
+                        let u = t.clamp(0.0, 1.0);
+                        u * u * (3.0 - 2.0 * u)
+                    }
+                    "smootherstep" => {
+                        let u = t.clamp(0.0, 1.0);
+                        u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+                    }
+                    _ => t,
+                };
+                to_min + mapped * (to_max - to_min)
+            }
+            Self::NoiseTexture {
+                scale,
+                detail,
+                roughness,
+                lacunarity,
+                w,
+                seed_offset,
+            } => value_noise_4d_fbm(
+                ctx.pos,
+                *w,
+                *scale,
+                *detail,
+                *roughness,
+                *lacunarity,
+                ctx.seed ^ *seed_offset,
+            ),
             Self::VoronoiF1 { scale, seed_offset } => {
                 voronoi_f1(ctx.pos * scale.max(1e-4), *seed_offset ^ ctx.seed)
             }

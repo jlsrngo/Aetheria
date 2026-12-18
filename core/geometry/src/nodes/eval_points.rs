@@ -79,6 +79,7 @@ pub(super) fn eval_instance_on_points(
                             pos: pt.pos,
                             normal: if *align_to_normal { pt.normal } else { Vec3::Z },
                             yaw_rad: pt.yaw_rad,
+                            rot_deg: [0.0; 3],
                             scale: Vec3::splat(sc),
                         }
                     })
@@ -196,9 +197,9 @@ pub(super) fn eval_points_to_volume(
                     (min.z / voxel).floor() * voxel,
                 );
                 let dims = [
-                    (((max.x - origin.x) / voxel).ceil() as usize).clamp(1, 64),
-                    (((max.y - origin.y) / voxel).ceil() as usize).clamp(1, 64),
-                    (((max.z - origin.z) / voxel).ceil() as usize).clamp(1, 64),
+                    (((max.x - origin.x) / voxel).ceil() as usize).clamp(1, 256),
+                    (((max.y - origin.y) / voxel).ceil() as usize).clamp(1, 256),
+                    (((max.z - origin.z) / voxel).ceil() as usize).clamp(1, 256),
                 ];
                 let mut density = vec![0.0f32; dims[0] * dims[1] * dims[2]];
                 for s in &samples {

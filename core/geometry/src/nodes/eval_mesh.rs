@@ -253,6 +253,7 @@ pub(super) fn eval_separate_components(
             pos: Vec3::ZERO,
             normal: Vec3::Z,
             yaw_rad: 0.0,
+            rot_deg: [0.0; 3],
             scale: Vec3::new(1.0, 1.0, 1.0),
         });
     }
@@ -382,17 +383,6 @@ pub(super) fn eval_curve_to_mesh(
                 taper_curve, } = kind else { unreachable!() };
     Ok(    {
                 let curve_val = graph.eval_node(curve, external, visiting, cache)?;
-                let cyclic = match &curve_val {
-                    GeoValue::AttributedCurve { attributes, .. } => {
-                        super::curve::curve_is_cyclic(attributes)
-                    }
-                    _ => false,
-                };
-                let pts = GeometryNodeGraph::curve_points_of(curve_val)
-                    .map_err(|_| format!("[CHECK] CurveToMesh '{node_id}' expected Curve input"))?;
-                if pts.len() < 2 {
-                    return Err("[CHECK] CurveToMesh requires >= 2 control points".into());
-                }
                 let profile: Vec<(f64, f64)> = if let Some(prof_id) = profile_curve {
                     let mut ppts = GeometryNodeGraph::curve_points_of(
                         graph.eval_node(prof_id, external, visiting, cache)?,
@@ -449,10 +439,140 @@ pub(super) fn eval_curve_to_mesh(
                 } else {
                     vec![(0.0, 1.0), (1.0, tip_scale.max(0.01))]
                 };
-                GeoValue::Mesh(make_tapered_curve_sweep(
-                    &profile, &pts, &scales, 0.0, cyclic, 1,
-                )?)
+                let eval_taper = |u: f64| -> f64 {
+                    if scales.len() == 1 {
+                        return scales[0].1;
+                    }
+                    let u = u.clamp(0.0, 1.0);
+                    for w in scales.windows(2) {
+                        if u <= w[1].0 + 1e-9 {
+                            let span = (w[1].0 - w[0].0).max(1e-9);
+                            let f = ((u - w[0].0) / span).clamp(0.0, 1.0);
+                            return w[0].1 * (1.0 - f) + w[1].1 * f;
+                        }
+                    }
+                    scales.last().map(|s| s.1).unwrap_or(1.0)
+                };
+                let sample_spline_float = |vals: &[f64], s: usize, e: usize, n_out: usize| -> Vec<f64> {
+                    let slice = &vals[s.min(vals.len())..e.min(vals.len())];
+                    if slice.is_empty() {
+                        return Vec::new();
+                    }
+                    if slice.len() == n_out {
+                        return slice.to_vec();
+                    }
+                    let last_in = (slice.len() - 1).max(1) as f64;
+                    let last_out = (n_out - 1).max(1) as f64;
+                    (0..n_out)
+                        .map(|i| {
+                            let pos = (i as f64 / last_out) * last_in;
+                            let i0 = (pos.floor() as usize).min(slice.len() - 1);
+                            let i1 = (i0 + 1).min(slice.len() - 1);
+                            let frac = pos - i0 as f64;
+                            slice[i0] * (1.0 - frac) + slice[i1] * frac
+                        })
+                        .collect()
+                };
+                match curve_val {
+                    GeoValue::AttributedCurve {
+                        points,
+                        handles_left,
+                        handles_right,
+                        spline_type,
+                        attributes,
+                    } => {
+                        let ranges = super::curve::split_spline_ranges(points.len(), &attributes);
+                        let splines = super::curve::sample_attributed_curve_splines(
+                            &points,
+                            &handles_left,
+                            &handles_right,
+                            spline_type,
+                            &attributes,
+                        );
+                        if splines.is_empty() {
+                            return Err("[CHECK] CurveToMesh requires >= 2 control points".into());
+                        }
+                        let pt_radii = match attributes.get("radius").map(|a| &a.storage) {
+                            Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
+                            _ => None,
+                        };
+                        let pt_tilts = match attributes.get("tilt").map(|a| &a.storage) {
+                            Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
+                            _ => None,
+                        };
+                        let cyclic_flags = match attributes.get("cyclic").map(|a| &a.storage) {
+                            Some(AttributeStorage::Bool(v)) => Some(v.as_slice()),
+                            _ => None,
+                        };
+                        let mut combined = PolyMesh::new();
+                        for (si, (pts, (rs, re))) in splines.into_iter().zip(ranges).enumerate() {
+                            if pts.len() < 2 {
+                                continue;
+                            }
+                            let cyc = cyclic_flags
+                                .and_then(|v| v.get(si).or_else(|| v.first()).copied())
+                                .unwrap_or(false);
+                            let r_samples = pt_radii.map(|v| sample_spline_float(v, rs, re, pts.len()));
+                            let t_samples: Vec<f64> = pt_tilts
+                                .map(|v| {
+                                    sample_spline_float(v, rs, re, pts.len())
+                                        .into_iter()
+                                        .map(|rad| rad.to_degrees())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let sp_scales: Vec<(f64, f64)> = if let Some(ref rsamp) = r_samples {
+                                let last = (pts.len() - 1).max(1) as f64;
+                                (0..pts.len())
+                                    .map(|i| {
+                                        let u = i as f64 / last;
+                                        (u, (eval_taper(u) * rsamp[i]).clamp(1e-4, 1e3))
+                                    })
+                                    .collect()
+                            } else {
+                                scales.clone()
+                            };
+                            let part = crate::core::sweep::make_variable_profile_sweep_tilts(
+                                &sp_scales
+                                    .iter()
+                                    .map(|&(u, sc)| {
+                                        (u, profile.iter().map(|&(px, py)| (px * sc, py * sc)).collect())
+                                    })
+                                    .collect::<Vec<_>>(),
+                                &pts,
+                                0.0,
+                                &t_samples,
+                                cyc,
+                                (si as u32) + 1,
+                            )?;
+                            if si == 0 && ranges_len_one(combined.faces.len()) {
+                                combined = part;
+                            } else {
+                                super::graph::append_mesh(&mut combined, &part, (si as u32) + 1);
+                            }
+                        }
+                        if combined.faces.is_empty() {
+                            return Err("[CHECK] CurveToMesh requires >= 2 control points".into());
+                        }
+                        GeoValue::Mesh(combined)
+                    }
+                    other => {
+                        let pts = GeometryNodeGraph::curve_points_of(other)
+                            .map_err(|_| format!("[CHECK] CurveToMesh '{node_id}' expected Curve input"))?;
+                        if pts.len() < 2 {
+                            return Err("[CHECK] CurveToMesh requires >= 2 control points".into());
+                        }
+                        GeoValue::Mesh(make_tapered_curve_sweep(
+                            &profile, &pts, &scales, 0.0, false, 1,
+                        )?)
+                    }
+                }
             })
+}
+
+#[inline]
+fn ranges_len_one(n: usize) -> bool {
+    n == 0
 }
 
 pub(super) fn eval_boolean(
@@ -1114,27 +1234,13 @@ pub(super) fn eval_fill_curve(
             spline_type,
             attributes,
         } => {
-            if let Some(AttributeStorage::Int(offs)) = attributes.get("spline_offsets").map(|a| &a.storage) {
-                if !offs.is_empty() && spline_type == CurveSplineType::Poly {
-                    for i in 0..offs.len() {
-                        let start = offs[i].max(0) as usize;
-                        let end = offs.get(i + 1).map(|&o| o.max(0) as usize).unwrap_or(points.len());
-                        if start < end && end <= points.len() {
-                            raw_splines.push(points[start..end].to_vec());
-                        }
-                    }
-                }
-            }
-            if raw_splines.is_empty() {
-                let sampled = super::curve::sample_attributed_curve(
-                    &points,
-                    &handles_left,
-                    &handles_right,
-                    spline_type,
-                    &attributes,
-                );
-                raw_splines.push(sampled);
-            }
+            raw_splines = super::curve::sample_attributed_curve_splines(
+                &points,
+                &handles_left,
+                &handles_right,
+                spline_type,
+                &attributes,
+            );
         }
         GeoValue::List(items) => {
             for item in items {
@@ -1492,6 +1598,7 @@ pub(super) fn eval_extrude_mesh_mode(
             if selected {
                 let nv = out.add_vert(p + vert_off(vi));
                 out.add_face(smallvec![vi, nv], 1, Some("extrude_vert"));
+                out.loose_edges.insert(crate::core::model::mesh::edge_key(vi, nv));
             }
         }
         return Ok(GeoValue::Mesh(out));
@@ -1694,6 +1801,7 @@ pub(super) fn eval_geometry_to_instance(
                     pos: Vec3::ZERO,
                     normal: Vec3::Z,
                     yaw_rad: 0.0,
+                    rot_deg: [0.0; 3],
                     scale: Vec3::new(1.0, 1.0, 1.0),
                 }])
             })

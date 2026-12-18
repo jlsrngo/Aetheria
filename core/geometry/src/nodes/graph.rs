@@ -1747,7 +1747,7 @@ pub struct GeometryNodeGraph {
     pub output_node: String,
 }
 
-fn rotate_euler_xyz(v: Vec3, deg: [f64; 3]) -> Vec3 {
+pub(super) fn rotate_euler_xyz(v: Vec3, deg: [f64; 3]) -> Vec3 {
     let rx = deg[0].to_radians();
     let ry = deg[1].to_radians();
     let rz = deg[2].to_radians();
@@ -2228,8 +2228,16 @@ impl GeometryNodeGraph {
                                 v.y * inst.scale.y,
                                 v.z * inst.scale.z,
                             );
+                            let r3 = if inst.rot_deg[0].abs() > 1e-12
+                                || inst.rot_deg[1].abs() > 1e-12
+                                || inst.rot_deg[2].abs() > 1e-12
+                            {
+                                rotate_euler_xyz(s, inst.rot_deg)
+                            } else {
+                                s
+                            };
                             let (sy, cy) = inst.yaw_rad.sin_cos();
-                            let rz = Vec3::new(s.x * cy - s.y * sy, s.x * sy + s.y * cy, s.z);
+                            let rz = Vec3::new(r3.x * cy - r3.y * sy, r3.x * sy + r3.y * cy, r3.z);
                             rotate_align_z_to(rz, inst.normal) + inst.pos
                         })
                         .collect();

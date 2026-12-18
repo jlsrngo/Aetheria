@@ -94,13 +94,14 @@ pub(crate) fn refine_remesh_dual_contouring_qef(src: &PolyMesh, out: &mut PolyMe
     let origin = bb.min - Vec3::new(2.0 * h, 2.0 * h, 2.0 * h);
     let span = (bb.max - bb.min) + Vec3::new(4.0 * h, 4.0 * h, 4.0 * h);
     let cell = h.max(1e-6);
-    let nx = ((span.x / cell).ceil() as usize).clamp(1, 160);
-    let ny = ((span.y / cell).ceil() as usize).clamp(1, 160);
-    let nz = ((span.z / cell).ceil() as usize).clamp(1, 160);
+    let nx = ((span.x / cell).ceil() as usize).clamp(1, 512);
+    let ny = ((span.y / cell).ceil() as usize).clamp(1, 512);
+    let nz = ((span.z / cell).ceil() as usize).clamp(1, 512);
     let step_x = span.x / nx as f64;
     let step_y = span.y / ny as f64;
     let step_z = span.z / nz as f64;
-    let mut grid: Vec<Vec<usize>> = vec![Vec::new(); nx * ny * nz];
+    let mut grid: std::collections::HashMap<(usize, usize, usize), Vec<usize>> =
+        std::collections::HashMap::with_capacity(src.faces.len() * 2);
 
     for f in &src.faces {
         if f.verts.len() < 3 {
@@ -152,9 +153,8 @@ pub(crate) fn refine_remesh_dual_contouring_qef(src: &PolyMesh, out: &mut PolyMe
                 .clamp(0, nz as isize - 1) as usize;
             for iz in iz0..=iz1 {
                 for iy in iy0..=iy1 {
-                    let base = (iz * ny + iy) * nx;
                     for ix in ix0..=ix1 {
-                        grid[base + ix].push(ti);
+                        grid.entry((ix, iy, iz)).or_default().push(ti);
                     }
                 }
             }
@@ -197,10 +197,9 @@ pub(crate) fn refine_remesh_dual_contouring_qef(src: &PolyMesh, out: &mut PolyMe
             (((p_sn.y - origin.y) / step_y).floor() as isize).clamp(0, ny as isize - 1) as usize;
         let iz =
             (((p_sn.z - origin.z) / step_z).floor() as isize).clamp(0, nz as isize - 1) as usize;
-        let bucket = &grid[(iz * ny + iy) * nx + ix];
-        if bucket.is_empty() {
+        let Some(bucket) = grid.get(&(ix, iy, iz)) else {
             continue;
-        }
+        };
 
         let v_norm = vert_normals[vi];
         let mut planes: Vec<(Vec3, f64, f64)> = Vec::new();

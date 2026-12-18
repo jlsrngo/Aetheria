@@ -582,24 +582,39 @@ pub(super) fn eval_function_op(
             let mut cyclic_flags: Vec<bool> = Vec::new();
             let mut glyph_indices: Vec<i64> = Vec::new();
 
-            let mut glyph_cursor = 0i64;
-            for (li, line) in s.split('\n').enumerate() {
-                let mut line_advances: Vec<(f64, Vec<Vec<[f64; 2]>>)> = Vec::new();
+            let mut line_data: Vec<(String, Vec<(char, f64, Vec<Vec<[f64; 2]>>)>, f64)> = Vec::new();
+            let mut max_line_w = 0.0f64;
+            for line in s.split('\n') {
+                let mut items = Vec::new();
                 let mut total_w = 0.0f64;
                 for ch in line.chars() {
                     let (base_adv, polys) = glyph_closed_outline(ch);
                     let step = if ch == ' ' { base_adv * wspace } else { base_adv * cspace };
-                    line_advances.push((step, polys));
+                    items.push((ch, step, polys));
                     total_w += step;
                 }
-                let x_shift = match align_x.trim().to_ascii_lowercase().as_str() {
+                if total_w > max_line_w {
+                    max_line_w = total_w;
+                }
+                line_data.push((line.to_string(), items, total_w));
+            }
+            let align_lc = align_x.trim().to_ascii_lowercase();
+            let mut glyph_cursor = 0i64;
+            for (li, (line_str, line_advances, total_w)) in line_data.into_iter().enumerate() {
+                let spaces = line_str.chars().filter(|&c| c == ' ').count();
+                let extra_space = if align_lc == "justify" && spaces > 0 && max_line_w > total_w {
+                    (max_line_w - total_w) / spaces as f64
+                } else {
+                    0.0
+                };
+                let x_shift = match align_lc.as_str() {
                     "center" => -total_w * 0.5,
                     "right" => -total_w,
                     _ => 0.0,
                 };
                 let y_base = -(li as f64) * 1.25 * lspace * em;
                 let mut pen_x = x_shift;
-                for (step, polys) in line_advances {
+                for (ch, step, polys) in line_advances {
                     for poly in polys {
                         if poly.len() < 3 {
                             continue;
@@ -611,7 +626,7 @@ pub(super) fn eval_function_op(
                             glyph_indices.push(glyph_cursor);
                         }
                     }
-                    pen_x += step;
+                    pen_x += step + if ch == ' ' { extra_space } else { 0.0 };
                     glyph_cursor += 1;
                 }
             }

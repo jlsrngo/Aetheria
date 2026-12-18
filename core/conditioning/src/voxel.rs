@@ -34,10 +34,9 @@ use std::collections::HashMap;
 type GVec3 = geometry::core::math::Vec3;
 
 /// Voxel-remesh `mesh` in place by delegating to the canonical geometry
-/// remesher. `res` is voxels along the longest axis (clamped 16..=160,
-/// geometry internally keeps up to 512/axis); `smooth_iters` maps to
-/// geometry's Taubin smoothing passes. Internal trapped cavities are
-/// pruned (preserving legacy exterior-solid guarantees).
+/// remesher. `res` is voxels along the longest axis (clamped `16..=512`),
+/// `smooth_iters` maps to geometry's Taubin smoothing passes, and `project`
+/// toggles QEF sharp-feature snapping + closest-surface projection.
 pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: bool) {
     voxel_remesh_with_options(mesh, res, smooth_iters, project, false);
 }
@@ -51,7 +50,6 @@ pub fn voxel_remesh_with_options(
     project: bool,
     preserve_cavities: bool,
 ) {
-    let _ = project; // QEF refinement always runs in remesh_with_mode (see module docs).
     if mesh.tris.is_empty() || mesh.verts.is_empty() {
         return;
     }
@@ -64,7 +62,7 @@ pub fn voxel_remesh_with_options(
     if max_ext < 1e-9 {
         return;
     }
-    let res = res.clamp(16, 160);
+    let res = res.clamp(16, 512);
     let h = max_ext / (res as f64);
 
     // Pre-seal a working copy so exterior voxelization never leaks
@@ -91,9 +89,14 @@ pub fn voxel_remesh_with_options(
         voxel_size: h,
         smooth_iters,
         adaptivity: 0.0,
-        mode: geometry::core::remesh::RemeshMode::Sharp,
+        mode: if project {
+            geometry::core::remesh::RemeshMode::Sharp
+        } else {
+            geometry::core::remesh::RemeshMode::Voxel
+        },
         preserve_cavities,
         calibrate_volume: true,
+        octree_depth: 0,
     };
     let out_poly = match geometry::core::remesh::remesh_with_mode(&poly, &opts, 0) {
         Ok(out) => out,
