@@ -740,6 +740,17 @@ impl RigRenderer {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
+        self.evaluate_material_wgsl_with_textures_rgba(eval_graph_wgsl, &[], width, height)
+    }
+
+    /// Evaluates a `compile_graph_wgsl_with_textures` shader on the GPU with `@group(1)` `Rgba32Float` textures (`MAT-02`/`MAT-03`).
+    pub fn evaluate_material_wgsl_with_textures_rgba(
+        &self,
+        eval_graph_wgsl: &str,
+        textures: &[(u32, u32, &[[f32; 4]])],
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, String> {
         use wgpu::util::DeviceExt;
         let w = width.max(1);
         let h = height.max(1);
@@ -748,7 +759,7 @@ impl RigRenderer {
             label: Some("mat-wgsl-eval"),
             source: wgpu::ShaderSource::Wgsl(wrapped.into()),
         });
-        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bgl0 = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mat-wgsl-eval-bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -773,9 +784,51 @@ impl RigRenderer {
                 },
             ],
         });
+        let mut tex_layout_entries = Vec::with_capacity(textures.len());
+        let mut gpu_views = Vec::with_capacity(textures.len());
+        for (idx, &(tw, th, px)) in textures.iter().enumerate() {
+            let tw = tw.max(1);
+            let th = th.max(1);
+            tex_layout_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: idx as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+            let tex = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("mat-wgsl-tex"),
+                    size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba32Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                bytemuck::cast_slice(px),
+            );
+            gpu_views.push(tex.create_view(&wgpu::TextureViewDescriptor::default()));
+        }
+        let bgl1 = (!tex_layout_entries.is_empty()).then(|| {
+            self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("mat-wgsl-eval-bgl1"),
+                entries: &tex_layout_entries,
+            })
+        });
+        let mut layouts: Vec<&wgpu::BindGroupLayout> = vec![&bgl0];
+        if let Some(ref b1) = bgl1 {
+            layouts.push(b1);
+        }
         let pl = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mat-wgsl-eval-pl"),
-            bind_group_layouts: &[&bgl],
+            bind_group_layouts: &layouts,
             push_constant_ranges: &[],
         });
         let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -805,13 +858,28 @@ impl RigRenderer {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bg0 = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mat-wgsl-bg"),
-            layout: &bgl,
+            layout: &bgl0,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: storage.as_entire_binding() },
             ],
+        });
+        let bg1 = bgl1.as_ref().map(|b1| {
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = gpu_views
+                .iter()
+                .enumerate()
+                .map(|(i, v)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: wgpu::BindingResource::TextureView(v),
+                })
+                .collect();
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mat-wgsl-bg1"),
+                layout: b1,
+                entries: &entries,
+            })
         });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mat-wgsl-enc"),
@@ -822,7 +890,10 @@ impl RigRenderer {
                 timestamp_writes: None,
             });
             cpass.set_pipeline(&pipeline);
-            cpass.set_bind_group(0, &bg, &[]);
+            cpass.set_bind_group(0, &bg0, &[]);
+            if let Some(ref b1) = bg1 {
+                cpass.set_bind_group(1, b1, &[]);
+            }
             cpass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
         encoder.copy_buffer_to_buffer(&storage, 0, &readback, 0, out_bytes);
@@ -872,4 +943,35 @@ fn main_eval(@builtin(global_invocation_id) gid: vec3<u32>) {{\n\
   mat_out[gid.y * mat_dims.width + gid.x] = r | (gr << 8u) | (b << 16u) | (a << 24u);\n\
 }}\n"
     ))
+}
+
+#[cfg(test)]
+mod mat_wgsl_gpu_tests {
+    #[test]
+    fn mat02_wgsl_texture_binding_evaluates_on_gpu() {
+        let Ok(renderer) = super::RigRenderer::new() else {
+            return;
+        };
+        let wgsl = r#"
+@group(1) @binding(0) var tex_0: texture_2d<f32>;
+struct GraphParams { _dummy: f32, }
+struct GraphOut {
+  base_color: vec3<f32>, roughness: f32, metallic: f32, height: f32, ao: f32,
+  emissive: vec3<f32>, opacity: f32, normal: vec3<f32>, ior: f32,
+  subsurface_weight: f32, transmission_weight: f32, coat_weight: f32,
+  coat_roughness: f32, sheen_weight: f32, specular_ior_level: f32,
+  anisotropic: f32, thin_film_thickness: f32, thin_film_ior: f32,
+}
+fn eval_graph(params: GraphParams, position_obj: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, bent_normal: vec3<f32>, incoming: vec3<f32>, uv: vec2<f32>, ao: f32, curvature: f32, thickness: f32, axis_height: f32, boundary_dist: f32, mat_id: f32, bbox_min: vec3<f32>, bbox_size: vec3<f32>) -> GraphOut {
+  let c = textureLoad(tex_0, vec2<i32>(0, 0), 0).rgb;
+  return GraphOut(c, 0.5, 0.0, 0.5, 1.0, vec3<f32>(0.0), 1.0, normal, 1.5, 0.0, 0.0, 0.0, 0.03, 0.0, 0.5, 0.0, 0.0, 1.33);
+}
+"#;
+        let tex_px = [[0.9f32, 0.1, 0.1, 1.0], [0.1, 0.9, 0.1, 1.0], [0.1, 0.1, 0.9, 1.0], [0.9, 0.9, 0.1, 1.0]];
+        let out = renderer
+            .evaluate_material_wgsl_with_textures_rgba(wgsl, &[(2, 2, &tex_px)], 2, 2)
+            .expect("GPU texture WGSL eval");
+        assert_eq!(out.len(), 16);
+        assert!(out[0] > 200 && out[1] < 110 && out[2] < 110, "expected red-dominant GPU readback: {:?}", &out[0..4]);
+    }
 }
