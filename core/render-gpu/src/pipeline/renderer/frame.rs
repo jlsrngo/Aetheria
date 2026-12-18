@@ -863,7 +863,7 @@ fn main_eval(@builtin(global_invocation_id) gid: vec3<u32>) {{\n\
   if (gid.x >= mat_dims.width || gid.y >= mat_dims.height) {{ return; }}\n\
   let uv = vec2<f32>((f32(gid.x) + 0.5) / f32(mat_dims.width), (f32(gid.y) + 0.5) / f32(mat_dims.height));\n\
   var gp: GraphParams;\n\
-  let g = eval_graph(gp, vec3<f32>(uv, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, 1.0), uv, 1.0, 0.0, 1.0, 0.5, 1.0, 0.0);\n\
+  let g = eval_graph(gp, vec3<f32>(uv, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, 1.0), uv, 1.0, 0.0, 1.0, 0.5, 1.0, 0.0, vec3<f32>(0.0), vec3<f32>(1.0));\n\
   let col = clamp(g.base_color + g.emissive, vec3<f32>(0.0), vec3<f32>(1.0));\n\
   let r = u32(round(mat_lin_to_srgb(col.x) * 255.0));\n\
   let gr = u32(round(mat_lin_to_srgb(col.y) * 255.0));\n\

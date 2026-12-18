@@ -564,6 +564,9 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
         node_vars: HashMap::new(),
         params: BTreeMap::new(),
     };
+    let mut node_lines: HashMap<String, String> = HashMap::new();
+    let mut bump_helpers: Vec<String> = Vec::new();
+    let mut bump_prelude: Vec<String> = Vec::new();
     // Params struct fields (declaration order = BTreeMap for determinism).
     let mut param_decls = String::new();
     for (name, val) in &expanded.params {
@@ -1020,6 +1023,10 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
             }
             NodeOp::TextureCoordinate { output } => match output {
                 TexCoordOutput::Uv => ("vec3<f32>(uv, 0.0)".into(), Kind::Vec3),
+                TexCoordOutput::Generated => (
+                    "clamp((position_obj - bbox_min) / max(bbox_size, vec3<f32>(1e-6)), vec3<f32>(0.0), vec3<f32>(1.0))".into(),
+                    Kind::Vec3,
+                ),
                 TexCoordOutput::Normal => ("normal".into(), Kind::Vec3),
                 TexCoordOutput::Reflection => ("reflect(-normalize_or_zero(incoming), normalize_or_zero(normal))".into(), Kind::Vec3),
                 _ => ("position_obj".into(), Kind::Vec3),
@@ -1481,8 +1488,55 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     Kind::Vec3,
                 )
             }
-            NodeOp::Bump { .. } => {
-                return Err(unsupported(nid, "bump (finite-difference taps are CPU-bake only)"));
+            NodeOp::Bump { height, strength, distance, normal } => {
+                let base_n = normal
+                    .as_ref()
+                    .map(|i| format!("normalize_or_zero({})", em.as_vec3(i)))
+                    .unwrap_or_else(|| "normalize_or_zero(normal)".into());
+                let s_expr = em.as_scalar(strength);
+                let d_expr = em.as_scalar(distance);
+                if let Some(hid) = height.referenced_node() {
+                    // Collect transitive dependencies of `hid` in topological order.
+                    let mut needed: std::collections::HashSet<String> = std::collections::HashSet::new();
+                    let mut stack = vec![hid.to_string()];
+                    while let Some(cur) = stack.pop() {
+                        if needed.insert(cur.clone()) {
+                            if let Some(node) = expanded.nodes.get(&cur) {
+                                let mut inps = Vec::new();
+                                node.collect_inputs(&mut inps);
+                                for inp in inps {
+                                    if let Some(dep) = inp.referenced_node() {
+                                        stack.push(dep.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let h_var = format!("bump_h_{var}");
+                    let mut helper = format!(
+                        "fn {h_var}(params: GraphParams, position_obj: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, bent_normal: vec3<f32>, incoming: vec3<f32>, uv: vec2<f32>, ao: f32, curvature: f32, thickness: f32, axis_height: f32, boundary_dist: f32, mat_id: f32, bbox_min: vec3<f32>, bbox_size: vec3<f32>) -> f32 {{\n"
+                    );
+                    for dep_id in &order {
+                        if needed.contains(dep_id) {
+                            if let Some(l) = node_lines.get(dep_id) {
+                                helper.push_str(l);
+                                helper.push('\n');
+                            }
+                        }
+                    }
+                    helper.push_str(&format!("  return {};\n}}\n", em.as_scalar(height)));
+                    bump_helpers.push(helper);
+                    bump_prelude.push(format!(
+                        "  let b_eps_{var} = max(abs({d_expr}) * 0.01, 0.0001);\n  let b_h0_{var} = {};\n  let b_ht_{var} = {h_var}(params, position_obj + tangent * b_eps_{var}, normal, tangent, bitangent, bent_normal, incoming, uv + vec2<f32>(b_eps_{var}, 0.0), ao, curvature, thickness, axis_height, boundary_dist, mat_id, bbox_min, bbox_size);\n  let b_hb_{var} = {h_var}(params, position_obj + bitangent * b_eps_{var}, normal, tangent, bitangent, bent_normal, incoming, uv + vec2<f32>(0.0, b_eps_{var}), ao, curvature, thickness, axis_height, boundary_dist, mat_id, bbox_min, bbox_size);\n  let b_g_{var} = ((b_ht_{var} - b_h0_{var}) / b_eps_{var}) * tangent + ((b_hb_{var} - b_h0_{var}) / b_eps_{var}) * bitangent;",
+                        em.as_scalar(height)
+                    ));
+                    (
+                        format!("normalize_or_zero({base_n} - ({s_expr}) * ({d_expr}) * b_g_{var})"),
+                        Kind::Vec3,
+                    )
+                } else {
+                    (base_n, Kind::Vec3)
+                }
             }
             other => {
                 let op_name = format!("{other:?}");
@@ -1491,7 +1545,12 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
             }
         };
         em.kinds.insert(nid.clone(), kind);
+        let pre_len = em.lines.len();
+        for p in bump_prelude.drain(..) {
+            em.lines.push(p);
+        }
         em.emit(&var, kind, expr);
+        node_lines.insert(nid.clone(), em.lines[pre_len..].join("\n"));
     }
 
     let out_expr = |em: &Emitter, inp: &NodeInput, vec_out: bool| -> String {
@@ -1511,7 +1570,10 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
     wgsl.push_str("struct GraphParams {\n");
     wgsl.push_str(&param_decls);
     wgsl.push_str("}\nstruct GraphOut {\n  base_color: vec3<f32>,\n  roughness: f32,\n  metallic: f32,\n  height: f32,\n  ao: f32,\n  emissive: vec3<f32>,\n  opacity: f32,\n  normal: vec3<f32>,\n  ior: f32,\n  subsurface_weight: f32,\n  transmission_weight: f32,\n  coat_weight: f32,\n  coat_roughness: f32,\n  sheen_weight: f32,\n  specular_ior_level: f32,\n  anisotropic: f32,\n  thin_film_thickness: f32,\n  thin_film_ior: f32,\n}\n");
-    wgsl.push_str("fn eval_graph(params: GraphParams, position_obj: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, bent_normal: vec3<f32>, incoming: vec3<f32>, uv: vec2<f32>, ao: f32, curvature: f32, thickness: f32, axis_height: f32, boundary_dist: f32, mat_id: f32) -> GraphOut {\n");
+    for bh in &bump_helpers {
+        wgsl.push_str(bh);
+    }
+    wgsl.push_str("fn eval_graph(params: GraphParams, position_obj: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, bent_normal: vec3<f32>, incoming: vec3<f32>, uv: vec2<f32>, ao: f32, curvature: f32, thickness: f32, axis_height: f32, boundary_dist: f32, mat_id: f32, bbox_min: vec3<f32>, bbox_size: vec3<f32>) -> GraphOut {\n");
     for line in &em.lines {
         wgsl.push_str(line);
         wgsl.push('\n');
@@ -2159,6 +2221,24 @@ mod tests {
         let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat08_5").unwrap();
         let ev = cg.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
         assert!(ev.base_color.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn mat02_mat07_wgsl_bump_and_generated_bbox() {
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "gen": { "op": "texture_coordinate", "output": "generated" },
+            "wave": { "op": "wave_texture", "coord": "gen", "scale": 4.0, "distortion": 0.0, "detail": 0.0 },
+            "bmp": { "op": "bump", "height": "wave", "strength": 0.5, "distance": 0.1 }
+          },
+          "outputs": { "base_color": "gen", "roughness": 0.4, "metallic": 0.0, "height": "wave", "ao": 1.0, "normal": "bmp" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse bump+generated");
+        let wgsl = compile_graph_wgsl(&graph).expect("WGSL must compile Bump + TexCoord::Generated");
+        assert!(wgsl.contains("bump_h_"), "bump helper missing");
+        assert!(wgsl.contains("bbox_min") && wgsl.contains("bbox_size"), "generated bbox normalization missing");
     }
 }
 
