@@ -1,5 +1,5 @@
-import { memo, useMemo, useState } from "react";
-import { Library, Search, X } from "lucide-react";
+import { memo, useMemo, useRef, useState } from "react";
+import { Library, RefreshCw, Search, Upload, X } from "lucide-react";
 import { cn } from "../../../lib/utils";
 import {
   buildCatalogTree,
@@ -17,16 +17,21 @@ export interface AssetBrowserPanelProps {
   /** Catalog entries from the headless asset library (M17); empty state when none. */
   entries?: AssetBrowserEntry[];
   onSelectEntry?: (entry: AssetBrowserEntry) => void;
+  onImportFiles?: (files: FileList) => void;
+  onRefresh?: () => void;
+  isLoading?: boolean;
 }
 
 const TYPE_LABELS: Record<AssetBrowserEntryType, string> = {
+  audio: "Audio",
+  mesh: "3D / Mesh",
+  image: "Image",
+  video: "Video",
   action: "Action",
   rig: "Rig",
   material: "Material",
-  mesh: "Mesh",
   mask: "Mask",
   greasePencil: "Grease Pencil",
-  image: "Image",
   scene: "Scene",
   other: "Other",
 };
@@ -42,10 +47,14 @@ export const AssetBrowserPanel = memo(function AssetBrowserPanel({
   onClose,
   entries = [],
   onSelectEntry,
+  onImportFiles,
+  onRefresh,
+  isLoading = false,
 }: AssetBrowserPanelProps) {
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<AssetBrowserEntryType | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered = useMemo(
     () => filterAssets(entries, query, typeFilter),
@@ -64,6 +73,44 @@ export const AssetBrowserPanel = memo(function AssetBrowserPanel({
         <Library className="w-4 h-4 text-[var(--text-muted)]" />
         <span className="font-semibold tracking-wide">Asset Browser</span>
         <div className="flex-1" />
+        {onImportFiles && (
+          <>
+            <input
+              ref={importInputRef}
+              type="file"
+              multiple
+              accept=".mp3,.wav,.m4a,.aac,.ogg,.flac,.glb,.gltf,.obj,.fbx,.usd,.usda,.usdc,.abc,.ply,.stl,.vrm,.png,.jpg,.jpeg,.svg,.webp,.gif,.mp4,.mov,.webm,.mkv,.json"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  onImportFiles(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => importInputRef.current?.click()}
+              title="Import Audio, 3D Mesh, Image, or Video"
+              className="h-6 px-2 flex items-center gap-1 rounded text-[11px] font-medium border border-[var(--border-color)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              data-testid="asset-browser-import"
+            >
+              <Upload className="w-3 h-3" />
+              <span>Import</span>
+            </button>
+          </>
+        )}
+        {onRefresh && (
+          <button
+            type="button"
+            onClick={onRefresh}
+            aria-label="Refresh assets"
+            className="w-6 h-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+            data-testid="asset-browser-refresh"
+          >
+            <RefreshCw className={cn("w-3.5 h-3.5", isLoading && "animate-spin")} />
+          </button>
+        )}
         {onClose && (
           <button
             type="button"
