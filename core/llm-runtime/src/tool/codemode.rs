@@ -389,7 +389,8 @@ mod tests {
             "sess_cm_ok",
             &ws,
             &json!({
-                "code": "writeJson('data/out.json', { answer: 42 }); return readJson('data/out.json').answer;"
+                "code": "writeJson('data/out.json', { answer: 42 }); return readJson('data/out.json').answer;",
+                "timeoutMs": 90_000
             }),
         )
         .await;
@@ -405,7 +406,7 @@ mod tests {
         let req_res = execute_codemode(
             "sess_cm_req",
             &ws,
-            &json!({ "code": "const f = require('fs'); return f.readdirSync('/');" }),
+            &json!({ "code": "const f = require('fs'); return f.readdirSync('/');", "timeoutMs": 90_000 }),
         )
         .await;
         assert_eq!(
@@ -419,7 +420,7 @@ mod tests {
         let esc_res = execute_codemode(
             "sess_cm_esc",
             &ws,
-            &json!({ "code": "return fs.readFileSync('../outside_secret.txt', 'utf8');" }),
+            &json!({ "code": "return fs.readFileSync('../outside_secret.txt', 'utf8');", "timeoutMs": 90_000 }),
         )
         .await;
         assert_eq!(

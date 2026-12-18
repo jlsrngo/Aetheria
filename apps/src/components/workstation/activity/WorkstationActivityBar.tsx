@@ -6,6 +6,10 @@ import {
   Crosshair,
   Brush,
   Library,
+  Workflow,
+  Film,
+  ListTree,
+  ArrowLeftRight,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../../lib/utils";
@@ -18,6 +22,10 @@ export type SidebarView =
   | "clip"
   | "grease"
   | "assets"
+  | "compositor"
+  | "vse"
+  | "outliner"
+  | "previs"
   | "search";
 
 interface WorkstationActivityBarProps {
@@ -68,6 +76,34 @@ const ITEMS: {
     icon: Crosshair,
     neoOn: "bg-[#7CFFB2]",
     neoOff: "bg-[#FFFDFB] hover:bg-[#7CFFB2]",
+  },
+  {
+    view: "compositor",
+    label: "Compositor (Nodes)",
+    icon: Workflow,
+    neoOn: "bg-[#A3E635]",
+    neoOff: "bg-[#FFFDFB] hover:bg-[#A3E635]",
+  },
+  {
+    view: "vse",
+    label: "Video Sequence Editor (VSE)",
+    icon: Film,
+    neoOn: "bg-[#FDE047]",
+    neoOff: "bg-[#FFFDFB] hover:bg-[#FDE047]",
+  },
+  {
+    view: "outliner",
+    label: "Scene Outliner",
+    icon: ListTree,
+    neoOn: "bg-[#93C5FD]",
+    neoOff: "bg-[#FFFDFB] hover:bg-[#93C5FD]",
+  },
+  {
+    view: "previs",
+    label: "Previs → Hero Swap",
+    icon: ArrowLeftRight,
+    neoOn: "bg-[#F9A8D4]",
+    neoOff: "bg-[#FFFDFB] hover:bg-[#F9A8D4]",
   },
   {
     view: "renders",
