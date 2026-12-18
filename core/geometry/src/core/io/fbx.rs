@@ -2850,6 +2850,20 @@ pub fn write_fbx_binary_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<V
                     }));
                 }
 
+                let emit_smoothing = !mesh.sharp_faces.is_empty();
+                if emit_smoothing {
+                    let sm_vals: Vec<i32> = (0..mesh.faces.len())
+                        .map(|fi| if mesh.is_face_sharp(fi) { 0 } else { 1 })
+                        .collect();
+                    bin_fbx_node(gb, "LayerElementSmoothing", &[fbx_p_i32(0)], Some(|sb: &mut Vec<u8>| {
+                        bin_fbx_node(sb, "Version", &[fbx_p_i32(102)], no_c);
+                        bin_fbx_node(sb, "Name", &[fbx_p_str("")], no_c);
+                        bin_fbx_node(sb, "MappingInformationType", &[fbx_p_str("ByPolygon")], no_c);
+                        bin_fbx_node(sb, "ReferenceInformationType", &[fbx_p_str("Direct")], no_c);
+                        bin_fbx_node(sb, "Smoothing", &[fbx_p_i32_arr(&sm_vals)], no_c);
+                    }));
+                }
+
                 bin_fbx_node(gb, "Layer", &[fbx_p_i32(0)], Some(|lb: &mut Vec<u8>| {
                     bin_fbx_node(lb, "Version", &[fbx_p_i32(100)], no_c);
                     bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
@@ -2871,6 +2885,12 @@ pub fn write_fbx_binary_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<V
                     if any_mat {
                         bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
                             bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementMaterial")], no_c);
+                            bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(0)], no_c);
+                        }));
+                    }
+                    if emit_smoothing {
+                        bin_fbx_node(lb, "LayerElement", &[], Some(|eb: &mut Vec<u8>| {
+                            bin_fbx_node(eb, "Type", &[fbx_p_str("LayerElementSmoothing")], no_c);
                             bin_fbx_node(eb, "TypedIndex", &[fbx_p_i32(0)], no_c);
                         }));
                     }

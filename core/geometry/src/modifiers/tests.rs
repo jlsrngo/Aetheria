@@ -1307,6 +1307,7 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             mode: crate::core::remesh::RemeshMode::Voxel,
             adaptivity: 0.0,
             smooth_iters: 0,
+            octree_depth: 0,
         },
     );
     let remeshed = remesh_stack.evaluate(&a, 10).unwrap();

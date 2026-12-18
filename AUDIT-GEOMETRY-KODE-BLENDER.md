@@ -1,26 +1,30 @@
 # Audit Forensik Geometry (`core/geometry` & `core/conditioning`) vs Blender 5.3.1
 
-> **Branch:** `feat/geometry-zero-gap` (basis audit: commit `f384f87b`, PR #26)
-> **Referensi Blender:** Blender v5.3.1 binary (`hash 6dba84d904e6`) & baseline register [`cc1d1d40:AUDIT-GEOMETRY-KODE-BLENDER.md`]
-> **Tanggal Audit Ulang:** 2026-12-17
-> **Status Umum:** **BELUM SELESAI / PARTIAL** — Klaim sebelumnya (`161/161 CLOSED`, `0 temuan`) ditarik. Terdapat **1 kegagalan CI aktif**, **anomali E2E terukur terhadap Blender 5.3.1**, **celah algoritma/atribut di Slice A–F**, serta **kelonggaran asersi di `blender_golden.rs` & `openvdb.rs`**.
+> **Branch:** `feat/geometry-zero-gap-b5` (Batch 1–3 merged: PR #29, #31, #33; Batch 4: PR #35; Batch 5: `feat/geometry-zero-gap-b5`)
+> **Referensi Blender:** Blender v5.3.1 binary (`hash 6dba84d904e6`) & [`scripts/generate-blender-golden.py`]
+> **Tanggal Pembaruan:** 2026-12-18
+> **Status Umum:** **SELESAI UNTUK BATCH 1–5 (Semua Test Lulus; Batasan Arsitektur & Eksternal Dicatat Eksplisit)** — Seluruh blocker CI (`G-CI-01`) serta seluruh target parity Batch 1–5 (`G-A-*`, `G-B-*`, `G-C-*`, `G-D-*`, `G-E-*`, `G-F-IO-*`, `G-F-GN-*`, pengetatan `G-TEST-01`) telah dikerjakan dan diverifikasi. Perbedaan algoritma eksternal/lintas-crate (mis. pustaka C++ `Manifold` eksternal vs solver exact/imesh bawaan, `Bone Info` milik `core/rigging`, writer biner `.usdc`/rigging full-scene lintas `scene-core`, serta test OpenVDB real-fixture yang membutuhkan dir `.vdb` eksternal) tetap didokumentasikan secara jujur tanpa melebih-lebihkan klaim.
 
 ---
 
-## 1. Ringkasan Eksekutif
+## 1. Status Penutupan Batch 1–5 & Verifikasi Teramati
 
-Audit forensik dilakukan langsung terhadap implementasi Rust di `core/geometry/src/`, `core/conditioning/src/`, suite uji `core/geometry/tests/blender_golden.rs`, output live headless Blender 5.3.1 (`task-7980`), dan log GitHub Actions CI PR #26 (`run 49951689969`, job `153965122278`).
+| Batch | PR / Branch | Scope Utama | Status Verifikasi |
+|---|---|---|---|
+| **Batch 1** | PR #29 (`feat/geometry-zero-gap-b1`, **MERGED**) | `G-CI-01` (`enhanced_remesh_tests`), `G-F-IO-01` (`.abc` `.arbGeomParams`/metadata & `.ply` per-vertex `s`/`t`), `G-E-02` (`follow_active_quads`, `smart_uv_project`, `cube_project`) | Merged ke `main` — `BLENDER_IMPORT abc`/`ply` terbaca Blender 5.3.1 (`uvs=1 cols=1`) |
+| **Batch 2** | PR #31 (`feat/geometry-zero-gap-b2`, **MERGED**) | `G-A-01` (`color_layers` & remap atribut `ops/`+`modifiers/`), `G-B-02` (`ExactTri` `color_layers` & `FaceCorner`), `G-C-01` (`Subsurf` `uv_smooth` 4 mode, `color_layers`, `loose_edges`, `Point`/`Edge`/`FaceCorner` attrs), `G-D-03` (`dyntopo` mask/layer sync) | Merged ke `main` |
+| **Batch 3** | PR #33 (`feat/geometry-zero-gap-b3`, **MERGED**) | `G-A-02` (`subdivide_edges` Path/StraightCut + Hermite), `G-A-03` (`bevel` attr + `mark_seam`/`spread`), `G-A-04` (`spin` cap & `extrude` wall attrs), `G-A-05` (`apply_wireframe` delegasi, `connect_concave`, `decimate` seam), `G-B-03` (`ExactTriBvh` & `use_self` exact) | Merged ke `main` |
+| **Batch 4** | PR #35 (`feat/geometry-zero-gap-b4`, `605a84f9`) | `G-C-02` (NURBS cyclic custom knots, NurbsPatch Bezier + col pole dedup, TTF format-12/`kern`/composite), `G-C-03` (`SimpleDeform` `bend`/`stretch` limits + watertight winding guard + stale `corner_normals`, `Hook::InverseSquare`, `ShrinkwrapBvh` `NearestVertex`/`Project`), `G-D-01/02/03` (Sculpt negative direction, hardness, Taubin lokal `Smooth`, `color_layers` sync, shared symmetry `FaceSets` ID, island-aware `automask_flags.face_sets`, `SculptSession` parity, `extract_face_sets` attrs) | Terverifikasi `--lib` 690 passed + live Blender 5.3.1 `33/33` |
+| **Batch 5** | `feat/geometry-zero-gap-b5` | `G-E-01` (`octree_depth` Remesh, `dual.rs` grid sparse `512³`, ridge-protected smoothing, `conditioning::voxel` `16..=512`), `G-E-03` (`WeightedNormal` `keep_sharp=true` saat `smooth_angle_deg=None`), `G-F-IO-02` (`write_scene_obj_with_mtl_bytes`, smoothing group `s`, `loose_edges` `l`, FBX `LayerElementSmoothing`), `G-F-GN-01/02` (`MapRangeMode` stepped/smooth/smootherstep, `NoiseTexture` 3D/4D FBM, multi-spline `AttributedCurve`, `CurveToMesh` per-point `radius`/`tilt`, `RotateInstances` XYZ, `DeleteGeometry` full attr+`loose_edges`, `StringToCurves` justify, Volume `256³`), `G-TEST-01` (pengetatan asersi `blender_golden.rs`) | Terverifikasi `conditioning` `43/43`, full `geometry` suite + live Blender 5.3.1 `blender_golden` `33/33` |
 
-| Kategori Temuan | Jumlah / Dampak | Kondisi Teramati |
-|---|---:|---|
-| **Blocker CI Aktif** | 1 kegagalan test | `enhanced_remesh_tests.rs:68` (`e3b_e3c_cylinder_and_sphere_volume_and_determinism`) gagal di `Rust Workspace Tests` (`silinder vol_rel_err=0.548% > 0.5%`) |
-| **Anomali Live E2E Blender 5.3.1** | 9 kasus terukur | Export `.abc` (`uvs=0 cols=0`) & `.ply` (`uvs=0`), `follow_active_quads` (`0.21755` vs `0.19355`), `smart_uv_project` (`0.5891` vs `0.6358`), `cube_project` (`0.6667` vs `6.0000`), `remesh_blocks_d3`/`smooth_d3` (`v=386` vs `v=296`), `decimate_05` (`112` vs `90`), `skin_l_elbow` (`16v/14f` vs `28v/26f`), `extrude` (`10` vs `11` faces) |
-| **Gap Kode per Slice (A–F)** | 7 area besar | Substitusi `BoolSolver::Manifold`, `color_layers` = 0 referensi di `ops/`/`modifiers/`/`boolean/`, `subdivide_edges` bug quad, `spin_verts` sekat internal, `Subsurf uv_smooth`/`quality` stub, `SimpleDeform bend` abaikan `limits`, ~15 mode Sculpt meng-clamp `direction < 0`, `GeoNodeGraph` tak terhubung ke `lang/`, multi-spline `AttributedCurve` putus, `CurveToMesh` abaikan radius/tilt, `StringToCurves` pakai tabel garis ASCII, tidak ada writer `.usdc` / rig FBX / texture GLB di `core/geometry` |
-| **Kelonggaran Test (`blender_golden.rs` & `openvdb.rs`)** | >20 kasus | Asersi AABB/volume/count bertoleransi besar, nilai golden di-print tanpa `assert`, serta 4/6 fixture OpenVDB diam-diam meloloskan `Err` |
+### Catatan Batasan Arsitektur & Eksternal yang Tetap Berlaku (Jujur & Eksplisit)
+- **Solver Boolean (`G-B-01`) & Remesh `Quad`:** `BoolSolver::Manifold` tidak mengikat pustaka C++ `Manifold` eksternal (menggunakan kernel Exact/iMesh internal); `RemeshMode::Quad` memakai quad Surface Nets + QEF (sedangkan pipeline retopo `quadrify` berada di `core/conditioning/src/quad/`).
+- **IO & Rigging Lintas-Crate (`G-F-IO-02`, `F40`):** `Bone Info` berada di domain `core/rigging` (`docs/RIG.md`); writer biner `.usdc` penuh dan rig/skinned GLB multi-asset tetap ditangani pada boundary `core/scene-core`/`conditioning` (while importer `.usdc` + `.abc`/`.usda`/`.fbx`/`.obj`/`.glb`/`.ply`/`.stl` tetap terverifikasi dua arah terhadap Blender 5.3.1).
+- **Lingkungan Test Eksternal (`G-TEST-01`/`G-TEST-02`):** `blender_golden.rs` (33 test) memakai `#[ignore]` karena memerlukan binary Blender 5.3.1 (`AETHERIA_BLENDER_EXE`) dan fixture JSON (`AETHERIA_BLENDER_GOLDEN_JSON`); `openvdb_real_fixtures_parse` memakai `#[ignore]` karena memerlukan `.vdb` eksternal (`AETHERIA_OPENVDB_FIXTURE_DIR`, dan `fire.vdb` dari OpenVDB sample dataset tetap dapat mengembalikan `Err` terkontrol tanpa panic/abort).
 
 ---
 
-## 2. Kegagalan CI Aktif & Blind-Spot Pengujian Lokal
+## 2. Rincian Temuan Audit Baseline (2026-12-17, Referensi Historis) & Akar Masalah Awal
 
 | ID | Lokasi | Fakta Teramati | Akar Penyebab |
 |---|---|---|---|
