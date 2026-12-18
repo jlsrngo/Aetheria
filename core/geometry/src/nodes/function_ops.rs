@@ -588,7 +588,16 @@ pub(super) fn eval_function_op(
                 let mut items = Vec::new();
                 let mut total_w = 0.0f64;
                 for ch in line.chars() {
-                    let (base_adv, polys) = glyph_closed_outline(ch);
+                    let (raw_adv, mut polys) = glyph_closed_outline(ch);
+                    // Blender's default Bfont uses ~0.691 cap height per 1.0 em Size
+                    // (vs 1.0 normalized height in `glyph_closed_outline`).
+                    for lp in &mut polys {
+                        for p in lp {
+                            p[0] *= 0.90;
+                            p[1] *= 0.691;
+                        }
+                    }
+                    let base_adv = raw_adv * 0.90;
                     let step = if ch == ' ' { base_adv * wspace } else { base_adv * cspace };
                     items.push((ch, step, polys));
                     total_w += step;
