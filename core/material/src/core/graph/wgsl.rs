@@ -2426,14 +2426,14 @@ fn tex_sample_2d(t: texture_2d<f32>, uv_in: vec2<f32>, ext_mode: u32) -> vec3<f3
   let dims = vec2<i32>(textureDimensions(t, 0));
   let u = tex_wrap_coord(uv_in.x, ext_mode);
   let v = tex_wrap_coord(uv_in.y, ext_mode);
-  let fx = clamp(u, 0.0, 1.0) * f32(max(dims.x - 1, 0));
-  let fy = clamp(v, 0.0, 1.0) * f32(max(dims.y - 1, 0));
-  let x0 = i32(floor(fx));
-  let y0 = i32(floor(fy));
-  let x1 = min(x0 + 1, max(dims.x - 1, 0));
-  let y1 = min(y0 + 1, max(dims.y - 1, 0));
-  let tx = fx - f32(x0);
-  let ty = fy - f32(y0);
+  let fx = clamp(u, 0.0, 1.0) * select(f32(max(dims.x - 1, 0)), f32(dims.x), ext_mode == 0u);
+  let fy = clamp(v, 0.0, 1.0) * select(f32(max(dims.y - 1, 0)), f32(dims.y), ext_mode == 0u);
+  let x0 = i32(floor(fx)) % max(dims.x, 1);
+  let y0 = i32(floor(fy)) % max(dims.y, 1);
+  let x1 = select(min(x0 + 1, max(dims.x - 1, 0)), (x0 + 1) % max(dims.x, 1), ext_mode == 0u);
+  let y1 = select(min(y0 + 1, max(dims.y - 1, 0)), (y0 + 1) % max(dims.y, 1), ext_mode == 0u);
+  let tx = fx - floor(fx);
+  let ty = fy - floor(fy);
   let c00 = textureLoad(t, vec2<i32>(x0, y0), 0).rgb;
   let c10 = textureLoad(t, vec2<i32>(x1, y0), 0).rgb;
   let c01 = textureLoad(t, vec2<i32>(x0, y1), 0).rgb;
@@ -2444,12 +2444,18 @@ fn tex_sample_env(t: texture_2d<f32>, dir_in: vec3<f32>, proj_mode: u32) -> vec3
   let d = normalize_or_zero(dir_in);
   var uv_e = vec2<f32>(0.5, 0.5);
   if (proj_mode == 1u) {
-    let denom = max(2.0 * sqrt(max(2.0 * (1.0 - d.y), 1e-6)), 1e-4);
-    uv_e = vec2<f32>(d.x / denom + 0.5, d.z / denom + 0.5);
+    let md = vec3<f32>(d.x, d.y - 1.0, d.z);
+    let len = length(md);
+    if (len > 1e-12) {
+      let inv_r = 0.5 * (2.0 * acos(clamp(-md.y / len, -1.0, 1.0))) / 3.14159265;
+      let r2 = length(vec2<f32>(md.x, md.z));
+      let scale = select(0.0, inv_r / r2, r2 > 1e-12);
+      uv_e = vec2<f32>(0.5 + md.x * scale, 0.5 + md.z * scale);
+    }
   } else {
-    let phi = atan2(d.y, d.x);
-    let theta = acos(clamp(d.z, -1.0, 1.0));
-    uv_e = vec2<f32>(phi / 6.2831853 + 0.5, 1.0 - theta / 3.14159265);
+    let u = -atan2(d.y, d.x) / 6.2831853 + 0.5;
+    let v = atan2(d.z, length(vec2<f32>(d.x, d.y))) / 3.14159265 + 0.5;
+    uv_e = vec2<f32>(u, v);
   }
   return tex_sample_2d(t, uv_e, 0u);
 }
