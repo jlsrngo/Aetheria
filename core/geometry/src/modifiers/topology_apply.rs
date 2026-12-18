@@ -1452,7 +1452,7 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
     }
 
     let mut out = PolyMesh::new();
-    // Per (vertex, edge_index) store its 4-vertex collar ring in `out` in CCW order around outgoing dir.
+    // Per (vertex, edge_index) store its 4-vertex collar ring in `out` for valence >= 3 hubs.
     let mut rings: Vec<Vec<([usize; 4], [Vec3; 4], Vec3)>> = vec![Vec::new(); mesh.verts.len()];
 
     let ortho_frame = |dir: Vec3| -> (Vec3, Vec3) {
@@ -1462,105 +1462,176 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
         (u, w)
     };
 
-    // Pre-build 4-gon collar rings per directed edge stub in consistent hole-boundary
-    // order (opposing the emitted limb quad half-edges so caps/elbows stitch manifoldly).
+    // Pre-build shared 4-gon rings for valence-1 (leaf) and valence-2 (mitered elbow) vertices,
+    // matching Blender's Skin modifier topology without separate collar stubs at elbows.
+    let mut shared_ring: Vec<Option<([usize; 4], [Vec3; 4])>> = vec![None; mesh.verts.len()];
+    for vi in 0..mesh.verts.len() {
+        let deg = inc[vi].len();
+        if deg == 1 {
+            let n0 = inc[vi][0].1;
+            let dir = (mesh.verts[n0] - mesh.verts[vi]).normalized();
+            let (u, w) = ortho_frame(dir);
+            let r = vert_radius(vi).min(0.45 * min_len[vi]);
+            let corners = [u + w, -u + w, -u - w, u - w];
+            let mut idx = [0usize; 4];
+            let mut pos = [Vec3::ZERO; 4];
+            for k in 0..4 {
+                pos[k] = mesh.verts[vi] + corners[k] * r;
+                idx[k] = out.add_vert(pos[k]);
+            }
+            // Outward normal at leaf end is `-dir`, so reverse `[0, 3, 2, 1]`.
+            out.add_face(
+                smallvec::smallvec![idx[0], idx[3], idx[2], idx[1]],
+                op_id,
+                Some("skin_cap"),
+            );
+            shared_ring[vi] = Some((idx, pos));
+        } else if deg == 2 {
+            let n0 = inc[vi][0].1;
+            let n1 = inc[vi][1].1;
+            let d0 = (mesh.verts[vi] - mesh.verts[n0]).normalized();
+            let d1 = (mesh.verts[n1] - mesh.verts[vi]).normalized();
+            let sum = d0 + d1;
+            let t = if sum.len() > 1e-6 { sum.normalized() } else { d0 };
+            let (u, w) = ortho_frame(t);
+            let r = vert_radius(vi).min(0.45 * min_len[vi]);
+            let corners = [u + w, -u + w, -u - w, u - w];
+            let mut idx = [0usize; 4];
+            let mut pos = [Vec3::ZERO; 4];
+            for k in 0..4 {
+                pos[k] = mesh.verts[vi] + corners[k] * r;
+                idx[k] = out.add_vert(pos[k]);
+            }
+            shared_ring[vi] = Some((idx, pos));
+        }
+    }
+
+    let orient_ring_ccw = |idx: [usize; 4], pos: [Vec3; 4], dir: Vec3| -> ([usize; 4], [Vec3; 4]) {
+        let n = (pos[1] - pos[0]).cross(pos[2] - pos[0]);
+        if n.dot(dir) >= 0.0 {
+            (idx, pos)
+        } else {
+            (
+                [idx[0], idx[3], idx[2], idx[1]],
+                [pos[0], pos[3], pos[2], pos[1]],
+            )
+        }
+    };
+
     for &(a, b) in &edges {
         let pa = mesh.verts[a];
         let pb = mesh.verts[b];
-        let dir = (pb - pa).normalized();
+        let diff = pb - pa;
+        let elen = diff.len();
+        let dir = diff * (1.0 / elen);
         let (u, w) = ortho_frame(dir);
         let ra = vert_radius(a).min(0.45 * min_len[a]);
         let rb = vert_radius(b).min(0.45 * min_len[b]);
-        let off_a = if inc[a].len() <= 1 {
+        let corners = [u + w, -u + w, -u - w, u - w];
+
+        let off_a = if inc[a].len() <= 2 {
             0.0
         } else {
             (ra * 1.15).min(0.42 * min_len[a])
         };
-        let off_b = if inc[b].len() <= 1 {
+        let off_b = if inc[b].len() <= 2 {
             0.0
         } else {
             (rb * 1.15).min(0.42 * min_len[b])
         };
-        let corners = [u + w, -u + w, -u - w, u - w];
-        let mut idx_a = [0usize; 4];
-        let mut pos_a = [Vec3::ZERO; 4];
-        let mut idx_b = [0usize; 4];
-        let mut pos_b = [Vec3::ZERO; 4];
-        for k in 0..4 {
-            let va = pa + dir * off_a + corners[k] * ra;
-            let vb = pb - dir * off_b + corners[k] * rb;
-            pos_a[k] = va;
-            pos_b[k] = vb;
-            idx_a[k] = out.add_vert(va);
-            idx_b[k] = out.add_vert(vb);
-        }
-        // `u.cross(w) == dir`, so `[idx_a[k], idx_a[kn], idx_b[kn], idx_b[k]]` is guaranteed outward.
-        for k in 0..4 {
-            let kn = (k + 1) % 4;
-            out.add_face(
-                smallvec::smallvec![idx_a[k], idx_a[kn], idx_b[kn], idx_b[k]],
-                op_id,
-                Some("skin_limb"),
-            );
-        }
-        // Hole-boundary winding opposing the limb's half-edges:
-        // at `a` limb used `a[k] -> a[kn]`, so hole walks reverse `[0, 3, 2, 1]`;
-        // at `b` limb used `b[kn] -> b[k]`, so hole walks forward `[0, 1, 2, 3]`.
-        rings[a].push((
-            [idx_a[0], idx_a[3], idx_a[2], idx_a[1]],
-            [pos_a[0], pos_a[3], pos_a[2], pos_a[1]],
-            dir,
-        ));
-        rings[b].push((idx_b, pos_b, -dir));
-    }
 
-    // Stitch joint hubs at every vertex so branches meet as closed stitched manifold geometry.
-    for (vi, stubs) in rings.iter().enumerate() {
-        let vp = mesh.verts[vi];
-        match stubs.len() {
-            0 => {
-                let mut s = crate::core::model::primitives::make_sphere(radius, 8, 6, op_id);
-                for p in &mut s.verts {
-                    *p = *p + vp;
-                }
-                out.append_mesh(&s);
+        let (idx_a, pos_a) = if let Some((idx, pos)) = shared_ring[a] {
+            orient_ring_ccw(idx, pos, dir)
+        } else {
+            let mut idx = [0usize; 4];
+            let mut pos = [Vec3::ZERO; 4];
+            for k in 0..4 {
+                pos[k] = pa + dir * off_a + corners[k] * ra;
+                idx[k] = out.add_vert(pos[k]);
             }
-            1 => {
-                // Flush manifold quad end-cap closing the leaf stub ring at `vp`.
-                let (idx, _, _) = &stubs[0];
+            rings[a].push((
+                [idx[0], idx[3], idx[2], idx[1]],
+                [pos[0], pos[3], pos[2], pos[1]],
+                dir,
+            ));
+            (idx, pos)
+        };
+
+        let (idx_b, pos_b) = if let Some((idx, pos)) = shared_ring[b] {
+            orient_ring_ccw(idx, pos, dir)
+        } else {
+            let mut idx = [0usize; 4];
+            let mut pos = [Vec3::ZERO; 4];
+            for k in 0..4 {
+                pos[k] = pb - dir * off_b + corners[k] * rb;
+                idx[k] = out.add_vert(pos[k]);
+            }
+            rings[b].push((idx, pos, -dir));
+            (idx, pos)
+        };
+
+        // Subdivide long edges into `~2 * radius` segments (matching Blender Skin).
+        let span = (elen - off_a - off_b).max(0.0);
+        let r_avg = 0.5 * (ra + rb);
+        let n_segs = if r_avg > 1e-6 {
+            ((span / (2.0 * r_avg)).round() as usize).clamp(1, 32)
+        } else {
+            1
+        };
+        let mut loop_rings: Vec<([usize; 4], [Vec3; 4])> = Vec::with_capacity(n_segs + 1);
+        loop_rings.push((idx_a, pos_a));
+        for seg in 1..n_segs {
+            let frac = (seg as f64) / (n_segs as f64);
+            let c_pos = pa + dir * (off_a + span * frac);
+            let r_seg = ra + (rb - ra) * frac;
+            let mut idx = [0usize; 4];
+            let mut pos = [Vec3::ZERO; 4];
+            for k in 0..4 {
+                pos[k] = c_pos + corners[k] * r_seg;
+                idx[k] = out.add_vert(pos[k]);
+            }
+            loop_rings.push((idx, pos));
+        }
+        loop_rings.push((idx_b, pos_b));
+
+        for seg in 0..n_segs {
+            let (ia, pa_r) = &loop_rings[seg];
+            let (ib, pb_r) = &loop_rings[seg + 1];
+            let mut best_rot = 0usize;
+            let mut best_d2 = f64::INFINITY;
+            for rot in 0..4 {
+                let d2: f64 = (0..4)
+                    .map(|k| (pa_r[k] - pb_r[(k + rot) % 4]).len_sq())
+                    .sum();
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_rot = rot;
+                }
+            }
+            for k in 0..4 {
+                let kn = (k + 1) % 4;
+                let jb = (k + best_rot) % 4;
+                let jbn = (kn + best_rot) % 4;
                 out.add_face(
-                    smallvec::smallvec![idx[0], idx[1], idx[2], idx[3]],
+                    smallvec::smallvec![ia[k], ia[kn], ib[jbn], ib[jb]],
                     op_id,
-                    Some("skin_cap"),
+                    Some("skin_limb"),
                 );
             }
-            2 => {
-                // Minimal-twist manifold elbow bridge between two opposing hole-boundary rings.
-                let (ia, pa, _) = &stubs[0];
-                let (ib, pb, _) = &stubs[1];
-                let mut best_rot = 0usize;
-                let mut best_d2 = f64::INFINITY;
-                for rot in 0..4 {
-                    let d2: f64 = (0..4)
-                        .map(|k| (pa[k] - pb[(rot + 4 - k) % 4]).len_sq())
-                        .sum();
-                    if d2 < best_d2 {
-                        best_d2 = d2;
-                        best_rot = rot;
-                    }
-                }
-                for k in 0..4 {
-                    let kn = (k + 1) % 4;
-                    let jb = (best_rot + 4 - k) % 4;
-                    let jbn = (best_rot + 4 - kn) % 4;
-                    out.add_face(
-                        smallvec::smallvec![ia[k], ia[kn], ib[jbn], ib[jb]],
-                        op_id,
-                        Some("skin_elbow"),
-                    );
-                }
+        }
+    }
+
+    // Stitch joint hubs at valence >= 3 vertices (and isolated 0-valence verts)
+    // so branches meet as closed stitched manifold geometry.
+    for (vi, stubs) in rings.iter().enumerate() {
+        let vp = mesh.verts[vi];
+        if inc[vi].is_empty() {
+            let mut s = crate::core::model::primitives::make_sphere(radius, 8, 6, op_id);
+            for p in &mut s.verts {
+                *p = *p + vp;
             }
-            _ => {
+            out.append_mesh(&s);
+        } else if stubs.len() >= 3 {
                 // Valence >= 3 branching junction: convex hull of all 4*k collar corners
                 // minus the k planar port squares stitches every port ring into one closed hub.
                 let mut hub_pts: Vec<Vec3> = Vec::with_capacity(stubs.len() * 4);
@@ -1603,7 +1674,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
                     out.append_mesh(&s);
                 }
             }
-        }
     }
     out.ensure_outward_winding();
     Ok(out)
