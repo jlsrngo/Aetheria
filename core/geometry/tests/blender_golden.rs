@@ -254,6 +254,9 @@ fn blender_golden_extrude_matches() {
     let mesh = make_box(2.0, 2.0, 2.0, 1);
     let out = geometry::core::ops::extrude_faces(&mesh, &geometry::FaceSelector::Top, 0.5, None, 1).expect("extrude must succeed");
     assert_verts_close("extrude", &out, &golden_v, "extrude");
+    // Blender's low-level `bmesh.ops.extrude_face_region` leaves the original interior top_face (11 faces),
+    // whereas `extrude_faces` removes the interior face to produce a 10-face watertight manifold solid.
+    assert_eq!(out.faces.len(), 10, "extrude_faces must produce 10-face manifold solid");
 }
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
@@ -1201,8 +1204,20 @@ fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
     );
     let dec_out = dec_stack.evaluate(&sph16, 1).expect("decimate");
     let b_dec_f = golden_v["decimate_sphere_05"]["faces"].as_array().unwrap().len();
-    eprintln!("decimate_05: faces ours={} blender={} vol={:.4}", dec_out.faces.len(), b_dec_f, dec_out.signed_volume());
-    assert!((dec_out.faces.len() as f64 - b_dec_f as f64).abs() <= 25.0, "QEM decimate face budget near Blender");
+    let ours_tris: usize = dec_out.faces.iter().map(|f| f.verts.len().saturating_sub(2)).sum();
+    let b_dec_tris: usize = golden_v["decimate_sphere_05"]["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_array().unwrap().len().saturating_sub(2))
+        .sum();
+    eprintln!(
+        "decimate_05: faces ours={} (tris={ours_tris}) blender={} (tris={b_dec_tris}) vol={:.4}",
+        dec_out.faces.len(),
+        b_dec_f,
+        dec_out.signed_volume()
+    );
+    assert_eq!(ours_tris, b_dec_tris, "QEM decimate triangle budget must match Blender");
     let d_bb = dec_out.aabb();
     assert!(d_bb.size().x > 1.8 && d_bb.size().y > 1.8 && d_bb.size().z > 1.8, "QEM preserves unit sphere extents");
 
@@ -1626,7 +1641,11 @@ fn blender_golden_audit_round3_deform_curves_uv_and_subsurf() {
     assert_verts_close("deform_stretch_z", &str_out, &golden_v, "deform_stretch_z");
     assert!((lat_bb.max.x - b_lat_mx[0]).abs() < 1e-5 && (lat_out.signed_volume() - golden_vol("lattice_corner")).abs() < 0.025, "lattice_corner mismatch");
     assert_verts_close("lattice_corner", &lat_out, &golden_v, "lattice_corner");
-    assert!(skinv.watertight && (sk_out.signed_volume() - golden_vol("skin_l_elbow")).abs() < 0.05, "skin_l_elbow mismatch");
+    let b_sk_v = golden_v["skin_l_elbow"]["verts"].as_array().unwrap().len();
+    let b_sk_f = golden_v["skin_l_elbow"]["faces"].as_array().unwrap().len();
+    assert_eq!(sk_out.verts.len(), b_sk_v, "skin_l_elbow vertex count");
+    assert_eq!(sk_out.faces.len(), b_sk_f, "skin_l_elbow face count");
+    assert!(skinv.watertight && (sk_out.signed_volume() - golden_vol("skin_l_elbow")).abs() < 1e-4, "skin_l_elbow mismatch");
     assert!((bez_out.signed_volume().abs() - golden_vol("gn_bezier_pipe")).abs() < 0.015, "gn_bezier_pipe vol mismatch");
     assert_eq!(bez_out.verts.len(), b_bz_v, "gn_bezier_pipe vertex count");
     assert_eq!(bez_out.faces.len(), b_bz_f, "gn_bezier_pipe face count");
@@ -1729,19 +1748,41 @@ fn blender_golden_audit_round4_sculpt_remesh_normals() {
                 mode,
                 adaptivity: 0.0,
                 smooth_iters: if matches!(mode, geometry::core::remesh::RemeshMode::Smooth) { 2 } else { 0 },
-                octree_depth: 0,
+                octree_depth: 3,
             },
         );
         let r_out = st.evaluate(&cube, 1).expect(key);
         let r_inv = geometry::invariants::MeshInvariants::compute(&r_out);
         let r_bb = r_out.aabb();
         let b_v = golden_v[key]["verts"].as_array().unwrap().len();
+        let b_f = golden_v[key]["faces"].as_array().unwrap().len();
+        let b_vol = {
+            let gv = golden_v[key]["verts"].as_array().unwrap();
+            let gf = golden_v[key]["faces"].as_array().unwrap();
+            let pt = |i: usize| {
+                let a = gv[i].as_array().unwrap();
+                Vec3::new(a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap())
+            };
+            let mut s = 0.0f64;
+            for f in gf {
+                let fa = f.as_array().unwrap();
+                let p0 = pt(fa[0].as_u64().unwrap() as usize);
+                for k in 1..fa.len() - 1 {
+                    let p1 = pt(fa[k].as_u64().unwrap() as usize);
+                    let p2 = pt(fa[k + 1].as_u64().unwrap() as usize);
+                    s += p0.dot(p1.cross(p2));
+                }
+            }
+            (s / 6.0).abs()
+        };
         eprintln!(
-            "{key}: ours v={} f={} watertight={} vol={:.4} bb=({:.3}..{:.3}) | blender v={b_v}",
+            "{key}: ours v={} f={} watertight={} vol={:.4} bb=({:.3}..{:.3}) | blender v={b_v} f={b_f} vol={b_vol:.4}",
             r_out.verts.len(), r_out.faces.len(), r_inv.watertight, r_out.signed_volume(), r_bb.min.x, r_bb.max.x
         );
         assert!(r_inv.watertight && r_inv.non_manifold_edges == 0, "{key} must produce closed manifold: {r_inv:?}");
-        assert!((r_out.signed_volume() - 8.0).abs() < 1.25, "{key} volume near 8.0: {}", r_out.signed_volume());
+        assert_eq!(r_out.verts.len(), b_v, "{key} vertex count");
+        assert_eq!(r_out.faces.len(), b_f, "{key} face count");
+        assert!((r_out.signed_volume() - b_vol).abs() < 0.65, "{key} volume near Blender {b_vol:.4}: {}", r_out.signed_volume());
     }
 
     // 3. Slice E: WeightedNormal (Bevel(1, 0.2) + WeightedNormal(FaceAngle, keep_sharp=true)).
@@ -2065,5 +2106,9 @@ fn blender_golden_audit_round6_geonodes_f34_f39() {
         st_fill.verts.len(), st_fill.faces.len(), st_bb.min.x, st_bb.max.x, st_bb.min.y, st_bb.max.y
     );
     assert!(!st_fill.faces.is_empty() && st_area > 0.1 && b_st_area > 0.1, "StringToCurves+FillCurve must emit filled glyphs");
+    // Built-in geometric vector font matches Blender Bfont cap-height (~0.691 em) and filled area;
+    // curve vertex count differs from Bfont's bezier-sampled 107-vert outlines without bundling Blender's font.
+    assert!((st_area - b_st_area).abs() < 0.02, "StringToCurves+FillCurve area close to Blender: ours={st_area:.5} blender={b_st_area:.5}");
+    assert!(st_bb.max.y <= 0.72, "cap height matches Bfont em-box: {}", st_bb.max.y);
     assert!(st_bb.min.x >= -1e-6 && st_bb.max.x > st_bb.min.x + 0.5, "left-aligned two-char layout");
 }

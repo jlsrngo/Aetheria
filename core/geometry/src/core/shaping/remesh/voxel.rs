@@ -34,7 +34,7 @@ pub struct VoxelRemeshOptions {
     pub mode: RemeshMode,
     pub preserve_cavities: bool,
     pub calibrate_volume: bool,
-    /// Dual-contouring / Blender `octree_depth` (`0` uses `voxel_size`, `1..=9` derives `max_axis / 2^depth`).
+    /// Dual-contouring / Blender `octree_depth` (`0` uses `voxel_size`, `1..=9` derives `max_axis / (2^depth * 0.9)`, matching Blender's default `scale = 0.9`).
     #[serde(default)]
     pub octree_depth: u8,
 }
@@ -970,7 +970,9 @@ pub fn remesh_with_mode(
     let diag = sz.len().max(1e-4);
     let max_axis = sz.x.max(sz.y).max(sz.z);
     let eff_voxel_size = if opts.octree_depth > 0 && max_axis > 1e-9 {
-        let cells = (1usize << opts.octree_depth.clamp(1, 9)) as f64;
+        // Blender's Octree Remesh modifier defaults to `scale = 0.9`, so the
+        // octree spans `max_axis / 0.9` with `2^octree_depth` cells per axis.
+        let cells = ((1usize << opts.octree_depth.clamp(1, 9)) as f64) * 0.9;
         (max_axis / cells).max(1e-5)
     } else {
         opts.voxel_size
