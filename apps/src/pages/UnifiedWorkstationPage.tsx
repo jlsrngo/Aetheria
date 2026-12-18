@@ -33,6 +33,7 @@ import { useWorkstationSession } from "../components/workstation/hooks/useWorkst
 import { useWorkstationFiles } from "../components/workstation/hooks/useWorkstationFiles";
 import { useWorkstationLayout } from "../components/workstation/hooks/useWorkstationLayout";
 import { useStudioCurrentFrame, useStudioStore } from "../hooks/useStudioStore";
+import { buildCompositionLayers, type VideoLayerSpec } from "../types/video";
 import { ErrorBoundary } from "../components/common/ErrorBoundary";
 
 export function UnifiedWorkstationPage() {
@@ -119,14 +120,14 @@ export function UnifiedWorkstationPage() {
   >({});
   const [, setTopZIndex] = useState(55);
 
-  const { renderJobs, activeComposition, actions: studioActions } = useStudioStore();
+  const { renderJobs, activeComposition, durationInFrames, actions: studioActions } = useStudioStore();
   const currentFrame = useStudioCurrentFrame();
   const [gpDatablock, setGpDatablock] = useState<GpDatablockLike | undefined>(undefined);
   const [clipFrames] = useState<ClipFrameImage[]>([]);
   const [clipTracks] = useState<ClipTrack[]>([]);
   const [compNodes, setCompNodes] = useState<DagNodeLike[]>([
-    { id: "n-render", kind: "render_layers", label: "Render Layers" },
-    { id: "n-comp", kind: "composite", label: "Composite" },
+    { id: "n-render", kind: "render_layers" },
+    { id: "n-comp", kind: "composite" },
   ]);
   const [compLinks] = useState<DagLinkLike[]>([
     { fromNode: "n-render", fromSocket: "Image", toNode: "n-comp", toSocket: "Image" },
@@ -134,36 +135,39 @@ export function UnifiedWorkstationPage() {
   const [outlinerMode, setOutlinerMode] = useState("view-layer");
   const [previsReport, setPrevisReport] = useState<PrevisSwapReportLike | null>(null);
 
+  const resolvedLayers = useMemo<VideoLayerSpec[]>(
+    () => buildCompositionLayers(activeComposition.props, durationInFrames),
+    [activeComposition.props, durationInFrames],
+  );
+
   const vseStrips = useMemo<VseStripLike[]>(() => {
-    const fps = activeComposition.fps || 30;
-    const layers = activeComposition.props?.layers ?? [];
-    return layers.map((layer, idx) => ({
+    return resolvedLayers.map((layer, idx) => ({
       id: layer.id,
-      name: layer.name || layer.id,
-      kind: layer.type === "video" ? "movie" : "scene",
+      name: layer.label || layer.id,
+      kind: layer.kind === "video" ? "movie" : layer.kind === "audio" ? "sound" : "scene",
       channel: idx + 1,
-      startFrame: Math.round((layer.startTime ?? 0) * fps),
-      durationFrames: Math.max(1, Math.round((layer.duration ?? activeComposition.duration) * fps)),
+      startFrame: layer.from,
+      endFrame: layer.from + Math.max(1, layer.durationInFrames),
+      mute: !layer.visible,
     }));
-  }, [activeComposition]);
+  }, [resolvedLayers]);
 
   const outlinerNodes = useMemo<OutlinerNodeLike[]>(() => {
-    const layers = activeComposition.props?.layers ?? [];
     return [
       {
         id: activeComposition.id,
-        name: activeComposition.name || "Scene",
+        label: activeComposition.name || "Scene",
         kind: "scene",
-        children: layers.map((l) => ({
+        children: resolvedLayers.map((l) => ({
           id: l.id,
-          name: l.name || l.id,
-          kind: l.type || "object",
-          visible: l.visible !== false,
+          label: l.label || l.id,
+          kind: l.kind || "object",
+          badges: l.visible ? [] : ["hidden"],
           children: [],
         })),
       },
     ];
-  }, [activeComposition]);
+  }, [activeComposition.id, activeComposition.name, resolvedLayers]);
   const activeRenderCount =
     renderJobs.filter((j) => j.status === "rendering" || j.status === "pending").length ||
     renderJobs.length;
@@ -308,7 +312,7 @@ export function UnifiedWorkstationPage() {
             links={compLinks}
             onAddNode={(kind) => {
               const id = `n-${kind}-${compNodes.length + 1}`;
-              setCompNodes((prev) => [...prev, { id, kind, label: kind }]);
+              setCompNodes((prev) => [...prev, { id, kind }]);
             }}
             onSelectNode={(id) => toast.info(`Compositor node: ${id}`)}
           />
@@ -344,9 +348,11 @@ export function UnifiedWorkstationPage() {
             width="100%"
             isFloating={isFloating}
             onClose={onCloseAction}
-            proxies={(activeComposition.props?.layers ?? []).map((l) => ({
-              id: l.id,
-              name: l.name || l.id,
+            proxies={resolvedLayers.map((l) => ({
+              proxyId: l.id,
+              heroAssetId: l.label || l.id,
+              objectCount: 1,
+              offset: [0, 0, 0],
             }))}
             heroes={[]}
             report={previsReport}
