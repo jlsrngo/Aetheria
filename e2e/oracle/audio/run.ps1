@@ -16,8 +16,8 @@ $env:BLENDER_BIN = $BlenderBin
 Write-Host "=== Audio & Loudness 1:1 Oracle vs Blender 5.3.1 ===" -ForegroundColor Cyan
 & $BlenderBin --version
 
-Write-Host "[1/2] Running direct Blender 5.3.1 + FFmpeg audio parity E2E suite..."
-cargo test -p scene-core --no-fail-fast --test audio_blender_parity_e2e -- --nocapture
+Write-Host "[1/2] Running direct Blender 5.3.1 + FFmpeg audio parity E2E suite (including ignored tests)..."
+cargo test -p scene-core --no-fail-fast --test audio_blender_parity_e2e -- --include-ignored --nocapture
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[2/2] Running scene-core sequencer/audio unit tests..."

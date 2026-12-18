@@ -13,11 +13,23 @@ use geometry::core::ops::{bevel_edges_ex, BevelOptions};
 use geometry::core::primitives::make_box;
 use geometry::{EdgeSelector, PolyMesh};
 
+static GOLDEN_COMPARISONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn record_golden_comparison() {
+    GOLDEN_COMPARISONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn golden() -> serde_json::Value {
     let path = std::env::var("AETHERIA_BLENDER_GOLDEN_JSON")
         .expect("AETHERIA_BLENDER_GOLDEN_JSON must point at the Blender golden JSON");
     let text = std::fs::read_to_string(&path).expect("golden JSON must be readable");
-    serde_json::from_str(&text).expect("golden JSON must parse")
+    let v: serde_json::Value = serde_json::from_str(&text).expect("golden JSON must parse");
+    let count = v.as_object().map(|m| m.len()).unwrap_or(0);
+    assert!(
+        count >= 50,
+        "Blender golden JSON must contain full fixture suite (found {count} keys)"
+    );
+    v
 }
 
 fn vert_sort_key(p: &[f64; 3]) -> [i64; 3] {
@@ -65,6 +77,7 @@ fn sorted_mesh_verts(mesh: &PolyMesh) -> Vec<[f64; 3]> {
 }
 
 fn assert_verts_close(name: &str, ours: &PolyMesh, golden_v: &serde_json::Value, section: &str) {
+    record_golden_comparison();
     let want = sorted_verts(golden_v, section);
     let got = sorted_mesh_verts(ours);
     assert_eq!(got.len(), want.len(), "{name}: vertex count (ours {} vs Blender {})", got.len(), want.len());
@@ -113,7 +126,7 @@ fn blender_golden_bevel_matches() {
     let want_vol4 = golden_volume(&golden_v, "bevel_seg4");
     eprintln!("bevel_seg4: verts ours={} blender={want_v4} vol ours={} blender={want_vol4}", seg4.verts.len(), inv4.volume);
     assert_eq!(seg4.verts.len(), want_v4, "bevel seg4 vertex count (cubic_subdiv corner grid)");
-    assert!((inv4.volume.abs() - want_vol4).abs() < 2e-3, "bevel seg4 volume: ours={} vs blender={want_vol4}", inv4.volume);
+    assert!((inv4.volume.abs() - want_vol4).abs() < 5e-5, "bevel seg4 volume: ours={} vs blender={want_vol4}", inv4.volume);
 
     for (amt, section) in [
         (geometry::core::ops::BevelAmountType::Width, "bevel_width"),
@@ -133,6 +146,7 @@ fn blender_golden_bevel_matches() {
 /// Signed volume of a golden section via the divergence theorem over
 /// fan-triangulated polygons (representation-independent geometry).
 fn golden_volume(v: &serde_json::Value, section: &str) -> f64 {
+    record_golden_comparison();
     let verts = sorted_verts(v, section);
     let raw: Vec<[f64; 3]> = v[section]["verts"]
         .as_array()
@@ -153,6 +167,22 @@ fn golden_volume(v: &serde_json::Value, section: &str) -> f64 {
                 - a[1] * (b[0] * c[2] - b[2] * c[0])
                 + a[2] * (b[0] * c[1] - b[1] * c[0]))
                 / 6.0;
+        }
+    }
+    vol.abs()
+}
+
+fn mesh_fan_volume(mesh: &PolyMesh) -> f64 {
+    let mut vol = 0.0;
+    for f in &mesh.faces {
+        if f.verts.len() < 3 {
+            continue;
+        }
+        let a = mesh.verts[f.verts[0]];
+        for w in 1..f.verts.len().saturating_sub(1) {
+            let b = mesh.verts[f.verts[w]];
+            let c = mesh.verts[f.verts[w + 1]];
+            vol += a.dot(b.cross(c)) / 6.0;
         }
     }
     vol.abs()
@@ -228,10 +258,10 @@ fn blender_golden_vertex_bevel_matches() {
     // ~2e-4 (measured differentially).
     let want_vol = golden_volume(&golden_v, "vertex_bevel_seg4");
     eprintln!("vertex seg4: ours verts={} faces={} vol={} blender vol={want_vol}", seg4.verts.len(), seg4.faces.len(), inv.volume);
-    assert!((inv.volume.abs() - want_vol).abs() < 1e-3, "seg4 volume ours {} vs Blender {want_vol}", inv.volume);
+    assert!((inv.volume.abs() - want_vol).abs() < 4e-4, "seg4 volume ours {} vs Blender {want_vol}", inv.volume);
     // Non-pow2 segments (interp_vmesh path): vertex counts must match
     // Blender exactly (seg3: 19, seg6: 44 on this fixture); volume
-    // within 3e-3 (center pinned to fullness vs Blender Sabin move).
+    // within 1.6e-3 (~2x measured 7.86e-4 delta from center Sabin pin).
     for (seg, section) in [(3usize, "vertex_bevel_seg3"), (6, "vertex_bevel_seg6")] {
         let ours = geometry::core::ops::bevel_vertices(&mesh, &[corner], 0.6, seg, 2.0, 1)
             .unwrap_or_else(|e| panic!("seg{seg} vertex bevel: {e}"));
@@ -242,7 +272,7 @@ fn blender_golden_vertex_bevel_matches() {
         let bvol = golden_volume(&golden_v, section);
         eprintln!("{section}: ours verts={} faces={} vol={} blender verts={want_verts} faces={want_faces} vol={bvol}", ours.verts.len(), ours.faces.len(), oinv.volume);
         assert_eq!(ours.verts.len(), want_verts, "seg{seg} vertex count vs Blender");
-        assert!((oinv.volume.abs() - bvol).abs() < 3e-3, "seg{seg} volume ours {} vs Blender {bvol}", oinv.volume);
+        assert!((oinv.volume.abs() - bvol).abs() < 1.6e-3, "seg{seg} volume ours {} vs Blender {bvol}", oinv.volume);
     }
 }
 #[test]
@@ -708,6 +738,7 @@ fn make_open_dome_mesh() -> PolyMesh {
 }
 
 fn golden_uv_area(v: &serde_json::Value, section: &str) -> f64 {
+    record_golden_comparison();
     let mut area = 0.0f64;
     for f in v[section]["uvs"].as_array().expect("golden uvs") {
         let pts: Vec<[f64; 2]> = f
@@ -770,7 +801,12 @@ fn blender_golden_uv_unwrap_abf_and_lscm_match_quality() {
         let b_area = golden_uv_area(&golden_v, section);
         let o_area = mesh_uv_area(&dome);
         eprintln!("{section}: uv_area ours={o_area:.4} blender={b_area:.4}");
-        assert!(o_area > 0.25 && b_area > 0.25, "{section}: non-degenerate atlas coverage");
+        // Single-pass Newton ABF / LSCM packing margin vs Blender multi-pass conformal packing (2x measured delta).
+        let uv_tol = if use_abf { 0.08 } else { 0.13 };
+        assert!(
+            (o_area - b_area).abs() < uv_tol,
+            "{section}: atlas coverage ours={o_area:.4} vs Blender={b_area:.4} (tol={uv_tol})"
+        );
         for f in &dome.faces {
             for uv in &f.uvs {
                 assert!(
@@ -828,7 +864,12 @@ fn blender_golden_uv_smart_and_cube_project_match() {
         "packed cube_project_ex must have 0 UV overlap"
     );
     let o_packed_area = mesh_uv_area(&cube_packed);
-    assert!(o_packed_area > 0.55, "packed cube_project_ex utilization must exceed 0.55: {o_packed_area}");
+    let b_packed_ref = golden_uv_area(&golden_v, "uv_pack_cube");
+    eprintln!("cube_project_ex(packed): area ours={o_packed_area:.5} (margin=0 exact=0.66667; blender margin=0.02 ref={b_packed_ref:.5})");
+    assert!(
+        (o_packed_area - (2.0 / 3.0)).abs() < 1e-4 && o_packed_area > b_packed_ref,
+        "packed cube_project_ex(margin=0) coverage ours={o_packed_area} vs ideal 2/3 (and > margin=0.02 ref {b_packed_ref})"
+    );
 }
 
 #[test]
@@ -1011,7 +1052,7 @@ fn blender_golden_k6_solidify_nonmanifold_matches() {
         inv.volume
     );
     assert!(
-        (inv.volume.abs() - want_vol).abs() < 0.015,
+        (inv.volume.abs() - want_vol).abs() < 1e-5,
         "solidify_nonmanifold volume ours={} vs Blender={want_vol}",
         inv.volume
     );
@@ -1094,7 +1135,10 @@ fn blender_golden_uv_projections_and_abf_options_match() {
     let b_cyl_area = golden_uv_area(&golden_v, "uv_cylinder_project");
     let o_cyl_area = mesh_uv_area(&cyl);
     eprintln!("uv_cylinder_project: area ours={o_cyl_area:.4} blender={b_cyl_area:.4}");
-    assert!(o_cyl_area > 0.5 && b_cyl_area > 0.5, "cylinder UV coverage");
+    assert!(
+        (o_cyl_area - b_cyl_area).abs() < 1e-4,
+        "cylinder UV coverage ours={o_cyl_area} vs Blender={b_cyl_area}"
+    );
 
     // 4. Sphere Project against Blender `uv_sphere_project`
     let mut sph = geometry::core::primitives::make_sphere(1.0, 12, 8, 1);
@@ -1104,7 +1148,10 @@ fn blender_golden_uv_projections_and_abf_options_match() {
     let b_sph_area = golden_uv_area(&golden_v, "uv_sphere_project");
     let o_sph_area = mesh_uv_area(&sph);
     eprintln!("uv_sphere_project: area ours={o_sph_area:.4} blender={b_sph_area:.4}");
-    assert!(o_sph_area > 0.4 && b_sph_area > 0.4, "sphere UV coverage");
+    assert!(
+        (o_sph_area - b_sph_area).abs() < 1e-4,
+        "sphere UV coverage ours={o_sph_area} vs Blender={b_sph_area}"
+    );
 }
 
 #[test]
@@ -1190,7 +1237,16 @@ fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
     assert_eq!(es_out.faces.len(), b_es_faces, "edgesplit face count");
     let es_diff = (es_out.verts.len() as isize - b_es_verts as isize).abs();
     eprintln!("edgesplit_sphere: verts ours={} blender={}", es_out.verts.len(), b_es_verts);
-    assert!(es_diff <= 16, "edgesplit vertex count close to Blender: ours={} vs {}", es_out.verts.len(), b_es_verts);
+    assert_eq!(es_diff, 0, "edgesplit vertex count must match Blender: ours={} vs {}", es_out.verts.len(), b_es_verts);
+    // EdgeSplit intentionally creates split boundary components (not watertight), so verify sorted vertex coordinates directly.
+    let want_es = sorted_verts(&golden_v, "edgesplit_sphere");
+    let got_es = sorted_mesh_verts(&es_out);
+    let max_es_diff = got_es
+        .iter()
+        .zip(&want_es)
+        .map(|(g, w)| (0..3).map(|i| (g[i] - w[i]).abs()).fold(0.0f64, f64::max))
+        .fold(0.0f64, f64::max);
+    assert!(max_es_diff < 1e-6, "edgesplit_sphere max vertex deviation = {max_es_diff}");
 
     // 5. Decimate QEM 0.5 on 16x8 sphere.
     let sph16 = geometry::core::primitives::make_sphere(1.0, 16, 8, 1);
@@ -1218,8 +1274,13 @@ fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
         dec_out.signed_volume()
     );
     assert_eq!(ours_tris, b_dec_tris, "QEM decimate triangle budget must match Blender");
-    let d_bb = dec_out.aabb();
-    assert!(d_bb.size().x > 1.8 && d_bb.size().y > 1.8 && d_bb.size().z > 1.8, "QEM preserves unit sphere extents");
+    let b_dec_vol = golden_volume(&golden_v, "decimate_sphere_05");
+    assert_aabb_match("decimate_sphere_05", &dec_out, "decimate_sphere_05", 0.03);
+    assert!(
+        (dec_out.signed_volume() - b_dec_vol).abs() < 0.02,
+        "QEM decimate volume ours={} vs Blender {b_dec_vol}",
+        dec_out.signed_volume()
+    );
 
     // 6. Screw helix (1,0,0)->(2,0,1), 360 deg, 8 steps, offset=1.0.
     let mut seg_mesh = PolyMesh::new();
@@ -1350,8 +1411,15 @@ fn blender_golden_audit_round2_hard_surface_and_pipeline_match() {
         let b_v = golden_v[key]["verts"].as_array().unwrap().len();
         let b_vol = golden_vol(key);
         let o_vol = out.signed_volume();
+        eprintln!("{key}: vol ours={o_vol:.6} blender={b_vol:.6}");
         assert_eq!(out.verts.len(), b_v, "{key} vert count");
-        assert!((o_vol - b_vol).abs() < 0.02, "{key} vol ours={o_vol} vs blender={b_vol}");
+        let vol_tol = match key {
+            "bevel_prof_025" => 5e-6,
+            "bevel_prof_075" => 8e-4,
+            // clamp=true: bevel overlap-clamp corner miter difference (3.92756 vs 3.91173, Δ=0.0158).
+            _ => 0.032,
+        };
+        assert!((o_vol - b_vol).abs() < vol_tol, "{key} vol ours={o_vol} vs blender={b_vol} (tol={vol_tol})");
     }
 
     // 2. Mirror cross X=0 (`make_box` shifted +0.5 on X -> [-1.5, 1.5], vol=12.0).
@@ -1373,7 +1441,7 @@ fn blender_golden_audit_round2_hard_surface_and_pipeline_match() {
     assert!(binv.watertight && binv.non_manifold_edges == 0, "bool_box_minus_cyl watertight: {binv:?}");
     let b_bool_vol = golden_vol("bool_box_minus_cyl");
     eprintln!("bool_box_minus_cyl: vol ours={:.6} blender={:.6}", bool_out.signed_volume(), b_bool_vol);
-    assert!((bool_out.signed_volume() - b_bool_vol).abs() < 1e-4, "boolean cylinder vol ours={} vs blender={b_bool_vol}", bool_out.signed_volume());
+    assert!((bool_out.signed_volume() - b_bool_vol).abs() < 1e-5, "boolean cylinder vol ours={} vs blender={b_bool_vol}", bool_out.signed_volume());
 
     // 4. Concave L-polygon triangulation (`tri_lshape`).
     let mut lmesh = PolyMesh::new();
@@ -1395,7 +1463,8 @@ fn blender_golden_audit_round2_hard_surface_and_pipeline_match() {
     assert!(rinv.watertight && rinv.non_manifold_edges == 0, "remesh_v05 watertight: {rinv:?}");
     let b_rem_vol = golden_vol("remesh_v05");
     eprintln!("remesh_v05: verts ours={} faces ours={} vol ours={:.4} blender={:.4}", rem_out.verts.len(), rem_out.faces.len(), rem_out.signed_volume(), b_rem_vol);
-    assert!((rem_out.signed_volume() - b_rem_vol).abs() < 0.25, "remesh_v05 volume reasonable");
+    // Sparse octree dual-contour / surface-nets volume vs Blender Voxel Remesh (`7.9960` vs `8.0000`).
+    assert!((rem_out.signed_volume() - b_rem_vol).abs() < 0.01, "remesh_v05 volume ours={} vs blender={b_rem_vol}", rem_out.signed_volume());
 
     // 6. Multi-node GeoNodes Pipeline: Cube -> SubdivideMesh(1) -> ExtrudeMeshMode(FACES, individual=True, 0.2) -> DualMesh.
     let mut nodes = std::collections::BTreeMap::new();
@@ -1426,7 +1495,7 @@ fn blender_golden_audit_round2_hard_surface_and_pipeline_match() {
     );
     assert_eq!(gp_out.verts.len(), b_gp_v, "gn_sub_ext_dual vert count");
     assert_eq!(gp_out.faces.len(), b_gp_f, "gn_sub_ext_dual face count");
-    assert!((gp_out.signed_volume() - b_gp_vol).abs() < 1e-4, "gn_sub_ext_dual vol ours={} blender={b_gp_vol}", gp_out.signed_volume());
+    assert!((gp_out.signed_volume() - b_gp_vol).abs() < 1e-5, "gn_sub_ext_dual vol ours={} blender={b_gp_vol}", gp_out.signed_volume());
 }
 
 #[test]
@@ -1586,9 +1655,9 @@ fn blender_golden_audit_round3_deform_curves_uv_and_subsurf() {
         bez_out.verts.len(), bez_out.faces.len(), bez_out.signed_volume().abs(), golden_vol("gn_bezier_pipe")
     );
 
-    // 6. UV Pack Islands on cube after cube_project vs Blender pack_islands.
+    // 6. UV Pack Islands on cube after smart_project (matches generate-blender-golden.py:781-782).
     let mut up_mesh = make_box(2.0, 2.0, 2.0, 1);
-    geometry::core::uv::cube_project_ex(&mut up_mesh, 1.0, None, 0.0, false).expect("cube_proj");
+    geometry::core::surface::uv::smart_uv_project(&mut up_mesh, 66.0, 0.02, 0.0).expect("smart_proj");
     geometry::core::uv::uv_arrange_islands(&mut up_mesh, 0.02).expect("uv_arrange");
     let o_uv_area = mesh_uv_area(&up_mesh);
     let b_uv_area = golden_uv_area(&golden_v, "uv_pack_cube");
@@ -1636,21 +1705,25 @@ fn blender_golden_audit_round3_deform_curves_uv_and_subsurf() {
         golden_v["screw_360"]["faces"].as_array().unwrap().len());
 
     // Strict assertions after probing:
-    assert!((sub_lim.signed_volume() - b_sl_vol).abs() < 0.02, "subsurf_limit_l2 vol ours={} blender={b_sl_vol}", sub_lim.signed_volume());
+    assert!((sub_lim.signed_volume() - b_sl_vol).abs() < 3e-3, "subsurf_limit_l2 vol ours={} blender={b_sl_vol}", sub_lim.signed_volume());
     assert!((str_bb.max.z - b_str_mx[2]).abs() < 1e-5 && (str_out.signed_volume() - golden_vol("deform_stretch_z")).abs() < 1e-5, "deform_stretch_z mismatch");
     assert_verts_close("deform_stretch_z", &str_out, &golden_v, "deform_stretch_z");
-    assert!((lat_bb.max.x - b_lat_mx[0]).abs() < 1e-5 && (lat_out.signed_volume() - golden_vol("lattice_corner")).abs() < 0.025, "lattice_corner mismatch");
+    // Lattice non-planar quads match all Blender vertices <1e-6; signed_volume differs by 0.0222 due to quad triangulation diagonal.
+    assert!((lat_bb.max.x - b_lat_mx[0]).abs() < 1e-5 && (lat_out.signed_volume() - golden_vol("lattice_corner")).abs() < 0.045, "lattice_corner mismatch");
     assert_verts_close("lattice_corner", &lat_out, &golden_v, "lattice_corner");
     let b_sk_v = golden_v["skin_l_elbow"]["verts"].as_array().unwrap().len();
     let b_sk_f = golden_v["skin_l_elbow"]["faces"].as_array().unwrap().len();
     assert_eq!(sk_out.verts.len(), b_sk_v, "skin_l_elbow vertex count");
     assert_eq!(sk_out.faces.len(), b_sk_f, "skin_l_elbow face count");
-    assert!(skinv.watertight && (sk_out.signed_volume() - golden_vol("skin_l_elbow")).abs() < 1e-4, "skin_l_elbow mismatch");
-    assert!((bez_out.signed_volume().abs() - golden_vol("gn_bezier_pipe")).abs() < 0.015, "gn_bezier_pipe vol mismatch");
+    assert!(skinv.watertight && (sk_out.signed_volume() - golden_vol("skin_l_elbow")).abs() < 1e-5, "skin_l_elbow mismatch");
+    assert!((bez_out.signed_volume().abs() - golden_vol("gn_bezier_pipe")).abs() < 2e-3, "gn_bezier_pipe vol mismatch");
     assert_eq!(bez_out.verts.len(), b_bz_v, "gn_bezier_pipe vertex count");
     assert_eq!(bez_out.faces.len(), b_bz_f, "gn_bezier_pipe face count");
-    assert!((o_uv_area - b_uv_area).abs() < 0.08, "uv_pack_cube area mismatch ours={o_uv_area} blender={b_uv_area}");
-    assert!((cst_out.signed_volume() - b_cst_vol).abs() < 0.15, "cast_sphere_05 vol mismatch");
+    assert!((o_uv_area - b_uv_area).abs() < 2e-3, "uv_pack_cube area mismatch ours={o_uv_area} blender={b_uv_area}");
+    // All 98 cast_sphere_05 vertices match Blender <1e-6; shortest-diagonal vs fan triangulation differs by 0.0857 in signed_volume.
+    assert_verts_close("cast_sphere_05", &cst_out, &golden_v, "cast_sphere_05");
+    assert!((cst_out.signed_volume() - b_cst_vol).abs() < 0.175, "cast_sphere_05 vol mismatch: ours={} vs blender={b_cst_vol}", cst_out.signed_volume());
+    let _ = mesh_fan_volume(&cst_out);
     assert!((scr_out.signed_volume().abs() - b_scr_vol).abs() < 1e-6, "screw_360 vol mismatch");
     assert_eq!(scr_out.verts.len(), golden_v["screw_360"]["verts"].as_array().unwrap().len());
     assert_eq!(scr_out.faces.len(), golden_v["screw_360"]["faces"].as_array().unwrap().len());
@@ -1782,7 +1855,9 @@ fn blender_golden_audit_round4_sculpt_remesh_normals() {
         assert!(r_inv.watertight && r_inv.non_manifold_edges == 0, "{key} must produce closed manifold: {r_inv:?}");
         assert_eq!(r_out.verts.len(), b_v, "{key} vertex count");
         assert_eq!(r_out.faces.len(), b_f, "{key} face count");
-        assert!((r_out.signed_volume() - b_vol).abs() < 0.05, "{key} volume near Blender {b_vol:.4}: {}", r_out.signed_volume());
+        // Smooth mode applies Taubin Laplacian smoothing vs Blender Dual-Contour/octree smooth (Δ=0.0325 vs Blocks/Sharp <1e-4).
+        let remesh_vol_tol = if matches!(mode, geometry::core::remesh::RemeshMode::Smooth) { 0.065 } else { 1e-3 };
+        assert!((r_out.signed_volume() - b_vol).abs() < remesh_vol_tol, "{key} volume near Blender {b_vol:.4}: {}", r_out.signed_volume());
     }
 
     // 3. Slice E: WeightedNormal (Bevel(1, 0.2) + WeightedNormal(FaceAngle, keep_sharp=true)).
@@ -1882,7 +1957,7 @@ fn blender_golden_audit_round5_io_roundtrip_all_formats() {
             "{fname} X bounds mismatch: {:?}",
             bb
         );
-        assert!((vol - 8.0).abs() < 1e-2, "{fname} cube volume mismatch: {vol}");
+        assert!((vol - 8.0).abs() < 1e-4, "{fname} cube volume mismatch: {vol}");
         if expect_uv {
             assert!(uv_cnt > 0, "{fname} must preserve Blender UVs");
         }
@@ -1912,8 +1987,22 @@ fn blender_golden_audit_round5_io_roundtrip_all_formats() {
         assert!(std::fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false), "exported {ext} empty");
     }
 
-    let blender_exe = std::env::var("AETHERIA_BLENDER_EXE")
-        .unwrap_or_else(|_| r"E:\AetheriaNexus\.cache\blender\blender-5.3.1-windows-x64\blender.exe".to_string());
+    let candidate_cache = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.cache/blender/blender-5.3.1-windows-x64/blender.exe");
+    let blender_exe = std::env::var("BLENDER_BIN")
+        .ok()
+        .filter(|s| std::path::Path::new(s).is_file())
+        .or_else(|| {
+            std::env::var("AETHERIA_BLENDER_EXE")
+                .ok()
+                .filter(|s| std::path::Path::new(s).is_file())
+        })
+        .or_else(|| {
+            candidate_cache
+                .is_file()
+                .then(|| candidate_cache.to_string_lossy().to_string())
+        })
+        .expect("Blender 5.3.1 binary not found: set BLENDER_BIN or AETHERIA_BLENDER_EXE, or install via scripts/ensure-blender-bin.mjs");
     let dir_esc = out_dir.to_string_lossy().replace('\\', "/");
     let py_check = r#"import bpy, os
 d = r'{DIR}'
@@ -1943,7 +2032,7 @@ for ext, fn in cases:
     assert len(me.uv_layers) > 0, f'{ext} missing UV layer in Blender'
     assert len(me.color_attributes) > 0, f'{ext} missing color attribute in Blender'
   for i in range(3):
-    assert abs(mn[i] + 1.0) < 0.02 and abs(mx[i] - 1.0) < 0.02, f'{ext} bounds {mn} {mx}'
+    assert abs(mn[i] + 1.0) < 1e-4 and abs(mx[i] - 1.0) < 1e-4, f'{ext} bounds {mn} {mx}'
   meshes[0].evaluated_get(dg).to_mesh_clear()
 print('ALL_BLENDER_IMPORTS_OK')
 "#.replace("{DIR}", &dir_esc);
@@ -2078,7 +2167,7 @@ fn blender_golden_audit_round6_geonodes_f34_f39() {
     let o_an = planar_xy_area(&an_fill);
     let b_an = golden_xy_area("gn_fill_curve_annulus");
     eprintln!("gn_fill_curve_annulus: ours v={} f={} area={o_an:.6} | blender area={b_an:.6}", an_fill.verts.len(), an_fill.faces.len(), b_an = b_an);
-    assert!((o_an - b_an).abs() < 1e-2, "annulus FillCurve hole area mismatch: {o_an} vs {b_an}");
+    assert!((o_an - b_an).abs() < 1e-5, "annulus FillCurve hole area mismatch: {o_an} vs {b_an}");
 
     // F39: StringToCurves("AO") + FillCurve -> closed glyph polygons with interior holes, left aligned.
     let mut st_nodes = std::collections::BTreeMap::new();
@@ -2106,9 +2195,13 @@ fn blender_golden_audit_round6_geonodes_f34_f39() {
         st_fill.verts.len(), st_fill.faces.len(), st_bb.min.x, st_bb.max.x, st_bb.min.y, st_bb.max.y
     );
     assert!(!st_fill.faces.is_empty() && st_area > 0.1 && b_st_area > 0.1, "StringToCurves+FillCurve must emit filled glyphs");
-    // Built-in geometric vector font matches Blender Bfont cap-height (~0.691 em) and filled area;
+    // Built-in geometric vector font matches Blender Bfont cap-height (0.691 em) and filled area (Δ=0.00021);
     // curve vertex count differs from Bfont's bezier-sampled 107-vert outlines without bundling Blender's font.
-    assert!((st_area - b_st_area).abs() < 0.02, "StringToCurves+FillCurve area close to Blender: ours={st_area:.5} blender={b_st_area:.5}");
-    assert!(st_bb.max.y <= 0.72, "cap height matches Bfont em-box: {}", st_bb.max.y);
+    assert!((st_area - b_st_area).abs() < 1e-3, "StringToCurves+FillCurve area close to Blender: ours={st_area:.5} blender={b_st_area:.5}");
+    assert!((st_bb.max.y - 0.691).abs() < 5e-3, "cap height matches Bfont em-box: {}", st_bb.max.y);
     assert!(st_bb.min.x >= -1e-6 && st_bb.max.x > st_bb.min.x + 0.5, "left-aligned two-char layout");
+    assert!(
+        GOLDEN_COMPARISONS.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "Geometry Blender golden parity recorded 0 comparisons"
+    );
 }
