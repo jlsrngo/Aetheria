@@ -1,7 +1,7 @@
 # Aetheria vs. Blender 5.3.1 Parity Status
 
 > Reference oracle: **Blender 5.3.1** (`hash 6dba84d904e6`), cached/verified via `scripts/ensure-blender-bin.mjs` (SHA256 `7545c1e6e505...`).
-> Last updated in Batch **B1** (`fix/parity-gates-b1`).
+> Last updated in Batch **B2** (`fix/parity-gates-b2`, rebased on `origin/main` `1c18703c`).
 
 ---
 
@@ -12,7 +12,7 @@
 | **Geometry** | `cargo test -p geometry --test blender_golden -- --ignored` (`scripts/generate-blender-golden.py`) | **Verified (33/33)** | `33 passed; 0 failed` (`< 1e-6` exact vertex parity on `bevel_all`, `bevel_width`, `bevel_depth`, `solidify`, `extrude`, `inset`, `poke`, `triangulate`, `beautify_area`, `subsurf_l1/l2`, `smooth_1/3`, `convex_hull`, `dual_mesh`, `deform_stretch_z`, `lattice_corner`, `cast_sphere_05`, `edgesplit_sphere`, `gn_mesh_cube_sub3`, etc.; 8 Blender→Aetheria + 7 Aetheria→Blender IO roundtrips). |
 | **Grease Pencil** | `cargo test -p scene-core --test gp_blender_parity` (`benchmarks/gp_parity/generate_blender_gp_fixtures.py`) | **Verified (53 PASS / 6 Budgeted PARTIAL / 0 FAIL / 0 GAP)** | `59` scenarios (`53 PASS` including `07_dots_and_squares` `ssim=0.9964` and `34e_fx_wave` `ssim=0.9915 fg_de=4.68`; `6` remaining scenarios gated by explicit per-scenario `KnownDeltaBudget` bounds). |
 | **Audio & Loudness** | `cargo test -p scene-core --test audio_blender_parity_e2e -- --include-ignored` | **Blender VSE/Audaspace Verified; S9 FFmpeg CI-Only locally** | `5/5` Rust/Python/UnifiedScene & live Blender 5.3.1 suites passed (`11` Blender VSE/3D Speaker scenarios with `mixdown(accuracy=16)`). `audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels` failed locally due to missing `ffmpeg.exe` (`#[ignore]`; executed in CI `audio-blender-parity`). |
-| **Physics** | Planned Batch B2 | **Unverified against live Blender in B1** | Pending Batch B2 oracle gate & audit. |
+| **Physics** | `cargo test -p motion --test blender_physics_parity -- --include-ignored` (`scripts/generate-blender-physics-golden.py`, `e2e/oracle/physics/run.ps1`) | **Verified with Documented Solver Deltas (`7/7`)** | RB freefall `0.00371 m`; RB stack `0.00478 m`; Wind `0.00000`; Ocean `scale_ratio` `0.00000`; Smoke f20 `0.00064 m`; Cloth f45 `0.0283 m`; SoftBody goal=0.5 f30 `0.20954 m`; Hair BVH `min_dist` `0.0127 m`; Liquid `com_y` `0.1257 m`; Vortex f30 `r` `0.59319 m`. |
 | **Rigging** | Planned Batch B3 | **Unverified against live Blender in B1** | Pending Batch B3 oracle gate & audit. |
 | **Rendering** | Planned Batch B4 | **Unverified against live Blender in B1** | Pending Batch B4 oracle gate & audit. |
 | **Shading** | Planned Batch B5 | **Unverified against live Blender in B1** | Pending Batch B5 oracle gate & audit. |
@@ -60,3 +60,13 @@ Active `KNOWN_DELTA_BUDGETS` (all enforced by `max_pos_err_m`, `max_rad_err_m`, 
 - `S4` `tail_rms` (`0.24866` vs `0.23802`, tol `0.022`): WSOLA Hann tail windowing in `core/scene-core/src/sequencer/sound.rs` vs Audaspace `AUD_PitchReader` (`freq` matches `660.00 Hz` vs `660.00 Hz`).
 - `S7` EQ `+6 dB @ 1 kHz` (`4k: 0.1768 vs 0.1812`, tol `9e-3`): 2nd-order RBJ peaking biquad in `core/scene-core/src/sequencer/sound.rs` vs Blender 2048-pt FFT FIR (`S7b` minimum-phase FIR curve matches `100: 0.0438 vs 0.0444`, `1k: 0.3525 vs 0.3526`, `4k: 0.0444 vs 0.0444`).
 - `S8` `sound_to_samples` (`f=15`: `0.56528` vs `0.47116`; `f=25`: `0.05685` vs `0.04759`): Blender Audaspace `Highpass`/`Lowpass` `Q=1.0` biquads yield `1.19x` passband ripple boost at `440 Hz`, while Aetheria `core/motion/src/core/timeline/curve_ops.rs:386-393` uses flat `1.0x` 4th-order Butterworth; normalized release shape `f25/f15` matches within `4.3e-4` (`0.10057` vs `0.10100`) and `f25/f24` matches `0.63093` vs `0.63096`.
+
+### Physics (`core/motion/tests/blender_physics_parity.rs`)
+- **Golden suite (`Blender 5.3.1 hash 6dba84d904e6`, `e2e/oracle/physics/run.ps1`):** `7 passed; 0 failed` (`blender_physics_parity -- --include-ignored --nocapture`), `130` lib + `2` `contract_and_examples` + `10` `motion_kernel_benchmarks`, `11/11` `scene-core::motion_anim_parity`.
+- **Tight matches:** `RB freefall` `f30` `8.77338` vs `8.76966` (`max_d=0.00371`); `RB 5-box stack` `f90` `3.59521` vs `3.59998` (`max_d=0.00478`); `Wind Plane +X` `12.00000` vs `12.00000`; `Ocean scale_ratio` `1.50000` vs `1.50000`; `Smoke f20` `0.43385` vs `0.43449`.
+- **Documented solver deltas:**
+  - `RB CCD Thin Wall`: Jolt CCD stops (`-1.5364`) vs Blender Bullet `substeps=10` tunneling (`3.6800`).
+  - `SoftBody Goal=0.5`: `avg_y=1.65640` vs `1.86594` (`max_d=0.32771`, SI `dt=1/60s` + `160x` goal stiffness in `core/motion/src/core/sim/softbody.rs:243` vs `softbody.cc`).
+  - `Dynamic Paint Wave`: `[-0.12000, 0.02717]` vs `[-0.24108, 0.07821]` (vertex distance brush in `core/motion/src/core/sim/dynamicpaint.rs:21` vs triangle-volume intersection).
+  - `Force Field Vortex Point f30`: `pos=[-0.5044, -0.1632, 0]` (`r=0.53019`) vs `[0.9352, 0.6223, 0]` (`r=1.12338`, `-2*vel` damping + centripetal pull in `core/motion/src/core/sim/force_fields.rs:396-401`).
+  - `Hair BVH f30`: `tip_y=1.5881` vs `1.0086` (`min_dist=0.3250` vs `0.3123`); `Cloth f45`: `avg_y=0.4698` vs `0.4981` (`max_d=0.3034`); `Liquid f36`: `com_y=0.1241` vs `0.2498`, `max_x=1.4000` vs `1.3315`; `Ocean`: `rms_h(t=0)=0.87000` vs `0.69899`, `rms_h(t=0.8)=0.87150/0.86959` vs `1.08184`.
