@@ -1521,19 +1521,78 @@ fn direct_blender_gp_parity_suite() {
     )
     .unwrap();
 
+    assert!(
+        !reports.is_empty() && reports.iter().any(|r| r.gpu_vs_blender.is_some()),
+        "GP Blender parity executed 0 scenario comparisons"
+    );
+
     if !report_only {
         let strict_all = std::env::var("GP_PARITY_STRICT").ok().as_deref() == Some("1");
-        const KNOWN_PARTIAL_BASELINES: &[&str] = &[
-            "07_dots_and_squares",
-            "15_depth_order_3d_occlusion",
-            "20d_mod_noise",
-            "25_mod_outline",
-            // Hardware GPU passes at 7.97, while CI WARP software rasterizer reaches 8.00 (ssim=0.9931, pos=0.0000).
-            "29b_mod_weight_prox",
-            "31_mod_lineart",
-            "34d_fx_pixelize",
-            "34e_fx_wave",
-            "36c_material_texture",
+        struct KnownDeltaBudget {
+            id: &'static str,
+            max_pos_err_m: f64,
+            max_rad_err_m: f64,
+            min_ssim: f64,
+            max_fg_de2000: f64,
+            reason: &'static str,
+        }
+        const KNOWN_DELTA_BUDGETS: &[KnownDeltaBudget] = &[
+            KnownDeltaBudget {
+                id: "15_depth_order_3d_occlusion",
+                max_pos_err_m: 1e-4,
+                max_rad_err_m: 1e-4,
+                min_ssim: 0.96,
+                max_fg_de2000: 9.0,
+                reason: "render_gpu/src/pipeline/gp_strokes.rs sub-pixel depth AA vs Blender EEVEE 16-sample TAA",
+            },
+            KnownDeltaBudget {
+                id: "20d_mod_noise",
+                max_pos_err_m: 0.05,
+                max_rad_err_m: 0.035,
+                min_ssim: 0.94,
+                max_fg_de2000: 25.0,
+                reason: "scene-core/src/grease_pencil/modifiers.rs SplitMix64 hash vs Blender BLI_noise::perlin table",
+            },
+            KnownDeltaBudget {
+                id: "25_mod_outline",
+                max_pos_err_m: 1e-4,
+                max_rad_err_m: 1e-4,
+                min_ssim: 0.98,
+                max_fg_de2000: 10.5,
+                reason: "scene-core/src/grease_pencil/modifiers.rs perimeter outline AA edge vs Blender EEVEE TAA",
+            },
+            KnownDeltaBudget {
+                id: "29b_mod_weight_prox",
+                max_pos_err_m: 1e-4,
+                max_rad_err_m: 1e-4,
+                min_ssim: 0.99,
+                max_fg_de2000: 8.2,
+                reason: "hardware GPU passes at fg_de=7.97; CI WARP software rasterizer reaches 8.00 at stroke edge",
+            },
+            KnownDeltaBudget {
+                id: "31_mod_lineart",
+                max_pos_err_m: 1e-4,
+                max_rad_err_m: 1e-4,
+                min_ssim: 0.98,
+                max_fg_de2000: 10.0,
+                reason: "LineArt edge-detection AA stroke thickness vs Blender EEVEE 16-sample TAA",
+            },
+            KnownDeltaBudget {
+                id: "34d_fx_pixelize",
+                max_pos_err_m: 1e-4,
+                max_rad_err_m: 1e-4,
+                min_ssim: 0.91,
+                max_fg_de2000: 15.0,
+                reason: "render_gpu/src/pipeline/gp_fx.rs Pixelize crisp 3x3 cell box vs Blender FX_PIXEL use_antialiasing halo",
+            },
+            KnownDeltaBudget {
+                id: "36c_material_texture",
+                max_pos_err_m: 1e-4,
+                max_rad_err_m: 1e-4,
+                min_ssim: 0.955,
+                max_fg_de2000: 9.2,
+                reason: "render_gpu/src/pipeline/gp_strokes.rs texture edge AA filtering vs Blender EEVEE TAA",
+            },
         ];
 
         let mut blocking = Vec::new();
@@ -1542,16 +1601,37 @@ fn direct_blender_gp_parity_suite() {
                 blocking.push(format!("{} [FAIL]: {:?}", r.id, r.failure_reasons));
             } else if r.status == "PARTIAL" {
                 let ssim = r.gpu_vs_blender.as_ref().map(|m| m.ssim).unwrap_or(0.0);
-                if strict_all || !KNOWN_PARTIAL_BASELINES.contains(&r.id.as_str()) {
-                    blocking.push(format!(
-                        "{} [REGRESSION PARTIAL]: {:?}",
-                        r.id, r.failure_reasons
-                    ));
-                } else if ssim < 0.85 {
-                    blocking.push(format!(
-                        "{} [PARTIAL SSIM REGRESSION {:.4} < 0.85]: {:?}",
-                        r.id, ssim, r.failure_reasons
-                    ));
+                let fg_de = r.gpu_vs_blender.as_ref().map(|m| m.fg_de2000).unwrap_or(f64::INFINITY);
+                let budget = KNOWN_DELTA_BUDGETS.iter().find(|b| b.id == r.id);
+                match (strict_all, budget) {
+                    (false, Some(b)) => {
+                        if r.geometry.max_pos_err > b.max_pos_err_m
+                            || r.geometry.max_rad_err > b.max_rad_err_m
+                            || ssim < b.min_ssim
+                            || fg_de > b.max_fg_de2000
+                        {
+                            blocking.push(format!(
+                                "{} [KNOWN DELTA BUDGET EXCEEDED ({})]: pos={:.4}<= {:.4}, rad={:.4}<={:.4}, ssim={:.4}>={:.4}, fg_de={:.2}<={:.2}; {:?}",
+                                r.id,
+                                b.reason,
+                                r.geometry.max_pos_err,
+                                b.max_pos_err_m,
+                                r.geometry.max_rad_err,
+                                b.max_rad_err_m,
+                                ssim,
+                                b.min_ssim,
+                                fg_de,
+                                b.max_fg_de2000,
+                                r.failure_reasons
+                            ));
+                        }
+                    }
+                    _ => {
+                        blocking.push(format!(
+                            "{} [REGRESSION PARTIAL]: {:?}",
+                            r.id, r.failure_reasons
+                        ));
+                    }
                 }
             }
         }

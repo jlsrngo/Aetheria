@@ -30,6 +30,10 @@ const NON_CODE_META_FILES = new Set([
 
 const GP_PARITY_PATTERN =
   /benchmarks\/gp_parity|ensure-blender-bin|grease_pencil|gp_blender_parity|generate_blender_gp/i;
+const GEOMETRY_BLENDER_PATTERN =
+  /^core\/geometry\/|^core\/conditioning\/|blender_golden|generate-blender-golden\.py|ensure-blender-bin/i;
+const AUDIO_BLENDER_PATTERN =
+  /^core\/scene-core\/src\/sequencer\/|^core\/scene-core\/src\/unified_scene\/|^core\/scene-core\/tests\/audio_blender_parity|^core\/audio\/|^core\/motion\/|e2e\/oracle\/audio\/|ensure-blender-bin/i;
 const VISUAL_CRATE_PATTERN =
   /^core\/(?:geometry|conditioning|scene-core|rigging|motion|material|render-cpu|render-gpu)\/|^benchmarks\/|^scripts\/run-visual-regression\.mjs$/i;
 const E2E_TRIGGER_PATTERN = /^apps\/|^e2e\/|^src-tauri\/|^core\/studio-host\//i;
@@ -495,6 +499,10 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
   const setupFfmpeg = plan.cargoWorkspace || crates.some((c) => FFMPEG_CRATES.has(c));
 
   const gp = plan.full || plan.changedFiles.some((f) => GP_PARITY_PATTERN.test(f));
+  const geometryBlender =
+    plan.full || plan.changedFiles.some((f) => GEOMETRY_BLENDER_PATTERN.test(f));
+  const audioBlender =
+    plan.full || plan.changedFiles.some((f) => AUDIO_BLENDER_PATTERN.test(f));
   const visual =
     plan.full ||
     plan.visualRegression ||
@@ -522,6 +530,8 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
       build_engine: String(plan.buildEngine),
       visual_covered_by_workspace: String(plan.cargoWorkspace),
       gp: String(gp),
+      geometry_blender: String(geometryBlender),
+      audio_blender: String(audioBlender),
       visual: String(visual),
       e2e: String(e2e),
     },

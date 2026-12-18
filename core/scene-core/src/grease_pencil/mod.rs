@@ -2097,6 +2097,35 @@ fn gp_sample_dot_placement(stroke: &GpStroke, style: &GpMaterialStyle) -> GpStro
         return stroke.clone();
     }
     let seg_count = if stroke.cyclic { n } else { n - 1 };
+    if style.placement_mode == GpMaterialPlacementMode::Radius {
+        let spacing_scale = style.placement_radius_spacing.max(1.0) / 100.0;
+        let mut out_pts: Vec<GpPoint> = Vec::with_capacity(n * 2);
+        let mut next_d = 0.0f32;
+        let mut acc_d = 0.0f32;
+        for i in 0..seg_count {
+            let a = &stroke.points[i];
+            let b = &stroke.points[(i + 1) % n];
+            let seg_len = glam::Vec3::from_array(a.co).distance(glam::Vec3::from_array(b.co));
+            if seg_len <= 1e-6 {
+                continue;
+            }
+            let r_avg = (0.5 * (a.effective_radius() + b.effective_radius())).max(1e-4);
+            let spacing = (2.0 * r_avg * spacing_scale).max(1e-4);
+            while next_d <= acc_d + seg_len + 1e-5 {
+                let t = ((next_d - acc_d) / seg_len).clamp(0.0, 1.0);
+                out_pts.push(gp_lerp_gp_point(a, b, t));
+                next_d += spacing;
+            }
+            acc_d += seg_len;
+        }
+        if out_pts.is_empty() {
+            out_pts.push(stroke.points[0]);
+        }
+        let mut out = stroke.clone();
+        out.points = out_pts;
+        return out;
+    }
+
     let mut out_pts: Vec<GpPoint> = Vec::with_capacity(n * 2);
     for i in 0..seg_count {
         let a = &stroke.points[i];
@@ -2107,15 +2136,10 @@ fn gp_sample_dot_placement(stroke: &GpStroke, style: &GpMaterialStyle) -> GpStro
             continue;
         }
         let steps: usize = match style.placement_mode {
-            GpMaterialPlacementMode::PerPoint => 1,
+            GpMaterialPlacementMode::PerPoint | GpMaterialPlacementMode::Radius => 1,
             GpMaterialPlacementMode::Count => style.placement_count.max(1) as usize,
             GpMaterialPlacementMode::Density => {
                 (seg_len * style.placement_density.max(0.01)).floor().max(1.0) as usize
-            }
-            GpMaterialPlacementMode::Radius => {
-                let r_avg = (0.5 * (a.effective_radius() + b.effective_radius())).max(1e-4);
-                let spacing = 2.0 * r_avg * (style.placement_radius_spacing.max(1.0) / 100.0);
-                (seg_len / spacing.max(1e-4)).round().max(1.0) as usize
             }
         };
         for k in 1..steps {

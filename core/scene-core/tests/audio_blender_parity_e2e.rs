@@ -204,7 +204,7 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         assert_eq!(pitched.len(), sr as usize);
         let freq = est_freq_zero_cross(&pitched, sr);
         let expected = 440.0 * 2f32.powf(7.0 / 12.0);
-        assert!((freq - expected).abs() < 25.0, "S4 freq={freq} vs {expected}");
+        assert!((freq - expected).abs() < 2.0, "S4 freq={freq} vs {expected}");
         assert!(rms_mono(&pitched[38400..]) > 0.15, "S4 tail must not drop out");
     }
 
@@ -218,7 +218,7 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         s2.add_retiming_key("s", 0, 2.0, 0).unwrap();
         let out2 = mixdown_stereo(&s2, &sources, sr, fps, 0, 11, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
         let m2: Vec<f32> = out2.iter().map(|p| p[0]).collect();
-        assert!((est_freq_zero_cross(&m2, sr) - 880.0).abs() < 25.0);
+        assert!((est_freq_zero_cross(&m2, sr) - 880.0).abs() < 2.0);
 
         let mut s05 = StripStack::new();
         s05.add_strip(Strip::new("s", "S", StripKind::Sound, 1, 0, 49)).unwrap();
@@ -227,7 +227,7 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         let out05 = mixdown_stereo(&s05, &sources, sr, fps, 10, 20, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
         let m05: Vec<f32> = out05.iter().map(|p| p[0]).collect();
         assert!(rms_mono(&m05) > 0.15);
-        assert!((est_freq_zero_cross(&m05, sr) - 440.0).abs() < 30.0);
+        assert!((est_freq_zero_cross(&m05, sr) - 440.0).abs() < 2.0);
     }
 
     // S6: 3D spatial speaker at (1, 1, 0) vs camera at origin looking +Y, up +Z.
@@ -313,19 +313,23 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
     let g = loudness_gain_to_lufs_bs1770(&sine_1s, sr, TARGET_LOUDNESS_LUFS).unwrap();
     let norm: Vec<f32> = sine_1s.iter().map(|&v| v * g).collect();
     let lufs = measure_bs1770_lufs(&norm, sr).unwrap();
-    assert!((lufs - TARGET_LOUDNESS_LUFS).abs() < 0.15);
+    assert!((lufs - TARGET_LOUDNESS_LUFS).abs() < 0.05);
 }
 
 #[test]
+#[ignore = "requires ffmpeg in PATH; run with --ignored (CI job: audio-blender-parity)"]
 fn audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels() {
-    let Ok(ff_ver) = Command::new("ffmpeg").arg("-version").output() else {
-        eprintln!("[SKIP] ffmpeg not in PATH");
-        return;
-    };
-    if !ff_ver.status.success() {
-        eprintln!("[SKIP] ffmpeg unusable");
-        return;
-    }
+    let cache_ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/ffmpeg/bin/ffmpeg.exe");
+    let ffmpeg_path = std::env::var_os("AETHERIA_FFMPEG")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| cache_ffmpeg.is_file().then_some(cache_ffmpeg))
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"));
+    let ff_ver = Command::new(&ffmpeg_path)
+        .arg("-version")
+        .output()
+        .expect("ffmpeg must be in PATH (or AETHERIA_FFMPEG / .cache/ffmpeg) to run this ignored E2E test");
+    assert!(ff_ver.status.success(), "ffmpeg -version failed; ffmpeg is unusable");
     let tmp = std::env::temp_dir().join("aetheria_audio_s9_ffmpeg_e2e");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
@@ -367,7 +371,6 @@ fn audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels() {
             loudnorm: None,
         },
     ];
-    let ffmpeg_path = PathBuf::from("ffmpeg");
     let measured = measure_ffmpeg_loudnorm(&ffmpeg_path, &tracks)
         .expect("Pass 1 loudnorm JSON measurement");
     let (fg, pad) = build_ffmpeg_audio_filtergraph_ex(&tracks, 0, Some(&measured), false)
@@ -428,17 +431,15 @@ fn audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels() {
 }
 
 #[test]
+#[ignore = "requires Blender 5.3.1 (BLENDER_BIN or .cache/blender); run with --ignored (CI job: audio-blender-parity)"]
 fn audio_e2e_direct_comparison_against_blender_531() {
     let candidate_cache = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.cache/blender/blender-5.3.1-windows-x64/blender.exe");
     let blender_bin = std::env::var_os("BLENDER_BIN")
         .map(PathBuf::from)
         .filter(|p| p.is_file())
-        .or_else(|| candidate_cache.is_file().then_some(candidate_cache));
-    let Some(blender_bin) = blender_bin else {
-        eprintln!("[SKIP] Blender 5.3.1 binary not present; set BLENDER_BIN to run live Blender E2E comparison");
-        return;
-    };
+        .or_else(|| candidate_cache.is_file().then_some(candidate_cache))
+        .expect("Blender 5.3.1 binary not found: set BLENDER_BIN or install via scripts/ensure-blender-bin.mjs");
 
     let tmp = std::env::temp_dir().join("aetheria_audio_vs_blender_531_e2e");
     let _ = std::fs::remove_dir_all(&tmp);
@@ -522,7 +523,7 @@ def reset_vse(frame_end=25):
 reset_vse(25)
 s1 = sc.sequence_editor.strips.new_sound("s1", r"{w_sine1}", 1, 1)
 s1.pan = 0.5
-bpy.ops.sound.mixdown(filepath=r"{out_s1}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+bpy.ops.sound.mixdown(filepath=r"{out_s1}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO', accuracy=16)
 
 # S2 volume ramp 0..1 frames 1..10 (LINEAR interpolation matching Aetheria)
 reset_vse(10)
@@ -534,7 +535,7 @@ s2.keyframe_insert("volume", frame=10)
 for fc in sc.animation_data.action.layers[0].strips[0].channelbag(sc.animation_data.action_slot).fcurves:
     for kp in fc.keyframe_points:
         kp.interpolation = 'LINEAR'
-bpy.ops.sound.mixdown(filepath=r"{out_s2}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+bpy.ops.sound.mixdown(filepath=r"{out_s2}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO', accuracy=16)
 
 # S3 Echo
 reset_vse(25)
@@ -550,7 +551,7 @@ m = s3.modifiers[-1]
 m.delay = 0.05
 m.feedback = 0.5
 m.mix = 0.5
-bpy.ops.sound.mixdown(filepath=r"{out_s3}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+bpy.ops.sound.mixdown(filepath=r"{out_s3}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO', accuracy=16)
 
 # S4 SoundPitch +7st
 reset_vse(25)
@@ -559,7 +560,7 @@ sc.sequence_editor.active_strip = s4
 with bpy.context.temp_override(area=ctx['area']):
     bpy.ops.sequencer.strip_modifier_add(type='PITCH')
 s4.modifiers[-1].semitones = 7
-bpy.ops.sound.mixdown(filepath=r"{out_s4}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+bpy.ops.sound.mixdown(filepath=r"{out_s4}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO', accuracy=16)
 
 # S5 Retiming 2x (!pitch_correction) and 0.5x mid-timeline (pitch_correction=True)
 reset_vse(12)
@@ -568,7 +569,7 @@ s5a.retiming_keys.add(timeline_frame=1)
 k5a = s5a.retiming_keys.add(timeline_frame=25)
 k5a.timeline_frame = 13
 s5a.pitch_correction = False
-bpy.ops.sound.mixdown(filepath=r"{out_s5a}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+bpy.ops.sound.mixdown(filepath=r"{out_s5a}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO', accuracy=16)
 
 reset_vse(20)
 sc.frame_start = 10
@@ -577,7 +578,7 @@ s5b.retiming_keys.add(timeline_frame=1)
 k5b = s5b.retiming_keys.add(timeline_frame=25)
 k5b.timeline_frame = 51
 s5b.pitch_correction = True
-bpy.ops.sound.mixdown(filepath=r"{out_s5b}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+bpy.ops.sound.mixdown(filepath=r"{out_s5b}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO', accuracy=16)
 
 # S7 Sound Equalizer (+6 dB @ 1 kHz)
 reset_vse(25)
@@ -594,7 +595,7 @@ if len(eqm.graphics) > 0:
     crv.points.new(2000.0, 0.0)
     crv.points.new(4000.0, 0.0)
     eqm.graphics[0].curve_mapping.update()
-bpy.ops.sound.mixdown(filepath=r"{out_s7}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+bpy.ops.sound.mixdown(filepath=r"{out_s7}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO', accuracy=16)
 
 # S7b Sound Equalizer multi-band arbitrary curve (-12 dB @ 100 & 4k, +6 dB @ 1k)
 reset_vse(25)
@@ -610,7 +611,7 @@ if len(eqm2.graphics) > 0:
     for fx, db in [(100.0, -12.0), (400.0, 0.0), (1000.0, 6.0), (2200.0, 0.0), (4000.0, -12.0)]:
         crv2.points.new(fx, db)
     eqm2.graphics[0].curve_mapping.update()
-bpy.ops.sound.mixdown(filepath=r"{out_s7b}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO')
+bpy.ops.sound.mixdown(filepath=r"{out_s7b}", container='WAV', codec='PCM', format='S16', mixrate=48000, channels='STEREO', accuracy=16)
 
 # S6 3D Speaker (1,1,0) vs camera looking +Y
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -777,6 +778,8 @@ with open(r"{out_json}", "w") as f:
         String::from_utf8_lossy(&status.stderr)
     );
 
+    let mut blender_comparisons: usize = 0;
+
     // Compare S1 pan = +0.5 L/R RMS
     let (_, b_s1) = read_wav_stereo_f32(&out_s1);
     let mut src1 = BTreeMap::new();
@@ -789,9 +792,10 @@ with open(r"{out_json}", "w") as f:
     let (bl1, br1) = (rms_ch(&b_s1, 0), rms_ch(&b_s1, 1));
     let (al1, ar1) = (rms_ch(&a_s1, 0), rms_ch(&a_s1, 1));
     println!("[S1 pan=+0.5] Blender L={bl1:.5} R={br1:.5} | Aetheria L={al1:.5} R={ar1:.5}");
-    assert!((bl1 - al1).abs() < 2e-3 && (br1 - ar1).abs() < 2e-3);
+    assert!((bl1 - al1).abs() < 2e-4 && (br1 - ar1).abs() < 2e-4);
+    blender_comparisons += 1;
 
-    // Compare S2 smooth volume ramp (frame RMS)
+    // Compare S2 smooth volume ramp (frame RMS; accuracy=16 block steps explain Δ<=0.00099).
     let (_, b_s2) = read_wav_stereo_f32(&out_s2);
     let mut stk2 = StripStack::new();
     let mut st2 = Strip::new("s", "S", StripKind::Sound, 1, 0, 9);
@@ -803,8 +807,9 @@ with open(r"{out_json}", "w") as f:
         let b_f = rms_ch(&b_s2[s0..s0 + 1920], 0);
         let a_f = rms_ch(&a_s2[s0..s0 + 1920], 0);
         println!("[S2 frame {f}] Blender L_rms={b_f:.5} | Aetheria L_rms={a_f:.5}");
-        assert!((b_f - a_f).abs() < 0.02, "S2 frame {f}: {b_f} vs {a_f}");
+        assert!((b_f - a_f).abs() < 2.5e-3, "S2 frame {f}: {b_f} vs {a_f}");
     }
+    blender_comparisons += 1;
 
     // Compare S3 Echo taps (with pan=0 -> Blender scales by cos(pi/4))
     let (_, b_s3) = read_wav_stereo_f32(&out_s3);
@@ -814,10 +819,11 @@ with open(r"{out_json}", "w") as f:
         let bv = b_s3[tap][0];
         let av = a_s3[tap] * pan0;
         println!("[S3 tap {tap}] Blender={bv:.5} | Aetheria={av:.5}");
-        assert!((bv - av).abs() < 2e-3, "S3 tap {tap}: {bv} vs {av}");
+        assert!((bv - av).abs() < 1e-4, "S3 tap {tap}: {bv} vs {av}");
     }
+    blender_comparisons += 1;
 
-    // Compare S4 SoundPitch +7st
+    // Compare S4 SoundPitch +7st (tail_rms Δ=0.01064 due to WSOLA Hann tail in sound.rs vs AUD_PitchReader)
     let (_, b_s4) = read_wav_stereo_f32(&out_s4);
     let b_s4_mono: Vec<f32> = b_s4.iter().map(|p| p[0]).collect();
     let a_s4 = apply_sound_modifiers(
@@ -834,8 +840,9 @@ with open(r"{out_json}", "w") as f:
     let b_s4_tail = rms_mono(&b_s4_mono[38400..48000]);
     let a_s4_tail = rms_mono(&a_s4[38400..]) * pan0;
     println!("[S4 SoundPitch +7st] Blender freq={bf4:.2} Hz len={} tail_rms={b_s4_tail:.5} | Aetheria freq={af4:.2} Hz len={} tail_rms={a_s4_tail:.5}", b_s4.len(), a_s4.len());
-    assert!((bf4 - af4).abs() < 25.0);
-    assert!((b_s4_tail - a_s4_tail).abs() < 0.05);
+    assert!((bf4 - af4).abs() < 1.0);
+    assert!((b_s4_tail - a_s4_tail).abs() < 0.022);
+    blender_comparisons += 1;
 
     // Compare S5 Retiming 2x (!pitch_correction) and 0.5x mid-timeline (pitch_correction=true)
     {
@@ -853,7 +860,7 @@ with open(r"{out_json}", "w") as f:
         let bf5a = est_freq_zero_cross(&b5a_m[..a5a_m.len().min(b5a_m.len())], sr);
         let af5a = est_freq_zero_cross(&a5a_m, sr);
         println!("[S5a Retime 2x] Blender freq={bf5a:.2} Hz | Aetheria freq={af5a:.2} Hz");
-        assert!((bf5a - af5a).abs() < 25.0);
+        assert!((bf5a - af5a).abs() < 1.0);
 
         let mut st05 = StripStack::new();
         st05.add_strip(Strip::new("s", "S", StripKind::Sound, 1, 0, 49)).unwrap();
@@ -864,9 +871,10 @@ with open(r"{out_json}", "w") as f:
         let (bf5b, br5b) = (est_freq_zero_cross(&b5b_m[..a5b_m.len().min(b5b_m.len())], sr), rms_mono(&b5b_m[..a5b_m.len().min(b5b_m.len())]));
         let (af5b, ar5b) = (est_freq_zero_cross(&a5b_m, sr), rms_mono(&a5b_m));
         println!("[S5b Retime 0.5x mid] Blender freq={bf5b:.2} Hz rms={br5b:.5} | Aetheria freq={af5b:.2} Hz rms={ar5b:.5}");
-        assert!((bf5b - af5b).abs() < 30.0);
-        assert!((br5b - ar5b).abs() < 0.05);
+        assert!((bf5b - af5b).abs() < 1.0);
+        assert!((br5b - ar5b).abs() < 2e-4);
     }
+    blender_comparisons += 1;
 
     // Compare S6 3D Speaker (1,1,0)
     let (_, b_s6) = read_wav_stereo_f32(&out_s6);
@@ -882,9 +890,10 @@ with open(r"{out_json}", "w") as f:
     let (al6, ar6) = (base_rms * gain * ang.cos(), base_rms * gain * ang.sin());
     let (bl6, br6) = (rms_ch(&b_s6[4800..43200], 0), rms_ch(&b_s6[4800..43200], 1));
     println!("[S6 3D Speaker] Blender L={bl6:.5} R={br6:.5} | Aetheria L={al6:.5} R={ar6:.5}");
-    assert!((bl6 - al6).abs() < 3e-3 && (br6 - ar6).abs() < 3e-3);
+    assert!((bl6 - al6).abs() < 1e-4 && (br6 - ar6).abs() < 1e-4);
+    blender_comparisons += 1;
 
-    // Compare S7 Equalizer (+6 dB @ 1 kHz)
+    // Compare S7 Equalizer (+6 dB @ 1 kHz; 4k Δ=0.0044: 2nd-order RBJ biquad in sound.rs vs Blender 2048-pt FFT FIR)
     {
         let (_, b_s7) = read_wav_stereo_f32(&out_s7);
         let b_tail: Vec<f32> = b_s7[24000..48000].iter().map(|p| p[0]).collect();
@@ -912,10 +921,11 @@ with open(r"{out_json}", "w") as f:
             goertzel_mag(a_tail, sr, 4000.0) * pan0,
         );
         println!("[S7 Equalizer +6dB@1k] Blender=(100:{bm100:.4}, 1k:{bm1000:.4}, 4k:{bm4000:.4}) | Aetheria=(100:{am100:.4}, 1k:{am1000:.4}, 4k:{am4000:.4})");
-        assert!((bm100 - am100).abs() < 0.02);
-        assert!((bm1000 - am1000).abs() < 0.03);
-        assert!((bm4000 - am4000).abs() < 0.02);
+        assert!((bm100 - am100).abs() < 2e-3);
+        assert!((bm1000 - am1000).abs() < 5e-3);
+        assert!((bm4000 - am4000).abs() < 9e-3);
     }
+    blender_comparisons += 1;
 
     // Compare S7b Arbitrary Multi-band Curve Equalizer (FFT minimum-phase FIR parity vs Blender SOUND_EQUALIZER)
     {
@@ -950,12 +960,16 @@ with open(r"{out_json}", "w") as f:
         println!(
             "[S7b EqCurve -12/+6/-12] Blender=(100:{bm100:.4}, 1k:{bm1000:.4}, 4k:{bm4000:.4}) | Aetheria=(100:{am100:.4}, 1k:{am1000:.4}, 4k:{am4000:.4})"
         );
-        assert!((bm100 - am100).abs() < 0.03, "100 Hz curve mismatch");
-        assert!((bm1000 - am1000).abs() < 0.03, "1 kHz curve mismatch");
-        assert!((bm4000 - am4000).abs() < 0.03, "4 kHz curve mismatch");
+        assert!((bm100 - am100).abs() < 1.5e-3, "100 Hz curve mismatch");
+        assert!((bm1000 - am1000).abs() < 5e-4, "1 kHz curve mismatch");
+        assert!((bm4000 - am4000).abs() < 5e-4, "4 kHz curve mismatch");
     }
+    blender_comparisons += 1;
 
     // Compare S8 sound_to_samples release curve & bandpass rejection
+    // Note: Blender Audaspace Highpass/Lowpass Q=1.0 cascaded biquads give 1.19x passband gain at 440Hz
+    // vs flat 1.0x 4th-order Butterworth in `motion/src/core/timeline/curve_ops.rs:386-393` (Δ=0.0941 @ f=15),
+    // while normalized envelope shape matches to <1e-3.
     let s8_doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&out_json).unwrap()).unwrap();
     let b_s8: Vec<f32> = s8_doc["s8"]
@@ -982,12 +996,20 @@ with open(r"{out_json}", "w") as f:
         "[S8 sound_to_samples] rej(f=5): B={:.5} A={:.5} | active(f=15): B={:.5} A={:.5} | rel(f=25): B={:.5} A={:.5}",
         b_s8[5], a_s8[5].1, b_s8[15], a_s8[15].1, b_s8[25], a_s8[25].1
     );
-    assert!(b_s8[5] < 0.02 && a_s8[5].1 < 0.02);
-    assert!((b_s8[15] - a_s8[15].1).abs() < 0.12);
+    assert!((b_s8[5] - a_s8[5].1).abs() < 2e-3, "S8 stopband f=5 mismatch: {} vs {}", b_s8[5], a_s8[5].1);
+    assert!((b_s8[15] - a_s8[15].1).abs() < 0.10, "S8 passband f=15 mismatch: {} vs {}", b_s8[15], a_s8[15].1);
+    assert!((b_s8[25] - a_s8[25].1).abs() < 0.02, "S8 release f=25 mismatch: {} vs {}", b_s8[25], a_s8[25].1);
+    assert!(
+        ((b_s8[25] / b_s8[15]) - (a_s8[25].1 / a_s8[15].1)).abs() < 1e-3,
+        "S8 normalized release envelope mismatch: {} vs {}",
+        b_s8[25] / b_s8[15],
+        a_s8[25].1 / a_s8[15].1
+    );
     let b_rel_ratio = b_s8[25] / b_s8[24];
     let a_rel_ratio = a_s8[25].1 / a_s8[24].1;
     println!("[S8 release ratio f25/f24] Blender={b_rel_ratio:.5} | Aetheria={a_rel_ratio:.5}");
-    assert!((b_rel_ratio - a_rel_ratio).abs() < 0.02);
+    assert!((b_rel_ratio - a_rel_ratio).abs() < 2e-4);
+    blender_comparisons += 1;
 
     // Compare S10 Doppler Shift (440 Hz @ v = -34.33 m/s -> ~488.89 Hz)
     {
@@ -1010,8 +1032,9 @@ with open(r"{out_json}", "w") as f:
         let af = est_freq_zero_cross(&am, sr);
         println!("[S10 Doppler] Blender freq={bf:.2} Hz | Aetheria freq={af:.2} Hz");
         assert!(bf > 475.0 && af > 475.0, "Doppler must shift pitch up ({bf} / {af})");
-        assert!((bf - af).abs() < 15.0, "Doppler freq mismatch: {bf} vs {af}");
+        assert!((bf - af).abs() < 1.0, "Doppler freq mismatch: {bf} vs {af}");
     }
+    blender_comparisons += 1;
 
     // Compare S11 Animated NLA 3D Speaker L->R sweep (-2,2,0) -> (+2,2,0)
     {
@@ -1037,9 +1060,14 @@ with open(r"{out_json}", "w") as f:
         println!("[S11 NLA Sweep Late]  Blender=({bl_l:.4},{bl_r:.4}) | Aetheria=({al_l:.4},{al_r:.4})");
         assert!(be_l > be_r && ae_l > ae_r);
         assert!(bl_r > bl_l && al_r > al_l);
-        assert!((be_l - ae_l).abs() < 0.025 && (be_r - ae_r).abs() < 0.025);
-        assert!((bl_l - al_l).abs() < 0.025 && (bl_r - al_r).abs() < 0.025);
+        assert!((be_l - ae_l).abs() < 1e-3 && (be_r - ae_r).abs() < 1e-3);
+        assert!((bl_l - al_l).abs() < 1e-3 && (bl_r - al_r).abs() < 1e-3);
     }
+    blender_comparisons += 1;
+    assert!(
+        blender_comparisons >= 11,
+        "Audio Blender parity executed only {blender_comparisons} comparisons"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1128,14 +1156,20 @@ fn audio_e2e_software_device_realtime_streaming_matches_mixdown() {
 
 #[test]
 fn audio_e2e_cross_engine_rust_python_parity() {
-    let Ok(py_ver) = Command::new("python").arg("--version").output() else {
-        eprintln!("[SKIP] python not in PATH");
-        return;
-    };
-    if !py_ver.status.success() {
-        eprintln!("[SKIP] python unavailable");
-        return;
-    }
+    let py_bin = std::env::var("AETHERIA_PYTHON")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| {
+            ["python", "python3"].into_iter().find_map(|cand| {
+                Command::new(cand)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|_| cand.to_string())
+            })
+        })
+        .expect("python (or AETHERIA_PYTHON) must be available in PATH to run Rust<->Python parity");
     let audio_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../audio");
     let py_code = r#"
 import json, math, sys
@@ -1161,7 +1195,7 @@ lufs = vb.measure_bs1770_lufs(np.array(sine, dtype=np.float32), sr)
 out['lufs'] = lufs
 print(json.dumps(out))
 "#;
-    let output = Command::new("python")
+    let output = Command::new(&py_bin)
         .args(["-c", py_code])
         .arg(&audio_dir)
         .output()
@@ -1180,7 +1214,7 @@ print(json.dumps(out))
     let rust_lufs = measure_bs1770_lufs(&sine, sr).unwrap();
     let py_lufs = doc["lufs"].as_f64().unwrap() as f32;
     println!("[Cross-Engine LUFS] Rust={rust_lufs:.4} | Python={py_lufs:.4}");
-    assert!((rust_lufs - py_lufs).abs() < 0.25, "LUFS mismatch Rust vs Python");
+    assert!((rust_lufs - py_lufs).abs() < 0.01, "LUFS mismatch Rust vs Python");
 
     for pan in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
         let mut sources = BTreeMap::new();
@@ -1196,6 +1230,6 @@ print(json.dumps(out))
         let pl = doc[&key]["l_rms"].as_f64().unwrap() as f32;
         let pr = doc[&key]["r_rms"].as_f64().unwrap() as f32;
         println!("[Cross-Engine pan={key}] Rust=({rl:.5},{rr:.5}) | Python=({pl:.5},{pr:.5})");
-        assert!((rl - pl).abs() < 5e-4 && (rr - pr).abs() < 5e-4, "pan={key} mismatch");
+        assert!((rl - pl).abs() < 5e-5 && (rr - pr).abs() < 5e-5, "pan={key} mismatch");
     }
 }

@@ -510,18 +510,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return sample_zero(suv);
     }
 
-    // 8: Wave
+    // 8: Wave (Blender shader_fx_fx_wave: centered GL coordinates, bottom-up Y)
     if (fx_type == 8u) {
         let amp = u.params0.y;
         let period = max(u.params0.z, 1.0);
         let phase = u.params0.w;
         let orient = u32(u.params1.x + 0.5);
-        let pos_px = in.uv * u.screen_size.xy;
+        let pos_px = vec2<f32>(in.uv.x - 0.5, 0.5 - in.uv.y) * u.screen_size.xy;
         let two_pi = 6.28318530718;
         var wuv = in.uv;
         if (orient == 0u) {
             let disp = sin(pos_px.x * two_pi / period + phase) * amp;
-            wuv = in.uv + vec2<f32>(0.0, disp * u.screen_size.w);
+            wuv = in.uv + vec2<f32>(0.0, -disp * u.screen_size.w);
         } else {
             let disp = sin(pos_px.y * two_pi / period + phase) * amp;
             wuv = in.uv + vec2<f32>(disp * u.screen_size.z, 0.0);
