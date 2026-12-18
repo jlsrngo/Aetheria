@@ -48,10 +48,14 @@ fn sanitize(name: &str) -> String {
 }
 
 fn f32_lit(v: f32) -> String {
-    if v.is_finite() {
-        format!("{v}")
+    if !v.is_finite() {
+        return "0.0".into();
+    }
+    let s = format!("{v}");
+    if s.contains('.') || s.contains('e') || s.contains('E') {
+        s
     } else {
-        "0.0".into()
+        format!("{s}.0")
     }
 }
 
@@ -2426,14 +2430,26 @@ fn tex_sample_2d(t: texture_2d<f32>, uv_in: vec2<f32>, ext_mode: u32) -> vec3<f3
   let dims = vec2<i32>(textureDimensions(t, 0));
   let u = tex_wrap_coord(uv_in.x, ext_mode);
   let v = tex_wrap_coord(uv_in.y, ext_mode);
-  let fx = clamp(u, 0.0, 1.0) * select(f32(max(dims.x - 1, 0)), f32(dims.x), ext_mode == 0u);
-  let fy = clamp(v, 0.0, 1.0) * select(f32(max(dims.y - 1, 0)), f32(dims.y), ext_mode == 0u);
-  let x0 = i32(floor(fx)) % max(dims.x, 1);
-  let y0 = i32(floor(fy)) % max(dims.y, 1);
-  let x1 = select(min(x0 + 1, max(dims.x - 1, 0)), (x0 + 1) % max(dims.x, 1), ext_mode == 0u);
-  let y1 = select(min(y0 + 1, max(dims.y - 1, 0)), (y0 + 1) % max(dims.y, 1), ext_mode == 0u);
+  let fx = select(
+    clamp(u, 0.0, 1.0) * f32(max(dims.x, 1)) - 0.5,
+    u * f32(max(dims.x, 1)) - 0.5,
+    ext_mode == 0u
+  );
+  let fy = select(
+    clamp(v, 0.0, 1.0) * f32(max(dims.y, 1)) - 0.5,
+    v * f32(max(dims.y, 1)) - 0.5,
+    ext_mode == 0u
+  );
+  let ix0 = i32(floor(fx));
+  let iy0 = i32(floor(fy));
   let tx = fx - floor(fx);
   let ty = fy - floor(fy);
+  let dx = max(dims.x, 1);
+  let dy = max(dims.y, 1);
+  let x0 = select(clamp(ix0, 0, dx - 1), ((ix0 % dx) + dx) % dx, ext_mode == 0u);
+  let y0 = select(clamp(iy0, 0, dy - 1), ((iy0 % dy) + dy) % dy, ext_mode == 0u);
+  let x1 = select(clamp(ix0 + 1, 0, dx - 1), (((ix0 + 1) % dx) + dx) % dx, ext_mode == 0u);
+  let y1 = select(clamp(iy0 + 1, 0, dy - 1), (((iy0 + 1) % dy) + dy) % dy, ext_mode == 0u);
   let c00 = textureLoad(t, vec2<i32>(x0, y0), 0).rgb;
   let c10 = textureLoad(t, vec2<i32>(x1, y0), 0).rgb;
   let c01 = textureLoad(t, vec2<i32>(x0, y1), 0).rgb;
