@@ -48,10 +48,14 @@ fn sanitize(name: &str) -> String {
 }
 
 fn f32_lit(v: f32) -> String {
-    if v.is_finite() {
-        format!("{v}")
+    if !v.is_finite() {
+        return "0.0".into();
+    }
+    let s = format!("{v}");
+    if s.contains('.') || s.contains('e') || s.contains('E') {
+        s
     } else {
-        "0.0".into()
+        format!("{s}.0")
     }
 }
 
@@ -554,8 +558,31 @@ fn mix_rotation_op(a_euler: vec3<f32>, b_euler: vec3<f32>, t_in: f32) -> vec3<f3
 }
 "#;
 
+/// Single GPU texture binding emitted at `@group(1) @binding(N)` by [`compile_graph_wgsl_with_textures`].
+#[derive(Debug, Clone)]
+pub struct WgslTextureBinding {
+    pub binding: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Row-major linear RGBA f32 pixels (HDR values > 1.0 preserved).
+    pub rgba_f32: Vec<[f32; 4]>,
+    pub is_env: bool,
+}
+
+/// Compiled WGSL shader together with its `@group(1)` texture bindings (`MAT-02`/`MAT-03`).
+#[derive(Debug, Clone)]
+pub struct CompiledWgslMaterial {
+    pub wgsl: String,
+    pub textures: Vec<WgslTextureBinding>,
+}
+
 /// Compiles a MaterialGraph to WGSL (see module docs for support matrix).
 pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
+    Ok(compile_graph_wgsl_with_textures(graph)?.wgsl)
+}
+
+/// Compiles a MaterialGraph to WGSL plus its `@group(1)` `ImageTexture`/`EnvironmentTexture` bindings.
+pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<CompiledWgslMaterial, String> {
     let expanded = graph.expand_groups()?;
     let order = validate_graph(&expanded, "wgsl")?;
     let mut em = Emitter {
@@ -567,6 +594,8 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
     let mut node_lines: HashMap<String, String> = HashMap::new();
     let mut bump_helpers: Vec<String> = Vec::new();
     let mut bump_prelude: Vec<String> = Vec::new();
+    let mut textures: Vec<WgslTextureBinding> = Vec::new();
+    let mut tex_decls = String::new();
     // Params struct fields (declaration order = BTreeMap for determinism).
     let mut param_decls = String::new();
     for (name, val) in &expanded.params {
@@ -1538,6 +1567,86 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     (base_n, Kind::Vec3)
                 }
             }
+            NodeOp::ImageTexture { image, coord, .. } => {
+                let mut img = image.clone();
+                if img.pixels.is_empty() && img.source_path.is_some() {
+                    let _ = img.load_from_source_path(None);
+                }
+                let (tw, th, rgba_f32) = if img.width > 0 && img.height > 0 && !img.pixels.is_empty() {
+                    let n = (img.width as usize) * (img.height as usize);
+                    let mut out_px = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let rgb = img.pixels.get(i).copied().unwrap_or([0.0, 0.0, 0.0]);
+                        let a = img.alpha.get(i).copied().unwrap_or(1.0);
+                        out_px.push([rgb[0], rgb[1], rgb[2], a]);
+                    }
+                    (img.width, img.height, out_px)
+                } else {
+                    (1, 1, vec![[0.0, 0.0, 0.0, 1.0]])
+                };
+                let binding = textures.len() as u32;
+                tex_decls.push_str(&format!("@group(1) @binding({binding}) var tex_{binding}: texture_2d<f32>;\n"));
+                textures.push(WgslTextureBinding {
+                    binding,
+                    width: tw,
+                    height: th,
+                    rgba_f32,
+                    is_env: false,
+                });
+                let uv_expr = coord
+                    .as_ref()
+                    .map(|i| format!("{}.xy", em.as_vec3(i)))
+                    .unwrap_or_else(|| "uv".into());
+                let ext_mode = match img.extension {
+                    crate::ir::ImageExtension::Repeat => 0u32,
+                    crate::ir::ImageExtension::Extend => 1u32,
+                    crate::ir::ImageExtension::Clip => 2u32,
+                    crate::ir::ImageExtension::Mirror => 3u32,
+                };
+                (
+                    format!("tex_sample_2d(tex_{binding}, {uv_expr}, {ext_mode}u)"),
+                    Kind::Vec3,
+                )
+            }
+            NodeOp::EnvironmentTexture { image, coord, projection, .. } => {
+                let mut img = image.clone();
+                if img.pixels.is_empty() && img.source_path.is_some() {
+                    let _ = img.load_from_source_path(None);
+                }
+                let (tw, th, rgba_f32) = if img.width > 0 && img.height > 0 && !img.pixels.is_empty() {
+                    let n = (img.width as usize) * (img.height as usize);
+                    let mut out_px = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let rgb = img.pixels.get(i).copied().unwrap_or([0.0, 0.0, 0.0]);
+                        let a = img.alpha.get(i).copied().unwrap_or(1.0);
+                        out_px.push([rgb[0], rgb[1], rgb[2], a]);
+                    }
+                    (img.width, img.height, out_px)
+                } else {
+                    (1, 1, vec![[0.0, 0.0, 0.0, 1.0]])
+                };
+                let binding = textures.len() as u32;
+                tex_decls.push_str(&format!("@group(1) @binding({binding}) var tex_{binding}: texture_2d<f32>;\n"));
+                textures.push(WgslTextureBinding {
+                    binding,
+                    width: tw,
+                    height: th,
+                    rgba_f32,
+                    is_env: true,
+                });
+                let dir_expr = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| "normalize_or_zero(incoming)".into());
+                let proj_mode = match projection {
+                    crate::ir::EnvProjection::Equirectangular => 0u32,
+                    crate::ir::EnvProjection::MirrorBall => 1u32,
+                };
+                (
+                    format!("tex_sample_env(tex_{binding}, {dir_expr}, {proj_mode}u)"),
+                    Kind::Vec3,
+                )
+            }
             other => {
                 let op_name = format!("{other:?}");
                 let op_name = op_name.split('(').next().unwrap_or("op").to_ascii_lowercase();
@@ -1566,6 +1675,10 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
     wgsl.push_str(EXTRA_HELPERS);
     wgsl.push_str(SKY_HELPERS);
     wgsl.push_str(HSV_HELPERS);
+    if !textures.is_empty() {
+        wgsl.push_str(TEX_HELPERS);
+        wgsl.push_str(&tex_decls);
+    }
     wgsl.push_str("fn layer_facing(cosi: f32, blend_in: f32) -> f32 {\n  var f = abs(cosi);\n  if (blend_in != 0.5) {\n    var b = clamp(blend_in, 0.0, 0.99999);\n    if (b < 0.5) { b = 2.0 * b; } else { b = 0.5 / (1.0 - b); }\n    f = pow(f, b);\n  }\n  return f;\n}\nfn smootherstep(x_in: f32) -> f32 {\n  let t = clamp(x_in, 0.0, 1.0);\n  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n");
     wgsl.push_str("struct GraphParams {\n");
     wgsl.push_str(&param_decls);
@@ -1645,7 +1758,7 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
         tft = pr_lobe(|n| match n { NodeOp::Principled { thin_film_thickness, .. } => thin_film_thickness.as_ref(), _ => None }, "0.0"),
         tfi = pr_lobe(|n| match n { NodeOp::Principled { thin_film_ior, .. } => thin_film_ior.as_ref(), _ => None }, "1.33"),
     ));
-    Ok(wgsl)
+    Ok(CompiledWgslMaterial { wgsl, textures })
 }
 
 fn curve_expr(em: &Emitter, input: &NodeInput, points: &[[f32; 2]], nid: &str) -> Result<String, String> {
@@ -2240,7 +2353,129 @@ mod tests {
         assert!(wgsl.contains("bump_h_"), "bump helper missing");
         assert!(wgsl.contains("bbox_min") && wgsl.contains("bbox_size"), "generated bbox normalization missing");
     }
+
+    #[test]
+    fn mat02_mat03_wgsl_image_and_env_texture_bindings() {
+        use crate::ir::{
+            CoordSpace, EnvProjection, ImageTextureData, MaterialGraph, NodeInput, NodeOp,
+            OutputSlots, MATERIAL_IR_VERSION,
+        };
+        use std::collections::BTreeMap;
+        let img = ImageTextureData {
+            width: 2,
+            height: 2,
+            pixels: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0]],
+            ..Default::default()
+        };
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "tex".to_string(),
+            NodeOp::ImageTexture {
+                image: img.clone(),
+                coord: None,
+                space: CoordSpace::default(),
+            },
+        );
+        nodes.insert(
+            "env".to_string(),
+            NodeOp::EnvironmentTexture {
+                image: img,
+                coord: None,
+                projection: EnvProjection::Equirectangular,
+                space: CoordSpace::Object3d,
+            },
+        );
+        let graph = MaterialGraph {
+            version: MATERIAL_IR_VERSION,
+            params: BTreeMap::new(),
+            nodes,
+            outputs: OutputSlots {
+                base_color: NodeInput::Node("tex".to_string()),
+                roughness: NodeInput::Scalar(0.5),
+                metallic: NodeInput::Scalar(0.0),
+                height: NodeInput::Scalar(0.5),
+                ao: NodeInput::Scalar(1.0),
+                emissive: Some(NodeInput::Node("env".to_string())),
+                opacity: None,
+                normal: None,
+                aovs: BTreeMap::new(),
+            },
+            toon: None,
+            bake_lighting_into_albedo: false,
+            context: crate::ir::ShaderContext::Object,
+            groups: BTreeMap::new(),
+        };
+        let compiled = compile_graph_wgsl_with_textures(&graph).expect("WGSL texture compile");
+        assert_eq!(compiled.textures.len(), 2);
+        assert!(compiled.wgsl.contains("@group(1) @binding(0) var tex_0: texture_2d<f32>;"));
+        assert!(compiled.wgsl.contains("@group(1) @binding(1) var tex_1: texture_2d<f32>;"));
+        assert!(compiled.wgsl.contains("tex_sample_2d(") && compiled.wgsl.contains("tex_sample_env("));
+    }
 }
+
+const TEX_HELPERS: &str = r#"
+fn tex_wrap_coord(u: f32, ext_mode: u32) -> f32 {
+  if (ext_mode == 1u) { return clamp(u, 0.0, 1.0); }
+  if (ext_mode == 2u) { return u; }
+  if (ext_mode == 3u) {
+    let m = u - 2.0 * floor(u * 0.5);
+    return select(2.0 - m, m, m <= 1.0);
+  }
+  return u - floor(u);
+}
+fn tex_sample_2d(t: texture_2d<f32>, uv_in: vec2<f32>, ext_mode: u32) -> vec3<f32> {
+  if (ext_mode == 2u && (uv_in.x < 0.0 || uv_in.x > 1.0 || uv_in.y < 0.0 || uv_in.y > 1.0)) {
+    return vec3<f32>(0.0);
+  }
+  let dims = vec2<i32>(textureDimensions(t, 0));
+  let u = tex_wrap_coord(uv_in.x, ext_mode);
+  let v = tex_wrap_coord(uv_in.y, ext_mode);
+  let fx = select(
+    clamp(u, 0.0, 1.0) * f32(max(dims.x, 1)) - 0.5,
+    u * f32(max(dims.x, 1)) - 0.5,
+    ext_mode == 0u
+  );
+  let fy = select(
+    clamp(v, 0.0, 1.0) * f32(max(dims.y, 1)) - 0.5,
+    v * f32(max(dims.y, 1)) - 0.5,
+    ext_mode == 0u
+  );
+  let ix0 = i32(floor(fx));
+  let iy0 = i32(floor(fy));
+  let tx = fx - floor(fx);
+  let ty = fy - floor(fy);
+  let dx = max(dims.x, 1);
+  let dy = max(dims.y, 1);
+  let x0 = select(clamp(ix0, 0, dx - 1), ((ix0 % dx) + dx) % dx, ext_mode == 0u);
+  let y0 = select(clamp(iy0, 0, dy - 1), ((iy0 % dy) + dy) % dy, ext_mode == 0u);
+  let x1 = select(clamp(ix0 + 1, 0, dx - 1), (((ix0 + 1) % dx) + dx) % dx, ext_mode == 0u);
+  let y1 = select(clamp(iy0 + 1, 0, dy - 1), (((iy0 + 1) % dy) + dy) % dy, ext_mode == 0u);
+  let c00 = textureLoad(t, vec2<i32>(x0, y0), 0).rgb;
+  let c10 = textureLoad(t, vec2<i32>(x1, y0), 0).rgb;
+  let c01 = textureLoad(t, vec2<i32>(x0, y1), 0).rgb;
+  let c11 = textureLoad(t, vec2<i32>(x1, y1), 0).rgb;
+  return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+}
+fn tex_sample_env(t: texture_2d<f32>, dir_in: vec3<f32>, proj_mode: u32) -> vec3<f32> {
+  let d = normalize_or_zero(dir_in);
+  var uv_e = vec2<f32>(0.5, 0.5);
+  if (proj_mode == 1u) {
+    let md = vec3<f32>(d.x, d.y - 1.0, d.z);
+    let len = length(md);
+    if (len > 1e-12) {
+      let inv_r = 0.5 * (2.0 * acos(clamp(-md.y / len, -1.0, 1.0))) / 3.14159265;
+      let r2 = length(vec2<f32>(md.x, md.z));
+      let scale = select(0.0, inv_r / r2, r2 > 1e-12);
+      uv_e = vec2<f32>(0.5 + md.x * scale, 0.5 + md.z * scale);
+    }
+  } else {
+    let u = -atan2(d.y, d.x) / 6.2831853 + 0.5;
+    let v = atan2(d.z, length(vec2<f32>(d.x, d.y))) / 3.14159265 + 0.5;
+    uv_e = vec2<f32>(u, v);
+  }
+  return tex_sample_2d(t, uv_e, 0u);
+}
+"#;
 
 const SKY_HELPERS: &str = r#"
 fn sky_perez_wgsl(lam: array<f32, 5>, theta: f32, gamma: f32) -> f32 {
