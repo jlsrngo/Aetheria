@@ -524,6 +524,8 @@ pub enum ModifierKind {
         adaptivity: f64,
         #[serde(default)]
         smooth_iters: usize,
+        #[serde(default)]
+        octree_depth: u8,
     },
     /// Blender WeightedNormal: custom corner normals aggregated by
     /// face/angle weight groups (audit E17). Legacy JSON with only
@@ -1164,14 +1166,16 @@ impl PartialEq for ModifierKind {
                     mode: ma,
                     adaptivity: aa,
                     smooth_iters: sa,
+                    octree_depth: oa,
                 },
                 Remesh {
                     voxel_size: b,
                     mode: mb,
                     adaptivity: ab,
                     smooth_iters: sb,
+                    octree_depth: ob,
                 },
-            ) => a == b && ma == mb && aa == ab && sa == sb,
+            ) => a == b && ma == mb && aa == ab && sa == sb && oa == ob,
             (
                 WeightedNormal {
                     weight: a,

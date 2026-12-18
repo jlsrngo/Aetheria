@@ -305,4 +305,93 @@ fn kmot_sim19_string_list_bundle_nodes() {
         other => panic!("expected List {:?}", std::mem::discriminant(&other)),
     }
     assert_eq!(float_of(eval(&g2, "got")), 8.0);
+
+    // Batch 5 parity checks: MapRangeMode (stepped/smoothstep/smootherstep),
+    // NoiseTexture FBM/4D, multi-spline CurveToMesh with SetCurveRadius + SetCurveTilt,
+    // RotateInstances XYZ, and DeleteGeometry attribute + loose_edge preservation.
+    let ctx = FieldContext {
+        pos: crate::core::math::Vec3::new(0.25, 0.5, 0.75),
+        seed: 7,
+        ..Default::default()
+    };
+    let f_step = FieldExpr::MapRangeMode {
+        value: Box::new(FieldExpr::Const { value: 0.6 }),
+        from_min: 0.0,
+        from_max: 1.0,
+        to_min: 0.0,
+        to_max: 10.0,
+        interpolation_type: "stepped".into(),
+        steps: 4.0,
+        clamp_result: true,
+    };
+    assert!((f_step.eval(&ctx) - 5.0).abs() < 1e-12);
+    let f_sm = FieldExpr::MapRangeMode {
+        value: Box::new(FieldExpr::Const { value: 0.25 }),
+        from_min: 0.0,
+        from_max: 1.0,
+        to_min: 0.0,
+        to_max: 1.0,
+        interpolation_type: "smootherstep".into(),
+        steps: 1.0,
+        clamp_result: true,
+    };
+    assert!(f_sm.eval(&ctx) < 0.25);
+    let f_nt0 = FieldExpr::NoiseTexture {
+        scale: 2.0,
+        detail: 3.5,
+        roughness: 0.6,
+        lacunarity: 2.0,
+        w: 0.0,
+        seed_offset: 1,
+    };
+    let f_nt1 = FieldExpr::NoiseTexture {
+        scale: 2.0,
+        detail: 3.5,
+        roughness: 0.6,
+        lacunarity: 2.0,
+        w: 1.25,
+        seed_offset: 1,
+    };
+    assert_ne!(f_nt0.eval(&ctx), f_nt1.eval(&ctx));
+
+    let g5 = graph(
+        vec![
+            ("l1", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]] }),
+            ("l2", GeoNodeKind::LineCurve { points: vec![[0.0, 2.0, 0.0], [2.0, 2.0, 0.0]] }),
+            ("jg", GeoNodeKind::JoinGeometry { inputs: vec!["l1".into(), "l2".into()] }),
+            ("rad", GeoNodeKind::SetCurveRadius { curve: "jg".into(), field: Box::new(FieldExpr::Const { value: 0.25 }) }),
+            ("tilt", GeoNodeKind::SetCurveTilt { curve: "rad".into(), tilt_field: Box::new(FieldExpr::Const { value: 0.5 }) }),
+            ("c2m", GeoNodeKind::CurveToMesh { curve: "tilt".into(), radius: 1.0, tip_scale: 1.0, radial_segs: 6, profile_curve: None, taper_curve: None }),
+            ("box", GeoNodeKind::Cube { sx: 2.0, sy: 1.0, sz: 0.5 }),
+            ("inst", GeoNodeKind::GeometryToInstance { geometry: "box".into() }),
+            ("rotx", GeoNodeKind::RotateInstances { instances: "inst".into(), rotation_deg: [90.0, 0.0, 0.0], local_space: true }),
+            ("st", GeoNodeKind::StoreNamedAttribute {
+                input: "box".into(),
+                name: "tagw".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::Const { value: 3.0 }),
+            }),
+            ("del", GeoNodeKind::DeleteGeometry {
+                input: "st".into(),
+                selection_field: Box::new(FieldExpr::Const { value: 0.0 }),
+                invert: false,
+            }),
+        ],
+        "c2m",
+    );
+    let m_c2m = match eval(&g5, "c2m") {
+        GeoValue::Mesh(m) => m,
+        other => panic!("expected Mesh {other:?}"),
+    };
+    assert!(m_c2m.faces.len() >= 12 && m_c2m.aabb().size().z < 0.7, "SetCurveRadius 0.25 scaled sweep");
+    let m_rotx = match GeometryNodeGraph::coerce_to_mesh(eval(&g5, "rotx")) {
+        Ok(m) => m,
+        Err(e) => panic!("{e}"),
+    };
+    assert!(m_rotx.aabb().size().z > 0.9, "RotateInstances X=90 rotated Y extent into Z");
+    let m_del = match eval(&g5, "del") {
+        GeoValue::Mesh(m) => m,
+        other => panic!("expected Mesh {other:?}"),
+    };
+    assert!(m_del.named_attributes.attributes.contains_key("tagw"), "DeleteGeometry must preserve named_attributes");
 }

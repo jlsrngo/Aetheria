@@ -274,9 +274,9 @@ impl SparseVolumeGrid {
         let min_vx = min_b.0 * Self::BRICK_DIM;
         let min_vy = min_b.1 * Self::BRICK_DIM;
         let min_vz = min_b.2 * Self::BRICK_DIM;
-        let nx = (((max_b.0 - min_b.0 + 1) * Self::BRICK_DIM) as usize).clamp(1, 128);
-        let ny = (((max_b.1 - min_b.1 + 1) * Self::BRICK_DIM) as usize).clamp(1, 128);
-        let nz = (((max_b.2 - min_b.2 + 1) * Self::BRICK_DIM) as usize).clamp(1, 128);
+        let nx = (((max_b.0 - min_b.0 + 1) * Self::BRICK_DIM) as usize).clamp(1, 256);
+        let ny = (((max_b.1 - min_b.1 + 1) * Self::BRICK_DIM) as usize).clamp(1, 256);
+        let nz = (((max_b.2 - min_b.2 + 1) * Self::BRICK_DIM) as usize).clamp(1, 256);
         let origin = Vec3::new(
             self.origin.x + min_vx as f64 * self.voxel_size,
             self.origin.y + min_vy as f64 * self.voxel_size,

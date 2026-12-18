@@ -201,6 +201,18 @@ pub fn make_variable_profile_sweep(
     closed: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    make_variable_profile_sweep_tilts(key_profiles, path, twist_deg, &[], closed, op_id)
+}
+
+/// Variable-profile sweep with optional per-path-point tilt overrides (`point_tilts_deg`) added to `twist_deg`.
+pub fn make_variable_profile_sweep_tilts(
+    key_profiles: &[(f64, Vec<(f64, f64)>)],
+    path: &[Vec3],
+    twist_deg: f64,
+    point_tilts_deg: &[f64],
+    closed: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if key_profiles.len() < 2 {
         return Err("variable sweep requires >= 2 profile stations".into());
     }
@@ -212,6 +224,9 @@ pub fn make_variable_profile_sweep(
     }
     if !twist_deg.is_finite() {
         return Err("variable sweep twist_deg must be finite".into());
+    }
+    if !point_tilts_deg.is_empty() && point_tilts_deg.len() != path.len() {
+        return Err("[CHECK] variable sweep point_tilts_deg length mismatch".into());
     }
 
     // Validate strictly increasing finite `u` stations.
@@ -258,7 +273,8 @@ pub fn make_variable_profile_sweep(
         let u = u_at[i];
         let mut interp = vec![(0.0, 0.0); target_np];
         eval_hermite_2d(&stations, u, &mut interp);
-        let (st, ct) = (twist_rad * u).sin_cos();
+        let extra_rad = point_tilts_deg.get(i).copied().unwrap_or(0.0).to_radians();
+        let (st, ct) = (twist_rad * u + extra_rad).sin_cos();
         interp
             .into_iter()
             .map(|(px, py)| (px * ct - py * st, px * st + py * ct))

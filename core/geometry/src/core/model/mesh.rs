@@ -836,7 +836,7 @@ impl PolyMesh {
                 }
                 let smooth = match cos_thresh {
                     Some(ct) => face_n[f1].dot(face_n[f2]) >= ct - 1e-6,
-                    None => false,
+                    None => true,
                 };
                 if !smooth {
                     continue;
@@ -2600,6 +2600,17 @@ mod corner_normal_tests {
         assert_ne!(sharp[0], sharp[4], "keep_sharp must split hinge corners");
         assert!(sharp[0].dot(na).abs() > 0.999, "face A corner keeps its face normal");
         assert!(sharp[4].dot(nb).abs() > 0.999, "face B corner keeps its face normal");
+
+        // Audit G-E-03: without smooth_angle_deg, keep_sharp=true only splits marked sharp edges/faces
+        // and merges corners across unmarked smooth edges.
+        m.smooth_angle_deg = None;
+        let smooth_unmarked =
+            m.compute_weighted_corner_normals_ex(WeightedNormalMode::Face, 1.0, 0.01, true, None, false);
+        assert_eq!(smooth_unmarked[0], smooth_unmarked[4], "unmarked hinge stays smooth when smooth_angle_deg is None");
+        m.mark_sharp_edges(&[(0, 1)]);
+        let marked_sharp =
+            m.compute_weighted_corner_normals_ex(WeightedNormalMode::Face, 1.0, 0.01, true, None, false);
+        assert_ne!(marked_sharp[0], marked_sharp[4], "explicit sharp edge still splits corner spaces");
     }
 
     #[test]

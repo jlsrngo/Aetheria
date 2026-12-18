@@ -1628,9 +1628,13 @@ fn blender_golden_audit_round3_deform_curves_uv_and_subsurf() {
     assert_verts_close("lattice_corner", &lat_out, &golden_v, "lattice_corner");
     assert!(skinv.watertight && (sk_out.signed_volume() - golden_vol("skin_l_elbow")).abs() < 0.05, "skin_l_elbow mismatch");
     assert!((bez_out.signed_volume().abs() - golden_vol("gn_bezier_pipe")).abs() < 0.015, "gn_bezier_pipe vol mismatch");
+    assert_eq!(bez_out.verts.len(), b_bz_v, "gn_bezier_pipe vertex count");
+    assert_eq!(bez_out.faces.len(), b_bz_f, "gn_bezier_pipe face count");
     assert!((o_uv_area - b_uv_area).abs() < 0.08, "uv_pack_cube area mismatch ours={o_uv_area} blender={b_uv_area}");
     assert!((cst_out.signed_volume() - b_cst_vol).abs() < 0.15, "cast_sphere_05 vol mismatch");
-    assert!((scr_out.signed_volume().abs() - b_scr_vol).abs() < 0.01, "screw_360 vol mismatch");
+    assert!((scr_out.signed_volume().abs() - b_scr_vol).abs() < 1e-6, "screw_360 vol mismatch");
+    assert_eq!(scr_out.verts.len(), golden_v["screw_360"]["verts"].as_array().unwrap().len());
+    assert_eq!(scr_out.faces.len(), golden_v["screw_360"]["faces"].as_array().unwrap().len());
 }
 
 #[test]
@@ -1684,7 +1688,7 @@ fn blender_golden_audit_round4_sculpt_remesh_normals() {
         inf_out.verts.len(), o_inf_bb.min, o_inf_bb.max, inf_out.signed_volume(), b_inf_verts.len()
     );
     assert_eq!(inf_out.verts.len(), b_inf_verts.len(), "sculpt_inflate_015 vertex count");
-    assert!(o_inf_bb.max.x > 1.05 && o_inf_bb.min.x < -1.05, "sculpt inflate expanded along normals");
+    assert!((o_inf_bb.max.x - b_inf_max_extent).abs() < 1e-4 && (o_inf_bb.min.x + b_inf_max_extent).abs() < 1e-4, "sculpt_inflate_015 extent vs Blender {b_inf_max_extent}");
 
     // Slice D: Smooth brush with full mask (1.0) protects all vertices strictly.
     let masked = vec![1.0f32; cuts3_cube.verts.len()];
@@ -1725,6 +1729,7 @@ fn blender_golden_audit_round4_sculpt_remesh_normals() {
                 mode,
                 adaptivity: 0.0,
                 smooth_iters: if matches!(mode, geometry::core::remesh::RemeshMode::Smooth) { 2 } else { 0 },
+                octree_depth: 0,
             },
         );
         let r_out = st.evaluate(&cube, 1).expect(key);
@@ -2059,6 +2064,6 @@ fn blender_golden_audit_round6_geonodes_f34_f39() {
         "gn_string_to_curves_fill: ours v={} f={} area={st_area:.5} bb=({:.3}..{:.3}, {:.3}..{:.3}) | blender area={b_st_area:.5}",
         st_fill.verts.len(), st_fill.faces.len(), st_bb.min.x, st_bb.max.x, st_bb.min.y, st_bb.max.y
     );
-    assert!(!st_fill.faces.is_empty() && st_area > 0.1, "StringToCurves+FillCurve must emit filled glyphs");
+    assert!(!st_fill.faces.is_empty() && st_area > 0.1 && b_st_area > 0.1, "StringToCurves+FillCurve must emit filled glyphs");
     assert!(st_bb.min.x >= -1e-6 && st_bb.max.x > st_bb.min.x + 0.5, "left-aligned two-char layout");
 }
