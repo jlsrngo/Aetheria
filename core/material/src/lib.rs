@@ -48,7 +48,9 @@ pub use core::ir::{
     TextureColorOrFac, ToonKind, ToonOverride, VectorMathOp, VectorRotateMode, VolumeInfoOutput,
     WaveDirection, WaveProfile, WaveType, MATERIAL_IR_VERSION,
 };
-pub use core::wgsl::compile_graph_wgsl;
+pub use core::wgsl::{
+    compile_graph_wgsl, compile_graph_wgsl_with_textures, CompiledWgslMaterial, WgslTextureBinding,
+};
 pub use core::shader_math::{
     eval_blackbody, eval_bright_contrast, eval_gamma, eval_hsv_adjust, eval_map_range, eval_math,
     eval_mix_rotation, eval_rgb_to_bw, eval_vector_math, eval_vector_rotate, eval_wavelength,
