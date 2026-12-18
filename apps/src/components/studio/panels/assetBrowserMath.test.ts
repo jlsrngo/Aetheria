@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildCatalogTree,
   filterAssets,
+  mapWorkspaceFileToAssetEntry,
   presentTypes,
+  targetSubfolderForImportFile,
   type AssetBrowserEntry,
 } from "./assetBrowserMath";
 
@@ -56,5 +58,33 @@ describe("asset browser math", () => {
     expect(filterAssets(entries, "loop", null).map((e) => e.id)).toEqual(["a1"]);
     expect(filterAssets(entries, "missing", null)).toEqual([]);
     expect(presentTypes(entries)).toEqual(["action", "mesh"]);
+  });
+
+  it("maps workspace static files to grouped audio & 3D mesh entries and routes imports", () => {
+    const audio = mapWorkspaceFileToAssetEntry({
+      id: "f1",
+      name: "chime.wav",
+      fileType: "audio",
+      path: "/ws/audio/sfx/chime.wav",
+      relativePath: "audio/sfx/chime.wav",
+      size: "12 KB",
+      bytes: 12288,
+    });
+    const mesh = mapWorkspaceFileToAssetEntry({
+      id: "f2",
+      name: "hero.glb",
+      fileType: "mesh",
+      path: "/ws/models/hero.glb",
+      relativePath: "models/hero.glb",
+      bytes: 4096,
+    });
+    expect(audio.type).toBe("audio");
+    expect(audio.catalogPath).toEqual(["audio", "sfx"]);
+    expect(mesh.type).toBe("mesh");
+    expect(mesh.catalogPath).toEqual(["models"]);
+    expect(targetSubfolderForImportFile("voice.mp3")).toBe("audio");
+    expect(targetSubfolderForImportFile("prop.fbx")).toBe("models");
+    expect(targetSubfolderForImportFile("albedo.png")).toBe("img");
+    expect(targetSubfolderForImportFile("clip.mp4")).toBe("media");
   });
 });
