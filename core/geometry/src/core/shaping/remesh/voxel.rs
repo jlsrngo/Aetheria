@@ -978,7 +978,7 @@ pub fn remesh_with_mode(
         opts.voxel_size
     };
     let smooth_sn = !matches!(opts.mode, RemeshMode::Blocks);
-    let calibrate = opts.calibrate_volume && matches!(opts.mode, RemeshMode::Voxel | RemeshMode::Smooth);
+    let calibrate = opts.calibrate_volume && matches!(opts.mode, RemeshMode::Voxel);
     let mut out = remesh_voxel_core(
         mesh,
         eff_voxel_size,

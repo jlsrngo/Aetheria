@@ -1782,7 +1782,7 @@ fn blender_golden_audit_round4_sculpt_remesh_normals() {
         assert!(r_inv.watertight && r_inv.non_manifold_edges == 0, "{key} must produce closed manifold: {r_inv:?}");
         assert_eq!(r_out.verts.len(), b_v, "{key} vertex count");
         assert_eq!(r_out.faces.len(), b_f, "{key} face count");
-        assert!((r_out.signed_volume() - b_vol).abs() < 0.65, "{key} volume near Blender {b_vol:.4}: {}", r_out.signed_volume());
+        assert!((r_out.signed_volume() - b_vol).abs() < 0.05, "{key} volume near Blender {b_vol:.4}: {}", r_out.signed_volume());
     }
 
     // 3. Slice E: WeightedNormal (Bevel(1, 0.2) + WeightedNormal(FaceAngle, keep_sharp=true)).
