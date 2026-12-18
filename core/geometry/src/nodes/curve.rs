@@ -457,43 +457,192 @@ fn cox_de_boor(i: usize, p: usize, t: f64, knots: &[f64]) -> f64 {
     left + right
 }
 
+#[cfg(test)]
 pub(crate) fn curve_is_cyclic(attributes: &GeometryAttributes) -> bool {
-    match attributes.attributes.get("cyclic") {
-        Some(attr) => match &attr.storage {
-            AttributeStorage::Bool(v) => v.first().copied().unwrap_or(false),
-            AttributeStorage::Int(v) => v.first().copied().unwrap_or(0) != 0,
-            _ => false,
-        },
-        None => false,
+    spline_bool_at(attributes, "cyclic", 0, false)
+}
+
+pub(crate) fn split_spline_ranges(
+    total_len: usize,
+    attributes: &GeometryAttributes,
+) -> Vec<(usize, usize)> {
+    if total_len == 0 {
+        return Vec::new();
+    }
+    if let Some(AttributeStorage::Int(offs)) = attributes.attributes.get("spline_offsets").map(|a| &a.storage) {
+        if !offs.is_empty() {
+            let mut ranges = Vec::with_capacity(offs.len());
+            for i in 0..offs.len() {
+                let s = (offs[i].max(0) as usize).min(total_len);
+                let e = offs
+                    .get(i + 1)
+                    .map(|&v| (v.max(0) as usize).min(total_len))
+                    .unwrap_or(total_len);
+                if s < e {
+                    ranges.push((s, e));
+                }
+            }
+            if !ranges.is_empty() {
+                return ranges;
+            }
+        }
+    }
+    vec![(0, total_len)]
+}
+
+fn spline_bool_at(attributes: &GeometryAttributes, name: &str, si: usize, default: bool) -> bool {
+    match attributes.attributes.get(name).map(|a| &a.storage) {
+        Some(AttributeStorage::Bool(v)) => v.get(si).or_else(|| v.first()).copied().unwrap_or(default),
+        Some(AttributeStorage::Int(v)) => v.get(si).or_else(|| v.first()).copied().unwrap_or(if default { 1 } else { 0 }) != 0,
+        _ => default,
     }
 }
 
-pub(crate) fn curve_resolution(attributes: &GeometryAttributes) -> usize {
-    match attributes.attributes.get("resolution") {
-        Some(attr) => match &attr.storage {
-            AttributeStorage::Int(v) => v
-                .first()
-                .copied()
-                .unwrap_or(CURVE_BEZIER_RESOLUTION as i64)
-                .clamp(1, 256) as usize,
-            AttributeStorage::Float(v) => v
-                .first()
-                .copied()
-                .unwrap_or(CURVE_BEZIER_RESOLUTION as f64)
-                .round()
-                .clamp(1.0, 256.0) as usize,
-            _ => CURVE_BEZIER_RESOLUTION,
-        },
-        None => CURVE_BEZIER_RESOLUTION,
+fn spline_res_at(attributes: &GeometryAttributes, si: usize) -> usize {
+    match attributes.attributes.get("resolution").map(|a| &a.storage) {
+        Some(AttributeStorage::Int(v)) => v
+            .get(si)
+            .or_else(|| v.first())
+            .copied()
+            .unwrap_or(CURVE_BEZIER_RESOLUTION as i64)
+            .clamp(1, 256) as usize,
+        Some(AttributeStorage::Float(v)) => v
+            .get(si)
+            .or_else(|| v.first())
+            .copied()
+            .unwrap_or(CURVE_BEZIER_RESOLUTION as f64)
+            .round()
+            .clamp(1.0, 256.0) as usize,
+        _ => CURVE_BEZIER_RESOLUTION,
     }
 }
 
-/// Samples an attributed curve to a polyline, respecting spline type,
-/// cyclic flag, spline resolution, and Bezier handle types (kernel parity §7):
-/// - `Bezier`: resolves handles (`resolve_curve_handles_cyclic`) and samples
-///   `curve_resolution` segments per span (plus closing span if cyclic).
-/// - `Nurbs`: evaluates uniform B-spline (`evaluate_nurbs_bspline`) using `curve_resolution`.
-/// - `Poly`: returns control points (closing loop if cyclic).
+/// Samples an attributed curve into one evaluated polyline per spline, respecting
+/// `"spline_offsets"` when multi-spline (`G-F-GN-02`), per-spline cyclic/resolution/type,
+/// and per-point Bezier handles.
+pub fn sample_attributed_curve_splines(
+    points: &[Vec3],
+    handles_left: &[Vec3],
+    handles_right: &[Vec3],
+    spline_type: CurveSplineType,
+    attributes: &GeometryAttributes,
+) -> Vec<Vec<Vec3>> {
+    let ranges = split_spline_ranges(points.len(), attributes);
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let all_left = curve_int_attribute(attributes, "handle_type_left", points.len(), 0);
+    let all_right = curve_int_attribute(attributes, "handle_type_right", points.len(), 0);
+    let per_spline_types = match attributes.attributes.get("spline_type").map(|a| &a.storage) {
+        Some(AttributeStorage::Int(v)) if !v.is_empty() => Some(v),
+        _ => None,
+    };
+    let mut out_splines = Vec::with_capacity(ranges.len());
+    for (si, (s, e)) in ranges.into_iter().enumerate() {
+        let sp_pts = &points[s..e];
+        if sp_pts.len() < 2 {
+            out_splines.push(sp_pts.to_vec());
+            continue;
+        }
+        let cyclic = spline_bool_at(attributes, "cyclic", si, false);
+        let res = spline_res_at(attributes, si);
+        let st = per_spline_types
+            .and_then(|v| v.get(si).copied())
+            .map(|c| match c {
+                1 => CurveSplineType::Bezier,
+                2 => CurveSplineType::Nurbs,
+                3 => CurveSplineType::CatmullRom,
+                _ => CurveSplineType::Poly,
+            })
+            .unwrap_or(spline_type);
+        let sp_hl = if handles_left.len() >= e { &handles_left[s..e] } else { sp_pts };
+        let sp_hr = if handles_right.len() >= e { &handles_right[s..e] } else { sp_pts };
+        let sampled = match st {
+            CurveSplineType::Poly => {
+                let mut out = sp_pts.to_vec();
+                if cyclic && sp_pts.len() >= 3 {
+                    out.push(sp_pts[0]);
+                }
+                out
+            }
+            CurveSplineType::Nurbs => {
+                let order = curve_int_attribute(attributes, "nurbs_order", si + 1, 4)
+                    .get(si)
+                    .copied()
+                    .unwrap_or(4)
+                    .max(2) as usize;
+                let weights = match attributes.attributes.get("nurbs_weight").map(|a| &a.storage) {
+                    Some(AttributeStorage::Float(v)) if v.len() >= e => Some(&v[s..e]),
+                    Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
+                    _ => None,
+                };
+                let knots_mode = match attributes.attributes.get("nurbs_knots_mode").map(|a| &a.storage) {
+                    Some(AttributeStorage::Int(v)) => v
+                        .get(si)
+                        .or_else(|| v.first())
+                        .copied()
+                        .map(NurbsKnotsMode::from_code)
+                        .unwrap_or_default(),
+                    Some(AttributeStorage::String(v)) => v
+                        .get(si)
+                        .or_else(|| v.first())
+                        .and_then(|s| NurbsKnotsMode::from_name(s))
+                        .unwrap_or_default(),
+                    _ => NurbsKnotsMode::Endpoint,
+                };
+                let custom_knots = match attributes.attributes.get("nurbs_knots").map(|a| &a.storage) {
+                    Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
+                    _ => None,
+                };
+                evaluate_nurbs_rational_knots(sp_pts, weights, order, knots_mode, custom_knots, cyclic, res)
+            }
+            CurveSplineType::CatmullRom => evaluate_catmull_rom(sp_pts, cyclic, res),
+            CurveSplineType::Bezier => {
+                let left_codes = &all_left[s..e];
+                let right_codes = &all_right[s..e];
+                let (eff_left, eff_right) = resolve_curve_handles_cyclic(
+                    sp_pts,
+                    sp_hl,
+                    sp_hr,
+                    left_codes,
+                    right_codes,
+                    cyclic,
+                );
+                let span_count = if cyclic && sp_pts.len() >= 3 {
+                    sp_pts.len()
+                } else {
+                    sp_pts.len() - 1
+                };
+                let mut out: Vec<Vec3> = Vec::with_capacity(1 + span_count * res);
+                for i in 0..span_count {
+                    let next = (i + 1) % sp_pts.len();
+                    let ctrl = [sp_pts[i], eff_right[i], eff_left[next], sp_pts[next]];
+                    match crate::core::curves::eval_bezier_3d(&ctrl, res) {
+                        Ok(spts) => {
+                            if i == 0 {
+                                out.extend_from_slice(&spts);
+                            } else {
+                                out.extend_from_slice(&spts[1..]);
+                            }
+                        }
+                        Err(_) => {
+                            if out.last() != Some(&sp_pts[i]) {
+                                out.push(sp_pts[i]);
+                            }
+                            out.push(sp_pts[next]);
+                        }
+                    }
+                }
+                out
+            }
+        };
+        out_splines.push(sampled);
+    }
+    out_splines
+}
+
+/// Samples an attributed curve to a flattened polyline (single-spline fast path
+/// or concatenated multi-spline polyline).
 pub fn sample_attributed_curve(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -504,84 +653,17 @@ pub fn sample_attributed_curve(
     if points.len() < 2 {
         return points.to_vec();
     }
-    let cyclic = curve_is_cyclic(attributes);
-    let res = curve_resolution(attributes);
-    match spline_type {
-        CurveSplineType::Poly => {
-            let mut out = points.to_vec();
-            if cyclic && points.len() >= 3 {
-                out.push(points[0]);
-            }
-            out
-        }
-        CurveSplineType::Nurbs => {
-            let order = curve_int_attribute(attributes, "nurbs_order", 1, 4)
-                .first()
-                .copied()
-                .unwrap_or(4)
-                .max(2) as usize;
-            let weights = match attributes.attributes.get("nurbs_weight").map(|a| &a.storage) {
-                Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
-                _ => None,
-            };
-            let knots_mode = match attributes.attributes.get("nurbs_knots_mode").map(|a| &a.storage) {
-                Some(AttributeStorage::Int(v)) => v
-                    .first()
-                    .copied()
-                    .map(NurbsKnotsMode::from_code)
-                    .unwrap_or_default(),
-                Some(AttributeStorage::String(v)) => v
-                    .first()
-                    .and_then(|s| NurbsKnotsMode::from_name(s))
-                    .unwrap_or_default(),
-                _ => NurbsKnotsMode::Endpoint,
-            };
-            let custom_knots = match attributes.attributes.get("nurbs_knots").map(|a| &a.storage) {
-                Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
-                _ => None,
-            };
-            evaluate_nurbs_rational_knots(points, weights, order, knots_mode, custom_knots, cyclic, res)
-        }
-        CurveSplineType::CatmullRom => evaluate_catmull_rom(points, cyclic, res),
-        CurveSplineType::Bezier => {
-            let left_codes = curve_int_attribute(attributes, "handle_type_left", points.len(), 0);
-            let right_codes = curve_int_attribute(attributes, "handle_type_right", points.len(), 0);
-            let (eff_left, eff_right) = resolve_curve_handles_cyclic(
-                points,
-                handles_left,
-                handles_right,
-                &left_codes,
-                &right_codes,
-                cyclic,
-            );
-            let span_count = if cyclic && points.len() >= 3 {
-                points.len()
-            } else {
-                points.len() - 1
-            };
-            let mut out: Vec<Vec3> = Vec::with_capacity(1 + span_count * res);
-            for i in 0..span_count {
-                let next = (i + 1) % points.len();
-                let ctrl = [points[i], eff_right[i], eff_left[next], points[next]];
-                match crate::core::curves::eval_bezier_3d(&ctrl, res) {
-                    Ok(sampled) => {
-                        if i == 0 {
-                            out.extend_from_slice(&sampled);
-                        } else {
-                            out.extend_from_slice(&sampled[1..]);
-                        }
-                    }
-                    Err(_) => {
-                        if out.last() != Some(&points[i]) {
-                            out.push(points[i]);
-                        }
-                        out.push(points[next]);
-                    }
-                }
-            }
-            out
-        }
+    let splines = sample_attributed_curve_splines(
+        points,
+        handles_left,
+        handles_right,
+        spline_type,
+        attributes,
+    );
+    if splines.len() == 1 {
+        return splines.into_iter().next().unwrap_or_default();
     }
+    splines.into_iter().flatten().collect()
 }
 
 /// Curve topology maps backing the Blender curve-topology field nodes

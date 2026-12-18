@@ -879,6 +879,7 @@ impl ModifierStack {
                     mode,
                     adaptivity,
                     smooth_iters,
+                    octree_depth,
                 } => crate::core::remesh::remesh_with_mode(
                     &cur,
                     &crate::core::remesh::VoxelRemeshOptions {
@@ -888,6 +889,7 @@ impl ModifierStack {
                         mode: *mode,
                         preserve_cavities: true,
                         calibrate_volume: true,
+                        octree_depth: *octree_depth,
                     },
                     op_id,
                 )?,

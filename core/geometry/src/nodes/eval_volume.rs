@@ -24,9 +24,9 @@ pub(super) fn eval_mesh_to_volume(
                 let (min, max) = mesh_bounds(&m)
                     .ok_or("[CHECK] MeshToVolume needs a non-empty mesh")?;
                 let dims = [
-                    (((max.x - min.x) / voxel).ceil() as usize).clamp(1, 64),
-                    (((max.y - min.y) / voxel).ceil() as usize).clamp(1, 64),
-                    (((max.z - min.z) / voxel).ceil() as usize).clamp(1, 64),
+                    (((max.x - min.x) / voxel).ceil() as usize).clamp(1, 256),
+                    (((max.y - min.y) / voxel).ceil() as usize).clamp(1, 256),
+                    (((max.z - min.z) / voxel).ceil() as usize).clamp(1, 256),
                 ];
                 let mut density = Vec::with_capacity(dims[0] * dims[1] * dims[2]);
                 for iz in 0..dims[2] {
@@ -1568,9 +1568,9 @@ fn volume_out(g: &VolumeGrid, density: Vec<f32>) -> Result<GeoValue, String> {
 
 fn grid_dims_for_bounds(min: [f64; 3], max: [f64; 3], voxel: f64) -> [usize; 3] {
     [
-        (((max[0] - min[0]) / voxel).ceil() as usize).clamp(1, 64),
-        (((max[1] - min[1]) / voxel).ceil() as usize).clamp(1, 64),
-        (((max[2] - min[2]) / voxel).ceil() as usize).clamp(1, 64),
+        (((max[0] - min[0]) / voxel).ceil() as usize).clamp(1, 256),
+        (((max[1] - min[1]) / voxel).ceil() as usize).clamp(1, 256),
+        (((max[2] - min[2]) / voxel).ceil() as usize).clamp(1, 256),
     ]
 }
 

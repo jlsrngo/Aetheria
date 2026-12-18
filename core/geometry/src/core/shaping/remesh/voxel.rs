@@ -34,6 +34,9 @@ pub struct VoxelRemeshOptions {
     pub mode: RemeshMode,
     pub preserve_cavities: bool,
     pub calibrate_volume: bool,
+    /// Dual-contouring / Blender `octree_depth` (`0` uses `voxel_size`, `1..=9` derives `max_axis / 2^depth`).
+    #[serde(default)]
+    pub octree_depth: u8,
 }
 
 impl Default for VoxelRemeshOptions {
@@ -45,6 +48,7 @@ impl Default for VoxelRemeshOptions {
             mode: RemeshMode::Voxel,
             preserve_cavities: true,
             calibrate_volume: true,
+            octree_depth: 0,
         }
     }
 }
@@ -961,25 +965,31 @@ pub fn remesh_with_mode(
     if !opts.voxel_size.is_finite() {
         return Err("[CHECK] remesh_with_mode: voxel_size must be finite".into());
     }
+    let bb = mesh.aabb();
+    let sz = bb.size();
+    let diag = sz.len().max(1e-4);
+    let max_axis = sz.x.max(sz.y).max(sz.z);
+    let eff_voxel_size = if opts.octree_depth > 0 && max_axis > 1e-9 {
+        let cells = (1usize << opts.octree_depth.clamp(1, 9)) as f64;
+        (max_axis / cells).max(1e-5)
+    } else {
+        opts.voxel_size
+    };
     let smooth_sn = !matches!(opts.mode, RemeshMode::Blocks);
     let calibrate = opts.calibrate_volume && matches!(opts.mode, RemeshMode::Voxel | RemeshMode::Smooth);
     let mut out = remesh_voxel_core(
         mesh,
-        opts.voxel_size,
+        eff_voxel_size,
         smooth_sn,
         calibrate,
         opts.preserve_cavities,
         op_id,
     )?;
-    let bb = mesh.aabb();
-    let sz = bb.size();
-    let diag = sz.len().max(1e-4);
-    let mut h = if opts.voxel_size.is_finite() && opts.voxel_size > 1e-5 {
-        opts.voxel_size
+    let mut h = if eff_voxel_size.is_finite() && eff_voxel_size > 1e-5 {
+        eff_voxel_size
     } else {
         diag / 28.0
     };
-    let max_axis = sz.x.max(sz.y).max(sz.z);
     if max_axis / h > 512.0 {
         h = max_axis / 512.0;
     }
@@ -991,6 +1001,9 @@ pub fn remesh_with_mode(
         }
         RemeshMode::Sharp => {
             refine_remesh_dual_contouring_qef(mesh, &mut out, h);
+            if opts.smooth_iters > 0 {
+                apply_ridge_protected_taubin(&mut out, opts.smooth_iters);
+            }
         }
         RemeshMode::Smooth => {
             let iters = opts.smooth_iters.max(2).min(24);
@@ -999,6 +1012,8 @@ pub fn remesh_with_mode(
         RemeshMode::Blocks => {}
         RemeshMode::Quad => {
             refine_remesh_dual_contouring_qef(mesh, &mut out, h);
+            apply_ridge_protected_taubin(&mut out, opts.smooth_iters.max(2));
+            refine_remesh_dual_contouring_qef(mesh, &mut out, h);
         }
     }
     if opts.adaptivity > 0.0 && !matches!(opts.mode, RemeshMode::Blocks | RemeshMode::Quad) {
@@ -1006,6 +1021,28 @@ pub fn remesh_with_mode(
     }
     out.transfer_attributes_nearest_barycentric(mesh);
     Ok(out)
+}
+
+fn apply_ridge_protected_taubin(out: &mut PolyMesh, smooth_iters: usize) {
+    if smooth_iters == 0 || out.verts.is_empty() || out.faces.is_empty() {
+        return;
+    }
+    let orig_verts = out.verts.clone();
+    let adj = out.build_adjacency();
+    let sharp_cos = 35.0f64.to_radians().cos();
+    let mut sharp_v = vec![false; out.verts.len()];
+    for (&(a, b), flist) in &adj.edge_faces {
+        if flist.len() == 2 && out.face_normal(flist[0]).dot(out.face_normal(flist[1])) < sharp_cos {
+            sharp_v[a] = true;
+            sharp_v[b] = true;
+        }
+    }
+    crate::ops::taubin_smooth_in_place(out, smooth_iters.min(24), 0.5, -0.53);
+    for (vi, is_s) in sharp_v.into_iter().enumerate() {
+        if is_s {
+            out.verts[vi] = orig_verts[vi];
+        }
+    }
 }
 
 /// Voxel remesh using Surface Nets + Dual-Contouring 3x3 QEF sharp-feature vertex placement
@@ -1032,22 +1069,7 @@ pub fn remesh_voxel_ext(
     refine_remesh_dual_contouring_qef(mesh, &mut out, h);
     if smooth_iters > 0 {
         // E5: protect sharp dihedral ridges (> 35 deg) from Taubin blurring after QEF snapping.
-        let orig_verts = out.verts.clone();
-        let adj = out.build_adjacency();
-        let sharp_cos = 35.0f64.to_radians().cos();
-        let mut sharp_v = vec![false; out.verts.len()];
-        for (&(a, b), flist) in &adj.edge_faces {
-            if flist.len() == 2 && out.face_normal(flist[0]).dot(out.face_normal(flist[1])) < sharp_cos {
-                sharp_v[a] = true;
-                sharp_v[b] = true;
-            }
-        }
-        crate::ops::taubin_smooth_in_place(&mut out, smooth_iters.min(24), 0.5, -0.53);
-        for (vi, is_s) in sharp_v.into_iter().enumerate() {
-            if is_s {
-                out.verts[vi] = orig_verts[vi];
-            }
-        }
+        apply_ridge_protected_taubin(&mut out, smooth_iters);
     }
     out.transfer_attributes_nearest_barycentric(mesh);
     Ok(out)
@@ -1165,5 +1187,19 @@ mod tests {
         )
         .expect("Cavity prune");
         assert!(kept.faces.len() > pruned.faces.len(), "E3: preserve_cavities=true retains inner cavity walls");
+
+        let octree = remesh_with_mode(
+            &cube,
+            &VoxelRemeshOptions {
+                voxel_size: 1.0,
+                octree_depth: 3,
+                mode: RemeshMode::Sharp,
+                smooth_iters: 2,
+                ..Default::default()
+            },
+            6,
+        )
+        .expect("octree_depth=3 Sharp remesh");
+        assert!(octree.faces.len() > 24 && octree.verts.iter().all(|v| v.is_finite()));
     }
 }

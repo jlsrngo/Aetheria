@@ -145,6 +145,8 @@ pub(super) fn eval_delete_geometry(
                 let mut kept_faces: Vec<crate::core::mesh::Face> = Vec::new();
                 let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
                 let mut verts: Vec<Vec3> = Vec::new();
+                let mut new_to_old: Vec<usize> = Vec::new();
+                let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::new();
                 let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
                 for (fi, face) in mesh.faces.iter().enumerate() {
                     let (centroid, normal) = face_centroid_normal(&mesh, fi);
@@ -170,10 +172,12 @@ pub(super) fn eval_delete_geometry(
                                 let next = verts.len();
                                 *remap.entry(vi).or_insert_with(|| {
                                     verts.push(mesh.verts[vi]);
+                                    new_to_old.push(vi);
                                     next
                                 })
                             })
                             .collect();
+                        face_sources.push((fi, (0..face.verts.len()).collect()));
                         kept_faces.push(new_face);
                     }
                 }
@@ -181,6 +185,27 @@ pub(super) fn eval_delete_geometry(
                 out.verts = verts;
                 out.faces = kept_faces;
                 out.materials = mesh.materials.clone();
+                out.surfaces = mesh.surfaces.clone();
+                out.smooth_angle_deg = mesh.smooth_angle_deg;
+                out.weighted_normals = mesh.weighted_normals;
+                out.pivot = mesh.pivot;
+                out.name = mesh.name.clone();
+                for &(a, b) in &mesh.loose_edges {
+                    if let (Some(&na), Some(&nb)) = (remap.get(&a), remap.get(&b)) {
+                        if na != nb {
+                            out.loose_edges.insert(crate::core::model::mesh::edge_key(na, nb));
+                        }
+                    }
+                }
+                let mut old_to_new = vec![usize::MAX; mesh.verts.len()];
+                for (&old_v, &new_v) in &remap {
+                    if old_v < old_to_new.len() {
+                        old_to_new[old_v] = new_v;
+                    }
+                }
+                PolyMesh::remap_vertex_attrs(&mesh, &mut out, &new_to_old);
+                PolyMesh::remap_edge_attrs(&mesh, &mut out, &old_to_new);
+                PolyMesh::remap_face_corner_attrs_from_sources(&mesh, &mut out, &face_sources);
                 GeoValue::Mesh(out)
             })
 }

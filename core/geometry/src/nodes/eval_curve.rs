@@ -23,19 +23,73 @@ pub(super) fn eval_resample_curve(
                 if *count < 2 {
                     return Err("[CHECK] ResampleCurve count must be >= 2".into());
                 }
-                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
-                    .map_err(|_| format!("[CHECK] ResampleCurve '{node_id}' expected Curve input"))?;
-                if pts.is_empty() {
-                    return Err("[CHECK] ResampleCurve input has no points".into());
+                let multi = graph.eval_node(curve, external, visiting, cache)?;
+                match multi {
+                    GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, mut attributes } => {
+                        let splines = super::curve::sample_attributed_curve_splines(
+                            &points,
+                            &handles_left,
+                            &handles_right,
+                            spline_type,
+                            &attributes,
+                        );
+                        if splines.len() > 1 {
+                            let total_len: f64 = splines
+                                .iter()
+                                .map(|sp| sp.windows(2).map(|w| (w[1] - w[0]).len()).sum::<f64>())
+                                .sum();
+                            let spacing = (total_len / (*count - 1) as f64).max(1e-6);
+                            let mut new_pts = Vec::new();
+                            let mut new_offs = Vec::with_capacity(splines.len());
+                            for sp in splines {
+                                new_offs.push(new_pts.len() as i64);
+                                if sp.len() < 2 {
+                                    new_pts.extend(sp);
+                                } else {
+                                    new_pts.extend(crate::grease_pencil::resample_stroke(&sp, spacing));
+                                }
+                            }
+                            attributes.attributes.insert(
+                                "spline_offsets".into(),
+                                NamedAttribute::new("spline_offsets", AttributeDomain::Curve, AttributeStorage::Int(new_offs)),
+                            );
+                            return Ok(GeoValue::AttributedCurve {
+                                handles_left: new_pts.clone(),
+                                handles_right: new_pts.clone(),
+                                points: new_pts,
+                                spline_type: CurveSplineType::Poly,
+                                attributes,
+                            });
+                        }
+                        let pts = splines.into_iter().next().unwrap_or_default();
+                        if pts.is_empty() {
+                            return Err("[CHECK] ResampleCurve input has no points".into());
+                        }
+                        let total: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+                        let spacing = total / (*count - 1) as f64;
+                        let out = if spacing <= 1e-12 {
+                            vec![pts[0].clone(); *count]
+                        } else {
+                            crate::grease_pencil::resample_stroke(&pts, spacing)
+                        };
+                        GeoValue::Curve(out)
+                    }
+                    other => {
+                        let pts = GeometryNodeGraph::curve_points_of(other)
+                            .map_err(|_| format!("[CHECK] ResampleCurve '{node_id}' expected Curve input"))?;
+                        if pts.is_empty() {
+                            return Err("[CHECK] ResampleCurve input has no points".into());
+                        }
+                        let total: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+                        let spacing = total / (*count - 1) as f64;
+                        let out = if spacing <= 1e-12 {
+                            vec![pts[0].clone(); *count]
+                        } else {
+                            crate::grease_pencil::resample_stroke(&pts, spacing)
+                        };
+                        GeoValue::Curve(out)
+                    }
                 }
-                let total: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
-                let spacing = total / (*count - 1) as f64;
-                let out = if spacing <= 1e-12 {
-                    vec![pts[0].clone(); *count]
-                } else {
-                    crate::grease_pencil::resample_stroke(&pts, spacing)
-                };
-                GeoValue::Curve(out)
             })
 }
 
@@ -361,10 +415,12 @@ pub(super) fn eval_set_curve_handle_type(
                     curve_int_attribute(&attributes, "handle_type_left", points.len(), 0);
                 let mut right_codes =
                     curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
+                let ranges = super::curve::split_spline_ranges(points.len(), &attributes);
+                let spline_vecs: Vec<Vec<Vec3>> = ranges.iter().map(|&(s, e)| points[s..e].to_vec()).collect();
                 let parent = FieldContext {
                     curve_topology: Some(std::sync::Arc::new(CurveTopology::with_types(
-                        std::slice::from_ref(&points),
-                        vec![spline_type.code()],
+                        &spline_vecs,
+                        vec![spline_type.code(); spline_vecs.len()],
                         left_codes.clone(),
                         right_codes.clone(),
                     ))),
@@ -438,9 +494,11 @@ pub(super) fn eval_set_curve_handles(
                     curve_int_attribute(&attributes, "handle_type_left", points.len(), 0);
                 let right_codes =
                     curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
+                let ranges = super::curve::split_spline_ranges(points.len(), &attributes);
+                let spline_vecs: Vec<Vec<Vec3>> = ranges.iter().map(|&(s, e)| points[s..e].to_vec()).collect();
                 let topo = std::sync::Arc::new(CurveTopology::with_types(
-                    std::slice::from_ref(&points),
-                    vec![spline_type.code()],
+                    &spline_vecs,
+                    vec![spline_type.code(); spline_vecs.len()],
                     left_codes,
                     right_codes,
                 ));

@@ -912,6 +912,7 @@ pub(super) fn eval_split_to_instances(
             pos: centroid,
             normal: face_normal(&m, fi),
             yaw_rad: 0.0,
+            rot_deg: [0.0; 3],
             scale: Vec3::new(1.0, 1.0, 1.0),
         });
     }
@@ -1008,16 +1009,18 @@ pub(super) fn eval_rotate_instances(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::RotateInstances { instances, rotation_deg, local_space } = kind else { unreachable!() };
     let mut list = instances_input(graph, instances, node_id, "RotateInstances", external, visiting, cache)?;
-    let rz = rotation_deg[2].to_radians();
-    let (sz, cz) = rz.sin_cos();
+    let (rx, ry, rz) = (rotation_deg[0], rotation_deg[1], rotation_deg[2]);
+    let has_xy = rx.abs() > 1e-12 || ry.abs() > 1e-12;
     for inst in &mut list {
-        inst.yaw_rad += rz;
+        if has_xy {
+            inst.rot_deg[0] += rx;
+            inst.rot_deg[1] += ry;
+            inst.rot_deg[2] += rz;
+        } else {
+            inst.yaw_rad += rz.to_radians();
+        }
         if !*local_space {
-            inst.pos = Vec3::new(
-                cz * inst.pos.x - sz * inst.pos.y,
-                sz * inst.pos.x + cz * inst.pos.y,
-                inst.pos.z,
-            );
+            inst.pos = super::graph::rotate_euler_xyz(inst.pos, *rotation_deg);
         }
     }
     Ok(GeoValue::Instances(list))
