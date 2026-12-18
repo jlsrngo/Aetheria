@@ -461,11 +461,19 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: actions/setup-python@v5
+      - id: setup-python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-ci.txt
+
+      - name: Bind AETHERIA_PYTHON and install Python dependencies
+        shell: pwsh
+        run: |
+          "AETHERIA_PYTHON=${{ steps.setup-python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-ci.txt
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -525,11 +533,19 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: actions/setup-python@v5
+      - id: setup-python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-ci.txt
+
+      - name: Bind AETHERIA_PYTHON and install Python dependencies
+        shell: pwsh
+        run: |
+          "AETHERIA_PYTHON=${{ steps.setup-python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-ci.txt
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -587,11 +603,19 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: actions/setup-python@v5
+      - id: setup-python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-ci.txt
+
+      - name: Bind AETHERIA_PYTHON and install Python dependencies
+        shell: pwsh
+        run: |
+          "AETHERIA_PYTHON=${{ steps.setup-python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-ci.txt
 
       - uses: dtolnay/rust-toolchain@stable
 
