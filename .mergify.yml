@@ -44,6 +44,16 @@ queue_rules:
     batch_size: 1
 
 pull_request_rules:
+  - name: Auto-update PRs that fall behind main
+    conditions:
+      - base=main
+      - "#commits-behind>0"
+      - -draft
+      - -conflict
+      - -label=do-not-merge
+    actions:
+      update: {}
+
   - name: Queue PRs automatically
     conditions:
       - base=main
