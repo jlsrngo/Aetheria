@@ -10,6 +10,13 @@ import { ClipEditorPanel } from "../components/studio/panels/ClipEditorPanel";
 import { GreasePencilEditorPanel } from "../components/studio/panels/GreasePencilEditorPanel";
 import { AssetBrowserPanel } from "../components/studio/panels/AssetBrowserPanel";
 import {
+  mapWorkspaceFileToAssetEntry,
+  targetSubfolderForImportFile,
+  type AssetBrowserEntry,
+  type WorkspaceStaticFileLike,
+} from "../components/studio/panels/assetBrowserMath";
+import { API_BASE, apiFetch, directoryQuery } from "../lib/api";
+import {
   DetachablePanelShell,
   type FloatingPanelGeometry,
 } from "../components/studio/panels/DetachablePanelShell";
@@ -111,6 +118,70 @@ export function UnifiedWorkstationPage() {
   const [, setTopZIndex] = useState(55);
 
   const { renderJobs } = useStudioStore();
+  const [assetEntries, setAssetEntries] = useState<AssetBrowserEntry[]>([]);
+  const [assetsLoading, setAssetsLoading] = useState(false);
+
+  const refreshWorkspaceAssets = useCallback(async () => {
+    if (!activeFolder) {
+      setAssetEntries([]);
+      return;
+    }
+    setAssetsLoading(true);
+    try {
+      const res = await apiFetch(`${API_BASE}/get-static-files${directoryQuery()}`);
+      const json = (await res.json()) as {
+        success?: boolean;
+        data?: WorkspaceStaticFileLike[];
+      };
+      if (json.success && Array.isArray(json.data)) {
+        setAssetEntries(json.data.map(mapWorkspaceFileToAssetEntry));
+      }
+    } catch {
+      // Keep previous entries if offline/uninitialized
+    } finally {
+      setAssetsLoading(false);
+    }
+  }, [activeFolder]);
+
+  useEffect(() => {
+    void refreshWorkspaceAssets();
+  }, [refreshWorkspaceAssets]);
+
+  const handleImportAssetFiles = useCallback(
+    async (files: FileList) => {
+      if (!activeFolder) {
+        toast.error("Buka folder proyek terlebih dahulu sebelum import asset.");
+        return;
+      }
+      let imported = 0;
+      for (const file of Array.from(files)) {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        const safeName = file.name.replace(/[\\/]/g, "_");
+        const relPath = `${targetSubfolderForImportFile(safeName)}/${safeName}`;
+        const res = await apiFetch(`${API_BASE}/write-static-file${directoryQuery()}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ file_path: relPath, base64_data: btoa(binary) }),
+        });
+        const json = (await res.json()) as { success?: boolean; error?: string };
+        if (json.success) {
+          imported += 1;
+        } else {
+          toast.error(json.error ?? `Gagal import ${file.name}`);
+        }
+      }
+      if (imported > 0) {
+        toast.success(`${imported} asset berhasil di-import ke proyek.`);
+        await refreshWorkspaceAssets();
+      }
+    },
+    [activeFolder, refreshWorkspaceAssets],
+  );
   const activeRenderCount =
     renderJobs.filter((j) => j.status === "rendering" || j.status === "pending").length ||
     renderJobs.length;
@@ -223,6 +294,13 @@ export function UnifiedWorkstationPage() {
             width="100%"
             isFloating={isFloating}
             onClose={onCloseAction}
+            entries={assetEntries}
+            isLoading={assetsLoading}
+            onRefresh={() => void refreshWorkspaceAssets()}
+            onImportFiles={(files) => void handleImportAssetFiles(files)}
+            onSelectEntry={(entry) => {
+              toast.info(`${entry.name} (${entry.sourcePath})`);
+            }}
           />
         );
       case "grease":
