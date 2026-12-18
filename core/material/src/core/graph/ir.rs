@@ -390,12 +390,13 @@ impl ImageTextureData {
     }
 
     /// Loads `pixels` and `alpha` from `source_path` when `pixels` is empty (`MAT-06`).
-    /// Supports PNG/standard formats via `image` crate and Radiance `.hdr` (RGBE) natively.
+    /// Supports PNG/standard formats via `image` crate, Radiance `.hdr` (RGBE), and OpenEXR `.exr` natively.
     pub fn load_from_source_path(&mut self, frame: Option<u32>) -> Result<(), String> {
         let path = self
             .resolve_source_path(frame)
             .ok_or_else(|| "[CHECK] image_texture: missing source_path".to_string())?;
-        if path.to_ascii_lowercase().ends_with(".hdr") {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".hdr") {
             let bytes = std::fs::read(&path)
                 .map_err(|e| format!("[CHECK] image_texture: failed to read HDR '{path}': {e}"))?;
             let (w, h, pixels) = decode_radiance_hdr(&bytes)
@@ -404,6 +405,15 @@ impl ImageTextureData {
             self.height = h;
             self.alpha = vec![1.0; pixels.len()];
             self.pixels = pixels;
+            return Ok(());
+        }
+        if lower.ends_with(".exr") {
+            let (w, h, pixels, alpha) = decode_exr_file(&path)
+                .map_err(|e| format!("[CHECK] image_texture: invalid EXR '{path}': {e}"))?;
+            self.width = w;
+            self.height = h;
+            self.pixels = pixels;
+            self.alpha = alpha;
             return Ok(());
         }
         let img = image::open(&path)
@@ -476,6 +486,35 @@ impl ImageTextureData {
         }
         levels
     }
+}
+
+fn decode_exr_file(path: &str) -> Result<(u32, u32, Vec<[f32; 3]>, Vec<f32>), String> {
+    use exr::prelude::*;
+    let image = read_first_rgba_layer_from_file(
+        path,
+        |resolution, _| {
+            let count = resolution.width() * resolution.height();
+            (
+                resolution.width(),
+                resolution.height(),
+                vec![[0.0f32; 3]; count],
+                vec![1.0f32; count],
+            )
+        },
+        |(w, _h, rgb, alpha), position, (r, g, b, a): (f32, f32, f32, f32)| {
+            let idx = position.y() * *w + position.x();
+            if idx < rgb.len() {
+                rgb[idx] = [r, g, b];
+                alpha[idx] = a;
+            }
+        },
+    )
+    .map_err(|e| format!("{e}"))?;
+    let (w, h, pixels, alpha) = image.layer_data.channel_data.pixels;
+    if w == 0 || h == 0 {
+        return Err("zero EXR dimensions".into());
+    }
+    Ok((w as u32, h as u32, pixels, alpha))
 }
 
 fn decode_radiance_hdr(data: &[u8]) -> Result<(u32, u32, Vec<[f32; 3]>), String> {

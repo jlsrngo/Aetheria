@@ -897,11 +897,11 @@ pub fn bake_material_pass(
     let h = base.height as usize;
     let mut out = TextureRgba::filled(base.width, base.height, [0, 0, 0, 0]);
     let lobes = base.surface_lobes.unwrap_or_default();
-    let lighting_scale = match (filter.direct, filter.indirect) {
-        (true, true) => 1.0,
-        (true, false) => 0.72,
-        (false, true) => 0.28,
-        (false, false) => 0.0,
+    let n_px = w * h;
+    let indirect_map: Option<Vec<[f32; 3]>> = if filter.indirect {
+        Some(compute_indirect_irradiance_map(mesh, &base, w, h))
+    } else {
+        None
     };
     let srgb_to_lin = |u: u8| -> f32 {
         let x = u as f32 / 255.0;
@@ -912,7 +912,6 @@ pub fn bake_material_pass(
         }
     };
     let to_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
-    let n_px = w * h;
     for i in 0..n_px {
         let p = i * 4;
         let a = base.albedo.pixels[p + 3];
@@ -932,13 +931,24 @@ pub fn bake_material_pass(
             .as_ref()
             .map(|e| [srgb_to_lin(e.pixels[p]), srgb_to_lin(e.pixels[p + 1]), srgb_to_lin(e.pixels[p + 2])])
             .unwrap_or([0.0; 3]);
-        let lum_ao = (0.35 + 0.65 * ao) * lighting_scale;
+        let direct_lum = if filter.direct { (0.35 + 0.65 * ao) * 0.72 } else { 0.0 };
+        let indir = indirect_map.as_ref().map(|m| m[i]).unwrap_or([0.0; 3]);
+        let ao_mod = 0.35 + 0.65 * ao;
+        let light_rgb = [
+            direct_lum + indir[0] * ao_mod,
+            direct_lum + indir[1] * ao_mod,
+            direct_lum + indir[2] * ao_mod,
+        ];
+        let has_light = filter.direct || filter.indirect;
         let col = match kind {
             BakePassType::Diffuse => {
                 let diff_w = (1.0 - met) * (1.0 - lobes.transmission_weight).max(0.0);
                 let c = if filter.color { alb } else { [1.0, 1.0, 1.0] };
-                let l = if filter.direct || filter.indirect { lum_ao * diff_w } else { diff_w };
-                [c[0] * l, c[1] * l, c[2] * l]
+                if has_light {
+                    [c[0] * light_rgb[0] * diff_w, c[1] * light_rgb[1] * diff_w, c[2] * light_rgb[2] * diff_w]
+                } else {
+                    [c[0] * diff_w, c[1] * diff_w, c[2] * diff_w]
+                }
             }
             BakePassType::Glossy => {
                 let spec_w = (0.04 + 0.96 * met + 0.5 * lobes.coat_weight) * (1.0 - 0.5 * rough);
@@ -951,26 +961,39 @@ pub fn bake_material_pass(
                 } else {
                     [1.0, 1.0, 1.0]
                 };
-                let l = if filter.direct || filter.indirect { lum_ao * spec_w } else { spec_w };
-                [spec_c[0] * l, spec_c[1] * l, spec_c[2] * l]
+                if has_light {
+                    [spec_c[0] * light_rgb[0] * spec_w, spec_c[1] * light_rgb[1] * spec_w, spec_c[2] * light_rgb[2] * spec_w]
+                } else {
+                    [spec_c[0] * spec_w, spec_c[1] * spec_w, spec_c[2] * spec_w]
+                }
             }
             BakePassType::Transmission => {
                 let tw = lobes.transmission_weight;
                 let c = if filter.color { alb } else { [1.0, 1.0, 1.0] };
-                let l = if filter.direct || filter.indirect { lum_ao * tw } else { tw };
-                [c[0] * l, c[1] * l, c[2] * l]
+                if has_light {
+                    [c[0] * light_rgb[0] * tw, c[1] * light_rgb[1] * tw, c[2] * light_rgb[2] * tw]
+                } else {
+                    [c[0] * tw, c[1] * tw, c[2] * tw]
+                }
             }
             BakePassType::Subsurface => {
                 let sw = lobes.subsurface_weight;
                 let c = if filter.color { alb } else { [1.0, 1.0, 1.0] };
-                let l = if filter.direct || filter.indirect { lum_ao * sw } else { sw };
-                [c[0] * l, c[1] * l, c[2] * l]
+                if has_light {
+                    [c[0] * light_rgb[0] * sw, c[1] * light_rgb[1] * sw, c[2] * light_rgb[2] * sw]
+                } else {
+                    [c[0] * sw, c[1] * sw, c[2] * sw]
+                }
             }
             BakePassType::Combined => {
                 let diff_w = (1.0 - met) * (1.0 - lobes.transmission_weight).max(0.0);
                 let spec_w = (0.04 + 0.96 * met + 0.5 * lobes.coat_weight) * (1.0 - 0.5 * rough);
-                let l = lum_ao * (diff_w + spec_w);
-                [alb[0] * l + em[0], alb[1] * l + em[1], alb[2] * l + em[2]]
+                let w_sum = diff_w + spec_w;
+                [
+                    alb[0] * light_rgb[0] * w_sum + em[0],
+                    alb[1] * light_rgb[1] * w_sum + em[1],
+                    alb[2] * light_rgb[2] * w_sum + em[2],
+                ]
             }
             BakePassType::Emit | BakePassType::Ao | BakePassType::Normal => unreachable!(),
         };
@@ -980,6 +1003,137 @@ pub fn bake_material_pass(
         out.pixels[p + 3] = a;
     }
     Ok(out)
+}
+
+/// Traces 1-bounce cosine-weighted hemisphere rays against `MeshBvh` to gather
+/// indirect color bleeding from facing surfaces (`MAT-04`).
+fn compute_indirect_irradiance_map(
+    mesh: &PolyMesh,
+    base: &BakedMaterialMaps,
+    w: usize,
+    h: usize,
+) -> Vec<[f32; 3]> {
+    let n_px = w * h;
+    let mut out = vec![[0.28f32; 3]; n_px];
+    if mesh.faces.is_empty() || mesh.verts.is_empty() || w == 0 || h == 0 {
+        return out;
+    }
+    let bvh = geometry::core::queries::bvh::MeshBvh::build(mesh);
+    let mut texel_geo: Vec<Option<(Vec3, Vec3, usize)>> = vec![None; n_px];
+    let mut tri_uvs: Vec<[[f32; 2]; 3]> = Vec::new();
+    let mut face_tri_start: Vec<usize> = Vec::with_capacity(mesh.faces.len());
+
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        face_tri_start.push(tri_uvs.len());
+        let n = f.verts.len();
+        if n < 3 {
+            continue;
+        }
+        let fnrm = mesh.face_normal(fi);
+        for k in 1..n - 1 {
+            let uv0 = f.uvs.first().copied().unwrap_or([0.0, 0.0]);
+            let uv1 = f.uvs.get(k).copied().unwrap_or([0.0, 0.0]);
+            let uv2 = f.uvs.get(k + 1).copied().unwrap_or([0.0, 0.0]);
+            tri_uvs.push([uv0, uv1, uv2]);
+
+            let p0 = mesh.verts[f.verts[0]];
+            let p1 = mesh.verts[f.verts[k]];
+            let p2 = mesh.verts[f.verts[k + 1]];
+
+            let min_u = uv0[0].min(uv1[0]).min(uv2[0]);
+            let max_u = uv0[0].max(uv1[0]).max(uv2[0]);
+            let min_v = uv0[1].min(uv1[1]).min(uv2[1]);
+            let max_v = uv0[1].max(uv1[1]).max(uv2[1]);
+            let x0 = ((min_u * w as f32).floor() as isize).clamp(0, w as isize - 1) as usize;
+            let x1 = ((max_u * w as f32).ceil() as isize).clamp(0, w as isize - 1) as usize;
+            let y0 = ((min_v * h as f32).floor() as isize).clamp(0, h as isize - 1) as usize;
+            let y1 = ((max_v * h as f32).ceil() as isize).clamp(0, h as isize - 1) as usize;
+            let denom = (uv1[1] - uv2[1]) * (uv0[0] - uv2[0]) + (uv2[0] - uv1[0]) * (uv0[1] - uv2[1]);
+            if denom.abs() < 1e-10 {
+                continue;
+            }
+            for py in y0..=y1 {
+                let v = (py as f32 + 0.5) / h as f32;
+                for px in x0..=x1 {
+                    let u = (px as f32 + 0.5) / w as f32;
+                    let w0 = ((uv1[1] - uv2[1]) * (u - uv2[0]) + (uv2[0] - uv1[0]) * (v - uv2[1])) / denom;
+                    let w1 = ((uv2[1] - uv0[1]) * (u - uv2[0]) + (uv0[0] - uv2[0]) * (v - uv2[1])) / denom;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 >= -1e-3 && w1 >= -1e-3 && w2 >= -1e-3 {
+                        let pos = p0 * w0 as f64 + p1 * w1 as f64 + p2 * w2 as f64;
+                        texel_geo[py * w + px] = Some((pos, fnrm, fi));
+                    }
+                }
+            }
+        }
+    }
+
+    let srgb_to_lin = |u: u8| -> f32 {
+        let x = u as f32 / 255.0;
+        if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+    };
+    let sample_rgba = |tex: &TextureRgba, uv: [f32; 2]| -> [f32; 3] {
+        let sx = ((uv[0].clamp(0.0, 1.0) * (w - 1) as f32).round() as usize).min(w - 1);
+        let sy = ((uv[1].clamp(0.0, 1.0) * (h - 1) as f32).round() as usize).min(h - 1);
+        let idx = (sy * w + sx) * 4;
+        [
+            srgb_to_lin(tex.pixels[idx]),
+            srgb_to_lin(tex.pixels[idx + 1]),
+            srgb_to_lin(tex.pixels[idx + 2]),
+        ]
+    };
+
+    const SAMPLES: usize = 16;
+    for i in 0..n_px {
+        let Some((pos, nrm, fi)) = texel_geo[i] else {
+            continue;
+        };
+        if nrm.len_sq() < 1e-12 {
+            continue;
+        }
+        let n = nrm.normalized();
+        let up = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let t = up.cross(n).normalized();
+        let b = n.cross(t);
+        let origin = pos + n * 1e-4;
+        let mut acc = [0.0f32; 3];
+        for s in 0..SAMPLES {
+            // R2 low-discrepancy sequence on [0, 1)^2 -> cosine-weighted hemisphere
+            let u1 = ((s as f64 + 0.5) / SAMPLES as f64).clamp(0.001, 0.999);
+            let u2 = (((s as f64) * 0.61803398875).fract()) * std::f64::consts::TAU;
+            let r = u1.sqrt();
+            let z = (1.0 - u1).sqrt();
+            let dir = t * (r * u2.cos()) + b * (r * u2.sin()) + n * z;
+            if let Some(hit) = bvh.intersect_closest_filtered(origin, dir, 1e-4, f64::INFINITY, |tri| tri.face != fi) {
+                let uvs = bvh
+                    .tri_by_id(hit.tri)
+                    .map(|t| t.uvs)
+                    .unwrap_or([[0.0; 2]; 3]);
+                let w1 = hit.bary[0] as f32;
+                let w2 = hit.bary[1] as f32;
+                let w0 = 1.0 - w1 - w2;
+                let huv = [
+                    uvs[0][0] * w0 + uvs[1][0] * w1 + uvs[2][0] * w2,
+                    uvs[0][1] * w0 + uvs[1][1] * w1 + uvs[2][1] * w2,
+                ];
+                let halbedo = sample_rgba(&base.albedo, huv);
+                let hemiss = base
+                    .emissive
+                    .as_ref()
+                    .map(|em| sample_rgba(em, huv))
+                    .unwrap_or([0.0; 3]);
+                acc[0] += halbedo[0] * 0.72 + hemiss[0];
+                acc[1] += halbedo[1] * 0.72 + hemiss[1];
+                acc[2] += halbedo[2] * 0.72 + hemiss[2];
+            } else {
+                acc[0] += 0.28;
+                acc[1] += 0.28;
+                acc[2] += 0.28;
+            }
+        }
+        out[i] = [acc[0] / SAMPLES as f32, acc[1] / SAMPLES as f32, acc[2] / SAMPLES as f32];
+    }
+    out
 }
 #[cfg(test)]
 mod tests {
@@ -1533,7 +1687,6 @@ mod tests {
     #[test]
     fn mat04_mat06_bake_pass_filter_and_external_image_loader() {
         use crate::ir::{ImageTextureData, MaterialGraph};
-        use std::collections::BTreeMap;
 
         let tmp_dir = std::env::temp_dir().join("aetheria_mat06_test");
         let _ = std::fs::create_dir_all(&tmp_dir);
@@ -1606,6 +1759,133 @@ mod tests {
         ).unwrap();
         assert!(diff_direct.pixels[0] > diff_indirect.pixels[0]);
         assert!(diff_color_only.pixels[0] > diff_direct.pixels[0]);
-        let _ = BTreeMap::<String, f32>::new();
+    }
+
+    #[test]
+    fn mat04_indirect_pass_captures_color_bleeding_from_facing_emissive_wall() {
+        // L-corner: white floor (u in [0, 0.45]) + red emissive wall (u in [0.55, 1.0]).
+        let mut corner = PolyMesh::new();
+        let f0 = corner.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        let f1 = corner.add_vert(Vec3::new(1.0, 0.0, 0.0));
+        let f2 = corner.add_vert(Vec3::new(1.0, 1.0, 0.0));
+        let f3 = corner.add_vert(Vec3::new(0.0, 1.0, 0.0));
+        let mut floor = Face::new([f0, f1, f2, f3], 1, 1);
+        floor.uvs = vec![[0.0, 0.0], [0.45, 0.0], [0.45, 1.0], [0.0, 1.0]];
+        corner.faces.push(floor);
+
+        let w0 = corner.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        let w1 = corner.add_vert(Vec3::new(0.0, 1.0, 0.0));
+        let w2 = corner.add_vert(Vec3::new(0.0, 1.0, 1.0));
+        let w3 = corner.add_vert(Vec3::new(0.0, 0.0, 1.0));
+        let mut wall = Face::new([w0, w1, w2, w3], 1, 1);
+        wall.uvs = vec![[0.55, 0.0], [1.0, 0.0], [1.0, 1.0], [0.55, 1.0]];
+        corner.faces.push(wall);
+
+        use crate::ir::{
+            MaterialGraph, NodeInput, NodeOp, OutputSlots, TexCoordOutput, MATERIAL_IR_VERSION,
+        };
+        use std::collections::BTreeMap;
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "uv".to_string(),
+            NodeOp::TextureCoordinate {
+                output: TexCoordOutput::Uv,
+            },
+        );
+        nodes.insert(
+            "u".to_string(),
+            NodeOp::SeparateXyz {
+                input: NodeInput::Node("uv".to_string()),
+                component: 0,
+            },
+        );
+        nodes.insert(
+            "is_wall".to_string(),
+            NodeOp::Threshold {
+                input: NodeInput::Node("u".to_string()),
+                cutoff: 0.5,
+                softness: 0.0,
+            },
+        );
+        nodes.insert(
+            "alb".to_string(),
+            NodeOp::Mix {
+                t: NodeInput::Node("is_wall".to_string()),
+                a: NodeInput::Vec3([0.9, 0.9, 0.9]),
+                b: NodeInput::Vec3([1.0, 0.05, 0.05]),
+            },
+        );
+        nodes.insert(
+            "em".to_string(),
+            NodeOp::Mix {
+                t: NodeInput::Node("is_wall".to_string()),
+                a: NodeInput::Vec3([0.0, 0.0, 0.0]),
+                b: NodeInput::Vec3([1.0, 0.0, 0.0]),
+            },
+        );
+        let graph = MaterialGraph {
+            version: MATERIAL_IR_VERSION,
+            params: BTreeMap::new(),
+            nodes,
+            outputs: OutputSlots {
+                base_color: NodeInput::Node("alb".to_string()),
+                roughness: NodeInput::Scalar(0.8),
+                metallic: NodeInput::Scalar(0.0),
+                height: NodeInput::Scalar(0.5),
+                ao: NodeInput::Scalar(1.0),
+                emissive: Some(NodeInput::Node("em".to_string())),
+                opacity: None,
+                normal: None,
+                aovs: BTreeMap::new(),
+            },
+            toon: None,
+            bake_lighting_into_albedo: false,
+            context: crate::ir::ShaderContext::Object,
+            groups: BTreeMap::new(),
+        };
+        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat04_bleed").unwrap();
+        let signals = full_signals(&corner);
+        let mut params = test_params();
+        params.min_res = 32;
+        params.max_res = 32;
+        let indirect = bake_material_pass(
+            "mat04_bleed",
+            &corner,
+            &signals,
+            &cg,
+            BakePassType::Diffuse,
+            BakePassFilter { direct: false, indirect: true, color: true },
+            &params,
+        )
+        .unwrap();
+        // Sample white floor texel close to the red wall (u ~ 0.1, v ~ 0.5).
+        let sx = (0.10 * indirect.width as f32) as usize;
+        let sy = (0.50 * indirect.height as f32) as usize;
+        let idx = (sy * indirect.width as usize + sx) * 4;
+        let (r, g, b) = (indirect.pixels[idx], indirect.pixels[idx + 1], indirect.pixels[idx + 2]);
+        assert!(r > g + 15 && r > b + 15, "expected red indirect color bleeding on floor, got rgb=({r},{g},{b})");
+    }
+
+    #[test]
+    fn mat06_exr_hdr_image_texture_loads_linear_values_above_one() {
+        use exr::prelude::*;
+        let tmp = std::env::temp_dir().join("aetheria_mat06_test.exr");
+        write_rgba_file(&tmp, 2, 2, |x, y| {
+            if x == 0 && y == 0 {
+                (2.5f32, 0.5f32, 0.25f32, 0.8f32)
+            } else {
+                (0.1f32, 0.2f32, 0.3f32, 1.0f32)
+            }
+        })
+        .unwrap();
+        let mut img = crate::ir::ImageTextureData {
+            source_path: Some(tmp.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        img.load_from_source_path(None).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!((img.width, img.height), (2, 2));
+        assert!((img.pixels[0][0] - 2.5).abs() < 1e-3, "HDR >1.0 preserved: {:?}", img.pixels[0]);
+        assert!((img.alpha[0] - 0.8).abs() < 1e-3, "alpha preserved: {}", img.alpha[0]);
     }
 }
