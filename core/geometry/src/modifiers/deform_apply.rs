@@ -878,7 +878,7 @@ pub(crate) fn apply_hook_ex(
             HookFalloff::Smooth => f * f * (3.0 - 2.0 * f),
             HookFalloff::Sphere => (2.0 * f - f * f).max(0.0).sqrt(),
             HookFalloff::Root => f.sqrt(),
-            HookFalloff::InverseSquare => f * f,
+            HookFalloff::InverseSquare => f * (2.0 - f),
             HookFalloff::Sharp => f * f,
             HookFalloff::Linear => f,
             HookFalloff::Constant => 1.0,

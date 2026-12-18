@@ -1200,3 +1200,49 @@ fn sculpt_topology_and_view_normal_automask_plus_layer_persistent_base() {
         .fold(0.0f64, f64::max);
     assert!(max_disp <= 0.25 + 1e-6, "persistent Layer plateau must cap at 0.25, got {max_disp}");
 }
+
+#[test]
+fn simple_deform_bend_honors_limits_with_rigid_overhang() {
+    let bar = crate::ops::subsurf::subsurf_catmull_clark(
+        &crate::core::model::primitives::make_box(4.0, 0.5, 0.5, 1),
+        2,
+        1,
+    );
+    let out = deform_simple_opts(
+        &bar,
+        "bend",
+        'z',
+        90.0,
+        0.0,
+        0,
+        &SimpleDeformOptions {
+            limits: [0.25, 0.75],
+            ..Default::default()
+        },
+        2,
+    )
+    .unwrap();
+    let full = deform_simple_opts(&bar, "bend", 'z', 90.0, 0.0, 0, &SimpleDeformOptions::default(), 3).unwrap();
+    assert!(out.verts.iter().all(|v| v.is_finite()));
+    assert!(
+        out.verts.iter().zip(&full.verts).any(|(a, b)| (*a - *b).len() > 1e-3),
+        "bend limits=[0.25, 0.75] must differ from full-range bend"
+    );
+    // SculptSession parity for SlideRelax/Flatten negative strength + hardness.
+    let mut s_sess = SculptSession::new(make_sphere(1.0, 24, 12, 1), 0.5);
+    let moved = s_sess
+        .apply_dab(
+            SculptMode::SlideRelax,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.7,
+            -0.3,
+            Vec3::Z,
+            SculptParams {
+                hardness: 0.5,
+                ..Default::default()
+            },
+            4,
+        )
+        .unwrap();
+    assert!(moved > 0, "SculptSession SlideRelax must honor negative strength + hardness");
+}
