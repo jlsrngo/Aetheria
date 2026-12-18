@@ -14,7 +14,7 @@
 | **Rendering (GPU & CPU)** | `core/render-gpu`, `core/render-cpu` | **Selesai** | Merged via PR #18 |
 | **Audio & Loudness** | `core/scene-core` (`sequencer/`, `video_export.rs`, `assembly.rs`, `unified_scene/`), `core/motion` (`curve_ops.rs`), `core/audio` | **LULUS (100% DSP/Mixdown/FFT EQ/3D/Doppler/NLA Speaker/SoftwareAudioDevice/FFmpeg E2E vs Blender 5.3.1)** | Batch 1–3 diverifikasi E2E vs Blender 5.3.1 & HTTP pipeline (`fix/audio-blender-parity-e2e`) |
 | **Shading & Material** | `core/material`, `core/render-gpu` | **Selesai (kecuali limitasi kontrak/lintas-crate)** | Merged via PR #17 & PR #20 |
-| **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry`, `core/conditioning` | **Selesai Batch 1–5 (Batasan Arsitektur & Eksternal Dicatat)** | PR #29, #31, #33 **MERGED**; Batch 4 PR #35 & Batch 5 (`feat/geometry-zero-gap-b5`) terverifikasi penuh vs Blender 5.3.1 — rincian di [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) |
+| **Geometry (3D Modeling, Sculpt, Boolean, UV, IO, GeoNodes)** | `core/geometry`, `core/conditioning` | **Selesai Batch 1–5 (Batasan Arsitektur & Eksternal Dicatat)** | PR #29, #31, #33, #35, #36, #41 **MERGED** — terverifikasi penuh vs Blender 5.3.1 |
 
 ---
 
@@ -74,5 +74,5 @@ Verifikasi ulang kode sumber (`audaspace` `SoftwareDevice.cpp`, `ChannelMapperRe
 
 - [`AGENTS.md`](AGENTS.md) — Aturan kerja & batas kepemilikan crate
 - [`README.md`](README.md) — Ringkasan proyek
-- [`AUDIT-GEOMETRY-KODE-BLENDER.md`](AUDIT-GEOMETRY-KODE-BLENDER.md) — Register gap Geometry
+- [`LAPORAN-PARITAS-INDUK.md`](LAPORAN-PARITAS-INDUK.md) — Laporan paritas induk lintas-domain
 - [`docs/`](docs/README.md) — Kontrak arsitektur & domain (`ARCHITECTURE.md`, `GEOMETRY.md`, `CONSTRUCTION.md`, `RIG.md`, `MOTION.md`, `MATERIAL.md`, `RENDER.md`, `STUDIO.md`)
