@@ -1117,6 +1117,8 @@ fn hook_falloff_types_match_documented_curves() {
     };
     // d=1, r=4 gives f=0.75: Smooth 0.84375, Linear 0.75, Constant 1.
     assert!((run(HookFalloff::Smooth).verts[0].x - 1.84375).abs() < 1e-12);
+    assert!((run(HookFalloff::InverseSquare).verts[0].x - 1.9375).abs() < 1e-12);
+    assert!((run(HookFalloff::Sharp).verts[0].x - 1.5625).abs() < 1e-12);
     assert!((run(HookFalloff::Linear).verts[0].x - 1.75).abs() < 1e-12);
     assert!((run(HookFalloff::Constant).verts[0].x - 2.0).abs() < 1e-12);
     let cos_x = run(HookFalloff::Cosine).verts[0].x;
@@ -3497,4 +3499,58 @@ fn geo07_skin_uses_per_vertex_layer_radii() {
         holed_out.faces.len(),
         layered_out.faces.len()
     );
+}
+
+#[test]
+fn shrinkwrap_bvh_nearest_vertex_and_project_match_expected() {
+    use crate::core::model::primitives::make_sphere;
+    let src = make_box(1.0, 1.0, 1.0, 1);
+    let tgt = make_sphere(2.0, 24, 12, 2);
+
+    let mut st_nv = ModifierStack::new();
+    st_nv.push(
+        "sw_nv",
+        ModifierKind::Shrinkwrap {
+            target: Box::new(tgt.clone()),
+            offset: 0.0,
+            method: ShrinkwrapMethod::NearestVertex,
+            snap_mode: ShrinkwrapSnapMode::OnSurface,
+            project_axis: None,
+            project_limit: 0.0,
+            allow_positive_direction: true,
+            allow_negative_direction: true,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vgroup: None,
+        },
+    );
+    let out_nv = st_nv.evaluate(&src, 1).unwrap();
+    for v in &out_nv.verts {
+        let min_d = tgt.verts.iter().map(|tp| (*v - *tp).len()).fold(f64::INFINITY, f64::min);
+        assert!(min_d < 1e-9, "NearestVertex via BVH must land on target vertex, got d={min_d}");
+    }
+
+    let mut st_proj = ModifierStack::new();
+    st_proj.push(
+        "sw_proj",
+        ModifierKind::Shrinkwrap {
+            target: Box::new(tgt),
+            offset: 0.0,
+            method: ShrinkwrapMethod::Project,
+            snap_mode: ShrinkwrapSnapMode::OnSurface,
+            project_axis: Some([0.0, 0.0, 1.0]),
+            project_limit: 0.0,
+            allow_positive_direction: true,
+            allow_negative_direction: true,
+            aux_target: None,
+            cull_face: ShrinkwrapCullFace::Off,
+            subsurf_levels: 0,
+            vgroup: None,
+        },
+    );
+    let out_proj = st_proj.evaluate(&src, 2).unwrap();
+    for v in &out_proj.verts {
+        assert!((v.len() - 2.0).abs() < 0.08, "Projected point should lie on radius-2 sphere, got r={}", v.len());
+    }
 }

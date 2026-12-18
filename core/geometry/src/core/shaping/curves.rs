@@ -107,6 +107,14 @@ fn nurbs_build_knots(
 ) -> Result<Vec<f64>, String> {
     let m = n + p + 1;
     if cyclic {
+        if mode == NurbsKnotMode::Custom
+            && custom.len() == m
+            && custom.iter().all(|v| v.is_finite())
+            && custom.windows(2).all(|w| w[0] <= w[1])
+            && custom[n] > custom[p]
+        {
+            return Ok(custom.to_vec());
+        }
         // Uniform periodic spacing so cyclic wrap evaluates cleanly over [knots[p], knots[n]].
         return Ok((0..m).map(|i| i as f64).collect());
     }

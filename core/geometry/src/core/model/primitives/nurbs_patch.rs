@@ -39,6 +39,28 @@ fn axis_knots(n: usize, p: usize, cyclic: bool, mode: NurbsKnotMode) -> Vec<f64>
     if cyclic || mode == NurbsKnotMode::Uniform {
         return (0..m).map(|i| i as f64 / (m - 1).max(1) as f64).collect();
     }
+    if mode == NurbsKnotMode::Bezier {
+        let mut knots = Vec::with_capacity(m);
+        for _ in 0..=p {
+            knots.push(0.0);
+        }
+        let interior = n.saturating_sub(p + 1);
+        let num_segs = ((interior + p - 1) / p.max(1)).max(1);
+        let mut seg = 1usize;
+        let mut rep = 0usize;
+        for _ in 0..interior {
+            knots.push(seg as f64 / (num_segs + 1) as f64);
+            rep += 1;
+            if rep >= p {
+                rep = 0;
+                seg += 1;
+            }
+        }
+        for _ in 0..=p {
+            knots.push(1.0);
+        }
+        return knots;
+    }
     let mut knots = vec![0.0f64; m];
     let internal = (n - p).max(1);
     for (i, knot) in knots.iter_mut().enumerate() {
@@ -170,23 +192,38 @@ pub fn make_nurbs_patch_ex(
         }
     }
 
-    // Deduplicate collapsed pole rows/columns (`C16`) without merging non-pole grid points.
-    let mut v_remap: Vec<usize> = vec![0; grid_pts.len()];
-    let mut row_pole: Vec<Option<usize>> = vec![None; rows];
+    // Deduplicate collapsed pole rows AND columns (`C16`, `G-C-02`) without merging non-pole grid points.
+    let mut v_remap: Vec<usize> = vec![usize::MAX; grid_pts.len()];
+    let mut is_row_pole = vec![false; rows];
     for iv in 0..rows {
         let row_start = iv * cols;
         let p0 = grid_pts[row_start].0;
-        let is_collapsed_row = (1..cols).all(|iu| (grid_pts[row_start + iu].0 - p0).len_sq() < 1e-22);
-        if is_collapsed_row {
+        if cols > 1 && (1..cols).all(|iu| (grid_pts[row_start + iu].0 - p0).len_sq() < 1e-22) {
+            is_row_pole[iv] = true;
             let pid = mesh.add_vert(p0);
-            row_pole[iv] = Some(pid);
             for iu in 0..cols {
                 v_remap[row_start + iu] = pid;
             }
-        } else {
-            for iu in 0..cols {
-                v_remap[row_start + iu] = mesh.add_vert(grid_pts[row_start + iu].0);
+        }
+    }
+    for iu in 0..cols {
+        let p0 = grid_pts[iu].0;
+        if rows > 1 && (1..rows).all(|iv| (grid_pts[iv * cols + iu].0 - p0).len_sq() < 1e-22) {
+            let pid = (0..rows)
+                .filter(|&iv| is_row_pole[iv])
+                .map(|iv| v_remap[iv * cols + iu])
+                .find(|&id| id != usize::MAX)
+                .unwrap_or_else(|| mesh.add_vert(p0));
+            for iv in 0..rows {
+                if v_remap[iv * cols + iu] == usize::MAX {
+                    v_remap[iv * cols + iu] = pid;
+                }
             }
+        }
+    }
+    for idx in 0..grid_pts.len() {
+        if v_remap[idx] == usize::MAX {
+            v_remap[idx] = mesh.add_vert(grid_pts[idx].0);
         }
     }
 
@@ -286,5 +323,53 @@ mod tests {
         let bad_weights = vec![vec![1.0, 1.0]];
         let err = make_nurbs_patch(&ctrl, Some(&bad_weights), 1, 1, 2, 2, 1).unwrap_err();
         assert!(err.contains("[CHECK]"), "{err}");
+    }
+
+    #[test]
+    fn nurbs_patch_bezier_mode_and_col_pole_dedup() {
+        // 4 U-rows (Bezier cubic) x 3 V-cols: U=0 is a pinched column pole (0,0,0),
+        // while U>0 spreads in Y so triangles meet cleanly at a single pole vertex.
+        let ctrl = vec![
+            vec![v(0.0, 0.0, 0.0), v(0.0, 0.0, 0.0), v(0.0, 0.0, 0.0)],
+            vec![v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0), v(1.0, 2.0, 0.0)],
+            vec![v(2.0, 0.0, 0.0), v(2.0, 1.0, 0.0), v(2.0, 2.0, 0.0)],
+            vec![v(3.0, 0.0, 0.0), v(3.0, 1.0, 0.0), v(3.0, 2.0, 0.0)],
+        ];
+        let m = make_nurbs_patch_ex(
+            &ctrl,
+            None,
+            &NurbsPatchOptions {
+                degree_u: 3,
+                degree_v: 1,
+                res_u: 4,
+                res_v: 4,
+                cyclic_u: false,
+                cyclic_v: false,
+                knot_mode_u: NurbsKnotMode::Bezier,
+                knot_mode_v: NurbsKnotMode::ClampedUniform,
+            },
+            1,
+        )
+        .unwrap();
+        assert!(!m.verts.is_empty() && !m.faces.is_empty());
+        assert!(
+            m.faces.iter().any(|f| f.verts.len() == 3),
+            "pinched U=0 pole should emit deduped triangles"
+        );
+        // Cyclic custom knot validation (G-C-02): eff_n = 4 + 3 = 7 => m = 11.
+        let custom: Vec<f64> = (0..11).map(|i| i as f64 * 0.5).collect();
+        let c = crate::core::shaping::curves::eval_nurbs_3d_opts(
+            &[v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, -1.0, 0.0)],
+            None,
+            &crate::core::shaping::curves::NurbsCurveOptions {
+                degree: 3,
+                resolution_per_span: 6,
+                cyclic: true,
+                knot_mode: NurbsKnotMode::Custom,
+                custom_knots: custom,
+            },
+        )
+        .unwrap();
+        assert!(c.len() >= 12);
     }
 }

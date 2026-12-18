@@ -473,6 +473,168 @@ impl ShrinkwrapBvh {
     }
 
     #[inline]
+    fn ray_aabb_hit(origin: Vec3, inv_dir: Vec3, bmin: Vec3, bmax: Vec3, max_t: f64) -> bool {
+        let mut tmin = 0.0f64;
+        let mut tmax = max_t;
+        for (o, id, mn, mx) in [
+            (origin.x, inv_dir.x, bmin.x, bmax.x),
+            (origin.y, inv_dir.y, bmin.y, bmax.y),
+            (origin.z, inv_dir.z, bmin.z, bmax.z),
+        ] {
+            if !id.is_finite() {
+                if o < mn - 1e-12 || o > mx + 1e-12 {
+                    return false;
+                }
+            } else {
+                let mut t0 = (mn - 1e-12 - o) * id;
+                let mut t1 = (mx + 1e-12 - o) * id;
+                if t0 > t1 {
+                    std::mem::swap(&mut t0, &mut t1);
+                }
+                tmin = tmin.max(t0);
+                tmax = tmax.min(t1);
+                if tmax < tmin {
+                    return false;
+                }
+            }
+        }
+        tmax >= 0.0
+    }
+
+    fn ray_hit(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        vnormals: &[Vec3],
+        cull_face: ShrinkwrapCullFace,
+    ) -> Option<(f64, ShrinkHit)> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv_dir = Vec3::new(
+            if dir.x.abs() > 1e-18 { 1.0 / dir.x } else { f64::INFINITY },
+            if dir.y.abs() > 1e-18 { 1.0 / dir.y } else { f64::INFINITY },
+            if dir.z.abs() > 1e-18 { 1.0 / dir.z } else { f64::INFINITY },
+        );
+        let mut best_t = f64::INFINITY;
+        let mut best_hit: Option<ShrinkHit> = None;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        stack[0] = 0;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.nodes[stack[sp]];
+            if !Self::ray_aabb_hit(origin, inv_dir, n.bmin, n.bmax, best_t) {
+                continue;
+            }
+            if n.count > 0 {
+                for t in &self.tris[n.start..n.start + n.count] {
+                    if !Self::ray_aabb_hit(origin, inv_dir, t.bmin, t.bmax, best_t) {
+                        continue;
+                    }
+                    let e1 = t.b - t.a;
+                    let e2 = t.c - t.a;
+                    let pvec = dir.cross(e2);
+                    let det = e1.dot(pvec);
+                    if det.abs() < 1e-15 {
+                        continue;
+                    }
+                    let inv = 1.0 / det;
+                    let tvec = origin - t.a;
+                    let u = tvec.dot(pvec) * inv;
+                    if !(0.0..=1.0).contains(&u) {
+                        continue;
+                    }
+                    let qvec = tvec.cross(e1);
+                    let v = dir.dot(qvec) * inv;
+                    if v < 0.0 || u + v > 1.0 {
+                        continue;
+                    }
+                    let hit_t = e2.dot(qvec) * inv;
+                    if hit_t < 0.0 || !hit_t.is_finite() || hit_t >= best_t {
+                        continue;
+                    }
+                    match cull_face {
+                        ShrinkwrapCullFace::Off => {}
+                        ShrinkwrapCullFace::Front => {
+                            if dir.dot(t.fnrm) < 0.0 {
+                                continue;
+                            }
+                        }
+                        ShrinkwrapCullFace::Back => {
+                            if dir.dot(t.fnrm) > 0.0 {
+                                continue;
+                            }
+                        }
+                    }
+                    let bary = [1.0 - u - v, u, v];
+                    best_t = hit_t;
+                    best_hit = Some(ShrinkHit {
+                        point: origin + dir * hit_t,
+                        face_normal: t.fnrm,
+                        smooth_normal: shrinkwrap_smooth_normal(t.tri, bary, vnormals, t.fnrm),
+                    });
+                }
+            } else if sp + 1 < 64 {
+                stack[sp] = n.left;
+                sp += 1;
+                stack[sp] = n.right;
+                sp += 1;
+            }
+        }
+        best_hit.map(|h| (best_t, h))
+    }
+
+    fn nearest_vert(&self, point: Vec3) -> Option<(f64, Vec3)> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let mut best_d2 = f64::INFINITY;
+        let mut best_p = Vec3::ZERO;
+        let mut found = false;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        stack[0] = 0;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.nodes[stack[sp]];
+            if Self::aabb_dist_sq(point, n.bmin, n.bmax) > best_d2 {
+                continue;
+            }
+            if n.count > 0 {
+                for t in &self.tris[n.start..n.start + n.count] {
+                    if Self::aabb_dist_sq(point, t.bmin, t.bmax) > best_d2 {
+                        continue;
+                    }
+                    for vp in [t.a, t.b, t.c] {
+                        let d2 = (point - vp).len_sq();
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best_p = vp;
+                            found = true;
+                        }
+                    }
+                }
+            } else if sp + 1 < 64 {
+                let dl = Self::aabb_dist_sq(point, self.nodes[n.left].bmin, self.nodes[n.left].bmax);
+                let dr = Self::aabb_dist_sq(point, self.nodes[n.right].bmin, self.nodes[n.right].bmax);
+                if dl < dr {
+                    stack[sp] = n.right;
+                    sp += 1;
+                    stack[sp] = n.left;
+                    sp += 1;
+                } else {
+                    stack[sp] = n.left;
+                    sp += 1;
+                    stack[sp] = n.right;
+                    sp += 1;
+                }
+            }
+        }
+        found.then_some((best_d2, best_p))
+    }
+
+    #[inline]
     fn aabb_dist_sq(p: Vec3, bmin: Vec3, bmax: Vec3) -> f64 {
         let dx = if p.x < bmin.x { bmin.x - p.x } else if p.x > bmax.x { p.x - bmax.x } else { 0.0 };
         let dy = if p.y < bmin.y { bmin.y - p.y } else if p.y > bmax.y { p.y - bmax.y } else { 0.0 };
@@ -735,82 +897,6 @@ fn shrinkwrap_smooth_normal(
     }
 }
 
-fn shrinkwrap_ray_hit(
-    target: &PolyMesh,
-    origin: Vec3,
-    dir: Vec3,
-    vnormals: &[Vec3],
-    cull_face: ShrinkwrapCullFace,
-) -> Option<(f64, ShrinkHit)> {
-    // Möller–Trumbore over fan triangles; `dir` must be unit length.
-    let mut best: Option<(f64, ShrinkHit)> = None;
-    for face in &target.faces {
-        let m = face.verts.len();
-        if m < 3 {
-            continue;
-        }
-        for i in 1..m - 1 {
-            let tri = [face.verts[0], face.verts[i], face.verts[i + 1]];
-            let (a, b, c) = (target.verts[tri[0]], target.verts[tri[1]], target.verts[tri[2]]);
-            let e1 = b - a;
-            let e2 = c - a;
-            let pvec = dir.cross(e2);
-            let det = e1.dot(pvec);
-            if det.abs() < 1e-15 {
-                continue;
-            }
-            let inv = 1.0 / det;
-            let tvec = origin - a;
-            let u = tvec.dot(pvec) * inv;
-            if !(0.0..=1.0).contains(&u) {
-                continue;
-            }
-            let qvec = tvec.cross(e1);
-            let v = dir.dot(qvec) * inv;
-            if v < 0.0 || u + v > 1.0 {
-                continue;
-            }
-            let t = e2.dot(qvec) * inv;
-            if t < 0.0 || !t.is_finite() {
-                continue;
-            }
-            if best.as_ref().is_some_and(|(bd, _)| t >= *bd) {
-                continue;
-            }
-            let fnrm = e1.cross(e2).normalized();
-            if fnrm.len_sq() < 1e-24 {
-                continue;
-            }
-            match cull_face {
-                ShrinkwrapCullFace::Off => {}
-                ShrinkwrapCullFace::Front => {
-                    // Front-face cull ignores hits facing toward the ray (`dir.dot(fnrm) < 0`).
-                    if dir.dot(fnrm) < 0.0 {
-                        continue;
-                    }
-                }
-                ShrinkwrapCullFace::Back => {
-                    // Back-face cull ignores hits facing away from the ray (`dir.dot(fnrm) > 0`).
-                    if dir.dot(fnrm) > 0.0 {
-                        continue;
-                    }
-                }
-            }
-            let bary = [1.0 - u - v, u, v];
-            let smooth = shrinkwrap_smooth_normal(tri, bary, vnormals, fnrm);
-            best = Some((
-                t,
-                ShrinkHit {
-                    point: origin + dir * t,
-                    face_normal: fnrm,
-                    smooth_normal: smooth,
-                },
-            ));
-        }
-    }
-    best
-}
-
 /// Blender `shrinkwrap_snap_with_side` (kernel parity K14).
 fn shrinkwrap_snap_with_side(
     point: Vec3,
@@ -940,6 +1026,7 @@ pub(crate) fn apply_shrinkwrap_ex(
     let aux_vnormals = eff_aux.map(shrinkwrap_vertex_normals);
     let vnormals = shrinkwrap_vertex_normals(eff_target);
     let bvh = ShrinkwrapBvh::build(eff_target);
+    let aux_bvh = eff_aux.map(ShrinkwrapBvh::build);
     let mesh_vnormals = if opts.method == ShrinkwrapMethod::Project && project_axis.is_none() {
         shrinkwrap_vertex_normals(mesh)
     } else {
@@ -957,12 +1044,20 @@ pub(crate) fn apply_shrinkwrap_ex(
         let p = *v;
         let new = match opts.method {
             ShrinkwrapMethod::NearestVertex => {
-                let mut best: Option<(f64, Vec3)> = None;
-                for &tp in &eff_target.verts {
-                    let d2 = (p - tp).len_sq();
-                    if best.as_ref().is_none_or(|(bd, _)| d2 < *bd) {
-                        best = Some((d2, tp));
+                let mut best = bvh.nearest_vert(p);
+                if let Some(ref abvh) = aux_bvh {
+                    if let Some(ah) = abvh.nearest_vert(p) {
+                        if best.is_none_or(|(bd, _)| ah.0 < bd) {
+                            best = Some(ah);
+                        }
                     }
+                }
+                if best.is_none() {
+                    best = eff_target
+                        .verts
+                        .iter()
+                        .map(|&tp| ((p - tp).len_sq(), tp))
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
                 }
                 match best {
                     Some((d2, hitp)) => {
@@ -985,11 +1080,12 @@ pub(crate) fn apply_shrinkwrap_ex(
                 if axis.len_sq() < 1e-24 {
                     p
                 } else {
+                    let axis_u = axis.normalized();
                     let mut best: Option<(f64, ShrinkHit)> = None;
                     if opts.allow_positive {
-                        best = shrinkwrap_ray_hit(eff_target, p, axis, &vnormals, opts.cull_face);
-                        if let (Some(at), Some(ref avn)) = (eff_aux, &aux_vnormals) {
-                            if let Some(h) = shrinkwrap_ray_hit(at, p, axis, avn, opts.cull_face) {
+                        best = bvh.ray_hit(p, axis_u, &vnormals, opts.cull_face);
+                        if let (Some(abvh), Some(ref avn)) = (&aux_bvh, &aux_vnormals) {
+                            if let Some(h) = abvh.ray_hit(p, axis_u, avn, opts.cull_face) {
                                 if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
                                     best = Some(h);
                                 }
@@ -997,17 +1093,13 @@ pub(crate) fn apply_shrinkwrap_ex(
                         }
                     }
                     if opts.allow_negative {
-                        if let Some(h) =
-                            shrinkwrap_ray_hit(eff_target, p, axis * -1.0, &vnormals, opts.cull_face)
-                        {
+                        if let Some(h) = bvh.ray_hit(p, axis_u * -1.0, &vnormals, opts.cull_face) {
                             if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
                                 best = Some(h);
                             }
                         }
-                        if let (Some(at), Some(ref avn)) = (eff_aux, &aux_vnormals) {
-                            if let Some(h) =
-                                shrinkwrap_ray_hit(at, p, axis * -1.0, avn, opts.cull_face)
-                            {
+                        if let (Some(abvh), Some(ref avn)) = (&aux_bvh, &aux_vnormals) {
+                            if let Some(h) = abvh.ray_hit(p, axis_u * -1.0, avn, opts.cull_face) {
                                 if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
                                     best = Some(h);
                                 }

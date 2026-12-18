@@ -108,29 +108,43 @@ pub fn extract_face_sets(mesh: &PolyMesh, set_ids: &[u32]) -> Result<PolyMesh, S
         }
     }
     let wanted: BTreeSet<u32> = set_ids.iter().copied().collect();
-    let mut remap = vec![usize::MAX; mesh.verts.len()];
     let mut out = PolyMesh::new();
+    out.verts = mesh.verts.clone();
     out.materials = mesh.materials.clone();
     out.surfaces = mesh.surfaces.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    out.name = mesh.name.clone();
+    out.vertex_normals = mesh.vertex_normals.clone();
+    out.skin_vertices = mesh.skin_vertices.clone();
+    out.sculpt_mask = mesh.sculpt_mask.clone();
+    out.vertex_creases = mesh.vertex_creases.clone();
+    out.edge_creases = mesh.edge_creases.clone();
+    out.sharp_edges = mesh.sharp_edges.clone();
+    out.uv_seams = mesh.uv_seams.clone();
+    for attr in mesh.named_attributes.attributes.values() {
+        if matches!(
+            attr.domain,
+            crate::core::model::attributes::AttributeDomain::Point
+                | crate::core::model::attributes::AttributeDomain::Edge
+        ) {
+            let _ = out.set_named_attribute(attr.clone());
+        }
+    }
+    let mut face_sources: Vec<(usize, Vec<usize>)> = Vec::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
         if !wanted.contains(&assignment[fi]) {
             continue;
         }
-        let mut nf = face.clone();
-        for v in nf.verts.iter_mut() {
-            if remap[*v] == usize::MAX {
-                remap[*v] = out.verts.len();
-                out.verts.push(mesh.verts[*v]);
-            }
-            *v = remap[*v];
-        }
-        out.faces.push(nf);
+        out.faces.push(face.clone());
+        face_sources.push((fi, (0..face.verts.len()).collect()));
     }
     if out.faces.is_empty() {
         return Err("[CHECK] extract_face_sets: selection produced no faces".into());
     }
+    PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
+    out.compact_unused_verts();
     Ok(out)
 }
 
