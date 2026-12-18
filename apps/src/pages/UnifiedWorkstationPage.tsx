@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { WorkstationLeftExplorer } from "../components/workstation/WorkstationLeftExplorer";
@@ -9,6 +9,15 @@ import { RenderQueuePanel } from "../components/studio/panels/RenderQueuePanel";
 import { ClipEditorPanel } from "../components/studio/panels/ClipEditorPanel";
 import { GreasePencilEditorPanel } from "../components/studio/panels/GreasePencilEditorPanel";
 import { AssetBrowserPanel } from "../components/studio/panels/AssetBrowserPanel";
+import { CompositorPanel } from "../components/studio/panels/CompositorPanel";
+import { VsePanel } from "../components/studio/panels/VsePanel";
+import { OutlinerPanel } from "../components/studio/panels/OutlinerPanel";
+import { PrevisSwapPanel, type PrevisSwapReportLike } from "../components/studio/panels/PrevisSwapPanel";
+import type { DagLinkLike, DagNodeLike } from "../components/studio/panels/compositorPanelMath";
+import type { VseStripLike } from "../components/studio/panels/vsePanelMath";
+import type { OutlinerNodeLike } from "../components/studio/panels/outlinerPanelMath";
+import type { GpDatablockLike } from "../components/studio/panels/greasePencilMath";
+import type { ClipFrameImage, ClipTrack } from "../components/studio/panels/clipEditorMath";
 import {
   DetachablePanelShell,
   type FloatingPanelGeometry,
@@ -23,7 +32,7 @@ import { useWorkstationChat } from "../components/workstation/chat/useWorkstatio
 import { useWorkstationSession } from "../components/workstation/hooks/useWorkstationSession";
 import { useWorkstationFiles } from "../components/workstation/hooks/useWorkstationFiles";
 import { useWorkstationLayout } from "../components/workstation/hooks/useWorkstationLayout";
-import { useStudioStore } from "../hooks/useStudioStore";
+import { useStudioCurrentFrame, useStudioStore } from "../hooks/useStudioStore";
 import { ErrorBoundary } from "../components/common/ErrorBoundary";
 
 export function UnifiedWorkstationPage() {
@@ -110,7 +119,51 @@ export function UnifiedWorkstationPage() {
   >({});
   const [, setTopZIndex] = useState(55);
 
-  const { renderJobs } = useStudioStore();
+  const { renderJobs, activeComposition, actions: studioActions } = useStudioStore();
+  const currentFrame = useStudioCurrentFrame();
+  const [gpDatablock, setGpDatablock] = useState<GpDatablockLike | undefined>(undefined);
+  const [clipFrames] = useState<ClipFrameImage[]>([]);
+  const [clipTracks] = useState<ClipTrack[]>([]);
+  const [compNodes, setCompNodes] = useState<DagNodeLike[]>([
+    { id: "n-render", kind: "render_layers", label: "Render Layers" },
+    { id: "n-comp", kind: "composite", label: "Composite" },
+  ]);
+  const [compLinks] = useState<DagLinkLike[]>([
+    { fromNode: "n-render", fromSocket: "Image", toNode: "n-comp", toSocket: "Image" },
+  ]);
+  const [outlinerMode, setOutlinerMode] = useState("view-layer");
+  const [previsReport, setPrevisReport] = useState<PrevisSwapReportLike | null>(null);
+
+  const vseStrips = useMemo<VseStripLike[]>(() => {
+    const fps = activeComposition.fps || 30;
+    const layers = activeComposition.props?.layers ?? [];
+    return layers.map((layer, idx) => ({
+      id: layer.id,
+      name: layer.name || layer.id,
+      kind: layer.type === "video" ? "movie" : "scene",
+      channel: idx + 1,
+      startFrame: Math.round((layer.startTime ?? 0) * fps),
+      durationFrames: Math.max(1, Math.round((layer.duration ?? activeComposition.duration) * fps)),
+    }));
+  }, [activeComposition]);
+
+  const outlinerNodes = useMemo<OutlinerNodeLike[]>(() => {
+    const layers = activeComposition.props?.layers ?? [];
+    return [
+      {
+        id: activeComposition.id,
+        name: activeComposition.name || "Scene",
+        kind: "scene",
+        children: layers.map((l) => ({
+          id: l.id,
+          name: l.name || l.id,
+          kind: l.type || "object",
+          visible: l.visible !== false,
+          children: [],
+        })),
+      },
+    ];
+  }, [activeComposition]);
   const activeRenderCount =
     renderJobs.filter((j) => j.status === "rendering" || j.status === "pending").length ||
     renderJobs.length;
@@ -231,6 +284,8 @@ export function UnifiedWorkstationPage() {
             width="100%"
             isFloating={isFloating}
             onClose={onCloseAction}
+            datablock={gpDatablock}
+            onDatablockChange={setGpDatablock}
           />
         );
       case "clip":
@@ -239,6 +294,69 @@ export function UnifiedWorkstationPage() {
             width="100%"
             isFloating={isFloating}
             onClose={onCloseAction}
+            frames={clipFrames}
+            tracks={clipTracks}
+          />
+        );
+      case "compositor":
+        return (
+          <CompositorPanel
+            width="100%"
+            isFloating={isFloating}
+            onClose={onCloseAction}
+            nodes={compNodes}
+            links={compLinks}
+            onAddNode={(kind) => {
+              const id = `n-${kind}-${compNodes.length + 1}`;
+              setCompNodes((prev) => [...prev, { id, kind, label: kind }]);
+            }}
+            onSelectNode={(id) => toast.info(`Compositor node: ${id}`)}
+          />
+        );
+      case "vse":
+        return (
+          <VsePanel
+            width="100%"
+            isFloating={isFloating}
+            onClose={onCloseAction}
+            strips={vseStrips}
+            playheadFrame={currentFrame}
+            fps={activeComposition.fps || 30}
+            onSeek={(frame) => studioActions.setCurrentFrame(frame)}
+            onSelectStrip={(id) => toast.info(`VSE strip: ${id}`)}
+          />
+        );
+      case "outliner":
+        return (
+          <OutlinerPanel
+            width="100%"
+            isFloating={isFloating}
+            onClose={onCloseAction}
+            mode={outlinerMode}
+            nodes={outlinerNodes}
+            onModeChange={setOutlinerMode}
+            onSelect={(id) => toast.info(`Outliner selected: ${id}`)}
+          />
+        );
+      case "previs":
+        return (
+          <PrevisSwapPanel
+            width="100%"
+            isFloating={isFloating}
+            onClose={onCloseAction}
+            proxies={(activeComposition.props?.layers ?? []).map((l) => ({
+              id: l.id,
+              name: l.name || l.id,
+            }))}
+            heroes={[]}
+            report={previsReport}
+            onSwap={(proxyId, heroId) =>
+              setPrevisReport({
+                movedObjects: [proxyId],
+                transferredMarkers: 0,
+                heroAssetId: heroId,
+              })
+            }
           />
         );
       case "renders":
