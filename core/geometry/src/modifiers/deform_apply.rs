@@ -210,7 +210,7 @@ pub(crate) fn apply_cast(
     for v in out.verts.iter_mut() {
         let rel = *v - centroid;
         let len = rel.len();
-        if len <= 1e-12 {
+        if len <= 1e-12 || (radius > 0.0 && radius.is_finite() && len > radius) {
             continue;
         }
         let target = centroid + rel * (sphere_r / len);

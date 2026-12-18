@@ -347,21 +347,26 @@ pub fn uv_arrange_islands(mesh: &mut PolyMesh, margin: f64) -> Result<usize, Str
     // binary-searched to the tightest non-overlapping square bin.
     let total: f64 = sizes.iter().map(|(w, h)| w * h).sum();
     let max_dim = sizes.iter().map(|(w, h)| w.max(*h)).fold(1e-6f64, f64::max);
-    let mut lo = total.sqrt().max(max_dim + margin);
-    let mut hi = (lo * 2.0 + margin * (sizes.len() as f64)).max(max_dim + margin);
     let policy = crate::uv_policy::UvPolicy::baseline();
+    let try_bin = |bin: f64| -> Option<Vec<(f64, f64, bool)>> {
+        // Match Blender `PACK_MARGIN_SCALED` (and `shelf_pack` in `projections.rs`).
+        let pad = margin * 0.4 * bin;
+        super::pack::try_pack_maxrects(&sizes, bin, pad, &policy)
+    };
+    let mut lo = total.sqrt().max(max_dim).max(1e-6);
+    let mut hi = (lo * 2.0 + margin * (sizes.len() as f64) * max_dim).max(max_dim * 1.5);
     let mut guard = 0usize;
-    while super::pack::try_pack_maxrects(&sizes, hi, margin, &policy).is_none() && guard < 32 {
+    while try_bin(hi).is_none() && guard < 32 {
         hi *= 1.5;
         guard += 1;
     }
     let mut best_bin = hi;
-    let Some(mut best_pack) = super::pack::try_pack_maxrects(&sizes, hi, margin, &policy) else {
+    let Some(mut best_pack) = try_bin(hi) else {
         return Err("[CHECK] uv_arrange_islands: could not pack islands".into());
     };
-    for _ in 0..12 {
+    for _ in 0..16 {
         let mid = 0.5 * (lo + hi);
-        if let Some(p) = super::pack::try_pack_maxrects(&sizes, mid, margin, &policy) {
+        if let Some(p) = try_bin(mid) {
             best_bin = mid;
             best_pack = p;
             hi = mid;
