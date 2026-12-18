@@ -29,6 +29,8 @@ fn build_asset_entry(root: &Path, path: &Path, bytes: u64) -> Option<NexusStatic
         "mp4" | "mov" | "webm" | "mkv" => "video",
         "mp3" | "wav" | "m4a" | "aac" | "ogg" | "flac" => "audio",
         "png" | "jpg" | "jpeg" | "svg" | "webp" | "gif" => "image",
+        "glb" | "gltf" | "obj" | "fbx" | "usd" | "usda" | "usdc" | "abc" | "ply" | "stl"
+        | "vrm" => "mesh",
         "json" | "csv" | "tsv" => "data",
         _ => return None,
     };
@@ -127,7 +129,7 @@ pub async fn handle_get_static_files(
         let mut seen_paths = HashSet::new();
         for base in &scan_roots {
             for sub in [
-                "public", "assets", "media", "audio", "img", "output", "export",
+                "public", "assets", "media", "audio", "models", "3d", "img", "output", "export",
             ] {
                 let dir = base.join(sub);
                 if !dir.is_dir() {
