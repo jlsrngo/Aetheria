@@ -30,15 +30,16 @@ Audit forensik ulang (2026-12-17) ditindaklanjuti menjadi 5 batch terverifikasi 
 
 ---
 
-## 2. Shading / Material (`core/material` & `core/render-gpu`) — Sisa Setelah PR #20
+## 2. Shading / Material (`core/material` & `core/render-gpu`) — Sisa Setelah PR #20 & Batch S1
 
+- **Selesai di Batch S1 (`feat/shading-batch-s1`):**
+  - **`MAT-04` 1-Bounce Indirect Color Bleeding:** `bake_material_pass` kini menembakkan 16 cosine-weighted hemisphere rays via `geometry::core::queries::bvh::MeshBvh` saat `filter.indirect = true` untuk menangkap color bleeding dari permukaan berhadapan.
+  - **`MAT-06` OpenEXR (`.exr`) di `core/material`:** `ImageTextureData::load_from_source_path` kini mendukung `.exr` HDR linear penuh (nilai > 1.0 + alpha) via crate `exr`.
 - **Dikunci oleh kontrak / test saat ini:**
   - `WGSL Noise`, `Bevel`, `SkyTexture` (Nishita/HosekWilkie): sengaja ditolak dengan `[CHECK]` agar tetap di CPU bake sesuai kontrak test.
   - `agx_tonemap = false` default (`MAT-05`): sengaja opt-in di `render-gpu` agar Priority #1 Smooth Anime Film dan test NPR tetap hijau.
-- **Limitasi arsitektur lintas-crate / `Cargo.toml`:**
+- **Limitasi arsitektur lintas-crate tersisa (Batch S2–S3):**
   - **WGSL GPU Texture Binding (`MAT-02` / `MAT-03` / `MAT-07`):** `ImageTexture` / `EnvironmentTexture` / `Bump` di WGSL, serta normalisasi `TexCoord::Generated` di WGSL (ABI `eval_graph` 14-argumen di `render-gpu`).
-  - **`MAT-04` Path-Traced Indirect Bake:** `bake_material_pass` menghitung pass dari `EvalResult + SurfaceSignals`, belum menjalankan multi-bounce path-tracing `render-cpu` untuk indirect color bleeding.
-  - **`MAT-06` EXR:** `core/material/Cargo.toml` hanya mengaktifkan feature `png` (`.hdr` RGBE sudah ditambah di PR #20; EXR sudah tersedia di `render-cpu`).
 - **5 node khusus Blender 5.3.1 yang tidak relevan / belum ada:** `ShaderNodeScript` (OSL compiler), `OutputLight` / `OutputLineStyle`, serta 3 node EEVEE custom light-loop (`LightAccumulation`, `LightEvaluation`, `ShadowRaycast`).
 
 ---
