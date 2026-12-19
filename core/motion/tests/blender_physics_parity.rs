@@ -731,32 +731,43 @@ fn parity_6_softbody_hair_dynamic_paint_and_vortex_calibration() {
     };
     let mut vpos = Vec3::new(1.0, 0.0, 0.0);
     let mut vvel = Vec3::ZERO;
-    for f in 0..30 {
-        let a = eval_force_field(
-            &vort_pt,
-            &EffectedPoint { position: vpos, velocity: vvel, size: 0.0, charge: 1.0 },
-            1.0 / 60.0,
-            f as f32 / 60.0,
+    let mut max_v_err = 0.0f32;
+    let dt = 1.0 / 60.0;
+    for (f, bf) in v_frames.iter().enumerate() {
+        let bp = bf["pos"].as_array().unwrap();
+        let bpos = Vec3::new(
+            bp[0].as_f64().unwrap() as f32,
+            bp[1].as_f64().unwrap() as f32,
+            bp[2].as_f64().unwrap() as f32,
         );
-        vvel += a * (1.0 / 60.0);
-        vpos += vvel * (1.0 / 60.0);
+        max_v_err = max_v_err.max((vpos - bpos).length());
+        record_golden_comparison();
+        if f + 1 < v_frames.len() {
+            let a = eval_force_field(
+                &vort_pt,
+                &EffectedPoint { position: vpos, velocity: vvel, size: 0.0, charge: 1.0 },
+                dt,
+                f as f32 * dt,
+            );
+            vvel += a * dt;
+            vpos += vvel * dt;
+        }
     }
     let b_vlast = v_frames.last().unwrap();
     let b_vradius = b_vlast["radius"].as_f64().unwrap() as f32;
     let b_vpos = b_vlast["pos"].as_array().unwrap();
-    record_golden_comparison();
     println!(
-        "[Vortex Point f30] ours pos={vpos} r={:.5} | blender pos=[{}, {}, {}] r={b_vradius:.5}",
+        "[Vortex Point f30] ours pos={vpos} r={:.5} | blender pos=[{}, {}, {}] r={b_vradius:.5} max_pos_err={max_v_err:.5}",
         vpos.length(),
         b_vpos[0],
         b_vpos[1],
         b_vpos[2]
     );
-    // Documented solver difference in force_fields.rs:396-401: eval_force_field Point Vortex applies extra
-    // -2*vel damping + inward centripetal pull (r=0.53019 vs Blender particle r=1.12338 at ts=1/60).
+    // Point Vortex fixed in force_fields.rs:396-401 to match Blender 5.3.1 effect.cc (`nor x r * strength * falloff`).
+    // Remaining small delta (~0.02 m at f30) is semi-implicit Euler vs Blender RK2/midpoint step.
     assert!(
-        vpos.is_finite() && (vpos.length() - b_vradius).abs() < 0.70,
-        "Point Vortex radius delta vs Blender: ours={} vs blender={b_vradius}",
+        vpos.is_finite() && (vpos.length() - b_vradius).abs() < 0.03 && max_v_err < 0.03,
+        "Point Vortex delta vs Blender: ours={} vs blender={b_vradius} max_pos_err={max_v_err}",
         vpos.length()
     );
     assert!(
