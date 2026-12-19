@@ -290,6 +290,8 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       const built = await buildUnifiedScene({
         objectId: cleanPrompt ? "prompted_character" : "hero_character",
         prompt: cleanPrompt || undefined,
+        // Explicit opt-in to the isolated 17-part demo fixture (this panel has no ConstructionIr input).
+        useDemoFixture: true,
         conditionTorso: true,
         bakeMaterials: true,
         sequence: cleanPrompt ? undefined : actionSequence,
