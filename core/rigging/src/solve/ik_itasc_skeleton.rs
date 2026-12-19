@@ -252,8 +252,15 @@ pub fn solve_itasc_on_skeleton(
                     dq_quat = Quat::from_axis_angle(axes[c], comp) * dq_quat;
                 }
             }
+            let brf = skel.blender_rest_frame;
             let bone_mut = skel.bones.get_mut(bone_id).unwrap();
-            let mut new_local = (dq_quat * bone_mut.local_rotation()).normalize();
+            let dq_local = if brf {
+                let rq = bone_mut.rest_orientation();
+                (rq.inverse() * dq_quat * rq).normalize()
+            } else {
+                dq_quat
+            };
+            let mut new_local = (dq_local * bone_mut.local_rotation()).normalize();
             if let Some(lim) = bone_mut.limits {
                 new_local = lim.clamp_quat(new_local);
             }

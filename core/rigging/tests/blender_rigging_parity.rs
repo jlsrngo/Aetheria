@@ -236,14 +236,13 @@ fn parity_1_fk_chain_roll_and_inherit_scale_matches_blender() {
         let (hr, tr, mr) =
             compare_bone_pose("fk_chain_scale_none", "root", &ps["root"], &scs["bones"]["root"]);
         assert!(hr < 1e-5 && tr < 1e-5 && mr < 1e-5, "fk_chain_scale_none:root mismatch");
-        // Documented solver delta: skeleton.rs:1655 sets `offset_lin = inherited` for non-hinge bones,
-        // so InheritScaleMode::None drops parent scale from the child head attachment offset too
-        // (ours [0,0,2.0] vs Blender [0,0,2.2], delta = 0.200000).
+        // In Blender rest-frame mode, `InheritScaleMode::None` keeps child head attached
+        // to the parent's scaled tail offset while discarding parent scale on child's basis.
         let (hc, tc, mc) =
             compare_bone_pose("fk_chain_scale_none", "child", &ps["child"], &scs["bones"]["child"]);
-        assert!(hc < 0.22, "fk_chain_scale_none:child head_err={hc}");
-        assert!(tc < 0.22, "fk_chain_scale_none:child tail_err={tc}");
-        assert!(mc < 0.22, "fk_chain_scale_none:child skin_mat_max_err={mc}");
+        assert!(hc < 1e-5, "fk_chain_scale_none:child head_err={hc}");
+        assert!(tc < 1e-5, "fk_chain_scale_none:child tail_err={tc}");
+        assert!(mc < 1e-5, "fk_chain_scale_none:child skin_mat_max_err={mc}");
     }
 }
 
@@ -287,33 +286,16 @@ fn parity_2_ik_two_bone_matches_blender() {
                 println!(
                     "[{tag}] tip_to_target={tip_to_target:.6e} blender_tip_to_target={b_tip_to_target:.6e} tail_vs_blender={tl:.6e}"
                 );
-                // Documented solver deltas vs Blender 5.3.1:
-                // - In armature frame (`blender_rest_frame = false`), Fabrik hits the target to < 1e-5
-                //   and matches Blender's no-pole IK solution (`tail_vs_blender = 7.19e-5`).
-                // - In `blender_rest_frame = true`, constraints.rs IK writeback does not conjugate
-                //   `local_rot` by `rest_orientation()`, causing large target error (Fabrik ~1.41 m,
-                //   Itasc ~2.81 m).
-                if !brf {
-                    match solver {
-                        IkSolverKind::Fabrik => {
-                            assert!(tip_to_target < 1e-5, "{tag} tip_to_target={tip_to_target}");
-                            if key == "ik_two_bone" {
-                                assert!(tl < 2e-4, "{tag} tail_vs_blender={tl}");
-                            }
-                        }
-                        IkSolverKind::Itasc => {
-                            assert!(tip_to_target < 0.05, "{tag} tip_to_target={tip_to_target}");
-                        }
+                // Both `brf=false` and `brf=true` match identically after conjugating IK writeback
+                // by `rest_orientation()` in `constraints.rs` and `ik_itasc_skeleton.rs`.
+                match solver {
+                    IkSolverKind::Fabrik => {
+                        assert!(tip_to_target < 1e-5, "{tag} tip_to_target={tip_to_target}");
+                        assert!(tl < 2e-4, "{tag} tail_vs_blender={tl}");
                     }
-                } else {
-                    let bound = match solver {
-                        IkSolverKind::Fabrik => 1.5,
-                        IkSolverKind::Itasc => 3.1,
-                    };
-                    assert!(
-                        tip_to_target < bound,
-                        "{tag} exceeded documented brf=true IK delta bound ({bound}): {tip_to_target}"
-                    );
+                    IkSolverKind::Itasc => {
+                        assert!(tip_to_target < 0.05, "{tag} tip_to_target={tip_to_target}");
+                    }
                 }
             }
         }
@@ -406,17 +388,7 @@ fn parity_3_constraints_copy_limit_track_and_child_of() {
     for bone_id in ["ctrl", "copy_loc", "copy_rot", "lim_loc", "lim_rot"] {
         let (h, t, m) =
             compare_bone_pose("constraints_copy", bone_id, &poses[bone_id], &sc["bones"][bone_id]);
-        if bone_id == "copy_rot" {
-            // World-space CopyRotation (zero location) matches Blender 5.3.1 to f32 epsilon.
-            assert!(h < 1e-5 && t < 1e-5 && m < 1e-5, "constraints_copy:copy_rot h={h} t={t} m={m}");
-        } else {
-            // Documented deltas:
-            // - `ctrl`/`copy_loc`/`lim_loc`: skeleton.rs:1658-1662 applies `local_pos` in parent/armature
-            //   frame rather than bone rest frame (`rest_q * eff_pos`).
-            // - `lim_rot`: constraints.rs:475 clamps using intrinsic `EulerRot::XYZ` vs Blender extrinsic 'XYZ'.
-            assert!(h < 1.3 && t < 1.3, "constraints_copy:{bone_id} h={h} t={t}");
-            assert!(m < 2.6, "constraints_copy:{bone_id} m={m}");
-        }
+        assert!(h < 1e-5 && t < 1e-5 && m < 1e-5, "constraints_copy:{bone_id} h={h} t={t} m={m}");
     }
 
     // 3b. DampedTrack (TRACK_Y) & ChildOf
@@ -463,15 +435,7 @@ fn parity_3_constraints_copy_limit_track_and_child_of() {
     for bone_id in ["target", "aim", "mover", "prop"] {
         let (h, t, m) =
             compare_bone_pose("constraints_track", bone_id, &pt[bone_id], &sct["bones"][bone_id]);
-        if bone_id == "target" {
-            assert!(h < 1e-5 && t < 1e-5 && m < 1e-5, "constraints_track:target h={h} t={t} m={m}");
-        } else {
-            // Documented deltas:
-            // - `aim`: constraints_stack.rs DampedTrack aims world +Y without conjugating by `rest_orientation()`.
-            // - `mover`/`prop`: skeleton.rs:1658-1662 applies `mover.local_pos` in parent frame vs bone rest frame.
-            assert!(h < 1.6 && t < 1.6, "constraints_track:{bone_id} h={h} t={t}");
-            assert!(m < 3.3, "constraints_track:{bone_id} m={m}");
-        }
+        assert!(h < 1e-5 && t < 1e-5 && m < 1e-5, "constraints_track:{bone_id} h={h} t={t} m={m}");
     }
 }
 
