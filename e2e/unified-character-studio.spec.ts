@@ -20,9 +20,16 @@ test.describe("Aetheria Unified 3D Character Studio E2E (AT-11: Real Engine + We
     page.on("pageerror", (err) => appErrors.push(`pageerror: ${err.message}`));
     page.on("console", (msg) => {
       const txt = msg.text();
-      if (msg.type() === "error" && !txt.includes("fonts.googleapis.com")) {
-        appErrors.push(`console.error: ${txt}`);
+      if (msg.type() !== "error" || txt.includes("fonts.googleapis.com")) return;
+      const url = msg.location().url;
+      // Clean workspace has no rig spec and the legacy compositions endpoint is absent; both are optional.
+      if (
+        txt.includes("status of 404") &&
+        (url.includes("/api/get-compositions") || url.includes("/api/studio/rig/spec"))
+      ) {
+        return;
       }
+      appErrors.push(`console.error: ${txt}`);
     });
 
     await page.addInitScript((ws) => {
@@ -34,17 +41,7 @@ test.describe("Aetheria Unified 3D Character Studio E2E (AT-11: Real Engine + We
     }
     await page.goto(stack.webUrl, { waitUntil: "domcontentloaded" });
 
-    const rigToggle = page.getByRole("button", { name: "Toggle 3D Rig Preview" });
-    if (!(await rigToggle.isVisible().catch(() => false))) {
-      const studioBtn = page.getByRole("button", { name: /Studio/i }).first();
-      if (await studioBtn.isVisible().catch(() => false)) {
-        await studioBtn.click();
-      }
-    }
-    await expect(rigToggle).toBeVisible({ timeout: 20_000 });
-    await rigToggle.click();
-
-    await expect(page.getByTestId("rig-studio-panel")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("rig-studio-panel")).toBeVisible({ timeout: 20_000 });
     await page.getByRole("button", { name: "Unified 3D" }).click();
 
     const unifiedPanel = page.getByTestId("unified-character-studio-panel");
