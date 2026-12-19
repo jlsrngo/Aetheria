@@ -1,7 +1,7 @@
 # Aetheria vs. Blender 5.3.1 Parity Status
 
 > Reference oracle: **Blender 5.3.1** (`hash 6dba84d904e6`), cached/verified via `scripts/ensure-blender-bin.mjs` (SHA256 `7545c1e6e505...`).
-> Last updated in Batch **B1** (`fix/parity-gates-b1`).
+> Last updated in Batch **B5** (`fix/parity-gates-b5`, branched from `origin/main` `1c18703c`).
 
 ---
 
@@ -15,7 +15,7 @@
 | **Physics** | Planned Batch B2 | **Unverified against live Blender in B1** | Pending Batch B2 oracle gate & audit. |
 | **Rigging** | Planned Batch B3 | **Unverified against live Blender in B1** | Pending Batch B3 oracle gate & audit. |
 | **Rendering** | Planned Batch B4 | **Unverified against live Blender in B1** | Pending Batch B4 oracle gate & audit. |
-| **Shading** | Planned Batch B5 | **Unverified against live Blender in B1** | Pending Batch B5 oracle gate & audit. |
+| **Shading** | `cargo test -p material --test blender_shading_golden -- --include-ignored` (`scripts/generate-blender-shading-golden.py`, `e2e/oracle/shading/run.ps1`) | **Verified (`2/2`, `720` live shader checks); WGSL gaps marked unsupported** | `36/39` exact-math node checks `< 3e-5` (incl. `gradient` `<= 5.96e-8`, `mix` `<= 1.19e-7`, `vec_math` incl. fixed `REFLECT` `<= 2.98e-7`, `math` `<= 1.38e-5`, `color_ramp` `1.31e-6`, `blackbody` `2.62e-6`). Documented deltas: `map_range:STEPPED` (`0.700`), `wavelength` (`1.491`), `noise_3d`/`voronoi` (distinct hash). WGSL `Noise`/`Bevel`/`Nishita Sky` explicitly rejected `[CHECK]` (**tidak didukung**). |
 
 ---
 
@@ -60,3 +60,18 @@ Active `KNOWN_DELTA_BUDGETS` (all enforced by `max_pos_err_m`, `max_rad_err_m`, 
 - `S4` `tail_rms` (`0.24866` vs `0.23802`, tol `0.022`): WSOLA Hann tail windowing in `core/scene-core/src/sequencer/sound.rs` vs Audaspace `AUD_PitchReader` (`freq` matches `660.00 Hz` vs `660.00 Hz`).
 - `S7` EQ `+6 dB @ 1 kHz` (`4k: 0.1768 vs 0.1812`, tol `9e-3`): 2nd-order RBJ peaking biquad in `core/scene-core/src/sequencer/sound.rs` vs Blender 2048-pt FFT FIR (`S7b` minimum-phase FIR curve matches `100: 0.0438 vs 0.0444`, `1k: 0.3525 vs 0.3526`, `4k: 0.0444 vs 0.0444`).
 - `S8` `sound_to_samples` (`f=15`: `0.56528` vs `0.47116`; `f=25`: `0.05685` vs `0.04759`): Blender Audaspace `Highpass`/`Lowpass` `Q=1.0` biquads yield `1.19x` passband ripple boost at `440 Hz`, while Aetheria `core/motion/src/core/timeline/curve_ops.rs:386-393` uses flat `1.0x` 4th-order Butterworth; normalized release shape `f25/f15` matches within `4.3e-4` (`0.10057` vs `0.10100`) and `f25/f24` matches `0.63093` vs `0.63096`.
+
+### Shading / Material (`core/material/tests/blender_shading_golden.rs`)
+- **Live oracle:** `scripts/generate-blender-shading-golden.py` evaluates real Blender 5.3.1 C++ shader nodes via Cycles CPU (`view_transform='Raw'`, `OPEN_EXR` 32-bit float, `pixel_filter_type='BOX'`, `filter_width=0.01`, `16×4`, `samples=1`) across `720` comparisons.
+- **Exact matches (`< 3e-5`):**
+  - `math` (`12/12`): `ADD` `3.10e-6`, `SUB` `1.43e-6`, `MUL` `3.81e-6`, `DIV` `2.38e-7`, `POWER` `3.34e-6`, `SQRT` `7.15e-7`, `SINE` `1.25e-6`, `COSINE` `1.73e-6`, `MODULO` `5.96e-7`, `WRAP` `1.38e-5` (periodic modulo distance), `PINGPONG` `5.36e-7`, `SMOOTH_MIN` `8.94e-7`.
+  - `vector_math` (`8/8`): `DOT`/`LEN`/`DIST`/`ADD`/`SUB` `5.96e-8`, `CROSS`/`NORM` `1.19e-7`, `REFLECT` **`2.98e-7`** (fixed missing `/ dot3(b, b)` in `core/material/src/core/graph/shader_math.rs:144-152`, was `0.978`).
+  - `map_range`: `LINEAR` `5.96e-7`, `SMOOTHSTEP` `6.56e-7`, `SMOOTHERSTEP` `7.15e-7`.
+  - `color_ramp:linear`: `1.31e-6`; `mix` (`MIX`/`MULTIPLY`/`SCREEN`/`OVERLAY`/`ADD`): `<= 1.19e-7`.
+  - `util`: `rgb_to_bw` `2.83e-5`, `bright_contrast` `1.19e-7`, `gamma` `5.96e-8`, `blackbody` `2.62e-6`.
+  - `gradient` (`7/7`): `LINEAR` `0.0`, `DIAGONAL` `0.0`, `QUADRATIC`/`EASING`/`RADIAL` `5.96e-8`, `QUADRATIC_SPHERE` `4.47e-8`, `SPHERICAL` `4.28e-8`.
+- **Documented deltas:**
+  - `map_range:STEPPED`: `max_err=0.700` (`eval_map_range` takes no `steps` parameter).
+  - `wavelength`: `max_err=1.491` (raw `CIE_MATCH` -> sRGB without Cycles `~0.397x` spectral integral scale).
+  - `noise_3d` (`max_err=0.42281`, mean `0.7456` vs `0.5308`), `voronoi_f1` (`max_err=0.45899`, mean `0.5017` vs `0.5570`), `voronoi_d2e` (`max_err=0.46310`, mean `0.1235` vs `0.1110`): distinct hash/lattice tables.
+- **Explicitly unsupported in WGSL (`[CHECK]`, NOT equal):** `NodeOp::Noise`, `NodeOp::Bevel`, and `NodeOp::SkyTexture { model: Nishita }`.
