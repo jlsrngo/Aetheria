@@ -324,8 +324,17 @@ fn set_local_from_world(
     let (pwh, pwr) = parent_world(skel, poses, &bone_ref);
     let rest_off = rest_offset_of(skel, &bone_ref);
     let parent_lin = parent_lin_of(skel, poses, &bone_ref);
-    let desired_pos = parent_lin.inverse() * (want_head - pwh) - rest_off;
-    let desired_rot = (pwr.inverse() * want_rot).normalize();
+    let desired_pos_raw = parent_lin.inverse() * (want_head - pwh) - rest_off;
+    let desired_rot_raw = (pwr.inverse() * want_rot).normalize();
+    let (desired_pos, desired_rot) = if skel.blender_rest_frame {
+        let rq = bone_ref.rest_orientation();
+        (
+            rq.inverse() * desired_pos_raw,
+            (rq.inverse() * desired_rot_raw * rq).normalize(),
+        )
+    } else {
+        (desired_pos_raw, desired_rot_raw)
+    };
     if let Some(b) = skel.bones.get_mut(bone_id) {
         b.local_pos = b.local_pos.lerp(desired_pos, inf);
         b.set_local_rotation(b.local_rotation().slerp(desired_rot, inf));
@@ -346,7 +355,12 @@ fn set_local_pos_from_world(
     let (pwh, _pwr) = parent_world(skel, poses, &bone_ref);
     let rest_off = rest_offset_of(skel, &bone_ref);
     let parent_lin = parent_lin_of(skel, poses, &bone_ref);
-    let desired_pos = parent_lin.inverse() * (want_head - pwh) - rest_off;
+    let desired_pos_raw = parent_lin.inverse() * (want_head - pwh) - rest_off;
+    let desired_pos = if skel.blender_rest_frame {
+        bone_ref.rest_orientation().inverse() * desired_pos_raw
+    } else {
+        desired_pos_raw
+    };
     if let Some(b) = skel.bones.get_mut(bone_id) {
         b.local_pos = b.local_pos.lerp(desired_pos, inf);
     }
@@ -641,7 +655,12 @@ fn evaluate_entry(
                 bone_pose_of(&poses, bone),
                 bone_pose_of(&poses, target_bone),
             ) {
-                let obvec = (wp.world_rot * track_axis.unit()).normalize_or_zero();
+                let axis_local = if skel.blender_rest_frame {
+                    skel.bones[bone].rest_orientation() * track_axis.unit()
+                } else {
+                    track_axis.unit()
+                };
+                let obvec = (wp.world_rot * axis_local).normalize_or_zero();
                 let tar = (tp.world_head - wp.world_head).normalize_or_zero();
                 if obvec.length_squared() > 1e-8 && tar.length_squared() > 1e-8 {
                     let delta = Quat::from_rotation_arc(obvec, tar);
