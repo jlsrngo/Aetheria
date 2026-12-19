@@ -472,8 +472,19 @@ fn apply_limit_constraints(skel: &mut RigSkeleton, constraints: &[RigConstraint]
                     continue;
                 }
                 if let Some(b) = skel.bones.get_mut(bone) {
-                    let lim = JointLimits::from_deg(*min_deg, *max_deg);
-                    let clamped = lim.clamp_quat(b.local_rot);
+                    let clamped = if skel.blender_rest_frame {
+                        // Blender Euler('XYZ') is extrinsic XYZ == intrinsic ZYX.
+                        let (rz, ry, rx) = b.local_rot.to_euler(glam::EulerRot::ZYX);
+                        Quat::from_euler(
+                            glam::EulerRot::ZYX,
+                            rz.clamp(min_deg.z.to_radians(), max_deg.z.to_radians()),
+                            ry.clamp(min_deg.y.to_radians(), max_deg.y.to_radians()),
+                            rx.clamp(min_deg.x.to_radians(), max_deg.x.to_radians()),
+                        )
+                    } else {
+                        let lim = JointLimits::from_deg(*min_deg, *max_deg);
+                        lim.clamp_quat(b.local_rot)
+                    };
                     b.local_rot = b.local_rot.slerp(clamped, inf).normalize();
                 }
             }
@@ -535,9 +546,18 @@ fn apply_space_constraints(
                             })
                         })
                         .unwrap_or((Vec3::ZERO, Quat::IDENTITY, bone_ref.head));
-                    let desired_local_pos =
+                    let desired_local_pos_raw =
                         parent_wr.inverse() * (target_wh - parent_wh) - rest_off;
-                    let desired_local_rot = (parent_wr.inverse() * target_wr).normalize();
+                    let desired_local_rot_raw = (parent_wr.inverse() * target_wr).normalize();
+                    let (desired_local_pos, desired_local_rot) = if skel.blender_rest_frame {
+                        let rq = bone_ref.rest_orientation();
+                        (
+                            rq.inverse() * desired_local_pos_raw,
+                            (rq.inverse() * desired_local_rot_raw * rq).normalize(),
+                        )
+                    } else {
+                        (desired_local_pos_raw, desired_local_rot_raw)
+                    };
                     if let Some(bm) = skel.bones.get_mut(bone) {
                         bm.local_pos = bm.local_pos.lerp(desired_local_pos, inf);
                         bm.local_rot = bm.local_rot.slerp(desired_local_rot, inf);
@@ -996,8 +1016,14 @@ pub(crate) fn solve_ik_chain(
                                     .map(|pw| pw.world_rot)
                                     .unwrap_or(Quat::IDENTITY);
                                 let cur_world = poses[root_id].world_rot;
-                                let new_local =
+                                let new_delta =
                                     (parent_rot.inverse() * q_world * cur_world).normalize();
+                                let new_local = if skel.blender_rest_frame {
+                                    let rq = skel.bones[root_id].rest_orientation();
+                                    (rq.inverse() * new_delta * rq).normalize()
+                                } else {
+                                    new_delta
+                                };
                                 if let Some(rb) = skel.bones.get_mut(root_id) {
                                     rb.set_local_rotation(new_local);
                                 }
@@ -1164,7 +1190,12 @@ pub(crate) fn solve_fabrik_on_skeleton(
         }
         let world_rot = Quat::from_rotation_arc(rest_dir, solved_dir);
         let solved_local = (parent_world_rot.inverse() * world_rot).normalize();
-        let orig_local = orig_locals[i];
+        let orig_local = if skel.blender_rest_frame {
+            let rq = skel.bones[id].rest_orientation();
+            (rq * orig_locals[i] * rq.inverse()).normalize()
+        } else {
+            orig_locals[i]
+        };
         let (mut ex, mut ey, mut ez) = solved_local.to_euler(glam::EulerRot::XYZ);
         let (ox, oy, oz) = orig_local.to_euler(glam::EulerRot::XYZ);
         let bone = &skel.bones[id];
@@ -1187,10 +1218,16 @@ pub(crate) fn solve_fabrik_on_skeleton(
             }
         }
         (ex, ey, ez) = (comps[0], comps[1], comps[2]);
-        let mut local_rot = Quat::from_euler(glam::EulerRot::XYZ, ex, ey, ez).normalize();
+        let mut delta_rot = Quat::from_euler(glam::EulerRot::XYZ, ex, ey, ez).normalize();
         if let Some(lim) = skel.bones[id].limits {
-            local_rot = lim.clamp_quat(local_rot);
+            delta_rot = lim.clamp_quat(delta_rot);
         }
+        let local_rot = if skel.blender_rest_frame {
+            let rq = skel.bones[id].rest_orientation();
+            (rq.inverse() * delta_rot * rq).normalize()
+        } else {
+            delta_rot
+        };
         if i + 1 == end_idx {
             tip_parent_world = parent_world_rot;
         }
@@ -1207,7 +1244,7 @@ pub(crate) fn solve_fabrik_on_skeleton(
                 b.scale += dir * (par * (own_factor - 1.0));
             }
         }
-        parent_world_rot = (parent_world_rot * local_rot).normalize();
+        parent_world_rot = (parent_world_rot * delta_rot).normalize();
         tip_solved_world = parent_world_rot;
     }
 
@@ -1217,10 +1254,16 @@ pub(crate) fn solve_fabrik_on_skeleton(
     if rot_w < 0.999 && end_idx >= 1 {
         let tip_id = &chain[end_idx - 1];
         let desired_world = tip_solved_world.slerp(orig_tip_world_rot, 1.0 - rot_w);
-        let mut local_rot = (tip_parent_world.inverse() * desired_world).normalize();
+        let mut delta_rot = (tip_parent_world.inverse() * desired_world).normalize();
         if let Some(lim) = skel.bones[tip_id].limits {
-            local_rot = lim.clamp_quat(local_rot);
+            delta_rot = lim.clamp_quat(delta_rot);
         }
+        let local_rot = if skel.blender_rest_frame {
+            let rq = skel.bones[tip_id].rest_orientation();
+            (rq.inverse() * delta_rot * rq).normalize()
+        } else {
+            delta_rot
+        };
         if let Some(b) = skel.bones.get_mut(tip_id) {
             b.set_local_rotation(local_rot);
         }
