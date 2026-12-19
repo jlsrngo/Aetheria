@@ -268,6 +268,8 @@ export async function buildUnifiedScene(opts?: {
   objectId?: string;
   prompt?: string;
   constructionIr?: Record<string, unknown>;
+  /** Explicit opt-in for the isolated 17-part demo/benchmark fixture when `constructionIr` is omitted. */
+  useDemoFixture?: boolean;
   materialDoc?: string;
   conditionTorso?: boolean;
   bakeMaterials?: boolean;
@@ -282,6 +284,7 @@ export async function buildUnifiedScene(opts?: {
       objectId: opts?.objectId ?? "hero_character",
       prompt: opts?.prompt,
       constructionIr: opts?.constructionIr,
+      useDemoFixture: opts?.useDemoFixture,
       materialDoc: opts?.materialDoc,
       conditionTorso: opts?.conditionTorso ?? true,
       bakeMaterials: opts?.bakeMaterials ?? true,
