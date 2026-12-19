@@ -394,10 +394,9 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
         }
         ForceFieldKind::Vortex => {
             if spec.shape == FieldShape::Point {
-                // Blender Point Vortex: tangential swirl + inward centripetal pull + damping.
-                let tang = g.nor.cross(vec_to_point).normalize_or_zero() * (strength * 2.4 * g.distance * falloff);
-                let cent = g.nor.cross(tang) * strength.abs();
-                tang + cent - point.velocity * 2.0
+                // Blender Point Vortex (`effect.cc`, `flow=0`, verified against Blender 5.3.1
+                // `vortex_point_z_frames` at ts=1/60): pure tangential swirl `nor × r * strength * falloff`.
+                g.nor.cross(vec_to_point) * (strength * falloff)
             } else {
                 let temp = g.nor2.cross(g.vec_to_point2);
                 let mut f = g.nor2.cross(temp) * (strength * 2.4 * falloff);
@@ -559,11 +558,11 @@ mod tests {
         let a = eval_force_field(&grav, &pt(Vec3::new(2.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
         assert!((a.x - 1.6).abs() < 1e-5, "grav force: {a}");
 
-        // Vortex point: tangential (+Y) + inward centripetal (-X) at (1,0,0).
+        // Vortex point: pure tangential swirl (+Y) at (1,0,0), matching Blender 5.3.1 `effect.cc` (`flow=0`).
         let vort = ForceFieldSpec { kind: ForceFieldKind::Vortex, strength: 2.0, ..Default::default() };
         let a = eval_force_field(&vort, &pt(Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
-        // tang=(0, 2*2.4*1*0.5, 0)=(0, 2.4, 0); cent=Z x tang * 2 = (-4.8, 0, 0)
-        assert!((a.y - 2.4).abs() < 1e-5 && (a.x + 4.8).abs() < 1e-5, "vortex: {a}");
+        // falloff=0.5 (default power=2, dist=1): 2.0 * 0.5 * (Z x X) = (0, 1.0, 0)
+        assert!((a.y - 1.0).abs() < 1e-5 && a.x.abs() < 1e-5, "vortex: {a}");
 
         // Harmonic rest length: size=1 at dist 3 -> vec scaled (3-1)/3; force=-s*falloff*vec
         let harm = ForceFieldSpec {
