@@ -158,8 +158,11 @@ describe("unifiedSceneClient", () => {
 
     const built = await buildUnifiedScene({
       objectId: "hero_character",
+      useDemoFixture: true,
       sequence: DEFAULT_CHARACTER_ACTIONS,
     });
+    const buildPayload = JSON.parse(String(apiFetchMock.mock.calls[0]?.[1]?.body));
+    expect(buildPayload.useDemoFixture).toBe(true);
     expect(built.sceneId).toBe("uscene_1");
     expect(built.rigHygiene.passed).toBe(true);
     expect(built.rigHygiene.boneCount).toBe(16);
