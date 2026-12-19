@@ -132,6 +132,10 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   assert.equal(docsCi.outputs.gp, "false");
   assert.equal(docsCi.outputs.geometry_blender, "false");
   assert.equal(docsCi.outputs.audio_blender, "false");
+  assert.equal(docsCi.outputs.physics_blender, "false");
+  assert.equal(docsCi.outputs.rigging_blender, "false");
+  assert.equal(docsCi.outputs.rendering_blender, "false");
+  assert.equal(docsCi.outputs.shading_blender, "false");
   assert.equal(docsCi.outputs.visual, "false");
   assert.equal(docsCi.outputs.e2e, "false");
 
@@ -173,11 +177,24 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   const seqCi = computeCiPlan(["core/scene-core/src/sequencer/sound.rs"]);
   assert.equal(seqCi.outputs.audio_blender, "true");
   assert.equal(seqCi.outputs.geometry_blender, "false");
+  assert.equal(seqCi.outputs.physics_blender, "false");
+  assert.equal(seqCi.outputs.rigging_blender, "false");
+  assert.equal(seqCi.outputs.rendering_blender, "false");
+  assert.equal(seqCi.outputs.shading_blender, "false");
+
+  assert.equal(computeCiPlan(["core/motion/src/core/sim/force_fields.rs"]).outputs.physics_blender, "true");
+  assert.equal(computeCiPlan(["core/rigging/src/core/graph/skeleton.rs"]).outputs.rigging_blender, "true");
+  assert.equal(computeCiPlan(["core/render-cpu/src/cpu/mod.rs"]).outputs.rendering_blender, "true");
+  assert.equal(computeCiPlan(["core/material/src/core/graph/shader_math.rs"]).outputs.shading_blender, "true");
 
   const blenderHelperCi = computeCiPlan(["scripts/ensure-blender-bin.mjs"]);
   assert.equal(blenderHelperCi.outputs.gp, "true");
   assert.equal(blenderHelperCi.outputs.geometry_blender, "true");
   assert.equal(blenderHelperCi.outputs.audio_blender, "true");
+  assert.equal(blenderHelperCi.outputs.physics_blender, "true");
+  assert.equal(blenderHelperCi.outputs.rigging_blender, "true");
+  assert.equal(blenderHelperCi.outputs.rendering_blender, "true");
+  assert.equal(blenderHelperCi.outputs.shading_blender, "true");
 
   const forcedCi = computeCiPlan(["README.md"], { forceFull: true });
   assert.equal(forcedCi.outputs.frontend, "true");
@@ -192,4 +209,8 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   assert.equal(forcedCi.outputs.gp, "true");
   assert.equal(forcedCi.outputs.geometry_blender, "true");
   assert.equal(forcedCi.outputs.audio_blender, "true");
+  assert.equal(forcedCi.outputs.physics_blender, "true");
+  assert.equal(forcedCi.outputs.rigging_blender, "true");
+  assert.equal(forcedCi.outputs.rendering_blender, "true");
+  assert.equal(forcedCi.outputs.shading_blender, "true");
 });

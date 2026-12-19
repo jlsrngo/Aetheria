@@ -45,6 +45,10 @@ jobs:
       gp: ${{ steps.filter.outputs.gp }}
       geometry_blender: ${{ steps.filter.outputs.geometry_blender }}
       audio_blender: ${{ steps.filter.outputs.audio_blender }}
+      physics_blender: ${{ steps.filter.outputs.physics_blender }}
+      rigging_blender: ${{ steps.filter.outputs.rigging_blender }}
+      rendering_blender: ${{ steps.filter.outputs.rendering_blender }}
+      shading_blender: ${{ steps.filter.outputs.shading_blender }}
       visual: ${{ steps.filter.outputs.visual }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
@@ -670,12 +674,204 @@ jobs:
           cargo test -p scene-core --test audio_blender_parity_e2e -- --include-ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  physics-blender-parity:
+    name: Physics Direct Blender 5.3.1 Parity
+    runs-on: windows-latest
+    needs: [changes]
+    if: needs.changes.outputs.physics_blender == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache pinned Blender 5.3.1 binary
+        uses: actions/cache@v4
+        with:
+          path: .cache/blender/blender-5.3.1-windows-x64
+          key: blender-5.3.1-win64-7545c1e6e505
+
+      - name: Install, verify SHA256, and bind explicit BLENDER_BIN
+        shell: pwsh
+        run: |
+          node scripts/ensure-blender-bin.mjs --install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $env:GITHUB_WORKSPACE ".cache\blender\blender-5.3.1-windows-x64\blender.exe"
+          if (-not (Test-Path $bin)) { throw "BLENDER_BIN missing at $bin" }
+          "BLENDER_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $goldenPath = Join-Path $env:RUNNER_TEMP "aetheria\blender_physics_golden.json"
+          "AETHERIA_BLENDER_PHYSICS_GOLDEN_JSON=$goldenPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate Blender 5.3.1 Physics golden JSON
+        shell: pwsh
+        run: |
+          & $env:BLENDER_BIN --background --factory-startup --python-exit-code 1 --python scripts\generate-blender-physics-golden.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Physics Blender 5.3.1 parity suite
+        shell: pwsh
+        run: |
+          cargo test -p motion --test blender_physics_parity -- --include-ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  rigging-blender-parity:
+    name: Rigging Direct Blender 5.3.1 Parity
+    runs-on: windows-latest
+    needs: [changes]
+    if: needs.changes.outputs.rigging_blender == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache pinned Blender 5.3.1 binary
+        uses: actions/cache@v4
+        with:
+          path: .cache/blender/blender-5.3.1-windows-x64
+          key: blender-5.3.1-win64-7545c1e6e505
+
+      - name: Install, verify SHA256, and bind explicit BLENDER_BIN
+        shell: pwsh
+        run: |
+          node scripts/ensure-blender-bin.mjs --install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $env:GITHUB_WORKSPACE ".cache\blender\blender-5.3.1-windows-x64\blender.exe"
+          if (-not (Test-Path $bin)) { throw "BLENDER_BIN missing at $bin" }
+          "BLENDER_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $goldenPath = Join-Path $env:RUNNER_TEMP "aetheria\blender_rigging_golden.json"
+          "AETHERIA_BLENDER_RIGGING_GOLDEN_JSON=$goldenPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate Blender 5.3.1 Rigging golden JSON
+        shell: pwsh
+        run: |
+          & $env:BLENDER_BIN --background --factory-startup --python-exit-code 1 --python scripts\generate-blender-rigging-golden.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Rigging Blender 5.3.1 parity suite
+        shell: pwsh
+        run: |
+          cargo test -p rigging --test blender_rigging_parity -- --include-ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  rendering-blender-parity:
+    name: Rendering Direct Blender 5.3.1 Parity
+    runs-on: windows-latest
+    needs: [changes]
+    if: needs.changes.outputs.rendering_blender == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache pinned Blender 5.3.1 binary
+        uses: actions/cache@v4
+        with:
+          path: .cache/blender/blender-5.3.1-windows-x64
+          key: blender-5.3.1-win64-7545c1e6e505
+
+      - name: Install, verify SHA256, and bind explicit BLENDER_BIN
+        shell: pwsh
+        run: |
+          node scripts/ensure-blender-bin.mjs --install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $env:GITHUB_WORKSPACE ".cache\blender\blender-5.3.1-windows-x64\blender.exe"
+          if (-not (Test-Path $bin)) { throw "BLENDER_BIN missing at $bin" }
+          "BLENDER_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $goldenDir = Join-Path $env:RUNNER_TEMP "aetheria\blender_rendering_golden"
+          "AETHERIA_BLENDER_RENDERING_GOLDEN_DIR=$goldenDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Render Blender 5.3.1 Cycles CPU golden scenes
+        shell: pwsh
+        run: |
+          & $env:BLENDER_BIN --background --factory-startup --python-exit-code 1 --python scripts\generate-blender-rendering-golden.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Rendering Cycles CPU pixel parity suite
+        shell: pwsh
+        run: |
+          cargo test -p render-cpu --test blender_rendering_parity -- --include-ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  shading-blender-parity:
+    name: Shading Direct Blender 5.3.1 Parity
+    runs-on: windows-latest
+    needs: [changes]
+    if: needs.changes.outputs.shading_blender == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache pinned Blender 5.3.1 binary
+        uses: actions/cache@v4
+        with:
+          path: .cache/blender/blender-5.3.1-windows-x64
+          key: blender-5.3.1-win64-7545c1e6e505
+
+      - name: Install, verify SHA256, and bind explicit BLENDER_BIN
+        shell: pwsh
+        run: |
+          node scripts/ensure-blender-bin.mjs --install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $env:GITHUB_WORKSPACE ".cache\blender\blender-5.3.1-windows-x64\blender.exe"
+          if (-not (Test-Path $bin)) { throw "BLENDER_BIN missing at $bin" }
+          "BLENDER_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $goldenPath = Join-Path $env:RUNNER_TEMP "aetheria\blender_shading_golden.json"
+          "AETHERIA_BLENDER_SHADING_GOLDEN_JSON=$goldenPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate Blender 5.3.1 Shading node golden JSON
+        shell: pwsh
+        run: |
+          & $env:BLENDER_BIN --background --factory-startup --python-exit-code 1 --python scripts\generate-blender-shading-golden.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Shading Blender 5.3.1 golden parity suite
+        shell: pwsh
+        run: |
+          cargo test -p material --test blender_shading_golden -- --include-ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   # Mandatory gate: verifies `changes` succeeded and none of frontend / rust-tests / engine-build / parity gates
   # failed or were cancelled (targeted runs may intentionally mark untouched jobs as `skipped`).
   ci-gate:
     name: CI Final Gate
     runs-on: windows-latest
-    needs: [changes, frontend, rust-tests, engine-build, grease-pencil-blender-parity, geometry-blender-parity, audio-blender-parity]
+    needs: [changes, frontend, rust-tests, engine-build, grease-pencil-blender-parity, geometry-blender-parity, audio-blender-parity, physics-blender-parity, rigging-blender-parity, rendering-blender-parity, shading-blender-parity]
     if: always()
     steps:
       - name: Verify all mandatory CI jobs succeeded or were cleanly skipped
@@ -695,6 +891,10 @@ jobs:
             "grease-pencil-blender-parity" = "${{ needs.grease-pencil-blender-parity.result }}"
             "geometry-blender-parity" = "${{ needs.geometry-blender-parity.result }}"
             "audio-blender-parity" = "${{ needs.audio-blender-parity.result }}"
+            "physics-blender-parity" = "${{ needs.physics-blender-parity.result }}"
+            "rigging-blender-parity" = "${{ needs.rigging-blender-parity.result }}"
+            "rendering-blender-parity" = "${{ needs.rendering-blender-parity.result }}"
+            "shading-blender-parity" = "${{ needs.shading-blender-parity.result }}"
           }
           $allowed = @("success", "skipped")
           $failed = @()
