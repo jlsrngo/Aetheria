@@ -34,6 +34,14 @@ const GEOMETRY_BLENDER_PATTERN =
   /^core\/geometry\/|^core\/conditioning\/|blender_golden|generate-blender-golden\.py|ensure-blender-bin/i;
 const AUDIO_BLENDER_PATTERN =
   /^core\/scene-core\/src\/sequencer\/|^core\/scene-core\/src\/unified_scene\/|^core\/scene-core\/tests\/audio_blender_parity|^core\/audio\/|^core\/motion\/|e2e\/oracle\/audio\/|ensure-blender-bin/i;
+const PHYSICS_BLENDER_PATTERN =
+  /^core\/motion\/|blender_physics_parity|generate-blender-physics-golden\.py|e2e\/oracle\/physics\/|ensure-blender-bin/i;
+const RIGGING_BLENDER_PATTERN =
+  /^core\/rigging\/|blender_rigging_parity|generate-blender-rigging-golden\.py|e2e\/oracle\/rigging\/|ensure-blender-bin/i;
+const RENDERING_BLENDER_PATTERN =
+  /^core\/render-cpu\/|blender_rendering_parity|generate-blender-rendering-golden\.py|e2e\/oracle\/rendering\/|ensure-blender-bin/i;
+const SHADING_BLENDER_PATTERN =
+  /^core\/material\/|blender_shading_golden|generate-blender-shading-golden\.py|e2e\/oracle\/shading\/|ensure-blender-bin/i;
 const VISUAL_CRATE_PATTERN =
   /^core\/(?:geometry|conditioning|scene-core|rigging|motion|material|render-cpu|render-gpu)\/|^benchmarks\/|^scripts\/run-visual-regression\.mjs$/i;
 const E2E_TRIGGER_PATTERN = /^apps\/|^e2e\/|^src-tauri\/|^core\/studio-host\//i;
@@ -503,6 +511,14 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
     plan.full || plan.changedFiles.some((f) => GEOMETRY_BLENDER_PATTERN.test(f));
   const audioBlender =
     plan.full || plan.changedFiles.some((f) => AUDIO_BLENDER_PATTERN.test(f));
+  const physicsBlender =
+    plan.full || plan.changedFiles.some((f) => PHYSICS_BLENDER_PATTERN.test(f));
+  const riggingBlender =
+    plan.full || plan.changedFiles.some((f) => RIGGING_BLENDER_PATTERN.test(f));
+  const renderingBlender =
+    plan.full || plan.changedFiles.some((f) => RENDERING_BLENDER_PATTERN.test(f));
+  const shadingBlender =
+    plan.full || plan.changedFiles.some((f) => SHADING_BLENDER_PATTERN.test(f));
   const visual =
     plan.full ||
     plan.visualRegression ||
@@ -532,6 +548,10 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
       gp: String(gp),
       geometry_blender: String(geometryBlender),
       audio_blender: String(audioBlender),
+      physics_blender: String(physicsBlender),
+      rigging_blender: String(riggingBlender),
+      rendering_blender: String(renderingBlender),
+      shading_blender: String(shadingBlender),
       visual: String(visual),
       e2e: String(e2e),
     },
