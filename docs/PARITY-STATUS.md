@@ -1,7 +1,7 @@
 # Aetheria vs. Blender 5.3.1 Parity Status
 
 > Reference oracle: **Blender 5.3.1** (`hash 6dba84d904e6`), cached/verified via `scripts/ensure-blender-bin.mjs` (SHA256 `7545c1e6e505...`).
-> Last updated in Batch **B1** (`fix/parity-gates-b1`).
+> Last updated in Batch **B4** (`fix/parity-gates-b4`, branched from `origin/main` `1c18703c`).
 
 ---
 
@@ -10,11 +10,11 @@
 | Domain | Oracle Gate / Suite | Status (B1) | Observed Metrics |
 |---|---|---|---|
 | **Geometry** | `cargo test -p geometry --test blender_golden -- --ignored` (`scripts/generate-blender-golden.py`) | **Verified (33/33)** | `33 passed; 0 failed` (`< 1e-6` exact vertex parity on `bevel_all`, `bevel_width`, `bevel_depth`, `solidify`, `extrude`, `inset`, `poke`, `triangulate`, `beautify_area`, `subsurf_l1/l2`, `smooth_1/3`, `convex_hull`, `dual_mesh`, `deform_stretch_z`, `lattice_corner`, `cast_sphere_05`, `edgesplit_sphere`, `gn_mesh_cube_sub3`, etc.; 8 Blender→Aetheria + 7 Aetheria→Blender IO roundtrips). |
-| **Grease Pencil** | `cargo test -p scene-core --test gp_blender_parity` (`benchmarks/gp_parity/generate_blender_gp_fixtures.py`) | **Verified (53 PASS / 6 Budgeted PARTIAL / 0 FAIL / 0 GAP)** | `59` scenarios (`53 PASS` including `07_dots_and_squares` `ssim=0.9964` and `34e_fx_wave` `ssim=0.9915 fg_de=4.68`; `6` remaining scenarios gated by explicit per-scenario `KnownDeltaBudget` bounds). |
+| **Grease Pencil** | `cargo test -p scene-core --test gp_blender_parity` (`benchmarks/gp_parity/generate_blender_gp_fixtures.py`) | **Verified (52 PASS / 7 Budgeted PARTIAL / 0 FAIL / 0 GAP)** | `59` scenarios (`52 PASS` including `07_dots_and_squares` `ssim=0.9964` and `34e_fx_wave` `ssim=0.9915 fg_de=4.68`; `7` remaining scenarios gated by explicit per-scenario `KnownDeltaBudget` bounds). |
 | **Audio & Loudness** | `cargo test -p scene-core --test audio_blender_parity_e2e -- --include-ignored` | **Blender VSE/Audaspace Verified; S9 FFmpeg CI-Only locally** | `5/5` Rust/Python/UnifiedScene & live Blender 5.3.1 suites passed (`11` Blender VSE/3D Speaker scenarios with `mixdown(accuracy=16)`). `audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels` failed locally due to missing `ffmpeg.exe` (`#[ignore]`; executed in CI `audio-blender-parity`). |
 | **Physics** | Planned Batch B2 | **Unverified against live Blender in B1** | Pending Batch B2 oracle gate & audit. |
 | **Rigging** | Planned Batch B3 | **Unverified against live Blender in B1** | Pending Batch B3 oracle gate & audit. |
-| **Rendering** | Planned Batch B4 | **Unverified against live Blender in B1** | Pending Batch B4 oracle gate & audit. |
+| **Rendering** | `cargo test -p render-cpu --test blender_rendering_parity -- --include-ignored` (`scripts/generate-blender-rendering-golden.py`, `e2e/oracle/rendering/run.ps1`) | **Verified (`3/3` Cycles CPU scenes, `128×128 @ 64 spp`)** | `01_emissive_and_diffuse_point`: `RMSE=0.01230 SSIM=0.98021 mean_dE=0.542`; `02_sun_and_three_materials`: `RMSE=0.00603 SSIM=0.99449 mean_dE=0.644`; `03_two_point_lights_cornell`: `RMSE=0.01967 SSIM=0.86958 mean_dE=2.233` (`mean_lum=0.5205` vs `0.5234`). |
 | **Shading** | Planned Batch B5 | **Unverified against live Blender in B1** | Pending Batch B5 oracle gate & audit. |
 
 ---
@@ -60,3 +60,11 @@ Active `KNOWN_DELTA_BUDGETS` (all enforced by `max_pos_err_m`, `max_rad_err_m`, 
 - `S4` `tail_rms` (`0.24866` vs `0.23802`, tol `0.022`): WSOLA Hann tail windowing in `core/scene-core/src/sequencer/sound.rs` vs Audaspace `AUD_PitchReader` (`freq` matches `660.00 Hz` vs `660.00 Hz`).
 - `S7` EQ `+6 dB @ 1 kHz` (`4k: 0.1768 vs 0.1812`, tol `9e-3`): 2nd-order RBJ peaking biquad in `core/scene-core/src/sequencer/sound.rs` vs Blender 2048-pt FFT FIR (`S7b` minimum-phase FIR curve matches `100: 0.0438 vs 0.0444`, `1k: 0.3525 vs 0.3526`, `4k: 0.0444 vs 0.0444`).
 - `S8` `sound_to_samples` (`f=15`: `0.56528` vs `0.47116`; `f=25`: `0.05685` vs `0.04759`): Blender Audaspace `Highpass`/`Lowpass` `Q=1.0` biquads yield `1.19x` passband ripple boost at `440 Hz`, while Aetheria `core/motion/src/core/timeline/curve_ops.rs:386-393` uses flat `1.0x` 4th-order Butterworth; normalized release shape `f25/f15` matches within `4.3e-4` (`0.10057` vs `0.10100`) and `f25/f24` matches `0.63093` vs `0.63096`.
+
+### Rendering (`core/render-cpu/tests/blender_rendering_parity.rs`)
+- **Engine choice:** **Blender 5.3.1 Cycles CPU** (`device='CPU'`, `use_denoising=False`, `view_transform='Standard'`, `look='None'`, `exposure=0.0`, `128×128`, `64 spp`, `max_bounces=4`) paired against Aetheria `render-cpu` (`RenderEngineKind::Path`, `ToneMapper::Standard`, `DenoiseMode::Off`) because both are pure-CPU Z-up physical path tracers with identical watt power normalization and zero GPU driver/WARP variance.
+- **Pixel metrics (exact `gp_blender_parity` RMSE / 8×8 Gaussian SSIM / CIEDE2000 ΔE):**
+  - `01_emissive_and_diffuse_point`: `RMSE=0.01230`, `SSIM=0.98021`, `mean_dE=0.542`, `p95_dE=1.917`, `max_dE=40.019` (`mean_lum` `0.2378` vs `0.2383`).
+  - `02_sun_and_three_materials`: `RMSE=0.00603`, `SSIM=0.99449`, `mean_dE=0.644`, `p95_dE=1.574`, `max_dE=12.912` (`mean_lum` `0.5386` vs `0.5387`).
+  - `03_two_point_lights_cornell`: `RMSE=0.01967`, `SSIM=0.86958`, `mean_dE=2.233`, `p95_dE=6.266`, `max_dE=21.385` (`mean_lum` `0.5205` vs `0.5234`; lower SSIM at 64 spp reflects un-denoised multi-bounce Monte Carlo variance between Sobol-Burley and ZSobol).
+- **Note:** `core/render-gpu` is covered by `cargo test -p render-gpu` in `e2e/oracle/rendering/run.ps1`; live Blender EEVEE vs GPU raster parity is not yet part of B4.
