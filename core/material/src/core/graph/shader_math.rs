@@ -142,8 +142,13 @@ pub fn eval_vector_math(op: VectorMathOp, a: [f32; 3], b: [f32; 3], c: [f32; 3],
             }
         }
         VectorMathOp::Reflect => {
-            let d = 2.0 * dot3(b, a) * scale;
-            v([a[0] * scale - d * b[0], a[1] * scale - d * b[1], a[2] * scale - d * b[2]])
+            let ls = dot3(b, b);
+            if ls <= 1e-12 {
+                v([a[0] * scale, a[1] * scale, a[2] * scale])
+            } else {
+                let d = 2.0 * dot3(b, a) / ls * scale;
+                v([a[0] * scale - d * b[0], a[1] * scale - d * b[1], a[2] * scale - d * b[2]])
+            }
         }
         VectorMathOp::DotProduct => s(dot3(a, b)),
         VectorMathOp::Distance => s(len3([b[0] - a[0], b[1] - a[1], b[2] - a[2]])),
