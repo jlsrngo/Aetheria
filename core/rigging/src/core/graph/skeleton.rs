@@ -1642,6 +1642,9 @@ impl RigSkeleton {
             // Pose scale + inherit-scale modes + hinge (kernel parity
             // K-RIG1). With unit scales, `Full` inheritance and no hinge
             // this reduces exactly to the historical rotation-only chain.
+            if self.blender_rest_frame {
+                eff_pos = b.rest_orientation() * eff_pos;
+            }
             let (world_head, world_rot, lin) =
                 match b.parent.as_ref().and_then(|p| out.get(p).map(|pw| (p, pw))) {
                     Some((parent_id, pw)) => {
@@ -1652,7 +1655,18 @@ impl RigSkeleton {
                         // Hinge bones still attach at the parent's moved head
                         // (full parent linear part moves the offset), but
                         // their rotation/scale chain starts fresh.
-                        let offset_lin = if b.hinge { parent_lin } else { inherited };
+                        // In Blender rest-frame mode, `InheritScaleMode::None`
+                        // also keeps the child head attached to the parent's
+                        // scaled tail offset while discarding parent scale on
+                        // the child's own basis.
+                        let offset_lin = if b.hinge
+                            || (self.blender_rest_frame
+                                && matches!(b.inherit_scale, InheritScaleMode::None))
+                        {
+                            parent_lin
+                        } else {
+                            inherited
+                        };
                         // Local-location bones add their pose translation in
                         // their own frame instead of the parent-rotated frame.
                         let wh = if b.local_location && !self.rest_position {
