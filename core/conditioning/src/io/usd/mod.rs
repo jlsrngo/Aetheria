@@ -1,4 +1,3 @@
-//! OpenUSD exporters (.usda / .usdz).
 
 mod mesh;
 mod usda;

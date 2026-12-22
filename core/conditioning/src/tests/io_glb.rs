@@ -46,7 +46,6 @@ fn png_deflate_roundtrip_and_compression() {
 
 #[test]
 fn glb_albedo_transfer_rebake_and_node_transform_roundtrip() {
-    // Create textured high-poly statue with embedded checkerboard albedo texture
     let mut high = generate_scan_fixture("statue", 5, 0.005, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut high, 1e-4);
     fix_normals(&mut high);
@@ -72,7 +71,6 @@ fn glb_albedo_transfer_rebake_and_node_transform_roundtrip() {
         rgba: tex_rgba,
     }));
 
-    // Decimate, repack UVs, and bake Normal + AO + Albedo transfer
     let mut low = high.clone();
     decimate_qem(&mut low, 180);
     let uv = unwrap_and_pack_uvs(&mut low, 45.0, 0.01);
@@ -105,7 +103,6 @@ fn glb_albedo_transfer_rebake_and_node_transform_roundtrip() {
         "GLB must embed baked baseColorTexture"
     );
 
-    // Reloading exported GLB must preserve UVs and decode the embedded baseColorTexture PNG!
     let reloaded = parse_glb(&glb, "reloaded").unwrap();
     assert!(reloaded.has_uvs(), "reloaded GLB must keep TEXCOORD_0");
     assert!(
@@ -115,7 +112,6 @@ fn glb_albedo_transfer_rebake_and_node_transform_roundtrip() {
     let rt = reloaded.albedo_tex.as_ref().unwrap();
     assert_eq!((rt.width, rt.height), (64, 64));
 
-    // Verify reorient_up works cleanly
     let mut y_up = reloaded.clone();
     let before_z = y_up.aabb().size().z;
     reorient_up(&mut y_up, "y").unwrap();
@@ -124,9 +120,7 @@ fn glb_albedo_transfer_rebake_and_node_transform_roundtrip() {
 
 #[test]
 fn glb_scene_node_transforms_are_applied() {
-    // Build a minimal GLB with a translated & 2x-scaled child node
     let mut bin: Vec<u8> = Vec::new();
-    // Single triangle in Y-up: (0,0,0), (1,0,0), (0,1,0)
     for f in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
         bin.extend_from_slice(&f.to_le_bytes());
     }
@@ -149,7 +143,6 @@ fn glb_scene_node_transforms_are_applied() {
 
     let m = parse_glb(&glb, "xform").unwrap();
     let bb = m.aabb();
-    // glTF Y in [5, 7] maps to HullYeah Z in [5, 7], X in [0, 2]
     assert!(
         (bb.min.z - 5.0).abs() < 1e-4,
         "expected min.z=5.0, got {}",
@@ -169,7 +162,6 @@ fn glb_scene_node_transforms_are_applied() {
 
 #[test]
 fn multi_part_assembly_preserve_parts_and_per_part_hulls_roundtrip() {
-    // Build a 3-part touching assembly: concave arch `housing` + touching `lid` + `knob`
     let mut housing = generate_scan_fixture("arch", 3, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut housing, 1e-4);
     fix_normals(&mut housing);
@@ -178,7 +170,6 @@ fn multi_part_assembly_preserve_parts_and_per_part_hulls_roundtrip() {
     let mut lid = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut lid, 1e-4);
     fix_normals(&mut lid);
-    // Scale & rest `lid` directly flush on top of `housing` (z = 1.0) so touching seam tests weld isolation!
     for v in &mut lid.verts {
         v.x *= 0.6;
         v.y *= 0.4;
@@ -230,7 +221,6 @@ fn multi_part_assembly_preserve_parts_and_per_part_hulls_roundtrip() {
     }
     assert_eq!(asm.used_part_count(), 3);
 
-    // Export multi-part GLB -> re-import via parse_glb and verify all 3 named parts survive!
     let init_asset = AssetState {
         mesh: asm,
         high_mesh: None,
@@ -254,7 +244,6 @@ fn multi_part_assembly_preserve_parts_and_per_part_hulls_roundtrip() {
     );
     assert_eq!(reloaded.part_names, vec!["housing", "lid", "knob"]);
 
-    // Part-isolated weld keeps touching parts strictly separate (3 watertight components!)
     weld_ex(&mut reloaded, 1e-4, true);
     fix_normals(&mut reloaded);
     let st = reloaded.stats();
@@ -269,7 +258,6 @@ fn multi_part_assembly_preserve_parts_and_per_part_hulls_roundtrip() {
     );
     assert_eq!(reloaded.used_part_count(), 3);
 
-    // Decimate + UV pack + per-part convex hull decomposition
     decimate_qem(&mut reloaded, 220);
     assert_eq!(reloaded.used_part_count(), 3);
     let uv = unwrap_and_pack_uvs(&mut reloaded, 45.0, 0.01);
@@ -398,7 +386,6 @@ fn usdz_64_byte_aligned_zip_and_pbr_textures_valid() {
         "must start with ZIP local file header"
     );
 
-    // Parse every local file header and verify 64-byte payload alignment & STORE method
     let mut off = 0usize;
     let mut names = Vec::new();
     while off + 30 <= usdz.len() && &usdz[off..off + 4] == &[0x50, 0x4B, 0x03, 0x04] {
@@ -457,7 +444,6 @@ fn usdz_64_byte_aligned_zip_and_pbr_textures_valid() {
     assert!(names
         .iter()
         .any(|n| n == "textures/orm.png" || n == "textures/ao.png"));
-    // Central directory header follows local entries, ending with EOCD signature
     assert_eq!(
         &usdz[off..off + 4],
         &[0x50, 0x4B, 0x01, 0x02],
@@ -509,7 +495,6 @@ fn glb_khr_mesh_quantization_shrinks_geometry_and_roundtrips() {
     assert!(q_txt.contains(r#""componentType":5122"#));
     assert!(q_txt.contains(r#""componentType":5120"#));
 
-    // Round-trip quantized GLB back through parse_glb
     let mut reloaded =
         crate::io::parse_glb(&q_glb, "statue_q").expect("quantized GLB must reload");
     weld(&mut reloaded, 1e-4);

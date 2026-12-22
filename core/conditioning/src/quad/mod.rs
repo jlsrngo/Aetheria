@@ -1,9 +1,3 @@
-//! Pure-Rust triangle-to-quad-dominant pairing (`quadrify()`), inspired by Kiln Appendix B.1 /
-//! QuadLink geometric dual-edge matching with zero-allocation subcubic augmenting-path optimization.
-//!
-//! Pairs adjacent manifold triangles sharing an interior edge into strictly convex, consistently
-//! wound quadrilaterals respecting dihedral angle, interior corner angle (`[25°, 155°]`),
-//! material boundaries, part boundaries, and UV chart seams.
 mod field;
 pub mod landmarks;
 mod matching;

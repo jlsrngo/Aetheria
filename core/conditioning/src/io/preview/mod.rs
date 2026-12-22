@@ -1,4 +1,3 @@
-//! Zero-GPU software preview and diagnostic renderers.
 
 mod lens;
 mod panel;

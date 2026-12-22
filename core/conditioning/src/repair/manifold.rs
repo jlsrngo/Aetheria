@@ -1,16 +1,9 @@
-//! Non-manifold repair (duplicate strip, fin prune, pinch-vertex split).
 use crate::mesh::Mesh;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::weld::compact_unused_verts;
 
-/// Resolve non-manifold geometry common in raw photogrammetry & GenAI scans:
-/// 1) Strip duplicate/overlapping faces (same 3 vertex indices).
-/// 2) Prune non-manifold fin triangles on edges shared by >2 faces (preferring removal of
-///    dangling boundary fins or lowest-area outlier faces until all edges have <=2 faces).
-/// 3) Split non-manifold "pinch" vertices whose incident triangles form >1 edge-connected fan.
-/// Returns total actions performed (faces removed + vertices split).
 pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
     let mut actions = 0usize;
     let keep_uvs = mesh.has_uvs();
@@ -18,7 +11,6 @@ pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
     let keep_mats = mesh.has_materials();
     let keep_parts = mesh.has_parts();
 
-    // 1. Deduplicate identical vertex-set faces & degenerate triangles
     let mut seen: HashSet<[usize; 3]> = HashSet::with_capacity(mesh.tris.len());
     let mut alive = vec![true; mesh.tris.len()];
     for (ti, &t) in mesh.tris.iter().enumerate() {
@@ -35,7 +27,6 @@ pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
         }
     }
 
-    // 2. Iteratively resolve non-manifold edges (edges with >2 incident alive triangles)
     for _pass in 0..8 {
         let mut edge_tris: HashMap<(usize, usize), Vec<usize>> =
             HashMap::with_capacity(mesh.tris.len() * 2);
@@ -56,7 +47,6 @@ pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
         if nm_edges.is_empty() {
             break;
         }
-        // Sort deterministically by edge key
         nm_edges.sort_by_key(|(k, _)| *k);
 
         let mut removed_any = false;
@@ -65,8 +55,6 @@ pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
             if live_ts.len() <= 2 {
                 continue;
             }
-            // Score each face on this non-manifold edge: faces with boundary edges (fins) or tiny area
-            // are dropped first; faces sharing 2 manifold edges with neighbors are kept.
             let mut scored: Vec<(usize, usize, f64)> = live_ts
                 .iter()
                 .map(|&ti| {
@@ -81,7 +69,6 @@ pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
                     (ti, manifold_edges, mesh.tri_area(t))
                 })
                 .collect();
-            // Keep the top 2 faces (highest manifold_edges, then largest area)
             scored.sort_by(|a, b| {
                 b.1.cmp(&a.1)
                     .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(Ordering::Equal))
@@ -99,7 +86,6 @@ pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
         }
     }
 
-    // Apply face removals
     if actions > 0 {
         let mut new_tris = Vec::with_capacity(mesh.tris.len());
         let mut new_uvs = Vec::new();
@@ -125,9 +111,6 @@ pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
         mesh.tri_part = new_parts;
     }
 
-    // 3. Split true non-manifold "pinch" vertices (e.g., two closed shells touching at one vertex).
-    // Do NOT split open boundary bowtie vertices caused by temporary holes prior to `fill_holes`,
-    // otherwise hole-filling creates coincident duplicate vertices that re-merge on downstream weld!
     let nv = mesh.verts.len();
     let mut v_tris: Vec<Vec<usize>> = vec![Vec::new(); nv];
     for (ti, &t) in mesh.tris.iter().enumerate() {
@@ -141,7 +124,6 @@ pub fn repair_non_manifold(mesh: &mut Mesh) -> usize {
         if inc.len() <= 2 {
             continue;
         }
-        // Build local edge-adjacency between triangles incident to `vi` (sharing an edge touching `vi`)
         let mut local_edges: HashMap<usize, Vec<usize>> = HashMap::new();
         for (li, &ti) in inc.iter().enumerate() {
             let t = mesh.tris[ti];

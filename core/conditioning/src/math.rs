@@ -177,8 +177,6 @@ impl Aabb {
     }
 }
 
-/// 4x4 symmetric matrix stored as 10 upper-triangular floats for Garland-Heckbert QEM.
-/// Layout: [m00, m01, m02, m03, m11, m12, m13, m22, m23, m33].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SymMat4 {
     pub m: [f64; 10],
@@ -189,7 +187,6 @@ impl SymMat4 {
         Self { m: [0.0; 10] }
     }
 
-    /// Fundamental error quadric `K_p = p * p^T` for plane `ax + by + cz + d = 0`.
     pub fn from_plane(a: f64, b: f64, c: f64, d: f64) -> Self {
         Self {
             m: [
@@ -223,7 +220,6 @@ impl SymMat4 {
         Self { m: out }
     }
 
-    /// Evaluate `v^T * Q * v` for homogeneous point `[x, y, z, 1]`.
     pub fn eval(&self, v: Vec3) -> f64 {
         let q = &self.m;
         let x = v.x;
@@ -241,7 +237,6 @@ impl SymMat4 {
             + q[9]
     }
 
-    /// Solve the 3x3 upper-left linear system `A * v = -b` for the optimal QEM collapse point.
     pub fn solve_optimal(&self) -> Option<Vec3> {
         let q = &self.m;
         let a00 = q[0];
@@ -279,7 +274,6 @@ impl SymMat4 {
     }
 }
 
-/// Column-major 4x4 affine/homogeneous transform matrix (matches glTF 2.0 `node.matrix` layout).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mat4 {
     pub m: [f64; 16],
@@ -292,7 +286,6 @@ impl Mat4 {
         ],
     };
 
-    /// Compose glTF `T * R * S` where `rot` is `[x, y, z, w]` unit quaternion.
     pub fn from_trs(t: [f64; 3], rot: [f64; 4], s: [f64; 3]) -> Self {
         let len = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
         let (x, y, z, w) = if len > 1e-12 {
@@ -359,7 +352,6 @@ impl Mat4 {
         )
     }
 
-    /// Determinant of the upper-left 3x3 linear block (negative => mirrored transform).
     pub fn det3(&self) -> f64 {
         let m = &self.m;
         m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
@@ -367,8 +359,6 @@ impl Mat4 {
     }
 }
 
-/// Compute 3 orthonormal principal axes (eigenvectors of a 3x3 symmetric covariance matrix)
-/// via cyclic Jacobi rotations. Returns axes sorted from largest to smallest eigenvalue.
 pub fn pca_axes(points: &[Vec3]) -> [Vec3; 3] {
     let default = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -400,7 +390,6 @@ pub fn pca_axes(points: &[Vec3]) -> [Vec3; 3] {
 
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..18 {
-        // Pick largest off-diagonal element
         let pairs = [(0, 1), (0, 2), (1, 2)];
         let (mut p, mut q, mut max_off) = (0, 1, 0.0);
         for &(i, j) in &pairs {

@@ -1,4 +1,3 @@
-//! Software G-buffer panel rasterizer and shader.
 use super::lens::StudioLens;
 use crate::io::prelude::*;
 
@@ -13,7 +12,6 @@ fn sinc_pi(x: f64) -> f64 {
     }
 }
 
-/// Software G-buffer rasterizer + 3-point Oren-Nayar studio clay / SSAO / cavity / Zebra / Curvature shader.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_panel_gbuffer(
     rgb: &mut [u8],
@@ -137,7 +135,6 @@ pub(super) fn render_panel_gbuffer(
         }
     }
 
-    // Precompute phase buffer for Nyquist-antialiased Zebra stripes
     let view = forward * -1.0;
     let zebra_axis = (up * 0.72 + right * 0.55 + forward * 0.18).norm();
     let zebra_phase: Vec<f32> = if lens == StudioLens::Zebra {
@@ -163,7 +160,6 @@ pub(super) fn render_panel_gbuffer(
         Vec::new()
     };
 
-    // 12-tap golden-angle horizon SSAO constants (adapted from FORM-TASTE lighting.py)
     let world_radius = (0.11 * diag).max(1e-4);
     let radius_px = (world_radius * scale).clamp(3.0, 18.0);
     let inv_scale = 1.0 / scale.max(1e-6);
@@ -174,7 +170,6 @@ pub(super) fn render_panel_gbuffer(
         *tap = ((r * ang.cos()).round(), (r * ang.sin()).round());
     }
 
-    // 3-point camera-anchored gallery lights (warm key, cool sky fill, crisp rim)
     let l_key = (right * 0.58 + up * 0.52 - forward * 0.63).norm();
     let l_fill = (right * -0.72 + up * 0.35 - forward * 0.60).norm();
     let l_rim = (right * -0.25 + up * 0.45 + forward * 0.86).norm();
@@ -211,7 +206,6 @@ pub(super) fn render_panel_gbuffer(
             }
             let ndv = ndv.clamp(0.0, 1.0);
 
-            // Screen-space 12-tap horizon SSAO + ground-plane contact occlusion
             let mut occ = 0.0_f64;
             for &(dx, dy) in &taps {
                 let ix = (px as isize + dx as isize).clamp(0, (vw - 1) as isize) as usize;

@@ -1,4 +1,3 @@
-//! Binary glTF 2.0 (.glb) reader and writer.
 
 mod export;
 mod json;

@@ -1,4 +1,3 @@
-//! Minimal zero-dependency JSON value/parser used by the GLB reader.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -22,7 +21,6 @@ pub(super) fn json_escape_str(s: &str) -> String {
     out
 }
 
-// --- Minimal zero-dependency JSON parser for GLB chunk reading ---
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(super) enum JVal {

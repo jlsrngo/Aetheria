@@ -1,4 +1,3 @@
-//! Conditioning crate integration tests, grouped by domain.
 
 mod bake_physics;
 mod form_metrics;

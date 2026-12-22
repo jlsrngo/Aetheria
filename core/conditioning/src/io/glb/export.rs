@@ -1,17 +1,11 @@
-//! Binary glTF 2.0 (.glb) writer.
 use super::json::json_escape_str;
 use crate::io::normals::baked_corner_normals;
 use crate::io::prelude::*;
 
-/// Export pure-Rust binary glTF 2.0 `.glb` (Y-up, normals, UVs, multi-material PBR or
-/// single-draw-call baked Normal + Packed ORM + Albedo PBR, LODs, optional `UCX_*` collision hulls).
 pub fn export_glb(asset: &AssetState, include_hulls: bool) -> Vec<u8> {
     export_glb_with_options(asset, include_hulls, false)
 }
 
-/// Export compact binary glTF 2.0 `.glb` using `KHR_mesh_quantization` (`i16` positions +
-/// node TRS dequantization, `i8` normalized normals/tangents, `u16` normalized UVs & indices)
-/// for ~2.3x-3.5x smaller geometry buffers with zero decoder dependencies.
 pub fn export_glb_quantized(asset: &AssetState, include_hulls: bool) -> Vec<u8> {
     export_glb_with_options(asset, include_hulls, true)
 }
@@ -25,7 +19,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         normals: Vec<f32>,
         tangents: Vec<f32>,
         uvs: Vec<f32>,
-        /// `(gltf_material_idx, triangle_indices)` sharing the same vertex buffer.
         primitives: Vec<(usize, Vec<u32>)>,
         min_p: [f32; 3],
         max_p: [f32; 3],
@@ -38,7 +31,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         .map_or(false, |h| h.used_material_count() > 1)
         || asset.mesh.used_material_count() > 1;
 
-    // Build material remap for unbaked multi-material meshes (mapping mesh material slot -> glTF material index)
     let mut unbaked_mats: Vec<PbrMaterial> = Vec::new();
     let mut mat_remap: BTreeMap<u16, usize> = BTreeMap::new();
     if !is_baked && asset.mesh.has_materials() {
@@ -83,7 +75,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         let mut max_p = [f32::NEG_INFINITY; 3];
 
         if let Some(t_uvs) = tri_uvs {
-            // Use the exact same area-weighted seam tangent basis as `bake_pbr_maps_with_mode`!
             let corner_normals = baked_corner_normals(verts, tris);
             let corner_t = compute_seam_tangents(verts, tris, t_uvs, &corner_normals);
             let mut key_map = std::collections::HashMap::with_capacity(verts.len() * 2);
@@ -121,8 +112,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
                 }
             }
         } else {
-            // Pure indexed shared vertices (watertight & strictly convex in trimesh / PhysX / Godot!)
-            // Compute smooth area-weighted vertex normals
             let mut v_norms = vec![Vec3::ZERO; verts.len()];
             for &t in tris {
                 let n = (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]);
@@ -182,7 +171,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
     let mut packs = Vec::new();
     let part_ids = asset.mesh.used_part_ids();
     if part_ids.len() > 1 {
-        // Multi-part assembly: export one named glTF visual node per preserved sub-part!
         for &pid in &part_ids {
             let sub = asset.mesh.extract_part_mesh(pid);
             let sub_uv = if sub.has_uvs() {
@@ -220,7 +208,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         ));
     }
 
-    // Export generated QEM LOD chain (`<name>_LOD1`, `<part>_LOD1`, ...)
     for (lod_name, lod_m) in asset.lods.iter() {
         let lod_parts = lod_m.used_part_ids();
         if lod_parts.len() > 1 {
@@ -306,7 +293,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
                 inv_scale[ax] = 32767.0 / half;
             }
 
-            // POSITION: i16 VEC3 padded to 8-byte stride (glTF 2.0 4-byte alignment rule)
             while bin.len() % 4 != 0 {
                 bin.push(0);
             }
@@ -335,7 +321,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
                 qmin[0], qmin[1], qmin[2], qmax[0], qmax[1], qmax[2]
             ));
 
-            // NORMAL: i8 VEC3 normalized, padded to 4-byte stride (3x smaller than f32!)
             while bin.len() % 4 != 0 {
                 bin.push(0);
             }
@@ -359,7 +344,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
                 r#"{{"bufferView":{bv_norm},"componentType":5120,"normalized":true,"count":{vcnt},"type":"VEC3"}}"#
             ));
 
-            // TEXCOORD_0: u16 VEC2 normalized when in [0, 1], else f32 fallback
             let uv_in_unit = pk.uvs.iter().all(|&u| u >= -1e-4 && u <= 1.0 + 1e-4);
             while bin.len() % 4 != 0 {
                 bin.push(0);
@@ -392,7 +376,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
                 ));
             }
 
-            // TANGENT: i8 VEC4 normalized (4x smaller than f32!)
             let acc_tan_opt = if !pk.tangents.is_empty() {
                 while bin.len() % 4 != 0 {
                     bin.push(0);
@@ -551,7 +534,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         }
     };
 
-    // Build glTF materials[] & optional embedded PBR Normal / ORM / AO / Albedo PNG textures
     let mut textures_chunk = String::new();
     let mut materials_json: Vec<String> = Vec::new();
 
@@ -567,8 +549,6 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             br.normal_png.len()
         ));
 
-        // Multi-material Forma assemblies share a single glTF 2.0 Packed ORM PNG (`R=AO, G=Roughness, B=Metallic`)
-        // across both `occlusionTexture` and `metallicRoughnessTexture` (1 draw call, zero duplicate image!).
         let use_packed_orm = multi_mat_source && br.orm_png.is_some();
         let occ_bytes: &[u8] = if use_packed_orm {
             br.orm_png.as_deref().unwrap_or(&br.ao_png)

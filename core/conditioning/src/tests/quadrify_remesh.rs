@@ -16,8 +16,6 @@ use std::sync::Arc;
 
 #[test]
 fn voxel_remesh_eliminates_self_intersections_and_internal_cavities() {
-    // Construct a pathological GenAI soup: two overlapping intersecting solids + an inverted
-    // internal trapped cavity + 2 PBR materials!
     let mut s1 = generate_scan_fixture("statue", 4, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut s1, 1e-4);
     fix_normals(&mut s1);
@@ -32,7 +30,6 @@ fn voxel_remesh_eliminates_self_intersections_and_internal_cavities() {
         v.z = (v.z + 0.5) * 0.55 + 0.20;
     }
 
-    // Trapped internal inverted cavity inside s1!
     let mut inner = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut inner, 1e-4);
     for v in &mut inner.verts {
@@ -41,7 +38,7 @@ fn voxel_remesh_eliminates_self_intersections_and_internal_cavities() {
         v.z = v.z * 0.15 + 0.50;
     }
     for t in &mut inner.tris {
-        t.swap(1, 2); // inverted normals!
+        t.swap(1, 2);
     }
 
     let mut soup = Mesh::new("genai_soup");
@@ -71,7 +68,6 @@ fn voxel_remesh_eliminates_self_intersections_and_internal_cavities() {
     );
     assert_eq!(soup.stats().components, 3);
 
-    // Voxel remesh turns it into a single watertight, 0-self-intersection outer manifold solid!
     voxel_remesh(&mut soup, 48, 2, true);
     let st = soup.stats();
     assert!(
@@ -176,13 +172,12 @@ fn quadrify_recovers_100pct_clean_quads_on_subdivided_crate_and_exports_obj_usda
 
 #[test]
 fn quadrify_respects_uv_seams_materials_and_parts_and_handles_organic_meshes() {
-    // Multi-part, multi-material, UV-packed assembly
     let mut c1 = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut c1, 1e-4);
     fix_normals(&mut c1);
     let mut c2 = c1.clone();
     for v in &mut c2.verts {
-        v.x += 1.0; // touching face-to-face along x!
+        v.x += 1.0;
     }
 
     let mut asm = Mesh::new("asm");
@@ -253,7 +248,6 @@ fn quadrify_respects_uv_seams_materials_and_parts_and_handles_organic_meshes() {
     assert!(usda.contains("int[] faceVertexCounts = [4, 4,"));
     assert!(usda.contains("texCoord2f[] primvars:st = ["));
 
-    // Organic / curved fixtures (statue + arch)
     for kind in ["statue", "arch"] {
         let mut m = generate_scan_fixture(kind, 5, 0.0, 0, 0, 0.0, 1.0).unwrap();
         weld(&mut m, 1e-4);
@@ -279,19 +273,15 @@ fn quadrify_respects_uv_seams_materials_and_parts_and_handles_organic_meshes() {
 
 #[test]
 fn quadrify_augmenting_path_recovers_full_matching_on_4_tri_strip() {
-    // 4 planar triangles in a strip where middle pair (t1, t2) is slightly more square than
-    // outer pairs, tempting naive greedy to pick (t1, t2) and leave t0 & t3 stranded.
-    // Leaf peeling + augmenting path optimization must recover 2 quads (100% paired).
     let mut m = Mesh::new("strip");
     m.verts = vec![
-        Vec3::new(0.0, 0.0, 0.0), // 0
-        Vec3::new(1.0, 0.0, 0.0), // 1
-        Vec3::new(2.0, 0.0, 0.0), // 2
-        Vec3::new(0.1, 1.0, 0.0), // 3
-        Vec3::new(1.0, 1.0, 0.0), // 4
-        Vec3::new(1.9, 1.0, 0.0), // 5
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.1, 1.0, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(1.9, 1.0, 0.0),
     ];
-    // t0=(0,1,3), t1=(1,4,3), t2=(1,2,4), t3=(2,5,4)
     m.tris = vec![[0, 1, 3], [1, 4, 3], [1, 2, 4], [2, 5, 4]];
     let qr = quadrify_mesh(&m, QuadOptions::default());
     assert_eq!(
@@ -324,7 +314,6 @@ fn local_remesh_sphere_locks_k_preserves_uvs_and_achieves_100pct_ic() {
         })
         .collect();
 
-    // Snapshot faces & vertices far below z = 1.0 (guaranteed strictly inside K for sphere at z=1.55, r=0.28)
     let orig_verts = m.verts.clone();
     let orig_colors = m.colors.clone();
     let k_tris_snap: Vec<([usize; 3], [crate::math::Vec2; 3])> = m
@@ -375,7 +364,6 @@ fn local_remesh_sphere_locks_k_preserves_uvs_and_achieves_100pct_ic() {
         st.boundary_edges, st.non_manifold_edges, st.winding_conflicts
     );
 
-    // Verify EVERY protected K triangle & vertex is bit-for-bit untouched (positions, UVs, colors)!
     for &(kt, kuv) in &k_tris_snap {
         let pos = m
             .tris
@@ -395,7 +383,6 @@ fn local_remesh_sphere_locks_k_preserves_uvs_and_achieves_100pct_ic() {
 
 #[test]
 fn local_remesh_holes_and_self_intersection_repair_preserve_k() {
-    // 1. Local hole cap + refinement without touching K
     let mut m = generate_scan_fixture("statue", 6, 0.004, 3, 2, 0.1, 1.0).unwrap();
     weld(&mut m, 1e-4);
     prune_components(&mut m, Some(1), 0.01);
@@ -431,12 +418,10 @@ fn local_remesh_holes_and_self_intersection_repair_preserve_k() {
         st.boundary_edges, st.non_manifold_edges, st.winding_conflicts
     );
 
-    // 2. Localized self-intersection poke on a subdivided crate -> untangled locally while K stays locked!
     let mut box_m = generate_scan_fixture("crate", 6, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut box_m, 1e-4);
     fix_normals(&mut box_m);
     normalize(&mut box_m, Some(1.0), true, true);
-    // Find vertex closest to center of top face (0, 0, 1.0) and poke it deep down through the bottom!
     let top_vi = box_m
         .verts
         .iter()
@@ -448,7 +433,7 @@ fn local_remesh_holes_and_self_intersection_repair_preserve_k() {
         })
         .unwrap()
         .0;
-    box_m.verts[top_vi] = Vec3::new(0.08, 0.05, -0.35); // pierces strictly through bottom face triangles!
+    box_m.verts[top_vi] = Vec3::new(0.08, 0.05, -0.35);
     let si_before = TriBvh::build(&box_m).count_self_intersections(&box_m, 100);
     assert!(si_before > 0, "poked spike must create self-intersections");
 
@@ -480,7 +465,6 @@ fn local_remesh_holes_and_self_intersection_repair_preserve_k() {
 
 #[test]
 fn subdivide_loop_shrinkage_compensation_preserves_volume_vertices_creases_and_uvs() {
-    // 1. Compare classic Loop vs Deng & Ma shrinkage-compensated Loop on curved organic statue
     let mut base = generate_scan_fixture("statue", 4, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut base, 1e-4);
     fix_normals(&mut base);
@@ -540,7 +524,6 @@ fn subdivide_loop_shrinkage_compensation_preserves_volume_vertices_creases_and_u
         "compensated Loop must dramatically reduce vertex shrinkage: comp={:.5} vs classic={:.5}",
         rep_comp.mean_orig_disp, rep_classic.mean_orig_disp
     );
-    // Bounding-box / silhouette height preservation (classic Loop contracts; compensated Loop preserves height)
     let classic_h_err = (classic.aabb().size().z - 1.8).abs();
     let comp_h_err = (comp.aabb().size().z - 1.8).abs();
     assert!(
@@ -559,7 +542,6 @@ fn subdivide_loop_shrinkage_compensation_preserves_volume_vertices_creases_and_u
         rep_comp.volume_after
     );
 
-    // 2. Sharp CAD crease preservation (`crease_angle_deg = Some(45.0)`) on a sharp cube!
     let mut cube = generate_scan_fixture("crate", 1, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut cube, 1e-4);
     fix_normals(&mut cube);
@@ -592,7 +574,6 @@ fn quadrify_field_aligned_retopo_and_all_quads_produce_clean_manifold_quads() {
     normalize(&mut m, Some(1.6), true, true);
     unwrap_and_pack_uvs(&mut m, 45.0, 0.01);
 
-    // 1) Field-aligned retopo without midpoint split
     let mut m_retopo = m.clone();
     let qr_retopo = crate::quad::quadrify_retopo(
         &mut m_retopo,
@@ -613,7 +594,6 @@ fn quadrify_field_aligned_retopo_and_all_quads_produce_clean_manifold_quads() {
         "field-aligned retopo must stay watertight"
     );
 
-    // 2) Full 100% all-quad midpoint retopology
     let mut m_all = m.clone();
     let qr_all = crate::quad::quadrify_retopo(
         &mut m_all,
@@ -638,7 +618,6 @@ fn quadrify_field_aligned_retopo_and_all_quads_produce_clean_manifold_quads() {
 }
 
 fn grid_plane_mesh(n: usize) -> Mesh {
-    // n x n points in z=0, spacing 1, CCW triangles.
     let mut m = Mesh::new("grid");
     for y in 0..n {
         for x in 0..n {
@@ -669,7 +648,6 @@ fn landmark_constraints_are_respected_as_quad_boundaries() {
     use std::collections::BTreeSet;
 
     let mesh = grid_plane_mesh(5);
-    // Landmark loop along the middle row (y = 2), exact surface points.
     let curve: Vec<Vec3> = (0..5).map(|x| Vec3::new(x as f64, 2.0, 0.0)).collect();
     let constraints = landmark_constraint_edges(&mesh, &[curve.clone()]).unwrap();
     let expected: BTreeSet<(usize, usize)> = [(10, 11), (11, 12), (12, 13), (13, 14)].into();
@@ -687,12 +665,9 @@ fn landmark_constraints_are_respected_as_quad_boundaries() {
         }
     }
 
-    // Diagonal shortcut curve: snapped endpoints are not mesh-adjacent, so
-    // the constraint must route along a mesh-edge path between them.
     let diag = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 0.0)];
     let path_edges = landmark_constraint_edges(&mesh, &[diag]).unwrap();
     assert!(path_edges.len() > 1);
-    // Constraint graph connects corner vert 0 to corner vert 24.
     let mut adj: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
     for &(a, b) in &path_edges {
         adj.entry(a).or_default().push(b);
@@ -715,7 +690,6 @@ fn landmark_constraints_are_respected_as_quad_boundaries() {
     }
     assert!(seen.contains(&24), "constraint path must connect the corners");
 
-    // Validation errors.
     assert!(landmark_constraint_edges(&mesh, &[]).unwrap_err().contains("[CHECK]"));
     assert!(landmark_constraint_edges(&mesh, &[vec![Vec3::ZERO]])
         .unwrap_err()
@@ -750,7 +724,6 @@ fn landmark_constraints_survive_retopo_flips() {
             );
         }
     }
-    // The constraint edges themselves still exist in the retopo'd mesh.
     for &(a, b) in &expected {
         assert!(
             mesh.tris
@@ -768,7 +741,6 @@ fn voxel_remesh_with_options_and_isotropic_preserve_uvs_and_cavities() {
     use crate::remesh::remesh_isotropic;
     use crate::voxel::voxel_remesh_with_options;
 
-    // E7: isotropic remesh preserves UVs, vertex colors, and splits open boundary edges.
     let mut quad_patch = Mesh::new("open_patch");
     for &(x, y) in &[
         (0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0),
@@ -798,7 +770,6 @@ fn voxel_remesh_with_options_and_isotropic_preserve_uvs_and_cavities() {
     assert_eq!(quad_patch.colors.len(), quad_patch.verts.len(), "E7: colors reprojected after remesh_isotropic");
     assert!(quad_patch.verts.len() > v_before, "E7: boundary edges split toward target_tris");
 
-    // E3: voxel_remesh_with_options preserves internal cavity when preserve_cavities=true.
     let mut shell = Mesh::new("cavity_box");
     let add_box = |m: &mut Mesh, half: f64, flip: bool| {
         let base = m.verts.len();

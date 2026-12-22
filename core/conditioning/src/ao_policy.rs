@@ -1,19 +1,9 @@
-//! Pure-Rust zero-dependency `int8`-quantized Multi-Cone SDF-AO Calibrator (`16 -> 24 -> 12 -> 1`,
-//! ~844 B `int8`).
-//!
-//! Replaces hand-tuned 4-tap axial SDF AO + noisy 6-ray contact BVH blending with a 100%
-//! noise-free, rotation-invariant 13-tap 3D hemisphere SDF cone descriptor calibrated directly
-//! against 64-spp cosine-weighted hemisphere BVH Monte Carlo ground truth.
-//!
-//! Hardware-accelerated with 4-row batched SIMD on both `aarch64` (NEON) and `x86_64`
-//! (runtime-dispatched AVX2 / SSE4.1), with bit-exact scalar fallback on `wasm32` / other targets.
 
 use crate::bake::SdfGrid;
 use crate::math::{Aabb, Vec3};
 
 pub const AO_FEATURES: usize = 16;
 
-/// Optimal 5-compare sorting network for 4 `f64` values (ascending).
 #[inline]
 fn sort4(mut v: [f64; 4]) -> [f64; 4] {
     if v[0] > v[1] {
@@ -34,7 +24,6 @@ fn sort4(mut v: [f64; 4]) -> [f64; 4] {
     v
 }
 
-/// Optimal 5-compare sorting network for 4 `f32` values (ascending).
 #[inline]
 fn sort4_f32(mut v: [f32; 4]) -> [f32; 4] {
     if v[0] > v[1] {
@@ -55,8 +44,6 @@ fn sort4_f32(mut v: [f32; 4]) -> [f32; 4] {
     v
 }
 
-/// Extract 16 zero-allocation, rotation-invariant hemisphere SDF cone & cavity context features
-/// for surface point `p_hi` with high-poly normal `n_hi` and low-poly normal `n_low`.
 #[inline]
 pub fn extract_ao_features(
     sdf: &SdfGrid,
@@ -68,7 +55,6 @@ pub fn extract_ao_features(
 ) -> [f64; AO_FEATURES] {
     let inv_15 = 1.0 / 1.5;
 
-    // 1) 4 axial SDF taps along surface normal `n_hi`
     const AXIAL_R: [f64; 4] = [0.06, 0.16, 0.36, 0.75];
     let mut ax = [0.0_f64; 4];
     for k in 0..4 {
@@ -76,7 +62,6 @@ pub fn extract_ao_features(
         ax[k] = (sdf.sample(p_hi + n_hi * r) / r).clamp(0.0, 1.5) * inv_15;
     }
 
-    // Orthonormal tangent basis around `n_hi`
     let up = if n_hi.z.abs() < 0.9 {
         Vec3::new(0.0, 0.0, 1.0)
     } else {
@@ -85,7 +70,6 @@ pub fn extract_ao_features(
     let t = up.cross(n_hi).norm();
     let b = n_hi.cross(t).norm();
 
-    // 2) 4 tilted mid-ring taps (45° off normal, azimuths 0/90/180/270°), sorted for azimuth invariance
     let r_mid = 0.22 * ao_radius;
     const C45: f64 = std::f64::consts::FRAC_1_SQRT_2;
     let mid_dirs = [
@@ -100,10 +84,9 @@ pub fn extract_ao_features(
     }
     let ms = sort4(mid_v);
 
-    // 3) 4 tilted far-ring taps (55° off normal, azimuths 45/135/225/315°), sorted for azimuth invariance
     let r_far = 0.55 * ao_radius;
     const C55: f64 = 0.573576436351046;
-    const S55_DIAG: f64 = 0.5792279653395693; // sin(55°) * cos(45°)
+    const S55_DIAG: f64 = 0.5792279653395693;
     let far_dirs = [
         n_hi * C55 + (t + b) * S55_DIAG,
         n_hi * C55 + (t - b) * S55_DIAG,
@@ -116,7 +99,6 @@ pub fn extract_ao_features(
     }
     let fs = sort4(far_v);
 
-    // 4) Sub-voxel near probe + voxel resolution ratio + normal alignment + cavity bbox depth
     let r_near = (sdf.voxel * 1.5).max(1e-5);
     let d_near = (sdf.sample(p_hi + n_hi * r_near) / r_near).clamp(0.0, 1.5) * inv_15;
     let voxel_ratio = (sdf.voxel / ao_radius.max(1e-5) * 4.0).clamp(0.0, 1.0);
@@ -149,8 +131,6 @@ pub fn extract_ao_features(
     ]
 }
 
-/// Fast `f32`-native fused feature extraction + SIMD `int8` MLP evaluation for `bake_maps`.
-/// Avoids `f64` round-trips across 13 trilinear SDF taps per texel.
 #[inline]
 pub fn eval_sdf_ao_fast(
     sdf: &SdfGrid,
@@ -170,7 +150,6 @@ pub fn eval_sdf_ao_fast(
 
     const INV_15: f32 = 1.0 / 1.5;
 
-    // 1) 4 axial SDF taps along surface normal
     const AXIAL_R: [f32; 4] = [0.06, 0.16, 0.36, 0.75];
     let mut ax = [0.0_f32; 4];
     for k in 0..4 {
@@ -180,7 +159,6 @@ pub fn eval_sdf_ao_fast(
             * INV_15;
     }
 
-    // Orthonormal tangent basis in f32
     let (tx, ty, tz) = if nz.abs() < 0.9 {
         let il = (nx * nx + ny * ny).sqrt().max(1e-12).recip();
         (-ny * il, nx * il, 0.0f32)
@@ -192,7 +170,6 @@ pub fn eval_sdf_ao_fast(
     let by = nz * tx - nx * tz;
     let bz = nx * ty - ny * tx;
 
-    // 2) 4 tilted mid-ring taps (45° off normal)
     let r_mid = 0.22 * ao_radius;
     let inv_mid = 1.0 / r_mid;
     let c45 = std::f32::consts::FRAC_1_SQRT_2 * r_mid;
@@ -211,7 +188,6 @@ pub fn eval_sdf_ao_fast(
     ];
     let ms = sort4_f32(mid_v);
 
-    // 3) 4 tilted far-ring taps (55° off normal)
     let r_far = 0.55 * ao_radius;
     let inv_far = 1.0 / r_far;
     let c55 = 0.57357644f32 * r_far;
@@ -233,7 +209,6 @@ pub fn eval_sdf_ao_fast(
     ];
     let fs = sort4_f32(far_v);
 
-    // 4) Sub-voxel near probe + context features
     let vox_f = sdf.voxel as f32;
     let r_near = (vox_f * 1.5).max(1e-5);
     let d_near = (sdf.sample_f32(px + nx * r_near, py + ny * r_near, pz + nz * r_near) / r_near)
@@ -274,9 +249,6 @@ pub fn eval_sdf_ao_fast(
     predict_sdf_ao_quantized(&xq)
 }
 
-// === AO_POLICY_WEIGHTS_START ===
-// Compiled-in `int8` Multi-Cone SDF-AO Calibrator (844 B): trained on 606 disjoint Forma meshes (416091 64-spp surface samples).
-// Val MAE = 0.0431 (fp32 = 0.0430, vs Fast-SDF-AO baseline 0.0584) · Pearson r = 0.9140 (vs baseline 0.8599).
 
 const AW1: [i8; 384] = [
     47, 17, -7, 11, -10, 11, 17, 38, 33, -22, 22, 7, 21, -1, 13, 19, 18, 26, -5, 11, 6, 3, -1, -36,
@@ -330,7 +302,6 @@ const AW3: [i8; 12] = [-127, 114, 54, 42, 44, -126, 20, 22, 63, -24, -7, 2];
 const AS3: f32 = 6.936418409e-04;
 const AB3: f32 = 0.053129;
 
-/// 4-row batched ARM64 NEON MLP (`16 -> 24 -> 12 -> 1`, bit-exact with scalar `i32` reference).
 #[cfg(target_arch = "aarch64")]
 #[inline]
 fn predict_sdf_ao_neon(xq: &[i8; 16]) -> f64 {
@@ -450,7 +421,6 @@ fn predict_sdf_ao_neon(xq: &[i8; 16]) -> f64 {
     }
 }
 
-/// Hardware x86_64 AVX2 exact signed `i8 x i8 -> i32` MLP (`16 -> 24 -> 12 -> 1`, bit-exact!).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn predict_sdf_ao_avx2(xq: &[i8; 16]) -> f64 {
@@ -504,7 +474,6 @@ unsafe fn predict_sdf_ao_avx2(xq: &[i8; 16]) -> f64 {
     1.0 / (1.0 + (-logit).exp())
 }
 
-/// Hardware x86_64 SSE4.1 exact signed `i8 x i8 -> i32` MLP (`16 -> 24 -> 12 -> 1`, bit-exact!).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.1")]
 unsafe fn predict_sdf_ao_sse41(xq: &[i8; 16]) -> f64 {
@@ -559,7 +528,6 @@ unsafe fn predict_sdf_ao_sse41(xq: &[i8; 16]) -> f64 {
     1.0 / (1.0 + (-logit).exp())
 }
 
-/// Scalar bit-exact reference implementation (also used on `wasm32` / baseline targets & parity tests).
 #[allow(dead_code)]
 #[inline]
 pub(crate) fn predict_sdf_ao_scalar(xq: &[i8; 16]) -> f64 {
@@ -614,7 +582,6 @@ pub(crate) fn predict_sdf_ao_quantized(xq: &[i8; 16]) -> f64 {
     }
 }
 
-/// Predict calibrated, noise-free cosine-weighted hemisphere AO in `[0.0, 1.0]`.
 #[inline]
 pub fn predict_sdf_ao(feat: &[f64; AO_FEATURES]) -> f64 {
     let mut xq = [0i8; AO_FEATURES];
@@ -630,10 +597,10 @@ pub fn predict_sdf_ao(feat: &[f64; AO_FEATURES]) -> f64 {
 pub(crate) struct GpuAoWeights {
     pub aw1: [i8; 384],
     pub aw2: [i8; 288],
-    pub aw3: [i8; 16], // 12 weights + 4 pad
+    pub aw3: [i8; 16],
     pub ab1: [f32; 24],
     pub ab2: [f32; 12],
-    pub scales: [f32; 8], // AS1, AA1, AS2, AA2, AS3, AB3, 0, 0
+    pub scales: [f32; 8],
 }
 
 #[cfg(feature = "gpu")]
@@ -649,4 +616,3 @@ pub(crate) fn gpu_ao_weights() -> GpuAoWeights {
         scales: [AS1, AA1, AS2, AA2, AS3, AB3, 0.0, 0.0],
     }
 }
-// === AO_POLICY_WEIGHTS_END ===

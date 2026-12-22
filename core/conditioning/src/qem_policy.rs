@@ -1,19 +1,8 @@
-//! Pure-Rust zero-dependency `int8`-quantized micro-MLP for feature-preserving Garland-Heckbert
-//! QEM edge-collapse decimation (`14 -> 24 -> 12 -> 1`, ~0.8 KB `int8`).
-//!
-//! Uses live zero-allocation 1-ring geometric descriptors (dihedral, curvature spread,
-//! post-collapse normal tilt, local signed-volume drift, triangle sliver quality, area
-//! footprint) trained across multi-stage decimation trajectories against an exact BVH
-//! marginal surface-deviation + normal-error + volume-drift oracle.
 
 use crate::math::Vec3;
 
 pub const QEM_FEATURES: usize = 14;
 
-/// Extract 14 live, zero-allocation, scale-invariant geometric features for candidate edge
-/// collapse `(u, v) -> pos` directly from the active 1-ring triangles of `u` and `v`.
-///
-/// Returns `None` if the collapse has no valid surviving 1-ring or folds a triangle.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn extract_live_qem_features(
@@ -53,9 +42,8 @@ pub fn extract_live_qem_features(
     let mut min_q_ratio = 1.0_f64;
     let mut ring_cnt = 0usize;
 
-    let sqrt3_4 = 6.928203230275509_f64; // 4 * sqrt(3)
+    let sqrt3_4 = 6.928203230275509_f64;
 
-    // Helper closure for processing a single surviving 1-ring triangle
     let mut process_ring_tri = |t: [usize; 3]| -> bool {
         let oa = verts[t[0]];
         let ob = verts[t[1]];
@@ -156,7 +144,7 @@ pub fn extract_live_qem_features(
         }
         let t = tris[ti];
         if t[0] == u || t[1] == u || t[2] == u {
-            continue; // Already processed as shared triangle
+            continue;
         }
         if !process_ring_tri(t) {
             return None;
@@ -212,9 +200,6 @@ pub fn extract_live_qem_features(
     ])
 }
 
-// === QEM_POLICY_WEIGHTS_START ===
-// Compiled-in `int8` QEM Feature-Preservation MLP (796 B): trained on 224 disjoint Forma meshes (52689 multi-stage edges).
-// Val Pearson r = 0.9351 (fp32 = 0.9361) · Stage Spearman rho = 0.8887 (vs vanilla QEM 0.7867).
 
 const QW1: [i8; 336] = [
     2, 4, 7, 11, 4, 6, -4, -9, -11, 0, -5, -18, 2, 1, -2, -1, 4, 4, -5, 3, -3, -9, 3, 5, -4, 3, 2,
@@ -263,7 +248,6 @@ const QW3: [i8; 12] = [-85, 8, -85, 97, 127, -62, 11, -52, 91, -27, -2, 102];
 const QS3: f32 = 2.434255599e-04;
 const QB3: f32 = 0.360468;
 
-/// Predict positive feature-preservation cost multiplier `exp(log_delta)` for QEM edge `(u, v)`.
 #[inline]
 pub fn score_qem_multiplier(feat: &[f64; QEM_FEATURES]) -> f64 {
     let mut xq = [0i32; QEM_FEATURES];
@@ -301,4 +285,3 @@ pub fn score_qem_multiplier(feat: &[f64; QEM_FEATURES]) -> f64 {
     let log_delta = ((((acc as f32) * QS3 + QB3) as f64) * 0.60).clamp(-1.5, 2.0);
     log_delta.exp()
 }
-// === QEM_POLICY_WEIGHTS_END ===

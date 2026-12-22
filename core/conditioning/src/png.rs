@@ -1,12 +1,9 @@
-//! Zero-dependency pure-Rust PNG encoder (adaptive Paeth/Sub/Up filtering + LZ77 Fixed-Huffman
-//! DEFLATE) and full RFC 1951 PNG decoder (stored, fixed & dynamic Huffman) for embedded glTF textures.
 
 use crate::mesh::Texture2D;
 
 const MAX_PNG_DIM: u32 = 8192;
 const MAX_PNG_BYTES: usize = 64 * 1024 * 1024;
 
-/// Encode tightly-packed RGB8 (`width * height * 3`) into a compressed PNG.
 pub fn encode_png_rgb(rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
@@ -68,14 +65,13 @@ pub fn encode_png_rgb(rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
     write_png_chunk(&mut out, b"IHDR", &ihdr);
     write_png_chunk(&mut out, b"IDAT", &zlib);
     write_png_chunk(&mut out, b"IEND", &[]);
     out
 }
 
-/// Decode a standard 8-bit PNG (Gray, RGB, Indexed/PLTE, GrayAlpha, RGBA; non-interlaced) to RGBA8.
 pub fn decode_png(bytes: &[u8]) -> Result<Texture2D, String> {
     if bytes.len() < 33 || &bytes[0..8] != &[137, 80, 78, 71, 13, 10, 26, 10] {
         return Err("invalid PNG signature".into());
@@ -96,7 +92,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<Texture2D, String> {
             return Err("truncated PNG chunk".into());
         }
         let data = &bytes[pos..pos + len];
-        pos += len + 4; // skip CRC
+        pos += len + 4;
 
         match kind {
             b"IHDR" => {
@@ -292,9 +288,6 @@ fn adler32(data: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-// ============================================================================
-// Pure-Rust RFC 1951 DEFLATE Encoder (LZ77 + Fixed Huffman, BTYPE=01)
-// ============================================================================
 
 const LEN_BASE: [u16; 29] = [
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
@@ -338,7 +331,6 @@ impl BitWriter {
     }
     #[inline]
     fn write_huff(&mut self, code: u32, bits: u32) {
-        // Huffman codes are transmitted MSB-first in DEFLATE (1-cycle hardware RBIT!)
         let rev = code.reverse_bits() >> (32 - bits);
         self.write_bits(rev, bits);
     }
@@ -363,11 +355,9 @@ impl BitWriter {
 
 fn zlib_compress_fixed(data: &[u8]) -> Vec<u8> {
     let mut bw = BitWriter::new(data.len() / 2 + 32);
-    // Zlib header: CMF=0x78 (DEFLATE, 32K window), FLG=0x01 (check bits valid)
     bw.out.push(0x78);
     bw.out.push(0x01);
 
-    // Single final fixed-Huffman block: BFINAL=1, BTYPE=01
     bw.write_bits(1, 1);
     bw.write_bits(1, 2);
 
@@ -409,7 +399,6 @@ fn zlib_compress_fixed(data: &[u8]) -> Vec<u8> {
         }
 
         if best_len >= 3 {
-            // Emit length symbol
             let mut l_code = 0usize;
             while l_code + 1 < 29 && LEN_BASE[l_code + 1] as usize <= best_len {
                 l_code += 1;
@@ -419,7 +408,6 @@ fn zlib_compress_fixed(data: &[u8]) -> Vec<u8> {
             if le > 0 {
                 bw.write_bits((best_len - LEN_BASE[l_code] as usize) as u32, le as u32);
             }
-            // Emit distance symbol (5-bit fixed MSB-first)
             let mut d_code = 0usize;
             while d_code + 1 < 30 && DIST_BASE[d_code + 1] as usize <= best_dist {
                 d_code += 1;
@@ -429,7 +417,6 @@ fn zlib_compress_fixed(data: &[u8]) -> Vec<u8> {
             if de > 0 {
                 bw.write_bits((best_dist - DIST_BASE[d_code] as usize) as u32, de as u32);
             }
-            // Update hash for skipped positions (up to 8 entries for speed)
             let end_skip = (i + best_len).min(n.saturating_sub(2));
             for j in (i + 1)..end_skip.min(i + 9) {
                 head[hash3(data, j)] = j as u32;
@@ -441,16 +428,12 @@ fn zlib_compress_fixed(data: &[u8]) -> Vec<u8> {
         }
     }
 
-    // End-of-block symbol (256)
     bw.write_fixed_litlen(256);
     let mut out = bw.finish();
     out.extend_from_slice(&adler32(data).to_be_bytes());
     out
 }
 
-// ============================================================================
-// Pure-Rust RFC 1951 DEFLATE Decoder (Stored, Fixed & Dynamic Huffman)
-// ============================================================================
 
 struct BitReader<'a> {
     data: &'a [u8],

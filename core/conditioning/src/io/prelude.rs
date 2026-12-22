@@ -1,4 +1,3 @@
-//! Shared imports for the mesh IO submodules.
 pub(crate) use crate::bake::{compute_seam_tangents, linear_to_srgb, seam_key};
 pub(crate) use crate::form::compute_vertex_mean_curvature;
 pub(crate) use crate::math::{Mat4, Vec2, Vec3};

@@ -1,18 +1,12 @@
-//! Connected-component pruning (largest components / per-part preservation).
 use crate::mesh::Mesh;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::weld::compact_unused_verts;
 
-/// Partition triangles into edge-connected components and keep only the largest `max_keep`
-/// components (or all components with at least `min_ratio * total_tris` triangles).
 pub fn prune_components(mesh: &mut Mesh, max_keep: Option<usize>, min_ratio: f64) {
     prune_components_ex(mesh, max_keep, min_ratio, false);
 }
 
-/// Component pruning with optional `preserve_parts`: when `true`, applies `max_keep` / `min_ratio`
-/// independently inside each named sub-part so stray floaters are stripped without deleting smaller
-/// legitimate assembly parts.
 pub fn prune_components_ex(
     mesh: &mut Mesh,
     max_keep: Option<usize>,

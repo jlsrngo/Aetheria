@@ -1,29 +1,16 @@
-//! Pure-Rust geometric form hygiene, volume-preserving curvature fairing (`fair`),
-//! Make-It-Stand equilibrium stabilization (`stabilize`), and Tier-0 spatial contact-graph
-//! & surface-quality auditing (`audit`).
-//!
-//! Zero external dependencies; Z-up meters convention matching the rest of `hullyeah-core`.
 
 use crate::bvh::TriBvh;
 use crate::math::Vec3;
 use crate::mesh::Mesh;
 use crate::physics::{compute_physics_report, support_hull_info, surface_area_centroid};
 
-/// Options for crease-aware, volume-preserving implicit curvature fairing (`| fair()`).
 #[derive(Debug, Clone, Copy)]
 pub struct FairOptions {
-    /// Number of implicit diffusion steps (`1..=16`, default `3`).
     pub iters: usize,
-    /// Scale-invariant dimensionless diffusion step `tau` (scaled by `diag^2`, default `0.0025`).
     pub tau: f64,
-    /// Low-pass anti-shrinkage macro restore weight in `[0.0, 0.95]` (default `0.35`).
     pub restore: f64,
-    /// Optional C0 dihedral crease protection threshold in degrees (default `Some(60.0)`).
-    /// Set to `None` or `>= 179.0` to smooth all edges uniformly.
     pub crease_deg: Option<f64>,
-    /// Smoothly pin resting base vertices (`z <= min.z + 6% height`) to preserve grounding & support hull.
     pub pin_base: bool,
-    /// Project watertight meshes back to exact original signed volume (`<= 0.1%` drift).
     pub preserve_volume: bool,
 }
 
@@ -40,7 +27,6 @@ impl Default for FairOptions {
     }
 }
 
-/// Telemetry returned by `fair_mesh`.
 #[derive(Debug, Clone)]
 pub struct FairReport {
     pub iters_applied: usize,
@@ -52,14 +38,10 @@ pub struct FairReport {
     pub max_displacement: f64,
 }
 
-/// Options for Make-It-Stand base-anchored equilibrium repair (`| stabilize()`).
 #[derive(Debug, Clone, Copy)]
 pub struct StabilizeOptions {
-    /// Blend strength in `[0.05, 1.0]` toward the support-polygon centroid (default `1.0`).
     pub strength: f64,
-    /// Minimum desired horizontal support margin in meters (default `0.0`, i.e., centered inside hull).
     pub min_margin: f64,
-    /// Project watertight meshes back to exact original signed volume if shear introduces any drift.
     pub preserve_volume: bool,
 }
 
@@ -73,7 +55,6 @@ impl Default for StabilizeOptions {
     }
 }
 
-/// Telemetry returned by `stabilize_mesh`.
 #[derive(Debug, Clone)]
 pub struct StabilizeReport {
     pub margin_before: f64,
@@ -85,18 +66,12 @@ pub struct StabilizeReport {
     pub volume_rel_delta: f64,
 }
 
-/// Options for Tier-0 spatial contact-graph & surface-hygiene audit (`| audit()`).
 #[derive(Debug, Clone, Copy)]
 pub struct AuditOptions {
-    /// Contact gap tolerance as a fraction of bounding-box diagonal (default `0.004`).
     pub gap_tol_ratio: f64,
-    /// Volume/area share cutoff distinguishing macro disconnected parts from micro debris (default `0.005`).
     pub macro_share_thresh: f64,
-    /// Dihedral angle (degrees) separating intentional C0 CAD creases from smooth panels (default `45.0`).
     pub crease_deg: f64,
-    /// Number of deterministic area-weighted surface samples for bilateral symmetry (default `512`).
     pub sym_samples: usize,
-    /// Upper cap on tested self-intersection pairs (`0` = unlimited, default `250_000`).
     pub max_si_pairs: usize,
 }
 
@@ -112,7 +87,6 @@ impl Default for AuditOptions {
     }
 }
 
-/// Per-component diagnostic breakdown for detached parts and self-intersections.
 #[derive(Debug, Clone)]
 pub struct PartAudit {
     pub component_id: usize,
@@ -124,7 +98,6 @@ pub struct PartAudit {
     pub centroid: Vec3,
 }
 
-/// Complete Tier-0 spatial contact-graph, split self-intersection, and surface-hygiene audit.
 #[derive(Debug, Clone)]
 pub struct AuditReport {
     pub num_components: usize,
@@ -146,7 +119,6 @@ pub struct AuditReport {
     pub parts: Vec<PartAudit>,
 }
 
-/// Compute signed volume and total surface area of a triangle mesh.
 pub fn signed_volume_and_area(verts: &[Vec3], tris: &[[usize; 3]]) -> (f64, f64) {
     let mut vol6 = 0.0_f64;
     let mut area = 0.0_f64;
@@ -160,7 +132,6 @@ pub fn signed_volume_and_area(verts: &[Vec3], tris: &[[usize; 3]]) -> (f64, f64)
     (vol6 / 6.0, area)
 }
 
-/// Compute area-weighted unit vertex normals for `(verts, tris)`.
 pub fn vertex_normals_area_weighted(verts: &[Vec3], tris: &[[usize; 3]]) -> Vec<Vec3> {
     let mut vn = vec![Vec3::ZERO; verts.len()];
     for &t in tris {
@@ -183,8 +154,6 @@ pub fn vertex_normals_area_weighted(verts: &[Vec3], tris: &[[usize; 3]]) -> Vec<
     vn
 }
 
-/// Sparse symmetric PSD cotangent Laplacian in adjacency-list form:
-/// `off[i]` holds `(j, w_ij)` with `w_ij >= 0`, `diag[i] = sum_j w_ij`, and `mass[i] > 0`.
 struct CotLaplacian {
     diag: Vec<f64>,
     off: Vec<Vec<(usize, f64)>>,
@@ -194,7 +163,6 @@ struct CotLaplacian {
 fn build_cotangent_laplacian(verts: &[Vec3], tris: &[[usize; 3]]) -> CotLaplacian {
     let n = verts.len();
     let mut mass = vec![0.0_f64; n];
-    // Collect undirected weighted half-edges, then sort+merge for cache-friendly SpMV with zero HashMaps.
     let mut entries: Vec<(usize, usize, f64)> = Vec::with_capacity(tris.len() * 6);
     let mut total_area = 0.0_f64;
 
@@ -217,7 +185,6 @@ fn build_cotangent_laplacian(verts: &[Vec3], tris: &[[usize; 3]]) -> CotLaplacia
             let j = t[(k + 2) % 3];
             let e1 = p[(k + 1) % 3] - p[k];
             let e2 = p[(k + 2) % 3] - p[k];
-            // Clamp negative cotangents to 0 (intrinsic-Delaunay non-negative M-matrix guarantee).
             let cot = (e1.dot(e2) / twice_area).clamp(0.0, 1e4);
             let w = 0.5 * cot;
             if w > 0.0 && i != j {
@@ -255,8 +222,6 @@ fn build_cotangent_laplacian(verts: &[Vec3], tris: &[[usize; 3]]) -> CotLaplacia
     CotLaplacian { diag, off, mass }
 }
 
-/// Solve SPD system `(M + alpha * L) x = rhs` via Jacobi-preconditioned Conjugate Gradient,
-/// enforcing exact Dirichlet boundary conditions `x[i] = x0[i]` wherever `pinned[i]` is true.
 fn solve_spd_cg(
     lap: &CotLaplacian,
     alpha: f64,
@@ -287,7 +252,6 @@ fn solve_spd_cg(
     }
     let tol2 = 1e-12 * rhs_norm2;
 
-    // r = rhs - A * x on free DOFs, r = 0 on pinned Dirichlet DOFs
     let mut rz = 0.0_f64;
     for i in 0..n {
         if pinned[i] {
@@ -346,8 +310,6 @@ fn solve_spd_cg(
     x
 }
 
-/// Compute signed cotangent mean curvature `H_v` (`+1/R` on convex outward sphere, `< 0` in concave cavities),
-/// smoothed by one area-weighted pass for stable shading and cavity darkening.
 pub fn compute_vertex_mean_curvature(mesh: &Mesh) -> Vec<f64> {
     let n = mesh.verts.len();
     if n == 0 || mesh.tris.is_empty() {
@@ -364,7 +326,6 @@ pub fn compute_vertex_mean_curvature(mesh: &Mesh) -> Vec<f64> {
         let h = lx.dot(vn[i]) / (2.0 * lap.mass[i]);
         h_raw[i] = if h.is_finite() { h } else { 0.0 };
     }
-    // One area-weighted neighbor smoothing pass (suppresses isolated sliver spikes).
     let mut w_sum = vec![0.0_f64; n];
     let mut h_acc = vec![0.0_f64; n];
     for &t in &mesh.tris {
@@ -392,7 +353,6 @@ pub fn compute_vertex_mean_curvature(mesh: &Mesh) -> Vec<f64> {
     h_out
 }
 
-/// Compute manifold edge dihedral hygiene: `(sharp_edge_frac, panel_rms_deg, crease_vert_mask)`.
 fn compute_dihedral_hygiene(
     verts: &[Vec3],
     tris: &[[usize; 3]],
@@ -472,8 +432,6 @@ fn compute_dihedral_hygiene(
     (sharp_frac, panel_rms, crease_mask)
 }
 
-/// Iteratively adjust vertices along outward area-weighted normals (masked by `vert_mask`)
-/// so the signed volume matches `target_vol` strictly without disturbing pinned base vertices.
 fn project_to_target_volume(
     verts: &mut [Vec3],
     tris: &[[usize; 3]],
@@ -515,8 +473,6 @@ fn project_to_target_volume(
     }
 }
 
-/// Apply crease-aware, topology-preserving, volume-preserving implicit curvature fairing
-/// (adapted from FORM-TASTE's Conformal Willmore fairing + C0 crease masking).
 pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
     let (vol_before, _) = signed_volume_and_area(&mesh.verts, &mesh.tris);
     let bb = mesh.aabb();
@@ -550,7 +506,6 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
     let orig_verts = mesh.verts.clone();
     let n = mesh.verts.len();
 
-    // Smooth Hermite base pin mask (zero at resting base plane, 1 above 6% height).
     let z_min = bb.min.z;
     let z_span = bb.size().z.max(1e-6);
     let mut base_mask = vec![1.0_f64; n];
@@ -561,7 +516,6 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
         }
     }
 
-    // Combined displacement mask (base pin * C0 crease protection) + Dirichlet pin flags.
     let mut move_mask = base_mask.clone();
     if crease_thresh < 179.0 {
         for i in 0..n {
@@ -573,7 +527,6 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
     let pinned: Vec<bool> = move_mask.iter().map(|&m| m <= 1e-9).collect();
     let _ = crease_verts;
 
-    // Median edge length for safe step clamping (prevents fold-overs on dense areas).
     let mut elens: Vec<f64> = Vec::with_capacity(mesh.tris.len() * 3);
     for &t in &mesh.tris {
         elens.push((mesh.verts[t[1]] - mesh.verts[t[0]]).len());
@@ -584,7 +537,6 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
     let med_edge = elens[elens.len() / 2].max(1e-9);
     let max_step = (0.025 * diag).min(0.35 * med_edge);
 
-    // Scale-invariant diffusion step: unit-sphere diameter is 2.0 -> (diag / 2)^2 = 0.25 * diag^2.
     let tau_eff = opts.tau.clamp(1e-6, 0.2) * (0.25 * diag * diag);
     let restore = opts.restore.clamp(0.0, 0.95);
     let steps = opts.iters.clamp(1, 16);
@@ -608,7 +560,6 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
             rhs_y[i] = lap.mass[i] * p.y;
             rhs_z[i] = lap.mass[i] * p.z;
         }
-        // Stage 1: SPD implicit cotangent diffusion (M + tau * L) V_smooth = M V (Dirichlet-pinned on creases/base)
         let sx = solve_spd_cg(&lap, tau_eff, &rhs_x, &x0, &pinned, 40);
         let sy = solve_spd_cg(&lap, tau_eff, &rhs_y, &y0, &pinned, 40);
         let sz = solve_spd_cg(&lap, tau_eff, &rhs_z, &z0, &pinned, 40);
@@ -630,7 +581,6 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
             break;
         }
 
-        // Stage 2: Gentle low-pass anti-shrinkage to preserve macro form & silhouette
         if restore > 0.0 {
             for i in 0..n {
                 rhs_x[i] = lap.mass[i] * dx[i];
@@ -649,7 +599,6 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
             }
         }
 
-        // Apply mask + step clamp, with triangle collapse guard
         let mut cand = Vec::with_capacity(n);
         let mut step_d = Vec::with_capacity(n);
         for i in 0..n {
@@ -720,8 +669,6 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
     }
 }
 
-/// Shift physical CoM smoothly inside the resting ground support polygon via base-anchored
-/// horizontal counter-shear (adapted from FORM-TASTE Make-It-Stand repair, Z-up meters).
 pub fn stabilize_mesh(mesh: &mut Mesh, opts: StabilizeOptions) -> StabilizeReport {
     let pr_before = compute_physics_report(mesh, None, None);
     let (vol_before, _) = signed_volume_and_area(&mesh.verts, &mesh.tris);
@@ -743,7 +690,6 @@ pub fn stabilize_mesh(mesh: &mut Mesh, opts: StabilizeOptions) -> StabilizeRepor
     let strength = opts.strength.clamp(0.05, 1.0);
     let is_watertight = mesh.stats().watertight;
 
-    // Skip if already well centered and exceeding desired support margin
     let dx0 = target_xy.x - pr_before.total.com.x;
     let dy0 = target_xy.y - pr_before.total.com.y;
     let dist0 = (dx0 * dx0 + dy0 * dy0).sqrt();
@@ -763,8 +709,6 @@ pub fn stabilize_mesh(mesh: &mut Mesh, opts: StabilizeOptions) -> StabilizeRepor
         };
     }
 
-    // Precompute C1 base-anchored shear weight w(z): strictly 0 on the base contact slice so the
-    // support polygon & groundedness remain 100% invariant, rising smoothly toward the crown.
     let z_base_top = z_min + z_tol;
     let h_eff = (bb.max.z - z_base_top).max(1e-6);
     let weights: Vec<f64> = mesh
@@ -780,7 +724,6 @@ pub fn stabilize_mesh(mesh: &mut Mesh, opts: StabilizeOptions) -> StabilizeRepor
     let mut total_shift_x = 0.0_f64;
     let mut total_shift_y = 0.0_f64;
 
-    // Iterative damped horizontal counter-shear (horizontal shear has det(J) == 1 -> volume-preserving!)
     for iter in 0..5 {
         let cur = compute_physics_report(mesh, None, None);
         let dx = (target_xy.x - cur.total.com.x) * strength;
@@ -794,7 +737,6 @@ pub fn stabilize_mesh(mesh: &mut Mesh, opts: StabilizeOptions) -> StabilizeRepor
         {
             break;
         }
-        // Estimate effective CoM weight leverage from current height of CoM
         let t_com = ((cur.total.com.z - z_base_top) / h_eff).clamp(0.05, 1.0);
         let w_com = t_com.powf(1.15).max(w_mean).max(0.15);
         let gain = (1.0 / w_com).clamp(0.5, 4.0);
@@ -838,8 +780,6 @@ pub fn stabilize_mesh(mesh: &mut Mesh, opts: StabilizeOptions) -> StabilizeRepor
     }
 }
 
-/// Run the Tier-0 spatial contact-graph, split self-intersection, dihedral hygiene,
-/// curvature-gradient, and bilateral reflection symmetry audit on `mesh`.
 pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
     let n_v = mesh.verts.len();
     let n_f = mesh.tris.len();
@@ -868,7 +808,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
     let bb = mesh.aabb();
     let diag = bb.diagonal().max(1e-6);
 
-    // 1. Vertex-adjacency connected components via path-compressed DSU
     let mut parent: Vec<usize> = (0..n_v).collect();
     let find = |mut x: usize, p: &mut [usize]| -> usize {
         while p[x] != x {
@@ -901,14 +840,12 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         raw_tri_comp[fi] = root_to_raw[r];
     }
 
-    // 2. Per-component volume/area shares (closed parts use signed volume; open shells use area)
     let mut comp_area = vec![0.0_f64; n_comp];
     let mut comp_vol6 = vec![0.0_f64; n_comp];
     let mut comp_faces = vec![0usize; n_comp];
     let mut comp_centroid_acc = vec![Vec3::ZERO; n_comp];
     let mut comp_open = vec![false; n_comp];
 
-    // Check manifold closure per component using edge counts
     let mut edge_list: Vec<(u64, usize)> = Vec::with_capacity(n_f * 3);
     for (fi, &t) in mesh.tris.iter().enumerate() {
         let c = raw_tri_comp[fi];
@@ -965,7 +902,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         *s /= share_sum;
     }
 
-    // Sort components descending by mass share so 0 = main body
     let mut order: Vec<usize> = (0..n_comp).collect();
     order.sort_by(|&a, &b| {
         raw_shares[b]
@@ -998,11 +934,9 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         })
         .collect();
 
-    // 3. Build BVH once -> split self-intersections + spatial contact graph + symmetry!
     let bvh = TriBvh::build(mesh);
     let si = bvh.count_self_intersections_split(mesh, &tri_comp, opts.max_si_pairs);
 
-    // 4. Spatial contact graph across components
     let mut island_parent: Vec<usize> = (0..n_comp).collect();
     let find_isl = |mut x: usize, p: &mut [usize]| -> usize {
         while p[x] != x {
@@ -1013,7 +947,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
     };
     let mut n_islands = n_comp;
     if n_comp > 1 {
-        // Interpenetrating components automatically link in 0 ms extra
         for &(ca, cb) in &si.cross_edges {
             let ra = find_isl(ca, &mut island_parent);
             let rb = find_isl(cb, &mut island_parent);
@@ -1022,7 +955,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
                 n_islands -= 1;
             }
         }
-        // Vertex-to-triangle exact surface contact within gap_tol
         if n_islands > 1 {
             let gap_tol = (opts.gap_tol_ratio * diag).max(1e-6);
             let gap_tol_sq = gap_tol * gap_tol;
@@ -1048,7 +980,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         }
     }
 
-    // Identify main island by largest cumulative mass share
     let mut island_shares = vec![0.0_f64; n_comp];
     for c in 0..n_comp {
         let r = find_isl(c, &mut island_parent);
@@ -1126,7 +1057,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         min_floating_gap = 0.0;
     }
 
-    // 5. Dihedral surface hygiene & scale-invariant RMS mean-curvature gradient
     let (sharp_edge_frac, panel_rms_deg, _) =
         compute_dihedral_hygiene(&mesh.verts, &mesh.tris, opts.crease_deg);
     let h_vert = compute_vertex_mean_curvature(mesh);
@@ -1144,8 +1074,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         }
         let fn_u = cr / twice_a;
         let area = 0.5 * twice_a;
-        // Linear FEM gradient of dimensionless H * r_scale on triangle:
-        // grad_f H = (1 / (2 A)) sum_k H_k (n_f x e_k) where e_k is opposite edge
         let h0 = h_vert[t[0]] * r_scale;
         let h1 = h_vert[t[1]] * r_scale;
         let h2 = h_vert[t[2]] * r_scale;
@@ -1160,7 +1088,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         0.0
     };
 
-    // 6. Bilateral reflection symmetry across YZ (x -> -x) and XZ (y -> -y) planes around centroid
     let (sym_err_x, sym_err_y) = compute_bilateral_symmetry(mesh, &bvh, diag, opts.sym_samples);
     let sym_err = sym_err_x.min(sym_err_y);
 
@@ -1185,7 +1112,6 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
     }
 }
 
-/// Deterministic area-weighted bilateral reflection symmetry error normalized by `diag`.
 fn compute_bilateral_symmetry(mesh: &Mesh, bvh: &TriBvh, diag: f64, samples: usize) -> (f64, f64) {
     let n_s = samples.clamp(32, 2048);
     let mut cdf: Vec<f64> = Vec::with_capacity(mesh.tris.len());
@@ -1202,7 +1128,6 @@ fn compute_bilateral_symmetry(mesh: &Mesh, bvh: &TriBvh, diag: f64, samples: usi
         return (0.0, 0.0);
     }
     let center = surface_area_centroid(mesh);
-    // Deterministic SplitMix64 stream (zero external RNG dependencies)
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut next_f64 = || -> f64 {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);

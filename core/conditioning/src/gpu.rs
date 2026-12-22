@@ -1,27 +1,16 @@
-//! Opt-in zero-crate GPU compute backend (`--features gpu`).
-//!
-//! - On macOS (`aarch64`/`x86_64` with `--features gpu`), talks directly to Apple `Metal.framework`
-//!   via `libobjc.A.dylib` using `MTLResourceStorageModeShared` (zero-copy Apple Silicon Unified
-//!   Memory) and compiled Metal Shading Language (MSL) compute shaders for:
-//!   1. `kernel_fast_sdf_ao` — 13-tap trilinear SDF cone descriptor + exact `int8` `16->24->12->1` MLP
-//!   2. `kernel_raytrace_ao` — 4-wide `Bvh4Node` + division-free `TriPacket4` hemisphere raytracing
-//! - On non-macOS targets or when `--features gpu` is disabled, exposes a clean zero-overhead stub
-//!   so callers automatically use the multi-core NEON/AVX2 CPU SIMD path with zero breakage.
 
 use crate::bake::SdfGrid;
 use crate::bvh::TriBvh;
 use crate::math::{Aabb, Vec3};
 
-/// Per-texel GPU input descriptor (`48 B`, 16-byte aligned for Metal `float4` loads).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GpuTexel {
-    pub pos: [f32; 4],   // xyz = p_hi, w = ao_radius
-    pub n_hi: [f32; 4],  // xyz = n_hi, w = ray_eps
-    pub n_low: [f32; 4], // xyz = n_low, w = pixel_spin_radians
+    pub pos: [f32; 4],
+    pub n_hi: [f32; 4],
+    pub n_low: [f32; 4],
 }
 
-/// Returns `true` when compiled with `--features gpu` and a hardware GPU compute device is ready.
 pub fn gpu_available() -> bool {
     #[cfg(all(feature = "gpu", target_os = "macos"))]
     {
@@ -33,7 +22,6 @@ pub fn gpu_available() -> bool {
     }
 }
 
-/// Human-readable GPU device name (e.g. `"Apple M3 Max"`), if available.
 pub fn gpu_device_name() -> Option<String> {
     #[cfg(all(feature = "gpu", target_os = "macos"))]
     {
@@ -45,7 +33,6 @@ pub fn gpu_device_name() -> Option<String> {
     }
 }
 
-/// Dispatch `FastSdf` neural cone-AO evaluation across all baked texels on GPU.
 pub fn bake_fast_sdf_ao_gpu(
     sdf: &SdfGrid,
     bb: &Aabb,
@@ -63,7 +50,6 @@ pub fn bake_fast_sdf_ao_gpu(
     }
 }
 
-/// Dispatch 4-wide BVH4 Monte Carlo hemisphere raytraced AO across all baked texels on GPU.
 pub fn bake_raytrace_ao_gpu(
     bvh: &TriBvh,
     hemi_dirs: &[Vec3],
@@ -163,7 +149,6 @@ mod metal_backend {
         let alloc = msg0_id(cls, sel(b"alloc\0"));
         let f: extern "C" fn(Id, Sel, *const c_void, usize, usize) -> Id =
             transmute(objc_msgSend as *const c_void);
-        // NSUTF8StringEncoding == 4
         f(
             alloc,
             sel(b"initWithBytes:length:encoding:\0"),
@@ -188,7 +173,6 @@ mod metal_backend {
     unsafe fn new_buffer_bytes(device: Id, ptr: *const c_void, len: usize) -> Id {
         let f: extern "C" fn(Id, Sel, *const c_void, usize, usize) -> Id =
             transmute(objc_msgSend as *const c_void);
-        // MTLResourceStorageModeShared = 0
         f(
             device,
             sel(b"newBufferWithBytes:length:options:\0"),

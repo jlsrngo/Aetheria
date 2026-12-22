@@ -1,7 +1,5 @@
-//! Zero-memset fixed traversal stacks for BVH4 queries.
 use std::mem::MaybeUninit;
 
-/// Zero-memset fixed stack for `(child, entry_dist)` BVH4 traversal.
 #[derive(Clone, Copy)]
 pub(crate) struct StackItem {
     pub(crate) child: u32,
@@ -50,7 +48,6 @@ impl FastStackDist {
     }
 }
 
-/// Zero-memset fixed stack for `u32` node/leaf traversal (`any_hit`, `self_intersections`).
 pub(crate) struct FastStackU32 {
     pub(crate) buf: [MaybeUninit<u32>; 64],
     pub(crate) len: usize,

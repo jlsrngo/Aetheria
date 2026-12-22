@@ -1,4 +1,3 @@
-//! Parallel binned-SAH build: partition, leaf packing, and BVH4 collapse.
 use crate::math::{Aabb, Vec3};
 
 use super::codec::encode_leaf;
@@ -77,7 +76,6 @@ pub(crate) fn pack_leaf_packets(
     (pkt_start, packets.len() - pkt_start)
 }
 
-/// Top-down collapse of a binary SAH BVH into a 4-wide `Bvh4Node` tree (Embree largest-area split).
 pub(crate) fn collapse_to_bvh4(
     bin_nodes: &[BinNode],
     bin_idx: usize,

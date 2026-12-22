@@ -1,4 +1,3 @@
-//! Retopo alignment (edge flips + tangential relaxation) and all-quads subdivision.
 use crate::bvh::TriBvh;
 use crate::math::{Vec2, Vec3};
 use crate::mesh::Mesh;
@@ -8,8 +7,6 @@ use super::field::{edge_key_u64, is_uv_seam_edge};
 use super::matching::{count_polygon_non_manifold, find_directed_edge, find_exact_directed_edge};
 use super::types::{QuadFace, QuadReport};
 
-/// Align interior triangle edges with the 4-RoSy cross-field via fold-guarded edge flips and
-/// BVH-projected tangential vertex relaxation (preserves creases, boundaries, UVs, materials, parts).
 pub(crate) fn retopo_align_triangles(
     mesh: &mut Mesh,
     ref_bvh: &TriBvh,
@@ -28,8 +25,6 @@ pub(crate) fn retopo_align_triangles(
     let has_parts = mesh.has_parts();
     let cos_crease = crease_deg.clamp(5.0, 89.0).to_radians().cos();
 
-    // Measure how diagonal an edge is relative to the 4-RoSy cross-field:
-    // 0.0 = perfectly aligned to 0°/90° cross axes, 1.0 = 45° diagonal (ideal quad diagonal!).
     let edge_diag_score = |verts: &[Vec3], u: usize, v: usize| -> f64 {
         let e = verts[v] - verts[u];
         let l = e.len();
@@ -46,7 +41,6 @@ pub(crate) fn retopo_align_triangles(
     };
 
     for _pass in 0..3 {
-        // 1) Collect interior manifold edges + vertex valences
         let mut val = vec![0i32; nv];
         let mut edge_map = fx_map::<u64, (usize, usize)>(nf * 3);
         let mut edge_cnt = fx_map::<u64, u32>(nf * 3);
@@ -69,7 +63,6 @@ pub(crate) fn retopo_align_triangles(
             }
         }
 
-        // Identify locked vertices (boundaries, creases, seams) for tangential relaxation
         let mut locked_v = vec![false; nv];
         let mut cand_flips: Vec<(usize, usize, usize, usize)> = Vec::new();
         for (&key, &(t0, t1)) in &edge_map {
@@ -80,8 +73,6 @@ pub(crate) fn retopo_align_triangles(
                 locked_v[v] = true;
                 continue;
             }
-            // Landmark constraint edges (kernel parity §6): never flipped
-            // away and locked against tangential relaxation.
             if forbidden.is_some_and(|f| f.contains(&(u.min(v), u.max(v)))) {
                 locked_v[u] = true;
                 locked_v[v] = true;
@@ -105,7 +96,6 @@ pub(crate) fn retopo_align_triangles(
             cand_flips.push((t0, t1, u, v));
         }
 
-        // 2) Fold-guarded field-aligned & valence-improving edge flips
         let mut tri_touched = vec![false; nf];
         for (t0, t1, u, v) in cand_flips {
             if tri_touched[t0] || tri_touched[t1] {
@@ -127,7 +117,6 @@ pub(crate) fn retopo_align_triangles(
                 continue;
             }
 
-            // Old vs new triangles: old = (a,b,c) + (b,a,d), new = (c,a,d) + (d,b,c)
             let n_old0 = (mesh.verts[b] - mesh.verts[a]).cross(mesh.verts[c] - mesh.verts[a]);
             let n_old1 = (mesh.verts[a] - mesh.verts[b]).cross(mesh.verts[d] - mesh.verts[b]);
             let n_avg = n_old0 + n_old1;
@@ -150,8 +139,6 @@ pub(crate) fn retopo_align_triangles(
                 continue;
             }
 
-            // Combined score: prefer flipping when the new diagonal (c, d) is MORE diagonal to the
-            // cross-field (so surrounding edges stay 0°/90°!) or improves valence regularity!
             let val_old = (val[a] - 6).pow(2)
                 + (val[b] - 6).pow(2)
                 + (val[c] - 6).pow(2)
@@ -203,7 +190,6 @@ pub(crate) fn retopo_align_triangles(
             }
         }
 
-        // 3) Tangential vertex relaxation + exact BVH re-projection on unconstrained interior vertices
         let mut nbr_sum = vec![Vec3::ZERO; nv];
         let mut nbr_cnt = vec![0u32; nv];
         let mut v_tris: Vec<Vec<usize>> = vec![Vec::new(); nv];
@@ -227,7 +213,6 @@ pub(crate) fn retopo_align_triangles(
                 .closest_point(target)
                 .map(|(q, _, _, _)| q)
                 .unwrap_or(target);
-            // Foldover guard against incident triangles
             let mut ok = true;
             for &ti in &v_tris[vi] {
                 let t = mesh.tris[ti];
@@ -262,9 +247,6 @@ pub(crate) fn tri_unit_normal(verts: &[Vec3], t: [usize; 3]) -> Vec3 {
     }
 }
 
-/// Surface-projected midpoint quad subdivision: splits every quad into 4 quads and every residual
-/// triangle into 3 quads, producing a strictly manifold `100%` all-quad mesh while keeping
-/// `mesh.tris` populated with the 2 diagonal triangles per quad for glTF/BVH/physics parity.
 pub(crate) fn subdivide_to_all_quads(
     mesh: &mut Mesh,
     ref_bvh: &TriBvh,
@@ -354,7 +336,6 @@ pub(crate) fn subdivide_to_all_quads(
         });
     };
 
-    // Split each quad into 4 sub-quads
     for q in &qr.quads {
         let [v0, v1, v2, v3] = q.verts;
         let m01 = get_edge_mid(v0, v1, &mut new_verts, &mut new_colors);
@@ -404,7 +385,6 @@ pub(crate) fn subdivide_to_all_quads(
         emit_quad([m30, vc, m23, v3], [u30, uc, u23, uvs[3]], q.mat, q.part);
     }
 
-    // Split each residual triangle into 3 sub-quads
     for &ti in &qr.residual_tris {
         let [v0, v1, v2] = mesh.tris[ti];
         let m01 = get_edge_mid(v0, v1, &mut new_verts, &mut new_colors);
@@ -470,7 +450,6 @@ pub(crate) fn subdivide_to_all_quads(
         mesh.tri_part = out_parts;
     }
 
-    // Compute exact quad quality metrics on the 100% all-quad result
     let mut angle_dev_sum = 0.0_f64;
     let mut angle_outliers = 0usize;
     let mut dih_sum = 0.0_f64;
