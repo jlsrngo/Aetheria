@@ -1,16 +1,9 @@
-//! Compositor node graph (`scene_core::compositor::nodes`, roadmap M41) — a linear
-//! node chain over float RGBA buffers for HDR-friendly compositing work, evaluating
-//! blur, dilate/erode, color balance, brightness/contrast, AOV mixing, and mask
-//! multiplication before final RGBA8 conversion. Complements the pass stack in
-//! `super` (byte-domain final passes) with graph-domain operations, mirroring
-//! Blender's node compositor (`source/blender/compositor/`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::AovChannel;
 
-/// Float RGBA image (`width * height * 4`, linear HDR values allowed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FloatImage {
@@ -61,25 +54,17 @@ impl FloatImage {
     }
 }
 
-/// One node in a linear compositor graph chain.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CompNode {
-    /// Separable box blur with the given pixel radius (0 = identity).
     Blur { radius: usize },
-    /// Brightness max-filter (`erode=false`) or min-filter (`erode=true`), `iterations` passes of 3×3.
     DilateErode { iterations: usize, erode: bool },
-    /// Lift/gamma/gain per channel: `gain * pow(max(c + lift, 0), gamma)`.
     ColorBalance { lift: [f32; 3], gamma: [f32; 3], gain: [f32; 3] },
-    /// `c' = (c - 0.5) * contrast + 0.5 + brightness` on RGB.
     BrightContrast { brightness: f32, contrast: f32 },
-    /// Blend current image with another AOV input: `a*(1-f) + b*f`.
     MixWith { secondary: AovChannel, factor: f32 },
-    /// Multiply RGB by the mask AOV's red channel.
     MaskMultiply { mask: AovChannel },
 }
 
-/// A linear compositor node graph evaluated over named AOV inputs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompositorGraph {
@@ -87,7 +72,6 @@ pub struct CompositorGraph {
 }
 
 impl CompositorGraph {
-    /// Evaluates the chain starting from `start` input.
     pub fn evaluate(
         &self,
         start: AovChannel,
@@ -122,7 +106,6 @@ pub(crate) fn apply_node(
             }
             let r = *radius as i32;
             let mut tmp = image.data.clone();
-            // Horizontal pass.
             for y in 0..h {
                 for x in 0..w {
                     for ch in 0..4 {
@@ -277,7 +260,6 @@ mod tests {
             nodes: vec![CompNode::Blur { radius: 1 }],
         };
         let out = graph.evaluate(AovChannel::Combined, &inputs).unwrap();
-        // Center impulse spreads to neighbors at 1/3 strength.
         assert!((out.data[2 * 4] - 1.0 / 3.0).abs() < 1e-6);
         assert!((out.data[1 * 4] - 1.0 / 3.0).abs() < 1e-6);
         assert_eq!(out.data[0], 0.0);
@@ -325,7 +307,7 @@ mod tests {
             }],
         };
         let out = mixed.evaluate(AovChannel::Combined, &inputs).unwrap();
-        assert!((out.data[0] - 0.625).abs() < 1e-6); // 0.25*.5 + 1*.5
+        assert!((out.data[0] - 0.625).abs() < 1e-6);
         assert!((out.data[4] - 0.5).abs() < 1e-6);
 
         let masked = CompositorGraph {
@@ -335,7 +317,6 @@ mod tests {
         assert_eq!(out.data[0], 0.0);
         assert_eq!(out.data[4], 1.0);
 
-        // Dimension mismatch and missing inputs are hard errors.
         let mut bad = BTreeMap::new();
         bad.insert(AovChannel::Combined, gray(2, 1, &[0.0, 0.0]));
         bad.insert(AovChannel::Specular, gray(3, 1, &[0.0, 0.0, 0.0]));

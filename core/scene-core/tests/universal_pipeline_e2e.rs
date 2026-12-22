@@ -1,17 +1,3 @@
-//! Cross-Domain End-to-End Verification on the Single Universal Pipeline
-//! (`docs/UNIVERSAL-PIPELINE-GAP-AUDIT.md` — Batch 4).
-//!
-//! Proves that ALL three object domains execute 100% through ONE Universal path
-//! (`ConstructionIr -> Forma/Sculta/Loverocks -> Hullyeah -> Material Core/TextureCraft ->
-//! BoneDry/RigCore -> Jolt/XPBD -> UnifiedScene -> AetheriaWgpu NprV3 & JolteonCpu`)
-//! with ZERO `CharacterSpecIr` calls:
-//!   1. Layered organic character (Loft, DynamicRibbon, ConformalPatch, TaperedCapsule, Loverocks Sculpt,
-//!      Hullyeah Fair conditioning, StylePack FaceLook -> auto-baked anchored visage, BoneDry GVB + lint,
-//!      Jolt ground contact, XPBD cloth, AetheriaWgpu + JolteonCpu render, validated GLB).
-//!   2. Detailed sculpted prop (Revolve, SdfHalfspace / SdfBlend, Loverocks Noise/Sculpt, Sculta VertexColor,
-//!      Bevel, Hullyeah Repair, auto-baked Material Core PBR).
-//!   3. Hard-surface mechanical assembly (Gear, UnionAll, BooleanCombine, Pivot, FlatNormals/SmoothNormals,
-//!      Hullyeah Repair preserving sharp edges, dual-backend render).
 
 use scene_core::unified_scene::{RenderBackend, UnifiedScene};
 use scene_core::universal_construction::{
@@ -62,7 +48,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
         reference_hints: None,
         materials,
         components: vec![
-            // Torso via Loft + Loverocks Sculpt + Hullyeah Fair conditioning
             ComponentNode {
                 id: "torso".into(),
                 role: "torso".into(),
@@ -103,7 +88,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
                 material: Some("cloth".into()),
                 rig_group: Some("spine".into()),
             },
-            // Head via Loft + Hullyeah SmoothSubsurf
             ComponentNode {
                 id: "head".into(),
                 role: "head".into(),
@@ -137,7 +121,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
                 material: Some("skin".into()),
                 rig_group: Some("head".into()),
             },
-            // Layered Hair Side-Lock via Forma Enhanced DynamicRibbon
             ComponentNode {
                 id: "hair_ribbon_l".into(),
                 role: "hair".into(),
@@ -161,7 +144,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
                 material: Some("hair".into()),
                 rig_group: Some("head".into()),
             },
-            // Conformal surface visor/collar badge via Forma Enhanced ConformalPatch + Solidify
             ComponentNode {
                 id: "crown_band".into(),
                 role: "accessory".into(),
@@ -185,7 +167,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
                 material: Some("accent".into()),
                 rig_group: Some("head".into()),
             },
-            // Organic limb via Forma Enhanced TaperedCapsule
             ComponentNode {
                 id: "arm_l".into(),
                 role: "arm".into(),
@@ -204,7 +185,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
                 material: Some("skin".into()),
                 rig_group: Some("arm_l".into()),
             },
-            // Legs via TaperedCapsule
             ComponentNode {
                 id: "leg_l".into(),
                 role: "leg".into(),
@@ -240,7 +220,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
                 material: Some("cloth".into()),
                 rig_group: Some("leg_r".into()),
             },
-            // OpenSheet solidified cloak for XPBD cloth
             ComponentNode {
                 id: "cloak".into(),
                 role: "cloth".into(),
@@ -318,7 +297,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
     )
     .expect("UnifiedScene::from_universal_scene must succeed");
 
-    // 1. Verify Hullyeah provenance propagated automatically from ConstructionIr
     assert!(
         scene.entities["torso"].conditioning_provenance.is_some(),
         "torso conditioning provenance must be recorded automatically"
@@ -328,12 +306,10 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
         "head conditioning provenance must be recorded automatically"
     );
 
-    // 2. Verify TextureCraft / Material Core auto-baked ALL 8 parts with FaceLook applied (zero flat fallback)
     assert_eq!(scene.baked_materials.len(), 8, "all 8 parts must be auto-baked");
     assert!(scene.face_look.is_some(), "StylePack must populate face_look");
     let head_albedo_before = scene.baked_materials["head"].0.albedo.pixels.clone();
 
-    // Switching style pack with different face_style must re-bake and shift head albedo pixels!
     scene
         .apply_style_pack("storybook_soft", None)
         .expect("apply storybook_soft style pack");
@@ -348,7 +324,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
         "FaceLook from StylePack must visibly shift baked anchored visage pixels (diff_bytes={diff_bytes})"
     );
 
-    // 3. BoneDry rig hygiene + Jolt ground contact + XPBD cloth
     let hygiene = scene.lint_rig_hygiene().expect("rig lint");
     assert!(hygiene.passed, "rig hygiene must pass: {:?}", hygiene.issues);
     let (gs, foot_y, _) = scene
@@ -359,7 +334,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
     let cloth_disp = scene.step_cloth(0.2, 20, 1.0 / 60.0).expect("cloth step");
     assert!(cloth_disp > 0.005, "XPBD OpenSheet cloak must respond to gravity");
 
-    // 4. Dual-backend render (AetheriaWgpu + JolteonCpu) + validated GLB export
     let cam = Camera3D {
         eye: Vec3::new(0.0, 1.2, 2.7),
         target: Vec3::new(0.0, 0.95, 0.0),
@@ -408,7 +382,6 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
 
 #[test]
 fn universal_pipeline_sculpted_prop_and_mechanical_assembly() {
-    // Domain 2: Detailed Sculpted Prop (Loverocks SdfHalfspace + SdfBlend + Noise + Worley + Sculta VertexColor + Hullyeah Repair)
     let mut prop_mats = BTreeMap::new();
     prop_mats.insert("crystal".into(), mat(0.28, 0.72, 0.90, 0.15, 0.20));
     prop_mats.insert("brass".into(), mat(0.84, 0.64, 0.22, 0.88, 0.25));
@@ -537,7 +510,6 @@ fn universal_pipeline_sculpted_prop_and_mechanical_assembly() {
     let prop_glb = prop_scene.export_glb_bytes().expect("prop GLB");
     assert!(LoadedGltfModel::load_from_bytes(&prop_glb, "prop.glb").is_ok());
 
-    // Domain 3: Hard-Surface Mechanical Assembly (Gear + UnionAll + Bevel + FlatNormals + Repair)
     let mut mech_mats = BTreeMap::new();
     mech_mats.insert("steel".into(), mat(0.62, 0.66, 0.72, 0.92, 0.28));
     let mech_ir = ConstructionIr {

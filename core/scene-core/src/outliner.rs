@@ -1,10 +1,3 @@
-//! Multi-mode Scene Outliner model (`scene_core::outliner`, K-WF18).
-//!
-//! Builds inspectable node trees for the seven outliner display
-//! modes (View Layer / Scenes / Data API / Libraries / Orphaned
-//! Data / Library Overrides / Video Sequencer) from the owning
-//! scene structures, plus a flattened visible-row projection the
-//! Studio UI consumes (K-WF20). Pure data: no rendering here.
 
 use crate::asset_library::{AssetLibrary, AssetType};
 use crate::collection::CollectionTree;
@@ -16,7 +9,6 @@ use crate::viewlayer::{LightLinkState, ViewLayer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-/// Outliner display mode (K-WF18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutlinerMode {
@@ -29,13 +21,11 @@ pub enum OutlinerMode {
     VideoSequencer,
 }
 
-/// One outliner tree node (K-WF18).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutlinerNode {
     pub id: String,
     pub label: String,
-    /// Node flavor: collection/object/light/camera/library/override/strip…
     pub kind: String,
     #[serde(default)]
     pub badges: Vec<String>,
@@ -61,7 +51,6 @@ impl OutlinerNode {
     }
 }
 
-/// Flattened visible row for UI rendering (K-WF18).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlinerRow {
     pub id: String,
@@ -71,8 +60,6 @@ pub struct OutlinerRow {
     pub badges: Vec<String>,
 }
 
-/// Flattens a forest to visible rows, skipping subtrees whose id
-/// is in `collapsed` (K-WF18 UI projection).
 pub fn flatten_visible(nodes: &[OutlinerNode], collapsed: &HashSet<String>) -> Vec<OutlinerRow> {
     fn walk(node: &OutlinerNode, depth: usize, collapsed: &HashSet<String>, out: &mut Vec<OutlinerRow>) {
         out.push(OutlinerRow {
@@ -112,8 +99,6 @@ fn collect_objects(tree: &CollectionTree, collection_id: &str, out: &mut Vec<Str
 
 fn view_layer_nodes(scene: &UnifiedScene) -> Vec<OutlinerNode> {
     let mut roots = Vec::new();
-    // Full view layers (K-WF2) win when present; else legacy specs
-    // become single-holdout layers for display.
     let layers: Vec<ViewLayer> = if scene.view_layers_full.is_empty() {
         scene
             .view_layers
@@ -160,7 +145,6 @@ fn view_layer_nodes(scene: &UnifiedScene) -> Vec<OutlinerNode> {
                 .collect();
             root.children.push(node);
         }
-        // Lights group: entities matched by receiver entries.
         let mut lights = OutlinerNode::new(
             format!("vl:{}:lights", layer.name),
             "Lights (linked receivers)",
@@ -283,8 +267,6 @@ fn orphaned_nodes(
     vec![root]
 }
 
-/// Purges unreferenced assets (K-WF18 `Purge Unused`); returns the
-/// removed ids, sorted.
 pub fn purge_unused(library: &mut AssetLibrary, referenced: &HashSet<String>) -> Vec<String> {
     let stale: Vec<String> = library
         .ids()
@@ -359,7 +341,6 @@ fn sequencer_nodes(stack: &StripStack) -> Vec<OutlinerNode> {
     roots
 }
 
-/// Builds the outliner forest for `mode` (K-WF18).
 pub fn build_outliner(
     mode: OutlinerMode,
     scene: &UnifiedScene,
@@ -383,7 +364,6 @@ pub fn build_outliner(
     }
 }
 
-/// Asset types present in a library (mode helper for Data API filtering).
 pub fn asset_types_present(library: &AssetLibrary) -> Vec<AssetType> {
     let mut seen: Vec<AssetType> = Vec::new();
     for e in library.list_by_catalog(&[]) {
@@ -444,13 +424,11 @@ mod tests {
         let linked = LinkedBlockStore::new();
         let no_refs: HashSet<String> = HashSet::new();
 
-        // Scenes: hero root with cape child; ground root.
         let scenes = build_outliner(OutlinerMode::Scenes, &scene, &empty_lib, &linked, &[], None, &no_refs);
         assert_eq!(labels(&scenes), vec!["ground", "hero"]);
         let hero = scenes.iter().find(|n| n.label == "hero").unwrap();
         assert_eq!(labels(&hero.children), vec!["cape"]);
 
-        // ViewLayer with no layers configured -> empty roots.
         let vl = build_outliner(OutlinerMode::ViewLayer, &scene, &empty_lib, &linked, &[], None, &no_refs);
         assert!(vl.is_empty());
     }
@@ -458,7 +436,6 @@ mod tests {
     #[test]
     fn outliner_viewlayer_orphans_overrides_sequencer() {
         let mut scene = scene();
-        // Register a full K-WF2 view layer into the scene field.
         let chars_id = scene
             .collections
             .collections
@@ -484,11 +461,9 @@ mod tests {
         let lc = &vl[0].children[0];
         assert!(lc.badges.contains(&"holdout".to_string()));
         assert_eq!(lc.children[0].label, "hero");
-        // Lights group present with receiver badge.
         let lights = vl[0].children.iter().find(|n| n.kind == "lights").unwrap();
         assert!(lights.children[0].badges.contains(&"include".to_string()));
 
-        // Orphaned data + purge.
         let mut lib2 = AssetLibrary::new("studio");
         for id in ["used", "stale"] {
             lib2.register(crate::asset_library::AssetCatalogEntry {
@@ -513,7 +488,6 @@ mod tests {
         assert_eq!(purge_unused(&mut lib2, &referenced), vec!["stale"]);
         assert_eq!(lib2.len(), 1);
 
-        // Overrides tree.
         let ov = LibraryOverride {
             target_id: "walk".into(),
             properties: vec![OverrideProperty {
@@ -537,20 +511,17 @@ mod tests {
         assert_eq!(target.children[0].label, "rig.bones.spine.rotation");
         assert!(target.children[0].badges.contains(&"locked".to_string()));
 
-        // Video sequencer lanes descending.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("bg", "BG", StripKind::Image, 1, 0, 24)).unwrap();
         stack.add_strip(Strip::new("fg", "FG", StripKind::Image, 3, 0, 24)).unwrap();
         let seq = build_outliner(OutlinerMode::VideoSequencer, &scene, &lib, &linked, &[], Some(&stack), &no_refs);
         assert_eq!(labels(&seq), vec!["CH3", "CH1"]);
 
-        // Data API grouping + types helper.
         assert_eq!(asset_types_present(&lib2), vec![AssetType::Mesh]);
         let data = build_outliner(OutlinerMode::DataApi, &scene, &lib2, &linked, &[], None, &no_refs);
         assert_eq!(data.len(), 1);
         assert_eq!(data[0].children[0].label, "used");
 
-        // Flatten + collapse.
         let flat = flatten_visible(&seq, &HashSet::new());
         assert_eq!(flat.len(), 4);
         assert_eq!(flat[0].depth, 0);

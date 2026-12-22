@@ -1,9 +1,7 @@
-//! Construction IR, Forma script, style-pack, and bootstrap constructors.
 use super::prelude::*;
 use super::*;
 
 impl UnifiedScene {
-    /// Builds a [`UnifiedScene`] directly from a semantic [`ConstructionIr`] using `ConstructionPlanner` + `FormaSession`.
     pub fn from_construction_ir(ir: &ConstructionIr) -> Result<Self, String> {
         let (build_res, session) = plan_and_build_session(ir)?;
         let mut comp_lookup: BTreeMap<&str, _> = BTreeMap::new();
@@ -129,8 +127,6 @@ impl UnifiedScene {
         Ok(scene)
     }
 
-    /// Builds a [`UnifiedScene`] directly from a Forma-Pipe script (used by the thin
-    /// `compositional_kernel` adapter so all 3D evaluation passes through one authoritative runtime).
     pub fn from_forma_script(object_id: &str, forma_script: Option<&str>) -> Result<Self, String> {
         let mut session = FormaSession::new();
         if let Some(script) = forma_script.map(str::trim).filter(|s| !s.is_empty()) {
@@ -220,9 +216,6 @@ impl UnifiedScene {
         })
     }
 
-    /// Single authoritative Universal 3D construction & wiring pipeline for ANY object domain
-    /// (organic character, layered garment, sculpted prop, creature, vehicle, or hard-surface assembly):
-    /// `ConstructionIr -> Forma/Sculta/Loverocks -> Hullyeah -> Rig/BoneDry -> Material/TextureCraft -> Jolt/XPBD`.
     pub fn from_universal_scene(
         ir: &ConstructionIr,
         rig_script: Option<&str>,
@@ -253,8 +246,6 @@ impl UnifiedScene {
         Ok(scene)
     }
 
-    /// Resolves and applies an embedded style pack ID or workspace `*.style.json` path onto this scene.
-    /// Automatically refreshes baked Material Core textures when `face_style` changes.
     pub fn apply_style_pack(
         &mut self,
         style_ref: &str,
@@ -293,7 +284,6 @@ impl UnifiedScene {
         if let Some(ref fs) = pack.face_style {
             self.face_look = Some(fs.to_face_look());
         }
-        // Optional material-style lookup in `character_style.json` (explicit reference must exist)
         if let Some(ref ms) = pack.material_style {
             let entry = crate::character_style::resolve_style_entry(Some(ms))?;
             self.visual_style.background_color = entry.bg;
@@ -318,16 +308,10 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Builds the isolated 17-part articulated humanoid test/benchmark/demo fixture (`AT-01..AT-12`)
-    /// via [`crate::demo_fixtures::build_canonical_humanoid_fixture`].
-    ///
-    /// NOTE: Test/benchmark/opt-in demo helper only — NEVER called as a production fallback.
     pub fn build_canonical_humanoid(object_id: &str) -> Result<Self, String> {
         crate::demo_fixtures::build_canonical_humanoid_fixture(object_id)
     }
 
-    /// Same isolated Universal 17-part [`ConstructionIr`] test/benchmark/demo fixture with an
-    /// optional data-driven [`StylePackSpec`].
     pub fn build_canonical_humanoid_with_style(
         object_id: &str,
         style_ref: Option<&str>,
@@ -340,10 +324,6 @@ impl UnifiedScene {
         )
     }
 
-    /// Builds a full [`UnifiedScene`] from ANY domain-agnostic [`ConstructionIr`] (humanoid or arbitrary
-    /// creature/prop), automatically generating a proportional `RigSystem`, binding every entity mesh,
-    /// synthesizing a Material Core document when `material_doc_json` is omitted, enabling Jolt ground
-    /// physics at the scene floor, and attaching XPBD cloth to any cloth/cloak/cape/skirt parts.
     pub fn from_construction_ir_with_auto_rig_and_materials(
         ir: &ConstructionIr,
         material_doc_json: Option<&str>,
@@ -351,7 +331,6 @@ impl UnifiedScene {
         let mut scene = Self::from_construction_ir(ir)?;
         let meshes = scene.collect_poly_meshes()?;
 
-        // Compute overall scene bounds
         let mut min_z = f64::INFINITY;
         let mut max_z = f64::NEG_INFINITY;
         for ent in scene.entities.values() {
@@ -365,7 +344,6 @@ impl UnifiedScene {
         let h = (max_z - min_z).max(0.4) as f32;
         let z0 = min_z as f32;
 
-        // Detect whether components target standard humanoid rig groups
         const HUMANOID_BONES: &[&str] = &[
             "root",
             "pelvis",
@@ -569,7 +547,6 @@ impl UnifiedScene {
                 rig.bindings.insert(id.clone(), binding);
             }
         } else {
-            // Domain-agnostic arbitrary skeletal hierarchy synthesized from entity bounds & parent links.
             let _ = rig.skeleton.add_bone(rigging::RigBone::new(
                 "root",
                 None,
@@ -611,7 +588,6 @@ impl UnifiedScene {
         scene.depsgraph.mark_all_rig_clean();
         scene.datablocks.invalidate_frames();
 
-        // Synthesize or apply Material Core PBR document
         if let Some(doc_str) = material_doc_json {
             scene.set_material_doc(doc_str)?;
         } else {
@@ -703,7 +679,6 @@ impl UnifiedScene {
 
         scene.enable_jolt_ground_physics(z0);
 
-        // Auto-attach cloth entities for any cloth/cloak/cape/skirt roles
         let cloth_candidates: Vec<(String, String)> = scene
             .entities
             .values()

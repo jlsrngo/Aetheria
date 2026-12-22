@@ -1,4 +1,3 @@
-//! Imports shared by the unified-scene submodules.
 pub(super) use crate::bridges::forma_bridge::{poly_mesh_to_mesh_data, z_up_to_y_up};
 pub(super) use crate::bridges::hullyeah_bridge::{
     hullyeah_condition_forma_mesh, hullyeah_unwrap_and_pack_forma_mesh, ConditioningOp,

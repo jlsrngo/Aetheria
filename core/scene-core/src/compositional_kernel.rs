@@ -1,8 +1,3 @@
-//! Thin Compositional 4-Kernel Adapter (`compositional_kernel.rs`).
-//!
-//! Exposes the 4 formal GBNF grammars (`forma`, `rig`, `motion`, `material`) and delegates
-//! 100% of 3D Forma -> Rig -> Motion -> Skinning -> Material evaluation to the single
-//! authoritative [`UnifiedScene`] runtime (`docs/RUNTIME-AUTHORITY.md`).
 
 use crate::unified_scene::UnifiedScene;
 use geometry::lang::SPEC_PIPE_GBNF;
@@ -11,7 +6,6 @@ use motion::lang::SPEC_MOTION_GBNF;
 use rigging::lang::{RigObservation, SPEC_RIG_GBNF};
 use serde::{Deserialize, Serialize};
 
-/// All four formal GBNF grammars exposed to the LLM / constrained decoder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompositionalGrammars {
@@ -31,20 +25,14 @@ pub fn get_compositional_grammars() -> CompositionalGrammars {
     }
 }
 
-/// Request payload for unified multi-kernel transactional evaluation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompositionalSceneRequest {
-    /// Optional Forma-Pipe script generating named 3D `PolyMesh` parts.
     pub forma_script: Option<String>,
-    /// Optional Rig-Pipe script defining arbitrary skeleton, drivers, IK, and mesh bindings.
     pub rig_script: Option<String>,
-    /// Optional Universal Motion JSON document evaluated into a `SimulationWorld` and applied to Rig.
     pub motion_json: Option<serde_json::Value>,
-    /// Optional Material-Pipe JSON document evaluated and baked against Forma geometry.
     #[serde(default)]
     pub material_doc: Option<serde_json::Value>,
-    /// Sample time in seconds for baking & sampling the motion simulation (default: 0.5s).
     pub sample_time_s: Option<f32>,
 }
 
@@ -85,8 +73,6 @@ pub struct CompositionalSceneResponse {
     pub baked_materials: Vec<String>,
 }
 
-/// Thin adapter that constructs an authoritative [`UnifiedScene`] from Forma/Rig/Motion/Material
-/// inputs and delegates evaluation directly to `UnifiedScene::evaluate_at`.
 pub fn evaluate_compositional_scene(
     req: &CompositionalSceneRequest,
 ) -> Result<CompositionalSceneResponse, String> {

@@ -21,7 +21,6 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
         "sandbox must disable fs import"
     );
 
-    // Arbitrary OS/relative file loads must be rejected
     for bad in [
         "a = load(\"/etc/hostname\")",
         "a = load(\"C:\\\\Windows\\\\win.ini\")",
@@ -34,14 +33,12 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
         );
     }
 
-    // Valid in-memory asset via insert_workspace_asset works
     let tmp = std::env::temp_dir().join("aetheria_forma_sandbox_test");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let glb = forma_mesh_to_glb(&forma_prim_box([0.5, 0.5, 0.5])).unwrap();
     std::fs::write(tmp.join("box.glb"), &glb).unwrap();
 
-    // Traversal must be rejected by insert_workspace_asset
     assert!(sess.insert_workspace_asset(&tmp, "../outside.glb").is_err());
     sess.insert_workspace_asset(&tmp, "box.glb").unwrap();
     let loaded = sess
@@ -50,7 +47,6 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
     assert_eq!(loaded.observation.parts.len(), 1);
     let _ = std::fs::remove_dir_all(&tmp);
 
-    // > 64 KiB script must be rejected
     let huge = format!(
         "b = box(1,1,1)\n{}",
         "# pad\n".repeat(MAX_FORMA_SCRIPT_BYTES / 5)
@@ -62,7 +58,6 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
         "expected 64 KiB limit error, got: {err_sz}"
     );
 
-    // > MAX_GENERATED_TRIS must be rejected cleanly
     let mut sess_tri = FormaSceneSession::new();
     let err_tri = sess_tri
         .eval_script(

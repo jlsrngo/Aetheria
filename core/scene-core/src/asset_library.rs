@@ -1,9 +1,3 @@
-//! Asset library (`scene-core`, roadmap M17) — catalog of reusable production assets
-//! (actions, rigs, materials, meshes, masks) organized by catalog paths, mirroring
-//! Blender's `asset_system` (asset_library + catalog tree + disk hash service).
-//!
-//! Assets are registered by id with a content fingerprint; libraries can also be
-//! scanned from a directory tree where folder structure becomes the catalog path.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -24,8 +18,6 @@ pub enum AssetType {
 }
 
 impl AssetType {
-    /// Classifies by full file name first (compound suffixes like `.action.json`),
-    /// falling back to the plain extension.
     pub fn from_file_name(file_name: &str) -> Self {
         let lower = file_name.to_ascii_lowercase();
         if lower.ends_with(".action.json") {
@@ -65,33 +57,26 @@ impl AssetType {
     }
 }
 
-/// One cataloged asset.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetCatalogEntry {
     pub id: String,
     pub name: String,
     pub asset_type: AssetType,
-    /// Source file the asset lives in (may be empty for in-memory assets).
     pub source_path: String,
-    /// Catalog folder path, e.g. `["Characters", "Hero", "Actions"]`.
     pub catalog_path: Vec<String>,
     pub tags: Vec<String>,
-    /// FNV-1a content fingerprint (remote-change detection like Blender's disk hash).
     pub fingerprint: u64,
-    /// UUID of the catalog node this entry sits under (K-WF5 `.cats` tree).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_uuid: Option<String>,
     #[serde(default)]
     pub author: String,
     #[serde(default)]
     pub license: String,
-    /// Preview thumbnail path (file may not exist yet; carried for UI).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_path: Option<String>,
 }
 
-/// The five asset library kinds (K-WF5, Blender asset libraries).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryKind {
@@ -103,7 +88,6 @@ pub enum LibraryKind {
     Remote,
 }
 
-/// How an asset drag/import materializes (K-WF5 `AssetImportSettings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetImportMode {
@@ -114,8 +98,6 @@ pub enum AssetImportMode {
     AppendReuse,
 }
 
-/// Resolves the effective import mode (K-WF5): FollowPreferences
-/// defers to the preference, a nested FollowPreferences means Link.
 pub fn effective_import_mode(mode: AssetImportMode, preference: AssetImportMode) -> AssetImportMode {
     match mode {
         AssetImportMode::FollowPreferences => match preference {
@@ -126,7 +108,6 @@ pub fn effective_import_mode(mode: AssetImportMode, preference: AssetImportMode)
     }
 }
 
-/// One node of the UUID catalog tree (K-WF5 `.cats`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogNode {
@@ -136,9 +117,6 @@ pub struct CatalogNode {
     pub parent_uuid: Option<String>,
 }
 
-/// UUID catalog tree parsed from an Aetheria `.cats` file (K-WF5).
-/// Format v1: optional `#` comments, lines
-/// `UUID <uuid> | Seg/Sub/Path` (segments `/`-separated).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AssetCatalogTree {
@@ -169,7 +147,6 @@ impl AssetCatalogTree {
         Ok(tree)
     }
 
-    /// Registers (or re-registers identically) a catalog path.
     pub fn register_path(&mut self, path: &[String], uuid: &str) -> Result<(), String> {
         if uuid.trim().is_empty() || path.is_empty() {
             return Err("[CHECK] catalog path and UUID must be non-empty".into());
@@ -215,7 +192,6 @@ impl AssetCatalogTree {
         self.nodes.iter().find(|n| n.uuid == uuid).map(|n| n.path.as_slice())
     }
 
-    /// Longest registered prefix of `path` (for entry assignment).
     pub fn longest_prefix_uuid(&self, path: &[String]) -> Option<&str> {
         let mut best: Option<&CatalogNode> = None;
         for n in &self.nodes {
@@ -229,7 +205,6 @@ impl AssetCatalogTree {
     }
 }
 
-/// Weak (UUID-tolerant) reference to an asset (K-WF5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetWeakReference {
@@ -241,8 +216,6 @@ pub struct AssetWeakReference {
     pub asset_name: String,
 }
 
-/// Resolves a weak reference in a library (K-WF5): exact id first,
-/// then catalog UUID + asset name (survives id churn after moves).
 pub fn resolve_weak_reference<'a>(
     lib: &'a AssetLibrary,
     weak: &AssetWeakReference,
@@ -265,7 +238,6 @@ pub fn resolve_weak_reference<'a>(
     ))
 }
 
-/// Quick asset shelf: curated weak references (K-WF5).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AssetShelf {
@@ -273,7 +245,6 @@ pub struct AssetShelf {
 }
 
 impl AssetShelf {
-    /// Adds an asset to the shelf (must exist in the library).
     pub fn add(&mut self, lib: &AssetLibrary, asset_id: &str) -> Result<(), String> {
         let entry = lib
             .get(asset_id)
@@ -287,7 +258,6 @@ impl AssetShelf {
         Ok(())
     }
 
-    /// Resolved shelf entries in order (unresolvable refs skipped).
     pub fn items_resolved<'a>(&self, lib: &'a AssetLibrary) -> Vec<&'a AssetCatalogEntry> {
         self.items
             .iter()
@@ -296,7 +266,6 @@ impl AssetShelf {
     }
 }
 
-/// FNV-1a 64-bit fingerprint used for asset identity/change detection.
 pub fn asset_fingerprint(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -306,7 +275,6 @@ pub fn asset_fingerprint(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// A registered asset library: entries indexed by id with catalog/tag search.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AssetLibrary {
@@ -325,9 +293,6 @@ impl AssetLibrary {
         }
     }
 
-    /// Assigns catalog UUIDs from a `.cats` tree (K-WF5): each
-    /// entry gets the longest registered catalog prefix UUID.
-    /// Returns how many entries were assigned.
     pub fn assign_catalog_uuids(&mut self, tree: &AssetCatalogTree) -> usize {
         let mut assigned = 0;
         for entry in self.entries.values_mut() {
@@ -339,8 +304,6 @@ impl AssetLibrary {
         assigned
     }
 
-    /// Disk-hash service (K-WF5): recomputes fingerprints via
-    /// `read(source_path)` and returns ids whose content changed.
     pub fn rescan_fingerprints<F>(&mut self, read: &F) -> Vec<String>
     where
         F: Fn(&str) -> Result<Vec<u8>, String>,
@@ -362,7 +325,6 @@ impl AssetLibrary {
         changed
     }
 
-    /// Registers an entry; duplicate ids and empty names/ids are `[CHECK]` errors.
     pub fn register(&mut self, entry: AssetCatalogEntry) -> Result<(), String> {
         if entry.id.trim().is_empty() {
             return Err("[CHECK] Asset id must not be empty".into());
@@ -397,7 +359,6 @@ impl AssetLibrary {
         self.entries.keys().map(|s| s.as_str()).collect()
     }
 
-    /// Entries whose catalog path starts with `prefix` (empty prefix = all), sorted by name.
     pub fn list_by_catalog(&self, prefix: &[String]) -> Vec<&AssetCatalogEntry> {
         let mut out: Vec<&AssetCatalogEntry> = self
             .entries
@@ -408,7 +369,6 @@ impl AssetLibrary {
         out
     }
 
-    /// All distinct catalog paths present in the library, sorted.
     pub fn catalog_paths(&self) -> Vec<Vec<String>> {
         let mut paths: Vec<Vec<String>> = self
             .entries
@@ -420,7 +380,6 @@ impl AssetLibrary {
         paths
     }
 
-    /// Case-insensitive substring search over name, tags, and catalog path segments.
     pub fn search(&self, query: &str) -> Vec<&AssetCatalogEntry> {
         let q = query.trim().to_ascii_lowercase();
         let mut out: Vec<&AssetCatalogEntry> = self
@@ -437,7 +396,6 @@ impl AssetLibrary {
         out
     }
 
-    /// Entries of one asset type.
     pub fn list_by_type(&self, asset_type: AssetType) -> Vec<&AssetCatalogEntry> {
         self.entries
             .values()
@@ -445,9 +403,6 @@ impl AssetLibrary {
             .collect()
     }
 
-    /// Scans a directory tree: relative folders become catalog paths, file stems become
-    /// names, extensions map to asset types, ids derive from the relative path.
-    /// Fingerprints are computed from file bytes.
     pub fn scan_directory(&mut self, root: &Path) -> Result<Vec<String>, String> {
         fn walk(
             dir: &Path,
@@ -588,7 +543,6 @@ mod tests {
         assert_eq!(by_catalog.len(), 2);
         assert!(by_catalog.iter().any(|e| e.asset_type == AssetType::Mesh));
         assert!(by_catalog.iter().any(|e| e.asset_type == AssetType::Action));
-        // Fingerprint changes with content.
         let before = lib.get("testlib:Characters/Hero/Actions/run.glb").unwrap().fingerprint;
         std::fs::write(actions.join("run.glb"), b"changed").unwrap();
         assert_ne!(asset_fingerprint(b"changed"), before);
@@ -597,7 +551,6 @@ mod tests {
         assert!(lib.scan_directory(&root.join("does-not-exist")).is_err());
     }
 
-    /// K-WF5: .cats tree, weak refs, rescan, import modes, shelf.
     #[test]
     fn catalog_tree_weak_refs_and_rescan() {
         let text = "# comment\nUUID u-chars | Characters\nUUID u-hero | Characters/Hero\nUUID u-actions | Characters/Hero/Actions\n";
@@ -621,7 +574,6 @@ mod tests {
         assert_eq!(lib.get("a1").unwrap().catalog_uuid.as_deref(), Some("u-actions"));
         assert_eq!(lib.get("a2").unwrap().catalog_uuid.as_deref(), Some("u-hero"));
 
-        // Weak ref resolves by id, and by catalog+name after id churn.
         let weak = AssetWeakReference {
             library_name: "studio".into(),
             asset_id: "a1".into(),
@@ -637,12 +589,10 @@ mod tests {
         let lost = AssetWeakReference { asset_id: "nope".into(), catalog_uuid: None, ..weak.clone() };
         assert!(resolve_weak_reference(&lib2, &lost).is_err());
 
-        // Import mode resolution.
         assert_eq!(effective_import_mode(AssetImportMode::Link, AssetImportMode::Append), AssetImportMode::Link);
         assert_eq!(effective_import_mode(AssetImportMode::FollowPreferences, AssetImportMode::AppendReuse), AssetImportMode::AppendReuse);
         assert_eq!(effective_import_mode(AssetImportMode::FollowPreferences, AssetImportMode::FollowPreferences), AssetImportMode::Link);
 
-        // Shelf add + resolved order, missing skipped.
         let mut shelf = AssetShelf::default();
         shelf.add(&lib, "a2").unwrap();
         assert!(shelf.add(&lib, "ghost").is_err());
@@ -654,7 +604,6 @@ mod tests {
         });
         assert_eq!(shelf.items_resolved(&lib).len(), 1);
 
-        // Rescan detects changed content only for tracked paths.
         let reader = |path: &str| -> Result<Vec<u8>, String> {
             match path {
                 "assets/run.json" => Ok(b"v2".to_vec()),

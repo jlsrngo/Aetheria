@@ -1,9 +1,3 @@
-//! Deep Cross-Kernel End-to-End Integration Tests via `UnifiedScene`.
-//!
-//! Exercises the complete causal engine pipeline without dummy geometry or mock renderers:
-//!   ConstructionIr -> ConstructionPlanner -> FormaSession (PolyMesh + LSCM UV unwrap)
-//!   -> UnifiedScene -> RigSystem (DQS/rigid binding) -> SimulationWorld (Motion + KinematicChain)
-//!   -> MaterialSystem (3D PBR/toon texture baking) -> RigRenderer (real GPU wgpu render) & GLB export.
 
 use scene_core::unified_scene::UnifiedScene;
 use scene_core::universal_construction::{
@@ -369,7 +363,6 @@ fn unified_character_pipeline_construction_forma_rig_motion_material_render() {
         "Motion must deform arm_l via Rig DQS skinning, delta={delta_arm}"
     );
 
-    // Verify UV + Tangent preservation on baked skinned part (`cloak`).
     let cloak1 = &frame_t1.parts["cloak"].mesh_data;
     let has_non_zero_uv = cloak1
         .vertices
@@ -384,7 +377,6 @@ fn unified_character_pipeline_construction_forma_rig_motion_material_render() {
     assert!(has_non_zero_uv, "skinned cloak lost LSCM UVs");
     assert!(has_unit_tangent, "skinned cloak lost orthogonal tangents");
 
-    // Verify exported GLB carries skin, UV, tangent, and material definitions.
     let glb = scene.export_glb_bytes().expect("GLB export");
     assert_eq!(&glb[0..4], b"glTF");
     let glb_text = String::from_utf8_lossy(&glb);
@@ -393,7 +385,6 @@ fn unified_character_pipeline_construction_forma_rig_motion_material_render() {
     assert!(glb_text.contains("TANGENT"));
     assert!(glb_text.contains("\"materials\""));
 
-    // Verify real GPU rendering produces non-blank frames that respond visibly to Motion.
     let mut renderer = RigRenderer::new().expect("headless wgpu RigRenderer");
     let cam = Camera3D {
         eye: Vec3::new(0.95, 1.05, 2.35),
@@ -570,7 +561,6 @@ fn unified_mechanical_pipeline_construction_forma_motion_material_render() {
         .set_motion_doc(&motion_json.to_string(), 1.0)
         .expect("Mechanical Motion compile");
 
-    // Also attach an articulated KinematicChain evaluated by `SimulationWorld::step_fixed` (`F7`).
     if let Some(ref mut world) = scene.motion {
         world.add_chain(
             "boom_ik",
@@ -760,7 +750,6 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
     };
 
     let mut scene = UnifiedScene::from_construction_ir(&ir).expect("build fase5 scene");
-    // 1. ModifierStack non-destructive evaluation produces subdivided mesh vs raw box (6 faces)
     let raw_torso = scene.session.get_poly_part("torso").expect("raw torso");
     let eff_torso = scene.effective_poly_part("torso").expect("effective torso");
     assert!(
@@ -772,7 +761,6 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
     assert!(scene.entities.contains_key("slash_fx"));
     assert!(scene.entities.contains_key("ribbon_fx"));
 
-    // 2. Rig + ShapeKeyBank (PoseCorrectiveDriver + RMS lip-sync)
     let rig_script = r#"
         bone("spine", parent=none, head=(0, 0, 0.0), tail=(0, 0, 0.4))
         bone("jaw", parent="spine", head=(0, 0, 0.35), tail=(0, 0.08, 0.35))
@@ -821,7 +809,6 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
         d_sk > 0.02,
         "ShapeKeyBank pose driver + RMS lip-sync must deform torso mesh, delta={d_sk}"
     );
-    // Verify ShapeKeyBank applies to PolyMesh Z-up vertices pre-skinning (all face-corners sharing a vertex shift identically, no seams torn)
     let rest_poly = scene.effective_poly_part("torso").unwrap();
     let v1_zup = rest_poly.verts[1];
     let v1_yup = scene_core::bridges::forma_bridge::z_up_to_y_up(v1_zup);
@@ -846,7 +833,6 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
         "ShapeKeyBank must shift PolyMesh Z-up vertex pre-skinning so face-corners stay welded"
     );
 
-    // 3. Viewport brush tools (sculpt, weight_paint, texture_paint)
     let before_v0 = scene.session.get_poly_part("torso").unwrap().verts[0];
     scene
         .apply_viewport_brush(
@@ -895,7 +881,6 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
         "texture_paint must populate baked_materials entry"
     );
 
-    // 4. ShotSequencer + CompositorStack wired into render_sequenced_frame_rgba & render_frame_with_backend
     let mut renderer = RigRenderer::new().expect("headless wgpu RigRenderer");
     let seq = ShotSequencer {
         shots: vec![
@@ -960,7 +945,6 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
         "CompositorStack must alter sequenced output pixels"
     );
 
-    // 5. Audio lip-sync RMS extractor (.levels.json)
     let tmp_dir = std::env::temp_dir().join(format!("aetheria_fase5_rms_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp_dir);
     let wav_stub = tmp_dir.join("vo.wav");

@@ -1,9 +1,3 @@
-//! Jolteon CPU/WASM Offline Lookdev, Visual Oracle & Spatial BVH4 Bridge (`jolteon_bridge.rs`).
-//!
-//! Connects vendored internal pure-Rust CPU/WASM crates `core/jolteon-{ir,bvh,cpu}`
-//! (`MIT License`, Copyright (c) 2026 Jolteon contributors, commit `138fa41`) directly to
-//! `aetheria-engine` via native `jolteon-ir::Scene` construction (zero GLB serialize/parse round-trip)
-//! and 4-wide SIMD `BVH4` ray picking.
 
 use render_gpu::camera::Camera3D;
 use render_gpu::mesh::MeshData;
@@ -16,24 +10,17 @@ use render_cpu::ir::{
     Vec2 as JVec2, Vec3 as JVec3,
 };
 
-/// One evaluated 3D part + optional Material Core baked PBR maps fed directly into `jolteon-ir::Scene`
-/// without any intermediate `.glb` serialization or PNG encode/decode round-trip.
 pub struct DirectJolteonPart<'a> {
     pub name: &'a str,
     pub mesh: &'a MeshData,
-    /// Display sRGB RGBA base color.
     pub base_color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: [f32; 3],
     pub baked_maps: Option<&'a material::BakedMaterialMaps>,
-    /// Full OpenPBR lobes (coat/transmission/SSS/fuzz/anisotropy/thin-film...).
-    /// When set, these replace the scalar metallic/roughness/emissive fields
-    /// above (base color/opacity still come from the scalar fields + maps).
     pub lobes: Option<OpenPbrParams>,
 }
 
-/// Thin-lens DoF forwarded to the Jolteon camera (K-REN1).
 #[derive(Debug, Clone, Copy)]
 pub struct OfflineDof {
     pub f_stop: f32,
@@ -43,11 +30,8 @@ pub struct OfflineDof {
     pub aperture_ratio: f32,
 }
 
-/// Production offline-render options forwarded into `RenderConfig` (K-REN1).
-/// All `None`/zero fields keep the `RenderConfig` defaults.
 #[derive(Debug, Clone, Default)]
 pub struct OfflineRenderOptions {
-    /// Physical lights in Jolteon Z-up scene coordinates.
     pub lights: Vec<JLight>,
     pub dof: Option<OfflineDof>,
     pub denoise: Option<DenoiseMode>,
@@ -56,17 +40,11 @@ pub struct OfflineRenderOptions {
     pub max_bounces: Option<u32>,
     pub tonemap: Option<ToneMapper>,
     pub exposure_ev: Option<f32>,
-    /// Normalized `[x0, y0, x1, y1]` render border (0..=1).
     pub border: Option<[f32; 4]>,
-    /// Wall-clock seconds budget for tile scheduling (0 = none).
     pub time_limit_s: f32,
-    /// K-SIM21 attached volumetric smoke/fire/VDB grids forwarded to JolteonCpu.
     pub volume_grids: Vec<render_cpu::cpu::volume::VolumeGridBox>,
 }
 
-/// Hard safety ceiling replacing the old silent 1024px/64spp clamp (K-REN1):
-/// production sizes (4K/8K, thousands of SPP) are accepted; absurd requests
-/// fail loudly with `[CHECK]` instead of being silently downscaled.
 pub const MAX_OFFLINE_DIMENSION: u32 = 16384;
 pub const MAX_OFFLINE_PIXELS: u64 = 256_000_000;
 pub const MAX_OFFLINE_SPP: u32 = 8192;
@@ -149,7 +127,6 @@ fn apply_camera_to_jolteon_scene(
     scene.camera.frame_aabb(bounds, 0.72, 32.0, 22.0, aspect);
 }
 
-/// Legacy entry point (default options); see [`render_parts_direct_offline_cpu_ex`].
 pub fn render_parts_direct_offline_cpu(
     parts: &[DirectJolteonPart<'_>],
     width: u32,
@@ -171,10 +148,6 @@ pub fn render_parts_direct_offline_cpu(
     )
 }
 
-/// Renders evaluated Y-up [`MeshData`] parts + Material Core [`material::BakedMaterialMaps`]
-/// directly via `jolteon-ir::Scene` + `jolteon-cpu` (zero GLB serialize/parse round-trip!).
-/// Production sizes are uncapped (K-REN1; see [`validate_offline_size`]) and
-/// `opts` forwards lights, DoF, denoise/seed/bounces and the render border.
 pub fn render_parts_direct_offline_cpu_ex(
     parts: &[DirectJolteonPart<'_>],
     width: u32,
@@ -195,7 +168,6 @@ pub fn render_parts_direct_offline_cpu_ex(
             continue;
         }
 
-        // Convert Y-up MeshData buffers straight into Jolteon Z-up Mesh
         let mut positions = Vec::with_capacity(part.mesh.vertices.len());
         let mut normals = Vec::with_capacity(part.mesh.vertices.len());
         let mut uvs = Vec::with_capacity(part.mesh.vertices.len());
@@ -227,7 +199,6 @@ pub fn render_parts_direct_offline_cpu_ex(
             continue;
         }
 
-        // Build OpenPBR material + direct RGBA8 texture bindings (no PNG encode/decode!)
         let mut pbr = OpenPbrParams {
             base_color: if part.baked_maps.is_some() {
                 [1.0, 1.0, 1.0]
@@ -248,8 +219,6 @@ pub fn render_parts_direct_offline_cpu_ex(
             pbr.emission_color = part.emissive;
             pbr.emission_luminance = 1.0;
         }
-        // K-REN1: explicit OpenPBR lobes override the scalar fields, keeping
-        // the texture-driven base color / opacity / scalar emission computed above.
         if let Some(lobes) = &part.lobes {
             let (bc, op, emc, eml) = (pbr.base_color, pbr.opacity, pbr.emission_color, pbr.emission_luminance);
             let lobe_emission = lobes.emission_luminance;
@@ -381,8 +350,6 @@ pub fn render_parts_direct_offline_cpu_ex(
     Ok(render_scene(&scene, &cfg))
 }
 
-/// Spatial ray-picking across named evaluated [`MeshData`] parts using Jolteon's authoritative
-/// 16-bin SAH `BVH4` + Woop (2013) watertight `Tri4SoA` + 4-wide SIMD accelerator (`jolteon-bvh`).
 pub fn pick_meshes_with_jolteon_bvh(
     named_meshes: &[(&str, &MeshData)],
     ray_origin: glam::Vec3,
@@ -556,7 +523,6 @@ mod tests {
             lobes,
         };
 
-        // Uncap: 1280px wide (> old 1024 clamp) renders at full size.
         let out = render_parts_direct_offline_cpu(
             &[base_part(None)],
             1280,
@@ -569,7 +535,6 @@ mod tests {
         .expect("1280 wide must be accepted");
         assert_eq!(out.rgba8.len(), 1280 * 32 * 4);
 
-        // Guards: absurd sizes/spp are [CHECK] errors, not silent clamps.
         assert!(render_parts_direct_offline_cpu(&[base_part(None)], 20000, 32, false, 1, Some(&cam), false)
             .unwrap_err()
             .contains("[CHECK]"));
@@ -577,7 +542,6 @@ mod tests {
             .unwrap_err()
             .contains("[CHECK]"));
 
-        // Lobes forwarding changes the Path render (transmission lobe).
         let glass = OpenPbrParams {
             transmission_weight: 1.0,
             transmission_color: [0.9, 0.95, 1.0],
@@ -588,7 +552,6 @@ mod tests {
         let glass_out = render_parts_direct_offline_cpu(&[base_part(Some(glass))], 48, 48, true, 4, Some(&cam), false).unwrap();
         assert_ne!(plain.rgba8, glass_out.rgba8, "OpenPBR lobes must reach the integrator");
 
-        // Border crop: corners stay black, centre renders.
         let opts = OfflineRenderOptions {
             border: Some([0.25, 0.25, 0.75, 0.75]),
             ..Default::default()

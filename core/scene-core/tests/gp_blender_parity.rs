@@ -1,14 +1,3 @@
-//! Direct Grease Pencil v3 Parity Test Harness: Aetheria vs Blender 5.3.1.
-//!
-//! Reads canonical input-only scenario specs & Blender golden outputs from
-//! `benchmarks/gp_parity/golden/`, executes the identical scenes in Aetheria
-//! (`UnifiedScene` -> `AetheriaWgpu` GPU and `JolteonCpu` CPU), saves rendered
-//! PNGs & evaluated JSON to `benchmarks/gp_parity/actual/`, measures:
-//!   - Pixel metrics: 8x8 Gaussian local sliding-window SSIM (Wang et al. 2004),
-//!     PSNR (dB), MAE ([0..1] & [0..255]), and CIEDE2000 ΔE (overall & foreground).
-//!   - Geometry/datablock metrics: layer count/order, stroke count/order, point
-//!     count, per-point position L2 deviation, radius deviation, opacity deviation,
-//!     color deviation, transform/blend/mask/material/fill/cap matching.
 
 use geometry::core::shaping::lattice::LatticeObject;
 use image::ImageReader;
@@ -144,7 +133,6 @@ fn luminance(px: &[u8]) -> f64 {
         * a
 }
 
-/// Wang et al. (2004) 8x8 Gaussian sliding-window SSIM (`sigma = 1.5`).
 fn ssim_rgba(a: &[u8], b: &[u8], width: u32, height: u32) -> f64 {
     let w = width as usize;
     let h = height as usize;
@@ -489,7 +477,6 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
         Some(&script),
     )
     .expect("UnifiedScene::from_forma_script");
-    // Rename Forma entities to exact mesh names when meshes exist and apply color overrides.
     for (i, m) in meshes.iter().enumerate() {
         let want_name = m["name"].as_str().unwrap().to_string();
         let var_name = format!("m_{i}");
@@ -517,7 +504,6 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
         }
     }
 
-    // Armature setup if present.
     if let Some(arm) = spec.get("armature").filter(|v| !v.is_null()) {
         let bone_name = arm["bone"].as_str().unwrap();
         let head = f32_arr3(&arm["head"]);
@@ -537,7 +523,6 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
         }]);
     }
 
-    // Lights setup.
     let mut lookdev = NprV3Settings::default();
     let mut main_sun = glam::Vec3::new(0.0, 0.0, 1.0);
     for l in spec["lights"].as_array().expect("lights") {
@@ -546,7 +531,6 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
         let intensity = l["intensity"].as_f64().unwrap_or(1.0) as f32;
         match kind {
             "sun" => {
-                // Blender `direction` points toward light propagation; Aetheria light_dir points toward sun.
                 let dir_zup = f32_arr3(&l["direction"]);
                 main_sun = (-zup_to_yup(dir_zup)).normalize_or_zero();
                 let _ = intensity;
@@ -587,7 +571,6 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
     }
     scene.set_lookdev_settings(lookdev);
 
-    // Grease Pencil datablock.
     let mut db = GreasePencilDatablock::new(spec["id"].as_str().unwrap());
     if spec.get("armature").is_some_and(|v| !v.is_null()) {
         db.armature_entity = Some("ArmRig".to_string());
@@ -751,7 +734,6 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
     }
     db.bone_names = bone_names;
 
-    // Modifiers.
     for ms in spec["modifiers"].as_array().expect("modifiers") {
         let mut inf = GpInfluence::default();
         if let Some(ln) = ms.get("layer_name").and_then(|v| v.as_str()) {
@@ -1048,7 +1030,6 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
         });
     }
 
-    // Shader FX.
     for fs in spec["shader_fx"].as_array().expect("shader_fx") {
         let effect = match fs["type"].as_str().unwrap() {
             "FX_BLUR" => GpShaderFx::Blur {
@@ -1129,7 +1110,6 @@ fn compare_geometry(spec: &Value, blender_json: &Value, evaluated: &[scene_core:
     let checked = spec["check_geometry"].as_bool().unwrap_or(true);
     let b_layers = blender_json["layers"].as_array().expect("b layers");
 
-    // Group visible Aetheria evaluated strokes by layer_index (Blender depsgraph hides `hide=true` mask layers).
     let mut a_by_layer: BTreeMap<usize, Vec<&scene_core::unified_scene::EvaluatedGpStroke>> = BTreeMap::new();
     let mut visible_count = 0usize;
     let mut visible_points = 0usize;
@@ -1190,8 +1170,6 @@ fn compare_geometry(spec: &Value, blender_json: &Value, evaluated: &[scene_core:
                 notes.push(format!("layer {li} stroke {si}: cyclic mismatch"));
             }
             let min_pts = b_pts.len().min(a_pts.len());
-            // For closed LineArt chains where the loop starting vertex depends on edge order,
-            // align the closed ring rotation (both directions) before comparing point attributes.
             let perm: Vec<usize> = if is_lineart && b_pts.len() == a_pts.len() && min_pts >= 4 {
                 let b0 = [
                     b_pts[0]["position"][0].as_f64().unwrap(),

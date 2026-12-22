@@ -1,15 +1,8 @@
-//! LineArt analytical/BVH engine (kernel K-GP14, M2):
-//! extracts contour, crease, material border, per-edge mark, and
-//! mesh-intersection edges, accelerates culling with a triangle AABB BVH,
-//! clips edges analytically against occluding triangles over occlusion level
-//! ranges `[level_start, level_end]`, and stitches/smooths chains.
 
 use super::{default_gp_true, gp_convert_points_to_stroke, GpStroke};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-/// LineArt parameters (kernel K-GP14): edge category switches, per-edge
-/// crease marks, occlusion level range, and chain post-processing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpLineArtParams {
@@ -24,25 +17,18 @@ pub struct GpLineArtParams {
     pub edge_mark: bool,
     #[serde(default = "default_gp_true")]
     pub intersections: bool,
-    /// Explicit per-edge crease/lineart marks `(min_v, max_v)`.
     #[serde(default)]
     pub edge_marks: HashSet<(usize, usize)>,
-    /// Minimum occlusion depth to emit (`0` = unoccluded).
     #[serde(default)]
     pub level_start: u8,
-    /// Maximum occlusion depth to emit (`0` = unoccluded only).
     #[serde(default)]
     pub level_end: u8,
-    /// Minimum total chain arc length to keep (`0.0` = keep all).
     #[serde(default)]
     pub min_chain_length: f32,
-    /// Optional RDP collinearity smoothing tolerance for stitched chains.
     #[serde(default)]
     pub chain_smooth_tolerance: f32,
-    /// Optional target mesh entity id (None = all scene mesh entities).
     #[serde(default)]
     pub target_entity: Option<String>,
-    /// Default stroke point radius for generated LineArt strokes.
     #[serde(default = "default_lineart_radius")]
     pub radius: f32,
 }
@@ -71,7 +57,6 @@ impl Default for GpLineArtParams {
     }
 }
 
-/// Triangle entry stored in [`GpLineArtBvh`].
 #[derive(Debug, Clone)]
 pub struct LineArtTri {
     pub verts: [glam::Vec3; 3],
@@ -94,8 +79,6 @@ struct BvhNode {
     kind: BvhNodeKind,
 }
 
-/// Flat AABB BVH over mesh triangles for fast LineArt occlusion and
-/// triangle-triangle intersection queries.
 #[derive(Debug, Clone)]
 pub struct GpLineArtBvh {
     pub tris: Vec<LineArtTri>,
@@ -113,7 +96,6 @@ fn aabb_overlaps(amin: glam::Vec3, amax: glam::Vec3, bmin: glam::Vec3, bmax: gla
 }
 
 impl GpLineArtBvh {
-    /// Builds a median-split AABB BVH over `tris`.
     pub fn build(tris: Vec<LineArtTri>) -> Self {
         let n = tris.len();
         let mut tri_order: Vec<usize> = (0..n).collect();
@@ -187,7 +169,6 @@ impl GpLineArtBvh {
         node_idx
     }
 
-    /// Collects all triangle indices whose AABB overlaps `[qmin, qmax]`.
     pub fn query_aabb(&self, qmin: glam::Vec3, qmax: glam::Vec3, out: &mut Vec<usize>) {
         out.clear();
         if self.nodes.is_empty() {
@@ -279,9 +260,6 @@ fn gp_tri_tri_intersection(
     }
 }
 
-/// Analytical edge-triangle occlusion interval: returns the sub-interval
-/// `[t_lo, t_hi] ⊆ [0, 1]` along segment `(p0, p1)` where camera rays from
-/// `eye` intersect `tri` strictly in front of the segment (`s(t) < 1 - eps`).
 pub fn gp_edge_triangle_occlusion_interval(
     eye: glam::Vec3,
     p0: glam::Vec3,
@@ -304,7 +282,6 @@ pub fn gp_edge_triangle_occlusion_interval(
         n = -n;
         k_t = -k_t;
     }
-    // Triangle plane passing through eye has zero screen area.
     if k_t <= 1e-10 {
         return None;
     }
@@ -345,8 +322,6 @@ pub fn gp_edge_triangle_occlusion_interval(
     Some((t_lo.clamp(0.0, 1.0), t_hi.clamp(0.0, 1.0)))
 }
 
-/// Splits edge `(p0, p1)` analytically against BVH triangles and returns
-/// sub-segments whose occlusion depth lies in `[level_start, level_end]`.
 pub fn gp_clip_edge_analytical(
     eye: glam::Vec3,
     p0: glam::Vec3,
@@ -473,11 +448,6 @@ fn rdp_smooth_chain(chain: &[glam::Vec3], tolerance: f32) -> Vec<glam::Vec3> {
         .collect()
 }
 
-/// LineArt (kernel K-GP14): projects mesh edges (contour / crease /
-/// material border / per-edge `edge_marks` + face tags / mesh intersections)
-/// into GP strokes from `camera_eye`, accelerating triangle lookups with
-/// [`GpLineArtBvh`] and analytically splitting edges by occlusion depth
-/// `[level_start, level_end]`.
 pub fn gp_lineart_strokes(
     mesh: &geometry::core::PolyMesh,
     camera_eye: [f32; 3],
@@ -615,7 +585,6 @@ pub fn gp_lineart_strokes(
         ));
     }
 
-    // Stitch segments into polylines by quantized 3D position key.
     let qkey = |v: glam::Vec3| -> (i64, i64, i64) {
         (
             (v.x * 1e4).round() as i64,
@@ -706,18 +675,13 @@ mod tests {
 
     #[test]
     fn analytical_partial_occlusion_splits_edge_precisely() {
-        // Edge along X from -2 to +2 at z=0, occluded in the center by a narrow
-        // quad at z=2 spanning x in [-0.1, 0.1] (which is only 5% of the edge
-        // and would be missed by coarse 8-sample quantization).
         let template = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0)]);
         let mut mesh = geometry::core::PolyMesh::new();
         mesh.verts = vec![
-            // Back edge quad (z=0, y in [-1, 1], x in [-2, 2]) -> top edge at y=1 or edge-marked.
             geometry::core::math::Vec3::new(-2.0, 0.0, 0.0),
             geometry::core::math::Vec3::new(2.0, 0.0, 0.0),
             geometry::core::math::Vec3::new(2.0, -1.0, 0.0),
             geometry::core::math::Vec3::new(-2.0, -1.0, 0.0),
-            // Front occluder quad at z=2 spanning x in [-0.1, 0.1], y in [-0.5, 0.5]
             geometry::core::math::Vec3::new(-0.1, -0.5, 2.0),
             geometry::core::math::Vec3::new(0.1, -0.5, 2.0),
             geometry::core::math::Vec3::new(0.1, 0.5, 2.0),
@@ -741,7 +705,6 @@ mod tests {
             ..Default::default()
         };
         let strokes = gp_lineart_strokes(&mesh, [0.0, 0.0, 4.0], &params, &template);
-        // Edge (0,1) should be analytically split into 2 visible pieces: [-2, -0.2] and [0.2, 2].
         assert_eq!(strokes.len(), 2, "expected 2 split segments, got {}", strokes.len());
         let mut xs: Vec<(f32, f32)> = strokes
             .iter()
@@ -755,7 +718,6 @@ mod tests {
         assert!((xs[0].0 - (-2.0)).abs() < 1e-3 && (xs[0].1 - (-0.2)).abs() < 1e-3, "left={:?}", xs[0]);
         assert!((xs[1].0 - 0.2).abs() < 1e-3 && (xs[1].1 - 2.0).abs() < 1e-3, "right={:?}", xs[1]);
 
-        // Occlusion range level_start=1, level_end=1 extracts ONLY the hidden middle [-0.2, 0.2].
         let hidden_params = GpLineArtParams {
             level_start: 1,
             level_end: 1,

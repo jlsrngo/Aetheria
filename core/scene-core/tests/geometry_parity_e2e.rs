@@ -45,7 +45,6 @@ fn hair_pipeline_head_groom_two_styles_simulate_and_render_mesh() {
         .collect();
     let guides = HairCurveSet::new(guide_strands);
 
-    // Style 1: sleek +X combed & smoothed hair
     let mut style_sleek = interpolate_hair_curves(
         &guides,
         &HairInterpolateParams {
@@ -60,7 +59,6 @@ fn hair_pipeline_head_groom_two_styles_simulate_and_render_mesh() {
     comb_hair_direction(&mut style_sleek, FVec3::new(1.0, 0.0, -0.2), 0.14).expect("comb");
     smooth_hair(&mut style_sleek, 1, 0.3).expect("smooth");
 
-    // Style 2: curly hair with spiral curl radius
     let style_curly = interpolate_hair_curves(
         &guides,
         &HairInterpolateParams {
@@ -84,7 +82,6 @@ fn hair_pipeline_head_groom_two_styles_simulate_and_render_mesh() {
         avg_x(&curly_mesh)
     );
 
-    // Hand off groomed strands to core/motion Verlet particle_hair & simulate gravity
     let mut motion_strands = Vec::with_capacity(style_sleek.strands.len());
     for s in &style_sleek.strands {
         let (root, pts, seg_len) = s.motion_points().expect("motion_points");
@@ -125,7 +122,6 @@ fn hair_pipeline_head_groom_two_styles_simulate_and_render_mesh() {
         "gravity must droop simulated hair tips: initial={initial_tip_y_sum} sim={sim_tip_y_sum}"
     );
 
-    // Reconstruct geometry strands & tube mesh from simulated output
     let sim_geom = HairCurveSet::new(
         hair_sim
             .strands
@@ -148,7 +144,6 @@ fn hair_pipeline_head_groom_two_styles_simulate_and_render_mesh() {
 
 #[test]
 fn face_landmark_retopo_and_shapekey_expression_deform() {
-    // Construct a 5x5 triangulated face patch (25 verts, 32 tris) in XY plane
     let mut patch = PolyMesh::new();
     for iy in 0..5 {
         for ix in 0..5 {
@@ -166,7 +161,6 @@ fn face_landmark_retopo_and_shapekey_expression_deform() {
         }
     }
 
-    // Landmark curve along row iy = 2 (vertices 10 -> 11 -> 12 -> 13 -> 14)
     let landmark_curve: Vec<FVec3> = (0..5).map(|ix| FVec3::new(ix as f64 * 0.25, 0.5, 0.0)).collect();
     let (quad_face, report) =
         hullyeah_quadrify_with_landmarks_forma(&patch, &[landmark_curve], 45.0, false, 2)
@@ -174,7 +168,6 @@ fn face_landmark_retopo_and_shapekey_expression_deform() {
     assert!(report.quads.len() >= 4, "expected quads from patch: {:?}", report.quads.len());
     assert_eq!(MeshInvariants::compute(&quad_face).non_manifold_edges, 0);
 
-    // Every landmark chain edge (10-11, 11-12, 12-13, 13-14) must survive intact in output edges
     let mut out_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
     for f in &quad_face.faces {
         let m = f.verts.len();
@@ -190,7 +183,6 @@ fn face_landmark_retopo_and_shapekey_expression_deform() {
         );
     }
 
-    // Apply expression ShapeKeyBank deform on retopo mesh vertices
     let mut bank = rigging::shapekeys::ShapeKeyBank::new();
     let smile_deltas: Vec<rigging::shapekeys::ShapeKeyDelta> = [10usize, 11, 12, 13, 14]
         .iter()
@@ -304,7 +296,6 @@ fn unified_scene_sculpt_session_reuses_cache_across_dabs_and_extracts_face_sets(
         "cached sculpt dabs must displace geometry"
     );
 
-    // Dyntopo dab must evict cached non-dyntopo session & refine local topology
     let prev_v_len = after_v.len();
     let dyntopo_opts = ViewportSculptOptions {
         dyntopo_max_edge: Some(0.15),
@@ -338,9 +329,6 @@ fn unified_scene_sculpt_session_reuses_cache_across_dabs_and_extracts_face_sets(
 
 #[test]
 fn grease_pencil_registers_and_evaluates_through_unified_scene() {
-    // K-GP-A3: a registered datablock evaluates into
-    // `EvaluatedSceneFrame::gp_strokes` at scene time
-    // (GP frame = round(time_s * 24)).
     let mut scene = UnifiedScene::from_forma_script("gp_test", Some("a = box(2, 2, 2)"))
         .expect("scene from forma script");
     assert!(
@@ -357,7 +345,6 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
         11,
         GpStroke::new(vec![GpPoint::new(0.0, 2.0, 0.0), GpPoint::new(2.0, 2.0, 0.0)]),
     );
-    // K-GP24: layer property keyframes (translation y, opacity).
     ink.set_layer_props(
         1,
         GpLayerProps {
@@ -376,7 +363,6 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
             opacity: 0.0,
         },
     );
-    // K-GP24: layer material override wins over stroke material_index.
     ink.material = Some("ink2".to_string());
 
     let mut line = GpLayer::new("line");
@@ -402,7 +388,6 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
     assert_eq!(scene.register_grease_pencil(datablock), "hero");
     assert!(scene.grease_pencil_datablock("hero").is_some());
 
-    // t = 0.25s -> GP frame 6: ink interpolates y=0 -> 2 at t=0.5.
     let frame = scene.evaluate_at(0.25).expect("evaluated frame");
     assert_eq!(frame.gp_strokes.len(), 2, "hidden layer contributes nothing");
     let ink_at = frame
@@ -462,8 +447,6 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
 
 #[test]
 fn gp_parameter_overrides_resolve_per_frame() {
-    // K-GP24 (A4c): a registered GP parameter (e.g. a modifier or
-    // shader-FX parameter) is an F-Curve set resolved per frame.
     let mut scene =
         UnifiedScene::from_forma_script("gp_param_test", Some("a = box(2, 2, 2)"))
             .expect("scene from forma script");
@@ -474,7 +457,6 @@ fn gp_parameter_overrides_resolve_per_frame() {
             ScalarKeyframe::new(10.0, 0.0),
         ],
     );
-    // t = 5s -> halfway between keyframes -> 0.5.
     let frame = scene.evaluate_at(5.0).expect("evaluated frame");
     let value = frame
         .gp_parameters
@@ -490,8 +472,6 @@ fn gp_parameter_overrides_resolve_per_frame() {
 
 #[test]
 fn gp_layer_mask_evaluates_hidden_source_and_ref() {
-    // K-GP6: a hidden layer referenced as a mask still evaluates
-    // (flagged invisible) and the visible layer carries the mask ref.
     use scene_core::grease_pencil::GpLayerMask;
     let mut scene =
         UnifiedScene::from_forma_script("gp_mask_test", Some("a = box(2, 2, 2)"))
@@ -537,8 +517,6 @@ fn gp_layer_mask_evaluates_hidden_source_and_ref() {
 
 #[test]
 fn gp_armature_evaluation_deforms_by_bone_poses() {
-    // K-GP15: datablock bound to an armature entity deforms evaluated
-    // strokes by scene bone poses; layer parenting follows its bone.
     use rigging::BoneWorldPose;
     use std::collections::BTreeMap as Map;
     let mut scene =
@@ -593,8 +571,6 @@ fn gp_armature_evaluation_deforms_by_bone_poses() {
 
 #[test]
 fn rig2d_placement_paints_through_unified_scene_render() {
-    // B4: a Rig2D skinned quad placed in front of the box paints red
-    // at the frame centre through the standard mesh pipeline.
     use rigging::core::{
         DeformMode2D, Mesh2D, Rig2D, SkinnedMesh2D, Transform2D, Vec2 as RVec2,
     };
@@ -674,8 +650,6 @@ fn rig2d_placement_paints_through_unified_scene_render() {
 
 #[test]
 fn gp_onion_skin_evaluates_ghost_frames_with_fade() {
-    // K-GP17: enabled datablock produces faded ghosts around the
-    // current frame in Absolute mode; disabled datablocks none.
     use scene_core::grease_pencil::GpOnionSettings;
     let mut scene =
         UnifiedScene::from_forma_script("gp_onion_test", Some("a = box(2, 2, 2)"))
@@ -704,8 +678,6 @@ fn gp_onion_skin_evaluates_ghost_frames_with_fade() {
     datablock.add_layer(ink);
     scene.register_grease_pencil(datablock);
 
-    // Current frame 4: before ghosts at frames 2 (fade .5) and 0 (.25),
-    // after ghost at frame 6 (hold of frame 4 strokes, fade .5).
     let ghosts = scene.evaluate_onion_skin_at_frame(4, &Default::default());
     assert_eq!(ghosts.len(), 3, "2 before + 1 after ghost strokes");
     let before2 = ghosts
@@ -721,7 +693,6 @@ fn gp_onion_skin_evaluates_ghost_frames_with_fade() {
     let after = ghosts.iter().find(|g| !g.onion_before).expect("after ghost");
     assert!((after.onion_fade.unwrap() - 0.5).abs() < 1e-6);
 
-    // Preview flag gates inclusion in evaluated frames.
     datablock_onion_disable(&mut scene);
     assert!(scene.evaluate_onion_skin_at_frame(4, &Default::default()).is_empty());
 }
@@ -734,8 +705,6 @@ fn datablock_onion_disable(scene: &mut UnifiedScene) {
 
 #[test]
 fn gp_aov_and_motion_blur_evaluate() {
-    // D8: GP-only AOV render contains premultiplied GP over transparent
-    // black; motion blur shutter-samples evaluated strokes.
     use scene_core::grease_pencil::GpMotionBlurSettings;
     let mut scene =
         UnifiedScene::from_forma_script("gp_aov_test", Some("a = box(2, 2, 2)"))
@@ -775,8 +744,6 @@ fn gp_aov_and_motion_blur_evaluate() {
     let corner = 0usize;
     assert_eq!(aov[corner + 3], 0, "GP AOV transparent at corner");
 
-    // Motion blur: enable on the datablock; evaluated frame at t=1/24
-    // (GP frame 1) shutter-samples frames 0 and 2 with alpha 0.5 each.
     if let Some(db) = scene.grease_pencil_datablocks.get_mut("hero") {
         db.motion_blur = GpMotionBlurSettings {
             enabled: true,
@@ -804,8 +771,6 @@ fn gp_aov_and_motion_blur_evaluate() {
 
 #[test]
 fn gp_strokes_paint_through_unified_scene_render() {
-    // K-GP1 bridge: evaluated datablock strokes upload to the GPU
-    // renderer inside `UnifiedScene::render_frame_rgba` and paint.
     let mut scene =
         UnifiedScene::from_forma_script("gp_render_test", Some("a = box(2, 2, 2)"))
             .expect("scene from forma script");
@@ -826,8 +791,6 @@ fn gp_strokes_paint_through_unified_scene_render() {
         .render_frame_rgba(&mut renderer, 128, 128, &cam, 0.0, bg, sun)
         .expect("baseline render");
 
-    // Datablock Z-up (x, -1.5, 0) -> renderer Y-up (x, 0, 1.5): in front
-    // of the box, crossing the centre horizontally.
     let mut ink = GpLayer::new("ink");
     let mk = |x: f32| {
         let mut p = GpPoint::new(x, -1.5, 0.0);
@@ -852,7 +815,6 @@ fn gp_strokes_paint_through_unified_scene_render() {
         "GP stroke must green the centre pixel (gain={green_gain})"
     );
 
-    // Deregistering clears the uploaded set on the next render.
     assert!(scene.remove_grease_pencil("hero"));
     let (_, restored) = scene
         .render_frame_rgba(&mut renderer, 128, 128, &cam, 0.0, bg, sun)

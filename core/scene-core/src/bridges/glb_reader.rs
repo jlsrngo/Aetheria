@@ -1,8 +1,3 @@
-//! Lean pure-Rust glTF 2.0 `.glb` reader for export roundtrip verification.
-//!
-//! Parses meshes, primitives (positions, normals, UVs, joints, weights, indices),
-//! node hierarchy, skins (joints + inverse bind matrices), and embedded textures —
-//! without legacy VRM0/VRM1 character runtime bloat.
 
 use glam::Mat4;
 

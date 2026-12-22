@@ -1,5 +1,3 @@
-//! Studio material surface synthesis adapter:
-//! - Single-authority Material IR path (`material-lang` + `material-core` 3D baker via `MaterialSystem`)
 
 use geometry::core::math::Vec3;
 use geometry::core::mesh::PolyMesh;
@@ -12,8 +10,6 @@ use material::{
 use material::lang::{resolve_binding, MaterialSystem};
 use std::collections::BTreeMap;
 
-/// Derives a 3D front-surface anchor frame (`point`, `up`, `normal`, `scale`) directly from a
-/// Forma Z-up `PolyMesh` bounding box so anchored SDF shapes lock onto geometry proportions.
 pub fn compute_mesh_front_anchor(poly: &PolyMesh) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 2]) {
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
@@ -63,8 +59,6 @@ fn parse_hex_linear_rgb(hex: &str) -> Option<[f32; 3]> {
     Some([s2l(r), s2l(g), s2l(b)])
 }
 
-/// Bakes geometry-aware [`BakedMaterialMaps`] onto an unwrapped Forma `PolyMesh` via explicit `MaterialSystem` bindings.
-/// Returns `Ok(None)` if no selector matches `(mesh, part_name, group)` so unbound parts retain constant Forma material.
 pub fn bake_part_with_material_system(
     part_name: &str,
     group: Option<&str>,
@@ -76,7 +70,6 @@ pub fn bake_part_with_material_system(
     bake_part_with_material_system_ext(part_name, group, poly, base_rgba, sys, registry, None)
 }
 
-/// Resolves an entity's bound [`MaterialGraph`] with anchor parameters & `FaceLook` overrides applied.
 pub fn resolve_part_graph_with_material_system_ext(
     part_name: &str,
     group: Option<&str>,
@@ -185,8 +178,6 @@ pub fn resolve_part_graph_with_material_system_ext(
     }
 }
 
-/// Compiles a bound entity's [`MaterialGraph`] to WGSL via `compile_graph_wgsl` (`MAT-02`).
-/// Returns `Ok(None)` when unbound or when the graph contains CPU-bake-only nodes (e.g. `Noise`/`Bump`).
 pub fn compile_part_wgsl_with_material_system(
     part_name: &str,
     group: Option<&str>,
@@ -205,7 +196,6 @@ pub fn compile_part_wgsl_with_material_system(
     Ok(compile_graph_wgsl(&graph).ok())
 }
 
-/// Extended baker wiring optional data-driven `FaceLook` (from `StylePack::face_style`) into anchored visage graphs.
 pub fn bake_part_with_material_system_ext(
     part_name: &str,
     group: Option<&str>,
@@ -242,14 +232,10 @@ fn poly_has_complete_uvs(poly: &PolyMesh) -> bool {
             .all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len())
 }
 
-/// Runs lean CPU raytraced mesh-map baking bounded to <=128px / 8 AO rays and transfers
-/// raytraced AO onto [`BakedMaterialMaps`]. Auxiliary maps (`Thickness`, `BentNormal`,
-/// `Position`, `Id`) are only raytraced when `include_aux` is true (F-18/F-21).
 pub fn enrich_baked_maps_with_mesh_maps(poly: &PolyMesh, maps: &mut BakedMaterialMaps) {
     enrich_baked_maps_with_mesh_maps_ext(poly, maps, false);
 }
 
-/// Extended variant of [`enrich_baked_maps_with_mesh_maps`] with explicit opt-in for auxiliary maps.
 pub fn enrich_baked_maps_with_mesh_maps_ext(
     poly: &PolyMesh,
     maps: &mut BakedMaterialMaps,
@@ -365,14 +351,12 @@ mod tests {
         )
         .unwrap()
         .expect("bound part should bake");
-        // F-18/F-21: Default bake computes raytraced AO (merged into ORM) and skips unused aux maps.
         assert!(maps.ao_map.is_some());
         assert!(maps.thickness_map.is_none());
         assert!(maps.bent_normal.is_none());
         assert!(maps.position_map.is_none());
         assert!(maps.id_map.is_none());
 
-        // Opt-in extended bake populates all 5 raytraced mesh maps when requested.
         enrich_baked_maps_with_mesh_maps_ext(&poly, &mut maps, true);
         assert!(maps.thickness_map.is_some());
         assert!(maps.bent_normal.is_some());

@@ -1,13 +1,3 @@
-//! Sound strip DSP modifiers (`scene_core::sequencer::sound`, K-CMP11.2).
-//!
-//! Pure-Rust f32 sample processing for the four audio strip modifiers:
-//! RBJ peaking-EQ bands, an envelope-follower dynamics compressor,
-//! a feedback echo, and playback-rate pitch resampling (linear
-//! interpolation; duration changes with pitch). Pitch-corrected
-//! time-stretching (WSOLA, K-CMP13.2) lives below as
-//! `pitch_correct_time_stretch`. Video modifiers pass through
-//! unchanged here (mirroring how audio modifiers pass through the
-//! image path in `strips::apply_strip_modifier`).
 
 use super::strips::{EqBand, StripModifier};
 
@@ -67,7 +57,6 @@ impl Biquad {
     }
 }
 
-/// Applies peaking-EQ bands in order (K-CMP11.2 SoundEqualizer).
 pub fn apply_eq(
     samples: &[f32],
     sample_rate: u32,
@@ -86,8 +75,6 @@ pub fn apply_eq(
     Ok(out)
 }
 
-/// Unnormalized radix-2 Cooley-Tukey FFT/IFFT matching FFTW sign conventions
-/// (`inverse = false`: `-i*2*pi*k*n/N`; `inverse = true`: `+i*2*pi*k*n/N`).
 fn fft_in_place(buf: &mut [(f64, f64)], inverse: bool) {
     let n = buf.len();
     debug_assert!(n.is_power_of_two());
@@ -129,8 +116,6 @@ fn fft_in_place(buf: &mut [(f64, f64)], inverse: bool) {
     }
 }
 
-/// Monotone cubic Hermite (Fritsch-Carlson) interpolation mirroring
-/// Blender's smooth `CurveMapping` evaluation between `(freq_hz, gain_db)` points.
 fn eval_eq_curve_db(sorted: &[[f64; 2]], freq: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -189,11 +174,6 @@ fn eval_eq_curve_db(sorted: &[[f64; 2]], freq: f64) -> f64 {
     h00 * sorted[lo][1] + h10 * dx * tangent(lo) + h01 * sorted[lo + 1][1] + h11 * dx * tangent(lo + 1)
 }
 
-/// Arbitrary frequency-vs-dB curve equalizer matching Blender 5.3.1's
-/// `SOUND_EQUALIZER` modifier (`audaspace/src/fx/Equalizer.cpp`): builds a
-/// 1000-bin `20 kHz` gain table clamped to `±35 dB`, Hamming-windows a 2048-tap
-/// linear-phase response, extracts a causal 1024-tap minimum-phase FIR via
-/// homomorphic cepstral factoring, and applies FFT overlap-add convolution.
 pub fn apply_eq_curve(
     samples: &[f32],
     sample_rate: u32,
@@ -232,7 +212,6 @@ pub fn apply_eq_curve(
         *slot = eval_eq_curve_db(&pts, i as f64 * interval).clamp(-MAX_DB, MAX_DB);
     }
 
-    // Build squared-magnitude linear-phase impulse response with exact Hermitian symmetry.
     let sr = sample_rate as f64;
     let mut spec = vec![(0.0f64, 0.0f64); FILTER_LEN];
     let delay_samples = (FILTER_LEN - 1) as f64 * 0.5;
@@ -268,7 +247,6 @@ pub fn apply_eq_curve(
         b2[i] = (spec[i].0 * win) / FILTER_LEN as f64;
     }
 
-    // Homomorphic minimum-phase extraction (Equalizer.cpp::minimumPhaseFilterHomomorphic).
     let mut work = vec![(0.0f64, 0.0f64); L_WORK];
     for i in 0..FILTER_LEN {
         work[i].0 = b2[i];
@@ -302,7 +280,6 @@ pub fn apply_eq_curve(
     }
     fft_in_place(&mut ir_fft, false);
 
-    // Causal FFT overlap-add convolution (block = 1024, FFT = 2048).
     let block = ir_len;
     let mut out = vec![0.0f32; samples.len()];
     let mut blk_buf = vec![(0.0f64, 0.0f64); FILTER_LEN];
@@ -330,9 +307,6 @@ pub fn apply_eq_curve(
     Ok(out)
 }
 
-/// Dynamics compressor (K-CMP11.2 SoundCompressor): one-pole envelope
-/// follower with attack/release coefficients from milliseconds,
-/// static threshold/ratio curve plus makeup gain.
 pub fn apply_compressor(
     samples: &[f32],
     sample_rate: u32,
@@ -381,9 +355,6 @@ pub fn apply_compressor(
     Ok(out)
 }
 
-/// Feedback echo (K-CMP11.2 SoundEcho): wet signal
-/// `wet[i] = in[i] + feedback * wet[i - delay]`, output mixes dry/wet
-/// by `mix` (0 = dry passthrough, 1 = full wet+dry echoes).
 pub fn apply_echo(
     samples: &[f32],
     sample_rate: u32,
@@ -418,9 +389,6 @@ pub fn apply_echo(
     Ok(out)
 }
 
-/// Playback-rate pitch shift (K-CMP11.2 SoundPitch): linear-interp
-/// resampling by `2^((semitones + cents/100)/12)`; output duration
-/// scales inversely (documented v1 semantics).
 pub fn apply_pitch(
     samples: &[f32],
     semitones: f32,
@@ -449,11 +417,6 @@ pub fn apply_pitch(
     Ok(out)
 }
 
-/// Duration-preserving pitch shift (`SEQ_MOD_SOUND_PITCH`): stretches duration
-/// inversely by `1 / factor` via WSOLA (`pitch_correct_time_stretch`) then
-/// resamples by `factor = 2^((semitones + cents/100)/12)` so duration matches
-/// Blender's `aud::TimeStretchPitchScale(sound, 1.0, pitch_scale, ...)`
-/// while shifting frequency by `factor`.
 pub fn apply_pitch_preserve_duration(
     samples: &[f32],
     sample_rate: u32,
@@ -479,14 +442,6 @@ pub fn apply_pitch_preserve_duration(
     Ok(resampled)
 }
 
-/// Pitch-preserving time-stretch (K-CMP13.2, WSOLA): output length
-/// scales by `1/speed` (speed 2 = twice as fast/short, 0.5 = half
-/// speed/long) while pitch stays at the input pitch — the
-/// `SEQ_AUDIO_PITCH_CORRECTION` behavior. Hann-window overlap-add
-/// (window ≤ 1024, synthesis hop = window/4) with a correlation
-/// search (±window/2) for the most continuous analysis position.
-/// Inputs shorter than the minimum window fall back to linear
-/// resampling (documented). Speed 1.0 returns a bit-exact copy.
 pub fn pitch_correct_time_stretch(
     samples: &[f32],
     speed: f32,
@@ -513,7 +468,6 @@ pub fn pitch_correct_time_stretch(
         samples.len()
     };
     if win < 16 {
-        // Documented fallback for tiny inputs: linear resampling.
         let mut out = Vec::with_capacity(out_len);
         for i in 0..out_len {
             let pos = i as f32 * speed;
@@ -543,9 +497,6 @@ pub fn pitch_correct_time_stretch(
         let chosen = if out_pos == 0 {
             0
         } else {
-            // WSOLA search: maximize correlation of the candidate
-            // segment against the natural continuation of the
-            // previous frame's tail.
             let template_start = (prev_in_pos + hs as i32).clamp(0, max_in);
             let overlap = (win - hs).min((samples.len() as i32 - template_start) as usize);
             let search = (win / 2) as i32;
@@ -599,9 +550,6 @@ pub fn pitch_correct_time_stretch(
     Ok(result)
 }
 
-/// Applies the audio DSP modifiers of a strip in order; video
-/// modifiers pass through unchanged (documented symmetric rule with
-/// the image path in `strips::apply_strip_modifier`).
 pub fn apply_sound_modifiers(
     samples: &[f32],
     sample_rate: u32,
@@ -713,7 +661,6 @@ mod tests {
         let input = vec![0.5f32; 8000];
         let out = apply_compressor(&input, 8000, -20.0, 4.0, 1.0, 100.0, 0.0).unwrap();
         let tail_mean = out[out.len() - 100..].iter().sum::<f32>() / 100.0;
-        // -6 dB in, threshold -20, ratio 4 -> out ~ -16.5 dB ~ 0.1495.
         assert!((tail_mean - 0.1495).abs() < 0.02, "compressed tail {tail_mean}");
     }
 
@@ -779,7 +726,6 @@ mod tests {
     }
 
     fn est_freq(samples: &[f32], sr: u32) -> f32 {
-        // Positive-going zero crossings over the middle half.
         let start = samples.len() / 4;
         let end = samples.len() * 3 / 4;
         let mut crossings = 0u32;
@@ -791,26 +737,21 @@ mod tests {
         crossings as f32 * sr as f32 / (end - start) as f32
     }
 
-    /// K-CMP13.2: WSOLA stretch changes duration, keeps pitch.
     #[test]
     fn pitch_correction_preserves_pitch_at_half_and_double_speed() {
         let input = sine(440.0, 8000, 8000, 0.5);
-        // Speed 1.0 is bit-exact identity.
         let same = pitch_correct_time_stretch(&input, 1.0, 8000).unwrap();
         assert_eq!(same, input);
-        // Half speed: twice as long, still ~440 Hz (not 220).
         let slow = pitch_correct_time_stretch(&input, 0.5, 8000).unwrap();
         assert!((slow.len() as f32 - 16000.0).abs() <= 32.0, "slow len {}", slow.len());
         let f = est_freq(&slow, 8000);
         assert!((f - 440.0).abs() < 25.0, "slow pitch {f} Hz");
         let ratio = rms(&slow) / rms(&input);
         assert!((0.6..1.4).contains(&ratio), "slow rms ratio {ratio}");
-        // Double speed: half as long, still ~440 Hz (not 880).
         let fast = pitch_correct_time_stretch(&input, 2.0, 8000).unwrap();
         assert!((fast.len() as f32 - 4000.0).abs() <= 32.0, "fast len {}", fast.len());
         let f = est_freq(&fast, 8000);
         assert!((f - 440.0).abs() < 25.0, "fast pitch {f} Hz");
-        // Invalid speeds rejected.
         assert!(pitch_correct_time_stretch(&input, 0.0, 8000).is_err());
         assert!(pitch_correct_time_stretch(&input, -1.0, 8000).is_err());
         assert!(pitch_correct_time_stretch(&input, 0.5, 0).is_err());

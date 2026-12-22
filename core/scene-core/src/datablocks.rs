@@ -1,8 +1,3 @@
-//! Shared `Arc`-Backed Scene Datablock Store (`DatablockStore`) for [`crate::unified_scene::UnifiedScene`].
-//!
-//! Provides content-addressed and revision-keyed shared buffers so Conditioning, Rigging,
-//! Material Baking, Rendering, and Export avoid redundant `PolyMesh -> MeshData` conversions,
-//! repeated texture bakes, and duplicate frame evaluations.
 
 use crate::unified_scene::EvaluatedSceneFrame;
 use render_gpu::mesh::MeshData;
@@ -13,14 +8,12 @@ use std::sync::{Arc, RwLock};
 
 const MAX_CACHED_FRAMES: usize = 32;
 
-/// Content-addressed key for a canonical Y-up rest [`MeshData`] view.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MeshDatablockKey {
     pub entity_id: String,
     pub geom_hash: u64,
 }
 
-/// Content + revision key for a baked Material Core datablock.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MaterialDatablockKey {
     pub entity_id: String,
@@ -29,14 +22,12 @@ pub struct MaterialDatablockKey {
     pub style_hash: u64,
 }
 
-/// Shared baked material maps + toon override payload stored in [`DatablockStore`].
 #[derive(Debug, Clone)]
 pub struct BakedMaterialDatablock {
     pub maps: BakedMaterialMaps,
     pub toon_override: Option<ToonOverride>,
 }
 
-/// Self-validating key for a cached [`EvaluatedSceneFrame`] snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EvaluatedFrameKey {
     pub pose_rev: u64,
@@ -44,7 +35,6 @@ pub struct EvaluatedFrameKey {
     pub state_hash: u64,
 }
 
-/// Telemetry summary of currently resident shared datablocks.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DatablockStoreSummary {
@@ -61,7 +51,6 @@ struct DatablockInner {
     frame_order: VecDeque<EvaluatedFrameKey>,
 }
 
-/// Thread-safe (`Send + Sync`) shared datablock registry owned by [`crate::unified_scene::UnifiedScene`].
 #[derive(Debug, Default)]
 pub struct DatablockStore {
     inner: RwLock<DatablockInner>,
@@ -72,8 +61,6 @@ impl DatablockStore {
         Self::default()
     }
 
-    /// Returns a shared canonical Y-up rest [`MeshData`] view for `(entity_id, geom_hash)`,
-    /// building and caching it on miss. Returns `(mesh, was_cache_hit)`.
     pub fn get_or_build_rest_mesh(
         &self,
         entity_id: &str,
@@ -91,7 +78,6 @@ impl DatablockStore {
         }
         let built = Arc::new(build());
         if let Ok(mut guard) = self.inner.write() {
-            // Keep only the latest hash per entity_id to bound memory across edits.
             guard
                 .rest_meshes
                 .retain(|k, _| k.entity_id != entity_id || k.geom_hash == geom_hash);
@@ -100,7 +86,6 @@ impl DatablockStore {
         (built, false)
     }
 
-    /// Looks up a shared baked material datablock by exact `(entity_id, geom_hash, mat_rev, style_hash)`.
     pub fn get_material(&self, key: &MaterialDatablockKey) -> Option<Arc<BakedMaterialDatablock>> {
         self.inner
             .read()
@@ -108,7 +93,6 @@ impl DatablockStore {
             .and_then(|g| g.materials.get(key).map(Arc::clone))
     }
 
-    /// Inserts a shared baked material datablock, evicting older entries for the same `entity_id`.
     pub fn insert_material(
         &self,
         key: MaterialDatablockKey,
@@ -123,21 +107,18 @@ impl DatablockStore {
         }
     }
 
-    /// Evicts cached materials for a single entity (e.g., after a single-part material override).
     pub fn invalidate_entity_materials(&self, entity_id: &str) {
         if let Ok(mut guard) = self.inner.write() {
             guard.materials.retain(|k, _| k.entity_id != entity_id);
         }
     }
 
-    /// Clears all cached baked materials (e.g., when a new Material Core document replaces the graph).
     pub fn clear_materials(&self) {
         if let Ok(mut guard) = self.inner.write() {
             guard.materials.clear();
         }
     }
 
-    /// Looks up a cached evaluated scene frame by `(pose_rev, time_us, state_hash)`.
     pub fn get_frame(&self, key: &EvaluatedFrameKey) -> Option<Arc<EvaluatedSceneFrame>> {
         self.inner
             .read()
@@ -145,7 +126,6 @@ impl DatablockStore {
             .and_then(|g| g.frames.get(key).map(Arc::clone))
     }
 
-    /// Inserts an evaluated frame into the bounded ring cache (`MAX_CACHED_FRAMES`).
     pub fn insert_frame(&self, key: EvaluatedFrameKey, frame: Arc<EvaluatedSceneFrame>) {
         if let Ok(mut guard) = self.inner.write() {
             if !guard.frames.contains_key(&key) {
@@ -160,7 +140,6 @@ impl DatablockStore {
         }
     }
 
-    /// Invalidates all cached evaluated frames (called when pose, geometry, or rig changes).
     pub fn invalidate_frames(&self) {
         if let Ok(mut guard) = self.inner.write() {
             guard.frames.clear();
@@ -168,7 +147,6 @@ impl DatablockStore {
         }
     }
 
-    /// Returns counts of resident datablocks for diagnostics and testing.
     pub fn summary(&self) -> DatablockStoreSummary {
         self.inner
             .read()
@@ -201,7 +179,6 @@ mod tests {
         assert!(hit2);
         assert!(Arc::ptr_eq(&m1, &m2));
 
-        // New hash replaces old entry for "head" without leaking stale entries.
         let (m3, hit3) = store.get_or_build_rest_mesh("head", 200, empty_mesh);
         assert!(!hit3);
         assert!(!Arc::ptr_eq(&m1, &m3));

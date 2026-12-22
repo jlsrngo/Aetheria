@@ -1,28 +1,8 @@
-//! 2D Roto Mask datablock (`scene_core::compositor::mask`, kernel K-CMP8).
-//!
-//! Bezier splines with per-point feather widths, per-frame shape keys
-//! (linear interpolation, topology must match), cyclic/open splines
-//! with optional fill, and 9 layer blend modes — rasterized to a
-//! grayscale FloatImage at a given frame. Positions are normalized
-//! image coordinates (x = fraction of width, y = fraction of height
-//! from the top row); feather widths are in normalized x units.
-//!
-//! Rasterizer (documented v1, replacing Blender's CDT/Sweep-Line
-//! solvers): cubic Bezier segments are flattened with fixed
-//! 16-step subdivision; per-pixel inside test is even-odd over the
-//! flattened polygons (union across splines of a layer); the soft
-//! edge comes from the signed distance to the nearest flattened
-//! segment ramped over the nearest segment's feather width
-//! (`alpha = clamp(0.5 + signed / feather)` for filled splines,
-//! `clamp(1 - |signed| / feather)` band for no-fill splines).
-//! Point/plane track parenting is deferred (tracks arrive with the
-//! clip-tracking system); shape keys carry the animation.
 
 use serde::{Deserialize, Serialize};
 
 use super::nodes::FloatImage;
 
-/// One Bezier control point with independent feather width.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskPoint {
@@ -30,12 +10,10 @@ pub struct MaskPoint {
     pub y: f32,
     pub handle_left: [f32; 2],
     pub handle_right: [f32; 2],
-    /// Feather width at this point (normalized x units; 0 = hard edge).
     #[serde(default)]
     pub feather: f32,
 }
 
-/// One mask spline (Bezier chain, optionally cyclic/filled).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskSpline {
@@ -50,8 +28,6 @@ fn default_true_mask() -> bool {
     true
 }
 
-/// Per-frame shape key: point sets per spline index (topology must
-/// match the base splines exactly).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskShapeKey {
@@ -59,7 +35,6 @@ pub struct MaskShapeKey {
     pub splines: Vec<Vec<MaskPoint>>,
 }
 
-/// Mask layer blend modes (Blender's 9 mask layer blends).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MaskBlendMode {
@@ -75,7 +50,6 @@ pub enum MaskBlendMode {
     Replace,
 }
 
-/// One mask layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskLayer {
@@ -95,7 +69,6 @@ fn default_one_mask() -> f32 {
     1.0
 }
 
-/// A complete roto mask datablock (ordered layers).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MaskDatablock {
@@ -175,7 +148,6 @@ fn point_in_polygon(poly: &[FlatVertex], x: f32, y: f32) -> bool {
 }
 
 fn segment_distance(px_: f32, py_: f32, a: &FlatVertex, b: &FlatVertex) -> (f32, f32) {
-    // Returns (distance, feather at closest point).
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len2 = dx * dx + dy * dy;
     let t = if len2 > 0.0 {
@@ -297,7 +269,6 @@ fn spline_alpha(spline: &MaskSpline, poly: &[FlatVertex], x: f32, y: f32) -> f32
         let signed = if inside { min_d } else { -min_d };
         (0.5 + signed / feather).clamp(0.0, 1.0)
     } else {
-        // No-fill: only the feather band around the spline stroke.
         (1.0 - min_d / feather).clamp(0.0, 1.0)
     }
 }
@@ -310,7 +281,6 @@ fn blend_layer(acc: f32, layer_v: f32, mode: MaskBlendMode) -> f32 {
         MaskBlendMode::Darken => acc.min(layer_v),
         MaskBlendMode::Lighten => acc.max(layer_v),
         MaskBlendMode::Difference => (acc - layer_v).abs(),
-        // Union-style blends (documented v1 mapping).
         MaskBlendMode::MergeAdd => 1.0 - (1.0 - acc) * (1.0 - layer_v),
         MaskBlendMode::MergeSubtract => (acc - layer_v).clamp(0.0, 1.0),
         MaskBlendMode::Replace => layer_v,
@@ -318,7 +288,6 @@ fn blend_layer(acc: f32, layer_v: f32, mode: MaskBlendMode) -> f32 {
     .clamp(0.0, 1.0)
 }
 
-/// Rasterizes the mask datablock at `frame` (K-CMP8).
 pub(crate) fn rasterize_mask(
     block: &MaskDatablock,
     frame: f64,
@@ -331,7 +300,6 @@ pub(crate) fn rasterize_mask(
     if !frame.is_finite() {
         return Err("[CHECK] mask frame must be finite".into());
     }
-    // Flatten every (layer, spline) once, keeping spline metadata.
     let mut layers_flat: Vec<(MaskLayer, Vec<(MaskSpline, Vec<FlatVertex>)>)> = Vec::new();
     for layer in &block.layers {
         let splines = splines_at_frame(layer, frame)?;
@@ -429,9 +397,6 @@ mod tests {
 
     #[test]
     fn feather_ramps_at_boundary() {
-        // Feather 0.2 in normalized units: boundary pixel at the
-        // spline edge (x=1.25/5=0.25 edge, pixel center 1.5/5=0.3 is
-        // 0.05 inside -> alpha = 0.5 + 0.05/0.2 = 0.75).
         let img = rasterize_mask(&block_with(square_spline(0.2)), 0.0, 5, 5).unwrap();
         let at = |x: usize, y: usize| img.data[(y * 5 + x) * 4];
         let edge = at(1, 2);
@@ -463,7 +428,6 @@ mod tests {
                 },
             ],
         };
-        // Frame 5: square shifted +0.125 -> spans x 0.375..0.875.
         let block = MaskDatablock {
             layers: vec![layer.clone()],
         };
@@ -471,7 +435,6 @@ mod tests {
         let at = |x: usize, y: usize| img.data[(y * 8 + x) * 4];
         assert_eq!(at(6, 4), 1.0, "shifted square covers x=6 at mid frame");
         assert_eq!(at(1, 4), 0.0, "left of shifted square empty");
-        // Topology mismatch is a [CHECK] error.
         layer.shape_keys[0].splines[0].pop();
         let block = MaskDatablock { layers: vec![layer] };
         let err = rasterize_mask(&block, 5.0, 8, 8).unwrap_err();
@@ -500,7 +463,6 @@ mod tests {
             layers: vec![half, mul],
         };
         let img = rasterize_mask(&block, 0.0, 5, 5).unwrap();
-        // Center: 0.5 (replace) then * 1.0 (multiply by full) = 0.5.
         assert!((img.data[(2 * 5 + 2) * 4] - 0.5).abs() < 1e-6);
     }
 }

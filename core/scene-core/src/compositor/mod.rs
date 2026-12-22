@@ -1,9 +1,3 @@
-//! Post-Render Pass Compositor (`scene_core::compositor`).
-//!
-//! Mirrors Blender's Compositor for final RGBA8 render output before video encoding or PNG output:
-//! - Highlights bloom glow (separable fast box blur over bright luma highlights)
-//! - Color grading / look-dev LUT approximation (exposure, contrast, saturation, shadow/highlight tint)
-//! - Cinematic vignette pass
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +22,6 @@ pub use file_output::{FileOutputFormat, FileSlot};
 pub use mask::{MaskBlendMode, MaskDatablock, MaskLayer, MaskPoint, MaskShapeKey, MaskSpline};
 pub use nodes::{CompNode, CompositorGraph, FloatImage};
 
-/// Auxiliary AOV channel identifier for selective compositor passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AovChannel {
@@ -37,11 +30,9 @@ pub enum AovChannel {
     Normal,
     ObjectMask,
     Specular,
-    /// Grease Pencil accumulation pass (kernel K-GP25 render, D8).
     GreasePencil,
 }
 
-/// Single post-render compositor pass executed on RGBA8 image buffers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CompositorPass {
@@ -115,7 +106,6 @@ fn default_vignette_softness() -> f32 {
     0.55
 }
 
-/// Ordered post-processing pass chain applied to rendered frames.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompositorStack {
@@ -152,12 +142,10 @@ impl CompositorStack {
         }
     }
 
-    /// Executes all configured passes in-place over an `RGBA8` pixel buffer (`width * height * 4`).
     pub fn apply_rgba8(&self, width: u32, height: u32, rgba: &mut [u8]) -> Result<(), String> {
         self.apply_rgba8_with_channels(width, height, rgba, None, None)
     }
 
-    /// Executes all configured passes with optional auxiliary AOV channels (`depth` in `[0..1]`, `object_mask`).
     pub fn apply_rgba8_with_channels(
         &self,
         width: u32,
@@ -308,7 +296,6 @@ fn apply_bloom_pass(
         return;
     }
 
-    // Extract bright highlight buffer
     let mut glow = vec![0.0f32; w * h * 3];
     for i in 0..(w * h) {
         let p = &rgba[i * 4..i * 4 + 4];
@@ -324,7 +311,6 @@ fn apply_bloom_pass(
         }
     }
 
-    // Separable horizontal + vertical box blur
     let mut tmp = vec![0.0f32; glow.len()];
     let r_i = radius as isize;
     for y in 0..h {
@@ -387,8 +373,6 @@ fn apply_color_grade_pass(
         g = luma + (g - luma) * sat;
         b = luma + (b - luma) * sat;
 
-        // Smooth toe-preserving S-curve contrast above 1.0 avoids crushing near-black bloom/shadow gradients;
-        // below 1.0 linearly blends toward mid-gray.
         let contrast_channel = |v: f32| -> f32 {
             let vc = v.clamp(0.0, 1.0);
             if con >= 1.0 {
@@ -443,7 +427,6 @@ mod tests {
         for px in buf.chunks_exact_mut(4) {
             px[3] = 255;
         }
-        // Bright center pixel
         let center = (4 * 9 + 4) * 4;
         buf[center] = 255;
         buf[center + 1] = 255;

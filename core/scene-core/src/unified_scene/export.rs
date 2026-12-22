@@ -1,10 +1,7 @@
-//! glTF export and render/video backend entry points.
 use super::prelude::*;
 use super::*;
 
 impl UnifiedScene {
-    /// Exports the scene as glTF 2.0 `.glb` bytes, embedding baked Material Core PBR textures
-    /// (`albedo`, `orm`, `normal`, `emissive`) AND sampled keyframe animation tracks from `SimulationWorld`.
     pub fn export_glb_bytes(&self) -> Result<Vec<u8>, String> {
         if let Some(ref rig) = self.rig {
             if !rig.bindings.is_empty() {
@@ -16,7 +13,6 @@ impl UnifiedScene {
                     .collect();
                 let baked_ref = (!baked_only.is_empty()).then_some(&baked_only);
 
-                // Sample SimulationWorld animation tracks at ~15Hz (max 90 keyframes) in glTF Y-up space.
                 let clip_opt = self.motion.as_ref().and_then(|world| {
                     let dur = self.motion_duration_s.max(0.1);
                     let n_keys = ((dur * 15.0).ceil() as usize).clamp(3, 90);
@@ -105,8 +101,6 @@ impl UnifiedScene {
         self.session.export_scene_glb_bytes()
     }
 
-    /// Exports the evaluated deformed scene at `time_s` as glTF 2.0 `.glb` bytes with embedded
-    /// Material Core PBR textures for offline backends (`JolteonCpu`) and posed exports.
     pub fn export_evaluated_frame_glb_bytes(&self, time_s: f32) -> Result<Vec<u8>, String> {
         let frame = self.evaluate_at(time_s)?;
         let mut glb_parts: Vec<EvaluatedGlbPart<'_>> = Vec::with_capacity(self.build_order.len());
@@ -128,8 +122,6 @@ impl UnifiedScene {
         export_evaluated_parts_glb_bytes(&glb_parts)
     }
 
-    /// Renders the scene at `time_s` using the selected [`RenderBackend`] (`AetheriaWgpu` or `JolteonCpu`),
-    /// applying [`UnifiedScene::compositor`] if configured.
     pub fn render_frame_with_backend(
         &self,
         backend: RenderBackend,
@@ -154,7 +146,6 @@ impl UnifiedScene {
         )
     }
 
-    /// K-REN23: backend render with explicit offline (JolteonCpu) options.
     #[allow(clippy::too_many_arguments)]
     pub fn render_frame_with_backend_ex(
         &self,
@@ -192,9 +183,6 @@ impl UnifiedScene {
         if let Some(ref comp) = self.compositor {
             comp.apply_rgba8(width, height, &mut rgba)?;
         }
-        // K-CMP1.4: branching DAG after the legacy pass chain, gated by the
-        // viewport mode (Disabled skips previews; final video export uses
-        // the raw path and always composites).
         if want_passes {
             if let Some(ref dag) = self.compositor_dag {
                 dag.apply_to_rgba8_with_passes(
@@ -209,8 +197,6 @@ impl UnifiedScene {
         Ok((frame, rgba, summary))
     }
 
-    /// Raw pre-compositor frame render used by `video_export` so multi-shot cross-dissolves
-    /// are composited once on the final mixed RGBA frame.
     pub fn render_frame_with_backend_raw(
         &self,
         backend: RenderBackend,
@@ -235,7 +221,6 @@ impl UnifiedScene {
         )
     }
 
-    /// K-REN23 raw variant with explicit offline options.
     #[allow(clippy::too_many_arguments)]
     pub fn render_frame_with_backend_raw_ex(
         &self,
@@ -265,7 +250,6 @@ impl UnifiedScene {
         Ok((frame, rgba, summary))
     }
 
-    /// Internal unified raw render + named AOV pass extraction (`REN-07`: Depth, Normal, ObjectMask, Specular, GreasePencil).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_frame_with_backend_raw_and_passes_ex(
         &self,
@@ -374,16 +358,12 @@ impl UnifiedScene {
                     })
                     .collect();
                 let transparent_bg = clear_color[3] < 0.5;
-                // K-REN1: forward the key light direction as a physical Sun and
-                // any camera DoF params evaluated into the frame (K-MOT10),
-                // plus K-SIM21 volumetric grids (`frame.volume_grids`).
                 let mut offline_opts = offline_options.clone();
                 offline_opts
                     .volume_grids
                     .extend(frame.volume_grids.values().cloned());
                 let ld = light_dir.normalize_or_zero();
                 if ld.length_squared() > 1e-6 && ld.is_finite() {
-                    // Y-up direction toward the light -> Jolteon Z-up (x, z, -y).
                     let to_sun = render_cpu::ir::Vec3::new(ld.x, ld.z, -ld.y).normalize();
                     offline_opts.lights.push(render_cpu::ir::Light::sun(
                         "key_sun",
@@ -414,7 +394,6 @@ impl UnifiedScene {
                     });
                   }
                 }
-                // K-REN22: active layer samples override wins over backend spp.
                 let spp = self
                     .active_view_layer_spec()
                     .and_then(|l| l.samples_override)
@@ -523,7 +502,6 @@ impl UnifiedScene {
             }
         }
 
-        // Group consecutive evaluated strokes per (datablock, layer, onion).
         struct CpuGpGroup<'a> {
             db: &'a str,
             li: usize,
@@ -843,8 +821,6 @@ impl UnifiedScene {
         }
     }
 
-    /// Uploads evaluated GP strokes/fills/lights to the renderer
-    /// (shared by full-frame and GP-AOV renders, kernel D8).
     fn upload_evaluated_gp(
         &self,
         renderer: &mut RigRenderer,
@@ -854,11 +830,7 @@ impl UnifiedScene {
         camera: &Camera3D,
         light_dir: Vec3,
     ) -> Result<(), String> {
-        // K-GP1/K-GP6 bridge: upload evaluated GP grouped per
-        // (datablock, layer) with the layer blend and full multi-mask stack;
-        // stale slots cleared.
         const GP_LAYER_KEY_BASE: u64 = 999_920;
-        // Group consecutive evaluated strokes per (datablock, layer).
         struct GpGroup {
             datablock: String,
             layer_index: usize,
@@ -895,7 +867,6 @@ impl UnifiedScene {
                 start = end;
             }
         }
-        // K-GP17: onion settings by datablock for ghost tinting.
         let mut gp_onion: std::collections::BTreeMap<
             String,
             crate::grease_pencil::GpOnionSettings,
@@ -903,8 +874,6 @@ impl UnifiedScene {
         for datablock in self.grease_pencil_datablocks.values() {
             gp_onion.insert(datablock.name.clone(), datablock.onion.clone());
         }
-        // Upload order: onion ghost groups first (under current frame),
-        // then normal groups in evaluation order.
         let mut upload_order: Vec<usize> = (0..groups.len()).collect();
         upload_order.sort_by_key(|&gi| {
             let first = &frame.gp_strokes[groups[gi].range.0];
@@ -1054,7 +1023,6 @@ impl UnifiedScene {
             renderer.remove_gp_layer_shader_fx(skey);
             renderer.remove_gp_mask_source(skey);
         }
-        // K-GP3 bridge: GP light pool from sun + lookdev settings.
         let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(
             light_dir,
             self.npr_v3_settings.as_ref(),
@@ -1063,8 +1031,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Evaluates at `time_s`, uploads deformed `MeshData` + baked Material Core textures to `RigRenderer`,
-    /// and renders an RGBA8 frame (`width * height * 4`).
     pub fn render_frame_rgba(
         &self,
         renderer: &mut RigRenderer,
@@ -1303,7 +1269,6 @@ impl UnifiedScene {
             renderer.upload_sim_volume(vi as u64 + 1, &gpu_grid)?;
         }
         self.upload_evaluated_gp(renderer, &frame, width, height, camera, light_dir)?;
-        // B4 bridge: Rig2D placements deform + upload as mesh items.
         for (pi, placement) in self.rig2d_placements.iter().enumerate() {
             let meshes = crate::bridges::rig2d_bridge::rig2d_placement_meshes(placement);
             for (mi, (_mesh_name, mesh, model, color)) in meshes.into_iter().enumerate() {
@@ -1340,9 +1305,6 @@ impl UnifiedScene {
         Ok((frame, rgba))
     }
 
-    /// K-GP25 render (D8): renders only the Grease Pencil accumulation
-    /// pass (`AovChannel::GreasePencil`) over transparent black —
-    /// premultiplied GP color/alpha with no scene meshes.
     pub fn render_gp_aov_rgba(
         &self,
         renderer: &mut RigRenderer,
@@ -1371,7 +1333,6 @@ impl UnifiedScene {
         Ok((frame, rgba))
     }
 
-    /// Renders only Grease Pencil strokes/fills on the CPU rasterizer over transparent black.
     pub fn render_gp_aov_cpu_rgba(
         &self,
         width: u32,
@@ -1405,9 +1366,6 @@ impl UnifiedScene {
         Ok((frame, rgba))
     }
 
-    /// Renders this animated 3D `UnifiedScene` across `0..duration_s` at `fps` directly into an
-    /// H.264 MP4 file via `aetheria-render` (`wgpu`) or `jolteon-cpu`, muxing optional generic
-    /// audio/SFX tracks natively through FFmpeg (zero HTML/JS or browser CDP).
     pub fn render_video_mp4(
         &mut self,
         renderer: Option<&mut RigRenderer>,
@@ -1449,13 +1407,11 @@ impl UnifiedScene {
                     "color_r" => style.stroke_color[0] = c,
                     "color_g" => style.stroke_color[1] = c,
                     "color_b" => style.stroke_color[2] = c,
-                    // `p.color[3]` already carries the overridden alpha.
                     "color_a" => style.stroke_color[3] = 1.0,
                     "fill_color_r" => style.fill_color[0] = c,
                     "fill_color_g" => style.fill_color[1] = c,
                     "fill_color_b" => style.fill_color[2] = c,
                     "fill_color_a" => style.fill_color[3] = c,
-                    // `stroke.fill_opacity` already carries the overridden opacity.
                     "fill_opacity" => style.fill_opacity = 1.0,
                     _ => {}
                 }
@@ -1765,7 +1721,6 @@ mod tests {
         let w = 64u32;
         let h = 64u32;
 
-        // 1. Flat caps vs Round caps through `JolteonCpu` (`rasterize_gp_layers_rgba_ex`).
         let render_caps = |cap: GpCapType| {
             let mut scene = UnifiedScene::from_forma_script(
                 "gp_cpu_caps",
@@ -1806,7 +1761,6 @@ mod tests {
         };
         let round_rgba = render_caps(GpCapType::Round);
         let flat_rgba = render_caps(GpCapType::Flat);
-        // x = -0.43 (col ~19, row 32) is outside [-0.35, 0.35] but within radius 0.15.
         let cap_ext_px = (32 * 64 + 19) * 4;
         assert!(
             round_rgba[cap_ext_px + 3] > 180 && round_rgba[cap_ext_px + 1] > 180,
@@ -1820,7 +1774,6 @@ mod tests {
             &flat_rgba[cap_ext_px..cap_ext_px + 4]
         );
 
-        // 2. Multi-mask (non-inverted band + inverted punch-out) through `JolteonCpu`.
         let mut scene = UnifiedScene::from_forma_script(
             "gp_cpu_multimask",
             Some("a = box(0.005, 0.005, 0.005)"),
@@ -1884,9 +1837,9 @@ mod tests {
             )
             .expect("cpu multimask render");
 
-        let punched_right = (32 * 64 + 36) * 4; // x ≈ +0.145 (inside band & inside punch, clear of origin box)
-        let allowed_left = (32 * 64 + 27) * 4; // x ≈ -0.145 (inside band, outside punch)
-        let outside_right = (32 * 64 + 45) * 4; // x ≈ +0.436 (outside band)
+        let punched_right = (32 * 64 + 36) * 4;
+        let allowed_left = (32 * 64 + 27) * 4;
+        let outside_right = (32 * 64 + 45) * 4;
         assert_eq!(
             mask_rgba[punched_right + 3],
             0,
@@ -1918,7 +1871,6 @@ mod tests {
             UnifiedScene::from_forma_script("gp_fx_gpu", Some("a = box(0.01, 0.01, 0.01)"))
                 .expect("scene");
         let mut layer = GpLayer::new("ink");
-        // Stroke placed in right half (x = +0.35 in Z-up -> right side of frame).
         let mut p0 = GpPoint::new(0.35, 0.0, -0.35);
         p0.radius = 0.08;
         p0.color = [0.0, 1.0, 0.0, 1.0];
@@ -1945,7 +1897,6 @@ mod tests {
             .render_frame_rgba(&mut renderer, 64, 64, &cam, 0.0, [0.0, 0.0, 0.0, 0.0], sun)
             .expect("base gpu render");
 
-        // Enable image-space horizontal Flip FX -> stroke flips to left half of image.
         scene
             .grease_pencil_datablocks
             .get_mut("hero")
@@ -1965,7 +1916,6 @@ mod tests {
         assert!(flipped[left_px + 1] > 180, "Flip FX must move stroke to left: {:?}", &flipped[left_px..left_px + 4]);
         assert_eq!(flipped[right_px + 3], 0, "Flip FX must clear right side");
 
-        // Clearing shader_fx must restore baseline cleanly (no stale FX).
         scene
             .grease_pencil_datablocks
             .get_mut("hero")
@@ -1977,7 +1927,6 @@ mod tests {
         assert_eq!(restored, base, "clearing shader_fx restores base frame");
 
         scene.compositor_viewport_mode = ViewportCompositorMode::Always;
-        // CompositorDag requesting AovChannel::GreasePencil receives GP-only pass.
         scene.compositor_dag = Some(CompositorDag {
             nodes: vec![
                 DagNode {
@@ -2102,7 +2051,6 @@ mod tests {
     }
 }
 
-/// Converts GPU G-buffer readback targets into named compositor AOV `FloatImage` passes (`REN-07`).
 pub fn build_dag_aov_passes_from_gpu(
     gbuf: &render_gpu::GpuPassBuffers,
 ) -> BTreeMap<String, crate::compositor::FloatImage> {
@@ -2137,7 +2085,6 @@ pub fn build_dag_aov_passes_from_gpu(
     out
 }
 
-/// Converts offline Jolteon `RenderBuffers` into named compositor AOV `FloatImage` passes (`REN-07`).
 pub fn build_dag_aov_passes_from_jolteon(
     buf: &render_cpu::cpu::postfx::RenderBuffers,
 ) -> BTreeMap<String, crate::compositor::FloatImage> {

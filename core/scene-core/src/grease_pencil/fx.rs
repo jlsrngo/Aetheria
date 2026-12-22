@@ -1,15 +1,7 @@
-//! GP Shader FX stack (kernel K-GP16 / D7): the 9 Blender per-object
-//! shader effects (Blur, Colorize, Flip, Glow, Pixelize, Rim, Shadow,
-//! Swirl, Wave) implemented as stroke-space transforms at the
-//! datablock bridge. Deviasi v1: upstream applies these in image
-//! space over the GP accumulation buffer; here they operate on stroke
-//! geometry/colors (Glow/Shadow emit underlay strokes), which is
-//! visually equivalent for line work but not a true image blur.
 
 use super::{default_gp_true, gp_smooth_stroke, GpStroke};
 use serde::{Deserialize, Serialize};
 
-/// Flip axis for the Flip FX.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpFlipAxis {
@@ -18,7 +10,6 @@ pub enum GpFlipAxis {
     Y,
 }
 
-/// One shader FX effect (kernel K-GP16).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum GpShaderFx {
@@ -60,7 +51,6 @@ fn default_gp_one_color_rgba() -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
 }
 
-/// One FX entry with an enable flag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpShaderFxEntry {
@@ -69,7 +59,6 @@ pub struct GpShaderFxEntry {
     pub enabled: bool,
 }
 
-/// Per-datablock Shader FX stack (kernel K-GP16).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpShaderFxStack {
@@ -92,7 +81,6 @@ fn stroke_plane_normal(stroke: &GpStroke) -> glam::Vec3 {
 }
 
 fn hue_rotate(rgb: [f32; 3], deg: f32, saturation: f32) -> [f32; 3] {
-    // YIQ hue rotation (standard chroma rotation approximation).
     let a = (deg as f64).to_radians();
     let (cos_a, sin_a) = (a.cos(), a.sin());
     let (r, g, b) = (rgb[0] as f64, rgb[1] as f64, rgb[2] as f64);
@@ -292,8 +280,6 @@ fn apply_one(stroke: &GpStroke, effect: &GpShaderFx) -> Vec<GpStroke> {
     }
 }
 
-/// Applies the FX stack to a stroke list (Glow/Shadow emit underlays
-/// before their source stroke).
 pub fn gp_apply_shader_fx(strokes: Vec<GpStroke>, stack: &GpShaderFxStack) -> Vec<GpStroke> {
     let mut current = strokes;
     for entry in &stack.effects {
@@ -325,7 +311,6 @@ mod tests {
     #[test]
     fn fx_wave_flip_pixelize_shadow_glow() {
         let s = line3();
-        // Wave: mid point displaced perpendicular (z in datablock XY stroke, normal=cross(tangent,Z)=Y? tangent X cross Z = -Y)
         let wave = gp_apply_shader_fx(
             vec![s.clone()],
             &GpShaderFxStack {

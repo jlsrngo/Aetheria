@@ -1,16 +1,3 @@
-//! Universal Geometry Construction Engine — 8-Category Cross-Domain Benchmark Suite.
-//!
-//! Every benchmark is built strictly through:
-//!   ConstructionIr -> ConstructionGrammar -> ConstructionPlanner -> Forma Kernel (Enhanced)
-//! with zero hardcoded per-object templates, proving domain-agnostic universality across:
-//!   1. Simple primitive assembly
-//!   2. Complex organic object (C2 loft + variable tapered 3D sweeps)
-//!   3. Human anatomy (proportioned, symmetrical, zero-gap articulated body)
-//!   4. Complex anime character + auto-rigged GLB + bone/weight/animation verification
-//!   5. Mechanical assembly (boolean housing bore, involute gear, shaft, hollow pipe)
-//!   6. Architectural structure (foundation, boolean doorway/window cutouts, roof, columns)
-//!   7. Complex curved surfaces (bicubic sheet + square-to-circle multi-profile sweep)
-//!   8. Multi-component assembly with strict spatial constraints (OnTopOf, FlushWith, SymmetricPair)
 
 use scene_core::unified_scene::UnifiedScene;
 use scene_core::universal_construction::{
@@ -765,7 +752,6 @@ fn benchmark_4_complex_anime_character_and_rigged_glb() {
     let (res, _session) = plan_and_build(&ir).expect("bench 4 build");
     assert!(res.overall_passed, "bench 4 geometry failed: {res:#?}");
 
-    // Verify full UnifiedScene + BoneDry/RigCore GLB rigging pipeline
     let scene = UnifiedScene::from_construction_ir_with_auto_rig_and_materials(&ir, None)
         .expect("bench 4 unified auto-rig");
     let hygiene = scene.lint_rig_hygiene().expect("bench 4 rig hygiene");

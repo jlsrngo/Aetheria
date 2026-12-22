@@ -1,9 +1,3 @@
-//! Rig2D -> UnifiedScene -> render-gpu bridge (kernel B4): a
-//! [`Rig2dPlacement`] binds a BoneDry 2D rig (FK pose + skinned 2D
-//! meshes) into the 3D scene with a full 3D transform. Evaluation runs
-//! the rigging owner's `evaluate_fk_2d` + `deform_skinned_mesh_2d` and
-//! converts deformed 2D positions into renderer `MeshData` drawn
-//! through the standard mesh pipeline (lighting/depth for free).
 
 use render_gpu::mesh::{MeshData, Vertex};
 use rigging::core::{
@@ -14,7 +8,6 @@ use rigging::solve::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// 3D placement transform for a Rig2D entity (degrees Euler XYZ).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rig2dTransform3D {
     pub translation: [f32; 3],
@@ -50,8 +43,6 @@ impl Rig2dTransform3D {
     }
 }
 
-/// Camera-facing model matrix for billboarded Rig2D placements:
-/// local +Z aims from the placement toward the camera eye.
 pub fn rig2d_billboard_model(
     eye: glam::Vec3,
     translation: glam::Vec3,
@@ -78,25 +69,17 @@ pub fn rig2d_billboard_model(
     )
 }
 
-/// A Rig2D entity placed in the 3D scene.
 #[derive(Debug, Clone)]
 pub struct Rig2dPlacement {
     pub name: String,
     pub rig: Rig2D,
     pub transform: Rig2dTransform3D,
-    /// FK root pose override in rig-local 2D space.
     pub root_pose: Option<Transform2D>,
-    /// Revolute/prismatic joint values by joint id.
     pub joint_values: HashMap<JointId, f64>,
-    /// Optional 2D animation clip sampled at `clip_time`.
     pub clip: Option<Clip2D>,
-    /// Playback time in seconds when `clip` is `Some`.
     pub clip_time: f64,
-    /// Per-constraint IK target overrides keyed by `IkConstraint2D::name`.
     pub ik_targets: HashMap<String, Vec2>,
-    /// Whether `rig.ik_constraints` are solved after FK/clip sampling.
     pub apply_ik: bool,
-    /// Flat base color for the placement's meshes.
     pub color: [f32; 4],
 }
 
@@ -132,9 +115,6 @@ fn bone_length_for(rig: &Rig2D, link_id: LinkId, poses: &[Transform2D], next_lin
     0.25
 }
 
-/// Solves a 2D IK constraint over `poses` (2-bone analytic Law-of-Cosines
-/// via `solve_two_bone_ik_2d`, or planar FABRIK for multi-bone / `Fabrik` /
-/// `Sdls` chains) and propagates the rigid delta to non-chain descendants.
 pub fn solve_rig2d_ik_chain(
     rig: &Rig2D,
     constraint: &IkConstraint2D,
@@ -198,7 +178,6 @@ pub fn solve_rig2d_ik_chain(
         }
     }
 
-    // Propagate world deltas to non-chain descendant links.
     let chain_set: HashSet<LinkId> = bones.iter().copied().collect();
     let (tree_joints, _) = rig.partition_spanning_tree();
     let mut children_of: Vec<Vec<LinkId>> = vec![Vec::new(); rig.links.len()];
@@ -227,7 +206,6 @@ pub fn solve_rig2d_ik_chain(
     true
 }
 
-/// Samples scalar joint keyframes from a [`Clip2D`] at time `t` (seconds).
 pub fn sample_clip2d_joint_values(clip: &Clip2D, t: f64) -> HashMap<JointId, f64> {
     let mut out = HashMap::with_capacity(clip.joint_tracks.len());
     if clip.times.is_empty() {
@@ -268,9 +246,6 @@ pub fn sample_clip2d_joint_values(clip: &Clip2D, t: f64) -> HashMap<JointId, f64
     out
 }
 
-/// Evaluates world 2D link poses for a [`Rig2dPlacement`] at `time` (seconds):
-/// samples `Clip2D` joint & link tracks (if present), runs `evaluate_fk_2d`,
-/// and solves active `IkConstraint2D` chains.
 pub fn evaluate_rig2d_placement_poses(placement: &Rig2dPlacement, time: f64) -> Vec<Transform2D> {
     let mut joint_values = placement
         .clip
@@ -308,8 +283,6 @@ pub fn evaluate_rig2d_placement_poses(placement: &Rig2dPlacement, time: f64) -> 
     poses
 }
 
-/// Deforms every skinned mesh of the placement at `time` (seconds) and
-/// converts it to renderer-local `MeshData` (2D XY plane, +Z normal).
 pub fn rig2d_placement_meshes_at(
     placement: &Rig2dPlacement,
     time: f64,
@@ -347,10 +320,6 @@ pub fn rig2d_placement_meshes_at(
         .collect()
 }
 
-/// Deforms every skinned mesh of the placement at `placement.clip_time`
-/// and converts it to renderer-local `MeshData` (2D XY plane, +Z normal)
-/// plus the model matrix. Billboard rotation is applied by the caller at
-/// render time.
 pub fn rig2d_placement_meshes(
     placement: &Rig2dPlacement,
 ) -> Vec<(String, MeshData, glam::Mat4, [f32; 4])> {
@@ -358,14 +327,12 @@ pub fn rig2d_placement_meshes(
 }
 
 impl crate::unified_scene::UnifiedScene {
-    /// Registers a Rig2D placement and returns its name.
     pub fn add_rig2d_placement(&mut self, placement: Rig2dPlacement) -> String {
         let name = placement.name.clone();
         self.rig2d_placements.push(placement);
         name
     }
 
-    /// Removes a Rig2D placement by name.
     pub fn remove_rig2d_placement(&mut self, name: &str) -> bool {
         let before = self.rig2d_placements.len();
         self.rig2d_placements.retain(|p| p.name != name);
@@ -430,7 +397,6 @@ mod tests {
         let (_, mesh, model, _color) = &meshes[0];
         assert_eq!(mesh.indices.len(), 6);
         assert_eq!(mesh.vertices.len(), 4);
-        // Root shifted +1x in 2D: quad x range becomes [0.5, 1.5].
         let xs: Vec<f32> = mesh.vertices.iter().map(|v| v.pos[0]).collect();
         assert!((xs.iter().cloned().fold(f32::INFINITY, f32::min) - 0.5).abs() < 1e-6);
         assert!((xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max) - 1.5).abs() < 1e-6);
@@ -498,14 +464,12 @@ mod tests {
             tip.distance(Vec2::new(1.0, 1.0)) < 1e-4,
             "2-bone IK tip {tip:?} expected ~(1, 1)"
         );
-        // Descendant hand head follows lower tip (1, 1).
         assert!(
             poses[hand.0].pos.distance(Vec2::new(1.0, 1.0)) < 1e-4,
             "hand pos {:?} expected ~(1, 1)",
             poses[hand.0].pos
         );
 
-        // Multi-bone FABRIK solver test
         let ik3 = IkConstraint2D {
             name: "arm3_ik".into(),
             bones: vec![upper, lower, hand],
@@ -582,8 +546,7 @@ mod tests {
             solver: IkSolver2DKind::TwoBone,
         });
 
-        // Build a 1s Clip2D rotating the arm joint from 0 to pi/2 and translating root.
-        let mut clip = Clip2D::new("wave", 1.0, 2.0, false); // times = [0.0, 0.5, 1.0]
+        let mut clip = Clip2D::new("wave", 1.0, 2.0, false);
         let jid = rig.joints[0].id;
         clip.joint_tracks.push(JointTrack2D {
             joint_id: jid,
@@ -604,16 +567,13 @@ mod tests {
         placement.apply_ik = false;
         placement.clip_time = 0.5;
 
-        // At t=0.5 with IK off: root is at (0.5, 0) and arm rotated pi/4.
         let poses_fk = evaluate_rig2d_placement_poses(&placement, 0.5);
         assert!((poses_fk[root.0].pos.x - 0.5).abs() < 1e-6);
         assert!((poses_fk[arm.0].rot.angle() - std::f64::consts::FRAC_PI_4).abs() < 1e-6);
 
-        // Enable IK with target override at (1.5, 1.0) (root at 0.5, 0 -> reachable!).
         placement.ik_targets.insert("reach".into(), Vec2::new(1.5, 1.0));
         let meshes = rig2d_placement_meshes(&placement);
         let (_, m, _, _) = &meshes[0];
-        // Vertex 1 & 2 were at local arm tip (x=1, y=±0.1 in arm space), so midpoint is ~(1.5, 1.0).
         let mid_y = 0.5 * (m.vertices[1].pos[1] + m.vertices[2].pos[1]);
         let mid_x = 0.5 * (m.vertices[1].pos[0] + m.vertices[2].pos[0]);
         assert!((mid_x - 1.5).abs() < 1e-3 && (mid_y - 1.0).abs() < 1e-3, "IK tip ({mid_x}, {mid_y})");

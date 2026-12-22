@@ -1,30 +1,14 @@
-//! View layers, layer collections, cryptomatte flags and light
-//! linking (`scene_core::viewlayer`, K-WF2).
-//!
-//! Builds on the K-WF1 collection tree and the legacy
-//! `ViewLayerSpec` (unified_scene): a `ViewLayer` owns
-//! `LayerCollection`s that exclude/hold out from primary
-//! visibility, can hide from the viewport, carry a per-layer
-//! material override, and select cryptomatte passes. `LightLinking`
-//! decides per light/target whether light reaches an entity:
-//! receivers restrict who is lit (default: everybody), blockers
-//! shadow targets. This is the scene-level contract consumed by
-//! lookdev/render passes (K-WF11).
 
 use crate::collection::{CollectionTree, VisibilityMode};
 use crate::unified_scene::ViewLayerSpec;
 use serde::{Deserialize, Serialize};
 
-/// One layer collection binding a collection (and/or direct
-/// entities) into a view layer with visibility flags (K-WF2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerCollection {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_id: Option<String>,
-    /// Direct entity overrides (used when no collection is bound,
-    /// e.g. migrated holdout/indirect lists from `ViewLayerSpec`).
     #[serde(default)]
     pub entities: Vec<String>,
     #[serde(default)]
@@ -58,7 +42,6 @@ impl LayerCollection {
     }
 }
 
-/// Cryptomatte pass selection flags (K-WF2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CryptomatteFlags {
@@ -68,7 +51,6 @@ pub struct CryptomatteFlags {
     pub material: bool,
     #[serde(default)]
     pub asset: bool,
-    /// Accurate (ray-traced id) cryptomatte vs rasterized approximation.
     #[serde(default)]
     pub accurate: bool,
 }
@@ -84,7 +66,6 @@ impl Default for CryptomatteFlags {
     }
 }
 
-/// A render view layer (K-WF2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewLayer {
@@ -114,8 +95,6 @@ impl ViewLayer {
         }
     }
 
-    /// Migrates a legacy `ViewLayerSpec` (holdout/indirect entity
-    /// lists + material override) into a full `ViewLayer` (K-WF2).
     pub fn from_legacy_spec(spec: &ViewLayerSpec) -> Self {
         let mut layer_collections = Vec::new();
         if !spec.holdout_entities.is_empty() {
@@ -144,8 +123,6 @@ impl ViewLayer {
     }
 }
 
-/// Whether an entity is inside a collection subtree (direct
-/// objects plus descendant collections; hide flags ignored).
 pub fn collection_contains(tree: &CollectionTree, collection_id: &str, entity_id: &str) -> bool {
     let Some(root) = tree.get(collection_id) else {
         return false;
@@ -168,10 +145,6 @@ fn in_layer_collection(tree: &CollectionTree, lc: &LayerCollection, entity_id: &
     }
 }
 
-/// Primary visibility of an entity in a view layer (K-WF2):
-/// collection-tree visibility (mode) AND not excluded, held out,
-/// or indirect-only by any layer collection. Hide-viewport layer
-/// collections only affect `VisibilityMode::Viewport`.
 pub fn entity_primary_visible(
     tree: &CollectionTree,
     layer: &ViewLayer,
@@ -196,7 +169,6 @@ pub fn entity_primary_visible(
     true
 }
 
-/// Light-linking include/exclude state (K-WF2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LightLinkState {
@@ -204,7 +176,6 @@ pub enum LightLinkState {
     Exclude,
 }
 
-/// One receiver/blocker entry: a collection id or a direct entity id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LightLinkEntry {
@@ -232,7 +203,6 @@ impl LightLinkEntry {
     }
 }
 
-/// Receiver + blocker light-linking sets (K-WF2).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LightLinkingSet {
@@ -243,11 +213,6 @@ pub struct LightLinkingSet {
 }
 
 impl LightLinkingSet {
-    /// Whether `light_entity`'s light reaches `target_entity`
-    /// (K-WF2 v1 semantics): blockers with state Include shadow
-    /// their targets first; then, if any receiver entries exist,
-    /// the target must match an Include receiver and no Exclude
-    /// receiver; with no receivers, everyone is lit.
     pub fn light_affects(
         &self,
         tree: &CollectionTree,
@@ -275,7 +240,6 @@ impl LightLinkingSet {
     }
 }
 
-/// Scene entities primarily visible in `layer` (K-WF2), sorted.
 pub fn visible_entities(
     scene: &crate::unified_scene::UnifiedScene,
     layer: &ViewLayer,
@@ -291,8 +255,6 @@ pub fn visible_entities(
     ids
 }
 
-/// Scene entities lit by `light_entity` under the scene's linking
-/// set (K-WF2), sorted.
 pub fn lit_entities(
     scene: &crate::unified_scene::UnifiedScene,
     light_entity: &str,
@@ -327,14 +289,12 @@ mod tests {
         let (tree, chars, env) = sample();
         let mut layer = ViewLayer::new("Beauty");
         assert!(entity_primary_visible(&tree, &layer, "hero", VisibilityMode::Render));
-        // Exclude Characters collection.
         layer.layer_collections.push(LayerCollection {
             exclude: true,
             ..LayerCollection::for_collection("Chars", &chars)
         });
         assert!(!entity_primary_visible(&tree, &layer, "hero", VisibilityMode::Render));
         assert!(entity_primary_visible(&tree, &layer, "ground", VisibilityMode::Render));
-        // Holdout ground directly.
         layer.layer_collections.push(LayerCollection {
             name: "GroundHoldout".into(),
             entities: vec!["ground".into()],
@@ -343,7 +303,6 @@ mod tests {
         });
         assert!(!entity_primary_visible(&tree, &layer, "ground", VisibilityMode::Render));
         assert!(entity_primary_visible(&tree, &layer, "backdrop", VisibilityMode::Render));
-        // Hide-viewport only affects Viewport mode.
         let mut layer2 = ViewLayer::new("Prev");
         layer2.layer_collections.push(LayerCollection {
             hide_viewport: true,
@@ -374,25 +333,21 @@ mod tests {
     #[test]
     fn light_linking_receiver_blocker_rules() {
         let (tree, chars, env) = sample();
-        // No linking: everyone lit.
         let open = LightLinkingSet::default();
         assert!(open.light_affects(&tree, "rim", "hero"));
         assert!(open.light_affects(&tree, "rim", "ground"));
-        // Receiver = Characters only.
         let linked = LightLinkingSet {
             receivers: vec![LightLinkEntry::include(&chars)],
             blockers: vec![],
         };
         assert!(linked.light_affects(&tree, "rim", "hero"));
         assert!(!linked.light_affects(&tree, "rim", "ground"));
-        // Blocker wins over receiver even when both match.
         let blocked = LightLinkingSet {
             receivers: vec![LightLinkEntry::include("root")],
             blockers: vec![LightLinkEntry::include(&env)],
         };
         assert!(blocked.light_affects(&tree, "rim", "hero"));
         assert!(!blocked.light_affects(&tree, "rim", "ground"), "blocker shadows env");
-        // Exclude receiver removes a direct entity.
         let excl = LightLinkingSet {
             receivers: vec![
                 LightLinkEntry::include(&chars),

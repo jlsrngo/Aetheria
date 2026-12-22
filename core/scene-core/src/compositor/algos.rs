@@ -1,23 +1,8 @@
-//! Compositor filter algorithms (`scene_core::compositor::algos`,
-//! kernel K-CMP3.1 foundation).
-//!
-//! Numeric helpers shared by the K-CMP3 filter nodes: truncated-kernel
-//! Gaussian (Blender's recursive Deriche/Van Vliet IIR filters are
-//! approximated by a normalized kernel truncated at 3 sigma — equal up
-//! to truncation error, documented deviation), separable/general
-//! convolution with edge clamp, summed-area-table box blur, bilinear
-//! sampling, bilateral blur, directional blur, pixelate, posterize,
-//! and the Blender-pin Filter kernels (`node_composite_filter.cc` at
-//! `065ab41f`, including edge-magnitude mode and Factor mixing).
 
 use serde::{Deserialize, Serialize};
 
 use super::nodes::FloatImage;
 
-/// Blur family selector (K-CMP3.1). `Box` preserves the legacy linear
-/// kernel semantics; `FastGaussian`/`Gaussian` both evaluate the same
-/// truncated Gaussian kernel in v1 (Blender's Deriche/Van Vliet
-/// distinction is an IIR implementation detail, see module docs).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlurType {
@@ -29,7 +14,6 @@ pub enum BlurType {
     VariableSize,
 }
 
-/// Directional blur modes (K-CMP3.1).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DirectionalMode {
@@ -39,7 +23,6 @@ pub enum DirectionalMode {
     Spin,
 }
 
-/// Blender Filter node kernel types (pin `065ab41f`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterKind {
@@ -55,8 +38,6 @@ pub enum FilterKind {
 }
 
 impl FilterKind {
-    /// Row-major 3x3 kernel, top row first (edge kernels are X-direction;
-    /// Y is the transpose, per Blender source).
     pub fn kernel(&self) -> [f32; 9] {
         match self {
             Self::Soften => [
@@ -102,7 +83,6 @@ impl FilterKind {
         }
     }
 
-    /// Edge-magnitude filters (Laplace/Sobel/Prewitt/Kirsch in Blender).
     pub fn is_edge(&self) -> bool {
         matches!(
             self,
@@ -117,7 +97,6 @@ fn px(img: &FloatImage, x: i32, y: i32, ch: usize) -> f32 {
     img.data[(cy * img.width as usize + cx) * 4 + ch]
 }
 
-/// Bilinear sample with edge clamp (all four channels).
 pub(crate) fn bilinear_sample(img: &FloatImage, x: f32, y: f32) -> [f32; 4] {
     let x = x.clamp(0.0, (img.width - 1) as f32);
     let y = y.clamp(0.0, (img.height - 1) as f32);
@@ -139,7 +118,6 @@ pub(crate) fn bilinear_sample(img: &FloatImage, x: f32, y: f32) -> [f32; 4] {
     out
 }
 
-/// Normalized 1D Gaussian kernel truncated at 3 sigma (odd length).
 pub(crate) fn gaussian_kernel_1d(sigma: f32) -> Result<Vec<f32>, String> {
     if !sigma.is_finite() || sigma <= 0.0 {
         return Err(format!(
@@ -169,7 +147,6 @@ fn check_odd_kernel(len: usize, what: &str) -> Result<i32, String> {
     Ok((len as i32) / 2)
 }
 
-/// Separable convolution (X then Y), edge-clamped, all channels.
 pub(crate) fn convolve_separable(
     img: &FloatImage,
     kx: &[f32],
@@ -214,7 +191,6 @@ pub(crate) fn convolve_separable(
     })
 }
 
-/// General 2D convolution, center-anchored, edge-clamped, all channels.
 pub(crate) fn convolve_general(
     img: &FloatImage,
     kernel: &[f32],
@@ -259,9 +235,6 @@ pub(crate) fn convolve_general(
     })
 }
 
-/// Box blur via summed-area table over an edge-replicated pad
-/// (mathematically the separable box kernel; foundation for Glare
-/// downsampling in K-CMP3.2). `radius == 0` is the identity.
 pub(crate) fn box_blur_sat(img: &FloatImage, radius: u32) -> FloatImage {
     if radius == 0 {
         return img.clone();
@@ -270,7 +243,6 @@ pub(crate) fn box_blur_sat(img: &FloatImage, radius: u32) -> FloatImage {
     let (w, h) = (img.width as i32, img.height as i32);
     let pw = w + 2 * r;
     let ph = h + 2 * r;
-    // Summed-area table (pw+1) x (ph+1), per channel in one plane stride 4.
     let sw = (pw + 1) as usize;
     let mut sat = vec![0.0f32; sw * (ph as usize + 1) * 4];
     for y in 0..ph {
@@ -296,7 +268,6 @@ pub(crate) fn box_blur_sat(img: &FloatImage, radius: u32) -> FloatImage {
     };
     for y in 0..h {
         for x in 0..w {
-            // Window in padded coords: [x, x+2r] x [y, y+2r] inclusive.
             let (x1, y1, x2, y2) = ((x) as usize, (y) as usize, (x + 2 * r) as usize, (y + 2 * r) as usize);
             for ch in 0..4 {
                 let sum = sat_at((x2 + 1) as i32, (y2 + 1) as i32, ch)
@@ -314,8 +285,6 @@ pub(crate) fn box_blur_sat(img: &FloatImage, radius: u32) -> FloatImage {
     }
 }
 
-/// Self-guided bilateral blur (color weights from center difference,
-/// spatial weights from the Gaussian kernel; alpha = center alpha).
 pub(crate) fn bilateral_blur(
     img: &FloatImage,
     sigma_color: f32,
@@ -369,11 +338,6 @@ pub(crate) fn bilateral_blur(
     })
 }
 
-/// Directional blur (K-CMP3.1): `Linear` averages `iterations` bilinear
-/// taps along `angle_deg` spanning `distance` px; `Zoom` averages taps
-/// scaled about the image center (distance = percent spread, clamped
-/// to 95%); `Spin` averages taps rotated about the center (distance =
-/// total degrees).
 pub(crate) fn directional_blur(
     img: &FloatImage,
     mode: DirectionalMode,
@@ -438,7 +402,6 @@ pub(crate) fn directional_blur(
     })
 }
 
-/// Block-average pixelate (`pixel_size == 1` is the identity).
 pub(crate) fn pixelate(img: &FloatImage, pixel_size: u32) -> Result<FloatImage, String> {
     if pixel_size == 0 {
         return Err("[CHECK] pixelate pixel_size must be >= 1".into());
@@ -475,7 +438,6 @@ pub(crate) fn pixelate(img: &FloatImage, pixel_size: u32) -> Result<FloatImage, 
     })
 }
 
-/// Hard posterize quantization on RGB (alpha preserved); `steps >= 2`.
 pub(crate) fn posterize(img: &FloatImage, steps: u32) -> Result<FloatImage, String> {
     if steps < 2 {
         return Err(format!(
@@ -496,11 +458,6 @@ pub(crate) fn posterize(img: &FloatImage, steps: u32) -> Result<FloatImage, Stri
     })
 }
 
-/// Blender-pin Filter node evaluation: edge kinds produce the
-/// channel-wise gradient magnitude, other kinds the plain convolution;
-/// both mix with the original by `factor` (clamped 0..=1). Non-edge
-/// results clamp to >= 0 (all channels, as Blender); edge results keep
-/// the original alpha.
 pub(crate) fn filter_image(img: &FloatImage, kind: FilterKind, factor: f32) -> FloatImage {
     let kernel = kind.kernel();
     let f = factor.clamp(0.0, 1.0);
@@ -550,7 +507,6 @@ pub(crate) fn filter_image(img: &FloatImage, kind: FilterKind, factor: f32) -> F
     }
 }
 
-/// Glare modes (K-CMP3.2, Blender Glare node types).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GlareType {
@@ -581,12 +537,6 @@ fn bright_pass(img: &FloatImage, threshold: f32) -> FloatImage {
     }
 }
 
-/// Blender Glare evaluation (K-CMP3.2): bright-pass highlights are
-/// spread per `kind`, then mixed with the original by `mix`
-/// (-1 = glare only, 0 = half/half, 1 = image only, Blender semantics);
-/// output alpha is always the original alpha. Parameter mapping is
-/// documented per mode in the parity report (Blender's internal
-/// downsampling pyramids differ; result parity is the target).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn glare(
     img: &FloatImage,
@@ -772,8 +722,6 @@ pub(crate) fn glare(
     })
 }
 
-/// Extracts a normalized convolution kernel from a bokeh image's
-/// luminance (odd dimensions required, positive sum required).
 pub(crate) fn bokeh_kernel(bokeh: &FloatImage) -> Result<(Vec<f32>, u32, u32), String> {
     if bokeh.width == 0 || bokeh.height == 0 || bokeh.width % 2 == 0 || bokeh.height % 2 == 0 {
         return Err(format!(
@@ -799,18 +747,11 @@ pub(crate) fn bokeh_kernel(bokeh: &FloatImage) -> Result<(Vec<f32>, u32, u32), S
     Ok((kernel, bokeh.width, bokeh.height))
 }
 
-/// Bokeh blur: convolution with the normalized bokeh-image kernel.
 pub(crate) fn bokeh_blur(img: &FloatImage, bokeh: &FloatImage) -> Result<FloatImage, String> {
     let (kernel, kw, kh) = bokeh_kernel(bokeh)?;
     convolve_general(img, &kernel, kw, kh)
 }
 
-/// Depth-of-field defocus (K-CMP3.3): per-pixel gather box radius
-/// `clamp(|z - focus_z| * scale, 0, max_blur)` where `z` is the depth
-/// image's red channel in the same units as `focus_z`. In-focus pixels
-/// (`z == focus_z`) are unchanged. Blender's f-stop/aperture circle
-/// derivation is approximated by the explicit `scale`/`max_blur`
-/// mapping (documented deviation).
 pub(crate) fn defocus_blur(
     img: &FloatImage,
     z: &FloatImage,
@@ -866,9 +807,6 @@ pub(crate) fn defocus_blur(
     })
 }
 
-/// Motion-vector blur (K-CMP3.3): per-pixel average of `samples`
-/// bilinear taps spread symmetrically along the vector image's
-/// (R, G) velocity in pixels, scaled by `scale`.
 pub(crate) fn vector_blur(
     img: &FloatImage,
     vector: &FloatImage,
@@ -917,10 +855,6 @@ pub(crate) fn vector_blur(
     })
 }
 
-/// Dilate/Erode modes (K-CMP3.4): `Step` is the legacy iterative 3x3
-/// kernel; `Distance` gathers a disc of radius `distance`; `Feather`
-/// softens the alpha edge over `distance` px via a jump-flood signed
-/// distance field.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DilateErodeMode {
@@ -930,7 +864,6 @@ pub enum DilateErodeMode {
     Feather,
 }
 
-/// Kuwahara modes (K-CMP3.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KuwaharaMode {
@@ -945,9 +878,6 @@ fn dist2(a: (i32, i32), b: (i32, i32)) -> i64 {
     dx * dx + dy * dy
 }
 
-/// Jump Flooding nearest-seed Voronoi diagram over a w*h grid
-/// (seeds outside the grid are ignored; pixels unreachable from any
-/// seed keep (-1, -1)).
 fn voronoi_nearest(w: usize, h: usize, seeds: &[(i32, i32)]) -> Vec<(i32, i32)> {
     let mut grid = vec![(-1i32, -1i32); w * h];
     for &(sx, sy) in seeds {
@@ -996,10 +926,6 @@ fn voronoi_nearest(w: usize, h: usize, seeds: &[(i32, i32)]) -> Vec<(i32, i32)> 
     grid
 }
 
-/// Signed distance to the alpha=0.5 edge: positive inside foreground
-/// (distance to nearest background seed), negative outside (negative
-/// distance to nearest foreground seed). Missing class is capped at
-/// the image diagonal.
 fn signed_alpha_distance(img: &FloatImage) -> Vec<f32> {
     let (w, h) = (img.width as usize, img.height as usize);
     let mut fg: Vec<(i32, i32)> = Vec::new();
@@ -1042,9 +968,6 @@ fn signed_alpha_distance(img: &FloatImage) -> Vec<f32> {
     out
 }
 
-/// Feathered alpha edge (K-CMP3.4): alpha becomes a smooth ramp of
-/// half-width `width_px` centered on the edge shifted outward
-/// (dilate) or inward (erode) by `width_px`. RGB preserved.
 pub(crate) fn feather_alpha(
     img: &FloatImage,
     erode: bool,
@@ -1068,8 +991,6 @@ pub(crate) fn feather_alpha(
     })
 }
 
-/// Disc-structuring-element dilate/erode (K-CMP3.4 Distance mode):
-/// max (dilate) or min (erode) over the disc of `distance` px radius.
 pub(crate) fn dilate_erode_disc(
     img: &FloatImage,
     erode: bool,
@@ -1118,9 +1039,6 @@ pub(crate) fn dilate_erode_disc(
     })
 }
 
-/// Hole filling by BFS layer diffusion from known pixels (K-CMP3.4
-/// Inpaint): hole = mask red channel > 0.5; each layer averages the
-/// already-filled 4-neighbors. Whole-image holes are `[CHECK]` errors.
 pub(crate) fn inpaint_fill(img: &FloatImage, mask: &FloatImage) -> Result<FloatImage, String> {
     if mask.width != img.width || mask.height != img.height {
         return Err(format!(
@@ -1177,8 +1095,6 @@ pub(crate) fn inpaint_fill(img: &FloatImage, mask: &FloatImage) -> Result<FloatI
     })
 }
 
-/// 3x3 per-channel median despeckle (K-CMP3.4; alpha = center alpha).
-/// Documented approximation of Blender's selective despeckle blur.
 pub(crate) fn despeckle_median(img: &FloatImage) -> FloatImage {
     let (w, h) = (img.width as i32, img.height as i32);
     let mut out = vec![0.0f32; img.data.len()];
@@ -1207,10 +1123,6 @@ pub(crate) fn despeckle_median(img: &FloatImage) -> FloatImage {
     }
 }
 
-/// Edge-aware smoothing stand-in for SMAA (K-CMP3.4): pixels whose
-/// luma gradient exceeds `threshold` are averaged with their two
-/// neighbors along the edge tangent; flat pixels pass through.
-/// Documented deviation: no SMAA area lookup tables / subpixel search.
 pub(crate) fn smaa_edge_smooth(img: &FloatImage, threshold: f32) -> FloatImage {
     let luma = |x: i32, y: i32| -> f32 {
         0.2126 * px(img, x, y, 0) + 0.7152 * px(img, x, y, 1) + 0.0722 * px(img, x, y, 2)
@@ -1225,7 +1137,6 @@ pub(crate) fn smaa_edge_smooth(img: &FloatImage, threshold: f32) -> FloatImage {
                 continue;
             }
             let i = ((y * w + x) * 4) as usize;
-            // Tangent direction: perpendicular to the dominant gradient.
             let (ax, ay) = if gx >= gy {
                 (x, y - 1)
             } else {
@@ -1272,9 +1183,6 @@ fn quadrant_stats(img: &FloatImage, center: (i32, i32), offsets: &[(i32, i32)]) 
     (mean, var / count)
 }
 
-/// Classic Kuwahara filter (K-CMP3.4): per pixel, the mean of the
-/// lowest-variance quadrant (radius `radius`, quadrants include the
-/// center) replaces RGB; alpha = center alpha.
 pub(crate) fn kuwahara_classic(img: &FloatImage, radius: u32) -> FloatImage {
     let r = radius as i32;
     let mut nw: Vec<(i32, i32)> = Vec::new();
@@ -1329,10 +1237,6 @@ pub(crate) fn kuwahara_classic(img: &FloatImage, radius: u32) -> FloatImage {
     }
 }
 
-/// Simplified anisotropic Kuwahara (K-CMP3.4): 8 disc sectors rotated
-/// by the local luma-gradient angle; lowest-variance sector mean wins.
-/// Deviation: Blender uses elliptic structuring tensors; sectors here
-/// are circular wedges rotated by the gradient direction.
 pub(crate) fn kuwahara_anisotropic(img: &FloatImage, radius: u32) -> FloatImage {
     let r = radius as i32;
     let luma = |x: i32, y: i32| -> f32 {
@@ -1389,10 +1293,6 @@ pub(crate) fn kuwahara_anisotropic(img: &FloatImage, radius: u32) -> FloatImage 
     }
 }
 
-/// Color Balance modes (K-CMP4.1). `LegacyLgg` preserves the historic
-/// linear-kernel formula (`gain * pow(max(c+lift,0), gamma)`) for
-/// backward compatibility; the Blender modes are formula-exact from
-/// `node_composite_color_balance.cc` at the parity pin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorBalanceMode {
@@ -1403,7 +1303,6 @@ pub enum ColorBalanceMode {
     Whitepoint,
 }
 
-/// One ColorCorrection tonal band (K-CMP4.1); defaults are identity.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ColorCorrectionBand {
@@ -1435,7 +1334,6 @@ impl Default for ColorCorrectionBand {
     }
 }
 
-/// ToneMap types (K-CMP4.1, Blender pin defaults to Photoreceptor).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToneMapType {
@@ -1444,7 +1342,6 @@ pub enum ToneMapType {
     Photoreceptor,
 }
 
-/// Levels statistics channel (K-CMP4.1; Blender Levels node semantics).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LevelsChannel {
@@ -1461,12 +1358,9 @@ fn luma709(r: f32, g: f32, b: f32) -> f32 {
 }
 
 fn mix_factor(f: f32) -> f32 {
-    // Blender interpolates with min(factor, 1) (no lower clamp).
     f.min(1.0)
 }
 
-/// Blender Lift/Gamma/Gain (pin-exact formula; lift/gamma/gain are the
-/// already-combined base+color per-channel values).
 pub(crate) fn blender_lift_gamma_gain(
     img: &FloatImage,
     lift: [f32; 3],
@@ -1492,8 +1386,6 @@ pub(crate) fn blender_lift_gamma_gain(
     }
 }
 
-/// Blender ASC-CDL Offset/Power/Slope (pin-exact): `pow(max(c*slope +
-/// offset, 0), power)` per channel, mixed by `factor`.
 pub(crate) fn asc_cdl(
     img: &FloatImage,
     offset: [f32; 3],
@@ -1559,9 +1451,6 @@ fn mat3_vec(m: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Planckian locus xy from color temperature (Kim et al. approximation,
-/// documented deviation from Blender's table) with a small tint shift
-/// on y. Identity adaptation (in == out) is exact regardless.
 fn whitepoint_xy(temp_k: f32, tint: f32) -> [f32; 3] {
     let temp = temp_k.clamp(1667.0, 25000.0);
     let inv = 1000.0 / temp;
@@ -1571,8 +1460,6 @@ fn whitepoint_xy(temp_k: f32, tint: f32) -> [f32; 3] {
         -3.0258469 * inv.powi(3) + 2.1070379 * inv.powi(2) + 0.2226347 * inv + 0.240390
     };
     let y = -0.9549476 * x.powi(3) - 1.3748300 * x.powi(2) + 2.0911430 * x - 0.1674888;
-    // Tint shifts green/magenta: documented small linear y offset
-    // (Blender's exact tint curve is approximated; identity case exact).
     let y = (y - tint * 0.0001).max(0.01);
     [x / y, 1.0, (1.0 - x - y) / y]
 }
@@ -1589,10 +1476,6 @@ const BRADFORD: [[f32; 3]; 3] = [
     [0.0389, -0.0685, 1.0296],
 ];
 
-/// White-point chromatic adaptation (K-CMP4.1): Bradford adaptation in
-/// XYZ between the input and output white points, mixed by `factor`
-/// (Blender `min(factor, 1)` semantics). Identical in/out points are
-/// the exact identity.
 pub(crate) fn whitepoint_balance(
     img: &FloatImage,
     input_temp: f32,
@@ -1642,10 +1525,6 @@ pub(crate) fn whitepoint_balance(
     })
 }
 
-/// Blender ColorCorrection (pin-exact structure): tonal band weights
-/// by mean level with 0.1 margins, master scaling, gamut clamp via
-/// `max(min(orig, 0), corrected)`, fallback pow, per-pixel `mask`
-/// (0..=1 already resolved by the caller), channel enables.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn color_correction(
     img: &FloatImage,
@@ -1714,7 +1593,6 @@ pub(crate) fn color_correction(
     }
 }
 
-/// Exposure in stops: RGB multiplied by `2^stops` (alpha preserved).
 pub(crate) fn exposure_grade(img: &FloatImage, stops: f32) -> Result<FloatImage, String> {
     if !stops.is_finite() {
         return Err("[CHECK] exposure stops must be finite".into());
@@ -1733,8 +1611,6 @@ pub(crate) fn exposure_grade(img: &FloatImage, stops: f32) -> Result<FloatImage,
     })
 }
 
-/// Global RGB min/max stretch to 0..=1 (alpha preserved; flat images
-/// pass through unchanged).
 pub(crate) fn normalize_image(img: &FloatImage) -> FloatImage {
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
@@ -1770,7 +1646,6 @@ fn safe_divide(a: f32, b: f32) -> f32 {
 }
 
 fn log_luminance_stats(img: &FloatImage) -> (f32, f32, f32) {
-    // (avg log luma, log max, log min) with Blender's 1e-5 floors.
     let mut sum_log = 0.0f64;
     let mut max_l = 0.0f32;
     let mut min_l = f32::INFINITY;
@@ -1788,8 +1663,6 @@ fn log_luminance_stats(img: &FloatImage) -> (f32, f32, f32) {
     )
 }
 
-/// Reinhard RhSimple tone mapping (K-CMP4.1, pin-exact CPU path):
-/// geometric-mean key scaling, balance denominator, optional gamma.
 pub(crate) fn tone_map_simple(
     img: &FloatImage,
     key: f32,
@@ -1830,9 +1703,6 @@ pub(crate) fn tone_map_simple(
     })
 }
 
-/// R/D Photoreceptor tone mapping (K-CMP4.1, pin-exact CPU path):
-/// global adaptation from the mean color, local/global trilinear
-/// blend, auto contrast from the log-luminance range when unset.
 pub(crate) fn tone_map_photoreceptor(
     img: &FloatImage,
     intensity: f32,
@@ -1897,8 +1767,6 @@ pub(crate) fn tone_map_photoreceptor(
     })
 }
 
-/// Levels statistics (K-CMP4.1): (mean, std dev, min, max) of the
-/// selected scalar channel over all pixels (Blender Levels node).
 pub(crate) fn levels_stats(img: &FloatImage, channel: LevelsChannel) -> (f32, f32, f32, f32) {
     let mut values: Vec<f32> = Vec::with_capacity(img.width as usize * img.height as usize);
     for px in img.data.chunks_exact(4) {
@@ -1920,7 +1788,6 @@ pub(crate) fn levels_stats(img: &FloatImage, channel: LevelsChannel) -> (f32, f3
     (mean, var.sqrt(), min, max)
 }
 
-/// RGB -> HSV (hue in turns 0..1), Blender `rgb_to_hsv_v` semantics.
 pub(crate) fn rgb_to_hsv(r: f32, g: f32, b: f32) -> [f32; 3] {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -1940,7 +1807,6 @@ pub(crate) fn rgb_to_hsv(r: f32, g: f32, b: f32) -> [f32; 3] {
     [h, s, max]
 }
 
-/// HSV (hue in turns) -> RGB, Blender `hsv_to_rgb_v` semantics.
 pub(crate) fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
     let (h, s, v) = (hsv[0].rem_euclid(1.0), hsv[1], hsv[2]);
     let h6 = h * 6.0;
@@ -1965,9 +1831,6 @@ fn sorted_curve_points(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
     sorted
 }
 
-/// Catmull-Rom evaluation through sorted [x, y] points with clamped
-/// ends (documented deviation from Blender's Bezier curve handles:
-/// no handles in this representation). Single point = constant.
 pub(crate) fn eval_curve(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
     if points.is_empty() {
         return Err("[CHECK] curve needs at least one point".into());
@@ -2006,16 +1869,12 @@ pub(crate) fn eval_curve(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
             + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3))
 }
 
-/// Wrapped (periodic in x with period 1) curve evaluation for hue
-/// curves: the segment between the last point and the first point
-/// shifted by +1 is also interpolated.
 pub(crate) fn eval_curve_wrapped(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
     if points.is_empty() {
         return Err("[CHECK] curve needs at least one point".into());
     }
     let xw = x.rem_euclid(1.0);
     let mut pts = sorted_curve_points(points);
-    // Extend with wrapped copies so Catmull-Rom end segments work.
     if pts.len() >= 2 {
         let first = pts[0];
         let last = *pts.last().unwrap();
@@ -2043,8 +1902,6 @@ fn curve_or_half(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
     }
 }
 
-/// Blender HueCorrect (pin-exact adjustments): identity curves are the
-/// constant 0.5 (empty fields mean identity here).
 pub(crate) fn hue_correct_image(
     img: &FloatImage,
     hue_curve: &[[f32; 2]],
@@ -2072,8 +1929,6 @@ pub(crate) fn hue_correct_image(
     })
 }
 
-/// HSV adjust: hue shift (turns, wrapped), saturation/value scales
-/// (clamped 0..=1 after scaling), mixed by `factor`.
 pub(crate) fn hsv_adjust_image(
     img: &FloatImage,
     hue_shift: f32,
@@ -2104,8 +1959,6 @@ pub(crate) fn hsv_adjust_image(
     })
 }
 
-/// RGB Curves (K-CMP4.2): black/white level remap first, then the
-/// per-channel curve, then the master curve (empty curve = identity).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rgb_curves_image(
     img: &FloatImage,
@@ -2139,8 +1992,6 @@ pub(crate) fn rgb_curves_image(
     })
 }
 
-/// AlphaOver modes (K-CMP4.3; premultiplied arithmetic, see
-/// `alpha_over_image` docs for the disjoint/conjoint v1 semantics).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlphaOverMode {
@@ -2150,7 +2001,6 @@ pub enum AlphaOverMode {
     Conjoint,
 }
 
-/// Combine/Separate color modes (K-CMP4.3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CombineMode {
@@ -2163,7 +2013,6 @@ pub enum CombineMode {
 }
 
 impl CombineMode {
-    /// The four component socket names for this mode.
     pub fn socket_names(&self) -> [&'static str; 4] {
         match self {
             Self::Rgba => ["r", "g", "b", "a"],
@@ -2175,9 +2024,6 @@ impl CombineMode {
     }
 }
 
-/// Alpha conversion (K-CMP4.3): `premultiply=true` converts straight
-/// to premultiplied (rgb *= a); false converts back (rgb /= a, with
-/// zero alpha mapping to black). Alpha channel is preserved.
 pub(crate) fn alpha_convert_image(img: &FloatImage, premultiply: bool) -> FloatImage {
     let mut out = img.data.clone();
     for px in out.chunks_exact_mut(4) {
@@ -2198,11 +2044,6 @@ pub(crate) fn alpha_convert_image(img: &FloatImage, premultiply: bool) -> FloatI
     }
 }
 
-/// Alpha-over compositing (K-CMP4.3). `factor` scales foreground
-/// coverage (premultiplied rgb and alpha alike). Premultiplied mode
-/// is the standard Porter-Duff over; Disjoint assumes non-overlapping
-/// coverage (rgb sums, alpha sums clamped); Conjoint assumes full
-/// overlap intent (rgb occludes like premultiplied, alpha = max).
 pub(crate) fn alpha_over_image(
     bg: &FloatImage,
     fg: &FloatImage,
@@ -2247,7 +2088,6 @@ pub(crate) fn alpha_over_image(
     })
 }
 
-/// Replaces the alpha channel with the alpha image's red channel.
 pub(crate) fn set_alpha_image(
     img: &FloatImage,
     alpha: &FloatImage,
@@ -2269,7 +2109,6 @@ pub(crate) fn set_alpha_image(
     })
 }
 
-/// Per-channel inversion of all four channels (K-CMP4.3).
 pub(crate) fn invert_image(img: &FloatImage) -> FloatImage {
     FloatImage {
         width: img.width,
@@ -2278,7 +2117,6 @@ pub(crate) fn invert_image(img: &FloatImage) -> FloatImage {
     }
 }
 
-/// Luminance grayscale (Rec709 weights; alpha preserved).
 pub(crate) fn rgb_to_bw_image(img: &FloatImage) -> FloatImage {
     let mut out = img.data.clone();
     for px in out.chunks_exact_mut(4) {
@@ -2346,9 +2184,6 @@ fn ycbcr_to_rgb(ycc: [f32; 3], kr: f32, kg: f32, kb: f32, offset: bool) -> [f32;
     [r, g, b]
 }
 
-/// Combines four scalar components into an RGBA color per `mode`.
-/// YCCA uses BT709 full-range with 0.5-centered chroma; YUVA uses
-/// BT601 with centered (signed) chroma. Documented v1 ranges.
 pub(crate) fn combine_color_value(mode: CombineMode, v: [f32; 4]) -> Result<[f32; 4], String> {
     if v.iter().any(|x| !x.is_finite()) {
         return Err("[CHECK] combine color components must be finite".into());
@@ -2363,8 +2198,6 @@ pub(crate) fn combine_color_value(mode: CombineMode, v: [f32; 4]) -> Result<[f32
     Ok([rgb[0], rgb[1], rgb[2], v[3]])
 }
 
-/// Separates an RGBA color into the four components of `mode`
-/// (inverse of `combine_color_value`).
 pub(crate) fn separate_color_value(mode: CombineMode, rgba: [f32; 4]) -> Result<[f32; 4], String> {
     if rgba.iter().any(|x| !x.is_finite()) {
         return Err("[CHECK] separate color input must be finite".into());
@@ -2379,8 +2212,6 @@ pub(crate) fn separate_color_value(mode: CombineMode, rgba: [f32; 4]) -> Result<
     Ok([comps[0], comps[1], comps[2], rgba[3]])
 }
 
-/// Signed distance to the R=0.5 edge of a mask image (positive
-/// inside), via the shared jump-flood core on R-swapped alpha.
 pub(crate) fn signed_mask_distance(img: &FloatImage) -> Vec<f32> {
     let mut swapped = img.clone();
     for i in (0..swapped.data.len()).step_by(4) {
@@ -2389,8 +2220,6 @@ pub(crate) fn signed_mask_distance(img: &FloatImage) -> Vec<f32> {
     signed_alpha_distance(&swapped)
 }
 
-/// Mask-to-SDF image (K-CMP5.1): R = signed distance in pixels
-/// (positive inside), G/B = 0, A = 1.
 pub(crate) fn mask_to_sdf_image(img: &FloatImage) -> FloatImage {
     let signed = signed_mask_distance(img);
     let mut data = vec![0.0f32; img.data.len()];
@@ -2405,7 +2234,6 @@ pub(crate) fn mask_to_sdf_image(img: &FloatImage) -> FloatImage {
     }
 }
 
-/// Channel selector for `ChannelKey` (K-CMP5.2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyChannel {
@@ -2440,9 +2268,6 @@ fn check_lo_hi(name: &str, lo: f32, hi: f32) -> Result<(), String> {
     Ok(())
 }
 
-/// Suppresses spill of the key's dominant channel: the dominant
-/// channel is pulled down toward the max of the other two by
-/// `strength` of the excess above `balance`.
 fn despill_pixel(rgb: [f32; 3], key: [f32; 3], balance: f32, strength: f32) -> [f32; 3] {
     let dom = if key[1] >= key[0] && key[1] >= key[2] {
         1
@@ -2459,11 +2284,6 @@ fn despill_pixel(rgb: [f32; 3], key: [f32; 3], balance: f32, strength: f32) -> [
     out
 }
 
-/// Advanced keying (K-CMP5.2 documented subset of Blender's Keying
-/// node): RMS color distance to the key color drives the matte via
-/// clip black/white smoothstep; optional pre-blur of the sampled
-/// color, despill, alpha dilate/erode + feather (box), garbage/core
-/// matte combination. Output is premultiplied foreground + matte alpha.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn keying_image(
     img: &FloatImage,
@@ -2507,7 +2327,6 @@ pub(crate) fn keying_image(
         alphas.push(a);
         let _ = &mut a;
     }
-    // Alpha-space dilate/erode + feather through the disc/box helpers.
     let alpha_image = |alphas: &[f32]| -> FloatImage {
         let mut data = vec![0.0f32; alphas.len() * 4];
         for (i, a) in alphas.iter().enumerate() {
@@ -2556,8 +2375,6 @@ pub(crate) fn keying_image(
     })
 }
 
-/// Keying Screen matte (K-CMP5.2): grayscale gradient by color
-/// distance to the sampled key color (0 at key, 1 far), alpha 1.
 pub(crate) fn keying_screen_image(
     img: &FloatImage,
     key_color: [f32; 3],
@@ -2598,8 +2415,6 @@ fn keyed_image(
     }
 }
 
-/// Legacy chroma key (K-CMP5.2): alpha from distance to the key color
-/// around `threshold` with `smoothness` softness; premultiplied out.
 pub(crate) fn chroma_key_image(
     img: &FloatImage,
     key_color: [f32; 3],
@@ -2617,7 +2432,6 @@ pub(crate) fn chroma_key_image(
     }))
 }
 
-/// Exact-color key (K-CMP5.2): matching pixels become transparent.
 pub(crate) fn color_key_image(
     img: &FloatImage,
     key_color: [f32; 3],
@@ -2634,7 +2448,6 @@ pub(crate) fn color_key_image(
     }))
 }
 
-/// Distance key (K-CMP5.2): alpha by RMS distance range smoothstep.
 pub(crate) fn distance_key_image(
     img: &FloatImage,
     key_color: [f32; 3],
@@ -2648,7 +2461,6 @@ pub(crate) fn distance_key_image(
     }))
 }
 
-/// Channel key (K-CMP5.2): alpha from one channel's smoothstep range.
 pub(crate) fn channel_key_image(
     img: &FloatImage,
     channel: KeyChannel,
@@ -2665,8 +2477,6 @@ pub(crate) fn channel_key_image(
     Ok(keyed_image(img, &|px| smoothstep01(low, high, px[idx])))
 }
 
-/// Difference key (K-CMP5.2): alpha from mean absolute channel
-/// difference between two images.
 pub(crate) fn difference_key_image(
     a: &FloatImage,
     b: &FloatImage,
@@ -2699,7 +2509,6 @@ pub(crate) fn difference_key_image(
     })
 }
 
-/// Luminance key (K-CMP5.2): alpha from Rec709 luma range smoothstep.
 pub(crate) fn luminance_key_image(
     img: &FloatImage,
     low: f32,
@@ -2711,8 +2520,6 @@ pub(crate) fn luminance_key_image(
     }))
 }
 
-/// Spill suppression (K-CMP5.2): dominant key channel excess over the
-/// other channels (plus `balance`) is reduced by `strength`.
 pub(crate) fn color_spill_image(
     img: &FloatImage,
     key_color: [f32; 3],
@@ -2744,8 +2551,6 @@ fn fmix64(mut k: u64) -> u64 {
     k
 }
 
-/// MurmurHash3 x64 128-bit (seeded), the Cryptomatte name hash
-/// (K-CMP5.3). Empty input hashes to (0, 0).
 pub(crate) fn murmur3_x64_128(data: &[u8], seed: u32) -> (u64, u64) {
     const C1: u64 = 0x87c3_7b91_1142_53d5;
     const C2: u64 = 0x4cf5_ad43_2745_937f;
@@ -2805,12 +2610,6 @@ pub(crate) fn murmur3_x64_128(data: &[u8], seed: u32) -> (u64, u64) {
     (h1, h2)
 }
 
-/// Cryptomatte name -> float id (K-CMP5.3): low 32 bits of the
-/// MurmurHash3 x64 hash bit-cast to f32, with the all-ones-exponent
-/// range folded away from Inf/NaN. Documented deviation: Psyop's
-/// exact `hash_to_float` repacking may differ on exponent-edge
-/// hashes, so EXRs rendered by other engines can mismatch rarely;
-/// encode/decode is self-consistent within this implementation.
 pub(crate) fn cryptomatte_name_to_float(name: &str) -> f32 {
     let (h1, _) = murmur3_x64_128(name.as_bytes(), 0);
     let mut bits = h1 as u32;
@@ -2820,9 +2619,6 @@ pub(crate) fn cryptomatte_name_to_float(name: &str) -> f32 {
     f32::from_bits(bits)
 }
 
-/// Cryptomatte picking (K-CMP5.3): grayscale matte where any of the
-/// R/G/B rank channels matches a selected id within `tolerance`
-/// (0 = exact). Empty selection yields an all-black matte.
 pub(crate) fn cryptomatte_matte(
     img: &FloatImage,
     ids: &[f32],
@@ -2850,8 +2646,6 @@ pub(crate) fn cryptomatte_matte(
     })
 }
 
-/// Object-index mask (K-CMP5.3): white where the R channel rounds to
-/// `index`, black elsewhere (alpha 1).
 pub(crate) fn id_mask_image(img: &FloatImage, index: u32) -> FloatImage {
     let mut out = vec![0.0f32; img.data.len()];
     for i in (0..img.data.len()).step_by(4) {
@@ -2872,12 +2666,8 @@ pub(crate) fn id_mask_image(img: &FloatImage, index: u32) -> FloatImage {
     }
 }
 
-/// Bilinear sample returning transparent black outside the image
-/// (2D transform semantics; contrast with edge-clamped sampling).
 pub(crate) fn sample_bilinear_zero(img: &FloatImage, x: f32, y: f32) -> [f32; 4] {
     let (w, h) = (img.width as f32, img.height as f32);
-    // Epsilon tolerance so exact-edge rotations (sin(pi) ~ -8.7e-8)
-    // still sample the border instead of falling outside.
     let eps = 1e-4;
     if x < -eps || y < -eps || x > w - 1.0 + eps || y > h - 1.0 + eps {
         return [0.0; 4];
@@ -2885,9 +2675,6 @@ pub(crate) fn sample_bilinear_zero(img: &FloatImage, x: f32, y: f32) -> [f32; 4]
     bilinear_sample(img, x, y)
 }
 
-/// Similarity transform about the image center (K-CMP6.1): destination
-/// pixel maps to `center + R^-1 S^-1 (dst - center - t)` with bilinear
-/// sampling and transparent black outside.
 pub(crate) fn transform_image(
     img: &FloatImage,
     translate_x: f32,
@@ -2917,7 +2704,6 @@ pub(crate) fn transform_image(
     let mut out = vec![0.0f32; img.data.len()];
     for y in 0..ih {
         for x in 0..iw {
-            // Inverse map: undo translation, then rotation, then scale.
             let dx = x as f32 - cx - translate_x;
             let dy = y as f32 - cy - translate_y;
             let rx = dx * cos_a + dy * sin_a;
@@ -2936,7 +2722,6 @@ pub(crate) fn transform_image(
     })
 }
 
-/// Flip axis selector (K-CMP6.1).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlipAxis {
@@ -2946,7 +2731,6 @@ pub enum FlipAxis {
     Both,
 }
 
-/// Mirror flip (K-CMP6.1).
 pub(crate) fn flip_image(img: &FloatImage, axis: FlipAxis) -> FloatImage {
     let (w, h) = (img.width as usize, img.height as usize);
     let mut out = vec![0.0f32; img.data.len()];
@@ -2972,8 +2756,6 @@ pub(crate) fn flip_image(img: &FloatImage, axis: FlipAxis) -> FloatImage {
     }
 }
 
-/// Rectangular crop to (x, y, width, height) with transparent black
-/// outside the source (K-CMP6.1); offsets may be negative.
 pub(crate) fn crop_image(img: &FloatImage, x: i32, y: i32, width: u32, height: u32) -> FloatImage {
     let mut out = vec![0.0f32; (width as usize) * (height as usize) * 4];
     for oy in 0..height as i32 {
@@ -3027,9 +2809,6 @@ fn solve_square(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(x)
 }
 
-/// Homography warp (K-CMP6.2 CornerPin): destination corners map back
-/// to source corners (TL, TR, BR, BL order); bilinear sampling,
-/// transparent black outside. Degenerate corner sets are `[CHECK]`.
 pub(crate) fn homography_warp(
     img: &FloatImage,
     src_corners: [[f32; 2]; 4],
@@ -3038,8 +2817,6 @@ pub(crate) fn homography_warp(
     homography_warp_to(img, src_corners, dst_corners, img.width, img.height)
 }
 
-/// Homography warp with explicit output dimensions (K-CMP6.3 plane
-/// tracks rectify into a differently-sized canvas).
 pub(crate) fn homography_warp_to(
     img: &FloatImage,
     src_corners: [[f32; 2]; 4],
@@ -3050,7 +2827,6 @@ pub(crate) fn homography_warp_to(
     if out_width == 0 || out_height == 0 {
         return Err("[CHECK] homography output dimensions must be non-zero".into());
     }
-    // Solve dst -> src homography (h33 = 1) from 4 correspondences.
     let mut a: Vec<Vec<f64>> = Vec::with_capacity(8);
     let mut b: Vec<f64> = Vec::with_capacity(8);
     for i in 0..4 {
@@ -3085,9 +2861,6 @@ pub(crate) fn homography_warp_to(
     })
 }
 
-/// Displacement warp (K-CMP6.2): destination pixel samples the source
-/// at `dst + ((disp.r - 0.5) * 2 * scale_x, (disp.g - 0.5) * 2 * scale_y)`
-/// (middle gray = no displacement, Blender convention).
 pub(crate) fn displace_image(
     img: &FloatImage,
     disp: &FloatImage,
@@ -3121,12 +2894,6 @@ pub(crate) fn displace_image(
     })
 }
 
-/// Radial lens distortion (K-CMP6.2): per-channel inverse radial
-/// solve `rd = ru (1 + k_c ru^2)` by Newton iterations in normalized
-/// coordinates (half-size units; documented approximation of
-/// Blender's projector/fit model). `fit` pre-scales coordinates by
-/// `1 / (1 + max(k, 0))`; `center_offset` shifts the distortion
-/// center in pixels (jitter source, resolved by the node arm).
 pub(crate) fn lens_distortion_image(
     img: &FloatImage,
     distortion: f32,
@@ -3162,7 +2929,6 @@ pub(crate) fn lens_distortion_image(
         }
     };
     let solve_ru = |rd: f32, k: f32| -> f32 {
-        // Newton solve rd = ru (1 + k ru^2); starts at ru = rd.
         let mut ru = rd;
         for _ in 0..4 {
             let f = ru * (1.0 + k * ru * ru) - rd;
@@ -3201,8 +2967,6 @@ pub(crate) fn lens_distortion_image(
     })
 }
 
-/// UV remap (K-CMP6.2): output pixel samples `img` at
-/// `(uv.r * (w-1), uv.g * (h-1))`, transparent outside.
 pub(crate) fn map_uv_image(img: &FloatImage, uv: &FloatImage) -> FloatImage {
     let mut out = vec![0.0f32; (uv.width as usize) * (uv.height as usize) * 4];
     for y in 0..uv.height as i32 {
@@ -3221,7 +2985,6 @@ pub(crate) fn map_uv_image(img: &FloatImage, uv: &FloatImage) -> FloatImage {
     }
 }
 
-/// Blender Mix blend modes (K-CMP7.1; 16 blend operations + plain Mix).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendMode16 {
@@ -3264,7 +3027,6 @@ fn blend_channel(mode: BlendMode16, a: f32, b: f32) -> f32 {
             if b < 0.5 {
                 2.0 * a * b
             } else {
-                // Plain screen (not the overlay-shaped branch).
                 1.0 - (1.0 - a) * (1.0 - b)
             }
         }
@@ -3288,13 +3050,11 @@ fn blend_channel(mode: BlendMode16, a: f32, b: f32) -> f32 {
             }
         }
         BlendMode16::Hue | BlendMode16::Saturation | BlendMode16::Color | BlendMode16::Luminosity => {
-            // Handled at pixel level in blend_pixel; unreachable here.
             b
         }
     }
 }
 
-/// One-pixel 16-mode blend (`base` under `blend`), all channels.
 pub(crate) fn blend_pixel(mode: BlendMode16, base: [f32; 4], blend: [f32; 4]) -> [f32; 4] {
     match mode {
         BlendMode16::Hue | BlendMode16::Saturation | BlendMode16::Color | BlendMode16::Luminosity => {
@@ -3322,8 +3082,6 @@ pub(crate) fn blend_pixel(mode: BlendMode16, base: [f32; 4], blend: [f32; 4]) ->
     }
 }
 
-/// Whole-image blend mix (K-CMP7.1): per-pixel blend then factor mix
-/// with the base (factor clamped 0..=1).
 pub(crate) fn blend_mix_image(
     base: &FloatImage,
     blend: &FloatImage,
@@ -3356,7 +3114,6 @@ pub(crate) fn blend_mix_image(
     })
 }
 
-/// Scalar Math node operations (K-CMP7.2; Blender Math node set).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MathOp {
@@ -3410,9 +3167,6 @@ fn sanitize_math(v: f32) -> f32 {
     }
 }
 
-/// Scalar math evaluation (K-CMP7.2). Non-finite intermediate results
-/// sanitize to 0 (documented; Blender propagates NaN in places).
-/// `clamp` clamps the output to [0, 1] (Blender Math checkbox).
 pub(crate) fn eval_math(op: MathOp, a: f32, b: f32, c: f32, clamp: bool) -> f32 {
     let r = match op {
         MathOp::Add => a + b,
@@ -3461,7 +3215,6 @@ pub(crate) fn eval_math(op: MathOp, a: f32, b: f32, c: f32, clamp: bool) -> f32 
             }
         }
         MathOp::Wrap => {
-            // b = min, c = max (Blender Wrap inputs).
             let range = c - b;
             if range <= 0.0 {
                 b
@@ -3557,7 +3310,6 @@ pub(crate) fn eval_math(op: MathOp, a: f32, b: f32, c: f32, clamp: bool) -> f32 
     }
 }
 
-/// Vector Math operations (K-CMP7.2; Blender Vector Math node set).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VectorMathOp {
@@ -3580,7 +3332,6 @@ pub enum VectorMathOp {
 }
 
 impl VectorMathOp {
-    /// Length/Distance/DotProduct produce scalar Float outputs.
     pub fn is_float_output(&self) -> bool {
         matches!(
             self,
@@ -3589,16 +3340,12 @@ impl VectorMathOp {
     }
 }
 
-/// Vector math result (vector or scalar output per op).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VectorMathResult {
     Vector([f32; 3]),
     Float(f32),
 }
 
-/// Vector math evaluation (K-CMP7.2). `scale` is the Scale op's scalar
-/// (linked socket overrides the field in the node arm); Refract uses
-/// eta = 1/scale when scale != 0 else 1 (documented v1 mapping).
 pub(crate) fn eval_vector_math(
     op: VectorMathOp,
     a: [f32; 3],
@@ -3680,7 +3427,6 @@ pub(crate) fn eval_vector_math(
     }
 }
 
-/// Map Range interpolation (K-CMP7.3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MapRangeInterp {
@@ -3690,10 +3436,6 @@ pub enum MapRangeInterp {
     Smoothstep,
 }
 
-/// Map Range evaluation (K-CMP7.3): normalize by the from-range,
-/// optionally clamp, interpolate the normalized parameter, then
-/// scale into the to-range. `stepped_step` is the step size for
-/// Stepped interpolation (Blender default 0.25).
 pub(crate) fn map_range(
     value: f32,
     from_min: f32,
@@ -3738,7 +3480,6 @@ pub(crate) fn map_range(
     Ok(to_min + t * (to_max - to_min))
 }
 
-/// Clamp node types (K-CMP7.3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClampType {
@@ -3747,8 +3488,6 @@ pub enum ClampType {
     Range,
 }
 
-/// Clamp evaluation (K-CMP7.3): MinMax clamps into [min, max];
-/// Range wraps into [min, max) modulo the span.
 pub(crate) fn clamp_value(
     value: f32,
     min: f32,
@@ -3767,7 +3506,6 @@ pub(crate) fn clamp_value(
     })
 }
 
-/// Color ramp stop (K-CMP7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ColorStop {
@@ -3775,8 +3513,6 @@ pub struct ColorStop {
     pub color: [f32; 4],
 }
 
-/// Color ramp interpolation (K-CMP7.3). `BSpline` shares the Cardinal
-/// Catmull-Rom evaluation in v1 (documented).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorRampInterp {
@@ -3788,9 +3524,6 @@ pub enum ColorRampInterp {
     Constant,
 }
 
-/// Color ramp evaluation (K-CMP7.3): stops sorted by position,
-/// ends clamped; Cardinal/BSpline use Catmull-Rom per channel
-/// through the stop colors.
 pub(crate) fn eval_color_ramp(
     stops: &[ColorStop],
     interpolation: ColorRampInterp,
@@ -3849,7 +3582,6 @@ pub(crate) fn eval_color_ramp(
     Ok(out)
 }
 
-/// Deterministic integer lattice hash -> [0, 1) (splitmix64 style).
 fn hash2f(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (seed as u64)
         ^ (x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -3913,9 +3645,6 @@ fn gray_image(w: u32, h: u32, f: &dyn Fn(u32, u32) -> f32) -> FloatImage {
     }
 }
 
-/// Value-noise fBm texture (K-CMP7.4): `scale` features across the
-/// image width; octaves/roughness per Blender Noise Texture; optional
-/// domain distortion by a second noise field.
 pub(crate) fn noise_texture_image(
     w: u32,
     h: u32,
@@ -3938,7 +3667,6 @@ pub(crate) fn noise_texture_image(
     })
 }
 
-/// Voronoi feature selector (K-CMP7.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VoronoiFeature {
@@ -3948,9 +3676,6 @@ pub enum VoronoiFeature {
     DistanceToEdge,
 }
 
-/// Jittered-grid Voronoi texture (K-CMP7.4): F1 / smooth-F1 /
-/// distance-to-edge fields, normalized by scale (documented v1:
-/// smooth F1 uses polynomial smooth-min mixing of the two nearest).
 pub(crate) fn voronoi_texture_image(
     w: u32,
     h: u32,
@@ -3993,7 +3718,6 @@ pub(crate) fn voronoi_texture_image(
     })
 }
 
-/// Wave kind (K-CMP7.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaveType {
@@ -4002,7 +3726,6 @@ pub enum WaveType {
     Rings,
 }
 
-/// Wave band direction (K-CMP7.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BandsDirection {
@@ -4012,7 +3735,6 @@ pub enum BandsDirection {
     Diagonal,
 }
 
-/// Wave profile (K-CMP7.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaveProfile {
@@ -4022,9 +3744,6 @@ pub enum WaveProfile {
     Triangle,
 }
 
-/// Wave texture (K-CMP7.4 documented simplification): band/ring phase
-/// with optional fBm turbulence from `detail` octaves scaled by
-/// `detail_scale` (Blender's distortion/detail model approximated).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wave_texture_image(
     w: u32,
@@ -4073,9 +3792,6 @@ pub(crate) fn wave_texture_image(
     })
 }
 
-/// Gabor stand-in texture (K-CMP7.4 documented approximation): a
-/// single oriented sinusoid with noise phase instead of stochastic
-/// Gabor kernel summation.
 pub(crate) fn gabor_texture_image(
     w: u32,
     h: u32,
@@ -4092,8 +3808,6 @@ pub(crate) fn gabor_texture_image(
     })
 }
 
-/// Brick texture (K-CMP7.4 documented subset): running-bond bricks
-/// with per-brick color bias, mortar lines, offset/squash patterns.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn brick_texture_image(
     w: u32,
@@ -4154,7 +3868,6 @@ pub(crate) fn brick_texture_image(
     }
 }
 
-/// Two-color checkerboard (K-CMP7.4).
 pub(crate) fn checker_texture_image(
     w: u32,
     h: u32,
@@ -4181,7 +3894,6 @@ pub(crate) fn checker_texture_image(
     }
 }
 
-/// Gradient kinds (K-CMP7.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GradientType {
@@ -4194,7 +3906,6 @@ pub enum GradientType {
     Spherical,
 }
 
-/// Gradient texture (K-CMP7.4): normalized coordinate fields.
 pub(crate) fn gradient_texture_image(w: u32, h: u32, kind: GradientType) -> FloatImage {
     gray_image(w, h, &|x, y| {
         let (u, v) = (x as f32 / (w.max(1) - 1).max(1) as f32, y as f32 / (h.max(1) - 1).max(1) as f32);
@@ -4218,8 +3929,6 @@ pub(crate) fn gradient_texture_image(w: u32, h: u32, kind: GradientType) -> Floa
     })
 }
 
-/// Magic turbulence texture (K-CMP7.4 documented sin-turbulence
-/// approximation of Blender's magic texture).
 pub(crate) fn magic_texture_image(
     w: u32,
     h: u32,
@@ -4237,7 +3946,6 @@ pub(crate) fn magic_texture_image(
     })
 }
 
-/// Per-pixel white noise (K-CMP7.4): deterministic hash per pixel.
 pub(crate) fn white_noise_image(w: u32, h: u32, seed: u32) -> FloatImage {
     gray_image(w, h, &|x, y| hash2f(x as i32, y as i32, seed))
 }
@@ -4267,7 +3975,6 @@ mod tests {
         for i in 0..3 {
             assert!((k[i] - k[6 - i]).abs() < 1e-7, "symmetric at {i}");
         }
-        // Gaussian ratio k(1)/k(0) = exp(-1/(2 sigma^2)) = exp(-0.5).
         let ratio = k[4] / k[3];
         assert!((ratio - (-0.5f32).exp()).abs() < 1e-6, "ratio {ratio}");
         assert!(gaussian_kernel_1d(0.0).is_err());
@@ -4277,8 +3984,6 @@ mod tests {
 
     #[test]
     fn sat_box_matches_naive_impulse_spread() {
-        // 5x1 impulse, radius 1 -> [0, 1/3, 1/3, 1/3, 0] (same oracle as
-        // the separable CPU blur kernel).
         let img = gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]);
         let out = box_blur_sat(&img, 1);
         let want = [0.0f32, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 0.0];
@@ -4290,7 +3995,6 @@ mod tests {
                 want[x]
             );
         }
-        // Radius 0 is identity.
         assert_eq!(box_blur_sat(&img, 0).data, img.data);
     }
 
@@ -4300,7 +4004,6 @@ mod tests {
         let ident = convolve_separable(&img, &[0.0, 1.0, 0.0], &[0.0, 1.0, 0.0]).unwrap();
         assert_eq!(ident.data, img.data);
 
-        // Vertical step edge, Sobel magnitude at center = 4 (gx=-4, gy=0).
         let mut step = Vec::new();
         for row in 0..3 {
             for col in 0..3 {
@@ -4315,7 +4018,6 @@ mod tests {
         assert!((out.data[center] - 4.0).abs() < 1e-6, "sobel center: {}", out.data[center]);
         assert!((out.data[center + 3] - 1.0).abs() < 1e-6, "alpha preserved");
 
-        // Soften preserves a flat field; Sharpen amplifies an impulse.
         let flat = gray(3, 3, &[0.4; 9]);
         let soft = filter_image(&flat, FilterKind::Soften, 1.0);
         assert!((soft.data[center] - 0.4).abs() < 1e-6);

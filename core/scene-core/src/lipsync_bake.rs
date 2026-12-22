@@ -1,21 +1,7 @@
-//! Audio-driven lip-sync generation + simulation bake lock
-//! (`scene_core::lipsync_bake`, K-WF10).
-//!
-//! Words timing (`.words.json` from `core/audio`) converts to the
-//! existing viseme track format `(time_s, viseme, intensity)` with
-//! `A|E|I|O|U|M|F|rest` visemes, coarticulation anticipations and
-//! silence rests (heuristic v1, documented). Deterministic blink /
-//! saccade micro-motion is generated from a seeded PRNG hash.
-//!
-//! Bake lock: a `BakeLock` stores per-frame payload hashes (and
-//! optionally the payloads) in a portable `AETHBAKE1` bundle so
-//! out-of-order, parallel or resumed rendering produces frames
-//! identical to a sequential bake — verified by hash.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// One timed word from `.words.json` (K-WF10).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WordTiming {
@@ -26,7 +12,6 @@ pub struct WordTiming {
     pub phoneme: Option<String>,
 }
 
-/// Parses a words document: a bare array or `{"words": [...]}`.
 pub fn parse_words_json(words_json: &str) -> Result<Vec<WordTiming>, String> {
     let value: serde_json::Value =
         serde_json::from_str(words_json).map_err(|e| format!("[CHECK] words JSON parse failed: {e}"))?;
@@ -68,11 +53,6 @@ pub fn parse_words_json(words_json: &str) -> Result<Vec<WordTiming>, String> {
     Ok(out)
 }
 
-/// Maps one word to its dominant viseme (K-WF10 heuristic v1):
-/// explicit phoneme prefix wins (`AA/OW/O→O`, `EH/AE→E`,
-/// `IY/IH/AY→I`, `AH→A`, `UW/UH→U`, `M/B/P→M`, `F/V→F`), otherwise
-/// bilabial onset → `M`, labiodental onset → `F`, first vowel →
-/// its viseme, no vowel → `rest`.
 pub fn viseme_for_word(word: &str, phoneme: Option<&str>) -> String {
     if let Some(p) = phoneme {
         let p = p.trim().to_ascii_uppercase();
@@ -111,12 +91,6 @@ pub fn viseme_for_word(word: &str, phoneme: Option<&str>) -> String {
     "rest".into()
 }
 
-/// Builds a viseme track `(time_s, viseme, intensity)` from timed
-/// words (K-WF10): one full-intensity entry per word, a `rest`
-/// entry for gaps ≥ 0.25 s, a brief `M` closure 0.04 s before
-/// bilabial-initial words, and coarticulation anticipations
-/// (mid-gap entry with the next word's viseme at `coarticulation`
-/// intensity, 0..=1) when both neighbors exist.
 pub fn visemes_from_words(
     words: &[WordTiming],
     coarticulation: f32,
@@ -146,7 +120,6 @@ pub fn visemes_from_words(
     Ok(out)
 }
 
-/// Full pipeline: `.words.json` text → viseme track (K-WF10).
 pub fn viseme_track_from_words_json(
     words_json: &str,
     coarticulation: f32,
@@ -163,9 +136,6 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Deterministic blink start times (K-WF10): intervals drawn from
-/// a seeded splitmix64 PRNG in [2.2, 4.8] s. Same seed ⇒ same
-/// blinks, forever — replay-safe micro-expression.
 pub fn blink_times(duration_s: f32, seed: u64) -> Vec<f32> {
     if !duration_s.is_finite() || duration_s <= 0.0 {
         return Vec::new();
@@ -184,7 +154,6 @@ pub fn blink_times(duration_s: f32, seed: u64) -> Vec<f32> {
     out
 }
 
-/// Blink intervals `[start, end]` (0.12 s each, K-WF10).
 pub fn blink_intervals(duration_s: f32, seed: u64) -> Vec<(f32, f32)> {
     blink_times(duration_s, seed)
         .into_iter()
@@ -192,8 +161,6 @@ pub fn blink_intervals(duration_s: f32, seed: u64) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// Deterministic micro-saccade offsets `(time_s, [dx_deg, dy_deg])`
-/// (K-WF10): seeded PRNG, components in ±`amplitude_deg`.
 pub fn saccade_offsets(seed: u64, count: usize, amplitude_deg: f32) -> Vec<(f32, [f32; 2])> {
     let mut state = seed ^ 0xA0761D6478BD642F;
     (0..count)
@@ -208,7 +175,6 @@ pub fn saccade_offsets(seed: u64, count: usize, amplitude_deg: f32) -> Vec<(f32,
         .collect()
 }
 
-/// One baked frame (K-WF10): payload bytes + FNV-1a hash.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BakeFrame {
@@ -217,8 +183,6 @@ pub struct BakeFrame {
     pub payload: Vec<u8>,
 }
 
-/// Deterministic sim bake over a frame range (K-WF10): calls
-/// `provider(frame)` per stepped frame, stores payload + hash.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BakeLock {
@@ -262,8 +226,6 @@ impl BakeLock {
         self.frames.get(&frame)
     }
 
-    /// Verifies a (re)computed payload against the bake hash —
-    /// the jump-to-frame-500 determinism proof (K-WF10).
     pub fn verify_frame(&self, frame: i32, payload: &[u8]) -> Result<bool, String> {
         let baked = self
             .frames
@@ -272,8 +234,6 @@ impl BakeLock {
         Ok(crate::linked_datablocks::fnv1a64(payload) == baked.hash)
     }
 
-    /// Stepped frames in `[start, end]` missing from the lock
-    /// (resume list after a crash, K-WF10/K-WF12).
     pub fn missing_frames(&self, frame_start: i32, frame_end: i32, frame_step: i32) -> Vec<i32> {
         if frame_step <= 0 || frame_end < frame_start {
             return Vec::new();
@@ -289,8 +249,6 @@ impl BakeLock {
         out
     }
 
-    /// Serializes to the `AETHBAKE1` bundle (LE: magic, u32 count,
-    /// per frame i32 + u64 hash + u32 len + payload).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
         out.extend_from_slice(b"AETHBAKE1");
@@ -304,7 +262,6 @@ impl BakeLock {
         out
     }
 
-    /// Parses an `AETHBAKE1` bundle, verifying every hash.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         fn take<'a>(bytes: &'a [u8], pos: &mut usize, n: usize, what: &str) -> Result<&'a [u8], String> {
             if *pos + n > bytes.len() {
@@ -342,7 +299,6 @@ mod tests {
 
     #[test]
     fn viseme_generation_rules() {
-        // Direct mapping checks.
         assert_eq!(viseme_for_word("hello", None), "E");
         assert_eq!(viseme_for_word("moon", None), "M");
         assert_eq!(viseme_for_word("fish", None), "F");
@@ -361,17 +317,13 @@ mod tests {
         let at = |t: f32| track.iter().find(|(tt, _, _)| (*tt - t).abs() < 1e-6).cloned();
         assert_eq!(at(0.0).unwrap().1, "E");
         assert_eq!(at(0.4).unwrap().1, "rest", "silence gap rest");
-        // Coarticulation midpoint of the 0.4..1.0 gap anticipates M.
         let mid = at(0.7).unwrap();
         assert_eq!(mid.1, "M");
         assert!((mid.2 - 0.5).abs() < 1e-6);
-        // Pre-plosive M closure 0.04 before moon + full M at start.
         assert_eq!(at(0.96).unwrap().1, "M");
         assert_eq!(at(1.0).unwrap().1, "M");
         assert_eq!(at(1.5).unwrap().1, "F");
-        // Track is time-sorted.
         assert!(track.windows(2).all(|w| w[0].0 <= w[1].0));
-        // Invalid inputs.
         assert!(visemes_from_words(&[], 1.5).is_err());
         assert!(parse_words_json(r#"[{"word":"x","start":2.0,"end":1.0}]"#).is_err());
         assert!(parse_words_json("nope").is_err());
@@ -402,7 +354,6 @@ mod tests {
         assert!(!lock.verify_frame(2, b"frame-3").unwrap());
         assert!(lock.verify_frame(2, b"tampered").is_ok());
         assert!(lock.verify_frame(99, b"x").is_err());
-        // Bytes round-trip.
         let bytes = lock.to_bytes();
         let back = BakeLock::from_bytes(&bytes).unwrap();
         assert_eq!(back, lock);
@@ -410,10 +361,8 @@ mod tests {
         let last = corrupt.len() - 1;
         corrupt[last] ^= 0xFF;
         assert!(BakeLock::from_bytes(&corrupt).unwrap_err().contains("hash mismatch"));
-        // Resume list: step-1 range missing odd frames.
         assert_eq!(lock.missing_frames(0, 4, 1), vec![1, 3]);
         assert_eq!(lock.missing_frames(0, 4, 2), Vec::<i32>::new());
-        // Step validation.
         assert!(BakeLock::bake(0, 4, 0, |_f| Ok(Vec::new())).is_err());
         assert!(BakeLock::bake(4, 0, 1, |_f| Ok(Vec::new())).is_err());
     }

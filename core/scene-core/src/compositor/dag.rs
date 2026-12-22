@@ -1,32 +1,3 @@
-//! True branching compositor DAG (`scene_core::compositor::dag`,
-//! kernels K-CMP1.1 + K-CMP1.2a + K-CMP1.3).
-//!
-//! Evolves the linear `super::nodes::CompositorGraph` chain into a free-form
-//! DAG with typed sockets (`Float`/`Color`/`Vector`/`Image`/`Bundle`,
-//! mirroring Blender's compositor socket taxonomy at pin `065ab41f`),
-//! deterministic topological evaluation, and `[CHECK]`-prefixed validation
-//! errors for duplicate ids, unknown nodes/sockets, socket-type mismatches,
-//! multiple drivers, cycles, and missing inputs.
-//!
-//! K-CMP1.2a adds Blender-style structure on top of the flat DAG:
-//! `GroupInstance` (embedded sub-DAG template with `GroupInput`/`GroupOutput`
-//! boundaries), `RepeatZone` (bounded iteration with carried sockets),
-//! `BundleCreate`/`Unbundle` (closure-style typed bundles), and `Split`
-//! (A/B wipe). Templates are embedded per instance (`Box<DagTemplate>`), so
-//! group recursion is structurally impossible in serialized data; evaluation
-//! still enforces a nesting-depth cap of 32 as a safety net. A shared named
-//! template registry (Blender group-datablock semantics) can replace the
-//! embedding additively later without changing evaluation.
-//!
-//! Evaluation runs on the CPU Float32 evaluator by default, or on the
-//! GPU compute backend (`DagEvalBackend::Gpu`, K-CMP1.3) routing the six
-//! image ops through `core/render-gpu`'s `compositor_pass`; structural
-//! kinds always run on the CPU orchestrator. `File Output` lives in
-//! K-CMP1.2b (`super::file_output`); pipeline/viewport wiring is K-CMP1.4.
-//!
-//! Image kernels delegate to `super::nodes::apply_node` so the numeric
-//! definitions stay single-sourced in `nodes.rs`; the legacy linear
-//! `CompositorGraph` API is unchanged (additive API only).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -62,7 +33,6 @@ use super::mask::{rasterize_mask, MaskDatablock};
 use super::nodes::{apply_node, CompNode, FloatImage};
 use super::AovChannel;
 
-/// Typed DAG socket category (Blender compositor socket types).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -88,14 +58,12 @@ impl SocketType {
     }
 }
 
-/// One evaluated socket payload travelling along DAG links.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DagValue {
     Float(f32),
     Color([f32; 4]),
     Vector([f32; 3]),
     Image(FloatImage),
-    /// Closure-style named bundle of typed values (K-CMP1.2a).
     Bundle(BTreeMap<String, DagValue>),
 }
 
@@ -289,7 +257,6 @@ fn default_glare_iterations() -> u32 {
     6
 }
 
-/// Named typed socket declaration (template interface entries, bundle fields).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DagSocketDecl {
@@ -298,9 +265,6 @@ pub struct DagSocketDecl {
     pub socket_type: SocketType,
 }
 
-/// Nested DAG template: interface declarations + body DAG whose
-/// `GroupInput`/`GroupOutput` boundary nodes must match the declarations
-/// exactly (names and types), validated on every use.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DagTemplate {
@@ -309,7 +273,6 @@ pub struct DagTemplate {
     pub dag: Box<CompositorDag>,
 }
 
-/// A/B wipe axis for `DagNodeKind::Split`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitAxis {
@@ -318,26 +281,13 @@ pub enum SplitAxis {
     Vertical,
 }
 
-/// DAG node kinds: AOV/constant sources, the six existing image kernels
-/// re-expressed with explicit sockets, the pass-through `Viewer` sink, and
-/// the K-CMP1.2a structural kinds (groups, repeat zone, bundles, split).
-/// Full input/glare/keying suites are K-CMP2..K-CMP7.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DagNodeKind {
-    /// Image source reading one named AOV from the evaluation inputs.
     AovImageInput { channel: AovChannel },
-    /// Constant float source (`value` output socket).
     ValueInput { value: f32 },
-    /// Constant RGBA color source (`color` output socket).
     ColorInput { color: [f32; 4] },
-    /// Constant XYZ vector source (`vector` output socket).
     VectorInput { vector: [f32; 3] },
-    /// Blur (`image` in/out, K-CMP3.1): `Box` delegates to the legacy
-    /// separable kernel `CompNode::Blur`; `FastGaussian`/`Gaussian` use
-    /// the truncated Gaussian kernel (`sigma`); `Bokeh` convolves with
-    /// the linked `bokeh` image luminance; `VariableSize` gathers a
-    /// per-pixel box radius `round(size.r * sigma)`.
     Blur {
         radius: usize,
         #[serde(default)]
@@ -345,10 +295,6 @@ pub enum DagNodeKind {
         #[serde(default = "default_blur_sigma")]
         sigma: f32,
     },
-    /// Dilate/erode (`image` in/out): `Step` delegates to the legacy
-    /// kernel `CompNode::DilateErode`; `Distance` gathers a disc of
-    /// radius `distance`; `Feather` softens the alpha edge over
-    /// `distance` px via jump-flood signed distance (K-CMP3.4).
     DilateErode {
         iterations: usize,
         erode: bool,
@@ -357,10 +303,6 @@ pub enum DagNodeKind {
         #[serde(default)]
         distance: f32,
     },
-    /// Color Balance (`image` in/out, `factor` Float socket, K-CMP4.1):
-    /// `LegacyLgg` (default) delegates to `CompNode::ColorBalance`;
-    /// `LiftGammaGain`/`AscCdl`/`Whitepoint` are Blender pin-exact
-    /// formulas in `algos` (CPU only; GPU supports Legacy only).
     ColorBalance {
         lift: [f32; 3],
         gamma: [f32; 3],
@@ -384,138 +326,75 @@ pub enum DagNodeKind {
         #[serde(default = "default_tint_10")]
         output_tint: f32,
     },
-    /// Brightness/contrast (`image` in/out), delegated to `CompNode::BrightContrast`.
     BrightContrast { brightness: f32, contrast: f32 },
-    /// Blend `image_a`/`image_b`; the `factor` float socket overrides
-    /// `factor` when linked. Delegated to `CompNode::MixWith`.
     Mix {
         #[serde(default = "default_mix_factor")]
         factor: f32,
     },
-    /// Multiply RGB by the `mask` image's red channel. Delegated to
-    /// `CompNode::MaskMultiply`.
     MaskMultiply,
-    /// Pass-through sink marking the backdrop output of a CPU evaluation.
     Viewer,
-    /// Group-input boundary (only valid inside a `DagTemplate` body);
-    /// emits the bound `value` output socket.
     GroupInput {
         name: String,
         #[serde(default)]
         socket_type: SocketType,
     },
-    /// Group-output boundary (only valid inside a `DagTemplate` body);
-    /// sink collecting the `value` input socket under `name`.
     GroupOutput {
         name: String,
         #[serde(default)]
         socket_type: SocketType,
     },
-    /// Instantiates an embedded sub-DAG template; instance sockets are the
-    /// template interface declarations.
     GroupInstance { template: Box<DagTemplate> },
-    /// Executes `body` `iterations` times (must be >= 1); sockets named in
-    /// `carried` feed their previous-iteration exit value into the next
-    /// iteration's entry value. Instance sockets are the body interface.
     RepeatZone {
         iterations: usize,
         #[serde(default)]
         carried: Vec<String>,
         body: Box<DagTemplate>,
     },
-    /// Collects the named field inputs into one `Bundle` value (`bundle` out).
     BundleCreate { fields: Vec<DagSocketDecl> },
-    /// Splits a `Bundle` input (`bundle` in) into per-field outputs.
     Unbundle { fields: Vec<DagSocketDecl> },
-    /// A/B wipe between `image_a` and `image_b` at `factor` (linked Float
-    /// socket overrides `factor`, clamped to 0..=1). `Vertical`: A left of
-    /// the wipe, B right (`x < factor * width` picks A). `Horizontal`: A
-    /// above, B below (`y < factor * height`, row-major from the top row).
     Split {
         #[serde(default)]
         axis: SplitAxis,
         #[serde(default = "default_mix_factor")]
         factor: f32,
     },
-    /// File Output sink (K-CMP1.2b, see `super::file_output`): PNG slots
-    /// write one file each at `FileSlot::path`; EXR slots combine into one
-    /// multi-layer file at `exr_path` (layer name = slot name, RGBA f32).
-    /// No output sockets; evaluation performs the writes.
     FileOutput {
         slots: Vec<FileSlot>,
         #[serde(default)]
         exr_path: Option<String>,
     },
-    /// Render Layers (K-CMP2.1): one named output socket per requested
-    /// pass (`passes`), resolved from the evaluation context pass map.
-    /// Missing passes are `[CHECK]` errors at evaluation time.
     RenderLayers { passes: Vec<String> },
-    /// Constant-color image (`image` output); dimensions must be non-zero.
     BlankImage {
         width: u32,
         height: u32,
         color: [f32; 4],
     },
-    /// Scene frame/time scalars (`frame` + `seconds` Float outputs).
     SceneTime,
-    /// Selects `image_b` when the `switch` Float socket is non-zero
-    /// (or `switch_default` when unlinked), else `image_a`.
     Switch {
         #[serde(default)]
         switch_default: bool,
     },
-    /// Stereo view select (K-CMP2.1): `view` Float 0 picks `left`,
-    /// any non-zero picks `right`.
     SwitchView,
-    /// Depth combine (K-CMP2.1): per-pixel nearer-depth selection between
-    /// `image_a`/`image_b` using the red channels of `depth_a`/`depth_b`
-    /// (optionally box-blurred by `blur_radius` first). No x/y alignment
-    /// shift in v1.
     DepthCombine {
         #[serde(default)]
         blur_radius: u32,
     },
-    /// Relative-to-pixel conversion (K-CMP2.1): scalar `vector` input
-    /// `(x, y, z)` in 0..=1 relative coords becomes
-    /// `(x * width, y * height, z)` against the declared reference size.
     RelativeToPixel { width: u32, height: u32 },
-    /// External image file (`image` output; `.exr` first layer RGBA or
-    /// png/jpeg via the `image` crate). Path isolation is the caller's duty.
     Image { path: String },
-    /// Image dimensions of the linked `image` (Float `width`/`height`
-    /// outputs; aspect-ratio outputs deferred — not exposed by loaders).
     ImageInfo,
-    /// Per-pixel normalized coordinates as an Image-typed field
-    /// (deviation: Blender types this Vector; scalar vector fields are
-    /// not in the value model yet). R = (x+0.5)/width, G = (y+0.5)/height,
-    /// B = 0, A = 1 against the declared reference size.
     ImageCoordinates { width: u32, height: u32 },
-    /// Procedural bokeh aperture image (K-CMP2.2): white inside the
-    /// regular `blades`-gon (vertex angle `rotation_deg`, x scaled by
-    /// `ratio`), black outside, alpha 1. `blades` must be >= 3.
     BokehImage {
         size: u32,
         blades: u32,
         rotation_deg: f32,
         ratio: f32,
     },
-    /// Time remapping curve (K-CMP2.2): linked `time` Float evaluated
-    /// through piecewise-linear `points` ([time, value] pairs, sorted by
-    /// time at evaluation, ends clamped) to the `value` Float output.
     TimeCurve { points: Vec<[f32; 2]> },
-    /// VSE strip metadata scalars from the evaluation context
-    /// (`start_frame`/`end_frame`/`duration`/`channel` Float outputs);
-    /// errors `[CHECK]` without strip context.
     StripInfo,
-    /// Self-guided bilateral blur (K-CMP3.1; CPU backend only).
     BilateralBlur {
         sigma_color: f32,
         sigma_space: f32,
     },
-    /// Directional blur (K-CMP3.1; CPU backend only): `Linear` along
-    /// `angle_deg` spanning `distance` px, `Zoom` radial scaling about
-    /// the center (distance = percent), `Spin` rotation about the center
-    /// (distance = total degrees); `iterations` taps.
     DirectionalBlur {
         iterations: u32,
         angle_deg: f32,
@@ -523,31 +402,19 @@ pub enum DagNodeKind {
         #[serde(default)]
         mode: DirectionalMode,
     },
-    /// Blender-pin Filter kernels (K-CMP3.1; CPU backend only): edge
-    /// kinds produce gradient magnitude, others plain convolution, both
-    /// mixed with the original by `factor` (linked socket overrides).
     Filter {
         #[serde(default)]
         kind: FilterKind,
         #[serde(default = "default_filter_factor")]
         factor: f32,
     },
-    /// General convolution with a row-major `kernel` (odd dimensions,
-    /// center-anchored; K-CMP3.1 CPU backend only).
     Convolve {
         kernel: Vec<f32>,
         kernel_width: u32,
         kernel_height: u32,
     },
-    /// Block-average pixelate (K-CMP3.1; CPU backend only).
     Pixelate { pixel_size: u32 },
-    /// Hard quantization to `steps` levels on RGB (K-CMP3.1 CPU only).
     Posterize { steps: u32 },
-    /// Glare/bloom with Blender Mix semantics (K-CMP3.2 CPU only):
-    /// `mix` -1 = glare only, 0 = half, 1 = image only. `size` scales
-    /// blur radii (fog/bloom octaves via `iterations`; streak length;
-    /// ghost offsets; star length; sun-beam spread), `sun_x`/`sun_y`
-    /// position SunBeams in 0..=1 image coords.
     Glare {
         #[serde(default)]
         glare_type: GlareType,
@@ -568,56 +435,37 @@ pub enum DagNodeKind {
         #[serde(default = "default_mix_factor")]
         sun_y: f32,
     },
-    /// Bokeh-shaped blur from a linked `bokeh` kernel image (K-CMP3.3
-    /// CPU only; optional bounding mask deferred).
     BokehBlur,
-    /// Depth-of-field defocus (K-CMP3.3 CPU only): per-pixel gather
-    /// radius `clamp(|z - focus_z| * scale, 0, max_blur)` from the
-    /// linked `z` depth image's red channel.
     Defocus {
         focus_z: f32,
         max_blur: f32,
         #[serde(default = "default_one_f32")]
         scale: f32,
     },
-    /// Motion-vector blur (K-CMP3.3 CPU only): `samples` taps spread
-    /// along the linked `vector` (R,G as pixel velocity) by `scale`.
     VectorBlur {
         #[serde(default = "default_vector_samples")]
         samples: u32,
         #[serde(default = "default_one_f32")]
         scale: f32,
     },
-    /// Edge-aware anti-aliasing smoothing (K-CMP3.4 CPU only; SMAA
-    /// stand-in without area tables, see `algos::smaa_edge_smooth`).
     AntiAliasing {
         #[serde(default = "default_smaa_threshold")]
         threshold: f32,
     },
-    /// Denoise (K-CMP3.4 CPU only): v1 bilateral approximation;
-    /// Blender's OIDN (albedo/normal-guided) is a documented deviation.
     Denoise {
         #[serde(default = "default_mix_factor")]
         sigma_color: f32,
         #[serde(default = "default_one_f32")]
         sigma_space: f32,
     },
-    /// Median despeckle (K-CMP3.4 CPU only; documented approximation).
     Despeckle,
-    /// Hole filling from the linked `mask` (red > 0.5 = hole) by BFS
-    /// layer diffusion (K-CMP3.4 CPU only).
     Inpaint,
-    /// Kuwahara painterly filter (K-CMP3.4 CPU only): classic quadrant
-    /// variance selection, or gradient-rotated sectors (anisotropic).
     Kuwahara {
         #[serde(default)]
         mode: KuwaharaMode,
         #[serde(default = "default_kuwahara_radius")]
         radius: u32,
     },
-    /// Blender Color Correction (K-CMP4.1 CPU only): per-band
-    /// saturation/contrast/gamma/gain/offset weighted by mean level,
-    /// master scaling, per-pixel `mask` (linked image R or scalar).
     ColorCorrection {
         #[serde(default)]
         master: ColorCorrectionBand,
@@ -640,19 +488,12 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         mask: f32,
     },
-    /// Exposure in stops (K-CMP4.1 CPU only): RGB *= 2^exposure.
     Exposure { exposure: f32 },
-    /// Levels statistics (K-CMP4.1 CPU only, Blender semantics):
-    /// Float outputs mean/standard_deviation/minimum/maximum of the
-    /// selected channel scalar.
     Levels {
         #[serde(default)]
         channel: LevelsChannel,
     },
-    /// Global RGB min/max stretch to 0..=1 (K-CMP4.1 CPU only).
     Normalize,
-    /// Tone mapping (K-CMP4.1 CPU only): RhSimple (key/balance/gamma)
-    /// or R/D Photoreceptor (intensity/contrast/adaptations), pin-exact.
     ToneMap {
         #[serde(default)]
         tone_type: ToneMapType,
@@ -671,9 +512,6 @@ pub enum DagNodeKind {
         #[serde(default)]
         chromatic_adaptation: f32,
     },
-    /// Hue Correct (K-CMP4.2 CPU only): per-hue curves sampled at each
-    /// pixel's hue (empty = identity constant 0.5 per Blender rules:
-    /// hue offset = eval-0.5, saturation/value scaled by eval*2).
     HueCorrect {
         #[serde(default)]
         hue_curve: Vec<[f32; 2]>,
@@ -684,8 +522,6 @@ pub enum DagNodeKind {
         #[serde(default = "default_filter_factor")]
         factor: f32,
     },
-    /// HSV shift/scale (K-CMP4.2 CPU only): hue offset in turns,
-    /// saturation/value scales, mixed by `factor`.
     Hsv {
         #[serde(default)]
         hue: f32,
@@ -696,8 +532,6 @@ pub enum DagNodeKind {
         #[serde(default = "default_filter_factor")]
         factor: f32,
     },
-    /// RGB Curves (K-CMP4.2 CPU only): black/white level remap, then
-    /// per-channel curve, then master curve (empty = identity).
     RgbCurves {
         #[serde(default)]
         master: Vec<[f32; 2]>,
@@ -712,39 +546,29 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         white_level: f32,
     },
-    /// Alpha conversion (K-CMP4.3 CPU only): straight &lt;-&gt; premultiplied.
     AlphaConvert {
         #[serde(default)]
         premultiply: bool,
     },
-    /// Alpha-over compositing (K-CMP4.3 CPU only) with Blender modes.
     AlphaOver {
         #[serde(default)]
         mode: AlphaOverMode,
         #[serde(default = "default_one_f32")]
         factor: f32,
     },
-    /// Replace alpha from the linked `alpha` image red channel (K-CMP4.3 CPU).
     SetAlpha,
-    /// Per-channel 1-x inversion including alpha (K-CMP4.3 CPU).
     Invert,
-    /// Rec709 luminance grayscale (K-CMP4.3 CPU).
     RgbToBw,
-    /// Combine four Float components into a Color (K-CMP4.3); linked
-    /// Float sockets named per mode override `values`.
     CombineColor {
         #[serde(default)]
         mode: CombineMode,
         #[serde(default = "default_combine_values")]
         values: [f32; 4],
     },
-    /// Separate a scalar Color into per-mode Float components (K-CMP4.3).
     SeparateColor {
         #[serde(default)]
         mode: CombineMode,
     },
-    /// OCIO colorspace conversion via the render-cpu config (K-CMP4.3
-    /// CPU only); empty `config_yaml` selects the built-in default config.
     ConvertColorSpace {
         #[serde(default = "default_colorspace_linear")]
         from: String,
@@ -753,17 +577,13 @@ pub enum DagNodeKind {
         #[serde(default)]
         config_yaml: String,
     },
-    /// Display view transform via render-cpu OCIO settings (K-CMP4.3 CPU).
     ConvertToDisplay {
         #[serde(default = "default_view_standard")]
         view: String,
         #[serde(default = "default_display_srgb")]
         display: String,
     },
-    /// Normal vector to Color: (x, y, z) Floats -&gt; [x, y, z, 1] (K-CMP4.3).
     Normal,
-    /// Axis-aligned/rotated box mask (K-CMP5.1 CPU only): white inside
-    /// the fraction-sized box centered at (x, y) of the declared size.
     BoxMask {
         width: f32,
         height: f32,
@@ -774,7 +594,6 @@ pub enum DagNodeKind {
         image_width: u32,
         image_height: u32,
     },
-    /// Ellipse mask (K-CMP5.1 CPU only), same fields as `BoxMask`.
     EllipseMask {
         width: f32,
         height: f32,
@@ -785,14 +604,8 @@ pub enum DagNodeKind {
         image_width: u32,
         image_height: u32,
     },
-    /// Double-edge band: clamped `outer - inner` mask difference
-    /// (K-CMP5.1 CPU only; thickness feathering deferred).
     DoubleEdgeMask,
-    /// Mask signed-distance field image (K-CMP5.1 CPU only):
-    /// R = signed distance of the `mask` R>0.5 edge in pixels.
     MaskToSdf,
-    /// Advanced keying (K-CMP5.2 CPU only, documented subset):
-    /// RMS distance matte + despill + optional garbage/core mattes.
     Keying {
         #[serde(default = "default_key_color")]
         key_color: [f32; 3],
@@ -809,12 +622,10 @@ pub enum DagNodeKind {
         #[serde(default)]
         preblur_radius: u32,
     },
-    /// Keying screen matte gradient (K-CMP5.2 CPU only).
     KeyingScreen {
         #[serde(default = "default_key_color")]
         key_color: [f32; 3],
     },
-    /// Legacy chroma key by color distance (K-CMP5.2 CPU only).
     ChromaKey {
         #[serde(default = "default_key_color")]
         key_color: [f32; 3],
@@ -823,14 +634,12 @@ pub enum DagNodeKind {
         #[serde(default = "default_key_low")]
         smoothness: f32,
     },
-    /// Exact-color transparent key (K-CMP5.2 CPU only).
     ColorKey {
         #[serde(default = "default_key_color")]
         key_color: [f32; 3],
         #[serde(default = "default_key_low")]
         threshold: f32,
     },
-    /// Single-channel range key (K-CMP5.2 CPU only).
     ChannelKey {
         #[serde(default)]
         channel: KeyChannel,
@@ -839,14 +648,12 @@ pub enum DagNodeKind {
         #[serde(default = "default_key_high")]
         high: f32,
     },
-    /// Difference-of-images key (K-CMP5.2 CPU only).
     DifferenceKey {
         #[serde(default = "default_key_low")]
         low: f32,
         #[serde(default = "default_clip_white")]
         high: f32,
     },
-    /// Color-distance range key (K-CMP5.2 CPU only).
     DistanceKey {
         #[serde(default = "default_key_color")]
         key_color: [f32; 3],
@@ -855,15 +662,12 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         high: f32,
     },
-    /// Luminance range key (K-CMP5.2 CPU only).
     LuminanceKey {
         #[serde(default = "default_key_low")]
         low: f32,
         #[serde(default = "default_key_high")]
         high: f32,
     },
-    /// Spill suppression toward the key's non-dominant channels
-    /// (K-CMP5.2 CPU only).
     ColorSpill {
         #[serde(default = "default_key_color")]
         key_color: [f32; 3],
@@ -872,9 +676,6 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         strength: f32,
     },
-    /// Cryptomatte picking (K-CMP5.3 CPU only): matte where any rank
-    /// channel (R/G/B) matches a selected name-hash or numeric id
-    /// within `tolerance`. Empty selection yields an all-black matte.
     Cryptomatte {
         #[serde(default)]
         names: Vec<String>,
@@ -883,14 +684,10 @@ pub enum DagNodeKind {
         #[serde(default)]
         tolerance: f32,
     },
-    /// Object-index mask (K-CMP5.3 CPU only): white where the R
-    /// channel rounds to `index`.
     IdMask {
         #[serde(default)]
         index: u32,
     },
-    /// Similarity transform about the image center (K-CMP6.1 CPU only):
-    /// translate + rotate + scale, bilinear, transparent outside.
     Transform {
         #[serde(default)]
         translate_x: f32,
@@ -903,57 +700,44 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         scale_y: f32,
     },
-    /// Translation by (x, y) pixels (K-CMP6.1 CPU only).
     Translate {
         #[serde(default)]
         x: f32,
         #[serde(default)]
         y: f32,
     },
-    /// Rotation about the image center (K-CMP6.1 CPU only).
     Rotate {
         #[serde(default)]
         angle_deg: f32,
     },
-    /// Axis scaling about the image center (K-CMP6.1 CPU only).
     Scale {
         #[serde(default = "default_one_f32")]
         scale_x: f32,
         #[serde(default = "default_one_f32")]
         scale_y: f32,
     },
-    /// Mirror flip (K-CMP6.1 CPU only).
     Flip {
         #[serde(default)]
         axis: FlipAxis,
     },
-    /// Rectangular crop with transparent fill outside (K-CMP6.1 CPU only);
-    /// output size is width x height, offsets may be negative.
     Crop {
         x: i32,
         y: i32,
         width: u32,
         height: u32,
     },
-    /// Corner pin (K-CMP6.2 CPU only): input corners pinned to the
-    /// destination corners (pixels, TL/TR/BR/BL) via homography warp.
     CornerPin {
         top_left: [f32; 2],
         top_right: [f32; 2],
         bottom_right: [f32; 2],
         bottom_left: [f32; 2],
     },
-    /// Displacement warp (K-CMP6.2 CPU only): samples the image offset
-    /// by the linked `displacement` image ((v-0.5)*2*scale per axis).
     Displace {
         #[serde(default = "default_one_f32")]
         scale_x: f32,
         #[serde(default = "default_one_f32")]
         scale_y: f32,
     },
-    /// Radial lens distortion (K-CMP6.2 CPU only): barrel/pincushion
-    /// polynomial with per-channel dispersion, optional fit scaling
-    /// and deterministic per-frame jitter center (from context frame).
     LensDistortion {
         #[serde(default)]
         distortion: f32,
@@ -964,19 +748,13 @@ pub enum DagNodeKind {
         #[serde(default)]
         jitter: f32,
     },
-    /// UV remap (K-CMP6.2 CPU only): samples `image` at the linked
-    /// `uv` image coordinates (R,G in 0..=1 spans the source).
     MapUv,
-    /// Blender 16-mode blend mix (K-CMP7.1 CPU only): per-channel blend
-    /// of `image_b` over `image_a`, mixed by `factor`.
     BlendMix {
         #[serde(default)]
         mode: BlendMode16,
         #[serde(default = "default_one_f32")]
         factor: f32,
     },
-    /// Scalar math (K-CMP7.2 CPU only): 40 Blender Math operations on
-    /// linked/field Float inputs (a, b, c), optional 0..=1 clamp.
     Math {
         #[serde(default)]
         op: MathOp,
@@ -989,8 +767,6 @@ pub enum DagNodeKind {
         #[serde(default)]
         clamp: bool,
     },
-    /// Vector math (K-CMP7.2 CPU only): output socket is `vector`
-    /// (Vector) or `value` (Float) depending on the operation.
     VectorMath {
         #[serde(default)]
         op: VectorMathOp,
@@ -1001,8 +777,6 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         scale: f32,
     },
-    /// Map Range (K-CMP7.3 CPU only): remap `value` between ranges
-    /// with Linear/Stepped/Smoothstep interpolation and optional clamp.
     MapRange {
         #[serde(default)]
         value: f32,
@@ -1021,7 +795,6 @@ pub enum DagNodeKind {
         #[serde(default = "default_stepped_step")]
         stepped_step: f32,
     },
-    /// Clamp (K-CMP7.3 CPU only): MinMax clamp or Range wrap.
     Clamp {
         #[serde(default)]
         clamp_type: ClampType,
@@ -1032,8 +805,6 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         max: f32,
     },
-    /// Color ramp (K-CMP7.3 CPU only): `factor` evaluated through the
-    /// stop ramp (Ease/Linear/Constant/Cardinal interpolation).
     ColorRamp {
         #[serde(default)]
         stops: Vec<ColorStop>,
@@ -1042,16 +813,12 @@ pub enum DagNodeKind {
         #[serde(default)]
         factor: f32,
     },
-    /// Float curve (K-CMP7.3 CPU only): `value` through the point
-    /// curve (Catmull-Rom, ends clamped) to `result`.
     FloatCurve {
         #[serde(default)]
         points: Vec<[f32; 2]>,
         #[serde(default)]
         value: f32,
     },
-    /// Movie-clip distortion (K-CMP6.3 CPU only): radial polynomial
-    /// approximation of the clip distortion model (single-k v1).
     MovieDistortion {
         #[serde(default)]
         distortion: f32,
@@ -1060,18 +827,11 @@ pub enum DagNodeKind {
         #[serde(default)]
         fit: bool,
     },
-    /// Plane-track deform (K-CMP6.3 CPU only): rectifies the quad
-    /// spanned by `track_corners` (footage pixels TL/TR/BR/BL) into a
-    /// width x height output via homography.
     PlaneTrackDeform {
         track_corners: [[f32; 2]; 4],
         width: u32,
         height: u32,
     },
-    /// Manual stabilization (K-CMP6.3 CPU only): inverse similarity
-    /// compensation (translation/rotation/scale) applied to the frame;
-    /// per-frame auto-tracking from clip tracks is deferred
-    /// (TrackPosition supplies the measured positions).
     Stabilize2D {
         #[serde(default)]
         translation_x: f32,
@@ -1082,13 +842,9 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         scale: f32,
     },
-    /// Tracked point position (K-CMP6.3): `position` Vector output
-    /// interpolated linearly through (frame, x, y) keyframes at the
-    /// context frame (ends clamped).
     TrackPosition {
         points: Vec<[f32; 3]>,
     },
-    /// Value-noise fBm texture (K-CMP7.4 CPU only).
     NoiseTexture {
         width: u32,
         height: u32,
@@ -1103,7 +859,6 @@ pub enum DagNodeKind {
         #[serde(default)]
         seed: u32,
     },
-    /// Jittered-grid Voronoi texture (K-CMP7.4 CPU only).
     VoronoiTexture {
         width: u32,
         height: u32,
@@ -1118,7 +873,6 @@ pub enum DagNodeKind {
         #[serde(default)]
         seed: u32,
     },
-    /// Wave texture (K-CMP7.4 CPU only, documented simplification).
     WaveTexture {
         width: u32,
         height: u32,
@@ -1141,8 +895,6 @@ pub enum DagNodeKind {
         #[serde(default)]
         seed: u32,
     },
-    /// Gabor stand-in texture (K-CMP7.4 CPU only, documented
-    /// approximation: oriented sinusoid with noise phase).
     GaborTexture {
         width: u32,
         height: u32,
@@ -1153,7 +905,6 @@ pub enum DagNodeKind {
         #[serde(default)]
         seed: u32,
     },
-    /// Brick pattern texture (K-CMP7.4 CPU only, documented subset).
     BrickTexture {
         width: u32,
         height: u32,
@@ -1182,7 +933,6 @@ pub enum DagNodeKind {
         #[serde(default)]
         seed: u32,
     },
-    /// Two-color checkerboard (K-CMP7.4 CPU only).
     CheckerTexture {
         width: u32,
         height: u32,
@@ -1193,15 +943,12 @@ pub enum DagNodeKind {
         #[serde(default = "default_cell_size")]
         cell_size: u32,
     },
-    /// Coordinate gradient (K-CMP7.4 CPU only).
     GradientTexture {
         #[serde(default)]
         gradient_type: GradientType,
         width: u32,
         height: u32,
     },
-    /// Magic turbulence texture (K-CMP7.4 CPU only, documented
-    /// sin-turbulence approximation).
     MagicTexture {
         width: u32,
         height: u32,
@@ -1212,16 +959,12 @@ pub enum DagNodeKind {
         #[serde(default)]
         seed: u32,
     },
-    /// Per-pixel hash white noise (K-CMP7.4 CPU only).
     WhiteNoise {
         width: u32,
         height: u32,
         #[serde(default)]
         seed: u32,
     },
-    /// 2D Roto Mask datablock raster (K-CMP8 CPU only): evaluates the
-    /// embedded datablock at the context frame into a grayscale image
-    /// of the declared size.
     Mask {
         datablock: MaskDatablock,
         width: u32,
@@ -1237,7 +980,6 @@ fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
 }
 
 impl DagNodeKind {
-    /// Named input sockets with their types (central socket registry).
     pub fn input_sockets(&self) -> Vec<(String, SocketType)> {
         match self {
             Self::AovImageInput { .. }
@@ -1463,7 +1205,6 @@ impl DagNodeKind {
         }
     }
 
-    /// Named output sockets with their types (central socket registry).
     pub fn output_sockets(&self) -> Vec<(String, SocketType)> {
         match self {
             Self::AovImageInput { .. } => vec![("image".to_string(), SocketType::Image)],
@@ -1612,7 +1353,6 @@ impl DagNodeKind {
     }
 }
 
-/// One DAG node instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DagNode {
@@ -1620,7 +1360,6 @@ pub struct DagNode {
     pub kind: DagNodeKind,
 }
 
-/// One typed link from an output socket to an input socket.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DagLink {
@@ -1630,7 +1369,6 @@ pub struct DagLink {
     pub to_socket: String,
 }
 
-/// Free-form compositor DAG (nodes + links), evaluated over named AOV inputs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompositorDag {
@@ -1647,11 +1385,6 @@ fn ensure_finite(node_id: &str, what: &str, values: &[f32]) -> Result<(), String
     Ok(())
 }
 
-/// Loads an image file for the `Image` node (K-CMP2.2): `.exr` via the
-/// `exr` crate (first layer, R/G/B/A channels, missing alpha = 1),
-/// everything else via the `image` crate (png/jpeg features). Path
-/// resolution and workspace isolation are the caller's duty (Studio
-/// bridge / LLM tool layer); this helper only opens the given path.
 pub(crate) fn load_image_file(node_id: &str, path: &str) -> Result<FloatImage, String> {
     if path.to_lowercase().ends_with(".exr") {
         use exr::prelude::*;
@@ -1706,8 +1439,6 @@ pub(crate) fn load_image_file(node_id: &str, path: &str) -> Result<FloatImage, S
     FloatImage::new(w, h, rgba.into_raw())
 }
 
-/// Named render-pass name for a legacy `AovChannel` (K-CMP2.1 plumbing:
-/// the context passes map is keyed by these names).
 fn aov_pass_name(channel: AovChannel) -> &'static str {
     match channel {
         AovChannel::Combined => "Combined",
@@ -1719,26 +1450,14 @@ fn aov_pass_name(channel: AovChannel) -> &'static str {
     }
 }
 
-/// Named evaluation context (K-CMP2.1): frame/time scalars for time
-/// nodes plus the named pass map consumed by `RenderLayers` and the
-/// legacy AOV inputs. Production pass extraction from renderer frames
-/// (66-pass Render Layers parity across renderers) is recorded as a
-/// deviation in the parity report; the map itself is the contract.
 #[derive(Debug, Clone, Default)]
 pub struct DagEvalContext {
-    /// Current frame number (Scene Time `frame` output).
     pub frame: i64,
-    /// Current scene time in seconds (Scene Time `seconds` output).
     pub time_s: f32,
-    /// Named passes keyed by pass name (`"Combined"`, `"Depth"`, ...).
     pub passes: BTreeMap<String, FloatImage>,
-    /// VSE strip metadata for `StripInfo` when the DAG runs inside the
-    /// sequencer (K-CMP2.2/K-CMP9); `None` outside VSE.
     pub strip: Option<StripInfoData>,
 }
 
-/// Strip metadata exposed by the `StripInfo` node (K-CMP2.2 scalar subset:
-/// channel + frame range; name/aspect outputs deferred with K-CMP9/10).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StripInfoData {
     pub channel: i32,
@@ -1747,7 +1466,6 @@ pub struct StripInfoData {
 }
 
 impl DagEvalContext {
-    /// Wraps the legacy AOV input map as named passes (frame/time zero).
     pub fn from_aov_inputs(inputs: &BTreeMap<AovChannel, FloatImage>) -> Self {
         let passes = inputs
             .iter()
@@ -1762,11 +1480,6 @@ impl DagEvalContext {
     }
 }
 
-/// Evaluation backend for image kernels (K-CMP1.3). Structural kinds
-/// (sources, groups, repeat, bundles, split, file output) always run on
-/// the CPU orchestrator; `Gpu` routes only the six image ops through
-/// `render-gpu`'s compute evaluator and errors (no silent fallback)
-/// when no adapter is available.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DagEvalBackend {
     #[default]
@@ -1774,12 +1487,6 @@ pub enum DagEvalBackend {
     Gpu,
 }
 
-/// Viewport presentation mode for the DAG (K-CMP1.4, mirroring Blender's
-/// Viewport Compositor visibility): `Disabled` skips the DAG in previews,
-/// `Camera` applies it for camera views, `Always` applies unconditionally.
-/// Final video export always composites regardless of this mode; until a
-/// non-camera preview path exists, `Camera` and `Always` behave alike in
-/// the wired preview paths.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewportCompositorMode {
@@ -1804,7 +1511,6 @@ fn gpu_image(
     FloatImage::new(img.width, img.height, out)
 }
 
-/// Blends RGB of `base` toward `core` by `f` (alpha from `base`).
 fn blend_rgb(base: &FloatImage, core: &FloatImage, f: f32) -> FloatImage {
     let mut data = base.data.clone();
     for (i, px) in data.chunks_exact_mut(4).enumerate() {
@@ -1819,10 +1525,6 @@ fn blend_rgb(base: &FloatImage, core: &FloatImage, f: f32) -> FloatImage {
     }
 }
 
-/// Binary geometric mask (K-CMP5.1): axis-aligned or rotated box /
-/// ellipse centered at fraction (x, y) of the declared image size
-/// (y measured from the top row, consistent with `ImageCoordinates`).
-/// White (1) inside, black (0) outside, alpha 1.
 #[allow(clippy::too_many_arguments)]
 fn geometric_mask(
     node_id: &str,
@@ -1884,7 +1586,6 @@ fn geometric_mask(
     FloatImage::new(image_width, image_height, data)
 }
 
-/// Maximum group/repeat nesting depth accepted by the evaluator.
 const MAX_NESTING_DEPTH: usize = 32;
 
 impl CompositorDag {
@@ -1892,9 +1593,6 @@ impl CompositorDag {
         self.nodes.iter().find(|n| n.id == id)
     }
 
-    /// Validates ids, link endpoints, socket existence/types, single-driver
-    /// inputs, acyclicity, and (recursively) embedded template interfaces.
-    /// All errors carry the `[CHECK]` prefix.
     pub fn validate(&self) -> Result<(), String> {
         self.validate_impl(false)
     }
@@ -2039,9 +1737,6 @@ impl CompositorDag {
         Ok(())
     }
 
-    /// Deterministic topological evaluation order (Kahn's algorithm over a
-    /// sorted ready set). Errors with `[CHECK]` on cycles or unknown link
-    /// endpoints; call [`Self::validate`] first for full diagnostics.
     pub fn topological_order(&self) -> Result<Vec<String>, String> {
         let mut in_degree: BTreeMap<String, usize> =
             self.nodes.iter().map(|n| (n.id.clone(), 0)).collect();
@@ -2094,10 +1789,6 @@ impl CompositorDag {
         Ok(order)
     }
 
-    /// Evaluates every node in topological order. Returns evaluated outputs
-    /// keyed by `"{node_id}.{socket}"`. Image kernels delegate to
-    /// `nodes::apply_node`; dimension mismatches surface as its `[CHECK]`
-    /// errors.
     pub fn evaluate(
         &self,
         inputs: &BTreeMap<AovChannel, FloatImage>,
@@ -2105,8 +1796,6 @@ impl CompositorDag {
         self.evaluate_with_backend(inputs, DagEvalBackend::Cpu)
     }
 
-    /// Evaluates with an explicit image-kernel backend (K-CMP1.3).
-    /// `Gpu` errors with `[CHECK]` when no adapter is available.
     pub fn evaluate_with_backend(
         &self,
         inputs: &BTreeMap<AovChannel, FloatImage>,
@@ -2116,8 +1805,6 @@ impl CompositorDag {
         self.evaluate_ctx(&ctx, backend)
     }
 
-    /// Primary evaluation entry point (K-CMP2.1): named passes plus
-    /// frame/time scalars from `ctx`.
     pub fn evaluate_ctx(
         &self,
         ctx: &DagEvalContext,
@@ -2443,9 +2130,6 @@ impl CompositorDag {
                     let f = resolve_factor(&values, &node.id, *factor)?;
                     let out = match backend {
                         DagEvalBackend::Cpu => {
-                            // Single numeric source: reuse the linear mix
-                            // kernel with the second input staged under a
-                            // scratch AOV key.
                             let mut staged = BTreeMap::new();
                             staged.insert(AovChannel::Specular, b.clone());
                             apply_node(
@@ -4584,7 +4268,6 @@ impl CompositorDag {
         Ok(values)
     }
 
-    /// Evaluates the DAG and extracts one named output socket.
     pub fn evaluate_output(
         &self,
         node_id: &str,
@@ -4598,7 +4281,6 @@ impl CompositorDag {
         })
     }
 
-    /// Returns `true` when any node in this DAG reads the `"GreasePencil"` AOV pass.
     pub fn needs_grease_pencil_pass(&self) -> bool {
         self.nodes.iter().any(|n| {
             matches!(
@@ -4613,11 +4295,6 @@ impl CompositorDag {
         })
     }
 
-    /// Applies the DAG to an RGBA8 frame in place (K-CMP1.4 wiring for
-    /// previews and video export): the frame becomes the `Combined` AOV
-    /// input and the unique `Viewer` node's image becomes the result
-    /// (converted back to RGBA8). A dedicated Composite output node
-    /// arrives with K-CMP2; until then exactly one `Viewer` is required.
     pub fn apply_to_rgba8(
         &self,
         width: u32,
@@ -4628,8 +4305,6 @@ impl CompositorDag {
         self.apply_to_rgba8_with_passes(width, height, rgba, BTreeMap::new(), backend)
     }
 
-    /// Applies the DAG to an RGBA8 frame in place with additional named AOV
-    /// passes (e.g. `"GreasePencil"`). `"Combined"` is populated from `rgba`.
     pub fn apply_to_rgba8_with_passes(
         &self,
         width: u32,
@@ -4648,8 +4323,6 @@ impl CompositorDag {
                 rgba.len()
             ));
         }
-        // Delegate final-image selection to evaluate_final_image below
-        // (kept inline here to preserve the RGBA8-specific error wording).
         let viewers: Vec<String> = self
             .nodes
             .iter()
@@ -4688,9 +4361,6 @@ impl CompositorDag {
         Ok(())
     }
 
-    /// Evaluates the DAG and returns the unique `Viewer` node's image
-    /// (K-CMP9 VSE unification entry point; same selection rule as
-    /// `apply_to_rgba8` but on FloatImage inputs via the context).
     pub fn evaluate_final_image(
         &self,
         ctx: &DagEvalContext,
@@ -4730,8 +4400,6 @@ fn decl_map(decls: &[DagSocketDecl], ctx: &str, what: &str) -> Result<BTreeMap<S
     Ok(map)
 }
 
-/// Validates one embedded template: body DAG well-formed in-template, and
-/// body boundary nodes matching the declared interface exactly.
 fn validate_template(template: &DagTemplate, ctx_node: &str) -> Result<(), String> {
     template.dag.validate_impl(true)?;
     let declared_inputs = decl_map(&template.inputs, ctx_node, "input")?;
@@ -4947,10 +4615,6 @@ mod tests {
         }
     }
 
-    /// Diamond: Combined -&gt; Blur, Specular -&gt; BrightContrast, both -&gt; Mix -&gt; Viewer.
-    /// Analytic oracle (2x1 gray): blur([0,1], r=1) = [1/3, 2/3];
-    /// bright([1,0], b=+0.25, c=1) = [1.25, 0.25]; mix f=0.5 -&gt; [19/24, 11/24].
-    /// Insertion order must not matter (topological evaluation).
     #[test]
     fn dag_branching_mix_evaluates_independently_of_insertion_order() {
         let mut inputs = BTreeMap::new();
@@ -5012,7 +4676,6 @@ mod tests {
         assert!((out.data[4] - 11.0 / 24.0).abs() < 1e-6, "px1 mix: {}", out.data[4]);
         assert!((out.data[7] - 1.0).abs() < 1e-6, "alpha preserved");
 
-        // Reversed declaration order evaluates identically.
         let mut shuffled = dag.clone();
         shuffled.nodes.reverse();
         shuffled.links.reverse();
@@ -5026,9 +4689,6 @@ mod tests {
         assert_eq!(dag.topological_order().unwrap(), shuffled.topological_order().unwrap());
     }
 
-    /// A linked Float socket must override the Mix kind's default factor —
-    /// behavior the legacy linear chain cannot express.
-    /// Oracle: blur as above, bright as above, f=0.25 -&gt; px0 = 1/3*0.75 + 1.25*0.25 = 0.5625.
     #[test]
     fn dag_float_socket_drives_mix_factor() {
         let mut inputs = BTreeMap::new();
@@ -5087,13 +4747,11 @@ mod tests {
             .unwrap()
             .clone();
         assert!((out.data[0] - 0.5625).abs() < 1e-6, "px0: {}", out.data[0]);
-        // Distinct from the unlinked-default oracle (19/24): the socket drove it.
         assert!((out.data[0] - 19.0 / 24.0).abs() > 0.1);
     }
 
     #[test]
     fn dag_cycle_type_and_link_errors_are_checked() {
-        // Cycle: a <-> b through Viewer pass-throughs.
         let cyclic = CompositorDag {
             nodes: vec![
                 DagNode {
@@ -5113,7 +4771,6 @@ mod tests {
         let err = cyclic.validate().unwrap_err();
         assert!(err.contains("[CHECK]") && err.contains("cycle"), "cycle err: {err}");
 
-        // Socket type mismatch: Float output into Image input.
         let mismatched = CompositorDag {
             nodes: vec![
                 DagNode {
@@ -5134,7 +4791,6 @@ mod tests {
         let err = mismatched.validate().unwrap_err();
         assert!(err.contains("socket type mismatch"), "mismatch err: {err}");
 
-        // Unknown node, unknown socket, duplicate driver, duplicate id.
         let unknown_node = CompositorDag {
             nodes: vec![DagNode {
                 id: "blur".into(),
@@ -5225,7 +4881,6 @@ mod tests {
     fn dag_missing_inputs_are_checked_errors() {
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(1, 1, &[0.5]));
-        // Mix with image_b unlinked.
         let dag = CompositorDag {
             nodes: vec![
                 DagNode {
@@ -5244,7 +4899,6 @@ mod tests {
         let err = dag.evaluate(&inputs).unwrap_err();
         assert!(err.contains("[CHECK]") && err.contains("image_b"), "missing err: {err}");
 
-        // AOV input node whose channel is absent from the input map.
         let dag = CompositorDag {
             nodes: vec![DagNode {
                 id: "depth".into(),
@@ -5277,17 +4931,12 @@ mod tests {
         let back: CompositorDag = serde_json::from_str(&json).unwrap();
         assert_eq!(dag, back);
 
-        // Omitted `links` deserializes to an empty vec (serde default).
         let minimal = r#"{"nodes":[{"id":"v","kind":{"type":"value_input","value":0.25}}]}"#;
         let parsed: CompositorDag = serde_json::from_str(minimal).unwrap();
         assert_eq!(parsed.nodes.len(), 1);
         assert!(parsed.links.is_empty());
     }
 
-    /// Template: image in -&gt; Blur(1) -&gt; BrightContrast(+0.25) -&gt; image out.
-    /// Oracle on Combined [0,1]: blur [1/3, 2/3], then +0.25 -&gt; [7/12, 11/12].
-    /// The grouped instance must equal both the analytic values and the
-    /// flat (ungrouped) chain computing the same ops.
     #[test]
     fn dag_group_instance_matches_manual_chain() {
         let template = DagTemplate {
@@ -5355,7 +5004,6 @@ mod tests {
         assert!((out.data[0] - 7.0 / 12.0).abs() < 1e-6, "grouped px0: {}", out.data[0]);
         assert!((out.data[4] - 11.0 / 12.0).abs() < 1e-6, "grouped px1: {}", out.data[4]);
 
-        // Same ops without grouping must produce identical pixels.
         let flat = CompositorDag {
             nodes: vec![
                 aov_node("src", AovChannel::Combined),
@@ -5389,10 +5037,6 @@ mod tests {
         assert_eq!(out.data, flat_out.data);
     }
 
-    /// Repeat body: image in -&gt; BrightContrast(+0.1) -&gt; image out, carried
-    /// `image` socket. 3 iterations over 0.0 must accumulate to 0.3;
-    /// 1 iteration must give exactly one step (0.1) — proving the loop,
-    /// not a single pass, ran.
     #[test]
     fn dag_repeat_zone_accumulates_carried_image() {
         let body = DagTemplate {
@@ -5459,9 +5103,6 @@ mod tests {
         }
     }
 
-    /// Bundle round-trip: ValueInput(0.25) -&gt; BundleCreate{factor: Float}
-    /// -&gt; Unbundle -&gt; Mix.factor reproduces the K-CMP1.1 float-socket
-    /// oracle (px0 = 0.5625).
     #[test]
     fn dag_bundle_carries_typed_values_to_mix() {
         let mut inputs = BTreeMap::new();
@@ -5526,8 +5167,6 @@ mod tests {
         assert!((out.data[0] - 0.5625).abs() < 1e-6, "bundled factor px0: {}", out.data[0]);
     }
 
-    /// Split wipe oracles: Vertical f=0.5 on 4x1 picks A,A,B,B left-to-right;
-    /// Horizontal f=0.5 on 1x4 picks A,A,B,B top-to-bottom.
     #[test]
     fn dag_split_wipes_analytically() {
         let mut inputs = BTreeMap::new();
@@ -5594,7 +5233,6 @@ mod tests {
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(1, 1, &[0.5]));
 
-        // Repeat iterations == 0.
         let identity_body = DagTemplate {
             inputs: vec![decl("image", SocketType::Image)],
             outputs: vec![decl("image", SocketType::Image)],
@@ -5637,7 +5275,6 @@ mod tests {
             .unwrap_err()
             .contains("iterations must be >= 1"));
 
-        // Carried socket outside the body interface.
         let bad_carried = CompositorDag {
             nodes: vec![
                 aov_node("src", AovChannel::Combined),
@@ -5654,7 +5291,6 @@ mod tests {
         };
         assert!(bad_carried.validate().unwrap_err().contains("carried socket"));
 
-        // Template interface mismatch: declared output has no boundary node.
         let mut mismatched_template = identity_body.clone();
         mismatched_template.outputs = vec![decl("other", SocketType::Image)];
         let mismatched = CompositorDag {
@@ -5674,7 +5310,6 @@ mod tests {
             .unwrap_err()
             .contains("interface mismatch"));
 
-        // Group boundary at top level.
         let stray_boundary = CompositorDag {
             nodes: vec![DagNode {
                 id: "gin".into(),
@@ -5690,7 +5325,6 @@ mod tests {
             .unwrap_err()
             .contains("outside a template"));
 
-        // Unbundle field absent from the bundle at evaluation time.
         let missing_field = CompositorDag {
             nodes: vec![
                 DagNode {
@@ -5718,7 +5352,6 @@ mod tests {
         let err = missing_field.evaluate(&inputs).unwrap_err();
         assert!(err.contains("bundle has no field 'missing'"), "missing field err: {err}");
 
-        // Split dimension mismatch.
         let mut dim_inputs = BTreeMap::new();
         dim_inputs.insert(AovChannel::Combined, gray(2, 1, &[1.0, 1.0]));
         dim_inputs.insert(AovChannel::Specular, gray(1, 1, &[0.0]));
@@ -5745,8 +5378,6 @@ mod tests {
             .contains("split input dimensions differ"));
     }
 
-    /// Nesting deeper than the evaluator cap is rejected with `[CHECK]`
-    /// instead of recursing unboundedly.
     #[test]
     fn dag_excessive_group_nesting_is_checked() {
         fn wrap(inner: DagTemplate) -> DagTemplate {
@@ -5783,7 +5414,6 @@ mod tests {
                 }),
             }
         }
-        // Identity template, then wrapped MAX+2 times by hand-built nesting.
         let mut template = DagTemplate {
             inputs: vec![decl("image", SocketType::Image)],
             outputs: vec![decl("image", SocketType::Image)],
@@ -5833,9 +5463,6 @@ mod tests {
         assert!(err.contains("nesting exceeds depth limit"), "depth err: {err}");
     }
 
-    /// GPU backend must match the CPU evaluator within the <0.5% gate
-    /// tolerance on a graph exercising blur + color balance (pow path) +
-    /// mix. Skips (documented) when no adapter exists on this machine.
     #[test]
     fn dag_gpu_backend_matches_cpu_within_half_percent() {
         let mut inputs = BTreeMap::new();
@@ -5916,9 +5543,6 @@ mod tests {
         }
     }
 
-    /// K-CMP1.4 wiring helper: RGBA8 in -&gt; Combined AOV -&gt; DAG -&gt; unique
-    /// Viewer -&gt; RGBA8 out. ColorBalance gain x2 on R saturates px1's red
-    /// (255) and doubles px0's (128 -&gt; 255 clamped); G/B untouched.
     #[test]
     fn dag_apply_to_rgba8_via_unique_viewer() {
         let dag = CompositorDag {
@@ -5956,7 +5580,6 @@ mod tests {
             .expect("dag rgba8 apply ok");
         assert_eq!(rgba, vec![255, 64, 32, 255, 255, 255, 255, 255]);
 
-        // Buffer length mismatch and missing Viewer are [CHECK] errors.
         let mut short = vec![0u8; 4];
         let err = dag
             .apply_to_rgba8(2, 1, &mut short, DagEvalBackend::Cpu)
@@ -5974,9 +5597,6 @@ mod tests {
         assert!(err.contains("exactly one Viewer"), "viewer err: {err}");
     }
 
-    /// K-CMP2.1: named context passes feed RenderLayers; BlankImage,
-    /// SceneTime, Switch, SwitchView and RelativeToPixel evaluate to
-    /// their analytic values through `evaluate_ctx`.
     #[test]
     fn dag_context_passes_blank_time_switch_and_relative() {
         let mut passes = BTreeMap::new();
@@ -6052,31 +5672,24 @@ mod tests {
         };
         let all = dag.evaluate_ctx(&ctx, DagEvalBackend::Cpu).unwrap();
         let get = |key: &str| all.get(key).cloned().expect(key);
-        // RenderLayers passes pass through unchanged.
         assert_eq!(
             get("rl.Depth").as_image().unwrap().data,
             gray(1, 1, &[0.25]).data
         );
-        // BlankImage constant fill.
         let blank = get("blank.image").as_image().unwrap().clone();
         assert_eq!(blank.width, 2);
         assert_eq!(&blank.data[0..4], &[0.1, 0.2, 0.3, 1.0]);
         assert_eq!(&blank.data[4..8], &[0.1, 0.2, 0.3, 1.0]);
-        // SceneTime scalars from context.
         assert_eq!(get("time.frame"), DagValue::Float(42.0));
         assert_eq!(get("time.seconds"), DagValue::Float(1.75));
-        // Switch picks b (1.0), SwitchView picks left (view 0.0).
         assert_eq!(
             get("sw.image").as_image().unwrap().data,
             gray(1, 1, &[0.75]).data
         );
         assert_eq!(get("swv.image").as_image().unwrap().data, blank.data);
-        // RelativeToPixel: (0.5*200, 0.25*100, 7) = (100, 25, 7).
         assert_eq!(get("rel.vector"), DagValue::Vector([100.0, 25.0, 7.0]));
     }
 
-    /// DepthCombine picks the nearer image per pixel; a RenderLayers
-    /// pass absent from the context is a `[CHECK]` error.
     #[test]
     fn dag_depth_combine_and_missing_pass_error() {
         let mut inputs = BTreeMap::new();
@@ -6108,7 +5721,6 @@ mod tests {
             .as_image()
             .unwrap()
             .clone();
-        // px0: da(0.1) nearer -&gt; A=1; px1: db(0.1) nearer -&gt; B=0.
         assert_eq!(out.data[0], 1.0);
         assert_eq!(out.data[4], 0.0);
 
@@ -6126,8 +5738,6 @@ mod tests {
         assert!(err.contains("not present in evaluation context"), "missing err: {err}");
     }
 
-    /// K-CMP2.2: file-backed Image (PNG + EXR), ImageInfo, coordinates,
-    /// bokeh aperture, time curve and strip info evaluate analytically.
     #[test]
     fn dag_image_family_nodes_end_to_end() {
         let dir = std::env::temp_dir().join(format!("aetheria-cmp22-{}", std::process::id()));
@@ -6271,14 +5881,8 @@ mod tests {
         assert!(err.contains("strip context"), "strip err: {err}");
     }
 
-    /// K-CMP3.1 analytic oracles for the blur family and pointwise
-    /// filters, each discriminative against the legacy box/other paths.
     #[test]
     fn dag_blur_family_and_filter_nodes_analytic() {
-        // FastGaussian sigma=1 on a 5x1 impulse: separable kernel applied
-        // twice (H then V; on a single row the V pass is the identity
-        // because clamped neighbors equal the row itself) -> center = 1/S
-        // where S = sum(exp(-d^2/2)), d=-3..=3.
         let s: f32 = (-3..=3).map(|d| (-(d as f32).powi(2) / 2.0).exp()).sum();
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
@@ -6309,8 +5913,6 @@ mod tests {
             out.data[8]
         );
 
-        // Bilateral preserves the center value on an asymmetric ramp
-        // where box blur would pull it to 0.4667.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(3, 1, &[0.0, 0.5, 0.9]));
         let dag = CompositorDag {
@@ -6334,7 +5936,6 @@ mod tests {
             .clone();
         assert!(out.data[4] > 0.49, "bilateral center preserved: {}", out.data[4]);
 
-        // Directional linear along +x, distance 2, 3 taps == box row.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
         let dag = CompositorDag {
@@ -6363,7 +5964,6 @@ mod tests {
             assert!((out.data[x * 4] - want[x]).abs() < 1e-5, "dir x={x}");
         }
 
-        // Sobel magnitude at a vertical step center = 4 (Blender pin).
         let mut step: Vec<f32> = Vec::new();
         for _row in 0..3 {
             step.extend_from_slice(&[0.0, 0.0, 1.0]);
@@ -6391,7 +5991,6 @@ mod tests {
             .clone();
         assert!((out.data[(1 * 3 + 1) * 4] - 4.0).abs() < 1e-6, "sobel center");
 
-        // Convolve identity kernel == input.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(2, 1, &[0.25, 0.75]));
         let dag = CompositorDag {
@@ -6427,9 +6026,6 @@ mod tests {
         assert_eq!(get("post.image"), vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
     }
 
-    /// K-CMP3.2: FogGlow spreads the bright-pass impulse across the row
-    /// (glare-only Mix=-1), Mix=+1 returns the original untouched,
-    /// SunBeams keeps the sun pixel saturated, Streaks smear along angle.
     #[test]
     fn dag_glare_fog_mix_sun_and_streaks_analytic() {
         let glare_dag = |kind: GlareType, mix: f32, streaks: u32| CompositorDag {
@@ -6457,7 +6053,6 @@ mod tests {
             AovChannel::Combined,
             gray(9, 1, &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
         );
-        // FogGlow glare-only: blur radius 4 spreads impulse to the edges.
         let fog = glare_dag(GlareType::FogGlow, -1.0, 1);
         let out = fog
             .evaluate_output("gl", "image", &inputs)
@@ -6466,15 +6061,12 @@ mod tests {
             .unwrap()
             .clone();
         assert!(out.data[0] > 0.05, "fog glow reaches edge: {}", out.data[0]);
-        // A radius-4 window covers the whole 9px row, so the glow is
-        // uniform (1/9 per pixel) — still proves full-row spread.
         assert!(
             (out.data[4 * 4] - out.data[0]).abs() < 1e-6,
             "uniform glow: center {} edge {}",
             out.data[4 * 4],
             out.data[0]
         );
-        // Mix=+1 returns the original impulse exactly.
         let orig = glare_dag(GlareType::FogGlow, 1.0, 1);
         let out = orig
             .evaluate_output("gl", "image", &inputs)
@@ -6484,7 +6076,6 @@ mod tests {
             .clone();
         assert_eq!(out.data[4 * 4], 1.0);
         assert_eq!(out.data[0], 0.0);
-        // Streaks along 0 degrees smear the impulse sideways.
         let streak = glare_dag(GlareType::Streaks, -1.0, 1);
         let out = streak
             .evaluate_output("gl", "image", &inputs)
@@ -6494,7 +6085,6 @@ mod tests {
             .clone();
         assert!(out.data[5 * 4] > 0.01, "streak neighbor: {}", out.data[5 * 4]);
 
-        // SunBeams: the sun pixel itself stays saturated in glare-only mode.
         let mut inputs5 = BTreeMap::new();
         let mut impulse = vec![0.0f32; 25];
         impulse[12] = 1.0;
@@ -6509,12 +6099,8 @@ mod tests {
         assert!((out.data[(2 * 5 + 2) * 4] - 1.0).abs() < 1e-6, "sun center saturated");
     }
 
-    /// K-CMP3.3: uniform bokeh kernel spreads the impulse in thirds;
-    /// defocus is identity at focus depth and a 5x5 gather (0.2) far
-    /// from focus; vector blur smears the impulse along velocity.
     #[test]
     fn dag_bokeh_defocus_vector_analytic() {
-        // BokehBlur with a uniform 3x1 kernel image (via Specular AOV).
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
         inputs.insert(AovChannel::Specular, gray(3, 1, &[0.5, 0.5, 0.5]));
@@ -6543,7 +6129,6 @@ mod tests {
         }
         assert_eq!(out.data[0], 0.0);
 
-        // Defocus: in-focus identity, far-from-focus 5x1 gather = 0.2.
         let defocus_dag = |depth: f32| {
             let mut inputs = BTreeMap::new();
             inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
@@ -6578,7 +6163,6 @@ mod tests {
         let blurred = defocus_dag(0.0);
         assert!((blurred.data[2 * 4] - 0.2).abs() < 1e-6, "defocus center: {}", blurred.data[2 * 4]);
 
-        // VectorBlur: constant velocity (2,0) with 3 taps -> thirds.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
         let dag = CompositorDag {
@@ -6617,13 +6201,8 @@ mod tests {
         }
     }
 
-    /// K-CMP3.4 analytic oracles: jump-flood feather ramp, BFS inpaint
-    /// midpoint, median despeckle impulse removal, SMAA edge
-    /// preservation, Kuwahara quadrant selection, bilateral denoise.
     #[test]
     fn dag_kuwahara_inpaint_despeckle_smaa_feather_analytic() {
-        // Feather dilate on alpha step [1,1,0,0,0], width 2:
-        // signed distances [+2,+1,-1,-2,-3] -> alpha x2=0.75, x3=0.5.
         let mut step_data = Vec::new();
         for a in [1.0f32, 1.0, 0.0, 0.0, 0.0] {
             step_data.extend_from_slice(&[0.5, 0.5, 0.5, a]);
@@ -6661,7 +6240,6 @@ mod tests {
         assert!((out.data[2 * 4 + 3] - 0.75).abs() < 1e-6, "feather x2 alpha: {}", out.data[2 * 4 + 3]);
         assert!((out.data[3 * 4 + 3] - 0.5).abs() < 1e-6, "feather x3 alpha: {}", out.data[3 * 4 + 3]);
 
-        // Inpaint: [1, hole, 0] fills the hole with the neighbor mean 0.5.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(3, 1, &[1.0, 5.0, 0.0]));
         inputs.insert(AovChannel::Specular, gray(3, 1, &[0.0, 1.0, 0.0]));
@@ -6687,7 +6265,6 @@ mod tests {
             .clone();
         assert!((out.data[4] - 0.5).abs() < 1e-6, "inpaint center: {}", out.data[4]);
 
-        // Despeckle: 3x3 median removes the center impulse.
         let mut inputs = BTreeMap::new();
         inputs.insert(
             AovChannel::Combined,
@@ -6711,7 +6288,6 @@ mod tests {
             .clone();
         assert_eq!(out.data[(1 * 3 + 1) * 4], 0.0, "despeckle removes impulse");
 
-        // SMAA stand-in preserves a hard step edge (no cross-edge bleed).
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(4, 1, &[0.0, 0.0, 1.0, 1.0]));
         let dag = CompositorDag {
@@ -6733,7 +6309,6 @@ mod tests {
         assert!(out.data[1 * 4] < 0.2, "smaa left of edge: {}", out.data[1 * 4]);
         assert!(out.data[2 * 4] > 0.8, "smaa right of edge: {}", out.data[2 * 4]);
 
-        // Kuwahara classic picks the low-variance NW quadrant (mean 0.25).
         let mut inputs = BTreeMap::new();
         inputs.insert(
             AovChannel::Combined,
@@ -6760,7 +6335,6 @@ mod tests {
             .clone();
         assert!((out.data[(1 * 3 + 1) * 4] - 0.25).abs() < 1e-6, "kuwahara center: {}", out.data[(1 * 3 + 1) * 4]);
 
-        // Denoise (bilateral v1) preserves the ramp center above box blur.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(3, 1, &[0.0, 0.5, 0.9]));
         let dag = CompositorDag {
@@ -6785,9 +6359,6 @@ mod tests {
         assert!(out.data[4] > 0.49, "denoise center preserved: {}", out.data[4]);
     }
 
-    /// K-CMP4.1 pin-exact oracles: Blender LGG (0.1, legacy would give
-    /// 0.7), ASC-CDL (1.1), whitepoint identity, color correction
-    /// shadow offset, exposure, levels stats, normalize, both tonemaps.
     #[test]
     fn dag_grade_family_analytic_4() {
         let cb_node = |id: &str,
@@ -6831,7 +6402,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // Blender LGG: lift_balanced = (0.5-1)*(2-0.2)+1 = 0.1; gain 1; pow 1.
         let out = run1(
             cb_node(
                 "cb",
@@ -6846,7 +6416,6 @@ mod tests {
             gray(1, 1, &[0.5]),
         );
         assert!((out.data[0] - 0.1).abs() < 1e-6, "blender lgg: {}", out.data[0]);
-        // ASC-CDL: (0.5*2 + 0.1)^1 = 1.1.
         let out = run1(
             cb_node(
                 "cb",
@@ -6861,7 +6430,6 @@ mod tests {
             gray(1, 1, &[0.5]),
         );
         assert!((out.data[0] - 1.1).abs() < 1e-6, "asc cdl: {}", out.data[0]);
-        // Whitepoint identity (in == out) leaves pixels unchanged.
         let img = FloatImage {
             width: 1,
             height: 1,
@@ -6884,8 +6452,6 @@ mod tests {
             assert!((out.data[ch] - img.data[ch]).abs() < 1e-4, "whitepoint identity ch{ch}");
         }
 
-        // ColorCorrection: mean level 0.1 lands fully in shadows at the
-        // 0.2 start (margin edge); shadows offset +0.2 -> 0.3.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(1, 1, &[0.1]));
         let dag = CompositorDag {
@@ -6920,7 +6486,6 @@ mod tests {
             .clone();
         assert!((out.data[0] - 0.3).abs() < 1e-6, "cc shadows offset: {}", out.data[0]);
 
-        // Exposure +1 stop doubles RGB.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(1, 1, &[0.25]));
         let dag = CompositorDag {
@@ -6941,7 +6506,6 @@ mod tests {
             .clone();
         assert!((out.data[0] - 0.5).abs() < 1e-6, "exposure: {}", out.data[0]);
 
-        // Levels stats on Red for [0, 0.5, 1]: mean .5 std sqrt(1/6).
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(3, 1, &[0.0, 0.5, 1.0]));
         let dag = CompositorDag {
@@ -6966,7 +6530,6 @@ mod tests {
         assert_eq!(getf("lev.minimum"), 0.0);
         assert_eq!(getf("lev.maximum"), 1.0);
 
-        // Normalize stretches [0.25, 0.75] to [0, 1].
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(2, 1, &[0.25, 0.75]));
         let dag = CompositorDag {
@@ -6988,7 +6551,6 @@ mod tests {
         assert_eq!(out.data[0], 0.0);
         assert!((out.data[4] - 1.0).abs() < 1e-6);
 
-        // ToneMap RhSimple on uniform 0.18 (key 0.18): 0.18/1.18.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(1, 1, &[0.18]));
         let dag = CompositorDag {
@@ -7018,7 +6580,6 @@ mod tests {
             .clone();
         assert!((out.data[0] - 0.18 / 1.18).abs() < 1e-5, "rh simple: {}", out.data[0]);
 
-        // Photoreceptor defaults on uniform 0.5: 0.5/(0.5+0.5) = 0.5.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(1, 1, &[0.5]));
         let dag = CompositorDag {
@@ -7049,7 +6610,6 @@ mod tests {
         assert!((out.data[0] - 0.5).abs() < 1e-6, "photoreceptor: {}", out.data[0]);
     }
 
-    /// K-CMP4.2 pin-semantics oracles for HueCorrect / HSV / RGB Curves.
     #[test]
     fn dag_hue_hsv_curves_analytic_4() {
         let solid = |rgb: [f32; 3]| FloatImage {
@@ -7071,8 +6631,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // HueCorrect on pure red: h += 0.75-0.5 = 0.25; s *= 0.25*2 = 0.5;
-        // v *= 0.5*2 = 1 -> hsv(0.25, 0.5, 1) = (0.75, 1, 0.5).
         let out = run(
             DagNode {
                 id: "hc".into(),
@@ -7089,7 +6647,6 @@ mod tests {
         assert!((out.data[1] - 1.0).abs() < 1e-5, "hc g: {}", out.data[1]);
         assert!((out.data[2] - 0.5).abs() < 1e-5, "hc b: {}", out.data[2]);
 
-        // HSV: red shifted +1/3 turn, saturation halved -> (0.5, 1, 0.5).
         let out = run(
             DagNode {
                 id: "hsv".into(),
@@ -7106,7 +6663,6 @@ mod tests {
         assert!((out.data[1] - 1.0).abs() < 1e-5, "hsv g: {}", out.data[1]);
         assert!((out.data[2] - 0.5).abs() < 1e-5, "hsv b: {}", out.data[2]);
 
-        // RGB Curves: red curve knot (0.5 -> 0.75) passes through exactly.
         let out = run(
             DagNode {
                 id: "rc".into(),
@@ -7125,10 +6681,6 @@ mod tests {
         assert!((out.data[1] - 0.5).abs() < 1e-6, "rc g identity: {}", out.data[1]);
     }
 
-    /// K-CMP4.3 analytic oracles: premultiplied alpha-over, alpha
-    /// convert round-trip, set-alpha/invert/bw, combine/separate,
-    /// OCIO conversion via the render-cpu owner, display Raw identity,
-    /// and Normal packing.
     #[test]
     fn dag_alpha_convert_combine_ocio_analytic_4() {
         let solid = |px: [f32; 4]| FloatImage {
@@ -7159,7 +6711,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // AlphaOver premultiplied: fg (0.5,0,0,0.5) over bg (0,0,1,1).
         let out = run2(
             DagNode {
                 id: "ao".into(),
@@ -7190,7 +6741,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // AlphaConvert straight -> premul: (1,0,0,0.5) -> (0.5,0,0,0.5).
         let out = run1(
             DagNode {
                 id: "ac".into(),
@@ -7199,7 +6749,6 @@ mod tests {
             solid([1.0, 0.0, 0.0, 0.5]),
         );
         assert!((out.data[0] - 0.5).abs() < 1e-6 && out.data[3] == 0.5);
-        // Invert all channels.
         let out = run1(
             DagNode {
                 id: "inv".into(),
@@ -7208,7 +6757,6 @@ mod tests {
             solid([0.25, 0.5, 0.75, 1.0]),
         );
         assert_eq!(out.data, vec![0.75, 0.5, 0.25, 0.0]);
-        // RgbToBw on pure red -> Rec709 luma on RGB.
         let out = run1(
             DagNode {
                 id: "bw".into(),
@@ -7219,7 +6767,6 @@ mod tests {
         assert!((out.data[0] - 0.2126).abs() < 1e-6, "bw: {}", out.data[0]);
         assert_eq!(out.data[3], 1.0);
 
-        // SetAlpha from a Specular alpha image (R = 0.75).
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, solid([0.2, 0.2, 0.2, 1.0]));
         inputs.insert(AovChannel::Specular, solid([0.75, 0.0, 0.0, 1.0]));
@@ -7245,7 +6792,6 @@ mod tests {
             .clone();
         assert!((out.data[3] - 0.75).abs() < 1e-6, "set alpha: {}", out.data[3]);
 
-        // CombineColor HSVA (0,1,1,1) -> red; SeparateColor splits it back.
         let dag = CompositorDag {
             nodes: vec![
                 DagNode {
@@ -7271,7 +6817,6 @@ mod tests {
         assert_eq!(all.get("sep.s").unwrap(), &DagValue::Float(1.0));
         assert_eq!(all.get("sep.v").unwrap(), &DagValue::Float(1.0));
 
-        // ConvertColorSpace linear -> srgb_texture (gamma 2.2 inverse).
         let out = run1(
             DagNode {
                 id: "ccs".into(),
@@ -7286,7 +6831,6 @@ mod tests {
         let want = 0.5f64.powf(1.0 / 2.2) as f32;
         assert!((out.data[0] - want).abs() < 1e-5, "ccs {} != {want}", out.data[0]);
 
-        // ConvertToDisplay Raw is the identity view.
         let out = run1(
             DagNode {
                 id: "ctd".into(),
@@ -7299,7 +6843,6 @@ mod tests {
         );
         assert_eq!(out.data, vec![0.25, 0.5, 0.75, 1.0]);
 
-        // Normal packs scalar XYZ into a Color.
         let dag = CompositorDag {
             nodes: vec![
                 DagNode {
@@ -7333,15 +6876,12 @@ mod tests {
         );
     }
 
-    /// K-CMP5.1 analytic oracles for geometric masks, the double-edge
-    /// band, and the jump-flood signed distance field.
     #[test]
     fn dag_masks_and_sdf_analytic_5() {
         let mask_node = |kind: DagNodeKind| DagNode {
             id: "m".into(),
             kind,
         };
-        // BoxMask 5x5, fraction 0.4 centered: half-extent 1px.
         let _ = mask_node(DagNodeKind::DoubleEdgeMask);
         let dag = CompositorDag {
             nodes: vec![DagNode {
@@ -7369,7 +6909,6 @@ mod tests {
         assert_eq!(out.data[(1 * 5 + 2) * 4], 1.0, "box edge-mid inside");
         assert_eq!(out.data[0], 0.0, "box corner outside");
 
-        // EllipseMask same geometry: center and edge-midpoint inside.
         let dag = CompositorDag {
             nodes: vec![DagNode {
                 id: "ell".into(),
@@ -7395,7 +6934,6 @@ mod tests {
         assert_eq!(out.data[(1 * 5 + 2) * 4], 1.0, "ellipse edge-mid inside");
         assert_eq!(out.data[0], 0.0, "ellipse corner outside");
 
-        // DoubleEdgeMask band: outer - inner clamped.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(3, 1, &[1.0, 1.0, 1.0]));
         inputs.insert(AovChannel::Specular, gray(3, 1, &[0.0, 1.0, 0.0]));
@@ -7423,7 +6961,6 @@ mod tests {
         assert_eq!(out.data[4], 0.0);
         assert_eq!(out.data[8], 1.0);
 
-        // MaskToSdf signed distances on [1,1,0,0,0].
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(5, 1, &[1.0, 1.0, 0.0, 0.0, 0.0]));
         let dag = CompositorDag {
@@ -7446,8 +6983,6 @@ mod tests {
         assert!((out.data[2 * 4] + 1.0).abs() < 1e-6, "sdf bg -1: {}", out.data[2 * 4]);
     }
 
-    /// K-CMP5.2 analytic oracles for the keying suite (documented v1
-    /// semantics; advanced Keying despill is checked directionally).
     #[test]
     fn dag_keying_suite_analytic_5() {
         let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
@@ -7471,7 +7006,6 @@ mod tests {
                 data: vec![r, g, b, 1.0, r2, g2, b2, 1.0],
             }
         };
-        // ChromaKey: key-green pixel transparent, red pixel opaque.
         let out = run1(
             DagNode {
                 id: "ck".into(),
@@ -7487,7 +7021,6 @@ mod tests {
         assert_eq!(out.data[7], 1.0, "chroma red opaque");
         assert_eq!(out.data[4], 1.0, "chroma red premul preserved");
 
-        // Keying: near-key green is mostly removed; far red kept.
         let out = run1(
             DagNode {
                 id: "key".into(),
@@ -7506,7 +7039,6 @@ mod tests {
         assert!(out.data[3] < 0.1, "keying near-key alpha: {}", out.data[3]);
         assert_eq!(out.data[7], 1.0, "keying far alpha");
 
-        // ChannelKey on Red with low/high 0.25/0.75 over [0, 0.5, 1].
         let out = run1(
             DagNode {
                 id: "chk".into(),
@@ -7522,7 +7054,6 @@ mod tests {
         assert!((out.data[7] - 0.5).abs() < 1e-6, "channel mid alpha: {}", out.data[7]);
         assert_eq!(out.data[11], 1.0);
 
-        // LuminanceKey same range on gray ramp.
         let out = run1(
             DagNode {
                 id: "lk".into(),
@@ -7535,7 +7066,6 @@ mod tests {
         );
         assert!((out.data[7] - 0.5).abs() < 1e-6, "luma mid alpha: {}", out.data[7]);
 
-        // DifferenceKey: identical -> 0 alpha; opposite -> 1 alpha.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(2, 1, &[0.25, 0.75]));
         inputs.insert(AovChannel::Specular, gray(2, 1, &[0.25, 0.0]));
@@ -7565,7 +7095,6 @@ mod tests {
         assert_eq!(out.data[3], 0.0, "identical pixels keyed out");
         assert_eq!(out.data[7], 1.0, "different pixels keyed in");
 
-        // ColorSpill pulls green down to the other channels' max.
         let out = run1(
             DagNode {
                 id: "sp".into(),
@@ -7583,7 +7112,6 @@ mod tests {
         );
         assert!((out.data[1] - 0.2).abs() < 1e-6, "despilled g: {}", out.data[1]);
 
-        // DistanceKey: red key, red pixel alpha 0, blue pixel alpha 1.
         let out = run1(
             DagNode {
                 id: "dist".into(),
@@ -7596,12 +7124,10 @@ mod tests {
             px2(1.0, 0.0, 0.0, 0.0, 0.0, 1.0),
         );
         assert_eq!(out.data[3], 0.0);
-        // RMS distance red->blue = sqrt(2/3) ~ 0.816; smoothstep(0,1,that).
         let t = (2.0f32 / 3.0).sqrt();
         let want_a = t * t * (3.0 - 2.0 * t);
         assert!((out.data[7] - want_a).abs() < 1e-6, "distance alpha: {}", out.data[7]);
 
-        // KeyingScreen: key color maps to 0, far color to 1 (gray matte).
         let out = run1(
             DagNode {
                 id: "ks".into(),
@@ -7615,8 +7141,6 @@ mod tests {
         assert_eq!(out.data[4], 1.0);
     }
 
-    /// K-CMP5.3: MurmurHash determinism, numeric + name Cryptomatte
-    /// picking, empty-selection black matte, and IDMask rounding.
     #[test]
     fn dag_cryptomatte_idmask_analytic_5() {
         use crate::compositor::algos::murmur3_x64_128;
@@ -7640,7 +7164,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // Numeric id pick on rank channels [0.5, 0.25] -> [1, 0].
         let out = run1(
             DagNode {
                 id: "cm".into(),
@@ -7655,7 +7178,6 @@ mod tests {
         assert_eq!(out.data[0], 1.0);
         assert_eq!(out.data[4], 0.0);
 
-        // Name pick round-trips through our own hash encoding.
         let img = FloatImage {
             width: 2,
             height: 1,
@@ -7675,7 +7197,6 @@ mod tests {
         assert_eq!(out.data[0], 1.0);
         assert_eq!(out.data[4], 0.0);
 
-        // Empty selection -> all-black matte (Blender behavior).
         let out = run1(
             DagNode {
                 id: "cm".into(),
@@ -7689,7 +7210,6 @@ mod tests {
         );
         assert_eq!(out.data[0], 0.0);
 
-        // IDMask index 2 on R [1, 2, 3] -> [0, 1, 0].
         let out = run1(
             DagNode {
                 id: "idm".into(),
@@ -7702,7 +7222,6 @@ mod tests {
         assert_eq!(out.data[8], 0.0);
     }
 
-    /// K-CMP6.1 analytic oracles for the 2D geometry family.
     #[test]
     fn dag_transform_family_analytic_6() {
         let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
@@ -7719,7 +7238,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // Translate +1x moves the impulse right.
         let out = run1(
             DagNode {
                 id: "tr".into(),
@@ -7727,9 +7245,7 @@ mod tests {
             },
             gray(3, 1, &[1.0, 0.0, 0.0]),
         );
-        // px0 samples outside the source -> fully transparent.
         assert_eq!(out.data, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-        // Flip X mirrors the row.
         let out = run1(
             DagNode {
                 id: "fl".into(),
@@ -7741,7 +7257,6 @@ mod tests {
         );
         assert_eq!(out.data[8], 1.0, "flip x impulse at right");
         assert_eq!(out.data[0], 0.0);
-        // Rotate 180 about center (1,0) swaps the ends.
         let out = run1(
             DagNode {
                 id: "rot".into(),
@@ -7751,7 +7266,6 @@ mod tests {
         );
         assert!((out.data[8] - 1.0).abs() < 1e-5, "rot180 impulse right: {}", out.data[8]);
         assert!(out.data[0].abs() < 1e-5, "rot180 left empty");
-        // Scale 2x about center 1.5: dst x=2 samples src 1.75 -> 0.25.
         let out = run1(
             DagNode {
                 id: "scl".into(),
@@ -7763,7 +7277,6 @@ mod tests {
             gray(4, 1, &[0.0, 1.0, 0.0, 0.0]),
         );
         assert!((out.data[2 * 4] - 0.25).abs() < 1e-6, "scale2 x2: {}", out.data[2 * 4]);
-        // Crop window (1,0,2x1) of [9,8,7] -> [8,7] at 2x1.
         let out = run1(
             DagNode {
                 id: "crp".into(),
@@ -7779,7 +7292,6 @@ mod tests {
         assert_eq!((out.width, out.height), (2, 1));
         assert_eq!(out.data[0], 8.0);
         assert_eq!(out.data[4], 7.0);
-        // Transform with zero motion is the identity.
         let out = run1(
             DagNode {
                 id: "tf".into(),
@@ -7796,8 +7308,6 @@ mod tests {
         assert_eq!(out.data, gray(2, 1, &[0.3, 0.7]).data);
     }
 
-    /// K-CMP6.2 analytic oracles for corner pin, displace, lens
-    /// distortion and UV remapping.
     #[test]
     fn dag_corner_displace_lens_mapuv_analytic_6() {
         let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
@@ -7814,7 +7324,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // CornerPin identity corners reproduce the input exactly.
         let img = gray(3, 3, &[0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]);
         let out = run1(
             DagNode {
@@ -7829,7 +7338,6 @@ mod tests {
             img.clone(),
         );
         assert_eq!(out.data, img.data);
-        // CornerPin shifted +1x moves the center impulse right.
         let mut impulse = vec![0.0f32; 9];
         impulse[4] = 1.0;
         let out = run1(
@@ -7846,7 +7354,6 @@ mod tests {
         );
         assert!((out.data[(1 * 3 + 2) * 4] - 1.0).abs() < 1e-5, "pinned impulse right: {}", out.data[(1 * 3 + 2) * 4]);
 
-        // Displace: constant R=1,G=0.5 offset (+1, 0) -> out[x]=src[x+1].
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(3, 1, &[0.0, 1.0, 0.0]));
         inputs.insert(
@@ -7883,8 +7390,6 @@ mod tests {
         assert_eq!(out.data[0], 1.0, "displace pulls impulse left in dst");
         assert_eq!(out.data[4], 0.0);
 
-        // LensDistortion: zero distortion is identity; barrel k=0.5
-        // pulls the corner sample inward (0 < v < 0.25 at px0).
         let ramp = gray(5, 1, &[0.0, 0.25, 0.5, 0.75, 1.0]);
         let out = run1(
             DagNode {
@@ -7914,7 +7419,6 @@ mod tests {
         assert!(out.data[0] > 0.05 && out.data[0] < 0.15, "barrel corner: {}", out.data[0]);
         assert_eq!(out.data[2 * 4], 0.5, "lens center unchanged");
 
-        // MapUV: reversed UV row swaps the two source pixels.
         let mut inputs = BTreeMap::new();
         inputs.insert(AovChannel::Combined, gray(2, 1, &[0.0, 1.0]));
         inputs.insert(
@@ -7949,7 +7453,6 @@ mod tests {
         assert_eq!(out.data[4], 0.0);
     }
 
-    /// K-CMP6.3 analytic oracles for the tracking-integration nodes.
     #[test]
     fn dag_tracking_family_analytic_6() {
         let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
@@ -7966,7 +7469,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // MovieDistortion with zero distortion is the identity.
         let img = gray(3, 1, &[0.2, 0.5, 0.9]);
         let out = run1(
             DagNode {
@@ -7981,8 +7483,6 @@ mod tests {
         );
         assert_eq!(out.data, img.data);
 
-        // PlaneTrackDeform: track quad shifted +1x rectifies the center
-        // impulse to the output's left-center pixel.
         let mut impulse = vec![0.0f32; 9];
         impulse[4] = 1.0;
         let out = run1(
@@ -7998,7 +7498,6 @@ mod tests {
         );
         assert!((out.data[(1 * 3 + 0) * 4] - 1.0).abs() < 1e-5, "plane impulse: {}", out.data[(1 * 3) * 4]);
 
-        // Stabilize2D translation compensates like Translate.
         let out = run1(
             DagNode {
                 id: "stab".into(),
@@ -8013,7 +7512,6 @@ mod tests {
         );
         assert_eq!(out.data[4], 1.0, "stabilized impulse moved right");
 
-        // TrackPosition interpolates between keyframes at ctx frame.
         let dag = CompositorDag {
             nodes: vec![DagNode {
                 id: "trk".into(),
@@ -8033,7 +7531,6 @@ mod tests {
         assert_eq!(all.get("trk.position").unwrap(), &DagValue::Vector([50.0, 10.0, 0.0]));
     }
 
-    /// K-CMP7.1 analytic oracles for the 16-mode blend mix.
     #[test]
     fn dag_blendmix_analytic_7() {
         let solid = |px: [f32; 4]| FloatImage {
@@ -8079,15 +7576,12 @@ mod tests {
         assert!((run(BlendMode16::ColorDodge, g(0.5), g(0.5))[0] - 1.0).abs() < 1e-6);
         assert!((run(BlendMode16::ColorBurn, g(0.5), g(0.5))[0]).abs() < 1e-6);
         assert!((run(BlendMode16::SoftLight, g(0.5), g(0.5))[0] - 0.5).abs() < 1e-6);
-        // Hue mode: gray base keeps saturation 0 -> stays gray.
         let out = run(BlendMode16::Hue, g(0.5), [1.0, 0.0, 0.0, 1.0]);
         assert!((out[0] - 0.5).abs() < 1e-6 && (out[1] - 0.5).abs() < 1e-6, "hue gray: {out:?}");
-        // Luminosity mode takes the blend's HSV value (red v=1 -> white).
         let out = run(BlendMode16::Luminosity, g(0.5), [1.0, 0.0, 0.0, 1.0]);
         assert!((out[0] - 1.0).abs() < 1e-6, "luminosity takes blend value: {out:?}");
     }
 
-    /// K-CMP7.2 analytic oracles for scalar Math and VectorMath.
     #[test]
     fn dag_math_vector_analytic_7() {
         let math = |op: MathOp, a: f32, b: f32, c: f32, clamp: bool| -> f32 {
@@ -8165,7 +7659,6 @@ mod tests {
         );
     }
 
-    /// K-CMP7.3 analytic oracles for MapRange/Clamp/ColorRamp/FloatCurve.
     #[test]
     fn dag_maprange_clamp_ramp_curve_analytic_7() {
         let run = |node: DagNode| -> DagValue {
@@ -8193,7 +7686,6 @@ mod tests {
                 other => panic!("expected float, got {other:?}"),
             }
         };
-        // MapRange linear 0.5 in [0,1] -> [10,20] = 15.
         assert_eq!(
             f(DagNode {
                 id: "mr".into(),
@@ -8210,7 +7702,6 @@ mod tests {
             }),
             15.0
         );
-        // Stepped at 0.3 with step 0.25 -> t=0.25 -> 25 in [0,100].
         assert_eq!(
             f(DagNode {
                 id: "mr".into(),
@@ -8227,7 +7718,6 @@ mod tests {
             }),
             25.0
         );
-        // Smoothstep midpoint is 0.5 -> 15.
         assert_eq!(
             f(DagNode {
                 id: "mr".into(),
@@ -8244,7 +7734,6 @@ mod tests {
             }),
             15.0
         );
-        // Clamp MinMax and Range wrap.
         assert_eq!(
             f(DagNode {
                 id: "cl".into(),
@@ -8268,7 +7757,6 @@ mod tests {
         }) - 0.25)
             .abs()
             < 1e-6);
-        // ColorRamp Linear midpoint and Constant hold.
         let ramp = |interp: ColorRampInterp, factor: f32| -> [f32; 4] {
             match run(DagNode {
                 id: "cr".into(),
@@ -8293,7 +7781,6 @@ mod tests {
         };
         assert_eq!(ramp(ColorRampInterp::Linear, 0.5), [0.5, 0.0, 0.5, 1.0]);
         assert_eq!(ramp(ColorRampInterp::Constant, 0.25), [1.0, 0.0, 0.0, 1.0]);
-        // FloatCurve two-point midpoint = 5.
         assert!((f(DagNode {
             id: "fc".into(),
             kind: DagNodeKind::FloatCurve {
@@ -8305,8 +7792,6 @@ mod tests {
             < 1e-6);
     }
 
-    /// K-CMP7.4 analytic oracles for procedural textures: exact
-    /// checker/gradient/wave values, brick center, hash determinism.
     #[test]
     fn dag_procedural_textures_analytic_7() {
         let run = |node: DagNode| -> FloatImage {
@@ -8323,7 +7808,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // Checker cell 2 on 4x4: parity flips every 2px.
         let out = run(DagNode {
             id: "chk".into(),
             kind: DagNodeKind::CheckerTexture {
@@ -8338,7 +7822,6 @@ mod tests {
         assert_eq!(&out.data[8..11], &[0.0, 0.0, 1.0], "checker x=2 color2");
         assert_eq!(&out.data[((2 * 4 + 2) * 4)..((2 * 4 + 2) * 4 + 3)], &[1.0, 0.0, 0.0], "checker diag color1");
 
-        // Gradient Linear endpoints exact.
         let out = run(DagNode {
             id: "grd".into(),
             kind: DagNodeKind::GradientTexture {
@@ -8351,7 +7834,6 @@ mod tests {
         assert!((out.data[4] - 0.5).abs() < 1e-6);
         assert!((out.data[8] - 1.0).abs() < 1e-6);
 
-        // Wave Bands sine: phase 0 -> 0.5, quarter period -> 1.0.
         let out = run(DagNode {
             id: "wav".into(),
             kind: DagNodeKind::WaveTexture {
@@ -8371,8 +7853,6 @@ mod tests {
         assert!((out.data[0] - 0.5).abs() < 1e-6, "wave phase0: {}", out.data[0]);
         assert!((out.data[4] - 1.0).abs() < 1e-6, "wave quarter: {}", out.data[4]);
 
-        // Brick: brick center blends color1/color2 50/50 at bias 0;
-        // mortar column is the mortar color.
         let out = run(DagNode {
             id: "brk".into(),
             kind: DagNodeKind::BrickTexture {
@@ -8396,7 +7876,6 @@ mod tests {
         assert!((out.data[center] - 0.45).abs() < 1e-6, "brick center blend r: {}", out.data[center]);
         assert_eq!(&out.data[(4 * 16) * 4..(4 * 16) * 4 + 3], &[0.5, 0.5, 0.5], "mortar column");
 
-        // WhiteNoise + Noise determinism and range.
         let wn = |seed: u32| {
             run(DagNode {
                 id: "wn".into(),
@@ -8428,7 +7907,6 @@ mod tests {
         assert_eq!(nz(3).data, nz(3).data, "fbm deterministic");
         assert!(nz(3).data.iter().all(|v| (0.0..=1.0).contains(v)));
 
-        // Range smoke for the remaining generators.
         let vor = run(DagNode {
             id: "vor".into(),
             kind: DagNodeKind::VoronoiTexture {
@@ -8466,7 +7944,6 @@ mod tests {
         assert!(mag.data.iter().all(|v| (0.0..=1.0).contains(v)));
     }
 
-    /// K-CMP8: the Mask node rasterizes its datablock at the context frame.
     #[test]
     fn dag_mask_node_rasterizes_analytic_8() {
         use crate::compositor::mask::{

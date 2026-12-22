@@ -1,8 +1,3 @@
-//! M0 Grease Pencil Parity Measurement Harness (function tolerances + SSIM / CIEDE2000 ΔE).
-//!
-//! Compares Aetheria's GP evaluation & rendering against Blender 065ab41f mathematical
-//! specifications, cross-checks GPU vs CPU rasterization via SSIM & CIEDE2000, and validates
-//! optional external golden fixtures under `benchmarks/gp_parity/golden/` when generated.
 
 use geometry::core::math::Vec3 as FVec3;
 use geometry::grease_pencil::{
@@ -27,7 +22,6 @@ fn srgb_to_linear(c: f64) -> f64 {
 
 fn rgba_to_lab(px: &[u8]) -> [f64; 3] {
     let a = px[3] as f64 / 255.0;
-    // Composite over black so transparent alpha differences also contribute cleanly.
     let r = srgb_to_linear((px[0] as f64 / 255.0) * a);
     let g = srgb_to_linear((px[1] as f64 / 255.0) * a);
     let b = srgb_to_linear((px[2] as f64 / 255.0) * a);
@@ -47,7 +41,6 @@ fn rgba_to_lab(px: &[u8]) -> [f64; 3] {
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
-/// Computes CIEDE2000 color difference between two CIE Lab colors.
 fn ciede2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     let (l1, a1, b1) = (lab1[0], lab1[1], lab1[2]);
     let (l2, a2, b2) = (lab2[0], lab2[1], lab2[2]);
@@ -128,8 +121,6 @@ fn luminance(px: &[u8]) -> f64 {
         * a
 }
 
-/// Standard Wang et al. (2004) local sliding-window luminance SSIM on RGBA8 buffers
-/// (`8x8` Gaussian-weighted window, `sigma = 1.5`; returns `[0, 1]`, `1.0` = identical).
 pub fn ssim_rgba(a: &[u8], b: &[u8], width: u32, height: u32) -> f64 {
     let w = width as usize;
     let h = height as usize;
@@ -219,7 +210,6 @@ pub fn mean_delta_e2000_rgba(a: &[u8], b: &[u8]) -> f64 {
 
 #[test]
 fn m0_function_parity_math_fixtures() {
-    // 1. Simplify Merge: matches Blender MOD_grease_pencil_simplify.cc curves_merge_by_distance.
     let pts = vec![
         FVec3::new(0.0, 0.0, 0.0),
         FVec3::new(0.1, 0.0, 0.0),
@@ -230,7 +220,6 @@ fn m0_function_parity_math_fixtures() {
     assert_eq!(merged.len(), 3);
     assert!((merged[1].x - 0.2).abs() < 1e-6);
 
-    // 2. Cyclic Bezier vs Cyclic NURBS (NURBS must preserve final control endpoint).
     let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
     p0.radius = 0.05;
     let mut p1 = GpPoint::new(1.0, 0.0, 0.0);
@@ -256,7 +245,6 @@ fn m0_function_parity_math_fixtures() {
         "cyclic NURBS wraps cleanly back toward p0={first_pt:?}, last={last_pt:?}"
     );
 
-    // 3. Erase segment intersection & straddle on cyclic stroke.
     let square = GpStrokeData {
         points: vec![
             FVec3::new(-1.0, -1.0, 0.0),
@@ -273,7 +261,6 @@ fn m0_function_parity_math_fixtures() {
     let erased = gp_erase_stroke(&square, FVec3::new(0.0, -1.0, 0.0), 0.3, GpEraseMode::Hard);
     assert_eq!(erased.len(), 1, "single cyclic cut wraps into 1 open stroke");
 
-    // 4. Opacity & Thickness explicit radius semantics.
     let t = gp_thickness(&bez, 2.0);
     assert!((t.points[0].radius - 0.10).abs() < 1e-6);
     let o = gp_opacity(&bez, 0.25);
@@ -286,8 +273,6 @@ fn m0_function_parity_math_fixtures() {
 
 #[test]
 fn m0_render_metrics_and_cross_backend_oracle() {
-    // Metrics self-check: identical -> SSIM=1.0, dE=0.0; mismatched spatial structure with
-    // identical global mean/variance still scores low under 8x8 sliding-window SSIM.
     let black = vec![0, 0, 0, 255];
     let white = vec![255, 255, 255, 255];
     assert!((ssim_rgba(&white, &white, 1, 1) - 1.0).abs() < 1e-9);
@@ -316,7 +301,6 @@ fn m0_render_metrics_and_cross_backend_oracle() {
         "local windowed SSIM must penalize orthogonal spatial split despite equal global stats (ssim={structural_ssim:.4})"
     );
 
-    // Cross-backend check on a simple horizontal stroke scene (GPU vs CPU rasterizer).
     let mut scene = UnifiedScene::from_forma_script("gp_m0", Some("a = box(0.01, 0.01, 0.01)"))
         .expect("scene");
     let mut layer = GpLayer::new("ink");
@@ -364,7 +348,6 @@ fn m0_render_metrics_and_cross_backend_oracle() {
         )
         .expect("cpu gp");
 
-    // Both backends must light up red pixels in the center row.
     let center = (32 * 64 + 32) * 4;
     let gpx = &gpu_rgba[center..center + 4];
     let cpx = &cpu_rgba[center..center + 4];
@@ -389,7 +372,6 @@ fn m0_render_metrics_and_cross_backend_oracle() {
     );
     assert_eq!(inline_merge.len(), 3);
 
-    // Optional external Blender fixture verification against `18d_mod_simplify_merge` (`simplify_merge.json`).
     let golden_json = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../benchmarks/gp_parity/golden/simplify_merge.json");
     if golden_json.is_file() {
@@ -453,7 +435,6 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
     let sun = glam::Vec3::new(0.0, 0.0, 1.0);
     let (w, h) = (64u32, 64u32);
 
-    // 1. Filled square with inner hole (fill_id=1).
     let mut scene =
         UnifiedScene::from_forma_script("gp_m9_hole", Some("a = box(0.005, 0.005, 0.005)"))
             .expect("scene");
@@ -493,8 +474,6 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
     scene.register_grease_pencil(db);
 
     let (gpu_hole, cpu_hole) = render_gpu_and_cpu(&scene, w, h, &cam, sun);
-    // Border ring around x=+0.45 (col ~46, row 32) is filled; outside at col 4 is clear;
-    // hole corner at x=+0.15, z=+0.15 (col ~37, row 27, away from tiny origin box) is clear.
     let ring_px = (32 * 64 + 46) * 4;
     let hole_px = (27 * 64 + 37) * 4;
     assert!(gpu_hole[ring_px + 1] > 180 && cpu_hole[ring_px + 1] > 180);
@@ -507,7 +486,6 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
         "GPU vs CPU fill+hole windowed SSIM={hole_ssim:.4}, dE={hole_de:.4}"
     );
 
-    // 2. Multi-mask + Flat caps cross-backend parity.
     let mut scene_mm =
         UnifiedScene::from_forma_script("gp_m9_mm", Some("a = box(0.005, 0.005, 0.005)"))
             .expect("scene");
@@ -567,7 +545,6 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
         "GPU vs CPU multi-mask windowed SSIM={mm_ssim:.4}, dE={mm_de:.4} (gpu_lit={gpu_lit}, cpu_lit={cpu_lit})"
     );
 
-    // 3. Per-layer holdout material parity across GPU and CPU.
     let mut scene_ho =
         UnifiedScene::from_forma_script("gp_m9_ho", Some("a = box(0.005, 0.005, 0.005)"))
             .expect("scene");
@@ -592,8 +569,8 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
     db_ho.add_layer(cutter_l);
     scene_ho.register_grease_pencil(db_ho);
     let (gpu_ho, cpu_ho) = render_gpu_and_cpu(&scene_ho, w, h, &cam, sun);
-    let cut_px = (32 * 64 + 38) * 4; // x ≈ +0.2 -> punched to alpha=0
-    let blue_px = (32 * 64 + 20) * 4; // x ≈ -0.35 -> still blue
+    let cut_px = (32 * 64 + 38) * 4;
+    let blue_px = (32 * 64 + 20) * 4;
     assert_eq!(gpu_ho[cut_px + 3], 0, "GPU holdout cuts underlying layer");
     assert_eq!(cpu_ho[cut_px + 3], 0, "CPU holdout cuts underlying layer");
     assert!(gpu_ho[blue_px + 2] > 180 && cpu_ho[blue_px + 2] > 180);
@@ -607,7 +584,6 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
 
 #[test]
 fn m9_datablock_curves_modifiers_and_io_parity() {
-    // M1: LayerGroup + explicit Frame duration + shared GpDrawing + HandleType + Subdivide.
     let mut db = GreasePencilDatablock::new("cert");
     let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
     p0.handle_type_right = GpPointHandleType::Vector;
@@ -653,7 +629,6 @@ fn m9_datablock_curves_modifiers_and_io_parity() {
     let (vis, g_op) = db.effective_layer_visibility_and_opacity(0);
     assert!(vis && (g_op - 0.5).abs() < 1e-6);
 
-    // M8: SVG roundtrip + multipage PDF + GLB bounds.
     let svg = gp_export_svg(&db, 0);
     assert!(svg.contains("<svg") && svg.contains("<path"));
     let reimported = gp_import_svg(&svg, &GpStroke::new(vec![]));

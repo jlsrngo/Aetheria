@@ -1,5 +1,3 @@
-//! Bridge from Compositional Rig Kernel (`rig-core` + `rig-lang`) and Geometry Kernel (`forma-core`)
-//! into GPU-ready `MeshData` for `aetheria-render` (`wgpu` MToon + inverted-hull outline pipeline).
 
 use render_gpu::mesh::{compute_uv_tangents, MeshData, Vertex};
 use super::forma_bridge::z_up_to_y_up;
@@ -11,22 +9,17 @@ use rigging::{
     evaluate_dqs_skinning_scaled, evaluate_lbs_skinning, BoneWorldPose, DeformStackKind, RigSystem,
 };
 
-/// Skinning deform mode for the Forma→GPU bridge (kernel parity K-RIG9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeformMode {
     #[default]
     Lbs,
     Dqs,
-    /// DQS with scale/shear correction (rigging `evaluate_dqs_skinning_scaled`).
     DqsScaled,
-    /// Le & Hodgins centers-of-rotation skinning (rigging CoR kernel).
     Cor,
 }
 use rigging::lang::{eval_rig_script_with_meshes, RigObservation};
 use std::collections::BTreeMap;
 
-/// Deforms `mesh` (`part_name`) against pre-evaluated `poses` using volume-preserving DQS (or LBS),
-/// converting Forma Z-up positions to Aetheria Y-up and preserving face-corner UVs and recomputed tangents.
 pub fn build_skinned_mesh_data_with_poses(
     mesh: &PolyMesh,
     rig: &RigSystem,
@@ -47,9 +40,6 @@ pub fn build_skinned_mesh_data_with_poses(
     )
 }
 
-/// Resolves the authoritative skinning mode/stack for `part_name` from `rig`
-/// (`part_deform_stacks`, `part_deform_modes`, or automatic `DqsScaled` when any bound bone
-/// has non-unit scale) and builds GPU-ready Y-up `MeshData`.
 pub fn build_skinned_mesh_data_for_rig_part(
     mesh: &PolyMesh,
     rig: &RigSystem,
@@ -100,8 +90,6 @@ pub fn build_skinned_mesh_data_for_rig_part(
     build_skinned_mesh_data_with_poses_mode(mesh, rig, poses, part_name, mode)
 }
 
-/// Mode-explicit variant (kernel parity K-RIG9): LBS / DQS / scale-corrected
-/// DQS / CoR dispatch.
 pub fn build_skinned_mesh_data_with_poses_mode(
     mesh: &PolyMesh,
     rig: &RigSystem,
@@ -134,7 +122,6 @@ fn finalize_skinned_mesh_data(mesh: &PolyMesh, deformed: &[Vec3]) -> Result<Mesh
         .map(|p| Vec3::from_array(z_up_to_y_up(FVec3::new(p.x as f64, p.y as f64, p.z as f64))))
         .collect();
 
-    // Smooth normal accumulation over source PolyMesh vertex indices so welded corners share normals cleanly.
     let mut normal_acc = vec![Vec3::ZERO; deformed_yup.len()];
     let mut face_tris = Vec::with_capacity(mesh.faces.len());
     let mut est_indices = 0usize;
@@ -215,8 +202,6 @@ fn finalize_skinned_mesh_data(mesh: &PolyMesh, deformed: &[Vec3]) -> Result<Mesh
     Ok(out)
 }
 
-/// Evaluates `rig` once and deforms `mesh` (`part_name`) into GPU-ready Y-up `MeshData`
-/// preserving corner UVs, welded smooth outline normals, and recomputed tangents.
 pub fn build_skinned_mesh_data(
     mesh: &PolyMesh,
     rig: &mut RigSystem,
@@ -227,8 +212,6 @@ pub fn build_skinned_mesh_data(
     build_skinned_mesh_data_with_poses(mesh, rig, &poses, part_name, use_dqs)
 }
 
-/// Evaluates a Rig-Pipe script transactionally against `meshes`, runs `rig.evaluate()` once,
-/// and builds GPU-ready `MeshData` for every bound mesh part using volume-preserving DQS.
 pub fn eval_rig_pipe_to_render_meshes(
     rig: &mut RigSystem,
     rig_script: &str,
@@ -296,18 +279,14 @@ fn push_glb_png_texture(
     Ok(tex_idx)
 }
 
-/// Optional sampled keyframe animation clip (glTF Y-up space) embedded into exported rigged `.glb` files.
 #[derive(Debug, Clone)]
 pub struct RigGlbAnimationClip {
     pub name: String,
     pub times: Vec<f32>,
-    /// Per-bone local rotation quaternions (`[x, y, z, w]`) matching `times.len()`.
     pub bone_rotations: BTreeMap<String, Vec<[f32; 4]>>,
-    /// Per-bone local translations (`[x, y, z]`) matching `times.len()`.
     pub bone_translations: BTreeMap<String, Vec<[f32; 3]>>,
 }
 
-/// One pre-evaluated deformed mesh part + PBR material maps for posed `.glb` export (e.g. Studio / Jolteon).
 pub struct EvaluatedGlbPart<'a> {
     pub name: String,
     pub mesh: &'a MeshData,
@@ -318,9 +297,6 @@ pub struct EvaluatedGlbPart<'a> {
     pub baked_maps: Option<&'a material::BakedMaterialMaps>,
 }
 
-/// Exports ANY arbitrary `rigging::RigSystem` + bound Forma `PolyMesh` parts into a valid
-/// binary glTF 2.0 `.glb` (with `nodes`, `skins`, `JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`,
-/// and a subtle idle animation track) — completely free of 22-bone humanoid lock-in!
 pub fn export_arbitrary_rig_glb_bytes(
     meshes: &BTreeMap<String, PolyMesh>,
     rig: &RigSystem,
@@ -328,10 +304,6 @@ pub fn export_arbitrary_rig_glb_bytes(
     export_arbitrary_rig_glb_with_materials_and_animation(meshes, rig, None, None)
 }
 
-/// Exports ANY arbitrary `rigging::RigSystem` + bound Forma `PolyMesh` parts into a valid
-/// binary glTF 2.0 `.glb`, optionally embedding Material Core PBR PNG textures (`baseColorTexture`,
-/// `metallicRoughnessTexture`, `occlusionTexture`, `normalTexture`, `emissiveTexture`) and a real
-/// multi-bone keyframed animation clip from `SimulationWorld` / `CharacterActionSequence`.
 pub fn export_arbitrary_rig_glb_with_materials_and_animation(
     meshes: &BTreeMap<String, PolyMesh>,
     rig: &RigSystem,
@@ -361,8 +333,6 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
     let mut buffer_views: Vec<Value> = Vec::new();
     let mut accessors: Vec<Value> = Vec::new();
 
-    // Global morph target names (union across bound parts' banks, in
-    // first-appearance order; per-part banks are name-sorted BTreeMaps).
     let mut global_target_names: Vec<String> = Vec::new();
     for part_name in rig.bindings.keys() {
         if let Some(bank) = rig.shape_keys.get(part_name) {
@@ -373,8 +343,6 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
             }
         }
     }
-    // Mesh-level morph weights: first part bank containing each target
-    // wins (muted targets export weight 0).
     let morph_weights: Vec<f32> = global_target_names
         .iter()
         .map(|tname| {
@@ -398,10 +366,8 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
         map
     };
 
-    // Build primitives and glTF materials for every bound mesh part (converting Forma Z-up -> glTF Y-up).
     let mut primitives: Vec<Value> = Vec::new();
     let mut gltf_materials: Vec<Value> = Vec::new();
-    // K-MAT18: glTF material extensions used by any exported material.
     let mut used_extensions: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     let mut gltf_images: Vec<Value> = Vec::new();
     let mut gltf_textures: Vec<Value> = Vec::new();
@@ -609,13 +575,9 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
             "type": "VEC4"
         }));
 
-        // Morph targets (kernel parity K-RIG24): POSITION + NORMAL deltas
-        // per global target name (union across parts, zero-filled where a
-        // part lacks the target), in corner-vertex order.
         let morph_bank = rig.shape_keys.get(part_name);
         let mut prim_targets: Vec<Value> = Vec::new();
         if !global_target_names.is_empty() {
-            // Source-vertex triangles for morphed-normal computation.
             let mut src_tris: Vec<[usize; 3]> = Vec::new();
             for (fi, face) in poly.faces.iter().enumerate() {
                 for &[c0, c1, c2] in &face_tris[fi] {
@@ -867,7 +829,6 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
         return Err("export_arbitrary_rig_glb: no non-empty bound meshes found".into());
     }
 
-    // Build joint nodes + exact inverseBindMatrices (converting bone head Z-up -> glTF Y-up).
     let mut children_map: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut root_joints: Vec<usize> = Vec::new();
     let mut ibm_bytes: Vec<u8> = Vec::with_capacity(bone_order.len() * 64);
@@ -930,8 +891,6 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
         "skin": 0
     }));
 
-    // Build glTF animations: embed real sampled SimulationWorld/CharacterActionSequence tracks when provided,
-    // otherwise fall back to a 2-keyframe idle clip on the distal joint.
     let mut anim_channels: Vec<Value> = Vec::new();
     let mut anim_samplers: Vec<Value> = Vec::new();
     let mut anim_name = "idle".to_string();
@@ -1129,17 +1088,14 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
     glb.extend_from_slice(&2u32.to_le_bytes());
     glb.extend_from_slice(&(total_len as u32).to_le_bytes());
     glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
-    glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); // JSON
+    glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
     glb.extend_from_slice(&json_bytes);
     glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    glb.extend_from_slice(&0x004E4942u32.to_le_bytes()); // BIN
+    glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
     glb.extend_from_slice(&bin);
     Ok(glb)
 }
 
-/// Exports pre-evaluated deformed `MeshData` parts (already in glTF Y-up meters) together with
-/// embedded Material Core PBR PNG textures (`albedo`, `orm`, `normal`, `emissive`) into a binary glTF 2.0 `.glb`.
-/// Used for posed-frame `.glb` export AND `JolteonCpu` offline lookdev parity.
 pub fn export_evaluated_parts_glb_bytes(parts: &[EvaluatedGlbPart<'_>]) -> Result<Vec<u8>, String> {
     use serde_json::{json, Value};
 
@@ -1387,7 +1343,6 @@ mod tests {
 
     #[test]
     fn arbitrary_non_humanoid_rig_exports_and_verifies_skinned_glb() {
-        // Non-humanoid 3-bone dragon tail built in Forma Core + bound via BoneDry GVB
         let mut tail = make_cylinder(0.10, 1.2, 16, 1);
         tail.translate(FVec3::new(0.0, 0.0, 0.6));
         let mut meshes = BTreeMap::new();
@@ -1482,7 +1437,6 @@ mod tests {
         let mut meshes = BTreeMap::new();
         meshes.insert("p".to_string(), mesh);
         let glb = export_arbitrary_rig_glb_bytes(&meshes, &rig).unwrap();
-        // Parse the JSON chunk.
         let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json: serde_json::Value =
             serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
@@ -1500,7 +1454,6 @@ mod tests {
             json["meshes"][0]["extras"]["vrmExpressionPresets"]["aa"],
             serde_json::json!([0])
         );
-        // Morph POSITION min/max present (required by glTF spec).
         let acc_idx = targets[0]["POSITION"].as_u64().unwrap() as usize;
         let acc = &json["accessors"][acc_idx];
         assert!(acc.get("min").is_some() && acc.get("max").is_some(), "morph acc bounds: {acc}");
@@ -1508,9 +1461,6 @@ mod tests {
 
     #[test]
     fn kmot_mat18_rig_glb_emits_khr_material_extensions() {
-        // K-MAT18: clearcoat car paint + transmission glass + MToon character
-        // material extensions must land in the rig GLB JSON with
-        // extensionsUsed registration.
         let mut mesh = make_cylinder(0.10, 1.2, 12, 1);
         mesh.materials = vec![geometry::core::mesh::Material {
             name: "car_paint".into(),
@@ -1531,7 +1481,6 @@ mod tests {
             anisotropy: 0.6,
             mtoon: None,
         }];
-        // Emissive color so the strength extension has a factor to scale.
         mesh.materials[0].emissive = [0.2, 0.0, 0.0];
         let mut rig = RigSystem::new();
         rig.skeleton

@@ -1,4 +1,3 @@
-//! Small mesh AABB, UV, and depsgraph helpers.
 use super::prelude::*;
 use super::*;
 

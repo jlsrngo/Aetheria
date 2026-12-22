@@ -1,18 +1,3 @@
-//! Audio timeline mixdown, AV-sync decisions, waveform peaks and
-//! spatial gain/pan (`scene_core::sequencer::audio_mix`, K-CMP16.1).
-//!
-//! Mixdown renders a `StripStack` frame range to interleaved stereo
-//! samples. Placement reuses the VSE resolution (`strips_at`, so
-//! meta retiming, mute and channel mute apply): for each timeline
-//! frame, each active leaf sound strip contributes the source
-//! samples its resolved `source_frame` maps to, scaled by the
-//! strip volume/pan fcurves and optional 3D spatialization.
-//! Pitch-corrected strips instead time-stretch their whole buffer
-//! once (WSOLA, mean retiming speed) and are laid out sequentially
-//! at their timeline start (top-level placement in v1).
-//!
-//! Preparation order per strip: source → pitch-correction stretch
-//! (if flagged) → pitch-fcurve average shift → sound-modifier chain.
 
 use super::sound::{apply_pitch, apply_sound_modifiers};
 use super::strips::{Strip, StripKind, StripStack};
@@ -20,20 +5,15 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// AV-sync playback mode (K-CMP16.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AvSyncMode {
-    /// Keep A/V aligned within tolerance: hold or drop video frames.
     #[default]
     SyncToAudio,
-    /// Never hold: drop late video frames, present early ones.
     FrameDropping,
-    /// Ignore clocks: present every video frame.
     PlayEveryFrame,
 }
 
-/// What the player should do with the next video frame (K-CMP16.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncDecision {
@@ -42,11 +22,6 @@ pub enum SyncDecision {
     HoldVideoFrame,
 }
 
-/// Decides video presentation from audio/video clock drift
-/// (K-CMP16.1). `drift = video_time - audio_time` (positive = video
-/// ahead/late). SyncToAudio holds for sub-frame drift beyond the
-/// tolerance (either sign) and drops whole frames once a full frame
-/// is late; FrameDropping never holds; PlayEveryFrame ignores drift.
 pub fn sync_decision(
     mode: AvSyncMode,
     audio_time_s: f32,
@@ -100,8 +75,6 @@ pub fn sync_decision(
     })
 }
 
-/// Min/max peak pairs per bucket for waveform display (K-CMP16.1).
-/// `buckets` must be > 0; empty input yields zero peaks.
 pub fn waveform_peaks(samples: &[f32], buckets: usize) -> Result<Vec<(f32, f32)>, String> {
     if buckets == 0 {
         return Err("[CHECK] waveform buckets must be > 0".into());
@@ -124,7 +97,6 @@ pub fn waveform_peaks(samples: &[f32], buckets: usize) -> Result<Vec<(f32, f32)>
     Ok(out)
 }
 
-/// Distance attenuation models matching Blender / Audaspace `AUD_DistanceModel`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DistanceModel {
@@ -138,7 +110,6 @@ pub enum DistanceModel {
     ExponentClamped,
 }
 
-/// 3D spatial audio parameters matching Blender Speaker / Audaspace `SoftwareDevice`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpatialAudioParams {
@@ -171,8 +142,6 @@ impl Default for SpatialAudioParams {
     }
 }
 
-/// Distance attenuation, directional cone attenuation, and Audaspace
-/// azimuth stereo pan (`ChannelMapperReader` + `SoftwareDevice`) for a 3D source.
 pub fn spatial_gain_pan_ex(
     listener: [f32; 3],
     source: [f32; 3],
@@ -280,9 +249,6 @@ pub fn spatial_gain_pan_ex(
     (gain, pan)
 }
 
-/// Distance gain + stereo pan for a 3D-positioned source (K-CMP16.1),
-/// delegating to [`spatial_gain_pan_ex`] with Blender Audaspace azimuth
-/// (`atan2` angle in `[-1, 1]`) and `InverseClamped` attenuation.
 pub fn spatial_gain_pan(
     listener: [f32; 3],
     source: [f32; 3],
@@ -301,14 +267,9 @@ pub fn spatial_gain_pan(
     spatial_gain_pan_ex(listener, source, listener_forward, [0.0, 1.0, 0.0], &params)
 }
 
-/// Default speed of sound in air (m/s), matching Blender `Scene::audio.speed_of_sound`.
 pub const DEFAULT_SPEED_OF_SOUND: f32 = 343.3;
-/// Maximum pitch clamp in Blender `extern/audaspace/src/devices/SoftwareDevice.cpp` (`PITCH_MAX`).
 pub const DOPPLER_PITCH_MAX: f32 = 10.0;
 
-/// Computes Blender/Audaspace Doppler pitch multiplier (`SoftwareDevice.cpp` lines 129–150):
-/// `(c - factor * v_listener_toward_source) / (c - factor * v_source_toward_listener) * user_pitch`,
-/// clamped to `[0, DOPPLER_PITCH_MAX]`.
 pub fn doppler_pitch_factor(
     listener_pos: [f32; 3],
     listener_vel: [f32; 3],
@@ -326,7 +287,6 @@ pub fn doppler_pitch_factor(
     {
         return base;
     }
-    // SL vector points from source toward listener (`m_device->m_location - m_location` in Audaspace).
     let sl = Vec3::from_array(listener_pos) - Vec3::from_array(source_pos);
     let dist = sl.length();
     if dist <= 1e-6 || !dist.is_finite() {
@@ -379,7 +339,6 @@ fn lerp_vec3_keys(keys: &[(f32, [f32; 3])], t: f32, fallback: [f32; 3]) -> [f32;
     ]
 }
 
-/// Scene-level 3D NLA sound emitter matching Blender's `Speaker` datablock + NLA sound strip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneSpeaker {
@@ -464,7 +423,6 @@ impl SceneSpeaker {
     }
 }
 
-/// Camera/listener kinematic sample at one timeline frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ListenerFrame {
     pub position: [f32; 3],
@@ -484,7 +442,6 @@ impl Default for ListenerFrame {
     }
 }
 
-/// Per-frame evaluated snapshot of a [`SceneSpeaker`] inside `EvaluatedSceneFrame`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluatedSceneSpeaker {
@@ -497,9 +454,6 @@ pub struct EvaluatedSceneSpeaker {
     pub pitch: f32,
 }
 
-/// Mixes scene-level NLA [`SceneSpeaker`] emitters with animated 3D positions,
-/// per-frame [`ListenerFrame`] kinematics, spatial attenuation/cone/azimuth, and
-/// real-time Doppler pitch shift matching Blender `SoftwareDevice`.
 pub fn mixdown_scene_speakers_stereo(
     speakers: &[SceneSpeaker],
     sources: &BTreeMap<String, Vec<f32>>,
@@ -541,7 +495,6 @@ pub fn mixdown_scene_speakers_stereo(
         if src.is_empty() {
             continue;
         }
-        // Accumulate continuous source playhead honoring Doppler rate per frame.
         let mut playhead = if (frame_start as f32 / fps) > spk.start_time_s {
             ((frame_start as f32 / fps) - spk.start_time_s) as f64 * sample_rate as f64
         } else {
@@ -621,10 +574,8 @@ pub fn mixdown_scene_speakers_stereo(
     Ok(out)
 }
 
-/// Unique playback handle ID managed by [`SoftwareAudioDevice`].
 pub type AudioHandleId = u64;
 
-/// Initial playback configuration for [`SoftwareAudioDevice::play`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackConfig {
     pub volume: f32,
@@ -673,10 +624,6 @@ struct StreamingHandle {
     first_block: bool,
 }
 
-/// Real-time streaming stereo mixer mirroring `audaspace::SoftwareDevice`:
-/// lock-free block callback (`mix_into_slice`), play/pause/resume/stop/seek,
-/// per-block linear volume/pan ramping (`m_old_volume -> m_volume`), 3D spatial
-/// attenuation/cone/azimuth, and Doppler pitch shifting.
 pub struct SoftwareAudioDevice {
     sample_rate: u32,
     master_volume: f32,
@@ -865,8 +812,6 @@ impl SoftwareAudioDevice {
         self.handles.len()
     }
 
-    /// Mixes one block of interleaved stereo samples (`[L0, R0, L1, R1, ...]`)
-    /// directly into the caller-provided audio buffer (zero heap allocations).
     pub fn mix_into_slice(&mut self, out_interleaved_stereo: &mut [f32]) {
         out_interleaved_stereo.fill(0.0);
         let frames = out_interleaved_stereo.len() / 2;
@@ -956,8 +901,6 @@ impl SoftwareAudioDevice {
     }
 }
 
-/// Prepares one strip's sample buffer (K-CMP16.1 order documented
-/// at module level). Missing sources yield an empty buffer.
 fn prepare_buffer(leaf: &Strip, src: &[f32], sample_rate: u32) -> Result<Vec<f32>, String> {
     let mut buf = if leaf.pitch_correction {
         leaf.retime_audio_samples(src, sample_rate)?
@@ -994,9 +937,6 @@ fn ensure_prepared(
     Ok(())
 }
 
-/// Renders the stack's audio for a frame range to stereo samples
-/// (K-CMP16.1). `sources` maps strip id → mono samples (decoded
-/// media buffers; decoders are the audio engine's job).
 pub fn mixdown_stereo(
     stack: &StripStack,
     sources: &BTreeMap<String, Vec<f32>>,
@@ -1030,7 +970,6 @@ pub fn mixdown_stereo(
     let total = total_f as usize;
     let mut out = vec![[0.0f32; 2]; total];
 
-    // Prepared buffers per strip id (with pitch-correction flag noted).
     let mut prepared: BTreeMap<String, (Vec<f32>, bool)> = BTreeMap::new();
 
     for frame in frame_start..=frame_end {
@@ -1078,7 +1017,6 @@ pub fn mixdown_stereo(
             let is_direct = stack.strips.iter().any(|s| s.id == r.id);
 
             if *pitch_corr && is_direct {
-                // Prepared time-stretched buffer indexed relative to strip start_frame.
                 let strip_sample0 = ((frame - r.start_frame) as f64 * spf_f64).round() as i64;
                 for (k, oi) in (chunk_start..chunk_end).enumerate() {
                     let bi = strip_sample0 + k as i64;
@@ -1095,7 +1033,6 @@ pub fn mixdown_stereo(
                 }
                 continue;
             }
-            // Continuous retiming + playback-rate resampling matching Blender SequenceHandle.
             let speed = leaf.effective_speed_at(frame as f32);
             if speed <= 0.0 {
                 continue;
@@ -1128,11 +1065,6 @@ pub fn mixdown_stereo(
     Ok(out)
 }
 
-/// Builds Text strips from a `.words.json`-style word-timing array
-/// (K-CMP16.1 core/audio bridge): `[{word, start, end}, …]` seconds,
-/// optionally wrapped as `{"words": […]}`. Words separated by a
-/// pause ≥ 0.8 s start a new cue. Strip end frame =
-/// `round(end*fps) - 1` clamped to the start frame.
 pub fn text_strips_from_words(
     words_json: &str,
     fps: f32,
@@ -1218,19 +1150,15 @@ pub fn text_strips_from_words(
     Ok(strips)
 }
 
-/// Standard broadcast/web integrated loudness target (−16 LUFS, −1.0 dBTP).
 pub const TARGET_LOUDNESS_LUFS: f32 = -16.0;
-pub const TRUE_PEAK_CEILING_LINEAR: f32 = 0.891_250_9; // 10^(-1.0 / 20.0)
+pub const TRUE_PEAK_CEILING_LINEAR: f32 = 0.891_250_9;
 
-/// Applies ITU-R BS.1770-4 Stage-1 pre-filter shelf (+4 dB @ 1681.97 Hz)
-/// and Stage-2 RLB high-pass (~38.14 Hz) K-weighting at arbitrary sample rate.
 pub fn bs1770_k_weight(samples: &[f32], sample_rate: u32) -> Result<Vec<f64>, String> {
     if sample_rate == 0 {
         return Err("[CHECK] BS.1770 sample rate must be > 0".into());
     }
     let fs = (sample_rate.max(8000)) as f64;
     let pi = std::f64::consts::PI;
-    // Stage 1: head-model high shelf
     let vh = 10.0f64.powf(3.999_843_853_973_347 / 20.0);
     let vb = vh.powf(0.499_666_774_154_541_6);
     let k1 = (pi * 1681.974_450_955_533 / fs).tan();
@@ -1242,7 +1170,6 @@ pub fn bs1770_k_weight(samples: &[f32], sample_rate: u32) -> Result<Vec<f64>, St
     let a1_1 = 2.0 * (k1 * k1 - 1.0) / a0_1;
     let a2_1 = (1.0 - k1 / q1 + k1 * k1) / a0_1;
 
-    // Stage 2: RLB weighting high-pass
     let k2 = (pi * 38.135_470_876_024_44 / fs).tan();
     let q2 = 0.500_327_037_323_877_3;
     let a0_2 = 1.0 + k2 / q2 + k2 * k2;
@@ -1273,7 +1200,6 @@ pub fn bs1770_k_weight(samples: &[f32], sample_rate: u32) -> Result<Vec<f64>, St
     Ok(out)
 }
 
-/// 4× Catmull-Rom oversampled true peak amplitude (linear) per ITU-R BS.1770-4.
 pub fn measure_true_peak_4x(samples: &[f32]) -> f32 {
     let mut tp = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
     if samples.len() < 4 {
@@ -1295,8 +1221,6 @@ pub fn measure_true_peak_4x(samples: &[f32]) -> f32 {
     tp
 }
 
-/// Measures ITU-R BS.1770-4 integrated loudness in LUFS using K-weighting
-/// and 400 ms gated blocks (−70 LKFS absolute, −10 LU relative).
 pub fn measure_bs1770_lufs(samples: &[f32], sample_rate: u32) -> Result<f32, String> {
     if samples.is_empty() {
         return Err("[CHECK] cannot measure loudness of zero samples".into());
@@ -1342,8 +1266,6 @@ pub fn measure_bs1770_lufs(samples: &[f32], sample_rate: u32) -> Result<f32, Str
     Ok(to_lufs(final_ms) as f32)
 }
 
-/// Computes linear loudness gain to reach `target_lufs` using full ITU-R BS.1770-4
-/// K-weighting and 400 ms gated blocks at `sample_rate` (default target −16 LUFS, K-CMP16.2).
 pub fn loudness_gain_to_lufs_bs1770(
     samples: &[f32],
     sample_rate: u32,
@@ -1354,7 +1276,6 @@ pub fn loudness_gain_to_lufs_bs1770(
     }
     let current_lufs = measure_bs1770_lufs(samples, sample_rate)?;
     let gain = 10f32.powf((target_lufs - current_lufs) / 20.0);
-    // Respect −1.0 dBTP true-peak ceiling when boosting.
     let tp = measure_true_peak_4x(samples);
     if tp > 0.0 && tp * gain > TRUE_PEAK_CEILING_LINEAR && target_lufs <= 0.0 {
         Ok(gain.min(TRUE_PEAK_CEILING_LINEAR / tp).max(0.01))
@@ -1363,7 +1284,6 @@ pub fn loudness_gain_to_lufs_bs1770(
     }
 }
 
-/// Computes BS.1770 loudness gain at the engine standard 48 kHz sample rate (K-CMP16.2, −16 LUFS).
 pub fn loudness_gain_to_lufs(samples: &[f32], target_lufs: f32) -> Result<f32, String> {
     loudness_gain_to_lufs_bs1770(samples, 48_000, target_lufs)
 }
@@ -1389,8 +1309,6 @@ fn wav_pcm16_header_sizes(sample_count: usize, sample_rate: u32) -> Result<(u32,
     Ok((data_bytes, riff_size, byte_rate))
 }
 
-/// Encodes interleaved stereo float samples as a WAV PCM16 byte
-/// buffer (K-CMP16.2; samples clamped to [-1, 1] on encode).
 pub fn encode_wav_pcm16(samples: &[[f32; 2]], sample_rate: u32) -> Result<Vec<u8>, String> {
     let (data_bytes, riff_size, byte_rate) = wav_pcm16_header_sizes(samples.len(), sample_rate)?;
     let mut out = Vec::with_capacity(44 + data_bytes as usize);
@@ -1398,12 +1316,12 @@ pub fn encode_wav_pcm16(samples: &[[f32; 2]], sample_rate: u32) -> Result<Vec<u8
     out.extend_from_slice(&riff_size.to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&4u16.to_le_bytes()); // block align
-    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_bytes.to_le_bytes());
     for pair in samples {
@@ -1416,7 +1334,6 @@ pub fn encode_wav_pcm16(samples: &[[f32; 2]], sample_rate: u32) -> Result<Vec<u8
     Ok(out)
 }
 
-/// Writes a WAV PCM16 mixdown file (K-CMP16.2).
 pub fn write_wav_pcm16(
     path: &std::path::Path,
     samples: &[[f32; 2]],
@@ -1462,7 +1379,6 @@ mod tests {
             sync_decision(AvSyncMode::SyncToAudio, 1.0, 0.98, tol, fd).unwrap(),
             SyncDecision::HoldVideoFrame
         );
-        // FrameDropping never holds.
         assert_eq!(
             sync_decision(AvSyncMode::FrameDropping, 1.0, 0.5, tol, fd).unwrap(),
             SyncDecision::Present
@@ -1486,13 +1402,10 @@ mod tests {
         assert_eq!(peaks, vec![(0.0, 0.5), (-0.25, 1.0), (-1.0, 0.25)]);
         assert!(waveform_peaks(&samples, 0).is_err());
         assert_eq!(waveform_peaks(&[], 2).unwrap(), vec![(0.0, 0.0), (0.0, 0.0)]);
-        // Ahead center: pan 0, gain ref/dist = 1/2.
         let (g, p) = spatial_gain_pan([0.0, 0.0, 0.0], [0.0, 0.0, -2.0], [0.0, 0.0, -1.0], 1.0);
         assert!((g - 0.5).abs() < 1e-6 && p.abs() < 1e-6, "center gain {g} pan {p}");
-        // Right: pan 1, gain 1 (inside reference).
         let (g, p) = spatial_gain_pan([0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, -1.0], 1.0);
         assert!((g - 1.0).abs() < 1e-6 && (p - 1.0).abs() < 1e-6, "right gain {g} pan {p}");
-        // Left: pan -1.
         let (_, p) = spatial_gain_pan([0.0, 0.0, 0.0], [-0.5, 0.0, 0.0], [0.0, 0.0, -1.0], 1.0);
         assert!((p + 1.0).abs() < 1e-6, "left pan {p}");
     }
@@ -1509,13 +1422,11 @@ mod tests {
         assert_eq!(out.len(), 3200);
         let mid = out[1600];
         assert!((mid[0] - 0.35355).abs() < 1e-4 && (mid[1] - 0.35355).abs() < 1e-4, "center mix {mid:?}");
-        // Volume keyframe ramp 0 -> 1 across the strip.
         let strip = stack.strips.iter_mut().find(|s| s.id == "vo").unwrap();
         strip.volume_keys = vec![[0.0, 0.0], [9.0, 1.0]];
         let out = mixdown_stereo(&stack, &sources, 8000, 25.0, 0, 9, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
         assert!(out[0][0].abs() < 1e-6, "ramp start silent");
         assert!((out[2880][0] - 0.35355).abs() < 1e-4, "ramp end full: {}", out[2880][0]);
-        // Channel mute silences everything.
         stack.set_channel_muted(1, true);
         let out = mixdown_stereo(&stack, &sources, 8000, 25.0, 0, 9, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
         assert!(out.iter().all(|p| p == &[0.0, 0.0]), "channel mute silent");
@@ -1560,13 +1471,11 @@ mod tests {
         assert_eq!((strips[1].start_frame, strips[1].end_frame), (50, 59));
         assert_eq!(strips[0].kind, StripKind::Text);
         assert_eq!(strips[0].channel, 5);
-        // Validation errors.
         assert!(text_strips_from_words("not json", 25.0, 1, "x").is_err());
         assert!(text_strips_from_words(r#"[{"word":"a"}]"#, 25.0, 1, "x").is_err());
         assert!(text_strips_from_words("[]", 0.0, 1, "x").is_err());
     }
 
-    /// K-CMP16.2: WAV encoding layout + loudness normalization gain.
     #[test]
     fn wav_encoding_and_loudness() {
         let samples = [[0.5f32, -0.5], [2.0, -2.0], [0.0, 1.0]];
@@ -1589,13 +1498,11 @@ mod tests {
         );
         assert!(wav_pcm16_header_sizes((u32::MAX as usize / 4) - 8, 48_000).is_err());
         assert!(wav_pcm16_header_sizes(usize::MAX / 2, 48_000).is_err());
-        // File write round-trip size.
         let path = std::env::temp_dir().join("aetheria_mixdown_test.wav");
         write_wav_pcm16(&path, &samples, 8000).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 44 + 12);
         let _ = std::fs::remove_file(&path);
 
-        // BS.1770 K-weighted loudness: normalize 48 kHz 1 kHz sine (0.5 peak) to -16 LUFS.
         let sr = 48_000u32;
         let mono: Vec<f32> = (0..sr)
             .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / sr as f32).sin())
@@ -1605,7 +1512,6 @@ mod tests {
         let scaled: Vec<f32> = mono.iter().map(|s| s * gain).collect();
         let lufs = measure_bs1770_lufs(&scaled, sr).unwrap();
         assert!((lufs - TARGET_LOUDNESS_LUFS).abs() < 0.15, "normalized BS.1770 loudness {lufs}");
-        // Verify K-weighting emphasizes 4 kHz relative to 50 Hz.
         let lo: Vec<f32> = (0..sr).map(|i| 0.2 * (2.0 * std::f32::consts::PI * 50.0 * i as f32 / sr as f32).sin()).collect();
         let hi: Vec<f32> = (0..sr).map(|i| 0.2 * (2.0 * std::f32::consts::PI * 4000.0 * i as f32 / sr as f32).sin()).collect();
         assert!(measure_bs1770_lufs(&hi, sr).unwrap() > measure_bs1770_lufs(&lo, sr).unwrap() + 3.0);
@@ -1630,18 +1536,15 @@ mod tests {
 
         let out = mixdown_stereo(&stack, &sources, sr, fps, 0, 9, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
         let spf = (sr as f32 / fps) as usize;
-        // Step between last sample of frame k and first sample of frame k+1 stays continuous.
         for f in 1..9 {
             let b = f * spf;
             let jump = (out[b][0] - out[b - 1][0]).abs();
-            // Max delta of 0.5 * sin(440 Hz @ 48kHz) * cos(pi/4) is ~0.0203; a click jump would exceed 0.05.
             assert!(jump < 0.03, "frame {f} boundary click jump {jump}");
         }
     }
 
     #[test]
     fn spatial_gain_pan_matches_blender_audaspace_45deg_and_models() {
-        // Camera at origin looking +Y with +Z up, speaker at (1, 1, 0) (Blender S6).
         let (gain, pan) = spatial_gain_pan_ex(
             [0.0, 0.0, 0.0],
             [1.0, 1.0, 0.0],
@@ -1658,7 +1561,6 @@ mod tests {
         assert!((l_rms - 0.09565).abs() < 5e-4, "S6 left rms {l_rms}");
         assert!((r_rms - 0.23094).abs() < 5e-4, "S6 right rms {r_rms}");
 
-        // LinearClamped, ExponentClamped, and cone attenuation checks.
         let lin = SpatialAudioParams {
             distance_model: DistanceModel::LinearClamped,
             reference_distance: 1.0,
@@ -1686,7 +1588,6 @@ mod tests {
             source_forward: Some([0.0, 1.0, 0.0]),
             ..Default::default()
         };
-        // Source points away from listener (+Y vs vector to listener -Y): outer cone applied.
         let (gc, _) = spatial_gain_pan_ex([0.0; 3], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], &cone);
         assert!((gc - 0.2).abs() < 1e-5, "Cone outer gain {gc}");
     }
@@ -1701,7 +1602,6 @@ mod tests {
         let mut sources = BTreeMap::new();
         sources.insert("s".to_string(), samples);
 
-        // 2x without pitch_correction doubles pitch (~880 Hz).
         let mut stack2 = StripStack::new();
         stack2.add_strip(Strip::new("s", "S", StripKind::Sound, 1, 0, 24)).unwrap();
         stack2.add_retiming_key("s", 0, 2.0, 0).unwrap();
@@ -1710,7 +1610,6 @@ mod tests {
         let f2 = est_freq(&mono2, sr);
         assert!((f2 - 880.0).abs() < 25.0, "2x retimed freq {f2}");
 
-        // 0.5x with pitch_correction rendered mid-timeline (frame_start > strip.start_frame).
         let mut stack05 = StripStack::new();
         stack05.add_strip(Strip::new("s", "S", StripKind::Sound, 1, 0, 49)).unwrap();
         stack05.add_retiming_key("s", 0, 0.5, 0).unwrap();
@@ -1725,7 +1624,6 @@ mod tests {
 
     #[test]
     fn doppler_and_animated_scene_speaker_mixdown_match_blender_math() {
-        // Approaching source at 34.33 m/s vs stationary listener (c = 343.3): 343.3 / 308.97 = 1.111111x.
         let factor = doppler_pitch_factor(
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0],
