@@ -1,11 +1,25 @@
+pub mod aetheria_logo;
+pub mod app_footer;
+pub mod app_header;
+pub mod app_layout;
 pub mod badge;
 pub mod button;
 pub mod card;
 pub mod dialog;
+pub mod error_boundary;
+pub mod input;
 pub mod notice_modal;
+pub mod textarea;
 
+pub use aetheria_logo::render_aetheria_logo;
+pub use app_footer::render_app_footer;
+pub use app_header::render_app_header;
+pub use app_layout::render_app_layout;
 pub use badge::{BadgeSpec, BadgeVariant};
 pub use button::{ButtonSize, ButtonSpec, ButtonVariant};
 pub use card::CardSpec;
 pub use dialog::DialogSpec;
+pub use error_boundary::ErrorBoundaryState;
+pub use input::InputSpec;
 pub use notice_modal::NoticeModalSpec;
+pub use textarea::TextareaSpec;

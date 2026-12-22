@@ -5,4 +5,6 @@ pub mod engine_stub;
 pub mod panels;
 pub mod shell;
 pub mod theme;
+pub mod types;
 pub mod ui_state;
+pub mod utils;
