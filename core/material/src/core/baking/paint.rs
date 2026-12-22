@@ -1,8 +1,3 @@
-//! CPU 2D UV and 3D BVH seam-crossing brush painting kernel (`paint.rs`).
-//!
-//! Adapted from TextureCraft `crates/engine/src/paint.rs` & `crates/geom/src/bvh.rs`
-//! (MIT OR Apache-2.0, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors).
-//! Pure CPU, deterministic, WASM-safe.
 
 use crate::bake::{linear_to_srgb, BakedMaterialMaps};
 use crate::blend::{blend1, blend3, mix3, BlendMode};
@@ -15,16 +10,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
-/// Brush stroke dab parameters operating in linear space.
 #[derive(Debug, Clone, Copy)]
 pub struct BrushStamp {
     pub color: [f32; 3],
     pub roughness: Option<f32>,
     pub metallic: Option<f32>,
     pub height: Option<f32>,
-    /// Radius in UV units (for `rasterize_uv_stamp`) or world metres (for `rasterize_3d_stamp`).
     pub radius: f32,
-    /// Inner solid-core ratio (`0.0` soft falloff, `1.0` hard edge).
     pub hardness: f32,
     pub opacity: f32,
     pub blend: BlendMode,
@@ -45,7 +37,6 @@ impl Default for BrushStamp {
     }
 }
 
-/// Multi-channel linear float canvas supporting iterative 2D and 3D brush strokes.
 #[derive(Debug, Clone)]
 pub struct PaintCanvas {
     pub width: u32,
@@ -55,9 +46,7 @@ pub struct PaintCanvas {
     pub metallic: Vec<f32>,
     pub height_val: Vec<f32>,
     pub covered: Vec<bool>,
-    /// K-MAT6 emissive channel (linear RGB, zero = none).
     pub emissive_linear: Vec<[f32; 3]>,
-    /// K-MAT6 tangent-space normal channel (encoded 0..1, flat = [0.5,0.5,1]).
     pub normal_rgb: Vec<[f32; 3]>,
     base_height: Vec<f32>,
 }
@@ -90,7 +79,6 @@ fn dab_weight(dist: f32, radius: f32, hardness: f32, opacity: f32) -> f32 {
 }
 
 impl PaintCanvas {
-    /// Creates an empty uniform canvas (`covered` marks every pixel active).
     pub fn blank(width: u32, height: u32, base_color: [f32; 3], roughness: f32) -> Self {
         let total = (width as usize) * (height as usize);
         Self {
@@ -107,7 +95,6 @@ impl PaintCanvas {
         }
     }
 
-    /// Initializes a live linear canvas from baked material maps and optional UV coverage mask.
     pub fn from_maps(maps: &BakedMaterialMaps, covered: Option<&[bool]>) -> Self {
         let total = (maps.width as usize) * (maps.height as usize);
         let mut albedo_linear = vec![[0.0; 3]; total];
@@ -188,7 +175,6 @@ impl PaintCanvas {
     }
 }
 
-/// Stamps a circular dab in 2D UV space (`uv` in `0..1`, `stamp.radius` in UV units).
 pub fn rasterize_uv_stamp(canvas: &mut PaintCanvas, uv: [f32; 2], stamp: &BrushStamp) {
     let w = canvas.width as usize;
     let h = canvas.height as usize;
@@ -213,8 +199,6 @@ pub fn rasterize_uv_stamp(canvas: &mut PaintCanvas, uv: [f32; 2], stamp: &BrushS
     }
 }
 
-/// Projects a 3D spherical brush dab across all triangles intersecting its AABB in `bvh`,
-/// painting seamlessly across UV island borders (`stamp.radius` in world metres).
 #[allow(clippy::too_many_arguments)]
 pub fn rasterize_3d_stamp(
     canvas: &mut PaintCanvas,
@@ -315,8 +299,6 @@ pub fn rasterize_3d_stamp(
     }
 }
 
-/// Writes `canvas` back onto `maps` (sRGB albedo, linear ORM roughness/metallic, height_map)
-/// and re-runs BFS gutter dilation using `canvas.covered`.
 pub fn commit_paint_onto_maps(canvas: &PaintCanvas, maps: &mut BakedMaterialMaps) {
     let total = (canvas.width as usize) * (canvas.height as usize);
     if maps.width != canvas.width || maps.height != canvas.height || total == 0 {
@@ -395,7 +377,6 @@ pub fn commit_paint_onto_maps(canvas: &PaintCanvas, maps: &mut BakedMaterialMaps
         }
     }
 
-    // K-MAT6: emissive + normal channels round-trip when present.
     if canvas
         .emissive_linear
         .iter()
@@ -440,16 +421,13 @@ pub fn commit_paint_onto_maps(canvas: &PaintCanvas, maps: &mut BakedMaterialMaps
     maps.height_map = Some(hm);
 }
 
-/// Symmetry replication config (mirror planes X/Y/Z and optional radial rotational symmetry around axis).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Symmetry {
     pub enabled: bool,
     pub mirror_x: bool,
     pub mirror_y: bool,
     pub mirror_z: bool,
-    /// `0..=32` rotational copies around `radial_axis`.
     pub radial_count: u8,
-    /// `0 = X`, `1 = Y`, `2 = Z`.
     pub radial_axis: u8,
     pub angle_span_rad: f32,
     pub offset: [f32; 3],
@@ -471,8 +449,6 @@ impl Default for Symmetry {
 }
 
 impl Symmetry {
-    /// Expands a brush position into symmetry-replicated `(lane_id, world_pos, world_normal)` tuples.
-    /// Mirror passes apply before radial rotation; each symmetry lane receives a unique `u16` lane ID.
     pub fn expand(&self, p: Vec3, n: Vec3, pivot: Vec3) -> Vec<(u16, Vec3, Vec3)> {
         let origin = Vec3::new(
             pivot.x + self.offset[0] as f64,
@@ -526,7 +502,6 @@ impl Symmetry {
     }
 }
 
-/// Stroke spacing, lazy mouse drag radius, and deterministic `pcg3d` jitter settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StrokeConfig {
     pub spacing: f32,
@@ -548,7 +523,6 @@ impl Default for StrokeConfig {
     }
 }
 
-/// Sampled dab along a continuous stroke polyline `(world_pos, size_mul, flow_mul)`.
 #[derive(Debug, Clone, Copy)]
 pub struct StrokeDab {
     pub pos: Vec3,
@@ -567,7 +541,6 @@ fn pcg_unit(idx: u32, salt: u32) -> f32 {
     (r as f32) / (u32::MAX as f32)
 }
 
-/// Samples spaced dabs along `points` with lazy-mouse smoothing and deterministic jitter.
 pub fn sample_stroke_points(points: &[Vec3], base_radius: f32, cfg: &StrokeConfig) -> Vec<StrokeDab> {
     if points.is_empty() {
         return Vec::new();
@@ -625,7 +598,6 @@ pub fn sample_stroke_points(points: &[Vec3], base_radius: f32, cfg: &StrokeConfi
     dabs
 }
 
-/// Camera visibility result returned by [`EyeDepth`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibilityResult {
     Visible,
@@ -633,7 +605,6 @@ pub enum VisibilityResult {
     Occluded,
 }
 
-/// Software eye-depth z-buffer testing front-facing brush stamp visibility across a 3×3 neighborhood.
 #[derive(Debug, Clone)]
 pub struct EyeDepth {
     pub width: u32,
@@ -657,7 +628,6 @@ fn mul_mat4_pos(m: &[[f32; 4]; 4], p: Vec3) -> [f32; 4] {
 }
 
 impl EyeDepth {
-    /// Rasterizes a software eye-depth map over all mesh triangles using column-major `view_proj`.
     pub fn build(mesh: &PolyMesh, view_proj: [[f32; 4]; 4], eye: Vec3, width: u32, height: u32) -> Self {
         let w = width.max(1);
         let h = height.max(1);
@@ -734,7 +704,6 @@ impl EyeDepth {
         }
     }
 
-    /// Queries 3×3 neighborhood around the projected pixel of `world_pos`.
     pub fn is_visible(&self, world_pos: Vec3, scene_radius: f32) -> VisibilityResult {
         let q = mul_mat4_pos(&self.view_proj, world_pos);
         if q[3] <= 1e-4 {
@@ -782,7 +751,6 @@ impl EyeDepth {
     }
 }
 
-/// Screen-space projected image stencil (`NDC` quad).
 #[derive(Debug, Clone)]
 pub struct StencilSpec {
     pub view_proj: [[f32; 4]; 4],
@@ -797,7 +765,6 @@ pub struct StencilSpec {
 }
 
 impl StencilSpec {
-    /// Projects `world_pos` into stencil UV space returning `Some((linear_rgb, alpha))` if inside stencil bounds.
     pub fn sample_world(&self, world_pos: Vec3) -> Option<([f32; 3], f32)> {
         if self.width == 0
             || self.height == 0
@@ -839,7 +806,6 @@ impl StencilSpec {
     }
 }
 
-/// Pickup brush behavior (`Clone` from offset texel or `Smudge` carrying color along symmetry lanes).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PickupMode {
@@ -854,7 +820,6 @@ struct SmudgeLane {
     has_carry: bool,
 }
 
-/// Per-symmetry-lane isolated smudge trail state so mirror copies do not bleed into one another.
 #[derive(Debug, Clone, Default)]
 pub struct SmudgeState {
     lanes: BTreeMap<u16, SmudgeLane>,
@@ -889,8 +854,6 @@ impl SmudgeState {
     }
 }
 
-/// Advanced 3D stroke rasterizer supporting [`Symmetry`], [`EyeDepth`] visibility occlusion,
-/// optional [`StencilSpec`] projection, and [`PickupMode`] (`Clone` / isolated-lane `Smudge`).
 #[allow(clippy::too_many_arguments)]
 pub fn rasterize_3d_stroke_advanced(
     canvas: &mut PaintCanvas,
@@ -980,12 +943,7 @@ pub fn rasterize_3d_stroke_advanced(
     }
 }
 
-// ============================================================================
-// K-MAT6/K-MAT7: paint layer stack, Soften/Sharpen, Flood/Gradient fill,
-// seam bleed, Project Image, and UDIM tile painting.
-// ============================================================================
 
-/// Which material channel a [`PaintLayer`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaintSlot {
@@ -998,7 +956,6 @@ pub enum PaintSlot {
     Opacity,
 }
 
-/// One non-destructive layer in a [`PaintStack`] (bottom-to-top order).
 #[derive(Debug, Clone)]
 pub struct PaintLayer {
     pub name: String,
@@ -1007,7 +964,6 @@ pub struct PaintLayer {
     pub opacity: f32,
     pub blend: BlendMode,
     pub visible: bool,
-    /// Optional per-pixel alpha mask (`width*height`, 0..1); `None` = full.
     pub mask: Option<Vec<f32>>,
 }
 
@@ -1025,7 +981,6 @@ impl PaintLayer {
     }
 }
 
-/// Ordered layer stack composited onto a base [`PaintCanvas`].
 #[derive(Debug, Clone)]
 pub struct PaintStack {
     pub width: u32,
@@ -1046,7 +1001,6 @@ impl PaintStack {
         self.layers.iter_mut().find(|l| l.name == name)
     }
 
-    /// Composites all visible layers (bottom first) onto `base`.
     pub fn composite_onto(&self, base: &mut PaintCanvas) {
         if base.width != self.width || base.height != self.height {
             return;
@@ -1095,17 +1049,12 @@ impl PaintStack {
                         base.normal_rgb[i] = mix3(base.normal_rgb[i], blended, w).map(|v| v.clamp(0.0, 1.0));
                     }
                     PaintSlot::Opacity => {
-                        // Opacity slot blends metallic-channel alpha carrier is
-                        // not modeled in PaintCanvas; documented no-op channel
-                        // (alpha lives in the committed maps' opacity_map via
-                        // layer mask export, not the float canvas).
                     }
                 }
             }
         }
     }
 
-    /// Composites onto a fresh blank canvas and returns it.
     pub fn composite(&self, base_color: [f32; 3]) -> PaintCanvas {
         let mut base = PaintCanvas::blank(self.width, self.height, base_color, 0.5);
         self.composite_onto(&mut base);
@@ -1140,13 +1089,10 @@ fn gaussian_blurred_albedo(canvas: &PaintCanvas, x: usize, y: usize, radius: usi
     }
 }
 
-/// K-MAT7 Soften (2D UV dab): pulls texels toward their Gaussian blur.
-/// `strength` 0..1, `radius_px` blur neighborhood.
 pub fn soften_uv_stamp(canvas: &mut PaintCanvas, uv: [f32; 2], radius_uv: f32, hardness: f32, strength: f32) {
     sharpen_soften_uv(canvas, uv, radius_uv, hardness, strength, false);
 }
 
-/// K-MAT7 Sharpen (2D UV dab): unsharp mask `c + strength*(c - blur)`.
 pub fn sharpen_uv_stamp(canvas: &mut PaintCanvas, uv: [f32; 2], radius_uv: f32, hardness: f32, strength: f32) {
     sharpen_soften_uv(canvas, uv, radius_uv, hardness, strength, true);
 }
@@ -1165,7 +1111,6 @@ fn sharpen_soften_uv(canvas: &mut PaintCanvas, uv: [f32; 2], radius_uv: f32, har
     let x1 = ((uv[0] + radius_uv) * wf).ceil().min(wf - 1.0) as usize;
     let y0 = ((uv[1] - radius_uv) * hf).floor().max(0.0) as usize;
     let y1 = ((uv[1] + radius_uv) * hf).ceil().min(hf - 1.0) as usize;
-    // Blur reads from the snapshot so dabs do not smear sequentially.
     let snap_canvas = PaintCanvas {
         albedo_linear: snapshot.clone(),
         ..PaintCanvas::blank(canvas.width, canvas.height, [0.0; 3], 0.5)
@@ -1204,8 +1149,6 @@ fn sharpen_soften_uv(canvas: &mut PaintCanvas, uv: [f32; 2], radius_uv: f32, har
     }
 }
 
-/// Collects `(texel_idx, dist3) -> surface point` for a 3D dab, mirroring
-/// `rasterize_3d_stamp`'s BVH/UV walk (shared by soften/project tools).
 fn collect_3d_dab_texels(
     canvas: &PaintCanvas,
     bvh: &MeshBvh,
@@ -1286,8 +1229,6 @@ fn collect_3d_dab_texels(
     out
 }
 
-/// K-MAT7 Soften/Sharpen in 3D: affected texels are pulled toward (or pushed
-/// from) their UV-Gaussian blur, crossing UV islands like a Draw dab.
 #[allow(clippy::too_many_arguments)]
 pub fn soften_sharpen_3d_stamp(
     canvas: &mut PaintCanvas,
@@ -1332,9 +1273,6 @@ pub fn soften_sharpen_3d_stamp(
     }
 }
 
-/// K-MAT7 Flood Fill: 4-connected BFS from `seed_uv`; fills texels whose
-/// linear RGB distance to the seed color is within `tolerance` (0..~1.7).
-/// Returns the number of filled texels.
 pub fn flood_fill(canvas: &mut PaintCanvas, seed_uv: [f32; 2], color: [f32; 3], tolerance: f32) -> usize {
     let w = canvas.width as usize;
     let h = canvas.height as usize;
@@ -1376,8 +1314,6 @@ pub fn flood_fill(canvas: &mut PaintCanvas, seed_uv: [f32; 2], color: [f32; 3], 
     filled
 }
 
-/// K-MAT7 Gradient Fill: linear ramp from `color_a` at `uv_a` to `color_b`
-/// at `uv_b` across the whole canvas (covered texels only).
 pub fn gradient_fill(canvas: &mut PaintCanvas, uv_a: [f32; 2], uv_b: [f32; 2], color_a: [f32; 3], color_b: [f32; 3]) {
     let w = canvas.width as usize;
     let h = canvas.height as usize;
@@ -1409,9 +1345,6 @@ pub fn gradient_fill(canvas: &mut PaintCanvas, uv_a: [f32; 2], uv_b: [f32; 2], c
     }
 }
 
-/// K-MAT6 on-the-fly seam bleed: dilates painted colors into uncovered
-/// texels up to `radius_px` (Blender's 2..8 px paint bleed). Returns the
-/// number of newly bled texels. All float channels dilate together.
 pub fn bleed_seams(canvas: &mut PaintCanvas, radius_px: usize) -> usize {
     let w = canvas.width as usize;
     let h = canvas.height as usize;
@@ -1468,25 +1401,19 @@ pub fn bleed_seams(canvas: &mut PaintCanvas, radius_px: usize) -> usize {
     total_bled
 }
 
-/// Image-space transform for Project Image (`rasterize_3d_project_image`).
 #[derive(Debug, Clone, Copy)]
 pub struct ProjectImageTransform {
-    /// Camera basis (eye/right/up/forward + tan-half-fov/aspect).
     pub eye: Vec3,
     pub right: Vec3,
     pub up: Vec3,
     pub forward: Vec3,
     pub tan_half_fov_y: f32,
     pub aspect: f32,
-    /// Offset/scale/rotation applied in image UV space.
     pub offset: [f32; 2],
     pub scale: f32,
     pub rotation_rad: f32,
 }
 
-/// K-MAT7 Project Image: decal-stamps an external linear-RGB image through
-/// the camera onto the mesh surface (crossing UV islands). Bilinear sample,
-/// dab-weighted by 3D distance falloff.
 #[allow(clippy::too_many_arguments)]
 pub fn rasterize_3d_project_image(
     canvas: &mut PaintCanvas,
@@ -1521,7 +1448,6 @@ pub fn rasterize_3d_project_image(
         let t = t.max(1e-6);
         let mut iu = 0.5 + 0.5 * d.dot(tf.right) / (z * t * (tf.aspect as f64).max(1e-6));
         let mut iv = 0.5 + 0.5 * d.dot(tf.up) / (z * t);
-        // Center, rotate/scale, offset.
         iu = (iu - 0.5) * tf.scale as f64;
         iv = (iv - 0.5) * tf.scale as f64;
         let (cosr, sinr) = (cosr as f64, sinr as f64);
@@ -1531,7 +1457,6 @@ pub fn rasterize_3d_project_image(
         if !(0.0..=1.0).contains(&iu) || !(0.0..=1.0).contains(&iv) {
             continue;
         }
-        // Bilinear sample of the source image.
         let fx = (iu * image_w as f32 - 0.5).clamp(0.0, (image_w - 1) as f32);
         let fy = (iv * image_h as f32 - 0.5).clamp(0.0, (image_h - 1) as f32);
         let x0 = fx.floor() as usize;
@@ -1553,8 +1478,6 @@ pub fn rasterize_3d_project_image(
     }
 }
 
-/// K-MAT7 UDIM tile set: per-tile float canvases keyed by UDIM tile id
-/// (`1001 + floor(u) + floor(v)*10`), created on demand by strokes.
 #[derive(Debug, Clone)]
 pub struct UdimPaintSet {
     pub width: u32,
@@ -1567,7 +1490,6 @@ impl UdimPaintSet {
         Self { width, height, tiles: BTreeMap::new() }
     }
 
-    /// Blender `tile_add`: creates (or returns) a tile filled with `fill`.
     pub fn tile_add(&mut self, tile: u32) -> &mut PaintCanvas {
         self.tiles
             .entry(tile)
@@ -1578,7 +1500,6 @@ impl UdimPaintSet {
         self.tiles.remove(&tile).is_some()
     }
 
-    /// Blender `tile_fill` UV Grid: checkerboard of the tile's own UV space.
     pub fn tile_fill_uv_grid(&mut self, tile: u32, cells: u32, color_a: [f32; 3], color_b: [f32; 3]) {
         let canvas = self.tile_add(tile);
         let cells = cells.max(1);
@@ -1592,8 +1513,6 @@ impl UdimPaintSet {
         }
     }
 
-    /// Routes a UV stamp to the UDIM tile containing `uv` (creating it),
-    /// stamping at the tile-local fractional coordinate.
     pub fn stamp_uv(&mut self, uv: [f32; 2], stamp: &BrushStamp) {
         let tile = geometry::core::uv::udim_tile_of_uv([uv[0] as f64, uv[1] as f64]);
         let local = [uv[0] - uv[0].floor(), uv[1] - uv[1].floor()];
@@ -1612,26 +1531,22 @@ mod tests {
 
     #[test]
     fn kmot_mat7_flood_gradient_bleed_tools() {
-        // Canvas: left half white, right half black, vertical border at x=32.
         let mut c = PaintCanvas::blank(64, 32, [1.0, 1.0, 1.0], 0.5);
         for y in 0..32 {
             for x in 32..64 {
                 c.albedo_linear[y * 64 + x] = [0.0, 0.0, 0.0];
             }
         }
-        // Flood fill from left seed with tolerance 0.05 must stop at border.
         let n = flood_fill(&mut c, [0.1, 0.5], [1.0, 0.0, 0.0], 0.05);
         assert_eq!(n, 32 * 32, "flood must fill exactly the left half, got {n}");
         assert_eq!(c.albedo_linear[16 * 64 + 31], [1.0, 0.0, 0.0]);
         assert_eq!(c.albedo_linear[16 * 64 + 33], [0.0, 0.0, 0.0]);
 
-        // Gradient: left edge = color_a, right edge = color_b.
         let mut g = PaintCanvas::blank(16, 4, [0.0; 3], 0.5);
         gradient_fill(&mut g, [0.0, 0.5], [1.0, 0.5], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
         assert!(g.albedo_linear[0][0] < 0.1, "gradient left must be dark: {:?}", g.albedo_linear[0]);
         assert!(g.albedo_linear[15][0] > 0.9, "gradient right must be bright: {:?}", g.albedo_linear[15]);
 
-        // Bleed: uncover a 3px gutter column, bleed must re-cover it.
         let mut b = PaintCanvas::blank(16, 16, [0.8, 0.2, 0.1], 0.5);
         for y in 0..16 {
             b.covered[y * 16 + 8] = false;
@@ -1644,8 +1559,6 @@ mod tests {
 
     #[test]
     fn kmot_mat7_soften_sharpen_and_layer_stack() {
-        // Stripe canvas: alternating columns; soften reduces contrast,
-        // sharpen increases it.
         let make = || {
             let mut c = PaintCanvas::blank(32, 8, [0.0; 3], 0.5);
             for y in 0..8 {
@@ -1669,8 +1582,6 @@ mod tests {
         let after_sharp = contrast(&sharp, 16);
         assert!(after_sharp >= before, "sharpen must not reduce contrast ({before} -> {after_sharp})");
 
-        // Layer stack: base white, Multiply layer at 0.5 grey opacity 1
-        // halves the albedo; hidden layer has no effect.
         let mut stack = PaintStack::new(8, 8);
         let mut layer_canvas = PaintCanvas::blank(8, 8, [0.5, 0.5, 0.5], 0.5);
         layer_canvas.covered = vec![true; 64];
@@ -1687,7 +1598,6 @@ mod tests {
             out.albedo_linear[0]
         );
 
-        // UDIM routing: u in [1,2) lands in tile 1002 at local u-1.
         let mut udim = UdimPaintSet::new(32, 32);
         let stamp = BrushStamp { color: [1.0, 0.0, 0.0], radius: 0.1, hardness: 1.0, opacity: 1.0, ..Default::default() };
         udim.stamp_uv([1.5, 0.5], &stamp);
@@ -1708,7 +1618,6 @@ mod tests {
         let bvh = MeshBvh::build(&mesh);
         let gbuf = geometry::core::uv_gbuffer::UvGBuffer::build(&mesh, None, 64, 64).unwrap();
         let mut canvas = PaintCanvas::blank(64, 64, [1.0, 1.0, 1.0], 0.5);
-        // Solid red 4x4 decal image through a camera at +Z looking at origin.
         let image = vec![[1.0f32, 0.0, 0.0]; 16];
         let tf = ProjectImageTransform {
             eye: GVec3::new(0.0, 0.0, 6.0),

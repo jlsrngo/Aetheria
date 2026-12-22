@@ -54,7 +54,6 @@ fn g8_grammar_spec_size_and_30_valid_30_invalid_plus_rollback() {
         "dappled_organic",
     ];
 
-    // 1. 30 valid documents
     let mut valid_docs = Vec::with_capacity(30);
     for (i, p) in presets.iter().enumerate() {
         valid_docs.push(format!(
@@ -84,7 +83,6 @@ fn g8_grammar_spec_size_and_30_valid_30_invalid_plus_rollback() {
             }}"#
         ));
     }
-    // 15 more valid docs testing inline graphs, toon overrides, color overrides, multi-bindings
     for i in 0..15 {
         let scale = 8.0 + i as f32 * 2.5;
         let rough = 0.25 + (i as f32) * 0.04;
@@ -127,7 +125,6 @@ fn g8_grammar_spec_size_and_30_valid_30_invalid_plus_rollback() {
         assert!(obs.binding_count >= 1);
     }
 
-    // 2. 30 invalid documents — each must return Err starting with [CHECK]
     let invalid_docs = vec![
         "",
         "   \n  ",
@@ -162,7 +159,6 @@ fn g8_grammar_spec_size_and_30_valid_30_invalid_plus_rollback() {
     ];
     assert_eq!(invalid_docs.len(), 30);
 
-    // Prepare seeded system and verify EVERY invalid doc leaves state_hash untouched (transactional rollback)
     let mut sys = MaterialSystem::new();
     eval_material_doc(&mut sys, &reg, &valid_docs[0]).expect("seed sys");
     let baseline_hash = sys.state_hash();
@@ -199,7 +195,6 @@ fn sidecar_fixture_material_docs_compile_and_resolve_without_substrings() {
         assert!(obs.binding_count >= 9);
     }
 
-    // Verify specificity & zero substring behavior on resolve_binding:
     let doc = r#"{
       "version": 1,
       "materials": {
@@ -228,7 +223,6 @@ fn sidecar_fixture_material_docs_compile_and_resolve_without_substrings() {
     f.mat_id = 0;
     mesh.faces.push(f);
 
-    // Even with a noisy part name, resolves strictly via mat_id
     let r1 = resolve_binding(
         &sys,
         &reg,
@@ -241,14 +235,12 @@ fn sidecar_fixture_material_docs_compile_and_resolve_without_substrings() {
     .expect("bound via mat_id");
     assert_eq!(r1.material_id, "m_weave");
 
-    // Adding tag overrides mat_id because Tag specificity > MatId specificity
     mesh.faces[0].add_tag("accent_tag");
     let r2 = resolve_binding(&sys, &reg, &mesh, None, None, &BTreeMap::new())
         .expect("resolve tag")
         .expect("bound via tag");
     assert_eq!(r2.material_id, "m_alloy");
 
-    // Unbound material slot without tag stays None
     let mut unbound = PolyMesh::new();
     unbound.verts = mesh.verts.clone();
     unbound.materials.push(Material {
@@ -264,7 +256,6 @@ fn sidecar_fixture_material_docs_compile_and_resolve_without_substrings() {
             .is_none()
     );
 
-    // F-24: per-face Tag/MatId resolution partitions one multi-face mesh into distinct material regions
     let mut multi = PolyMesh::new();
     multi.verts.push(Vec3::new(0.0, 0.0, 0.0));
     multi.verts.push(Vec3::new(1.0, 0.0, 0.0));

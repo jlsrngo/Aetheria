@@ -1,8 +1,3 @@
-//! Objective surface & bake invariant evaluator (`invariants.rs`).
-//!
-//! Mirrors `geometry::core::invariants::MeshInvariants`: quantifies G2 mesh-edge UV seams,
-//! G3 texel density consistency, G4 tangent-space normal validity, G9 determinism hashes,
-//! and G10 lack of baked lighting inside albedo.
 
 use crate::bake::BakedMaterialMaps;
 use crate::evaluator::{CompiledGraph, SurfaceSample};
@@ -23,9 +18,7 @@ pub struct MaterialQualityReport {
     pub albedo_hash: String,
     pub normal_hash: String,
     pub orm_hash: String,
-    /// G11: All present optional auxiliary maps match `(width, height)` & expected byte lengths.
     pub g11_aux_maps_valid: bool,
-    /// G12: Percentage of unit-length texels inside `bent_normal` when present.
     pub g12_pct_unit_bent_normals: Option<f32>,
 }
 
@@ -90,14 +83,12 @@ fn median_local_gradient(tex: &TextureRgba) -> f32 {
     nz[nz.len() / 2]
 }
 
-/// Evaluates G2, G3, G4 unit-length, G9 hashes, and G10 correlation for any baked mesh + maps.
 pub fn evaluate_material_invariants(
     mesh: &PolyMesh,
     maps: &BakedMaterialMaps,
     compiled: Option<&CompiledGraph>,
 ) -> MaterialQualityReport {
     type EdgeUvMap = BTreeMap<(usize, usize), Vec<([f32; 2], [f32; 2])>>;
-    // G2 mesh-edge seam discontinuity
     let mut edge_map: EdgeUvMap = BTreeMap::new();
     for f in &mesh.faces {
         if f.uvs.len() != f.verts.len() {
@@ -154,7 +145,6 @@ pub fn evaluate_material_invariants(
         )
     };
 
-    // G3 texel density across mesh triangles
     let mut densities = Vec::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
         if f.uvs.len() != f.verts.len() {
@@ -190,7 +180,6 @@ pub fn evaluate_material_invariants(
         (med, (ok as f32 / densities.len() as f32) * 100.0)
     };
 
-    // G4 unit-length normal validity
     let mut unit_ok = 0usize;
     let total_px = (maps.normal.width * maps.normal.height) as usize;
     for y in 0..maps.normal.height {
@@ -207,7 +196,6 @@ pub fn evaluate_material_invariants(
     }
     let pct_unit_normals = (unit_ok as f32 / total_px.max(1) as f32) * 100.0;
 
-    // G10 albedo-AO correlation probe when graph supplied
     let albedo_ao_correlation = if let Some(cg) = compiled {
         let mut ls = Vec::new();
         let mut aos = Vec::new();

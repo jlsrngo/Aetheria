@@ -1,14 +1,7 @@
-//! Domain-agnostic procedural grid evaluation helpers over [`CompiledGraph`] (`procedural.rs`).
-//!
-//! Replaces the legacy object-typed switch dispatcher with uniform IR graph evaluation
-//! across planar `[0, 1]^2` surface domains when evaluating standalone material swatches.
 
 use crate::evaluator::{CompiledGraph, SurfaceSample};
 use crate::image_buf::{clamp_u8, TextureGray, TextureRgba};
 
-/// Standalone CPU material swatch channels (`albedo`, optional tangent-space `normal`,
-/// packed linear ORM `roughness_metallic` where `R=AO, G=roughness, B=metallic`, plus
-/// optional `height`, `ao`, `opacity`, `emissive`).
 #[derive(Debug, Clone)]
 pub struct MaterialBundle {
     pub albedo: TextureRgba,
@@ -20,8 +13,6 @@ pub struct MaterialBundle {
     pub emissive: Option<TextureRgba>,
 }
 
-/// Evaluates any compiled IR graph over a flat `size x size` unit swatch (`[-0.5, 0.5]` XY)
-/// and returns a complete [`MaterialBundle`] (linear roughness/metallic, derived tangent normal).
 pub fn evaluate_swatch_bundle(compiled: &CompiledGraph, size: u32) -> MaterialBundle {
     let size = size.clamp(32, 1024);
     let w = size as usize;

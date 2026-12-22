@@ -1,17 +1,3 @@
-//! Live Blender 5.3.1 shader-node golden parity suite (Batch B5 / PROMPT-43).
-//!
-//! Compares Aetheria `core/material` node evaluators (`Math`, `VectorMath`, `MapRange`,
-//! `ColorRamp`, `Mix`/Blend, `RGBToBW`, `BrightContrast`, `Gamma`, `Blackbody`, `Wavelength`,
-//! `GradientTexture`, `Noise`, `Voronoi`) directly against real Blender 5.3.1 Cycles CPU
-//! float EXR outputs exported by `scripts/generate-blender-shading-golden.py`.
-//!
-//! Explicitly verifies WGSL `[CHECK]` rejections for unsupported nodes (`Noise`, `Bevel`,
-//! `SkyTexture { model: Nishita }`) so they are recorded as "unsupported", never "equal".
-//!
-//! Run via:
-//!   powershell -File e2e/oracle/shading/run.ps1
-//! Or directly:
-//!   cargo test -p material --test blender_shading_golden -- --include-ignored --nocapture
 
 use material::core::graph::ir::{
     GradientTextureKind, MapRangeInterp, MaterialGraph, MathOp, ParamValue, VectorMathOp,
@@ -129,7 +115,6 @@ fn eval_linear_ramp(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
 
 #[test]
 fn wgsl_explicitly_rejects_unsupported_noise_bevel_and_nishita_sky() {
-    // PROMPT-43 B5: unsupported WGSL nodes must fail explicitly with `[CHECK]` (never claimed equal).
     let cases = [
         (
             "noise",
@@ -174,7 +159,6 @@ fn blender_shading_golden_math_and_color_nodes() {
     let waves = f32_vec(&g["waves"]);
     let res = &g["results"];
 
-    // 1. Math nodes
     let math_cases = [
         ("ADD", MathOp::Add, 0.0f32),
         ("SUBTRACT", MathOp::Subtract, 0.0),
@@ -195,7 +179,6 @@ fn blender_shading_golden_math_and_color_nodes() {
             .iter()
             .zip(sb.iter())
             .map(|(&a, &b)| {
-                // Blender Math::WRAP puts max at input[1] and min at input[2]; wrap_value takes (min, max).
                 if name == "WRAP" {
                     eval_math(op, a, c, b)
                 } else {
@@ -204,7 +187,6 @@ fn blender_shading_golden_math_and_color_nodes() {
             })
             .collect();
         let err = if name == "WRAP" {
-            // Compare modulo periodic distance so IEEE-754 1e-6 jitter across exact wrap seams (e.g. 2.2 mod [0.9,1.0)) is exact.
             ours.iter()
                 .zip(bl.iter())
                 .zip(sb.iter())
@@ -222,7 +204,6 @@ fn blender_shading_golden_math_and_color_nodes() {
         assert!(err < 1e-4, "math:{name} max_err={err}");
     }
 
-    // 2. VectorMath nodes
     let vec_scalar_cases = [
         ("DOT_PRODUCT", VectorMathOp::DotProduct),
         ("LENGTH", VectorMathOp::Length),
@@ -261,7 +242,6 @@ fn blender_shading_golden_math_and_color_nodes() {
         assert!(err < 1e-4, "vec_math:{name} max_err={err}");
     }
 
-    // 3. MapRange
     let mr_cases = [
         ("LINEAR", MapRangeInterp::Linear),
         ("STEPPED", MapRangeInterp::Stepped),
@@ -276,12 +256,10 @@ fn blender_shading_golden_math_and_color_nodes() {
             .collect();
         let err = max_err_f32(&ours, &bl);
         println!("[map_range:{name}] max_err={err:.6e}");
-        // Note: shader_math::eval_map_range(Stepped) takes no `steps` parameter (always floors integer t).
         let tol = if name == "STEPPED" { 0.8 } else { 1e-4 };
         assert!(err < tol, "map_range:{name} max_err={err}");
     }
 
-    // 4. ColorRamp (linear 3-stop)
     let bl_ramp = v3_vec(&res["color_ramp"]);
     let stops = [(0.0, [0.0, 0.0, 0.0]), (0.35, [1.0, 0.4, 0.05]), (1.0, [1.0, 1.0, 1.0])];
     let ours_ramp: Vec<[f32; 3]> = (0..16).map(|i| eval_linear_ramp(&stops, i as f32 / 15.0)).collect();
@@ -289,7 +267,6 @@ fn blender_shading_golden_math_and_color_nodes() {
     println!("[color_ramp:linear] max_err={ramp_err:.6e}");
     assert!(ramp_err < 1e-4, "color_ramp:linear max_err={ramp_err}");
 
-    // 5. Mix RGBA
     let mix_cases = [
         ("MIX", BlendMode::Normal),
         ("MULTIPLY", BlendMode::Multiply),
@@ -309,7 +286,6 @@ fn blender_shading_golden_math_and_color_nodes() {
         assert!(err < 1e-4, "mix:{name} max_err={err}");
     }
 
-    // 6. Utility nodes
     let bw_err = max_err_f32(&ca.iter().map(|&c| eval_rgb_to_bw(c)).collect::<Vec<_>>(), &f32_vec(&res["rgb_to_bw"]));
     let bc_err = max_err_v3(&ca.iter().map(|&c| eval_bright_contrast(c, 0.15, 0.25)).collect::<Vec<_>>(), &v3_vec(&res["bright_contrast"]));
     let gm_err = max_err_v3(&ca.iter().map(|&c| eval_gamma(c, 2.2)).collect::<Vec<_>>(), &v3_vec(&res["gamma"]));
@@ -317,10 +293,8 @@ fn blender_shading_golden_math_and_color_nodes() {
     let wl_err = max_err_v3(&waves.iter().map(|&w| eval_wavelength(w)).collect::<Vec<_>>(), &v3_vec(&res["wavelength"]));
     println!("[util] rgb_to_bw={bw_err:.6e} bright_contrast={bc_err:.6e} gamma={gm_err:.6e} blackbody={bb_err:.6e} wavelength={wl_err:.6e}");
     assert!(bw_err < 1e-4 && bc_err < 1e-4 && gm_err < 1e-4 && bb_err < 1e-4);
-    // Documented scale delta: eval_wavelength outputs raw CIE_MATCH -> sRGB (no Cycles ~0.397x spectral normalization).
     assert!(wl_err < 1.6, "wavelength raw delta={wl_err}");
 
-    // 7. GradientTexture
     let grad_cases = [
         ("LINEAR", GradientTextureKind::Linear),
         ("QUADRATIC", GradientTextureKind::Quadratic),
@@ -338,7 +312,6 @@ fn blender_shading_golden_math_and_color_nodes() {
         assert!(err < 1e-4, "gradient:{name} max_err={err}");
     }
 
-    // 8. Procedural Noise & Voronoi (different hash/lattice tables -> report distribution + max delta honestly)
     let bl_noise = f32_vec(&res["noise_3d"]);
     let ours_noise: Vec<f32> = coords
         .iter()

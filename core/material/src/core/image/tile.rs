@@ -1,27 +1,17 @@
-//! Sparse Copy-on-Write 64×64 tile image buffer (`u16` per channel) (`tile.rs`).
-//!
-//! Adapted from TextureCraft `crates/texel/src/{tile.rs, tile_identity.rs}`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0).
-//! Pure CPU, deterministic, `#![forbid(unsafe_code)]`, Edition 2021 / MSRV 1.82, WASM-safe.
 
 use std::sync::{Arc, Weak};
 
-/// Tile edge size in texels (`64 × 64 = 4096` texels per tile).
 pub const TILE: u32 = 64;
-/// Number of texels per full `64 × 64` tile.
 pub const TILE_AREA: usize = (TILE as usize) * (TILE as usize);
 
-/// Shared immutable `64 × 64` tile backing storage (`comps * TILE_AREA` `u16` values).
 pub type TileData = Arc<Vec<u16>>;
 
 const RESIZE_BITS: u32 = 16;
 const RESIZE_ONE: u64 = 1u64 << RESIZE_BITS;
 
-/// Weak identity handle tracking whether a [`TileImage`]'s tile table pointer has changed.
 #[derive(Debug, Clone)]
 pub struct TileIdentity(Weak<Vec<Option<TileData>>>);
 
-/// Converts normalized `[0.0, 1.0]` float into quantized `u16`.
 #[inline]
 pub fn to_u16(v: f32) -> u16 {
     if !v.is_finite() {
@@ -30,13 +20,11 @@ pub fn to_u16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
 }
 
-/// Converts quantized `u16` back to normalized `[0.0, 1.0]` `f32`.
 #[inline]
 pub fn from_u16(v: u16) -> f32 {
     (v as f32) * (1.0 / 65535.0)
 }
 
-/// Encodes signed `[-1.0, 1.0]` float into quantized `u16` (`0.0 -> 32768`).
 #[inline]
 pub fn to_u16_signed(v: f32) -> u16 {
     if !v.is_finite() {
@@ -45,13 +33,11 @@ pub fn to_u16_signed(v: f32) -> u16 {
     to_u16(v * 0.5 + 0.5)
 }
 
-/// Decodes quantized `u16` back to signed `[-1.0, 1.0]` `f32`.
 #[inline]
 pub fn from_u16_signed(v: u16) -> f32 {
     from_u16(v) * 2.0 - 1.0
 }
 
-/// Sparse copy-on-write multi-channel `u16` texture stored in `64 × 64` tiles.
 #[derive(Debug, Clone)]
 pub struct TileImage {
     width: u32,
@@ -63,7 +49,6 @@ pub struct TileImage {
 }
 
 impl TileImage {
-    /// Creates an empty (all-zero) sparse tile image of `width × height` with `comps` (`1..=4`) channels.
     pub fn new(width: u32, height: u32, comps: usize) -> Self {
         let w = width.max(1);
         let h = height.max(1);
@@ -106,12 +91,10 @@ impl TileImage {
         self.tiles_y
     }
 
-    /// Returns the number of currently allocated non-empty tiles.
     pub fn allocated_tile_count(&self) -> usize {
         self.tiles.iter().filter(|t| t.is_some()).count()
     }
 
-    /// Returns an immutable reference to tile `(tx, ty)` if allocated.
     pub fn tile(&self, tx: u32, ty: u32) -> Option<&TileData> {
         if tx >= self.tiles_x || ty >= self.tiles_y {
             return None;
@@ -120,7 +103,6 @@ impl TileImage {
         self.tiles[idx].as_ref()
     }
 
-    /// Replaces tile `(tx, ty)` with copy-on-write table semantics and a no-op guard on `None -> None`.
     pub fn set_tile(&mut self, tx: u32, ty: u32, data: Option<TileData>) {
         if tx >= self.tiles_x || ty >= self.tiles_y {
             return;
@@ -140,7 +122,6 @@ impl TileImage {
         table[idx] = data;
     }
 
-    /// Drops any allocated tile whose channel values are all zero, avoiding table unsharing if none qualify.
     pub fn prune_empty(&mut self) {
         let mut any_empty = false;
         for slot in self.tiles.iter() {
@@ -164,7 +145,6 @@ impl TileImage {
         }
     }
 
-    /// Reads normalized `[0.0, 1.0]` values for pixel `(x, y)` into up to 4 components (0 for out-of-bounds/unallocated).
     pub fn get_px(&self, x: u32, y: u32) -> [f32; 4] {
         let mut out = [0.0f32; 4];
         if x >= self.width || y >= self.height {
@@ -184,7 +164,6 @@ impl TileImage {
         out
     }
 
-    /// Reads raw `u16` channel value at `(x, y, comp)`.
     pub fn get_u16(&self, x: u32, y: u32, comp: usize) -> u16 {
         if x >= self.width || y >= self.height || comp >= self.comps {
             return 0;
@@ -198,7 +177,6 @@ impl TileImage {
         tile[idx]
     }
 
-    /// Writes normalized `[0.0, 1.0]` components for pixel `(x, y)` using copy-on-write allocation.
     pub fn set_px(&mut self, x: u32, y: u32, val: [f32; 4]) {
         if x >= self.width || y >= self.height {
             return;
@@ -225,25 +203,21 @@ impl TileImage {
         tile_vec[base..base + comps].copy_from_slice(&q[..comps]);
     }
 
-    /// O(1) pointer check determining whether two [`TileImage`]s share the exact same tile table.
     #[inline]
     pub fn same_tiles(&self, other: &TileImage) -> bool {
         Arc::ptr_eq(&self.tiles, &other.tiles)
     }
 
-    /// Returns a weak identity handle for comparing tile table mutations cleanly.
     #[inline]
     pub fn identity(&self) -> TileIdentity {
         TileIdentity(Arc::downgrade(&self.tiles))
     }
 
-    /// Returns `true` if `self` still points to the exact same tile table tracked by `id`.
     #[inline]
     pub fn matches_identity(&self, id: &TileIdentity) -> bool {
         std::ptr::eq(Arc::as_ptr(&self.tiles), id.0.as_ptr())
     }
 
-    /// Returns `(tx, ty)` coordinates of tiles differing between `self` and `other`.
     pub fn changed_tiles(&self, other: Option<&TileImage>) -> Vec<(u32, u32)> {
         let mut out = Vec::new();
         if let Some(o) = other {
@@ -276,7 +250,6 @@ impl TileImage {
         out
     }
 
-    /// Checks whether any allocated texels exist inside pixel box `[x0..x1, y0..y1)`.
     fn has_allocated_texels(&self, x0: u32, x1: u32, y0: u32, y1: u32) -> bool {
         let tx0 = (x0 / TILE).min(self.tiles_x.saturating_sub(1));
         let tx1 = (x1.saturating_sub(1) / TILE).min(self.tiles_x.saturating_sub(1));
@@ -292,8 +265,6 @@ impl TileImage {
         false
     }
 
-    /// Computes one sparse bilinearly resampled tile at `(dst_tx, dst_ty)` targeting `(dst_w, dst_h)`
-    /// using exact 64-bit integer division + 16-bit fixed-point weights, returning `None` if source footprint is empty.
     pub fn resampled_tile(&self, dst_w: u32, dst_h: u32, dst_tx: u32, dst_ty: u32) -> Option<TileData> {
         let dw = dst_w.max(1);
         let dh = dst_h.max(1);
@@ -309,7 +280,6 @@ impl TileImage {
             if s_len <= 1 || d_len <= 1 {
                 return (0, 0, 0);
             }
-            // Fixed-point position `(d + 0.5) * s_len / d_len - 0.5`
             let num = ((2 * (d as u64) + 1) * (s_len as u64))
                 .saturating_sub(d_len as u64)
                 * RESIZE_ONE;
@@ -360,7 +330,6 @@ impl TileImage {
         any_nonzero.then(|| Arc::new(buf))
     }
 
-    /// Creates a normalized `TileImage` (`comps = 4`) from a dense RGBA8 byte slice (`w * h * 4`).
     pub fn from_rgba8(width: u32, height: u32, rgba: &[u8]) -> Result<Self, String> {
         let total = (width as usize) * (height as usize) * 4;
         if rgba.len() != total {
@@ -385,7 +354,6 @@ impl TileImage {
         Ok(img)
     }
 
-    /// Exports all `width × height` pixels into a dense RGBA8 byte buffer (`4 * width * height`).
     pub fn to_rgba8(&self) -> Vec<u8> {
         let mut out = vec![0u8; (self.width as usize) * (self.height as usize) * 4];
         for y in 0..self.height {

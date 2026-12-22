@@ -1,9 +1,3 @@
-//! Color spaces (`Srgb`, `LinearRec709`, `AcesCg`, `Aces2065`), Bradford adaptation,
-//! and 12-bit sRGB transfer LUT (`colorspace.rs`).
-//!
-//! Adapted from TextureCraft `crates/texel/src/{colorspace.rs, lib.rs}`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0).
-//! Pure CPU, deterministic, `#![forbid(unsafe_code)]`, Edition 2021 / MSRV 1.82, WASM-safe.
 
 use crate::bake::linear_to_srgb;
 use serde::{Deserialize, Serialize};
@@ -176,7 +170,6 @@ fn mat_aces2065_to_acescg() -> &'static Mat3f64 {
     M.get_or_init(|| linear_conversion_matrix(ColorSpace::Aces2065, ColorSpace::AcesCg))
 }
 
-/// Converts an `[r, g, b]` color from `from` color space to `to` color space with Bradford adaptation.
 pub fn convert_rgb(rgb: [f32; 3], from: ColorSpace, to: ColorSpace) -> [f32; 3] {
     if from == to {
         return rgb;
@@ -221,7 +214,6 @@ pub fn convert_rgb(rgb: [f32; 3], from: ColorSpace, to: ColorSpace) -> [f32; 3] 
     }
 }
 
-/// 12-bit sRGB encoding lookup table (`u16 >> 4 -> u8`).
 pub fn srgb_lut() -> &'static [u8; 4096] {
     static LUT: OnceLock<[u8; 4096]> = OnceLock::new();
     LUT.get_or_init(|| {
@@ -234,14 +226,12 @@ pub fn srgb_lut() -> &'static [u8; 4096] {
     })
 }
 
-/// Fast 12-bit LUT conversion from linear `u16` (`[0..=65535]`) to sRGB8 (`u8`).
 #[inline]
 pub fn u16_linear_to_srgb8(v: u16) -> u8 {
     srgb_lut()[(v >> 4) as usize]
 }
 
 impl ColorSpace {
-    /// Canonical OCIO colorspace name for this space (render-side config, M36).
     pub fn ocio_name(&self) -> &'static str {
         match self {
             ColorSpace::Srgb => "srgb_texture",
@@ -251,7 +241,6 @@ impl ColorSpace {
         }
     }
 
-    /// Resolves an OCIO colorspace name (with common aliases) to a built-in space.
     pub fn from_ocio_name(name: &str) -> Option<ColorSpace> {
         match name.trim().to_ascii_lowercase().as_str() {
             "srgb" | "srgb_texture" | "texture" | "srgb_texture_paint" => Some(ColorSpace::Srgb),

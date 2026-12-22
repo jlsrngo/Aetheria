@@ -1,13 +1,3 @@
-//! Aetheria Universal Material, Surface Graph IR, Geometry-Aware Evaluator & SDF Lighting Kernel (`core/material-core`).
-//!
-//! Pure-CPU, deterministic, WASM-safe crate with zero GPU dependencies:
-//! - `noise3d`: Deterministic 3D object-space Value, Perlin, Ridged, and Worley noise fields.
-//! - `ir`: Versioned declarative `MaterialGraph` IR with static DAG validation.
-//! - `evaluator`: Compiled per-surface evaluator consuming full `SurfaceSample` context.
-//! - `presets`: Data-driven JSON preset registry (`presets/*.json`) supporting composition & runtime loading.
-//! - `procedural`: Uniform planar swatch evaluator over compiled IR graphs.
-//! - `image_buf`: RGBA/Gray texture buffers, PNG encoding, and UV gutter dilation.
-//! - `facial_surface`: Anchored preset adapter.
 
 pub mod core;
 pub mod lang;

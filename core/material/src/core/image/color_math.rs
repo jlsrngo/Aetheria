@@ -1,8 +1,3 @@
-//! OKLab / perceptual OKLCh HSL color adjustment and highpass space transforms (`color_math.rs`).
-//!
-//! Adapted from TextureCraft `crates/core/src/{oklab.rs, highpass_space.rs}`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0).
-//! Pure CPU, deterministic, `#![forbid(unsafe_code)]`, Edition 2021 / MSRV 1.82, WASM-safe.
 
 use crate::bake::linear_to_srgb;
 use serde::{Deserialize, Serialize};
@@ -17,7 +12,6 @@ fn srgb_to_linear_c(c: f32) -> f32 {
     }
 }
 
-/// Converts linear Rec.709 RGB `[r, g, b]` into OKLab `[L, a, b]`.
 #[inline]
 pub fn oklab_from_linear(rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb;
@@ -31,7 +25,6 @@ pub fn oklab_from_linear(rgb: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Converts OKLab `[L, a, b]` back into linear Rec.709 RGB `[r, g, b]`.
 #[inline]
 pub fn oklab_to_linear(lab: [f32; 3]) -> [f32; 3] {
     let [big_l, a, b] = lab;
@@ -45,7 +38,6 @@ pub fn oklab_to_linear(lab: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Smoothly shifts unit-range lightness `x` by `amount` (`-1.0..=1.0`).
 #[inline]
 pub fn shift_unit(x: f32, amount: f32) -> f32 {
     let a = amount.clamp(-1.0, 1.0);
@@ -56,8 +48,6 @@ pub fn shift_unit(x: f32, amount: f32) -> f32 {
     }
 }
 
-/// Perceptual OKLCh HSL adjustment operating directly on linear Rec.709 RGB (`hue` in turns `-0.5..=0.5`,
-/// `sat` and `light` in `-1.0..=1.0`).
 #[inline]
 pub fn perceptive_hsl_adjust(rgb: [f32; 3], hue: f32, sat: f32, light: f32) -> [f32; 3] {
     let clamped = [
@@ -79,7 +69,6 @@ pub fn perceptive_hsl_adjust(rgb: [f32; 3], hue: f32, sat: f32, light: f32) -> [
     ]
 }
 
-/// Working-space transfer mode used around high-pass filtering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HighpassSpace {
@@ -110,7 +99,6 @@ fn mul3x3(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Converts working RGB into perceptual `HighpassSpace` prior to blur subtraction.
 #[inline]
 pub fn to_highpass_space(rgb: [f32; 3], space: HighpassSpace) -> [f32; 3] {
     match space {
@@ -131,7 +119,6 @@ pub fn to_highpass_space(rgb: [f32; 3], space: HighpassSpace) -> [f32; 3] {
     }
 }
 
-/// Converts back from `HighpassSpace` to the working linear RGB space.
 #[inline]
 pub fn from_highpass_space(rgb: [f32; 3], space: HighpassSpace) -> [f32; 3] {
     match space {

@@ -44,7 +44,7 @@ fn verify_head_landmarks(name: &str, rx: f64, ry: f64, rz: f64, cz: f64) {
         base_color: Some(base_lin),
         iris_color: Some([0.16, 0.45, 0.85]),
         brow_color: Some([0.18, 0.14, 0.16]),
-        blush_strength: Some(0.0), // isolate structural landmarks cleanly
+        blush_strength: Some(0.0),
         anchor_point: Some(anchor_point),
         anchor_up: Some([0.0, 0.0, 1.0]),
         anchor_normal: Some([0.0, -1.0, 0.0]),
@@ -68,8 +68,7 @@ fn verify_head_landmarks(name: &str, rx: f64, ry: f64, rz: f64, cz: f64) {
         linear_to_srgb(base_lin[2]),
     ];
 
-    // Sample front-facing mesh triangles densely in 3D + UV and measure pigment centroids
-    let mut sum_w = [0.0f32; 4]; // left eye, right eye, nose, mouth
+    let mut sum_w = [0.0f32; 4];
     let mut sum_p = [[0.0f32; 3]; 4];
 
     for face in &head.faces {
@@ -106,19 +105,18 @@ fn verify_head_landmarks(name: &str, rx: f64, ry: f64, rz: f64, cz: f64) {
                     if delta < 0.08 {
                         continue;
                     }
-                    // Normalized local coords: lx = -x/sx, ly = -(z - cz)/sy
                     let lx = -(p.x as f32) / scale[0];
                     let ly = -((p.z as f32) - cz as f32) / scale[1];
 
                     let iris_chroma = (c[2] - c[0]).max(0.0);
                     let bucket = if lx < -0.18 && ly > -0.18 && ly < 0.12 && iris_chroma > 0.06 {
-                        Some((0, iris_chroma)) // left iris
+                        Some((0, iris_chroma))
                     } else if lx > 0.18 && ly > -0.18 && ly < 0.12 && iris_chroma > 0.06 {
-                        Some((1, iris_chroma)) // right iris
+                        Some((1, iris_chroma))
                     } else if lx.abs() < 0.08 && ly > 0.04 && ly < 0.25 {
-                        Some((2, delta)) // nose
+                        Some((2, delta))
                     } else if lx.abs() < 0.18 && ly > 0.30 && ly < 0.50 {
-                        Some((3, delta)) // mouth
+                        Some((3, delta))
                     } else {
                         None
                     };
@@ -134,7 +132,6 @@ fn verify_head_landmarks(name: &str, rx: f64, ry: f64, rz: f64, cz: f64) {
         }
     }
 
-    // Expected 3D XZ landmark targets projected via right=[-1,0,0], up=[0,0,1]
     let targets = [
         ("eye_l", [0.38 * scale[0], cz as f32 + 0.025 * scale[1]]),
         ("eye_r", [-0.38 * scale[0], cz as f32 + 0.025 * scale[1]]),

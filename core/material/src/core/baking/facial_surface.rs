@@ -1,7 +1,3 @@
-//! Data-driven anchored facial surface adapter (`facial_surface.rs`).
-//!
-//! All colors, SDF features, and layout defaults live in `presets/anchored_visage.json`.
-//! This module only translates caller parameters into `ParamValue` overrides for the generic kernel.
 
 use crate::bake::{bake_material, BakeParams, BakedMaterialMaps};
 use crate::evaluator::CompiledGraph;
@@ -32,7 +28,6 @@ pub enum FacialExpression {
     Shy,
 }
 
-/// Optional caller overrides layered over `presets/anchored_visage.json` (no Rust defaults).
 #[derive(Debug, Clone, Default)]
 pub struct FacialSurfaceParams {
     pub style: FacialSurfaceStyle,
@@ -114,7 +109,6 @@ fn build_overrides(params: &FacialSurfaceParams) -> BTreeMap<String, ParamValue>
     ov
 }
 
-/// Compiles `presets/anchored_visage.json` with caller overrides.
 pub fn compile_anchored_visage(params: &FacialSurfaceParams) -> Result<CompiledGraph, String> {
     let reg = PresetRegistry::builtin();
     let ov = build_overrides(params);
@@ -128,7 +122,6 @@ pub fn compile_anchored_visage(params: &FacialSurfaceParams) -> Result<CompiledG
     )
 }
 
-/// Bakes `presets/anchored_visage.json` directly onto an unwrapped 3D `PolyMesh` via 3D anchored SDF frames.
 pub fn bake_anchored_visage_on_mesh(
     part_name: &str,
     mesh: &PolyMesh,
@@ -140,7 +133,6 @@ pub fn bake_anchored_visage_on_mesh(
     bake_material(part_name, mesh, signals, &compiled, bake_params)
 }
 
-/// Evaluates `presets/anchored_visage.json` over a flat unit swatch.
 pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -> TextureRgba {
     let compiled = compile_anchored_visage(params).unwrap_or_else(|_| {
         compile_anchored_visage(&FacialSurfaceParams::default())
@@ -149,7 +141,6 @@ pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -
     evaluate_swatch_bundle(&compiled, size).albedo
 }
 
-/// Evaluates `presets/anchored_visage.json` and encodes PNG bytes.
 pub fn synthesize_facial_surface_png(
     params: &FacialSurfaceParams,
     size: u32,

@@ -76,7 +76,6 @@ fn find_gold_band_world_z(mesh: &PolyMesh, albedo: &material::TextureRgba) -> Ve
                         continue;
                     }
                     let c = albedo.get(px, py);
-                    // Metallic gold trim band (sRGB-encoded [0.88, 0.72, 0.28] -> ~[0.945, 0.865, 0.564])
                     if c[0] > 0.80 && c[1] > 0.72 && (c[0] - c[2]) > 0.25 {
                         let z = p0.z as f32 * b0 + p1.z as f32 * b1 + p2.z as f32 * b2;
                         zs.push(z);
@@ -140,7 +139,6 @@ fn g1c_trim_band_sits_at_same_world_distance_regardless_of_skirt_height() {
 
     let mean_short = zs_short.iter().sum::<f32>() / zs_short.len() as f32;
     let mean_tall = zs_tall.iter().sum::<f32>() / zs_tall.len() as f32;
-    // Also verify gold band does NOT sit near top (z ~ 0.90 - 0.032 = 0.868), or filter lower-half open hem!
     let lower_short: Vec<f32> = zs_short.iter().copied().filter(|&z| z < 0.20).collect();
     let lower_tall: Vec<f32> = zs_tall.iter().copied().filter(|&z| z < 0.20).collect();
     assert!(
@@ -212,8 +210,6 @@ fn g2_and_g3_all_presets_seamless_and_texel_density_on_three_shapes() {
 
 #[test]
 fn g4_analytical_sine_bump_matches_gltf_tbn_normal_within_3deg_mean() {
-    // Flat 1x1 m quad in XY plane (z = 0, normal = +Z), glTF top-left UV convention:
-    // (x=0, y=1) -> (u=0, v=0); (x=1, y=1) -> (u=1, v=0); (x=1, y=0) -> (u=1, v=1); (x=0, y=0) -> (u=0, v=1)
     let mut quad = PolyMesh::new();
     let v0 = quad.add_vert(Vec3::new(0.0, 1.0, 0.0));
     let v1 = quad.add_vert(Vec3::new(1.0, 1.0, 0.0));
@@ -225,16 +221,6 @@ fn g4_analytical_sine_bump_matches_gltf_tbn_normal_within_3deg_mean() {
 
     let sig = compute_surface_signals(&quad, Vec3::Z, &SurfaceSignalBudget::default());
 
-    // Analytical bump: h(x, y) = a * sin(k * x), using Stripes along +X mapped softly
-    // Exact smooth sine wave: height = 0.008 * sin(4 * TAU * x)
-    // Using `Stripes`? Stripes is smoothstep; let's build an exact analytical sine via Weave(ratio=1.0, freq_u=4.0, depth=1.0)
-    // Wait: Weave computes `(sin(x * freq_u * TAU) * 0.5 + 0.5)` where `x = c[0] + c[1]*0.7071`!
-    // Actually `c` tilted by 0.7071 tilts along diagonal! Even cleaner: use a Stretch/Weave OR let's evaluate quad with h = 0.01 * (u_bump)!
-    // Wait: let's express h = a * sin(k * x) cleanly with `Repeat` / `Weave`: on rotated quad or let's build a quad aligned so (p_u) matches!
-    // Even better: check `Weave` along `y = 0` vs `Stripes` OR directly verify BOTH tangent directions!
-    // Wait: Weave(coord=[x,0,0])! If `Stretch(axis=[0,1,0], factor=0.0)` zeroes Y and Z: `c_x_only = [x, 0, 0]`!
-    // Then Weave(coord=c_x_only, ratio=1.0, freq_u=4.0, depth=1.0) = 0.5 * sin(4 * TAU * x) + 0.5!
-    // Multiplying by `2 * a` gives exact `h(x) = a * sin(4 * TAU * x) + a` whose derivative wrt x is `a * 4 * TAU * cos(4 * TAU * x)`!
     let amp = 0.012f32;
     let freq_cycles = 4.0f32;
     let graph_json = format!(
@@ -274,12 +260,10 @@ fn g4_analytical_sine_bump_matches_gltf_tbn_normal_within_3deg_mean() {
     )
     .unwrap();
 
-    // TBN from baked quad corner 0:
     let t4 = maps.corner_tangents[0][0];
     let t_vec = [t4[0], t4[1], t4[2]];
     let n_vec = [0.0f32, 0.0, 1.0];
     let w_hand = t4[3];
-    // Reconstructed bitangent: B = cross(N, T) * w
     let b_vec = [
         (n_vec[1] * t_vec[2] - n_vec[2] * t_vec[1]) * w_hand,
         (n_vec[2] * t_vec[0] - n_vec[0] * t_vec[2]) * w_hand,
@@ -353,7 +337,6 @@ fn g5_missing_uv_rejects_with_periksa_and_g9_is_deterministic_with_1024_timing()
         "expected [CHECK] err: {err}"
     );
 
-    // G9 determinism + ~40-node 1024^2 timing
     let mut ring: Vec<(f64, f64)> = (0..16)
         .map(|i| {
             let a = i as f64 * TAU / 16.0;
