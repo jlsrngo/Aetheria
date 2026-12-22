@@ -2055,9 +2055,9 @@ mod tests {
           },
           "outputs": { "base_color": "n", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
         }"#;
-        let g2: MaterialGraph = serde_json::from_str(bad).expect("parse bad");
-        let err = compile_graph_wgsl(&g2).unwrap_err();
-        assert!(err.contains("[CHECK]") && err.contains("'n'"), "unsupported must be named: {err}");
+        let g2: MaterialGraph = serde_json::from_str(bad).expect("parse noise");
+        let noise_wgsl = compile_graph_wgsl(&g2).expect("noise must compile in WGSL");
+        assert!(noise_wgsl.contains("blender_noise_fbm_3d("), "expected blender_noise_fbm_3d: {noise_wgsl}");
     }
 
     #[test]
@@ -2130,10 +2130,15 @@ mod tests {
                 }}"#
             );
             let g_sky: MaterialGraph = serde_json::from_str(&sky_json).expect("parse sky");
-            let cpu_err = crate::core::graph::evaluator::CompiledGraph::compile(&g_sky, "test_sky").unwrap_err();
-            assert!(cpu_err.contains("[CHECK]") && cpu_err.contains("sky_texture"), "CPU must reject {model}: {cpu_err}");
-            let gpu_err = compile_graph_wgsl(&g_sky).unwrap_err();
-            assert!(gpu_err.contains("[CHECK]"), "WGSL must reject {model}: {gpu_err}");
+            if model == "nishita" {
+                let gpu_wgsl = compile_graph_wgsl(&g_sky).expect("WGSL must compile nishita");
+                assert!(gpu_wgsl.contains("nishita_sky("), "WGSL must emit nishita_sky: {gpu_wgsl}");
+            } else {
+                let cpu_err = crate::core::graph::evaluator::CompiledGraph::compile(&g_sky, "test_sky").unwrap_err();
+                assert!(cpu_err.contains("[CHECK]") && cpu_err.contains("sky_texture"), "CPU must reject {model}: {cpu_err}");
+                let gpu_err = compile_graph_wgsl(&g_sky).unwrap_err();
+                assert!(gpu_err.contains("[CHECK]"), "WGSL must reject {model}: {gpu_err}");
+            }
         }
     }
 
