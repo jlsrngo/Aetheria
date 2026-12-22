@@ -158,8 +158,9 @@ fn parity_1_rigid_body_freefall_stack_and_ccd_matches_bullet_physics() {
         Vec3::new(2.0, 2.0, 5.0),
         Vec3::new(0.03, 2.0, 2.0),
     ));
-    let bullet_cfg =
+    let mut bullet_cfg =
         BodyCreationSettings::dynamic_sphere("bullet", Vec3::new(0.0, 2.0, 5.0), 0.08, 0.5);
+    bullet_cfg.ccd_enabled = false;
     let bullet = stack_sys.add_body(bullet_cfg);
     stack_sys.set_linear_velocity(bullet, Vec3::new(120.0, 0.0, 0.0));
 

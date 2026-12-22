@@ -163,6 +163,7 @@ pub fn rigid_body_from_forma_mesh(
         collision_collections: 0,
         sleep_linear_threshold: 0.05,
         sleep_angular_threshold: 0.05,
+        ccd_enabled: true,
     })
 }
 
