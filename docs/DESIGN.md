@@ -36,3 +36,9 @@
 - **Large Data:** Outliner, asset lists, and tables must virtualize (`uniform_list`, `List`, or `Table`).
 - **Keyboard Accessibility:** Custom interactive elements must `track_focus(&focus_handle)` and show focus with `cx.theme().ring`.
 - **Animation:** Never use `linear` easing; use `Animation::new(Duration::from_millis(150))` with ease-out curve.
+
+## 4. Component Reuse Rule (Mandatory)
+
+- Prefer `gpui-component` primitives (`Button`, `Input`, `Select`, `Popover`, `Dialog`, `Tabs`, `List`, `Table`, `Sidebar`, `TitleBar`, `DockArea`, `Icon`, `Kbd`) matching `jlsrngo/arunika`.
+- **Anything used more than once MUST be extracted into a reusable component** inside `ui/src/components/`. Do not duplicate styling, layout blocks, headers, badges, or control patterns across panels.
+
