@@ -1,18 +1,12 @@
-//! GPU Light Probes — L2 Spherical Harmonics Irradiance Probe & Planar Reflection
-//! helpers (`render-gpu`, roadmap M34 / Blender EEVEE `eevee_lightprobe*`).
 
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// 9-band L2 Spherical Harmonics RGB irradiance probe (`[R, G, B, 0]` per SH basis function).
-/// Evaluated directly on world-space surface normals using the standard Ramamoorthi-Hanrahan
-/// orthonormal SH irradiance basis so diffuse shadow sides receive plausible indirect color bounce.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct IrradianceProbeSh {
     pub enabled: bool,
     pub intensity: f32,
-    /// L0 (0), L1 (-1,0,1), L2 (-2,-1,0,1,2) RGB coefficients packed as `[r, g, b, 0.0]`.
     pub sh_coeffs: [[f32; 4]; 9],
 }
 
@@ -27,12 +21,8 @@ impl Default for IrradianceProbeSh {
 }
 
 impl IrradianceProbeSh {
-    /// Synthesizes an analytical L2 SH probe representing a smooth sky-horizon-ground environment
-    /// (warm or cool sky dome above `+Y`, rich ground bounce below `-Y`).
     pub fn from_sky_ground(sky: [f32; 3], ground: [f32; 3], intensity: f32) -> Self {
         let mut sh = [[0.0f32; 4]; 9];
-        // Monte-Carlo quadrature over 256 Fibonacci sphere directions with exact SH basis weights
-        // so CPU and GPU match true cosine-convolved irradiance.
         let n = 256usize;
         let dw = (4.0 * std::f32::consts::PI) / n as f32;
         let golden = std::f32::consts::PI * (3.0 - 5.0f32.sqrt());
@@ -61,7 +51,6 @@ impl IrradianceProbeSh {
         }
     }
 
-    /// Adds a directional light lobe (e.g. a colored bounce reflector) into this SH probe.
     pub fn add_directional_lobe(&mut self, dir: Vec3, rgb: [f32; 3], solid_angle_power: f32) {
         let d = dir.normalize_or_zero();
         let basis = sh_basis_l2(d);
@@ -72,14 +61,12 @@ impl IrradianceProbeSh {
         }
     }
 
-    /// Evaluates L2 cosine-convolved irradiance at normalized world normal `n`.
     pub fn evaluate_irradiance(&self, n: Vec3) -> Vec3 {
         if !self.enabled || self.intensity <= 0.0 {
             return Vec3::ZERO;
         }
         let n = n.normalize_or_zero();
         let basis = sh_basis_l2(n);
-        // Cosine lobe convolution factors: A0 = pi, A1 = 2*pi/3, A2 = pi/4 (scaled cleanly by 1/pi -> [1, 2/3, 1/4]).
         const CONV: [f32; 9] = [
             1.0,
             2.0 / 3.0,
@@ -117,18 +104,12 @@ impl IrradianceProbeSh {
     }
 }
 
-/// One sphere reflection/irradiance probe (K-REN14): SH9 baked irradiance at a
-/// world centre with a smooth influence radius. Up to 4 are blended in the
-/// toon shader by inverse-distance falloff (nearest probe wins outright when
-/// outside every radius).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SphereProbeDesc {
     pub center: [f32; 3],
-    /// Influence radius in meters (`0` = global fallback probe).
     pub radius: f32,
     pub intensity: f32,
-    /// L2 SH coefficients packed as `[r, g, b, 0.0]` (same layout as the single probe).
     pub sh_coeffs: [[f32; 4]; 9],
 }
 
@@ -161,7 +142,6 @@ impl SphereProbeDesc {
     }
 }
 
-/// Real spherical harmonics basis functions `Y_{l,m}` (l = 0, 1, 2) for unit direction `d`.
 #[inline]
 pub fn sh_basis_l2(d: Vec3) -> [f32; 9] {
     let x = d.x;
@@ -180,18 +160,14 @@ pub fn sh_basis_l2(d: Vec3) -> [f32; 9] {
     ]
 }
 
-/// Real planar mirror reflection configuration (`draw/engines/eevee/eevee_lightprobe_planar.cc`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlanarReflectionDesc {
     pub enabled: bool,
     pub plane_origin: [f32; 3],
     pub plane_normal: [f32; 3],
-    /// Mirror reflection blend factor (`0.0..=1.0`).
     pub strength: f32,
-    /// Height above/below plane in meters treated as lying on the mirror surface.
     pub plane_tolerance_m: f32,
-    /// Clip bias in meters preventing reflected underwater geometry below the plane from bleeding.
     pub clip_bias_m: f32,
 }
 
@@ -230,7 +206,6 @@ impl PlanarReflectionDesc {
     }
 }
 
-/// Computes the exact 4x4 Euclidean mirror matrix across plane `(origin, normal)`.
 pub fn compute_reflection_matrix(origin: Vec3, normal: Vec3) -> Mat4 {
     let n = normal.normalize_or_zero();
     let d = -origin.dot(n);
@@ -277,7 +252,6 @@ mod tests {
         assert!((on_plane - Vec3::new(1.2, 0.5, -0.7)).length() < 1e-5);
         let above = m.transform_point3(Vec3::new(0.3, 1.5, 0.4));
         assert!((above - Vec3::new(0.3, -0.5, 0.4)).length() < 1e-5);
-        // Involution property: R * R = I
         let id = m * m;
         assert!(id.abs_diff_eq(Mat4::IDENTITY, 1e-5));
     }

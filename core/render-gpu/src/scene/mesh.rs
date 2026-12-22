@@ -1,8 +1,3 @@
-//! GPU vertex & indexed triangle mesh representation (`Vertex`, `MeshData`) for `aetheria-render`.
-//!
-//! Pure renderer data structure — zero geometry generation kernel inside `aetheria-render`.
-//! All 3D geometry is constructed upstream by Sculta (`forma-core`) and converted into `MeshData`
-//! at the engine bridge boundary.
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -13,10 +8,8 @@ use std::collections::HashMap;
 pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
-    /// Averaged position-welded normal used by `outline.wgsl` so sharp corners never split or spike.
     pub smooth_normal: [f32; 3],
     pub uv: [f32; 2],
-    /// MikkTSpace/glTF vertex tangent `(tx, ty, tz, handedness)`.
     pub tangent: [f32; 4],
 }
 
@@ -27,7 +20,6 @@ pub struct MeshData {
 }
 
 impl MeshData {
-    /// Recomputes welded `smooth_normal` per unique quantized position so inverted-hull outlines stay watertight.
     pub fn compute_welded_smooth_normals(&mut self) {
         let mut accum: HashMap<(i32, i32, i32), Vec3> = HashMap::with_capacity(self.vertices.len());
         let quant = |p: [f32; 3]| {
@@ -71,8 +63,6 @@ impl MeshData {
     }
 }
 
-/// Computes orthogonalized MikkTSpace-style vertex tangents `[tx, ty, tz, handedness]`
-/// from triangle UV derivatives.
 pub fn compute_uv_tangents(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],

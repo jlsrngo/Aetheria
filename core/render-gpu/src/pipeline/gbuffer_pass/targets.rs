@@ -1,4 +1,3 @@
-//! Per-size G-buffer target allocation.
 use super::pipeline::GbufferPipeline;
 use super::prelude::*;
 use super::types::*;
@@ -80,7 +79,6 @@ impl GbufferPipeline {
         let depth_tex = mk_ssaa(
             "nprv3-depth",
             wgpu::TextureFormat::Depth32Float,
-            // K-GP4: GP fragment manual scene-depth test samples this.
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let outlined_tex = mk_ssaa(
@@ -150,8 +148,6 @@ impl GbufferPipeline {
             view_formats: &[],
         });
         let final_copy_view = final_copy_tex.create_view(&Default::default());
-        // K-GP7: GP accumulation + revealage targets. K-GP28: rendered
-        // at 2x output resolution and perceptually downsampled.
         let gp_scale: u32 = if out_w * 2 <= self.max_tex_dim && out_h * 2 <= self.max_tex_dim {
             2
         } else {
@@ -179,7 +175,6 @@ impl GbufferPipeline {
         let gp_view = gp_tex.create_view(&Default::default());
         let reveal_tex = mk_gp_target("nprv3-gp-reveal");
         let reveal_view = reveal_tex.create_view(&Default::default());
-        // K-GP7 pre-GP scene snapshot at output size for per-layer holdout isolation.
         let gp_scene_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("nprv3-gp-scene-copy"),
             size: out_size,
@@ -191,19 +186,16 @@ impl GbufferPipeline {
             view_formats: &[],
         });
         let gp_scene_view = gp_scene_tex.create_view(&Default::default());
-        // K-GP28 3-pass SMAA intermediate targets at GP supersample size.
         let gp_smaa_edge_tex = mk_gp_target("nprv3-gp-smaa-edge");
         let gp_smaa_edge_view = gp_smaa_edge_tex.create_view(&Default::default());
         let gp_smaa_weight_tex = mk_gp_target("nprv3-gp-smaa-weight");
         let gp_smaa_weight_view = gp_smaa_weight_tex.create_view(&Default::default());
         let gp_smaa_out_tex = mk_gp_target("nprv3-gp-smaa-out");
         let gp_smaa_out_view = gp_smaa_out_tex.create_view(&Default::default());
-        // K-GP6 mask target + scratch target at the GP supersample size.
         let mask_tex = mk_gp_target("nprv3-gp-mask");
         let mask_view = mask_tex.create_view(&Default::default());
         let mask_tmp_tex = mk_gp_target("nprv3-gp-mask-tmp");
         let mask_tmp_view = mask_tmp_tex.create_view(&Default::default());
-        // K-GP16 image-space shader FX ping-pong targets at GP supersample size.
         let gp_fx_ping_tex = mk_gp_target("nprv3-gp-fx-ping");
         let gp_fx_ping_view = gp_fx_ping_tex.create_view(&Default::default());
         let gp_fx_pong_tex = mk_gp_target("nprv3-gp-fx-pong");

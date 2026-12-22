@@ -1,50 +1,25 @@
-//! Grease Pencil stroke rasterization (kernels K-GP1/K-GP2): screen-space
-//! segment expansion with miter/bevel/round corners, caps, hardness
-//! falloff, and dot/square alignment masks. Pure-leaf port of Blender
-//! 5.1.0 `draw_grease_pencil_lib.glsl` (`gpencil_vertex`,
-//! `gpencil_stroke_segment_mask`, `gpencil_stroke_hardess_mask`,
-//! `gpencil_decode_miter_limit`) adapted to WGSL: the vertex shader
-//! expands one quad per segment instance, the fragment shader evaluates
-//! the analytic segment mask from screen-space endpoints.
-//!
-//! Input points are renderer world-space with Blender packed point data
-//! (aspect/uv-rotation/hardness/miter in one `i32`, see the `gp_decode_*`
-//! functions). The scene bridge owns the Z-up -> Y-up conversion and the
-//! datablock radius -> thickness-diameter mapping.
 
 use bytemuck::{Pod, Zeroable};
 
-/// Blender miter sentinel: round corner (`MITER_LIMIT_TYPE_ROUND`).
 pub const GP_MITER_ROUND: f32 = -2.0;
-/// Blender miter sentinel: bevel corner (`MITER_LIMIT_TYPE_BEVEL`).
 pub const GP_MITER_BEVEL: f32 = -1.0;
 
-/// Material flag bits (subset of Blender `gpMaterialFlag` used by the
-/// stroke mask): alignment mode lives in the low two bits.
 pub const GP_STROKE_ALIGNMENT_STROKE: u32 = 1;
 pub const GP_STROKE_ALIGNMENT_OBJECT: u32 = 2;
 pub const GP_STROKE_ALIGNMENT_FIXED: u32 = 3;
 pub const GP_STROKE_ALIGNMENT: u32 = 0x3;
 pub const GP_STROKE_DOTS: u32 = 1 << 6;
 pub const GP_STROKE_HOLDOUT: u32 = 1 << 7;
-/// Segment samples bound per-layer stroke bitmap texture (Material `stroke_style=TEXTURE`).
 pub const GP_STROKE_TEXTURE: u32 = 1 << 8;
-/// Segment participates in 3D scene-depth occlusion (kernel K-GP4).
 pub const GP_STROKE_ORDER3D: u32 = 1 << 10;
-/// Stroke is lit by the GP light pool (kernel K-GP3).
 pub const GP_STROKE_USE_LIGHTS: u32 = 1 << 9;
 
-/// GP light kinds (Blender `gpLightType` order).
 pub const GP_LIGHT_POINT: u32 = 0;
 pub const GP_LIGHT_SPOT: u32 = 1;
 pub const GP_LIGHT_SUN: u32 = 2;
 pub const GP_LIGHT_AMBIENT: u32 = 3;
-/// Max GP pool lights carried by the pass (upstream allows 128).
 pub const GP_LIGHT_MAX: usize = 128;
 
-/// One GP pool light (80 bytes, WGSL-host-shareable): color.rgb + kind,
-/// position + spot size cosine, forward (toward light) + spot blend,
-/// spot basis right/up.
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct GpLight {
@@ -72,7 +47,6 @@ fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Upstream `light_power_get` energy-to-radiance factors.
 fn gp_light_power(kind: u32) -> f32 {
     match kind {
         GP_LIGHT_POINT | GP_LIGHT_SPOT => 1.0 / (4.0 * std::f32::consts::PI * std::f32::consts::PI),
@@ -96,7 +70,6 @@ impl GpLight {
         Self::blank(GP_LIGHT_AMBIENT, color)
     }
 
-    /// `to_light` is the direction toward the sun (Blender sun forward).
     pub fn sun(to_light: [f32; 3], color: [f32; 3], intensity: f32) -> Self {
         let f = gp_light_power(GP_LIGHT_SUN) * intensity;
         let mut l = Self::blank(
@@ -118,9 +91,6 @@ impl GpLight {
         l
     }
 
-    /// Spot light. `direction` is the emission direction (toward the
-    /// scene); stored basis forward points back toward the light so the
-    /// upstream shader math (`local_L.z > 0` inside the cone) holds.
     pub fn spot(
         position: [f32; 3],
         direction: [f32; 3],
@@ -151,8 +121,6 @@ impl GpLight {
     }
 }
 
-/// Pads a light list to the fixed pool size with the `-1` sentinel
-/// (upstream pool terminates its list the same way).
 pub fn gp_light_array(lights: &[GpLight]) -> [GpLight; GP_LIGHT_MAX] {
     let mut out = [GpLight {
         color_type: [-1.0, 0.0, 0.0, 0.0],
@@ -167,9 +135,6 @@ pub fn gp_light_array(lights: &[GpLight]) -> [GpLight; GP_LIGHT_MAX] {
     out
 }
 
-/// Builds the GP light pool from renderer lookdev inputs: IBL ambient,
-/// the sun direction, and extra point/spot/area lights (areas become
-/// 90-degree spots per upstream). Up to `GP_LIGHT_MAX` lights.
 pub fn gp_lights_from_settings(
     to_sun: glam::Vec3,
     settings: Option<&crate::schema::NprV3Settings>,
@@ -208,9 +173,6 @@ pub fn gp_lights_from_settings(
                 (l.spot_inner_cos - l.spot_outer_cos).max(0.01),
             )),
             GpuLightKind::AreaRect | GpuLightKind::AreaDisk => {
-                // Upstream simulates area lights as 90-degree spots
-                // (spot_size = cos(pi/2) = 0, blend = 1); the area power
-                // factor 1/(4pi) is pi times the spot factor 1/(4pi^2).
                 out.push(GpLight::spot(
                     l.position,
                     l.direction,
@@ -225,12 +187,9 @@ pub fn gp_lights_from_settings(
     }
     out
 }
-/// Segment has no previous adjacency point (stroke start).
 pub const GP_SEGMENT_START: u32 = 1 << 16;
-/// Segment has no next adjacency point (stroke end).
 pub const GP_SEGMENT_END: u32 = 1 << 17;
 
-/// Decodes the aspect pair packed in bits 0..9 (`gpencil_decode_aspect`).
 pub fn gp_decode_aspect(packed: i32) -> [f32; 2] {
     let asp = ((packed as u32) & 0x1FF) as f32 * (1.0 / 255.0);
     if asp > 1.0 {
@@ -240,7 +199,6 @@ pub fn gp_decode_aspect(packed: i32) -> [f32; 2] {
     }
 }
 
-/// Decodes the signed UV rotation cosine packed at bit 9 (`gpencil_decode_uvrot`).
 pub fn gp_decode_uvrot(packed: i32) -> f32 {
     let udata = packed as u32;
     let uvrot = 1e-8 + ((udata & 0x1FE00) >> 9) as f32 * (1.0 / 255.0);
@@ -251,13 +209,10 @@ pub fn gp_decode_uvrot(packed: i32) -> f32 {
     }
 }
 
-/// Decodes hardness packed at bit 18 (`gpencil_decode_hardness`).
 pub fn gp_decode_hardness(packed: i32) -> f32 {
     (((packed as u32) & 0x3FC0000) >> 18) as f32 * (1.0 / 255.0)
 }
 
-/// Decodes the miter limit packed at bit 26 (`gpencil_decode_miter_limit`):
-/// `0` = round sentinel, `63` = bevel sentinel, otherwise `cos(angle)`.
 pub fn gp_decode_miter_limit(packed: i32) -> f32 {
     let miter_data = ((packed as u32) & 0xFC000000) >> 26;
     if miter_data == 0 {
@@ -275,7 +230,6 @@ fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// CPU oracle of `gpencil_stroke_hardess_mask` (note upstream spelling).
 pub fn gp_hardness_mask(dist: f32, hardfac: f32) -> f32 {
     let dist = (1.0 - dist).clamp(0.0, 1.0);
     if hardfac > 0.999 {
@@ -307,9 +261,6 @@ fn orth2(a: [f32; 2]) -> [f32; 2] {
     [-a[1], a[0]]
 }
 
-/// CPU oracle of `gpencil_stroke_segment_mask`. `frag` is the fragment
-/// position in bottom-left screen space (GL `gl_FragCoord.xy`); the WGSL
-/// fragment entry converts `@builtin(position)` accordingly.
 pub fn gp_segment_mask(
     frag: [f32; 2],
     p1: [f32; 2],
@@ -330,7 +281,6 @@ pub fn gp_segment_mask(
     let line1 = sub2(p2, p1);
     let len_sq1 = len_sq2(line1);
     if len_sq1 <= 1e-12 || radius <= 0.0 {
-        // Degenerate segment guard (upstream divides by len_sq1 too).
         let d0 = len_sq2(pos1).sqrt();
         return gp_hardness_mask(d0 / radius.max(1e-8), hardfac);
     }
@@ -389,7 +339,6 @@ pub fn gp_segment_mask(
     gp_hardness_mask(dist.sqrt() / radius, hardfac)
 }
 
-/// CPU oracle of `gpencil_stroke_thickness_modulate`.
 pub fn gp_thickness_modulate(
     thickness: f32,
     model_linear: glam::Mat3,
@@ -400,19 +349,13 @@ pub fn gp_thickness_modulate(
     scaled.length() * winmat_11 * viewport_h
 }
 
-/// One decoded GP stroke point (renderer-side input contract).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpPointInput {
     pub co: [f32; 3],
-    /// Stroke thickness radius in world units (Blender `pos.w`); the
-    /// sign is preserved for the flat-cap test in the vertex shader.
     pub thickness: f32,
     pub color: [f32; 4],
-    /// Stroke strength; the sign encodes cap behaviour upstream.
     pub strength: f32,
-    /// Blender packed point data (aspect/uv-rot/hardness/miter).
     pub packed: i32,
-    /// Stroke U coordinate (`uv.z` upstream).
     pub uv_u: f32,
 }
 
@@ -436,9 +379,6 @@ impl GpPointInput {
     }
 }
 
-/// One GPU segment instance (144 bytes, WGSL-host-shareable layout):
-/// adjacency points `p0..p3` (xyz + thickness), endpoint colors, the two
-/// packed point records, strengths, U coordinates, and material flags.
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct GpStrokeSegmentData {
@@ -483,10 +423,6 @@ fn seg_point(p: &GpPointInput) -> [f32; 4] {
     [p.co[0], p.co[1], p.co[2], p.thickness]
 }
 
-/// Builds segment instances from one stroke. Open strokes duplicate the
-/// endpoint points as missing adjacency (and set `GP_SEGMENT_START` /
-/// `GP_SEGMENT_END`); cyclic strokes wrap around. A single point emits
-/// one degenerate segment so the dot path can render it.
 pub fn gp_stroke_segments(
     points: &[GpPointInput],
     cyclic: bool,
@@ -559,14 +495,6 @@ pub fn gp_stroke_segments(
     out
 }
 
-/// Builds one dot/square instance per stroke point (kernel K-GP2).
-/// Each instance carries the point as `p1` with its neighbours as
-/// adjacency (`p0`/`p2`/`p3`) so the vertex shader can derive the
-/// STROKE-alignment axis; `alignment` is one of the
-/// `GP_STROKE_ALIGNMENT_*` bit patterns, `square` selects squares over
-/// round dots. Placement is one quad per control point (Blender GPv3
-/// dot-material behaviour); legacy count/density spacing along the
-/// curve is not ported (no such sampler exists in upstream 5.1).
 pub fn gp_dot_segments(
     points: &[GpPointInput],
     cyclic: bool,
@@ -617,16 +545,11 @@ pub fn gp_dot_segments(
         .collect()
 }
 
-/// Fill style encoded in `GpFillVertex::uv_grad.z`.
 pub const GP_FILL_STYLE_SOLID: u32 = 0;
 pub const GP_FILL_STYLE_GRADIENT_LINEAR: u32 = 1;
 pub const GP_FILL_STYLE_GRADIENT_RADIAL: u32 = 2;
 pub const GP_FILL_STYLE_TEXTURE: u32 = 3;
 
-/// One fill vertex (96 bytes): position (+w=1), RGBA premultiplied at
-/// draw time, normal xyz + flags packed in w (bit0 use-lights, bit1
-/// order-3d depth, bit2 holdout, bit3 texture clamp), local fill UVs +
-/// style/mix in `uv_grad`, and gradient start/end colors (`mix_color`, `grad_end`).
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct GpFillVertex {
@@ -638,14 +561,11 @@ pub struct GpFillVertex {
     pub grad_end: [f32; 4],
 }
 
-/// Fill vertex flag bits (packed into `normal_flags.w`).
 pub const GP_FILL_USE_LIGHTS: u32 = 1;
 pub const GP_FILL_ORDER3D: u32 = 2;
 pub const GP_FILL_HOLDOUT: u32 = 4;
 pub const GP_FILL_TEX_CLAMP: u32 = 8;
 
-/// Expands indexed triangles into a non-indexed fill vertex soup with
-/// flat face normals (solid fill).
 pub fn gp_fill_vertex_soup(
     vertices: &[[f32; 3]],
     triangles: &[[u32; 3]],
@@ -665,8 +585,6 @@ pub fn gp_fill_vertex_soup(
     )
 }
 
-/// Expands indexed triangles into a styled non-indexed fill vertex soup
-/// supporting solid, linear/radial gradient ramp, and bitmap texture fills.
 #[allow(clippy::too_many_arguments)]
 pub fn gp_fill_vertex_soup_styled(
     vertices: &[[f32; 3]],
@@ -848,7 +766,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// CPU oracle of `colorspace_scene_to_perceptual` (K-GP28 accumulation).
 pub fn gp_scene_to_perceptual(c: [f32; 4]) -> [f32; 4] {
     [
         (c[0].max(0.0) + 0.5).log2(),
@@ -858,7 +775,6 @@ pub fn gp_scene_to_perceptual(c: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// CPU oracle of `colorspace_perceptual_to_scene`.
 pub fn gp_perceptual_to_scene(c: [f32; 4]) -> [f32; 4] {
     [c[0].exp2() - 0.5, c[1].exp2() - 0.5, c[2].exp2() - 0.5, c[3]]
 }
@@ -1261,9 +1177,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Per-layer GP blend mode (kernel K-GP6), applied when compositing a
-/// layer's premultiplied accumulation over the frame (`None`/`Add` map
-/// to normal-over / additive variants in the composite shader).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpBlendMode {
     #[default]
@@ -1288,13 +1201,6 @@ impl GpBlendMode {
     }
 }
 
-/// K-GP7 composite: premultiplied GP accumulation modulated by
-/// `(1 - reveal)` over the resolved frame. K-GP28: when the GP
-/// accumulation target is supersampled, the 2x2 subpixels are averaged
-/// in perceptual space (upstream accumulation shader math). K-GP6:
-/// `comp_u.w` selects the layer blend operation against a copy of the
-/// destination frame (replace blending; the copy breaks the feedback
-/// loop of sampling the attachment being written).
 pub const GP_COMPOSITE_WGSL: &str = r#"
 @group(0) @binding(0) var gp_tx: texture_2d<f32>;
 @group(0) @binding(1) var reveal_tx: texture_2d<f32>;
@@ -1430,9 +1336,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// K-GP6 multi-mask combine pass: reads one rendered mask source and writes
-/// its visibility (or inverted visibility when `mask_combine_u.x > 0.5`)
-/// into `mask_view.a` via multiplicative DstAlpha * SrcAlpha blending.
 pub const GP_MASK_COMBINE_WGSL: &str = r#"
 @group(0) @binding(0) var mask_src_tx: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -1463,8 +1366,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// K-GP28 SMAA Pass 1: perceptual luma + alpha edge detection with local
-/// contrast adaptation on `gp_tex`.
 pub const GP_SMAA_EDGE_WGSL: &str = r#"
 @group(0) @binding(0) var gp_tx: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -1522,8 +1423,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// K-GP28 SMAA Pass 2: orthogonal & diagonal span search and analytic
-/// trapezoidal blending weight calculation.
 pub const GP_SMAA_WEIGHT_WGSL: &str = r#"
 @group(0) @binding(0) var edges_tx: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -1648,7 +1547,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// K-GP28 SMAA Pass 3: neighborhood perceptual resolve on `gp_tex`.
 pub const GP_SMAA_BLEND_WGSL: &str = r#"
 @group(0) @binding(0) var gp_tx: texture_2d<f32>;
 @group(0) @binding(1) var weights_tx: texture_2d<f32>;
@@ -1741,9 +1639,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// GP pass uniform (192 bytes): view-projection, model matrix,
-/// viewport resolution (+ reciprocal), and params
-/// (`x` = projection `[1][1]`, `yz` = alignment rotation cos/sin).
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct GpStrokeUniform {
@@ -1751,14 +1646,10 @@ pub struct GpStrokeUniform {
     pub model: [[f32; 4]; 4],
     pub viewport_res: [f32; 4],
     pub params: [f32; 4],
-    /// Camera right/backward axes (inverse-view columns) for normals.
     pub cam_right: [f32; 4],
     pub cam_back: [f32; 4],
 }
 
-/// Fill pass uniform (160 bytes): view-projection, model matrix, params
-/// (`x` = holdout mode, `yz` = viewport size for depth sampling),
-/// and camera world position (`xyz`) for double-sided fill normal facing.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct GpFillUniform {
@@ -1769,9 +1660,6 @@ pub struct GpFillUniform {
 }
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
-    /// Uploads (or replaces) a GP stroke segment set under `key`
-    /// (K-GP1). Segments flagged `GP_STROKE_HOLDOUT` go to the reveal
-    /// set (K-GP7); the rest render into the GP accumulation target.
     pub(crate) fn upload_gp_strokes(
         &mut self,
         device: &wgpu::Device,
@@ -1815,13 +1703,10 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             + self.gp_holdout_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
     }
 
-    /// K-GP3: replaces the GP light pool used by lit strokes.
     pub(crate) fn set_gp_lights(&mut self, lights: &[GpLight]) {
         self.gp_lights = lights.to_vec();
     }
 
-    /// K-GP5: uploads (or replaces) a GP fill vertex set under `key`.
-    /// Vertices flagged `GP_FILL_HOLDOUT` go to the reveal set.
     pub(crate) fn upload_gp_fills(
         &mut self,
         device: &wgpu::Device,
@@ -1855,8 +1740,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.gp_fill_holdout_sets.remove(&key);
     }
 
-    /// K-GP6: uploads one layer's segments + fills under `key` with a
-    /// blend mode (drawn in key order, composited per layer).
     pub(crate) fn upload_gp_layer(
         &mut self,
         device: &wgpu::Device,
@@ -1883,7 +1766,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.gp_layer_fill_textures.remove(&key);
     }
 
-    /// Uploads (or clears) optional RGBA8 sRGB stroke/fill bitmap textures for a GP layer.
     pub(crate) fn upload_gp_layer_textures(
         &mut self,
         device: &wgpu::Device,
@@ -1945,8 +1827,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         }
     }
 
-    /// K-GP6: uploads a mask source set (segments + fills) rendered
-    /// into the mask target on demand; never composited directly.
     pub(crate) fn upload_gp_mask_source(
         &mut self,
         device: &wgpu::Device,
@@ -1984,7 +1864,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.gp_mask_fill_sets.remove(&key);
     }
 
-    /// K-GP6: uploads a layer with a mask reference `(source_key, invert)`.
     pub(crate) fn upload_gp_layer_masked(
         &mut self,
         device: &wgpu::Device,
@@ -2008,7 +1887,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         Ok(())
     }
 
-    /// K-GP6: uploads a layer with zero or more mask references `[(source_key, invert)]`.
     pub(crate) fn upload_gp_layer_multi_masked(
         &mut self,
         device: &wgpu::Device,
@@ -2029,13 +1907,10 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         Ok(())
     }
 
-    /// K-GP2: sets a per-layer model transform matrix used for object-aligned
-    /// dots/squares and layer point/fill transformation.
     pub(crate) fn set_gp_layer_model(&mut self, key: u64, model: glam::Mat4) {
         self.gp_layer_models.insert(key, model);
     }
 
-    /// K-GP2: clears a per-layer model transform matrix (reverts to identity).
     pub(crate) fn remove_gp_layer_model(&mut self, key: u64) {
         self.gp_layer_models.remove(&key);
     }
@@ -2045,9 +1920,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             + self.gp_fill_holdout_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
     }
 
-    /// Draws all GP stroke sets (sorted by key): per-layer holdout isolation
-    /// (K-GP7), 3-pass perceptual SMAA resolve (K-GP28), multi-mask combining
-    /// (K-GP6), and per-layer model transforms (K-GP2).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_gp_strokes(
         &self,
@@ -2125,7 +1997,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         ];
         queue.write_buffer(&self.gp_smaa_uniform_buf, 0, bytemuck::bytes_of(&smaa_u));
 
-        // K-GP6: layer keys in draw order (union of all set maps).
         let mut layer_keys: Vec<u64> = Vec::new();
         for k in self
             .gp_stroke_sets
@@ -2141,8 +2012,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         }
         layer_keys.sort_unstable();
 
-        // Map layer keys (0..64) and any off-layer transformed mask keys (64..127)
-        // to 256-byte uniform slots; slot 127 holds Mat4::IDENTITY fallback.
         let mut key_slot_map: std::collections::HashMap<u64, usize> =
             std::collections::HashMap::new();
         let mut slot_models = [glam::Mat4::IDENTITY; 128];
@@ -2192,7 +2061,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             queue.write_buffer(&self.gp_fill_holdout_uniform_buf, 0, &fill_holdout_bytes);
         }
 
-        // One composite uniform slot (16 B) per layer at 256-byte stride.
         {
             let mut slots = [[0.0f32; 4]; 64 * 16];
             for (i, key) in layer_keys.iter().take(64).enumerate() {
@@ -2230,7 +2098,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             );
         }
 
-        // K-GP16: pack per-layer image-space shader FX uniforms at 256-byte stride.
         let mut all_fx_passes: Vec<crate::pipeline::gp_fx::GpFxUniform> = Vec::new();
         let mut fx_layer_ranges: Vec<std::ops::Range<usize>> =
             Vec::with_capacity(layer_keys.len().min(64));
@@ -2347,8 +2214,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             }
         };
 
-        // K-GP5 fills first within each layer (upstream draws fill under
-        // stroke), clearing both GP targets; strokes accumulate on top.
         let draw_fill_sets = |encoder: &mut wgpu::CommandEncoder,
                               pipeline: &wgpu::RenderPipeline,
                               uniform_buf: &wgpu::Buffer,
@@ -2425,9 +2290,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             }
         };
 
-        // K-GP7: snapshot the pre-GP scene once so per-layer holdouts can
-        // erase lower GP layers back to the 3D scene without erasing layers
-        // drawn above them.
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &targets.final_tex,
@@ -2449,7 +2311,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         );
 
         for (layer_idx, key) in layer_keys.iter().take(64).enumerate() {
-            // K-GP7: clear and render only this layer's holdouts into reveal_view.
             draw_fill_sets(
                 encoder,
                 &self.gp_fill_holdout_pipeline,
@@ -2494,7 +2355,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 "nprv3-gp-accum-pass",
             );
 
-            // K-GP28: 3-pass perceptual SMAA on gp_tex when layer has content.
             let has_normal = self.gp_fill_sets.get(key).is_some_and(|(_, c)| *c > 0)
                 || self.gp_stroke_sets.get(key).is_some_and(|(_, c)| *c > 0);
             let gp_resolved_view = if has_normal {
@@ -2622,7 +2482,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 &targets.gp_view
             };
 
-            // K-GP16: per-layer image-space ping-pong shader FX passes.
             let fx_range = fx_layer_ranges[layer_idx].clone();
             let gp_resolved_view = if has_normal && !fx_range.is_empty() {
                 let mut src_view = gp_resolved_view;
@@ -2678,7 +2537,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 gp_resolved_view
             };
 
-            // K-GP6: render all mask entries for this layer and multiply into mask_view.
             if let Some(masks) = self.gp_layer_masks_multi.get(key) {
                 if !masks.is_empty() {
                     {
@@ -2770,7 +2628,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 }
             }
 
-            // K-GP6: snapshot destination, then composite this layer.
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &targets.final_tex,
@@ -2867,7 +2724,6 @@ mod tests {
 
     #[test]
     fn gp_packed_decode_matches_blender_bit_layout() {
-        // miter bits 31 (cos(pi/2) ~ 0), hardness raw 255, uvrot raw 128, aspect raw 255.
         let packed = ((31u32 << 26) | (255u32 << 18) | (128u32 << 9) | 255u32) as i32;
         assert_eq!(gp_decode_aspect(packed), [1.0, 1.0]);
         assert!((gp_decode_uvrot(packed) - (128.0 / 255.0)).abs() < 1e-6);
@@ -2894,7 +2750,6 @@ mod tests {
 
     #[test]
     fn gp_segment_mask_round_caps_and_miter_bevel_difference() {
-        // Round caps (both ends): centre covered, beyond radius empty.
         let m = gp_segment_mask(
             [5.0, 0.0],
             [0.0, 0.0],
@@ -2918,8 +2773,6 @@ mod tests {
         );
         assert_eq!(outside, 0.0);
 
-        // Right-angle corner at p1=(0,0): at (4,-1) a miter join stays
-        // covered (dist 4/5) while a bevel join is cut (dist 5/5).
         let args = |frag: [f32; 2], miter1: f32| {
             gp_segment_mask(
                 frag,
@@ -3020,12 +2873,10 @@ mod tests {
             },
         ];
         let lights = gp_lights_from_settings(glam::Vec3::new(0.0, 3.0, 4.0), Some(&settings));
-        // ambient, sun, point, area->spot
         assert_eq!(lights.len(), 4);
         assert_eq!(lights[0].color_type[3], GP_LIGHT_AMBIENT as f32);
         assert!((lights[0].color_type[0] - 0.1).abs() < 1e-6);
         assert_eq!(lights[1].color_type[3], GP_LIGHT_SUN as f32);
-        // Sun forward normalized (0, 3, 4) -> len 5.
         assert!((lights[1].forward_blend[1] - 0.6).abs() < 1e-6);
         assert!((lights[1].forward_blend[2] - 0.8).abs() < 1e-6);
         assert_eq!(lights[2].color_type[3], GP_LIGHT_POINT as f32);
@@ -3033,7 +2884,6 @@ mod tests {
         assert_eq!(lights[3].color_type[3], GP_LIGHT_SPOT as f32);
         assert_eq!(lights[3].position_spot[3], 0.0, "area spot_size = cos(pi/2)");
         assert_eq!(lights[3].forward_blend[3], 1.0, "area spot_blend = 1");
-        // Spot forward stored toward the light (+z here).
         assert!((lights[3].forward_blend[2] - 1.0).abs() < 1e-6);
 
         let padded = gp_light_array(&lights[..2]);
@@ -3050,7 +2900,6 @@ mod tests {
                 assert!((back[i] - c[i]).abs() < 1e-5, "roundtrip {c:?} -> {back:?}");
             }
         }
-        // log2(0.5 + 0.5) = 0 and exp2(0) - 0.5 = 0.5.
         assert!((gp_scene_to_perceptual([0.5, 0.0, 0.0, 1.0])[0]).abs() < 1e-6);
         assert!((gp_perceptual_to_scene([0.0, 0.0, 0.0, 1.0])[0] - 0.5).abs() < 1e-6);
     }
@@ -3095,7 +2944,7 @@ mod tests {
             });
         }
         let lights = gp_lights_from_settings(glam::Vec3::Y, Some(&settings));
-        assert_eq!(lights.len(), 41); // sun + 40 extra lights (> 16!)
+        assert_eq!(lights.len(), 41);
         let pool = gp_light_array(&lights);
         assert_eq!(pool.len(), 128);
         assert_eq!(pool[40].color_type[3], GP_LIGHT_POINT as f32);

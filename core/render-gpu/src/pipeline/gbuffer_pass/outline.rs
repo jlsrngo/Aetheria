@@ -1,4 +1,3 @@
-//! Outline uniform packing.
 use super::pipeline::GbufferPipeline;
 use super::prelude::*;
 use super::types::*;

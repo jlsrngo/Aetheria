@@ -1,24 +1,8 @@
-//! GPU wavefront path tracer (kernel K-REN2, v1): a `wgpu` compute-shader
-//! integrator over a flat triangle soup — per-pixel independent paths with
-//! Möller–Trumbore brute-force intersection, next-event estimation to a
-//! directional sun (shadow rays), cosine-weighted diffuse bounces with
-//! Russian roulette, emissive surfaces, and a gradient sky. Accumulation is
-//! done in a storage buffer across `spp` dispatches (one sample per pixel
-//! per dispatch, seeded per sample), then a convert pass tonemaps to RGBA8.
-//!
-//! Documented v1 limits: diffuse-only BSDF (no glossy/transmission/volume),
-//! brute-force intersection (no BVH upload yet), painter-ordered flat soup
-//! with per-triangle flat normals. The CPU Jolteon renderer remains the
-//! production oracle; this backend proves the wavefront architecture and
-//! converges to the same images on diffuse scenes.
 
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 
-/// One triangle for the wavefront integrator (64 bytes, GPU-packed).
-/// `normal.w` carries emission luminance (emission colour = albedo);
-/// `albedo` is linear RGB (w unused).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Pod, Zeroable)]
 #[repr(C)]
 pub struct WavefrontTriangle {
@@ -54,7 +38,6 @@ impl WavefrontTriangle {
         Ok(())
     }
 
-    /// Builds flat-shaded triangles from indexed positions with one material.
     pub fn from_positions(
         positions: &[[f32; 3]],
         indices: &[u32],
@@ -80,9 +63,7 @@ pub(crate) struct WaveUniform {
     pub sun_dir: [f32; 4],
     pub sun_color: [f32; 4],
     pub sky_color: [f32; 4],
-    /// x = tan_half_fov_y, y = aspect, z = seed, w = tri_count
     pub misc: [f32; 4],
-    /// x = width, y = height, z = max_bounces, w = tri_count mirror for loops
     pub dims: [f32; 4],
 }
 
@@ -262,10 +243,8 @@ fn convert_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// Wavefront render parameters (sun/sky/bounces).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WavefrontRenderParams {
-    /// Direction toward the sun (renderer world space, normalized on use).
     pub sun_dir: [f32; 3],
     pub sun_color: [f32; 3],
     pub sky_color: [f32; 3],
@@ -284,9 +263,6 @@ impl Default for WavefrontRenderParams {
 }
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
-    /// Renders `tris` with the GPU wavefront integrator (K-REN2 v1):
-    /// `spp` samples per pixel accumulated across dispatches, canonical AgX
-    /// + piecewise sRGB convert pass. Returns packed RGBA8.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_wavefront(
         &self,
@@ -356,7 +332,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         });
         let out_view = out_tex.create_view(&Default::default());
 
-        // One dispatch per sample (seed varies), accumulating in-place.
         for sample in 0..spp {
             let uniform = WaveUniform {
                 cam_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 0.0],
@@ -385,7 +360,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             queue.submit(std::iter::once(encoder.finish()));
         }
 
-        // Convert accumulated HDR -> RGBA8 texture.
         #[repr(C)]
         #[derive(Clone, Copy, Pod, Zeroable)]
         struct ConvertUniform {
@@ -423,7 +397,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             queue.submit(std::iter::once(encoder.finish()));
         }
 
-        // Read back the converted texture.
         let unpadded = width as usize * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
         let padded = ((unpadded + align - 1) / align) * align;

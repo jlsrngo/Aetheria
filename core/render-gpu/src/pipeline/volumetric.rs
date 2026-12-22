@@ -1,40 +1,22 @@
-//! GPU Volumetric Participating Media (`render-gpu`, roadmap M35 / Blender EEVEE volumetric).
-//!
-//! Computes height-stratified Beer-Lambert extinction, Henyey-Greenstein directional
-//! sun/light in-scattering (volumetric shafts via depth shadow map), and emission glow
-//! over reconstructed G-Buffer world rays.
 
 use serde::{Deserialize, Serialize};
 
-/// Heterogeneous-height participating media parameters evaluated in GPU screen-space raymarch.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GpuVolumeSettings {
     pub enabled: bool,
-    /// Base extinction/density coefficient at `height_base` (`sigma_t`, meters^-1).
     pub density: f32,
-    /// In-scattering albedo multiplier (`0.0..=1.0`).
     pub scattering: f32,
-    /// Henyey-Greenstein anisotropy `g` in `(-0.9, 0.9)`.
     pub anisotropy: f32,
-    /// Exponential vertical falloff rate above `height_base` (`exp(-falloff * (y - base))`).
     pub height_falloff: f32,
-    /// Reference height `y` in meters where full `density` applies (Y-up GPU space).
     pub height_base: f32,
-    /// Maximum raymarch distance in meters.
     pub max_distance: f32,
-    /// Volume scattering tint (linear RGB).
     pub albedo: [f32; 3],
-    /// Self-emission radiance term (linear RGB).
     pub emission: [f32; 3],
-    /// K-REN15 froxel raymarch step count (1..=64 in shader; default 16).
     #[serde(default = "default_volume_steps")]
     pub steps: u32,
-    /// K-REN15 exponential step distribution (denser steps near the camera)
-    /// instead of uniform spacing.
     #[serde(default)]
     pub exponential_steps: bool,
-    /// K-REN15 custom range start in meters along the ray (0 = at camera).
     #[serde(default)]
     pub start_distance: f32,
 }
@@ -100,7 +82,6 @@ impl GpuVolumeSettings {
     }
 }
 
-/// Analytical Henyey-Greenstein phase function matching WGSL volumetric evaluation.
 #[inline]
 pub fn eval_hg_phase(cos_theta: f32, g: f32) -> f32 {
     let g = g.clamp(-0.9, 0.9);
@@ -109,10 +90,6 @@ pub fn eval_hg_phase(cos_theta: f32, g: f32) -> f32 {
     (1.0 - g2) / (4.0 * std::f32::consts::PI * denom * denom.sqrt())
 }
 
-/// Froxel-style march position (K-REN15) for normalized step `u01` over a
-/// segment of length `seg_len` starting at `start_distance`: linear spacing,
-/// or exponential spacing concentrated near the camera (`exp(3u)` shaping,
-/// matching the WGSL march in `medoid_resolve.wgsl` §3b).
 pub fn march_offset(cfg: &GpuVolumeSettings, u01: f32, seg_len: f32) -> f32 {
     let u = u01.clamp(0.0, 1.0);
     if cfg.exponential_steps {
@@ -123,7 +100,6 @@ pub fn march_offset(cfg: &GpuVolumeSettings, u01: f32, seg_len: f32) -> f32 {
     }
 }
 
-/// Height-exponential volumetric density at Y-up coordinate `y`.
 #[inline]
 pub fn height_density_at(cfg: &GpuVolumeSettings, y: f32) -> f32 {
     if !cfg.enabled || cfg.density <= 0.0 {
@@ -148,7 +124,6 @@ mod tests {
     fn kmot_ren15_march_offset_linear_vs_exponential_distribution() {
         let lin = GpuVolumeSettings::default();
         let exp_cfg = GpuVolumeSettings { exponential_steps: true, ..Default::default() };
-        // Endpoints agree; exponential concentrates steps near the camera.
         assert!((march_offset(&lin, 0.0, 10.0)).abs() < 1e-6);
         assert!((march_offset(&lin, 1.0, 10.0) - 10.0).abs() < 1e-4);
         assert!((march_offset(&exp_cfg, 1.0, 10.0) - 10.0).abs() < 1e-4);
@@ -156,14 +131,12 @@ mod tests {
         let mid_exp = march_offset(&exp_cfg, 0.5, 10.0);
         assert!((mid_lin - 5.0).abs() < 1e-4);
         assert!(mid_exp < mid_lin - 1.0, "exp mid={mid_exp} lin={mid_lin}");
-        // Monotonic in u for both.
         let mut prev = -1.0f32;
         for i in 0..=16 {
             let v = march_offset(&exp_cfg, i as f32 / 16.0, 10.0);
             assert!(v >= prev);
             prev = v;
         }
-        // Validation: steps bounds.
         let bad = GpuVolumeSettings { enabled: true, steps: 0, ..Default::default() };
         assert!(bad.validate().is_err());
         let bad2 = GpuVolumeSettings { enabled: true, steps: 128, ..Default::default() };

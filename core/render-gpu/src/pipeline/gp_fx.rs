@@ -1,12 +1,6 @@
-//! Grease Pencil image-space shader FX (kernel K-GP16).
-//!
-//! Pure-GPU port of Blender GPv3 `shader_fx_*.glsl` operating as ping-pong
-//! full-screen passes on a layer's resolved GP accumulation target (`gp_tex` /
-//! `gp_smaa_out_tex`) prior to per-layer compositing.
 
 use bytemuck::{Pod, Zeroable};
 
-/// Per-layer image-space GP shader effect (kernel K-GP16).
 #[derive(Debug, Clone, PartialEq)]
 pub enum GpuGpShaderFx {
     Blur {
@@ -14,7 +8,6 @@ pub enum GpuGpShaderFx {
         samples: u32,
         rotation_deg: f32,
     },
-    /// `mode`: 0=Grayscale, 1=Sepia, 2=Duotone, 3=Transparent, 4=Custom.
     Colorize {
         mode: u32,
         tint: [f32; 4],
@@ -59,8 +52,6 @@ pub enum GpuGpShaderFx {
     },
 }
 
-/// GPU uniform block (80 bytes, WGSL-host-shareable) driving one pass of
-/// `GP_FX_WGSL`.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct GpFxUniform {
@@ -72,9 +63,6 @@ pub struct GpFxUniform {
 }
 
 impl GpuGpShaderFx {
-    /// Converts this effect into one or more ping-pong uniform passes at the
-    /// GP accumulation texture resolution (`gp_w` x `gp_h`, scaled by `gp_scale`
-    /// from output pixels).
     pub fn to_uniform_passes(&self, gp_w: u32, gp_h: u32, gp_scale: u32) -> Vec<GpFxUniform> {
         let w = gp_w.max(1) as f32;
         let h = gp_h.max(1) as f32;
@@ -239,9 +227,6 @@ impl GpuGpShaderFx {
     }
 }
 
-/// Full-screen ping-pong WGSL shader implementing all 9 Blender GPv3 shader FX
-/// modes (`0..=8`: Blur, Colorize, Flip, Glow, Pixelize, Rim, Shadow, Swirl,
-/// Wave) on premultiplied RGBA targets.
 pub const GP_FX_WGSL: &str = r#"
 struct FxUniform {
     params0: vec4<f32>,
@@ -534,7 +519,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
-    /// K-GP16: sets the per-layer image-space shader FX stack (empty clears).
     pub(crate) fn set_gp_layer_shader_fx(
         &mut self,
         key: u64,
@@ -548,7 +532,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         }
     }
 
-    /// K-GP16: clears the per-layer image-space shader FX stack.
     pub(crate) fn remove_gp_layer_shader_fx(&mut self, key: u64) {
         self.gp_layer_fx.remove(&key);
     }

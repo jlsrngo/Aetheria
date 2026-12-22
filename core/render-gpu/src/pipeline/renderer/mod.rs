@@ -1,4 +1,3 @@
-//! Headless `wgpu` 4x MSAA toon/outline/2.5D offscreen renderer with fast RGBA readback.
 
 mod frame;
 mod init;

@@ -1,4 +1,3 @@
-//! Shader sources, GPU uniform/data-model types, and the `RigRenderer` state.
 use super::prelude::*;
 
 pub const OUTLINE_WGSL: &str = include_str!("../../shaders/outline.wgsl");
@@ -9,9 +8,6 @@ pub const SHADOW_DEPTH_WGSL: &str = include_str!("../../shaders/shadow_depth.wgs
 pub(crate) const MSAA_SAMPLES: u32 = 4;
 pub(crate) const SHADOW_MAP_SIZE: u32 = 2048;
 
-/// Render pipeline profile (Audit §G9): `Legacy` preserves bit-exact G7 hashes;
-/// `NprV2` enables sRGB linear shading, Filmic anime tonemapping, mipmaps + 8x anisotropy,
-/// and 2048x2048 3x3 PCF directional shadows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextureColorSpace {
     Srgb,
@@ -47,35 +43,22 @@ pub(crate) struct ObjectUniform {
     pub(crate) rim_color: [f32; 4],
     pub(crate) mtoon_params: [f32; 4],
     pub(crate) uv_transform: [f32; 4],
-    /// `[has_normal, normal_scale, ao_strength, has_orm]`
     pub(crate) material_flags: [f32; 4],
-    /// `[er, eg, eb, has_emissive]`
     pub(crate) emissive_factor: [f32; 4],
-    /// `[has_height, height_scale, alpha_cutoff, surface_mode]`
     pub(crate) extra_material: [f32; 4],
-    /// `[roughness_factor, metallic_factor, alpha_blend_flag, has_scalar_pbr]`
     pub(crate) pbr_factors: [f32; 4],
-    /// `[hx, hy, hz, active]` world-space head forward direction for 3D face SDF.
     pub(crate) head_forward: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawKind {
-    /// Solid 3D toon mesh (outline pass + 2-band cel shading pass).
     Toon,
-    /// Solid 3D toon mesh without ink outline (e.g. ground floor plane).
     ToonNoOutline,
-    /// Textured MToon anime cel-shaded 3D mesh (`.glb` / `.vrm`) with ink outline & alpha cutout.
     MToon,
-    /// Textured MToon anime cel-shaded 3D mesh without backface outline (e.g. inner eye/lashes/hair).
     MToonNoOutline,
-    /// Curved 2D face patch alpha-blended onto the front of a 3D head.
     FacePatch,
-    /// Double-sided 2.5D cut-out puppet layer (`z_order` controls deterministic back-to-front draw order).
     CutoutPart(i32),
-    /// Soft radial contact shadow quad on the floor.
     ContactShadow,
-    /// 2.5D Ghibli parallax backdrop card (textured alpha quad).
     Backdrop25d,
 }
 
@@ -91,13 +74,9 @@ pub struct DrawItem {
     pub fog_strength: f32,
     pub texture_key: Option<u64>,
     pub kind: DrawKind,
-    /// `[r, g, b, fresnel_power]` for MToon rim lighting (`Default`: `[1.0, 0.96, 0.90, 3.0]`).
     pub rim_color: [f32; 4],
-    /// `[shade_shift, shade_toony, rim_lift, use_custom_mtoon]` (`Default`: `[0.0, 0.90, 0.0, 0.0]`).
     pub mtoon_params: [f32; 4],
-    /// `[scale_x, scale_y, offset_x, offset_y]` (`Default`: `[1.0, 1.0, 0.0, 0.0]`).
     pub uv_transform: [f32; 4],
-    /// Optional explicit G-Buffer component ID for `NprV3` Tier 3 boundary outlines (`0` = auto draw index).
     pub object_id: u32,
     pub normal_texture_key: Option<u64>,
     pub orm_texture_key: Option<u64>,
@@ -112,7 +91,6 @@ pub struct DrawItem {
     pub alpha_blend: bool,
     pub pbr_factors: [f32; 4],
     pub emissive_factor: [f32; 3],
-    /// `[hx, hy, hz, active]` world-space head forward vector (`active > 0.5` enables 3D face SDF orientation).
     pub head_forward: [f32; 4],
 }
 

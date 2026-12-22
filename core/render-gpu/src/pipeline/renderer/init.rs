@@ -1,9 +1,7 @@
-//! `RigRenderer` device, pipeline, bind-group, and default-texture initialization.
 use super::prelude::*;
 use super::*;
 
 impl RigRenderer {
-    /// Initializes a headless `wgpu` device (prefers hardware DX12/Vulkan, falls back to software adapter).
     pub fn new() -> Result<Self, String> {
         pollster::block_on(Self::new_async())
     }
@@ -316,7 +314,7 @@ impl RigRenderer {
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Front), // Inverted hull: draw backfaces only
+                cull_mode: Some(wgpu::Face::Front),
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -531,7 +529,7 @@ impl RigRenderer {
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None, // Double-sided so mirror_x and rotating 2.5D puppet cards never vanish
+                cull_mode: None,
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -643,7 +641,6 @@ impl RigRenderer {
             ..Default::default()
         });
 
-        // 1x1 white fallback texture for untextured draws
         let data_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("rig-data-linear-sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,

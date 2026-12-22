@@ -1,4 +1,3 @@
-//! `GbufferPipeline` state and pipeline construction.
 use super::types::*;
 
 pub(crate) struct GbufferPipeline {
@@ -19,22 +18,18 @@ pub(crate) struct GbufferPipeline {
     pub(crate) shadow_array_layers: Vec<wgpu::TextureView>,
     pub(crate) max_tex_dim: u32,
     pub(crate) targets: Option<GbufferTargets>,
-    // K-REN19 Gaussian splat pass state.
     pub(crate) splat_pipeline: wgpu::RenderPipeline,
     pub(crate) splat_bgl: wgpu::BindGroupLayout,
     pub(crate) splat_uniform_buf: wgpu::Buffer,
     pub(crate) splat_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
-    // K-REN19 hair-curve segment pass state.
     pub(crate) curve_pipeline: wgpu::RenderPipeline,
     pub(crate) curve_bgl: wgpu::BindGroupLayout,
     pub(crate) curve_uniform_buf: wgpu::Buffer,
     pub(crate) curve_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
-    // K-GP1 Grease Pencil stroke pass state.
     pub(crate) gp_stroke_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_stroke_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_stroke_uniform_buf: wgpu::Buffer,
     pub(crate) gp_stroke_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
-    // K-GP7 holdout revealage + composite state.
     pub(crate) gp_holdout_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_holdout_uniform_buf: wgpu::Buffer,
     pub(crate) gp_holdout_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
@@ -42,12 +37,9 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_composite_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_composite_uniform_buf: wgpu::Buffer,
     pub(crate) gp_sampler: wgpu::Sampler,
-    // K-GP4 nearest sampler for the scene depth texture.
     pub(crate) gp_depth_sampler: wgpu::Sampler,
-    // K-GP3 GP light pool (storage buffer + CPU-side list).
     pub(crate) gp_light_buf: wgpu::Buffer,
     pub(crate) gp_lights: Vec<crate::pipeline::gp_strokes::GpLight>,
-    // K-GP5 fill pipelines + sets.
     pub(crate) gp_fill_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_fill_holdout_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_fill_bgl: wgpu::BindGroupLayout,
@@ -55,15 +47,12 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_fill_holdout_uniform_buf: wgpu::Buffer,
     pub(crate) gp_fill_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     pub(crate) gp_fill_holdout_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
-    // Material bitmap textures + filtering sampler for textured GP strokes & fills.
     pub(crate) gp_tex_sampler: wgpu::Sampler,
     pub(crate) gp_default_tex: wgpu::Texture,
     pub(crate) gp_default_tex_view: wgpu::TextureView,
     pub(crate) gp_layer_stroke_textures: std::collections::HashMap<u64, (wgpu::Texture, wgpu::TextureView)>,
     pub(crate) gp_layer_fill_textures: std::collections::HashMap<u64, (wgpu::Texture, wgpu::TextureView)>,
-    // K-GP6 per-layer blend modes by set key.
     pub(crate) gp_layer_blends: std::collections::HashMap<u64, crate::pipeline::gp_strokes::GpBlendMode>,
-    // K-GP6 mask sources + per-layer mask refs (slot uniform buffer).
     pub(crate) gp_mask_stroke_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     pub(crate) gp_mask_fill_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     pub(crate) gp_layer_masks: std::collections::HashMap<u64, (u64, bool)>,
@@ -73,7 +62,6 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_mask_combine_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_mask_combine_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_mask_combine_uniform_buf: wgpu::Buffer,
-    // K-GP28 3-pass SMAA perceptual resolve on gp_tex.
     pub(crate) gp_smaa_sampler: wgpu::Sampler,
     pub(crate) gp_smaa_edge_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_smaa_edge_pipeline: wgpu::RenderPipeline,
@@ -82,17 +70,14 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_smaa_blend_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_smaa_blend_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_smaa_uniform_buf: wgpu::Buffer,
-    // K-GP16 per-layer image-space shader FX pipeline & storage.
     pub(crate) gp_fx_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_fx_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_fx_uniform_buf: wgpu::Buffer,
     pub(crate) gp_layer_fx: std::collections::HashMap<u64, Vec<crate::pipeline::gp_fx::GpuGpShaderFx>>,
-    // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
     pub(crate) wavefront_convert_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_convert_bgl: wgpu::BindGroupLayout,
-    // K-SIM21 GPU Texture3D sim volume raymarch pass.
     pub(crate) sim_vol_bgl: wgpu::BindGroupLayout,
     pub(crate) sim_vol_pipeline: wgpu::RenderPipeline,
     pub(crate) sim_vol_sampler: wgpu::Sampler,
@@ -641,7 +626,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             })
             .collect();
 
-        // K-REN19 Gaussian splat pipeline (instanced billboards over final).
         let splat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-splat-bgl"),
             entries: &[
@@ -723,7 +707,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
-        // K-REN19 hair-curve segment pipeline (cylindrical billboards).
         let curve_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-curve-bgl"),
             entries: &[
@@ -805,7 +788,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
-        // K-GP1 Grease Pencil stroke pipeline (screen-space expansion).
         let gp_stroke_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-gp-stroke-bgl"),
             entries: &[
@@ -829,7 +811,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     },
                     count: None,
                 },
-                // K-GP4: scene depth texture + sampler (fragment manual test).
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -846,7 +827,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                     count: None,
                 },
-                // K-GP3: GP light pool storage (fragment only).
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -913,7 +893,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
-        // K-GP5 fill pipelines (normal premultiplied + holdout reveal).
         let gp_fill_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-gp-fill-bgl"),
             entries: &[
@@ -1115,8 +1094,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
-        // K-GP7 holdout pipeline: same GP shader in reveal mode
-        // (uniform params.w = 1), additive alpha into the reveal target.
         let gp_holdout_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("nprv3-gp-holdout-pipeline"),
             layout: Some(&gp_stroke_pl_layout),
@@ -1164,8 +1141,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
-        // K-GP7 composite: premultiplied GP accumulation modulated by
-        // (1 - reveal) over the resolved final frame.
         let gp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nprv3-gp-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1201,7 +1176,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                // K-GP28 composite params (out size + supersample scale).
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1212,7 +1186,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     },
                     count: None,
                 },
-                // K-GP6: destination frame copy for blend operations.
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1223,7 +1196,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     },
                     count: None,
                 },
-                // K-GP6: layer mask texture + per-layer mask params.
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1244,7 +1216,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     },
                     count: None,
                 },
-                // K-GP7: pre-GP scene snapshot for per-layer holdout restoration.
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1271,7 +1242,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             });
         let gp_composite_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nprv3-gp-composite-uniform"),
-            // K-GP6: one 16-byte slot per layer (256-byte aligned offsets).
             size: 64 * 256,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -1297,8 +1267,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: wgpu::TextureFormat::Rgba8Unorm,
-                        // K-GP6: replace blend — the shader computes the
-                        // blended result against the destination copy.
                         blend: Some(wgpu::BlendState {
                             color: wgpu::BlendComponent {
                                 src_factor: wgpu::BlendFactor::One,
@@ -1326,7 +1294,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 cache: None,
             });
 
-        // K-GP6: multi-mask combine pipeline (multiplies mask_view.a by mask_tmp_view.a or 1-a).
         let gp_mask_combine_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-gp-mask-combine-bgl"),
             entries: &[
@@ -1422,7 +1389,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             })
         };
 
-        // K-GP28: 3-pass SMAA perceptual resolve pipelines on gp_tex.
         let gp_smaa_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nprv3-gp-smaa-sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
@@ -1600,7 +1566,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             &gp_smaa_blend_bgl,
         );
 
-        // K-GP16 per-layer image-space shader FX pipeline.
         let gp_fx_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-gp-fx-bgl"),
             entries: &[
@@ -1645,7 +1610,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
-        // K-REN2 GPU wavefront compute pipelines (trace + convert).
         let wavefront_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("wavefront-bgl"),
             entries: &[
@@ -1745,7 +1709,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cache: None,
         });
 
-        // K-SIM21 GPU TextureDimension::D3 volume raymarch pipeline.
         let sim_vol_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-sim-vol-bgl"),
             entries: &[

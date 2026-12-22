@@ -1,12 +1,6 @@
-//! Hair-curve / polyline raster pipeline (kernel K-REN19 remainder):
-//! camera-facing segment quads (cylindrical billboards per segment) drawn
-//! over the resolved frame, sharing the splat pass structure. Point clouds
-//! reuse the splat pipeline at tiny sigma (see `RigRenderer::upload_point_cloud`).
 
 use bytemuck::{Pod, Zeroable};
 
-/// One curve segment instance (GPU-packed, 64 bytes):
-/// endpoints a/b (xyz + a-radius), endpoints2 (xyz + b-radius), colour RGBA.
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct CurveSegmentData {
@@ -30,8 +24,6 @@ impl CurveSegmentData {
     }
 }
 
-/// Converts polylines (world-space points + per-point radii + RGBA colour)
-/// into segment instances. Strands with < 2 points produce no segments.
 pub fn polyline_segments(
     strands: &[Vec<[f32; 3]>],
     radii: &[Vec<f32>],
@@ -118,7 +110,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
-    /// Uploads (or replaces) a curve-segment set under `key` (K-REN19).
     pub(crate) fn upload_curves(
         &mut self,
         device: &wgpu::Device,
@@ -150,7 +141,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.curve_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
     }
 
-    /// Draws all curve sets (sorted by key) over the resolved final frame.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_curves(
         &self,

@@ -1,4 +1,3 @@
-//! MSAA/depth/readback render-target (re)allocation.
 use super::*;
 
 impl RigRenderer {

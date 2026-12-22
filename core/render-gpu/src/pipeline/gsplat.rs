@@ -1,29 +1,14 @@
-//! 3D Gaussian splat raster pipeline (kernel K-REN19, `eevee_geom_gsplat`):
-//! instanced spherical billboards with Gaussian falloff, alpha-blended over
-//! the resolved frame. Splats are stored per-key in GPU storage buffers and
-//! drawn after the medoid resolve in the NprV3 path (painter's order by key;
-//! depth testing against the G-buffer depth is a follow-up — v1 splats are
-//! a soft overlay pass).
-//!
-//! v1 simplifications (documented): spherical billboards (per-splat rotation
-//! and anisotropic covariance are carried in the data but not yet applied),
-//! quad extent = 2σ truncated at the Gaussian tail.
 
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 
-/// One Gaussian splat (64 bytes, GPU-packed).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Pod, Zeroable)]
 #[repr(C)]
 pub struct SplatData {
-    /// World centre (xyz), w unused.
     pub position: [f32; 4],
-    /// Anisotropic scales (xyz, meters) + opacity (w).
     pub scale_opacity: [f32; 4],
-    /// Linear RGBA colour.
     pub color: [f32; 4],
-    /// Orientation quaternion (xyzw); carried for future anisotropic eval.
     pub rotation: [f32; 4],
 }
 
@@ -55,14 +40,11 @@ impl SplatData {
     }
 }
 
-/// Per-draw uniform for the splat pass.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct SplatUniform {
     pub view_proj: [[f32; 4]; 4],
-    /// Camera right vector in world space (xyz), w unused.
     pub right: [f32; 4],
-    /// Camera up vector in world space (xyz), w unused.
     pub up: [f32; 4],
 }
 
@@ -118,7 +100,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
-    /// Uploads (or replaces) a splat set under `key` (K-REN19).
     pub(crate) fn upload_splats(
         &mut self,
         device: &wgpu::Device,
@@ -149,7 +130,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.splat_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
     }
 
-    /// Draws all splat sets (sorted by key) over the resolved final frame.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_splats(
         &self,
