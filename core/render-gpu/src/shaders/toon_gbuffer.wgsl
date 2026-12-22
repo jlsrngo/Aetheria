@@ -1,22 +1,10 @@
-// Pilar 2 Pass 1: 4-Attachment G-Buffer pass (NprV3, downlevel-safe max_color_attachments = 4).
-// Outputs:
-//   @location(0) shaded:    Rgba8Unorm  (pre-tonemapped cel-shaded color)
-//   @location(1) normal_z:  Rgba16Float (view-space normal xyz + normalized linear view-Z w)
-//   @location(2) albedo:    Rgba8Unorm  (pre-lighting flat sRGB albedo + alpha)
-//   @location(3) object_id: R32Uint     (component/draw ID for Tier 3 boundary outlines)
 
 struct GbLightUniform {
-    // xyz = position, w = kind (0 = disabled, 1 = point, 2 = spot)
     pos_kind: vec4<f32>,
-    // xyz = direction, w = range
     dir_range: vec4<f32>,
-    // rgb = linear color, w = intensity
     color_intensity: vec4<f32>,
-    // x = spot_inner_cos, y = spot_outer_cos, z,w = unused
     spot_params: vec4<f32>,
-    // K-REN12: x = size_x (rect width / disk radius), y = size_y, z,w = unused
     area_params: vec4<f32>,
-    // K-REN12 area-light up vector (xyz), w = unused
     area_up: vec4<f32>,
 };
 
@@ -27,23 +15,16 @@ struct GbFrameUniform {
     light_dir: vec4<f32>,
     fog_color: vec4<f32>,
     light_view_proj: mat4x4<f32>,
-    // x = scene_radius, y = tan_half_fov, z = ssaa_h, w = outline_darken
     scene_params: vec4<f32>,
-    // x = extra_light_count, y = pcss_softness, z,w = unused
     light_meta: vec4<f32>,
-    // rgb = ibl_sky_tint, w = ibl_intensity
     ibl_params: vec4<f32>,
-    // x = csm_enabled (>0.5), y,z,w = cascade split distances (meters)
     csm_meta: vec4<f32>,
-    // xyz = reflection plane unit normal, w = -dot(plane_origin, plane_normal)
     clip_plane: vec4<f32>,
-    // x = sh9_enabled (>0.5), y = sh9_intensity, z = clip_plane_enabled (>0.5), w = clip_bias
     probe_meta: vec4<f32>,
     probe_sh: array<vec4<f32>, 9>,
     extra_lights: array<GbLightUniform, 8>,
     csm_view_projs: array<mat4x4<f32>, 3>,
     extra_light_shadow_vps: array<mat4x4<f32>, 5>,
-    // K-REN14: x = sphere probe count, yzw unused
     probe_vol_meta: vec4<f32>,
     probe_points: array<vec4<f32>, 4>,
     probe_coeffs: array<vec4<f32>, 36>,
@@ -54,7 +35,6 @@ struct GbObjectUniform {
     base_color: vec4<f32>,
     shadow_color: vec4<f32>,
     outline_color: vec4<f32>,
-    // x = outline_width, y = rim_strength, z = use_texture (0/1/2/3), w = fog_strength
     params: vec4<f32>,
     rim_color: vec4<f32>,
     mtoon_params: vec4<f32>,
@@ -64,7 +44,6 @@ struct GbObjectUniform {
     extra_material: vec4<f32>,
     pbr_factors: vec4<f32>,
     head_forward: vec4<f32>,
-    // x = object_id (u32), y..w reserved
     id_info: vec4<u32>,
 };
 
@@ -320,8 +299,6 @@ fn eval_sh9_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         (1.0925484 * x * z) * 0.25,
         (0.5462742 * (x * x - y * y)) * 0.25,
     );
-    // K-REN14: sphere-probe volume blend (inverse-distance falloff with a
-    // smooth radius, nearest probe as fallback) replaces the single probe.
     var blended = array<vec4<f32>, 9>();
     var vol_weight_sum = 0.0;
     var vol_intensity = 0.0;
@@ -351,7 +328,6 @@ fn eval_sh9_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
                 blended[k] = blended[k] / vol_weight_sum;
             }
         } else {
-            // Outside every radius: nearest probe at full weight.
             var best = 0u;
             var best_d = 1e30;
             for (var p: u32 = 0u; p < probe_count; p = p + 1u) {
@@ -380,7 +356,6 @@ fn eval_sh9_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return max(acc, vec3<f32>(0.0)) * max(frame.probe_meta.y, 0.0);
 }
 
-/// Solid angle (sr) of triangle (a,b,c) seen from the origin (Van Oosterom).
 fn solid_angle_tri(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {
     let num = abs(dot(a, cross(b, c)));
     let den = length(a) * length(b) * length(c)
@@ -418,8 +393,6 @@ fn eval_extra_lights_and_ibl(
             let cos_theta = dot(-ldir, sdir);
             att = att * smoothstep(lgt.spot_params.y, max(lgt.spot_params.x, lgt.spot_params.y + 1e-3), cos_theta);
         }
-        // K-REN12 area lights (kind 3 = rect, 4 = disk): diffuse solid-angle
-        // irradiance (LTC specular deferred; documented approximation).
         if (lgt.pos_kind.w > 2.5) {
             let emit_dir = normalize(lgt.dir_range.xyz + vec3<f32>(1e-6));
             let facing = clamp(dot(emit_dir, -ldir), 0.0, 1.0);
@@ -515,7 +488,6 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
             n = normalize(T * ts_n.x + B * ts_n.y + geom_n * ts_n.z);
         }
     }
-    // glTF doubleSided: back faces of Toon / MToon solids light with the reversed shading normal.
     let flip_backface = !front_facing && (obj.params.z < 0.5 || (obj.params.z > 1.5 && obj.params.z < 2.5));
     if (flip_backface) {
         n = -n;
@@ -563,7 +535,6 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         if (obj.extra_material.z >= 0.0 && alpha < obj.extra_material.z) {
             discard;
         }
-        // face_tex is Rgba8UnormSrgb -> tex.rgb is already hardware-decoded linear RGB
         let albedo_lin = tex.rgb * srgb_to_linear_vec3(obj.base_color.rgb);
         let flat_albedo_srgb = linear_to_srgb_vec3(clamp(albedo_lin, vec3<f32>(0.0), vec3<f32>(1.0)));
         let shadow_mul = srgb_to_linear_vec3(obj.shadow_color.rgb);
@@ -616,7 +587,6 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         if (has_orm && !is_flat_band) {
             col = col * mix(0.32, 1.0, orm_ao);
         }
-        // NprV3 parity: Genshin warm subsurface terminator band (suppressed in 1-band flat mode)
         if (!is_flat_band) {
             let sss_term = exp(-pow((ndotl - 0.08) / 0.14, 2.0)) * (1.0 - abs(band * 2.0 - 1.0) * 0.45);
             let sss_w = select(0.32, 0.44, is_face_sdf);
@@ -688,11 +658,9 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         return out;
     }
 
-    // Solid Toon G-Buffer shading (matches NprV2 cel + shadows + filmic tone curve)
     if (is_alpha_blend && obj.base_color.a < 0.004) {
         discard;
     }
-    // glTF MASK on untextured draws: honor alphaCutoff against the scalar base alpha.
     if (obj.extra_material.z >= 0.0 && obj.base_color.a < obj.extra_material.z) {
         discard;
     }
@@ -742,7 +710,6 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
     let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
     col = mix(col, frame.fog_color.rgb, fog_f);
 
-    // OPAQUE / MASK surfaces must write full coverage; only BLEND carries scalar alpha.
     let solid_alpha = select(1.0, obj.base_color.a, is_alpha_blend);
     out.shaded = vec4<f32>(col, solid_alpha);
     out.albedo = vec4<f32>(clamp(obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), solid_alpha);

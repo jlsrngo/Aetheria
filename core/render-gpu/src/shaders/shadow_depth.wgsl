@@ -1,4 +1,3 @@
-// Pass 0 (NprV2 only): Directional 2048x2048 shadow-map depth pass.
 
 struct FrameUniform {
     view_proj: mat4x4<f32>,
@@ -54,7 +53,6 @@ fn vs_main(in: VsIn) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) {
     let tex = textureSample(face_tex, face_sampler, in.uv);
-    // glTF MASK alpha-cutout shadow discard (both textured MToon and untextured Toon)
     if (obj.extra_material.z >= 0.0) {
         let alpha = select(obj.base_color.a, tex.a * obj.base_color.a, obj.params.z > 1.5);
         if (alpha < obj.extra_material.z) {

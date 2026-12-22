@@ -1,4 +1,3 @@
-// K-SIM21 GPU Volumetric Raymarch Shader over TextureDimension::D3 grids.
 
 struct SimVolUniform {
     inv_view_proj: mat4x4<f32>,
@@ -126,7 +125,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (has_color) {
             alb = textureSampleLevel(color_tex, vol_sampler, uvw, 0.0).rgb;
         }
-        // Coarse 3-step self-shadow march toward sun_dir.
         var shadow_od = 0.0;
         for (var j: i32 = 1; j <= 3; j = j + 1) {
             let sp = p + sun_dir * (f32(j) * shadow_dt);
@@ -151,7 +149,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (alpha <= 1e-4 && max(rad.r, max(rad.g, rad.b)) <= 1e-4) {
         discard;
     }
-    // Preserve warm fire hue when compositing high-temperature blackbody emitters into 8-bit targets.
     let peak = max(rad.r, max(rad.g, rad.b));
     var out_rad = max(rad, vec3<f32>(0.0));
     if (peak > 0.85) {
