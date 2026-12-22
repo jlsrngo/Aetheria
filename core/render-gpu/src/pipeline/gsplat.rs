@@ -78,7 +78,6 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     );
     let corner = corners[vid % 6u];
     let s = splats[iid];
-    // Spherical billboard: quad half-extent = 2 * sigma (sigma from scale length).
     let sigma = max(length(s.scale_opacity.xyz), 1e-4);
     let world = s.position.xyz
         + (u.right.xyz * corner.x + u.up.xyz * corner.y) * (2.0 * sigma);

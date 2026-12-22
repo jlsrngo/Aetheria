@@ -82,9 +82,6 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     let axis = s.b.xyz - s.a.xyz;
     let axis_len = max(length(axis), 1e-6);
     let axis_dir = axis / axis_len;
-    // Camera-facing side vector: perpendicular to both the segment axis and
-    // the view direction (right x up = toward camera), so strands aligned
-    // with screen-right still get screen-space width.
     let view_dir = cross(u.right.xyz, u.up.xyz);
     var side_dir = cross(axis_dir, view_dir);
     if (length(side_dir) < 1e-4) {
@@ -103,7 +100,6 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // Soft round profile across the strand width.
     let profile = sqrt(max(1.0 - in.side * in.side, 0.0));
     return vec4<f32>(in.color.rgb, in.color.a * profile);
 }

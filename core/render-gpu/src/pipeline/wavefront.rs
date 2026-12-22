@@ -176,9 +176,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let tri = tris[u32(best_i)];
         let n = normalize(tri.n.xyz);
         let hit_p = ro + rd * best_t;
-        // Emission (albedo * luminance, flat-normal shading).
         radiance = radiance + throughput * tri.albedo.rgb * tri.n.w;
-        // Next-event sun term with shadow ray.
         let ndl = dot(n, u.sun_dir.xyz);
         if (ndl > 0.0) {
             let shadow_o = hit_p + n * 1e-3;
@@ -187,7 +185,6 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
         if (bounce == max_bounces) { break; }
-        // Cosine-weighted diffuse scatter (weight = albedo; pdf = cos/pi).
         rd = cosine_dir(n, pcg(&rng), pcg(&rng));
         ro = hit_p + n * 1e-3;
         throughput = throughput * tri.albedo.rgb * 1.0;

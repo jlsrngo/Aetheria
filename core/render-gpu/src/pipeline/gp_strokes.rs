@@ -1084,8 +1084,6 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     out.color = vec4<f32>(col.rgb * col.a * str, col.a * str);
     out.pos = out_ndc;
 
-    // K-GP3: stroke world position + camera-facing normal (upstream:
-    // N = normalize(cross(cross(T, cam_z), T)); dots shade as billboards).
     var T: vec3<f32>;
     if (is_dot) {
         T = u.cam_right.xyz;
@@ -1142,7 +1140,6 @@ fn gp_lighting(wpos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let frag_gl = vec2<f32>(in.pos.x, u.viewport_res.y - in.pos.y);
-    // K-GP4: 3D-location mode occludes against scene depth (manual test).
     if ((in.flags & GP_STROKE_ORDER3D) != 0u) {
         let uv = in.pos.xy / u.viewport_res.xy;
         let scene_depth = textureSampleLevel(gp_scene_depth_tx, gp_depth_samp, uv, 0);
@@ -1275,7 +1272,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let f = 1.0 - rev_a;
     var s = vec4<f32>(gp.rgb * f, gp.a * f);
-    // K-GP6: layer mask alpha (mask_u.x = has mask, .y = invert flag).
     var mf = 1.0;
     if (mask_u.x > 0.5) {
         let ma = textureSample(mask_tx, samp, in.uv).a;

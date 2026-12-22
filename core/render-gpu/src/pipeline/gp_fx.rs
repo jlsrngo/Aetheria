@@ -267,7 +267,6 @@ fn sample_zero(uv: vec2<f32>) -> vec4<f32> {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let fx_type = u32(u.params0.x + 0.5);
 
-    // 0: Blur (separable Gaussian along params1.xy when params1.z > 0.5, else 2D)
     if (fx_type == 0u) {
         let radius = max(u.params0.y, 0.0);
         if (radius <= 1e-4) {
@@ -302,7 +301,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return acc / max(wsum, 1e-4);
     }
 
-    // 1: Colorize (0=Grayscale, 1=Sepia, 2=Duotone, 3=Transparent, 4=Custom)
     if (fx_type == 1u) {
         let c = sample_zero(in.uv);
         if (c.a <= 1e-4) {
@@ -338,7 +336,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(out_rgb * out_a, out_a);
     }
 
-    // 2: Flip (horizontal / vertical around [0.5, 0.5])
     if (fx_type == 2u) {
         var fuv = in.uv;
         if (u.params0.y > 0.5) {
@@ -350,7 +347,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return sample_zero(fuv);
     }
 
-    // 3: Glow (bright pixels above threshold, blurred and blended over src)
     if (fx_type == 3u) {
         let src = sample_zero(in.uv);
         let threshold = u.params0.y;
@@ -384,7 +380,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(out_rgb, out_a);
     }
 
-    // 4: Pixelize (centered around viewport center matching Blender fx_pixel, 3x3 cell box filter)
     if (fx_type == 4u) {
         let block = max(u.params0.yz, vec2<f32>(1.0));
         let res = u.screen_size.xy;
@@ -400,7 +395,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return acc * (1.0 / 9.0);
     }
 
-    // 5: Rim (sample_uv = uv + vec2(+offset.x, -offset.y); Overlay blend default)
     if (fx_type == 5u) {
         let src = sample_zero(in.uv);
         if (src.a <= 1e-4) {
@@ -440,7 +434,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(out_straight * src.a, src.a);
     }
 
-    // 6: Shadow (composited behind src)
     if (fx_type == 6u) {
         let src = sample_zero(in.uv);
         let uv_off = in.uv - u.params0.yz * u.screen_size.zw;
@@ -476,7 +469,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(out_rgb, out_a);
     }
 
-    // 7: Swirl
     if (fx_type == 7u) {
         let angle = u.params0.y;
         let radius = max(u.params0.z, 0.0);
@@ -495,7 +487,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return sample_zero(suv);
     }
 
-    // 8: Wave (Blender shader_fx_fx_wave: centered GL coordinates, bottom-up Y)
     if (fx_type == 8u) {
         let amp = u.params0.y;
         let period = max(u.params0.z, 1.0);

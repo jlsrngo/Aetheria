@@ -13,7 +13,6 @@ export function extractCanvasTitle(content: string): string {
     return firstLine;
   }
 
-  // If starts directly with a markdown table row
   if (lines[0].startsWith("|")) {
     const cells = lines[0]
       .split("|")
@@ -32,25 +31,21 @@ export function extractCanvasTitle(content: string): string {
 export function extractCanvasContent(llmText: string): string {
   if (!llmText) return "";
 
-  // 1. Explicit completed [CANVAS]...[/CANVAS] block
   const completeMatch = llmText.match(/\[CANVAS\]\s*([\s\S]*?)\s*\[\/CANVAS\]/i);
   if (completeMatch?.[1]?.trim() && completeMatch[1].trim().length >= 10) {
     return completeMatch[1].trim();
   }
 
-  // 2. Real-time streaming [CANVAS]... (only when meaningful body has started, at least 15 chars)
   const streamMatch = llmText.match(/\[CANVAS\]\s*([\s\S]*)$/i);
   if (streamMatch?.[1]?.trim() && streamMatch[1].trim().length >= 15) {
     return streamMatch[1].trim();
   }
 
-  // 3. Explicit markdown codeblock tagged with canvas / deliverable / document / table / csv
   const blockMatch = llmText.match(/```(?:canvas|deliverable|document|table|csv)\s*\n([\s\S]*?)\n```/i);
   if (blockMatch?.[1]?.trim() && blockMatch[1].trim().length >= 10) {
     return blockMatch[1].trim();
   }
 
-  // 4. Structured markdown tables in the response (e.g. order lists, tidy tables, recaps)
   const lines = llmText.split(/\r?\n/);
   let firstTableStart = -1;
   let lastTableEnd = -1;

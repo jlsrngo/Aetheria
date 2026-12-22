@@ -38,7 +38,6 @@ fn load_b(x: i32, y: i32) -> vec3<f32> {
 }
 
 fn pow_g(base: f32, e: f32) -> f32 {
-    // Match the CPU f32::powf corner: pow(x, 0) == 1 even for x == 0.
     if (e == 0.0) {
         return 1.0;
     }
@@ -54,7 +53,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y = i32(gid.y);
     var out = load_a(x, y);
     if (p.mode == 0u) {
-        // Direct box blur window, edge-clamped per axis.
         let r = i32(p.radius);
         if (r > 0) {
             var acc = vec4<f32>(0.0);
@@ -68,7 +66,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             out = acc / cnt;
         }
     } else if (p.mode == 1u) {
-        // One 3x3 dilate/erode pass; the host dispatches per iteration.
         var best = out;
         for (var dy = -1; dy <= 1; dy = dy + 1) {
             for (var dx = -1; dx <= 1; dx = dx + 1) {
@@ -82,7 +79,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         out = best;
     } else if (p.mode == 2u) {
-        // Lift/gamma/gain on RGB (alpha preserved), as the CPU kernel.
         let lifted = max(out.rgb + p.lift.xyz, vec3<f32>(0.0));
         out = vec4<f32>(
             p.gain.x * pow_g(lifted.x, p.gamma.x),

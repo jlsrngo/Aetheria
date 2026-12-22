@@ -3,7 +3,6 @@ use crate::paths::aetheria_dot_dir;
 
 pub const DESKTOP_INIT_SCRIPT: &str = r#"
 (function() {
-  // Suppress browser context menu
   window.addEventListener('contextmenu', function(e) {
     e.preventDefault();
   }, true);
