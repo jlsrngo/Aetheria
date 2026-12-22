@@ -1,7 +1,3 @@
-//! Agent tool `generate_image` (Cut-out 2.5D Blok 2):
-//! Generates character cut-out sheets or backdrops into the isolated workspace using connected
-//! Gemini/OpenAI credentials, with preset layout injection (`cutout_front` / `cutout_side` /
-//! `backdrop` / `custom`) and honest error reporting when no image-gen provider is configured.
 
 use base64::prelude::*;
 use serde_json::{json, Value};

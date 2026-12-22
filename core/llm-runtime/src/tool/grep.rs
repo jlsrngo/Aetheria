@@ -1,5 +1,3 @@
-//! Document Grep Tool — mirrors `packages/core/src/tool/plugin/grep.ts`.
-//! Fast file content search using real regular expressions (`regex` crate) within the workspace.
 
 use regex::RegexBuilder;
 use serde_json::{json, Value};

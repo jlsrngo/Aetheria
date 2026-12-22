@@ -1,7 +1,3 @@
-//! Native 3D Video Render Tool for Nexus AI Agent (`UnifiedScene` -> `wgpu`/`jolteon-cpu` -> FFmpeg MP4/AAC).
-//!
-//! Renders a registered 3D `UnifiedScene` directly into an H.264/AAC `.mp4` on disk inside the
-//! active workspace (zero Chrome/Edge CDP, zero HTML/JS).
 
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -61,16 +57,12 @@ pub struct UnifiedRenderVideoRequest {
     pub sequencer: Option<scene_core::sequencer::ShotSequencer>,
     #[serde(default)]
     pub compositor: Option<scene_core::compositor::CompositorStack>,
-    /// Branching compositor DAG applied per frame (K-CMP18).
     #[serde(default)]
     pub compositor_dag: Option<scene_core::compositor::CompositorDag>,
-    /// Production mastering settings (K-CMP17.1/K-CMP18).
     #[serde(default)]
     pub mastering: Option<scene_core::video_export::MasteringSettings>,
     #[serde(default)]
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
-    // K-REN23 production render controls.
-    /// Engine selector: `eevee_gpu` | `cycles_cpu` | `cycles_gpu` (pending K-REN2).
     #[serde(default)]
     pub engine: Option<String>,
     pub denoise: Option<String>,
@@ -83,9 +75,6 @@ pub struct UnifiedRenderVideoRequest {
     pub exposure_ev: Option<f32>,
 }
 
-/// Resolves the LLM `engine` selector to `(backend, path_traced)` (K-REN23).
-/// `cycles_gpu` fails loudly until the GPU wavefront backend lands (K-REN2)
-/// instead of silently falling back to a different engine.
 pub fn resolve_render_engine(
     engine: Option<&str>,
     backend: Option<&str>,
@@ -107,8 +96,6 @@ pub fn resolve_render_engine(
     }
 }
 
-/// Shared synchronous 3D -> FFmpeg MP4 video exporter for both HTTP `/api/studio/unified/render-video`
-/// and LLM tools (`render_video` / `rig_studio`), enforcing strict workspace isolation.
 pub fn render_registered_scene_video_sync(
     req: UnifiedRenderVideoRequest,
 ) -> Result<scene_core::video_export::UnifiedVideoRenderResult, (StatusCode, String)> {
@@ -414,7 +401,6 @@ pub async fn execute_render_video_with_progress(
         .get("compositor")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
-    // K-CMP18: branching DAG + mastering (strict parse + validate).
     let compositor_dag: Option<scene_core::compositor::CompositorDag> =
         match arguments.get("compositor_dag").or_else(|| arguments.get("compositorDag")) {
             Some(v) => match serde_json::from_value::<scene_core::compositor::CompositorDag>(v.clone()) {
@@ -529,13 +515,10 @@ mod tests {
 
     #[test]
     fn kmot_ren23_engine_resolution_and_gpu_rejection() {
-        // No engine selector: legacy backend/path_traced pass through.
         assert_eq!(resolve_render_engine(None, Some("jolteon"), false).unwrap(), (Some("jolteon".to_string()), false));
         assert_eq!(resolve_render_engine(None, None, true).unwrap(), (None, true));
-        // Named engines.
         assert_eq!(resolve_render_engine(Some("eevee_gpu"), None, true).unwrap(), (None, false));
         assert_eq!(resolve_render_engine(Some("cycles_cpu"), None, false).unwrap(), (Some("jolteon".to_string()), true));
-        // cycles_gpu is an explicit [CHECK], never a silent fallback.
         let err = resolve_render_engine(Some("cycles_gpu"), None, false).unwrap_err();
         assert!(err.contains("[CHECK]") && err.contains("cycles_gpu"), "{err}");
         assert!(resolve_render_engine(Some("metropolis"), None, false).is_err());

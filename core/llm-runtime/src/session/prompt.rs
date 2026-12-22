@@ -1,7 +1,3 @@
-//! Session Prompt HTTP Handlers & Synchronous Dispatcher.
-//!
-//! Exposes Axum HTTP routes for prompt submission, session title updating,
-//! and background task dispatch. Re-exports core runner submodules.
 
 pub use super::agent_turn::run_agent_turn;
 pub use super::model::{default_model_ref, handle_abort, handle_switch_model};
@@ -33,9 +29,6 @@ pub fn get_session_lock(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
-/// Axum HTTP handler for `/api/session/:id/prompt`.
-/// Records the user prompt into store, derives session title on first turn,
-/// and dispatches the autonomous agent turn in the background.
 pub async fn handle_prompt(
     AxumPath(session_id): AxumPath<String>,
     q: HashMap<String, String>,
@@ -251,8 +244,6 @@ pub async fn handle_prompt(
 
     let files_c = files_val.clone();
 
-    // If the session is already running a turn and the caller requested a mid-turn steer,
-    // admit it into the SessionInbox so the active runner promotes it at the next step boundary!
     if is_mid_turn_steer {
         let files_vec = files_val.as_ref().and_then(|v| v.as_array().cloned());
         let item = crate::session::coordinator::admit_inbox_item_with_files(
@@ -291,8 +282,6 @@ pub async fn handle_prompt(
     let uid_c = user_msg_id.clone();
     tokio::spawn(async move {
         let _turn_guard = lock.lock().await;
-        // Fetch up-to-date history from store in case another turn just settled before us,
-        // excluding the user_msg just pushed for this turn so prepare_initial_chat_messages appends it once.
         let current_history = with_store(|store| {
             let mut list = store.messages.get(&sid_c).cloned().unwrap_or_default();
             if list
@@ -335,8 +324,6 @@ pub async fn handle_prompt(
 
 pub use super::prompt_sync::{run_direct_prompt, run_session_prompt_sync};
 
-/// Wakes an idle parent session after background subagent(s) complete and deliver
-/// `<subagent-notification>` items into the parent inbox.
 pub fn wake_parent_session_after_background(parent_session_id: &str, workspace_dir: &str) {
     let sid = parent_session_id.to_string();
     let ws = workspace_dir.to_string();
@@ -384,8 +371,6 @@ pub fn wake_parent_session_after_background(parent_session_id: &str, workspace_d
                 .map(|s| s.to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| ws.clone());
-            // Snapshot history BEFORE persisting the synthetic notice so run_agent_turn
-            // appends `next_prompt` once during the turn while keeping future turns consistent.
             let hist = store.messages.get(&sid).cloned().unwrap_or_default();
             if crate::session::agent_turn::subagent_store::persist_synthetic_subagent_notice(
                 store,
@@ -410,8 +395,6 @@ pub fn wake_parent_session_after_background(parent_session_id: &str, workspace_d
     });
 }
 
-/// Waits briefly after engine boot so an SSE subscriber (`/api/event`) can attach before
-/// startup recovery tasks emit tool settlement or assistant stream events.
 pub(crate) async fn wait_for_sse_subscriber_or_delay() {
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
@@ -422,8 +405,6 @@ pub(crate) async fn wait_for_sse_subscriber_or_delay() {
     }
 }
 
-/// Resumes persisted inbox items after engine restart, popping one queued item at a time so
-/// subsequent items continue in strict FIFO turn sequence via `runner.rs`.
 pub fn wake_session_inbox_on_startup(session_id: &str) {
     let sid = session_id.to_string();
     tokio::spawn(async move {
@@ -491,8 +472,6 @@ pub fn wake_session_inbox_on_startup(session_id: &str) {
     });
 }
 
-/// Resumes an interrupted compaction after an engine crash/restart (`K54`): emits
-/// `session.compaction.failed` (`compaction.interrupted`), re-runs compaction, and resumes the turn.
 pub fn wake_session_compaction_on_startup(
     recovery: crate::session::restart::PendingCompactionRecovery,
 ) {
@@ -645,7 +624,6 @@ pub fn wake_session_compaction_on_startup(
     });
 }
 
-/// Resumes a session turn that was interrupted mid-execution or mid-tool by an engine shutdown/crash (`K41`, `K55`).
 pub fn wake_interrupted_turn_on_startup(
     recovery: crate::session::restart::InterruptedTurnRecovery,
 ) {

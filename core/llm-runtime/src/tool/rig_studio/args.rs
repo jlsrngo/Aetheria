@@ -1,4 +1,3 @@
-//! Shared JSON argument helpers.
 use serde_json::Value;
 use std::path::Path;
 

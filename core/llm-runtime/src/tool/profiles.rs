@@ -1,8 +1,3 @@
-//! Data-Driven Role Tool Profiles (`F3`).
-//!
-//! All tools remain registered in `catalog.rs`; this module decides which tools
-//! are attached to each role / turn so video roles see only creative/studio tools
-//! while general non-video turns retain the full engineering toolset.
 
 use serde_json::Value;
 
@@ -112,7 +107,6 @@ pub fn check_tool_allowed_runtime(profile: ToolProfile, tool_name: &str) -> Resu
 
 pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> bool {
     match role {
-        // OpenCode/Antigravity-style full-access studio builder: direct file, terminal, and reference-probe freedom.
         "director" => {
             matches!(
                 name,
@@ -269,10 +263,6 @@ pub fn filter_tools_for_profile(profile: ToolProfile, all_tools: Vec<Value>) -> 
     filtered
 }
 
-/// Model-aware tool filter (mirrors OpenCode `tool/model-policy.ts`).
-/// Hides redundant `apply_patch` for Gemini / Claude / OSS models when `edit` + `write` are
-/// already exposed (reducing schema noise and avoiding edit-vs-patch confusion), while keeping
-/// `apply_patch` exposed for GPT-5+ / Codex models that are natively tuned for unified patch syntax.
 pub fn filter_tools_for_model(model_id: &str, tools: Vec<Value>) -> Vec<Value> {
     let lower = model_id.to_ascii_lowercase();
     let prefers_apply_patch = lower.contains("gpt-5") || lower.contains("codex");
@@ -544,8 +534,6 @@ fn history_has_video_user_turn(history: &[Value]) -> bool {
     false
 }
 
-/// Selects `Director` on video-production turns, or narrows non-video turns to
-/// `General` (plugins), `GeneralCode` (workspace editing/commands), or `GeneralChat` (lightweight Q&A).
 pub fn resolve_coordinator_profile(
     _workspace_dir: &str,
     prompt_text: &str,

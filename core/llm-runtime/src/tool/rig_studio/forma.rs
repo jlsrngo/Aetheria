@@ -1,4 +1,3 @@
-//! Forma-Pipe / Forma-Compact / Forma transaction, inspect, and export actions.
 use crate::tool::path_guard::{resolve_isolated_path, resolve_writable_isolated_path};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -17,8 +16,6 @@ fn forma_parse_dialect(args: &Value) -> crate::engine::bridges::forma_bridge::Di
     }
 }
 
-/// Loads workspace-relative `assets` (isolated, no `..`, no symlink escape) into the session
-/// so Forma scripts can `load("<rel path>")` without any filesystem import.
 fn forma_load_assets(
     sess: &mut crate::engine::bridges::forma_bridge::FormaSceneSession,
     ws_root: &Path,
@@ -43,7 +40,6 @@ fn forma_load_assets(
     Ok(loaded)
 }
 
-/// Collects `outputPath` + `outputPaths` (batch export, upstream `export(paths=[...])`).
 fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
     let mut paths = Vec::new();
     if let Some(p) = forma_str_arg(args, "outputPath") {
@@ -69,8 +65,6 @@ fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
     Ok(paths)
 }
 
-/// Exports the session (part or full scene) to every requested workspace path.
-/// Supports `glb|obj|stl|step|stp|3mf|svg|png|blend`.
 fn forma_export_session_outputs(
     sess: &mut crate::engine::bridges::forma_bridge::FormaSceneSession,
     workspace_dir: &str,
@@ -138,7 +132,6 @@ fn forma_export_session_outputs(
     Ok(out)
 }
 
-/// `forma_pipe` body shared by persistent workspace sessions and ephemeral (`session:false`) runs.
 fn forma_pipe_on_session(
     sess: &mut crate::engine::bridges::forma_bridge::FormaSceneSession,
     ws_root: &Path,
@@ -217,7 +210,6 @@ pub(crate) fn execute_forma_studio_action(
     };
 
     match action {
-        // eval (+ out[] + auto-critique) — upstream `forma eval` / MCP `eval` / `POST /v1/eval`.
         "forma_pipe" => {
             let Some(script) = forma_str_arg(args, "script") else {
                 return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[CHECK] forma_pipe requires non-empty `script`" });
@@ -237,7 +229,6 @@ pub(crate) fn execute_forma_studio_action(
                 forma_pipe_on_session(&mut sess, ws_root, workspace_dir, args, script, false)
             }
         }
-        // tx checkpoint/rollback/undo/reset/status — upstream MCP `tx`.
         "forma_tx" => {
             let op = forma_str_arg(args, "txAction")
                 .unwrap_or("status")
@@ -265,7 +256,6 @@ pub(crate) fn execute_forma_studio_action(
                 Err(e) => json!({ "ok": false, "errorCode": "FORMA_SESSION_ERROR", "error": e }),
             }
         }
-        // inspect: file (`inputPath` [+ `referencePath`]) or session (`topic` | `lint` | `part` | overview).
         "forma_inspect" => {
             if let Some(in_rel) = forma_str_arg(args, "inputPath") {
                 let full = match resolve_isolated_path(workspace_dir, in_rel) {
@@ -365,7 +355,6 @@ pub(crate) fn execute_forma_studio_action(
                 }
             }
         }
-        // export: `script` (ephemeral) | `inputPath` (stateless process) | persistent session (default).
         "forma_export" => {
             let paths = match forma_collect_output_paths(args) {
                 Ok(p) if !p.is_empty() => p,

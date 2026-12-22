@@ -1,7 +1,3 @@
-//! Provider & Model Catalog Query Engine and Read-Only HTTP Handlers.
-//!
-//! Configuration mutations live in `catalog_crud` and live connection/model
-//! probes live in `catalog_probe`.
 
 use super::config::read_aetheria_config;
 use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
@@ -266,7 +262,6 @@ pub fn build_ui_providers_list() -> Vec<Value> {
     out
 }
 
-/// Resolves model `cost` tiers from `cfg` (`/provider/<pid>/models/<mid>/cost` or `/providers/...`).
 pub fn resolve_model_cost_tiers(
     cfg: &Value,
     provider_id: &str,

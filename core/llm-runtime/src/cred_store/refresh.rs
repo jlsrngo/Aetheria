@@ -1,4 +1,3 @@
-//! Credential token refresh logic for OAuth providers (Codex, Claude, Kiro, Antigravity).
 
 use super::harvest::{harvest_all, harvest_antigravity, harvest_kiro};
 use super::oauth::{
@@ -37,8 +36,6 @@ pub async fn ensure_fresh_credential(source: &str) -> Option<CredentialEntry> {
     .await
 }
 
-/// Deduplicates concurrent OAuth refreshes per provider source (`single-flight`) so parallel
-/// subagents never race or invalidate shared refresh tokens.
 async fn ensure_fresh_with<Get, Harv, Ref, Fut>(
     source: &str,
     get_cached: Get,
@@ -69,7 +66,6 @@ where
     let source_lock = refresh_lock_for_source(source);
     let _single_flight = source_lock.lock().await;
 
-    // Re-check after acquiring the per-source lock: a sibling subagent may have refreshed already.
     let current = get_cached().unwrap_or_else(|| initial.clone());
     if !is_expired(&current, 5 * 60 * 1000) {
         return Some(current);

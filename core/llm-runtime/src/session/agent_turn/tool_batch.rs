@@ -1,6 +1,3 @@
-//! Parallel Supervised Tool Batch Executor for Agent Turn
-//! Handles JSON repair, doom-loop blocking, concurrent supervised `execute_tool_call`,
-//! UI telemetry emission, and bounded tool result history updates.
 
 use crate::paths::{gen_id, now_ms};
 use crate::session::doom_loop::DoomLoopDetector;
@@ -272,8 +269,6 @@ pub(crate) async fn execute_tool_batch(
             | "edit"
             | "write"
             | "apply_patch" => true,
-            // Allow concurrent background `task` launches; only serialize blocking sync subagents
-            // (including `motion-designer`, which always runs synchronously).
             "task" | "subagent" => {
                 let st = pc
                     .args_val
@@ -572,7 +567,6 @@ mod tests {
         std::fs::write(&target, "<html><body>Original</body></html>").unwrap();
         let ws = dir.to_string_lossy().to_string();
 
-        // 1. Contract validation rejects missing required parameter before tool execution
         let bad_tc = vec![json!({
             "id": "call_bad_write",
             "function": {
@@ -603,7 +597,6 @@ mod tests {
             .unwrap_or("")
             .contains("MissingParam"));
 
-        // 2. Valid mutating tool inside AiTurnTransaction creates checkpoint & supports 1-turn tx_undo
         let mut tx = crate::session::agent_turn::transaction::AiTurnTransaction::begin(
             &ws,
             "turn_tb_1",

@@ -1,4 +1,3 @@
-//! Automatic vision captioning pre-pass for text-only models using any signed-in vision bridge.
 
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -42,8 +41,6 @@ pub(crate) fn select_vision_caption_candidates(
         .collect()
 }
 
-/// Calls an available signed-in vision model via the local CLI bridge to describe attached images
-/// so text-only models can build accurate animations instead of guessing from hex palettes.
 pub(crate) async fn describe_images_with_available_vision_model(
     image_urls: &[String],
 ) -> Option<(String, String)> {

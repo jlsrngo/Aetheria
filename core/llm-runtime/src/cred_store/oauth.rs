@@ -1,4 +1,3 @@
-//! OAuth browser login and device authorization flows.
 
 use super::store::{decode_jwt_payload, register_local_cli_to_config, set_credential};
 use super::types::{CredentialEntry, OauthResult};
@@ -38,7 +37,6 @@ pub fn open_browser_url(url: &str) {
     }
     #[cfg(windows)]
     {
-        // Launch rundll32 directly so cmd.exe never splits unquoted `&` query params.
         let mut cmd = std::process::Command::new("rundll32.exe");
         crate::paths::configure_hidden_std_command(&mut cmd);
         if cmd

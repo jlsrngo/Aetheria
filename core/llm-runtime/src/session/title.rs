@@ -1,6 +1,3 @@
-//! Session Title Generation & Normalization — mirrors OpenCode `packages/core/src/session/title.ts`.
-//!
-//! Cleans markdown syntax, emoji, and generates concise, descriptive session titles.
 
 pub fn is_emoji_char(c: char) -> bool {
     ('\u{1F300}'..='\u{1FAFF}').contains(&c)
@@ -19,7 +16,6 @@ pub fn derive_session_title(prompt: &str) -> String {
     let no_emoji: String = first_line.chars().filter(|&c| !is_emoji_char(c)).collect();
     let mut candidate = no_emoji.trim();
 
-    // Clean common automated action prefixes (e.g. Playbooks, Commands)
     if let Some(rest) = candidate.strip_prefix("Execute Playbook:") {
         candidate = rest.trim();
     } else if let Some(rest) = candidate.strip_prefix("Playbook:") {

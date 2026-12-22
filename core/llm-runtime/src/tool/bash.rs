@@ -1,9 +1,3 @@
-//! Workspace Shell Execution Tool — mirrors OpenCode `packages/core/src/tool/plugin/shell.ts`.
-//! Runs Python/OpenCV/FFmpeg/Node/Rust/verification commands inside the isolated workspace with:
-//! - Consistent shell per platform (PowerShell on Windows with UTF-8 encoding, `/bin/sh` on Unix)
-//! - Persistent per-session scratch directory (`.aetheria/scratch/<session>`) across calls
-//!   (lazily pruned after 24h TTL so multi-step scripts never lose intermediate files!)
-//! - Configurable `timeout` (ms) with process-tree cleanup & cooperative user interrupt support.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -178,8 +172,6 @@ pub async fn execute_bash(session_id: &str, workspace_dir: &str, arguments: &Val
         .map(|n| n.clamp(1_000, MAX_BASH_TIMEOUT_MS))
         .unwrap_or(DEFAULT_BASH_TIMEOUT_MS);
 
-    // Isolate scratch directory per session and KEEP IT ALIVE across calls in the same session
-    // so multi-step Python/OpenCV scripts and intermediate files survive between tool calls.
     let seg = sanitize_session_segment(session_id);
     let scratch_root = Path::new(workspace_dir).join(".aetheria").join("scratch");
     let scratch_dir = scratch_root.join(&seg);
@@ -188,7 +180,6 @@ pub async fn execute_bash(session_id: &str, workspace_dir: &str, arguments: &Val
         prune_expired_scratch_dirs(&scratch_root, &seg);
     }
 
-    // Determine working directory (strictly inside workspace; persists across session bash calls)
     let workdir = if let Some(wd) = arguments.get("workdir").and_then(|v| v.as_str()) {
         match resolve_isolated_path(workspace_dir, wd) {
             Ok(p) => {
@@ -391,7 +382,6 @@ async fn run_interruptible_shell(
     }
 
     if cfg!(windows) {
-        // Consistent UTF-8 PowerShell execution on Windows (eliminates cmd.exe quoting/piping drift).
         let wrapped = format!(
             "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n{}",
             cmd_str
@@ -459,7 +449,6 @@ mod tests {
         let ws_str = tmp.to_string_lossy().to_string();
         let sid = "test-bash-scratch-persist";
 
-        // Step 1: write a state file into session scratch dir
         let res1 = execute_bash(
             sid,
             &ws_str,
@@ -476,7 +465,6 @@ mod tests {
         );
         assert!(res1["output"].as_str().unwrap_or("").contains("MARKER_OK"));
 
-        // Step 2: verify scratch file is STILL there on the next bash call!
         let res2 = execute_bash(
             sid,
             &ws_str,

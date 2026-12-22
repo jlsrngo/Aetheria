@@ -1,5 +1,3 @@
-//! Unified LLM Resilience Sender — coordinates `retry`, `stream_parser`, `stale_settlement`,
-//! multi-key rotation, and automatic failover to Free Kenari (`glm-5.1`).
 
 pub use super::retry::{
     compute_retry_backoff_ms, is_timeout_error, is_unreachable_network_error, MAX_TIMEOUT_RETRIES,
@@ -17,7 +15,6 @@ use super::retry::parse_retry_after_ms;
 use crate::session::compaction::{emergency_compact_messages, is_context_overflow_error};
 use crate::session::provider_error::{is_hard_quota_exhausted, is_rate_limit_throttle};
 
-/// Output from a resilient single-step chat completion call.
 pub struct ResilientCompletionOutput {
     pub assistant_text: String,
     pub tool_calls: Vec<Value>,
@@ -26,7 +23,6 @@ pub struct ResilientCompletionOutput {
     pub output_tokens: Option<u64>,
 }
 
-/// Executes a resilient chat completion request with full OpenCode recovery protections.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_resilient_chat_completion(
     client: &reqwest::Client,
@@ -81,8 +77,6 @@ pub(crate) fn build_resilient_chat_payload_with_tool_choice(
         "stream": true,
         "stream_options": { "include_usage": true }
     });
-    // OpenCode pattern: omit `temperature` when `None` (especially for all Gemini 2.5/3 models
-    // so they run at their native calibrated temperature instead of degraded 0.3 overrides).
     if let Some(temp) = temperature {
         payload["temperature"] = json!(temp);
     }
@@ -107,7 +101,6 @@ pub(crate) fn build_resilient_chat_payload_with_tool_choice(
     payload
 }
 
-/// Variant of `send_resilient_chat_completion` accepting optional `temperature` and per-role `reasoning_effort`.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_resilient_chat_completion_with_options(
     client: &reqwest::Client,
@@ -136,7 +129,6 @@ pub async fn send_resilient_chat_completion_with_options(
     .await
 }
 
-/// Variant accepting both optional `tool_choice` and `session_affinity` cache routing headers.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_resilient_chat_completion_with_session(
     client: &reqwest::Client,
@@ -276,8 +268,6 @@ pub async fn send_resilient_chat_completion_with_session(
                 }
                 let is_server_err = status_code >= 500 || status_code == 408;
 
-                // Retry transient bursts (429 / throttling) and 5xx on the user's selected model
-                // up to OpenCode retry budget BEFORE considering failover.
                 if (is_server_err || is_throttle) && attempt < max_retries {
                     attempt += 1;
                     let delay =

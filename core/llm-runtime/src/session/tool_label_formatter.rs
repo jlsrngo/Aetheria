@@ -1,11 +1,6 @@
-//! Human-Readable UI Tool Step Label Formatter.
-//!
-//! Converts raw tool names and arguments into clean status strings
-//! (`"Explored script.txt"`, `"Rendering video: \"...\""`, etc.).
 
 use serde_json::Value;
 
-/// Clean Antigravity-style label formatter for tool invocations.
 pub fn format_tool_step_label(
     tool_name: &str,
     args_or_target: &Value,

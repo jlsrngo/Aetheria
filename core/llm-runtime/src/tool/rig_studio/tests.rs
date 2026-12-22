@@ -8,7 +8,6 @@ async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb(
     let _ = std::fs::create_dir_all(&tmp);
     let ws = tmp.to_string_lossy().to_string();
 
-    // 1. Prompt-only without `constructionIr` and without `useDemoFixture: true` must fail cleanly
     let rejected = execute_rig_studio(
         &ws,
         &json!({
@@ -24,7 +23,6 @@ async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb(
     );
     assert_eq!(rejected["errorCode"], "MISSING_CONSTRUCTION_IR");
 
-    // 2. Production build with explicit `constructionIr` + `prompt` succeeds and exports custom GLB
     let out_custom = execute_rig_studio(
             &ws,
             &json!({
@@ -75,7 +73,6 @@ async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb(
     assert_eq!(out_custom["rigHygiene"]["passed"], true);
     assert!(tmp.join("exports/automaton.glb").exists());
 
-    // 3. Explicit opt-in demo fixture (`useDemoFixture: true`) still works for demos/benchmarks
     let out_demo = execute_rig_studio(
             &ws,
             &json!({
@@ -101,7 +98,6 @@ async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb(
         .is_some_and(|m| !m.is_empty()));
     assert!(tmp.join("exports/knight.glb").exists());
 
-    // 4. Verify schema has no dead `forma_dfm`, and exposes `unified_set_motion`
     let def = rig_studio_tool_definition();
     let enum_vals: Vec<&str> = def["function"]["parameters"]["properties"]["action"]["enum"]
         .as_array()
@@ -112,8 +108,6 @@ async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb(
     assert!(!enum_vals.contains(&"forma_dfm"));
     assert!(enum_vals.contains(&"unified_set_motion"));
 
-    // 5. Verify generalized Hullyeah conditioning (non-"torso" entity "chassis"), materialPath,
-    //    stylePack, ragdollEnabled, and universal_motion -> UnifiedScene wiring!
     std::fs::create_dir_all(tmp.join("materials")).unwrap();
     std::fs::write(
             tmp.join("materials/automaton.material.json"),
@@ -178,7 +172,6 @@ async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb(
     assert!(out_wired["ragdollBodyCount"].as_u64().unwrap_or(0) >= 1);
     let wired_scene_id = out_wired["sceneId"].as_str().unwrap().to_string();
 
-    // 6. Apply aetheria.universal-motion/v1 via both `universal_motion(action: "apply")` and `rig_studio(action: "unified_set_motion")`
     let um_doc = json!({
         "schema": "aetheria.universal-motion/v1",
         "schemaVersion": 1,

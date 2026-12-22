@@ -1,4 +1,3 @@
-//! OpenAI-compatible JSON completion & SSE chunk payload builders for Local-CLI Bridge.
 
 use axum::{
     body::Body,

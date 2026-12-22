@@ -1,5 +1,3 @@
-//! Multi-Key API Pool Rotation & Per-Key Quota Cooldown Registry.
-//! Isolated into its own single-purpose file so API key pool management is independent of protocol translation.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -12,7 +10,6 @@ fn cooldown_map() -> &'static Mutex<HashMap<String, u64>> {
     KEY_COOLDOWNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Splits a comma/semicolon-separated API key string and selects the first key not on cooldown.
 pub fn select_healthy_api_key(raw_keys: &str) -> String {
     let candidates: Vec<&str> = raw_keys
         .split([',', ';'])
@@ -34,7 +31,6 @@ pub fn select_healthy_api_key(raw_keys: &str) -> String {
     candidates[0].to_string()
 }
 
-/// Marks a specific API key as rate-limited/exhausted for `cooldown_ms` and returns the next healthy key if multiple exist.
 pub fn rotate_api_key_on_quota(
     raw_keys: &str,
     failed_key: &str,

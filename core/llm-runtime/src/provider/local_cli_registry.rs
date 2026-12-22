@@ -1,4 +1,3 @@
-//! Static Model Lists, Harvested Summary & Registry Metadata for Local CLI Providers.
 
 use super::local_cli::default_models_for_target;
 use crate::cred_store::get_all_credentials;

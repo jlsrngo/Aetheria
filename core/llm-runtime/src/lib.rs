@@ -1,7 +1,3 @@
-//! Aetheria Agent / LLM Runtime (`llm-runtime`).
-//!
-//! Owns session orchestration, agent turn loops, LLM provider adapters, production & workspace
-//! tools, MCP stdio/HTTP servers, local-CLI bridges, credential storage, and workspace isolation.
 
 pub mod aetheria;
 pub mod binary_locator;
@@ -23,7 +19,6 @@ pub mod server_auth;
 pub mod session;
 pub mod tool;
 
-/// Re-export `scene_core` as `engine` so LLM production tools address the 3D core cleanly.
 pub use scene_core as engine;
 
 pub const ENGINE_VERSION: &str = "1.3.0-rust";

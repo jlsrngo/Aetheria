@@ -1,5 +1,3 @@
-//! Startup Crash Recovery & Orphaned Job Reconciliation — mirrors `packages/core/src/session/restart.ts`.
-//! Isolated into its own file so server boot recovery logic is completely separated from job CRUD.
 
 use serde_json::json;
 
@@ -15,7 +13,6 @@ pub const CONTINUE_AFTER_SERVER_RESTART: &str =
 pub const RESUME_EXHAUSTED_MESSAGE: &str =
     "Automatic recovery was stopped after repeated server restarts while this session was running.";
 
-/// Reconciles any jobs that were left in `running` state when the engine last exited or crashed.
 pub fn recover_orphaned_jobs_on_startup() -> usize {
     let now = now_ms();
     let mut recovered_count = 0usize;
@@ -35,8 +32,6 @@ pub fn recover_orphaned_jobs_on_startup() -> usize {
                     exhausted_sessions.push(job.session_id.clone());
                 } else if job.kind == "subagent" && job.background && job.child_session_id.is_some()
                 {
-                    // Keep resumable background subagents in Running state so
-                    // `list_interrupted_subagents_on_startup` can resume them cleanly (`K53`).
                     job.settled_at = None;
                     job.error = None;
                 } else {
@@ -83,8 +78,6 @@ pub struct InterruptedSubagentRecovery {
     pub description: String,
 }
 
-/// Lists background subagent jobs still marked `Running` after startup orphan recovery
-/// so `lib.rs` can resume them cleanly up to `DEFAULT_MAX_RESUME_ATTEMPTS` (`K53`).
 pub fn list_interrupted_subagents_on_startup() -> Vec<InterruptedSubagentRecovery> {
     let mut out = Vec::new();
     with_job_store(|store| {
@@ -115,8 +108,6 @@ pub struct PendingCompactionRecovery {
     pub messages: Vec<serde_json::Value>,
 }
 
-/// Extracts and clears any interrupted mid-flight compaction checkpoints from `SESSION_STORE`
-/// so `lib.rs` can emit `compaction.interrupted` and resume cleanly after engine restart (`K54`).
 pub fn take_pending_compactions_on_startup() -> Vec<PendingCompactionRecovery> {
     let mut recovered = Vec::new();
     with_store(|store| {
@@ -171,8 +162,6 @@ pub struct InterruptedTurnRecovery {
     pub workspace_dir: String,
 }
 
-/// Extracts and clears any `activeTurn` markers left behind when the engine exited mid-turn
-/// or mid-tool (`K41`, `K55`) so `lib.rs` can settle and resume them cleanly on startup.
 pub fn take_interrupted_turns_on_startup() -> Vec<InterruptedTurnRecovery> {
     let mut recovered = Vec::new();
     with_store(|store| {

@@ -1,20 +1,10 @@
-//! LLM Compositor/VSE Director contract (`compositor_director`, K-CMP18).
-//!
-//! Lets the agent assemble and validate a branching compositor DAG,
-//! a VSE `StripStack`, and production mastering settings, then attach
-//! the DAG to a registered `UnifiedScene` (rendering then applies it
-//! per frame through `render_video`'s `compositorDag`). Validation
-//! is strict: malformed graphs/stacks/settings return `[CHECK]`
-//! errors instead of partial application.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// Arguments for the `compositor_director` tool (K-CMP18).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompositorDirectorRequest {
-    /// `"validate"` (check only) or `"attach_dag"` (persist to scene).
     pub action: String,
     pub scene_id: Option<String>,
     #[serde(default)]
@@ -44,7 +34,6 @@ fn mastering_summary(m: &scene_core::video_export::MasteringSettings) -> Value {
     })
 }
 
-/// Executes the `compositor_director` tool (K-CMP18).
 pub fn execute_compositor_director(arguments: &Value) -> Value {
     let req: CompositorDirectorRequest = match serde_json::from_value(arguments.clone()) {
         Ok(r) => r,
@@ -52,7 +41,6 @@ pub fn execute_compositor_director(arguments: &Value) -> Value {
             return json!({ "error": format!("[CHECK] compositor_director arguments: {e}") })
         }
     };
-    // Validate every supplied part first (all actions).
     if let Some(dag) = &req.dag {
         if let Err(e) = dag.validate() {
             return json!({ "error": format!("CompositorDag invalid: {e}") });
@@ -130,7 +118,6 @@ mod tests {
 
     #[test]
     fn director_validate_and_attach_errors() {
-        // Validate a strip stack + mastering summary.
         let mut stack = scene_core::sequencer::StripStack::new();
         stack
             .add_strip(scene_core::sequencer::Strip::new(
@@ -152,14 +139,12 @@ mod tests {
         assert_eq!(out["mastering"]["extension"], "mov");
         assert_eq!(out["mastering"]["encoder"], "prores_ks");
 
-        // Invalid mastering combination is a [CHECK] error.
         let out = execute_compositor_director(&json!({
             "action": "validate",
             "mastering": { "container": "mp4", "codec": "vp9" },
         }));
         assert!(out["error"].as_str().unwrap_or_default().contains("not valid"), "{out}");
 
-        // Empty DAG validates; attach to a missing scene errors by name.
         let out = execute_compositor_director(&json!({
             "action": "attach_dag",
             "sceneId": "definitely-not-registered",
@@ -168,7 +153,6 @@ mod tests {
         let err = out["error"].as_str().unwrap_or_default();
         assert!(err.contains("definitely-not-registered") || err.contains("CompositorDag invalid"), "{out}");
 
-        // Unknown action + missing fields are [CHECK]s.
         let out = execute_compositor_director(&json!({ "action": "explode" }));
         assert!(out["error"].as_str().unwrap_or_default().contains("unknown"), "{out}");
         let out = execute_compositor_director(&json!({ "action": "attach_dag" }));

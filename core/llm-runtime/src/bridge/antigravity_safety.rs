@@ -1,4 +1,3 @@
-//! Antigravity request cloaking, prompt hygiene, numeric session IDs, and anti-spam pacing.
 
 use crate::paths::now_ms;
 use axum::http::StatusCode;
@@ -15,7 +14,6 @@ const DEFAULT_MIN_GAP_MS: u64 = if cfg!(test) { 0 } else { 350 };
 const DEFAULT_429_COOLDOWN_MS: u64 = 15_000;
 const TOS_403_COOLDOWN_MS: u64 = 60_000;
 
-/// Native Antigravity IDE tool names recognized upstream without the `_ide` suffix.
 const AG_DEFAULT_TOOLS: &[&str] = &[
     "browser_subagent",
     "command_status",
@@ -54,7 +52,6 @@ pub(crate) fn is_ag_default_tool(name: &str) -> bool {
     AG_DEFAULT_TOOLS.contains(&name)
 }
 
-/// Sanitizes a function name to match Gemini's `[a-zA-Z_][a-zA-Z0-9_.:\-]{0,63}` rule.
 pub(crate) fn sanitize_function_name(name: &str, max_len: usize) -> String {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -81,7 +78,6 @@ pub(crate) fn sanitize_function_name(name: &str, max_len: usize) -> String {
     out
 }
 
-/// Derives a stable Antigravity-style negative 63-bit numeric `sessionId` string (`"-<int64>"`).
 pub(crate) fn to_numeric_session_id(seed: &str) -> String {
     let trimmed = seed.trim();
     if trimmed.is_empty() {
@@ -130,7 +126,6 @@ fn replace_case_insensitive_opencode(text: &str) -> String {
     out
 }
 
-/// Strips competing-client headers/branding from system instructions that trigger upstream anti-abuse 429s.
 pub(crate) fn sanitize_antigravity_system_prompt(input: &str) -> String {
     let mut kept_lines = Vec::new();
     for line in input.lines() {
@@ -158,7 +153,6 @@ pub(crate) struct CloakedToolSet {
     pub(crate) cloaked_to_orig: HashMap<String, String>,
 }
 
-/// Cloaks non-native client tool names with `_ide` and appends unavailable native AG decoy tools.
 pub(crate) fn build_cloaked_tools(client_decls: Vec<Value>) -> CloakedToolSet {
     let mut orig_to_cloaked = HashMap::new();
     let mut cloaked_to_orig = HashMap::new();
@@ -335,7 +329,6 @@ fn extract_retry_delay_ms(body: &str) -> Option<u64> {
     None
 }
 
-/// Records upstream 429/403 signals so queued turns back off instead of spamming Google.
 pub(crate) fn record_upstream_outcome(account_key: &str, status: StatusCode, body: &str) {
     if status.is_success() {
         clear_antigravity_cooldown(account_key);
@@ -371,7 +364,6 @@ pub(crate) fn record_upstream_outcome(account_key: &str, status: StatusCode, bod
     }
 }
 
-/// Limits parallel Antigravity calls and paces starts so subagent bursts do not look like spam.
 pub(crate) async fn acquire_antigravity_turn_slot(
     account_key: &str,
 ) -> Result<OwnedSemaphorePermit, (StatusCode, String)> {

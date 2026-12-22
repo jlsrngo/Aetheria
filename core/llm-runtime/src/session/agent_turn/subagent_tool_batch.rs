@@ -1,6 +1,3 @@
-//! Single-Step Subagent Tool Batch Runner
-//! Executes tool calls for one subagent step concurrently via `join_all` with JSON repair,
-//! doom-loop protection, supervised `execute_tool_call`, UI telemetry events, and output bounding.
 
 use serde_json::{json, Value};
 

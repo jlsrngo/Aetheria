@@ -1,4 +1,3 @@
-//! Inline `<think>` extraction and XML tool-call recovery.
 use crate::paths::gen_id;
 use crate::session::agent_turn::xml_tool_parser::extract_xml_tool_calls;
 use crate::session::message::emit_event;

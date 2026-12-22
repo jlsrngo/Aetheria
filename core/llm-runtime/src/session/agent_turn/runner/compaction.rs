@@ -1,4 +1,3 @@
-//! In-turn compaction policy and background precompute orchestration.
 use crate::session::agent_turn::turn_finalize::{finalize_failed_turn, finalize_interrupted_turn};
 use crate::session::compaction_budget::{
     measure_in_turn_tokens, should_trigger_background_precompute, total_tokens_from_recorded,

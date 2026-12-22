@@ -1,4 +1,3 @@
-//! Local-CLI Bridge (:20288) — OpenAI-compatible server lifecycle, origin security guard & router.
 
 mod antigravity;
 pub(crate) mod antigravity_auth;
@@ -35,8 +34,6 @@ use crate::cred_store::harvest_all;
 
 pub const LOCAL_CLI_BRIDGE_PORT: u16 = 20288;
 
-/// Origin guard: Blocks arbitrary browser websites from making cross-site calls to the local bridge.
-/// CLI tools (Cursor IDE, Claude Code, curl, scripts) don't send an Origin header and are allowed.
 async fn origin_guard_middleware(req: Request, next: Next) -> Response {
     if let Some(origin) = req
         .headers()
@@ -141,7 +138,6 @@ pub async fn start_bridge_server(preferred_port: u16) -> Result<u16, String> {
     Ok(actual_port)
 }
 
-/// Returns the current base URL for the Local-CLI Bridge, reading dynamic port if available.
 pub fn get_bridge_base_url() -> String {
     let info_path = crate::paths::aetheria_dot_dir().join("bridge-info.json");
     if let Ok(content) = std::fs::read_to_string(&info_path) {
@@ -154,7 +150,6 @@ pub fn get_bridge_base_url() -> String {
     format!("http://127.0.0.1:{}/v1", LOCAL_CLI_BRIDGE_PORT)
 }
 
-/// Ensures the Local-CLI Bridge server is responsive. If not responding, starts it immediately.
 pub async fn ensure_bridge_running() -> u16 {
     let info_path = crate::paths::aetheria_dot_dir().join("bridge-info.json");
     let recorded_port = std::fs::read_to_string(&info_path)

@@ -1,7 +1,3 @@
-//! Modular text & document diffing package (`engine::diff`).
-//!
-//! Offloads line-by-line LCS diffing and side-by-side row pairing from the WebView2
-//! UI thread into native Rust with common prefix/suffix trimming.
 
 pub mod line_diff;
 

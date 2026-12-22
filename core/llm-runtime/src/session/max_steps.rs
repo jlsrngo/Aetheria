@@ -1,5 +1,3 @@
-//! Maximum Step Budget Synthesis Prompt — mirrors `packages/core/src/session/runner/max-steps.ts`.
-//! Injected when an agent or subagent exhausts its step budget so it outputs a clean summary instead of stopping abruptly.
 
 pub const MAX_STEPS_PROMPT: &str = "CRITICAL - MAXIMUM STEPS REACHED\n\n\
 The maximum number of steps allowed for this task has been reached. Tools are disabled until next user input. Respond with text only.\n\n\

@@ -1,4 +1,3 @@
-//! ConstructionIr `universal_build` action.
 use crate::tool::path_guard::{resolve_isolated_path, resolve_writable_isolated_path};
 use serde_json::{json, Value};
 
@@ -54,8 +53,6 @@ pub(crate) fn execute_universal_build_action(workspace_dir: &str, args: &Value) 
             }
         };
         let bytes_res: Result<Vec<u8>, String> = if auto_rig {
-            // Route `universal_build(autoRig=true)` through the mature `UnifiedScene` + `rig-core`/`BoneDry`
-            // arbitrary compositional rig kernel + Material Core PBR baker (free of 22-bone humanoid lock-in).
             let inline_mat_doc = forma_str_arg(args, "materialDoc")
                 .map(ToString::to_string)
                 .or_else(|| {

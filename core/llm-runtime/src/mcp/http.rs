@@ -1,5 +1,3 @@
-//! Streamable HTTP `/mcp` router (`POST`, `GET`, `DELETE`) with `Mcp-Session-Id`
-//! and SSE `notifications/progress` + 15-second keepalive & disconnect abort handling.
 
 use crate::mcp::protocol::{dispatch_mcp_rpc, rpc_error, JsonRpcRequest};
 use crate::mcp::scope::parse_scope_from_headers;

@@ -1,5 +1,3 @@
-//! Document Write Tool — mirrors `packages/engine/engine/src/tool/write.ts`.
-//! Creates or updates a file inside the isolated active project folder.
 
 use serde_json::{json, Value};
 
@@ -70,9 +68,6 @@ pub fn write_tool_definition() -> Value {
     })
 }
 
-/// Extracts a compact 1-based line-number index of structural anchors (scenes, render functions,
-/// film metadata) for larger HTML/JS/TS files so the agent can call `edit`/`apply_patch` directly
-/// without wasting multiple sequential `read` turns scanning its own freshly written file.
 fn extract_file_line_index(path: &Path, content: &str) -> Vec<String> {
     let ext = path
         .extension()

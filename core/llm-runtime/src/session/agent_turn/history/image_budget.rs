@@ -1,15 +1,10 @@
-//! Inline-image hysteresis budget (byte and count caps).
 use serde_json::{json, Value};
 
-/// Hysteresis image byte & count cap constants (mirrors OpenCode `model-request.ts:225-253`
-/// plus count-based pruning so compact JPEGs never silently accumulate to 180k+ visual tokens).
-pub const IMAGE_BUDGET_TRIGGER_BYTES: usize = 25 * 1024 * 1024; // 25 MiB
-pub const IMAGE_BUDGET_TARGET_BYTES: usize = 15 * 1024 * 1024; // 15 MiB
+pub const IMAGE_BUDGET_TRIGGER_BYTES: usize = 25 * 1024 * 1024;
+pub const IMAGE_BUDGET_TARGET_BYTES: usize = 15 * 1024 * 1024;
 pub const IMAGE_BUDGET_MAX_COUNT: usize = 16;
 pub const IMAGE_BUDGET_TARGET_COUNT: usize = 14;
 
-/// Detects whether a multimodal user message carries rendered preview screenshots
-/// (from 3D preview renders) rather than core reference keyframes (`ref_scene_`).
 fn is_preview_vision_message(msg: &Value) -> bool {
     if msg.get("role").and_then(Value::as_str) != Some("user") {
         return false;
@@ -43,9 +38,6 @@ fn is_preview_vision_message(msg: &Value) -> bool {
     has_inline_img && mentions_preview && !mentions_ref_only
 }
 
-/// Detects whether a multimodal user message carries a temporary `[FILMSTRIP_BATCH ...]`
-/// sheet window attached by `read_filmstrip`, so moving to the next scene cleanly replaces
-/// the previous scene's 1/1 filmstrip sheets without overflowing the 16-image active cap.
 fn is_filmstrip_batch_message(msg: &Value) -> bool {
     if msg.get("role").and_then(Value::as_str) != Some("user") {
         return false;
@@ -71,7 +63,6 @@ fn is_filmstrip_batch_message(msg: &Value) -> bool {
     has_inline_img && mentions_filmstrip_batch
 }
 
-/// Counts active inline `data:image/` attachments currently present across `chat_messages`.
 pub fn count_active_inline_images(chat_messages: &[Value]) -> usize {
     let mut count = 0usize;
     for msg in chat_messages {
@@ -90,12 +81,6 @@ pub fn count_active_inline_images(chat_messages: &[Value]) -> usize {
     count
 }
 
-/// Bounds total inline base64 `image_url` attachments across `chat_messages`:
-/// 1. Replaces image attachments in superseded `capture_film_preview` rounds whenever a newer
-///    preview round exists (preserving the text manifest labels and keeping reference keyframes).
-/// 2. Applies deterministic FIFO-replay hysteresis on BOTH total byte size (`trigger_bytes` ->
-///    `target_bytes`) and active image count (`max_count` -> `target_count`), keeping prompt-cache
-///    prefixes stable between cuts.
 pub fn bound_inline_images_with_limits(
     chat_messages: &mut [Value],
     trigger_bytes: usize,
@@ -119,7 +104,6 @@ pub fn bound_inline_images_with_count_and_bytes(
 ) -> usize {
     let mut removed = 0usize;
 
-    // 1. Prune superseded preview rounds (keep only the latest preview batch).
     let preview_msg_indices: Vec<usize> = chat_messages
         .iter()
         .enumerate()
@@ -149,9 +133,6 @@ pub fn bound_inline_images_with_count_and_bytes(
         }
     }
 
-    // 1b. Sliding-window pruning for superseded `[FILMSTRIP_BATCH ...]` calls from `read_filmstrip`:
-    // only evict older batches once active images exceed `max_count`, preserving prompt-cache prefixes
-    // on early/moderate turns while still preventing long multi-scene videos from overflowing 16 images.
     let filmstrip_msg_indices: Vec<usize> = chat_messages
         .iter()
         .enumerate()
@@ -181,7 +162,6 @@ pub fn bound_inline_images_with_count_and_bytes(
         }
     }
 
-    // 2. Deterministic FIFO-replay hysteresis on BOTH byte budget and max image count.
     let mut kept: std::collections::VecDeque<(usize, usize, usize)> =
         std::collections::VecDeque::new();
     let mut kept_bytes: usize = 0;

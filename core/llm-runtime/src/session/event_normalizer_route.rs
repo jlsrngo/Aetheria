@@ -1,8 +1,6 @@
-//! Target Preview Helper for Session Event Normalizer.
 
 use serde_json::Value;
 
-/// Extracts a clean file basename preview or command snippet from tool arguments.
 pub fn extract_target_preview(args: &Value) -> Option<String> {
     if !args.is_object() {
         return None;

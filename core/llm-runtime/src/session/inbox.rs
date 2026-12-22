@@ -1,5 +1,3 @@
-//! Per-Session Message Inbox (`Steer` & `Queue`) — mirrors `packages/core/src/session/inbox.ts`.
-//! Isolated into its own single-purpose file so editing inbox queueing never affects cancellation or error logic.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,12 +113,10 @@ fn ensure_session_loaded<'a>(
     guard.entry(session_id.to_string()).or_default()
 }
 
-/// Admits a new item into a session's inbox (`Steer` for mid-turn injection, `Queue` for next turn).
 pub fn admit_inbox_item(session_id: &str, text: &str, delivery: InboxDelivery) -> InboxItem {
     admit_inbox_item_with_files(session_id, text, delivery, None)
 }
 
-/// Admits a new item with optional file/image attachments into a session's inbox.
 pub fn admit_inbox_item_with_files(
     session_id: &str,
     text: &str,
@@ -146,7 +142,6 @@ pub fn admit_inbox_item_with_files(
     item
 }
 
-/// Drains all pending `Steer` items for `session_id` to inject at the next step boundary.
 pub fn drain_pending_steers(session_id: &str) -> Vec<InboxItem> {
     let mut guard = inbox_map().lock().unwrap_or_else(|e| e.into_inner());
     let items = ensure_session_loaded(&mut guard, session_id);
@@ -167,7 +162,6 @@ pub fn drain_pending_steers(session_id: &str) -> Vec<InboxItem> {
     steers
 }
 
-/// Pops the next queued (`Queue` or leftover `Steer`) item after a turn finishes.
 pub fn pop_next_queued_input(session_id: &str) -> Option<InboxItem> {
     let mut guard = inbox_map().lock().unwrap_or_else(|e| e.into_inner());
     let items = ensure_session_loaded(&mut guard, session_id);
@@ -179,13 +173,11 @@ pub fn pop_next_queued_input(session_id: &str) -> Option<InboxItem> {
     Some(next)
 }
 
-/// Lists all pending inbox items for a session without removing them.
 pub fn list_inbox_items(session_id: &str) -> Vec<InboxItem> {
     let mut guard = inbox_map().lock().unwrap_or_else(|e| e.into_inner());
     ensure_session_loaded(&mut guard, session_id).clone()
 }
 
-/// Scans persisted inbox files at engine startup and returns session IDs with pending items.
 pub fn recover_pending_inboxes_on_startup() -> Vec<String> {
     let dir = inbox_dir();
     let Ok(entries) = std::fs::read_dir(&dir) else {

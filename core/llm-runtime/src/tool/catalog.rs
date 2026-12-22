@@ -1,7 +1,3 @@
-//! Tool Schema Catalog & Prompt Tool-Attachment Gate.
-//!
-//! Decides whether document/studio tools should be exposed on a turn
-//! and assembles the OpenAI-compatible tool definitions list for the LLM.
 
 use serde_json::Value;
 
@@ -51,8 +47,6 @@ pub fn is_greeting_prompt(prompt_text: &str) -> bool {
 }
 
 pub fn should_attach_document_tools(prompt_text: &str, _history: &[Value]) -> bool {
-    // Never attach tools for casual greetings, pings, or empty inputs.
-    // This strictly prevents the LLM from hallucinating studio tasks, voiceover synthesis, or web image downloads.
     if is_greeting_prompt(prompt_text) {
         return false;
     }

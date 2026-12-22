@@ -1,4 +1,3 @@
-//! Runtime Inbox, Jobs, and Prompt Dispatch Axum HTTP Adapters.
 
 use axum::{
     extract::{Path as AxumPath, Query},

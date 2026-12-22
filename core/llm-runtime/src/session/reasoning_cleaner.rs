@@ -1,11 +1,6 @@
-//! Reasoning Tag Stripper & Internal Dotfile Tool Filter.
-//!
-//! Cleans closed and unclosed `<think>...</think>` blocks and suppresses
-//! internal dotfile tool targets (`.aetheria`, `.git`, `AETHERIA.md`) from the chat UI.
 
 use serde_json::Value;
 
-/// Returns `true` if a tool invocation targets internal files like `.aetheria`, `.git`, or `AETHERIA.md`.
 pub fn is_internal_tool_target(val: &Value) -> bool {
     let input = val
         .get("state")
@@ -44,7 +39,6 @@ pub fn is_internal_tool_target(val: &Value) -> bool {
     false
 }
 
-/// Cleans paired and unclosed `<think>...</think>` tags from text, returning `(clean_text, extracted_thoughts)`.
 pub fn clean_reasoning_tags(text: &str) -> (String, Vec<String>) {
     if text.is_empty() {
         return (String::new(), Vec::new());

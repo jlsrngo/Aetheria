@@ -1,4 +1,3 @@
-//! Antigravity (Google Cloud Code v1internal) Model Mapping, Project Discovery & Signature Cache.
 
 use crate::paths::now_ms;
 use serde_json::{json, Value};
@@ -11,7 +10,6 @@ pub const ANTIGRAVITY_IDE_USER_AGENT: &str = "antigravity/hub/2.24.0 darwin/arm6
 pub const ANTIGRAVITY_DAILY_STREAM_URL: &str =
     "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
 
-/// Numeric `ClientMetadata` enum payload expected by Cloud Code Assist `loadCodeAssist`/`onboardUser`.
 pub fn client_metadata_json() -> Value {
     let platform_enum: u8 = if cfg!(target_os = "macos") {
         if cfg!(target_arch = "aarch64") {
@@ -63,7 +61,6 @@ fn uuid_from_seed(seed: &str) -> String {
     )
 }
 
-/// Formats `agent/<conversationUuid>/<timestampMs>/<trajectoryUuid>/<step>` matching Antigravity IDE.
 pub fn build_antigravity_ide_request_id(
     project_id: &str,
     model: &str,

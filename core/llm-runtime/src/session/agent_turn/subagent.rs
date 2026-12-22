@@ -1,6 +1,3 @@
-//! Isolated Child-Agent / Subagent Runner — mirrors `packages/core/src/plugin/subagent.ts`
-//! and `packages/core/src/session/subagent-completion.ts`.
-//! Delegates store setup (`subagent_store`), config (`subagent_provider`), and tool loops (`subagent_tool_batch`).
 
 pub use super::subagent_store::{
     build_subagent_system_prompt, build_subagent_tools, collect_reference_vision_images,
@@ -105,8 +102,6 @@ pub fn execute_subagent<'a>(
             .or_else(|| arguments.get("child_session_id"))
             .or_else(|| arguments.get("session_id"))
             .and_then(|v| v.as_str());
-        // Always run `motion-designer` synchronously so scene batches never race over shared
-        // `.aetheria/preview/` artifacts or let the coordinator preview mid-flight.
         let run_in_background = if subagent_type.trim().eq_ignore_ascii_case("motion-designer") {
             false
         } else {
@@ -344,7 +339,6 @@ fn spawn_background_subagent_task(
     });
 }
 
-/// Resumes a persisted background subagent job that was interrupted by an engine crash (`K53`).
 pub fn wake_interrupted_subagent_on_startup(
     rec: crate::session::restart::InterruptedSubagentRecovery,
 ) {
@@ -480,8 +474,6 @@ async fn run_subagent_loop(
     let mut doom_detector = DoomLoopDetector::default();
     let mut exit_outcome = SubagentExitOutcome::Completed;
 
-    // Only Kiro (`local-cli` + `kiro/*`) stays strictly 1-slot; all other backends (Cloud APIs,
-    // Antigravity/agy, Codex, Claude, OpenCode) allow up to 4 parallel sibling slots per model lane.
     let standby_lane = if provider_id == "local-cli" && model_id.starts_with("kiro/") {
         "local-cli".to_string()
     } else {
@@ -531,7 +523,6 @@ async fn run_subagent_loop(
             }
 
             steps_run += 1;
-            // OpenCode pattern: omit `temperature` so models retain their native calibrated sampling.
             let subagent_temperature: Option<f64> = None;
             let completion = match super::resilience::send_resilient_chat_completion_with_session(
                 &client,
@@ -774,7 +765,6 @@ async fn run_subagent_loop(
     result
 }
 
-/// Checks whether a subagent has unresolved tool/verify failures, skipped preview, or unfixed script stubs/errors.
 #[cfg(test)]
 pub(crate) fn evaluate_subagent_verification_gate(
     subagent_type: &str,

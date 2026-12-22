@@ -1,11 +1,7 @@
-//! External binary discovery helpers for FFmpeg, Python, and yt-dlp.
 
 use crate::paths::{aetheria_dot_dir, home_dir, project_root};
 use std::path::PathBuf;
 
-/// Collects candidate Windows `AppData\Local` directories, including fallbacks via `APPDATA`
-/// and `USERNAME` so isolated test harnesses that override `LOCALAPPDATA` still locate
-/// host-installed FFmpeg binaries.
 fn windows_local_appdata_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push_unique = |p: PathBuf| {
@@ -43,8 +39,6 @@ fn windows_local_appdata_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Locates an `ffmpeg` executable without relying on Node.js.
-/// Checks `AETHERIA_FFMPEG`, `PATH`, user `.aetheria/bin`, repo/app `bin/`, and common Windows installs.
 pub fn locate_ffmpeg_binary() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("AETHERIA_FFMPEG") {
         let trimmed = explicit.trim();
@@ -132,7 +126,6 @@ pub fn locate_ffmpeg_binary() -> Option<PathBuf> {
     existing.into_iter().next()
 }
 
-/// Checks whether the FFmpeg binary at `bin` reports `libx264` encoder support.
 pub fn ffmpeg_supports_libx264(bin: &std::path::Path) -> bool {
     let mut cmd = std::process::Command::new(bin);
     cmd.args(["-hide_banner", "-encoders"]);
@@ -178,8 +171,6 @@ fn find_executable_in_path_or_dirs(names: &[&str], extra_dirs: &[PathBuf]) -> Op
     None
 }
 
-/// Locates Python executable with preference for explicit `AETHERIA_PYTHON`,
-/// workspace/user virtual environments (`.venv`), then `PATH`.
 pub fn locate_python_binary() -> PathBuf {
     if let Ok(explicit) = std::env::var("AETHERIA_PYTHON") {
         let trimmed = explicit.trim();
@@ -219,7 +210,6 @@ pub fn locate_python_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("python"))
 }
 
-/// Locates `yt-dlp` binary when installed for downloading full reference videos (e.g. YouTube).
 pub fn locate_ytdlp_binary() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("AETHERIA_YTDLP") {
         let trimmed = explicit.trim();

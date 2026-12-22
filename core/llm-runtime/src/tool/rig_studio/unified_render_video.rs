@@ -1,4 +1,3 @@
-//! `unified_render_video` action.
 use serde_json::{json, Value};
 
 use super::args::forma_str_arg;

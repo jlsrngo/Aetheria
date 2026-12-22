@@ -1,8 +1,3 @@
-//! Context assembly for agent turns:
-//! - Base system prompt (`<env>`, `<living_memory>`, `<knowledge_base>`)
-//! - Per-turn `<project_context>` and `<domain_skills>` (L1 selector)
-//!
-//! Prompt directive & command resolvers live in [`super::command_resolvers`] (re-exported here).
 
 pub use super::command_resolvers::{
     resolve_mentioned_files, resolve_reference_report, resolve_reference_report_for_prompt,
@@ -11,13 +6,10 @@ pub use super::command_resolvers::{
 
 use crate::knowledge::get_active_knowledge_for_workspace;
 
-/// Assembles complete system prompt with environment block, living memory, knowledge base, skills, and plugin rules.
 pub fn assemble_system_prompt(workspace_dir: &str) -> String {
     assemble_system_prompt_for_turn(workspace_dir, "")
 }
 
-/// Loads the base prompt template dynamically in debug builds (via `AETHERIA_PROMPT_OVERRIDE_PATH`
-/// or `default.txt` on disk) so prompt experiments take 0s to reload, falling back to embedded `default.txt`.
 fn load_base_prompt_template() -> std::borrow::Cow<'static, str> {
     if cfg!(debug_assertions) {
         if let Ok(override_path) = std::env::var("AETHERIA_PROMPT_OVERRIDE_PATH") {
@@ -46,7 +38,6 @@ fn load_base_prompt_template() -> std::borrow::Cow<'static, str> {
     std::borrow::Cow::Borrowed(include_str!("../prompt/default.txt"))
 }
 
-/// Assembles the cache-stable base system prompt (without per-turn `<project_context>` / `<domain_skills>`).
 pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -> String {
     let base_prompt_template = load_base_prompt_template();
     let now = chrono::Local::now();
@@ -164,8 +155,6 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
     sys_prompt
 }
 
-/// Renders fresh per-turn `<project_context>` and `<domain_skills>` blocks without freezing
-/// them into session-level cached prompt prefixes.
 pub fn render_turn_context_and_skills_blocks(workspace_dir: &str, prompt_text: &str) -> String {
     let mut out = String::new();
     if !workspace_dir.trim().is_empty()
@@ -201,8 +190,6 @@ pub fn render_turn_context_and_skills_blocks(workspace_dir: &str, prompt_text: &
     out
 }
 
-/// Assembles base system prompt plus turn-filtered, budget-capped dynamic context and fresh
-/// `<project_context>` / `<domain_skills>` blocks (`F6`, Pilar 9 & 10).
 pub fn assemble_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -> String {
     let mut sys_prompt = assemble_static_system_prompt_for_turn(workspace_dir, prompt_text);
     let turn_blocks = render_turn_context_and_skills_blocks(workspace_dir, prompt_text);
@@ -213,10 +200,6 @@ pub fn assemble_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -
     sys_prompt
 }
 
-/// Applies thin OpenCode-style model-family prompt optimization (`plugin/optimize.ts`).
-/// - Frontier Gemini models stay on the lean base prompt (zero extra bloat).
-/// - Anthropic Claude appends a concise 2-line code-comment guideline.
-/// - OpenAI GPT-5+ appends concise autonomy/commentary guidance.
 pub fn optimize_system_prompt_for_model(sys_prompt: String, model_id: &str) -> String {
     let lower = model_id.to_ascii_lowercase();
     if lower.contains("gemini") {

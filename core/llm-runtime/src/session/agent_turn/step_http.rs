@@ -1,6 +1,3 @@
-//! Single-Step Resilient HTTP Sender for Parent Agent Turn
-//! Handles transient HTTP retries, local bridge auto-heal, emergency compaction heal,
-//! quota failover to Kenari, and multimodal vision-to-text fallback.
 
 use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
 use crate::session::message::emit_event;
@@ -611,8 +608,6 @@ async fn recover_error_response(
 ) -> Result<reqwest::Response, StepHttpError> {
     let classified = classify_provider_failure(Some(status_code), err_txt);
 
-    // HTTP 413 Payload Too Large: strip inline multimodal images first and retry before
-    // falling back to text compaction in `runner.rs`.
     if status_code == 413 && sanitize_multimodal_messages_to_text(ctx.chat_messages) {
         crate::paths::log_engine(
             "ai",
@@ -631,8 +626,6 @@ async fn recover_error_response(
         .await;
     }
 
-    // Defer ContextOverflow to `runner.rs`'s unified `compact_with_budget_ladder` instead of
-    // hijacking with a destructive 24 KB emergency cut here.
     if classified.kind == ProviderErrorKind::ContextOverflow {
         return Err(StepHttpError::from_classified(classified));
     }

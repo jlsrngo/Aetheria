@@ -1,8 +1,3 @@
-//! Anti-Doom-Loop and Repeated Invocations Breaker.
-//!
-//! Prevents models from getting trapped in endless identical tool call loops
-//! (e.g. failing to edit a document and retrying with the exact same arguments 25 times),
-//! preserving user tokens, API budget, and system responsiveness.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -38,7 +33,6 @@ fn parse_apply_patch_targets(args_val: &Value) -> Vec<String> {
     keys
 }
 
-/// Extracts normalized target key(s) for doom-loop and history failure-bucket tracking.
 pub(crate) fn extract_tool_target_keys(tool_name: &str, args_val: &Value) -> Vec<String> {
     let t_norm = tool_name.trim().to_ascii_lowercase();
     if t_norm == "apply_patch" {
@@ -143,7 +137,6 @@ fn format_streak_advice(
     format!("{} {}", header, advice)
 }
 
-/// Tracks tool calls within an agent turn and detects doom loops.
 #[derive(Debug, Clone)]
 pub struct DoomLoopDetector {
     call_counts: HashMap<(String, String), usize>,
@@ -161,7 +154,6 @@ impl Default for DoomLoopDetector {
 }
 
 impl DoomLoopDetector {
-    /// Creates a new detector with a given repetition threshold (default 3).
     pub fn new(threshold: usize) -> Self {
         Self {
             call_counts: HashMap::new(),
@@ -173,14 +165,9 @@ impl DoomLoopDetector {
         }
     }
 
-    /// Checks if a tool call constitutes a doom loop.
-    ///
-    /// If repetition exceeds the threshold, returns `Some(warning_message)`.
-    /// Otherwise returns `None` and records the invocation.
     pub fn check_and_record(&mut self, tool_name: &str, args_canonical: &str) -> Option<String> {
         let t_norm = tool_name.trim().to_lowercase();
 
-        // 1. Guard against LLM shell file-inspection loops on Windows
         if t_norm == "bash" || t_norm == "shell" || t_norm == "terminal" {
             let lower_args = args_canonical.to_lowercase();
             if lower_args.contains("cat ")
@@ -199,13 +186,10 @@ impl DoomLoopDetector {
             }
         }
 
-        // 2. Guard against LLM repetitive file-read loops while allowing legitimate pagination
         if t_norm == "read" || t_norm == "read_file" {
             return None;
         }
 
-        // 3. Hard-block when the same tool has failed repeatedly on the same target
-        //    even if arguments like `oldString` keep varying.
         let target_keys = extract_targets_from_canonical(tool_name, args_canonical);
         for target_key in &target_keys {
             if let Some(&streak) = self
@@ -220,11 +204,9 @@ impl DoomLoopDetector {
 
         let key = (t_norm.clone(), args_canonical.trim().to_string());
 
-        // 1. Total count of this exact invocation in the entire turn
         let total = self.call_counts.entry(key.clone()).or_insert(0);
         *total += 1;
 
-        // 2. Consecutive identical invocations
         if let Some(ref prev) = self.consecutive_call {
             if prev == &key {
                 self.consecutive_count += 1;
@@ -248,11 +230,6 @@ impl DoomLoopDetector {
         }
     }
 
-    /// Records whether an executed tool call succeeded or failed.
-    ///
-    /// Verification counters (`capture_film_preview`, `render_video`) are reset ONLY after a
-    /// workspace mutation actually succeeds, preventing failed edits from disguising preview loops.
-    /// Returns an escalation message once repeated failures for `(tool, target)` reach 3+.
     pub fn record_outcome(
         &mut self,
         tool_name: &str,
@@ -355,7 +332,6 @@ mod tests {
             .check_and_record("edit", r#"{"path":"doc.docx"}"#)
             .is_none());
 
-        // 3rd consecutive call triggers the breaker
         let blocked = detector.check_and_record("edit", r#"{"path":"doc.docx"}"#);
         assert!(blocked.is_some());
         let msg = blocked.unwrap();
@@ -367,7 +343,6 @@ mod tests {
     fn test_blocks_alternating_repeated_calls() {
         let mut detector = DoomLoopDetector::new(3);
 
-        // A, B, A, B, A, B (threshold+1 = 4 total)
         assert!(detector.check_and_record("tool_a", "{}").is_none());
         assert!(detector.check_and_record("tool_b", "{}").is_none());
         assert!(detector.check_and_record("tool_a", "{}").is_none());
@@ -375,7 +350,6 @@ mod tests {
         assert!(detector.check_and_record("tool_a", "{}").is_none());
         assert!(detector.check_and_record("tool_b", "{}").is_none());
 
-        // 4th total invocation of tool_a triggers total count breaker
         let blocked = detector.check_and_record("tool_a", "{}");
         assert!(blocked.is_some());
     }
@@ -409,8 +383,6 @@ mod tests {
         let mut detector = DoomLoopDetector::new(3);
         let preview_args = r#"{"timestamps":[0,1.5,4.5,7]}"#;
 
-        // With alternating failed edits, total preview calls are NOT reset,
-        // so the (threshold + 1) = 4th identical capture_film_preview is blocked.
         for i in 1..=3 {
             let edit_str = format!(
                 r#"{{"filePath":"script/scene1.js","oldString":"bad_{}"}}"#,
@@ -459,7 +431,6 @@ mod tests {
         assert!(hard_blocked.is_some());
         assert!(hard_blocked.unwrap().contains("Stop guessing edits"));
 
-        // Successful write on the same file clears edit failure streak
         let write_val: Value =
             serde_json::from_str(r#"{"filePath":"script/scene1.js","content":"ok"}"#).unwrap();
         assert!(detector
@@ -521,7 +492,6 @@ mod tests {
         assert!(detector
             .record_outcome("write", &write_index, false)
             .is_none());
-        // After write(index.html) succeeds, film_scaffold __workspace__ failure streak is cleared.
         assert!(detector
             .record_outcome("film_scaffold", &scaffold_val, true)
             .is_none());

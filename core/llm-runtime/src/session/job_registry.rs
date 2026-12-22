@@ -1,5 +1,3 @@
-//! Persistent Job Registry — mirrors `packages/core/src/job/job.ts` and `packages/core/src/session/subagent-job.ts`.
-//! Tracks running/settled jobs (`subagent`, `shell`, `render`, `turn`) on disk (`~/.aetheria/jobs-store.json`).
 
 pub use super::restart::{
     recover_orphaned_jobs_on_startup, CONTINUE_AFTER_SERVER_RESTART, DEFAULT_MAX_RESUME_ATTEMPTS,
@@ -112,7 +110,6 @@ where
     out
 }
 
-/// Registers a newly started job (`subagent`, `shell`, `render`, or `turn`).
 pub fn start_job(
     job_id: &str,
     session_id: &str,
@@ -132,7 +129,6 @@ pub fn start_job(
     )
 }
 
-/// Registers a newly started subagent job with its specialist `subagent_type`.
 pub fn start_subagent_job(
     job_id: &str,
     session_id: &str,
@@ -190,7 +186,6 @@ fn start_job_inner(
     })
 }
 
-/// Updates whether an active job is queued in provider standby.
 pub fn set_job_standby(job_id: &str, standby: bool) {
     let now = now_ms();
     with_job_store(|store| {
@@ -203,7 +198,6 @@ pub fn set_job_standby(job_id: &str, standby: bool) {
     });
 }
 
-/// Marks a job as completed and persists its output summary.
 pub fn settle_job_completed(job_id: &str, output: Option<String>) {
     let now = now_ms();
     with_job_store(|store| {
@@ -218,7 +212,6 @@ pub fn settle_job_completed(job_id: &str, output: Option<String>) {
     });
 }
 
-/// Marks a job as failed with a diagnostic error message.
 pub fn settle_job_error(job_id: &str, error_msg: &str) {
     let now = now_ms();
     with_job_store(|store| {
@@ -232,7 +225,6 @@ pub fn settle_job_error(job_id: &str, error_msg: &str) {
     });
 }
 
-/// Cancels a single job by ID.
 pub fn cancel_job(job_id: &str, reason: &str) -> bool {
     let now = now_ms();
     with_job_store(|store| {
@@ -250,7 +242,6 @@ pub fn cancel_job(job_id: &str, reason: &str) -> bool {
     })
 }
 
-/// Cancels all running jobs belonging to `session_id` (or its child subagent sessions).
 pub fn cancel_session_jobs(session_id: &str, reason: &str) -> usize {
     let now = now_ms();
     with_job_store(|store| {
@@ -272,7 +263,6 @@ pub fn cancel_session_jobs(session_id: &str, reason: &str) -> usize {
     })
 }
 
-/// Lists all jobs associated with a session.
 pub fn list_session_jobs(session_id: &str) -> Vec<JobRecord> {
     let m = JOB_STORE.get_or_init(|| Mutex::new(load_job_store()));
     let guard = m.lock().unwrap_or_else(|e| e.into_inner());

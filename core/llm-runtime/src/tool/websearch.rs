@@ -1,5 +1,3 @@
-//! Web Search Tool — mirrors `packages/engine/engine/src/tool/websearch.ts`.
-//! Live internet search using DuckDuckGo HTML / instant API.
 
 use serde_json::{json, Value};
 

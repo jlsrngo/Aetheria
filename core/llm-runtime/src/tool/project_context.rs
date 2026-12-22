@@ -1,4 +1,3 @@
-//! Verified Project Context Inspection Tool (`get_project_context` — Pilar 9).
 
 use crate::session::agent_turn::project_context::{
     build_project_context, retrieve_context, ContextDomain, ContextQuery,

@@ -1,5 +1,3 @@
-//! Session summary module — mirrors `packages/engine/engine/src/session/summary.ts`.
-//! Handles session summarization, diff tracking, and title generation.
 
 use axum::{
     extract::Path as AxumPath,
@@ -28,7 +26,6 @@ pub async fn handle_summarize(
         .into_response();
     }
 
-    // Format conversation history for summarizer
     let mut history_text = String::new();
     for msg in &messages {
         let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("user");
@@ -146,7 +143,6 @@ pub async fn handle_summarize(
         }
     });
 
-    // Compact message history in store
     let (compacted_count, directory) = with_store(|s| {
         let dir = s
             .sessions

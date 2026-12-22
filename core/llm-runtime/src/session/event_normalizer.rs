@@ -2,8 +2,6 @@ use serde_json::{json, Value};
 
 pub use super::event_normalizer_route::extract_target_preview;
 
-/// Normalizes raw internal engine events into clean Workstation Chat stream events.
-/// Returns `None` if the event is an internal/compaction event or belongs to a different session.
 pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option<Value> {
     let inner_payload = event.get("payload");
 
@@ -17,14 +15,12 @@ pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option
         })
         .unwrap_or("");
 
-    // Determine payload object: innerPayload.properties | innerPayload.data | event.data | event.properties | innerPayload | event
     let payload = inner_payload
         .and_then(|p| p.get("properties").or_else(|| p.get("data")))
         .or_else(|| event.get("data").or_else(|| event.get("properties")))
         .or(inner_payload)
         .unwrap_or(event);
 
-    // Session validation (supports both sessionID and parentSessionId for subagents)
     let session_id = payload
         .get("sessionID")
         .or_else(|| payload.get("parentSessionId"))
@@ -41,7 +37,6 @@ pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option
         return None;
     }
 
-    // Filter out internal compaction events from leaking into chat streams
     let is_compaction = event.get("agent").and_then(|v| v.as_str()) == Some("compaction")
         || payload.get("agent").and_then(|v| v.as_str()) == Some("compaction")
         || payload.get("summary").and_then(|v| v.as_bool()) == Some(true)
@@ -52,7 +47,6 @@ pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option
         return None;
     }
 
-    // Strip trailing numeric suffixes like ".1", ".0"
     let normalized_type = if let Some(idx) = raw_type.rfind('.') {
         if raw_type[idx + 1..].chars().all(|c| c.is_ascii_digit()) {
             &raw_type[..idx]

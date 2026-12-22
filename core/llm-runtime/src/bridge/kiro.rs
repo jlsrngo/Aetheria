@@ -11,9 +11,6 @@ use super::{extract_content_text, make_completion_response, make_sse_response_fr
 use crate::cred_store::{ensure_fresh_credential, refresh_credential_source};
 use crate::paths::gen_id;
 
-// ============================================================================
-// KIRO (AWS CodeWhisperer Binary EventStream)
-// ============================================================================
 
 use std::error::Error as StdError;
 use std::sync::OnceLock;
@@ -28,7 +25,6 @@ static KIRO_NEXT_SLOT: OnceLock<AsyncMutex<Instant>> = OnceLock::new();
 
 const KIRO_MIN_SPACING_MS: u64 = 1_000;
 
-/// Limits concurrent in-flight Kiro upstream calls to strictly 1 at a time across parent & subagents.
 fn kiro_concurrency_guard() -> &'static Semaphore {
     KIRO_CONCURRENCY_SEMAPHORE.get_or_init(|| Semaphore::new(1))
 }
@@ -37,7 +33,6 @@ fn kiro_next_slot_lock() -> &'static AsyncMutex<Instant> {
     KIRO_NEXT_SLOT.get_or_init(|| AsyncMutex::new(Instant::now()))
 }
 
-/// Spaces outgoing Kiro dispatches by at least `KIRO_MIN_SPACING_MS` and respects any active cooldown.
 async fn wait_for_kiro_pacing_slot() {
     let wait_until = {
         let mut next = kiro_next_slot_lock().lock().await;
@@ -52,7 +47,6 @@ async fn wait_for_kiro_pacing_slot() {
     }
 }
 
-/// Pushes the shared pacing window forward when AWS Kiro asks callers to cool down.
 async fn push_kiro_cooldown(delay_ms: u64) {
     let target = Instant::now() + Duration::from_millis(delay_ms);
     let mut next = kiro_next_slot_lock().lock().await;
@@ -153,7 +147,6 @@ async fn send_kiro_post_with_retry(
                     .map(|s| s.to_string());
                 let err_txt = resp.text().await.unwrap_or_default();
 
-                // Stop immediately if monthly/billing quota genuinely exhausted (do not sleep repeatedly)
                 if code == 429
                     && crate::session::provider_error::is_hard_quota_exhausted(code, &err_txt)
                 {

@@ -1,15 +1,11 @@
-//! Subagent Child Session Store, Persona Prompt Builder & Recursion Guard
-//! Mirrors `packages/core/src/plugin/subagent.ts` session/persona setup.
 
 use serde_json::{json, Value};
 
 use crate::paths::{gen_id, now_ms};
 use crate::session::session::{save_store, with_store, SessionStoreData};
 
-/// Maximum recursion depth for subagents (`parent = 0`, `child = 1`, `grandchild = 2`).
 pub const MAX_SUBAGENT_DEPTH: usize = 1;
 
-/// Builds the specialized system prompt for each subagent persona.
 pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) -> String {
     let persona_rules = match subagent_type {
         "explore" => {
@@ -215,8 +211,6 @@ mod prompt_tests {
     }
 }
 
-/// Resolves the parent session's active `/skill` or `/audio:` directive so specialized
-/// subagents receive the full `SKILL.md`, `tokens.json`, and `examples/` kit automatically.
 pub fn resolve_parent_skill_or_voice_directive(
     parent_session_id: &str,
     workspace_dir: &str,
@@ -295,7 +289,6 @@ pub fn resolve_parent_skill_or_voice_directive(
     }
 }
 
-/// Filters the tool definitions available to a specific subagent persona via `tool::profiles`.
 pub fn build_subagent_tools(subagent_type: &str, current_depth: usize) -> Vec<Value> {
     let profile = crate::tool::profiles::ToolProfile::from_subagent_type(subagent_type);
     let mut filtered = crate::tool::profiles::filter_tools_for_profile(
@@ -318,7 +311,6 @@ pub fn build_subagent_tools(subagent_type: &str, current_depth: usize) -> Vec<Va
     filtered
 }
 
-/// Reads the subagent recursion depth of a session from `SESSION_STORE` (`0` for root sessions).
 pub fn get_session_depth(session_id: &str) -> usize {
     with_store(|store| {
         store
@@ -330,7 +322,6 @@ pub fn get_session_depth(session_id: &str) -> usize {
     })
 }
 
-/// Collects temporally balanced reference keyframe `(rel_path, data_url)` pairs for subagent vision attachment.
 pub fn collect_reference_vision_images(
     workspace_dir: &str,
     max_frames: usize,
@@ -411,8 +402,6 @@ fn build_user_msg_payload(user_prompt: &str, image_urls: &[String]) -> Value {
     }
 }
 
-/// Loads an existing child session for continuation or creates a new isolated child session in `SESSION_STORE`
-/// with optional initial multimodal `image_url` frames attached to the user message.
 pub fn load_or_init_child_session_with_images(
     parent_session_id: &str,
     requested_child_id: Option<&str>,
@@ -426,7 +415,6 @@ pub fn load_or_init_child_session_with_images(
     let now = now_ms();
     with_store(|store| {
         if let Some(existing_id) = requested_child_id.filter(|s| !s.trim().is_empty()) {
-            // Enforce parentID ownership so a session cannot hijack another session's child subagent.
             let owns_child = store
                 .sessions
                 .get(existing_id)
@@ -495,7 +483,6 @@ pub fn load_or_init_child_session_with_images(
     })
 }
 
-/// Loads an existing child session for continuation or creates a new isolated child session in `SESSION_STORE`.
 pub fn load_or_init_child_session(
     parent_session_id: &str,
     requested_child_id: Option<&str>,
@@ -517,7 +504,6 @@ pub fn load_or_init_child_session(
     )
 }
 
-/// Saves the child session's updated messages and completion state in `SESSION_STORE`.
 pub fn persist_child_session_state(
     child_session_id: &str,
     chat_messages: &[Value],
@@ -544,7 +530,6 @@ fn extract_xml_attr(tag_header: &str, attr_name: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-/// Parses one or more `<subagent-notification ...>` blocks from a consolidated wakeup payload.
 pub fn parse_subagent_notifications(text: &str) -> Vec<Value> {
     let mut out = Vec::new();
     let mut cursor = text;
@@ -572,8 +557,6 @@ pub fn parse_subagent_notifications(text: &str) -> Vec<Value> {
     out
 }
 
-/// Persists a `synthetic` subagent completion notification into `store.messages` so future
-/// turns retain child results and the UI can render crisp notice rows without raw XML.
 pub fn persist_synthetic_subagent_notice(
     store: &mut SessionStoreData,
     parent_session_id: &str,
@@ -604,7 +587,6 @@ pub fn persist_synthetic_subagent_notice(
     true
 }
 
-/// Persists a synthetic notification directly via global `SESSION_STORE` (e.g. mid-turn steers).
 pub fn persist_synthetic_subagent_notice_in_store(parent_session_id: &str, text: &str) {
     with_store(|store| {
         if persist_synthetic_subagent_notice(store, parent_session_id, text) {

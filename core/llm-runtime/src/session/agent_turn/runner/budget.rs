@@ -1,4 +1,3 @@
-//! Agent step-budget resolution and active-turn marking.
 use serde_json::{json, Value};
 
 pub(crate) fn resolve_agent_step_budget(

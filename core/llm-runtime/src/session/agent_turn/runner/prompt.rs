@@ -1,4 +1,3 @@
-//! System-prompt resolution and standalone stage attachment detection.
 use crate::session::agent_turn::context::{
     assemble_static_system_prompt_for_turn, render_turn_context_and_skills_blocks,
 };

@@ -1,4 +1,3 @@
-//! Synchronous Headless Session Runners for CLI / Messaging Bridges (Telegram, etc.).
 
 use crate::paths::{gen_id, normalize_workspace_path, now_ms};
 use serde_json::json;
@@ -8,8 +7,6 @@ use super::message::emit_event;
 use super::model::default_model_ref;
 use super::session::{save_store, with_store};
 
-/// Synchronous runner for headless or CLI bridge execution.
-/// Awaits completion and returns the final assistant text.
 pub async fn run_session_prompt_sync(
     session_id: &str,
     workspace_dir: &str,
@@ -134,7 +131,6 @@ pub async fn run_session_prompt_sync(
     })
 }
 
-/// Executes a direct prompt without persistent user session history.
 pub async fn run_direct_prompt(workspace_dir: &str, prompt_text: &str) -> String {
     let session_id = format!("ses_tg_{}", now_ms());
     run_session_prompt_sync(&session_id, workspace_dir, prompt_text, None).await
