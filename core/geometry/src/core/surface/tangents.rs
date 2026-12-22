@@ -1,8 +1,3 @@
-//! Quad-aware corner tangent basis and welded opposing-shell smooth normals.
-//!
-//! Portions adapted from TextureCraft `crates/geom/src/mesh.rs` & `mesh/welded_normal.rs`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0),
-//! ported to `f64` pure-CPU `PolyMesh` (Edition 2021, MSRV 1.82, WASM-safe).
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -32,8 +27,6 @@ fn any_orthonormal_vector(n: Vec3) -> Vec3 {
     fallback.cross(n).normalized()
 }
 
-/// Computes welded smooth normals per `[face][corner]` while keeping opposing coplanar thin-shell
-/// faces in separate normal buckets so two-sided shells do not cancel to zero.
 pub fn compute_welded_smooth_normals(mesh: &PolyMesh) -> Vec<Vec<Vec3>> {
     struct Bucket {
         ref_n: [Vec3; 2],
@@ -173,8 +166,6 @@ fn quad_is_intact(mesh: &PolyMesh, verts: &[usize], uvs: &[[f32; 2]]) -> bool {
     a0 > 1e-14 && a1 > 1e-14
 }
 
-/// Computes canonical seam-safe, quad-aware per-face-corner tangents (`[tx, ty, tz, handedness_w]`)
-/// preserving the OpenGL/glTF handedness convention expected by `material-core` and `aetheria-render`.
 pub fn compute_quad_aware_tangents(mesh: &PolyMesh) -> Result<Vec<Vec<[f32; 4]>>, String> {
     for (fi, f) in mesh.faces.iter().enumerate() {
         if f.uvs.len() != f.verts.len() || f.uvs.is_empty() {

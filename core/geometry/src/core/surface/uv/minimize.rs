@@ -1,16 +1,3 @@
-//! Blender minimize-stretch polish (`p_chart_stretch_minimize`, kernel K-MAT1).
-//!
-//! Per-vertex stochastic descent exactly as Blender's
-//! `source/blender/geometry/intern/uv_parametrizer.cc` at pin
-//! `065ab41f…`: face stretch is the Sander-tensor magnitude
-//! `T = sqrt(0.5 * (|dP/du|^2 + |dP/dv|^2))` over the parameterization
-//! derivatives, flipped faces take the `1e8 * (1 + sum uv edge lengths)`
-//! penalty (with gradient to unflip), each free vertex probes a random
-//! direction of length `trusted_radius = mean incident UV edge length / 2`
-//! and binary-searches 20 steps (`P_STRETCH_ITER`) for the lowest-stretch
-//! position, reverting when no improvement was found. Pinned vertices are
-//! skipped. The only deviation is the RNG stream (splitmix64 here vs BLi
-//! RNG upstream) — the algorithm is seed-deterministic.
 
 use crate::mesh::PolyMesh;
 
@@ -23,7 +10,6 @@ fn uv_edge_len(uv: &[[f64; 2]], a: usize, b: usize) -> f64 {
     (uv[a][0] - uv[b][0]).hypot(uv[a][1] - uv[b][1])
 }
 
-/// Blender `p_face_stretch` for one triangle (positions + UVs in chart space).
 pub(crate) fn face_stretch(pos: &[[f64; 3]], uv: &[[f64; 2]], t: [usize; 3]) -> f64 {
     let area = uv_area_signed(uv, t);
     if area <= 0.0 {
@@ -32,7 +18,6 @@ pub(crate) fn face_stretch(pos: &[[f64; 3]], uv: &[[f64; 2]], t: [usize; 3]) -> 
         return 1e8 * (1.0 + sum_edges);
     }
     let w = 1.0 / (2.0 * area);
-    // dP/du and dP/dv from the affine parameterization (Blender Ps/Pt).
     let mut ps = [0.0f64; 3];
     let mut pt = [0.0f64; 3];
     for (i, &vi) in t.iter().enumerate() {
@@ -68,8 +53,6 @@ impl SplitMix {
     }
 }
 
-/// One Blender `p_chart_stretch_minimize` pass over a chart. `pinned` is a
-/// per-local-vertex mask; pinned vertices never move.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn minimize_stretch_chart(
     mesh: &PolyMesh,
@@ -84,7 +67,6 @@ pub(crate) fn minimize_stretch_chart(
         return;
     }
     let pos: Vec<[f64; 3]> = local_to_global.iter().map(|&g| mesh.verts[g].to_array()).collect();
-    // Incident triangles per local vertex (Blender wheel edges).
     let mut incident: Vec<Vec<usize>> = vec![Vec::new(); nv];
     for (ti, t) in tris.iter().enumerate() {
         for &v in t {
@@ -102,7 +84,6 @@ pub(crate) fn minimize_stretch_chart(
         }
         let orig_stretch = vertex_stretch(uvs, v);
         let orig_uv = uvs[v];
-        // trusted_radius = mean incident UV edge length / 2 (adjacency via tris).
         let mut trusted = 0.0f64;
         let mut nedges = 0usize;
         for &ti in &incident[v] {
@@ -147,9 +128,6 @@ pub(crate) fn minimize_stretch_chart(
     }
 }
 
-/// Scalable Locally Injective Mappings (SLIM, Rabinovich et al. 2017) solver
-/// minimizing symmetric Dirichlet energy `(s1^2 + 1/s1^2 + s2^2 + 1/s2^2)`
-/// via reweighted ARAP steps + flip-safe backtracking line search (`E15`).
 pub(crate) fn minimize_stretch_slim_chart(
     mesh: &PolyMesh,
     local_to_global: &[usize],
@@ -389,17 +367,13 @@ mod tests {
 
     #[test]
     fn kmot_mat1_face_stretch_identity_and_flip_penalty() {
-        // Isometric parameterization (uv == xy): derivatives are unit axes,
-        // T = sqrt(0.5*(1+1)) = 1 exactly (Blender oracle value).
         let uv = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
         let pos = tri_pos_uv(1.0, &uv);
         let t = face_stretch(&pos, &uv, [0, 1, 2]);
         assert!((t - 1.0).abs() < 1e-12, "identity stretch must be 1, got {t}");
-        // Uniform 2x scale in 3D at same UV: derivatives double -> T = 2.
         let pos2 = tri_pos_uv(2.0, &uv);
         let t2 = face_stretch(&pos2, &uv, [0, 1, 2]);
         assert!((t2 - 2.0).abs() < 1e-12, "scaled stretch must be 2, got {t2}");
-        // Flipped winding: Blender penalty 1e8 * (1 + edge sum).
         let flipped = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]];
         let t3 = face_stretch(&pos, &flipped, [0, 1, 2]);
         assert!(t3 > 1e8, "flipped face must take the big penalty, got {t3}");

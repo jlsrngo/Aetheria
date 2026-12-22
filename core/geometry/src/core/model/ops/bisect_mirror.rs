@@ -1,14 +1,6 @@
-//! Blender BMesh `bisect_plane` (with `clear_inner`, `clear_outer`, `use_fill`) and
-//! `mirror_mesh_ex` (`use_clip`, `merge_threshold`, `union_with_orig`) (audit A28).
 
 use super::*;
 
-/// Bisects `mesh` with the plane `(plane_co, plane_no)` (`bmesh.ops.bisect_plane`),
-/// returning `(result_mesh, cut_edges)`.
-///
-/// - `clear_inner`: drops geometry strictly on the negative normal side (`(p - plane_co)·n < -dist`).
-/// - `clear_outer`: drops geometry strictly on the positive normal side (`(p - plane_co)·n > dist`).
-/// - `use_fill`: caps open loops along the bisect plane when either side is cleared.
 pub fn bisect_plane_ex(
     mesh: &PolyMesh,
     plane_co: Vec3,
@@ -40,7 +32,6 @@ pub fn bisect_plane_ex(
         }
     }
 
-    // Clip every face polygon against the cutting plane into pos/neg sides.
     let mut split_faces: Vec<Face> = Vec::new();
     let mut split_layers: BTreeMap<String, Vec<Vec<[f32; 2]>>> = layer_names
         .iter()
@@ -96,7 +87,6 @@ pub fn bisect_plane_ex(
             continue;
         }
 
-        // Crossings divide polygon corners into positive side and negative side.
         #[derive(Clone)]
         struct ClipPt {
             vi: usize,
@@ -282,7 +272,6 @@ pub fn bisect_plane_ex(
     }
     out.compact_unused_verts();
 
-    // Collect edges lying directly on the bisect plane.
     let mut cut_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
     for f in &out.faces {
         let m = f.verts.len();
@@ -297,9 +286,6 @@ pub fn bisect_plane_ex(
     Ok((out, cut_edges.into_iter().collect()))
 }
 
-/// Mirror modifier semantics (`bmesh` / `MOD_mirror.cc`, audit A28):
-/// clips crossing faces at the symmetry plane when `use_clip` is true, mirrors geometry across
-/// `axis` (`'x'|'y'|'z'`), merges seam vertices within `merge_threshold`, or booleans with `union_with_orig`.
 pub fn mirror_mesh_ex(
     mesh: &PolyMesh,
     axis: char,

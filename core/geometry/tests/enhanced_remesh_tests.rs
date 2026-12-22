@@ -1,7 +1,3 @@
-//! Prompt 31 M4 — E3 Remesh Dual-Contouring QEF Gate Verification (`enhanced_remesh_tests.rs`).
-//! Tests E3a (box 1x1x1 <= 1.5% corner err, thin plate 1x1x0.03 <= 35% corner err),
-//! E3b (cylinder & sphere volume within ±0.5%), E3c (watertight, manifold, deterministic),
-//! and E3d (runtime <= 2x baseline).
 
 use geometry::core::math::Vec3;
 use geometry::core::primitives::{make_box, make_cylinder, make_sphere};

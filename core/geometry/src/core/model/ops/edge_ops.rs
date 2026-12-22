@@ -1,15 +1,8 @@
-//! BMesh-style operators: edge_ops (`geometry::core::model::ops::edge_ops`, parity G39 split).
 
 use super::*;
 use crate::LineageId;
 use std::collections::{BinaryHeap, HashSet};
 
-/// Splits verts along selected edges (Blender BMesh split_edges,
-/// BM_mesh_edgesplit): incident faces stop sharing the edge endpoint
-/// verts so the edge opens as a hard split. Copies carry the source
-/// vertex layers (audit A24: this replaces the former midpoint
-/// subdivision misnamed split_edges; use subdivide_edgering for
-/// midpoint insertion).
 pub fn split_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
     let split_set: BTreeSet<(usize, usize)> = sel
         .select(mesh)
@@ -19,8 +12,6 @@ pub fn split_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<Po
     Ok(split_edges_core(mesh, &split_set, op_id))
 }
 
-/// Angle-threshold variant (Blender EdgeSplit modifier kernel): split
-/// edges whose dihedral angle exceeds split_angle_deg.
 pub fn split_edges_by_angle(
     mesh: &PolyMesh,
     split_angle_deg: f64,
@@ -57,8 +48,6 @@ pub fn split_edges_by_angle(
     Ok(split_edges_core(mesh, &split_set, op_id))
 }
 
-/// Shared corner-space split core: weld corners across every non-split
-/// manifold edge; split edges keep per-face vert copies.
 fn split_edges_core(
     mesh: &PolyMesh,
     split_set: &BTreeSet<(usize, usize)>,
@@ -177,14 +166,6 @@ fn edgering_lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     ]
 }
 
-/// Build a face whose corners splice inserted edge midpoints into the
-/// template loop, interpolating every per-corner array (UV, color,
-/// corner normals, named uv_layers) along its source edge — audit A14
-/// residual: `op_make_face` keyed UVs by original vertex index, so
-/// midpoints fell back to (0,0) and colors/layers were dropped.
-/// Returns None when the cleaned loop is degenerate (same rejection
-/// as `op_clean_loop`); layer rows are returned only on success so
-/// `uv_layers` stays aligned with the output face count.
 fn edgering_spliced_face(
     template: &Face,
     fi: usize,
@@ -302,11 +283,6 @@ fn edgering_spliced_face(
     Some((f, layers, col_layers))
 }
 
-/// Subdivides selected edges into `cuts` segments (Blender BMesh
-/// `subdivide_edgering`): intermediate points are inserted into incident
-/// faces in edge order, splicing per-corner UV/color/normal data and
-/// named uv_layers along the subdivided edges (audit A14 residual).
-/// Edge-ring subdivision interpolation curve (Blender `bmo_subdivide_edgering.cc`, audit A13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EdgeRingInterp {
     #[default]
@@ -315,7 +291,6 @@ pub enum EdgeRingInterp {
     Surface,
 }
 
-/// Extended `subdivide_edgering` with path/surface spline smoothing (`bmo_subdivide_edgering.cc`).
 pub fn subdivide_edgering_ex(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -377,7 +352,6 @@ pub fn subdivide_edgering_ex(
     Ok(out)
 }
 
-/// `cuts` is validated explicitly (1..=64) instead of silently clamped.
 pub fn subdivide_edgering(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -399,7 +373,6 @@ pub fn subdivide_edgering(
     let mut out = mesh.clone();
     let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
     let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
-    // chain[edge] = intermediate vert indices between edge.0 -> edge.1 in order.
     let mut chain: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     for &(a, b) in &selected {
         if a >= mesh.verts.len() || b >= mesh.verts.len() {
@@ -447,7 +420,6 @@ pub fn subdivide_edgering(
     for (fi, face) in mesh.faces.iter().enumerate() {
         let m = face.verts.len();
         if m == 4 {
-            // Check opposite pairs: edges (0, 2) or (1, 3) split while the other pair is untouched.
             let ekeys: Vec<(usize, usize)> = (0..4)
                 .map(|i| edge_key(face.verts[i], face.verts[(i + 1) % 4]))
                 .collect();
@@ -644,7 +616,6 @@ pub fn subdivide_edgering(
             }
         }
     }
-    // Creases, sharp edges, and UV seams on subdivided edges move to the sub-edges (audit A14).
     let split_edge_marks = |set: &mut BTreeSet<(usize, usize)>| {
         if set.is_empty() {
             return;
@@ -706,8 +677,6 @@ pub fn subdivide_edgering(
     }
     Ok(out)
 }
-/// Rotates (flips) selected interior edges to the other diagonal of their quad
-/// (Blender BMesh `rotate_edges`).
 pub fn rotate_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
     let targets = sel.select(mesh);
     let mut out = mesh.clone();
@@ -716,11 +685,6 @@ pub fn rotate_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<P
     }
     Ok(out)
 }
-/// Blender `BM_verts_calc_rotate_beauty` angle method (kernel parity K1):
-/// cost = dihedral angle across the *new* diagonal minus that across the current
-/// diagonal; a flip improves the mesh iff cost < 0. Returns `None` when any of the
-/// four candidate triangles is degenerate (Blender returns `FLT_MAX`: never flip).
-/// Arguments are quad vertices in cycle order `p1..p4`; the current diagonal is p2-p4.
 pub(super) fn beautify_angle_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Option<f64> {
     fn tri_normal(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
         let n = (b - a).cross(c - a);
@@ -741,9 +705,6 @@ pub(super) fn beautify_angle_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Opt
     Some(angle_between(new_a, new_b) - angle_between(cur_a, cur_b))
 }
 
-/// Beautify diagonal-choice criterion (Blender `BM_mesh_beautify` methods,
-/// kernel parity K1): `Angle` = dihedral-angle delta, `Area` = the
-/// area/perimeter ratio criterion of `BLI_polyfill_edge_calc_rotate_beauty__area`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BeautifyMethod {
     #[default]
@@ -751,14 +712,6 @@ pub enum BeautifyMethod {
     Area,
 }
 
-/// Blender area-method cost (`polyfill_2d_beautify.cc`, kernel parity K1):
-/// project the quad onto an orthonormal basis of its average normal plane
-/// (area-preserving, like `axis_dominant_v3_to_m3`), then
-/// `cost = fac(2-4) - fac(1-3)` with `fac = Σ 2·area(tri)/perimeter(tri)`;
-/// negative means flipping to diagonal 1-3 improves. Guards mirror
-/// Blender: unusable new state (area sign flip or ≤1e-12) → `None`
-/// (never flip); degenerate current state → −1e30 (always flip, the
-/// finite stand-in for Blender's −FLT_MAX; `lock_degenerate` off).
 pub(super) fn beautify_area_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Option<f64> {
     let no_a = (p3 - p2).cross(p4 - p2);
     let no_b = (p4 - p2).cross(p1 - p2);
@@ -772,9 +725,6 @@ pub(super) fn beautify_area_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Opti
     let v = n.cross(u);
     let pr = |p: Vec3| (p.dot(u), p.dot(v));
     let (mut a1, mut a2, mut a3, mut a4) = (pr(p1), pr(p2), pr(p3), pr(p4));
-    // Blender's formula assumes a CCW cycle; beautify_quad's cycle can be
-    // CW depending on edge direction. Normalize via the shoelace sign
-    // (reversing the cycle keeps the current diagonal 2-4 unchanged).
     let shoe = (a1.0 * a2.1 - a2.0 * a1.1)
         + (a2.0 * a3.1 - a3.0 * a2.1)
         + (a3.0 * a4.1 - a4.0 * a3.1)
@@ -792,11 +742,9 @@ pub(super) fn beautify_area_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Opti
     let area_123 = cross2(a1, a2, a3);
     let area_134 = cross2(a1, a3, a4);
     const EPS: f64 = 1e-12;
-    // New state (1-3) unusable: sign flip or degenerate.
     if (area_123 >= 0.0) != (area_134 >= 0.0) || area_123.abs() <= EPS || area_134.abs() <= EPS {
         return None;
     }
-    // Current state (2-4) degenerate: always rotate (lock_degenerate off).
     if (area_234 >= 0.0) != (area_241 >= 0.0) || area_234.abs() <= EPS || area_241.abs() <= EPS {
         return Some(-1e30);
     }
@@ -822,8 +770,6 @@ fn beautify_sorted_pair(a: usize, b: usize) -> (usize, usize) {
     }
 }
 
-/// Quad cycle `[v1, v2, v3, v4]` around `edge` (current diagonal v2-v4), or `None`
-/// when the edge is not shared by exactly two selected triangles.
 fn beautify_quad(
     mesh: &PolyMesh,
     edge: (usize, usize),
@@ -870,25 +816,16 @@ fn beautify_edge_cost(
     }
 }
 
-/// Flips selected interior edges when the flip improves triangle quality
-/// (Blender BMesh `beautify`, angle method): repeatedly applies the steepest
-/// dihedral-angle improvement (heap order) with per-configuration state memory
-/// so no already-visited diagonal configuration is ever revisited (Blender
-/// `EdRotState` anti-loop guard).
 pub fn beautify_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
     beautify_faces_with_method(mesh, sel, BeautifyMethod::Angle, op_id)
 }
 
-/// Beautify with an explicit criterion method (kernel parity K1): `Angle`
-/// (historical default) or `Area` (Blender `BLI_polyfill...__area`).
 pub fn beautify_faces_with_method(
     mesh: &PolyMesh,
     sel: &FaceSelector,
     method: BeautifyMethod,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    // Audit A20: flips remove+push faces, shifting indices; track the
-    // selection by lineage so it follows faces across mutations.
     let selected: BTreeSet<LineageId> = sel
         .select(mesh)
         .into_iter()
@@ -942,7 +879,6 @@ pub fn beautify_faces_with_method(
         let Some(quad) = beautify_quad(&out, cand.edge, &selected) else {
             continue;
         };
-        // Resulting configuration state (new diagonal + its opposite pair).
         let resulting = (
             beautify_sorted_pair(quad[0], quad[2]),
             beautify_sorted_pair(quad[1], quad[3]),
@@ -971,12 +907,6 @@ pub fn beautify_faces_with_method(
     }
     Ok(out)
 }
-/// Beams the edges of selected faces into a connected wireframe shell
-/// (Blender BMesh wireframe, selector-scoped; audit A25): one welded
-/// tube network — per-edge cross-sections joined by strip quads,
-/// junction centers fanned to every incident cross-section — instead
-/// of disjoint per-edge boxes. Terminal cross-sections are capped by
-/// the same junction fans.
 pub fn wireframe_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -996,13 +926,6 @@ pub fn wireframe_faces(
     let selected: BTreeSet<usize> = selected_vec.iter().copied().collect();
     let half_t = thickness * 0.5;
 
-    // Blender `bmesh_wireframe.cc` algorithm (audit A25):
-    // Each incident vertex generates `v_neg` & `v_pos` along its area-weighted
-    // vertex normal at `half_t * (offset - 1)` and `half_t * (offset + 1)`.
-    // Each face corner insets into the face interior by `half_t` (with miter cap)
-    // shifted axially by `face_normal * (offset * half_t)`, emitting two quads
-    // per face half-edge plus one cap quad on open region boundary half-edges.
-    // On a cube (V=8, F=6, E=12), yields 40 verts, 48 quads, 0 non-manifold edges.
     let mut vert_nrm_sum: BTreeMap<usize, Vec3> = BTreeMap::new();
     let mut vert_mat: BTreeMap<usize, u16> = BTreeMap::new();
     for &fi in &selected {
@@ -1131,7 +1054,6 @@ pub fn wireframe_faces(
             push_shell_face(&mut out, smallvec::smallvec![ia, ib, vb_n, va_n], f.mat_id);
         }
     }
-    // Cap open boundary half-edges so open surfaces stay closed & 2-manifold.
     for (a, b, mat) in directed_mat {
         if !directed.contains(&(b, a)) {
             let va_n = v_neg[&a];
@@ -1145,12 +1067,8 @@ pub fn wireframe_faces(
     Ok(out)
 }
 
-/// Walks the edge loop containing `start_edge` (shared utility core for
-/// loop-based operators; Blender BMesh `utils` loop extraction equivalent).
 pub fn edge_loop_from_edge(mesh: &PolyMesh, start_edge: (usize, usize)) -> Vec<usize> {
     let adjacency = op_adjacency(mesh);
-    // Boundary-aware walk: prefer neighbors that keep a single-face boundary
-    // chain when available, else any unvisited neighbor (deterministic order).
     let mut edge_faces: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for face in &mesh.faces {
         let m = face.verts.len();
@@ -1170,7 +1088,6 @@ pub fn edge_loop_from_edge(mesh: &PolyMesh, start_edge: (usize, usize)) -> Vec<u
         return Vec::new();
     }
     let mut loop_verts: Vec<usize> = vec![key.0, key.1];
-    // Extend forward from key.1.
     let mut current = key.1;
     loop {
         let next = adjacency[current]
@@ -1222,8 +1139,6 @@ mod tests {
 
     #[test]
     fn wireframe_offset_shifts_along_vertex_normal() {
-        // Blender parity (`bmesh_wireframe.cc`): offset shifts vertex shells along
-        // vertex normal (for an XY quad, offset=1 shifts z into [0.0, 0.2]).
         let mut mesh = PolyMesh::new();
         for &(x, y) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             mesh.add_vert(Vec3::new(x, y, 0.0));
@@ -1243,46 +1158,35 @@ mod tests {
 
     #[test]
     fn beautify_angle_cost_signs_match_blender_kernel() {
-        // Cycle order [opp1, e0, opp2, e1] = [B, A, D, C] for diagonal A-C fixtures.
-        // Fixture B (Blender flips, Delaunay does not): cost < 0.
         let b = Vec3::new(0.0, 1.0, 3.0);
         let a = Vec3::new(-1.0, 0.0, 0.0);
         let d = Vec3::new(0.0, -1.0, 1.0);
         let c = Vec3::new(1.0, 0.0, 0.0);
         assert!(beautify_angle_cost(b, a, d, c).unwrap() < 0.0);
-        // Fixture A (Delaunay would flip, Blender angle cost does not): cost > 0.
         let b2 = Vec3::new(0.0, 1.0, 1.5);
         let d2 = Vec3::new(0.0, -1.0, 0.1);
         assert!(beautify_angle_cost(b2, a, d2, c).unwrap() > 0.0);
-        // Planar square: both diagonals equivalent, cost == 0.
         let p1 = Vec3::new(0.0, 1.0, 0.0);
         let p2 = Vec3::new(0.0, 0.0, 0.0);
         let p3 = Vec3::new(1.0, 1.0, 0.0);
         let p4 = Vec3::new(1.0, 0.0, 0.0);
         assert!(beautify_angle_cost(p1, p2, p3, p4).unwrap().abs() < 1e-12);
-        // Degenerate replacement triangle -> None (never flip).
         assert!(beautify_angle_cost(Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::Y).is_none());
     }
 
     #[test]
     fn beautify_area_cost_matches_blender_kernel() {
-        // Kernel parity K1 area method (polyfill_2d_beautify.cc):
-        // planar CCW square — both diagonals equivalent, cost == 0.
         let p1 = Vec3::new(0.0, 0.0, 0.0);
         let p2 = Vec3::new(1.0, 0.0, 0.0);
         let p3 = Vec3::new(1.0, 1.0, 0.0);
         let p4 = Vec3::new(0.0, 1.0, 0.0);
         assert!(beautify_area_cost(p1, p2, p3, p4).unwrap().abs() < 1e-12);
-        // Convex kite (cycle p1=b, p2=a, p3=d, p4=c): fac24 - fac13 =
-        // -0.14719302904170029 (computed independently from Blender's
-        // formula, no guard triggered) -> flip improves.
         let b = Vec3::new(1.0, -0.2, 0.0);
         let a = Vec3::new(0.0, 0.0, 0.0);
         let d = Vec3::new(1.0, 1.0, 0.0);
         let c = Vec3::new(2.0, 0.0, 0.0);
         let cost = beautify_area_cost(b, a, d, c).unwrap();
         assert!((cost - (-0.147_193_029_041_700_29)).abs() < 1e-9, "area cost oracle: {cost}");
-        // Degenerate replacement triangle -> None (never flip).
         assert!(beautify_area_cost(Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::Y).is_none());
     }
 
@@ -1303,8 +1207,6 @@ mod tests {
 
     #[test]
     fn beautify_faces_matches_blender_angle_method_on_skew_quads() {
-        // Diagonal A-C is the ridge; Blender angle cost improves by flipping to B-D,
-        // while the opposite-angle (Delaunay) sum stays below 180 degrees.
         let mesh = two_tri_quad(
             Vec3::new(-1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 3.0),
@@ -1315,8 +1217,6 @@ mod tests {
         assert!(has_diagonal(&out, 1, 3), "expected flip to B-D diagonal");
         assert!(!has_diagonal(&out, 0, 2));
 
-        // Opposite-angle sum > 180 degrees (Delaunay would flip) but Blender
-        // angle cost > 0 (no flip): the A-C diagonal must be retained.
         let mesh = two_tri_quad(
             Vec3::new(-1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 1.5),
@@ -1333,22 +1233,16 @@ mod tests {
         let box_mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let vertical_sel = EdgeSelector::Vertical;
         let out = subdivide_edgering(&box_mesh, &vertical_sel, 3, 7).unwrap();
-        // 4 side quads * 3 cuts + 2 caps = 14 faces, all strictly 4-sided quads (0 n-gons).
         assert_eq!(out.faces.len(), 14);
         assert!(out.faces.iter().all(|f| f.verts.len() == 4));
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
-        // Verify intermediate Z rings exist at -1/3 and +1/3.
         assert!(out.verts.iter().any(|v| (v.z - (-1.0 / 3.0)).abs() < 1e-9));
         assert!(out.verts.iter().any(|v| (v.z - (1.0 / 3.0)).abs() < 1e-9));
     }
 
     #[test]
     fn subdivide_edgering_interpolates_corner_data_at_midpoints() {
-        // Audit A14 residual: inserted midpoints used to fall back to
-        // UV (0,0) via op_make_face, colors were cleared, named
-        // uv_layers went stale, and aligned vertex layers
-        // (vertex_normals/skin_vertices) were not extended.
         let mut mesh = PolyMesh::new();
         for &(x, y) in &[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)] {
             mesh.add_vert(Vec3::new(x, y, 0.0));
@@ -1394,22 +1288,18 @@ mod tests {
         assert_eq!(f.corner_normals.len(), 8, "corner normals must splice");
         let cn = f.corner_normals[ci];
         assert!((cn.x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6 && (cn.y - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6 && cn.z.abs() < 1e-6, "midpoint corner normal normalized lerp: {cn:?}");
-        // Named layers rebuilt aligned with the new face count/arity.
         let layer = &out.uv_layers["UVMap2"];
         assert_eq!(layer.len(), out.faces.len());
         assert_eq!(layer[0].len(), 8);
         assert!(approx(layer[0][ci][0], 1.0) && approx(layer[0][ci][1], 0.0), "layer midpoint lerped: {:?}", layer[0][ci]);
-        // Per-vertex layers extended for the inserted midpoints.
         assert_eq!(out.vertex_normals.len(), out.verts.len());
         let vn = out.vertex_normals[mid];
         assert!((vn.x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6 && (vn.y - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6, "midpoint vertex normal: {vn:?}");
         assert_eq!(out.skin_vertices.len(), out.verts.len());
         assert!(approx(out.skin_vertices[mid].radius[0], 0.3), "midpoint skin radius averaged: {:?}", out.skin_vertices[mid].radius);
-        // Crease on a subdivided edge moves to the sub-edges.
         assert_eq!(out.edge_creases.get(&(0, mid)), Some(&0.5));
         assert_eq!(out.edge_creases.get(&(1, mid)), Some(&0.5));
         assert!(!out.edge_creases.contains_key(&(0, 1)));
-        // cuts validation is explicit, not a silent clamp.
         assert!(subdivide_edgering(&mesh, &EdgeSelector::All, 0, 1).is_err());
         assert!(subdivide_edgering(&mesh, &EdgeSelector::All, 65, 1).is_err());
         assert_eq!(subdivide_edgering(&mesh, &EdgeSelector::All, 1, 1).unwrap().faces.len(), 1);
@@ -1417,9 +1307,6 @@ mod tests {
 
     #[test]
     fn subdivide_edgering_grid_path_interpolates_strip_uvs() {
-        // Audit A14 residual, quad-pair grid path: strip corners at
-        // inserted ring midpoints must carry lerped UV/color, never
-        // the (0,0) fallback or cleared colors.
         let mut mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         for f in &mut mesh.faces {
             f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];

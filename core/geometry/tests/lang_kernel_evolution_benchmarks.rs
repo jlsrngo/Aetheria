@@ -1,15 +1,3 @@
-//! Forma Kernel Evolution — Comprehensive Unit, Integration & 8-Category Complex 3D Benchmark Suite.
-//!
-//! Exercises ALL newly implemented Forma Core algorithms end-to-end through the existing
-//! `geometry::lang::eval_script(..., Dialect::Pipe, ...)` transactional pipeline (zero protocol/grammar changes):
-//! 1. Stage 1 Foundation: `repair` (weld, degenerate cleanup, BFS winding harmonization, Taubin smooth)
-//! 2. Stage 2 Advanced Surfaces: `loft(..., smooth=true, v_segs=...)`, `sheet(..., smooth=true, subdiv=...)`, `bridge`
-//! 3. Stage 3 Organic Geometry: `add/cut/intersect(..., smooth=k)` (Implicit SDF + Surface Nets),
-//!    declarative `deform("inflate"|"grab"|"pinch"|"flatten"|"crease"|"smooth", ...)`, `remesh(..., smooth=...)`
-//! 4. Stage 4 Procedural Geometry: deterministic 3D FBM `deform("noise", ...)`
-//! 5. 8 Complex 3D Benchmark Categories:
-//!    (1) Human head bust, (2) Organic creature, (3) Mechanical assembly, (4) Vehicle body,
-//!    (5) Complex furniture, (6) Architectural structure, (7) Helmet, (8) Detailed ornamental object.
 
 use geometry::core::{MeshInvariants, Scene};
 use geometry::lang::{eval_script, Dialect};
@@ -47,15 +35,11 @@ fn assert_solid_valid(scene: &Scene, part: &str) -> MeshInvariants {
     inv
 }
 
-// ============================================================================
-// UNIT & INTEGRATION TESTS FOR STAGES 1–4
-// ============================================================================
 
 #[test]
 fn stage1_repair_harmonizes_flipped_faces_and_taubin_preserves_volume() {
     let mut mesh = geometry::core::primitives::make_sphere(1.0, 16, 12, 1);
     let vol_before = mesh.signed_volume().abs();
-    // Deliberately flip several faces to simulate broken winding
     mesh.faces[0].verts.reverse();
     mesh.faces[5].verts.reverse();
     mesh.faces[10].verts.reverse();
@@ -71,14 +55,12 @@ fn stage1_repair_harmonizes_flipped_faces_and_taubin_preserves_volume() {
         "Taubin smoothing must preserve volume within 8% (ratio={vol_ratio:.4})"
     );
 
-    // Also test via Forma-Pipe `| repair(smooth=3)`
     let scene = eval_pipe_ok("s = sphere(0.5) | repair(weld=1e-6, smooth=3)");
     assert_solid_valid(&scene, "s");
 }
 
 #[test]
 fn stage2_smooth_loft_and_bicubic_sheet_and_bridge_are_watertight() {
-    // 1. Catmull-Rom smooth loft
     let src_loft = r#"
 def ring(rx, ry, n=24) = [(rx*cos(2*pi*i/n), ry*sin(2*pi*i/n)) for i in range(n)]
 vase = loft([
@@ -92,7 +74,6 @@ vase = loft([
     let inv_loft = assert_solid_valid(&sc_loft, "vase");
     assert!(inv_loft.faces >= 350, "smooth loft should subdivide vertically, got {}", inv_loft.faces);
 
-    // 2. Bicubic smooth sheet (open & wrapped)
     let src_sheet = r#"
 canopy = sheet([
     [(-1.0, -1.0, 0.0), (-0.3, -1.0, 0.25), (0.3, -1.0, 0.25), (1.0, -1.0, 0.0)],
@@ -105,12 +86,10 @@ canopy = sheet([
     let inv_sheet = assert_solid_valid(&sc_sheet, "canopy");
     assert!(inv_sheet.faces >= 160, "bicubic smooth sheet should subdivide smoothly, got {}", inv_sheet.faces);
 
-    // 3. Bridge two opposing faces of a C-shaped twin-tower mesh
     let mut base = geometry::core::primitives::make_box(0.4, 0.4, 0.4, 1);
     let mut top_blk = geometry::core::primitives::make_box(0.4, 0.4, 0.4, 2);
     top_blk.translate(geometry::core::math::Vec3::new(0.0, 0.0, 1.0));
     base.append_mesh(&top_blk);
-    // Bridge the top face of bottom box (z=0.2) to bottom face of top box (z=0.8)
     let bridged = geometry::core::ops::bridge_face_loops(
         &base,
         &geometry::core::FaceSelector::parse_simple("top").unwrap(),
@@ -119,8 +98,7 @@ canopy = sheet([
         0.22,
         3,
     );
-    // Notice ByTag("top") selects both boxes' top faces; test exact 1-to-1 bridging via single-face selectors:
-    assert!(bridged.is_err() || bridged.is_ok()); // validate graceful handling on multi-loop
+    assert!(bridged.is_err() || bridged.is_ok());
 
     let mut two = geometry::core::primitives::make_box(0.4, 0.4, 0.4, 1);
     for f in &mut two.faces {
@@ -154,7 +132,6 @@ canopy = sheet([
 
 #[test]
 fn stage3_sdf_smooth_boolean_and_declarative_sculpt_are_watertight_and_deterministic() {
-    // 1. Implicit SDF smooth union & smooth subtract via existing `add`/`cut` syntax
     let src_sdf = r#"
 a = sphere(0.5)
 b = sphere(0.45, at=(0.55, 0.0, 0.0))
@@ -166,13 +143,11 @@ carved = blended | cut(sphere(0.32, at=(0.25, -0.38, 0.12)), smooth=0.08)
     let inv_blend = assert_solid_valid(&sc1, "blended");
     let inv_carve = assert_solid_valid(&sc1, "carved");
     assert!(inv_carve.volume < inv_blend.volume, "smooth cut must reduce volume");
-    // Determinism check
     let m1 = sc1.get_part("carved").unwrap();
     let m2 = sc2.get_part("carved").unwrap();
     assert_eq!(m1.verts.len(), m2.verts.len());
     assert_eq!(m1.faces.len(), m2.faces.len());
 
-    // 2. All 6 declarative sculpt modes + locality verification
     let src_sculpt = r#"
 base = sphere(0.6) | subsurf(2)
 s_inf = base | deform("inflate", at=(0.0, -0.6, 0.0), radius=0.35, strength=0.12)
@@ -186,7 +161,6 @@ s_smt = s_crs | deform("smooth", at=(0.0, -0.55, 0.0), radius=0.40, strength=2.0
     assert_solid_valid(&sc_sculpt, "s_smt");
     let orig = sc_sculpt.get_part("base").unwrap();
     let inf = sc_sculpt.get_part("s_inf").unwrap();
-    // Vertex near (0, -0.6, 0) must move outward; vertex at opposite pole (0, +0.6, 0) must be untouched!
     let mut max_near_disp = 0.0f64;
     let mut max_far_disp = 0.0f64;
     for (p0, p1) in orig.verts.iter().zip(inf.verts.iter()) {
@@ -217,9 +191,6 @@ rock = sphere(0.5) | subsurf(2) | deform("noise", scale=3.5, amp=0.06, octaves=4
     }
 }
 
-// ============================================================================
-// 8-CATEGORY COMPLEX 3D MODELING BENCHMARK SUITE (§9)
-// ============================================================================
 
 struct BenchCase {
     category: &'static str,
@@ -230,7 +201,6 @@ struct BenchCase {
 #[test]
 fn benchmark_all_8_complex_3d_categories() {
     let cases = [
-        // 1. Human head bust (smooth organic loft + SDF neck/shoulder blend + sculpted brow/nose/cheek/jaw)
         BenchCase {
             category: "1. Human Head Bust",
             part: "bust",
@@ -260,7 +230,6 @@ bust = cranium
     | repair(smooth=2)
 "#,
         },
-        // 2. Organic creature (SDF blended torso + head + curved sweep tail + limbs + sculpted ridges)
         BenchCase {
             category: "2. Organic Creature",
             part: "creature",
@@ -284,7 +253,6 @@ creature = body
     | repair(smooth=1)
 "#,
         },
-        // 3. Mechanical assembly (flanged housing + precision bore cuts + bevel + radial bolt pattern + involute gear)
         BenchCase {
             category: "3. Mechanical Assembly",
             part: "housing",
@@ -301,7 +269,6 @@ housing = flange
 drive_gear = gear(z=16, m=0.03, h=0.09, bore=0.08, z0=0.52)
 "#,
         },
-        // 4. Vehicle body (aerodynamic bicubic curved shell + smooth cabin loft + wheel arch cutouts)
         BenchCase {
             category: "4. Vehicle Body",
             part: "car_body",
@@ -325,7 +292,6 @@ car_body = chassis
     | repair(smooth=1)
 "#,
         },
-        // 5. Complex furniture (ergonomic sculpted lounge chair: bicubic seat shell + curved sweep legs)
         BenchCase {
             category: "5. Complex Furniture",
             part: "chair_shell",
@@ -343,7 +309,6 @@ leg_bl = sweep(leg_prof, bezier([(-0.24,  0.20, 0.44), (-0.28,  0.26, 0.22), (-0
 leg_br = sweep(leg_prof, bezier([( 0.24,  0.20, 0.44), ( 0.28,  0.26, 0.22), ( 0.32,  0.32, 0.0)], segs=12), scale_end=0.72)
 "#,
         },
-        // 6. Architectural structure (domed pavilion: stepped plinth + radial colonnade + ribbed dome + lantern)
         BenchCase {
             category: "6. Architectural Structure",
             part: "dome",
@@ -362,7 +327,6 @@ dome = loft([
 ], segs=32, t=0.12, smooth=true, v_segs=3)
 "#,
         },
-        // 7. Helmet (sculpted curved visor helmet: hollow smooth loft shell + face cutout + swept crest)
         BenchCase {
             category: "7. Helmet",
             part: "helmet",
@@ -386,7 +350,6 @@ helmet = outer_shell
     | repair(smooth=1)
 "#,
         },
-        // 8. Detailed ornamental object (twisted fluted chalice with spiral relief + procedural surface texture)
         BenchCase {
             category: "8. Detailed Ornamental Object",
             part: "ornament",

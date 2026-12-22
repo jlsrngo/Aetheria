@@ -1,8 +1,3 @@
-//! Deterministic geometric feature compiler ("compile at ingest, query compact facts").
-//!
-//! Extracts compact, machine-verified CAD facts from any `PolyMesh` (including imported
-//! `.glb`, `.obj`, and `.stl` meshes) so AI agents can query mounting planes, cylindrical
-//! bores/bosses, symmetry, and wall thickness without blind coordinate guesswork.
 
 use crate::analytic::AnalyticSurface;
 use crate::bvh::MeshBvh;
@@ -12,7 +7,6 @@ use crate::units::Unit;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// A merged coplanar face region (e.g. a flat mounting face, plate top/bottom, or flange wall).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanarRegion {
     pub orientation: String,
@@ -26,7 +20,6 @@ pub struct PlanarRegion {
     pub face_count: usize,
 }
 
-/// A detected cylindrical surface: either an internal `bore` (hole) or external `boss` (shaft).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CylindricalFeature {
     pub kind: String,
@@ -40,7 +33,6 @@ pub struct CylindricalFeature {
     pub face_count: usize,
 }
 
-/// Opposite-wall raycast thickness screen (`min`, 1st percentile `p01`, and `median`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallThicknessReport {
     pub min: f64,
@@ -50,7 +42,6 @@ pub struct WallThicknessReport {
     pub samples: usize,
 }
 
-/// Compiled geometric fact sheet for a mesh, cached lazily per immutable `CachedPart`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshFeatures {
     pub bbox_min: [f64; 3],
@@ -65,7 +56,6 @@ pub struct MeshFeatures {
 }
 
 impl MeshFeatures {
-    /// Format a compact, agent-readable geometric fact sheet (~60–180 tokens).
     pub fn summary(&self, name: &str, unit: Unit) -> String {
         #[inline]
         fn z0(v: f64) -> f64 {
@@ -193,7 +183,7 @@ struct CoplanarPatch {
 }
 
 fn orient_label(n: Vec3) -> String {
-    const AXIS_COS: f64 = 0.996; // ~5 degrees
+    const AXIS_COS: f64 = 0.996;
     if n.z >= AXIS_COS {
         "+z".into()
     } else if n.z <= -AXIS_COS {
@@ -216,7 +206,6 @@ fn canonical_axis(a: Vec3) -> Vec3 {
     if u.len_sq() < 0.5 {
         return Vec3::Z;
     }
-    // Canonical sign: make the largest-magnitude component positive (tie-break Z > Y > X).
     let (ax, ay, az) = (u.x.abs(), u.y.abs(), u.z.abs());
     let sign = if az >= ay && az >= ax {
         if u.z < 0.0 { -1.0 } else { 1.0 }
@@ -243,7 +232,6 @@ fn axis_label(a: Vec3) -> String {
     }
 }
 
-/// Solve 3x3 linear system `m * x = b` via partial pivoting.
 fn solve_3x3(mut m: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
     for col in 0..3 {
         let mut pivot = col;
@@ -287,7 +275,6 @@ fn solve_3x3(mut m: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
     }
 }
 
-/// Numerically stable Kåsa 2D algebraic circle fit returning `(cx, cy, radius)`.
 fn fit_circle_2d(pts: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
     if pts.len() < 3 {
         return None;
@@ -326,7 +313,6 @@ fn fit_circle_2d(pts: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
         b1 += z;
     }
 
-    // Solve [2*sxx 2*sxy sx; 2*sxy 2*syy sy; 2*sx 2*sy n] * [cx', cy', d'] = [bx, by, b1]
     let m = [
         [2.0 * sxx, 2.0 * sxy, sx],
         [2.0 * sxy, 2.0 * syy, sy],
@@ -479,7 +465,6 @@ fn detect_analytic_cylinders(
     }
     let merge_tol = (1e-4 * diag).max(1e-7);
 
-    // Group faces by canonical oriented analytic cylinder (merges CSG-split pieces of the same bore/boss).
     struct AnalyticCylGroup {
         surf: AnalyticSurface,
         same_sense: bool,
@@ -541,7 +526,6 @@ fn detect_analytic_cylinders(
             continue;
         }
 
-        // Verify vertices still conform to the analytic cylinder (guards against deformed meshes).
         let max_tol = (0.04 * radius).max(1e-4 * diag);
         let mut t_min = f64::INFINITY;
         let mut t_max = f64::NEG_INFINITY;
@@ -563,7 +547,6 @@ fn detect_analytic_cylinders(
             continue;
         }
 
-        // Compute angular sweep around the exact cylinder axis from face centroids.
         let mut angles: Vec<f64> = g
             .faces
             .iter()
@@ -654,7 +637,6 @@ fn detect_cylinders(
         if claimed[p0] {
             continue;
         }
-        // Find a smooth curved neighbor to establish a candidate cylinder axis.
         let mut seed_axis: Option<Vec3> = None;
         for &q0 in &patch_adj[p0] {
             if claimed[q0] {
@@ -673,8 +655,6 @@ fn detect_cylinders(
             continue;
         };
 
-        // Grow connected patch cluster whose normals stay perpendicular to `init_axis`
-        // and transition smoothly across shared edges.
         let mut cluster_set: HashSet<usize> = HashSet::new();
         let mut cluster: Vec<usize> = Vec::new();
         let mut queue = VecDeque::new();
@@ -702,7 +682,6 @@ fn detect_cylinders(
             continue;
         }
 
-        // Refine cylinder axis from all smooth internal pairs in the cluster.
         let mut axis_acc = Vec3::ZERO;
         for &a in &cluster {
             for &b in &patch_adj[a] {
@@ -725,17 +704,14 @@ fn detect_cylinders(
             init_axis
         };
 
-        // Re-verify all patches remain perpendicular to the refined axis.
         if cluster.iter().any(|&p| patches[p].normal.dot(axis).abs() > 0.06) {
             continue;
         }
 
-        // Orthonormal 2D basis (u, v) perpendicular to axis.
         let ref_v = if axis.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
         let u = ref_v.cross(axis).normalized();
         let v = axis.cross(u);
 
-        // Gather unique vertices in cluster and project to (x, y, t).
         let mut vert_ids: Vec<usize> = Vec::new();
         let mut face_count = 0usize;
         for &pid in &cluster {
@@ -772,7 +748,6 @@ fn detect_cylinders(
             continue;
         }
 
-        // Radial fit verification against all cluster vertices.
         let max_tol = (0.04 * radius).max(1e-4 * diag);
         let rms_tol = (0.02 * radius).max(5e-5 * diag);
         let mut sum_sq = 0.0;
@@ -787,7 +762,6 @@ fn detect_cylinders(
             continue;
         }
 
-        // Compute angular sweep around fitted circle center.
         let mut angles: Vec<f64> = cluster
             .iter()
             .map(|&pid| {
@@ -818,7 +792,6 @@ fn detect_cylinders(
             continue;
         }
 
-        // Guard against equatorial bands on spheres and curved-axis tube slices on tori.
         let smooth_tilt_cos = 25.0_f64.to_radians().cos();
         let mut smooth_tilted_neighbors = 0usize;
         let mut pos_axial_bend = 0usize;
@@ -845,15 +818,12 @@ fn detect_cylinders(
                 smooth_tilted_neighbors += 1;
             }
         }
-        // Mixed +/- axial curvature across the ring boundary indicates a curved tube/torus;
-        // short bands with mostly smooth tilted neighbors indicate a sphere equator strip.
         if (pos_axial_bend >= 2 && neg_axial_bend >= 2)
             || (smooth_tilted_neighbors * 2 >= cluster.len() && height < 0.35 * radius)
         {
             continue;
         }
 
-        // Classify internal bore vs. external boss from radial normal sign.
         let mut radial_sign = 0.0;
         for &pid in &cluster {
             let p = patches[pid].centroid;
@@ -884,8 +854,6 @@ fn detect_cylinders(
         });
     }
 
-    // Absorb any boolean-split sliver patches lying directly on a detected cylinder surface
-    // so stray narrow triangles along a bore/boss seam never leak into `planes`.
     if !cylinders.is_empty() {
         for pid in 0..np {
             if claimed[pid] {
@@ -924,7 +892,6 @@ fn detect_cylinders(
         }
     }
 
-    // Deterministic sort: bores before bosses, then descending radius, then coordinates.
     cylinders.sort_by(|a, b| {
         let ka = if a.kind == "bore" { 0 } else { 1 };
         let kb = if b.kind == "bore" { 0 } else { 1 };
@@ -1006,7 +973,6 @@ fn detect_symmetry(
             }
         };
 
-        // 1. Vertex check (O(V) spatial hash with surface-distance fallback for asymmetric tessellation).
         let mut checked = 0usize;
         let mut misses = 0usize;
         let max_misses = ((mesh.verts.len() / v_stride) / 100).max(2);
@@ -1044,8 +1010,6 @@ fn detect_symmetry(
             return false;
         }
 
-        // 2. Face-centroid surface check: catches asymmetric through-holes whose vertices all
-        // sit on symmetric top/bottom cap planes while their interior wall centroids do not.
         let mut f_checked = 0usize;
         let mut f_misses = 0usize;
         let max_f_misses = ((mesh.faces.len() / f_stride) / 100).max(1);
@@ -1084,9 +1048,6 @@ fn estimate_wall_thickness(
         return None;
     }
 
-    // Deterministically pick top large faces + evenly strided faces so both major walls
-    // and thinner ribs/flanges are sampled. Skip tiny boolean slivers when larger faces exist,
-    // falling back to all positive-area faces for finely faceted micro-scale meshes.
     let area_floor = (total_area * 1e-7).max(1e-12);
     let mut valid_faces: Vec<usize> = (0..mesh.faces.len())
         .filter(|&fi| face_a[fi] >= area_floor && face_n[fi].len_sq() > 0.5)
@@ -1156,12 +1117,10 @@ fn estimate_wall_thickness(
     })
 }
 
-/// Compile compact, deterministic geometric facts from `mesh`.
 pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
     extract_features_with_bvh(mesh, None)
 }
 
-/// Compile compact, deterministic geometric facts from `mesh`, reusing an optional prebuilt [`MeshBvh`].
 pub fn extract_features_with_bvh(mesh: &PolyMesh, bvh: Option<&MeshBvh>) -> MeshFeatures {
     let empty = || MeshFeatures {
         bbox_min: [0.0; 3],
@@ -1229,7 +1188,6 @@ pub fn extract_features_with_bvh(mesh: &PolyMesh, bvh: Option<&MeshBvh>) -> Mesh
         .filter(|&(pid, p)| !claimed_by_cyl[pid] && p.area >= area_floor)
         .map(|(_, p)| {
             let psize = p.bbox.size();
-            // Prefer exact analytic plane normal & offset when all faces share one validated Plane.
             let (normal, offset) = exact_analytic_plane(mesh, p, diag)
                 .unwrap_or_else(|| (p.normal, p.normal.dot(p.centroid)));
             PlanarRegion {

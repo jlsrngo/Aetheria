@@ -1,17 +1,3 @@
-//! Spatial queries, statistics, instances, mesh topology/clustering and
-//! curve operators (kernel K-SIM18): implementations behind the
-//! `GeoNodeKind` spatial family. Dispatch stays in `graph.rs`.
-//!
-//! Semantics notes (documented deviations from Blender's field-centric
-//! nodes, forced by the GeoValue substrate):
-//! - Geometry Proximity bakes closest-point/distance into point
-//!   attributes instead of a live field.
-//! - ForEach-style field nodes (Accumulate/Statistic/Variance) evaluate
-//!   over the point domain (face/corner selection where noted).
-//! - Get Attribute Names returns a Bundle keyed by attribute name.
-//! - Dual Mesh / Edge Paths to Curves / Mesh Bevel node /
-//!   UV Pack & Tangent nodes are deferred (UV kernel exists in
-//!   `core::surface::uv`; node wrappers pending their read APIs).
 
 use super::graph::GeometryNodeGraph;
 use super::*;
@@ -94,8 +80,6 @@ fn unique_edges(mesh: &PolyMesh) -> BTreeSet<(usize, usize)> {
     edges
 }
 
-/// Möller–Trumbore raycast over triangulated faces.
-/// Returns `(distance, hit_point, face_index)`.
 pub fn raycast_mesh(
     mesh: &PolyMesh,
     origin: Vec3,
@@ -144,7 +128,6 @@ pub fn raycast_mesh(
     best
 }
 
-/// Index of the nearest vertex to `p` (ties → lowest index).
 pub fn nearest_vertex_index(mesh: &PolyMesh, p: Vec3) -> Option<usize> {
     let mut best: Option<(f64, usize)> = None;
     for (i, v) in mesh.verts.iter().enumerate() {
@@ -160,10 +143,7 @@ fn dot3(a: Vec3, b: Vec3) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 
-/// Incremental (beneath-beyond) 3D convex hull. Returns a closed,
-/// outward-oriented triangle mesh over the extreme input points.
 pub fn convex_hull_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
-    // Dedupe exact points.
     let mut pts: Vec<Vec3> = Vec::new();
     let mut seen: HashSet<(u64, u64, u64)> = HashSet::new();
     for p in points_in {
@@ -175,7 +155,6 @@ pub fn convex_hull_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
     if pts.len() < 4 {
         return Err("[CHECK] ConvexHull needs at least 4 distinct points".into());
     }
-    // Initial tetrahedron: farthest-point seeding.
     let p0 = 0usize;
     let mut p1 = p0;
     let mut dmax = -1.0f64;
@@ -240,7 +219,6 @@ pub fn convex_hull_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
         if visible.is_empty() {
             continue;
         }
-        // Horizon edges: undirected edges belonging to exactly one visible face.
         let mut edge_count: HashMap<(usize, usize), usize> = HashMap::new();
         for &fi in &visible {
             let f = faces[fi];
@@ -264,7 +242,6 @@ pub fn convex_hull_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
             add_face(&mut faces, b, a, pi);
         }
     }
-    // Remap to used vertices only.
     let mut used: Vec<usize> = Vec::new();
     let mut remap: HashMap<usize, usize> = HashMap::new();
     for f in &faces {
@@ -290,7 +267,6 @@ pub fn convex_hull_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
     Ok(out)
 }
 
-// ---------- eval arms ----------
 
 pub(super) fn eval_geometry_proximity(
     graph: &GeometryNodeGraph,
@@ -394,11 +370,6 @@ pub(super) fn eval_sample_nearest_surface(
     Ok(GeoValue::Bundle(entries))
 }
 
-/// Deform Curves on Surface (Blender `node_geo_deform_curves_on_surface`;
-/// scoped analogue): Blender transfers curves by surface UV attachment
-/// + rest-position frames between original/evaluated surface meshes;
-/// this graph value model carries no surface attachment, so each
-/// point/handle is projected to its closest surface point instead.
 pub(super) fn eval_deform_curves_on_surface(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -478,8 +449,6 @@ fn bary_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f64; 3] {
     [u.clamp(0.0, 1.0), v.clamp(0.0, 1.0), w.clamp(0.0, 1.0)]
 }
 
-/// Deforms curve control points rigidly from the closest surface triangle's
-/// local orthonormal frame on `rest_surface` onto `deformed_surface`.
 pub fn deform_curve_on_surface_rest_frame(
     points: &[Vec3],
     rest_surface: &PolyMesh,
@@ -590,7 +559,6 @@ pub(super) fn eval_deform_curves_on_surface_rest(
                     attributes,
                 });
             }
-            // Concatenate points + handles so every handle shares the root frame rigidly.
             let n = points.len();
             let mut combined = Vec::with_capacity(n + handles_left.len() + handles_right.len());
             combined.extend_from_slice(&points);
@@ -651,8 +619,6 @@ pub(super) fn eval_image_info(
         _ => return Err(format!("[CHECK] ImageInfo '{node_id}' expected Image input")),
     };
     let mut entries = BTreeMap::new();
-    // Vector output: single-point Curve carries the (w, h, depth) vector,
-    // following the SampleNearestSurface point-output precedent.
     entries.insert(
         "size".into(),
         GeoValue::Curve(vec![Vec3::new(data.width as f64, data.height as f64, data.depth as f64)]),
@@ -722,7 +688,6 @@ pub(super) fn eval_attribute_statistic(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::AttributeStatistic { mesh, attribute, statistic } = kind else { unreachable!() };
-    // Statistics read from an Attributed value when available.
     let val = graph.eval_node(mesh, external, visiting, cache)?;
     let values: Vec<f64> = match &val {
         GeoValue::Attributed { attributes, .. } => match attributes.attributes.get(attribute) {
@@ -1088,18 +1053,10 @@ pub(super) fn eval_convex_hull(
     Ok(GeoValue::Mesh(convex_hull_mesh(&m.verts)?))
 }
 
-/// 2D Delaunay triangulation (Bowyer-Watson) over the XY projection
-/// of the input points; z is carried from first occurrence. Exact
-/// XY duplicates collapse to the first point. Scoped analogue of
-/// Blender's Delaunay Triangulation node (mesh output; the CDT
-/// constrained-inputs and Triangle Indices field outputs are not
-/// carried). Co-circular configurations resolve by insertion order.
 pub fn delaunay_2d_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
     delaunay_2d_constrained(points_in, &[]).map(|(m, _, _)| m)
 }
 
-/// Constrained 2D Delaunay triangulation (Bowyer-Watson + cavity ear-clipping
-/// CDT edge insertion) over XY projections. Returns `(mesh, orig_vert_indices, tri_orig_indices)`.
 pub fn delaunay_2d_constrained(
     points_in: &[Vec3],
     edges_in: &[(usize, usize)],
@@ -1180,7 +1137,6 @@ pub fn delaunay_2d_constrained(
         }
     }
 
-    // Filter out super-triangle faces before enforcing constrained interior edges.
     let mut fin_tris: Vec<[usize; 3]> = Vec::new();
     for t in tris {
         if t.iter().any(|&i| i >= n) {
@@ -1197,7 +1153,6 @@ pub fn delaunay_2d_constrained(
         return Err("[CHECK] Delaunay2D: points are collinear".into());
     }
 
-    // Enforce constrained segments via cavity extraction + CCW ear clipping.
     let seg_cross = |a: usize, b: usize, c: usize, d: usize| -> bool {
         if a == c || a == d || b == c || b == d {
             return false;
@@ -1246,7 +1201,6 @@ pub fn delaunay_2d_constrained(
                 }
             }
             if !clipped {
-                // Degenerate collinear remainder fallback fan.
                 for i in 1..poly.len() - 1 {
                     let o = orient(poly[0], poly[i], poly[i + 1], &all);
                     if o > 0.0 {
@@ -1275,7 +1229,6 @@ pub fn delaunay_2d_constrained(
         if already {
             continue;
         }
-        // Check if segment (u, v) passes through an intermediate point w cleanly.
         let split_w = (0..n).find(|&w| {
             w != u
                 && w != v
@@ -1469,11 +1422,6 @@ pub(super) fn eval_merge_by_distance(
     Ok(GeoValue::Mesh(m))
 }
 
-/// True-distance point clustering for Merge Points (audit F40):
-/// union-find over pairs within `d` (spatial-hash neighbor search);
-/// merged position is the cluster average. Returns representative
-/// positions (first-appearance order), old->new remap, and the first
-/// source index of each cluster.
 fn merge_point_clusters(pts: &[Vec3], d: f64) -> (Vec<Vec3>, Vec<usize>, Vec<usize>) {
     let n = pts.len();
     let mut parent: Vec<usize> = (0..n).collect();
@@ -1576,8 +1524,6 @@ fn merge_points_into_mesh(m: &PolyMesh, d: f64) -> PolyMesh {
         f.verts = uniq.into_iter().collect();
         f.verts.len() >= 3
     });
-    // Vertex-aligned layers are stale after merging: drop them rather
-    // than leave misaligned data (per-face layers ride along).
     out.vertex_normals.clear();
     out.skin_vertices.clear();
     if !out.edge_creases.is_empty() {
@@ -1678,10 +1624,6 @@ pub(super) fn eval_set_point_cloud_type(
     let GeoNodeKind::SetPointCloudType { input, selection } = kind else {
         unreachable!()
     };
-    // Audit F40 residual: convert mesh/curve geometry to a point
-    // cloud (Blender Set Point Cloud Type). The selection field
-    // filters kept points; unselected-component splitting of mixed
-    // curve geometry is not represented.
     let keep = |ctx: &FieldContext| selection.as_ref().map_or(true, |f| f.eval(ctx) > 0.5);
     let samples: Vec<PointSample> = match graph.eval_node(input, external, visiting, cache)? {
         GeoValue::Mesh(m) | GeoValue::Attributed { mesh: m, .. } => {
@@ -1778,10 +1720,6 @@ pub(super) fn eval_face_group_boundaries(
     let GeoNodeKind::FaceGroupBoundaries { mesh } = kind else {
         unreachable!()
     };
-    // Audit F40 residual: boundary edges between faces of different
-    // face sets (persistent ids, D5), emitted as curve point pairs.
-    // Connected boundary paths are not represented (GeoValue curves
-    // are single splines); mesh outer boundary edges are excluded.
     let m = mesh_input(
         graph,
         mesh,
@@ -1827,7 +1765,6 @@ pub(super) fn eval_set_geometry_name(
     let GeoNodeKind::SetGeometryName { geometry, name } = kind else {
         unreachable!()
     };
-    // Audit F40 residual: assign name attribute to geometry.
     let val = graph.eval_node(geometry, external, visiting, cache)?;
     Ok(match val {
         GeoValue::Mesh(mut m) => {
@@ -1835,13 +1772,9 @@ pub(super) fn eval_set_geometry_name(
             GeoValue::Mesh(m)
         }
         GeoValue::Curve(pts) => {
-            // Curve has no name field (Vec<Vec3>), pass through.
             GeoValue::Curve(pts)
         }
         GeoValue::Points(pts) => {
-            // PointCloud.name exists (checked mesh.rs PointCloud struct).
-            // Actually PointCloud is not in mesh.rs, GeoValue::Points is Vec<Sample>.
-            // No name field on Sample; pass through.
             GeoValue::Points(pts)
         }
         other => other,
@@ -1859,7 +1792,6 @@ pub(super) fn eval_geometry_materials(
     let GeoNodeKind::GeometryMaterials { geometry } = kind else {
         unreachable!()
     };
-    // Audit F40 residual: return material list from geometry as List of names.
     let val = graph.eval_node(geometry, external, visiting, cache)?;
     let materials = match val {
         GeoValue::Mesh(ref m) => &m.materials,
@@ -2162,8 +2094,6 @@ pub(super) fn eval_curve_length(
     Ok(GeoValue::Float(pts.windows(2).map(|w| (w[1] - w[0]).len()).sum()))
 }
 
-/// Float-coerced snapshot of a curve's named attributes, shared into
-/// field contexts at Set* evaluation sites (`NamedFloatAttribute`).
 pub(super) fn named_float_attribute_map(
     attrs: &GeometryAttributes,
 ) -> std::sync::Arc<std::collections::BTreeMap<String, Vec<f64>>> {
@@ -2185,8 +2115,6 @@ pub(super) fn named_float_attribute_map(
     std::sync::Arc::new(map)
 }
 
-/// Reads a numeric curve attribute at index `i` (Single/first broadcast),
-/// for populating NURBS field contexts from stored attributes.
 fn curve_attr_f64(attrs: &GeometryAttributes, name: &str, i: usize) -> Option<f64> {
     let a = attrs.get(name)?;
     let pick = |v: &[f64]| v.get(i).copied().or_else(|| v.first().copied());
@@ -2213,7 +2141,6 @@ fn curve_attr_f64(attrs: &GeometryAttributes, name: &str, i: usize) -> Option<f6
     }
 }
 
-/// Shared curve-input extraction for the Set* curve attribute nodes.
 fn curve_parts(
     graph: &GeometryNodeGraph,
     curve_id: &str,
@@ -2245,7 +2172,6 @@ fn curve_point_tangent(points: &[Vec3], i: usize) -> Vec3 {
     if d.len_sq() > 1e-24 { d.normalized() } else { Vec3::X }
 }
 
-/// Populates the NURBS context fields from stored curve attributes.
 pub(super) fn nurbs_ctx(ctx: &mut FieldContext, attributes: &GeometryAttributes, i: usize, spline_type: CurveSplineType) {
     ctx.spline_type_code = spline_type.code() as i64;
     if let Some(w) = curve_attr_f64(attributes, "nurbs_weight", i) {

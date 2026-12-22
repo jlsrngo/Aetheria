@@ -1,12 +1,3 @@
-//! Public unwrap entry points and the full unwrap pipeline.
-//!
-//! GEO-04: this PolyMesh-native unwrap/pack pipeline is canonical for
-//! BOTH paths by owner decision — the modeling path (Scene ops +
-//! `forma_bridge.rs`) calls it directly, and the print-prep path
-//! delegates to it through the `conditioning::uv::unwrap_and_pack_uvs`
-//! adapter. Conditioning's former vendored packer + `uv_policy` module
-//! were retired in favor of this single implementation. See
-//! `DOKUMENTASI-GAP-PARITAS-BLENDER.md` Kategori 1.4.
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::uv_policy::{predict_policy_arm_cached, UvPolicy, UV_POLICY_ARMS};
@@ -27,15 +18,10 @@ use super::types::{
     UvUnwrapMethod,
 };
 
-/// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
-/// multi-strategy MaxRects atlas packing guided by Sculta's 2-stage `int4` decision models.
-/// Writes non-overlapping `[0, 1]^2` UV coordinates directly onto `mesh.faces[fi].uvs`.
 pub fn unwrap_lscm(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<UvStats, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("unwrap: empty mesh".into());
     }
-    // Audit REG-N2: validate before UvMeshPrep indexes faces (prep itself
-    // would panic on out-of-range indices before the inner check runs).
     validate_unwrap_mesh(mesh)?;
     let prep = UvMeshPrep::new(mesh);
     let arm = predict_policy_arm_cached(
@@ -50,8 +36,6 @@ pub fn unwrap_lscm(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<U
     unwrap_lscm_inner(mesh, &prep, angle_deg, margin, UV_POLICY_ARMS[arm], None, None)
 }
 
-/// K-MAT1: unwrap with explicit Blender-style controls (manual seams,
-/// vertex pins, aspect correction, minimize-stretch polish).
 pub fn unwrap_with_options(
     mesh: &mut PolyMesh,
     options: &UnwrapOptions,
@@ -96,7 +80,6 @@ pub fn unwrap_with_options(
     )
 }
 
-/// Unwrap `mesh` with an explicit `UvPolicy` (used by `unwrap_lscm` and offline policy evaluation).
 pub fn unwrap_lscm_with_policy(
     mesh: &mut PolyMesh,
     angle_deg: f64,
@@ -111,8 +94,6 @@ pub fn unwrap_lscm_with_policy(
     unwrap_lscm_inner(mesh, &prep, angle_deg, margin, policy, None, None)
 }
 
-/// Collect exact 28-cut ground-truth split groups across Pass 1 concave charts on `mesh`
-/// (used offline to train the tiny `int4` `UvSplitNet` pre-ranker).
 pub fn collect_split_oracle_groups(
     mesh: &PolyMesh,
     angle_deg: f64,
@@ -156,9 +137,6 @@ fn unwrap_lscm_inner(
     let no_pins = std::collections::BTreeSet::new();
     let pins_ref: &std::collections::BTreeSet<usize> =
         opts.as_ref().map(|o| &o.pinned_verts).unwrap_or(&no_pins);
-    // Audit E9 residual: plain unwrap_lscm (opts None) previously
-    // defaulted fill_holes to false; Blender's Fill Holes defaults
-    // true (node_geo_uv_unwrap), matching UnwrapOptions::default.
     let fill_holes = opts.as_ref().map_or(true, |o| o.fill_holes);
     let cos_angle = angle_deg.clamp(5.0, 179.0).to_radians().cos();
     let seed_dot_min = if angle_deg >= 179.0 {
@@ -177,7 +155,6 @@ fn unwrap_lscm_inner(
     let face_nbrs = &prep.face_nbrs;
     let total_mesh_area = prep.total_area;
 
-    // Pass 1: Zero-inversion repair + recursive concave/hollow chart bisection.
     let mut charts: Vec<Chart> = Vec::with_capacity(chart_face_lists.len() + 16);
     let mut pending: VecDeque<(Vec<usize>, usize)> =
         chart_face_lists.into_iter().map(|fl| (fl, 0)).collect();
@@ -197,7 +174,6 @@ fn unwrap_lscm_inner(
             false
         };
 
-        // Priority 1: eliminate any inverted, collapsed, or self-overlapping UV triangles (`E9`)
         if (ch.bad_tris > 0 || ch_has_overlap) && fl.len() >= 2 && depth < inv_max_depth {
             let mut bad_faces = Vec::new();
             let mut good_faces = Vec::new();
@@ -235,7 +211,6 @@ fn unwrap_lscm_inner(
             let halves = if !bad_faces.is_empty() && !good_faces.is_empty() {
                 [good_faces, bad_faces]
             } else {
-                // Split along the longest 3D bounding-box axis (or mid-index fallback)
                 let mut a_faces = Vec::new();
                 let mut b_faces = Vec::new();
                 let mut bb_min = Vec3::splat(f64::INFINITY);
@@ -276,9 +251,6 @@ fn unwrap_lscm_inner(
             continue;
         }
 
-        // Priority 2: bisect hollow/concave charts that waste significant atlas area
-        // Uses 28-cut (`U / V / +45° / -45° × 7 fracs`) pre-ranking via `score_split_cut`,
-        // running exact LSCM only on the Top-3 ranked cuts (3.3× fewer solves than brute-force!).
         let ch_bb = (ch.w * ch.h).max(1e-9);
         let area3: f64 = ch.faces.iter().map(|&fi| prep.face_a[fi]).sum();
         let fill = area3 / ch_bb;
@@ -371,8 +343,6 @@ fn unwrap_lscm_inner(
         charts.push(ch);
     }
 
-    // Pass 2: Bisect ultra-elongated multi-face strips whose length forces the square UV atlas
-    // to bloat far beyond `sqrt(total_mesh_area)` (e.g., long rails, beams, trim strips).
     let target_max_side = (total_mesh_area.sqrt() * policy.target_max_side_mult).max(1e-4);
     let mut final_charts: Vec<Chart> = Vec::with_capacity(charts.len() + 16);
     let mut long_queue: VecDeque<(Chart, usize)> = charts.into_iter().map(|c| (c, 0)).collect();
@@ -438,8 +408,6 @@ fn unwrap_lscm_inner(
     }
     let mut charts = final_charts;
 
-    // K-MAT1 post stages: Blender minimize-stretch polish (pins held fixed)
-    // and non-square image aspect correction, both before atlas packing.
     if let Some(o) = &opts {
         if o.method == UvUnwrapMethod::MinimumStretch || o.minimize_stretch_iterations > 0 {
             for ch in charts.iter_mut() {
@@ -483,7 +451,6 @@ fn unwrap_lscm_inner(
                         );
                     }
                 }
-                // Re-derive the packing bbox after the polish moved verts.
                 let mut mn = [f64::INFINITY; 2];
                 let mut mx = [f64::NEG_INFINITY; 2];
                 for uv in &ch.uvs {
@@ -511,8 +478,6 @@ fn unwrap_lscm_inner(
     let sizes: Vec<(f64, f64)> = charts.iter().map(|c| (c.w, c.h)).collect();
     let total_rect_area: f64 = sizes.iter().map(|(w, h)| w * h).sum();
     let max_dim: f64 = sizes.iter().map(|(w, h)| w.max(*h)).fold(0.0, f64::max);
-    // Guard NaN/non-finite margins and cap fractional margin so N * m_frac^2 <= 0.45,
-    // guaranteeing finite-bin packing feasibility even for >400 charts.
     let mut m_frac = UnwrapOptions::clamp_margin(margin);
     if !sizes.is_empty() && m_frac > 0.0 {
         let max_feasible = (0.45 / sizes.len() as f64).sqrt();
@@ -521,7 +486,6 @@ fn unwrap_lscm_inner(
         }
     }
 
-    // Multi-strategy MaxRects binary search
     let mut lo = total_rect_area.sqrt().max(max_dim) * 0.96;
     let mut hi = (total_rect_area.sqrt() * 2.5).max(max_dim * 2.0) + 1e-4;
     let mut grow_steps = 0usize;
@@ -529,14 +493,11 @@ fn unwrap_lscm_inner(
         hi *= 1.5;
         grow_steps += 1;
         if !hi.is_finite() || grow_steps >= 64 {
-            // Fall back to zero padding with a guaranteed finite shelf bound
             m_frac = 0.0;
             hi = (sizes.iter().map(|(w, h)| w.max(*h)).sum::<f64>()).max(1e-3) * 1.1;
             break;
         }
     }
-    // Pack with `bin + pad` virtual space so outer edges don't waste an extra full margin,
-    // while keeping strict >= margin separation between every pair of islands!
     let mut mr_pack = try_pack_maxrects(&sizes, hi + hi * m_frac, hi * m_frac, &policy)
         .or_else(|| {
             m_frac = 0.0;
@@ -545,7 +506,6 @@ fn unwrap_lscm_inner(
             try_pack_maxrects(&sizes, safe_hi, 0.0, &policy)
         })
         .unwrap_or_else(|| {
-            // Ultimate non-panicking strip fallback
             let mut x = 0.0;
             let mut out = Vec::with_capacity(sizes.len());
             for &(w, _h) in &sizes {
@@ -560,7 +520,6 @@ fn unwrap_lscm_inner(
         let mid = 0.5 * (lo + hi);
         let pad = mid * m_frac;
         if let Some(p) = try_pack_maxrects(&sizes, mid + pad, pad, &policy) {
-            // Verify all placed islands fit within [0, mid] after removing outer half-pad
             let ok = p.iter().enumerate().all(|(i, &(x, y, rot))| {
                 let (w, h) = if rot {
                     (sizes[i].1, sizes[i].0)
@@ -610,9 +569,6 @@ fn unwrap_lscm_inner(
                 2 => (chart.w - u, chart.h - v),
                 _ => (chart.h - v, u),
             };
-            // K-MAT1/Blender `uv_parametrizer_pack`: after packing in
-            // aspect-scaled space, final UVs scale x by `aspect_y` (= h/w),
-            // so a 2:1 image yields u in [0, 0.5] with square texels.
             let aspect_post = match &opts {
                 Some(o) if o.correct_aspect && (o.image_aspect - 1.0).abs() > 1e-12 => {
                     1.0 / o.image_aspect
@@ -626,7 +582,6 @@ fn unwrap_lscm_inner(
         for (local_fi, &fi) in chart.faces.iter().enumerate() {
             let lv = &chart.face_local_verts[local_fi];
             let face_uvs: Vec<[f32; 2]> = lv.iter().map(|&lvi| packed_uv[lvi]).collect();
-            // Compute UV area, conformal stretch, and texel-density CV metrics
             for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
                 let ua = face_uvs[ca];
                 let ub = face_uvs[cb];
@@ -648,7 +603,6 @@ fn unwrap_lscm_inner(
                     density_sum += a3 * rho;
                     density_sq_sum += a3 * rho * rho;
                     density_w_sum += a3;
-                    // Conformal stretch via ratio of singular values (L2 stretch proxy)
                     let e1_3 = (vb - va).len_sq();
                     let e2_3 = (vc - va).len_sq();
                     let e3_3 = (vc - vb).len_sq();
@@ -667,7 +621,6 @@ fn unwrap_lscm_inner(
         }
     }
 
-    // Audit E10: reject NaN UVs from solver failures (Blender zeros them + returns false).
     for f in &mesh.faces {
         for uv in &f.uvs {
             if !uv[0].is_finite() || !uv[1].is_finite() {
@@ -719,7 +672,6 @@ mod tests {
 
     #[test]
     fn unwrap_minimum_stretch_slim_udim_and_pack_lock_pinned() {
-        // E15: UvUnwrapMethod::MinimumStretch runs SLIM solver cleanly without flips.
         let mut sphere = make_sphere(1.0, 12, 8, 1);
         let opts = UnwrapOptions {
             method: UvUnwrapMethod::MinimumStretch,
@@ -731,7 +683,6 @@ mod tests {
         assert_eq!(st.inverted_tris, 0);
         assert!(st.utilization > 0.1 && st.mean_stretch >= 1.0);
 
-        // E13: udim_tiles = 2 distributes cube faces across tiles 1001 and 1002.
         let mut cube = make_box(2.0, 2.0, 2.0, 1);
         let udim_opts = UnwrapOptions {
             angle_deg: 45.0,
@@ -745,7 +696,6 @@ mod tests {
             "E13: udim_tiles=2 must place some islands in second UDIM tile (u >= 1.0)"
         );
 
-        // E13: lock_pinned keeps pinned island immobile during re-pack.
         let mut two_quads = PolyMesh::new();
         for &(x, y, z) in &[
             (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0),
@@ -779,7 +729,6 @@ mod tests {
 
     #[test]
     fn chart_has_2d_overlap_detects_bow_overlap_with_positive_areas() {
-        // E9: positive-area triangles crossing in 2D UV space are caught by chart_has_2d_overlap.
         let tris = [[0, 1, 2], [3, 4, 5]];
         let uvs = [
             [0.0, 0.0], [2.0, 0.0], [1.0, 2.0],

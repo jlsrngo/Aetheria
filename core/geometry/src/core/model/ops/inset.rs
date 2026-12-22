@@ -1,39 +1,16 @@
-//! Mesh operator: inset (`geometry::core::model::ops::inset`, parity G41 split; kernel parity K3).
 
 use super::*;
 
-/// Inset parameters (Blender BMesh `inset` operator slots, kernel parity K3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InsetOptions {
-    /// Border width (or relative factor when `relative_offset` is set).
     pub amount: f64,
-    /// Offset of the inner face along its normal (scaled by edge length when relative).
     pub depth: f64,
-    /// Per-face inset (each selected face inset independently) vs region inset
-    /// (only the region boundary loop is inset, interior faces are remapped).
     pub individual: bool,
-    /// Even offset: miter displacement so the perpendicular border width is
-    /// exactly `amount` on every edge (Blender `shell_v3v3_mid_normalized_to_dist`).
-    /// Non-even: unit-bisector displacement of length `amount`.
     pub even_offset: bool,
-    /// Scale `amount`/`depth` by half the sum of the corner's incident edge
-    /// lengths (Blender `use_relative_offset`).
     pub relative_offset: bool,
-    /// Outset (region mode only): inset the complement region instead,
-    /// expanding the selected region outward by `amount`
-    /// (Blender `use_outset`).
     pub outset: bool,
-    /// Inset mesh-boundary edges of the region too (Blender
-    /// `use_boundary`; ignored with outset). Default true preserves
-    /// the historical behavior of this kernel.
     pub boundary: bool,
-    /// Edge-rail offsets (Blender `use_edge_rail`): corner points slide
-    /// along the previous edge at the perpendicular amount instead of
-    /// the miter/bisector displacement.
     pub edge_rail: bool,
-    /// Interpolate rim/inner attributes barycentrically (Blender
-    /// `use_interpolate`); when false, inner corners copy their source
-    /// corner attributes.
     pub interpolate: bool,
 }
 
@@ -53,10 +30,6 @@ impl Default for InsetOptions {
     }
 }
 
-/// Inset each selected face by a uniform border `amount` wide (every edge offset inward by
-/// `amount` in the face plane), optionally offsetting the inner face along its normal by `depth`.
-/// Errors when the amount is not positive or does not fit the face.
-/// Equivalent to `inset_faces_with_options` with individual + even offset (historical behavior).
 pub fn inset_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -82,11 +55,6 @@ pub fn inset_faces(
     )
 }
 
-/// Inset with explicit mode options (kernel parity K3). Individual mode insets
-/// every selected face independently (rim quads per face); region mode insets
-/// only the selected region's boundary loops and remaps the region faces onto
-/// the inset boundary (the Blender `bmo_inset_region` behavior), which needs a
-/// simple (non-pinching) region boundary.
 pub fn inset_faces_with_options(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -112,9 +80,6 @@ pub fn inset_faces_with_options(
     if opts.individual {
         inset_individual(mesh, &selected, opts, op_id)
     } else if opts.outset {
-        // Audit A9: outset insets the complement region, which expands
-        // the selected region outward by the same boundary motion.
-        // Blender disables use_boundary with outset.
         let sel_set: std::collections::BTreeSet<usize> = selected.iter().copied().collect();
         let complement: Vec<usize> = (0..mesh.faces.len())
             .filter(|fi| !sel_set.contains(fi))
@@ -130,8 +95,6 @@ pub fn inset_faces_with_options(
     }
 }
 
-/// Per-corner displacement direction (unit amount) for inward normals
-/// `n_prev`, `n_next` under the even/non-even rules.
 fn inset_corner_unit(n_prev: Vec3, n_next: Vec3, even: bool, fi: usize) -> Result<Vec3, String> {
     if even {
         let denom = 1.0 + n_prev.dot(n_next);
@@ -152,10 +115,6 @@ fn inset_corner_unit(n_prev: Vec3, n_next: Vec3, even: bool, fi: usize) -> Resul
     }
 }
 
-/// Barycentric weights of `p` in the centroid fan triangle
-/// `(centroid, v_i, v_next)` of face `fi`, as `(i, [w_centroid, w_i, w_next])`
-/// (audit A8: inset corner attribute interpolation). Falls back to the
-/// nearest corner with weight on that corner only.
 fn fan_barycentric(mesh: &PolyMesh, fi: usize, p: Vec3) -> Option<(usize, [f64; 3])> {
     let f = &mesh.faces[fi];
     let n = f.verts.len();
@@ -188,7 +147,6 @@ fn fan_barycentric(mesh: &PolyMesh, fi: usize, p: Vec3) -> Option<(usize, [f64; 
         let j = (i + 1) % n;
         let a = proj(mesh.verts[f.verts[i]]);
         let b = proj(mesh.verts[f.verts[j]]);
-        // Barycentric of pp in triangle (0,0), a, b (centroid at origin).
         let det = a.0 * b.1 - a.1 * b.0;
         if det.abs() < 1e-24 {
             continue;
@@ -200,7 +158,6 @@ fn fan_barycentric(mesh: &PolyMesh, fi: usize, p: Vec3) -> Option<(usize, [f64; 
             return Some((i, [wc, wi, wj]));
         }
     }
-    // Outside the fan (non-convex face): nearest corner takes full weight.
     let mut best = 0usize;
     let mut best_d = f64::INFINITY;
     for (i, &vi) in f.verts.iter().enumerate() {
@@ -246,8 +203,6 @@ fn interp_color4(src: &[[f32; 4]], i: usize, w: [f64; 3]) -> [f32; 4] {
     ]
 }
 
-/// Rim-quad UVs `[u, v, inner(v), inner(u)]` interpolated in face `fi`
-/// (audit A8, region mode). `pu`/`pv` are the duplicated (inset) positions.
 fn rim_quad_uvs(
     mesh: &PolyMesh,
     fi: usize,
@@ -299,7 +254,6 @@ fn inset_individual(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
     out.surfaces = mesh.surfaces.clone();
-    // Audit A8: carry named UV & color layers (aligned ones) + active layer/pivot.
     out.uv_layers = mesh
         .uv_layers
         .iter()
@@ -351,13 +305,10 @@ fn inset_individual(
         }
         let nrm = mesh.face_normal(fi);
         let n = f.verts.len();
-        // True polygon offset: every edge moves inward by `amount` in the face plane, so the
-        // border is `amount` wide on every side (mitered corners).
         let mut edge_dir: SmallVec<[Vec3; 4]> = SmallVec::with_capacity(n);
         let mut edge_len: SmallVec<[f64; 4]> = SmallVec::with_capacity(n);
         for i in 0..n {
             let e = mesh.verts[f.verts[(i + 1) % n]] - mesh.verts[f.verts[i]];
-            // Keep the direction in the face plane (faces may be slightly non-planar).
             let e = e - nrm * e.dot(nrm);
             let l = e.len();
             if n < 3 || !l.is_finite() || l < 1e-12 || nrm.len_sq() < 0.5 {
@@ -368,8 +319,6 @@ fn inset_individual(
             edge_dir.push(e / l);
             edge_len.push(l);
         }
-        // Per-unit-amount displacement of each corner (miter or unit bisector),
-        // scaled by the mean incident edge length in relative mode.
         let mut corner: SmallVec<[Vec3; 4]> = SmallVec::with_capacity(n);
         let mut corner_amount: SmallVec<[f64; 4]> = SmallVec::with_capacity(n);
         for i in 0..n {
@@ -384,9 +333,6 @@ fn inset_individual(
             corner.push(unit * scale);
             corner_amount.push(opts.amount);
         }
-        // Each edge shrinks linearly with the amount; the first edge to reach zero sets the limit.
-        // (Analytic check for the plain even/non-relative path; other modes check the
-        // resulting inner edge lengths below.)
         if opts.even_offset && !opts.relative_offset {
             let mut max_amount = f64::INFINITY;
             for i in 0..n {
@@ -426,7 +372,6 @@ fn inset_individual(
                 ));
             }
         }
-        // Interpolated inner-corner attributes (audit A8).
         let inner_weights: Vec<Option<(usize, [f64; 3])>> =
             inner_pos.iter().map(|&p| fan_barycentric(mesh, fi, p)).collect();
         let interp_with = |src: &[[f32; 2]]| -> Vec<[f32; 2]> {
@@ -464,7 +409,6 @@ fn inset_individual(
             }
         });
         let f_sharp = mesh.sharp_faces.contains(&fi);
-        // (layer name, Option<(source corner values, interpolated inner values)>)
         let inner_layer_data: Vec<(&String, Option<(Vec<[f32; 2]>, Vec<[f32; 2]>)>)> = layer_names
             .iter()
             .map(|name| {
@@ -498,7 +442,6 @@ fn inset_individual(
             })
             .collect();
 
-        // Rim quads
         for i in 0..n {
             let j = (i + 1) % n;
             let rim_fi = out.add_face(
@@ -541,7 +484,6 @@ fn inset_individual(
                 }
             }
         }
-        // Inner face
         let mut inner_tags = f.tags.clone();
         if !inner_tags.iter().any(|t| t == "inner") {
             inner_tags.push("inner".into());
@@ -588,8 +530,6 @@ fn inset_region(
     opts: InsetOptions,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    // Directed boundary edges of the selected region (selected-face edges whose
-    // opposite direction is not also a selected-face edge).
     let mut directed: HashSet<(usize, usize)> = HashSet::new();
     for &fi in selected {
         let f = &mesh.faces[fi];
@@ -598,7 +538,7 @@ fn inset_region(
             directed.insert((f.verts[i], f.verts[(i + 1) % m]));
         }
     }
-    let mut candidates: Vec<(usize, usize, usize)> = Vec::new(); // (from, to, face)
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
     for &fi in selected {
         let f = &mesh.faces[fi];
         let m = f.verts.len();
@@ -609,8 +549,6 @@ fn inset_region(
             }
         }
     }
-    // Audit A9: with boundary inset disabled, mesh-boundary edges are
-    // not split (the region boundary ends at the mesh edge).
     if !opts.boundary {
         let mesh_map = edge_face_map(mesh);
         candidates.retain(|&(u, v, _)| {
@@ -635,8 +573,6 @@ fn inset_region(
         }
         boundary_edges.push((u, v, fi));
     }
-    // Walk boundary loops (closed), or open chains ending at
-    // mesh-boundary verts when boundary inset is disabled (audit A9).
     let mut loops: Vec<(Vec<usize>, bool)> = Vec::new();
     let mut visited: HashSet<usize> = HashSet::new();
     for &(u, _, _) in &boundary_edges {
@@ -685,7 +621,6 @@ fn inset_region(
         return Err("inset: selected region has no boundary loops".into());
     }
 
-    // Average (area-weighted) normal of selected faces at each boundary vertex.
     let mut vert_normal: HashMap<usize, Vec3> = HashMap::new();
     for &fi in selected {
         let area = mesh.face_area(fi);
@@ -731,9 +666,6 @@ fn inset_region(
                 1.0
             };
             let p = if opts.edge_rail && !is_start && !is_end {
-                // Audit A9: rail point slides back along the previous
-                // edge so its perpendicular distance to the next edge
-                // line equals the (scaled) amount.
                 let d_prev = (d_prev_raw - nrm * d_prev_raw.dot(nrm)).normalized();
                 let d_next = (d_next_raw - nrm * d_next_raw.dot(nrm)).normalized();
                 let sin_a = d_prev.cross(d_next).len();
@@ -767,7 +699,6 @@ fn inset_region(
             dup.insert(v, nv);
         }
     }
-    // Inner boundary edges must not collapse (amount fits the region).
     for (loop_verts, closed) in &loops {
         let m = loop_verts.len();
         let pairs = if *closed { m } else { m - 1 };
@@ -782,9 +713,6 @@ fn inset_region(
             }
         }
     }
-    // Remap selected faces onto the inset boundary, interpolating the
-    // remapped corners' UVs/colors in their original faces (audit A8),
-    // then add rim walls with interpolated attributes.
     for &fi in selected {
         let remapped: Vec<(usize, usize)> = out.faces[fi]
             .verts
@@ -965,17 +893,6 @@ fn inset_region(
     Ok(out)
 }
 
-/// Inset selected edges (kernel parity K3, Blender `bmo_inset` edge mode).
-///
-/// Construction: the selected manifold interior edges are bridged exactly
-/// like a 1-segment bevel — an offset segment is created inside each
-/// incident face at distance `amount` (even offset), the two offset
-/// segments are bridged by a quad over the original edge, and corner
-/// patches close the ends (all inherited from the tested bevel kernel's
-/// vertex-split + corner bridging). Boundary or non-manifold selected
-/// edges are explicit errors. `depth` (normal offset of the inset loop,
-/// as in face inset) is not supported for edge inset and is rejected
-/// when non-zero instead of being silently ignored.
 pub fn inset_edges(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -1066,7 +983,6 @@ mod tests {
     #[test]
     fn inset_individual_even_and_noneven_match_blender_kernels() {
         let mesh = quad_mesh(2.0, 1.0);
-        // Even (miter): border exactly `amount` on every side.
         let even = inset_faces(&mesh, &FaceSelector::All, 0.5, 0.0, 1).unwrap();
         let f = inner_face(&even);
         assert_eq!(f.verts.len(), 4);
@@ -1075,7 +991,6 @@ mod tests {
             assert!((p.x.abs() - 1.5).abs() < 1e-12, "even inner x {p:?}");
             assert!((p.y.abs() - 0.5).abs() < 1e-12, "even inner y {p:?}");
         }
-        // Non-even (unit bisector): 90-degree corners move amount/sqrt(2).
         let flat = inset_faces_with_options(
             &mesh,
             &FaceSelector::All,
@@ -1099,8 +1014,6 @@ mod tests {
             let p = flat.verts[vi];
             assert!((p.x.abs() - expect).abs() < 1e-12, "noneven inner x {p:?}");
         }
-        // Relative: amount 0.25 scaled by mean edge length 3 (corner edges 4 and 2 -> mean 3)
-        // gives an effective 0.75 miter.
         let rel = inset_faces_with_options(
             &mesh,
             &FaceSelector::All,
@@ -1124,7 +1037,6 @@ mod tests {
             assert!((p.x.abs() - 1.25).abs() < 1e-12, "relative inner x {p:?}");
             assert!((p.y.abs() - 0.25).abs() < 1e-12, "relative inner y {p:?}");
         }
-        // Too-large amounts error in every mode.
         assert!(inset_faces(&mesh, &FaceSelector::All, 5.0, 0.0, 1).is_err());
     }
 
@@ -1168,15 +1080,11 @@ mod tests {
             1,
         )
         .unwrap();
-        // 4 remapped region faces + 8 rim walls.
         assert_eq!(out.faces.len(), 12);
         assert_eq!(out.faces.iter().filter(|f| f.has_tag("rim")).count(), 8);
-        // Center vertex (original index 4) stays in the interior, z=0, and is
-        // still referenced by the 4 region faces.
         let center_uses = out.faces.iter().filter(|f| f.verts.contains(&4)).count();
         assert_eq!(center_uses, 4);
         assert!(out.verts[4].z.abs() < 1e-12);
-        // Inset boundary duplicates sit at depth 0.5 with the border inset 0.25.
         let dups: Vec<Vec3> = out
             .verts
             .iter()
@@ -1185,7 +1093,6 @@ mod tests {
             .collect();
         assert_eq!(dups.len(), 8, "eight boundary duplicates: {dups:?}");
         assert!(dups.iter().any(|p| (p.x - -0.75).abs() < 1e-12 && (p.y - -0.75).abs() < 1e-12));
-        // Amount that exactly collapses the inner boundary loop errors.
         assert!(inset_faces_with_options(
             &mesh,
             &FaceSelector::All,
@@ -1207,9 +1114,6 @@ mod tests {
 
     #[test]
     fn inset_edges_rim_loop_and_single_chains() {
-        // Kernel K3 edge mode: rim edges of the box top face. The top face
-        // insets as a full loop (4 rim quads + inner face); each side face
-        // splits along its single selected top edge (strip + main).
         let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let sel = EdgeSelector::Between(
             FaceSelector::Top,
@@ -1218,11 +1122,7 @@ mod tests {
         let out = inset_edges(&mesh, &sel, 0.25, 0.0, 1).unwrap();
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "inset_edges stays manifold: {inv:?}");
-        // Bridge construction adds faces beyond the original 6 (bridges +
-        // corner patches + shrunken top), and the solid stays closed.
         assert!(out.faces.len() > mesh.faces.len(), "faces: {}", out.faces.len());
-        // (Bridge faces carry bevel's own tags, not inset's "rim".)
-        // Inner top face sits 0.25 inside the top rim on every side.
         let inner = out
             .faces
             .iter()
@@ -1233,11 +1133,9 @@ mod tests {
 
     #[test]
     fn inset_edges_rejects_boundary_and_bad_inputs() {
-        // Single open quad: every edge is boundary (1 incident face).
         let mesh = quad_mesh(2.0, 1.0);
         let err = inset_edges(&mesh, &EdgeSelector::All, 0.25, 0.0, 1).unwrap_err();
         assert!(err.contains("incident faces"), "boundary edge rejection: {err}");
-        // Non-positive amount rejected before selection work.
         let solid = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         assert!(inset_edges(&solid, &EdgeSelector::All, 0.0, 0.0, 1).is_err());
         assert!(inset_edges(&solid, &EdgeSelector::All, -1.0, 0.0, 1).is_err());
@@ -1245,9 +1143,6 @@ mod tests {
 
     #[test]
     fn inset_preserves_uvs_on_rim_and_inner() {
-        // Audit A8 regression (individual mode): quad 4x2 with planar UVs,
-        // even inset 0.5 -> inner corners at (±1.5, ±0.5) must carry the
-        // affine-interpolated UVs, rim quads must carry their corner UVs.
         let mut mesh = quad_mesh(2.0, 1.0);
         mesh.faces[0].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         mesh.uv_layers.insert(
@@ -1277,8 +1172,6 @@ mod tests {
 
     #[test]
     fn inset_region_preserves_uvs_on_rim() {
-        // Audit A8 regression (region mode): rim walls of a region inset
-        // must carry interpolated UVs; remapped region faces keep theirs.
         let mut mesh = grid_3x3();
         for f in &mut mesh.faces {
             f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -1308,8 +1201,6 @@ mod tests {
 
     #[test]
     fn inset_keeps_partial_named_uv_layers_aligned() {
-        // Audit A8: when a named UV layer has UVs on some faces and empty rows
-        // on others, both individual and region inset must stay face-aligned.
         let mut mesh = grid_3x3();
         let mut partial_rows = vec![Vec::new(); mesh.faces.len()];
         partial_rows[0] = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];

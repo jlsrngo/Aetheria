@@ -1,4 +1,3 @@
-//! Minimal f64 3D vector & transform math (zero external dependencies, deterministic).
 
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Div, Mul, Neg, Sub};
@@ -62,9 +61,6 @@ impl Vec3 {
 
     #[inline]
     pub fn normalized(self) -> Self {
-        // Scale by the largest component first so huge finite vectors
-        // (e.g. axis 1e200) do not overflow len_sq to inf and collapse
-        // to ZERO (audit REG-N13). Zero/non-finite inputs stay ZERO.
         let m = self.x.abs().max(self.y.abs()).max(self.z.abs());
         if !(m > 0.0) || !m.is_finite() {
             return Self::ZERO;
@@ -124,8 +120,6 @@ impl Vec3 {
             .rotate_z(rz.to_radians())
     }
 
-    /// Precompute the 3x3 rotation matrix equivalent to `rotate_euler_xyz_deg` (`Rz * Ry * Rx`)
-    /// so bulk vertex transforms compute `sin_cos()` 3 times total instead of 3 times per vertex.
     #[inline]
     pub fn euler_xyz_deg_matrix(rx: f64, ry: f64, rz: f64) -> [[f64; 3]; 3] {
         let (sx, cx) = rx.to_radians().sin_cos();

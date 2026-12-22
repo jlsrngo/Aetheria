@@ -61,22 +61,17 @@ fn kmot_sim17_volume_cube_deactivate_background_transform() {
     let vol = volume_of(eval(&g, "vol"));
     assert_eq!(vol.dims, [4, 4, 4]);
     assert!(vol.density.iter().all(|v| *v == 1.0));
-    // Deactivate with threshold above all values zeroes everything.
     let deact = volume_of(eval(&g, "deact"));
     assert!(deact.density.iter().all(|v| *v == 0.0));
-    // Background fills the zeroed cells.
     let bg = volume_of(eval(&g, "bg"));
     assert!(bg.density.iter().all(|v| *v == -1.0));
-    // Transform shifts origin only.
     let moved = volume_of(eval(&g, "moved"));
     assert!((moved.origin.x - vol.origin.x - 3.0).abs() < 1e-12);
     assert_eq!(moved.density, bg.density);
-    // GridToPoints: one point per active cell.
     match eval(&g, "pts") {
         GeoValue::Points(p) => assert_eq!(p.len(), 64),
         other => panic!("expected Points, got {:?}", std::mem::discriminant(&other)),
     }
-    // SampleIndex reads the filled value; out-of-range errors.
     match eval(&g, "idx") {
         GeoValue::Float(f) => assert_eq!(f, 1.0),
         other => panic!("expected Float, got {:?}", std::mem::discriminant(&other)),
@@ -128,7 +123,6 @@ fn kmot_sim17_sdf_ops_boolean_offset_fillet_curvature() {
     for i in 0..a.density.len() {
         assert!((off.density[i] - a.density[i] - 0.5).abs() < 1e-6);
     }
-    // Fillet/mean/median smooth: variance not larger than the raw sphere SDF.
     let var = |d: &[f32]| -> f64 {
         let m = d.iter().sum::<f32>() / d.len() as f32;
         d.iter().map(|v| (*v as f64 - m as f64).powi(2)).sum::<f64>() / d.len() as f64
@@ -137,14 +131,11 @@ fn kmot_sim17_sdf_ops_boolean_offset_fillet_curvature() {
     assert!(var(&volume_of(eval(&g, "fil")).density) <= v0 + 1e-9);
     assert!(var(&volume_of(eval(&g, "mean")).density) <= v0 + 1e-9);
     let _ = var(&volume_of(eval(&g, "med")).density);
-    // Laplacian of a linear-ish SDF region is near zero at the center cell-ish; just finite.
     assert!(volume_of(eval(&g, "lap")).density.iter().all(|v| v.is_finite()));
-    // Mean curvature of a sphere is ~ -2/r (sign per our convention) — finite, mostly negative inside band.
     let curv = volume_of(eval(&g, "curv"));
     assert!(curv.density.iter().all(|v| v.is_finite()));
     let neg_frac = curv.density.iter().filter(|v| **v < 0.0).count() as f64 / curv.density.len() as f64;
     assert!(neg_frac > 0.3, "sphere mean curvature mostly negative: {neg_frac}");
-    // Mismatched dims rejected.
     let mut bad_nodes = BTreeMap::new();
     bad_nodes.insert("a".into(), GeoNodeKind::VolumeCube { center: [0.0; 3], size: 1.0, voxel_size: 0.5, value: 1.0 });
     bad_nodes.insert("b".into(), GeoNodeKind::VolumeCube { center: [0.0; 3], size: 2.0, voxel_size: 0.5, value: 1.0 });
@@ -156,7 +147,6 @@ fn kmot_sim17_sdf_ops_boolean_offset_fillet_curvature() {
 
 #[test]
 fn kmot_sim17_field_to_grid_points_sdf_and_rasterize() {
-    // FieldToGrid with PosX field over [-1,1]^3 at voxel 0.5.
     let g = graph(
         vec![(
             "vol",
@@ -171,7 +161,6 @@ fn kmot_sim17_field_to_grid_points_sdf_and_rasterize() {
     );
     let vol = volume_of(eval(&g, "vol"));
     assert_eq!(vol.dims, [4, 4, 4]);
-    // x centers are -0.75, -0.25, 0.25, 0.75.
     for z in 0..4 {
         for y in 0..4 {
             for x in 0..4 {
@@ -181,8 +170,6 @@ fn kmot_sim17_field_to_grid_points_sdf_and_rasterize() {
             }
         }
     }
-    // Points sources: DistributePointsOnFaces over a cube mesh node chain is
-    // heavy; use MeshToPoints? Instead build points via GridToPoints chain.
     let g2 = graph(
         vec![
             ("vol", GeoNodeKind::VolumeCube { center: [0.0; 3], size: 1.0, voxel_size: 0.5, value: 1.0 }),
@@ -210,7 +197,6 @@ fn kmot_sim17_field_to_grid_points_sdf_and_rasterize() {
         "sdf",
     );
     let sdf = volume_of(eval(&g2, "sdf"));
-    // Center voxel (0,0,0)+cell centers near origin: nearest sample within ~0.44.
     let center_min = sdf.density.iter().cloned().fold(f32::INFINITY, f32::min);
     assert!(center_min < 0.45, "SDF near points small: {center_min}");
     assert!(sdf.density.iter().all(|v| v.is_finite() && *v >= 0.0));

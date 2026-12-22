@@ -1,15 +1,3 @@
-//! Native Animation Interchange Exporters: Alembic Ogawa (`.abc`) & USD ASCII (`.usda`)
-//! (`geometry::core::io::alembic`, roadmap M44).
-//!
-//! Writes uncompressed, little-endian Ogawa `.abc` archives (`"Ogawa\xFF\x00\x01"`) containing:
-//! - Archive header, global metadata, `TimeSampling` table (`fps`, frame count, seconds per sample)
-//! - Object DAG (`kTop` -> `AbcGeom_Xform_v3` transform nodes -> `AbcGeom_PolyMesh_v1` shapes)
-//! - Per-frame animated `Xform` `4x4` `f64` matrices, deforming `PolyMesh` `P` vertex positions,
-//!   `faceVertexCounts`, `faceVertexIndices`, `.selfBnds`, face-varying/vertex normals `N`,
-//!   primary `uv` and named multi-UV GeomParams
-//! - Companion roundtrip Ogawa parser (`read_alembic_ogawa_bytes`) and full-fidelity `.usda` writer
-//!   (`metersPerUnit`, full precision `points`, `primvars:normals`, multi-UV `primvars:st*`,
-//!   `primvars:displayColor`, `creaseIndices`/`creaseLengths`/`creaseSharpnesses`, and `Materials`).
 
 use crate::mesh::PolyMesh;
 use std::collections::{HashMap, HashSet};
@@ -23,26 +11,18 @@ pub const ALEMBIC_ARCHIVE_VERSION: i32 = 0;
 pub const ALEMBIC_FILE_VERSION: i32 = 10700;
 const DATA_FLAG_BIT: u64 = 1u64 << 63;
 
-/// One animated object exported into an Alembic Ogawa (`.abc`) or USD (`.usda`) animation cache.
 #[derive(Clone, Debug)]
 pub struct AlembicObjectSample<'a> {
     pub name: &'a str,
-    /// Per-frame `4x4` column-major transform matrices (in meters). Empty = single identity frame.
     pub xform_frames: Vec<[f64; 16]>,
-    /// Per-frame deformed `PolyMesh` snapshots (`frames.len() >= 1`).
     pub mesh_frames: Vec<&'a PolyMesh>,
 }
 
-/// Export options for animated Alembic / USD caches.
 #[derive(Clone, Copy, Debug)]
 pub struct AlembicExportOptions {
-    /// Target frame rate in frames per second (default `24.0`).
     pub fps: f64,
-    /// Start time in seconds of sample index 0 (default `0.0`).
     pub start_time_s: f64,
-    /// Convert Aetheria Z-up coordinates to industry-standard Y-up `(x, z, -y)` (default `true`).
     pub yup: bool,
-    /// Declared USD stage `metersPerUnit` scale (default `1.0`).
     pub meters_per_unit: f64,
 }
 
@@ -57,7 +37,6 @@ impl Default for AlembicExportOptions {
     }
 }
 
-/// Parsed object record from [`read_alembic_ogawa_bytes`].
 #[derive(Clone, Debug)]
 pub struct ParsedAlembicMesh {
     pub name: String,
@@ -65,25 +44,15 @@ pub struct ParsedAlembicMesh {
     pub point_samples: Vec<Vec<[f32; 3]>>,
     pub face_counts: Vec<i32>,
     pub face_indices: Vec<i32>,
-    /// All per-sample `.faceCounts` arrays when topology animates (`F13`).
     pub face_count_samples: Vec<Vec<i32>>,
-    /// All per-sample `.faceIndices` arrays (already reversed to CCW) (`F13`).
     pub face_index_samples: Vec<Vec<i32>>,
     pub normal_samples: Vec<Vec<[f32; 3]>>,
-    /// Face-varying UV values from the `uv` GeomParam (audit F12);
-    /// empty when the file carries no UV param.
     pub uv_samples: Vec<Vec<[f32; 2]>>,
-    /// Optional `.indices` remap for `uv_samples` (empty = direct
-    /// per-corner order). Stored aligned with the (winding-reversed)
-    /// `face_indices` corner order.
     pub uv_indices: Vec<i32>,
-    /// Extra named UV GeomParams (`name`, `uv_samples`, `uv_indices`) (`F20`).
     pub extra_uv_layers: Vec<(String, Vec<Vec<[f32; 2]>>, Vec<i32>)>,
-    /// Face-varying or vertex color attribute samples (`name`, `samples`, `indices`) from `.arbGeomParams`.
     pub color_layers: Vec<(String, Vec<Vec<[f32; 4]>>, Vec<i32>)>,
 }
 
-/// Parsed archive returned by [`read_alembic_ogawa_bytes`].
 #[derive(Clone, Debug)]
 pub struct ParsedAlembicArchive {
     pub archive_version: i32,
@@ -93,9 +62,6 @@ pub struct ParsedAlembicArchive {
     pub objects: Vec<ParsedAlembicMesh>,
 }
 
-// ============================================================================
-// Low-level Ogawa container writer (groups + data blocks + bit-63 addressing)
-// ============================================================================
 
 struct OgawaBuilder {
     buf: Vec<u8>,
@@ -103,11 +69,9 @@ struct OgawaBuilder {
 
 impl OgawaBuilder {
     fn new() -> Self {
-        // Reserve 16-byte Ogawa file header
         Self { buf: vec![0u8; 16] }
     }
 
-    /// Writes an Ogawa Data stream (`size: u64le` + raw payload) and returns its flagged reference.
     fn write_data(&mut self, payload: &[u8]) -> u64 {
         let offset = self.buf.len() as u64;
         self.buf.extend_from_slice(&(payload.len() as u64).to_le_bytes());
@@ -115,7 +79,6 @@ impl OgawaBuilder {
         offset | DATA_FLAG_BIT
     }
 
-    /// Writes a 16-byte deterministic digest prefix followed by `raw` payload (Alembic sample convention).
     fn write_hashed_data(&mut self, raw: &[u8]) -> u64 {
         let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
         let mut h2: u64 = 0x1000_0000_01b3_9e37;
@@ -133,7 +96,6 @@ impl OgawaBuilder {
         offset | DATA_FLAG_BIT
     }
 
-    /// Writes an Ogawa Group (`child_count: u64le` + `child_refs: [u64le]`) and returns its clean group offset.
     fn write_group(&mut self, children: &[u64]) -> u64 {
         let offset = self.buf.len() as u64;
         self.buf.extend_from_slice(&(children.len() as u64).to_le_bytes());
@@ -152,9 +114,6 @@ impl OgawaBuilder {
     }
 }
 
-// ============================================================================
-// AbcCoreOgawa Property & Object Headers Encoding
-// ============================================================================
 
 #[repr(u32)]
 #[derive(Clone, Copy)]
@@ -182,9 +141,8 @@ fn write_u32_str(out: &mut Vec<u8>, s: &str) {
 
 fn encode_object_header(out: &mut Vec<u8>, name: &str, inline_meta: &str) {
     write_u32_str(out, name);
-    out.push(0xFFu8); // inline metadata indicator
+    out.push(0xFFu8);
     write_u32_str(out, inline_meta);
-    // AbcCoreOgawa ObjectHeader always appends 16-byte properties hash + 16-byte children hash.
     out.extend_from_slice(&[0u8; 32]);
 }
 
@@ -201,29 +159,28 @@ fn encode_property_header(
 ) {
     let first_zero = num_samples <= 1;
     let has_ts = time_sampling_idx != 0;
-    // size_hint = 2 => u32 lengths/indices (`INT_BASED_ON_SIZE_HINT`)
     let mut info: u32 = (prop_type as u32) & 0x3;
     info |= (2u32 & 0x3) << 2;
     info |= ((pod as u32) & 0xF) << 4;
     if has_ts {
-        info |= 1u32 << 8; // has non-zero timeSamplingIndex (AbcCoreOgawa spec)
+        info |= 1u32 << 8;
     }
     if num_samples > 1 {
-        info |= 1u32 << 9; // changed indices present
+        info |= 1u32 << 9;
     }
-    info |= 1u32 << 10; // is_homogenous
+    info |= 1u32 << 10;
     if first_zero {
-        info |= 1u32 << 11; // first & last changed index == 0
+        info |= 1u32 << 11;
     }
     info |= ((extent as u32) & 0xFF) << 12;
-    info |= 0xFFu32 << 20; // inline metadata_index = 0xff
+    info |= 0xFFu32 << 20;
 
     out.extend_from_slice(&info.to_le_bytes());
     if !matches!(prop_type, PropType::Compound) {
         out.extend_from_slice(&num_samples.to_le_bytes());
         if !first_zero {
-            out.extend_from_slice(&1u32.to_le_bytes()); // first_changed_index
-            out.extend_from_slice(&(num_samples.saturating_sub(1)).to_le_bytes()); // last_changed_index
+            out.extend_from_slice(&1u32.to_le_bytes());
+            out.extend_from_slice(&(num_samples.saturating_sub(1)).to_le_bytes());
         }
         if has_ts {
             out.extend_from_slice(&time_sampling_idx.to_le_bytes());
@@ -259,12 +216,10 @@ fn convert_xform_to_yup(m: [f64; 16], yup: bool) -> [f64; 16] {
     if !yup {
         return m;
     }
-    // Basis change B: (x, y, z)_Zup -> (x, z, -y)_Yup; M_yup = B * M_zup * B^-1
     let mut b = [0.0f64; 16];
     b[0] = 1.0;
-    b[6] = 1.0; // y_yup = z_zup (row 1 col 2 in col-major: col2*4+1 = 9? No, col*4 + row)
+    b[6] = 1.0;
     let _ = b;
-    // Direct column-major matrix conjugation: col j' = B * (M * (B^-1 e_j))
     let bx = |v: [f64; 3]| -> [f64; 3] { [v[0], v[2], -v[1]] };
     let b_inv = |v: [f64; 3]| -> [f64; 3] { [v[0], -v[2], v[1]] };
     let mul_m3 = |v: [f64; 3]| -> [f64; 3] {
@@ -358,8 +313,6 @@ fn write_array_property_samples(ogawa: &mut OgawaBuilder, samples: &[Vec<u8>], _
     let mut children = Vec::with_capacity(samples.len() * 2);
     for s_bytes in samples {
         let data_ref = ogawa.write_hashed_data(s_bytes);
-        // Official AbcCoreOgawa 1D arrays use `DATA_FLAG_BIT` (offset 0 = empty data sentinel)
-        // for dimensions so AwImpl infers the 1D count from `payload_bytes / (pod_size * extent)`.
         children.push(data_ref);
         children.push(DATA_FLAG_BIT);
     }
@@ -374,7 +327,6 @@ fn write_scalar_property_samples(ogawa: &mut OgawaBuilder, samples: &[Vec<u8>]) 
     ogawa.write_group(&children)
 }
 
-/// Serializes animated objects (`Xform` + `PolyMesh`) to an Alembic Ogawa (`.abc`) binary byte stream.
 pub fn write_alembic_ogawa_bytes(
     objects: &[AlembicObjectSample<'_>],
     opts: AlembicExportOptions,
@@ -396,11 +348,9 @@ pub fn write_alembic_ogawa_bytes(
 
     let mut ogawa = OgawaBuilder::new();
 
-    // Archive root slots 0 & 1: versions
     let c0_arch_ver = ogawa.write_data(&ALEMBIC_ARCHIVE_VERSION.to_le_bytes());
     let c1_file_ver = ogawa.write_data(&ALEMBIC_FILE_VERSION.to_le_bytes());
 
-    // Build top-level child Object groups (each Xform hosts its child PolyMesh)
     let mut top_child_groups: Vec<u64> = Vec::with_capacity(objects.len());
     let mut top_obj_headers = Vec::<u8>::new();
 
@@ -420,7 +370,6 @@ pub fn write_alembic_ogawa_bytes(
         }
         let expected_v = base_mesh.verts.len();
 
-        // Prepare PolyMesh samples across frames
         let mut p_samples: Vec<Vec<u8>> = Vec::with_capacity(obj.mesh_frames.len());
         let mut p_counts: Vec<u64> = Vec::with_capacity(obj.mesh_frames.len());
         let mut n_samples: Vec<Vec<u8>> = Vec::with_capacity(obj.mesh_frames.len());
@@ -466,8 +415,6 @@ pub fn write_alembic_ogawa_bytes(
             p_counts.push(pts.len() as u64);
             p_samples.push(pack_f32_triples(&pts));
 
-            // Audit F6: preserve face-varying corner normals (in CW reversed corner order
-            // matching `.faceIndices`) when populated; else use vertex_normals or face average.
             let nrms: Vec<[f32; 3]> = if use_fvr_normals {
                 let mut out = Vec::new();
                 for (fi, f) in frame_mesh.faces.iter().enumerate() {
@@ -494,10 +441,6 @@ pub fn write_alembic_ogawa_bytes(
             n_samples.push(pack_f32_triples(&nrms));
         }
 
-        // Static polygon topology (faceCounts + faceIndices).
-        // Audit F3: Alembic polygon winding is clockwise viewed from
-        // outside, opposite engine CCW — reverse each face on write
-        // (mirrors Blender abc_writer_mesh.cc).
         let mut face_counts: Vec<i32> = Vec::with_capacity(base_mesh.faces.len());
         let mut face_indices: Vec<i32> = Vec::with_capacity(base_mesh.faces.len() * 4);
         for f in &base_mesh.faces {
@@ -574,7 +517,6 @@ pub fn write_alembic_ogawa_bytes(
         );
         let mut geom_children = vec![p_grp, fc_grp, fi_grp, bnds_grp, n_grp];
 
-        // Audit F20: emit primary `uv` GeomParam and any additional named `uv_layers`.
         let mut uv_layers_to_emit: Vec<(String, Vec<&[[f32; 2]]>)> = Vec::new();
         if base_mesh.faces.iter().all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len()) {
             uv_layers_to_emit.push((
@@ -641,7 +583,6 @@ pub fn write_alembic_ogawa_bytes(
             );
         }
 
-        // Emit vertex/face-varying RGBA color attributes inside `.arbGeomParams` matching Blender 5.3.1.
         let mut color_layers_to_emit: Vec<(String, Vec<&[[f32; 4]]>)> = Vec::new();
         let active_col_name = base_mesh.active_color_layer.as_deref().unwrap_or("Col").to_string();
         if base_mesh.faces.iter().all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len()) {
@@ -710,7 +651,6 @@ pub fn write_alembic_ogawa_bytes(
         geom_children.push(geom_hdr_ref);
         let geom_compound_grp = ogawa.write_group(&geom_children);
 
-        // Shape root `.prop` compound wrapping `.geom`
         let mut shape_prop_hdr = Vec::new();
         encode_property_header(
             &mut shape_prop_hdr,
@@ -727,7 +667,6 @@ pub fn write_alembic_ogawa_bytes(
         let shape_child_hdr_ref = ogawa.write_data(&[]);
         let shape_obj_grp = ogawa.write_group(&[shape_props_grp, shape_child_hdr_ref]);
 
-        // Parent Xform animated 4x4 matrix frames
         let xframes: Vec<[f64; 16]> = if obj.xform_frames.is_empty() {
             vec![identity_mat4_f64()]
         } else {
@@ -793,7 +732,6 @@ pub fn write_alembic_ogawa_bytes(
             "schema=AbcGeom_PolyMesh_v1;schemaBaseType=AbcGeom_GeomBase_v1;schemaObjTitle=AbcGeom_PolyMesh_v1:.geom",
         );
         let xf_children_hdr_ref = ogawa.write_data(&xf_children_hdrs);
-        // AbcCoreOgawa ObjectGroup order: [.prop, child_objects..., ObjectHeaders].
         let xf_obj_grp = ogawa.write_group(&[xf_props_grp, shape_obj_grp, xf_children_hdr_ref]);
         top_child_groups.push(xf_obj_grp);
 
@@ -804,7 +742,6 @@ pub fn write_alembic_ogawa_bytes(
         );
     }
 
-    // kTop Object Group: [top .prop, child Xform objects..., child ObjectHeaders]
     let top_props_hdr_ref = ogawa.write_data(&[]);
     let top_props_grp = ogawa.write_group(&[top_props_hdr_ref]);
     let top_obj_hdr_ref = ogawa.write_data(&top_obj_headers);
@@ -814,20 +751,16 @@ pub fn write_alembic_ogawa_bytes(
     ktop_children.push(top_obj_hdr_ref);
     let c2_top_group = ogawa.write_group(&ktop_children);
 
-    // Child 3: global metadata
     let meta_str = format!(
         "_ai_AlembicVersion=Alembic 1.8.6;_ai_Application=Aetheria Geometry Kernel;_ai_FPS={fps:.3};"
     );
     let c3_meta = ogawa.write_data(meta_str.as_bytes());
 
-    // Child 4: TimeSampling table (entry 0 = static default t=0; entry 1 = uniform animated frames)
     let mut ts_bytes = Vec::new();
-    // ts 0: uniform 1 sample @ 0.0s
-    ts_bytes.extend_from_slice(&1u32.to_le_bytes()); // max_sample
-    ts_bytes.extend_from_slice(&1.0f64.to_le_bytes()); // time_per_cycle
-    ts_bytes.extend_from_slice(&1u32.to_le_bytes()); // num_samples
+    ts_bytes.extend_from_slice(&1u32.to_le_bytes());
+    ts_bytes.extend_from_slice(&1.0f64.to_le_bytes());
+    ts_bytes.extend_from_slice(&1u32.to_le_bytes());
     ts_bytes.extend_from_slice(&opts.start_time_s.to_le_bytes());
-    // ts 1: uniform fps animation
     let dt = 1.0 / fps;
     ts_bytes.extend_from_slice(&(max_frames as u32).to_le_bytes());
     ts_bytes.extend_from_slice(&dt.to_le_bytes());
@@ -837,7 +770,6 @@ pub fn write_alembic_ogawa_bytes(
     }
     let c4_time_samplings = ogawa.write_data(&ts_bytes);
 
-    // Child 5: empty indexed metadata table (inline 0xFF metadata used directly on headers)
     let c5_indexed_meta = ogawa.write_data(&[]);
 
     let root_off = ogawa.write_group(&[
@@ -851,7 +783,6 @@ pub fn write_alembic_ogawa_bytes(
     Ok(ogawa.finish(root_off))
 }
 
-/// Writes an Alembic Ogawa (`.abc`) animation cache file to disk.
 pub fn write_alembic_ogawa_file(
     path: &Path,
     objects: &[AlembicObjectSample<'_>],
@@ -864,13 +795,8 @@ pub fn write_alembic_ogawa_file(
         .map_err(|e| format!("write .abc bytes failed: {e}"))
 }
 
-// ============================================================================
-// Ogawa `.abc` Reader / Structural Verifier
-// ============================================================================
 
 fn read_u64(data: &[u8], off: usize) -> Result<u64, String> {
-    // Audit F27: checked offset arithmetic (corrupt offsets near
-    // usize::MAX must Err, not wrap the bounds check and panic slicing).
     let end = off
         .checked_add(8)
         .ok_or_else(|| "Ogawa offset overflow".to_string())?;
@@ -883,8 +809,6 @@ fn read_u64(data: &[u8], off: usize) -> Result<u64, String> {
 fn read_ogawa_group(data: &[u8], group_off: u64) -> Result<Vec<u64>, String> {
     let off = (group_off & !DATA_FLAG_BIT) as usize;
     let cnt = read_u64(data, off)? as usize;
-    // Audit F27: bound the entry count by bytes actually present before
-    // allocating from the untrusted count.
     let entries_bytes = data.len().saturating_sub(off + 8);
     if cnt > entries_bytes / 8 {
         return Err("Ogawa group entry count exceeds available data".into());
@@ -925,13 +849,8 @@ fn read_u32_str(slice: &[u8], cur: &mut usize) -> Result<String, String> {
     Ok(s)
 }
 
-/// Nil data ref (flag set, offset 0): terminator at the end of
-/// array-property sample groups in Alembic-library-written files
-/// (audit F12; verified against a Blender 5.3.1 export).
 const OGAWA_NIL_REF: u64 = DATA_FLAG_BIT;
 
-/// Split a compound/object group into body child refs and its trailing
-/// header payload (last child when it is a data ref).
 fn ogawa_group_body(data: &[u8], group_ref: u64) -> Result<(Vec<u64>, Option<Vec<u8>>), String> {
     let children = read_ogawa_group(data, group_ref)?;
     match children.last() {
@@ -943,12 +862,6 @@ fn ogawa_group_body(data: &[u8], group_ref: u64) -> Result<(Vec<u64>, Option<Vec
     }
 }
 
-/// Parse property-header entry names from a compound header payload
-/// (audit F12). Numeric fields and string lengths are encoded with the
-/// per-entry size hint (bits 2-3: 1/2/4/8 bytes); Alembic-library
-/// writers pick the smallest fitting hint (Blender uses u8 here),
-/// while this crate's writer always uses u32. Returns the names
-/// collected before any malformed entry (callers fall back).
 fn parse_property_header_names(hdr: &[u8]) -> Vec<String> {
     let mut names = Vec::new();
     let mut cur = 0usize;
@@ -973,13 +886,13 @@ fn parse_property_header_names(hdr: &[u8]) -> Vec<String> {
         let first_zero = (info >> 11) & 1 == 1;
         let meta_idx = (info >> 20) & 0xFF;
         if ptype != 0 {
-            read_sized(hdr, &mut cur, width); // next_sample_index
+            read_sized(hdr, &mut cur, width);
             if changed && !first_zero {
-                read_sized(hdr, &mut cur, width); // first_changed_index
-                read_sized(hdr, &mut cur, width); // last_changed_index
+                read_sized(hdr, &mut cur, width);
+                read_sized(hdr, &mut cur, width);
             }
             if has_ts {
-                read_sized(hdr, &mut cur, width); // time_sampling_index
+                read_sized(hdr, &mut cur, width);
             }
         }
         let Some(name_len) = read_sized(hdr, &mut cur, width) else { break };
@@ -1002,10 +915,6 @@ fn parse_property_header_names(hdr: &[u8]) -> Vec<String> {
     names
 }
 
-/// Parse object-header entry names: u32-length name, metadata-index
-/// byte (0xFF = inline u32-length metadata string follows), then —
-/// in Alembic-library files — a 32-byte object guid when the metadata
-/// index is not inline (audit F12, verified on a Blender export).
 fn parse_object_header_names(hdr: &[u8]) -> Vec<String> {
     let mut names = Vec::new();
     let mut cur = 0usize;
@@ -1017,16 +926,13 @@ fn parse_object_header_names(hdr: &[u8]) -> Vec<String> {
             let Ok(_inline) = read_u32_str(hdr, &mut cur) else { break };
         }
         if hdr.len() - cur >= 32 {
-            cur += 32; // 16-byte props hash + 16-byte children hash
+            cur += 32;
         }
         names.push(name);
     }
     names
 }
 
-/// Breadth-first search (bounded) for a compound group whose property
-/// header names include all `required`. Returns the group ref and its
-/// parsed header names (audit F12 schema walking by name).
 fn find_compound_with_names(
     data: &[u8],
     root_ref: u64,
@@ -1060,7 +966,6 @@ fn find_compound_with_names(
     None
 }
 
-/// Map a compound group's header names to its body child refs.
 fn compound_child_map(
     data: &[u8],
     group_ref: u64,
@@ -1074,9 +979,6 @@ fn compound_child_map(
         .collect())
 }
 
-/// Sample data refs of an array-property group. Alembic-library
-/// layout: sample refs followed by a nil terminator. Legacy layout
-/// (this crate's writer): (data, element-count) pairs per sample.
 fn array_sample_refs(grp: &[u64]) -> Vec<u64> {
     if grp.last() == Some(&OGAWA_NIL_REF) {
         grp.iter()
@@ -1088,7 +990,6 @@ fn array_sample_refs(grp: &[u64]) -> Vec<u64> {
     }
 }
 
-/// Parses an Alembic Ogawa (`.abc`) binary stream into structured time-sampled `Xform` + `PolyMesh` data.
 pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, String> {
     if data.len() < 16 || data[0..5] != OGAWA_MAGIC || data[6..8] != OGAWA_VERSION {
         return Err("[CHECK] Invalid Ogawa Alembic header".into());
@@ -1101,7 +1002,6 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
 
     let c0 = read_ogawa_data(data, root_children[0])?;
     let c1 = read_ogawa_data(data, root_children[1])?;
-    // Audit F27: version payloads must hold at least the i32.
     if c0.len() < 4 || c1.len() < 4 {
         return Err("[CHECK] Ogawa version payload too short".into());
     }
@@ -1112,16 +1012,13 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
     }
     let metadata = String::from_utf8_lossy(read_ogawa_data(data, root_children[3])?).to_string();
 
-    // Parse TimeSampling table
     let ts_raw = read_ogawa_data(data, root_children[4])?;
     let mut ts_cur = 0usize;
     let mut last_times = Vec::new();
     while ts_cur + 16 <= ts_raw.len() {
-        ts_cur += 12; // max_sample + time_per_cycle
+        ts_cur += 12;
         let num_s = u32::from_le_bytes(ts_raw[ts_cur..ts_cur + 4].try_into().unwrap()) as usize;
         ts_cur += 4;
-        // Audit REG-N4: bound the allocation by entries actually present
-        // (each sample time is 8 bytes) before trusting the raw count.
         if num_s > ts_raw.len().saturating_sub(ts_cur) / 8 {
             return Err("[CHECK] Ogawa TimeSampling count exceeds payload".into());
         }
@@ -1140,16 +1037,9 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
     if ktop_children.len() < 2 {
         return Err("[CHECK] Invalid kTop object group".into());
     }
-    // Audit F12: select top-level IObjects by header name instead of
-    // assuming a fixed child position. Alembic-library files place the
-    // top `.prop` compound (`.childBnds`) FIRST and name each object in
-    // the kTop header; this crate's writer places objects first and the
-    // props compound last. Name matching handles the former; the legacy
-    // positional order is the fallback when matching fails.
     let top_hdr_bytes = read_ogawa_data(data, *ktop_children.last().unwrap())?;
     let top_names = parse_object_header_names(&top_hdr_bytes);
     let ktop_body = &ktop_children[..ktop_children.len() - 1];
-    // Collect top-level object groups (skipping `kTop`'s own `.prop` compound whether it sits first or last).
     let obj_groups: Vec<u64> = ktop_body
         .iter()
         .copied()
@@ -1172,8 +1062,6 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
     let mut parsed_objects = Vec::with_capacity(selected.len());
 
     for (obj_name, obj_ref) in selected {
-        // Geometry compound by schema walk (audit F12): the compound
-        // whose property header names include P + .faceCounts.
         let Some((geom_ref, geom_names)) =
             find_compound_with_names(data, obj_ref, &["P", ".faceCounts"])
         else {
@@ -1190,8 +1078,6 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                 .or_else(|| geom_body.get(legacy_idx).copied())
         };
 
-        // Xform `.vals` samples by name — require `.inherits` alongside `.vals` so
-        // UV/color GeomParam compounds inside `.geom` are never mistaken for an Xform.
         let mut xform_samples = Vec::new();
         if let Some((xf_ref, xf_names)) = find_compound_with_names(data, obj_ref, &[".vals", ".inherits"]) {
             if let Ok(map) = compound_child_map(data, xf_ref, &xf_names) {
@@ -1315,8 +1201,6 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             Ok((uvs, idxs))
         };
 
-        // Face-varying UV GeomParam (`uv` compound: .vals + optional .indices),
-        // plus any additional named UV GeomParam compounds (`F20`).
         let (uv_samples, mut uv_indices) = match geom_map.get("uv") {
             Some(&uv_ref) => read_uv_compound(uv_ref)?,
             None => (Vec::new(), Vec::new()),
@@ -1340,7 +1224,6 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             }
         }
 
-        // Color GeomParams from `.arbGeomParams` (direct Array property or `.vals`+`.indices` Compound).
         let mut color_layers: Vec<(String, Vec<Vec<[f32; 4]>>, Vec<i32>)> = Vec::new();
         let decode_color_samples = |grp: &[u64]| -> Result<Vec<Vec<[f32; 4]>>, String> {
             let mut out = Vec::new();
@@ -1422,9 +1305,6 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             }
         }
 
-        // Audit F3: Alembic stores clockwise winding; reverse each face
-        // segment back to engine CCW (mirrors Blender abc_reader_mesh.cc).
-        // UV indices are per-corner and reverse with their face segment.
         for (si, fidxs) in face_index_samples.iter_mut().enumerate() {
             let fcs = face_count_samples
                 .get(si)
@@ -1483,11 +1363,7 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
     })
 }
 
-// ============================================================================
-// USDA Animated Interchange Writer (`+ USD bila perlu`, M44)
-// ============================================================================
 
-/// Serializes animated objects to a Pixar USD ASCII (`.usda`) stage with `timeSamples`.
 pub fn export_usda_animation(
     objects: &[AlembicObjectSample<'_>],
     opts: AlembicExportOptions,
@@ -1541,7 +1417,6 @@ pub fn export_usda_animation(
             s.push_str("    }\n");
         }
 
-        // Audit F8: emit Materials scope when materials are attached so rel material:binding resolves.
         let has_materials = !m0.materials.is_empty() || m0.faces.iter().any(|f| f.mat_id > 0);
         let mut mat_names: Vec<(u16, String)> = Vec::new();
         if has_materials {
@@ -1580,7 +1455,6 @@ pub fn export_usda_animation(
             .collect();
         s.push_str(&format!("        int[] faceVertexCounts = [{}]\n", fc.join(", ")));
         s.push_str(&format!("        int[] faceVertexIndices = [{}]\n", fi.join(", ")));
-        // Audit F8: full precision points (never fixed {:.6} truncation).
         s.push_str("        point3f[] points.timeSamples = {\n");
         for (fi_idx, fm) in obj.mesh_frames.iter().enumerate() {
             let pts: Vec<String> = fm
@@ -1595,7 +1469,6 @@ pub fn export_usda_animation(
         }
         s.push_str("        }\n");
 
-        // Audit F6 + F8: face-varying normals preserving per-corner split normals cleanly.
         let frame_fvr_normals = |fm: &PolyMesh| -> Vec<String> {
             let has_vn = fm.vertex_normals.len() == fm.verts.len() && !fm.vertex_normals.is_empty();
             let mut out = Vec::new();
@@ -1631,7 +1504,6 @@ pub fn export_usda_animation(
             s.push_str("        } (\n            interpolation = \"faceVarying\"\n        )\n");
         }
 
-        // Audit F20: primary `primvars:st` + named `uv_layers`.
         let mut emitted_primary_uv = false;
         if m0.faces.iter().all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len()) {
             let st_vals: Vec<String> = m0
@@ -1672,7 +1544,6 @@ pub fn export_usda_animation(
             }
         }
 
-        // Audit F22: `primvars:displayColor` (`faceVarying`).
         if m0.faces.iter().all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len()) {
             let cols: Vec<String> = m0
                 .faces
@@ -1685,7 +1556,6 @@ pub fn export_usda_animation(
             ));
         }
 
-        // Audit F8: SubD edge creases when present.
         if !m0.edge_creases.is_empty() {
             let mut c_idx = Vec::with_capacity(m0.edge_creases.len() * 2);
             let mut c_len = Vec::with_capacity(m0.edge_creases.len());
@@ -1735,11 +1605,6 @@ mod tests {
 
     #[test]
     fn ogawa_blender_fixture_reads_by_name_with_uvs() {
-        // Audit F12 regression: genuine Blender 5.3.1 Alembic export
-        // (cube size 2) — kTop props-first layout, hint-u8 property
-        // headers, nil-terminated array samples, `uv` GeomParam with
-        // .vals/.indices, face-varying normals. The positional reader
-        // previously read the UV group as normals (garbled) or failed.
         let bytes = include_bytes!("test_fixtures/blender_cube.abc");
         let archive = read_alembic_ogawa_bytes(bytes).unwrap();
         assert_eq!(archive.objects.len(), 1, "one top object expected");
@@ -1759,10 +1624,8 @@ mod tests {
             "indices in range: {:?}",
             obj.face_indices
         );
-        // Face-varying normals: 24 corners.
         assert_eq!(obj.normal_samples.len(), 1);
         assert_eq!(obj.normal_samples[0].len(), 24, "fvr normals per corner");
-        // UV GeomParam present with remap indices.
         assert_eq!(obj.uv_samples.len(), 1, "uv sample present");
         assert!(!obj.uv_samples[0].is_empty(), "uv values present");
         assert_eq!(obj.uv_indices.len(), 24, "uv indices per corner");
@@ -1777,21 +1640,17 @@ mod tests {
 
     #[test]
     fn ogawa_corrupt_group_count_errors_without_panic() {
-        // Audit F27 regression: a group header claiming u64::MAX entries
-        // must Err via the bounds check, never capacity-overflow abort.
         let mut data = Vec::new();
         data.extend_from_slice(&OGAWA_MAGIC);
         data.push(0u8);
         data.extend_from_slice(&OGAWA_VERSION);
-        data.extend_from_slice(&16u64.to_le_bytes()); // root group at 16
-        data.extend_from_slice(&u64::MAX.to_le_bytes()); // bogus entry count
+        data.extend_from_slice(&16u64.to_le_bytes());
+        data.extend_from_slice(&u64::MAX.to_le_bytes());
         assert!(read_alembic_ogawa_bytes(&data).is_err());
     }
 
     #[test]
     fn ogawa_timesampling_huge_count_errors_without_abort() {
-        // Audit REG-N4 regression: a TimeSampling count of u32::MAX must
-        // Err via the payload bound, never attempt a ~34GB allocation.
         fn push_data(buf: &mut Vec<u8>, payload: &[u8]) -> u64 {
             let off = buf.len() as u64;
             buf.extend_from_slice(&(payload.len() as u64).to_le_bytes());
@@ -1810,7 +1669,7 @@ mod tests {
         buf.extend_from_slice(&OGAWA_MAGIC);
         buf.push(0u8);
         buf.extend_from_slice(&OGAWA_VERSION);
-        buf.extend_from_slice(&0u64.to_le_bytes()); // root_off placeholder
+        buf.extend_from_slice(&0u64.to_le_bytes());
         let c0 = push_data(&mut buf, &0i32.to_le_bytes());
         let c1 = push_data(&mut buf, &10_000i32.to_le_bytes());
         let meta = push_data(&mut buf, b"");
@@ -1866,7 +1725,6 @@ mod tests {
         assert!((po.xform_samples[2][12] - 1.0).abs() < 1e-6);
         assert_eq!(po.point_samples.len(), 3);
         assert_eq!(po.face_counts.len(), m0.faces.len());
-        // Z-up +1.0m offset converts to Y-up +1.0m in frame 2
         assert!((po.point_samples[2][0][1] - po.point_samples[0][0][1] - 1.0).abs() < 1e-4);
 
         let usda = export_usda_animation(&[obj], opts).expect("encode .usda");
@@ -1917,7 +1775,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Alembic binary preserves face-varying split normals + primary & extra named UV layers
         let abc = write_alembic_ogawa_bytes(&[obj.clone()], opts).unwrap();
         let parsed = read_alembic_ogawa_bytes(&abc).unwrap();
         let po = &parsed.objects[0];
@@ -1929,7 +1786,6 @@ mod tests {
             po.extra_uv_layers.iter().map(|e| &e.0).collect::<Vec<_>>()
         );
 
-        // USDA emits metersPerUnit, normals, st + LightMap, displayColor, creases, and Materials
         let usda = export_usda_animation(&[obj], opts).unwrap();
         assert!(usda.contains("metersPerUnit = 0.01"));
         assert!(usda.contains("primvars:normals"));

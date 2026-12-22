@@ -1,41 +1,23 @@
-//! Exact analytic surface metadata tracked alongside [`crate::mesh::PolyMesh`].
-//!
-//! Sculta's polyhedral CSG kernel remains the sole topological and homotopy oracle. Primitives tag
-//! faces with an optional [`SurfaceRef`] into [`crate::mesh::PolyMesh::surfaces`]; rigid/uniform
-//! transforms update those records in closed form and CSG boolean splits inherit `(id, same_sense)`
-//! verbatim. At STEP export time ([`crate::step_brep`]), the polyhedral boundary graph lifts these
-//! exact implicit surfaces into watertight ISO 10303-21 `MANIFOLD_SOLID_BREP` solids without
-//! embedding a B-Rep boolean kernel.
 
 use crate::math::Vec3;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::FRAC_PI_2;
 
-/// Minimum radial segment count for a revolved/cylindrical primitive to be tagged as a curved
-/// analytic quadric. Coarser prisms (e.g. a 6-sided hex nut `cyl(..., segs=6)`) are tagged as
-/// individual planar faces so they export as crisp flat `PLANE`s rather than cylinders.
 pub const MIN_ANALYTIC_CURVED_SEGS: usize = 16;
 
-/// Reference from a [`crate::mesh::Face`] to an [`AnalyticSurface`] entry on its owning mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SurfaceRef {
-    /// Index into `PolyMesh::surfaces`.
     pub id: u32,
-    /// `true` when the face's outward solid normal agrees with the surface's canonical outward
-    /// normal (`ADVANCED_FACE(..., .T.)`); `false` for interior/inverted faces such as drilled
-    /// cylindrical bores (`ADVANCED_FACE(..., .F.)`).
     pub same_sense: bool,
 }
 
 impl SurfaceRef {
-    /// Create a new surface reference with explicit orientation agreement.
     #[inline]
     #[must_use]
     pub const fn new(id: u32, same_sense: bool) -> Self {
         Self { id, same_sense }
     }
 
-    /// Return the same surface reference with inverted orientation sense.
     #[inline]
     #[must_use]
     pub const fn flipped(self) -> Self {
@@ -46,29 +28,19 @@ impl SurfaceRef {
     }
 }
 
-/// Exact implicit/parametric surface primitive aligned with ISO 10303-21 (STEP AP214).
-///
-/// Every variant defines a smooth signed-distance function `f(p) = 0` whose canonical gradient
-/// points outward when `(ref_dir, axis × ref_dir, axis)` forms a right-handed frame.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum AnalyticSurface {
-    /// Planar surface `dot(normal, p - origin) = 0`.
     Plane {
         origin: Vec3,
         normal: Vec3,
         ref_dir: Vec3,
     },
-    /// Right circular cylinder of `radius` around `(origin, axis)`.
     Cylinder {
         origin: Vec3,
         axis: Vec3,
         ref_dir: Vec3,
         radius: f64,
     },
-    /// Right circular cone (`CONICAL_SURFACE`): at axial coordinate `z = dot(p - origin, axis)`,
-    /// radius is `base_radius + z * tan(semi_angle)`, with `base_radius >= 0` and
-    /// `semi_angle in (0, pi/2)`. `axis` always points in the direction of *increasing* radius,
-    /// matching ISO 10303-21 Part 42.
     Cone {
         origin: Vec3,
         axis: Vec3,
@@ -76,14 +48,12 @@ pub enum AnalyticSurface {
         base_radius: f64,
         semi_angle: f64,
     },
-    /// Sphere of `radius` centered at `center`.
     Sphere {
         center: Vec3,
         axis: Vec3,
         ref_dir: Vec3,
         radius: f64,
     },
-    /// Torus with `major_radius > minor_radius > 0` centered at `center` with revolution `axis`.
     Torus {
         center: Vec3,
         axis: Vec3,
@@ -93,7 +63,6 @@ pub enum AnalyticSurface {
     },
 }
 
-/// Construct a deterministic unit vector orthogonal to unit vector `axis`.
 #[inline]
 #[must_use]
 pub fn ortho_ref_dir(axis: Vec3, preferred: Option<Vec3>) -> Vec3 {
@@ -108,7 +77,6 @@ pub fn ortho_ref_dir(axis: Vec3, preferred: Option<Vec3>) -> Vec3 {
 }
 
 impl AnalyticSurface {
-    /// Construct a normalized [`AnalyticSurface::Plane`].
     #[must_use]
     pub fn plane(origin: Vec3, normal: Vec3) -> Self {
         let n = normal.normalized();
@@ -120,7 +88,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Construct a normalized [`AnalyticSurface::Cylinder`].
     #[must_use]
     pub fn cylinder(origin: Vec3, axis: Vec3, radius: f64) -> Self {
         let a = axis.normalized();
@@ -133,8 +100,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Construct a normalized [`AnalyticSurface::Cone`] from a Z-like axis segment
-    /// `(origin_at_small_end, axis_toward_large_end, base_radius >= 0, semi_angle)`.
     #[must_use]
     pub fn cone(origin: Vec3, axis: Vec3, base_radius: f64, semi_angle: f64) -> Self {
         let a = axis.normalized();
@@ -148,7 +113,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Construct a normalized [`AnalyticSurface::Sphere`].
     #[must_use]
     pub fn sphere(center: Vec3, radius: f64) -> Self {
         Self::Sphere {
@@ -159,7 +123,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Construct a normalized [`AnalyticSurface::Torus`].
     #[must_use]
     pub fn torus(center: Vec3, axis: Vec3, major_radius: f64, minor_radius: f64) -> Self {
         let a = axis.normalized();
@@ -173,7 +136,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Returns `true` if all stored parameters are finite and strictly valid.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         match *self {
@@ -248,7 +210,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Exact Euclidean signed distance `f(p)` (`0` on the surface, positive outside).
     #[must_use]
     pub fn signed_distance(&self, p: Vec3) -> f64 {
         match *self {
@@ -274,8 +235,6 @@ impl AnalyticSurface {
                 let z = d.dot(axis);
                 let radial = (d - axis * z).len();
                 let (sa, ca) = semi_angle.sin_cos();
-                // Exact perpendicular signed distance to the cone's generator line:
-                // (r - r_0) * cos(alpha) - z * sin(alpha)
                 (radial - base_radius) * ca - z * sa
             }
             Self::Sphere { center, radius, .. } => (p - center).len() - radius,
@@ -294,7 +253,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Canonical outward unit normal `grad f(p)` (unit length everywhere away from singular axes).
     #[must_use]
     pub fn unit_normal(&self, p: Vec3) -> Vec3 {
         match *self {
@@ -364,7 +322,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Outward solid normal taking [`SurfaceRef::same_sense`] into account.
     #[inline]
     #[must_use]
     pub fn oriented_normal(&self, p: Vec3, same_sense: bool) -> Vec3 {
@@ -372,7 +329,6 @@ impl AnalyticSurface {
         if same_sense { n } else { -n }
     }
 
-    /// Exact closed-form orthogonal projection of `p` onto this surface.
     #[must_use]
     pub fn project_point(&self, p: Vec3) -> Vec3 {
         let f = self.signed_distance(p);
@@ -380,7 +336,6 @@ impl AnalyticSurface {
         p - n * f
     }
 
-    /// Translate the surface by `delta`.
     #[must_use]
     pub fn translated(&self, delta: Vec3) -> Self {
         match *self {
@@ -444,7 +399,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Rotate the surface by proper orthogonal 3×3 matrix `m`.
     #[must_use]
     pub fn rotated_mat3(&self, m: &[[f64; 3]; 3]) -> Self {
         match *self {
@@ -523,12 +477,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Apply component-wise scale `s` (including reflections when `s.x * s.y * s.z < 0`).
-    ///
-    /// Returns `None` if a non-uniform scale turns a circular quadric into an unsupported
-    /// elliptical/ellipsoidal surface (allowing callers to demote just those faces to facets).
-    /// Canonical outward normals are preserved even across reflections, so `SurfaceRef::same_sense`
-    /// remains unchanged.
     #[must_use]
     pub fn scaled(&self, s: Vec3) -> Option<Self> {
         let ax = s.x.abs();
@@ -547,9 +495,6 @@ impl AnalyticSurface {
                 normal,
                 ref_dir,
             } => {
-                // Covariant normal transform: n' = (S^{-T} n).normalized(), preserving outward
-                // direction even across reflections (where scale_pt reverses orientation and
-                // PolyMesh::scale reverses face winding to restore outward normals).
                 let inv_n = Vec3::new(normal.x / s.x, normal.y / s.y, normal.z / s.z);
                 if inv_n.len_sq() < 1e-24 {
                     return None;
@@ -578,8 +523,6 @@ impl AnalyticSurface {
                         radius: radius * ax,
                     });
                 }
-                // Also preserve axis-aligned cylinders stretched along their axis when the two
-                // perpendicular scale factors match (e.g. scaling a Z-cylinder by (1, 1, 2)).
                 let perp_scale = if axis.x.abs() > 1.0 - 1e-9 && (ay - az).abs() <= 1e-9 * max_s {
                     Some(ay)
                 } else if (axis.y.abs() > 1.0 - 1e-9 && (ax - az).abs() <= 1e-9 * max_s)
@@ -616,7 +559,6 @@ impl AnalyticSurface {
                         semi_angle,
                     });
                 }
-                // Preserve axis-aligned cones stretched along their axis with uniform radial scale.
                 let (axial_scale, radial_scale) =
                     if axis.x.abs() > 1.0 - 1e-9 && (ay - az).abs() <= 1e-9 * max_s {
                         Some((ax, ay))
@@ -682,9 +624,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Offset the surface along its canonical outward normal by `d` (negative offsets inward).
-    ///
-    /// Returns `None` if offsetting collapses a curved surface to a non-positive radius.
     #[must_use]
     pub fn offset(&self, d: f64) -> Option<Self> {
         if !d.is_finite() {
@@ -732,7 +671,6 @@ impl AnalyticSurface {
                         semi_angle,
                     })
                 } else {
-                    // Shift origin along +axis to the new apex where radius = 0.
                     let shift_z = -r0 / (sa / ca);
                     Some(Self::Cone {
                         origin: origin + axis * shift_z,
@@ -776,7 +714,6 @@ impl AnalyticSurface {
         }
     }
 
-    /// Apply a similarity transform around `pivot`: `p' = pivot + R * ((p - pivot) * sc) + shift`.
     #[must_use]
     pub fn similarity_transformed(
         &self,
@@ -792,8 +729,6 @@ impl AnalyticSurface {
         Some(s.translated(pivot + shift))
     }
 
-    /// Check if two plane surfaces (with their respective `same_sense` flags) represent the exact
-    /// same oriented geometric plane within `tol`.
     #[must_use]
     pub fn same_oriented_plane(
         &self,
@@ -822,8 +757,6 @@ impl AnalyticSurface {
         eff_a.dot(eff_b) > 1.0 - 1e-8 && (ob - oa).dot(eff_a).abs() <= dist_tol
     }
 
-    /// Check if two non-plane surfaces represent the same geometric quadric with the same oriented
-    /// normal direction within `dist_tol`.
     #[must_use]
     pub fn same_oriented_quadric(
         &self,
@@ -892,8 +825,6 @@ impl AnalyticSurface {
     }
 }
 
-/// Solve a 3×3 linear system `A x = b` via partial-pivoting Gaussian elimination.
-/// Returns `None` if the matrix is singular or ill-conditioned.
 pub fn solve_3x3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
     for col in 0..3 {
         let mut pivot = col;
@@ -937,10 +868,6 @@ pub fn solve_3x3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
     Some(x)
 }
 
-/// Snap a polyhedral corner vertex `seed` to the exact intersection of 3 analytic surfaces via
-/// damped 3×3 Newton-Raphson (`f_0 = f_1 = f_2 = 0`).
-///
-/// Returns `Some(p)` only when residuals drop below `1e-10` and `||p - seed|| <= max_disp`.
 #[must_use]
 pub fn snap_3_surfaces(
     s0: &AnalyticSurface,
@@ -992,11 +919,6 @@ pub fn snap_3_surfaces(
     (final_err < 1e-10 && (p - seed).len() <= max_disp).then_some(p)
 }
 
-/// Project `seed` onto the intersection curve `{f_a(p) = 0, f_b(p) = 0}` via Levenberg-Marquardt
-/// damped 2×3 Gauss-Newton (`dp = -J^T (J J^T + lambda I)^{-1} f`).
-///
-/// Damping prevents divergence near rank-deficient tangential saddle points (e.g. equal-radius
-/// orthogonal cylinders where `||grad(f_a) × grad(f_b)|| -> 0`).
 #[must_use]
 pub fn project_2_surfaces(
     sa: &AnalyticSurface,
@@ -1018,7 +940,6 @@ pub fn project_2_surfaces(
         let a01 = ga.dot(gb);
         let a11 = gb.dot(gb);
         let cross_sq = ga.cross(gb).len_sq();
-        // Smooth LM damping when gradients are nearly parallel (tangential saddle).
         let lambda = if cross_sq < 1e-6 { 1e-5 } else { 0.0 };
         let m00 = a00 + lambda;
         let m11 = a11 + lambda;
@@ -1048,7 +969,6 @@ pub fn project_2_surfaces(
                 break;
             }
         } else {
-            // Backtrack half-step once
             let half = p + dp * 0.5;
             let half_err = sa.signed_distance(half).abs().max(sb.signed_distance(half).abs());
             if half_err < err {
@@ -1061,9 +981,6 @@ pub fn project_2_surfaces(
     p
 }
 
-/// Compute the exact unit tangent vector of the intersection curve `{f_a = 0, f_b = 0}` at `p`,
-/// oriented to agree with `chord_hint`. Falls back smoothly to `chord_hint` right at a tangential
-/// saddle where `||grad(f_a) × grad(f_b)|| < 1e-4`.
 #[must_use]
 pub fn intersection_tangent(
     sa: &AnalyticSurface,
@@ -1108,7 +1025,6 @@ mod tests {
     fn equal_radius_orthogonal_cylinders_project_smoothly_at_saddle() {
         let c1 = AnalyticSurface::cylinder(Vec3::ZERO, Vec3::Z, 10.0);
         let c2 = AnalyticSurface::cylinder(Vec3::ZERO, Vec3::X, 10.0);
-        // Near the saddle point (0, 10, 0) where both normals equal +Y
         let p = project_2_surfaces(&c1, &c2, Vec3::new(0.01, 9.95, 0.01), 1.0);
         assert!(p.is_finite());
         assert!(c1.signed_distance(p).abs() < 1e-6);
@@ -1117,16 +1033,14 @@ mod tests {
 
     #[test]
     fn cone_signed_distance_and_normal_match_iso_step_convention() {
-        // Frustum r_bot=4 at z=-5, r_top=2 at z=+5 -> radius increases toward -Z
         let axis = -Vec3::Z;
-        let origin = Vec3::new(0.0, 0.0, 5.0); // small end r=2
+        let origin = Vec3::new(0.0, 0.0, 5.0);
         let semi_angle = (2.0_f64 / 10.0).atan();
         let cone = AnalyticSurface::cone(origin, axis, 2.0, semi_angle);
         assert!(cone.signed_distance(Vec3::new(2.0, 0.0, 5.0)).abs() < 1e-12);
         assert!(cone.signed_distance(Vec3::new(4.0, 0.0, -5.0)).abs() < 1e-12);
         assert!(cone.signed_distance(Vec3::new(3.0, 0.0, 0.0)).abs() < 1e-12);
         let n = cone.unit_normal(Vec3::new(3.0, 0.0, 0.0));
-        // Outward normal leans upward (+Z) and outward (+X)
         assert!(n.x > 0.9 && n.z > 0.1, "unexpected cone normal: {n:?}");
     }
 }

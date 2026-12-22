@@ -1,4 +1,3 @@
-//! Mesh operator: bevel (`geometry::core::model::ops::bevel`, parity G41 split).
 
 mod entry;
 mod general;

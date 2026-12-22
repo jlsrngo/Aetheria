@@ -1,8 +1,3 @@
-//! Geometry node `Points` primitive (`geometry::nodes::points_primitive`,
-//! Blender `node_geo_points.cc` — Fase 3 census closure).
-//!
-//! Creates `count` points with per-point `position` (vector field, default
-//! origin) and `radius` (scalar field, default 0.1) evaluated over `0..count`.
 
 use super::graph::GeometryNodeGraph;
 use super::*;
@@ -57,9 +52,6 @@ pub(super) fn eval_points_primitive(
                 "[CHECK] Points '{node_id}' produced invalid radius {radius} at index {i}"
             ));
         }
-        // `PointSample` carries `(pos, normal, yaw_rad)`; radius is validated
-        // per point and positive finite (points cloud attribute substrate
-        // stores `PointSample` directly).
         out.push(PointSample {
             pos,
             normal: Vec3::Z,
@@ -114,7 +106,6 @@ mod tests {
             assert!((pt.pos.z - 1.5).abs() < 1e-12);
         }
 
-        // Negative radius field is rejected explicitly.
         let mut bad_nodes = BTreeMap::new();
         bad_nodes.insert(
             "bad".to_string(),

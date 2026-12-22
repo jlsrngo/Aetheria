@@ -1,21 +1,11 @@
-//! Dual mesh construction (Blender Dual Mesh geometry node, kernel
-//! parity K2-adjacent): new vertices at face centroids, new faces
-//! around each original vertex. Closed-manifold input only.
 
 use super::*;
 
-/// Builds the dual mesh of a closed manifold `mesh` (Blender
-/// `node_geo_dual_mesh`): one output vertex per input face (at its
-/// centroid) and one output face per input vertex (the cycle of
-/// incident face centroids). Non-closed or non-manifold input is
-/// rejected with an explicit error; per-face materials are not
-/// carried over (output faces use material 0).
 pub fn dual_mesh(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("[CHECK] dual mesh: empty mesh".into());
     }
     let nv = mesh.verts.len();
-    // Closed-manifold check: every undirected edge incident to exactly 2 faces.
     let mut edge_faces: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for face in &mesh.faces {
         let m = face.verts.len();
@@ -38,7 +28,6 @@ pub fn dual_mesh(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
             ));
         }
     }
-    // Per-vertex incident faces (fi, prev_v, next_v) for the fan walk.
     let mut v_inc: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); nv];
     for (fi, f) in mesh.faces.iter().enumerate() {
         let m = f.verts.len();
@@ -50,7 +39,6 @@ pub fn dual_mesh(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     out.materials = mesh.materials.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
-    // Dual vertices at input face centroids (vertex average).
     let mut centroid_of_face: Vec<usize> = Vec::with_capacity(mesh.faces.len());
     for f in &mesh.faces {
         let c = f
@@ -66,8 +54,6 @@ pub fn dual_mesh(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
         if inc.is_empty() {
             return Err(format!("[CHECK] dual mesh: isolated vertex {vi}"));
         }
-        // Walk the cyclic fan via prev->next pairing (same scheme as the
-        // bevel general path); a broken cycle means a non-manifold vertex.
         let mut by_prev: HashMap<usize, (usize, usize)> = HashMap::with_capacity(inc.len());
         let mut fan_valid = true;
         for &(fi, prev_v, next_v) in inc {
@@ -97,9 +83,6 @@ pub fn dual_mesh(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
         if !fan_valid {
             return Err(format!("[CHECK] dual mesh: vertex {vi} has a non-manifold fan"));
         }
-        // Orient the dual face consistently with the primal oriented manifold:
-        // walking `prev -> next` in primal face corners visits incident faces CW when
-        // viewed along the outward surface normal, so reversing gives the CCW dual loop.
         fan_faces.reverse();
         let dual_loop: Vec<usize> = fan_faces.iter().map(|&fi| centroid_of_face[fi]).collect();
         out.add_face(dual_loop, op_id, Some("dual"));
@@ -115,8 +98,6 @@ mod tests {
 
     #[test]
     fn dual_mesh_of_cube_is_octahedron() {
-        // Cube dual: 6 face-centroid verts at axis poles, 8 corner faces,
-        // closed octahedron volume 4/3 (Blender Dual Mesh on a cube).
         let mesh = make_box(2.0, 2.0, 2.0, 1);
         let out = dual_mesh(&mesh, 1).unwrap();
         assert_eq!(out.verts.len(), 6, "one dual vert per cube face");
@@ -131,7 +112,6 @@ mod tests {
 
     #[test]
     fn dual_mesh_rejects_open_and_nonmanifold_input() {
-        // Open sheet: boundary edges incident to 1 face.
         let mut sheet = PolyMesh::new();
         for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
             sheet.add_vert(Vec3::new(x, y, 0.0));
@@ -139,7 +119,6 @@ mod tests {
         sheet.add_face(smallvec![0, 1, 2, 3], 1, None);
         let err = dual_mesh(&sheet, 1).unwrap_err();
         assert!(err.contains("closed manifold"), "open sheet error: {err}");
-        // Three sheets on one edge: incident count 3.
         let mut bad = PolyMesh::new();
         for &(x, y, z) in &[(0.0,0.0,0.0),(1.0,0.0,0.0),(1.0,1.0,0.0),(0.0,1.0,0.0),(1.0,-1.0,0.0),(0.0,-1.0,0.0),(1.0,0.0,1.0),(0.0,0.0,1.0)] {
             bad.add_vert(Vec3::new(x, y, z));

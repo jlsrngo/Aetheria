@@ -1,6 +1,5 @@
 use super::*;
 
-// Freeze the original sweep independently so candidate lookup changes cannot change the oracle.
 fn old_remap(verts: &[Vec3], tol: f64) -> (Vec<Vec3>, Vec<usize>) {
     let nv = verts.len();
     let tol_sq = tol * tol;

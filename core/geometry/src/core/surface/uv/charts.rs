@@ -1,11 +1,9 @@
-//! Chart segmentation (dihedral seams, concave split, boundary checks).
 use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::types::{count_non_manifold_edges, UvMeshPrep, UvStats};
 
-/// Split a face list into face-edge-connected components so no UV chart ever has disconnected islands.
 pub(crate) fn split_connected_components(
     faces: &[usize],
     face_nbrs: &[Vec<usize>],
@@ -33,10 +31,6 @@ pub(crate) fn split_connected_components(
     comps
 }
 
-/// Segment mesh faces into smooth dihedral-angle charts (`<= angle_deg`) using:
-/// - Area-sorted flood-fill seeding + running area-weighted average normal (from `hullyeah`)
-/// - Fold-free small-island absorption (merges tiny `<= 4`-face / `< 1.5%`-area slivers cleanly)
-/// - Open topological disk enforcement (zero closed-shell foldovers)
 pub(crate) fn segment_charts(
     mesh: &PolyMesh,
     prep: &UvMeshPrep,
@@ -49,8 +43,6 @@ pub(crate) fn segment_charts(
     let cos_thresh = angle_deg.clamp(5.0, 179.0).to_radians().cos();
     let face_n = &prep.face_n;
     let face_a = &prep.face_a;
-    // K-MAT1: manual seams remove the shared-edge adjacency entirely, so no
-    // flood-fill or absorption pass can ever cross a seam (Blender `BM_ELEM_SEAM`).
     let has_seam = |fi: usize, nb: usize| -> bool {
         if seams.is_empty() {
             return false;
@@ -80,7 +72,6 @@ pub(crate) fn segment_charts(
     };
     let face_nbrs = &filtered_nbrs;
 
-    // Seed flood-fill from largest-area faces first so major surfaces claim coherent charts
     let mut seed_order: Vec<usize> = (0..nf).collect();
     seed_order.sort_by(|&a, &b| face_a[b].total_cmp(&face_a[a]).then_with(|| a.cmp(&b)));
 
@@ -111,13 +102,11 @@ pub(crate) fn segment_charts(
                 if face_chart[nb] != usize::MAX {
                     continue;
                 }
-                // Attach collinear/micro-sliver stitch faces directly to their neighboring chart
                 if face_n[nb].len_sq() <= 1e-18 {
                     face_chart[nb] = cid;
                     chart.push(nb);
                     continue;
                 }
-                // Local dihedral smoothness + bounded angular drift against both seed and running mean
                 if face_n[fi].dot(face_n[nb]) >= cos_thresh
                     && seed_n.dot(face_n[nb]) >= seed_dot_min
                     && cur_n.dot(face_n[nb]) >= seed_dot_min * 0.90
@@ -130,7 +119,6 @@ pub(crate) fn segment_charts(
         raw_charts.push(chart);
         chart_avg_n.push(avg_n);
     }
-    // Any isolated degenerate faces not adjacent to a valid face get their own fallback chart
     for (start, slot) in face_chart.iter_mut().enumerate() {
         if *slot == usize::MAX {
             let cid = raw_charts.len();
@@ -140,8 +128,6 @@ pub(crate) fn segment_charts(
         }
     }
 
-    // Fold-free small-island absorption (up to 3 passes): absorb tiny fragmented charts
-    // (<= 4 faces or < 1.5% mesh area) into their best normal-aligned neighbor when fold-free.
     let min_absorb_area = prep.total_area * 0.015;
     let absorb_cos = (seed_dot_min * 0.70).max(0.35);
     for _pass in 0..(if absorb_small { 3 } else { 0 }) {
@@ -170,7 +156,6 @@ pub(crate) fn segment_charts(
                     if chart_avg_n[nb_c].len_sq() <= 1e-18 {
                         continue;
                     }
-                    // Never merge across a sharp CAD crease (> angle_deg)
                     if face_n[fi].len_sq() > 1e-18
                         && face_n[nb_f].len_sq() > 1e-18
                         && face_n[fi].dot(face_n[nb_f]) < cos_thresh
@@ -304,7 +289,6 @@ pub(crate) fn pt_in_tri_strict(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2
     (d1 > EPS && d2 > EPS && d3 > EPS) || (d1 < -EPS && d2 < -EPS && d3 < -EPS)
 }
 
-/// Collect chart-local triangulated indices for `ch`.
 pub(crate) fn collect_chart_tris(mesh: &PolyMesh, ch: &super::types::Chart) -> Vec<[usize; 3]> {
     let mut tris = Vec::new();
     for (lfi, &fi) in ch.faces.iter().enumerate() {
@@ -316,8 +300,6 @@ pub(crate) fn collect_chart_tris(mesh: &PolyMesh, ch: &super::types::Chart) -> V
     tris
 }
 
-/// Detect intra-chart 2D triangle-triangle overlap (segment crossing or vertex
-/// containment) even when every triangle has positive signed area (`E9`).
 pub(crate) fn chart_has_2d_overlap(
     tris: &[[usize; 3]],
     uvs: &[[f64; 2]],
@@ -389,7 +371,6 @@ pub(crate) fn chart_has_2d_overlap(
     false
 }
 
-/// Count non-degenerate 3D triangles that have inverted or collapsed 2D UV area.
 pub(crate) fn count_bad_uv_tris(
     mesh: &PolyMesh,
     faces: &[usize],
@@ -441,10 +422,6 @@ pub(crate) fn count_bad_uv_tris(
     (bad, uv_area_abs)
 }
 
-/// Blender `p_chart_fill_holes` analogue: detect internal boundary loops (all
-/// boundary cycles strictly shorter than the longest outer boundary loop) and
-/// synthesize a temporary centroid vertex + reverse-wound fan triangles so
-/// LSCM/ABF++ solve across enclosed holes without inward pinching.
 pub(crate) fn collect_inner_hole_fill_tris(
     n_verts: usize,
     tris: &[[usize; 3]],
@@ -512,17 +489,11 @@ pub(crate) fn collect_inner_hole_fill_tris(
     (extra_tris, extra_verts)
 }
 
-/// Compute Level-1 OpenSubdiv limit-surface vertex positions (`0..mesh.verts.len()`)
-/// matching Blender `UnwrapOptions::use_subsurf_data`: callers unwrap on the
-/// smoothed subsurf contours and restore `mesh.verts` afterward while keeping the
-/// exact original face/corner topology.
 pub(crate) fn subsurf_contour_positions(mesh: &PolyMesh) -> Vec<Vec3> {
     let sub = crate::core::model::ops::subsurf_catmull_clark_ex(mesh, 1, None, true, 1);
     sub.verts[..mesh.verts.len()].to_vec()
 }
 
-/// Recompute UV stats for `mesh` after restoring original vertex positions from
-/// a `use_subsurf_data` proxy unwrap.
 pub(crate) fn recompute_uv_stats(mesh: &PolyMesh, charts: usize) -> UvStats {
     let mut total_uv_area = 0.0f64;
     let mut stretch_sum = 0.0f64;

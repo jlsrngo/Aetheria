@@ -1,4 +1,3 @@
-//! Input validation of both dialects: nothing the user typed may be dropped silently.
 use geometry::core::Scene;
 use geometry::lang::{eval_script, Dialect};
 
@@ -40,17 +39,12 @@ fn pipe_rejects_extra_positional_arguments() {
         assert!(e.contains("positional argument"), "{src} -> {e}");
         assert!(e.lines().count() == 1, "one-line message expected: {e}");
     }
-    // The message names the command and lists what it accepts.
     let e = pipe_err("p = box(1,1,1) | shell(0.1, true, 0.3)");
     assert!(e.contains("shell()") && e.contains("at most 2") && e.contains("open_top"), "{e}");
 }
 
 #[test]
 fn pipe_deform_rejects_a_positional_argument_it_would_drop() {
-    // deform's positional arguments fill mode, then that mode's parameters, in order. One whose
-    // parameter was also given by keyword, or that filled none, used to be ignored: deform("curve",
-    // path=p, "x") warped along z, and deform(mode="twist", "x", 90) twisted 45 degrees around z.
-    // A misspelt mode has no parameters to check, so it still reports the mode.
     for (src, needle) in [
         (
             "p = box(2,0.4,0.4) | deform(\"curve\", path=[(0,0,0),(2,0,0)], \"x\")",
@@ -83,13 +77,6 @@ fn pipe_deform_rejects_a_positional_argument_it_would_drop() {
 
 #[test]
 fn pipe_valid_deform_argument_forms_still_shape_the_part() {
-    // Positional, keyword and mixed forms, in either order, read each argument once. A curve warp
-    // of a bar along a straight path as long as the bar leaves its size as it was. Twisting a
-    // 0.4 x 0.4 bar 90 degrees makes it 0.4*sqrt(2) across. In Blender `MOD_simpledeform.cc:95,356`
-    // (pin `065ab41f`), `smd_factor = factor / (upper - lower)` and `scale = z * smd_factor` so
-    // `u in [-0.5, 0.5]` gives `1 + 0.5*1.0 = 1.5` at the far end of a `2 x 1 x 1` block (`[2, 1.5, 1.5]`).
-    // The lattice cage c widens the top of a 2-unit cube to 4 x 4.
-    // No axis, angle or factor here is its default (z, 45, 0.5), so ignoring one changes the size.
     let d = 0.4 * 2f64.sqrt();
     for (src, want) in [
         ("p = box(2,0.4,0.4) | deform(\"curve\", [(0,0,0),(2,0,0)], \"x\")", [2.0, 0.4, 0.4]),
@@ -130,7 +117,6 @@ fn pipe_rejects_a_second_expression_on_the_same_line() {
     let e = pipe_err("a = box(1,1,1)\nz = (1, 2, 3)[2]");
     assert!(e.starts_with("line 2:"), "{e}");
 
-    // A newline or ';' still separates statements, and a rejected line rolls back.
     let mut s = Scene::new();
     s.strict_manifold = true;
     eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1); b = box(2,2,2)\nc = sphere(1)").unwrap();
@@ -209,8 +195,6 @@ fn pipe_valid_forms_from_the_spec_evaluate() {
 
 #[test]
 fn pipe_mirror_and_align_reject_an_empty_axis() {
-    // An empty string names no axis: mirror("") and align("", ...) fail rather than act on x and z,
-    // just as mirror() and align() with no axis fail with "missing axis".
     for (src, needle) in [
         ("p = box(1,1,1) | mirror(\"\")", "line 1: | mirror(): invalid axis '' (use x, y, z)"),
         ("p = box(1,1,1) | mirror(axis=\"\", union=false)", "| mirror(): invalid axis ''"),
@@ -227,9 +211,6 @@ fn pipe_mirror_and_align_reject_an_empty_axis() {
 
 #[test]
 fn valid_mirror_and_align_axes_act_on_that_axis() {
-    // A unit cube moved to (1,2,3) and mirrored with union reaches -1.5, -2.5 or -3.5 on the
-    // mirrored axis only. Moved to (5,6,7), its lowest corner is (4.5,5.5,6.5), and align shifts
-    // it along the named axis only. Axes take either case, and only their first letter counts.
     for (dialect, src, want) in [
         (Dialect::Pipe, "p = box(1,1,1) | move(1,2,3) | mirror(x)", [-1.5, 1.5, 2.5]),
         (Dialect::Pipe, "p = box(1,1,1) | move(1,2,3) | mirror(\"Y\")", [0.5, -2.5, 2.5]),
@@ -281,8 +262,6 @@ fn pipe_surfaces_kernel_refusals_by_operation_name() {
 
 #[test]
 fn pipe_radial_rejects_an_axis_that_is_not_a_letter() {
-    // radial(axis=) used to read any value that is not a string, and "", as z. A bare x, y or z
-    // that names a variable or part is that value, so the message says what it got.
     for (src, needle) in [
         ("p = box(1,1,1) | radial(4, r=2, axis=5)", "line 1: | radial(): invalid axis: got 5, not x, y or z"),
         ("p = box(1,1,1) | pattern_radial(4, r=2, axis=(1,0,0))", "pattern_radial(): invalid axis: got a list"),
@@ -302,8 +281,6 @@ fn pipe_radial_rejects_an_axis_that_is_not_a_letter() {
 
 #[test]
 fn pipe_deform_rejects_an_axis_that_is_not_a_letter() {
-    // deform(axis=) did the same. Its 2nd positional argument is the axis, so deform("bend", 60)
-    // used to drop the 60 and bend 45 degrees around z.
     for (src, needle) in [
         ("p = box(0.4,0.4,3) | deform(\"bend\", axis=5, angle=60)", "line 1: | deform(): invalid axis: got 5, not x, y or z"),
         ("p = box(0.4,0.4,3) | deform(\"bend\", 60)", "deform(): invalid axis: got 60"),
@@ -321,8 +298,6 @@ fn pipe_deform_rejects_an_axis_that_is_not_a_letter() {
 
 #[test]
 fn pipe_deform_rejects_an_unknown_axis_letter() {
-    // radial, mirror and align already refused a letter other than x, y or z; deform bent,
-    // twisted, tapered and warped along z instead.
     for src in [
         "p = box(0.4,0.4,3) | deform(\"bend\", axis=\"q\", angle=60)",
         "p = box(0.4,0.4,3) | deform(\"twist\", \"q\", 90)",
@@ -338,11 +313,6 @@ fn pipe_deform_rejects_an_unknown_axis_letter() {
 
 #[test]
 fn valid_radial_and_deform_axes_still_orient_the_part() {
-    // radial(4, r=2) of a unit cube spans 5 x 5 across its axis and 1 along it. Twisting a
-    // 0.4 x 0.4 bar 90 degrees turns its ends 45 degrees each way, so it is 0.4*sqrt(2) across
-    // and keeps its length. A curve warp of such a bar along a straight path as long as the bar
-    // leaves its size as it was. Axes take either case and, as in mirror and align, only their
-    // first letter counts.
     let d = 0.4 * 2f64.sqrt();
     for (src, want) in [
         ("p = box(1,1,1) | radial(4, r=2)", [5.0, 5.0, 1.0]),
@@ -397,9 +367,6 @@ fn compact_rejects_trailing_tokens_and_bad_enums() {
 
 #[test]
 fn pipe_rejects_an_axis_other_than_x_y_z() {
-    // cyl/cone/pipe reject any axis but x, y or z, as mirror("q") and align("q", ...) do, instead of
-    // building the part along z. A bare x, y or z that names a variable or part is that value, so
-    // the message says what it got and to quote the axis.
     for (src, needle) in [
         ("p = cyl(0.5, 2, axis=\"q\")", "line 1: cyl(): invalid axis 'q' (use x, y, z)"),
         ("p = cyl(0.5, 2, axis=\"xx\")", "cyl(): invalid axis 'xx'"),
@@ -423,8 +390,6 @@ fn pipe_rejects_an_axis_other_than_x_y_z() {
 
 #[test]
 fn compact_rejects_an_axis_other_than_x_y_z() {
-    // `ax` takes x, y or z (any case) like the inline axis token; any other token or a missing
-    // value is an error instead of a part left on z.
     for (src, needle) in [
         ("new a cyl 0.5 2 ax q", "line 1: ax: invalid axis 'q' (usage: ax x|y|z)"),
         ("new a cyl 0.5 2 ax xq", "ax: invalid axis 'xq'"),
@@ -439,8 +404,6 @@ fn compact_rejects_an_axis_other_than_x_y_z() {
 
 #[test]
 fn valid_primitive_axes_orient_the_part() {
-    // cyl(0.5, 2) is 1 x 1 x 2 along z; axis x lays it along x and axis y along y, in any case.
-    // cone's 4th positional argument is segs, not an axis.
     for (dialect, src, want) in [
         (Dialect::Pipe, "p = cyl(0.5, 2)", [1.0, 1.0, 2.0]),
         (Dialect::Pipe, "p = cyl(0.5, 2, axis=z)", [1.0, 1.0, 2.0]),
@@ -498,7 +461,6 @@ fn pipe_count_arguments_must_be_whole_and_non_negative() {
 fn pipe_spec_kwargs_extrude2d_z0_and_readable_syntax_errors() {
     let mut s = Scene::new();
     s.strict_manifold = true;
-    // SPEC_PIPE short kwarg aliases must evaluate cleanly.
     eval_script(
         &mut s,
         Dialect::Pipe,
@@ -507,7 +469,6 @@ fn pipe_spec_kwargs_extrude2d_z0_and_readable_syntax_errors() {
     .unwrap();
     assert!(s.part_names().is_empty());
 
-    // extrude2d(z0=..., z1=...) respects extrusion bounds without double-shifting Z.
     eval_script(
         &mut s,
         Dialect::Pipe,
@@ -517,16 +478,12 @@ fn pipe_spec_kwargs_extrude2d_z0_and_readable_syntax_errors() {
     let bb = s.get_part("e").unwrap().aabb();
     assert!((bb.min.z - 2.0).abs() < 1e-9 && (bb.max.z - 5.0).abs() < 1e-9, "bbox={bb:?}");
 
-    // Parser syntax errors use readable token descriptions, not internal enum names.
     let err = pipe_err("a = box(1, 1");
     assert!(err.contains("expected ')'") && err.contains("end of input"), "err={err}");
 }
 
 #[test]
 fn pipe_rejects_non_finite_numbers_where_they_are_written() {
-    // `1e999` overflows f64 to inf, and so does `deg()` of a huge value. Strict mode let that reach
-    // a material colour (a bare `inf` in the GLB JSON, which no loader can parse) and only caught it
-    // in vertices later, as an opaque `NaN=8` invariant failure.
     for (src, needle) in [
         ("x = 1e999", "line 1: non-finite number '1e999'"),
         ("p = box(1,1,1) | color(1e999, 0, 0)", "line 1: non-finite number '1e999'"),
@@ -541,7 +498,6 @@ fn pipe_rejects_non_finite_numbers_where_they_are_written() {
 
 #[test]
 fn compact_rejects_non_finite_numbers_and_shorthand_operands() {
-    // `inf`, `nan` and `1e999` all parse as f64, and `1/inf` used to become a silent 0.
     for (src, needle) in [
         ("new a box 1 1 1\nmov a inf 0 0", "line 2: non-finite number 'inf'"),
         ("new a box 1 1 1\nmov a nan 0 0", "line 2: non-finite number 'nan'"),

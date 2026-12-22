@@ -8,9 +8,6 @@ use crate::print::PrintError;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-// ------------------------------------------------------------------------
-// Pure-Rust RFC-1951 Inflate + ZIP Parser for Independent Test Verification
-// ------------------------------------------------------------------------
 
 struct BitReader<'a> {
     data: &'a [u8],
@@ -274,15 +271,12 @@ fn parse_and_verify_zip(zip: &[u8]) -> BTreeMap<String, ZipEntry> {
 
 #[test]
 fn test_deflate_roundtrip_and_compression_ratio() {
-    // 1. Empty
     let c_empty = deflate_rfc1951(&[]);
     assert_eq!(inflate_rfc1951(&c_empty), b"");
 
-    // 2. 1-byte
     let c_one = deflate_rfc1951(b"Z");
     assert_eq!(inflate_rfc1951(&c_one), b"Z");
 
-    // 3. Multi-block (>100 KB) XML payload asserting >= 5x compression
     let mut big_xml = String::with_capacity(140_000);
     for i in 0..3500 {
         let _ = write!(
@@ -303,7 +297,6 @@ fn test_deflate_roundtrip_and_compression_ratio() {
     );
     assert_eq!(inflate_rfc1951(&c_xml), big_xml.as_bytes());
 
-    // 4. Deterministic pseudo-random incompressible bytes (triggers BTYPE=00 stored fallback)
     let mut state = 0x1234_5678_9ABC_DEF0u64;
     let mut rand_bytes = vec![0u8; 40_000];
     for b in &mut rand_bytes {
@@ -427,7 +420,6 @@ fn test_3mf_multi_material_submeshes_and_slicer_metadata() {
     assert!(ms.contains("subtype=\"normal_part\""));
 
     let prusa = std::str::from_utf8(&entries["Metadata/Slic3r_PE_model.config"].data).unwrap();
-    // Box has 6 quad faces = 12 tris: 5 faces (10 tris: 0..=9) + 1 top face (2 tris: 10..=11)
     assert!(prusa.contains(r#"firstid="0" lastid="9""#), "{prusa}");
     assert!(prusa.contains(r#"firstid="10" lastid="11""#), "{prusa}");
 
@@ -527,7 +519,6 @@ fn test_step_mm_export_and_guards() {
     assert!(step.contains("20.000000"));
     assert!(step.trim_end().ends_with("END-ISO-10303-21;"));
 
-    // Scaled meters -> mm (box + analytic cylinder check)
     let meter_box = make_box(0.04, 0.03, 0.02, 1);
     let scaled_step =
         String::from_utf8(export_step_scaled_mm_bytes(&meter_box, 1000.0).unwrap()).unwrap();
@@ -541,7 +532,6 @@ fn test_step_mm_export_and_guards() {
     assert!(cyl_step.contains("CIRCLE"));
     assert!(cyl_step.contains("10.00000000"));
 
-    // Empty / NaN / OOB / invalid scale guards
     assert!(matches!(
         export_step_mm_bytes(&PolyMesh::new()),
         Err(PrintError::InvalidMesh(_))
@@ -588,7 +578,6 @@ fn test_3mf_no_thumbnail_and_step_zero_length_edge() {
     let rels = std::str::from_utf8(&entries["_rels/.rels"].data).unwrap();
     assert!(!rels.contains("plate_1.png"));
 
-    // Mesh with two distinct vertex indices sharing identical coordinates (zero-length edge)
     let mut deg = make_box(10.0, 10.0, 10.0, 1);
     let v0 = deg.faces[0].verts[0];
     let duplicate = deg.add_vert(deg.verts[v0]);
@@ -598,7 +587,6 @@ fn test_3mf_no_thumbnail_and_step_zero_length_edge() {
     assert_eq!(step.matches("=EDGE_CURVE(").count(), 12);
     assert_eq!(step.matches("=ADVANCED_FACE(").count(), 6);
 
-    // A single planar polygon, even with valid edges, cannot form a STEP solid.
     deg.faces.truncate(1);
     assert!(export_step_mm_bytes(&deg).is_err());
 }
@@ -609,7 +597,6 @@ fn test_3mf_rejects_huge_nonfinite_area_and_collinear_degenerate_meshes() {
     let mat = get_material("PLA").unwrap();
     let opts = Export3mfOptions::default();
 
-    // 1. Huge triangle (1e308) -> face_area overflows to Inf -> InvalidMesh
     let mut huge = PolyMesh::new();
     let h0 = huge.add_vert(Vec3::new(0.0, 0.0, 0.0));
     let h1 = huge.add_vert(Vec3::new(1e308, 0.0, 0.0));
@@ -620,7 +607,6 @@ fn test_3mf_rejects_huge_nonfinite_area_and_collinear_degenerate_meshes() {
         Err(PrintError::InvalidMesh(_))
     ));
 
-    // 2. All-zero-area collinear triangle -> InvalidMesh
     let mut col = PolyMesh::new();
     let c0 = col.add_vert(Vec3::new(0.0, 0.0, 0.0));
     let c1 = col.add_vert(Vec3::new(10.0, 0.0, 0.0));
@@ -631,7 +617,6 @@ fn test_3mf_rejects_huge_nonfinite_area_and_collinear_degenerate_meshes() {
         Err(PrintError::InvalidMesh(_))
     ));
 
-    // 3. Scene with 1 valid box + 1 empty part still exports valid part safely
     let mut sc = Scene::new();
     sc.strict_manifold = false;
     let mut valid = make_box(20.0, 20.0, 20.0, 1);

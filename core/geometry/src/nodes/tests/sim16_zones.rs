@@ -15,8 +15,6 @@ fn mesh_of(v: GeoValue) -> PolyMesh {
 }
 
 fn shift_body() -> BTreeMap<String, GeoNodeKind> {
-    // body: Transform(state, +1 x) — "state" resolves via the zone step
-    // cache (state_param), like the existing §1C SimulationZone tests.
     let mut body = BTreeMap::new();
     body.insert(
         "move_step".into(),
@@ -52,8 +50,6 @@ fn kmot_sim16_repeat_zone_loops_state() {
 
 #[test]
 fn kmot_sim16_simulation_zone_skip_scales_dt_and_frames() {
-    // skip_frames=1 over 4 steps: body runs twice with sim_dt=2*dt each.
-    // Body shifts by sim_frame-independent +1 per run -> total +2 (vs +4 unskipped).
     let mut nodes = BTreeMap::new();
     nodes.insert("init".into(), GeoNodeKind::Cube { sx: 1.0, sy: 1.0, sz: 1.0 });
     nodes.insert(
@@ -76,7 +72,6 @@ fn kmot_sim16_simulation_zone_skip_scales_dt_and_frames() {
 
 #[test]
 fn kmot_sim16_for_each_element_point_and_face() {
-    // Body: translate the single-element mesh by +2x; joined output keeps all elements.
     let mut body = BTreeMap::new();
     body.insert("ext".into(), GeoNodeKind::ExternalMesh { input_key: "input".into() });
     body.insert(
@@ -118,7 +113,6 @@ fn kmot_sim16_for_each_element_point_and_face() {
     let faces = mesh_of(eval(&g, "each_face"));
     assert_eq!(faces.faces.len(), base.faces.len(), "face domain keeps one face per element");
     assert_eq!(faces.verts.len(), base.faces.iter().map(|f| f.verts.len()).sum::<usize>());
-    // Bad domain rejected.
     let mut bad_nodes = nodes.clone();
     bad_nodes.insert(
         "bad".into(),
@@ -135,7 +129,6 @@ fn kmot_sim16_for_each_element_point_and_face() {
 
 #[test]
 fn kmot_sim16_xpbd_coloring_pins_and_bend() {
-    // Grid sheet via Grid primitive -> XpbdSolver with pin + coloring + bend.
     let mut nodes = BTreeMap::new();
     nodes.insert(
         "sheet".into(),
@@ -164,13 +157,10 @@ fn kmot_sim16_xpbd_coloring_pins_and_bend() {
     let sheet = mesh_of(eval(&g, "sheet"));
     let plain = mesh_of(eval(&g, "plain"));
     let colored = mesh_of(eval(&g, "colored"));
-    // Gravity settles the sheet (z drops, floor respected).
     let zmin = |m: &PolyMesh| m.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
     assert!(zmin(&plain) <= -0.59 && zmin(&plain) >= -0.61, "floor clamp: {}", zmin(&plain));
     assert!(plain.verts.iter().all(|v| v.is_finite()));
-    // Coloring changes only constraint order, still settles on the floor.
     assert!(zmin(&colored) <= -0.59);
-    // Bend + pin: vertex 0 stays at its sheet position exactly.
     let bent = mesh_of(eval(&g, "bent"));
     assert!(
         (bent.verts[0] - sheet.verts[0]).len() < 1e-9,
@@ -179,7 +169,6 @@ fn kmot_sim16_xpbd_coloring_pins_and_bend() {
         sheet.verts[0]
     );
     assert!(bent.verts.iter().all(|v| v.is_finite()));
-    // Coloring validity: edges sharing a vertex never share a color.
     let colors = graph::color_distance_constraints(&sheet);
     let mut edges = std::collections::BTreeSet::new();
     for f in &sheet.faces {
@@ -207,7 +196,6 @@ fn kmot_sim16_xpbd_coloring_pins_and_bend() {
     }
     assert!(*colors.iter().max().unwrap() >= 2, "grid needs multiple colors");
 
-    // True XPBD dihedral-angle bend + mesh obstacle collider drape test.
     let mut nodes_col = BTreeMap::new();
     nodes_col.insert(
         "sheet".into(),
@@ -250,7 +238,6 @@ fn kmot_sim16_xpbd_coloring_pins_and_bend() {
     let center_v = draped.verts[2 * 6 + 2];
     let max_z = draped.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max);
     let corner_z = draped.verts[0].z;
-    // Cloth stays outside the r=0.4 sphere (cap max_z > 0.32) while free corners drape below it.
     assert!(
         max_z > 0.32 && corner_z < max_z - 0.15 && center_v.len() >= 0.37,
         "cloth must drape over r=0.4 collider sphere: max_z={max_z}, center_v={center_v:?}, corner_z={corner_z}"

@@ -1,4 +1,3 @@
-//! Binary glTF 2.0 (.glb) export: materials, primitive packing, scene assembly.
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 use crate::units::Unit;
@@ -9,11 +8,6 @@ use std::path::Path;
 
 use super::color::{srgb_rgba_to_linear, srgb_to_linear};
 
-/// Build a spec-compliant glTF 2.0 material JSON object from a Sculta `Material`.
-/// Converts sRGB `color[0..3]` and `emissive[0..3]` to linear RGB per glTF 2.0,
-/// emits `alphaMode: "BLEND"` whenever `color[3] < 1.0`, and records any used KHR
-/// material extensions (`KHR_materials_transmission`, `KHR_materials_ior`,
-/// `KHR_materials_emissive_strength`) in `used_extensions`.
 fn build_gltf_material(
     mat: &Material,
     used_extensions: &mut BTreeSet<&'static str>,
@@ -47,10 +41,6 @@ fn build_gltf_material(
     obj
 }
 
-/// K-MAT18: builds the glTF material `extensions` object for a `Material`
-/// (emissive strength / transmission / ior / clearcoat / sheen /
-/// iridescence / anisotropy / VRMC MToon), recording used extension names.
-/// Shared by the geometry exporter and the scene-core rig bridge exporter.
 pub fn material_extensions_json(
     mat: &Material,
     used_extensions: &mut BTreeSet<&'static str>,
@@ -170,7 +160,6 @@ fn gltf_material_dedup_key(mat: &Material) -> String {
     )
 }
 
-/// Compute deterministic triplanar box UV coordinates for vertex `p` on a face with normal `n`.
 #[inline]
 fn triplanar_uv(p: Vec3, n: Vec3) -> [f32; 2] {
     let ax = n.x.abs();
@@ -225,8 +214,6 @@ struct PackedGlbPrim {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
-    /// Extra named UV layers parallel to uvs (audit F20), exported
-    /// as TEXCOORD_1.. in order.
     uv_layers: Vec<Vec<[f32; 2]>>,
     uv_layer_names: Vec<String>,
     colors: Vec<[u16; 4]>,
@@ -242,9 +229,6 @@ struct PackedGlbPrim {
     bmax: [f32; 3],
 }
 
-/// Build per-material-group compacted, unconditionally welded triangle primitives with
-/// strictly unit-length normals for compact, engine-clean glTF 2.0 export.
-/// Positions are scaled by `scale` (`unit.meters_per_unit()`) to glTF metres.
 fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbPrim> {
     use std::collections::HashMap;
     let pos_quant = 1e6 / scale.clamp(1e-12, 1.0);
@@ -275,10 +259,6 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
     }
     let corner_normals = mesh.compute_corner_normals();
 
-    // Audit F20 residual: named UV layers beyond the active layer
-    // export as TEXCOORD_1.. (glTF has no layer names). Only fully
-    // aligned layers qualify; a layer mirroring Face::uvs exactly is
-    // skipped (it would duplicate TEXCOORD_0).
     let active_name = mesh.active_uv_layer.as_deref();
     let extra_layer_pairs: Vec<(String, &Vec<Vec<[f32; 2]>>)> = mesh
         .uv_layers
@@ -517,8 +497,6 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     } else {
                         triplanar_uv(v, proj_n)
                     };
-                    // glTF's V axis points down; Sculta's unwrap is V-up, so flip it here
-                    // (without this every UV triangle arrives mirrored in Blender and other glTF tools).
                     Some([uv[0], 1.0 - uv[1]])
                 } else {
                     None
@@ -678,14 +656,10 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
         .collect()
 }
 
-/// Serialize a PolyMesh to binary glTF 2.0 (.glb) bytes in memory (zero disk I/O),
-/// treating model coordinates as metres.
 pub fn write_glb_bytes(mesh: &PolyMesh, yup: bool) -> Result<Vec<u8>, String> {
     write_glb_bytes_with_unit(mesh, yup, Unit::Meter)
 }
 
-/// Serialize a PolyMesh to binary glTF 2.0 (.glb) bytes. glTF positions are defined in metres,
-/// so vertex positions are scaled from `unit` to metres (normals are unaffected).
 pub fn write_glb_bytes_with_unit(
     mesh: &PolyMesh,
     yup: bool,
@@ -751,8 +725,6 @@ pub(crate) fn write_named_glb_bytes(
             None
         };
 
-        // Audit F20: extra UV layers as TEXCOORD_1.. slices (only
-        // when the primitive carries TEXCOORD_0 data).
         let mut extra_slices: Vec<(usize, usize)> = Vec::new();
         if has_uvs {
             for layer in &p.uv_layers {
@@ -1144,23 +1116,18 @@ pub(crate) fn write_named_glb_bytes(
 
     let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
     let mut out = Vec::with_capacity(total_len);
-    // GLB Header
-    out.extend_from_slice(&0x46546C67u32.to_le_bytes()); // "glTF"
-    out.extend_from_slice(&2u32.to_le_bytes()); // version 2
+    out.extend_from_slice(&0x46546C67u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
     out.extend_from_slice(&(total_len as u32).to_le_bytes());
-    // JSON Chunk
     out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); // "JSON"
+    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
     out.extend_from_slice(&json_bytes);
-    // BIN Chunk
     out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x004E4942u32.to_le_bytes()); // "BIN\0"
+    out.extend_from_slice(&0x004E4942u32.to_le_bytes());
     out.extend_from_slice(&bin);
     Ok(out)
 }
 
-/// Export a multi-object named scene graph to binary glTF 2.0 (`.glb`) with true mesh instancing.
-/// Multiple nodes referencing the same `Arc<PolyMesh>` share a single glTF mesh buffer.
 pub fn write_scene_glb_bytes(
     nodes: &[(&str, &std::sync::Arc<PolyMesh>, [f64; 3])],
     yup: bool,
@@ -1168,9 +1135,6 @@ pub fn write_scene_glb_bytes(
     write_scene_glb_bytes_with_unit(nodes, yup, Unit::Meter)
 }
 
-/// Multi-node glTF export with positions and node translations scaled from `unit` to metres.
-/// Automatically runs O(V) structural/geometric deduplication (`deduplicate_scene_nodes`) so
-/// translated, rotated, or scaled copies share a single glTF mesh buffer.
 pub fn write_scene_glb_bytes_with_unit(
     nodes: &[(&str, &std::sync::Arc<PolyMesh>, [f64; 3])],
     yup: bool,
@@ -1193,9 +1157,6 @@ pub fn write_scene_glb_bytes_with_unit(
     write_scene_glb_bytes_with_options(&wrapped, unit, opts)
 }
 
-/// Hierarchical multi-node glTF 2.0 export with O(V) structural/geometric deduplication,
-/// nested slash-path group nodes, and quantized `int4` packaging policy (`DataInstance`,
-/// `EXT_mesh_gpu_instancing`, or spatial-cell GPU instancing).
 pub fn write_scene_glb_bytes_with_options(
     nodes: &[crate::instancing::SceneExportNode<'_>],
     unit: Unit,
@@ -1711,15 +1672,10 @@ pub fn write_scene_glb_bytes_with_options(
     Ok(out)
 }
 
-/// Export a PolyMesh to binary glTF 2.0 (.glb) with flat/smooth normals,
-/// optional explicit `TEXCOORD_0` UVs (omitted when no UVs exist so smooth `(POSITION, NORMAL)` vertices weld cleanly),
-/// and optional per-face PBR `materials`.
-/// Note: `yup = true` emits glTF 2.0 spec-compliant Y-up coordinates (`(x,y,z) -> (x,z,-y)`).
 pub fn write_glb(mesh: &PolyMesh, path: &Path, yup: bool) -> Result<(), String> {
     write_glb_with_unit(mesh, path, yup, Unit::Meter)
 }
 
-/// Write a `.glb` file, scaling positions from `unit` to glTF metres.
 pub fn write_glb_with_unit(
     mesh: &PolyMesh,
     path: &Path,

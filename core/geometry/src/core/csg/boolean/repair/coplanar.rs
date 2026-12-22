@@ -1,16 +1,11 @@
-//! Coplanar sliver unfolding and manifold-preserving coplanar simplification.
 use super::super::prelude::*;
 
-/// Unfold 180°-folded coplanar sliver triangles across shared interior manifold edges via exact
-/// zero-geometry-change edge flips `(a, b) -> (c, d)`. Preserves manifoldness, winding, and volume
-/// while eliminating self-intersections caused by seam snapping across ultra-thin coplanar wedges.
 pub(crate) fn unfold_coplanar_slivers(mesh: &mut PolyMesh) {
     let nf = mesh.faces.len();
     if nf < 4 {
         return;
     }
     for _pass in 0..4 {
-        // Build sorted undirected edge -> incident face list (zero HashMap)
         let mut edge_inc: Vec<(u64, u32, u8)> = Vec::with_capacity(nf * 3);
         for (fi, f) in mesh.faces.iter().enumerate() {
             if f.verts.len() != 3 {
@@ -68,7 +63,6 @@ pub(crate) fn unfold_coplanar_slivers(mesh: &mut PolyMesh) {
                     let a2 = mesh.faces[f2].verts[e2];
                     let b2 = mesh.faces[f2].verts[(e2 + 1) % 3];
                     let d = mesh.faces[f2].verts[(e2 + 2) % 3];
-                    // Must be consistently opposed half-edges: f1 has (a -> b), f2 has (b -> a)
                     if a2 == b
                         && b2 == a
                         && c != d
@@ -82,10 +76,6 @@ pub(crate) fn unfold_coplanar_slivers(mesh: &mut PolyMesh) {
                         let n2 = (pa - pb).cross(pd - pb);
                         let l1 = n1.len();
                         let l2 = n2.len();
-                        // Detect either:
-                        // (1) 180°-folded coplanar pair (opposite normals on the same plane), OR
-                        // (2) Zero-area / collinear bridge sliver lying on the shared edge of a larger
-                        //     coplanar triangle (which blocks direct vertex sharing across a rim!).
                         let is_folded =
                             l1 > 1e-18 && l2 > 1e-18 && n1.dot(n2) < -(1.0 - 1e-4) * l1 * l2;
                         let is_collinear_cap =
@@ -138,9 +128,6 @@ pub(crate) fn unfold_coplanar_slivers(mesh: &mut PolyMesh) {
     }
 }
 
-/// Strictly manifold-preserving, zero-error coplanar & collinear-ridge half-edge collapse.
-/// Enforces the exact Edelsbrunner Link Condition (`|N(u) âˆ© N(v)| == 2`, `shared_faces == 2`)
-/// plus positive oriented area preservation so `WT=true, NM=0` and exact volume are invariant.
 pub(crate) fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
     let nv = mesh.verts.len();
     let nf = mesh.faces.len();
@@ -170,7 +157,6 @@ pub(crate) fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
     let mut total_collapsed = 0usize;
     let mut nbrs_u: SmallVec<[usize; 16]> = SmallVec::new();
     let mut nbrs_v: SmallVec<[usize; 16]> = SmallVec::new();
-    // Track which vertices are dirty (need re-checking) and which have dead faces to prune.
     let mut dirty_v = vec![true; nv];
     let mut needs_prune = vec![false; nv];
 
@@ -188,7 +174,6 @@ pub(crate) fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
             if v_faces[u].len() < 3 {
                 continue;
             }
-            // Check distinct plane normals, consistent material, and analytic surface groups across incident faces of `u`
             let mut planes: SmallVec<[Vec3; 3]> = SmallVec::new();
             let mut surfs: SmallVec<[Option<SurfaceRef>; 3]> = SmallVec::new();
             let mat0 = mesh.faces[v_faces[u][0] as usize].mat_id;
@@ -214,7 +199,6 @@ pub(crate) fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
                 }
                 if !planes.iter().any(|p| p.dot(n) > 1.0 - 1e-6) {
                     if planes.len() >= 2 {
-                        // Corner with >=3 distinct planes: preserve exact geometry!
                         skip = true;
                         break;
                     }
@@ -225,7 +209,6 @@ pub(crate) fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
                 continue;
             }
 
-            // Collect deterministic sorted neighbor vertices of `u`
             nbrs_u.clear();
             for &fi32 in &v_faces[u] {
                 for &vi in &mesh.faces[fi32 as usize].verts {
@@ -247,11 +230,9 @@ pub(crate) fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
                     continue;
                 }
                 let udir = dir / dlen;
-                // Exact zero-error plane/ridge constraint
                 if planes.iter().any(|p| p.dot(udir).abs() > 1e-5) {
                     continue;
                 }
-                // Count shared alive faces between u and v (must be exactly 2)
                 let mut scnt = 0usize;
                 for &fi32 in &v_faces[u] {
                     let fv = &mesh.faces[fi32 as usize].verts;
@@ -266,7 +247,6 @@ pub(crate) fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
                     continue;
                 }
 
-                // Only prune `v_faces[v]` when one of `v`'s faces was actually killed
                 if needs_prune[v] {
                     v_faces[v].retain(|fi| alive[*fi as usize]);
                     needs_prune[v] = false;
@@ -284,7 +264,6 @@ pub(crate) fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
                     continue;
                 }
 
-                // Ensure every remaining triangle incident to `u` stays valid & unflipped after `u -> v`
                 let pv = mesh.verts[v];
                 for &fi32 in &v_faces[u] {
                     let fi = fi32 as usize;

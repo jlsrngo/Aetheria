@@ -1,14 +1,9 @@
-//! Blender (.blend) export via the optional Blender CLI bridge.
 use crate::mesh::PolyMesh;
 use crate::units::Unit;
 use std::path::Path;
 
 use super::glb::write_glb_bytes_with_unit;
 
-/// Convert glTF 2.0 binary (`.glb`) bytes into a native Blender `.blend` file via Blender CLI.
-///
-/// Locates Blender via `BLENDER_BIN`, then `blender` on `PATH`, and on macOS falls back to
-/// `/Applications/Blender.app/Contents/MacOS/Blender`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), String> {
     use std::process::Command;
@@ -150,7 +145,6 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
     Ok(())
 }
 
-/// Export a PolyMesh to a Blender `.blend` file via the optional Blender CLI bridge.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_blend_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
     let glb_bytes = write_glb_bytes_with_unit(mesh, true, unit)?;

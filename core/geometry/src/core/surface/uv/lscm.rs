@@ -1,4 +1,3 @@
-//! LSCM chart solver (planar basis / sparse conjugate gradient).
 use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
 use std::collections::{HashMap, HashSet};
@@ -7,8 +6,6 @@ use super::charts::{collect_inner_hole_fill_tris, count_bad_uv_tris};
 use super::relax::{chart_uv_distortion, relax_chart_arap};
 use super::types::Chart;
 
-/// LSCM chart solver with optional Blender `fill_holes` temporary hole-loop
-/// triangulation during the conformal solve.
 pub(crate) fn solve_chart_lscm_ex(
     mesh: &PolyMesh,
     faces: &[usize],
@@ -47,7 +44,6 @@ pub(crate) fn solve_chart_lscm_ex(
         Vec3::Z
     };
 
-    // Build orthonormal tangent basis (t1, t2) orthogonal to avg_n
     let up = if n_dir.z.abs() < 0.9 {
         Vec3::Z
     } else {
@@ -56,7 +52,6 @@ pub(crate) fn solve_chart_lscm_ex(
     let t1 = up.cross(n_dir).normalized();
     let t2 = n_dir.cross(t1).normalized();
 
-    // Check if chart is nearly planar (all non-degenerate face normals within ~1 deg of avg_n)
     let is_planar = faces.iter().all(|&fi| {
         let fnm = mesh.face_normal(fi);
         fnm.len_sq() <= 1e-18 || fnm.dot(n_dir) > 0.99985
@@ -73,7 +68,6 @@ pub(crate) fn solve_chart_lscm_ex(
     let mut best_bad = planar_bad;
 
     if !is_planar && n_verts >= 4 {
-        // Collect triangles in local vertex indices
         let mut tris: Vec<[usize; 3]> = Vec::new();
         for (idx, &fi) in faces.iter().enumerate() {
             let lv = &face_local_verts[idx];
@@ -97,7 +91,6 @@ pub(crate) fn solve_chart_lscm_ex(
             solve_init_uv.push([hp.dot(t1), hp.dot(t2)]);
         }
 
-        // Find boundary vertices of this chart and pin the 2 farthest apart (classic LSCM pinning!)
         let mut ec: HashMap<(usize, usize), usize> = HashMap::new();
         for t in &tris {
             for &(a, b) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -111,8 +104,6 @@ pub(crate) fn solve_chart_lscm_ex(
                 bverts.insert(b);
             }
         }
-        // K-MAT1: with >= 2 user pins in this chart they become the LSCM
-        // anchors (Blender `PVERT_PIN`); otherwise classic farthest-boundary pair.
         let local_user_pins: Vec<usize> = (0..n_verts)
             .filter(|&lvi| user_pins.contains(&local_to_global[lvi]))
             .collect();
@@ -140,12 +131,6 @@ pub(crate) fn solve_chart_lscm_ex(
             }
         }
 
-        // Assemble sparse normal equations A^T A x = A^T b for free vertices (u_i, v_i)
-        // Audit E8 residual: hold EVERY user pin in this chart at its
-        // planar-projection UV (Blender PVERT_PIN semantics), not just
-        // the farthest anchor pair. With no user pins, the classic
-        // farthest-boundary anchor pair stays fixed at canonical
-        // coordinates (legacy path below).
         let fixed_pins: Vec<usize> = if local_user_pins.is_empty() {
             vec![pin0, pin1]
         } else {
@@ -165,14 +150,12 @@ pub(crate) fn solve_chart_lscm_ex(
             let mut pin_vals = vec![[0.0f64; 2]; n_solve];
             let mut init_uv = solve_init_uv;
             if local_user_pins.is_empty() {
-                // Pin at well-conditioned canonical coordinates (0, 0) and (d3, 0)
                 let d3 = best_d2.sqrt();
                 let p0_uv = [0.0f64, 0.0f64];
                 let p1_uv = [d3, 0.0f64];
                 pin_vals[pin0] = p0_uv;
                 pin_vals[pin1] = p1_uv;
 
-                // Similarity-align planar initial guess to the canonical pin frame
                 let du = init_uv[pin1][0] - init_uv[pin0][0];
                 let dv = init_uv[pin1][1] - init_uv[pin0][1];
                 let plen2 = du * du + dv * dv;
@@ -191,9 +174,6 @@ pub(crate) fn solve_chart_lscm_ex(
                 init_uv[pin0] = p0_uv;
                 init_uv[pin1] = p1_uv;
             } else {
-                // Audit E8: hold every user pin at its planar-projection
-                // UV. The initial guess already lives in that frame, so
-                // no canonical similarity alignment is applied.
                 for &vi in &fixed_pins {
                     pin_vals[vi] = init_uv[vi];
                 }
@@ -218,8 +198,6 @@ pub(crate) fn solve_chart_lscm_ex(
                     continue;
                 }
 
-                // Scalar triple product identity: y2 = e2 · ((n_tri/area2) × (e1/l1)) = area2 / l1 > 0,
-                // so x1 * y2 = area2 > 0, sgn = +1, denom = area2, and gx = [-1/l1, 1/l1, 0].
                 let l1 = l1_sq.sqrt();
                 let inv_l1 = 1.0 / l1;
                 let area2 = area2_sq.sqrt();
@@ -363,7 +341,6 @@ pub(crate) fn solve_chart_lscm_ex(
                 if uv_area.abs() > 1e-12 {
                     let (lscm_bad, _) =
                         count_bad_uv_tris(mesh, faces, &face_local_verts, &solved_uvs, area_3d);
-                    // Prefer LSCM whenever it achieves zero inversions or beats planar fallback
                     if lscm_bad == 0 || lscm_bad <= best_bad {
                         uvs = solved_uvs;
                         best_bad = lscm_bad;
@@ -372,14 +349,10 @@ pub(crate) fn solve_chart_lscm_ex(
             }
         }
 
-        // Fold-safe local-global 2D ARAP isometric relaxation (from `hullyeah`):
-        // Only runs on doubly-curved charts with noticeable texel-density variation (`cv > 0.08`),
-        // and only accepted when it improves `texel_cv` without degrading conformal stretch or folds.
         if best_bad == 0 && tris.len() >= 2 && tris.len() <= 8000 && area_3d > 1e-12 {
             let (lscm_str, lscm_cv) = chart_uv_distortion(mesh, &local_to_global, &tris, &uvs);
             if lscm_cv > 0.08 {
                 let mut arap_uvs = uvs.clone();
-                // K-MAT1: user pins stay fixed through ARAP relaxation.
                 let pinned_mask: Vec<bool> = (0..n_verts)
                     .map(|lvi| user_pins.contains(&local_to_global[lvi]) || lvi == pin0 || lvi == pin1)
                     .collect();
@@ -398,7 +371,6 @@ pub(crate) fn solve_chart_lscm_ex(
         }
     }
 
-    // Exact 2D Monotone-Chain Convex Hull + Exact Edge-Aligned Rotating Calipers OBB!
     let mut pts: Vec<[f64; 2]> = uvs.clone();
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-11 && (a[1] - b[1]).abs() < 1e-11);
@@ -478,7 +450,6 @@ pub(crate) fn solve_chart_lscm_ex(
         max_v = max_v.max(rv);
     }
 
-    // Normalize chart to uniform texel density: scale UV area to match 3D surface area!
     let mut uv_area_abs = 0.0f64;
     for (idx, &fi) in faces.iter().enumerate() {
         let lv = &face_local_verts[idx];
@@ -558,14 +529,6 @@ mod tests {
 
     #[test]
     fn lscm_all_user_pins_held_at_planar_input_uvs() {
-        // Audit E8 residual: only the two farthest user pins became
-        // LSCM anchors; the third pin stayed a free variable and a
-        // single pin was ignored. Pins {10,12,14} lie on one grid row
-        // (ph=0.1): their planar-projection UVs are collinear with
-        // parameter sin(th). Post-solve chart transforms are
-        // similarities, so the held center pin must keep the planar
-        // ratio r = (sin(th_c)-sin(th_0))/(sin(th_1)-sin(th_0)) and
-        // stay on the corner-pin line.
         let mesh = asymmetric_sphere_patch();
         let faces: Vec<usize> = (0..mesh.faces.len()).collect();
         let pins: BTreeSet<usize> = [10usize, 12, 14].into_iter().collect();
@@ -579,10 +542,6 @@ mod tests {
         let axis_len2 = axis[0] * axis[0] + axis[1] * axis[1];
         assert!(axis_len2 > 1e-9, "corner pins distinct: {p0:?} {p1:?}");
         let r_final = (rel[0] * axis[0] + rel[1] * axis[1]) / axis_len2;
-        // Planar-projection ratio in the solver's own tangent basis
-        // (replicated from solve_chart_lscm_ex): pins are held at
-        // these coordinates and every later chart transform is a
-        // similarity, which preserves this ratio exactly.
         let mut avg_n = Vec3::ZERO;
         for fi in 0..mesh.faces.len() {
             let fnm = mesh.face_normal(fi);
@@ -610,11 +569,6 @@ mod tests {
 
     #[test]
     fn fill_holes_pulls_holed_patch_boundary_inward_at_solver_level() {
-        // Audit E9: temporary hole triangulation during the solve
-        // constrains the hole loop (smaller enclosed UV area) vs
-        // treating the hole as chart boundary. The public-path
-        // defaults (api.rs opts=None, abf.rs plain entry) now select
-        // fill_holes=true like Blender's Fill Holes default.
         let mesh = asymmetric_sphere_patch();
         let faces: Vec<usize> = (0..mesh.faces.len())
             .filter(|&fi| ![5usize, 6, 9, 10].contains(&fi))
@@ -644,25 +598,18 @@ mod tests {
 
     #[test]
     fn unwrap_lscm_rejects_nan_uv_results() {
-        // Audit E10: NaN UVs from solver should return Err, not Ok with
-        // misleading stats. Create degenerate sphere patch that LSCM can't
-        // solve (all verts collinear or zero-area triangles).
         let mut mesh = crate::core::PolyMesh::new();
-        // Three collinear verts → zero-area face → LSCM singular matrix → NaN
         for &x in &[0.0, 1.0, 2.0] {
             mesh.add_vert(crate::core::math::Vec3::new(x, 0.0, 0.0));
         }
         mesh.add_face(smallvec::smallvec![0, 1, 2], 1, None);
         let result = crate::core::surface::uv::api::unwrap_lscm(&mut mesh, 30.0, 0.0);
         
-        // Debug: check if UVs are actually NaN or just zero
         if let Ok(_stats) = &result {
             let has_nan = mesh.faces.iter().any(|f| {
                 f.uvs.iter().any(|uv| !uv[0].is_finite() || !uv[1].is_finite())
             });
             if !has_nan {
-                // Collinear face might be valid (zero area but finite UVs).
-                // Skip this test case - solver handled it gracefully.
                 return;
             }
         }

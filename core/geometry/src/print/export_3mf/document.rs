@@ -1,4 +1,3 @@
-//! 3MF document/slicer-metadata export and mm-scaled STEP wrappers.
 use crate::core::math::{Aabb, Vec3};
 use crate::core::render::render_quad_png_bytes;
 use crate::core::{Material, PolyMesh, Scene};
@@ -12,22 +11,13 @@ use std::fmt::Write as _;
 
 use super::zip::write_zip;
 
-/// Options controlling `.3mf` export scaling, slicer metadata, and thumbnail embedding.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Export3mfOptions {
-    /// Part/model display name used in 3MF object metadata and slicer configs.
     pub part_name: String,
-    /// Unit scale factor applied to input coordinates before export (default `1.0` = already mm;
-    /// pass `1000.0` or `UnitScale::scale_to_mm` when exporting raw meter-unit meshes).
     pub scale_to_mm: f64,
-    /// Optional layer height override in mm (defaults to `printer.default_layer_height_mm`).
     pub layer_height_mm: Option<f64>,
-    /// Optional nozzle diameter override in mm (defaults to `printer.default_nozzle_mm`).
     pub nozzle_mm: Option<f64>,
-    /// Scene part names that should be tagged as `subtype="modifier_part"` in Bambu/Orca
-    /// and `volume_type="ParameterModifier"` in PrusaSlicer.
     pub modifier_parts: Vec<String>,
-    /// Whether to render and embed the 256x256 `Metadata/plate_1.png` thumbnail (default `true`).
     pub include_thumbnail: bool,
 }
 
@@ -44,9 +34,6 @@ impl Default for Export3mfOptions {
     }
 }
 
-// ============================================================================
-// 3MF Document & Slicer Metadata Export
-// ============================================================================
 
 fn validate_mesh_bounds(mesh: &PolyMesh, label: &str) -> crate::print::Result<()> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
@@ -138,7 +125,6 @@ fn export_3mf_parts(
         }
     }
 
-    // Step 1: Global material deduplication across all parts
     let mut global_mats: Vec<(String, [u8; 4])> = Vec::new();
     let mut mat_lookup: HashMap<(String, [u8; 4]), usize> = HashMap::new();
     let mut part_slot_groups: Vec<BTreeMap<usize, Vec<usize>>> = Vec::with_capacity(parts.len());
@@ -176,8 +162,6 @@ fn export_3mf_parts(
         part_slot_groups.push(groups);
     }
 
-    // Step 2: Build 3D/3dmodel.model XML with <basematerials id="1">, <m:colorgroup id="2">,
-    // per-mat_id compacted sub-meshes, and parent assembly <components>.
     let mut model_xml = String::with_capacity(4096);
     model_xml.push_str(
         r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/05"><metadata name="Application">sculta-print</metadata><resources>"#,
@@ -317,7 +301,6 @@ fn export_3mf_parts(
     }
     model_xml.push_str("</build></model>");
 
-    // Step 3: OPC [Content_Types].xml & _rels/.rels
     let content_types = concat!(
         r#"<?xml version="1.0" encoding="UTF-8"?>"#,
         r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
@@ -339,7 +322,6 @@ fn export_3mf_parts(
     }
     rels.push_str("</Relationships>");
 
-    // Step 4: Bambu Studio / OrcaSlicer Metadata/model_settings.config
     let mut model_settings = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><config>"#);
     for asm in &assemblies {
         let first_ext = asm.submeshes.first().map_or(1, |s| s.extruder_1based);
@@ -378,7 +360,6 @@ fn export_3mf_parts(
     }
     model_settings.push_str("</plate></config>");
 
-    // Step 5: PrusaSlicer / SuperSlicer Metadata/Slic3r_PE_model.config
     let mut prusa_config = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><config>"#);
     for asm in &assemblies {
         let _ = write!(
@@ -406,7 +387,6 @@ fn export_3mf_parts(
     }
     prusa_config.push_str("</config>");
 
-    // Step 6: Metadata/project_settings.config (JSON)
     let nozzle = options
         .nozzle_mm
         .unwrap_or(printer.default_nozzle_mm)
@@ -455,7 +435,6 @@ fn export_3mf_parts(
     let project_settings = serde_json::to_string_pretty(&project_settings_json)
         .map_err(|e| PrintError::Export(e.to_string()))?;
 
-    // Step 7: Metadata/plate_1.json
     let mut full_bb = Aabb::empty();
     for asm in &assemblies {
         if asm.bbox.is_valid() {
@@ -495,7 +474,6 @@ fn export_3mf_parts(
     let plate_json = serde_json::to_string_pretty(&plate_json_val)
         .map_err(|e| PrintError::Export(e.to_string()))?;
 
-    // Step 8: Optional 256x256 Metadata/plate_1.png thumbnail
     let thumb_png = if options.include_thumbnail {
         let mut merged = PolyMesh::new();
         for (_, m) in parts {
@@ -525,9 +503,6 @@ fn export_3mf_parts(
     write_zip(&entries)
 }
 
-/// Export a single [`PolyMesh`] to an OPC Deflate `.3mf` archive (`unit="millimeter"`)
-/// with `<basematerials>`, `<m:colorgroup>`, per-`mat_id` sub-meshes, slicer
-/// `Metadata/*`, and optional 256x256 `Metadata/plate_1.png` thumbnail.
 pub fn export_3mf_bytes(
     mesh: &PolyMesh,
     printer: &PrinterProfile,
@@ -550,8 +525,6 @@ pub fn export_3mf_bytes(
     export_3mf_parts(&[(name, scaled)], printer, material, options)
 }
 
-/// Export a multi-part [`Scene`] to an OPC Deflate `.3mf` archive (`unit="millimeter"`),
-/// preserving all non-empty named parts and placed instances.
 pub fn export_3mf_scene_bytes(
     scene: &Scene,
     printer: &PrinterProfile,
@@ -578,20 +551,11 @@ pub fn export_3mf_scene_bytes(
     export_3mf_parts(&parts, printer, material, options)
 }
 
-// ============================================================================
-// mm-Scaled Analytic B-Rep AP214 STEP Exporter
-// ============================================================================
 
-/// Export a [`PolyMesh`] assumed to already be in **millimeters** to an analytic
-/// B-Rep ISO-10303-21 AP214 `.step` byte buffer (`SI_UNIT(.MILLI.,.METRE.)`),
-/// delegating to `crate::core::export::write_step_bytes_with_unit`.
 pub fn export_step_mm_bytes(mesh: &PolyMesh) -> crate::print::Result<Vec<u8>> {
     export_step_scaled_mm_bytes(mesh, 1.0)
 }
 
-/// Scale `mesh` (and its analytic surface table) by `scale_to_mm` and export to
-/// an analytic B-Rep ISO-10303-21 AP214 `.step` byte buffer
-/// (`SI_UNIT(.MILLI.,.METRE.)`) with finiteness and bounds guards.
 pub fn export_step_scaled_mm_bytes(
     mesh: &PolyMesh,
     scale_to_mm: f64,
@@ -604,7 +568,6 @@ pub fn export_step_scaled_mm_bytes(
     validate_mesh_bounds(mesh, "step_part")?;
     let mut scaled = scale_mesh_to_mm(mesh, scale_to_mm);
     validate_mesh_bounds(&scaled, "step_part")?;
-    // Repeated corners cannot define an EDGE_CURVE. Keep the first vertex of each run.
     let same_point = |a: usize, b: usize| (scaled.verts[a] - scaled.verts[b]).len_sq() <= 1e-18;
     for face in &mut scaled.faces {
         face.verts.dedup_by(|a, b| same_point(*a, *b));

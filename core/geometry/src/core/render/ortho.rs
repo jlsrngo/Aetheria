@@ -1,11 +1,10 @@
-//! Orthographic view camera and projected-bounds computation.
 use crate::math::Vec3;
 
 #[derive(Clone, Copy)]
 pub(crate) struct OrthoCam {
     pub(crate) right: Vec3,
     pub(crate) up: Vec3,
-    pub(crate) fwd: Vec3, // pointing from camera toward scene
+    pub(crate) fwd: Vec3,
 }
 
 impl OrthoCam {

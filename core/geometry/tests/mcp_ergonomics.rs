@@ -1,7 +1,6 @@
 use geometry::core::math::Vec3;
 use geometry::core::{Material, Scene, SceneError};
 
-/// Minimal RFC 1951 fixed-Huffman + PNG Sub-filter RGB decoder matching `geometry::core::render`.
 fn decode_png_rgb(png: &[u8]) -> (u32, u32, Vec<u8>) {
     assert!(png.len() > 33, "PNG too short");
     assert_eq!(&png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10], "invalid PNG signature");
@@ -38,7 +37,6 @@ fn decode_png_rgb(png: &[u8]) -> (u32, u32, Vec<u8>) {
     assert!(idat.len() >= 6, "IDAT zlib stream too short");
     assert_eq!(idat[0], 0x78);
 
-    // Bit reader over deflate payload (skip 2-byte zlib header, leave 4-byte adler32)
     struct BitReader<'a> {
         data: &'a [u8],
         bit_pos: usize,
@@ -202,28 +200,23 @@ fn scalar_persistence_and_transactional_restore() {
     assert_eq!(scene.get_scalar("teeth"), Some(24.0));
     assert_eq!(scene.scalars().len(), 2);
 
-    // Checkpoint saves scalars alongside scene geometry
     scene.checkpoint("v1");
 
-    // Mutate, add, and overwrite scalars after checkpoint
     scene.set_scalar("r", 99.0);
     scene.set_scalar("pitch", 2.0);
     assert_eq!(scene.get_scalar("r"), Some(99.0));
     assert_eq!(scene.get_scalar("pitch"), Some(2.0));
 
-    // Rollback restores exact scalar map from checkpoint
     scene.rollback("v1").unwrap();
     assert_eq!(scene.get_scalar("r"), Some(12.5));
     assert_eq!(scene.get_scalar("teeth"), Some(24.0));
     assert_eq!(scene.get_scalar("pitch"), None);
     assert_eq!(scene.scalars().len(), 2);
 
-    // Undo after rollback restores pre-rollback scalar state
     scene.undo().unwrap();
     assert_eq!(scene.get_scalar("r"), Some(99.0));
     assert_eq!(scene.get_scalar("pitch"), Some(2.0));
 
-    // push_undo + clear_scalars + undo restores scalars
     scene.push_undo();
     scene.clear_scalars();
     assert!(scene.scalars().is_empty());
@@ -242,13 +235,11 @@ fn merged_scene_mesh_preserves_materials_and_bbox() {
 
     let scene = make_two_colored_parts_scene();
 
-    // Default single-part merged_mesh(None) only returns last modified part ("part_green")
     let last_only = scene.merged_mesh(None).unwrap();
     let last_bb = last_only.aabb();
     assert!((last_bb.min.x - 2.0).abs() < 1e-6);
     assert!((last_bb.max.x - 4.0).abs() < 1e-6);
 
-    // merged_scene_mesh() combines both parts and preserves both materials
     let merged = scene.merged_scene_mesh().unwrap();
     let bb = merged.aabb();
     assert!((bb.min.x - (-4.0)).abs() < 1e-6, "min.x={}", bb.min.x);
@@ -273,7 +264,6 @@ fn merged_scene_mesh_preserves_materials_and_bbox() {
 fn render_preview_scene_and_bytes_contain_both_part_colors() {
     let scene = make_two_colored_parts_scene();
 
-    // In-memory bytes API
     let png_bytes = scene.render_preview_scene_bytes(256).unwrap();
     let (w, h, rgb) = decode_png_rgb(&png_bytes);
     assert_eq!((w, h), (256, 256));
@@ -298,7 +288,6 @@ fn render_preview_scene_and_bytes_contain_both_part_colors() {
         "expected green pixels from part_green in scene render, got {green_pixels}"
     );
 
-    // File output API writes a valid PNG containing both colors
     let tmp_path = std::env::temp_dir().join(format!(
         "sculta_mcp_ergonomics_scene_{}.png",
         std::process::id()
@@ -360,7 +349,6 @@ fn scene_revision_staleness_and_view_bytes_helpers() {
     assert!(!scene.is_stale_since_export());
     assert_eq!(scene.sync_status(true), None);
 
-    // Aborted transaction restores revision so staleness stays false
     let tx = scene.begin_transaction();
     scene.add_box("b", 1.0, 1.0, 1.0, Vec3::new(3.0, 0.0, 0.0)).unwrap();
     assert!(scene.is_stale_since_render());
@@ -369,7 +357,6 @@ fn scene_revision_staleness_and_view_bytes_helpers() {
     assert!(!scene.is_stale_since_render());
     assert!(!scene.is_stale_since_export());
 
-    // Checkpoint + edit + rollback keeps revision monotonic (stale relative to earlier render)
     scene.checkpoint("v1");
     scene.add_box("b", 1.0, 1.0, 1.0, Vec3::new(3.0, 0.0, 0.0)).unwrap();
     let rev2 = scene.revision();
@@ -382,7 +369,6 @@ fn scene_revision_staleness_and_view_bytes_helpers() {
     assert!(scene.revision() > rev2);
     assert!(scene.is_stale_since_render());
 
-    // Single-part drill-down and named view-bytes rendering
     let part_report = scene.observe_part("a").unwrap();
     assert!(part_report.contains("- a:"), "{part_report}");
     assert!(part_report.contains("sync: rev=r"), "{part_report}");

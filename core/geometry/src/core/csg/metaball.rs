@@ -1,7 +1,3 @@
-//! Metaball object (`geometry::core::metaball`, roadmap M25) — organic blob volumes from
-//! overlapping spherical elements, meshed through the existing SDF surface-nets extractor
-//! (`extract_sdf_field`). Blender metaball elements (`editors/metaball/`) contribute a
-//! Wyvill-style polynomial influence field; the `0.5` isosurface (threshold) is the skin.
 
 use serde::{Deserialize, Serialize};
 
@@ -9,14 +5,11 @@ use crate::core::mesh::PolyMesh;
 use crate::core::sdf::extract_sdf_field;
 use crate::core::math::Vec3;
 
-/// One metaball element (sphere) feeding the influence field.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetaballElement {
     pub center: Vec3,
-    /// Base radius of the element's core sphere.
     pub radius: f64,
-    /// Influence widening (`0..2`, clamped): effective radius = `radius * (1 + stiffness)`.
     pub stiffness: f64,
 }
 
@@ -34,7 +27,6 @@ impl MetaballElement {
     }
 }
 
-/// Wyvill polynomial metaball density at `p`: sum of `(1 - (d/R)^2)^2` inside each influence radius.
 pub fn metaball_density(elements: &[MetaballElement], p: Vec3) -> f64 {
     let mut sum = 0.0f64;
     for el in elements {
@@ -51,7 +43,6 @@ pub fn metaball_density(elements: &[MetaballElement], p: Vec3) -> f64 {
     sum
 }
 
-/// Builds a watertight metaball mesh via SDF surface nets at `threshold` density.
 pub fn build_metaball_mesh(
     elements: &[MetaballElement],
     voxel_size: f64,
@@ -84,7 +75,6 @@ pub fn build_metaball_mesh(
     }
     let owns: Vec<MetaballElement> = elements.to_vec();
     extract_sdf_field(bmin, bmax, voxel_size, move |p| {
-        // Sign-correct field for surface nets: negative inside the threshold skin.
         threshold - metaball_density(&owns, p)
     }, 1, op_id)
 }

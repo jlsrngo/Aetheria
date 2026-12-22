@@ -1,4 +1,3 @@
-//! B-Rep region loop assembly (fan tracing, outer-loop selection, apex lifting).
 use crate::analytic::{ortho_ref_dir, AnalyticSurface};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -22,8 +21,6 @@ pub(crate) fn dominant_region_mat(region_tris: &[usize], tris: &[WorkTri]) -> u1
         .unwrap_or(first)
 }
 
-/// Walk the manifold triangle fan of `rl` around vertex `v`, arriving via interior edge `(u -> v)`,
-/// until hitting the outgoing boundary half-edge `(v -> w)` of `rl`.
 pub(crate) fn trace_fan_next(
     tris: &[WorkTri],
     half_edge_tri: &HashMap<(usize, usize), usize>,
@@ -57,7 +54,6 @@ pub(crate) fn trace_fan_next(
     None
 }
 
-/// Assemble a region's directed B-Rep edge chains into disjoint closed `BRepLoop`s.
 #[expect(
     clippy::too_many_arguments,
     reason = "STEP curve emission takes surface pair, witness endpoints, and writer state"
@@ -74,7 +70,6 @@ pub(crate) fn assemble_region_loops(
 ) -> Option<Vec<BRepLoop>> {
     let n = dir_chains.len();
     let mut used = vec![false; n];
-    // Map `(first_vert, second_vert)` -> chain index for exact fan-driven continuation at pinch verts.
     let mut start_he_to_chain: HashMap<(usize, usize), usize> = HashMap::with_capacity(n);
     for (ci, ch) in dir_chains.iter().enumerate() {
         start_he_to_chain.insert((ch.verts[0], ch.verts[1]), ci);
@@ -107,7 +102,6 @@ pub(crate) fn assemble_region_loops(
             if v_end == start_v {
                 break;
             }
-            // Find the exact next outgoing half-edge at `v_end` by fanning across `rl`'s triangles.
             let prev_v = cv[cv.len() - 2];
             let next_v = trace_fan_next(tris, half_edge_tri, tri_region, rl, prev_v, v_end)?;
             ci = *start_he_to_chain.get(&(v_end, next_v))?;
@@ -120,11 +114,6 @@ pub(crate) fn assemble_region_loops(
     Some(loops)
 }
 
-/// Choose which loop on an `ADVANCED_FACE` should be marked `FACE_OUTER_BOUND`.
-///
-/// For planes, computes 2D signed area around the face's outward normal: the positive-area (CCW)
-/// loop with largest area is the outer boundary, while negative-area (CW) loops are inner holes.
-/// For curved surfaces, picks the loop with the largest 3D bounding extent.
 pub(crate) fn pick_outer_loop_index(
     surf: &AnalyticSurface,
     same_sense: bool,
@@ -163,7 +152,6 @@ pub(crate) fn pick_outer_loop_index(
         return best_pos.map(|(idx, _)| idx).or(Some(0));
     }
 
-    // Curved surfaces (e.g. cylinder with 2 cap loops + side holes): pick largest spatial span.
     let mut best_i = 0usize;
     let mut best_span = -1.0_f64;
     for (li, lp) in loops.iter().enumerate() {
@@ -180,8 +168,6 @@ pub(crate) fn pick_outer_loop_index(
     Some(best_i)
 }
 
-/// Detect an interior singular cone apex (radius == 0) not lying on any boundary edge so it can be
-/// emitted as an ISO 10303-21 `VERTEX_LOOP`.
 pub(crate) fn find_interior_singular_apex(
     surf: &AnalyticSurface,
     region_tris: &[usize],

@@ -1,16 +1,3 @@
-//! Procedural Geometry Nodes DAG & Field Evaluator (`geometry::nodes`).
-//!
-//! Mirrors the field model of `source/blender/nodes/geometry` & `functions`
-//! on top of [`crate::core::PolyMesh`]:
-//! - Typed node sockets (`Mesh`, `Points`, `Curve`, `Instances`)
-//! - Declarative per-point/vertex `FieldExpr` evaluator (`Position`, `Index`, `HashNoise`, `SinWave`, math ops)
-//! - Deterministic evaluation with cycle rejection (`[CHECK]`) and instance realization (`RealizeInstances` / `JoinGeometry`).
-//!
-//! Layout (parity G38, one feature per file): scalar/vector/color/rotation
-//! field expressions in their own modules, mesh/curve topology maps in
-//! `topology`/`curve`, graph values in `value`, and the node enum + DAG
-//! dispatch/evaluation in `graph`. Public paths stay stable via the
-//! re-exports below.
 
 pub mod blosc;
 pub mod color_field;

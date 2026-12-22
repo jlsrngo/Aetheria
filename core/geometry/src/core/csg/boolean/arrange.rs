@@ -1,14 +1,3 @@
-//! Arrangement-lite self-union (IMesh-adjacent scoped): split every
-//! triangle by the planes of its intersecting partners (partner plane
-//! plus the three partner-edge extrusion planes), keep fragments
-//! where the generalized winding number transitions 0 <-> nonzero
-//! across the fragment (the union boundary), and stitch them. This
-//! resolves some single-component
-//! self-crossings that the two-operand pipeline cannot (its result is
-//! validated before acceptance and rejected explicitly on failure);
-//! it is NOT a full exact-arithmetic IMesh arrangement (f64 splitting
-//! with the kernel's exact orientation predicates used only inside the
-//! overlap test, no GMP rationals, capped triangle count).
 use super::prelude::*;
 use super::*;
 use smallvec::smallvec;
@@ -16,8 +5,6 @@ use smallvec::smallvec;
 struct Frag {
     poly: PolyVerts,
     normal: Vec3,
-    /// Reverse the polygon at emission so its normal points out of
-    /// the winding solid (set by two-sided winding classification).
     flip: bool,
 }
 
@@ -35,8 +22,6 @@ fn dedupe_consecutive(poly: &mut PolyVerts) {
     }
 }
 
-/// Splits `poly` by plane `(n, w)` under the kernel `PLANE_EPS` band;
-/// returns one piece when the plane does not strictly cut it.
 fn split_by_plane(poly: PolyVerts, n: Vec3, w: f64, out: &mut Vec<PolyVerts>) {
     let m = poly.len();
     let mut has_pos = false;
@@ -97,10 +82,6 @@ fn split_frags_by_plane(frags: Vec<Frag>, n: Vec3, w: f64) -> Vec<Frag> {
     out
 }
 
-/// Inserts vertices lying on face edges into those faces' loops
-/// (T-junction elimination after arrangement stitching): neighboring
-/// fragments split an edge at different points, which weld alone
-/// cannot reconcile. Iterated until no T-junction remains.
 fn split_t_junctions(mesh: &mut PolyMesh, tol: f64) {
     for _ in 0..4 {
         let nv = mesh.verts.len();
@@ -215,20 +196,9 @@ fn split_t_junctions(mesh: &mut PolyMesh, tol: f64) {
     }
 }
 
-/// Fills planar boundary loops left by classification drops (fan from
-/// the loop centroid, winding opposed to the directed boundary edges).
-/// Non-planar or non-simple loops are left untouched (validation then
-/// rejects the result explicitly).
-/// Fills planar boundary loops left by classification drops.
-/// Loop extraction pairs incoming/outgoing boundary edges at each
-/// vertex by turning angle around the vertex normal (handles
-/// figure-eight junctions at crossing points), then ear-clips the
-/// loop in its Newell plane. Non-planar loops are left untouched
-/// (validation then rejects the result explicitly).
 fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
     let extent = out.aabb().size().len().max(1e-12);
     let tol = 1e-6 * extent;
-    // Vertex normals from incident faces (for loop pairing angles).
     let mut vnorm = vec![Vec3::ZERO; out.verts.len()];
     for fi in 0..out.faces.len() {
         let n = out.face_normal(fi);
@@ -345,7 +315,6 @@ fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
                 continue;
             }
             for t in tris {
-                // Fill tris wind opposite the directed boundary loop.
                 out.add_face(smallvec![lp[t[0]], lp[t[2]], lp[t[1]]], op_id, None);
             }
             filled_any = true;
@@ -356,10 +325,6 @@ fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
     }
 }
 
-/// Acceptance for arrangement results: closed (no boundary),
-/// non-degenerate volume, no self-intersections. Non-manifold edges
-/// are allowed only with exactly 4 incident faces (two shells
-/// touching at that edge, as in a bowtie prism's center seam).
 pub(crate) fn arrangement_acceptable(m: &PolyMesh) -> bool {
     let inv = crate::invariants::MeshInvariants::compute(m);
     if inv.boundary_edges > 0 || inv.volume.abs() <= 1e-12 || has_self_intersections(m) {
@@ -378,9 +343,6 @@ pub(crate) fn arrangement_acceptable(m: &PolyMesh) -> bool {
     counts.values().all(|&c| c == 2 || c == 4)
 }
 
-/// Arrangement-lite self-union: see module docs. Returns an explicit
-/// error when the stitched result does not validate as a clean solid
-/// without self-intersections (never a silently broken mesh).
 pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     let mut tris: Vec<Tri> = Vec::new();
     let mut tri_v: Vec<[usize; 3]> = Vec::new();
@@ -428,7 +390,6 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
             if !tris_overlap_3d(ti, tj, extent) {
                 continue;
             }
-            // Partner plane, then partner edge-extrusion planes.
             frags = split_frags_by_plane(frags, tj.normal, tj.w);
             for k in 0..3 {
                 let ea = tj.v[k];
@@ -448,9 +409,6 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
                 .iter()
                 .fold(Vec3::ZERO, |acc, p| acc + *p)
                 * (1.0 / frag.poly.len().max(1) as f64);
-            // Union boundary = fragments where winding transitions
-            // between 0 and nonzero (sample both sides; internal walls
-            // between winding-1 and winding-2 regions are dropped).
             let eps = 1e-9 * extent;
             let w_in = winding_number(&tris, c - frag.normal * eps);
             let w_out = winding_number(&tris, c + frag.normal * eps);
@@ -499,9 +457,6 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
     out.ensure_outward_winding();
     let inv = crate::invariants::MeshInvariants::compute(&out);
     if !arrangement_acceptable(&out) {
-        // Repair candidates must preserve the stitched volume closely;
-        // hole-filling across lobes can close the mesh with wrong
-        // surface (measured: bowtie volume 2 -> 1/6 through repair).
         let ref_vol = inv.volume.abs();
         for tol in [weld_eps, weld_eps * 10.0, weld_eps * 100.0] {
             let (repaired, _) = crate::repair::repair_topology(&out, tol, 0.0, true, op_id);

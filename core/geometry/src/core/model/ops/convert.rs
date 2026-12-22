@@ -1,11 +1,7 @@
-//! BMesh-style operators: convert (`geometry::core::model::ops::convert`, parity G39 split).
 
 use super::*;
 use crate::LineageId;
 
-/// Converts face tessellation (Blender BMesh `mesh_convert` equivalent subset):
-/// `"triangles"` fan-triangulates every face; `"quads"` greedily joins
-/// coplanar adjacent triangle pairs into quads.
 pub fn mesh_convert(
     mesh: &PolyMesh,
     target: &str,
@@ -25,8 +21,6 @@ pub fn mesh_convert(
             Ok(out)
         }
         "quads" | "quad" => {
-            // Join selected coplanar triangle pairs via the existing join core:
-            // first triangulate, then join edges whose two faces are coplanar.
             let tris = mesh_convert(mesh, "triangles", op_id)?;
             let mut out = tris;
             let all_edges = EdgeSelector::All.select(&out);
@@ -77,8 +71,6 @@ pub fn mesh_convert(
         )),
     }
 }
-/// Triangulates selected faces (Blender BMesh `triangulate`, selector-scoped)
-/// with the Beauty quad criterion (kernel parity K9).
 pub fn triangulate_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -87,20 +79,13 @@ pub fn triangulate_faces(
     triangulate_faces_with_method(mesh, sel, QuadTriangulateMethod::Beauty, op_id)
 }
 
-/// Ngon triangulation method (Blender triangulate ngon_method).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NgonTriangulateMethod {
-    /// Ear-clipping tessellation (kernel local-plane path; default).
     #[default]
     Beauty,
-    /// Fan from the first corner (Blender Fan): simple but covers area
-    /// outside concave ngons.
     Fan,
 }
 
-/// Triangulates selected faces with an explicit quad diagonal criterion
-/// (Blender BM_face_triangulate quad methods, kernel parity K9); n-gons
-/// keep the local-plane ear-clip path.
 pub fn triangulate_faces_with_method(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -110,8 +95,6 @@ pub fn triangulate_faces_with_method(
     triangulate_faces_ex(mesh, sel, method, NgonTriangulateMethod::Beauty, op_id)
 }
 
-/// Triangulates selected faces with explicit quad and ngon methods
-/// (audit A21 residual: ngon_method was missing entirely).
 pub fn triangulate_faces_ex(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -164,12 +147,6 @@ pub fn triangulate_faces_ex(
     PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
     Ok(out)
 }
-/// Unsubdivides the selected face region back into ngons (Blender BMesh
-/// unsubdivide): every internal edge (both incident faces selected) is
-/// dissolved via face joins, so the region collapses to its boundary
-/// loops. Selection follows face lineages across joins and orphaned
-/// interior verts compact away (audit A21/A20 residuals; previously only
-/// greedy coplanar triangle pairs merged back into quads).
 pub fn unsubdivide_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -233,7 +210,6 @@ mod tests {
 
     #[test]
     fn triangulate_quad_methods_match_blender_criteria() {
-        // Trapezoid: d(0,2)^2 = 10, d(1,3)^2 = 5.
         let mesh = quad_mesh([
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(2.0, 0.0, 0.0),
@@ -273,8 +249,6 @@ mod tests {
         .unwrap();
         assert!(has_diag(&alt, 1, 3));
 
-        // Square tie: both diagonals equal length; Blender's strict
-        // comparisons fall through to the alternate diagonal.
         let square = quad_mesh([
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(1.0, 0.0, 0.0),
@@ -289,7 +263,6 @@ mod tests {
         )
         .unwrap();
         assert!(has_diag(&short_tie, 1, 3), "tie goes to alternate diagonal");
-        // Planar Beauty: angle cost is exactly 0, Blender keeps the alternate.
         let beauty = triangulate_faces_with_method(
             &square,
             &FaceSelector::All,
@@ -302,8 +275,6 @@ mod tests {
 
     #[test]
     fn triangulate_beauty_picks_inside_diagonal_on_concave_quad() {
-        // Dart with reflex vertex 3 at (1,1): only diagonal (1,3) lies inside;
-        // polygon area is exactly 1.0 by shoelace.
         let mesh = quad_mesh([
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(2.0, 1.0, 0.0),
@@ -321,10 +292,6 @@ mod tests {
 
     #[test]
     fn triangulate_beauty_flip_flag_precedes_angle_cost_on_skew_quad() {
-        // Same skew quad as the K1 beautify fixture: the angle cost alone
-        // prefers diagonal B-D, but Blender's Beauty checks `is_quad_flip_v3`
-        // first — on the rotated quad (B,C,D,A) the corner-normal dot is
-        // -8 < 0 (bit 0), so diagonal A-C (local (0,2)) is kept.
         let mesh = quad_mesh([
             Vec3::new(-1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 3.0),
@@ -338,9 +305,6 @@ mod tests {
 
     #[test]
     fn unsubdivide_region_joins_into_single_ngon() {
-        // Audit A21: unsubdivide dissolves every internal edge of the
-        // selected region (not just greedy triangle pairs). A 2x2
-        // triangulated grid becomes one octagon; interior verts go away.
         let mut m = PolyMesh::new();
         let mut idx = std::collections::HashMap::new();
         for y in 0..3 {
@@ -366,9 +330,6 @@ mod tests {
 
     #[test]
     fn triangulate_ngon_fan_method_covers_outside_concave_notch() {
-        // Audit A21: Blender triangulate exposes ngon_method. Fan from
-        // verts[0] over-covers a concave notch; Beauty ear-clip tiles
-        // the polygon exactly.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),

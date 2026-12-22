@@ -1,9 +1,7 @@
-//! Core CSG value types shared by every boolean stage.
 use super::prelude::*;
 
 pub(crate) const PLANE_EPS: f64 = 1e-7;
 
-/// Tolerance bundle derived from Blender-style `double_threshold` (`1e-6` default).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BoolTolerances {
     pub(crate) plane_eps: f64,
@@ -91,8 +89,6 @@ impl Tri {
         })
     }
 
-    /// Scale-invariant triangle builder: normalizes edge lengths before cross product so valid
-    /// micro-scale or macro-scale triangles are never dropped by an absolute area threshold.
     #[inline]
     pub(crate) fn from_verts_rel(
         v0: Vec3,

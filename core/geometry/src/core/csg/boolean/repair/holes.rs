@@ -1,10 +1,5 @@
-//! Micro-hole sealing and isolated flipped-face correction.
 use super::super::prelude::*;
 
-/// Seal isolated 3-edge micro-sliver boundary holes `(a -> b -> c -> a)` left when `emit_poly_tris`
-/// drops a near-collinear seam triangle (height < 1e-4). Adds the matching closing triangle `[a, c, b]`
-/// (inheriting material/tag from the longest adjacent edge), which `unfold_coplanar_slivers` then
-/// immediately edge-flips into two healthy triangles.
 pub(crate) fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
     let nf = mesh.faces.len();
     if nf < 4 {
@@ -31,7 +26,6 @@ pub(crate) fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
     }
     half_edges.sort_unstable_by_key(|&(ek, _, _, fi)| (ek, fi));
 
-    // Collect strictly naked boundary half-edges `(u -> v)` (undirected count == 1)
     let mut b_edges: Vec<(usize, usize, u32)> = Vec::new();
     let mut i = 0;
     while i < half_edges.len() {
@@ -49,7 +43,6 @@ pub(crate) fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
         return false;
     }
 
-    // Match 3-cycles `(a -> b), (b -> c), (c -> a)` where each vertex has unique outgoing edge
     let mut used = vec![false; b_edges.len()];
     let mut added = false;
     for i0 in 0..b_edges.len() {
@@ -78,7 +71,6 @@ pub(crate) fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
         let e2 = (pa - pc).len();
         let max_e = e0.max(e1).max(e2).max(1e-12);
         let h = (pb - pa).cross(pc - pa).len() / max_e;
-        // Only seal genuine micro-sliver seam holes (height < 1e-4)
         if h < 1e-4 {
             let src_fi = if e0 >= e1 && e0 >= e2 {
                 f0 as usize
@@ -98,11 +90,6 @@ pub(crate) fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
             added = true;
         }
     }
-    // Second pass: resolve 4-edge pinched sliver boundary cycles `(m -> b -> a -> c -> m)`
-    // where a single boundary triangle `[b, a, c]` owns both `(b -> a)` and `(a -> c)` and vertex
-    // `m` sits within sliver tolerance along corner `a`'s two naked edges (caused when one seam side
-    // split edge `(a, b)` at `m` after `(a, m)` saturated on an adjacent sheet). Morphing corner
-    // `a` -> `m` produces `[b, m, c]`, closing all 4 boundary half-edges whenever winding matches.
     let mut morphed = false;
     for i0 in 0..b_edges.len() {
         if used[i0] {
@@ -169,10 +156,6 @@ pub(crate) fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
     added || morphed
 }
 
-/// On a closed undirected 2-manifold (`NM == 0 && B == 0`), flip any isolated triangle whose 3
-/// edges ALL share the same half-edge direction as their manifold neighbors (e.g., a micro-sliver
-/// whose vertices were snapped past collinearity). Subsequent `unfold_coplanar_slivers` then
-/// replaces any resulting 180°-folded coplanar pair with two properly oriented triangles.
 pub(crate) fn fix_isolated_flipped_faces(mesh: &mut PolyMesh) {
     let nf = mesh.faces.len();
     if nf < 4 {

@@ -1,11 +1,8 @@
-//! Bevel entry points and prism/general dispatch.
 use super::super::*;
 
 use super::general::bevel_profile_samples_curve;
 use super::prism::{try_bevel_vertical_prism, try_bevel_z_rims};
 
-/// Corner miter style for bevel junctions (Blender `bmesh_bevel.cc` miter modes,
-/// kernel parity K2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum BevelMiter {
     #[default]
@@ -14,14 +11,6 @@ pub enum BevelMiter {
     Average,
 }
 
-/// Bevel amount interpretation (Blender `BEVEL_AMT_*`, kernel parity K2).
-/// - `Offset`: perpendicular profile offset along each adjacent face.
-/// - `Width`: distance between the two outer bevel edges (`w / |2 sin(theta/2)|`,
-///   Blender `BEVEL_AMT_WIDTH` in `bmesh_bevel.cc`).
-/// - `Depth`: perpendicular depth from original edge (`d / |cos(theta/2)|`,
-///   Blender `BEVEL_AMT_DEPTH` in `bmesh_bevel.cc`).
-/// - `Percent`: percent of adjacent/beveled edge length.
-/// - `Absolute`: leg-slide distance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum BevelAmountType {
     #[default]
@@ -32,7 +21,6 @@ pub enum BevelAmountType {
     Width,
 }
 
-/// Full bevel parameter set for [`bevel_edges_ex`] (kernel parity K2).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BevelOptions {
     pub width: f64,
@@ -43,35 +31,16 @@ pub struct BevelOptions {
     pub clamp_overlap: bool,
     #[serde(default)]
     pub amount_type: BevelAmountType,
-    /// Harden bevel-face normals (Blender `harden_normals`): bevel strip
-    /// and corner faces are tagged `flat_shaded` so corner normals stay
-    /// at the exact face normal. General and prism paths; vertex-only
-    /// bevels take the harden flag on `bevel_vertices_with_warning`.
     #[serde(default)]
     pub harden_normals: bool,
-    /// Loop slide (Blender `loop_slide`): when exactly one coplanar
-    /// intermediate edge lies between two bevel edges at a vertex,
-    /// place the sector meeting point on that edge (mean of the two
-    /// offset-meet distances along it) instead of the miter bisector.
-    /// General path only.
     #[serde(default)]
     pub loop_slide: bool,
-    /// Strip material slot (Blender bevel material; audit A10):
-    /// -1 (default) inherits the first incident face material;
-    /// >= 0 assigns that slot to bevel strip faces. The vertical-prism
-    /// path rebuilds materials by transfer and does not apply it.
     #[serde(default = "default_bevel_material")]
     pub material: i32,
-    /// Mark bevel strip boundary edges sharp (Blender `mark_sharp`;
-    /// audit A10 residual): edges between strip faces and original
-    /// faces land in `PolyMesh.sharp_edges` (E16) on edge-bevel paths.
     #[serde(default)]
     pub mark_sharp: bool,
-    /// Mark bevel strip boundary edges as UV seams (`PolyMesh.uv_seams`,
-    /// Blender `mark_seam`, audit A10).
     #[serde(default)]
     pub mark_seam: bool,
-    /// Spread distance for miter corner vertices (Blender `spread`, audit A10).
     #[serde(default)]
     pub spread: f64,
 }
@@ -100,8 +69,6 @@ impl Default for BevelOptions {
     }
 }
 
-/// Bevels selected edges using explicit [`BevelOptions`] (superellipse
-/// profile exponent, outer/inner miter modes, and overlap clamping).
 pub fn bevel_edges_ex(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -111,12 +78,6 @@ pub fn bevel_edges_ex(
     bevel_edges_guarded(mesh, sel, opts, None, None, op_id)
 }
 
-/// Bevel with a custom profile curve (kernel parity K2; Blender
-/// `CurveProfile`): `curve` is a polyline of `(s, c)` profile
-/// coordinates from `(1, 0)` to `(0, 1)`, arc-length resampled to
-/// `opts.segments` samples on the general path. Custom curves and
-/// non-circular superellipse exponents route to the general path
-/// (audit A12); prism-exact paths only serve the circular profile.
 pub fn bevel_edges_with_curve_profile(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -124,16 +85,10 @@ pub fn bevel_edges_with_curve_profile(
     curve: &[[f64; 2]],
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
-    bevel_profile_samples_curve(curve, 1)?; // validation: >= 2 finite points
+    bevel_profile_samples_curve(curve, 1)?;
     bevel_edges_guarded(mesh, sel, opts, Some(curve), None, op_id)
 }
 
-/// Bevel with per-edge width weights (kernel parity K2; Blender bevel
-/// weights): `weights` maps undirected edges to multipliers of
-/// `opts.width` (missing edges default to 1.0, negatives clamp to 0).
-/// Coplanar sectors solve the exact offset-line meeting point;
-/// non-coplanar sectors scale by the mean bounding-edge weight.
-/// Prism-exact paths ignore weights with a warning.
 pub fn bevel_edges_weighted(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -188,8 +143,6 @@ fn bevel_edges_guarded(
     }
     let (out, warning) = bevel_edges_unchecked_opts(mesh, sel, opts, profile_curve, edge_weights, op_id)?;
     let width = opts.width;
-    // Never trade a closed solid for an open or non-manifold one. When the edges leave
-    // almost no room (the width collapses to ~0), the chamfer can tear the surface instead.
     let before = crate::invariants::MeshInvariants::compute(mesh);
     if before.watertight && before.non_manifold_edges == 0 {
         let after = crate::invariants::MeshInvariants::compute(&out);
@@ -205,9 +158,6 @@ fn bevel_edges_guarded(
                 after.boundary_edges, after.non_manifold_edges
             ));
         }
-        // A width squeezed by neighbouring edges can also fold faces through each other (#241).
-        // Only then is the (costlier) self-intersection test run, and only a bevel that turns a
-        // clean input into a self-intersecting one is rejected.
         if warning.as_deref().is_some_and(|w| w.contains("clamped to")) {
             use crate::boolean::{
                 check_self_intersections_with_witness, OverlapCheck, SELF_INTERSECTION_BUDGET,
@@ -233,10 +183,6 @@ fn bevel_edges_guarded(
     Ok((out, warning))
 }
 
-/// Exact polyhedral edge bevel supporting:
-/// - Vertical edges on box/prismatic solids (exact circular corner fillet with `segments`)
-/// - Top / bottom / outer rim edges on boxes, prisms, and cylinders (exact chamfer/fillet profile)
-/// - General sharp-edge bevels on arbitrary convex/manifold polyhedra.
 pub fn bevel_edges(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -247,12 +193,6 @@ pub fn bevel_edges(
     bevel_edges_with_warning(mesh, sel, width, segments, op_id).map(|(m, _)| m)
 }
 
-/// Bevel selected edges, optionally returning a non-fatal warning (e.g. when `segments > 1`
-/// is requested on the general 1-segment chamfer fallback).
-/// Bevel with an explicit superellipse profile exponent (`super_r`: 1 = line
-/// chamfer, 2 = circular, >2 bulging square-ish; kernel parity K2). The
-/// profile applies to the general polyhedron path; the prism-exact paths
-/// (vertical/rim selectors) keep their exact circular profile.
 pub fn bevel_edges_with_profile(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -266,8 +206,6 @@ pub fn bevel_edges_with_profile(
             "[CHECK] bevel super_r must be finite and > 0 (got {super_r})"
         ));
     }
-    // Route through the guarded entry (audit A11): width validation and
-    // the never-trade-a-closed-solid guard were previously bypassed here.
     bevel_edges_ex(
         mesh,
         sel,
@@ -301,17 +239,6 @@ pub fn bevel_edges_with_warning(
     )
 }
 
-/// Tags rebuilt-prism fillet faces `flat_shaded` for `harden_normals`
-/// on the vertical-prism path (whose output rebuilds the whole prism):
-/// a face is a fillet face when its normal matches no original face
-/// normal (flat walls/caps keep original normals).
-/// Mark bevel strip boundary edges sharp in `out.sharp_edges` (audit A10
-/// residual; Blender `mark_sharp`): edges shared by exactly one strip
-/// face and one original face. Strip faces carry bevel tags on the
-/// general/z-rim/vertex paths; the vertical-prism rebuild tags every
-/// face, so there strip faces are separated by normal mismatch
-/// against all source faces (same heuristic as
-/// `harden_prism_fillet_faces` below).
 fn bevel_strip_boundary_edges(out: &PolyMesh, src: &PolyMesh) -> Vec<(usize, usize)> {
     let all_bevel_tagged =
         !out.faces.is_empty() && out.faces.iter().all(|f| f.has_tag("bevel"));
@@ -354,7 +281,6 @@ pub fn mark_bevel_boundary_sharp(out: &mut PolyMesh, src: &PolyMesh) {
     }
 }
 
-/// Mark bevel strip boundary edges as UV seams in `out.uv_seams` (Blender `mark_seam`, audit A10).
 pub fn mark_bevel_boundary_seam(out: &mut PolyMesh, src: &PolyMesh) {
     for e in bevel_strip_boundary_edges(out, src) {
         out.uv_seams.insert(e);
@@ -402,13 +328,6 @@ pub(crate) fn bevel_edges_unchecked_opts(
     if edges.is_empty() {
         return Err("bevel: edge selector matched 0 edges".into());
     }
-    // Kernel parity K2 amount resolution:
-    // - Offset: uniform perpendicular offset.
-    // - Width / Depth: Blender `bmesh_bevel.cc` `edge_face_angle(e)` formulas
-    //   (`w / |2 sin(theta/2)|` and `d / |cos(theta/2)|`, where `theta = pi - acos(n1.n2)`).
-    // - Percent / Absolute: Blender `bmesh_bevel.cc:7009-7026` leg-slide along
-    //   adjacent edges (`e->prev->e`, `e->next->e`), projected to perpendicular
-    //   offset via `leg_dist * sin(alpha)` where `alpha` is the leg-to-edge angle.
     let mut derived_weights: Option<std::collections::HashMap<(usize, usize), f64>> = None;
     let mut face_edge_scales: Option<std::collections::HashMap<(usize, (usize, usize)), f64>> = None;
     let mut mixed_derived = false;
@@ -446,8 +365,6 @@ pub(crate) fn bevel_edges_unchecked_opts(
         BevelAmountType::Offset => width,
         BevelAmountType::Percent | BevelAmountType::Absolute => {
             let is_percent = matches!(opts.amount_type, BevelAmountType::Percent);
-            // Collect per-(face, edge) leg-slide widths separately so asymmetric legs
-            // slide by their own incident face leg distance instead of averaging sides (audit A10).
             let mut edge_legs: std::collections::HashMap<(usize, usize), Vec<(f64, f64)>> =
                 std::collections::HashMap::new();
             let mut face_edge_raw: std::collections::HashMap<(usize, (usize, usize)), Vec<f64>> =
@@ -590,11 +507,6 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     };
 
-    // Audit A12: prism-exact paths are circular-profile only. A custom
-    // curve or non-circular superellipse exponent first routes to the
-    // general path (which honors both); if the general path cannot
-    // handle this selection, fall back to the circular prism paths
-    // below with a warning instead of failing the whole bevel.
     let finish_bevel_attrs = |out: &mut PolyMesh, preserve_src: bool| {
         if opts.mark_sharp {
             mark_bevel_boundary_sharp(out, mesh);
@@ -672,7 +584,6 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     }
 
-    // Specialized exact path 1: Vertical edges of a Z-prism/box (with or without holes)
     if !mixed_derived && matches!(sel, EdgeSelector::Vertical) {
         if let Some((mut filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
         {
@@ -698,7 +609,6 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     }
 
-    // Specialized exact path 2: TopRim / BottomRim / OuterRim on a Z-prism/box/cylinder
     if !mixed_derived
         && matches!(
             sel,
@@ -751,10 +661,6 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     }
 
-    // General path: multi-segment superellipse-profile bevel of arbitrary
-    // selected edges via vertex-split & corner bridging (kernel parity K2).
-    // Supports Offset, Percent (including asymmetric leg lengths via face_edge_scales),
-    // and Absolute amount modes.
     let effective_weights = derived_weights.as_ref().or(edge_weights);
     let (mut out, clamped_w) = super::general::bevel_general_polyhedron_ex(
         mesh,
@@ -794,9 +700,6 @@ mod tests {
 
     #[test]
     fn bevel_entry_points_reject_non_finite_width() {
-        // Audit A11 regression: profile entry must go through the guarded
-        // path, and vertex bevel must validate width/indices before its
-        // tiny-width early return.
         let mesh = make_box(2.0, 2.0, 2.0, 1);
         assert!(bevel_edges_with_profile(&mesh, &EdgeSelector::All, f64::NAN, 2, 2.0, 1).is_err());
         assert!(crate::core::model::ops::bevel_vertices(&mesh, &[0], f64::NAN, 2, 2.0, 1).is_err());
@@ -805,9 +708,6 @@ mod tests {
 
     #[test]
     fn bevel_mark_sharp_marks_strip_boundary_edges() {
-        // Audit A10 residual: BevelOptions had no mark_sharp; strip
-        // boundary edges are now flagged in PolyMesh.sharp_edges
-        // (E16) when requested, and only those edges.
         let mesh = make_box(2.0, 2.0, 2.0, 1);
         let plain = bevel_edges_ex(
             &mesh,
@@ -836,7 +736,6 @@ mod tests {
         .unwrap()
         .0;
         assert!(!out.sharp_edges.is_empty(), "strip boundaries marked sharp");
-        // Every sharp edge separates a bevel strip face from an original face.
         let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
             std::collections::HashMap::new();
         for (fi, f) in out.faces.iter().enumerate() {
@@ -864,11 +763,6 @@ mod tests {
 
     #[test]
     fn bevel_vertical_selector_falls_back_when_general_profile_fails() {
-        // Audit A12: non-circular profiles route to the general path
-        // first; vertical-only subsets on a box cannot be beveled by
-        // the general path (open surface), so the bevel must fall back
-        // to the circular prism profile WITH a warning instead of
-        // silently ignoring the requested profile or erroring out.
         let mesh = make_box(2.0, 2.0, 2.0, 1);
         let circ = bevel_edges_ex(
             &mesh,
@@ -904,8 +798,6 @@ mod tests {
 
     #[test]
     fn bevel_rim_selector_honors_custom_curve() {
-        // Audit A12: rim prism path ignored custom profile curves
-        // (warning only). Curves must shape the bevel via the general path.
         let mesh = make_box(2.0, 2.0, 2.0, 1);
         let opts = BevelOptions {
             width: 0.3,
@@ -929,9 +821,6 @@ mod tests {
 
     #[test]
     fn bevel_strip_material_option() {
-        // Audit A10: bevel strips always carried material slot 0; the
-        // material option must assign strips (default -1 = inherit the
-        // first incident face's material).
         let mut mesh = make_box(2.0, 2.0, 2.0, 1);
         while mesh.materials.len() < 8 {
             mesh.materials.push(crate::mesh::Material::default());
@@ -978,8 +867,6 @@ mod tests {
 
     #[test]
     fn bevel_harden_normals_vertical_and_rim_prism() {
-        // Blender `harden_normals` on prism-exact paths: fillet faces
-        // shade flat; caps/walls (original normals) stay smooth.
         let mut mesh = make_box(2.0, 2.0, 2.0, 1);
         mesh.smooth_angle_deg = Some(180.0);
         let harden_opts = BevelOptions {
@@ -992,7 +879,6 @@ mod tests {
         let (vert_plain, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, opts(0.25, BevelAmountType::Offset), 1).unwrap();
         assert!(vert_out.faces.iter().any(|f| f.has_tag("flat_shaded")), "vertical fillets hardened by geometric detection");
         assert!(!vert_plain.faces.iter().any(|f| f.has_tag("flat_shaded")), "unhardened vertical bevel has no flat faces");
-        // Caps (normal +/-Z) keep original normals: never flat_shaded.
         for (fi, f) in vert_out.faces.iter().enumerate() {
             if vert_out.face_normal(fi).z.abs() > 0.99 {
                 assert!(!f.has_tag("flat_shaded"), "cap face {fi} must stay smooth");
@@ -1005,14 +891,12 @@ mod tests {
                 assert!(cn[fi].iter().all(|c| (*c - fn0).len() < 1e-12), "hardened face {fi} corners flat");
             }
         }
-        // Rim path: bevel-tagged strip faces get hardened.
         let (rim_out, _) = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, harden_opts, 1).unwrap();
         assert!(rim_out.faces.iter().any(|f| f.has_tag("bevel") && f.has_tag("flat_shaded")), "rim strips hardened");
     }
 
     #[test]
     fn bevel_weighted_uniform_half_matches_half_width() {
-        // Blender bevel weights: uniform 0.5 at width 0.1 == width 0.05.
         let mesh = make_box(2.0, 2.0, 2.0, 1);
         let edges = crate::core::attributes::mesh_edge_list(&mesh);
         let weights: Vec<(usize, usize, f64)> = edges.iter().map(|&(a, b)| (a, b, 0.5)).collect();
@@ -1023,15 +907,12 @@ mod tests {
         for (a, b) in weighted.verts.iter().zip(&plain.verts) {
             assert!((*a - *b).len() < 1e-12, "uniform-half weighted must equal half-width: {a:?} vs {b:?}");
         }
-        // Validation: degenerate edge and non-finite weight rejected.
         assert!(bevel_edges_weighted(&mesh, &EdgeSelector::All, BevelOptions::default(), &[(0, 0, 1.0)], 1).is_err());
         assert!(bevel_edges_weighted(&mesh, &EdgeSelector::All, BevelOptions::default(), &[(0, 1, f64::NAN)], 1).is_err());
     }
 
     #[test]
     fn bevel_percent_and_absolute_resolve_on_prism() {
-        // Kernel parity K2: box vertical edges all length 2, so
-        // Percent(25) must equal Offset(0.5) on the prism-exact path.
         let mesh = make_box(2.0, 2.0, 2.0, 1);
         let (pct, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, opts(25.0, BevelAmountType::Percent), 1).unwrap();
         let (off, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, opts(0.5, BevelAmountType::Offset), 1).unwrap();
@@ -1039,7 +920,6 @@ mod tests {
         for (a, b) in pct.verts.iter().zip(&off.verts) {
             assert!((*a - *b).len() < 1e-12, "Percent(25) on len-2 edges must equal Offset(0.5)");
         }
-        // Absolute on the same prism selection resolves to the amount itself.
         let (abs, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, opts(0.5, BevelAmountType::Absolute), 1).unwrap();
         assert_eq!(abs.verts.len(), off.verts.len());
         for (a, b) in abs.verts.iter().zip(&off.verts) {
@@ -1049,8 +929,6 @@ mod tests {
 
     #[test]
     fn bevel_percent_mixed_lengths_and_general_path_work() {
-        // Box 2x3x4: TopRim edges have mixed lengths 2 and 3 -> Percent(10%)
-        // resolves per-edge widths 0.2 and 0.3 via weighted general bevel!
         let mesh = make_box(2.0, 3.0, 4.0, 1);
         let (mixed, _) = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, opts(10.0, BevelAmountType::Percent), 1)
             .expect("mixed-length Percent must resolve via weighted general bevel");
@@ -1058,8 +936,6 @@ mod tests {
         assert!(minv.watertight && minv.non_manifold_edges == 0, "mixed Percent watertight: {minv:?}");
         assert!(minv.volume.abs() < 24.0 && minv.volume.abs() > 20.0, "volume reduced cleanly: {}", minv.volume);
 
-        // General path (All selector) on uniform 2x2x2 cube:
-        // Percent(10%) == Offset(0.2) and Absolute(0.2) == Offset(0.2).
         let cube = make_box(2.0, 2.0, 2.0, 1);
         let (ref_off, _) = bevel_edges_ex(&cube, &EdgeSelector::All, opts(0.2, BevelAmountType::Offset), 1).unwrap();
         let (gen_pct, _) = bevel_edges_ex(&cube, &EdgeSelector::All, opts(10.0, BevelAmountType::Percent), 1).unwrap();
@@ -1076,27 +952,16 @@ mod tests {
 
     #[test]
     fn bevel_percent_and_absolute_use_leg_slide_on_slanted_prism() {
-        // 45-degree slanted prism: base is a parallelogram with acute angle 45 deg
-        // (adjacent leg edges have sin(45 deg) = 1/sqrt(2) relative to vertical? No:
-        // top/bottom slanted edges make 45 deg with vertical edges? No, base edges
-        // (0,0)->(2,0) and (0,0)->(sqrt(2), sqrt(2)) make 45 deg at vertex 0).
-        // Beveling vertical edge (0-4) slides along the two horizontal legs at 90 deg,
-        // whereas beveling a 45-deg edge or a sheared prism tests non-90 deg leg-slide.
-        // Build a sheared Z-prism where vertical edges are tilted 45 deg in X:
-        // top face shifted by +2 in X, height 2 (edge length sqrt(8), angle with X-axis 45 deg).
         let mut prism = make_box(2.0, 2.0, 2.0, 1);
         for v in &mut prism.verts {
             if v.z > 0.0 {
                 v.x += 2.0;
             }
         }
-        // Bevel All with Absolute(0.4): because front/back faces have 45-deg corners
-        // (sin(45 deg) = 1/sqrt(2)), leg-slide perpendicular offset < 0.4!
         let (abs_out, _) = bevel_edges_ex(&prism, &EdgeSelector::All, opts(0.4, BevelAmountType::Absolute), 1).unwrap();
         let (off_out, _) = bevel_edges_ex(&prism, &EdgeSelector::All, opts(0.4, BevelAmountType::Offset), 1).unwrap();
         let inv_abs = crate::invariants::MeshInvariants::compute(&abs_out);
         assert!(inv_abs.watertight && inv_abs.non_manifold_edges == 0);
-        // On a 45-deg sheared prism, Absolute leg-slide removes less corner volume than Offset(0.4).
         assert!(
             inv_abs.volume.abs() > crate::invariants::MeshInvariants::compute(&off_out).volume.abs() + 0.05,
             "Absolute leg-slide on 45-deg prism must differ from perpendicular Offset"
@@ -1129,7 +994,6 @@ housing = flange
     #[test]
     fn bevel_high_segments_mark_seam_spread_and_asymmetric_legs() {
         let cube = make_box(2.0, 2.0, 2.0, 1);
-        // Audit A12: segments > 8 (e.g. 12) works without clamping to 8.
         let (hi, warn) = bevel_edges_ex(
             &cube,
             &EdgeSelector::All,
@@ -1144,10 +1008,8 @@ housing = flange
         .unwrap();
         assert!(warn.is_none(), "segments=12 must not clamp/warn: {warn:?}");
         assert!(hi.faces.len() > 200);
-        // Audit A10: mark_seam populates uv_seams along bevel strip boundaries.
         assert!(!hi.uv_seams.is_empty(), "mark_seam must populate PolyMesh::uv_seams");
 
-        // Audit A10: spread pushes corner miter offsets cleanly.
         let (base_bev, _) = bevel_edges_ex(
             &cube,
             &EdgeSelector::All,

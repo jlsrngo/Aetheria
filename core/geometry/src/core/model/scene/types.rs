@@ -1,4 +1,3 @@
-//! Scene state types: errors, cached parts, snapshots, history, and the `Scene` struct.
 use crate::boolean::OverlapCheck;
 use crate::bvh::MeshBvh;
 use crate::export_opts::ExportSettings;
@@ -112,7 +111,6 @@ impl CachedPart {
     }
 }
 
-/// Lightweight scene-graph instance sharing an immutable `Arc<PolyMesh>` prototype with a TRS transform.
 #[derive(Debug, Clone)]
 pub struct SceneInstance {
     pub name: String,
@@ -121,7 +119,6 @@ pub struct SceneInstance {
     pub group: Option<String>,
 }
 
-/// World bounds allow the contact sweep to skip most pairs without copying instance geometry.
 pub(crate) struct ContactMesh<'a> {
     pub(crate) name: &'a str,
     pub(crate) source: &'a PolyMesh,
@@ -165,7 +162,6 @@ pub(crate) struct SceneSnapshot {
     pub(crate) op_counter: u32,
     pub(crate) unit: Unit,
     pub(crate) export_settings: ExportSettings,
-    /// Monotonic checkpoint save order (0 for undo/tx snapshots; >0 for saved checkpoints).
     pub(crate) saved_seq: u64,
 }
 
@@ -175,8 +171,6 @@ pub(crate) struct SceneHistory {
     pub(crate) undo_stack: Vec<SceneSnapshot>,
 }
 
-/// Full transactional savepoint for `eval_script`, isolated from `undo_stack` and `snapshots`
-/// so in-script `undo()`, `rollback()`, and `checkpoint()` cannot corrupt error recovery.
 #[derive(Debug, Clone)]
 pub struct SceneTransaction {
     pub(crate) pre_snapshot: SceneSnapshot,
@@ -207,15 +201,11 @@ pub struct Scene {
     pub(crate) revision: u64,
     pub(crate) last_rendered_rev: u64,
     pub(crate) last_exported_rev: u64,
-    /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
-    /// glTF export defaults (pivot, auto-smooth), set by `pivot(...)` / `smooth(...)` statements or CLI flags.
     pub export_settings: ExportSettings,
     pub strict_manifold: bool,
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
-    /// Additional allowed root directories for filesystem imports (e.g. repeatable MCP `--root`).
-    /// Boxed to keep `Scene` compact in enums (`LoadedGeometry` / `LoadedCadInput`).
     pub(crate) fs_import_roots: Option<Box<[std::path::PathBuf]>>,
     pub max_faces_per_part: usize,
     pub max_statements: usize,

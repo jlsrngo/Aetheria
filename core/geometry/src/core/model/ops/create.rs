@@ -1,9 +1,6 @@
-//! BMesh-style operators: create (`geometry::core::model::ops::create`, parity G39 split).
 
 use super::*;
 
-/// Appends new vertices and faces built from them (Blender BMesh `create`).
-/// Face indices refer to the `verts` slice; faces need ≥3 distinct indices.
 pub fn create_geometry(
     mesh: &PolyMesh,
     verts: &[Vec3],
@@ -36,8 +33,6 @@ pub fn create_geometry(
     }
     Ok(out)
 }
-/// Appends a regular grid surface spanning `origin`, `origin + u_span`,
-/// `origin + v_span` (Blender BMesh `fill_grid` region equivalent).
 pub fn fill_grid(
     mesh: &PolyMesh,
     origin: Vec3,
@@ -71,11 +66,6 @@ pub fn fill_grid(
     }
     Ok(out)
 }
-/// Creates a primitive mesh (Blender BMesh `primitive`): "cube", "uv_sphere",
-/// "ico_sphere" (true icosahedral sphere, Blender default subdivisions=2), "cylinder",
-/// "cone", "torus", "plane" (grid), "circle" (fan disc). `size` is the
-/// overall size/diameter scale; `segments` is the radial/grid resolution
-/// (for "ico_sphere" it is the Blender subdivisions level, clamped 1..=6).
 pub fn primitive_mesh(
     kind: &str,
     size: f64,
@@ -85,11 +75,6 @@ pub fn primitive_mesh(
     primitive_mesh_ex(kind, size, segments, true, false, false, op_id)
 }
 
-/// Primitive mesh with Blender cap/UV options (audit A27 residual):
-/// cap_ends/cap_tris apply to cylinder/cone; calc_uvs generates
-/// per-corner UVs (ico_sphere gets spherical UVs from positions).
-/// Legacy primitive_mesh delegates with Blender cap defaults and no UVs
-/// to preserve existing consumer behavior.
 pub fn primitive_mesh_ex(
     kind: &str,
     size: f64,
@@ -102,8 +87,6 @@ pub fn primitive_mesh_ex(
     use crate::core::model::primitives::{
         make_box_ex, make_cone_ex, make_sphere_ex, make_torus_ex,
     };
-    // Audit A27 residual: invalid size previously defaulted to 1.0 and
-    // segments 0 clamped up — both masked caller bugs as geometry.
     if !size.is_finite() || size <= 0.0 {
         return Err(format!(
             "[CHECK] primitive_mesh size must be finite and > 0 (got {size})"
@@ -118,9 +101,6 @@ pub fn primitive_mesh_ex(
         "uv_sphere" | "uvsphere" | "sphere" => {
             make_sphere_ex(size * 0.5, segs, (segs / 2).max(2), calc_uvs, op_id)
         }
-        // Audit A27: `segments` is the Blender subdivisions level here
-        // (1 = base icosahedron, 2 = 42 verts, ...); the GeoNodes helper
-        // counts refinement iterations (0-based), hence level-1 (capped 5).
         "ico_sphere" | "icosphere" => {
             let level = segments.clamp(1, 8);
             let mut m = crate::nodes::graph::icosphere_mesh(size * 0.5, level - 1);
@@ -204,7 +184,6 @@ pub fn primitive_mesh_ex(
         other => Err(format!("[CHECK] primitive_mesh kind '{other}' unsupported")),
     }
 }
-/// Duplicates selected faces translated by `offset` (Blender BMesh `dupe`).
 pub fn dupe_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -225,8 +204,6 @@ pub fn dupe_faces(
             new_verts.push(ni);
         }
         let uv_map = op_uv_map(&face);
-        // New verts inherit source UVs through the map keyed by old indices:
-        // rebuild map by position instead.
         let mut nf = face.clone();
         nf.verts = new_verts.into_iter().collect();
         nf.op_id = op_id;
@@ -238,10 +215,6 @@ pub fn dupe_faces(
     }
     Ok(out)
 }
-/// Builds the convex hull of the given vertices as a new appended shell
-/// (Blender BMesh `hull`): extremal triangles whose plane keeps every
-/// selected point on the inner side. Selected set is capped for the
-/// O(n⁴) extremal test.
 pub fn hull_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],

@@ -1,10 +1,6 @@
-//! Polygon clipping, local plane subdivision, and triangle overlap primitives.
 use super::prelude::*;
 use super::*;
 
-/// Compute the 1D interval `[min, max]` along `dir` where triangle `v` intersects a plane
-/// given vertex signed distances `d` to that plane. Returns `None` if all vertices are
-/// strictly on one side of the plane.
 #[inline]
 pub(crate) fn tri_plane_interval(
     v: &[Vec3; 3],
@@ -41,7 +37,6 @@ pub(crate) fn tri_plane_interval(
     }
 }
 
-/// Fast 2D Separating Axis Test for two coplanar triangles sharing normal `n`.
 #[inline]
 pub(crate) fn coplanar_tris_overlap(ta: &Tri, tb: &Tri, plane_eps: f64) -> bool {
     let n = ta.normal;
@@ -50,7 +45,6 @@ pub(crate) fn coplanar_tris_overlap(ta: &Tri, tb: &Tri, plane_eps: f64) -> bool 
             let a = p.v[i];
             let b = p.v[(i + 1) % 3];
             let c = p.v[(i + 2) % 3];
-            // Outward normal in plane
             let mut en = (b - a).cross(n);
             if en.dot(c - a) > 0.0 {
                 en = -en;
@@ -72,9 +66,6 @@ pub(crate) fn coplanar_tris_overlap(ta: &Tri, tb: &Tri, plane_eps: f64) -> bool 
     true
 }
 
-/// Split a convex polygon (moved by value with cached AABB — zero clones when unsplit!) by plane
-/// `(n, w)` ONLY IF its AABB overlaps `cut_aabb` AND its cut segment along `line_dir` overlaps
-/// `[seg_lo, seg_hi]` (within `coplanar_eps`). Prevents O(k^2) distant shattering!
 #[inline]
 #[expect(
     clippy::too_many_arguments,
@@ -115,7 +106,6 @@ pub(crate) fn split_poly_by_plane_guarded(
         return;
     }
 
-    // Fast pre-check: compute the cut interval [p_lo, p_hi] AND cache crossing points so we never divide/lerp twice!
     let mut p_lo = f64::INFINITY;
     let mut p_hi = f64::NEG_INFINITY;
     let mut crossings: SmallVec<[(usize, Vec3); 2]> = SmallVec::new();
@@ -184,8 +174,6 @@ pub(crate) struct CutPlane {
     aabb: Aabb,
 }
 
-/// Clip a single triangle `ta` against ONLY the deduplicated local planes of opposing triangles
-/// `other_tris[cand]` that ACTUALLY intersect `ta` in 3D (Möller 1997 interval test + plane merge).
 #[expect(
     clippy::too_many_arguments,
     reason = "local triangle clip worker threading caller scratch buffers and tolerance configuration"
@@ -285,7 +273,6 @@ pub(crate) fn subdivide_tri_local(
 
     let mut did_split = false;
     for cut in cuts.iter() {
-        // Hard OOM guard on pathological/self-intersecting fuzzed meshes
         if scratch_a.len() >= 4096 {
             break;
         }
@@ -324,7 +311,6 @@ pub(crate) fn push_or_merge_cut(
     mut seg_hi: f64,
     aabb: Aabb,
 ) {
-    // Canonicalize normal sign so coplanar opposing tris merge cleanly
     let flip = if n.x.abs() > 1e-7 {
         n.x < 0.0
     } else if n.y.abs() > 1e-7 {
@@ -338,7 +324,6 @@ pub(crate) fn push_or_merge_cut(
     }
     for c in cuts.iter_mut() {
         if c.n.dot(n) > 1.0 - 1e-8 && (c.w - w).abs() < 1e-6 {
-            // Same plane! Align line_dir sign and merge interval if overlapping/adjacent
             let d = c.line_dir.dot(line_dir);
             if d.abs() > 1.0 - 1e-6 {
                 if d < 0.0 {
@@ -372,10 +357,6 @@ pub(crate) fn point_in_tri_3d(p: Vec3, t: &Tri) -> bool {
     let e0 = t.v[1] - t.v[0];
     let e1 = t.v[2] - t.v[1];
     let e2 = t.v[0] - t.v[2];
-    // Exact edge-side signs (kernel K7): orient2d on the dominant-axis
-    // projection replaces cross . normalized-normal. Every edge orient must
-    // share the triangle's own projected orientation sign (or be zero);
-    // this is the caller-visible contract for near-plane points.
     let n = t.normal;
     let proj = |q: Vec3| -> (f64, f64) {
         if n.x.abs() >= n.y.abs() && n.x.abs() >= n.z.abs() {
@@ -400,8 +381,6 @@ pub(crate) fn point_in_tri_3d(p: Vec3, t: &Tri) -> bool {
             return true;
         }
     }
-    // Outside, `p` is in when within 1e-7 of an edge, the edge itself and not its line: past a
-    // needle's sharp corner both long edges' lines stay that close for far longer than the needle.
     let q = p - t.normal * (t.normal.dot(p) - t.w);
     [(t.v[0], e0), (t.v[1], e1), (t.v[2], e2)]
         .into_iter()
@@ -429,8 +408,6 @@ pub(crate) fn clip_poly_2d_halfplane(
     let mut prev_s = side(prev);
     for &curr in poly {
         let curr_s = side(curr);
-        // Exact in/out decision via orient2d (kernel K7); the f64 side values
-        // only parameterize the crossing point (clamped to the segment).
         let prev_in = orient2d_sign(a, b, prev) >= 0;
         let curr_in = orient2d_sign(a, b, curr) >= 0;
         if curr_in {
@@ -558,8 +535,6 @@ pub(crate) fn tris_overlap_3d(a: &Tri, b: &Tri, scale: f64) -> bool {
     }
     let line_dir = a.normal.cross(b.normal);
     if line_dir.len_sq() < 1e-6 {
-        // Parallel or nearly parallel planes: only count as overlapping if genuinely coplanar
-        // and their 2D projections share positive area.
         if da.iter().any(|d| d.abs() > plane_eps) || db.iter().any(|d| d.abs() > plane_eps) {
             return false;
         }
@@ -567,8 +542,6 @@ pub(crate) fn tris_overlap_3d(a: &Tri, b: &Tri, scale: f64) -> bool {
         let area_eps = 1e-10 * s * s;
         return area > area_eps;
     }
-    // Non-parallel planes: a triangle strictly on one side of the other's plane cannot intersect it.
-    // Exact signs (kernel K7) evaluated incrementally to short-circuit as soon as a side separates.
     let sa0 = orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[0]);
     if sa0 != 0 {
         let sa1 = orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[1]);

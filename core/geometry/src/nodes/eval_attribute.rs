@@ -1,5 +1,3 @@
-//! Geometry node evaluation: eval_attribute nodes (`geometry::nodes::eval_attribute`, parity G38 split).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::{reduce_field_over_mesh, FieldReduction, GeometryNodeGraph};
 use super::*;
@@ -589,7 +587,6 @@ pub(super) fn eval_blur_attribute(
                 let AttributeStorage::Float(mut values) = attr.storage.clone() else {
                     return Err("[CHECK] BlurAttribute requires Float storage".into());
                 };
-                // Neighbor adjacency from faces.
                 let mut neighbors: Vec<std::collections::BTreeSet<usize>> =
                     vec![std::collections::BTreeSet::new(); mesh.verts.len()];
                 for face in &mesh.faces {

@@ -1,4 +1,3 @@
-//! Deterministic procedural noise displacement (gradient FBM + Worley cellular).
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 
@@ -76,7 +75,6 @@ fn gradient_noise_3d(p: Vec3, seed: u64) -> f64 {
     nxy0 + (nxy1 - nxy0) * w
 }
 
-/// Deterministic 3D gradient FBM noise displacement along area-weighted vertex normals.
 pub fn deform_noise(
     mesh: &PolyMesh,
     scale: f64,
@@ -134,8 +132,6 @@ fn cell_jitter_hash(ix: i64, iy: i64, iz: i64, seed: u64) -> [f64; 3] {
     [next_f(), next_f(), next_f()]
 }
 
-/// Deterministic `f64` 3D Worley/Voronoi cellular noise returning `(f1, f2 - f1)`.
-/// Adapted from Loverocks `geology.rs::crystal` (`MIT`, commit `2b0d00c`) into general-purpose `f64` Forma math.
 pub fn worley_noise_3d(p: Vec3, seed: u64) -> (f64, f64) {
     let bx = p.x.floor() as i64;
     let by = p.y.floor() as i64;
@@ -165,9 +161,6 @@ pub fn worley_noise_3d(p: Vec3, seed: u64) -> (f64, f64) {
     (d1, (d2 - d1).max(0.0))
 }
 
-/// Deterministic 3D Worley/Voronoi cellular displacement along area-weighted vertex normals.
-/// When `ridge_mode == true`, displaces by `F2 - F1` (organic cell ridges / faceted seams);
-/// otherwise displaces by `F1` (cellular bumps / organic dimples).
 pub fn deform_worley(
     mesh: &PolyMesh,
     scale: f64,

@@ -1,6 +1,3 @@
-//! Watertight topological & geometric modeling operations operating via semantic selectors.
-//! Includes: extrude, inset, bevel (exact circular/chamfer fillets + general polyhedral bevel),
-//! Catmull-Clark subdivision, shell/hollow, mirror, linear/radial/grid arrays, and relational placement.
 
 use crate::analytic::{AnalyticSurface, SurfaceRef};
 use crate::boolean::{boolean_op, BoolOp};
@@ -110,31 +107,18 @@ pub use transform_verts::{
     relax_edge_loops, relax_edge_loops_ex, space_edge_loops_evenly, space_edge_loops_evenly_ex,
 };
 
-/// Center calculation mode for [`poke_faces_with_mode`]
-/// (Blender BMesh `poke` center modes, `BM_face_calc_center_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PokeCenterMode {
-    /// Average of the face vertices (`BM_face_calc_center_median`).
     #[default]
     Median,
-    /// Average weighted by the lengths of the two incident face edges per
-    /// vertex (`BM_face_calc_center_median_weighted`).
     MedianWeighted,
-    /// Midpoint of the face vertices' axis-aligned bounding box
-    /// (`BM_face_calc_center_bounds`).
     Bounds,
 }
 
-/// Pokes selected faces around a new center vertex (Blender BMesh `poke` operator).
-/// Equivalent to `poke_faces_with_mode(.., Median, false, 0.0, ..)`.
 pub fn poke_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
     poke_faces_with_mode(mesh, sel, PokeCenterMode::Median, false, 0.0, op_id)
 }
 
-/// Pokes selected faces around a new center vertex computed per `center_mode`,
-/// displaced along the face normal by `offset` (scaled by the average
-/// center-to-vertex distance when `use_relative_offset` is set, matching
-/// Blender BMesh `poke` semantics).
 pub fn poke_faces_with_mode(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -159,8 +143,6 @@ pub fn poke_faces_with_mode(
             continue;
         }
         let n = face.verts.len();
-        // Per-vertex weights for the weighted median (lengths of the two
-        // incident face edges), mirroring `BM_face_calc_center_median_weighted`.
         let weights: Vec<f64> = (0..n)
             .map(|i| {
                 let prev = face.verts[(i + n - 1) % n];
@@ -186,7 +168,6 @@ pub fn poke_faces_with_mode(
                         .fold(Vec3::ZERO, |acc, (&vi, &w)| acc + mesh.verts[vi] * w)
                         * (1.0 / totw)
                 } else {
-                    // Blender leaves the zero-initialized center untouched here.
                     Vec3::ZERO
                 }
             }
@@ -265,12 +246,6 @@ pub fn poke_faces_with_mode(
     Ok(out)
 }
 
-/// Dissolve vertices with Blender BMesh dissolve_verts semantics
-/// (audit A1 residual): non-edge-pair verts (valence != 2) are removed
-/// by joining the faces across every incident edge (BM_faces_join_pair
-/// with spike cleanup); edge-pair verts (exactly two incident edges)
-/// collapse into their first neighbor. Degenerate corners drop with
-/// their corner-layer entries; unreferenced dissolved verts compact away.
 pub fn dissolve_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -306,7 +281,6 @@ pub fn dissolve_verts(
         .collect();
 
     let mut out = mesh.clone();
-    // Phase 1: face joins across every edge incident to a non-pair vert.
     for &v in &dissolve {
         if pair_verts.contains(&v) {
             continue;
@@ -317,9 +291,6 @@ pub fn dissolve_verts(
         }
     }
 
-    // Phase 2: collapse edge-pair verts into their first neighbor
-    // (current adjacency), resolving chains/cycles, dropping degenerate
-    // corners together with their layer entries (audit A16 theme).
     if !pair_verts.is_empty() {
         let adjacency = adjacency_of(&out);
         let mut remap: Vec<usize> = (0..out.verts.len()).collect();
@@ -328,9 +299,6 @@ pub fn dissolve_verts(
                 remap[v] = first;
             }
         }
-        // Resolve chains (a collapsed vert may point at another collapsed
-        // vert); mutual collapses form cycles, broken at the smallest
-        // index so resolution always terminates (audit A1 hang fix).
         for i in 0..remap.len() {
             let mut chain: Vec<usize> = Vec::new();
             let mut cur = i;
@@ -422,16 +390,10 @@ pub fn dissolve_verts(
         out = collapsed;
     }
 
-    // Phase 3: orphan dissolved verts (unreferenced after joins) compact away.
     out.compact_unused_verts();
     Ok(out)
 }
 
-/// Merge the two faces sharing the undirected edge {a, b} into one face
-/// (Blender BM_faces_join_pair, audit A1 residual), splicing corner
-/// arrays and named UV entries identically and despiking repeated
-/// vertices. No-op unless exactly two consistently-oriented faces share
-/// the edge and the merged loop despikes to a simple polygon.
 fn join_pair_across_edge(out: &mut PolyMesh, a: usize, b: usize, op_id: u32) {
     let mut f_ab: Option<(usize, usize)> = None;
     let mut f_ba: Option<(usize, usize)> = None;
@@ -470,9 +432,6 @@ fn join_pair_across_edge(out: &mut PolyMesh, a: usize, b: usize, op_id: u32) {
     let face2 = out.faces[f2].clone();
     let k1 = face1.verts.len();
     let k2 = face2.verts.len();
-    // Corner refs (side, pos): side 0 = face1, 1 = face2. Sequence runs
-    // from just after b in face1 (excluding a) on into face2 from just
-    // after a (excluding b).
     let mut seq: Vec<(u8, usize)> = Vec::with_capacity(k1 + k2);
     for t in 1..k1 {
         seq.push((0, (p1 + t) % k1));
@@ -483,10 +442,6 @@ fn join_pair_across_edge(out: &mut PolyMesh, a: usize, b: usize, op_id: u32) {
     let vert_of = |e: &(u8, usize)| -> usize {
         if e.0 == 0 { face1.verts[e.1] } else { face2.verts[e.1] }
     };
-    // Despike (audit A22/A1): only single-vert backtrack spikes
-    // (v, x, v) are removed, as in Blender's BM_faces_join_pair spiking
-    // cleanup. Any other repeated vertex means the join would pinch
-    // the loop — reject it and leave both faces untouched.
     loop {
         let mut spike: Option<(usize, usize)> = None;
         let mut reject = false;
@@ -591,17 +546,12 @@ fn join_pair_across_edge(out: &mut PolyMesh, a: usize, b: usize, op_id: u32) {
         out.sharp_faces.insert(keep);
     }
 }
-/// Options for spin_verts_ex (Blender BMesh spin operator slots).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpinOptions {
     pub angle_deg: f64,
     pub steps: usize,
     pub screw_offset: f64,
-    /// Duplicate mode: rotated copies per step, no connecting walls.
-    /// Extrude mode (false) walls consecutive rings and copies faces.
     pub duplicate: bool,
-    /// Extrude mode only: splice the final step back to the originals
-    /// (requires 360deg total, zero offset, steps >= 3).
     pub merge: bool,
 }
 
@@ -617,10 +567,6 @@ impl Default for SpinOptions {
     }
 }
 
-/// Spins selected vertices around an axis through center (Blender BMesh spin
-/// operator), legacy extrude-mode entry point (audit A4): wall strips
-/// between successive rotation steps plus rotated copies of incident
-/// faces at each step. Prefer spin_verts_ex for duplicate/merge modes.
 pub fn spin_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -672,7 +618,6 @@ pub fn spin_verts_ex(
     {
         return Err("[CHECK] spin_verts axis/angle/offset must be finite with non-zero axis".into());
     }
-    // Audit A4: steps were silently clamped to 1..256; validate instead.
     if opts.steps == 0 {
         return Err("[CHECK] spin_verts steps must be at least 1".into());
     }
@@ -735,7 +680,6 @@ pub fn spin_verts_ex(
         .map(|f| f.verts.iter().any(|vi| selected.contains(vi)))
         .collect();
     if opts.duplicate {
-        // Duplicate mode: fully disjoint rotated copies per step, no walls.
         for step in 1..=steps {
             let mut map: std::collections::BTreeMap<usize, usize> =
                 std::collections::BTreeMap::new();
@@ -769,8 +713,6 @@ pub fn spin_verts_ex(
             }
         }
     } else {
-        // Extrude mode: per-step maps for selected verts (final step maps
-        // to originals when merging), face copies per step, walls between rings.
         let last_new_step = if merge { steps - 1 } else { steps };
         let mut step_maps: Vec<std::collections::BTreeMap<usize, usize>> = Vec::new();
         for step in 1..=last_new_step {
@@ -795,8 +737,6 @@ pub fn spin_verts_ex(
             }
         };
         for step in 1..=steps {
-            // Emit end-cap faces only on the final step when NOT merging 360deg
-            // (eliminates interior partition baffles on intermediate steps, audit A4 / G-A-04).
             let emit_end_cap = !merge && step == steps;
             if emit_end_cap {
                 for (fi, face) in mesh.faces.iter().enumerate() {
@@ -820,7 +760,6 @@ pub fn spin_verts_ex(
                     new_face_sources.push((fi, (0..face.verts.len()).collect()));
                 }
             }
-            // Walls between ring step-1 and ring step.
             for (fi, face) in mesh.faces.iter().enumerate() {
                 let m = face.verts.len();
                 if m < 2 {
@@ -888,7 +827,6 @@ pub fn spin_verts_ex(
     if !mask_aligned {
         out.sculpt_mask.clear();
     }
-    // Reindex Point named_attributes across newly appended vertices while keeping rotated normals.
     let mut point_pending = Vec::new();
     for (name, sattr) in mesh.named_attributes.iter() {
         if sattr.domain == crate::core::model::attributes::AttributeDomain::Point {
@@ -914,7 +852,6 @@ pub fn spin_verts_ex(
 
 pub(super) fn merge_face_pair(a: &[usize], b: &[usize], edge: (usize, usize)) -> Option<Vec<usize>> {
     let (ea, eb) = edge;
-    // Directed segment of `loopv` from `from` to `to` following loop order.
     fn segment(loopv: &[usize], from: usize, to: usize) -> Option<Vec<usize>> {
         let start = loopv.iter().position(|&v| v == from)?;
         let mut out = Vec::new();
@@ -931,13 +868,6 @@ pub(super) fn merge_face_pair(a: &[usize], b: &[usize], edge: (usize, usize)) ->
         }
         Some(out)
     }
-    // The shared edge is traversed tail->head in each loop; for consistently
-    // wound faces head_a == tail_b and tail_a == head_b, so the merged cycle
-    // is segment_a(head_a -> tail_a) followed by segment_b(tail_a -> head_a)
-    // (each the long way around its loop), dropping the duplicated junction
-    // vertices. (The previous rotation-based construction assumed one specific
-    // traversal direction for the first face and could emit a duplicated
-    // vertex for the opposite winding.)
     let traverses = |loopv: &[usize], from: usize, to: usize| -> bool {
         loopv
             .iter()
@@ -965,11 +895,6 @@ pub(super) fn merge_face_pair(a: &[usize], b: &[usize], edge: (usize, usize)) ->
     }
 }
 
-/// Boundary loop of the union of faces `f1` and `f2`: undirected loop edges
-/// occurring in exactly one of the two faces, walked into a cycle (oriented
-/// like `f1`). Handles faces sharing a whole path of edges, where a
-/// single-edge splice would duplicate vertices. `None` when the boundary is
-/// not a single simple cycle.
 pub(super) fn dissolve_union_loop(mesh: &PolyMesh, f1: usize, f2: usize) -> Option<Vec<usize>> {
     let sorted = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
     let mut count: BTreeMap<(usize, usize), usize> = BTreeMap::new();
@@ -1018,7 +943,6 @@ pub(super) fn dissolve_union_loop(mesh: &PolyMesh, f1: usize, f2: usize) -> Opti
     if loop_out.len() != adjacency.len() || loop_out.len() < 3 {
         return None;
     }
-    // Orient like f1: compare Newell normals.
     let newell = |verts: &[usize]| -> Vec3 {
         let mut n = Vec3::ZERO;
         let m = verts.len();
@@ -1052,18 +976,10 @@ pub(super) fn edge_face_map(mesh: &PolyMesh) -> BTreeMap<(usize, usize), Vec<usi
     map
 }
 
-/// Options for dissolve_edges_ex (Blender BMesh dissolve_edges slots).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DissolveEdgesOptions {
-    /// Endpoint-vert dissolution angle threshold in degrees (Blender
-    /// angle_threshold, default 180 = dissolve all edge-pair endpoints).
-    /// Face-pair merges themselves are unconditional for selected
-    /// manifold edges.
     pub angle_threshold_deg: f64,
-    /// Also dissolve endpoint verts that become edge-pairs after merging.
     pub use_verts: bool,
-    /// Preserve quads: do not dissolve a tri-tri corner vert when doing
-    /// so would collapse the joined quad back to a triangle or wire.
     pub use_preserve_quads: bool,
 }
 
@@ -1077,10 +993,6 @@ impl Default for DissolveEdgesOptions {
     }
 }
 
-/// Dissolves selected edges shared by exactly two faces, merging each pair into one
-/// polygon (Blender BMesh dissolve_edges; audit A3: corner layers splice
-/// with the merged loop via join_pair_across_edge, named layers stay
-/// aligned instead of keeping the first face's stale arrays).
 pub fn dissolve_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
     dissolve_edges_ex(mesh, sel, &DissolveEdgesOptions::default(), op_id)
 }
@@ -1103,11 +1015,6 @@ pub fn dissolve_edges_ex(
         .map(|(a, b)| if a < b { (a, b) } else { (b, a) })
         .collect();
 
-    // Mark vert-dissolve candidates on the ORIGINAL mesh (Blender marks
-    // before merging): endpoints of selected manifold edges, minus the
-    // preserve-quads guard. Chain following is simplified: endpoints of
-    // every selected edge are marked directly (chain middles are thus
-    // marked whenever consecutive chain edges are selected).
     let orig_adjacency = op_adjacency(mesh);
     let mut vert_candidates: BTreeSet<usize> = BTreeSet::new();
     let mut chain_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -1148,9 +1055,6 @@ pub fn dissolve_edges_ex(
     }
 
     if use_verts && !vert_candidates.is_empty() {
-        // Angle test pass on the post-merge mesh (Blender evaluates all
-        // candidates before dissolving any, so neighbors do not shift
-        // each other's angles). Chain edges skip the angle test.
         let adjacency = op_adjacency(&out);
         let mut collapse: Vec<usize> = Vec::new();
         for &v in &vert_candidates {
@@ -1177,10 +1081,6 @@ pub fn dissolve_edges_ex(
     Ok(out)
 }
 
-/// Blended edge-pair angle at vert v (deviation from straight, radians):
-/// pi - raw angle, blended toward the around-normal deviation by
-/// raw_factor = clamp(-dot(face normals), 0, 1) (Blender
-/// bmo_vert_calc_edge_angle_blended).
 fn dissolve_edge_pair_blended_angle(mesh: &PolyMesh, v: usize, n1: usize, n2: usize) -> f64 {
     let pv = mesh.verts[v];
     let e1 = mesh.verts[n1] - pv;
@@ -1194,7 +1094,6 @@ fn dissolve_edge_pair_blended_angle(mesh: &PolyMesh, v: usize, n1: usize, n2: us
         .clamp(-1.0, 1.0)
         .acos();
     let raw = std::f64::consts::PI - raw_angle;
-    // Face pair along first edge (v, n1): manifold (exactly 2 faces)?
     let mut pair: Vec<usize> = Vec::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
         let k = f.verts.len();
@@ -1215,7 +1114,6 @@ fn dissolve_edge_pair_blended_angle(mesh: &PolyMesh, v: usize, n1: usize, n2: us
     if raw_factor <= 0.0 {
         return raw;
     }
-    // Vertex normal from incident faces; project edges onto its plane.
     let mut vn = Vec3::ZERO;
     for (fi, f) in mesh.faces.iter().enumerate() {
         if f.verts.contains(&v) {
@@ -1240,14 +1138,10 @@ fn dissolve_edge_pair_blended_angle(mesh: &PolyMesh, v: usize, n1: usize, n2: us
     raw * (1.0 - raw_factor) + normal_dev * raw_factor
 }
 
-/// Options for [`dissolve_limited`] (Blender `dissolve_limit` operator slots).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DissolveLimitedOptions {
-    /// Angle limit in degrees; clamped to [0, 90] like Blender's pi/2 clamp.
     pub angle_limit_deg: f64,
-    /// Never dissolve across material / analytic-surface boundaries.
     pub delimit_material: bool,
-    /// Never dissolve across UV seams.
     pub delimit_uv: bool,
 }
 
@@ -1296,8 +1190,6 @@ fn dissolve_edge_delimiter(
     opts.delimit_uv && !dissolve_uv_contiguous(mesh, f1, f2, edge)
 }
 
-/// Blender `bm_edge_calc_dissolve_error`: `-dot(n1, n2)` for contiguous edges,
-/// `dot(n1, n2)` otherwise; `None` for non-manifold or delimited edges.
 fn dissolve_edge_cost(
     mesh: &PolyMesh,
     edge: (usize, usize),
@@ -1341,9 +1233,6 @@ fn dissolve_vert_neighbors(mesh: &PolyMesh, v: usize) -> Vec<usize> {
     nbrs
 }
 
-/// Blender `bm_vert_edge_face_angle`: (pi - angle at v) times, when the vertex
-/// touches a manifold edge and is not a delimiter, the face angle across its
-/// first manifold edge, normalized by pi/2.
 fn dissolve_vert_cost(mesh: &PolyMesh, v: usize, opts: DissolveLimitedOptions) -> f64 {
     let nbrs = dissolve_vert_neighbors(mesh, v);
     let half_pi = std::f64::consts::FRAC_PI_2;
@@ -1400,12 +1289,6 @@ fn dissolve_vert_cost(mesh: &PolyMesh, v: usize, opts: DissolveLimitedOptions) -
     }
 }
 
-/// Limited dissolve (Blender BMesh `dissolve_limit` / `BM_mesh_decimate_dissolve_ex`,
-/// kernel parity K10): steepest-first heap over edge costs `-cos(face_angle)`
-/// against `-cos(angle_limit)`, merging face pairs; then a heap over degree-2
-/// vertices by `bm_vert_edge_face_angle`, collapsing vertices whose cost is
-/// below the angle limit. Material/surface and UV delimiters are honored when
-/// enabled in `opts`.
 pub fn dissolve_limited(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -1418,8 +1301,6 @@ pub fn dissolve_limited(
     let limit_rad = opts.angle_limit_deg.clamp(0.0, 90.0).to_radians();
     let threshold = -limit_rad.cos();
     let mut out = mesh.clone();
-    // Track original (src_fi, src_corner) for every face corner so chained face joins
-    // and degree-2 vertex collapses remap UV/color layers, sharp_faces, and NamedAttributes cleanly.
     let mut face_origins: Vec<(usize, Vec<(usize, usize)>)> = mesh
         .faces
         .iter()
@@ -1475,9 +1356,6 @@ pub fn dissolve_limited(
             continue;
         }
         let (f1, f2) = (faces[0], faces[1]);
-        // Union-boundary loop: also handles faces that came to share a whole
-        // path of edges through earlier merges (single-edge splice would
-        // duplicate vertices there).
         let Some(merged) = dissolve_union_loop(&out, f1, f2).or_else(|| {
             merge_face_pair(
                 &out.faces[f1].verts.clone(),
@@ -1558,7 +1436,6 @@ pub fn dissolve_limited(
         face_origins[lo] = (f1_orig_base, merged_origins);
     }
 
-    // Vert phase: degree-2 vertices (edge pairs) by bm_vert_edge_face_angle.
     let mut vert_candidates: Vec<usize> = Vec::new();
     for &(a, b) in &candidate_edges {
         for v in [a, b] {
@@ -1671,19 +1548,6 @@ pub fn dissolve_limited(
     Ok(out)
 }
 
-/// Dissolves selected faces by joining each connected region into a
-/// single face (Blender BMesh `dissolve_faces` -> `BM_faces_join`).
-///
-/// Audit A2: this replaces the old fan-fill-from-centroid behavior,
-/// which invented a vertex and triangles Blender never creates
-/// (e.g. dissolving Top+Front of a box: Blender yields 5 faces/8
-/// verts with one hexagon; fan-fill yielded 10 faces/9 verts).
-/// A region whose boundary is not a single loop (holes, pinched
-/// vertices, duplicate loops) fails to join and its faces are kept
-/// unchanged, matching Blender's post-3.0 fallback. Single-face
-/// regions are unchanged. Vertices are never created or removed;
-/// the joined face clears per-corner UV/color (no valid mapping
-/// exists for the new loop) and its `uv_layers` entry is empty.
 pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
     let selected: BTreeSet<usize> = sel
         .select(mesh)
@@ -1693,7 +1557,6 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
     if selected.is_empty() {
         return Ok(mesh.clone());
     }
-    // Connected regions of selected faces via shared edges.
     let map = edge_face_map(mesh);
     let mut region_of: HashMap<usize, usize> = HashMap::new();
     let mut regions: Vec<Vec<usize>> = Vec::new();
@@ -1723,8 +1586,6 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         }
         regions.push(region);
     }
-    // Try to join each multi-face region into one boundary-loop face.
-    // `joined[rid] = Some(loop)` on success.
     let mut joined: HashMap<usize, Vec<usize>> = HashMap::new();
     for (rid, region) in regions.iter().enumerate() {
         if region.len() < 2 {
@@ -1733,7 +1594,6 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         if region.iter().any(|&fi| mesh.faces[fi].verts.len() < 3) {
             continue;
         }
-        // Directed edges of the region; a boundary edge's reverse is absent.
         let mut directed: HashSet<(usize, usize)> = HashSet::new();
         for &fi in region {
             let fv = &mesh.faces[fi].verts;
@@ -1747,7 +1607,7 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         for &(a, b) in &directed {
             if !directed.contains(&(b, a)) {
                 if next_of.insert(a, b).is_some() {
-                    well_formed = false; // pinched vertex: two outgoing edges
+                    well_formed = false;
                     break;
                 }
             }
@@ -1755,7 +1615,6 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         if !well_formed || next_of.is_empty() {
             continue;
         }
-        // Walk the single boundary loop; it must consume every edge.
         let start = *next_of.keys().next().unwrap();
         let mut loop_verts: Vec<usize> = Vec::with_capacity(next_of.len());
         let mut current = start;
@@ -1777,8 +1636,6 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         if !well_formed || loop_verts.len() != next_of.len() || loop_verts.len() < 3 {
             continue;
         }
-        // Duplicate-loop guard (Blender `f_double` case): an existing
-        // unselected face with the same cyclic loop wins; keep region.
         let is_double = mesh.faces.iter().enumerate().any(|(fi, f)| {
             !selected.contains(&fi)
                 && f.verts.len() == loop_verts.len()
@@ -1791,8 +1648,6 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         }
         joined.insert(rid, loop_verts);
     }
-    // Rebuild faces in original order; a joined region emits its single
-    // face at the position of its lowest-index member.
     let mut out = mesh.clone();
     let mut new_faces: Vec<crate::mesh::Face> = Vec::with_capacity(mesh.faces.len());
     let mut src_of: Vec<Option<usize>> = Vec::with_capacity(mesh.faces.len());
@@ -1818,8 +1673,6 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         }
     }
     out.faces = new_faces;
-    // Rebuild aligned uv_layers, color_layers, and sharp_faces (audit AC-N2 / A16);
-    // joined faces get an empty (absent) entry.
     for layer in out.uv_layers.values_mut() {
         if layer.len() == mesh.faces.len() {
             *layer = src_of
@@ -1844,9 +1697,6 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
     Ok(out)
 }
 
-/// Delimiters controlling which shared triangle edges may be merged by
-/// [`join_triangles_delimited`] (Blender `bmo_join_triangles.cc` `DelimitData`,
-/// §1A sub-kernel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct JoinDelimit {
     pub material: bool,
@@ -1855,7 +1705,6 @@ pub struct JoinDelimit {
     pub seam: bool,
 }
 
-/// Joins triangle pairs sharing selected edges into quads (Blender BMesh `join_triangles`).
 pub fn join_triangles(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
     let targets = sel.select(mesh);
     let mut out = mesh.clone();
@@ -1886,10 +1735,6 @@ pub fn join_triangles(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result
     Ok(out)
 }
 
-/// Error-prioritized, delimiter-aware `join_triangles` (Blender `bmo_join_triangles.cc`):
-/// filters candidate triangle pairs by `delimit` (`material`, `uv`, `sharp`, `seam`),
-/// `max_face_angle_rad` (dihedral angle limit), and `max_shape_angle_rad` (quad corner
-/// deviation from 90 deg), then greedily merges lowest-error pairs first.
 pub fn join_triangles_delimited(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -1960,7 +1805,6 @@ pub fn join_triangles_delimited(
         if merged.len() != 4 {
             continue;
         }
-        // Check quad convexity & shape deviation from 90 deg at every corner.
         let quad_n = {
             let mut sum = n1 + n2;
             if sum.len_sq() > 1e-12 {
@@ -1982,7 +1826,6 @@ pub fn join_triangles_delimited(
                 concave = true;
                 break;
             }
-            // Cross of outgoing->incoming around CCW quad should align with quad_n.
             if (e_next / ln).cross(e_prev / lp).dot(quad_n) <= 1e-6 {
                 concave = true;
                 break;
@@ -2029,12 +1872,6 @@ pub fn join_triangles_delimited(
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// Additional BMesh-style operators (parity G37, Tables 3-4 completion).
-// Conventions follow the existing ops above: clone base mesh, rebuild faces,
-// stamp op_id on produced faces, `[CHECK]` errors on invalid input. UVs are
-// remapped per-vertex when the source face carries them; colors clear when
-// their length no longer matches the rebuilt face.
 
 pub(super) fn op_uv_map(face: &Face) -> BTreeMap<usize, [f32; 2]> {
     let mut map = BTreeMap::new();
@@ -2114,11 +1951,6 @@ pub(super) fn op_face_normal(mesh: &PolyMesh, face: &Face) -> Vec3 {
     if n < 3 {
         return Vec3::ZERO;
     }
-    // Audit A18: whole-loop Newell (Blender bmesh_polygon), not the
-    // first-three-verts cross with an arbitrary +Z fallback — collinear
-    // leading corners of a valid n-gon must not poison callers.
-    // Degenerate loops return ZERO; callers degrade gracefully
-    // (projection fan fallback / planar-true / no concave corners).
     let origin = mesh.verts[face.verts[0]];
     let mut norm = Vec3::ZERO;
     for i in 0..n {
@@ -2135,28 +1967,16 @@ pub(super) fn op_face_normal(mesh: &PolyMesh, face: &Face) -> Vec3 {
     }
 }
 
-/// Quad diagonal criterion for triangulate (Blender `BM_face_triangulate`
-/// quad methods, kernel parity K9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuadTriangulateMethod {
-    /// Beauty diagonal (Blender triangulate default): concave quads use
-    /// the inside diagonal (`is_quad_flip_v3`), convex quads the
-    /// `beautify_fill` 2D area criterion on the rotated quad.
     #[default]
     Beauty,
-    /// Always the first diagonal (verts 0-2).
     Fixed,
-    /// Always the alternate diagonal (verts 1-3).
     Alternate,
-    /// Shorter diagonal (ties go to Alternate, matching Blender's strict `>`).
     ShortEdge,
-    /// Longer diagonal (ties go to Alternate, matching Blender's strict `<`).
     LongEdge,
 }
 
-/// Blender `is_quad_flip_v3`: bit 0 / bit 1 mark which diagonal of the
-/// (possibly concave) quad in cycle order `v1..v4` lies inside the quad.
-/// Arguments are positions in cycle order.
 fn op_is_quad_flip(v1: Vec3, v2: Vec3, v3: Vec3, v4: Vec3) -> u32 {
     let d12 = v1 - v2;
     let d23 = v2 - v3;
@@ -2172,8 +1992,6 @@ fn op_is_quad_flip(v1: Vec3, v2: Vec3, v3: Vec3, v4: Vec3) -> u32 {
     ret
 }
 
-/// Chooses the diagonal (local index pair `(0, 2)` or `(1, 3)`) for a quad
-/// with positions in face cycle order, per Blender `BM_face_triangulate`.
 pub(super) fn op_quad_diagonal(pos: [Vec3; 4], method: QuadTriangulateMethod) -> (usize, usize) {
     match method {
         QuadTriangulateMethod::Fixed => (0, 2),
@@ -2197,8 +2015,6 @@ pub(super) fn op_quad_diagonal(pos: [Vec3; 4], method: QuadTriangulateMethod) ->
             }
         }
         QuadTriangulateMethod::Beauty => {
-            // Blender evaluates the flip flags and beauty cost on the quad
-            // rotated by one vertex: (1, 2, 3, 0) in face-local indices.
             let (p1, p2, p3, p4) = (pos[1], pos[2], pos[3], pos[0]);
             let flip = op_is_quad_flip(p1, p2, p3, p4);
             if flip & (1 << 0) != 0 {
@@ -2206,12 +2022,6 @@ pub(super) fn op_quad_diagonal(pos: [Vec3; 4], method: QuadTriangulateMethod) ->
             } else if flip & (1 << 1) != 0 {
                 (1, 3)
             } else {
-                // Triangulate's beauty pass is `beautify_fill`, whose
-                // criterion is the 2D area cost (not the dihedral angle
-                // cost used by the Beautify modifier): flip to the
-                // alternate diagonal iff `fac(2-4) - fac(1-3) <= 0` in
-                // the rotated frame; `None` (degenerate new state)
-                // keeps diagonal (0,2), mirroring Blender's FLT_MAX.
                 match edge_ops::beautify_area_cost(p1, p2, p3, p4) {
                     Some(cost) if cost <= 0.0 => (1, 3),
                     _ => (0, 2),
@@ -2221,14 +2031,10 @@ pub(super) fn op_quad_diagonal(pos: [Vec3; 4], method: QuadTriangulateMethod) ->
     }
 }
 
-/// Ear-clips a face in its local 2D plane (shared by triangulate/connect ops);
-/// quads use the Beauty diagonal criterion (kernel parity K9).
 pub(super) fn op_triangulate_face(mesh: &PolyMesh, face: &Face) -> Vec<SmallVec<[usize; 4]>> {
     op_triangulate_face_with_method(mesh, face, QuadTriangulateMethod::Beauty)
 }
 
-/// Triangulates one face; quads follow `method` (kernel parity K9), n-gons
-/// keep the local-plane ear-clip path.
 pub(super) fn op_triangulate_face_with_method(
     mesh: &PolyMesh,
     face: &Face,
@@ -2267,7 +2073,6 @@ pub(super) fn op_triangulate_face_with_method(
         .collect();
     let tris = crate::grease_pencil::triangulate_fill(&pts2d);
     if tris.is_empty() {
-        // Fan fallback for degenerate projections.
         return (1..n - 1)
             .map(|i| smallvec![face.verts[0], face.verts[i], face.verts[i + 1]])
             .collect();
@@ -2293,7 +2098,6 @@ pub(super) fn op_is_planar(mesh: &PolyMesh, face: &Face, tol: f64) -> bool {
 }
 
 pub(super) fn op_concave_corners(mesh: &PolyMesh, face: &Face) -> Vec<usize> {
-    // Interior angle > 180 degrees in the face plane, via signed 2D cross.
     let m = face.verts.len();
     if m < 4 {
         return Vec::new();
@@ -2313,8 +2117,6 @@ pub(super) fn op_concave_corners(mesh: &PolyMesh, face: &Face) -> Vec<usize> {
     out
 }
 
-/// Splits the polygon loop along diagonal (a, b) (both vertices of the loop);
-/// returns the two sub-polygons. Used by connect-style operators.
 pub(super) fn op_split_loop(loop_verts: &[usize], a: usize, b: usize) -> Option<(Vec<usize>, Vec<usize>)> {
     let ia = loop_verts.iter().position(|&v| v == a)?;
     let ib = loop_verts.iter().position(|&v| v == b)?;
@@ -2331,10 +2133,6 @@ pub(super) fn op_split_loop(loop_verts: &[usize], a: usize, b: usize) -> Option<
     Some((first, second))
 }
 
-/// Flips one interior edge when the shared quad is convex; returns true if flipped.
-/// Shared core of rotate-edges and beautify. The replacement triangles use the
-/// *other* diagonal of the quad (opposite vertices), unlike a merge-and-resplit
-/// along the same diagonal.
 pub(super) fn op_try_flip_edge(out: &mut PolyMesh, edge: (usize, usize), op_id: u32) -> bool {
     let map = edge_face_map(out);
     let Some(faces) = map.get(&edge) else {
@@ -2357,9 +2155,6 @@ pub(super) fn op_try_flip_edge(out: &mut PolyMesh, edge: (usize, usize), op_id: 
     let (Some(o1), Some(o2)) = (opp(f1), opp(f2)) else {
         return false;
     };
-    // Quad cycle is [edge.0, o1, edge.1, o2]; the flip replaces diagonal
-    // (edge.0, edge.1) with (o1, o2). Both replacement triangles must be
-    // non-degenerate (convex quad, new diagonal inside the quad).
     let tri_area = |a: usize, b: usize, c: usize, mesh: &PolyMesh| {
         (mesh.verts[b] - mesh.verts[a])
             .cross(mesh.verts[c] - mesh.verts[a])
@@ -2399,9 +2194,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn dissolve_faces_joins_region_into_single_face() {
-        // Audit A2 regression (Blender probe): dissolving Top+Front of a
-        // box joins the region into ONE hexagon — 5 faces, 8 verts, no
-        // invented centroid vertex or fan triangles.
         let base = make_box(2.0, 2.0, 2.0, 1);
         let sel = FaceSelector::Or(Box::new(FaceSelector::Top), Box::new(FaceSelector::Front));
         let out = dissolve_faces(&base, &sel, 9).unwrap();
@@ -2419,8 +2211,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn dissolve_faces_leaves_preexisting_holes_open() {
-        // Audit AC-N2 regression: only holes created by the dissolved
-        // region are fan-filled; a pre-existing open top stays open.
         let mut b = make_box(2.0, 2.0, 2.0, 1);
         b.faces.retain(|f| !f.verts.iter().all(|&vi| (b.verts[vi].z - 1.0).abs() < 1e-9));
         let before = crate::invariants::MeshInvariants::compute(&b);
@@ -2435,8 +2225,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn flip_winding_reverses_uv_layers_and_negates_normals() {
-        // Audit EF-N3/F4 residual: named UV layers and stored vertex
-        // normals must stay consistent with flipped faces.
         let mut m = make_box(2.0, 2.0, 2.0, 1);
         m.faces[0].uvs = vec![[0.0, 0.0], [0.25, 0.0], [0.25, 0.25], [0.0, 0.25]];
         let layer0: Vec<[f32; 2]> = vec![[9.0, 9.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
@@ -2453,10 +2241,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn dissolve_verts_keeps_corner_and_vertex_layers_aligned() {
-        // Audit residual (A16 theme): dissolve_verts cloned faces but only
-        // replaced `verts`, leaving uvs/colors/corner_normals at stale
-        // length, uv_layers entries for dropped faces, and per-vertex
-        // layers indexed against the pre-compaction vertex list.
         let mut m = make_box(2.0, 2.0, 2.0, 1);
         let mut named: Vec<Vec<[f32; 2]>> = Vec::new();
         for (fi, f) in m.faces.iter_mut().enumerate() {
@@ -2485,10 +2269,6 @@ mod bmesh_ops_tests {
                 f.verts.len(),
                 "face corner_normals misaligned"
             );
-            // Kept corners carry their ORIGINAL corner values: uv.y,
-            // color.x and corner_normal.x were all encoded from the same
-            // source corner position (join splicing keeps them aligned
-            // per corner, across merged faces).
             for k in 0..f.verts.len() {
                 assert_eq!(f.colors[k][0], f.uvs[k][1]);
                 assert_eq!(f.corner_normals[k].x, f.uvs[k][1] as f64);
@@ -2512,11 +2292,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn dissolve_verts_box_corner_joins_faces() {
-        // Audit A1 residual: Blender dissolve_verts joins faces across
-        // every edge incident to a non-edge-pair vert (BM_faces_join_pair)
-        // instead of collapsing the vert into a neighbor. Dissolving a
-        // cube corner merges its three incident faces into one hexagon:
-        // 7 verts / 4 faces, watertight, corner vert gone.
         let base = make_box(2.0, 2.0, 2.0, 1);
         let out = dissolve_verts(&base, &[0], 6).unwrap();
         assert_eq!(out.verts.len(), 7, "corner vert removed");
@@ -2535,9 +2310,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn dissolve_verts_edge_pair_collapses() {
-        // Audit A1 residual: valence-2 (edge-pair) verts collapse into a
-        // neighbor instead of face joins. End vert of a quad strip has
-        // exactly two incident edges.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2559,9 +2331,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn op_face_normal_uses_whole_loop_newell() {
-        // Audit A18: first-three-verts cross degenerates on collinear
-        // leading corners and fell back to arbitrary +Z; whole-loop
-        // Newell (Blender bmesh_polygon) must win.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2580,10 +2349,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn unsubdivide_selection_survives_index_shifts() {
-        // Audit A20: selected face indices went stale after the first
-        // merge removed a face, so later selected merges were skipped
-        // (or unselected faces merged). Selection must follow faces by
-        // lineage identity, not pre-mutation indices.
         let mut m = PolyMesh::new();
         for i in 0..4 {
             m.add_vert(Vec3::new(i as f64, 0.0, 0.0));
@@ -2591,7 +2356,6 @@ mod bmesh_ops_tests {
         for i in 0..4 {
             m.add_vert(Vec3::new(i as f64, 1.0, 0.0));
         }
-        // Three quads (verts bottom 0..3, top 4..7), each two triangles.
         let quad_tris = [
             [0usize, 1, 5],
             [0, 5, 4],
@@ -2607,7 +2371,6 @@ mod bmesh_ops_tests {
             }
         }
         let out = unsubdivide_faces(&m, &FaceSelector::Tag("sel".to_string()), 5).unwrap();
-        // Quads 0 and 2 merge back; middle quad stays triangulated.
         assert_eq!(out.faces.len(), 4, "both selected quads must merge: {:?}", out.faces.len());
         assert_eq!(
             out.faces.iter().filter(|f| f.verts.len() == 4).count(),
@@ -2618,9 +2381,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn beautify_selection_survives_flip_index_shifts() {
-        // Audit A20: edge flips remove+push faces, shifting indices;
-        // index-based selection then skips later selected flips (or
-        // flips unselected edges). Selection must follow lineages.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2634,8 +2394,6 @@ mod bmesh_ops_tests {
         ] {
             m.add_vert(v);
         }
-        // Trapezoid strip triangulated along the LONG (bottom-right to
-        // top-left... actually top_i to bottom_{i+1}) diagonals.
         let tris = [
             [0usize, 1, 4],
             [1, 5, 4],
@@ -2674,16 +2432,11 @@ mod bmesh_ops_tests {
 
     #[test]
     fn split_edges_duplicates_verts_along_selected_edges() {
-        // Audit A24: split_edges must duplicate verts along selected
-        // edges (Blender BM_mesh_edgesplit), not midpoint-subdivide.
-        // Splitting every edge of a cube: 24 corner copies, faces intact.
         let base = make_box(2.0, 2.0, 2.0, 1);
         let out = split_edges(&base, &EdgeSelector::All, 3).unwrap();
         assert_eq!(out.verts.len(), 24, "one vert copy per face corner");
         assert_eq!(out.faces.len(), 6);
         assert!(out.faces.iter().all(|f| f.verts.len() == 4), "faces keep their loops");
-        // Angle variant: box dihedrals are 90deg, so 30deg splits all
-        // edges (24) and 100deg splits none (8).
         let sharp = split_edges_by_angle(&base, 30.0, 3).unwrap();
         assert_eq!(sharp.verts.len(), 24);
         let smooth = split_edges_by_angle(&base, 100.0, 3).unwrap();
@@ -2692,7 +2445,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn split_edges_preserves_vertex_layers() {
-        // Audit A24/A16: split copies carry the source vertex layers.
         let mut base = make_box(2.0, 2.0, 2.0, 1);
         base.vertex_normals = base
             .verts
@@ -2720,9 +2472,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn dissolve_edges_splices_corner_layers() {
-        // Audit A3: merged face kept the first face's stale-length corner
-        // arrays and named uv_layers kept orphan rows. Corner data must
-        // splice with the merged loop.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2749,7 +2498,6 @@ mod bmesh_ops_tests {
         assert_eq!(out.faces.len(), 1, "diagonal dissolved into one quad");
         let f = &out.faces[0];
         assert_eq!(f.verts.len(), 4);
-        // Loop rotation starting point is join-order dependent; compare cyclically.
         let start = f
             .uvs
             .iter()
@@ -2765,10 +2513,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn dissolve_edges_use_verts_collapses_straight_endpoint() {
-        // Audit A3: use_verts dissolves endpoint verts that become
-        // edge-pairs after the face merge (straight-through verts at
-        // the default 180deg threshold), collapsing the hexagon back
-        // to the outer quad.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2795,8 +2539,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn spin_extrude_creates_step_face_copies() {
-        // Audit A4: spin only emitted wall quads — the rotated copies of
-        // incident faces at each step (Blender extrude path) must exist.
         let base = make_box(2.0, 2.0, 2.0, 1);
         let top: Vec<usize> = base.faces[0].verts.iter().copied().collect();
         let out = spin_verts(&base, &top, Vec3::ZERO, Vec3::Z, 45.0, 1, 0.0, 3).unwrap();
@@ -2809,8 +2551,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn spin_duplicate_mode_copies_without_walls() {
-        // Audit A4: duplicate mode duplicates incident faces per step
-        // with no connecting walls (Blender use_duplicate).
         let base = make_box(2.0, 2.0, 2.0, 1);
         let top: Vec<usize> = base.faces[0].verts.iter().copied().collect();
         let opts = SpinOptions {
@@ -2821,7 +2561,6 @@ mod bmesh_ops_tests {
             merge: false,
         };
         let out = spin_verts_ex(&base, &top, Vec3::ZERO, Vec3::Z, &opts, 3).unwrap();
-        // 5 incident faces (top + 4 sides) copied twice, plus 6 originals.
         assert_eq!(out.faces.len(), 6 + 2 * 5);
         let n0 = base.verts.len();
         assert!(
@@ -2832,8 +2571,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn spin_merge_closes_full_turn_and_validates() {
-        // Audit A4: merge mode splices the final step back to the
-        // originals (360deg, zero offset, steps>=3); invalid combos Err.
         let base = make_box(2.0, 2.0, 2.0, 1);
         let top: Vec<usize> = base.faces[0].verts.iter().copied().collect();
         let opts = SpinOptions {
@@ -2844,7 +2581,6 @@ mod bmesh_ops_tests {
             merge: true,
         };
         let out = spin_verts_ex(&base, &top, Vec3::ZERO, Vec3::Z, &opts, 3).unwrap();
-        // 3 intermediate steps x 4 top verts as new verts; final step reuses originals.
         assert_eq!(out.verts.len(), base.verts.len() + 12);
         let bad = SpinOptions {
             angle_deg: 360.0,
@@ -2860,8 +2596,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn inset_region_outset_expands_selection() {
-        // Audit A9: outset insets the complement region, expanding the
-        // selected top face outward with rim walls on the sides.
         let base = make_box(2.0, 2.0, 2.0, 1);
         let opts = InsetOptions {
             amount: 0.2,
@@ -2884,9 +2618,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn inset_region_boundary_false_leaves_mesh_edge_alone() {
-        // Audit A9: without boundary inset, mesh-boundary edges of the
-        // region are not split — a lone face has no interior boundary
-        // and is returned unchanged.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2915,8 +2646,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn inset_edge_rail_slides_along_prev_edge() {
-        // Audit A9: edge-rail offsets slide along the previous edge at
-        // the perpendicular amount instead of the miter bisector.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2950,8 +2679,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn inset_no_interpolate_copies_source_uvs() {
-        // Audit A9: without interpolation, inner corners keep their
-        // source corner UVs instead of barycentric blends.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2989,10 +2716,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn wireframe_connected_shell_box() {
-        // Audit A25: wireframe emitted one disjoint box per edge. The
-        // Blender wireframe parity (audit A25): pinch-free 2-manifold frame
-        // matches live Blender bmesh.ops.wireframe on a cube: 40 verts, 48 quads,
-        // 0 boundary edges, 0 non-manifold edges.
         let base = make_box(2.0, 2.0, 2.0, 1);
         let out = wireframe_faces(&base, &FaceSelector::All, 0.2, 0.0, 3).unwrap();
         assert_eq!(out.verts.len(), 40, "16 outer corner pairs + 24 inner inset corners");
@@ -3004,8 +2727,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn wireframe_boundary_terminal_caps() {
-        // Audit A25: open single-face wireframe emits outer boundary caps so
-        // the shell closes watertight (12 verts, 12 quads, 0 boundary/non-manifold).
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -3032,25 +2753,19 @@ mod bmesh_ops_tests {
         assert!(poked.faces.iter().all(|f| f.verts.len() == 3));
         assert!(poked.verts.len() > base.verts.len());
 
-        // Dissolve vert 0 into its first neighbor: verts shrink, faces drop degenerates.
         let dissolved = dissolve_verts(&base, &[0], 6).unwrap();
         assert!(dissolved.verts.len() < base.verts.len());
         assert!(!dissolved.faces.is_empty());
         assert!(dissolve_verts(&base, &[9999], 6).is_err());
 
-        // Audit A1 regression: dissolving both endpoints of an edge forms a
-        // remap cycle (0 -> 1 -> 0); resolution must terminate, not hang.
         let pair = dissolve_verts(&base, &[0, 1], 6).unwrap();
         assert!(pair.verts.len() < base.verts.len());
         assert!(!pair.faces.is_empty());
 
-        // Audit A29 regression: non-finite flatten/spin parameters error
-        // instead of producing NaN or collapsed geometry.
         assert!(flatten_verts(&base, &[0], Vec3::Z, f64::NAN, 6).is_err());
         assert!(flatten_verts(&base, &[0], Vec3::new(f64::NAN, 0.0, 0.0), 0.0, 6).is_err());
         assert!(spin_verts(&base, &[0], Vec3::ZERO, Vec3::new(f64::NAN, 0.0, 0.0), 90.0, 2, 0.0, 6).is_err());
 
-        // Spin the +X face verts of a box around Z by 90deg in 2 steps.
         let top_face_verts: Vec<usize> = {
             let mut v: Vec<usize> = base.faces[0].verts.iter().copied().collect();
             v.sort_unstable();
@@ -3074,7 +2789,6 @@ mod bmesh_ops_tests {
     }
     #[test]
     fn poke_center_modes_match_blender_formulas() {
-        // Asymmetric quad: median != bounds != median-weighted centers.
         let mut mesh = PolyMesh::new();
         let a = mesh.add_vert(Vec3::new(0.0, 0.0, 0.0));
         let b = mesh.add_vert(Vec3::new(3.0, 0.0, 0.0));
@@ -3104,10 +2818,8 @@ mod bmesh_ops_tests {
             (weighted.x - 1.309017).abs() < 1e-5 && (weighted.y - 0.361806).abs() < 1e-5,
             "weighted {weighted:?}"
         );
-        // Relative offset: displacement = offset * avg(center->verts distance) along +Z.
         let rel = center_of(PokeCenterMode::Median, true, 0.1);
         assert!((rel.z - 0.119941).abs() < 1e-5, "relative offset z {rel:?}");
-        // Absolute offset ignores distance scaling.
         let abs = center_of(PokeCenterMode::Median, false, 0.2);
         assert!((abs.z - 0.2).abs() < 1e-12, "absolute offset z {abs:?}");
     }
@@ -3117,20 +2829,15 @@ mod bmesh_ops_tests {
         use crate::core::selector::EdgeSelector;
         let base = make_box(2.0, 2.0, 2.0, 1);
 
-        // Dissolve one vertical edge of the box: two side faces merge into one.
         let one_edge = EdgeSelector::Vertical;
         let dissolved = dissolve_edges(&base, &one_edge, 9).unwrap();
         assert!(dissolved.faces.len() < base.faces.len(), "faces {} -> {}", base.faces.len(), dissolved.faces.len());
         assert!(dissolved.faces.iter().any(|f| f.verts.len() > 4), "merged face is a hexagon");
 
-        // Dissolve the top face alone: a single-face region joins to
-        // itself (Blender `BM_faces_join` of one face is a no-op).
         let no_top = dissolve_faces(&base, &FaceSelector::Top, 9).unwrap();
         assert_eq!(no_top.faces.len(), base.faces.len(), "single-face dissolve is unchanged");
         assert_eq!(no_top.verts.len(), base.verts.len());
 
-        // Join triangles: triangulate box manually via poke-free fan split on first face,
-        // then join its diagonal back into a quad.
         let mut manual = base.clone();
         let first = manual.faces[0].clone();
         manual.faces.remove(0);
@@ -3158,8 +2865,6 @@ mod bmesh_ops_tests {
             }
             mesh
         };
-        // Coplanar 3x3 grid (4 quads): internal edges merge, then collinear
-        // boundary edge-midpoints dissolve, leaving one quad of area 4.
         let flat = grid(
             &[
                 (-1.0, -1.0, 0.0),
@@ -3187,7 +2892,6 @@ mod bmesh_ops_tests {
             * 0.5;
         assert!((area.abs() - 4.0).abs() < 1e-12, "area {area}");
 
-        // Cube: 90-degree face angles are never dissolved at limit 45.
         let cube = make_box(2.0, 2.0, 2.0, 1);
         let kept = dissolve_limited(
             &cube,
@@ -3198,7 +2902,6 @@ mod bmesh_ops_tests {
         .unwrap();
         assert_eq!(kept.faces.len(), cube.faces.len());
 
-        // Folded pair at 30 degrees: limit 5 keeps, limit 45 dissolves.
         let c30 = 30f64.to_radians().cos();
         let s30 = 30f64.to_radians().sin();
         let folded = grid(
@@ -3223,7 +2926,6 @@ mod bmesh_ops_tests {
         .unwrap();
         assert_eq!(gone.faces.len(), 1, "30deg < 45deg limit");
 
-        // Material delimiter blocks the shared edge at any limit when enabled.
         let mut two_mat = grid(
             &[
                 (0.0, 0.0, 0.0),
@@ -3253,7 +2955,6 @@ mod bmesh_ops_tests {
         .unwrap();
         assert_eq!(open.faces.len(), 1, "delimiter disabled dissolves");
 
-        // Non-finite limit is a CHECK error.
         assert!(dissolve_limited(
             &flat,
             &EdgeSelector::All,
@@ -3265,9 +2966,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn primitive_mesh_rejects_invalid_size_and_segments() {
-        // Audit A27 residual: primitive_mesh silently substituted size=1.0
-        // for invalid sizes and clamped segments=0 up — both masked caller
-        // bugs as plausible geometry. Invalid input must Err.
         assert!(primitive_mesh("cube", f64::NAN, 8, 3).is_err());
         assert!(primitive_mesh("cube", 0.0, 8, 3).is_err());
         assert!(primitive_mesh("cube", -2.0, 8, 3).is_err());
@@ -3277,8 +2975,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn cone_cap_ends_and_cap_tris_variants() {
-        // Audit A27 residual: cylinder/cone primitives always emitted
-        // n-gon caps; Blender exposes cap_ends/cap_tris (defaults on/n-gon).
         let open =
             crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, false, false, false, 1).unwrap();
         assert_eq!(open.faces.len(), 8, "uncapped cylinder keeps side faces only");
@@ -3291,7 +2987,6 @@ mod bmesh_ops_tests {
         assert_eq!(tris.faces.len(), 8 + 16, "tri caps: 8 sides + 16 fan tris");
         let cap_tris: Vec<_> = tris.faces.iter().filter(|f| !f.has_tag("side")).collect();
         assert!(cap_tris.iter().all(|f| f.verts.len() == 3));
-        // Legacy constructor keeps capped n-gon defaults.
         let legacy = crate::core::primitives::make_cone(1.0, 1.0, 2.0, 8, 1);
         assert_eq!(legacy.faces.len(), 10);
         assert!(crate::core::primitives::make_cone_ex(1.0, 1.0, -2.0, 8, true, false, false, 1).is_err());
@@ -3300,8 +2995,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn primitive_calc_uvs_variants() {
-        // Audit A27 residual: Blender primitive ops generate UVs
-        // (calc_uvs slot); our generators emitted none.
         let bx = crate::core::primitives::make_box_ex(2.0, 2.0, 2.0, true, 1).unwrap();
         assert!(bx.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
         assert!(bx
@@ -3318,7 +3011,6 @@ mod bmesh_ops_tests {
         assert!(cone.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
         let tor = crate::core::primitives::make_torus_ex(1.0, 0.3, 12, 8, true, 1).unwrap();
         assert!(tor.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
-        // Legacy primitive_mesh keeps the historical no-UV behavior.
         let legacy = primitive_mesh("cylinder", 2.0, 8, 3).unwrap();
         assert!(legacy.faces.iter().all(|f| f.uvs.is_empty()));
         let with_uvs = primitive_mesh_ex("cylinder", 2.0, 8, true, false, true, 3).unwrap();
@@ -3342,7 +3034,6 @@ mod bmesh_ops_tests {
             .clone();
         let top_verts: Vec<usize> = top_face.verts.iter().copied().collect();
 
-        // Triangulate / convert / rotate / beautify / unsubdivide roundtrips.
         let tris = triangulate_faces(&base, &FaceSelector::All, 3).unwrap();
         assert!(tris.faces.iter().all(|f| f.verts.len() == 3));
         assert!(tris.faces.len() > base.faces.len());
@@ -3357,24 +3048,20 @@ mod bmesh_ops_tests {
         assert!(quads.faces.iter().any(|f| f.verts.len() == 4));
         assert!(mesh_convert(&base, "bogus", 3).is_err());
 
-        // Split / subdivide edges insert verts into incident faces.
         let split = subdivide_edgering(&base, &EdgeSelector::All, 2, 3).unwrap();
         assert!(split.verts.len() > base.verts.len());
         assert!(split.faces.iter().any(|f| f.verts.len() > 4));
         let ring = subdivide_edgering(&base, &EdgeSelector::All, 3, 3).unwrap();
         assert!(ring.verts.len() > split.verts.len());
 
-        // Connect a diagonal of the top face; invalid pairs error.
         let connected = connect_verts(&base, &[(top_verts[0], top_verts[2])], 3).unwrap();
         assert_eq!(connected.faces.len(), base.faces.len() + 1);
         assert!(connect_verts(&base, &[(0, 9999)], 3).is_err());
 
-        // Dupe selected faces with offset.
         let duped = dupe_faces(&base, &FaceSelector::Top, Vec3::new(0.0, 0.0, 1.0), 3).unwrap();
         assert_eq!(duped.faces.len(), base.faces.len() + 1);
         assert!(duped.verts.len() > base.verts.len());
 
-        // Create appends geometry and validates indices.
         let created = create_geometry(
             &base,
             &[Vec3::new(3.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0), Vec3::new(3.0, 1.0, 0.0)],
@@ -3385,7 +3072,6 @@ mod bmesh_ops_tests {
         assert_eq!(created.verts.len(), base.verts.len() + 3);
         assert!(create_geometry(&base, &[Vec3::ZERO], &[vec![0, 5, 9]], 3).is_err());
 
-        // Fill edgeloop between top and bottom loops; fill grid appends a patch.
         let bottom_face = base
             .faces
             .iter()
@@ -3401,13 +3087,11 @@ mod bmesh_ops_tests {
         assert_eq!(grid.verts.len(), base.verts.len() + 9);
         assert_eq!(grid.faces.len(), base.faces.len() + 4);
 
-        // Planar/flatten/circularize restore exact coordinates.
         let mut perturbed = base.clone();
         let pv = top_verts[0];
         perturbed.verts[pv].z += 0.3;
         let planared = planar_faces(&perturbed, &FaceSelector::Top, 3).unwrap();
         assert!(planared.verts[pv] != perturbed.verts[pv], "planar moves the perturbed vert");
-        // Resulting top face is coplanar (zero tetra volume).
         let top_after = planared
             .faces
             .iter()
@@ -3433,8 +3117,6 @@ mod bmesh_ops_tests {
             assert!((r - 2.0).abs() < 1e-9, "circularized radius {r}");
         }
 
-        // Concave connect on a U-shaped octagon (two concave corners);
-        // nonplanar connect on a warped quad.
         let empty = PolyMesh::new();
         let hex = create_geometry(
             &empty,
@@ -3455,17 +3137,14 @@ mod bmesh_ops_tests {
         let warped_done = connect_nonplanar(&warped, &FaceSelector::Top, 3).unwrap();
         assert!(warped_done.faces.len() > base.faces.len());
 
-        // Annotation fit snaps Y/Z to the annotation segment.
         let fitted = fit_edge_loops_to_annotation(&base, &[0], &[Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)], 3).unwrap();
         assert_eq!(fitted.verts[0].y, 0.0);
         assert_eq!(fitted.verts[0].z, 0.0);
 
-        // Hull appends extremal faces over the original mesh.
         let all_verts: Vec<usize> = (0..base.verts.len()).collect();
         let hulled = hull_verts(&base, &all_verts, 3).unwrap();
         assert!(hulled.faces.len() > base.faces.len());
 
-        // Offset/relax/space loops move loop verts.
         let offsetted = offset_edgeloops(&base, &[top_verts.clone()], 0.5, 3).unwrap();
         let before_r = (base.verts[top_verts[0]].x.powi(2) + base.verts[top_verts[0]].y.powi(2)).sqrt();
         let after_r = (offsetted.verts[top_verts[0]].x.powi(2) + offsetted.verts[top_verts[0]].y.powi(2)).sqrt();
@@ -3475,7 +3154,6 @@ mod bmesh_ops_tests {
         let spaced = space_edge_loops_evenly(&perturbed, &[top_verts.clone()], 3).unwrap();
         assert!(spaced.verts.iter().zip(perturbed.verts.iter()).any(|(a, b)| a != b));
 
-        // Fill attribute alpha on top faces.
         let filled_attr = fill_attribute_alpha(&base, &FaceSelector::Top, 0.5, 3).unwrap();
         let top_after = filled_attr
             .faces
@@ -3488,16 +3166,12 @@ mod bmesh_ops_tests {
             .unwrap();
         assert!(top_after.colors.iter().all(|c| (c[3] - 0.5).abs() < 1e-7));
 
-        // Primitives.
         for kind in ["cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "circle"] {
             let p = primitive_mesh(kind, 2.0, 8, 3).unwrap();
             assert!(!p.verts.is_empty() && !p.faces.is_empty(), "primitive {kind}");
         }
         assert!(primitive_mesh("bogus", 2.0, 8, 3).is_err());
 
-        // GEO-09 + audit A27: ico_sphere is a true subdivided icosahedron
-        // (42 verts / 80 faces at subdivisions=2), not a UV sphere (93
-        // verts, poles); `segments` is the subdivisions level.
         let ico = primitive_mesh("ico_sphere", 2.0, 2, 3).unwrap();
         assert_eq!(ico.verts.len(), 42, "icosphere subdiv2 verts");
         assert_eq!(ico.faces.len(), 80, "icosphere subdiv2 faces");
@@ -3508,15 +3182,12 @@ mod bmesh_ops_tests {
             "unit-radius icosphere polyhedron volume in (3.5, 4.19), got {}",
             ico_inv.volume
         );
-        // Audit A27: higher segments = higher subdivisions level.
         let ico3 = primitive_mesh("ico_sphere", 2.0, 3, 3).unwrap();
         assert_eq!(ico3.verts.len(), 162, "icosphere subdivisions=3 verts");
 
-        // Wireframe beams from box edges.
         let wired = wireframe_faces(&base, &FaceSelector::All, 0.1, 0.0, 3).unwrap();
         assert!(!wired.verts.is_empty() && wired.faces.len() > base.faces.len());
 
-        // Remove doubles collapses an appended duplicate vertex.
         let mut with_dup = base.clone();
         let dup_src = with_dup.verts[0];
         with_dup.verts.push(dup_src);
@@ -3524,16 +3195,12 @@ mod bmesh_ops_tests {
         assert_eq!(cleaned.verts.len(), base.verts.len());
         assert!(remove_doubles(&base, -1.0, 3).is_err());
 
-        // Laplacian smooth (Blender implicit cotangent system): with every
-        // vertex selected the mesh smooths; a lone selected vertex has no
-        // selected face and stays fixed (kernel parity K8).
         let all_verts: Vec<usize> = (0..base.verts.len()).collect();
         let smoothed = smooth_laplacian_verts(&base, &all_verts, 1.0, 1, 3).unwrap();
         assert!(smoothed.verts.iter().zip(&base.verts).any(|(a, b)| a != b));
         let single = smooth_laplacian_verts(&base, &[0], 1.0, 1, 3).unwrap();
         assert_eq!(single.verts, base.verts);
 
-        // Flip reverses top face winding; recalc runs clean.
         let flipped = flip_faces(&base, &FaceSelector::Top, 3).unwrap();
         let top_flipped = flipped
             .faces
@@ -3550,7 +3217,6 @@ mod bmesh_ops_tests {
         let recalculated = recalc_outside_normals(&flipped, 3).unwrap();
         assert_eq!(recalculated.faces.len(), flipped.faces.len());
 
-        // Curve chain connects ordered co-face pairs; edgenet runs; loop util walks.
         let chained = curve_edge_loops_between_selected(&base, &[top_verts[0], top_verts[2]], 3).unwrap();
         assert!(chained.faces.len() > base.faces.len());
         let disjoint_pair = (0..base.verts.len())
@@ -3567,9 +3233,6 @@ mod bmesh_ops_tests {
 
     #[test]
     fn join_triangles_delimited_respects_material_uv_and_priority() {
-        // 1) Coplanar triangulated strip with mat_id 0 (faces 0,1) vs mat_id 1 (face 2)
-        // and UV seam across edge (1,4). Selecting all edges with delimiters enabled
-        // must only join the two mat_id=0 triangles cleanly while keeping UV corners.
         let mut m = PolyMesh::new();
         for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
             m.add_vert(Vec3::new(x, y, 0.0));
@@ -3578,7 +3241,6 @@ mod bmesh_ops_tests {
         f0.uvs = vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0]];
         let mut f1 = Face::new(smallvec![0, 4, 3], 1, 0);
         f1.uvs = vec![[0.0, 0.0], [0.5, 1.0], [0.0, 1.0]];
-        // Adjacent pair across edge (1,4) with different material AND different UV on shared vertex 1
         let mut f2 = Face::new(smallvec![1, 2, 4], 1, 1);
         f2.mat_id = 1;
         f2.uvs = vec![[0.8, 0.0], [1.0, 0.0], [0.8, 1.0]];
@@ -3601,24 +3263,21 @@ mod bmesh_ops_tests {
             9,
         )
         .unwrap();
-        // Should merge (f0+f1) -> quad 0 and (f2+f3) -> quad 1, never crossing material/UV boundary (f0+f2).
         assert_eq!(joined.faces.len(), 2);
         assert!(joined.faces.iter().all(|f| f.verts.len() == 4));
         assert_eq!(joined.faces[0].mat_id, 0);
         assert_eq!(joined.faces[1].mat_id, 1);
         assert_eq!(joined.faces[0].uvs.len(), 4);
 
-        // 2) Priority check: a strip of 3 triangles sharing edges (1,4) and (1,3):
-        // flat pair (0,1,3)+(1,2,3) wins priority over angled wing (1,2,4).
         let mut p = PolyMesh::new();
-        p.add_vert(Vec3::new(0.0, 0.0, 0.0)); // 0
-        p.add_vert(Vec3::new(1.0, 0.0, 0.0)); // 1
-        p.add_vert(Vec3::new(1.0, 1.0, 0.0)); // 2
-        p.add_vert(Vec3::new(0.0, 1.0, 0.0)); // 3
-        p.add_vert(Vec3::new(2.0, 0.5, 0.8)); // 4 bent upward
+        p.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        p.add_vert(Vec3::new(1.0, 0.0, 0.0));
+        p.add_vert(Vec3::new(1.0, 1.0, 0.0));
+        p.add_vert(Vec3::new(0.0, 1.0, 0.0));
+        p.add_vert(Vec3::new(2.0, 0.5, 0.8));
         p.faces.push(Face::new(smallvec![0, 1, 3], 1, 0));
-        p.faces.push(Face::new(smallvec![1, 2, 3], 1, 0)); // coplanar quad with above
-        p.faces.push(Face::new(smallvec![1, 4, 2], 1, 0)); // angled neighbor sharing (1,2)
+        p.faces.push(Face::new(smallvec![1, 2, 3], 1, 0));
+        p.faces.push(Face::new(smallvec![1, 4, 2], 1, 0));
         let prioritized = join_triangles_delimited(
             &p,
             &EdgeSelector::All,

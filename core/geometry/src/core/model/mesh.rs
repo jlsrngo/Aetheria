@@ -1,5 +1,3 @@
-//! Polyhedral B-Rep mesh with double-precision vertices, half-edge adjacency queries,
-//! persistent topological lineage, and semantic face tags.
 
 use crate::analytic::{AnalyticSurface, SurfaceRef};
 use crate::math::{Aabb, Vec3};
@@ -22,61 +20,42 @@ fn default_ior() -> f32 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Material {
     pub name: String,
-    /// Display sRGB `[r, g, b]` plus linear `alpha` in `0.0..=1.0`.
-    /// Converted to linear RGB on glTF 2.0 `baseColorFactor` export.
     pub color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
-    /// Display sRGB emissive color `[r, g, b]` in `0.0..=1.0` (all zeros = non-emissive).
     #[serde(default)]
     pub emissive: [f32; 3],
-    /// Emissive intensity multiplier (`>= 0.0`, default `1.0`; emits `KHR_materials_emissive_strength` when `!= 1.0`).
     #[serde(default = "default_emissive_strength")]
     pub emissive_strength: f32,
-    /// Optical transmission factor `0.0..=1.0` (`KHR_materials_transmission`) for glass/water.
     #[serde(default)]
     pub transmission: f32,
-    /// Index of refraction (`1.0..=3.0`, default `1.5`; emits `KHR_materials_ior` when `!= 1.5`).
     #[serde(default = "default_ior")]
     pub ior: f32,
-    /// Render both sides of faces (emits glTF `doubleSided: true`).
     #[serde(default)]
     pub double_sided: bool,
-    /// K-MAT18 clearcoat layer strength (`KHR_materials_clearcoat`), 0..1.
     #[serde(default)]
     pub clearcoat: f32,
-    /// Clearcoat roughness factor, 0..1.
     #[serde(default)]
     pub clearcoat_roughness: f32,
-    /// K-MAT18 sheen (fabric fuzz) strength (`KHR_materials_sheen`), 0..1.
     #[serde(default)]
     pub sheen: f32,
-    /// Sheen color (sRGB); used when `sheen > 0`.
     #[serde(default)]
     pub sheen_color: [f32; 3],
-    /// Sheen roughness factor, 0..1.
     #[serde(default)]
     pub sheen_roughness: f32,
-    /// K-MAT18 thin-film iridescence strength (`KHR_materials_iridescence`), 0..1.
     #[serde(default)]
     pub iridescence: f32,
-    /// K-MAT18 anisotropic highlight strength (`KHR_materials_anisotropy`), 0..1.
     #[serde(default)]
     pub anisotropy: f32,
-    /// K-MAT18 VRM MToon parameters (`VRMC_materials_mtoon`) when present.
     #[serde(default)]
     pub mtoon: Option<MtoonParams>,
 }
 
-/// VRM 1.0 MToon extension parameters (K-MAT18 subset carried by Material).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MtoonParams {
-    /// Shade (shadow-side) color, sRGB 0..1.
     pub shade_color: [f32; 3],
-    /// Outline width in texture units (glTF `outlineWidthFactor`).
     #[serde(default)]
     pub outline_width: f32,
-    /// Outline color, sRGB 0..1.
     #[serde(default = "default_mtoon_outline")]
     pub outline_color: [f32; 3],
 }
@@ -109,23 +88,16 @@ impl Default for Material {
     }
 }
 
-/// Where a part's exported glTF node origin (pivot) sits. Geometry is written relative to the
-/// pivot and the node is translated to it, so the part lands in the same world position.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub enum Pivot {
-    /// World origin: vertices stay in world space and the node has no translation (legacy behaviour).
     #[default]
     Origin,
-    /// Bounding-box centre.
     Center,
-    /// Bounding-box bottom centre (centre in X/Y, minimum Z): the usual engine "BottomCenter" pivot.
     Base,
-    /// Explicit point in model coordinates (for example a hinge axis).
     Point([f64; 3]),
 }
 
 impl Pivot {
-    /// Parse a named pivot mode: `origin`, `center`/`centre`, or `base`/`bottom`.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name.trim().to_ascii_lowercase().as_str() {
             "origin" | "world" => Ok(Pivot::Origin),
@@ -135,7 +107,6 @@ impl Pivot {
         }
     }
 
-    /// Resolve the pivot to a point in model coordinates for `mesh`.
     pub fn resolve(&self, mesh: &PolyMesh) -> Vec3 {
         match *self {
             Pivot::Origin => Vec3::ZERO,
@@ -151,7 +122,6 @@ impl Pivot {
         }
     }
 
-    /// Short label used in diagnostics and glTF extras.
     pub fn label(&self) -> String {
         match *self {
             Pivot::Origin => "origin".into(),
@@ -163,13 +133,11 @@ impl Pivot {
 }
 
 impl Material {
-    /// True when the material uses alpha blending (`color[3] < 1.0`).
     #[inline]
     pub fn is_alpha_blended(&self) -> bool {
         self.color[3] < 1.0 - 1e-4
     }
 
-    /// True when any emissive channel is non-zero with positive strength.
     #[inline]
     pub fn has_emissive(&self) -> bool {
         self.emissive_strength > 1e-4
@@ -189,16 +157,10 @@ pub struct Face {
     pub uvs: Vec<[f32; 2]>,
     #[serde(default)]
     pub colors: Vec<[f32; 4]>,
-    /// Per-corner split normals aligned with `verts` when non-empty
-    /// (audit F6: persistent corner domain, like Blender loop normals);
-    /// empty means shading normals are derived from geometry.
     #[serde(default)]
     pub corner_normals: Vec<Vec3>,
     #[serde(default)]
     pub surface: Option<SurfaceRef>,
-    /// Persistent sculpt face-set id (Blender `.sculpt_face_set` int
-    /// attribute; audit D5). 0 = unassigned (derived from connectivity
-    /// by `face_set_ids`); brush-assigned sets are >= 1.
     #[serde(default)]
     pub face_set: u32,
 }
@@ -239,24 +201,17 @@ impl Face {
     }
 }
 
-/// Canonical undirected edge key (min_v, max_v).
 #[inline]
 pub fn edge_key(a: usize, b: usize) -> (usize, usize) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-/// Adjacency index computed on demand for O(1) topological queries.
 #[derive(Debug, Clone)]
 pub struct EdgeAdjacency {
-    /// Undirected edge -> list of incident face indices.
     pub edge_faces: HashMap<(usize, usize), SmallVec<[usize; 2]>>,
-    /// Directed half-edge (u, v) -> count of faces using it in that direction.
     pub directed_counts: HashMap<(usize, usize), usize>,
 }
 
-/// Per-vertex skin data (Blender Skin modifier `skin_vertices`, GEO-07):
-/// radius pair (root -> tip) and root flag. `PolyMesh::skin_vertices` is
-/// aligned with `verts` when non-empty; empty means no skin layer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SkinVertex {
     #[serde(default = "default_skin_radius_pair")]
@@ -279,62 +234,38 @@ pub struct PolyMesh {
     pub smooth_angle_deg: Option<f64>,
     #[serde(default)]
     pub weighted_normals: bool,
-    /// Per-part export pivot; `None` falls back to the scene's export default.
     #[serde(default)]
     pub pivot: Option<Pivot>,
-    /// Geometry name attribute (audit F40, GeoNodes Set Geometry Name).
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub surfaces: Vec<AnalyticSurface>,
-    /// K-MAT4 named multi-UV layers: layer name -> per-face per-corner UVs.
-    /// `Face::uvs` remains the active-layer alias for backward compatibility.
     #[serde(default)]
     pub uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>>,
-    /// K-MAT4 active UV layer name (`None` = legacy unnamed active `Face::uvs`).
     #[serde(default)]
     pub active_uv_layer: Option<String>,
-    /// Multi-layer per-corner RGBA colors aligned with `faces` (`F22`: Blender Color attributes).
-    /// `Face::colors` remains the active-layer alias for backward compatibility.
     #[serde(default)]
     pub color_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 4]>>>,
-    /// Active color layer name (`None` = legacy unnamed active `Face::colors`).
     #[serde(default)]
     pub active_color_layer: Option<String>,
-    /// Per-edge semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, canonical `(min_v, max_v)` key).
     #[serde(default)]
     pub edge_creases: BTreeMap<(usize, usize), f32>,
-    /// Persistent sharp-edge flags (canonical (min_v, max_v) keys;
-    /// audit E16, Blender edge sharp). Corner normals never smooth
-    /// across these edges. Empty = legacy smooth-angle behavior only.
     #[serde(default)]
     pub sharp_edges: BTreeSet<(usize, usize)>,
-    /// Undirected bare wireframe edges not covered by any face (audit A7/F35:
-    /// `extrude_verts`, `MeshLine`, `MeshCircle`, wire edges).
     #[serde(default)]
     pub loose_edges: BTreeSet<(usize, usize)>,
-    /// Per-vertex semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, Blender `crease_vert`, C3).
     #[serde(default)]
     pub vertex_creases: BTreeMap<usize, f32>,
-    /// Persistent flat-shaded face indices (Blender `sharp_face` attribute, audit E16).
     #[serde(default)]
     pub sharp_faces: BTreeSet<usize>,
-    /// Persistent per-vertex sculpt mask aligned with `verts` (`0.0..=1.0`, audit D4).
     #[serde(default)]
     pub sculpt_mask: Vec<f32>,
-    /// Persistent UV seam edge flags (canonical `(min_v, max_v)` keys, Blender `uv_seam`, A10/E14).
     #[serde(default)]
     pub uv_seams: BTreeSet<(usize, usize)>,
-    /// Persistent named attributes attached to this mesh (F21/GeoNodes).
     #[serde(default)]
     pub named_attributes: crate::core::model::attributes::GeometryAttributes,
-    /// Per-vertex skin layer aligned with `verts` when non-empty (GEO-07).
     #[serde(default)]
     pub skin_vertices: Vec<SkinVertex>,
-    /// Imported per-vertex normals aligned with `verts` when non-empty
-    /// (GEO-03: OBJ `vn`, FBX LayerElementNormal, USD `primvars:normals`,
-    /// Alembic `N`). Shading currently derives normals from geometry and
-    /// smooth angle; this preserves importer fidelity for export/roundtrip.
     #[serde(default)]
     pub vertex_normals: Vec<Vec3>,
     next_lineage: LineageId,
@@ -346,21 +277,13 @@ impl Default for PolyMesh {
     }
 }
 
-/// Default auto-smooth dihedral threshold in degrees (keeps 45°/60°/90° hard edges crisp
-/// while smoothly shading curved primitives, multi-segment bevels, and organic surfaces).
 pub const DEFAULT_SMOOTH_ANGLE_DEG: f64 = 35.0;
 
-/// Weighted-normal aggregation mode (Blender `MOD_WEIGHTEDNORMAL_MODE_*`):
-/// which per-face/per-corner value drives the exponential weight groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WeightedNormalMode {
-    /// Weight by face area.
     Face,
-    /// Weight by (π − corner angle).
     Angle,
-    /// Weight by face area × (π − corner angle) (default; matches the
-    /// long-standing `weighted_normals` area×angle shading).
     #[default]
     FaceAngle,
 }
@@ -394,8 +317,6 @@ impl PolyMesh {
         }
     }
 
-    /// Assign a semi-sharp Catmull-Clark crease weight (`0.0..=1.0`) to edge `(a, b)`.
-    /// Weights `<= 0.0` remove the crease entry.
     pub fn set_edge_crease(&mut self, a: usize, b: usize, weight: f32) {
         if a == b || !weight.is_finite() {
             return;
@@ -409,15 +330,11 @@ impl PolyMesh {
         }
     }
 
-    /// Read the semi-sharp Catmull-Clark crease weight (`0.0..=1.0`) for edge `(a, b)`.
     #[inline]
     pub fn edge_crease(&self, a: usize, b: usize) -> f32 {
         self.edge_creases.get(&edge_key(a, b)).copied().unwrap_or(0.0)
     }
 
-    /// Mark edges as sharp (audit E16): corner normals never smooth
-    /// across a sharp edge. Keys are stored canonical (min, max);
-    /// out-of-range or degenerate pairs are skipped.
     pub fn mark_sharp_edges(&mut self, edges: &[(usize, usize)]) {
         for &(a, b) in edges {
             if a != b && a < self.verts.len() && b < self.verts.len() {
@@ -426,21 +343,17 @@ impl PolyMesh {
         }
     }
 
-    /// Whether edge (a, b) is marked sharp (audit E16).
     #[inline]
     pub fn is_sharp_edge(&self, a: usize, b: usize) -> bool {
         self.sharp_edges.contains(&edge_key(a, b))
     }
 
-    /// Insert an undirected bare wireframe edge `(a, b)` into `loose_edges`.
     pub fn add_loose_edge(&mut self, a: usize, b: usize) {
         if a != b && a < self.verts.len() && b < self.verts.len() {
             self.loose_edges.insert(edge_key(a, b));
         }
     }
 
-    /// Assign a semi-sharp Catmull-Clark vertex crease weight (`0.0..=1.0`).
-    /// Weights `<= 0.0` remove the crease entry.
     pub fn set_vertex_crease(&mut self, vi: usize, weight: f32) {
         if vi >= self.verts.len() || !weight.is_finite() {
             return;
@@ -453,13 +366,11 @@ impl PolyMesh {
         }
     }
 
-    /// Read the semi-sharp vertex crease weight (`0.0..=1.0`) for vertex `vi`.
     #[inline]
     pub fn vertex_crease(&self, vi: usize) -> f32 {
         self.vertex_creases.get(&vi).copied().unwrap_or(0.0)
     }
 
-    /// Mark faces as flat-shaded / sharp (`sharp_faces`, Blender `sharp_face`, E16).
     pub fn mark_sharp_faces(&mut self, faces: &[usize]) {
         for &fi in faces {
             if fi < self.faces.len() {
@@ -468,14 +379,12 @@ impl PolyMesh {
         }
     }
 
-    /// Whether face `fi` is sharp/flat-shaded via `sharp_faces` or legacy `flat_shaded` tag.
     #[inline]
     pub fn is_face_sharp(&self, fi: usize) -> bool {
         self.sharp_faces.contains(&fi)
             || self.faces.get(fi).map_or(false, |f| f.has_tag("flat_shaded"))
     }
 
-    /// Mark edges as UV seams (`uv_seams`, canonical `(min_v, max_v)` keys).
     pub fn mark_uv_seams(&mut self, edges: &[(usize, usize)]) {
         for &(a, b) in edges {
             if a != b && a < self.verts.len() && b < self.verts.len() {
@@ -484,13 +393,11 @@ impl PolyMesh {
         }
     }
 
-    /// Whether edge `(a, b)` is marked as a UV seam.
     #[inline]
     pub fn is_uv_seam(&self, a: usize, b: usize) -> bool {
         self.uv_seams.contains(&edge_key(a, b))
     }
 
-    /// Set the persistent sculpt mask on vertex `vi` (lazily allocating `sculpt_mask`).
     pub fn set_sculpt_mask(&mut self, vi: usize, value: f32) {
         if vi >= self.verts.len() || !value.is_finite() {
             return;
@@ -501,7 +408,6 @@ impl PolyMesh {
         self.sculpt_mask[vi] = value.clamp(0.0, 1.0);
     }
 
-    /// Validates and sets/replaces a named attribute directly on this mesh.
     pub fn set_named_attribute(
         &mut self,
         attribute: crate::core::model::attributes::NamedAttribute,
@@ -516,13 +422,11 @@ impl PolyMesh {
         Ok(())
     }
 
-    /// Read persistent sculpt mask value at vertex `vi` (`0.0` when absent).
     #[inline]
     pub fn sculpt_mask_value(&self, vi: usize) -> f32 {
         self.sculpt_mask.get(vi).copied().unwrap_or(0.0)
     }
 
-    /// Append an exact [`AnalyticSurface`] entry to this mesh's surface table and return its ID.
     #[inline]
     pub fn add_surface(&mut self, surf: AnalyticSurface) -> u32 {
         let id = self.surfaces.len() as u32;
@@ -530,7 +434,6 @@ impl PolyMesh {
         id
     }
 
-    /// Clear all analytic surface metadata (e.g. after nonlinear deformation or remeshing).
     pub fn clear_surfaces(&mut self) {
         self.surfaces.clear();
         for f in &mut self.faces {
@@ -538,8 +441,6 @@ impl PolyMesh {
         }
     }
 
-    /// Stored per-corner split normals for face `fi` (audit F6),
-    /// normalized, when the face carries a complete finite set.
     fn stored_corner_normals(&self, fi: usize) -> Option<Vec<Vec3>> {
         let f = &self.faces[fi];
         if !f.corner_normals.is_empty()
@@ -554,11 +455,6 @@ impl PolyMesh {
         }
     }
 
-    /// Compute per-face-corner shading normals respecting `smooth_angle_deg` and `weighted_normals`.
-    /// Faces carrying stored split normals (audit F6) keep them verbatim
-    /// (normalized); other faces derive normals from geometry. When
-    /// `smooth_angle_deg` is `None`, returns flat face normals with guaranteed unit-length
-    /// fallback from incident non-degenerate faces on collinear/micro-sliver faces.
     pub fn compute_corner_normals(&self) -> Vec<Vec<Vec3>> {
         let nf = self.faces.len();
         let face_n: Vec<Vec3> = (0..nf).map(|fi| self.face_normal(fi)).collect();
@@ -608,9 +504,6 @@ impl PolyMesh {
         for (fi, f) in self.faces.iter().enumerate() {
             let fn0 = face_n[fi];
             let fn0_valid = fn0.len_sq() > 1e-18;
-            // Faces tagged `flat_shaded` (e.g. hardened bevel strips,
-            // Blender `harden_normals`) keep their exact face normal at
-            // every corner regardless of the smooth angle.
             if fn0_valid && self.is_face_sharp(fi) {
                 out.push(vec![fn0.normalized(); f.verts.len()]);
                 continue;
@@ -621,8 +514,6 @@ impl PolyMesh {
                 if let Some(ct) = cos_thresh {
                     if fn0_valid && vi < v_faces.len() {
                         for &(nfi, nci) in &v_faces[vi] {
-                            // Audit E16: sharp faces never contribute to neighbor
-                            // smoothing, and sharp edges split smoothing across them.
                             if nfi != fi && self.is_face_sharp(nfi) {
                                 continue;
                             }
@@ -639,7 +530,6 @@ impl PolyMesh {
                             let fn1 = face_n[nfi];
                             if fn1.len_sq() > 1e-18 && fn0.dot(fn1) >= ct - 1e-6 {
                                 let mut w = if self.weighted_normals { face_area[nfi] } else { 1.0 };
-                                // Multiply by corner opening angle at vertex vi for exact angle+area weighting
                                 let nf_verts = &self.faces[nfi].verts;
                                 let k = nf_verts.len();
                                 if k >= 3 {
@@ -664,7 +554,6 @@ impl PolyMesh {
                 } else if fn0_valid {
                     fn0.normalized()
                 } else {
-                    // Degenerate/collinear sliver face: inherit unit normal from incident valid faces
                     let fb = incident_fallback(vi);
                     if fb.len_sq() > 1e-18 {
                         fb.normalized()
@@ -684,7 +573,6 @@ impl PolyMesh {
             }
             out.push(cn);
         }
-        // Audit F6: stored split normals override derived ones per face.
         for fi in 0..nf {
             if let Some(sn) = self.stored_corner_normals(fi) {
                 out[fi] = sn;
@@ -693,12 +581,6 @@ impl PolyMesh {
         out
     }
 
-    /// Blender WeightedNormal aggregation (audit E17): items sorted by
-    /// descending mode value; per-vertex accumulator whose contribution
-    /// is divided by `weight^loops`, where `loops` increments whenever
-    /// the value changes by more than `thresh` (Blender
-    /// `aggregate_item_normal`). Returns flat per-corner normals
-    /// (faces × corners, broadcast from per-vertex accumulators).
     pub fn compute_weighted_corner_normals(
         &self,
         mode: WeightedNormalMode,
@@ -708,14 +590,6 @@ impl PolyMesh {
         self.compute_weighted_corner_normals_ex(mode, weight, thresh, false, None, false)
     }
 
-    /// WeightedNormal with Blender keep_sharp / vertex-group options
-    /// (audit E17 residual): keep_sharp accumulates per corner-normal
-    /// space, splitting at sharp edges (dihedral beyond
-    /// smooth_angle_deg, the sharp_edges equivalent here) and
-    /// flat_shaded faces; vertex_weights gates verts in/out of the
-    /// group (inverted when invert_vertex_group). Zero accumulators
-    /// fall back to compute_corner_normals (Blender keeps existing
-    /// loop normals for untouched items).
     pub fn compute_weighted_corner_normals_ex(
         &self,
         mode: WeightedNormalMode,
@@ -744,7 +618,6 @@ impl PolyMesh {
             let d = e1.normalized().dot(e2.normalized()).clamp(-1.0, 1.0);
             std::f64::consts::PI - d.acos()
         };
-        // (value, face, corner, vert)
         let mut items: Vec<(f64, usize, usize, usize)> = Vec::new();
         match mode {
             WeightedNormalMode::Face => {
@@ -775,9 +648,6 @@ impl PolyMesh {
         items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let eff_weight = if weight.is_finite() && weight > 0.0 { weight } else { 1.0 };
         let thr = if thresh.is_finite() && thresh >= 0.0 { thresh } else { 0.01 };
-        // Corner-normal spaces for keep_sharp (audit E17): corners union
-        // across smooth edges only; sharp dihedrals and flat_shaded faces
-        // split spaces (the sharp_edges/sharp_faces equivalent here).
         let total_corners: usize = self.faces.iter().map(|f| f.verts.len()).sum();
         let mut face_start: Vec<usize> = Vec::with_capacity(nf + 1);
         {
@@ -939,7 +809,6 @@ impl PolyMesh {
         out
     }
 
-    /// Triangulate face `fi` returning local corner index triples `[ci0, ci1, ci2]` into `faces[fi].verts`.
     pub fn triangulate_face_corners(&self, fi: usize) -> Vec<[usize; 3]> {
         let f = &self.faces[fi];
         let n = f.verts.len();
@@ -961,7 +830,6 @@ impl PolyMesh {
             .collect()
     }
 
-    /// Register a PBR material on this mesh (deduplicating by name/params) and return its material slot index.
     pub fn add_material(&mut self, mat: Material) -> u16 {
         if let Some(pos) = self.materials.iter().position(|m| m == &mat) {
             return pos as u16;
@@ -971,7 +839,6 @@ impl PolyMesh {
         idx
     }
 
-    /// Assign a PBR material to faces matching `selector`.
     pub fn assign_material_selector(
         &mut self,
         mat: Material,
@@ -988,9 +855,6 @@ impl PolyMesh {
         }
     }
 
-    /// Assign a PBR material to all faces, or only faces matching `tag_filter`
-    /// (parsed as a [`crate::selector::FaceSelector`] so semantic selectors like `"sides"`,
-    /// `"all"`, `"top"`, `"z>0"`, as well as arbitrary face tags, all work uniformly).
     pub fn assign_material(&mut self, mat: Material, tag_filter: Option<&str>) {
         if let Some(filter) = tag_filter {
             if let Ok(sel) = crate::selector::FaceSelector::parse_simple(filter) {
@@ -998,7 +862,6 @@ impl PolyMesh {
                 return;
             }
         }
-        // Ensure slot 0 exists if we're assigning a subset of faces so untagged faces keep default
         if tag_filter.is_some() && self.materials.is_empty() {
             self.materials.push(Material::default());
         }
@@ -1064,7 +927,6 @@ impl PolyMesh {
         bb
     }
 
-    /// Origin-shifted Newell's method for translation-invariant, robust polygon normal.
     pub fn face_normal(&self, fi: usize) -> Vec3 {
         let fv = &self.faces[fi].verts;
         let n = fv.len();
@@ -1136,7 +998,6 @@ impl PolyMesh {
         }
     }
 
-    /// Dihedral angle (in radians, 0 = coplanar, pi/2 = 90deg corner) between two incident faces.
     pub fn dihedral_angle(&self, f0: usize, f1: usize) -> f64 {
         let n0 = self.face_normal(f0);
         let n1 = self.face_normal(f1);
@@ -1144,7 +1005,6 @@ impl PolyMesh {
         d.acos()
     }
 
-    /// Triangulate a single face using fan (for convex) or ear-clipping (for concave n-gons).
     pub fn triangulate_face(&self, fi: usize) -> SmallVec<[[usize; 3]; 2]> {
         let fv = &self.faces[fi].verts;
         let n = fv.len();
@@ -1157,8 +1017,6 @@ impl PolyMesh {
             return out;
         }
         if n == 4 {
-            // For concave quads, only one diagonal stays inside the face; check signed triangle
-            // orientations against the Newell face normal before choosing the shorter diagonal.
             let v0 = self.verts[fv[0]];
             let v1 = self.verts[fv[1]];
             let v2 = self.verts[fv[2]];
@@ -1183,7 +1041,6 @@ impl PolyMesh {
             return out;
         }
 
-        // General ear-clipping projected onto face normal plane
         let normal = self.face_normal(fi);
         if normal.len_sq() < 1e-18 {
             return out;
@@ -1236,7 +1093,6 @@ impl PolyMesh {
                 }
             }
             if !clipped {
-                // Fallback fan if polygon is slightly non-planar
                 for i in 1..(poly.len() - 1) {
                     out.push([poly[0], poly[i], poly[i + 1]]);
                 }
@@ -1261,8 +1117,6 @@ impl PolyMesh {
         out.name = self.name.clone();
         out.surfaces = self.surfaces.clone();
         out.next_lineage = self.next_lineage;
-        // Audit A16/E18/F6 residual: preserve all aligned vertex, edge, seam,
-        // crease, mask, face-set, sharp-face, and UV/named-attribute layers.
         out.edge_creases = self.edge_creases.clone();
         out.sharp_edges = self.sharp_edges.clone();
         out.loose_edges = self.loose_edges.clone();
@@ -1433,9 +1287,6 @@ impl PolyMesh {
                 }
             }
         }
-        // Flip vertex winding if odd number of negative scale axes. Note: `AnalyticSurface::scaled`
-        // preserves outward canonical normals across reflections, so `SurfaceRef::same_sense` stays
-        // unchanged when reversing vertex order here.
         if s.x * s.y * s.z < 0.0 {
             let all: Vec<usize> = (0..self.faces.len()).collect();
             self.reverse_face_list_data(&all, false, false);
@@ -1535,12 +1386,6 @@ impl PolyMesh {
         if self.faces.is_empty() {
             return false;
         }
-        // Audit A17 residual: orient per connected component (faces
-        // joined through shared edges) instead of one global volume
-        // sign, which left inverted islands inverted whenever the
-        // total signed volume stayed positive. Nesting parity for
-        // cavity shells is not modeled (inner shells flip by their own
-        // signed volume); importers keep their global closed-mesh rule.
         fn find(parent: &mut [usize], mut x: usize) -> usize {
             while parent[x] != x {
                 parent[x] = parent[parent[x]];
@@ -1571,8 +1416,6 @@ impl PolyMesh {
                 }
             }
         }
-        // Per-component signed volume (same fan-from-first-vertex
-        // formula as signed_volume, restricted per component).
         let origin = self.verts.first().copied().unwrap_or(Vec3::ZERO);
         let mut comp_vol: std::collections::HashMap<usize, f64> =
             std::collections::HashMap::new();
@@ -1595,8 +1438,6 @@ impl PolyMesh {
         if flipped_roots.is_empty() {
             return false;
         }
-        // Vertices belonging to exactly one component follow its flip;
-        // verts shared between components keep their stored normal.
         let mut vert_root: Vec<Option<usize>> = vec![None; self.verts.len()];
         let mut vert_mixed: Vec<bool> = vec![false; self.verts.len()];
         for (fi, f) in self.faces.iter().enumerate() {
@@ -1627,8 +1468,6 @@ impl PolyMesh {
         true
     }
 
-    /// Weld vertices within `tol` using a deterministic X-sorted sweep with a lazy Y/Z index,
-    /// drop degenerate faces, and compact vertices.
     pub fn weld_and_clean(&mut self, tol: f64) {
         let nv = self.verts.len();
         if nv == 0 {
@@ -1943,7 +1782,6 @@ impl PolyMesh {
         self.remap_vertex_and_edge_layers(&remap, nv, pre_edges.as_deref());
     }
 
-    /// Merge another mesh's geometry, materials, attributes, and analytic surfaces into self (disjoint append, no boolean).
     pub fn append_mesh(&mut self, other: &PolyMesh) {
         let offset = self.verts.len();
         let face_offset = self.faces.len();
@@ -2168,7 +2006,6 @@ struct WeldRemap {
     indexed_at: Option<usize>,
 }
 
-// Long enough that ordinary sweeps never pay the index's hashing cost.
 const WELD_SCAN_WINDOW: usize = 2048;
 
 struct WeldIndex {
@@ -2184,7 +2021,6 @@ impl WeldIndex {
         if !tol.is_finite() || tol <= 0.0 || !(tol * tol).is_normal() || !h.is_finite() {
             return None;
         }
-        // Four-tolerance cells retain rounded matches; bounded quotients limit division error to 2^-13.
         let limit = (1u64 << 40) as f64;
         if !verts.iter().all(|p| {
             let y = p.y / h;
@@ -2235,7 +2071,6 @@ impl WeldIndex {
                         break;
                     }
                     if (p - q).len_sq() <= tol_sq {
-                        // The latest emitted representative wins, not the first bucket visited.
                         found = Some(found.map_or(k, |best| best.max(k)));
                         break;
                     }
@@ -2250,7 +2085,6 @@ impl WeldIndex {
 fn weld_remap(verts: &[Vec3], tol: f64) -> WeldRemap {
     let nv = verts.len();
     let tol_sq = tol * tol;
-    // Inline `x` into sort key so 99% of sort comparisons avoid indirect `verts[idx]` cache misses.
     let mut order: Vec<(f64, u32)> = verts
         .iter()
         .enumerate()
@@ -2345,8 +2179,6 @@ mod corner_normal_tests {
 
     #[test]
     fn stored_split_normals_win_and_flip_negates() {
-        // Audit F6 regression: stored per-corner normals override
-        // derived shading normals; flip_winding reverses + negates.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2356,8 +2188,6 @@ mod corner_normal_tests {
         ] {
             m.add_vert(v);
         }
-        // Flat-shaded mesh (smooth_angle None) would derive +Z normals;
-        // stored split normals must win with a distinct direction.
         m.smooth_angle_deg = None;
         let f = m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
         m.faces[f].corner_normals = vec![Vec3::Y; 4];
@@ -2380,8 +2210,6 @@ mod corner_normal_tests {
 
     #[test]
     fn triangulated_preserves_all_layers() {
-        // Audit A16/E18/F6 residual: triangulated() dropped named UV
-        // layers, corner normals, vertex normals, skin and creases.
         let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let mut named: Vec<Vec<[f32; 2]>> = Vec::new();
         for (fi, f) in m.faces.iter_mut().enumerate() {
@@ -2431,9 +2259,6 @@ mod corner_normal_tests {
 
     #[test]
     fn compact_unused_verts_remaps_vertex_layers_and_creases() {
-        // Audit A16 residual: compaction remapped only verts/faces,
-        // leaving vertex_normals/skin at pre-compaction length/indexing
-        // and crease keys pointing at deleted vertices.
         let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let n0 = m.verts.len();
         m.vertex_normals = m
@@ -2478,9 +2303,6 @@ mod corner_normal_tests {
 
     #[test]
     fn ensure_outward_winding_flips_each_component_independently() {
-        // Audit A17 residual: the global volume-sign flip left inverted
-        // islands inverted whenever the total signed volume stayed
-        // positive. Each connected component must orient independently.
         let mut a = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let mut b = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         for v in &mut b.verts {
@@ -2536,8 +2358,6 @@ mod corner_normal_tests {
 
     #[test]
     fn sharp_edges_split_corner_normals() {
-        // Audit E16 residual: no persistent sharp-edge flags existed;
-        // corner normals smoothed across every in-angle edge.
         let mut m = PolyMesh::new();
         m.smooth_angle_deg = Some(180.0);
         for v in [
@@ -2572,9 +2392,6 @@ mod corner_normal_tests {
 
     #[test]
     fn weighted_normals_keep_sharp_splits_at_sharp_hinge() {
-        // Audit E17 residual: keep_sharp accumulates per corner-normal
-        // space, splitting at sharp edges, instead of broadcasting one
-        // per-vertex normal across the hinge.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2595,14 +2412,11 @@ mod corner_normal_tests {
         let blended = m.compute_weighted_corner_normals(WeightedNormalMode::Face, 1.0, 0.01);
         let sharp =
             m.compute_weighted_corner_normals_ex(WeightedNormalMode::Face, 1.0, 0.01, true, None, false);
-        // Vert 0 is corner 0 of face A and corner 1 of face B (flat offset 4).
         assert_eq!(blended[0], blended[4], "per-vertex broadcast without keep_sharp");
         assert_ne!(sharp[0], sharp[4], "keep_sharp must split hinge corners");
         assert!(sharp[0].dot(na).abs() > 0.999, "face A corner keeps its face normal");
         assert!(sharp[4].dot(nb).abs() > 0.999, "face B corner keeps its face normal");
 
-        // Audit G-E-03: without smooth_angle_deg, keep_sharp=true only splits marked sharp edges/faces
-        // and merges corners across unmarked smooth edges.
         m.smooth_angle_deg = None;
         let smooth_unmarked =
             m.compute_weighted_corner_normals_ex(WeightedNormalMode::Face, 1.0, 0.01, true, None, false);
@@ -2615,9 +2429,6 @@ mod corner_normal_tests {
 
     #[test]
     fn weighted_normals_vertex_group_gates_accumulation() {
-        // Blender: verts outside the group contribute nothing (inverted:
-        // inside verts contribute nothing); gated corners fall back to
-        // derived normals instead of the blended per-vertex normal.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2660,7 +2471,6 @@ mod corner_normal_tests {
     fn sharp_faces_match_blender_corner_normals_and_survive_triangulation() {
         let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         m.smooth_angle_deg = Some(180.0);
-        // Pick one face (e.g. +Z top face) as flat-shaded via `sharp_faces`.
         let top_fi = m
             .faces
             .iter()
@@ -2674,8 +2484,6 @@ mod corner_normal_tests {
         for n in &cn[top_fi] {
             assert!((*n - top_n).len() < 1e-9, "sharp face keeps its own flat normal");
         }
-        // Adjacent face sharing an edge with top_fi must exclude top_fi from smoothing,
-        // matching live Blender cube `use_smooth=False` behavior.
         let adj_fi = m
             .faces
             .iter()

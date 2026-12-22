@@ -1,11 +1,8 @@
-//! Primitive generators: tube_loft (`geometry::core::model::primitives::tube_loft`, parity G42 split).
 
 use super::*;
 use super::thread_sweep::add_sweep_rings;
 use super::loft_refine::*;
 
-/// Sweep a circular tube along a 3D polyline using twist-free parallel transport frames and miter
-/// joints (see `add_sweep_rings`).
 pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, op_id: u32) -> Result<PolyMesh, String> {
     if !radius.is_finite() || radius <= 1e-9 {
         return Err(format!("tube requires radius > 0 (got {radius})"));
@@ -19,8 +16,6 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
     if let Some(bad) = points.iter().position(|p| !p.is_finite()) {
         return Err(format!("tube: path point {bad} is not finite"));
     }
-    // Repeated consecutive points carry no direction and would stack two rings on one spot;
-    // a path that returns to its first point is a closed loop (no caps), not two overlapping ends.
     let same_tol_sq = (radius * 1e-6).powi(2);
     let mut cleaned: Vec<Vec3> = Vec::with_capacity(points.len());
     for &p in points {
@@ -69,8 +64,6 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
         seg_face_ranges.push((f_start, m.faces.len(), points[i], axis));
     }
     let cap_start_fi = if !closed {
-        // Wall faces traverse rings[0] in reverse (nj -> j) and rings[n-1] forward (j -> nj),
-        // so start_cap must traverse forward (j -> nj) and end_cap reverse (nj -> j) for consistent manifold winding.
         let start_cap: smallvec::SmallVec<[usize; 4]> = rings[0].iter().copied().collect();
         let fs = m.add_face(start_cap, op_id, Some("cap_start"));
         let end_cap: smallvec::SmallVec<[usize; 4]> = rings[n - 1].iter().rev().copied().collect();
@@ -85,8 +78,6 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
             "tube: sweep self-intersects (the path folds back or turns tighter than radius {radius} allows; widen the turn or reduce r)"
         ));
     }
-    // Tag each straight cylindrical tube segment (exact even across mitered elbow joints!) and planar caps.
-    // `tube()` defaults to `segs=12` in Sculta-Pipe, so lift any circular ring with >= 12 sides.
     if ring_segs >= 12 {
         for (f_start, f_end, orig, axis) in seg_face_ranges {
             if axis.len_sq() > 0.5 {
@@ -111,7 +102,6 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
     Ok(m)
 }
 
-/// Elliptical arc tube in the XZ plane (ideal for handles, arches, hooks).
 #[expect(
     clippy::too_many_arguments,
     reason = "public primitive constructor API"
@@ -139,8 +129,6 @@ pub fn make_arc_tube(
     let arc_segs = arc_segs.clamp(4, 128);
     let ring_segs = ring_segs.clamp(6, 64);
 
-    // Exact circular arc in XZ plane -> build directly on the true torus surface so vertices sit
-    // on `TOROIDAL_SURFACE(center, +Y, rx, tube_r)` with exact circular planar end caps.
     let major_r = rx.abs();
     let span_deg = (end_deg - start_deg).abs();
     if (rx - rz).abs() <= 1e-6 * major_r.max(1.0)
@@ -206,7 +194,6 @@ pub fn make_arc_tube(
     make_tube(&pts, tube_r, ring_segs, false, op_id)
 }
 
-/// Extrude a 2D simple polygon along Z from z0 to z1.
 pub fn make_extrude_2d(pts_2d: &[(f64, f64)], z0: f64, z1: f64, op_id: u32) -> Result<PolyMesh, String> {
     if pts_2d.len() < 3 {
         return Err("extrude_2d requires at least 3 2D points".into());
@@ -214,7 +201,6 @@ pub fn make_extrude_2d(pts_2d: &[(f64, f64)], z0: f64, z1: f64, op_id: u32) -> R
     if !z0.is_finite() || !z1.is_finite() || (z1 - z0).abs() <= 1e-9 {
         return Err(format!("extrude_2d requires |z1 - z0| > 0 (got z0={z0}, z1={z1})"));
     }
-    // Ensure CCW winding in XY
     let mut area2 = 0.0;
     let n = pts_2d.len();
     for i in 0..n {
@@ -258,8 +244,6 @@ pub fn make_extrude_2d(pts_2d: &[(f64, f64)], z0: f64, z1: f64, op_id: u32) -> R
     Ok(m)
 }
 
-/// Hollow cylinder / pipe aligned with Z, centered at origin (`z in [-h/2, +h/2]`).
-/// Exact genus=1 manifold topology with zero booleans required.
 pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) -> Result<PolyMesh, String> {
     if r_out <= 1e-6 || r_in <= 1e-6 || r_in >= r_out - 1e-6 {
         return Err(format!("pipe requires 0 < r_in ({r_in}) < r_out ({r_out})"));
@@ -293,7 +277,6 @@ pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) ->
     };
     for i in 0..segs {
         let j = (i + 1) % segs;
-        // Outer wall (outward normal)
         let fo = m.add_face(smallvec![ob[i], ob[j], ot[j], ot[i]], op_id, Some("side"));
         if let Some(sr) = outer_sr {
             m.faces[fo].surface = Some(sr);
@@ -304,7 +287,6 @@ pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) ->
                 m.faces[fo].surface = Some(SurfaceRef::new(sid, true));
             }
         }
-        // Inner bore (inward normal toward Z axis)
         let fi = m.add_face(smallvec![ib[j], ib[i], it[i], it[j]], op_id, Some("bore"));
         if let Some(sr) = inner_sr {
             m.faces[fi].surface = Some(sr);
@@ -315,10 +297,8 @@ pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) ->
                 m.faces[fi].surface = Some(SurfaceRef::new(sid, true));
             }
         }
-        // Top annulus (+Z normal)
         let ft = m.add_face(smallvec![ot[i], ot[j], it[j], it[i]], op_id, Some("top"));
         m.faces[ft].surface = Some(SurfaceRef::new(s_top, true));
-        // Bottom annulus (-Z normal)
         let fb = m.add_face(smallvec![ob[j], ob[i], ib[i], ib[j]], op_id, Some("bottom"));
         m.faces[fb].surface = Some(SurfaceRef::new(s_bot, true));
     }
@@ -326,8 +306,6 @@ pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) ->
     Ok(m)
 }
 
-/// Resample a closed 2D CCW polygon uniformly by perimeter arc-length to `n` vertices,
-/// phase-aligned so vertex 0 sits closest to angle 0 (+X from centroid) to prevent loft twist.
 fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)>, String> {
     if pts_raw.len() < 3 {
         return Err("loft profile requires at least 3 2D points".into());
@@ -337,7 +315,6 @@ fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)
             return Err("loft profile contains non-finite coordinates".into());
         }
     }
-    // Ensure CCW winding while keeping pts_raw[0] at index 0
     let mut area2 = 0.0;
     let m = pts_raw.len();
     for i in 0..m {
@@ -381,8 +358,6 @@ fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)
     Ok(sampled)
 }
 
-/// Cyclically rotate `curr` to minimize centered squared correspondence distance to `prev`.
-/// Translation-invariant and twist-free on arbitrary concave, C-shaped, or pleated profiles.
 fn align_ring_to_prev(prev: &[(f64, f64)], curr: &mut [(f64, f64)]) {
     let n = prev.len();
     if n == 0 || curr.len() != n {
@@ -423,14 +398,10 @@ fn align_ring_to_prev(prev: &[(f64, f64)], curr: &mut [(f64, f64)]) {
     curr.rotate_left(best_shift);
 }
 
-/// Watertight loft interpolating arbitrary 2D cross-section polygons across elevations `(z, poly_2d)`.
 pub fn make_loft(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, op_id: u32) -> Result<PolyMesh, String> {
     make_loft_ext(sections, segs, 0.0, true, op_id)
 }
 
-/// Extended watertight loft supporting concave-safe cyclic ring alignment (`align`),
-/// open-ended thin-walled hollow shells (`thickness > 0`), and adaptive C²/monotone-cubic
-/// ring refinement within the default face budget.
 pub fn make_loft_ext(
     sections: &[(f64, Vec<(f64, f64)>)],
     segs: usize,
@@ -441,8 +412,6 @@ pub fn make_loft_ext(
     make_loft_ext_with_budget(sections, segs, thickness, align, op_id, 200_000).map(|(m, _)| m)
 }
 
-/// Extended watertight loft with explicit `max_faces_per_part` budget cap, returning any
-/// adaptive-budget warning string alongside the built `PolyMesh`.
 pub fn make_loft_ext_with_budget(
     sections: &[(f64, Vec<(f64, f64)>)],
     segs: usize,
@@ -493,7 +462,6 @@ pub fn make_loft_ext_with_budget(
             .map(|(z, ring)| ring.iter().map(|&(x, y)| Vec3::new(x, y, *z)).collect())
             .collect();
 
-        // Accumulate smooth outward vertex normals from all incident outer quads
         let mut normals = vec![vec![Vec3::ZERO; segs]; n_rings];
         for s in 0..(n_rings - 1) {
             for i in 0..segs {
@@ -625,8 +593,6 @@ pub(super) fn catmull_rom_vec3(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f64) -
     )
 }
 
-/// C1-continuous smooth loft using cubic Catmull-Rom spline interpolation along the elevation axis.
-/// Each span between consecutive `(z, profile)` sections is subdivided into `v_segs` smooth rings.
 pub fn make_loft_smooth(
     sections: &[(f64, Vec<(f64, f64)>)],
     segs: usize,
@@ -669,7 +635,6 @@ pub fn make_loft_smooth(
         let step_end = if s + 1 == n_sec - 1 { sub + 1 } else { sub };
         for k in 0..step_end {
             let t = k as f64 / sub as f64;
-            // Monotonic linear z keeps elevation ordering strictly increasing while x,y follow cubic Catmull-Rom
             let z = z1 + (z2 - z1) * t;
             let _ = (z0, z3);
             let mut ring = Vec::with_capacity(segs_c);

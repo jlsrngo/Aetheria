@@ -1,4 +1,3 @@
-//! Edge-curve lifting: closed-form curves and implicit Hermite B-splines.
 use crate::analytic::{
     intersection_tangent, ortho_ref_dir, project_2_surfaces, AnalyticSurface,
 };
@@ -7,8 +6,6 @@ use crate::mesh::PolyMesh;
 
 use super::writer::StepWriter;
 
-/// Lift one B-Rep edge chain onto the exact geometric curve entity (`LINE`, `CIRCLE`, `ELLIPSE`,
-/// or C1 Hermite cubic `B_SPLINE_CURVE_WITH_KNOTS`).
 #[expect(
     clippy::too_many_arguments,
     reason = "STEP curve emission takes surface pair, witness endpoints, and writer state"
@@ -27,7 +24,6 @@ pub(crate) fn lift_edge_curve(
     char_len: f64,
     curve_tol: f64,
 ) -> Option<usize> {
-    // Both sides untagged -> straight LINE segment (every untagged triangle edge has len 2).
     let (Some(sa), Some(sb)) = (surf_a, surf_b) else {
         if is_closed || verts.len() > 2 {
             return None;
@@ -35,7 +31,6 @@ pub(crate) fn lift_edge_curve(
         return Some(w.line_curve(cp_start, p_start, p_end));
     };
 
-    // Build polyline with snapped endpoints and original interior witnesses.
     let mut poly: Vec<Vec3> = Vec::with_capacity(verts.len());
     for (k, &vi) in verts.iter().enumerate() {
         if k == 0 {
@@ -47,7 +42,6 @@ pub(crate) fn lift_edge_curve(
         }
     }
 
-    // 1. Plane ∩ Plane -> LINE (if collinear).
     if matches!(sa, AnalyticSurface::Plane { .. }) && matches!(sb, AnalyticSurface::Plane { .. }) {
         if !is_closed && is_polyline_collinear(&poly, curve_tol) {
             return Some(w.line_curve(cp_start, p_start, p_end));
@@ -55,14 +49,11 @@ pub(crate) fn lift_edge_curve(
         return None;
     }
 
-    // 2. Closed-form analytic intersection (LINE / CIRCLE / ELLIPSE) for Plane∩Quadric,
-    //    equal-radius intersecting cylinders, and coaxial quadric pairs.
     if let Some(curve_id) = try_closed_form_curve(w, sa, sb, &poly, is_closed, cp_start, curve_tol)
     {
         return Some(curve_id);
     }
 
-    // 2b. Tangent/ruling straight-line intersection between curved surfaces -> exact LINE.
     if !is_closed && is_polyline_collinear(&poly, curve_tol) {
         let mid = (p_start + p_end) * 0.5;
         if sa.signed_distance(mid).abs() <= curve_tol && sb.signed_distance(mid).abs() <= curve_tol
@@ -71,17 +62,12 @@ pub(crate) fn lift_edge_curve(
         }
     }
 
-    // 3. General curved-curved SSI (e.g. cyl∩cyl, cyl∩cone, cone∩plane oblique, torus∩cyl):
-    //    Project witness polyline onto {f_a = 0, f_b = 0} with adaptive midpoint bisection and
-    //    emit a C1 piecewise cubic Hermite B_SPLINE_CURVE_WITH_KNOTS.
     if let Some(curve_id) =
         lift_implicit_hermite_bspline(w, sa, sb, &poly, is_closed, char_len, curve_tol)
     {
         return Some(curve_id);
     }
 
-    // Fallback for short straight edges on mixed untagged-facet seams where exact endpoints sit
-    // slightly off the quadric due to upstream polyhedral chord sagitta.
     if has_untagged_side && !is_closed && verts.len() == 2 {
         return Some(w.line_curve(cp_start, p_start, p_end));
     }
@@ -107,7 +93,6 @@ pub(crate) fn is_polyline_collinear(poly: &[Vec3], tol: f64) -> bool {
     })
 }
 
-/// Orient a circle/ellipse plane normal `axis` so that `poly` progresses CCW around `axis`.
 pub(crate) fn orient_ccw_axis(center: Vec3, axis: Vec3, poly: &[Vec3]) -> Vec3 {
     let a = axis.normalized();
     let mut signed_sweep = 0.0;
@@ -123,7 +108,6 @@ pub(crate) fn orient_ccw_axis(center: Vec3, axis: Vec3, poly: &[Vec3]) -> Vec3 {
     }
 }
 
-/// Verify all points in `poly` lie on a circle `(center, axis, radius)` within `tol`.
 pub(crate) fn verify_circle_poly(
     center: Vec3,
     axis: Vec3,
@@ -143,7 +127,6 @@ pub(crate) fn verify_circle_poly(
     })
 }
 
-/// Verify all points in `poly` lie on an ellipse `(center, axis, major_dir, a, b)` within `tol`.
 pub(crate) fn verify_ellipse_poly(
     center: Vec3,
     axis: Vec3,
@@ -172,12 +155,10 @@ pub(crate) fn verify_ellipse_poly(
         let u = d.dot(x_ax);
         let v = d.dot(y_ax);
         let q = (u / semi_major).hypot(v / semi_minor);
-        // Approximate Euclidean radial distance to ellipse: |q - 1| * semi_minor
         ((q - 1.0).abs() * semi_minor) <= tol * 2.0
     })
 }
 
-/// Try exact closed-form `LINE`, `CIRCLE`, or `ELLIPSE` lifting for `sa ∩ sb`.
 pub(crate) fn try_closed_form_curve(
     w: &mut StepWriter<'_>,
     sa: &AnalyticSurface,
@@ -190,7 +171,6 @@ pub(crate) fn try_closed_form_curve(
     let p_start = poly[0];
     let p_end = *poly.last()?;
 
-    // Normalize Plane-first ordering when one operand is a Plane.
     let (s0, s1) = match (sa, sb) {
         (_, AnalyticSurface::Plane { .. }) if !matches!(sa, AnalyticSurface::Plane { .. }) => {
             (sb, sa)
@@ -214,7 +194,6 @@ pub(crate) fn try_closed_form_curve(
         ) => {
             let denom = ca.dot(pn);
             if denom.abs() < 1e-8 {
-                // Plane parallel to cylinder axis -> generator LINE.
                 if !is_closed && is_polyline_collinear(poly, tol) {
                     return Some(w.line_curve(cp_start, p_start, p_end));
                 }
@@ -223,14 +202,12 @@ pub(crate) fn try_closed_form_curve(
             let t = (po - co).dot(pn) / denom;
             let center = co + ca * t;
             if denom.abs() > 1.0 - 1e-8 {
-                // Plane perpendicular to cylinder axis -> exact CIRCLE.
                 if verify_circle_poly(center, ca, r, poly, tol) {
                     let axis = orient_ccw_axis(center, ca, poly);
                     let ref_dir = ortho_ref_dir(axis, Some(p_start - center));
                     return Some(w.circle_curve(center, axis, ref_dir, r));
                 }
             } else {
-                // Oblique plane ∩ cylinder -> exact ELLIPSE!
                 let minor_dir = pn.cross(ca).normalized();
                 let major_dir = pn.cross(minor_dir).normalized();
                 let semi_minor = r;
@@ -331,7 +308,6 @@ pub(crate) fn try_closed_form_curve(
                     }
                 }
             } else if ta.dot(pn).abs() < 1e-8 && (po - tc).dot(pn).abs() <= tol {
-                // Meridian plane containing the torus axis -> exact meridian CIRCLE of radius `minor_radius`.
                 let rad_dir = pn.cross(ta).normalized();
                 let side = if (p_start - tc).dot(rad_dir) >= 0.0 {
                     1.0
@@ -347,7 +323,6 @@ pub(crate) fn try_closed_form_curve(
             }
             None
         }
-        // Intersecting equal-radius cylinders -> exact planar ELLIPSE in one of the two bisector planes!
         (
             AnalyticSurface::Cylinder {
                 origin: oa,
@@ -362,7 +337,6 @@ pub(crate) fn try_closed_form_curve(
                 ..
             },
         ) if (ra - rb).abs() <= tol && aa.cross(ab).len() > 1e-6 => {
-            // Check whether the two cylinder axes intersect (minimum skew distance <= tol).
             let cross = aa.cross(ab);
             let denom = cross.len_sq();
             let diff = ob - oa;
@@ -371,7 +345,6 @@ pub(crate) fn try_closed_form_curve(
                 let t_a = diff.cross(ab).dot(cross) / denom;
                 let center = oa + aa * t_a;
                 let minor_dir = cross.normalized();
-                // Try both bisector planes (aa + ab) and (aa - ab).
                 for bis_raw in [aa + ab, aa - ab] {
                     if bis_raw.len_sq() < 1e-12 {
                         continue;
@@ -396,7 +369,6 @@ pub(crate) fn try_closed_form_curve(
             }
             None
         }
-        // Coaxial quadric-quadric intersections (e.g. cylinder∩cone, cone∩cone, cyl∩sphere, sphere∩sphere)
         (
             AnalyticSurface::Sphere {
                 center: ca,
@@ -428,8 +400,6 @@ pub(crate) fn try_closed_form_curve(
             None
         }
         _ => {
-            // Exact coaxial circle solver (handles Cylinder∩Cone, Cylinder∩Sphere, Cone∩Sphere,
-            // Cone∩Cone, Torus∩Cylinder, Torus∩Cone, Torus∩Sphere with zero chord bias).
             if let Some((ax, ax_orig)) = shared_revolution_axis(s0, s1, tol) {
                 let z_hint: f64 =
                     poly.iter().map(|&p| (p - ax_orig).dot(ax)).sum::<f64>() / (poly.len() as f64);
@@ -503,9 +473,6 @@ pub(crate) fn shared_revolution_axis(
     }
 }
 
-/// Solve the exact `(z, radius)` along shared revolution axis `(ax, ax_orig)` for coaxial
-/// quadric pairs (`Cylinder∩Cone`, `Cylinder∩Sphere`, `Cone∩Cone`, `Cone∩Sphere`,
-/// `Torus∩Cylinder`), choosing the root nearest `z_hint`.
 pub(crate) fn exact_coaxial_circle(
     sa: &AnalyticSurface,
     sb: &AnalyticSurface,
@@ -513,7 +480,6 @@ pub(crate) fn exact_coaxial_circle(
     ax_orig: Vec3,
     z_hint: f64,
 ) -> Option<(f64, f64)> {
-    // Express a coaxial cone's radius as linear function r(z) = r0 + slope * z along (ax, ax_orig).
     let cone_linear = |s: &AnalyticSurface| -> Option<(f64, f64)> {
         if let AnalyticSurface::Cone {
             origin,
@@ -592,7 +558,6 @@ pub(crate) fn exact_coaxial_circle(
             },
             AnalyticSurface::Cone { .. },
         ) => {
-            // (r0 + s*z)^2 + (z - zc)^2 = sr^2
             let (r0, sl) = cone_linear(sa).or_else(|| cone_linear(sb))?;
             let zc = (center - ax_orig).dot(ax);
             let a = 1.0 + sl * sl;
@@ -638,9 +603,6 @@ pub(crate) fn exact_coaxial_circle(
     }
 }
 
-/// Project a curved-curved surface-intersection witness polyline onto `{f_a = 0, f_b = 0}`,
-/// adaptively bisect high-curvature chords, and emit a C1 piecewise cubic Hermite
-/// `B_SPLINE_CURVE_WITH_KNOTS` using exact implicit tangents `grad(f_a) × grad(f_b)`.
 pub(crate) fn lift_implicit_hermite_bspline(
     w: &mut StepWriter<'_>,
     sa: &AnalyticSurface,
@@ -657,7 +619,6 @@ pub(crate) fn lift_implicit_hermite_bspline(
     let bisect_tol = 2e-6 * char_len;
     let min_seg = 1e-7 * char_len;
 
-    // Project every interior vertex onto `{f_a = 0, f_b = 0}` while keeping snapped endpoints exact.
     let mut pts: Vec<Vec3> = Vec::with_capacity(poly.len());
     for (k, &p) in poly.iter().enumerate() {
         let q = if k == 0 || k + 1 == poly.len() {
@@ -692,7 +653,6 @@ pub(crate) fn lift_implicit_hermite_bspline(
         return None;
     }
 
-    // Adaptive midpoint bisection (up to 4 passes, capped at 256 segments).
     for _pass in 0..4 {
         if pts.len() >= 256 {
             break;
@@ -722,7 +682,6 @@ pub(crate) fn lift_implicit_hermite_bspline(
         }
     }
 
-    // Verify all projected curve knots lie on BOTH surfaces within tolerance.
     for &p in &pts {
         if sa.signed_distance(p).abs() > curve_tol || sb.signed_distance(p).abs() > curve_tol {
             return None;
@@ -747,8 +706,6 @@ pub(crate) fn lift_implicit_hermite_bspline(
         tangents[n_segs] = tangents[0];
     }
 
-    // Convert C1 piecewise cubic Hermite into a single clamped degree-3 B_SPLINE_CURVE_WITH_KNOTS:
-    // Control points = 3 * n_segs + 1; knot multiplicities = [4, 3, ..., 3, 4].
     let mut ctrl_pts: Vec<Vec3> = Vec::with_capacity(3 * n_segs + 1);
     let mut knots: Vec<f64> = Vec::with_capacity(n_segs + 1);
     let mut mults: Vec<usize> = Vec::with_capacity(n_segs + 1);

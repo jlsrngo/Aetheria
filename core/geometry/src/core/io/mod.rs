@@ -1,5 +1,3 @@
-//! Geometry IO — native glTF/OBJ/STL/3MF exporters, export settings, asset importers,
-//! Alembic/USD animation cache interchange, and analytic B-Rep STEP (AP214) lifting.
 
 pub mod alembic;
 pub mod export;

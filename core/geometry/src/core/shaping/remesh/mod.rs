@@ -1,5 +1,3 @@
-//! Pure-Rust Surface Nets Voxel Remesher (~15 KB compiled vs Blender's 63 MB OpenVDB)
-//! + Exact Watertight Plane Bisect (`bisect_mesh`).
 mod bisect;
 mod dual;
 mod sdf;

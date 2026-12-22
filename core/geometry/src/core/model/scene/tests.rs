@@ -24,8 +24,6 @@
         s.rollback("v1").unwrap();
         assert!(Arc::ptr_eq(&entry_ptr, s.parts.get("a").unwrap()));
 
-        // Simulate an Unverified multi-shell overlap alongside a self-intersecting single shell:
-        // observe() must NOT skip self_ix_check() when overlap is Unverified.
         let mut m = primitives::make_box(2.0, 2.0, 2.0, 1);
         let corner = m
             .verts
@@ -56,8 +54,6 @@
 
     #[test]
     fn strict_scene_rejects_degenerate_face_result() {
-        // Audit E20/Batch38: strict validation must reject degenerate
-        // faces (is_valid_solid parity), not accept them transactionally.
         let mut s = Scene::new();
         s.strict_manifold = true;
         s.add_box("a", 2.0, 2.0, 2.0, Vec3::ZERO).unwrap();
@@ -74,7 +70,6 @@
 
     #[test]
     fn linear_operator_invariance_and_scene_lint_hardening() {
-        // 1. Negative-determinant Trs::transform_mesh preserves outward winding & positive signed volume
         let base = primitives::make_box(2.0, 3.0, 4.0, 1);
         let refl = Trs {
             translation: [0.0, 0.0, 0.0],
@@ -86,14 +81,11 @@
         assert!(inv_refl.watertight && inv_refl.consistent_winding);
         assert!((reflected.signed_volume() - 24.0).abs() < 1e-9);
 
-        // 2. Axis-aligned box wall-thickness extraction (zero-direction ray_hits_aabb NaN safety)
-        //    and ULP-safe interpolated wall_p01 on <100-face meshes
         let feats = extract_features(&base);
         let wt = feats.wall_thickness.expect("box should report wall thickness");
         assert!(wt.min.is_finite() && (wt.min - 2.0).abs() < 1e-4, "wt={wt:?}");
         assert!(wt.p01 >= wt.min && wt.p01 <= wt.median && (wt.median - 3.0).abs() < 1e-4);
 
-        // 3. Micrometer-scale GLB/STL/OBJ import round-trip without weld collapse
         let um_box = primitives::make_box(50.0, 40.0, 30.0, 1);
         let glb = crate::export::write_glb_bytes_with_unit(&um_box, true, Unit::Micrometer).unwrap();
         let re_glb = crate::import::read_glb_bytes(&glb).unwrap();
@@ -107,7 +99,6 @@
         let inv_stl = MeshInvariants::compute(&re_stl);
         assert!(inv_stl.watertight && ((inv_stl.volume - expected_m3) / expected_m3).abs() < 1e-3);
 
-        // 4. Rigid move emits bbox delta in observe().diff
         let mut s = Scene::new();
         s.add_box("b", 2.0, 2.0, 2.0, Vec3::ZERO).unwrap();
         let prev = s.invariants_map();
@@ -116,7 +107,6 @@
         let obs = s.observe(0.1, Some(&prev));
         assert!(obs.diff.contains("b: bbox="), "diff={}", obs.diff);
 
-        // 5. Scene::lint catches non-strict SELF_INTERSECTION
         let mut s_self = Scene::new();
         let mut bad_m = primitives::make_box(2.0, 2.0, 2.0, 1);
         let c = bad_m
@@ -146,18 +136,15 @@
         assert_eq!(tag, "middle");
         assert_eq!(s.part_names(), vec!["p".to_string(), "q".to_string()]);
 
-        // Re-saving an existing tag moves it to the most-recent position.
         s.checkpoint("before");
         assert_eq!(s.latest_checkpoint_tag(), Some("before"));
 
-        // Aborted transactions restore checkpoint recency order too.
         let tx = s.begin_transaction();
         s.checkpoint("transient");
         assert_eq!(s.latest_checkpoint_tag(), Some("transient"));
         s.abort_transaction(tx);
         assert_eq!(s.latest_checkpoint_tag(), Some("before"));
 
-        // Eviction drops the oldest saved checkpoint (not alphabetically first).
         let mut s_evict = Scene::new();
         s_evict.add_box("p", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
         s_evict.checkpoint("zzz_oldest");

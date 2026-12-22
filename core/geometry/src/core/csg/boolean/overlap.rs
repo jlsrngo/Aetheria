@@ -1,10 +1,8 @@
-//! Multi-shell overlap and mesh self-intersection detection.
 use super::prelude::*;
 use super::*;
 
 pub(crate) fn connected_face_groups(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let n_faces = mesh.faces.len();
-    // 1. Sort-based face-edge Union-Find to partition connected shell components
     let mut edges: Vec<(u32, u32, u32)> = Vec::with_capacity(n_faces * 4);
     for (fi, f) in mesh.faces.iter().enumerate() {
         let n = f.verts.len();
@@ -63,16 +61,10 @@ pub(crate) fn connected_face_groups(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     comp_faces
 }
 
-/// Fast per-component AABB + BVH inter-shell overlap check for multi-component meshes.
-/// Zero cost for single-component meshes; cleanly permits valid negative-volume inner cavities
-/// (e.g. closed `shell(..., open_top=false)`) whose triangles do not intersect the outer shell.
 pub fn has_overlapping_components(mesh: &PolyMesh) -> bool {
     check_overlapping_components(mesh) == OverlapCheck::Overlap
 }
 
-/// Multi-shell overlap check in near-linear time: shells are labelled by union-find, then a
-/// single triangle BVH finds candidate pairs across shells. A work budget bounds pathological
-/// layouts; when it runs out the result is `Unverified` instead of a multi-minute stall.
 pub fn check_overlapping_components(mesh: &PolyMesh) -> OverlapCheck {
     let n_faces = mesh.faces.len();
     if n_faces < 2 {
@@ -85,9 +77,6 @@ pub fn check_overlapping_components(mesh: &PolyMesh) -> OverlapCheck {
         return OverlapCheck::Clear;
     }
 
-    // 2. Per-component scale-invariant signed compactness (vol / area^1.5) and global bounds.
-    //    Computing per component in local normalized coordinates prevents micro-scale underflow,
-    //    macro-scale overflow, and distant-origin precision loss.
     let mut comp_vols: Vec<f64> = Vec::with_capacity(nc);
     let mut global_bb = Aabb::empty();
     for c_faces in &comp_faces {
@@ -133,10 +122,6 @@ pub fn check_overlapping_components(mesh: &PolyMesh) -> OverlapCheck {
         return OverlapCheck::Clear;
     }
 
-    // 3. One BVH over every triangle (tagged with its shell id) instead of a shell-pair loop:
-    //    O(T log T + candidate pairs). A first pass runs in world axes; if thin diagonal shells
-    //    make the axis-aligned boxes useless, retry in the dominant edge frame, then deterministic
-    //    45-degree / golden-angle orthonormal fallback frames (handling isotropic +/-45 deg fins).
     if let Some(r) = overlap_pass(
         mesh,
         &comp_faces,
@@ -183,24 +168,16 @@ pub fn check_overlapping_components(mesh: &PolyMesh) -> OverlapCheck {
     }
 }
 
-/// Outcome of the multi-shell overlap check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlapCheck {
-    /// No two shells cross, overlap or contain each other.
     Clear,
-    /// At least two shells cross, overlap coplanar, or one solid sits inside another.
     Overlap,
-    /// The work budget ran out before the mesh could be cleared (pathological shell layout).
     Unverified,
 }
 
-/// Candidate triangle-pair / BVH-node visits allowed for the world-axis pass.
 pub(crate) const OVERLAP_WORLD_BUDGET: u64 = 6_000_000;
-/// Candidate visits allowed for the retry in the dominant-direction frame.
 pub(crate) const OVERLAP_FRAME_BUDGET: u64 = 40_000_000;
 
-/// Orthonormal frame whose first axis is the dominant direction of the mesh's longest
-/// triangle edges (power iteration on their length-weighted covariance). Deterministic.
 pub(crate) fn dominant_edge_frame(mesh: &PolyMesh) -> [Vec3; 3] {
     let mut c = [[0.0f64; 3]; 3];
     for fi in 0..mesh.faces.len() {
@@ -249,8 +226,6 @@ pub(crate) fn dominant_edge_frame(mesh: &PolyMesh) -> [Vec3; 3] {
     [v, u, w]
 }
 
-/// Deterministic fallback orthonormal frames for layouts whose edge covariance is isotropic
-/// (e.g. balanced +/-45 deg fins in XY, XZ, or YZ, or skewed 3D diagonals).
 pub(crate) fn fallback_overlap_frames() -> [[Vec3; 3]; 4] {
     let s = std::f64::consts::FRAC_1_SQRT_2;
     let phi = 0.5 * (1.0 + 5.0_f64.sqrt());
@@ -277,7 +252,6 @@ pub(crate) fn fallback_overlap_frames() -> [[Vec3; 3]; 4] {
     ]
 }
 
-/// One pass of the multi-shell overlap check. `None` means the work budget ran out.
 pub(crate) fn overlap_pass(
     mesh: &PolyMesh,
     comp_faces: &[Vec<usize>],
@@ -311,7 +285,6 @@ pub(crate) fn overlap_pass(
         }
     };
 
-    // Shell id rides in `tag_idx`; `first_tri[c]` is the first triangle of shell c.
     let mut tris: Vec<Tri> = Vec::with_capacity(mesh.faces.len() * 2);
     let mut first_tri: Vec<u32> = vec![u32::MAX; nc];
     for (cid, c_faces) in comp_faces.iter().enumerate() {
@@ -336,7 +309,6 @@ pub(crate) fn overlap_pass(
     let bvh = TriBvh::build(&tris);
     let mut work: u64 = 0;
 
-    // Triangle-triangle crossing or coplanar face overlap between different shells
     let mut hits: Vec<u32> = Vec::with_capacity(32);
     for (i, ta) in tris.iter().enumerate() {
         bvh.query_aabb(&ta.aabb, aabb_eps, &mut hits);
@@ -356,8 +328,6 @@ pub(crate) fn overlap_pass(
         }
     }
 
-    // Solid-inside-solid full containment (valid negative-volume inner cavities are skipped):
-    // one ray per positive shell through the shared BVH, crossing parity counted per other shell.
     const RAYS: [Vec3; 3] = [
         Vec3 {
             x: 0.7310552815,
@@ -451,7 +421,6 @@ pub(crate) fn overlap_pass(
                 return Some(OverlapCheck::Overlap);
             }
         } else {
-            // Every ray grazed an edge or vertex: exact generalized winding number per shell.
             work += tris.len() as u64;
             if work > budget {
                 return None;
@@ -474,31 +443,20 @@ pub(crate) fn overlap_pass(
     Some(OverlapCheck::Clear)
 }
 
-/// Fast BVH-accelerated geometric self-intersection detector for a single mesh.
-/// Checks every pair of non-adjacent triangles (sharing zero vertex indices and no coincident
-/// vertex coordinates) whose AABBs overlap, returning `true` if any pair crosses or overlaps in 3D.
 pub fn has_self_intersections(mesh: &PolyMesh) -> bool {
     check_self_intersections(mesh, u64::MAX) == OverlapCheck::Overlap
 }
 
-/// Candidate triangle-pair visits the strict/observe self-intersection check may spend.
 pub const SELF_INTERSECTION_BUDGET: u64 = 40_000_000;
 
-/// `has_self_intersections` with a work budget (candidate triangle pairs visited). Returns
-/// `Unverified` when the budget runs out before the mesh could be cleared.
 pub fn check_self_intersections(mesh: &PolyMesh, budget: u64) -> OverlapCheck {
     check_self_intersections_with_witness(mesh, budget).0
 }
 
-/// Same as [`check_self_intersections`], also returning the world-space midpoint of the first
-/// self-intersecting triangle pair when `OverlapCheck::Overlap` is found.
 pub fn check_self_intersections_with_witness(
     mesh: &PolyMesh,
     budget: u64,
 ) -> (OverlapCheck, Option<Vec3>) {
-    // World axes first; thin diagonal geometry that defeats axis-aligned boxes gets fast
-    // probes in the dominant edge frame and deterministic fallback frames before spending the
-    // full budget.
     let probe = budget.min(OVERLAP_WORLD_BUDGET);
     let first = self_intersection_pass(mesh, None, probe);
     if first.0 != OverlapCheck::Unverified || budget <= OVERLAP_WORLD_BUDGET {
@@ -593,7 +551,6 @@ pub(crate) fn self_intersection_pass(
                 continue;
             }
             let vj = tri_v[j];
-            // Skip topologically adjacent triangles sharing any vertex
             if vi[0] == vj[0]
                 || vi[0] == vj[1]
                 || vi[0] == vj[2]
@@ -607,7 +564,6 @@ pub(crate) fn self_intersection_pass(
                 continue;
             }
             let tj = &tris[j];
-            // Skip triangles meeting at a coincident unwelded vertex
             let mut shares_pos = false;
             'pos_chk: for p in &ti.v {
                 for q in &tj.v {

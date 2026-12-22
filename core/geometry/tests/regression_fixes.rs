@@ -23,14 +23,12 @@ fn parse_glb(bytes: &[u8]) -> (serde_json::Value, &[u8]) {
 
 #[test]
 fn test_zero_length_normals_repaired_and_shifted_newell_accurate() {
-    // Box far from origin with an intentional collinear stitch triangle attached
     let mut mesh = make_box(1.0, 1.0, 1.0, 1);
     mesh.translate(Vec3::new(1000.0, -500.0, 250.0));
     let v0 = mesh.verts[0];
     let v1 = mesh.verts[1];
     let mid = (v0 + v1) * 0.5;
     let vm = mesh.add_vert(mid);
-    // Collinear micro-sliver triangle (exact zero 3D area)
     mesh.add_face(smallvec::smallvec![0, vm, 1], 2, Some("sliver"));
 
     for smooth in [None, Some(38.0)] {
@@ -99,7 +97,6 @@ fn test_glb_unconditional_welding_per_prim_compaction_and_u16_indices() {
         },
         None,
     );
-    // Explicitly test flat raw mesh (smooth_angle_deg = None, no UVs)
     a.smooth_angle_deg = None;
     a.weighted_normals = false;
     a.append_mesh(&b);
@@ -110,12 +107,10 @@ fn test_glb_unconditional_welding_per_prim_compaction_and_u16_indices() {
     let prims = json["meshes"][0]["primitives"].as_array().unwrap();
     assert_eq!(prims.len(), 2);
 
-    // Distinct per-primitive vertex attribute accessors (no cross-material sharing)
     let pos0 = prims[0]["attributes"]["POSITION"].as_u64().unwrap();
     let pos1 = prims[1]["attributes"]["POSITION"].as_u64().unwrap();
     assert_ne!(pos0, pos1, "primitives must have compacted independent POSITION buffers");
 
-    // Both primitives use u16 (5123) indices and weld vertices (< 3 * tris)
     for prim in prims {
         let idx_acc = &json["accessors"][prim["indices"].as_u64().unwrap() as usize];
         assert_eq!(idx_acc["componentType"].as_u64().unwrap(), 5123);
@@ -126,7 +121,6 @@ fn test_glb_unconditional_welding_per_prim_compaction_and_u16_indices() {
         assert!(pos_cnt < idx_cnt, "raw GLB vertices should be welded ({pos_cnt} vs {idx_cnt})");
     }
 
-    // Scene GLB export also welds, compacts per-prim, and uses u16 indices
     let arc_a = Arc::new(a);
     let sglb = write_scene_glb_bytes(&[("prop", &arc_a, [0.0, 0.0, 0.0])], true).expect("scene glb");
     let (sjson, _) = parse_glb(&sglb);
@@ -141,14 +135,12 @@ fn test_glb_unconditional_welding_per_prim_compaction_and_u16_indices() {
         5123
     );
 
-    // Round-trip import succeeds with u16 indices
     let rt = read_glb_bytes(&glb).expect("round-trip u16 glb");
     assert_eq!(rt.faces.len(), arc_a.triangulated().faces.len());
 }
 
 #[test]
 fn test_uv_unwrap_deterministic_zero_inversions_and_elongated_packing() {
-    // Build an 8m kinked tubular rail with stanchions (representative elongated prop)
     let pts = vec![
         Vec3::new(-4.0, 0.0, 0.85),
         Vec3::new(-1.5, 0.0, 0.85),
@@ -173,19 +165,15 @@ fn test_uv_unwrap_deterministic_zero_inversions_and_elongated_packing() {
     assert_eq!(stats1.charts, stats2.charts, "chart count must be deterministic");
     assert!((stats1.utilization - stats2.utilization).abs() < 1e-12);
     assert_eq!(stats1.inverted_tris, 0, "expected zero inverted UV tris");
-    // Longest single indivisible quad on the middle ramp is 3.04m while total surface area is ~2.53 m^2,
-    // so the theoretical square-atlas ceiling is 2.53 / 3.04^2 = 27.4%.
     assert!(
         stats1.utilization >= 0.25,
         "expected >=25% atlas utilization (near 27.4% theoretical ceiling), got {:.1}%",
         stats1.utilization * 100.0
     );
-    // Byte-identical GLB output across runs
     let g1 = write_glb_bytes(&run1, true).unwrap();
     let g2 = write_glb_bytes(&run2, true).unwrap();
     assert_eq!(g1, g2, "unwrapped GLB must be byte-identical across runs");
 
-    // Multi-segment elongated rail with baseplates reaches >40% utilization
     let seg_pts = vec![
         Vec3::new(-4.0, 0.0, 0.85),
         Vec3::new(-2.5, 0.0, 0.85),
@@ -211,7 +199,6 @@ fn test_uv_unwrap_deterministic_zero_inversions_and_elongated_packing() {
 
 #[test]
 fn test_renderer_per_view_tight_framing_on_elongated_prop() {
-    // 20:1 aspect ratio beam (8.0m X, 0.4m Y, 0.4m Z)
     let beam = make_box(8.0, 0.4, 0.4, 1);
     let png = render_quad_png_bytes(&beam, 256).expect("quad png");
     assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
@@ -232,7 +219,6 @@ fn test_renderer_per_view_tight_framing_on_elongated_prop() {
 
 #[test]
 fn test_sweep_and_prune_many_disjoint_shells_fast_and_accurate() {
-    // 10 x 10 x 10 = 1,000 disjoint shells verified via sweep-and-prune broadphase.
     let mut grid = PolyMesh::new();
     let unit = make_box(0.5, 0.5, 0.5, 1);
     for ix in 0..10 {
@@ -254,7 +240,6 @@ fn test_sweep_and_prune_many_disjoint_shells_fast_and_accurate() {
         "1,000-shell overlap check took too long: {elapsed_ms:.2} ms (limit {max_ms:.0} ms)"
     );
 
-    // Inject one overlapping shell into the grid -> must return true
     let mut collider = make_box(0.6, 0.6, 0.6, 2);
     collider.translate(Vec3::new(4.2, 4.2, 4.2));
     grid.append_mesh(&collider);
@@ -263,7 +248,6 @@ fn test_sweep_and_prune_many_disjoint_shells_fast_and_accurate() {
         "injected overlapping shell must be detected"
     );
 
-    // Valid negative-volume inner cavity inside an outer shell -> must return false
     let mut hollow = make_box(2.0, 2.0, 2.0, 3);
     let mut cavity = make_box(1.0, 1.0, 1.0, 4);
     cavity.flip_winding();
@@ -326,7 +310,6 @@ fn test_glb_omits_unused_texcoord0_and_welds_smooth_vertices_without_45deg_split
         uniq.len()
     }
 
-    // 1. Smooth sphere & smooth thread (crosses 45° normal octant boundaries repeatedly)
     let mut sphere = make_sphere(1.0, 32, 16, 1);
     sphere.smooth_angle_deg = Some(60.0);
     sphere.weighted_normals = true;
@@ -354,7 +337,6 @@ fn test_glb_omits_unused_texcoord0_and_welds_smooth_vertices_without_45deg_split
         assert_eq!(rt.faces.len(), mesh.triangulated().faces.len());
     }
 
-    // 2. Scene GLB export also omits TEXCOORD_0 when untextured and preserves it when unwrapped
     let arc_sphere = Arc::new(sphere);
     let mut unwrapped_box = make_box(1.0, 1.0, 1.0, 3);
     unwrap_lscm(&mut unwrapped_box, 45.0, 0.01).expect("unwrap box");
@@ -371,7 +353,6 @@ fn test_glb_omits_unused_texcoord0_and_welds_smooth_vertices_without_45deg_split
     assert!(sphere_prim.get("TEXCOORD_0").is_none(), "untextured scene mesh must omit TEXCOORD_0");
     assert!(box_prim.get("TEXCOORD_0").is_some(), "unwrapped scene mesh must keep TEXCOORD_0");
 
-    // 3. Mixed partial-UV primitive group still emits a valid TEXCOORD_0 accessor matching POSITION count
     let mut mixed = make_box(1.0, 1.0, 1.0, 4);
     mixed.faces[0].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let mglb = write_glb_bytes(&mixed, true).expect("mixed uv glb");
@@ -390,7 +371,6 @@ fn test_auto_smooth_default_propagation_and_smooth_render() {
     use geometry::core::primitives::make_sphere;
     use geometry::core::render::render_view_png_bytes;
 
-    // 1. Primitives default to 35° weighted auto-smooth
     let sphere = make_sphere(1.0, 24, 16, 1);
     assert_eq!(sphere.smooth_angle_deg, Some(DEFAULT_SMOOTH_ANGLE_DEG));
     assert!(sphere.weighted_normals);
@@ -415,7 +395,6 @@ fn test_auto_smooth_default_propagation_and_smooth_render() {
     );
     assert!(smooth_glb.len() < flat_glb.len());
 
-    // 2. Sharp 90° box and 60° hex prism remain razor-sharp flat under 35° auto-smooth
     for sharp_mesh in [make_box(2.0, 2.0, 2.0, 2), make_cylinder(1.0, 2.0, 6, 3)] {
         let cn = sharp_mesh.compute_corner_normals();
         for (fi, face_cn) in cn.iter().enumerate() {
@@ -426,7 +405,6 @@ fn test_auto_smooth_default_propagation_and_smooth_render() {
         }
     }
 
-    // 3. Smooth settings propagate across boolean, subsurf, and decimate
     let hole = make_cylinder(0.4, 3.0, 24, 4);
     let cut_res = boolean_op(&sphere, &hole, BoolOp::Difference, Some("hole"), 5).unwrap();
     assert_eq!(cut_res.smooth_angle_deg, Some(DEFAULT_SMOOTH_ANGLE_DEG));
@@ -443,7 +421,6 @@ fn test_auto_smooth_default_propagation_and_smooth_render() {
     let flat_cut = boolean_op(&flat_sphere, &hole, BoolOp::Difference, Some("hole"), 9).unwrap();
     assert!(flat_cut.smooth_angle_deg.is_none());
 
-    // 4. Studio renderer visibly distinguishes smooth Gouraud shading from flat shading
     let smooth_png = render_view_png_bytes(&sphere, 256, "iso").expect("smooth png");
     let flat_png = render_view_png_bytes(&flat_sphere, 256, "iso").expect("flat png");
     assert!(smooth_png.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -572,9 +549,6 @@ fn remeshing_a_distant_box_preserves_its_volume_and_winding() {
     assert!((mesh.signed_volume() + 1.0).abs() < 1e-9);
 }
 
-/// A 2 x 4 x 6 box whose KHR_mesh_quantization positions sit in 8-byte strides; the node
-/// transform maps the integer or normalized grid back to metres (gltfpack and
-/// gltf-transform `quantize` both write this layout).
 fn quantized_box_glb(component_type: u32, normalized: bool, corner: [f64; 2]) -> Vec<u8> {
     let faces: [[u16; 3]; 12] = [[0,2,1],[1,2,3],[4,5,6],[5,7,6],[0,1,4],[1,5,4],[2,6,3],[3,6,7],[0,4,2],[2,4,6],[1,3,5],[3,7,5]];
     let mut bin: Vec<u8> = Vec::new();
@@ -592,7 +566,6 @@ fn quantized_box_glb(component_type: u32, normalized: bool, corner: [f64; 2]) ->
     let stride = bin.len() / 8;
     let istart = bin.len();
     for f in faces { for i in f { bin.extend_from_slice(&i.to_le_bytes()); } }
-    // The node scale maps the decoded span onto (2, 4, 6) metres, centred on the origin.
     let unit = match (normalized, component_type) {
         (false, _) => 1.0,
         (true, 5120) => 127.0,
@@ -630,16 +603,15 @@ fn quantized_box_glb(component_type: u32, normalized: bool, corner: [f64; 2]) ->
 #[test]
 fn glb_import_reads_quantized_positions() {
     for (ctype, normalized, corner) in [
-        (5123, false, [0.0, 65535.0]),  // gltfpack: unsigned short
-        (5122, true, [-32767.0, 32767.0]), // gltf-transform: normalized short
-        (5120, true, [-127.0, 127.0]),  // normalized byte
-        (5121, false, [0.0, 255.0]),    // unsigned byte
+        (5123, false, [0.0, 65535.0]),
+        (5122, true, [-32767.0, 32767.0]),
+        (5120, true, [-127.0, 127.0]),
+        (5121, false, [0.0, 255.0]),
     ] {
         let glb = quantized_box_glb(ctype, normalized, corner);
         let mesh = read_glb_bytes(&glb)
             .unwrap_or_else(|e| panic!("componentType {ctype} normalized={normalized}: {e}"));
         let inv = geometry::core::invariants::MeshInvariants::compute(&mesh);
-        // glTF Y-up (2, 4, 6) becomes Sculta Z-up (2, 6, 4).
         for (got, want) in inv.size.iter().zip([2.0, 6.0, 4.0]) {
             assert!((got - want).abs() < 1e-9, "componentType {ctype}: size {:?}", inv.size);
         }

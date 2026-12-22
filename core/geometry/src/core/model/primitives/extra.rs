@@ -1,10 +1,7 @@
-//! Extra Blender BMesh primitive generators (`make_quadsphere`, `make_monkey`, audit A28).
 
 use super::*;
 use crate::core::model::ops::subsurf::subdivide_mesh_linear;
 
-/// Creates an all-quad sphere by subdividing a cube `subdivisions` times and projecting every
-/// vertex onto the sphere of `radius` (Blender `bmesh.ops.create_cube` + cast-to-sphere).
 pub fn make_quadsphere(radius: f64, subdivisions: usize, op_id: u32) -> Result<PolyMesh, String> {
     if !radius.is_finite() || radius <= 1e-9 {
         return Err(format!(
@@ -29,8 +26,6 @@ pub fn make_quadsphere(radius: f64, subdivisions: usize, op_id: u32) -> Result<P
     Ok(mesh)
 }
 
-/// Creates a watertight manifold quad-mesh Suzanne monkey head primitive (`bmesh.ops.create_monkey`)
-/// built from symmetrical cranium + snout + brow/cheek ridges + cupped ear lobes.
 pub fn make_monkey(size: f64, op_id: u32) -> Result<PolyMesh, String> {
     if !size.is_finite() || size <= 1e-9 {
         return Err(format!(
@@ -38,14 +33,11 @@ pub fn make_monkey(size: f64, op_id: u32) -> Result<PolyMesh, String> {
         ));
     }
     let r = size * 0.5;
-    // Start with a subdivided quad cranium, sculpt anatomical monkey proportions smoothly,
-    // and attach mirrored cupped ear shells so output is strictly manifold and watertight.
     let mut head = make_quadsphere(r * 0.65, 2, op_id)?;
     for v in &mut head.verts {
         let nx = v.x / (r * 0.65);
         let ny = v.y / (r * 0.65);
         let nz = v.z / (r * 0.65);
-        // Snout protrusion (-Y forward in Blender Z-up), brow ridge (ny < 0, nz > 0.15).
         let snout = if ny < -0.15 && nz < 0.25 {
             (-ny - 0.15) * (0.45 - (nz - 0.05).abs().min(0.45)) * r * 0.75
         } else {
@@ -60,7 +52,6 @@ pub fn make_monkey(size: f64, op_id: u32) -> Result<PolyMesh, String> {
         v.z *= 0.92;
         v.y -= snout + brow;
     }
-    // Two symmetrical ear cups via quadspheres pushed onto ±X sides and unioned cleanly.
     let mut left_ear = make_quadsphere(r * 0.34, 2, op_id)?;
     for v in &mut left_ear.verts {
         v.y *= 0.45;

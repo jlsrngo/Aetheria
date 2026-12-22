@@ -1,22 +1,8 @@
-//! GP curve-type evaluation (kernel K-GP19): sampled polylines for the
-//! Blender GPv3 stroke curve types (`Poly`, `Bezier`, `CatmullRom`,
-//! `NURBS`). Bezier uses per-segment cubic spans through the point
-//! handles (resolved via [`resolve_bezier_handles`] from handle types);
-//! Catmull-Rom uses the uniform spline basis; NURBS uses a full
-//! Cox-de Boor rational B-spline evaluator supporting arbitrary order,
-//! weights, open/cyclic loops, and `Endpoint`/`Normal`/`Bezier` knots.
-//!
-//! Every sample carries its source `segment` index (the control point
-//! the segment starts at) so datablock bridges can inherit that point's
-//! attributes. Missing/short handle arrays fall back to the point
-//! itself, mirroring `GpStrokeData` handle accessors.
 
 use crate::core::math::Vec3;
 
-/// Blender auto-handle chord scaling factor (`curve_bezier.cc`).
 const AUTO_HANDLE_FACTOR: f64 = 2.5614;
 
-/// GP stroke curve kind (datablock owners map their serde enum onto this).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpCurveKind {
     Poly,
@@ -25,7 +11,6 @@ pub enum GpCurveKind {
     Nurbs,
 }
 
-/// Bezier handle constraint mode (Blender `HandleType` equivalent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpHandleType {
     #[default]
@@ -35,7 +20,6 @@ pub enum GpHandleType {
     Align,
 }
 
-/// NURBS knot vector generation mode (Blender `KnotsMode` equivalent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpNurbsKnotsMode {
     #[default]
@@ -44,7 +28,6 @@ pub enum GpNurbsKnotsMode {
     Bezier,
 }
 
-/// Parameters controlling NURBS curve evaluation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpNurbsEvalParams {
     pub order: u8,
@@ -62,8 +45,6 @@ impl Default for GpNurbsEvalParams {
     }
 }
 
-/// One evaluated curve sample and the control-point index its segment
-/// starts at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpCurveSample {
     pub point: Vec3,
@@ -81,11 +62,6 @@ fn handle_type_at(types: &[GpHandleType], i: usize) -> GpHandleType {
     types.get(i).copied().unwrap_or_default()
 }
 
-/// Resolves Bezier left/right handles from handle types (`Free`, `Auto`,
-/// `Vector`, `Align`) matching Blender `BKE_curves_nurbs` / `curve_bezier.cc`.
-///
-/// Missing or short handle arrays fall back to `points[i]`; missing or short
-/// handle-type arrays fall back to [`GpHandleType::Free`].
 pub fn resolve_bezier_handles(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -411,11 +387,6 @@ fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f64) -> Vec3 {
         * 0.5
 }
 
-/// Evaluates a GP stroke curve into polyline samples.
-///
-/// `resolution` is samples per segment (clamped to `1..=128`); the first
-/// point of each span is emitted once, span ends are included. `Poly`
-/// returns the control points unchanged (segment = own index).
 pub fn evaluate_curve_samples(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -435,8 +406,6 @@ pub fn evaluate_curve_samples(
     )
 }
 
-/// Extended curve evaluator accepting optional [`GpNurbsEvalParams`] for
-/// full rational/cyclic/knots-mode NURBS evaluation.
 pub fn evaluate_curve_samples_ex(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -544,8 +513,6 @@ mod tests {
 
     #[test]
     fn bezier_midpoint_is_analytic_average() {
-        // One span: P0=(0,0), HR=(0,2), HL=(2,2), P1=(2,0).
-        // B(0.5) = (P0 + 3HR + 3HL + P1)/8 = (8/8, 12/8) = (1, 1.5).
         let pts = vec![v(0.0, 0.0), v(2.0, 0.0)];
         let hr = vec![v(0.0, 2.0), v(2.0, 0.0)];
         let hl = vec![v(0.0, 0.0), v(2.0, 2.0)];
@@ -561,7 +528,6 @@ mod tests {
     #[test]
     fn bezier_cyclic_wraps_last_span_to_first_point() {
         let pts = vec![v(0.0, 0.0), v(2.0, 0.0), v(2.0, 2.0), v(0.0, 2.0)];
-        // Handles on the points (straight spans when handles == points).
         let out = evaluate_curve_samples(&pts, &pts, &pts, GpCurveKind::Bezier, true, 1);
         assert_eq!(out.len(), 5, "4 wrap spans at res 1 + start");
         assert_eq!(out[4].point, pts[0], "cyclic curve closes on first point");
@@ -570,16 +536,12 @@ mod tests {
 
     #[test]
     fn catmull_rom_midpoint_matches_uniform_basis() {
-        // P0=(0,0) P1=(1,1) P2=(2,1) P3=(3,0); segment P1->P2 midpoint
-        // = (-P0 + 9P1 + 9P2 - P3)/16 = (24/16, 18/16) = (1.5, 1.125).
         let pts = vec![v(0.0, 0.0), v(1.0, 1.0), v(2.0, 1.0), v(3.0, 0.0)];
         let out = evaluate_curve_samples(&pts, &[], &[], GpCurveKind::CatmullRom, false, 2);
-        // spans: 3 segments * 2 + start = 7 samples; seg1 midpoint index 3.
         assert_eq!(out.len(), 7);
         assert!((out[3].point.x - 1.5).abs() < 1e-12, "x={}", out[3].point.x);
         assert!((out[3].point.y - 1.125).abs() < 1e-12, "y={}", out[3].point.y);
         assert_eq!(out[3].segment, 1);
-        // Endpoints still interpolate the control polygon ends.
         assert_eq!(out[0].point, pts[0]);
         assert_eq!(out[6].point, pts[3]);
     }
@@ -591,8 +553,6 @@ mod tests {
         assert!(out.len() >= 5);
         assert_eq!(out[0].point, pts[0], "clamped: starts at first control point");
         assert_eq!(out.last().unwrap().point, pts[3], "clamped: ends at last control point");
-        // A clamped cubic B-spline with 4 control points is the cubic
-        // Bezier through them: midpoint = (P0 + 3P1 + 3P2 + P3)/8.
         let mid = out[out.len() / 2].point;
         assert!((mid.x - 2.0).abs() < 1e-9, "mid x={}", mid.x);
         assert!((mid.y - 1.5).abs() < 1e-9, "mid y={}", mid.y);
@@ -680,8 +640,6 @@ mod tests {
 
     #[test]
     fn nurbs_normal_knots_unclamped_uniform() {
-        // Order 4 uniform B-spline over 4 points: u in [3, 4] evaluates single cubic span
-        // starting at (P0 + 4P1 + P2)/6 and ending at (P1 + 4P2 + P3)/6.
         let pts = vec![v(0.0, 0.0), v(1.0, 2.0), v(3.0, 2.0), v(4.0, 0.0)];
         let params = GpNurbsEvalParams {
             order: 4,
@@ -697,7 +655,6 @@ mod tests {
 
     #[test]
     fn nurbs_bezier_knots_open_and_fallback() {
-        // 7 points, order 4 (degree 3): 2 Bezier spans sharing pts[3].
         let pts = vec![
             v(0.0, 0.0),
             v(1.0, 2.0),
@@ -717,7 +674,6 @@ mod tests {
         assert!((out[out.len() / 2].point - pts[3]).len() < 1e-12);
         assert!((out.last().unwrap().point - pts[6]).len() < 1e-12);
 
-        // Non-divisible (n - 1 = 4 not divisible by 3) falls back cleanly to clamped uniform.
         let pts5 = vec![v(0.0, 0.0), v(1.0, 1.0), v(2.0, 0.0), v(3.0, 1.0), v(4.0, 0.0)];
         let fallback = evaluate_curve_samples_ex(&pts5, &[], &[], GpCurveKind::Nurbs, false, 4, Some(&params));
         assert!((fallback[0].point - pts5[0]).len() < 1e-12);
@@ -752,13 +708,11 @@ mod tests {
         let expected_start = (pts[0] + pts[1] * 4.0 + pts[2]) / 6.0;
         assert!((out[0].point - expected_start).len() < 1e-12);
 
-        // Cyclic with n=2 < order=4 must wrap cleanly without panicking.
         let pts2 = vec![v(0.0, 0.0), v(2.0, 0.0)];
         let out2 = evaluate_curve_samples_ex(&pts2, &[], &[], GpCurveKind::Nurbs, true, 4, None);
         assert_eq!(out2.len(), 9);
         assert!((out2[0].point - out2.last().unwrap().point).len() < 1e-12);
 
-        // Cyclic Bezier knots with n=6 divisible by degree=3.
         let pts6 = vec![
             v(1.0, 0.0),
             v(1.0, 1.0),
@@ -791,7 +745,6 @@ mod tests {
         let hl = vec![v(-1.0, 0.0), v(2.0, 0.0), v(3.0, 2.0)];
         let hr = vec![v(1.0, 0.0), v(4.0, 0.0), v(3.0, 4.0)];
 
-        // Free preserves inputs.
         let (fl, fr) = resolve_bezier_handles(
             &pts,
             &hl,
@@ -803,7 +756,6 @@ mod tests {
         assert_eq!(fl, hl);
         assert_eq!(fr, hr);
 
-        // Vector open: endpoints clamp outer handle to p, interior aims 1/3 toward neighbor.
         let (vl, vr) = resolve_bezier_handles(
             &pts,
             &[],
@@ -819,7 +771,6 @@ mod tests {
         assert!((vl[2] - v(3.0, 2.0)).len() < 1e-12);
         assert_eq!(vr[2], pts[2]);
 
-        // Vector cyclic wraps around ends.
         let (vcl, vcr) = resolve_bezier_handles(
             &pts,
             &[],
@@ -843,18 +794,14 @@ mod tests {
             &[GpHandleType::Auto; 3],
             false,
         );
-        // Middle point tangent must be horizontal (parallel to next - prev = (2, 0, 0))
-        // and symmetric around p1.
         assert!((al[1].y - 1.0).abs() < 1e-12);
         assert!((ar[1].y - 1.0).abs() < 1e-12);
         let expected_dx = 2.0_f64.sqrt() / AUTO_HANDLE_FACTOR;
         assert!((al[1].x - (1.0 - expected_dx)).abs() < 1e-12);
         assert!((ar[1].x - (1.0 + expected_dx)).abs() < 1e-12);
-        // Endpoints point along neighbor segment.
         assert!(((ar[0] - pts[0]).normalized() - (pts[1] - pts[0]).normalized()).len() < 1e-12);
         assert!(((al[2] - pts[2]).normalized() - (pts[1] - pts[2]).normalized()).len() < 1e-12);
 
-        // Zero-length coincident points clamp cleanly without NaN.
         let dup = vec![v(1.0, 1.0), v(1.0, 1.0), v(1.0, 1.0)];
         let (dl, dr) = resolve_bezier_handles(
             &dup,
@@ -873,8 +820,6 @@ mod tests {
     #[test]
     fn resolve_bezier_handles_align_modes() {
         let pts = vec![v(0.0, 0.0), v(2.0, 0.0), v(4.0, 0.0)];
-        // Point 1: left is Free at (1, 1) (len sqrt(2)), right is Align at (2, 3) (len 3).
-        // Right must align opposite left across p1=(2,0) preserving length 3.
         let hl = vec![v(0.0, 0.0), v(1.0, 1.0), v(4.0, 0.0)];
         let hr = vec![v(0.0, 0.0), v(2.0, 3.0), v(4.0, 0.0)];
         let (ol, or) = resolve_bezier_handles(
@@ -891,7 +836,6 @@ mod tests {
         assert!((vec_r.len() - 3.0).abs() < 1e-12);
         assert!((vec_r.normalized() + dir_l).len() < 1e-12);
 
-        // Both Align: collinear across p1, preserving both lengths.
         let (bl, br) = resolve_bezier_handles(
             &pts,
             &hl,

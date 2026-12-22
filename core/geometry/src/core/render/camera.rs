@@ -2,7 +2,6 @@ use super::{OrthoCam, PolyMesh, Vec3};
 use serde::Deserialize;
 use std::collections::HashMap;
 
-/// One frame of a camera path, in Sculta's right-handed Z-up scene coordinates.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
@@ -55,7 +54,6 @@ impl Frame {
             hi = hi.max(d);
         }
         if perspective {
-            // Negative reciprocal eye distance interpolates linearly on screen.
             lo = -1.0 / lo;
             hi = -1.0 / hi;
         }
@@ -95,8 +93,6 @@ impl Frame {
         ]
     }
 
-    // Clip only when the mesh crosses the eye plane. Keep shared intersections
-    // indexed so the feature-edge pass does not outline triangle boundaries.
     pub fn clip(&self, mesh: &PolyMesh) -> Option<PolyMesh> {
         if mesh.verts.iter().all(|&p| self.distance(p) >= self.near) {
             return None;

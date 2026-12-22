@@ -1,33 +1,18 @@
-//! Mesh operator: vcolor (`geometry::core::model::ops::vcolor`, parity G41 split).
 
 use super::*;
 
-/// Paint or bake per-face-corner vertex colors (`Face::colors`, display sRGB RGBA) for
-/// glTF 2.0 `COLOR_0` export: solid face painting, axis gradients, directional/toon shading,
-/// Parameters for painting or baking per-face-corner vertex colors (`COLOR_0` in glTF 2.0).
 #[derive(Debug, Clone)]
 pub struct VColorParams {
-    /// Optional face selector (`None` = all faces).
     pub selector: Option<FaceSelector>,
-    /// Solid base color in display sRGB + alpha (used when `low`/`high` are not set).
     pub color: Option<[f32; 4]>,
-    /// Optional gradient low-end color (display sRGB + alpha) along `axis`.
     pub low: Option<[f32; 4]>,
-    /// Optional gradient high-end color (display sRGB + alpha) along `axis`.
     pub high: Option<[f32; 4]>,
-    /// Gradient axis: `0` = X, `1` = Y, `2` = Z (default `2`).
     pub axis: usize,
-    /// Optional directional light vector for baked shading (normalized internally).
     pub sun: Option<Vec3>,
-    /// Optional shadow tint color (display sRGB + alpha); when `None`, blends toward `base * ambient`.
     pub shadow: Option<[f32; 4]>,
-    /// Ambient floor in `[0, 1]` when baking directional shading without explicit `shadow` (default `0.35`).
     pub ambient: f32,
-    /// Stepped toon ramp count (`0` = smooth half-Lambert, `>= 2` = discrete toon bands, e.g. `3`).
     pub steps: u32,
-    /// Underside / ground-base ambient occlusion strength in `[0, 1]` (default `0.0`).
     pub ao: f32,
-    /// When `true`, multiplies into existing corner colors instead of replacing them.
     pub multiply: bool,
 }
 
@@ -49,7 +34,6 @@ impl Default for VColorParams {
     }
 }
 
-/// and underside/base ambient occlusion darkening.
 pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, String> {
     if params.axis > 2 {
         return Err(format!("vcolor: axis must be 0 (x), 1 (y), or 2 (z) (got {})", params.axis));
@@ -135,7 +119,6 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
                 .copied()
                 .unwrap_or(face_n);
 
-            // 1. Base color: gradient (low..high) > explicit color > existing corner color > white
             let mut rgba = if let (Some(lo_c), Some(hi_c)) = (params.low, params.high) {
                 let coord = match params.axis {
                     0 => p.x,
@@ -157,7 +140,6 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
                 [1.0, 1.0, 1.0, 1.0]
             };
 
-            // 2. Directional / stepped toon shading
             if do_shade {
                 let ndl = n.dot(sun_dir).clamp(-1.0, 1.0) as f32;
                 let half_lambert = (0.5 * ndl + 0.5).clamp(0.0, 1.0);
@@ -179,7 +161,6 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
                 }
             }
 
-            // 3. Underside & ground-base ambient occlusion darkening
             if params.ao > 1e-6 {
                 let underside = (0.5 * (1.0 - n.z as f32)).clamp(0.0, 1.0);
                 let z_norm = ((p.z - z_min) / z_span).clamp(0.0, 1.0) as f32;
@@ -191,7 +172,6 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
                 }
             }
 
-            // 4. Optional multiply mode for layering passes
             if params.multiply && has_prev {
                 let pc = prev_colors[ci];
                 for (ch, &p_c) in rgba.iter_mut().zip(&pc) {

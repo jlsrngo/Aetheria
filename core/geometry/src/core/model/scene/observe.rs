@@ -1,4 +1,3 @@
-//! Merged-mesh export, LLM observation channel, and lint reporting.
 use crate::boolean::OverlapCheck;
 use crate::export_opts::{export_mesh_with_options, export_mesh_with_options_named};
 use crate::invariants::{DisplayVolume, MeshInvariants};
@@ -14,7 +13,6 @@ use super::types::{
 };
 
 impl Scene {
-    /// Combine ALL named scene parts into a single `PolyMesh`, preserving every part's materials and colors.
     pub fn merged_scene_mesh(&self) -> Result<PolyMesh, SceneError> {
         if self.parts.is_empty() && self.instances.is_empty() {
             return Err(SceneError::EmptyScene);
@@ -38,7 +36,6 @@ impl Scene {
         out.ok_or(SceneError::EmptyScene)
     }
 
-    /// Return the requested part, or the last modified part (avoiding exporting leaked temp operands).
     pub fn merged_mesh(&self, part_opt: Option<&str>) -> Result<PolyMesh, SceneError> {
         if let Some(p) = part_opt {
             return Ok((**self.get_part(p)?).clone());
@@ -69,7 +66,6 @@ impl Scene {
         Ok(MeshInvariants::compute(&mesh))
     }
 
-    /// Build a compact (~80-150 token) spatial & topological observation of the scene.
     pub fn observe(
         &self,
         elapsed_ms: f64,
@@ -86,7 +82,6 @@ impl Scene {
             let inv = &entry.inv;
             let mut part_has_issue = false;
             if entry.mesh.faces.is_empty() {
-                // Same explanation strict mode gives when it rolls an empty result back (#242).
                 all_manifold = false;
                 part_has_issue = true;
                 warnings.push(format!(
@@ -286,7 +281,6 @@ impl Scene {
         }
     }
 
-    /// Return a compact invariant & tag report for a single named part (on-demand drill-down).
     pub fn observe_part(&self, name: &str) -> Result<String, SceneError> {
         let entry = self
             .parts
@@ -302,7 +296,6 @@ impl Scene {
         Ok(lines.join("\n"))
     }
 
-    /// Run deterministic Layer A geometric craftsmanship lint & pairwise assembly contact graph.
     pub fn lint(&self, opts: crate::invariants::LintOptions) -> crate::invariants::LintReport {
         use crate::invariants::{lint_part_invariants, LintFinding, LintReport, LintSeverity};
         use crate::spatial::{classify_contact_with_bvh, ContactKind, PartContact};
@@ -422,8 +415,6 @@ impl Scene {
             scene_bounds.include(entry.bounds.min);
             scene_bounds.include(entry.bounds.max);
         }
-        // `DISJOINT` reporting has to look at every pair the budget allows, so it disables the
-        // near-window prune instead of silently listing only the pairs that happened to fall in it.
         let margin = if opts.report_disjoint {
             f64::INFINITY
         } else {

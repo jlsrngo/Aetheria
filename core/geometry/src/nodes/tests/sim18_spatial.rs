@@ -61,7 +61,6 @@ fn kmot_sim18_raycast_proximity_nearest() {
     match eval(&g, "hit") {
         GeoValue::Bundle(b) => {
             assert!(matches!(b["hit"], GeoValue::Float(x) if x == 1.0));
-            // Box spans x in [-1,1]; from x=-5 distance to entry face = 4.
             match &b["distance"] {
                 GeoValue::Float(d) => assert!((*d - 4.0).abs() < 1e-9, "ray distance {d}"),
                 other => panic!("distance {other:?}"),
@@ -73,7 +72,6 @@ fn kmot_sim18_raycast_proximity_nearest() {
         GeoValue::Bundle(b) => assert!(matches!(b["hit"], GeoValue::Float(x) if x == 0.0)),
         other => panic!("expected Bundle, got {:?}", std::mem::discriminant(&other)),
     }
-    // Proximity of a surface point to the same surface: distance 0.
     match eval(&g, "prox") {
         GeoValue::Attributed { attributes, .. } => {
             let d = attributes.get("distance").expect("distance attr");
@@ -86,7 +84,6 @@ fn kmot_sim18_raycast_proximity_nearest() {
         }
         other => panic!("expected Attributed, got {:?}", std::mem::discriminant(&other)),
     }
-    // Direct helpers.
     let m = mesh_of(eval(&g, "box"));
     let hit = spatial::raycast_mesh(&m, Vec3::new(5.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), 100.0).unwrap();
     assert!((hit.0 - 4.0).abs() < 1e-9 && (hit.1.x - 1.0).abs() < 1e-9);
@@ -118,7 +115,6 @@ fn kmot_sim18_stats_domain_sort_capture() {
         ],
         "acc",
     );
-    // Accumulate of constant 1 over 8 verts: last = 8.
     match eval(&g, "acc") {
         GeoValue::Attributed { attributes, .. } => match &attributes.get("accumulate").unwrap().storage {
             AttributeStorage::Float(v) => {
@@ -129,7 +125,6 @@ fn kmot_sim18_stats_domain_sort_capture() {
         },
         other => panic!("expected Attributed {:?} ", std::mem::discriminant(&other)),
     }
-    // Variance of index 0..8 population = var(0..7) = 5.25.
     match eval(&g, "var") {
         GeoValue::Float(f) => assert!((f - 5.25).abs() < 1e-9, "variance {f}"),
         other => panic!("expected Float {other:?}"),
@@ -141,12 +136,10 @@ fn kmot_sim18_stats_domain_sort_capture() {
         other => panic!("expected Bundle {other:?}"),
     }
     assert!(matches!(eval(&g, "stat"), GeoValue::Float(x) if x == 8.0));
-    // Sort descending by x: first vertex has max x (=1 for cube before sort? verts order preserved set).
     let sorted = mesh_of(eval(&g, "sorted"));
     assert_eq!(sorted.verts.len(), 8);
     assert!((sorted.verts[0].x - 1.0).abs() < 1e-12, "descending first x {:?}", sorted.verts[0]);
     assert!((sorted.verts[7].x + 1.0).abs() < 1e-12);
-    // Capture stores constant attribute.
     match eval(&g, "cap") {
         GeoValue::Attributed { attributes, .. } => match &attributes.get("cap").unwrap().storage {
             AttributeStorage::Float(v) => assert!(v.iter().all(|x| *x == 2.5)),
@@ -227,7 +220,6 @@ fn kmot_sim18_instances_and_mesh_ops() {
 
 #[test]
 fn kmot_sim18_clusters_shortest_paths_and_hull() {
-    // Two disjoint boxes (second translated via Transform in graph chain).
     let g = graph(
         vec![
             ("b1", cube_node()),
@@ -261,7 +253,6 @@ fn kmot_sim18_clusters_shortest_paths_and_hull() {
         GeoValue::Attributed { attributes, .. } => match &attributes.get("path_length").unwrap().storage {
             AttributeStorage::Float(v) => {
                 assert_eq!(v[0], 0.0);
-                // Second box unreachable: infinite distances there.
                 assert!(v[8..].iter().any(|x| x.is_infinite()), "unreachable box inf: {v:?}");
                 assert!(v[1..8].iter().all(|x| x.is_finite() && *x >= 0.0));
             }
@@ -269,7 +260,6 @@ fn kmot_sim18_clusters_shortest_paths_and_hull() {
         },
         other => panic!("expected Attributed {:?}", std::mem::discriminant(&other)),
     }
-    // Hull of two unit-offset cubes spans x from -1 to 11, volume > 8.
     let hull = mesh_of(eval(&g, "hull"));
     let (mut mn, mut mx) = (Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY));
     for v in &hull.verts {
@@ -278,7 +268,6 @@ fn kmot_sim18_clusters_shortest_paths_and_hull() {
     }
     assert!((mn.x + 1.0).abs() < 1e-9 && (mx.x - 11.0).abs() < 1e-9, "hull span {mn:?}..{mx:?}");
     assert!(!hull.faces.is_empty());
-    // Watertight-ish: every directed edge has a reverse counterpart.
     let mut edges = std::collections::HashSet::new();
     for f in &hull.faces {
         let k = f.verts.len();
@@ -287,7 +276,6 @@ fn kmot_sim18_clusters_shortest_paths_and_hull() {
         }
     }
     assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))), "hull must be closed");
-    // Octahedron hull volume = 4/3.
     let octa = vec![
         Vec3::new(1.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 0.0),
@@ -304,8 +292,6 @@ fn kmot_sim18_clusters_shortest_paths_and_hull() {
 
 #[test]
 fn kmot_sim18_deform_curves_on_surface_projects_to_cube() {
-    // Blender Deform Curves on Surface (scoped analogue: closest-point
-    // projection): points above the cube snap onto its faces exactly.
     let line = GeoNodeKind::LineCurve {
         points: vec![[0.3, 0.2, 3.0], [-0.4, 0.1, 2.5], [2.0, 0.0, 0.5]],
     };
@@ -329,7 +315,6 @@ fn kmot_sim18_deform_curves_on_surface_projects_to_cube() {
         }
         other => panic!("expected Curve {other:?}"),
     }
-    // Non-mesh surface input is an explicit error, not a silent pass.
     let g2 = graph(
         vec![
             ("line", line),
@@ -347,8 +332,6 @@ fn kmot_sim18_deform_curves_on_surface_projects_to_cube() {
 
 #[test]
 fn kmot_sim18_curve_spline_attrs_and_scene_time() {
-    // Set NURBS Order/Weight, Set Spline Cyclic/Resolution, Set Point
-    // Radius alias, NURBS field round-trips, Input Scene Time.
     let g = graph(
         vec![
             ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]] }),
@@ -383,17 +366,14 @@ fn kmot_sim18_curve_spline_attrs_and_scene_time() {
         AttributeStorage::Int(v) => assert_eq!(v, &vec![24]),
         other => panic!("resolution storage {other:?}"),
     }
-    // NurbsWeight field reads the stored weights through the radius ctx.
     match &attrs_of("rad").get("radius").unwrap().storage {
         AttributeStorage::Float(v) => assert!(v.iter().all(|x| (*x - 2.5).abs() < 1e-12)),
         other => panic!("radius storage {other:?}"),
     }
-    // NurbsOrder field (nurbs spline + stored order 3) via the alias node.
     match &attrs_of("ordrad").get("radius").unwrap().storage {
         AttributeStorage::Float(v) => assert!(v.iter().all(|x| (*x - 3.0).abs() < 1e-12)),
         other => panic!("radius storage {other:?}"),
     }
-    // Scene-time scope feeds InputSceneTime (restored afterwards).
     let prev = crate::nodes::field::set_scene_time_scope(1.25);
     match eval(&g, "time") {
         GeoValue::Float(t) => assert!((t - 1.25).abs() < 1e-12),
@@ -404,8 +384,6 @@ fn kmot_sim18_curve_spline_attrs_and_scene_time() {
 
 #[test]
 fn material_selection_field_matches_slot() {
-    // Audit F40 residual: Blender Material Selection field node was
-    // missing (MaterialIndex alone cannot express slot equality).
     let store = |input: &str, name: &str, domain: &str, field: FieldExpr| GeoNodeKind::StoreNamedAttribute {
         input: input.into(),
         name: name.into(),
@@ -461,9 +439,6 @@ fn material_selection_field_matches_slot() {
 
 #[test]
 fn kmot_sim18_input_mesh_topology_fields() {
-    // Blender Input Mesh Face/Edge Neighbors + Edge Vertices fields:
-    // cube faces each neighbor 4 faces; cube edges touch 2 faces and
-    // connect sorted vertex pairs with endpoints on the cube corners.
     let store = |input: &str, name: &str, domain: &str, field: FieldExpr| GeoNodeKind::StoreNamedAttribute {
         input: input.into(),
         name: name.into(),
@@ -505,9 +480,6 @@ fn kmot_sim18_input_mesh_topology_fields() {
 
 #[test]
 fn kmot_sim18_face_groups_and_edge_paths() {
-    // Blender Edges to Face Groups (field) + Edge Paths to Curves:
-    // cube faces neighbor-group by boundary selection; next=index+1
-    // traces overlapping paths from every start vertex.
     let store = |input: &str, name: &str, domain: &str, field: FieldExpr| GeoNodeKind::StoreNamedAttribute {
         input: input.into(),
         name: name.into(),
@@ -537,13 +509,8 @@ fn kmot_sim18_face_groups_and_edge_paths() {
         },
         other => panic!("expected Attributed {other:?}"),
     };
-    // Default: every edge is a boundary -> each face its own group,
-    // reduced ids in first-occurrence order.
     assert_eq!(grp_floats("grp_all"), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
-    // No boundaries: the closed cube is a single group.
     assert_eq!(grp_floats("grp_one"), vec![0.0; 6]);
-    // Paths: starts 0..=6 walk index+1 to the last vertex; start 7 has
-    // an invalid next vertex and is skipped (Blender precheck).
     let box_verts = mesh_of(eval(&g, "box")).verts.clone();
     match eval(&g, "paths") {
         GeoValue::List(items) => {
@@ -563,8 +530,6 @@ fn kmot_sim18_face_groups_and_edge_paths() {
 
 #[test]
 fn kmot_sim18_image_info_outputs() {
-    // Image Info (Blender): size/alpha/is_float/is_hdr/is_tiled/udim_tile
-    // from the scoped Image metadata value produced by ImageSource.
     let g = graph(
         vec![
             ("img", GeoNodeKind::ImageSource {
@@ -596,7 +561,6 @@ fn kmot_sim18_image_info_outputs() {
         }
         other => panic!("expected Bundle {other:?}"),
     }
-    // Zero dimension source is an explicit error.
     let g2 = graph(
         vec![("bad", GeoNodeKind::ImageSource {
             name: "x".into(), width: 0, height: 8, depth: 4,
@@ -609,8 +573,6 @@ fn kmot_sim18_image_info_outputs() {
 
 #[test]
 fn kmot_sim18_curve_tilt_and_spline_cyclic_field() {
-    // Set Curve Tilt writes the point `tilt` attribute; the SplineCyclic
-    // field reads back the stored cyclic flag (Input Spline Cyclic).
     let g = graph(
         vec![
             ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]] }),
@@ -636,8 +598,6 @@ fn kmot_sim18_curve_tilt_and_spline_cyclic_field() {
 
 #[test]
 fn kmot_sim18_curve_radius_tilt_resolution_input_fields() {
-    // Input Radius / Input Tilt / Input Spline Resolution fields read
-    // back the stored curve attributes (defaults 1.0 / 0.0 when unset).
     let g = graph(
         vec![
             ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]] }),
@@ -669,9 +629,6 @@ fn kmot_sim18_curve_radius_tilt_resolution_input_fields() {
 
 #[test]
 fn kmot_sim18_curve_handles_input_fields() {
-    // Input Curve Handles fields read the current bezier handle
-    // positions inside SetCurveHandles: copy left->right, then change
-    // left and copy again, proving reads see current values.
     let set_handles = |curve: &str, mode: &str, field: VectorFieldExpr| GeoNodeKind::SetCurveHandles {
         curve: curve.into(),
         mode: mode.into(),
@@ -707,8 +664,6 @@ fn kmot_sim18_curve_handles_input_fields() {
 
 #[test]
 fn kmot_sim18_named_float_attribute_field() {
-    // NamedFloatAttribute reads stored curve attributes by name at
-    // Set* evaluation sites (float subset), fallback when absent.
     let named = |name: &str, fb: f64| FieldExpr::NamedFloatAttribute {
         name: name.into(),
         fallback: Box::new(FieldExpr::Const { value: fb }),
@@ -740,8 +695,6 @@ fn kmot_sim18_named_float_attribute_field() {
 
 #[test]
 fn kmot_sim18_delaunay_2d_mesh_and_node() {
-    // Square + center: the center point connects to all corners
-    // (4 triangles covering the square).
     let pts = vec![
         Vec3::new(0.0, 0.0, 5.0), Vec3::new(2.0, 0.0, 5.0),
         Vec3::new(2.0, 2.0, 5.0), Vec3::new(0.0, 2.0, 5.0),
@@ -756,15 +709,12 @@ fn kmot_sim18_delaunay_2d_mesh_and_node() {
         ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5
     }).sum();
     assert!((area - 4.0).abs() < 1e-9, "covered area {area}");
-    // 3x3 grid: full triangulation, 8 triangles, same covered area.
     let mut grid_pts = Vec::new();
     for y in 0..=2 { for x in 0..=2 { grid_pts.push(Vec3::new(x as f64, y as f64, 0.0)); } }
     let g3 = spatial::delaunay_2d_mesh(&grid_pts).unwrap();
     assert_eq!(g3.faces.len(), 8, "3x3 grid triangles");
-    // Collinear points are an explicit error, never empty output.
     let line = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
     assert!(spatial::delaunay_2d_mesh(&line).is_err());
-    // Graph node: cube XY projection dedupes to 4 corners -> 2 tris.
     let g = graph(
         vec![
             ("cube", cube_node()),
@@ -779,8 +729,6 @@ fn kmot_sim18_delaunay_2d_mesh_and_node() {
 
 #[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
-    // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
-    // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.
     let g = graph(
         vec![
             ("box", cube_node()),
@@ -820,9 +768,6 @@ fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
 
 #[test]
 fn merge_points_merges_within_distance() {
-    // Audit F40 residual: Blender Merge Points node had no variant.
-    // True-distance clustering: merged position is the cluster
-    // average; faces remap and degenerate faces drop.
     let g = graph(
         vec![
             ("box", cube_node()),
@@ -906,7 +851,6 @@ fn merge_points_merges_within_distance() {
 
 #[test]
 fn set_point_cloud_type_converts_mesh_and_filters_by_selection() {
-    // Audit F40 residual: Blender Set Point Cloud Type node.
     let g = graph(
         vec![
             ("box", cube_node()),
@@ -967,9 +911,6 @@ fn set_point_cloud_type_converts_mesh_and_filters_by_selection() {
 
 #[test]
 fn face_group_boundaries_emits_edges_between_different_sets() {
-    // Audit F40 residual: Blender Face Group Boundaries node.
-    // Two quads sharing an edge, painted with different persistent
-    // face sets (D5): only the shared edge is a group boundary.
     let mut mesh = crate::core::PolyMesh::new();
     for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
         mesh.add_vert(Vec3::new(x, y, 0.0));
@@ -1000,7 +941,6 @@ fn face_group_boundaries_emits_edges_between_different_sets() {
         other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
     }
 
-    // Same set on both faces: no boundaries.
     let mut same = mesh.clone();
     same.faces[1].face_set = 1;
     let external2: BTreeMap<String, PolyMesh> = [("ext".to_string(), same)].into_iter().collect();
@@ -1012,8 +952,6 @@ fn face_group_boundaries_emits_edges_between_different_sets() {
 
 #[test]
 fn set_geometry_name_assigns_name_attribute() {
-    // Audit F40 residual: Blender Set Geometry Name node.
-    // Sets the "name" attribute on geometry (mesh/curve/points).
     let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
     let external: BTreeMap<String, PolyMesh> = [("ext".to_string(), mesh)].into_iter().collect();
     let g = graph(
@@ -1031,7 +969,6 @@ fn set_geometry_name_assigns_name_attribute() {
     );
     match g.eval_node("named", &external, &mut BTreeSet::new(), &mut BTreeMap::new()).unwrap() {
         GeoValue::Mesh(m) => {
-            // name stored in mesh metadata (PolyMesh.name field)
             assert_eq!(m.name.as_deref(), Some("MyBox"));
         }
         other => panic!("expected Mesh, got {:?}", std::mem::discriminant(&other)),
@@ -1040,8 +977,6 @@ fn set_geometry_name_assigns_name_attribute() {
 
 #[test]
 fn geometry_materials_returns_material_list() {
-    // Audit F40 residual: Blender Geometry Materials node.
-    // Returns material list from geometry as List of material names.
     let mut mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
     mesh.materials.push(crate::core::Material {
         name: "Red".into(),
@@ -1147,7 +1082,6 @@ fn kmot_sim18_curves_and_merge() {
         },
         other => panic!("expected AttributedCurve {:?}", std::mem::discriminant(&other)),
     }
-    // Offset rotates the point order: first point becomes the former second.
     let c0 = match eval(&g, "curve") { GeoValue::Curve(p) => p, _ => panic!("curve") };
     let c1 = match eval(&g, "off") { GeoValue::Curve(p) => p, _ => panic!("curve") };
     if c0.len() > 1 {
@@ -1160,7 +1094,6 @@ fn kmot_sim18_curves_and_merge() {
 
 #[test]
 fn kmot_batch_m4_geonodes_resolution_extrude_deform_rest_and_cdt() {
-    // 1. SetSplineResolution actually changes tessellated point count on Bezier/NURBS curves.
     let g_res = graph(
         vec![
             ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]] }),
@@ -1176,7 +1109,6 @@ fn kmot_batch_m4_geonodes_resolution_extrude_deform_rest_and_cdt() {
     let high = mesh_of(eval(&g_res, "m20"));
     assert!(high.verts.len() > low.verts.len() * 3, "resolution=20 ({}) must exceed resolution=4 ({})", high.verts.len(), low.verts.len());
 
-    // 2. ExtrudeMeshMode supports faces (individual & region), edges, and vertices.
     let mut sheet = PolyMesh::new();
     for y in 0..=2 {
         for x in 0..=2 {
@@ -1207,33 +1139,27 @@ fn kmot_batch_m4_geonodes_resolution_extrude_deform_rest_and_cdt() {
             .unwrap()
     };
     let m_ind = mesh_of(eval_ext("faces_ind"));
-    // 4 quads extruded individually -> 4 caps + 16 side walls = 20 faces.
     assert_eq!(m_ind.faces.len(), 20, "individual face extrusion emits 4 caps + 16 side walls");
     let m_reg = mesh_of(eval_ext("faces_reg"));
-    // Connected region of all 4 quads -> 4 caps + 8 outer perimeter side walls = 12 faces.
     assert_eq!(m_reg.faces.len(), 12, "region extrusion emits 4 caps + 8 perimeter walls");
     let m_edges = mesh_of(eval_ext("edges"));
     assert_eq!(m_edges.faces.len(), 4 + 12, "3x3 grid has 4 base quads + 12 edge walls");
     let m_verts = mesh_of(eval_ext("verts"));
     assert_eq!(m_verts.faces.len(), 4 + 9, "3x3 grid has 4 base quads + 9 vertex struts");
 
-    // 3. DeformCurvesOnSurfaceRest preserves curve shape in tangent-normal frame of deforming triangle.
     let mut rest_surf = PolyMesh::new();
     let a = rest_surf.add_vert(Vec3::new(0.0, 0.0, 0.0));
     let b = rest_surf.add_vert(Vec3::new(2.0, 0.0, 0.0));
     let c = rest_surf.add_vert(Vec3::new(0.0, 2.0, 0.0));
     rest_surf.add_face(smallvec::smallvec![a, b, c], 1, None);
     let mut def_surf = rest_surf.clone();
-    // Tilt/translate deformed surface up to z=1 and rotate 90 deg around X so normal flips from +Z to -Y.
     def_surf.verts[a] = Vec3::new(0.0, 0.0, 1.0);
     def_surf.verts[b] = Vec3::new(2.0, 0.0, 1.0);
     def_surf.verts[c] = Vec3::new(0.0, 0.0, 3.0);
     let strand = vec![Vec3::new(0.5, 0.5, 0.0), Vec3::new(0.5, 0.5, 1.0)];
     let deformed_strand = spatial::deform_curve_on_surface_rest_frame(&strand, &rest_surf, &def_surf).unwrap();
-    // Strand rooted at rest z=0 pointing +Z by 1.0 now points -Y by 1.0 from deformed plane y=0!
     assert!((deformed_strand[1] - deformed_strand[0] - Vec3::new(0.0, -1.0, 0.0)).len() < 1e-9, "got {deformed_strand:?}");
 
-    // 4. Constrained Delaunay2D enforces an unaligned long constraint diagonal inside a square.
     let cdt_pts = vec![
         Vec3::new(0.0, 0.0, 0.0),
         Vec3::new(2.0, 0.0, 0.0),

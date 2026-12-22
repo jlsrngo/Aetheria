@@ -110,7 +110,6 @@
         assert_eq!(opaque.strokes[0].opacity, 0.5);
         let depth = eval_gp("depth");
         assert!(depth.depth_order_3d);
-        // Roundtrip back to curve points.
         match graph
             .eval_node("back", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
             .unwrap()
@@ -174,9 +173,6 @@
 
     #[test]
     fn grease_pencil_input_fields_read_stored_values() {
-        // GP input fields (color/opacity/softness/fill) read back
-        // stored stroke values inside Set GP nodes: set distinct
-        // values, then re-set each attribute from its getter field.
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         let ins = |nodes: &mut BTreeMap<String, GeoNodeKind>, id: &str, k: GeoNodeKind| {
             nodes.insert(id.into(), k);

@@ -1,4 +1,3 @@
-//! Public Sculta-Pipe evaluation entry points.
 use super::prelude::*;
 use super::*;
 

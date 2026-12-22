@@ -37,7 +37,6 @@ fn obj_roundtrip_preserves_uvs_materials_colors_and_respects_custom_limits() {
     assert!(re.materials.iter().any(|m| m.name == "mat_b"));
     assert!((re.signed_volume() - 8.0).abs() < 1e-4);
 
-    // Custom face budget rejects oversized inputs cleanly while larger caps allow more.
     let tight = ImportOptions {
         max_bytes: 1024 * 1024,
         max_faces: 3,
@@ -46,7 +45,6 @@ fn obj_roundtrip_preserves_uvs_materials_colors_and_respects_custom_limits() {
     let err = import_mesh_bytes_with_options(&obj_bytes, "obj", &tight).unwrap_err();
     assert!(err.contains("max face budget"));
 
-    // Companion .mtl emission via write_obj
     let dir = std::env::temp_dir();
     let obj_path = dir.join("aetheria_geo03_mtl_test.obj");
     let mtl_path = dir.join("aetheria_geo03_mtl_test.mtl");

@@ -1,7 +1,3 @@
-//! Spatial constraint & geometric inspection queries for LLM agents:
-//! - `clearance(a, b)`: exact 3D minimum surface distance + collision/overlap detection
-//! - `section_z(mesh, z)`: exact 2D horizontal cross-section area, perimeter, loop count, and bounds
-//! - `align_mesh` & `place_on_mesh`: relational placement eliminating manual offset arithmetic.
 
 use crate::bvh::{BvhTri, MeshBvh};
 use crate::math::{Aabb, Vec3};
@@ -77,7 +73,6 @@ fn aabb_dist_sq(a: &Aabb, b: &Aabb) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
-/// Closest point on triangle `(a, b, c)` to point `p` (Ericson, Real-Time Collision Detection).
 #[inline]
 pub(crate) fn closest_pt_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let ab = b - a;
@@ -121,7 +116,6 @@ pub(crate) fn closest_pt_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     a + ab * v + ac * w
 }
 
-/// Closest pair of points between segments `(p1, q1)` and `(p2, q2)`.
 #[inline]
 fn closest_pts_seg_seg(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
     let d1 = q1 - p1;
@@ -160,9 +154,6 @@ fn closest_pts_seg_seg(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
     (p1 + d1 * s, p2 + d2 * t)
 }
 
-/// A transverse segment can pierce the interior of a face with every vertex
-/// and edge pair still a positive distance apart. Coplanar contact is already
-/// covered by the vertex/face and edge/edge distance tests below.
 fn piercing_point(edges: &[Vec3; 3], face: &[Vec3; 3]) -> Option<Vec3> {
     let normal = (face[1] - face[0]).cross(face[2] - face[0]);
     let heights = edges.map(|p| (p - face[0]).dot(normal));
@@ -190,7 +181,6 @@ fn tri_tri_closest(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> (f64, Vec3, Vec3) {
     let mut best_a = t1[0];
     let mut best_b = t2[0];
 
-    // Vertex-to-triangle checks (6)
     for &p in t1 {
         let q = closest_pt_on_tri(p, t2[0], t2[1], t2[2]);
         let d2 = (p - q).len_sq();
@@ -209,7 +199,6 @@ fn tri_tri_closest(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> (f64, Vec3, Vec3) {
             best_b = q;
         }
     }
-    // Edge-to-edge checks (9)
     for i in 0..3 {
         let a0 = t1[i];
         let a1 = t1[(i + 1) % 3];
@@ -299,8 +288,6 @@ fn closest_surfaces_with_bvh(
     (best_d2, best_a, best_b)
 }
 
-/// With disjoint surfaces, containment is constant on each connected component.
-/// Sample each used component once, including smaller islands after the first.
 fn has_contained_component(mesh: &PolyMesh, other: &[BvhTri], bounds: &Aabb) -> bool {
     use crate::invariants::{dsu_find, dsu_union};
     let mut parents: Vec<u32> = (0..mesh.verts.len() as u32).collect();
@@ -323,8 +310,6 @@ fn has_contained_component(mesh: &PolyMesh, other: &[BvhTri], bounds: &Aabb) -> 
     false
 }
 
-/// Minimum surface distance with flush-contact vs. volumetric-intersection detection,
-/// reusing prebuilt [`MeshBvh`] structures, consistent with `classify_contact_with_bvh` (`lint`).
 pub fn clearance_with_bvh(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -359,7 +344,6 @@ pub fn clearance_with_bvh(
     } else if !touching {
         (false, false)
     } else if !aabb_strictly_overlaps {
-        // AABBs overlap by <= 1e-4*scale along at least one axis: flush mating contact.
         (false, true)
     } else if has_deep_penetration(bvh_a, bvh_b, &bba, &bbb, scale) {
         (true, false)
@@ -377,15 +361,12 @@ pub fn clearance_with_bvh(
     }
 }
 
-/// Minimum surface distance with flush-contact vs. volumetric-intersection detection,
-/// consistent with `classify_contact` (`lint`).
 pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
     let bvh_a = MeshBvh::build(a);
     let bvh_b = MeshBvh::build(b);
     clearance_with_bvh(a, b, &bvh_a, &bvh_b)
 }
 
-/// Pairwise assembly contact classification for Layer A deterministic critique.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContactKind {
     Intersecting,
@@ -405,7 +386,6 @@ impl ContactKind {
     }
 }
 
-/// Pairwise contact entry between two named parts in a scene.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartContact {
     pub a: String,
@@ -414,8 +394,6 @@ pub struct PartContact {
     pub min_distance: f64,
 }
 
-/// Returns an inward-side witness point along an edge of `edges` if that edge strictly pierces
-/// the interior of `face` (rejecting coplanar or boundary-edge grazes such as a flush pin in a bore).
 fn strict_piercing_witness(edges: &[Vec3; 3], face: &[Vec3; 3], eps: f64, nudge: f64) -> Option<Vec3> {
     let normal = (face[1] - face[0]).cross(face[2] - face[0]);
     let nlen = normal.len();
@@ -437,7 +415,6 @@ fn strict_piercing_witness(edges: &[Vec3; 3], face: &[Vec3; 3], eps: f64, nudge:
             elen > 1e-14 && e.cross(p - face[k]).dot(n_hat) > eps * elen
         });
         if strictly_inside {
-            // Step from `p` along the piercing segment into the inward (-n_hat) half-space of `face`.
             let inward_end = if a < 0.0 { edges[i] } else { edges[j] };
             let dir = inward_end - p;
             let dlen = dir.len();
@@ -471,7 +448,6 @@ fn has_deep_penetration(
         !dst_bvh.point_within_dist_sq(p, min_clear_sq)
     };
 
-    // 1. BVH-accelerated overlap: only test triangle pairs whose AABBs actually touch.
     let mut cands: Vec<usize> = Vec::with_capacity(32);
     for ta in tris_a {
         let ta_bb = Aabb { min: ta.bmin, max: ta.bmax };
@@ -497,7 +473,6 @@ fn has_deep_penetration(
             }
         }
     }
-    // 2. Check whether any inward-nudged face centroid of A is strictly inside B (catches full containment).
     let check_centroids = |src: &[BvhTri], dst_bvh: &MeshBvh, dst_bb: &Aabb| -> bool {
         for t in src {
             let t_bb = Aabb { min: t.bmin, max: t.bmax };
@@ -520,9 +495,6 @@ fn has_deep_penetration(
     check_centroids(tris_a, bvh_b, bbb) || check_centroids(tris_b, bvh_a, bba)
 }
 
-/// Classify pairwise contact between `a` and `b` reusing cached [`MeshBvh`] structures,
-/// using scale-invariant grazing ratio (`0 < min_dist < grazing_ratio * pair_diag`, or `abs_tolerance`)
-/// and deep-penetration vs flush-contact disambiguation.
 pub fn classify_contact_with_bvh(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -542,7 +514,6 @@ pub fn classify_contact_with_bvh(
     let scale = union_bb.size().len().max(1e-9);
     let grazing_max = abs_tolerance.map_or(grazing_ratio * scale, |t| t.max(1e-12));
 
-    // Fast AABB lower bound reject
     let bb_d2 = aabb_dist_sq(&bba, &bbb);
     if bb_d2 > grazing_max * grazing_max {
         return (ContactKind::Disjoint, bb_d2.sqrt());
@@ -566,8 +537,6 @@ pub fn classify_contact_with_bvh(
         return (ContactKind::Disjoint, min_dist);
     }
 
-    // Disambiguate flush mating contact vs volumetric interpenetration:
-    // if AABBs overlap by <= 1e-4*scale along any axis, the parts only touch along a plane.
     let ov_x = bba.max.x.min(bbb.max.x) - bba.min.x.max(bbb.min.x);
     let ov_y = bba.max.y.min(bbb.max.y) - bba.min.y.max(bbb.min.y);
     let ov_z = bba.max.z.min(bbb.max.z) - bba.min.z.max(bbb.min.z);
@@ -583,9 +552,6 @@ pub fn classify_contact_with_bvh(
     }
 }
 
-/// Classify pairwise contact between `a` and `b` using scale-invariant grazing ratio
-/// (`0 < min_dist < grazing_ratio * pair_diag`, or an absolute `abs_tolerance` in model units)
-/// and deep-penetration vs flush-contact disambiguation.
 pub fn classify_contact(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -611,10 +577,7 @@ pub fn classify_contact(
     classify_contact_with_bvh(a, b, &bvh_a, &bvh_b, grazing_ratio, abs_tolerance)
 }
 
-/// Exact 2D horizontal cross-section query at elevation `Z = z`.
 pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
-    // Use exact half-open [z, +inf) vertex classification so horizontal faces at exact z
-    // do not double-count cross-section edges.
     let mesh_bb = mesh.aabb();
     let mesh_scale = if mesh_bb.is_valid() {
         (mesh_bb.max.x - mesh_bb.min.x)
@@ -634,7 +597,6 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
         for [ia, ib, ic] in mesh.triangulate_face(fi) {
             let v = [mesh.verts[ia], mesh.verts[ib], mesh.verts[ic]];
             let d = [v[0].z - z, v[1].z - z, v[2].z - z];
-            // Strictly above (>= 0) vs strictly below (< 0)
             let above = [d[0] >= 0.0, d[1] >= 0.0, d[2] >= 0.0];
             let cnt = above.iter().filter(|&&b| b).count();
             if cnt == 0 || cnt == 3 {
@@ -656,11 +618,9 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
             if k == 2 {
                 let len = (pts[1].0 - pts[0].0).hypot(pts[1].1 - pts[0].1);
                 if len > min_seg_len {
-                    // Orient segment so interior of solid is to the LEFT (CCW outer, CW hole)
                     let n = (v[1] - v[0]).cross(v[2] - v[0]);
                     let seg_dx = pts[1].0 - pts[0].0;
                     let seg_dy = pts[1].1 - pts[0].1;
-                    // Outward 2D normal of CCW segment (dx, dy) is (dy, -dx)
                     let oriented = if seg_dy * n.x - seg_dx * n.y >= 0.0 {
                         (pts[0], pts[1])
                     } else {
@@ -697,7 +657,6 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
         perimeter += (b.0 - a.0).hypot(b.1 - a.1);
     }
 
-    // Count connected closed loops via endpoint adjacency
     let diag = (max_x - min_x).hypot(max_y - min_y).max(mesh_scale);
     let min_len = segs
         .iter()
@@ -756,7 +715,6 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
     }
 }
 
-/// Align `mesh`'s `min`, `center`, or `max` coordinate along `axis` ('x'|'y'|'z') to `target`.
 pub fn align_mesh(mesh: &mut PolyMesh, axis: char, mode: &str, target: f64) -> Result<(), String> {
     let bb = mesh.aabb();
     if !bb.is_valid() {
@@ -783,7 +741,6 @@ pub fn align_mesh(mesh: &mut PolyMesh, axis: char, mode: &str, target: f64) -> R
     Ok(())
 }
 
-/// Place `mesh` directly on top of `base` (`mesh.min.z = base.max.z + gap`).
 pub fn place_on_mesh(mesh: &mut PolyMesh, base: &PolyMesh, gap: f64) {
     let bb_base = base.aabb();
     let bb_m = mesh.aabb();

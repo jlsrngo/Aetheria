@@ -1,10 +1,3 @@
-//! Variable multi-profile 3D rail sweep and non-linear tapered curve sweep.
-//!
-//! Pure-CPU, deterministic, WASM-safe module for `core/geometry`:
-//! - Morphs smoothly between arbitrary 2D cross-section profiles along a 3D rail using
-//!   arc-length resampling, deterministic seam alignment, Catmull-Rom cubic interpolation,
-//!   and parallel-transport frames (`primitives::add_sweep_rings`).
-//! - Guarantees watertight caps (for open rails) and consistent outward winding.
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -22,9 +15,6 @@ fn poly_area_2d(pts: &[(f64, f64)]) -> f64 {
     0.5 * a
 }
 
-/// Normalize a 2D closed polygon to CCW winding, rotate its starting vertex to the
-/// point closest to angle 0 (+X ray) for consistent cross-section seam alignment,
-/// and resample uniformly by arc length to exactly `target_count` vertices.
 fn normalize_and_resample_profile(raw: &[(f64, f64)], target_count: usize) -> Result<Vec<(f64, f64)>, String> {
     if raw.len() < 3 {
         return Err("variable sweep profile requires >= 3 points".into());
@@ -43,7 +33,6 @@ fn normalize_and_resample_profile(raw: &[(f64, f64)], target_count: usize) -> Re
         pts.reverse();
     }
 
-    // Compute centroid and rotate vertex index so index 0 aligns closest to +X angle (0 rad).
     let inv_n = 1.0 / (pts.len() as f64);
     let cx = pts.iter().map(|p| p.0).sum::<f64>() * inv_n;
     let cy = pts.iter().map(|p| p.1).sum::<f64>() * inv_n;
@@ -58,7 +47,6 @@ fn normalize_and_resample_profile(raw: &[(f64, f64)], target_count: usize) -> Re
     }
     pts.rotate_left(start_idx);
 
-    // Build cumulative closed perimeter table.
     let n = pts.len();
     let mut cum = Vec::with_capacity(n + 1);
     cum.push(0.0f64);
@@ -94,7 +82,6 @@ fn normalize_and_resample_profile(raw: &[(f64, f64)], target_count: usize) -> Re
     Ok(out)
 }
 
-/// Evaluate Catmull-Rom / monotone-clamped cubic Hermite interpolation for scalar keyframes.
 fn eval_hermite_2d(
     stations: &[(f64, Vec<(f64, f64)>)],
     u: f64,
@@ -110,7 +97,6 @@ fn eval_hermite_2d(
         return;
     }
 
-    // Locate segment [i, i + 1]
     let mut i = 0usize;
     while i + 1 < m && stations[i + 1].0 < u {
         i += 1;
@@ -147,7 +133,6 @@ fn eval_hermite_2d(
         let p1 = stations[i + 1].1[k];
         let p_next = stations[i_next].1[k];
 
-        // Centripetal-bounded tangent scaled by segment span `du` to prevent overshoot.
         let m0x = if i == 0 {
             p1.0 - p0.0
         } else {
@@ -169,7 +154,6 @@ fn eval_hermite_2d(
             ((p_next.1 - p0.1) / du_next) * du
         };
 
-        // Clamp tangents to 1.5x secant magnitude to guarantee overshoot-free organic transitions.
         let sec_x = p1.0 - p0.0;
         let sec_y = p1.1 - p0.1;
         let m0x = clamp_tangent(m0x, sec_x);
@@ -188,12 +172,6 @@ fn clamp_tangent(m: f64, secant: f64) -> f64 {
     m.clamp(-lim, lim)
 }
 
-/// Sweep a variable sequence of 2D cross-section profiles along a 3D rail curve.
-///
-/// - `key_profiles`: slice of `(u, profile_2d)` stations with `u` in `[0.0, 1.0]`, strictly increasing.
-/// - `path`: 3D rail spine points (`2..=256`).
-/// - `twist_deg`: progressive axial twist in degrees from `u=0` to `u=1`.
-/// - `closed`: whether the rail forms a closed loop.
 pub fn make_variable_profile_sweep(
     key_profiles: &[(f64, Vec<(f64, f64)>)],
     path: &[Vec3],
@@ -204,7 +182,6 @@ pub fn make_variable_profile_sweep(
     make_variable_profile_sweep_tilts(key_profiles, path, twist_deg, &[], closed, op_id)
 }
 
-/// Variable-profile sweep with optional per-path-point tilt overrides (`point_tilts_deg`) added to `twist_deg`.
 pub fn make_variable_profile_sweep_tilts(
     key_profiles: &[(f64, Vec<(f64, f64)>)],
     path: &[Vec3],
@@ -229,7 +206,6 @@ pub fn make_variable_profile_sweep_tilts(
         return Err("[CHECK] variable sweep point_tilts_deg length mismatch".into());
     }
 
-    // Validate strictly increasing finite `u` stations.
     let mut prev_u = -1.0f64;
     for &(u, _) in key_profiles {
         if !u.is_finite() || !(0.0..=1.0).contains(&u) {
@@ -253,7 +229,6 @@ pub fn make_variable_profile_sweep_tilts(
         stations.push((*u, normalize_and_resample_profile(prof, target_np)?));
     }
 
-    // Chord-length parametrization along the 3D rail so curved/dense bends interpolate evenly.
     let n = path.len();
     let mut arc = Vec::with_capacity(n);
     arc.push(0.0f64);
@@ -303,7 +278,6 @@ pub fn make_variable_profile_sweep_tilts(
     Ok(m)
 }
 
-/// Sweep a single 2D profile along a 3D rail with a non-linear taper curve `scale_keys = [(u, scale), ...]`.
 pub fn make_tapered_curve_sweep(
     profile_2d: &[(f64, f64)],
     path: &[Vec3],

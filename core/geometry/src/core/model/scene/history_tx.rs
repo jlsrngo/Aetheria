@@ -1,4 +1,3 @@
-//! Snapshots, transactions, checkpoints, and undo history.
 
 use super::types::{Scene, SceneError, SceneSnapshot, SceneTransaction};
 
@@ -30,7 +29,6 @@ impl Scene {
         self.export_settings = snap.export_settings;
     }
 
-    /// Execute `f` inside an isolated transaction: commits on `Ok`, rolls back completely on `Err`.
     pub fn with_transaction<T, E>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, E>,
@@ -63,8 +61,6 @@ impl Scene {
         {
             self.revision = tx.pre_revision + 1;
         }
-        // Push the pre-eval snapshot onto undo_stack unless the script already shrank undo_stack
-        // (e.g. standalone `eval("undo()")`), in which case preserve the user's explicit undo.
         if self.history.undo_stack.len() >= tx.history.undo_stack.len() {
             self.history.undo_stack.push(tx.pre_snapshot);
             if self.history.undo_stack.len() > 64 {
@@ -114,7 +110,6 @@ impl Scene {
         self.history.snapshots.insert(name.to_string(), snap);
     }
 
-    /// Tag of the most recently saved checkpoint, if any.
     pub fn latest_checkpoint_tag(&self) -> Option<&str> {
         self.history
             .snapshots
@@ -123,7 +118,6 @@ impl Scene {
             .map(|(k, _)| k.as_str())
     }
 
-    /// Roll back to the most recently saved checkpoint and return its tag name.
     pub fn rollback_latest(&mut self) -> Result<String, SceneError> {
         let tag = self
             .latest_checkpoint_tag()

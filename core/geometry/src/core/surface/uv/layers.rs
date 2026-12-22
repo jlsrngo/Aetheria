@@ -1,20 +1,8 @@
-//! Multi-UV layers, UDIM tiles and UV transfer (kernel K-MAT4).
-//!
-//! `PolyMesh::uv_layers` stores named layers (layer -> per-face per-corner
-//! UVs); `Face::uvs` is kept as the active-layer alias so every existing
-//! consumer (unwrap, tangents, glTF export) keeps working unchanged.
-//! Switching the active layer stores the current `Face::uvs` back into the
-//! previous layer first, then loads the new layer into `Face::uvs`.
-//!
-//! UDIM tile id follows the Mari/Blender convention also used by
-//! `core/material` baking: `1001 + floor(u) + floor(v) * 10`.
 
 use crate::bvh::MeshBvh;
 use crate::mesh::PolyMesh;
 use std::collections::BTreeSet;
 
-/// UDIM tile id for a UV coordinate (`1001 + floor(u) + floor(v)*10`).
-/// Tiles below 1001 occur for negative coordinates (Blender allows them).
 pub fn udim_tile_of_uv(uv: [f64; 2]) -> u32 {
     let tu = uv[0].floor() as i32;
     let tv = uv[1].floor() as i32;
@@ -22,25 +10,16 @@ pub fn udim_tile_of_uv(uv: [f64; 2]) -> u32 {
     id.max(0) as u32
 }
 
-/// `(tile_u, tile_v)` grid offsets for a UDIM tile id (inverse of
-/// [`udim_tile_of_uv`] for tiles >= 1001).
 pub fn udim_tile_origin(tile: u32) -> (i32, i32) {
     let d = tile as i32 - 1001;
     (d.rem_euclid(10), d.div_euclid(10))
 }
 
-/// Outcome of a cross-topology UV transfer (audit UV-P0b): corners that
-/// could not be written are counted and located instead of silently
-/// becoming `[0, 0]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UvTransferReport {
-    /// Corners successfully transferred from the source surface.
     pub written: usize,
-    /// Corners with no source point within `max_dist` (placeholder `[0,0]`).
     pub failed: usize,
-    /// Total destination corners considered (`written + failed`).
     pub total: usize,
-    /// First failed `(face_index, corner_index)` in destination order.
     pub first_failure: Option<(usize, usize)>,
 }
 
@@ -51,12 +30,10 @@ impl UvTransferReport {
 }
 
 impl PolyMesh {
-    /// Names of all stored UV layers (sorted, `BTreeMap` order).
     pub fn uv_layer_names(&self) -> Vec<String> {
         self.uv_layers.keys().cloned().collect()
     }
 
-    /// Active layer name (`None` = legacy unnamed active `Face::uvs`).
     pub fn active_uv_layer_name(&self) -> Option<&str> {
         self.active_uv_layer.as_deref()
     }
@@ -71,8 +48,6 @@ impl PolyMesh {
         }
     }
 
-    /// Writes the current `Face::uvs` back into the active layer's storage
-    /// (no-op when no named layer is active).
     pub fn store_active_uv_layer(&mut self) {
         if let Some(name) = self.active_uv_layer.clone() {
             let snap = self.snapshot_faces_uvs();
@@ -80,7 +55,6 @@ impl PolyMesh {
         }
     }
 
-    /// Creates a new UV layer initialized from the current active UVs.
     pub fn create_uv_layer(&mut self, name: &str) -> Result<(), String> {
         if name.trim().is_empty() {
             return Err("[CHECK] uv layer name is required".into());
@@ -93,9 +67,6 @@ impl PolyMesh {
         Ok(())
     }
 
-    /// Switches the active UV layer: current UVs are stored into the
-    /// previous layer (if named), then the new layer is loaded into
-    /// `Face::uvs`.
     pub fn set_active_uv_layer(&mut self, name: &str) -> Result<(), String> {
         if !self.uv_layers.contains_key(name) {
             return Err(format!("[CHECK] unknown uv layer '{name}'"));
@@ -110,8 +81,6 @@ impl PolyMesh {
         Ok(())
     }
 
-    /// Removes a UV layer. Removing the active layer leaves `Face::uvs`
-    /// intact as the (now unnamed) active set.
     pub fn remove_uv_layer(&mut self, name: &str) -> Result<(), String> {
         if self.uv_layers.remove(name).is_none() {
             return Err(format!("[CHECK] unknown uv layer '{name}'"));
@@ -141,14 +110,10 @@ impl PolyMesh {
         Ok(())
     }
 
-    /// Stored UVs of a named layer (`None` for the active/legacy set is
-    /// expressed by passing `None` to [`PolyMesh::uv_layer_data`]).
     pub fn uv_layer_data(&self, name: &str) -> Option<&Vec<Vec<[f32; 2]>>> {
         self.uv_layers.get(name)
     }
 
-    /// UDIM tiles used by a layer (`None` = active `Face::uvs`), from
-    /// `1001 + floor(u) + floor(v)*10` over all corners.
     pub fn udim_tiles_used(&self, layer: Option<&str>) -> BTreeSet<u32> {
         let mut out = BTreeSet::new();
         let mut scan = |uvs: &[[f32; 2]]| {
@@ -183,22 +148,6 @@ impl PolyMesh {
                 .all(|(a, b)| a.verts == b.verts)
     }
 
-    /// K-MAT4 Transfer UVs: copy `src`'s UV layout into a new layer
-    /// `dst_name` on this mesh (which also becomes active).
-    ///
-    /// - Identical topology: direct per-corner copy from the source layer
-    ///   storage (any named layer allowed).
-    /// - Different topology: nearest-surface barycentric transfer over a
-    ///   `MeshBvh` built from `src`; the source UVs come from `src_layer`
-    ///   (or the active `Face::uvs` when `None`) — a **non-active** named
-    ///   layer is honored explicitly without changing src's active state
-    ///   (audit UV-P0b; previously this required activating the layer).
-    ///   Corners whose nearest point is beyond `max_dist` cannot be
-    ///   written: they receive the `[0, 0]` placeholder **and are counted
-    ///   in the report** (see [`PolyMesh::transfer_uv_layout_report`]).
-    ///
-    /// Returns the number of corners written. Prefer the `_report`
-    /// variant when partial failure matters.
     pub fn transfer_uv_layout(
         &mut self,
         src: &PolyMesh,
@@ -209,8 +158,6 @@ impl PolyMesh {
         Ok(self.transfer_uv_layout_report(src, src_layer, dst_name, max_dist)?.written)
     }
 
-    /// Full-report form of [`PolyMesh::transfer_uv_layout`]: same transfer,
-    /// but failures are inspectable instead of silently becoming `[0, 0]`.
     pub fn transfer_uv_layout_report(
         &mut self,
         src: &PolyMesh,
@@ -224,7 +171,6 @@ impl PolyMesh {
         if !max_dist.is_finite() || max_dist <= 0.0 {
             return Err(format!("[CHECK] transfer max_dist {max_dist} invalid"));
         }
-        // Source corner UVs as per-face vecs.
         let src_face_uvs: Vec<Vec<[f32; 2]>> = match src_layer {
             None => src.faces.iter().map(|f| f.uvs.clone()).collect(),
             Some(name) => match src.uv_layers.get(name) {
@@ -252,10 +198,6 @@ impl PolyMesh {
                 first_failure: None,
             });
         }
-        // Different topology: BVH carries src's *active* Face::uvs, so a
-        // non-active source layer is honored through an explicit override
-        // map keyed by (source face, corner position bits) — src's active
-        // state is never touched (audit UV-P0b).
         if src.faces.iter().any(|f| f.uvs.len() != f.verts.len()) {
             return Err("[CHECK] transfer: source mesh has incomplete UVs".into());
         }
@@ -276,8 +218,6 @@ impl PolyMesh {
         if src_layer.is_some() {
             for (fi, sf) in src.faces.iter().enumerate() {
                 for (ci, &gv) in sf.verts.iter().enumerate() {
-                    // Degenerate same-position corners in one face share a
-                    // key; BVH skips such triangles, so last-wins is safe.
                     layer_override.insert((fi, pos_key(src.verts[gv])), src_face_uvs[fi][ci]);
                 }
             }
@@ -312,8 +252,6 @@ impl PolyMesh {
                         written += 1;
                     }
                     None => {
-                        // Placeholder keeps storage complete; the failure is
-                        // reported, never silent (audit UV-P0b).
                         face_uvs.push([0.0, 0.0]);
                         failed += 1;
                         if first_failure.is_none() {
@@ -344,7 +282,6 @@ mod tests {
 
     #[test]
     fn kmot_mat4_udim_tile_formula_oracles() {
-        // Blender/Mari convention: 1001 + floor(u) + floor(v)*10.
         assert_eq!(udim_tile_of_uv([0.0, 0.0]), 1001);
         assert_eq!(udim_tile_of_uv([0.99, 0.99]), 1001);
         assert_eq!(udim_tile_of_uv([1.0, 0.0]), 1002);
@@ -361,7 +298,6 @@ mod tests {
         unwrap_lscm(&mut mesh, 66.0, 0.001).unwrap();
         let base_uvs: Vec<Vec<[f32; 2]>> = mesh.faces.iter().map(|f| f.uvs.clone()).collect();
         mesh.create_uv_layer("UV_Lightmap").unwrap();
-        // Scribble the active set, store it as the lightmap layer.
         for f in mesh.faces.iter_mut() {
             for uv in f.uvs.iter_mut() {
                 *uv = [uv[0] * 0.5, uv[1] * 0.5];
@@ -374,7 +310,6 @@ mod tests {
         let halved = base_uvs[0].iter().map(|&[u, v]| [u * 0.5, v * 0.5]).collect::<Vec<_>>();
         assert_eq!(mesh.faces[0].uvs, halved);
 
-        // Identical-topology transfer into a fresh layer.
         let mut dst = make_sphere(1.0, 12, 9, 1);
         let src_layer = mesh.uv_layer_data("UV_Decal").unwrap().clone();
         let written = dst.transfer_uv_layout(&mesh, Some("UV_Decal"), "UVMap", 10.0).unwrap();
@@ -382,7 +317,6 @@ mod tests {
         assert_eq!(dst.uv_layer_names(), vec!["UVMap".to_string()]);
         assert_eq!(dst.active_uv_layer_name(), Some("UVMap"));
 
-        // Cross-topology transfer from a coarser sphere onto a finer one.
         let mut coarse = make_sphere(1.0, 8, 6, 1);
         unwrap_lscm(&mut coarse, 66.0, 0.001).unwrap();
         let mut fine = make_sphere(1.0, 16, 12, 1);
@@ -393,15 +327,12 @@ mod tests {
             assert!(f.uvs.iter().all(|uv| uv.iter().all(|c| c.is_finite())));
         }
 
-        // Error paths are [CHECK].
         assert!(mesh.create_uv_layer("UV_Decal").unwrap_err().contains("[CHECK]"));
         assert!(mesh.set_active_uv_layer("nope").unwrap_err().contains("[CHECK]"));
         assert!(mesh.remove_uv_layer("nope").unwrap_err().contains("[CHECK]"));
     }
 
     fn plane_mesh(cols: usize) -> PolyMesh {
-        // cols x 1 quad strip on z=0, x in [0, 2], y in [0, 1] (same domain
-        // for every subdivision so cross-topology transfers stay in range).
         let mut m = PolyMesh::new();
         for i in 0..=cols {
             m.add_vert(crate::core::math::Vec3::new(i as f64 * 2.0 / cols as f64, 0.0, 0.0));
@@ -425,12 +356,7 @@ mod tests {
 
     #[test]
     fn uv_transfer_report_explicit_nonactive_layer_and_failures() {
-        // Audit UV-P0b: cross-topology transfer must honor an explicitly
-        // named NON-active source layer (without activating it), and
-        // out-of-range corners must be reported, not silently [0,0]-only.
         let mut src = plane_mesh(2);
-        // Layer "B" = active UVs scaled x2 in u; then make "B" inactive by
-        // creating/activating another layer from the original UVs.
         for f in src.faces.iter_mut() {
             for uv in f.uvs.iter_mut() {
                 uv[0] *= 2.0;
@@ -439,14 +365,13 @@ mod tests {
         src.create_uv_layer("B").unwrap();
         for f in src.faces.iter_mut() {
             for uv in f.uvs.iter_mut() {
-                uv[0] *= 0.5; // back to original layout in Face::uvs
+                uv[0] *= 0.5;
             }
         }
         src.create_uv_layer("A").unwrap();
         src.set_active_uv_layer("A").unwrap();
         assert_eq!(src.active_uv_layer_name(), Some("A"));
 
-        // Different topology (4-col strip on the same plane/rect domain).
         let mut dst = plane_mesh(4);
         let report = dst
             .transfer_uv_layout_report(&src, Some("B"), "UVMap", 1.0)
@@ -454,11 +379,9 @@ mod tests {
         assert!(report.is_complete(), "report: {report:?}");
         assert_eq!(report.total, 16);
         assert_eq!(src.active_uv_layer_name(), Some("A"), "src active layer untouched");
-        // B-layer u ranges over [0, 2] across the strip: last corner u == 2.
         let last_u = dst.faces[3].uvs[2][0];
         assert!((last_u - 2.0).abs() < 1e-5, "non-active layer B must drive transfer, got u={last_u}");
 
-        // Failure accounting: a far-away destination vertex beyond max_dist.
         let mut far = plane_mesh(1);
         far.verts[0] = crate::core::math::Vec3::new(100.0, 0.0, 0.0);
         let report = far

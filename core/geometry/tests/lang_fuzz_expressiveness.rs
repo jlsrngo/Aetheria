@@ -1,7 +1,3 @@
-//! Randomized fuzz and stress tests for Sculta-Pipe expressiveness & MCP ergonomics:
-//! - 200 randomized involute spur gears (4..=200 teeth, varied module/height/pressure_angle/bore)
-//! - 50 randomized meshing gear pairs (even/odd combinations) verified collision-free with clearance > 0
-//! - 500 randomized parser/macro/comprehension/scalar-tx/strict-rollback fuzz episodes (zero panics, zero NaNs)
 
 use geometry::core::boolean::{check_self_intersections, OverlapCheck, SELF_INTERSECTION_BUDGET};
 use geometry::core::spatial::clearance;
@@ -106,7 +102,6 @@ fn fuzz_50_random_meshing_gear_pairs_positive_clearance() {
         let m2 = s.get_part("g2").unwrap();
         let bb1 = m1.aabb();
         let bb2 = m2.aabb();
-        // Teeth actually interleave in X
         assert!(
             bb1.max.x > bb2.min.x + 0.5 * module,
             "pair {case} (z1={z1}, z2={z2}, m={module}) did not interleave: bb1.max.x={} bb2.min.x={}",
@@ -135,7 +130,6 @@ fn fuzz_500_adversarial_parser_macros_comprehensions_and_scalar_tx() {
         "sin", "cos", "pi", "del", "_tmp", "a", "b", "i", "x", "0", "1", "-2", "3.5", "\"a\"",
     ];
 
-    // 1. 250 completely random token-soup programs: must NEVER panic!
     for ep in 0..250 {
         let len = rng.range_usize(1, 22);
         let mut code = String::new();
@@ -145,7 +139,6 @@ fn fuzz_500_adversarial_parser_macros_comprehensions_and_scalar_tx() {
             code.push(if rng.range_usize(0, 5) == 0 { '\n' } else { ' ' });
         }
         let _ = eval_script(&mut s, Dialect::Pipe, &code);
-        // Every accepted part in scene must remain strictly watertight & NaN-free
         for name in s.part_names() {
             assert!(!name.starts_with('_'), "ep {ep}: leaked underscore part '{name}'");
             let inv = MeshInvariants::compute(s.get_part(&name).unwrap());
@@ -156,8 +149,6 @@ fn fuzz_500_adversarial_parser_macros_comprehensions_and_scalar_tx() {
         }
     }
 
-    // 2. 250 structured stateful multi-eval episodes exercising persistent scalars, macros,
-    //    comprehensions, `_tmp` locals, `del()`, checkpoints, rollbacks, and undo!
     let mut st = Scene::new();
     st.strict_manifold = true;
     eval_script(&mut st, Dialect::Pipe, "base_s = 2.0\nanchor = box(2, 2, 1, z0=0)").unwrap();
@@ -188,7 +179,6 @@ fn fuzz_500_adversarial_parser_macros_comprehensions_and_scalar_tx() {
                 )
             }
             2 => {
-                // Intentional strict failure mid-script: scalar mutation MUST roll back!
                 let prev = st.get_scalar("base_s").unwrap_or(2.0);
                 let bad = "base_s = 9999.0\nbroken = box(0, 1, 1)";
                 assert!(eval_script(&mut st, Dialect::Pipe, bad).is_err());
@@ -196,7 +186,6 @@ fn fuzz_500_adversarial_parser_macros_comprehensions_and_scalar_tx() {
                 continue;
             }
             3 => {
-                // Trig + persistent scalar reference
                 let ang = rng.range_f64(-1.2, 1.2);
                 format!(
                     "t_val = abs(tan({ang:.4})) + abs(atan({ang:.4})) + abs(atan2(1, base_s))\n\
@@ -204,7 +193,6 @@ fn fuzz_500_adversarial_parser_macros_comprehensions_and_scalar_tx() {
                 )
             }
             4 => {
-                // Meshing pair using persistent scalar
                 let z1 = rng.range_usize(8, 20);
                 let z2 = rng.range_usize(8, 24);
                 let rot2 = if z2 % 2 == 0 { 180.0 / (z2 as f64) } else { 0.0 };
@@ -214,14 +202,12 @@ fn fuzz_500_adversarial_parser_macros_comprehensions_and_scalar_tx() {
                 )
             }
             5 => {
-                // Rollback to checkpoint and confirm base_s == 2.0 and anchor exists
                 st.rollback("init").unwrap();
                 assert_eq!(st.get_scalar("base_s"), Some(2.0));
                 assert!(st.get_part("anchor").is_ok());
                 continue;
             }
             _ => {
-                // Multi-part scene preview render + SVG blueprint
                 let png = st.render_preview_scene_bytes(128).unwrap();
                 assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
                 let svg = st.export_blueprint_svg_scene_string().unwrap();
@@ -232,7 +218,6 @@ fn fuzz_500_adversarial_parser_macros_comprehensions_and_scalar_tx() {
         structured_attempts += 1;
         let res = eval_script(&mut st, Dialect::Pipe, &script);
         if kind != 0 {
-            // Non-curved-boolean structured scripts (macros, trig, gears) must succeed 100%
             assert!(res.is_ok(), "structured ep {ep} (kind={kind}) failed ({script}): {res:?}");
         }
         if res.is_ok() {

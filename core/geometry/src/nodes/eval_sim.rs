@@ -1,5 +1,3 @@
-//! Geometry node evaluation: Simulation Zone, Bake, and External Import nodes (§1C parity).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::GeometryNodeGraph;
 use super::*;
@@ -52,7 +50,6 @@ pub(super) fn eval_simulation_zone(
         nodes: step_nodes.clone(),
         output_node: step_output.clone(),
     };
-    // K-SIM16 Skip: body runs every (skip+1)th frame with scaled sim_dt.
     let stride = skip_frames.saturating_add(1).max(1);
     let mut frame = 0usize;
     while frame < total_steps {
@@ -68,7 +65,6 @@ pub(super) fn eval_simulation_zone(
     Ok(state)
 }
 
-/// K-SIM16 Repeat Zone: stateless iteration (Blender Repeat Zone subset).
 pub(super) fn eval_repeat_zone(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -107,8 +103,6 @@ pub(super) fn eval_repeat_zone(
     Ok(state)
 }
 
-/// K-SIM16 For Each Geometry Element: per-element body evaluation,
-/// outputs joined into one mesh (point/face domains).
 pub(super) fn eval_for_each_element(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -303,7 +297,6 @@ pub(super) fn eval_import_csv(
         }
         let Ok(x) = cols[0].parse::<f64>() else {
             if line_no == 0 {
-                // Allow a non-numeric CSV header row.
                 continue;
             }
             return Err(format!(
@@ -550,10 +543,6 @@ fn xpbd_closest_pt_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64; 3]
     (a + ab * v + ac * w, [1.0 - v - w, v, w])
 }
 
-/// Pure-geometry XPBD cloth/softbody solver node (§1C/G40): edge distance
-/// constraints, face-diagonal shear constraints, true dihedral-angle bending
-/// across interior manifold edges (tris & quads), floor plane + optional
-/// obstacle collider mesh with friction.
 pub(super) fn eval_xpbd_solver(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -674,13 +663,10 @@ pub(super) fn eval_xpbd_solver(
         }
     }
     let compliance = ((1.0 - stiffness.clamp(0.0, 1.0)) * 0.01) / (*dt * *dt);
-    // (a, b, rest_length, compliance) — distance constraints.
     let mut constraints: Vec<(usize, usize, f64, f64)> = edge_set
         .into_iter()
         .map(|(a, b)| (a, b, (out.verts[b] - out.verts[a]).len(), compliance))
         .collect();
-    // K-SIM16 bend: face-diagonal shear constraints on quads + true XPBD
-    // dihedral-angle bending across interior manifold edges (tris and quads).
     let mut dihedral_bends: Vec<(usize, usize, usize, usize, f64)> = Vec::new();
     let bend_comp = if *bend_stiffness > 0.0 {
         ((1.0 - bend_stiffness.clamp(0.0, 1.0)) * 0.01) / (*dt * *dt)
@@ -718,7 +704,6 @@ pub(super) fn eval_xpbd_solver(
             }
             let f0 = &out.faces[flist[0]].verts;
             let f1 = &out.faces[flist[1]].verts;
-            // Pick oriented edge `(p0, p1)` matching face 0 loop order so normals align cleanly.
             let mut p0 = ea;
             let mut p1 = eb;
             for k in 0..f0.len() {
@@ -744,7 +729,6 @@ pub(super) fn eval_xpbd_solver(
                 let c2 = (out.verts[p3] - out.verts[p0]).cross(e);
                 let l1 = c1.len();
                 let l2 = c2.len();
-                // Skip sliver/thickness side walls (`aspect < 0.05`) so solid-extruded sheets stay flexible.
                 if e_sq > 1e-12 && l1 > 0.05 * e_sq && l2 > 0.05 * e_sq {
                     let d = (c1 / l1).dot(c2 / l2).clamp(-1.0, 1.0);
                     dihedral_bends.push((p0, p1, p2, p3, d.acos()));
@@ -752,14 +736,11 @@ pub(super) fn eval_xpbd_solver(
             }
         }
     }
-    // K-SIM16 constraint coloring: stable-order constraints by color group.
     if *constraint_coloring {
         let colors = super::graph::color_distance_constraints(&out);
         let mut order: Vec<usize> = (0..constraints.len()).collect();
         order.sort_by_key(|&i| {
             let (a, b, _, _) = constraints[i];
-            // Distance constraints occupy the first `colors.len()` slots in
-            // lexicographic edge order (bend diagonals appended after).
             let key = constraints[..colors.len()]
                 .iter()
                 .position(|&(x, y, _, _)| x == a && y == b)
@@ -781,7 +762,6 @@ pub(super) fn eval_xpbd_solver(
             }
         }
     }
-    // K-SIM16 pin_position constraint.
     for &pi in pinned_indices {
         if pi < inv_mass.len() {
             inv_mass[pi] = 0.0;
@@ -802,7 +782,6 @@ pub(super) fn eval_xpbd_solver(
             vel[i] = (vel[i] + g * *dt) * damp;
             out.verts[i] += vel[i] * *dt;
         }
-        // Gauss-Seidel XPBD distance + dihedral-bend + collision passes
         for _ in 0..(*iterations).clamp(1, 32) {
             for &(a, b, rest, comp_c) in &constraints {
                 let wa = inv_mass[a];
@@ -825,7 +804,6 @@ pub(super) fn eval_xpbd_solver(
                     out.verts[b] = out.verts[b] - corr * wb;
                 }
             }
-            // True dihedral-angle XPBD bending (Müller/Bridson): preserves rest_phi on tris & quads.
             for &(p0, p1, p2, p3, rest_phi) in &dihedral_bends {
                 let (w0, w1, w2, w3) = (inv_mass[p0], inv_mass[p1], inv_mass[p2], inv_mass[p3]);
                 if w0 + w1 + w2 + w3 == 0.0 {
@@ -962,7 +940,6 @@ pub(super) fn eval_xpbd_solver(
         for i in 0..out.verts.len() {
             if inv_mass[i] > 0.0 {
                 vel[i] = (out.verts[i] - prev[i]) / *dt;
-                // K-SIM16 Coulomb friction: damp tangential velocity only (preserve normal).
                 if *friction > 0.0 {
                     let keep = 1.0 - friction.clamp(0.0, 1.0);
                     if let Some(fz) = floor_z {
@@ -981,8 +958,6 @@ pub(super) fn eval_xpbd_solver(
                 vel[i] = Vec3::ZERO;
             }
         }
-        // XPBD edge-wise linear damping (`LinearDampingConstraintSet`): damps relative stretch
-        // velocity along edges while preserving rigid-body motion.
         if edge_damp > 0.0 {
             for &(a, b, _rest, _comp) in &constraints {
                 let wa = inv_mass[a];

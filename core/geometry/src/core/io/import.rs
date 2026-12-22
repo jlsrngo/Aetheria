@@ -1,6 +1,3 @@
-//! Pure-Rust, zero-external-crate 3D asset importers
-//! (`.glb`, `.obj` + `.mtl`, `.ply`, `.stl`, `.fbx`, `.usd`/`.usda`/`.usdc`, `.abc`, `.3mf`, `.step`/`.stp`).
-//! Designed for fast, deterministic headless server item processing & CAD round-tripping.
 
 use super::alembic::read_alembic_ogawa_bytes;
 use super::fbx::read_fbx_bytes_with_limits;
@@ -16,17 +13,12 @@ use std::path::Path;
 const MAX_IMPORT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_IMPORT_FACES: usize = 5_000_000;
 
-/// Configurable resource limits and axis options for mesh asset imports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportOptions {
     pub max_bytes: usize,
     pub max_faces: usize,
     pub yup: Option<bool>,
-    /// Alembic/USD sample index to import (`0` = first sample, clamped
-    /// to the last available).
     pub sample_index: usize,
-    /// Automatically invert closed shells whose signed volume is negative (`F4`).
-    /// Defaults to `false` to preserve imported face winding faithfully (Blender parity).
     pub fix_winding: bool,
 }
 
@@ -49,8 +41,6 @@ fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
     }
 }
 
-/// Compute a scale-adaptive quantization multiplier from mesh bounds so micro-scale (`um`) imports
-/// never collapse vertices while normal/large meshes keep the `1e5` quantization grid.
 fn weld_quant_from_aabb(bb: &Aabb) -> f64 {
     if !bb.is_valid() {
         return 1e5;
@@ -89,16 +79,10 @@ fn resolve_obj_idx(raw: isize, len: usize, kind: &str) -> Result<usize, String> 
     Ok(idx)
 }
 
-/// OBJ file space -> engine Z-up space (audit F2). Blender's OBJ
-/// importer defaults are forward=-Z, up=+Y (`IO_wavefront_obj.hh`):
-/// OBJ `(x, y, z)` maps to engine `(x, -z, y)` — a proper rotation
-/// (det +1) verified against Blender 5.3.1 export of vertex
-/// `(3,5,7)` -> `v 3 7 -5`. Export uses the inverse `(x, z, -y)`.
 fn obj_to_engine(x: f64, y: f64, z: f64) -> Vec3 {
     Vec3::new(x, -z, y)
 }
 
-/// Parse Wavefront `.mtl` material definitions into a name -> `Material` lookup (`F14`).
 pub fn parse_mtl_str(mtl_text: &str) -> HashMap<String, Material> {
     let mut map: HashMap<String, Material> = HashMap::new();
     let mut cur: Option<Material> = None;
@@ -207,13 +191,10 @@ pub fn parse_mtl_str(mtl_text: &str) -> HashMap<String, Material> {
     map
 }
 
-/// Import a Wavefront `.obj` mesh from bytes (supports `v [r g b]`, `vt`, `vn`, `usemtl`,
-/// `o`/`g`, negative indices, and n-gons) with default limits (`256 MiB`, `5M` faces).
 pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     read_obj_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
 }
 
-/// Import a Wavefront `.obj` mesh from bytes paired with an optional `.mtl` byte buffer (`F14`).
 pub fn read_obj_with_mtl_bytes(
     obj_bytes: &[u8],
     mtl_bytes: Option<&[u8]>,
@@ -227,7 +208,6 @@ pub fn read_obj_with_mtl_bytes(
     read_obj_bytes_inner(obj_bytes, &mtl_map, max_bytes, max_faces)
 }
 
-/// Import a Wavefront `.obj` mesh from bytes with explicit size and face limits.
 pub fn read_obj_bytes_with_limits(
     bytes: &[u8],
     max_bytes: usize,
@@ -428,7 +408,6 @@ fn read_obj_bytes_inner(
                     face_cols.push(raw_vcols[vi].unwrap());
                 }
                 if has_ns {
-                    // Audit F6: keep the per-corner split normal verbatim.
                     face_cns.push(raw_normals[vn.unwrap()]);
                 }
             }
@@ -460,10 +439,6 @@ fn read_obj_bytes_inner(
     if mesh.faces.is_empty() {
         return Err("OBJ contained no valid faces".into());
     }
-    // Populate smooth vertex_normals ONLY on vertices whose incident corners agree;
-    // split corners keep `face.corner_normals` authoritative without diagonal
-    // averaging across sharp edges (`E18`), and mark split-normal seams in
-    // `mesh.sharp_edges` (`E16`).
     let any_smooth = normal_cnt
         .iter()
         .enumerate()
@@ -513,23 +488,16 @@ fn read_obj_bytes_inner(
     Ok(mesh)
 }
 
-/// Import a binary or ASCII `.stl` mesh from bytes with automatic vertex welding.
 pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err(format!("STL exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
     }
-    // Check binary STL exact length match
     if bytes.len() >= 84 {
         let n_tris = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         if n_tris > 0 && n_tris <= MAX_IMPORT_FACES && 84 + n_tris * 50 == bytes.len() {
             let mut raw_pts: Vec<([Vec3; 3], Option<Vec3>)> = Vec::with_capacity(n_tris);
             let mut bb = Aabb::empty();
             for i in 0..n_tris {
-                // Audit F23 residual: facet normal (12 bytes before the
-                // vertices) was previously skipped. Finite nonzero
-                // normals persist as per-corner split normals; zero or
-                // non-finite normals (common exporter placeholders)
-                // stay absent so shading derives from geometry.
                 let n_off = 84 + i * 50;
                 let (nx, ny, nz) = (
                     f32::from_le_bytes([bytes[n_off], bytes[n_off + 1], bytes[n_off + 2], bytes[n_off + 3]]) as f64,
@@ -580,7 +548,6 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
         }
     }
 
-    // Fallback: ASCII STL
     let text = std::str::from_utf8(bytes).map_err(|_| "STL is neither valid binary nor UTF-8 ASCII".to_string())?;
     let mut raw_tris: Vec<([Vec3; 3], Option<Vec3>)> = Vec::new();
     let mut bb = Aabb::empty();
@@ -588,9 +555,6 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     let mut cur_normal: Option<Vec3> = None;
     for line in text.lines() {
         let l = line.trim();
-        // Audit F23 residual: ASCII facet normals were ignored.
-        // Malformed/zero/non-finite normals stay absent (vertices
-        // remain authoritative) instead of failing the import.
         if let Some(rest) = l.strip_prefix("facet normal") {
             let mut nums = rest.split_whitespace();
             cur_normal = (|| {
@@ -680,8 +644,6 @@ fn mat4_det3(m: &[[f64; 4]; 4]) -> f64 {
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
 
-/// Apply the inverse-transpose of `m`'s upper 3x3 to a direction vector
-/// (correct normal transform under non-uniform scale; audit F5).
 fn mat4_transform_normal(m: &[[f64; 4]; 4], n: Vec3) -> Vec3 {
     let det = mat4_det3(m);
     if det.abs() < 1e-300 {
@@ -691,7 +653,6 @@ fn mat4_transform_normal(m: &[[f64; 4]; 4], n: Vec3) -> Vec3 {
             m[2][0] * n.x + m[2][1] * n.y + m[2][2] * n.z,
         );
     }
-    // Cofactor matrix of the upper 3x3 (inverse-transpose = cofactor / det).
     let c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
     let c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
     let c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
@@ -716,10 +677,6 @@ fn mat4_transform_vec(m: &[[f64; 4]; 4], v: Vec3) -> Vec3 {
     )
 }
 
-/// Read a whole float/normalized-int accessor of `expected_count` rows of
-/// `N` components (audit F5). Layout mismatches are errors (audit EF-N2:
-/// silently dropping a present-but-unreadable attribute hid data loss;
-/// absent attributes are the caller's `None` case and stay graceful).
 fn glb_read_f64_accessor<const N: usize>(
     bin: &[u8],
     accessors: &[Value],
@@ -807,10 +764,6 @@ fn glb_read_f64_accessor<const N: usize>(
     Ok(Some(out))
 }
 
-/// Normalize accumulated per-vertex normals in place (zeros stay zero).
-/// Re-audit residual: pad/truncate to vertex count first — a later
-/// primitive without NORMAL can grow `verts` past the accumulated
-/// normals, which must not leave the vector misaligned.
 fn normalize_vertex_normals(out: &mut PolyMesh) {
     if out.vertex_normals.is_empty() {
         return;
@@ -824,7 +777,6 @@ fn normalize_vertex_normals(out: &mut PolyMesh) {
 fn node_local_matrix(node: &Value) -> [[f64; 4]; 4] {
     if let Some(arr) = node.get("matrix").and_then(|v| v.as_array()) {
         if arr.len() == 16 {
-            // glTF column-major matrix
             let mut m = mat4_identity();
             for c in 0..4 {
                 for r in 0..4 {
@@ -879,7 +831,6 @@ fn trs_matrix(t: [f64; 3], q: [f64; 4], s: [f64; 3]) -> [[f64; 4]; 4] {
     ]
 }
 
-/// Expand a GPU batch before the ordinary world-space mesh import and welding steps.
 fn gpu_instance_matrices(
     extension: &Value,
     accessors: &[Value],
@@ -911,7 +862,7 @@ fn gpu_instance_matrices(
         }
         let rotation = semantic == "ROTATION";
         if !rotation && semantic != "TRANSLATION" && semantic != "SCALE" {
-            continue; // Custom attributes still determine the batch count.
+            continue;
         }
         let component = acc["componentType"].as_u64().ok_or("missing instance component type")?;
         let width = match component {
@@ -978,14 +929,10 @@ fn gpu_instance_matrices(
     Ok(transforms.into_iter().map(|(t, q, s)| trs_matrix(t, q, s)).collect())
 }
 
-/// Import a glTF 2.0 binary `.glb` mesh from bytes (positions, triangle indices, node transforms, PBR materials).
-/// By default (`yup_override = None`), converts glTF 2.0 Y-up coordinates into Sculta's Z-up convention
-/// `(x, y, z) -> (x, -z, y)`, while auto-detecting legacy `sculta-core 0.2`/`0.4` Z-up exports.
 pub fn read_glb_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     read_glb_bytes_with_opts(bytes, None)
 }
 
-/// Import a glTF 2.0 binary `.glb` mesh from bytes with an optional explicit `yup` axis override.
 pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Result<PolyMesh, String> {
     read_glb_geometry(bytes, yup_override, false)?
         .pop()
@@ -993,8 +940,6 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
         .ok_or_else(|| "GLB contained no triangle meshes".into())
 }
 
-/// Read the active glTF scene as named static geometry in world coordinates.
-/// Collision and lower-detail nodes are excluded from the CAD view.
 pub fn read_glb_parts(bytes: &[u8], yup_override: Option<bool>) -> Result<Vec<(String, PolyMesh)>, String> {
     read_glb_geometry(bytes, yup_override, true)
 }
@@ -1048,9 +993,6 @@ fn read_glb_geometry(
     let bin = bin_slice.ok_or("GLB missing BIN chunk")?;
     let gltf: Value = serde_json::from_slice(json_bytes).map_err(|e| format!("GLB JSON parse: {e}"))?;
 
-    // Determine whether to convert glTF Y-up -> Sculta Z-up: (x, y, z) -> (x, -z, y).
-    // Standard glTF 2.0 is strictly Y-up; legacy sculta-core 0.2/0.4 GLBs without `asset.extras.sculta_yup`
-    // were emitted Z-up and are preserved transparently for backwards compatibility.
     let convert_yup = if let Some(explicit) = yup_override {
         explicit
     } else if let Some(flag) = gltf
@@ -1074,7 +1016,6 @@ fn read_glb_geometry(
     let meshes_arr = gltf.get("meshes").and_then(|v| v.as_array()).ok_or("GLB missing meshes")?;
     let mats_arr = gltf.get("materials").and_then(|v| v.as_array());
 
-    // Build node world transforms -> (mesh_idx, world_matrix) starting from active scene roots
     let mut mesh_instances = Vec::new();
     let active_scene_idx = gltf.get("scene").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let active_scene = gltf
@@ -1184,7 +1125,6 @@ fn read_glb_geometry(
         let Some(prims) = mobj.get("primitives").and_then(|v| v.as_array()) else { continue };
         let flip_winding = mat4_det3(&world_m) < 0.0;
         for prim in prims {
-            // Mode defaults to 4 (TRIANGLES)
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
             if mode != 4 {
                 continue;
@@ -1202,7 +1142,6 @@ fn read_glb_geometry(
             let pos_acc_off = usize::try_from(pos_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
                 .map_err(|_| "GLB POSITION accessor offset overflow")?;
             let pos_off = pos_bv_off.checked_add(pos_acc_off).ok_or("GLB POSITION offset overflow")?;
-            // KHR_mesh_quantization stores positions as (normalized) 8- or 16-bit integers.
             let pos_ctype = pos_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5126);
             let pos_normalized = pos_acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
             let pos_comp = match pos_ctype {
@@ -1239,7 +1178,6 @@ fn read_glb_geometry(
                 let p_off = pos_off + i * pos_stride;
                 let [x, y, z] = [0, 1, 2].map(|k| {
                     let raw = &bin[p_off + k * pos_comp..];
-                    // Normalized integers decode per the glTF 2.0 accessor rules.
                     let (value, max) = match pos_ctype {
                         5120 => (f64::from(raw[0] as i8), 127.0),
                         5121 => (f64::from(raw[0]), 255.0),
@@ -1268,7 +1206,6 @@ fn read_glb_geometry(
                 local_v.push(vi);
             }
 
-            // Optional per-vertex COLOR_0 (glTF 2.0 linear VEC3/VEC4 in FLOAT/UNSIGNED_SHORT/UNSIGNED_BYTE)
             let local_colors: Option<Vec<[f32; 4]>> = if let Some(col_acc_i) =
                 prim.get("attributes").and_then(|a| a.get("COLOR_0")).and_then(|v| v.as_u64())
             {
@@ -1336,8 +1273,6 @@ fn read_glb_geometry(
                 None
             };
 
-            // Optional extra COLOR_1..3 layers (`F22`), TANGENT (`F5`), JOINTS_0/WEIGHTS_0 (`F5`),
-            // morph targets (`F5`), and custom _* Point attributes (`F21`).
             let mut extra_colors: Vec<(usize, Vec<[f32; 4]>)> = Vec::new();
             for ck in 1..=3usize {
                 let ckey = format!("COLOR_{ck}");
@@ -1502,8 +1437,6 @@ fn read_glb_geometry(
                 }
             }
 
-            // Optional TEXCOORD_0 (audit F5): per-POSITION UVs with V
-            // flipped back (glTF V-down -> engine V-up, mirroring exporter).
             let local_uvs: Option<Vec<[f32; 2]>> = match prim
                 .get("attributes")
                 .and_then(|a| a.get("TEXCOORD_0"))
@@ -1521,8 +1454,6 @@ fn read_glb_geometry(
                 None => None,
             };
 
-            // Audit F20 residual: extra UV sets TEXCOORD_1..7 import
-            // as named uv_layers "UVMap.k" (glTF carries no names).
             let mut extra_uvs: Vec<(usize, Vec<[f32; 2]>)> = Vec::new();
             for k in 1..=7usize {
                 let key = format!("TEXCOORD_{k}");
@@ -1553,9 +1484,6 @@ fn read_glb_geometry(
                 }
             }
 
-            // Optional NORMAL (audit F5): inverse-transpose world transform,
-            // then the same Y-up conversion as positions; accumulated per
-            // welded vertex and normalized at part finalization.
             let local_normals: Option<Vec<Vec3>> = match prim
                 .get("attributes")
                 .and_then(|a| a.get("NORMAL"))
@@ -1589,7 +1517,6 @@ fn read_glb_geometry(
                 }
             }
 
-            // Optional PBR material
             let mat_slot: Option<u16> = prim
                 .get("material")
                 .and_then(|v| v.as_u64())
@@ -1600,7 +1527,6 @@ fn read_glb_geometry(
                     }
                     let mval = mats_arr?.get(mi)?;
                     let pbr = mval.get("pbrMetallicRoughness");
-                    // glTF 2.0: alpha is ignored unless alphaMode is BLEND or MASK (default OPAQUE).
                     let uses_alpha = matches!(mval.get("alphaMode").and_then(|v| v.as_str()), Some("BLEND" | "MASK"));
                     let col = pbr
                         .and_then(|p| p.get("baseColorFactor"))
@@ -1647,7 +1573,6 @@ fn read_glb_geometry(
                         .get("doubleSided")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    // K-MAT18: KHR extension factors round-trip into Material.
                     let ext_f = |ext: &str, field: &str| -> f32 {
                         exts.and_then(|e| e.get(ext))
                             .and_then(|e| e.get(field))
@@ -1657,8 +1582,6 @@ fn read_glb_geometry(
                     let clearcoat = ext_f("KHR_materials_clearcoat", "clearcoatFactor");
                     let clearcoat_roughness =
                         ext_f("KHR_materials_clearcoat", "clearcoatRoughnessFactor");
-                    // KHR sheen has no strength factor: presence implies the
-                    // layer is active (strength 1.0 round-trip approximation).
                     let sheen = if exts.and_then(|e| e.get("KHR_materials_sheen")).is_some() {
                         1.0
                     } else {
@@ -1703,7 +1626,6 @@ fn read_glb_geometry(
                         });
 
                     let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
-                    // Slot 0 stays the default material so primitives without one keep it (#187).
                     if out.materials.is_empty() {
                         out.materials.push(Material::default());
                     }
@@ -1731,7 +1653,6 @@ fn read_glb_geometry(
                     Some(slot)
                 });
 
-            // Read triangle local indices (0..pos_count) so both vertices and COLOR_0 align.
             let local_indices: Vec<usize> = if let Some(idx_acc_i) = prim.get("indices").and_then(|v| v.as_u64()) {
                 let idx_acc = accessors.get(idx_acc_i as usize).ok_or("GLB indices accessor OOB")?;
                 let idx_bv_i = idx_acc.get("bufferView").and_then(|v| v.as_u64()).ok_or("GLB indices missing bufferView")? as usize;
@@ -1818,9 +1739,6 @@ fn read_glb_geometry(
                                 rows[col_ord[2]],
                             ]);
                     }
-                    // Audit F6: keep glTF split normals per corner
-                    // (weld averaging into vertex_normals remains as the
-                    // legacy channel).
                     if let Some(ref normals) = local_normals {
                         out.faces[fi].corner_normals =
                             vec![normals[col_ord[0]], normals[col_ord[1]], normals[col_ord[2]]];
@@ -1860,8 +1778,6 @@ fn read_glb_geometry(
     Ok(parts)
 }
 
-/// Load the active scene as named CAD parts from a binary glTF file.
-/// Drop the reserved default material slot (#187) when every face has a real material.
 fn drop_unused_default_slot(out: &mut PolyMesh) {
     if !out.materials.is_empty() && out.faces.iter().all(|f| f.mat_id != 0) {
         out.materials.remove(0);
@@ -1880,8 +1796,6 @@ pub fn read_glb_parts_file(path: &Path, yup: Option<bool>) -> Result<Vec<(String
     read_glb_parts(&bytes, yup)
 }
 
-/// Convert named static geometry into the explicit boolean union of its solids.
-/// Verified multi-shell parts (including cavities) can be used as a single operand.
 pub fn union_glb_parts(parts: Vec<(String, PolyMesh)>) -> Result<PolyMesh, String> {
     use crate::boolean::{boolean_op, check_overlapping_components, BoolOp, OverlapCheck};
     use crate::invariants::MeshInvariants;
@@ -1934,17 +1848,14 @@ pub fn union_glb_parts(parts: Vec<(String, PolyMesh)>) -> Result<PolyMesh, Strin
     operands.try_fold(first, |out, shell| boolean_op(&out, &shell, BoolOp::Union, None, 0))
 }
 
-/// Import a `.ply` mesh from bytes (`ascii`, `binary_little_endian`, or `binary_big_endian`).
 pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     read_ply_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
 }
 
-/// Import a binary (v7100–v7700) or ASCII `.fbx` mesh from bytes.
 pub fn read_fbx_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     read_fbx_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
 }
 
-/// Import a USD (`.usda` ASCII or `.usdc` PXR-USDC) mesh from bytes.
 pub fn read_usd_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     read_usd_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
 }
@@ -1965,7 +1876,6 @@ fn read_abc_bytes_with_limits(
     for obj in archive.objects {
         let sidx = sample_index.min(obj.point_samples.len().saturating_sub(1));
         let Some(pts0) = obj.point_samples.get(sidx) else { continue };
-        // F13: independently clamp per-property sample indices so mixed-cadence caches decode consistently.
         let ns_idx = sample_index.min(obj.normal_samples.len().saturating_sub(1));
         let uv_sidx = sample_index.min(obj.uv_samples.len().saturating_sub(1));
         let fc_sidx = sample_index.min(obj.face_count_samples.len().saturating_sub(1));
@@ -1980,15 +1890,11 @@ fn read_abc_bytes_with_limits(
             .get(fi_sidx)
             .map(Vec::as_slice)
             .unwrap_or(&obj.face_indices);
-        // GEO-03: apply the selected sample's xform (column-major 4x4,
-        // same convention as the writer) in file space before the
-        // Y-up -> Z-up conversion; stored normals get the same transform.
         let xf = obj
             .xform_samples
             .get(sample_index.min(obj.xform_samples.len().saturating_sub(1)))
             .or_else(|| obj.xform_samples.first())
             .copied();
-        // Direction transform shared by stored normals (xform + Y-up).
         let xf_dir = |n: [f32; 3]| -> Vec3 {
             let tn = match xf {
                 Some(m) => Vec3::new(
@@ -2017,8 +1923,6 @@ fn read_abc_bytes_with_limits(
             };
             mesh.add_vert(v);
         }
-        // GEO-03: carry the stored per-vertex normals of the selected
-        // sample through the same xform + Y-up conversion as the points.
         if let Some(ns) = obj.normal_samples.get(ns_idx).filter(|ns| ns.len() == pts0.len()) {
             mesh.vertex_normals.resize(mesh.verts.len(), Vec3::ZERO);
             for (j, n) in ns.iter().enumerate() {
@@ -2026,9 +1930,6 @@ fn read_abc_bytes_with_limits(
                 mesh.vertex_normals[base + j] = if tn.len_sq() > 1e-18 { tn.normalized() } else { Vec3::ZERO };
             }
         }
-        // Audit F12: face-varying (per-corner) normals — when the sample
-        // is corner-count sized (Blender writes N with geoScope=fvr),
-        // average per vertex through the same xform + Y-up conversion.
         let total_corners: usize = face_counts.iter().map(|&c| c.max(0) as usize).sum();
         let ns_fvr = obj.normal_samples.get(ns_idx).filter(|ns| {
             ns.len() == total_corners && total_corners > 0 && ns.len() != pts0.len()
@@ -2076,8 +1977,6 @@ fn read_abc_bytes_with_limits(
                     .map(|&i| base + i.max(0) as usize)
                     .collect();
                 let nf = mesh.add_face(ring, 0, Some("imported"));
-                // Audit F12: per-corner UVs from the `uv` GeomParam
-                // (direct corner order or via `.indices` remap).
                 if let Some(vals) = uv_vals {
                     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(cnt);
                     let mut complete = true;
@@ -2101,7 +2000,6 @@ fn read_abc_bytes_with_limits(
                         mesh.faces[nf].uvs = uvs;
                     }
                 }
-                // Audit F20: populate extra named UV GeomParams into mesh.uv_layers.
                 for (lname, extra_samples, extra_indices) in &obj.extra_uv_layers {
                     if let Some(vals) = extra_samples.get(sample_index.min(extra_samples.len().saturating_sub(1))) {
                         let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(cnt);
@@ -2127,15 +2025,11 @@ fn read_abc_bytes_with_limits(
                         }
                     }
                 }
-                // Audit F6: face-varying normals stored per corner.
-                // File order is CW; the reader reversed face_indices to
-                // CCW, so imported corner k maps to file corner cnt-1-k.
                 if let Some(ns) = ns_fvr {
                     mesh.faces[nf].corner_normals = (0..cnt)
                         .map(|k| xf_dir(ns[cursor + (cnt - 1 - k)]))
                         .collect();
                 }
-                // Populate vertex/corner colors from Alembic `.arbGeomParams`.
                 for (li, (cname, csamps, cidxs)) in obj.color_layers.iter().enumerate() {
                     if let Some(cvals) = csamps.get(sample_index.min(csamps.len().saturating_sub(1))) {
                         let mut fcols: Vec<[f32; 4]> = Vec::with_capacity(cnt);
@@ -2204,8 +2098,6 @@ fn hex_rgba_3mf(s: &str) -> Option<[f32; 4]> {
     None
 }
 
-/// Pure-Rust 3MF (`.3mf`) importer supporting OPC ZIP Store/Deflate packages, `<vertex>`, `<triangle>`,
-/// `<basematerials>/<base displaycolor=...>`, and `<model unit=...>` (`F24`).
 pub fn read_3mf_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err(format!("3MF exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
@@ -2359,7 +2251,6 @@ fn step_parse_refs(expr: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Pure-Rust faceted/B-Rep ISO 10303-21 STEP importer (`CLOSED_SHELL` & `OPEN_SHELL` `ADVANCED_FACE`s) (`F24`).
 pub fn read_step_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err(format!("STEP exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
@@ -2500,9 +2391,6 @@ pub fn read_step_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     Ok(mesh)
 }
 
-/// Import mesh bytes by format extension
-/// (`glb`, `obj`, `ply`, `stl`, `fbx`, `usd`, `usda`, `usdc`, `abc`, `3mf`, `step`, `stp`)
-/// with explicit resource limits and options.
 pub fn import_mesh_bytes_with_options(
     bytes: &[u8],
     ext: &str,
@@ -2550,8 +2438,6 @@ pub fn import_mesh_bytes_with_options(
     Ok(mesh)
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `ply`, `stl`, `fbx`, `usd`, `usda`, `usdc`, `abc`, `3mf`, `step`, `stp`)
-/// with optional `yup` override for `.glb`.
 pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
     import_mesh_bytes_with_options(
         bytes,
@@ -2563,12 +2449,10 @@ pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -
     )
 }
 
-/// Import mesh bytes by format extension.
 pub fn import_mesh_bytes(bytes: &[u8], ext: &str) -> Result<PolyMesh, String> {
     import_mesh_bytes_with_opts(bytes, ext, None)
 }
 
-/// Import mesh file from disk by extension (loading companion `.mtl` for `.obj` when referenced by `mtllib`).
 pub fn import_mesh_with_opts(path: &Path, yup: Option<bool>) -> Result<PolyMesh, String> {
     let ext = path
         .extension()
@@ -2600,7 +2484,6 @@ pub fn import_mesh_with_opts(path: &Path, yup: Option<bool>) -> Result<PolyMesh,
     import_mesh_bytes_with_opts(&bytes, ext, yup)
 }
 
-/// Import mesh file from disk by extension (`.glb`, `.obj`, `.stl`).
 pub fn import_mesh(path: &Path) -> Result<PolyMesh, String> {
     import_mesh_with_opts(path, None)
 }
@@ -2611,8 +2494,6 @@ mod tests {
 
     #[test]
     fn abc_xform_sample_offsets_imported_points() {
-        // GEO-03: the wrapper must apply the object's first xform sample
-        // (column-major) instead of discarding it.
         let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let mut xf = [0.0f64; 16];
         xf[0] = 1.0;
@@ -2645,7 +2526,6 @@ mod tests {
         let obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvn 0 0 2\nf 1//1 2//1 3//1 4//1\n";
         let m = read_obj_bytes_with_limits(obj.as_bytes(), 1024 * 1024, 1000).unwrap();
         assert_eq!(m.vertex_normals.len(), m.verts.len());
-        // Audit F2: OBJ +Z normal maps to engine -Y ((x,-z,y) o 0,0,2).
         assert!(
             m.vertex_normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-12 && n.y < -0.999 && n.z.abs() < 1e-12),
             "normalized stored normals expected: {:?}",
@@ -2655,13 +2535,9 @@ mod tests {
 
     #[test]
     fn obj_split_normals_survive_roundtrip_per_corner() {
-        // Audit F6 regression: two triangles share welded vertices but
-        // carry distinct per-corner normals; the split must survive
-        // import, export, and re-import (not averaged away).
         let obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvn 0 0 1\nvn 0 1 0\nf 1//1 2//1 3//1\nf 2//2 4//2 3//2\n";
         let m = read_obj_bytes_with_limits(obj.as_bytes(), 1024 * 1024, 1000).unwrap();
         assert_eq!(m.faces.len(), 2);
-        // OBJ vn (0,0,1) -> engine (0,-1,0); OBJ vn (0,1,0) -> engine (0,0,1).
         assert!(
             m.faces[0]
                 .corner_normals
@@ -2701,8 +2577,6 @@ mod tests {
 
     #[test]
     fn obj_axes_convert_to_blender_zup_on_import_and_export() {
-        // Audit F2 regression: Blender 5.3.1 exports engine vertex
-        // (3,5,7) as OBJ `v 3 7 -5` (forward=-Z, up=+Y defaults).
         let obj = "v 3 7 -5\nv 4 7 -5\nv 4 8 -5\nv 3 8 -5\nf 1 2 3 4\n";
         let m = read_obj_bytes_with_limits(obj.as_bytes(), 1024 * 1024, 1000).unwrap();
         assert!(
@@ -2720,9 +2594,6 @@ mod tests {
 
     #[test]
     fn abc_blender_fixture_imports_mesh_uvs_and_averaged_normals() {
-        // Audit F12 regression (import side): Blender 5.3.1 cube export
-        // imports as an 8-vert/6-face solid with per-face UVs and
-        // per-vertex normals averaged from face-varying N.
         let bytes = include_bytes!("test_fixtures/blender_cube.abc");
         let m = import_mesh_bytes_with_options(bytes, "abc", &ImportOptions::default()).unwrap();
         assert_eq!(m.verts.len(), 8, "cube verts");
@@ -2776,7 +2647,6 @@ mod tests {
 
     #[test]
     fn glb_roundtrip_preserves_uvs_and_normals() {
-        // Audit F5 regression: TEXCOORD_0 and NORMAL must survive import.
         let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         for f in &mut m.faces {
             f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -2793,8 +2663,6 @@ mod tests {
             "stored GLB normals must be unit length: {:?}",
             back.vertex_normals
         );
-        // Audit F6: split normals also persist per corner (box faces
-        // triangulate to 3 verts each in GLB).
         assert!(
             back.faces
                 .iter()
@@ -2805,9 +2673,6 @@ mod tests {
 
     #[test]
     fn glb_roundtrip_preserves_second_uv_layer_as_texcoord_1() {
-        // Audit F20 residual: named UV layers never reached IO.
-        // Extra aligned layers export as TEXCOORD_1.. and import
-        // back as uv_layers["UVMap.1"] (glTF has no layer names).
         let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         for f in &mut m.faces {
             f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -2844,11 +2709,6 @@ mod tests {
 
     #[test]
     fn stl_import_preserves_facet_normals_per_corner() {
-        // Audit F23 residual: STL facet normals were discarded
-        // (binary reader skipped the 12 normal bytes; ASCII parser
-        // ignored facet lines). Finite nonzero normals persist as
-        // per-corner split normals; zero normals (common exporter
-        // placeholder) stay absent.
         fn tri_bytes(normal: [f32; 3], pts: [[f32; 3]; 3]) -> Vec<u8> {
             let mut v = Vec::new();
             for c in normal {
@@ -2905,9 +2765,6 @@ mod tests {
 
     #[test]
     fn obj_import_preserves_split_normals_and_marks_sharp_edges() {
-        // E16/E18: two perpendicular quads sharing an edge with split OBJ normals
-        // preserve per-corner normals and mark the sharp seam in `sharp_edges`
-        // instead of synthesizing a blurred 45-deg vertex normal at shared corners.
         let obj = "\
 v 0 0 0
 v 1 0 0
@@ -2922,7 +2779,6 @@ f 1//2 4//2 6//2 5//2
 ";
         let m = import_mesh_bytes(obj.as_bytes(), "obj").unwrap();
         assert_eq!(m.faces.len(), 2);
-        // OBJ Y-up -> engine Z-up converts vn (0,0,1) to (0,-1,0) and (1,0,0) to (1,0,0).
         assert!(m.faces[0].corner_normals.iter().all(|n| (n.y + 1.0).abs() < 1e-6));
         assert!(m.faces[1].corner_normals.iter().all(|n| (n.x - 1.0).abs() < 1e-6));
         assert!(!m.sharp_edges.is_empty(), "E16: split-normal crease must populate sharp_edges");
@@ -3020,7 +2876,6 @@ f 1//2 4//2 6//2 5//2
 
     #[test]
     fn f14_f23_f24_obj_mtl_stl_ascii_3mf_and_open_step_roundtrip() {
-        // F14: OBJ + MTL material roundtrip
         let mut cube = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         cube.materials.push(Material {
             name: "copper".into(),
@@ -3038,7 +2893,6 @@ f 1//2 4//2 6//2 5//2
         assert!((obj_re.materials[0].color[0] - 0.85).abs() < 1e-3);
         assert!((obj_re.materials[0].metallic - 0.92).abs() < 1e-3);
 
-        // F23: ASCII STL roundtrip with per-subtri normals on a non-planar quad
         let mut twist = PolyMesh::new();
         twist.add_vert(Vec3::new(0.0, 0.0, 0.0));
         twist.add_vert(Vec3::new(1.0, 0.0, 0.0));
@@ -3054,7 +2908,6 @@ f 1//2 4//2 6//2 5//2
         let n1 = stl_back.faces[1].corner_normals[0];
         assert!((n0 - n1).len() > 0.05, "F23: non-planar sub-tris keep distinct normals: {n0:?} vs {n1:?}");
 
-        // F24: 3MF material roundtrip + open STEP export/import roundtrip
         let mf_bytes = crate::core::io::export::write_3mf_bytes_with_unit(&cube, crate::units::Unit::Millimeter).unwrap();
         let mf_back = import_mesh_bytes(&mf_bytes, "3mf").unwrap();
         assert_eq!(mf_back.verts.len(), 8);

@@ -1,6 +1,3 @@
-//! Geometry node graph types, dispatch, and evaluation
-//! (`geometry::nodes::graph`, parity G38 split): `GeoNodeKind`,
-//! `GeometryNodeGraph`, and the deterministic DAG evaluator.
 
 use super::field::default_one_f64;
 use super::*;
@@ -11,9 +8,6 @@ use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Fill mode for MeshPrimitiveCircle (Blender Mesh Circle
-/// fill_type; audit F34). None (Blender default) emits the ring
-/// only; TriangleFan is the legacy engine behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeshCircleFillType {
@@ -23,7 +17,6 @@ pub enum MeshCircleFillType {
     Ngon,
 }
 
-/// Procedural Geometry Nodes operator node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GeoNodeKind {
@@ -64,7 +57,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         crease_sharp: bool,
     },
-    /// Linear/simple polygon subdivision without smoothing (Blender `Subdivide Mesh` node).
     SubdivideMesh {
         input: String,
         #[serde(default = "default_subdivide_mesh_level")]
@@ -76,8 +68,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         open_top: bool,
     },
-    /// Bevels all edges of the input mesh (Blender Mesh Bevel node;
-    /// edge-selection socket input is not modeled, so all edges bevel).
     MeshBevel {
         input: String,
         width: f64,
@@ -86,21 +76,17 @@ pub enum GeoNodeKind {
         #[serde(default = "default_bevel_profile")]
         profile: f64,
     },
-    /// Splits vertices at sharp edges (Blender Edge Split node).
     EdgeSplit {
         input: String,
         #[serde(default = "default_edge_split_angle")]
         split_angle_deg: f64,
     },
-    /// Dual mesh of a closed-manifold input (Blender Dual Mesh node).
     DualMesh {
         input: String,
     },
-    /// Splits loose parts into instances (Blender Separate Components).
     SeparateComponents {
         input: String,
     },
-    /// LSCM unwrap (Blender UV Unwrap node analogue).
     UvUnwrap {
         input: String,
         #[serde(default = "default_uv_unwrap_angle")]
@@ -108,8 +94,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_uv_margin")]
         margin: f32,
     },
-    /// Packs UV islands (Blender Pack UV Islands; scoped analogue via
-    /// the kernel lightmap unwrap+pack pipeline).
     UvPackIslands {
         input: String,
         #[serde(default = "default_uv_margin")]
@@ -127,9 +111,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         taper_curve: Option<String>,
     },
-    /// Traces point-domain paths into curves (Blender Edge Paths to
-    /// Curves; multiple paths are a `List` of `Curve` values here, a
-    /// lone path stays a plain `Curve`).
     EdgePathsToCurves {
         mesh: String,
         #[serde(default)]
@@ -176,64 +157,51 @@ pub enum GeoNodeKind {
         #[serde(default = "default_rough")]
         roughness: f32,
     },
-    /// Displaces vertices along their normals by a scalar field (Blender Set Position).
     SetPosition {
         input: String,
         offset_field: Box<FieldExpr>,
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Deletes faces whose centroid selection field is > 0.5 (`invert` flips the test).
     DeleteGeometry {
         input: String,
         selection_field: Box<FieldExpr>,
         #[serde(default)]
         invert: bool,
     },
-    /// Stores a field as a named mesh attribute (Blender Store Named Attribute).
     StoreNamedAttribute {
         input: String,
         name: String,
-        /// `"point"`, `"face"`, or `"edge"`.
         domain: String,
         value_field: Box<FieldExpr>,
     },
-    /// Resamples a curve polyline to `count` evenly spaced points.
     ResampleCurve { curve: String, count: usize },
-    /// Converts a curve into point samples at its points.
     CurveToPoints { curve: String },
-    /// Converts mesh vertices into point samples.
     MeshToPoints { mesh: String },
-    /// Picks between two graph inputs by a constant switch.
     Switch {
         switch: bool,
         false_input: String,
         true_input: String,
     },
-    /// Circular arc through start/end points around a center (Blender Curve Primitive Arc).
     CurvePrimitiveArc {
         center: [f64; 3],
         start: [f64; 3],
         end: [f64; 3],
         resolution: usize,
     },
-    /// Closed circle curve (Blender Curve Primitive Circle).
     CurvePrimitiveCircle { radius: f64, resolution: usize },
-    /// Star polygon curve alternating inner/outer radius (Blender Curve Primitive Star).
     CurvePrimitiveStar {
         inner_radius: f64,
         outer_radius: f64,
         points: usize,
         resolution: usize,
     },
-    /// Spiral curve from start to end radius over whole rotations (Blender Curve Primitive Spiral).
     CurvePrimitiveSpiral {
         start_radius: f64,
         end_radius: f64,
         rotations: f64,
         steps: usize,
     },
-    /// Cubic Bézier segment curve (Blender Curve Primitive Bezier Segment).
     CurvePrimitiveBezierSegment {
         start: [f64; 3],
         start_handle: [f64; 3],
@@ -241,63 +209,42 @@ pub enum GeoNodeKind {
         end: [f64; 3],
         resolution: usize,
     },
-    /// Rectangle curve in XY plane (Blender Curve Primitive Quadrilateral).
     CurvePrimitiveQuadrilateral {
         width: f64,
         height: f64,
     },
-    /// Filled mesh from a closed curve outline (Blender Fill Curve).
     FillCurve { curve: String },
-    /// Rounds polyline corners (Blender Fillet Curve; radius is a
-    /// float field evaluated once per spline).
     FilletCurve {
         curve: String,
         radius: Box<FieldExpr>,
     },
-    /// Keeps the arc-length fraction `[start_u, end_u]` of a curve
-    /// (Blender Trim Curve; start/end are float fields evaluated
-    /// once per spline).
     TrimCurve {
         curve: String,
         start_u: Box<FieldExpr>,
         end_u: Box<FieldExpr>,
     },
-    /// Reverses curve point order (Blender Reverse Curve).
     ReverseCurve { curve: String },
-    /// Subdivides each curve segment into `cuts` pieces (Blender Subdivide Curve).
-    /// Subdivides each curve segment into `cuts` parts from an int
-    /// field evaluated once per spline (Blender Subdivide Curve).
     SubdivideCurve {
         curve: String,
         cuts: Box<FieldExpr>,
     },
-    /// Assigns a material index from an int field evaluated per face
-    /// (Blender Set Material Index).
     SetMaterial {
         input: String,
         material_index: Box<FieldExpr>,
     },
-    /// Stores a field as the point-domain `id` attribute (Blender Set ID).
     SetId {
         input: String,
         id_field: Box<FieldExpr>,
     },
-    /// Sets smooth/flat shading from a bool field evaluated per face
-    /// (Blender Set Shade Smooth; mesh-global smooth angle applies
-    /// only when the field is uniform over all faces).
     SetShadeSmooth {
         input: String,
         smooth: Box<FieldExpr>,
     },
-    /// Converts point samples into a verts-only mesh (Blender Points to Vertices).
     PointsToVertices { points: String },
-    /// Extrudes boundary edges along an offset vector (Blender Extrude Mesh, simplified).
     ExtrudeMesh {
         input: String,
         offset: [f64; 3],
     },
-    /// Full-mode Extrude Mesh (`faces` | `edges` | `vertices`, `individual`, `selection_field`,
-    /// `offset_scale`; Blender Extrude Mesh parity).
     ExtrudeMeshMode {
         input: String,
         #[serde(default)]
@@ -311,14 +258,12 @@ pub enum GeoNodeKind {
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Deletes vertices by point selection field (Blender Delete Geometry, point domain).
     DeletePoints {
         input: String,
         selection_field: Box<FieldExpr>,
         #[serde(default)]
         invert: bool,
     },
-    /// Cone primitive via tube sweep (Blender Mesh Primitive Cone).
     MeshPrimitiveCone {
         radius_bottom: f64,
         radius_top: f64,
@@ -327,7 +272,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_fill_ngon")]
         fill_type: MeshCircleFillType,
     },
-    /// Cylinder primitive via tube sweep (Blender Mesh Primitive Cylinder).
     MeshPrimitiveCylinder {
         radius: f64,
         depth: f64,
@@ -335,41 +279,33 @@ pub enum GeoNodeKind {
         #[serde(default = "default_fill_ngon")]
         fill_type: MeshCircleFillType,
     },
-    /// Renames a named attribute (Blender Rename Attribute).
     RenameAttribute {
         input: String,
         old_name: String,
         new_name: String,
     },
-    /// Removes a named attribute (Blender Remove Attribute).
     RemoveAttribute { input: String, name: String },
-    /// Laplacian-blurs a point Float attribute over mesh neighbors (Blender Blur Attribute).
     BlurAttribute {
         input: String,
         name: String,
         iterations: usize,
     },
-    /// Interpolates a named attribute to another domain (Blender Evaluate on Domain).
     EvaluateOnDomain {
         input: String,
         attribute: String,
         domain: String,
     },
-    /// Transfers a named attribute from a source graph input (Blender Transfer Attributes).
     TransferAttributeNode {
         input: String,
         source: String,
         attribute: String,
     },
-    /// Gathers a Float attribute by per-element index field (Blender Sample Index).
     SampleIndexAttribute {
         input: String,
         source_attribute: String,
         dest_attribute: String,
         index_field: Box<FieldExpr>,
     },
-    /// Evaluates a field on the same mesh at per-element indices and stores the
-    /// result (Blender Evaluate at Index, materialized as an attribute).
     EvaluateAtIndex {
         input: String,
         dest_attribute: String,
@@ -380,8 +316,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         clamp: bool,
     },
-    /// Evaluates a field on a separate source geometry at per-element indices
-    /// and stores the result on the destination (Blender Sample Index).
     SampleIndex {
         input: String,
         geometry: String,
@@ -393,7 +327,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         clamp: bool,
     },
-    /// Stores a vector field as a Float3 named attribute (Blender Store Named Attribute, vector).
     StoreVectorAttribute {
         input: String,
         name: String,
@@ -401,7 +334,6 @@ pub enum GeoNodeKind {
         domain: String,
         value_field: Box<VectorFieldExpr>,
     },
-    /// Stores a color field as a Color named attribute (Blender Store Named Attribute, color).
     StoreColorAttribute {
         input: String,
         name: String,
@@ -409,7 +341,6 @@ pub enum GeoNodeKind {
         domain: String,
         value_field: Box<ColorFieldExpr>,
     },
-    /// Stores a rotation field as a Quaternion named attribute (Blender Store Named Attribute, rotation).
     StoreRotationAttribute {
         input: String,
         name: String,
@@ -417,15 +348,12 @@ pub enum GeoNodeKind {
         domain: String,
         value_field: Box<RotationFieldExpr>,
     },
-    /// Displaces vertices by a vector field (Blender Set Position vector offset).
     SetPositionVector {
         input: String,
         offset_field: Box<VectorFieldExpr>,
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Stores a vector field's X/Y/Z components as three Float attributes
-    /// (Blender Separate Vector; a Scale socket field separates identically).
     SeparateVector {
         input: String,
         #[serde(default = "default_point_domain")]
@@ -435,8 +363,6 @@ pub enum GeoNodeKind {
         dest_y: String,
         dest_z: String,
     },
-    /// Stores a vector built from three scalar fields as Float3
-    /// (Blender Combine Vector / Combine XYZ; scale likewise).
     CombineVector {
         input: String,
         dest_attribute: String,
@@ -446,7 +372,6 @@ pub enum GeoNodeKind {
         y_field: Box<FieldExpr>,
         z_field: Box<FieldExpr>,
     },
-    /// Alias shape of SeparateVector for scale fields (Blender scales are Vector sockets).
     SeparateScale {
         input: String,
         #[serde(default = "default_point_domain")]
@@ -456,7 +381,6 @@ pub enum GeoNodeKind {
         dest_y: String,
         dest_z: String,
     },
-    /// Alias shape of CombineVector for scale fields.
     CombineScale {
         input: String,
         dest_attribute: String,
@@ -466,9 +390,6 @@ pub enum GeoNodeKind {
         y_field: Box<FieldExpr>,
         z_field: Box<FieldExpr>,
     },
-    /// Stores a color field's RGBA channels as four Float attributes
-    /// (Blender Separate Color; `mode` accepts only `"rgb"` — HSV/HSL are
-    /// rejected with `[CHECK]` in this batch, documented simplification).
     SeparateColor {
         input: String,
         #[serde(default = "default_point_domain")]
@@ -481,8 +402,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_color_mode_rgb")]
         mode: String,
     },
-    /// Stores a color built from scalar fields as Color
-    /// (Blender Combine Color, RGB mode; alpha defaults to 1 when omitted).
     CombineColor {
         input: String,
         dest_attribute: String,
@@ -494,8 +413,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         alpha_field: Option<Box<FieldExpr>>,
     },
-    /// Stores a rotation field's Euler XYZ components (radians) as three
-    /// Float attributes (Blender Separate Rotation).
     SeparateRotation {
         input: String,
         #[serde(default = "default_point_domain")]
@@ -505,8 +422,6 @@ pub enum GeoNodeKind {
         dest_y: String,
         dest_z: String,
     },
-    /// Stores a rotation built from Euler XYZ scalar fields (radians) as
-    /// Quaternion (Blender Combine Rotation).
     CombineRotation {
         input: String,
         dest_attribute: String,
@@ -516,8 +431,6 @@ pub enum GeoNodeKind {
         y_field: Box<FieldExpr>,
         z_field: Box<FieldExpr>,
     },
-    /// Stores a scalar field as a curve attribute (Blender Store Named Attribute
-    /// on curves; `domain`: "point" or "curve"), parity G33.
     StoreCurveAttribute {
         curve: String,
         name: String,
@@ -525,8 +438,6 @@ pub enum GeoNodeKind {
         domain: String,
         value_field: Box<FieldExpr>,
     },
-    /// Sets per-point handle types ("free"/"auto"/"vector"/"align") for the
-    /// left/right/both handles of selected points (Blender Set Curve Handle Type).
     SetCurveHandleType {
         curve: String,
         handle_type: String,
@@ -535,8 +446,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Sets left or right handle positions from a vector field plus optional
-    /// offset for selected points (Blender Set Curve Handles).
     SetCurveHandles {
         curve: String,
         mode: String,
@@ -546,36 +455,22 @@ pub enum GeoNodeKind {
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Sets the spline type ("poly"/"bezier"/"nurbs") of the curve
-    /// (Blender Spline Type node; single-spline selection in the curve domain).
     SetCurveSplineType {
         curve: String,
         spline_type: String,
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// External Grease Pencil component injected by `evaluate_gp_with_inputs`.
     ExternalGreasePencil {
         input_key: String,
     },
-    /// Converts a curve into a single-stroke or multi-stroke Grease Pencil (Blender Curves to Grease Pencil).
     CurvesToGreasePencil { curve: String },
-    /// Deforms curves onto a surface mesh (Blender Deform Curves on
-    /// Surface; Aetheria projects each point/handle to its closest
-    /// surface point — Blender transfers via surface UV attachment +
-    /// rest-position frames, which this graph value model does not
-    /// carry, so closest-point projection is the scoped analogue).
     DeformCurvesOnSurface { curve: String, surface: String },
-    /// Deforms curves rigidly in the closest surface triangle's orthonormal frame
-    /// from `rest_surface` onto `deformed_surface` (Blender Deform Curves on Surface
-    /// rest-frame follicle attachment parity).
     DeformCurvesOnSurfaceRest {
         curve: String,
         rest_surface: String,
         deformed_surface: String,
     },
-    /// Image datablock reference by properties (scoped analogue of a
-    /// Texture datablock socket source; pixel data is out of scope).
     ImageSource {
         name: String,
         width: u32,
@@ -591,30 +486,19 @@ pub enum GeoNodeKind {
         #[serde(default)]
         is_tiled: bool,
     },
-    /// Image properties (Blender Image Info node).
     ImageInfo { image: String },
-    /// Converts GP strokes into an `AttributedCurve` preserving per-point
-    /// `radius`/`color`/`softness`/`draw_time` and per-stroke metadata so
-    /// curve nodes (`SetCurveRadius`, `SetPosition`, etc.) round-trip cleanly
-    /// back through `CurvesToGreasePencil`.
     GreasePencilToAttributedCurves {
         grease_pencil: String,
         #[serde(default)]
         all_strokes: bool,
     },
-    /// Converts one GP stroke (`stroke_index`, default first) into a curve
-    /// polyline (Blender Grease Pencil to Curves, single-stroke boundary).
     GreasePencilToCurves {
         grease_pencil: String,
         #[serde(default)]
         stroke_index: usize,
-        /// Emit all strokes concatenated instead of one stroke.
         #[serde(default)]
         all_strokes: bool,
     },
-    /// Sets GP stroke point colors (mode "stroke", per-point color/opacity
-    /// fields) or fill color/opacity per stroke (mode "fill")
-    /// (Blender Set Grease Pencil Color).
     SetGreasePencilColor {
         grease_pencil: String,
         #[serde(default = "default_gp_color_mode_stroke")]
@@ -625,81 +509,62 @@ pub enum GeoNodeKind {
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Sets per-stroke opacity from a field evaluated per stroke
-    /// (Blender Set Grease Pencil Opacity equivalent).
     SetGreasePencilOpacity {
         grease_pencil: String,
         opacity_field: Box<FieldExpr>,
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Sets per-point softness from a point-domain field
-    /// (Blender Set Grease Pencil Softness).
     SetGreasePencilSoftness {
         grease_pencil: String,
         softness_field: Box<FieldExpr>,
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Sets GP depth order: "layers_2d" (default order) or "location_3d"
-    /// (Blender Set Grease Pencil Depth Mode).
     SetGreasePencilDepthMode {
         grease_pencil: String,
         mode: String,
     },
-    /// Sets per-stroke visibility from a stroke-domain field (kernel D6).
     SetGreasePencilStrokeVisibility {
         grease_pencil: String,
         visibility_field: Box<FieldExpr>,
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Sets per-stroke fill id from a stroke-domain field (kernel D6).
     SetGreasePencilFillId {
         grease_pencil: String,
         fill_id_field: Box<FieldExpr>,
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Sets per-point draw time from a point-domain field (kernel D6).
     SetGreasePencilDrawTime {
         grease_pencil: String,
         draw_time_field: Box<FieldExpr>,
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Material info by index (kernel D6): outputs `material:<index>`
-    /// (graph GP values carry no material table).
     GreasePencilMaterialInfo { material_index: usize },
-    /// Keeps only strokes of one named layer (kernel D6).
     NamedLayerSelection {
         grease_pencil: String,
         layer_name: String,
     },
-    /// Merges two GP values' strokes (kernel D6).
     MergeLayers {
         first: String,
         second: String,
     },
-    /// Mean of a field over mesh points (Blender Field Average equivalent).
     FieldAverage { input: String, field: Box<FieldExpr> },
-    /// Minimum of a field over mesh points.
     FieldMin { input: String, field: Box<FieldExpr> },
-    /// Maximum of a field over mesh points.
     FieldMax { input: String, field: Box<FieldExpr> },
-    /// Quadratic Bézier segment curve (Blender Curve Primitive Quadratic Bezier).
     CurvePrimitiveQuadraticBezier {
         start: [f64; 3],
         handle: [f64; 3],
         end: [f64; 3],
         resolution: usize,
     },
-    /// Icosphere primitive (Blender Mesh Primitive Ico Sphere).
     MeshPrimitiveIcoSphere {
         radius: f64,
         subdivisions: usize,
     },
-    /// Subdivided box primitive (Blender Mesh Primitive Cube).
     MeshPrimitiveCube {
         #[serde(default = "default_one_f64")]
         sx: f64,
@@ -714,44 +579,33 @@ pub enum GeoNodeKind {
         #[serde(default = "default_two_usize")]
         verts_z: usize,
     },
-    /// Disc primitive: center fan mesh (Blender Mesh Primitive Circle).
     MeshPrimitiveCircle {
         radius: f64,
         vertices: usize,
         #[serde(default)]
         fill_type: MeshCircleFillType,
     },
-    /// Single-edge line primitive (Blender Mesh Primitive Line).
     MeshPrimitiveLine {
         start: [f64; 3],
         end: [f64; 3],
         #[serde(default = "default_line_count")]
         count: usize,
     },
-    /// Regular grid of points inside a mesh volume (Blender Distribute Points in Grid).
     DistributePointsInGrid {
         mesh: String,
         grid_resolution: [usize; 3],
     },
-    /// Random points inside a mesh volume (Blender Distribute Points in Volume).
     DistributePointsInVolume {
         mesh: String,
         count: usize,
         seed: u64,
     },
-    /// Connects point samples into a polyline curve (Blender Points to Curves).
     PointsToCurves { points: String },
-    /// Extracts the longest boundary loop of a mesh as a curve (Blender Mesh to Curve).
     MeshToCurve { mesh: String },
-    /// Wraps geometry as a single instance at the origin (Blender Geometry to Instance).
     GeometryToInstance { geometry: String },
-    /// Voxelizes a mesh interior into a density volume (Blender Mesh to Volume).
     MeshToVolume { mesh: String, voxel_size: f64 },
-    /// Extracts a mesh from a volume density threshold (Blender Volume to Mesh).
     VolumeToMesh { volume: String, threshold: f64 },
-    /// Splats point samples into a density volume (Blender Points to Volume).
     PointsToVolume { points: String, voxel_size: f64 },
-    /// Density volume of an analytic sphere SDF (Blender SDF Grid primitive equivalent).
     SdfSphereVolume {
         center: [f64; 3],
         radius: f64,
@@ -759,7 +613,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_sdf_padding")]
         padding: f64,
     },
-    /// Density volume of an analytic box SDF (Blender SDF Grid primitive equivalent).
     SdfBoxVolume {
         min: [f64; 3],
         max: [f64; 3],
@@ -767,9 +620,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_sdf_padding")]
         padding: f64,
     },
-    /// Selects start/end control points of a curve as bool attribute `"endpoint_selection"`
-    /// (Blender Endpoint Selection node, §7 curve editing; sizes are
-    /// int fields evaluated once per spline).
     EndpointSelection {
         curve: String,
         #[serde(default = "default_count_field")]
@@ -777,9 +627,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_count_field")]
         end_size: Box<FieldExpr>,
     },
-    /// Declarative procedural hair grooming on a scalp mesh (§5 hair parity):
-    /// distributes guide roots, interpolates child curls, applies optional
-    /// comb/smooth/straighten/length grooming, and emits tapered tube meshes.
     HairGroomCurves {
         scalp: String,
         #[serde(default = "default_hair_guides")]
@@ -815,126 +662,102 @@ pub enum GeoNodeKind {
         #[serde(default)]
         seed: u64,
     },
-    /// Combines keyed node outputs into a `GeoValue::Bundle` (§1C).
     CombineBundle {
         entries: BTreeMap<String, String>,
     },
-    /// Merges multiple bundles deterministically (later keys overwrite earlier, §1C).
     JoinBundle {
         bundles: Vec<String>,
     },
-    /// Extracts one named entry out of a bundle (§1C).
     SeparateBundle {
         bundle: String,
         key: String,
     },
-    /// Packs node outputs into an ordered `GeoValue::List` (§1C).
     CombineList {
         items: Vec<String>,
     },
-    /// Indexes into a `GeoValue::List` (§1C).
     GetListItem {
         list: String,
         index: usize,
     },
-    /// Captures a parameterized subgraph closure (§1C).
     Closure {
         input_param: String,
         body_nodes: BTreeMap<String, GeoNodeKind>,
         output_node: String,
     },
-    /// Evaluates a closure with a supplied input value (§1C).
     EvaluateClosure {
         closure: String,
         input: String,
     },
-    /// MacCormack semi-Lagrangian grid advection by constant velocity * dt (§1C, audit B6).
     GridAdvect {
         volume: String,
         velocity: [f64; 3],
         dt: f64,
     },
-    /// Clamps grid voxel values to [min, max] (§1C).
     GridClip {
         volume: String,
         min: f32,
         max: f32,
     },
-    /// Curl magnitude of a 3-component velocity grid tuple (§1C).
     GridCurl {
         vx: String,
         vy: String,
         vz: String,
     },
-    /// Divergence of a 3-component velocity grid tuple (§1C).
     GridDivergence {
         vx: String,
         vy: String,
         vz: String,
     },
-    /// Finite-difference spatial gradient along x|y|z|magnitude (§1C).
     GridGradient {
         volume: String,
         axis: String,
     },
-    /// 6-neighbor discrete Laplacian of a scalar grid (§1C).
     GridLaplacian {
         volume: String,
     },
-    /// Iterative 3x3x3 box-filter smoothing on a volume grid (§1C).
     GridMean {
         volume: String,
         #[serde(default = "default_one_usize")]
         iterations: usize,
     },
-    /// 3x3x3 median filter on a volume grid (§1C).
     GridMedian {
         volume: String,
     },
-    /// Iterative Jacobi Poisson solver `nabla^2 u = rhs` (§1C).
     GridPoisson {
         rhs: String,
         #[serde(default = "default_poisson_iters")]
         iterations: usize,
     },
-    /// Zeroes voxels with `|v| < threshold` (§1C).
     GridPrune {
         volume: String,
         threshold: f32,
     },
-    /// Morphological 6-neighbor max dilation (§1C).
     GridDilate {
         volume: String,
         #[serde(default = "default_one_usize")]
         iterations: usize,
     },
-    /// Morphological 6-neighbor min erosion (§1C).
     GridErode {
         volume: String,
         #[serde(default = "default_one_usize")]
         iterations: usize,
     },
-    /// Voxel-grid union/intersect/difference boolean (§1C).
     GridTopologyBoolean {
         a: String,
         b: String,
         op: String,
     },
-    /// Trilinearly samples a volume grid at `position` -> `Float` (§1C).
     GridSample {
         volume: String,
         position: [f64; 3],
     },
-    /// Counts active voxels (`|v| > 1e-6`) -> `Float` (§1C).
     GridVoxelInfo {
         volume: String,
     },
-    /// Trilinearly resamples a volume grid to a target `voxel_size` (§1C).
     GridResample {
         volume: String,
         voxel_size: f64,
     },
-    /// Elementwise volume math (`add|sub|mul|max|min|invert`, §1C).
     GridMath {
         a: String,
         #[serde(default)]
@@ -943,20 +766,16 @@ pub enum GeoNodeKind {
         #[serde(default)]
         scalar: f32,
     },
-    // --- K-SIM17 sparse/SDF/PDE grid operators (remainder of the 28) ---
-    /// Deactivate Voxels: zeroes cells with `|v| <= threshold`.
     GridDeactivate {
         volume: String,
         #[serde(default)]
         threshold: f32,
     },
-    /// Grid to Points: active-cell centers as points.
     GridToPoints {
         volume: String,
         #[serde(default)]
         threshold: f32,
     },
-    /// Volume Cube: dense cube grid filled with `value`.
     VolumeCube {
         center: [f64; 3],
         size: f64,
@@ -964,70 +783,57 @@ pub enum GeoNodeKind {
         #[serde(default = "default_one_f32")]
         value: f32,
     },
-    /// SDF boolean on volume grids (`union|min`, `intersect|max`, `difference|max(a,-b)`).
     SdfGridBoolean {
         a: String,
         b: String,
         op: String,
     },
-    /// SDF offset: adds `offset` to every cell.
     SdfOffset {
         volume: String,
         offset: f64,
     },
-    /// SDF fillet approximation: neighbor-mean blur passes scaled by radius.
     SdfFillet {
         volume: String,
         radius: f64,
     },
-    /// SDF mean curvature `div(grad/|grad|)` per cell.
     SdfMeanCurvature {
         volume: String,
     },
-    /// SDF mean (neighbor blur, SDF-named alias of GridMean).
     SdfMean {
         volume: String,
         #[serde(default = "default_one_usize")]
         iterations: usize,
     },
-    /// SDF median (SDF-named alias of GridMedian).
     SdfMedian {
         volume: String,
     },
-    /// SDF Laplacian (SDF-named alias of GridLaplacian).
     SdfLaplacian {
         volume: String,
     },
-    /// Field to Grid: evaluates a scalar field at voxel centers.
     FieldToGrid {
         field: Box<FieldExpr>,
         voxel_size: f64,
         bounds_min: [f64; 3],
         bounds_max: [f64; 3],
     },
-    /// Points to SDF Grid: unsigned distance to nearest point per cell.
     PointsToSdfGrid {
         points: String,
         voxel_size: f64,
         bounds_min: [f64; 3],
         bounds_max: [f64; 3],
     },
-    /// Sample Grid Index: value at a voxel index -> Float.
     GridSampleIndex {
         volume: String,
         index: [i64; 3],
     },
-    /// Set Grid Background: inactive (zero) cells take `background`.
     GridSetBackground {
         volume: String,
         background: f32,
     },
-    /// Set Grid Transform: translates the grid origin.
     GridSetTransform {
         volume: String,
         translate: [f64; 3],
     },
-    /// Rasterize Points: stamps density within `radius` of points.
     RasterizePoints {
         points: String,
         voxel_size: f64,
@@ -1035,7 +841,6 @@ pub enum GeoNodeKind {
         bounds_min: [f64; 3],
         bounds_max: [f64; 3],
     },
-    /// Multi-step stateful simulation feedback zone (§1C).
     SimulationZone {
         initial: String,
         step_nodes: BTreeMap<String, GeoNodeKind>,
@@ -1043,12 +848,9 @@ pub enum GeoNodeKind {
         step_output: String,
         steps: usize,
         dt: f64,
-        /// K-SIM16 Skip: execute the step body every `skip_frames+1`
-        /// frames with `sim_dt` scaled by the stride (bake speedup).
         #[serde(default)]
         skip_frames: usize,
     },
-    /// K-SIM16 Repeat Zone: stateless loop feeding `state_param`.
     RepeatZone {
         initial: String,
         body_nodes: BTreeMap<String, GeoNodeKind>,
@@ -1056,64 +858,45 @@ pub enum GeoNodeKind {
         body_output: String,
         iterations: usize,
     },
-    /// K-SIM16 For Each Geometry Element: body subgraph evaluated per
-    /// element (point = single-vertex mesh, face = single-face mesh),
-    /// outputs joined (Blender per-element semantics subset).
     ForEachElement {
         input: String,
         domain: String,
         body_nodes: BTreeMap<String, GeoNodeKind>,
         body_output: String,
     },
-    /// Deterministic snapshot marker storing `bake_hash` on mesh output (§1C).
     BakeGeometry {
         input: String,
         bake_id: String,
     },
-    /// Reads a Wavefront OBJ file into `GeoValue::Mesh` (§1C).
     ImportObj {
         path: String,
     },
-    /// Reads a binary or ASCII STL file into `GeoValue::Mesh` (§1C).
     ImportStl {
         path: String,
     },
-    /// Reads XYZ rows from CSV into `GeoValue::Points` (§1C).
     ImportCsv {
         path: String,
     },
-    /// Reads plain-text file stats (`line_count`, `byte_count`) into `Bundle` (§1C).
     ImportText {
         path: String,
     },
-    /// Reads an ASCII PLY file into `GeoValue::Mesh` or `GeoValue::Points` (§1C).
     ImportPly {
         path: String,
     },
-    /// Reads a sparse-volume file into `GeoValue::SparseVolume`: either the
-    /// Aetheria-custom container written by `ExportVdb`, or a real OpenVDB
-    /// `.vdb` archive (FloatGrid subset: modern file versions, LZ4/ZLIB
-    /// Blosc or ZIP payloads, uniform voxel scale; see `nodes::openvdb`).
-    /// Unsupported variants are rejected with an explicit error.
-    /// The variant name is kept for serialized-graph compatibility.
     ImportVdb {
         path: String,
     },
-    /// Reads a Niantic `.spz` Gaussian splat cloud (gzip or raw `NGSP` v2/v3/v4 -> `GeoValue::Points`).
     ImportSpz {
         path: String,
     },
-    /// Converts a dense `VolumeGrid` into an `8x8x8`-bricked `SparseVolumeGrid`.
     ToSparseVolume {
         volume: String,
         #[serde(default = "default_sparse_tol")]
         tolerance: f32,
     },
-    /// Materializes a `SparseVolumeGrid` into a dense `VolumeGrid`.
     ToDenseVolume {
         volume: String,
     },
-    /// Iterative XPBD distance-constraint solver for cloth/softbody meshes.
     XpbdSolver {
         mesh: String,
         #[serde(default = "default_xpbd_steps")]
@@ -1130,29 +913,19 @@ pub enum GeoNodeKind {
         pin_top: bool,
         #[serde(default)]
         floor_z: Option<f64>,
-        /// K-SIM16: Gauss-Seidel passes per step (default 4).
         #[serde(default = "default_xpbd_iters")]
         iterations: usize,
-        /// K-SIM16 pin_position constraint: vertex indices held fixed.
         #[serde(default)]
         pinned_indices: Vec<usize>,
-        /// K-SIM16 rod_bend_twist analogue: diagonal (bend) distance
-        /// constraints across face diagonals; 0 disables (legacy).
         #[serde(default)]
         bend_stiffness: f64,
-        /// K-SIM16 friction_edge/face analogue: tangential velocity
-        /// damping for verts resting on `floor_z` (0..1).
         #[serde(default)]
         friction: f64,
-        /// K-SIM16 constraint graph coloring: order distance
-        /// constraints by greedy edge coloring (parallel-safe groups).
         #[serde(default)]
         constraint_coloring: bool,
-        /// Optional mesh obstacle collider node pushed out with normal projection and friction.
         #[serde(default)]
         collider: Option<String>,
     },
-    // --- K-SIM18 spatial / stats / instances / mesh / curves ---
     GeometryProximity {
         mesh: String,
         target: String,
@@ -1226,7 +999,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_unit_scale")]
         scale: [f64; 3],
     },
-    /// Translates each instance position (Blender Translate Instances).
     TranslateInstances {
         instances: String,
         #[serde(default)]
@@ -1234,7 +1006,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_true_bool")]
         local_space: bool,
     },
-    /// Rotates instances around Z (or world/local axes; Blender Rotate Instances).
     RotateInstances {
         instances: String,
         #[serde(default)]
@@ -1242,7 +1013,6 @@ pub enum GeoNodeKind {
         #[serde(default = "default_true_bool")]
         local_space: bool,
     },
-    /// Scales instances around `center` or local origin (Blender Scale Instances).
     ScaleInstances {
         instances: String,
         #[serde(default = "default_unit_scale")]
@@ -1258,9 +1028,6 @@ pub enum GeoNodeKind {
     ConvexHull {
         mesh: String,
     },
-    /// Delaunay triangulation of the input points' XY projection
-    /// (Blender Delaunay Triangulation node; mesh output subset,
-    /// no constrained inputs or Triangle Indices field output).
     Delaunay2D {
         mesh: String,
     },
@@ -1272,30 +1039,23 @@ pub enum GeoNodeKind {
         #[serde(default)]
         distance: f64,
     },
-    /// Merges points within a distance (Blender Merge Points; audit F40).
     MergePoints {
         input: String,
         #[serde(default = "default_merge_points_distance")]
         distance: f64,
     },
-    /// Sets geometry to point cloud type (Blender Set Point Cloud Type;
-    /// audit F40). Optional selection field keeps matching points.
     SetPointCloudType {
         input: String,
         #[serde(default)]
         selection: Option<Box<FieldExpr>>,
     },
-    /// Curves along face-group boundaries (Blender Face Group Boundaries;
-    /// audit F40). Boundary edges emit as curve point pairs.
     FaceGroupBoundaries {
         mesh: String,
     },
-    /// Sets geometry name attribute (Blender Set Geometry Name; audit F40).
     SetGeometryName {
         geometry: String,
         name: String,
     },
-    /// Returns material list from geometry (Blender Geometry Materials; audit F40).
     GeometryMaterials {
         geometry: String,
     },
@@ -1344,48 +1104,32 @@ pub enum GeoNodeKind {
         curve: String,
         field: Box<FieldExpr>,
     },
-    /// Sets the point-domain `tilt` attribute from a field (Blender
-    /// Set Curve Tilt).
     SetCurveTilt {
         curve: String,
         tilt_field: Box<FieldExpr>,
     },
-    /// Sets the point-domain `radius` attribute (Blender Set Point Radius;
-    /// same storage/eval as Set Curve Radius in this graph model).
     SetPointRadius {
         curve: String,
         radius_field: Box<FieldExpr>,
     },
-    /// Sets the spline NURBS order attribute `nurbs_order` from a field
-    /// (Blender Set NURBS Order; spline-domain field, evaluated once).
     SetNurbsOrder {
         curve: String,
         order_field: Box<FieldExpr>,
     },
-    /// Sets per-point NURBS weights attribute `nurbs_weight` from a field
-    /// (Blender Set NURBS Weight).
     SetNurbsWeight {
         curve: String,
         weight_field: Box<FieldExpr>,
     },
-    /// Sets the spline cyclic flag attribute `cyclic` from a bool
-    /// field evaluated once per spline (Blender Set Spline Cyclic;
-    /// stored, not yet consumed by curve evaluation).
     SetSplineCyclic {
         curve: String,
         #[serde(default = "default_cyclic_field")]
         cyclic: Box<FieldExpr>,
     },
-    /// Sets the spline resolution attribute `resolution` from an
-    /// int field evaluated once per spline (Blender Set Spline
-    /// Resolution; stored, evaluation uses its own resolution).
     SetSplineResolution {
         curve: String,
         #[serde(default = "default_spline_resolution")]
         resolution: Box<FieldExpr>,
     },
-    /// Scene time in seconds (Blender Scene Time node; reads the graph
-    /// evaluation scene-time scope, default 0 outside a timed scope).
     InputSceneTime {},
     OffsetPointInCurve {
         curve: String,
@@ -1397,7 +1141,6 @@ pub enum GeoNodeKind {
         from_index: i64,
         to_index: i64,
     },
-    // --- K-SIM19 function nodes (matrix / string / list / bundle) ---
     CombineMatrix {
         #[serde(default)]
         translate: [f64; 3],
@@ -1467,8 +1210,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         delimiter: String,
     },
-    /// Joins a list of strings (or a scalar string) with `delimiter`
-    /// (Blender `StringJoin`; inverse of `StringSplit`).
     StringJoin {
         input: String,
         #[serde(default)]
@@ -1523,45 +1264,32 @@ pub enum GeoNodeKind {
     ClosureToList {
         input: String,
     },
-    // --- K-SIM15 control flow / context / nested groups ---
-    /// Blender Menu Switch: selects `inputs[menu_index]`.
     MenuSwitch {
         inputs: Vec<String>,
         menu_index: usize,
     },
-    /// Blender Index Switch: selects `inputs[index]`.
     IndexSwitch {
         inputs: Vec<String>,
         index: i64,
     },
-    /// Viewer passthrough (preview via `evaluate_viewer`).
     Viewer {
         input: String,
     },
-    /// Warning passthrough (message collected via `collect_warnings`).
     Warning {
         input: String,
         message: String,
     },
-    /// Scene context: passthrough of another object supplied as an
-    /// external input under `object_key` (Blender Object Info analogue).
     ObjectInfo {
         object_key: String,
     },
-    /// Scene context: the host object itself (external `"input"` mesh).
     SelfObject {
         #[serde(default = "default_self_object_input")]
         input: String,
     },
-    /// Nested node group: evaluates the inline subgraph with its
-    /// `"input"` external bound to this node's evaluated input mesh.
     NodeGroup {
         subgraph: Box<GeometryNodeGraph>,
         input: String,
     },
-    /// Points primitive (Blender `node_geo_points.cc`): generates `count`
-    /// points with evaluated `position_field` (default origin) and
-    /// `radius_field` (default 0.1).
     Points {
         count: usize,
         #[serde(default)]
@@ -1569,9 +1297,6 @@ pub enum GeoNodeKind {
         #[serde(default)]
         radius_field: Option<Box<FieldExpr>>,
     },
-    /// Set Mesh Normal (Blender `node_geo_set_mesh_normal.cc`): writes
-    /// normalized custom normals on `"point"`, `"face"`, or `"corner"` domain
-    /// into the `custom_normal` attribute (honored by subsequent field sites).
     SetMeshNormal {
         input: String,
         normal_field: Box<VectorFieldExpr>,
@@ -1580,22 +1305,18 @@ pub enum GeoNodeKind {
         #[serde(default = "default_corner_domain")]
         domain: String,
     },
-    /// Store Named Vector Attribute (Float3) across Point/Edge/Face/FaceCorner.
     StoreNamedVectorAttribute {
         input: String,
         name: String,
         domain: String,
         value_field: Box<VectorFieldExpr>,
     },
-    /// Store Named Color Attribute (RGBA) across Point/Edge/Face/FaceCorner.
     StoreNamedColorAttribute {
         input: String,
         name: String,
         domain: String,
         value_field: Box<ColorFieldExpr>,
     },
-    /// Edge Vertices multi-output bundle (`vertex_index_1`, `vertex_index_2`,
-    /// `edge_length`, `edge_count`).
     EdgeVertices {
         mesh: String,
     },
@@ -1739,7 +1460,6 @@ fn default_gp_color_mode_stroke() -> String {
     "stroke".to_string()
 }
 
-/// Directed Acyclic Graph of Geometry Nodes evaluated deterministically into a [`PolyMesh`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeometryNodeGraph {
@@ -1930,7 +1650,6 @@ pub(crate) fn icosphere_mesh(radius: f64, subdivisions: usize) -> PolyMesh {
 }
 
 pub(super) fn ray_triangle_hit(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
-    // Möller–Trumbore, front/back faces both count for parity tests.
     let e1 = b - a;
     let e2 = c - a;
     let h = dir.cross(e2);
@@ -2042,10 +1761,6 @@ pub(super) fn reduce_field_over_mesh(
 }
 
 
-/// K-SIM16 constraint graph coloring: greedy edge coloring of the
-/// mesh distance-constraint graph (edges sorted lexicographically).
-/// Returns one color per edge; edges sharing a vertex always differ,
-/// so same-color constraints are independent (parallel-safe groups).
 pub fn color_distance_constraints(mesh: &PolyMesh) -> Vec<usize> {
     let mut edge_set = BTreeSet::new();
     for f in &mesh.faces {
@@ -2139,8 +1854,6 @@ impl Drop for ExternalGpScopeGuard {
 }
 
 impl GeometryNodeGraph {
-    /// Evaluates the DAG with an injected Grease Pencil input map and scene time,
-    /// returning the final [`GeoGreasePencil`] component.
     pub fn evaluate_gp_with_inputs(
         &self,
         external_meshes: &BTreeMap<String, PolyMesh>,
@@ -2157,7 +1870,6 @@ impl GeometryNodeGraph {
         self.eval_grease_pencil(&self.output_node, external_meshes, &mut visiting, &mut cache)
     }
 
-    /// Evaluates the DAG bottom-up starting at `output_node`, rejecting cycles with `[CHECK]`.
     pub fn evaluate_mesh(
         &self,
         external_inputs: &BTreeMap<String, PolyMesh>,
@@ -2168,8 +1880,6 @@ impl GeometryNodeGraph {
         Self::coerce_to_mesh(val)
     }
 
-    /// Like [`Self::evaluate_mesh`] with a scene-time scope for
-    /// `FieldExpr::SceneTime` (K-SIM15 scene context).
     pub fn evaluate_mesh_with_time(
         &self,
         external_inputs: &BTreeMap<String, PolyMesh>,
@@ -2181,7 +1891,6 @@ impl GeometryNodeGraph {
         r
     }
 
-    /// Evaluates a single named node (Viewer preview, K-SIM15).
     pub fn evaluate_viewer(
         &self,
         node_id: &str,
@@ -2192,7 +1901,6 @@ impl GeometryNodeGraph {
         self.eval_node(node_id, external_inputs, &mut visiting, &mut cache)
     }
 
-    /// Collects `Warning` node messages (including inside nested groups).
     pub fn collect_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         for kind in self.nodes.values() {
@@ -2257,9 +1965,6 @@ impl GeometryNodeGraph {
         }
     }
 
-    /// Extracts polyline points from `Curve` or `AttributedCurve` values.
-    /// Attributed Bezier curves are sampled through their resolved handles
-    /// (kernel parity §7); Poly/Nurbs curves pass their points through.
     pub(super) fn curve_points_of(val: GeoValue) -> Result<Vec<Vec3>, String> {
         match val {
             GeoValue::Curve(pts) => Ok(pts),
@@ -2283,8 +1988,6 @@ impl GeometryNodeGraph {
         }
     }
 
-    /// Evaluates a curve input into attributed form: plain curves gain
-    /// point handles, `Poly` type, and empty attributes (parity G33).
     pub(super) fn eval_curve_attributed(
         &self,
         input: &str,

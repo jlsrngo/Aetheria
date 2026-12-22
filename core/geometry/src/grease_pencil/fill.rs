@@ -1,25 +1,14 @@
-//! Multi-curve fill triangulation (kernel K-GP5): strokes sharing a
-//! `fill_id` form one fill group of islands and holes. Loops are
-//! projected onto their group's Newell plane (not an assumed XY plane),
-//! nested by containment depth (even = island outer, odd = hole), and
-//! triangulated with the shaping crate's polygon-with-holes ear
-//! clipper. Deviasi v1: self-intersecting loops are not split at
-//! intersection points (upstream `intersection_points`); the underlying
-//! clipper's degenerate fallback applies.
 
 use crate::core::math::Vec3;
 use crate::core::shaping::curves::triangulate_polygon_with_holes_2d;
 use std::collections::HashMap;
 
-/// One closed curve participating in a fill group.
 #[derive(Debug, Clone)]
 pub struct GpFillCurveInput {
     pub points: Vec<Vec3>,
-    /// Fill group identity; negative values mean "own group per curve".
     pub fill_id: i32,
 }
 
-/// Triangulated fill result for one `fill_id` group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpFillMesh {
     pub fill_id: i32,
@@ -115,8 +104,6 @@ fn fallback_plane_normal(points: &[Vec3]) -> Vec3 {
     best
 }
 
-/// Splits a potentially self-intersecting closed loop (3D + 2D projection)
-/// at edge intersections and vertex-on-edge touches into simple sub-loops.
 fn split_self_intersecting_loop(
     pts3: &[Vec3],
     pts2: &[(f64, f64)],
@@ -127,7 +114,6 @@ fn split_self_intersecting_loop(
     }
     let mut pool3 = pts3.to_vec();
     let mut pool2 = pts2.to_vec();
-    // Per-edge interior split records: (parameter s in (0, 1), vertex_id).
     let mut edge_splits: Vec<Vec<(f64, usize)>> = vec![Vec::new(); n];
     let mut any_split = false;
 
@@ -153,7 +139,6 @@ fn split_self_intersecting_loop(
                 any_split = true;
             }
         }
-        // Check non-adjacent vertices touching edge `i` (T-junction self-touch).
         let ab = (b.0 - a.0, b.1 - a.1);
         let len2 = ab.0 * ab.0 + ab.1 * ab.1;
         if len2 > 1e-24 {
@@ -192,7 +177,6 @@ fn split_self_intersecting_loop(
         }
     }
 
-    // Peel simple cycles whenever the closed walk revisits a vertex.
     let mut sub_cycles: Vec<Vec<usize>> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut pos: HashMap<usize, usize> = HashMap::new();
@@ -248,10 +232,7 @@ fn interior_probe_2d(pts: &[(f64, f64)]) -> (f64, f64) {
     pts[0]
 }
 
-/// Triangulates all fill groups. Curves with fewer than 3 distinct
-/// points are ignored; groups whose loops are collinear produce no mesh.
 pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
-    // Group by fill_id (negative ids are singletons).
     let mut group_order: Vec<i32> = Vec::new();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, c) in curves.iter().enumerate() {
@@ -276,8 +257,6 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
             vertices: Vec::new(),
             triangles: Vec::new(),
         };
-        // Plane basis from the largest loop's Newell normal (with non-collinear
-        // triple fallback for symmetric self-intersecting loops).
         let largest = curve_ids
             .iter()
             .max_by_key(|&&ci| curves[ci].points.len())
@@ -297,7 +276,6 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
         let u = seed.cross(normal).normalized();
         let v = normal.cross(u);
 
-        // Build projected loops sharing the group vertex list.
         let mut loops: Vec<Loop2d> = Vec::new();
         for &ci in curve_ids {
             let mut pts: Vec<Vec3> = Vec::new();
@@ -332,8 +310,6 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
             continue;
         }
 
-        // Nesting depth via containment of an interior probe point per sub-loop
-        // (a loop can only be strictly enclosed by a loop of strictly larger area).
         for i in 0..loops.len() {
             let probe = interior_probe_2d(&loops[i].pts2);
             let area_i = signed_area_2d(&loops[i].pts2).abs();
@@ -351,7 +327,7 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
 
         for oi in 0..loops.len() {
             if loops[oi].depth % 2 != 0 {
-                continue; // holes are consumed by their outer island
+                continue;
             }
             let outer = &loops[oi];
             let mut outer_pts = outer.pts2.clone();
@@ -427,8 +403,6 @@ mod tests {
 
     #[test]
     fn fill_group_with_hole_area_is_outer_minus_hole() {
-        // 4x4 outer (area 16) with a 2x2 hole (area 4), hole wound CCW
-        // (wrong on purpose: must be re-oriented to CW).
         let meshes = triangulate_fill_groups(&[
             GpFillCurveInput {
                 points: square(0.0, 0.0, 2.0, true),
@@ -475,7 +449,6 @@ mod tests {
 
     #[test]
     fn fill_tilted_plane_uses_newell_basis() {
-        // Unit square on plane z = x: true area sqrt(2).
         let pts = vec![
             v(0.0, 0.0, 0.0),
             v(1.0, 0.0, 1.0),
@@ -504,8 +477,6 @@ mod tests {
 
     #[test]
     fn fill_self_intersecting_bowtie_splits_and_triangulates_cleanly() {
-        // Symmetric bowtie in XY: (0,0)->(2,2)->(2,0)->(0,2) crosses at (1,1).
-        // Each triangle lobe has area 1.0 -> total area 2.0.
         let bowtie = vec![
             v(0.0, 0.0, 0.0),
             v(2.0, 2.0, 0.0),

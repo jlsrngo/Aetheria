@@ -1,20 +1,11 @@
-//! BMesh-style operators: cleanup (`geometry::core::model::ops::cleanup`, parity G39 split).
 
 use super::*;
 use crate::modifiers::helpers::{cotangent_weight, solve_dense_system};
 
-/// Merges vertices closer than `dist` (Blender BMesh `remove_doubles`).
-/// Vertices within `dist` form connected clusters; the survivor of a
-/// two-vert cluster is its lowest index, of larger clusters the member
-/// nearest the cluster centroid (Blender deduplicate_target_calc_fn).
-/// Faces whose remapped loop repeats a vertex split at the repeat
-/// (keeping valid sub-polygons) instead of being dropped whole
-/// (audit A23). Corner and per-vertex layers follow the merge.
 pub fn remove_doubles(mesh: &PolyMesh, dist: f64, op_id: u32) -> Result<PolyMesh, String> {
     if !(dist.is_finite() && dist >= 0.0) {
         return Err("[CHECK] remove_doubles dist must be finite and >= 0".into());
     }
-    // Connected clusters of the within-dist graph (spatial hash search).
     fn find(parent: &mut [usize], mut x: usize) -> usize {
         while parent[x] != x {
             parent[x] = parent[parent[x]];
@@ -86,8 +77,6 @@ pub fn remove_doubles(mesh: &PolyMesh, dist: f64, op_id: u32) -> Result<PolyMesh
         compact.insert(old, verts.len());
         verts.push(mesh.verts[old]);
     }
-    // Split a remapped loop at repeated vertices into simple sub-loops
-    // (entries are (compacted vert, original corner position)).
     fn split_loop_entries(entries: Vec<(usize, usize)>) -> Vec<Vec<(usize, usize)>> {
         let mut dup: Option<(usize, usize)> = None;
         'outer: for i in 0..entries.len() {
@@ -168,12 +157,6 @@ struct LaplacianLoop {
     f: [f64; 3],
 }
 
-/// Matrix-free PCG solve of the normal equations `(AᵀA) x = Aᵀ rhs` for
-/// the sparse implicit-Laplacian system (audit K8), where `rows` are the
-/// assembled sparse rows of `A`. Jacobi preconditioner from `diag(AᵀA)`;
-/// warm-started at the current unknown positions. Returns `None` on
-/// breakdown/non-convergence (caller keeps the input positions, matching
-/// the dense path's contract).
 fn pcg_normal_solve(
     rows: &[BTreeMap<usize, f64>],
     rhs: &[[f64; 3]],
@@ -195,7 +178,6 @@ fn pcg_normal_solve(
         }
     }
     let matvec = |x: &[f64], out: &mut [f64]| {
-        // t = A x
         let mut t = vec![0.0f64; nv];
         for (r, row) in rows.iter().enumerate() {
             let mut s = 0.0;
@@ -204,7 +186,6 @@ fn pcg_normal_solve(
             }
             t[r] = s;
         }
-        // out = Aᵀ t
         out.iter_mut().for_each(|v| *v = 0.0);
         for (r, row) in rows.iter().enumerate() {
             for (&i, &v) in row {
@@ -215,7 +196,6 @@ fn pcg_normal_solve(
     let max_iter = (4 * nv).clamp(2000, 30_000);
     let mut solution = vec![Vec3::ZERO; nv];
     for c in 0..3 {
-        // b = Aᵀ rhs_c
         let mut b = vec![0.0f64; nv];
         for (r, row) in rows.iter().enumerate() {
             for (&i, &v) in row {
@@ -278,14 +258,6 @@ fn pcg_normal_solve(
     Some(solution)
 }
 
-/// One implicit cotangent-Laplacian sweep (Blender `bmo_smooth_laplacian_vert_exec`
-/// system): selected faces are faces whose vertices are all selected; unknown
-/// variables are the selected, non-degenerate vertices; all other vertices
-/// stay fixed and contribute to the right-hand side. `lambda` drives both the
-/// interior cotangent term (`lambda_factor`) and the boundary term
-/// (`lambda_border`). Systems above 1500 unknowns solve the same sparse
-/// system with a matrix-free PCG normal-equations iteration (audit K8:
-/// no dense matrix and no fidelity cliff at the threshold).
 fn laplacian_implicit_sweep(
     mesh: &PolyMesh,
     selected: &BTreeSet<usize>,
@@ -436,8 +408,6 @@ fn laplacian_implicit_sweep(
             1.0 + lambda / (4.0 * ring_areas[v])
         };
     }
-    // Entries for one row (unknown) into a column vertex; fixed columns move
-    // to the right-hand side.
     fn add_sparse(
         rows: &mut Vec<BTreeMap<usize, f64>>,
         rhs: &mut Vec<[f64; 3]>,
@@ -482,8 +452,6 @@ fn laplacian_implicit_sweep(
         }
     }
 
-    // Small systems keep the exact dense solve; large systems solve the
-    // same sparse system by PCG on the normal equations (audit K8).
     let solution: Vec<[f64; 3]> = if unk <= 1500 {
         let mut mat = vec![vec![0.0f64; unk]; unk];
         for (i, row) in rows.iter().enumerate() {
@@ -506,8 +474,6 @@ fn laplacian_implicit_sweep(
     for (i, &v) in unknowns.iter().enumerate() {
         out[v] = Vec3::new(solution[i][0], solution[i][1], solution[i][2]);
     }
-    // Blender validate_solution guard: revert endpoints of edges whose length
-    // changed outside [0.15, 1.8]x (SMOOTH_LAPLACIAN_*_EDGE_PERCENTAGE).
     let mut revert = vec![false; n];
     for &(a, b) in edge_count.keys() {
         let len_old = (positions[a] - positions[b]).len();
@@ -525,12 +491,6 @@ fn laplacian_implicit_sweep(
     out
 }
 
-/// Implicit cotangent-Laplacian smoothing of the selected vertices (Blender
-/// BMesh `smooth_laplacian`, kernel parity K8): solves Blender's implicit
-/// system once per iteration with `factor` as both `lambda_factor` and
-/// `lambda_border`; weights are rebuilt from current positions each iteration.
-/// Selected faces are faces whose vertices are all in `vert_indices`; vertices
-/// without selected faces (and degenerate `zerola` vertices) stay fixed.
 pub fn smooth_laplacian_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -558,8 +518,6 @@ pub fn smooth_laplacian_verts(
     }
     Ok(out)
 }
-/// Reverses winding of selected faces (Blender BMesh `reverse_faces` subset
-/// of `normals` operator).
 pub fn flip_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -581,8 +539,6 @@ pub fn flip_faces(
     }
     Ok(out)
 }
-/// Recalculates outward winding from signed volume (Blender BMesh
-/// `recalc_face_normals` outside mode).
 pub fn recalc_outside_normals(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     let mut out = mesh.clone();
     out.ensure_outward_winding();
@@ -591,9 +547,6 @@ pub fn recalc_outside_normals(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, S
     }
     Ok(out)
 }
-/// Fills the face color alpha of selected faces with `alpha` (Blender BMesh
-/// `fill_attribute` color-channel equivalent for this mesh model: per-face
-/// color alpha is the fillable scalar channel; RGB is preserved/white-init).
 pub fn fill_attribute_alpha(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -648,16 +601,12 @@ mod tests {
         mesh.verts[4].z = 1.0;
         let all: Vec<usize> = (0..9).collect();
         let out = smooth_laplacian_verts(&mesh, &all, 1.0, 1, 1).unwrap();
-        // Center stays on axis. With lambda=1 the implicit center coefficient
-        // is 1 + 1/(4*ring_area) where ring_area ~= 9.12 for the spiked grid,
-        // giving z ~= 0.973 (explicit Jacobi factor 1 would zero it at once).
         assert!(out.verts[4].x.abs() < 1e-12 && out.verts[4].y.abs() < 1e-12);
         assert!(
             out.verts[4].z > 0.9 && out.verts[4].z < 0.99,
             "implicit spike height {}",
             out.verts[4].z
         );
-        // D4 symmetry: corners share z and |x|,|y|; edge-mids share z.
         for &ci in &[2usize, 6, 8] {
             assert!((out.verts[ci].z - out.verts[0].z).abs() < 1e-12);
             assert!((out.verts[ci].x.abs() - out.verts[0].x.abs()).abs() < 1e-12);
@@ -666,15 +615,12 @@ mod tests {
         for &ei in &[3usize, 5, 7] {
             assert!((out.verts[ei].z - out.verts[1].z).abs() < 1e-12);
         }
-        // Second implicit iteration smooths further.
         let out2 = smooth_laplacian_verts(&mesh, &all, 1.0, 2, 1).unwrap();
         assert!(out2.verts[4].z < out.verts[4].z);
     }
 
     #[test]
     fn smooth_laplacian_flat_interior_is_fixed_point() {
-        // Interior vertex of a flat regular grid is discrete-harmonic for the
-        // cotangent weights, so the implicit solve leaves it unchanged.
         let mesh = grid_3x3();
         let all: Vec<usize> = (0..9).collect();
         let out = smooth_laplacian_verts(&mesh, &all, 1.0, 1, 1).unwrap();
@@ -689,10 +635,8 @@ mod tests {
     fn smooth_laplacian_requires_selected_faces() {
         let mut mesh = grid_3x3();
         mesh.verts[4].z = 1.0;
-        // Single vertex: no face is fully selected -> Blender no-op.
         let single = smooth_laplacian_verts(&mesh, &[4], 1.0, 1, 1).unwrap();
         assert_eq!(single.verts, mesh.verts);
-        // One full quad selected: its vertices move, all others stay exact.
         let quad_sel = smooth_laplacian_verts(&mesh, &[0, 1, 3, 4], 1.0, 1, 1).unwrap();
         for v in [2usize, 5, 6, 7, 8] {
             assert_eq!(quad_sel.verts[v], mesh.verts[v], "vertex {v} must stay fixed");
@@ -705,9 +649,6 @@ mod tests {
 
     #[test]
     fn smooth_laplacian_over_1500_unknowns_uses_pcg_path() {
-        // 41x41 grid: 1681 unknowns > 1500 threshold, so the implicit
-        // system takes the sparse PCG path (audit K8) instead of the
-        // former explicit-Jacobi fidelity cliff.
         let n_dim = 41usize;
         let mut mesh = PolyMesh::new();
         for row in 0..n_dim {
@@ -730,20 +671,17 @@ mod tests {
         let all: Vec<usize> = (0..n_dim * n_dim).collect();
         let out = smooth_laplacian_verts(&mesh, &all, 1.0, 1, 1).unwrap();
         assert!(out.verts.iter().all(|v| v.is_finite()));
-        // Spike pulled down toward the plane, implicit height mostly kept.
         assert!(
             out.verts[center].z > 0.5 && out.verts[center].z < 1.0,
             "center z={}",
             out.verts[center].z
         );
-        // x/y symmetry of the PCG solution around the spike.
         let px = out.verts[center + 1].z;
         let py = out.verts[center + n_dim].z;
         assert!((px - py).abs() < 1e-9, "symmetry {px} vs {py}");
         let before: f64 = mesh.verts.iter().map(|v| v.z * v.z).sum();
         let after: f64 = out.verts.iter().map(|v| v.z * v.z).sum();
         assert!(after < before, "roughness {before} -> {after}");
-        // lambda = 0 is the identity even on the PCG path.
         let id = smooth_laplacian_verts(&mesh, &all, 0.0, 1, 1).unwrap();
         assert_eq!(id.verts, mesh.verts);
     }
@@ -757,10 +695,6 @@ mod tests {
 
     #[test]
     fn remove_doubles_cluster_survivor_is_nearest_centroid() {
-        // Audit A23: clusters of 3+ keep the member nearest the cluster
-        // centroid (Blender deduplicate_target_calc_fn), not the first
-        // occurrence. Chain A(0)-B(0.9)-C(1.8) at dist=1.0 clusters all
-        // three; centroid x=0.9 is B itself.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -780,9 +714,6 @@ mod tests {
 
     #[test]
     fn remove_doubles_splits_face_at_repeated_vert() {
-        // Audit A23: merging two verts of one pentagon makes the loop
-        // repeat the survivor; Blender splits the loop at the repeat
-        // (keeping the valid sub-polygon) instead of dropping the face.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -799,7 +730,6 @@ mod tests {
         assert_eq!(out.faces.len(), 1, "valid sub-polygon survives as one face");
         assert_eq!(out.faces[0].verts.len(), 3);
         assert_eq!(out.faces[0].uvs.len(), 3);
-        // Surviving corners are original positions 3 (survivor), 4, 0.
         assert_eq!(out.faces[0].uvs[0], [3.0, 0.0]);
         assert_eq!(out.faces[0].uvs[1], [4.0, 0.0]);
         assert_eq!(out.faces[0].uvs[2], [0.0, 0.0]);

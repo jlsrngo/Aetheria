@@ -1,5 +1,3 @@
-//! Pure-Rust triangle AABB BVH with Möller–Trumbore raycasting,
-//! Ericson closest-point surface distance, and AABB overlap queries.
 
 use crate::core::math::{Aabb, Vec3};
 use crate::core::PolyMesh;
@@ -564,7 +562,6 @@ mod tests {
         assert_eq!(bvh.len(), 12);
         assert!(!bvh.is_empty());
 
-        // Top face is face 0 at z = +3.0; shooting -Z from z=2.999 skipping face 0 hits bottom at z = -3.0
         let top_fi = (0..m.faces.len())
             .find(|&fi| m.face_normal(fi).z > 0.9)
             .unwrap();
@@ -574,7 +571,6 @@ mod tests {
         assert!((hit.t - 5.999).abs() < 1e-6);
         assert!(hit.normal.z < -0.9);
 
-        // Positive X and negative Y axis-aligned rays (testing zero-component slab safety)
         let hx = bvh
             .raycast(Vec3::new(-9.99, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), None)
             .unwrap();
@@ -585,7 +581,6 @@ mod tests {
             .unwrap();
         assert!((hy.t - 5.0).abs() < 1e-6);
 
-        // Oblique ray from outside
         let h_obl = bvh
             .raycast(Vec3::new(-20.0, -20.0, -20.0), Vec3::new(1.0, 1.0, 1.0), None)
             .unwrap();
@@ -594,7 +589,6 @@ mod tests {
 
     #[test]
     fn test_bvh_concave_ngon_and_closest_point() {
-        // Concave L-shape extruded 10 mm in Z
         let outer = vec![
             (0.0, 0.0),
             (20.0, 0.0),
@@ -607,18 +601,15 @@ mod tests {
         let bvh = TriBvh::build(&l_mesh);
         assert!(bvh.len() >= 16);
 
-        // Inside the concave notch (15, 15, 5): ray in +Z should miss!
         assert!(bvh
             .raycast(Vec3::new(15.0, 15.0, 5.0), Vec3::new(0.0, 0.0, 1.0), None)
             .is_none());
 
-        // Inside the L arm (3, 15, 10.1): ray in -Z should hit top face at t = 0.1
         let hit = bvh
             .raycast(Vec3::new(3.0, 15.0, 10.1), Vec3::new(0.0, 0.0, -1.0), None)
             .unwrap();
         assert!((hit.t - 0.1).abs() < 1e-6);
 
-        // Closest point from (10, 10, 5) to the L-notch walls (x=6 or y=6) is distance 4.0
         let dist = bvh.surface_distance(Vec3::new(10.0, 10.0, 5.0)).unwrap();
         assert!((dist - 4.0).abs() < 1e-6);
 
@@ -646,15 +637,12 @@ mod tests {
         bvh.query_aabb(&q, -0.5, &mut hits);
         assert_eq!(hits.len(), 12, "shrunk [-5.5..5.5]^3 should hit all 12 box tris");
 
-        // Inverted shrunk box [1..-1]^3 must return 0 hits
         bvh.query_aabb(&q, -7.0, &mut hits);
         assert!(hits.is_empty(), "over-shrunk empty box must return no hits");
 
-        // NaN eps must return 0 hits
         bvh.query_aabb(&q, f64::NAN, &mut hits);
         assert!(hits.is_empty(), "NaN eps must return no hits");
 
-        // Skewed binary tree forcing >128 stack depth into overflow Vec
         let mut deep = PolyMesh::new();
         for i in 0..200 {
             let x = -2.0_f64.powi(200 - i);

@@ -1,13 +1,7 @@
-//! GP eraser modes (kernel K-GP10-erase / C3): hard sphere-clipped
-//! splitting, soft radius/alpha falloff, and whole-stroke removal.
-//! `KeepCaps` shares the hard geometry; cap style on split ends is a
-//! datablock concern handled by the scene-core wrapper.
 
 use crate::core::math::Vec3;
 use crate::grease_pencil::interpolate::GpStrokeData;
 
-/// Eraser mode (subset of Blender `erase.cc`: Hard/Soft/Stroke, with
-/// KeepCaps as the hard variant preserving round caps at cuts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpEraseMode {
     Hard,
@@ -103,8 +97,6 @@ impl RunBuilder {
     }
 }
 
-/// Erases `stroke` around `center` with the given mode. Returns the
-/// resulting stroke pieces (1 for Soft/untouched, 0..n for Hard).
 pub fn gp_erase_stroke(
     stroke: &GpStrokeData,
     center: Vec3,
@@ -178,7 +170,6 @@ pub fn gp_erase_stroke(
                 let qa = dvec.dot(dvec);
                 let qb = 2.0 * oc.dot(dvec);
                 let qc = oc.dot(oc) - radius * radius;
-                // Erased interval(s) inside the sphere along [0,1].
                 let mut intervals: Vec<(f64, f64)> = Vec::new();
                 if qa > 1e-24 {
                     let disc = qb * qb - 4.0 * qa * qc;
@@ -195,7 +186,6 @@ pub fn gp_erase_stroke(
                     intervals.push((0.0, 1.0));
                     erased_any = true;
                 }
-                // Kept portions: [0, t0] and [t1, 1] (single interval).
                 let kept: Vec<(f64, f64)> = if intervals.is_empty() {
                     vec![(0.0, 1.0)]
                 } else {
@@ -252,9 +242,6 @@ pub fn gp_erase_stroke(
     }
 }
 
-/// Soft-erases `stroke` around `center` and prunes/splits vertices whose
-/// attenuated radius and alpha both fall to `<= 1e-4` (splitting cleanly at
-/// deleted interior runs while preserving valid kept pieces of `>= 2` points).
 pub fn gp_erase_soft_split(
     stroke: &GpStrokeData,
     center: Vec3,
@@ -345,7 +332,6 @@ mod tests {
         assert_eq!(out[0].points.len(), 2);
         assert!((out[0].points[1].x + 1.0).abs() < 1e-9, "{:?}", out[0].points);
         assert!((out[1].points[0].x - 1.0).abs() < 1e-9);
-        // Untouched eraser returns the original stroke.
         let far = gp_erase_stroke(&line(), Vec3::new(0.0, 10.0, 0.0), 1.0, GpEraseMode::Hard);
         assert_eq!(far.len(), 1);
         assert_eq!(far[0].points.len(), 2);

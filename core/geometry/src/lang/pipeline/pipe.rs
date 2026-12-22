@@ -1,4 +1,3 @@
-//! Mesh pipeline operator evaluation dispatch.
 use super::prelude::*;
 use super::*;
 
@@ -112,8 +111,6 @@ fn parse_elastic_deform(
 }
 
 impl<'a> Parser<'a> {
-    /// A mesh, or a list of meshes taken as their boolean union, so
-    /// `[cyl(...) for i in range(n)] | flat()` and `add([a, b])` work.
     pub(crate) fn mesh_or_union(&mut self, v: Val, ctx: &str) -> Result<PolyMesh, String> {
         match v {
             Val::List(items) => {
@@ -172,8 +169,6 @@ impl<'a> Parser<'a> {
                     .first()
                     .or_else(|| kw.get("other"))
                     .ok_or(format!("{ctx}: missing operand"))?;
-                // A list operand stands for its union: add/cut take every mesh as a tool;
-                // intersect keeps what lies inside any of them.
                 let mut others: Vec<PolyMesh> = match operand {
                     Val::List(items) => mesh_list(items.clone(), &ctx)?,
                     v => vec![v.as_mesh(&ctx)?],
@@ -316,8 +311,6 @@ impl<'a> Parser<'a> {
                         .unwrap_or(1.0),
                     &ctx,
                 )?;
-                // Audit B7: single authoritative default — BevelOptions::default()
-                // (was a hardcoded 0.5 here vs 2.0 in the kernel options).
                 let super_r = kw
                     .get("profile")
                     .or_else(|| kw.get("super_r"))
@@ -399,7 +392,6 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
-                // Kernel parity K2 amount modes: amount_type="percent"|"absolute"|"offset".
                 let amount_type = match kw
                     .get("amount_type")
                     .or_else(|| kw.get("amt_type"))
@@ -1097,9 +1089,6 @@ impl<'a> Parser<'a> {
                         "{ctx}: missing deform mode (bend|twist|taper|stretch|curve|lattice)"
                     ))?
                     .as_str(&ctx)?;
-                // The parameter each positional argument fills, as the arms below read them: the 3rd is
-                // the angle for bend and twist and the factor for taper. Any other mode is left unchecked
-                // so that deform_simple reports it as unknown.
                 let slots: Option<&[&str]> = match mode.to_lowercase().as_str() {
                     "curve" => Some(&["mode", "path", "axis"]),
                     "lattice" => Some(&["mode", "corners"]),

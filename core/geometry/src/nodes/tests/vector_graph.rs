@@ -161,12 +161,10 @@
         };
         let cube_mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
 
-        // StoreVectorAttribute(Position) equals the vertices.
         match &attrs_of("store_vec").get("pos_copy").unwrap().storage {
             AttributeStorage::Float3(v) => assert_eq!(*v, cube_mesh.verts),
             other => panic!("expected Float3 pos_copy, got {other:?}"),
         }
-        // StoreRotationAttribute(Z90) is [cos45, 0, 0, sin45] everywhere.
         let s45 = (std::f64::consts::FRAC_PI_4).sin_cos();
         match &attrs_of("store_rot").get("zrot").unwrap().storage {
             AttributeStorage::Quaternion(v) => assert!(
@@ -175,10 +173,8 @@
             ),
             other => panic!("expected Quaternion zrot, got {other:?}"),
         }
-        // SeparateVector(Position) components match vertex coordinates.
         let expected_xs: Vec<f64> = cube_mesh.verts.iter().map(|v| v.x).collect();
         assert_eq!(float_attr("sep_vec", "sx"), expected_xs);
-        // CombineVector(PosX,0,0) stores (x,0,0) triples.
         match &attrs_of("comb_vec").get("vx").unwrap().storage {
             AttributeStorage::Float3(v) => assert!(
                 v.iter().zip(cube_mesh.verts.iter()).all(|(t, p)| t.x == p.x && t.y == 0.0 && t.z == 0.0),
@@ -186,17 +182,14 @@
             ),
             other => panic!("expected Float3 vx, got {other:?}"),
         }
-        // SeparateScale(2,3,4) components are constant.
         assert!(float_attr("sep_scale", "scy").iter().all(|&v| v == 3.0));
         assert!(float_attr("sep_scale", "scz").iter().all(|&v| v == 4.0));
-        // SeparateColor RGB components; HSV mode rejected.
         assert!(float_attr("sep_color", "cr").iter().all(|&v| v == 0.25));
         assert!(float_attr("sep_color", "ca").iter().all(|&v| v == 1.0));
         assert!(graph
             .eval_node("sep_color_hsv", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
             .unwrap_err()
             .contains("[CHECK]"));
-        // CombineColor stores Color with default alpha 1.
         match &attrs_of("comb_color").get("col").unwrap().storage {
             AttributeStorage::Color(v) => assert!(
                 v.iter().all(|c| c == &[1.0f32, 0.5, 0.0, 1.0]),
@@ -204,12 +197,10 @@
             ),
             other => panic!("expected Color col, got {other:?}"),
         }
-        // SeparateRotation(axis Z, 90deg) gives euler z = pi/2.
         assert!(float_attr("sep_rot", "rz")
             .iter()
             .all(|&v| (v - std::f64::consts::FRAC_PI_2).abs() < 1e-9));
         assert!(float_attr("sep_rot", "rx").iter().all(|&v| v.abs() < 1e-9));
-        // CombineRotation(0,0,pi/2) stores quaternion attr.
         match &attrs_of("comb_rot").get("rot").unwrap().storage {
             AttributeStorage::Quaternion(v) => assert!(
                 v.iter().all(|q| (q[0] - s45.1).abs() < 1e-9 && (q[3] - s45.0).abs() < 1e-9),
@@ -217,7 +208,6 @@
             ),
             other => panic!("expected Quaternion rot, got {other:?}"),
         }
-        // SetPositionVector lifts the box by +0.5 in Z.
         match eval_value("lifted") {
             GeoValue::Attributed { mesh, .. } => {
                 let max_z = mesh.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max);

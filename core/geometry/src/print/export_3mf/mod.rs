@@ -1,5 +1,3 @@
-//! Pure-Rust mm-scaled Deflate `.3mf` (with Bambu/Orca/Prusa slicer metadata and
-//! 256x256 studio thumbnail) and mm-scaled faceted AP214 `.step` exporter.
 mod deflate;
 mod document;
 mod zip;

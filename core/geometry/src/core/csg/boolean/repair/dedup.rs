@@ -1,7 +1,5 @@
-//! Duplicate/opposing triangle cancellation and bad-edge counting/extraction.
 use super::super::prelude::*;
 
-/// Fast sort-based count of boundary + non-manifold edges (zero HashMaps).
 pub(crate) fn count_bad_edges(mesh: &PolyMesh) -> usize {
     if mesh.faces.is_empty() {
         return 1;
@@ -36,10 +34,8 @@ pub(crate) fn count_bad_edges(mesh: &PolyMesh) -> usize {
     bad
 }
 
-/// Sort-based deterministic opposing/duplicate triangle cancellation (16B packed entries, zero String clones).
 pub(crate) fn cancel_opposing_and_dup_tris(mesh: &mut PolyMesh) {
     let mut old_faces: Vec<Option<Face>> = mesh.faces.drain(..).map(Some).collect();
-    // Pack ([a, b, c]: [u32; 3], idx_sign: u32) = 16 bytes (half the size of ([usize; 3], u32, i32))
     let mut entries: Vec<([u32; 3], u32)> = Vec::with_capacity(old_faces.len());
     for (idx, opt_f) in old_faces.iter().enumerate() {
         let Some(f) = opt_f.as_ref() else {
@@ -100,7 +96,6 @@ pub(crate) fn canonical_tri(a: usize, b: usize, c: usize) -> ([usize; 3], i32) {
     }
 }
 
-/// Fast single-pass packed-u64 boundary edge & vertex extraction (zero HashMaps).
 pub(crate) fn collect_bad_edges_and_verts(mesh: &PolyMesh) -> (Vec<u64>, Vec<usize>, Vec<bool>) {
     let mut edges: Vec<u64> = Vec::with_capacity(mesh.faces.len() * 3);
     for f in &mesh.faces {
@@ -148,12 +143,10 @@ pub(crate) fn collect_bad_edges_and_verts(mesh: &PolyMesh) -> (Vec<u64>, Vec<usi
     (bad_edges, bad_verts, bad_mask)
 }
 
-/// Fast manifold + consistent-winding check (returns number of bad undirected/unoriented edges).
 pub(crate) fn count_bad_or_unoriented_edges(mesh: &PolyMesh) -> usize {
     if mesh.faces.is_empty() {
         return 1;
     }
-    // Pack (lo: 31 bits, hi: 32 bits, dir: 1 bit) into a single u64 for 2x faster cache-dense sort.
     let mut half_edges: Vec<u64> = Vec::with_capacity(mesh.faces.len() * 3);
     for f in &mesh.faces {
         let n = f.verts.len();

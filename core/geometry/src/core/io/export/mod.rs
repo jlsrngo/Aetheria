@@ -1,5 +1,3 @@
-//! Native exporters: Binary glTF 2.0 (.glb), Wavefront (.obj), Binary (.stl),
-//! 3MF (.3mf), faceted STEP (.step/.stp), and Blender (.blend via optional Blender CLI bridge).
 mod blend;
 mod color;
 mod dispatch;

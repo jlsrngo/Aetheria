@@ -1,5 +1,3 @@
-//! Vector field expressions (`geometry::nodes::vector_field`, parity G38
-//! split): `VectorFieldExpr` over scalar fields and rotation/color fields.
 
 use super::color_field::ColorFieldExpr;
 use super::field::{FieldContext, FieldExpr};
@@ -7,39 +5,22 @@ use super::rotation_field::{quat_rotate_vec, quat_to_euler_xyz, RotationFieldExp
 use crate::core::math::Vec3;
 use serde::{Deserialize, Serialize};
 
-/// Composable vector field expression (Blender Vector socket fields:
-/// Combine XYZ, Separate Vector inputs, Vector Math subset), parity G32.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum VectorFieldExpr {
     ConstVec { value: [f64; 3] },
-    /// Current element position.
     Position,
-    /// Position of the first edge vertex (Blender Edge Vertices
-    /// `Position 1`; lower endpoint in this kernel's sorted edge list).
     EdgeVertexPosition1,
-    /// Position of the second edge vertex (Blender `Position 2`).
     EdgeVertexPosition2,
-    /// Current element normal.
     Normal,
-    /// Unit tangent vector of the current element (curve spline tangent
-    /// or mesh UV/surface tangent; Blender Curve Tangent / Input Tangent).
     Tangent,
-    /// Mesh UV/surface tangent vector (Blender UV Tangent).
     UvTangent,
-    /// Named vector attribute by name with fallback across mesh & curve
-    /// domains (Blender Named Attribute, Vector data type).
     NamedVectorAttribute {
         name: String,
         fallback: Box<VectorFieldExpr>,
     },
-    /// Left bezier handle position of the current curve point
-    /// (Blender Input Curve Handles, left).
     CurveHandleLeft,
-    /// Right bezier handle position of the current curve point
-    /// (Blender Input Curve Handles, right).
     CurveHandleRight,
-    /// Vector from three scalar fields (Blender Combine XYZ / Combine Vector).
     CombineXYZ {
         x: Box<FieldExpr>,
         y: Box<FieldExpr>,
@@ -62,18 +43,14 @@ pub enum VectorFieldExpr {
         a: Box<VectorFieldExpr>,
         b: Box<VectorFieldExpr>,
     },
-    /// Unit-length copy; the zero vector stays zero (Blender Normalize).
     NormalizeVec { inner: Box<VectorFieldExpr> },
     MixVec {
         a: Box<VectorFieldExpr>,
         b: Box<VectorFieldExpr>,
         factor: Box<FieldExpr>,
     },
-    /// Color as vector: RGB channels, alpha dropped (Blender socket conversion).
     FromColor { inner: Box<ColorFieldExpr> },
-    /// Euler XYZ triple of a rotation field.
     RotationToEuler { inner: Box<RotationFieldExpr> },
-    /// Vector rotated by a rotation field (Blender Rotate Vector).
     RotateByRotation {
         vector: Box<VectorFieldExpr>,
         rotation: Box<RotationFieldExpr>,

@@ -1,4 +1,3 @@
-//! Argument-name bookkeeping, token kinds, and the source tokenizer.
 use super::prelude::*;
 use super::*;
 
@@ -83,8 +82,6 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
             line += 1;
             i += 1;
             if depth == 0 {
-                // Consume the entire contiguous run of whitespace/newlines/comments in O(N) total
-                // time; if the next real character is '|', suppress the newline (multi-line pipe).
                 while i < chars.len() {
                     if chars[i] == '\n' {
                         line += 1;
@@ -196,7 +193,6 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 let v: f64 = s
                     .parse()
                     .map_err(|_| format!("line {line}: invalid number '{s}'"))?;
-                // `1e999` parses fine but overflows to inf, which would leak into geometry and exports.
                 if !v.is_finite() {
                     return Err(format!(
                         "line {line}: non-finite number '{s}' (out of range)"

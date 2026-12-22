@@ -1,8 +1,3 @@
-//! GeometrySet-level node operations (`geometry::nodes::geometry_set_ops`, parity G5) —
-//! the operations behind Blender's *Evaluate on Domain*, *Store Named Attribute*,
-//! *Transfer Attributes*, *Set Position*, *Delete Geometry*, and *Distribute Points on
-//! Faces* nodes, evaluated directly on [`GeometrySet`] components (mesh / pointcloud /
-//! curve / instance attributes) with [`super::FieldExpr`] fields.
 
 use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
 use crate::core::math::Vec3;
@@ -16,9 +11,6 @@ use super::{
     MeshTopology, RotationFieldExpr, VectorFieldExpr,
 };
 
-/// Builds curve topology for a set from its splines plus the `spline_type`
-/// (Curve domain) and `handle_type_left/right` (Point domain) attributes
-/// when present (parity G33).
 fn curve_topology_of(set: &GeometrySet) -> CurveTopology {
     let total_points: usize = set.curves.iter().map(|c| c.len()).sum();
     let type_codes = curve_int_attribute(&set.curve_attributes, "spline_type", set.curves.len(), 0);
@@ -85,8 +77,6 @@ pub(super) fn edge_dihedrals_deg(mesh: &PolyMesh, edges: &[(usize, usize)]) -> V
         .collect()
 }
 
-/// Builds the evaluation context of every element of one component under
-/// `domain` (shared by the scalar/vector/color/rotation evaluators, G32).
 fn domain_contexts(
     set: &GeometrySet,
     component: &str,
@@ -269,7 +259,6 @@ fn domain_contexts(
     }
 }
 
-/// Evaluates `field` over one component under `domain`, returning Float values.
 pub fn evaluate_on_domain(
     set: &GeometrySet,
     component: &str,
@@ -283,7 +272,6 @@ pub fn evaluate_on_domain(
         .collect())
 }
 
-/// Evaluates a vector field over one component under `domain` (G32).
 pub fn evaluate_vector_on_domain(
     set: &GeometrySet,
     component: &str,
@@ -297,7 +285,6 @@ pub fn evaluate_vector_on_domain(
         .collect())
 }
 
-/// Evaluates a color field over one component under `domain` (G32).
 pub fn evaluate_color_on_domain(
     set: &GeometrySet,
     component: &str,
@@ -311,7 +298,6 @@ pub fn evaluate_color_on_domain(
         .collect())
 }
 
-/// Evaluates a rotation field over one component under `domain` (G32).
 pub fn evaluate_rotation_on_domain(
     set: &GeometrySet,
     component: &str,
@@ -325,11 +311,6 @@ pub fn evaluate_rotation_on_domain(
         .collect())
 }
 
-/// Gathers `value_field` evaluated on the source mesh at per-element indices
-/// evaluated on the destination mesh (Blender *Sample Index* / *Evaluate at
-/// Index*). Out-of-range indices yield `0.0`, or clamp to the valid range
-/// when `clamp` is set (Blender's `clamp` option). An empty source domain is
-/// a `[CHECK]` error, matching the field-reduction nodes.
 pub fn sample_index(
     dst: &GeometrySet,
     src: &GeometrySet,
@@ -359,8 +340,6 @@ pub fn sample_index(
         .collect())
 }
 
-/// Same-mesh gather (Blender *Evaluate at Index*): `value_field` at
-/// `index_field` indices, both evaluated on `set` under `domain`.
 pub fn evaluate_at_index(
     set: &GeometrySet,
     domain: AttributeDomain,
@@ -371,7 +350,6 @@ pub fn evaluate_at_index(
     sample_index(set, set, domain, index_field, value_field, clamp)
 }
 
-/// Stores a field evaluation as a named attribute on one component (Store Named Attribute).
 pub fn store_named_attribute(
     set: &mut GeometrySet,
     component: &str,
@@ -391,7 +369,6 @@ pub fn store_named_attribute(
     }
 }
 
-/// Statistics (min, max, mean, count) of a Float attribute (Blender Attribute Statistic node).
 pub fn attribute_statistic(
     attrs: &GeometryAttributes,
     name: &str,
@@ -411,7 +388,6 @@ pub fn attribute_statistic(
     Ok((min, max, mean, values.len()))
 }
 
-/// Stores a field as the point-domain `radius` curve attribute (Blender Set Curve Radius).
 pub fn set_curve_radius(set: &mut GeometrySet, field: &FieldExpr) -> Result<(), String> {
     let values = evaluate_on_domain(set, "curve", AttributeDomain::Point, field, 0)?;
     set.set_curve_attribute(NamedAttribute::new(
@@ -421,7 +397,6 @@ pub fn set_curve_radius(set: &mut GeometrySet, field: &FieldExpr) -> Result<(), 
     ))
 }
 
-/// Stores a field as the point-domain `tilt` curve attribute (Blender Set Curve Tilt).
 pub fn set_curve_tilt(set: &mut GeometrySet, field: &FieldExpr) -> Result<(), String> {
     let values = evaluate_on_domain(set, "curve", AttributeDomain::Point, field, 0)?;
     set.set_curve_attribute(NamedAttribute::new(
@@ -431,7 +406,6 @@ pub fn set_curve_tilt(set: &mut GeometrySet, field: &FieldExpr) -> Result<(), St
     ))
 }
 
-/// Arc length of every spline in the set (Blender Curve Length per-spline values).
 pub fn curve_spline_lengths(set: &GeometrySet) -> Vec<f64> {
     set.curves
         .iter()
@@ -441,7 +415,6 @@ pub fn curve_spline_lengths(set: &GeometrySet) -> Vec<f64> {
         .collect()
 }
 
-/// Stores per-spline arc lengths as the Curve-domain `length` attribute.
 pub fn store_curve_lengths(set: &mut GeometrySet) -> Result<(), String> {
     let lengths = curve_spline_lengths(set);
     set.set_curve_attribute(NamedAttribute::new(
@@ -451,14 +424,10 @@ pub fn store_curve_lengths(set: &mut GeometrySet) -> Result<(), String> {
     ))
 }
 
-/// Spline type codes of the set's curves (0=Poly default; Blender Spline Type
-/// materialized as the Curve-domain `spline_type` Int attribute, parity G33).
 pub fn curve_spline_types(set: &GeometrySet) -> Vec<i64> {
     curve_int_attribute(&set.curve_attributes, "spline_type", set.curves.len(), 0)
 }
 
-/// Stores per-spline type codes (0=Poly, 1=Bezier, 2=Nurbs) as the
-/// Curve-domain `spline_type` attribute; length must match the spline count.
 pub fn set_curve_spline_types(
     set: &mut GeometrySet,
     type_codes: &[i64],
@@ -477,8 +446,6 @@ pub fn set_curve_spline_types(
     ))
 }
 
-/// Endpoint selection over all curve points (Blender Endpoint Selection with
-/// constant sizes): first `start_size` and last `end_size` points per spline.
 pub fn curve_endpoint_selection(set: &GeometrySet, start_size: i64, end_size: i64) -> Vec<f64> {
     let field = FieldExpr::EndpointSelection {
         start_size: Box::new(FieldExpr::Const {
@@ -492,8 +459,6 @@ pub fn curve_endpoint_selection(set: &GeometrySet, start_size: i64, end_size: i6
         .unwrap_or_default()
 }
 
-/// Copies a named attribute from `src` to `dst` (same component), validating counts
-/// against the destination topology (Transfer Attributes node, same-topology case).
 pub fn transfer_attribute(
     dst: &mut GeometrySet,
     src: &GeometrySet,
@@ -520,8 +485,6 @@ pub fn transfer_attribute(
     }
 }
 
-/// Displaces mesh vertices along normals by a field (Set Position node on a GeometrySet,
-/// preserving mesh attributes).
 pub fn set_position_on_mesh(
     set: &mut GeometrySet,
     offset_field: &FieldExpr,
@@ -556,8 +519,6 @@ pub fn set_position_on_mesh(
     Ok(())
 }
 
-/// Deletes mesh faces by centroid selection field (Delete Geometry node; mesh attributes
-/// are dropped because their counts changed, other components untouched).
 pub fn delete_geometry_faces(
     set: &mut GeometrySet,
     selection_field: &FieldExpr,
@@ -586,7 +547,7 @@ pub fn delete_geometry_faces(
         ..Default::default() };
         let selected = selection_field.eval(&ctx) > 0.5;
         if selected != invert {
-            continue; // selected (xor invert) faces are deleted
+            continue;
         }
         let mut nf = face.clone();
         nf.verts = face
@@ -608,7 +569,6 @@ pub fn delete_geometry_faces(
     Ok(())
 }
 
-/// Distributes points on mesh faces into a pointcloud component (Distribute Points on Faces).
 pub fn distribute_points_on_faces_to_pointcloud(
     mesh: &PolyMesh,
     count: usize,
@@ -641,22 +601,18 @@ mod tests {
         assert_eq!(attr.domain, AttributeDomain::Point);
         assert_eq!(attr.storage.len(), set.mesh.as_ref().unwrap().verts.len());
 
-        // Evaluate on Face domain from PosX: face values are centroid x coordinates.
         let face_vals = evaluate_on_domain(&set, "mesh", AttributeDomain::Face, &FieldExpr::PosX, 0).unwrap();
         assert_eq!(face_vals.len(), set.mesh.as_ref().unwrap().faces.len());
 
-        // Transfer to an identical-topology clone validates and copies.
         let mut dst = box_set();
         transfer_attribute(&mut dst, &set, "mesh", "px").unwrap();
         assert!(dst.mesh_attributes.get("px").is_some());
         assert!(transfer_attribute(&mut dst, &set, "mesh", "missing").is_err());
 
-        // SetPosition grows the box along normals.
         let before_max = set.mesh.as_ref().unwrap().verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
         set_position_on_mesh(&mut set, &FieldExpr::Const { value: 0.25 }, None).unwrap();
         let after_max = set.mesh.as_ref().unwrap().verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
         assert!(after_max > before_max + 0.1, "before={before_max} after={after_max}");
-        // Attributes survive position-only edits.
         assert!(set.mesh_attributes.get("px").is_some());
     }
 
@@ -682,8 +638,6 @@ mod tests {
         assert_eq!(ids[0], 0.0);
         assert_eq!(ids[ids.len() - 1], (ids.len() - 1) as f64);
 
-        // Topology fields on the closed box: every vertex touches 2 quad neighbors
-        // within its face group and nothing is boundary; each face has 4 neighbors.
         let ncounts = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::NeighborCount, 0).unwrap();
         assert!(ncounts.iter().all(|v| *v == 3.0), "point neighbor counts: {ncounts:?}");
         let pboundary = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::IsBoundary, 0).unwrap();
@@ -718,7 +672,6 @@ mod tests {
         let mesh = set.mesh.as_ref().unwrap();
         let corner = AttributeDomain::FaceCorner;
 
-        // FaceOfCorner / IndexInFace in the corner domain (parity G31).
         let fof = evaluate_on_domain(&set, "mesh", corner, &FieldExpr::FaceOfCorner { corner_index: None }, 0).unwrap();
         let expected_fof: Vec<f64> = (0..6).flat_map(|fi| std::iter::repeat(fi as f64).take(4)).collect();
         assert_eq!(fof, expected_fof, "face of corner sequence");
@@ -728,7 +681,6 @@ mod tests {
         let expected_voc: Vec<f64> = mesh.faces.iter().flat_map(|f| f.verts.iter().map(|&v| v as f64)).collect();
         assert_eq!(voc, expected_voc, "vertex of corner sequence");
 
-        // OffsetCornerInFace wraps around the face (negative and large offsets).
         let off_neg = evaluate_on_domain(
             &set,
             "mesh",
@@ -754,7 +706,6 @@ mod tests {
         .unwrap();
         assert!(off_fwd.iter().all(|&v| v == 6.0), "corner 5 (face1 idx1) offset +1 is 6: {off_fwd:?}");
 
-        // CornersOfFace: sort index wrapping, weighted sort, totals, invalid -> 0.
         let cof_last = evaluate_on_domain(
             &set,
             "mesh",
@@ -820,7 +771,6 @@ mod tests {
         .unwrap();
         assert!(cof_invalid.iter().all(|&v| v == 0.0), "invalid face yields 0: {cof_invalid:?}");
 
-        // Point/edge totals on the closed box.
         let cov_total = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::CornersOfVertexTotal { vertex_index: None }, 0).unwrap();
         assert!(cov_total.iter().all(|&v| v == 3.0), "box vertex touches 3 corners: {cov_total:?}");
         let eov_total = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::EdgesOfVertexTotal { vertex_index: None }, 0).unwrap();
@@ -829,7 +779,6 @@ mod tests {
         assert_eq!(coe_total.len(), 12);
         assert!(coe_total.iter().all(|&v| v == 2.0), "closed box edge has 2 corners: {coe_total:?}");
 
-        // Next/previous edge of corner 0 map to the face0 boundary edges.
         let edges = crate::core::attributes::mesh_edge_list(mesh);
         let f0 = &mesh.faces[0].verts;
         let edge_of = |a: usize, b: usize| {
@@ -855,7 +804,6 @@ mod tests {
         .unwrap();
         assert!(prev0.iter().all(|&v| v == edge_of(f0[3], f0[0])), "prev edge of corner0: {prev0:?}");
 
-        // Cross-geometry Sample Index: source line mesh with verts at x=10,20.
         let mut src_mesh = PolyMesh::new();
         src_mesh.verts = vec![Vec3::new(10.0, 0.0, 0.0), Vec3::new(20.0, 0.0, 0.0)];
         let src = GeometrySet::with_mesh(src_mesh);
@@ -873,7 +821,6 @@ mod tests {
         .unwrap();
         assert_eq!(sampled, vec![10.0, 20.0, 10.0, 20.0, 10.0, 20.0, 10.0, 20.0]);
 
-        // Out-of-range index: default 0 without clamp, clamped otherwise.
         let oob = sample_index(
             &set,
             &src,
@@ -895,7 +842,6 @@ mod tests {
         .unwrap();
         assert!(clamped.iter().all(|&v| v == 20.0), "clamped out-of-range takes last: {clamped:?}");
 
-        // Same-mesh Evaluate at Index reverses PosX.
         let reversed = evaluate_at_index(
             &set,
             AttributeDomain::Point,
@@ -910,7 +856,6 @@ mod tests {
         let expected_rev: Vec<f64> = mesh.verts.iter().rev().map(|v| v.x).collect();
         assert_eq!(reversed, expected_rev);
 
-        // Face-domain gather and empty-source error.
         let face_vals = evaluate_at_index(
             &set,
             AttributeDomain::Face,
@@ -937,7 +882,6 @@ mod tests {
         let set = box_set();
         let mesh = set.mesh.as_ref().unwrap();
 
-        // Vector domain evaluation: Position reproduces the vertices.
         let positions = evaluate_vector_on_domain(
             &set,
             "mesh",
@@ -957,7 +901,6 @@ mod tests {
         .unwrap();
         assert!(normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-6), "unit normals: {normals:?}");
 
-        // Color from vector in the corner domain: alpha is 1 everywhere.
         let colors = evaluate_color_on_domain(
             &set,
             "mesh",
@@ -971,7 +914,6 @@ mod tests {
         assert_eq!(colors.len(), 24);
         assert!(colors.iter().all(|c| c[3] == 1.0), "from-vector alpha: {colors:?}");
 
-        // Rotation domain evaluation: Z by 90 degrees.
         let half_pi = std::f64::consts::FRAC_PI_2;
         let rotations = evaluate_rotation_on_domain(
             &set,
@@ -1011,12 +953,10 @@ mod tests {
             evaluate_on_domain(set, "curve", domain, field, 0).unwrap()
         }
 
-        // CurveOfPoint / IndexInCurve / SplineIndex / PointIndexInSpline.
         assert_eq!(ev(&set, pt, &FieldExpr::CurveOfPoint { point_index: None }), vec![0.0, 0.0, 0.0, 1.0, 1.0]);
         assert_eq!(ev(&set, pt, &FieldExpr::IndexInCurve { point_index: None }), vec![0.0, 1.0, 2.0, 0.0, 1.0]);
         assert_eq!(ev(&set, pt, &FieldExpr::SplineIndex), vec![0.0, 0.0, 0.0, 1.0, 1.0]);
         assert_eq!(ev(&set, pt, &FieldExpr::PointIndexInSpline), vec![0.0, 1.0, 2.0, 0.0, 1.0]);
-        // Explicit point index input.
         assert_eq!(
             ev(
                 &set,
@@ -1028,7 +968,6 @@ mod tests {
             vec![1.0; 5]
         );
 
-        // PointsOfCurve with wrapping sort index + totals.
         let poc_last = ev(
             &set,
             pt,
@@ -1058,7 +997,6 @@ mod tests {
             vec![0.0; 5]
         );
 
-        // Spline Parameter factor/length by arc length (spline-local).
         let params = ev(&set, pt, &FieldExpr::SplineParameter);
         let expected_params = [0.0, 3.0 / 7.0, 1.0, 0.0, 1.0];
         assert!(
@@ -1070,7 +1008,6 @@ mod tests {
         assert!((curve_params[0]).abs() < 1e-12 && (curve_params[1] - 7.0 / 9.0).abs() < 1e-12, "curve-domain params: {curve_params:?}");
         assert_eq!(ev(&set, AttributeDomain::Curve, &FieldExpr::SplineLength), vec![0.0, 7.0]);
 
-        // Endpoints + EndpointSelection field and set-level helper.
         assert_eq!(ev(&set, pt, &FieldExpr::IsEndpoint), vec![1.0, 0.0, 1.0, 1.0, 1.0]);
         let endpoints = FieldExpr::EndpointSelection {
             start_size: Box::new(FieldExpr::Const { value: 1.0 }),
@@ -1080,7 +1017,6 @@ mod tests {
         assert_eq!(curve_endpoint_selection(&set, 2, 0), vec![1.0, 1.0, 0.0, 1.0, 1.0]);
         assert_eq!(curve_endpoint_selection(&set, 0, 0), vec![0.0; 5]);
 
-        // Spline types via attribute (default Poly=0).
         assert_eq!(ev(&set, pt, &FieldExpr::SplineType), vec![0.0; 5]);
         assert_eq!(curve_spline_types(&set), vec![0, 0]);
         assert!(set_curve_spline_types(&mut set, &[1]).is_err());
@@ -1089,7 +1025,6 @@ mod tests {
         assert_eq!(ev(&set, pt, &FieldExpr::SplineType), vec![1.0, 1.0, 1.0, 0.0, 0.0]);
         assert_eq!(ev(&set, AttributeDomain::Curve, &FieldExpr::SplineType), vec![1.0, 0.0]);
 
-        // Handle type selection: only Bezier splines match; mode left/both.
         set.set_curve_attribute(NamedAttribute::new(
             "handle_type_left",
             AttributeDomain::Point,
@@ -1112,7 +1047,6 @@ mod tests {
     fn delete_faces_and_distribute_points() {
         let mut set = box_set();
         let total_faces = set.mesh.as_ref().unwrap().faces.len();
-        // Select faces with centroid x > 0.5 via PosX > 0.5 field: PosX-0.5 > 0.5 => x>1 false everywhere on this box (max centroid x =1). Use step: (PosX) > .5 through Mod? Simpler: const 1 deletes all.
         delete_geometry_faces(&mut set, &FieldExpr::Const { value: 1.0 }, false).unwrap();
         assert!(set.mesh.as_ref().unwrap().faces.is_empty());
         assert!(set.mesh_attributes.is_empty(), "mesh attributes dropped after topology change");

@@ -1,26 +1,12 @@
-//! Lean O(V) structural/geometric scene deduplication, glTF TRS recovery,
-//! and a tiny quantized (`int4`) export-packaging decision model.
-//!
-//! - **Layer 1 (Deterministic O(V) Deduplication):** Buckets meshes by exact
-//!   `(V, F, connectivity, material, smooth, UV)` signature, then recovers exact
-//!   rigid + scale transforms (`Trs`) from "deep-transformed" copies via fast
-//!   pointer/translation paths and a deterministic 4-point canonical basis
-//!   (`L = B * A^-1`, verified across every vertex to `< 1e-4 * diag`).
-//! - **Layer 3 (`int4` ScenePackPolicy):** A ~200-byte integer-only quantized
-//!   MLP (`12 -> 16 -> 4`, `~0.5 µs` CPU/WASM, bit-exact) that selects per-cluster
-//!   packaging (`Standalone`, `DataInstance`, `GpuInstance`, or
-//!   `GpuInstanceSpatialCells`) for glTF 2.0 / `EXT_mesh_gpu_instancing` export.
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// glTF-ready Translation / Rotation (unit quaternion `[x,y,z,w]`) / Scale transform.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Trs {
     pub translation: [f64; 3],
-    /// Unit quaternion `[x, y, z, w]` (glTF 2.0 order).
     pub rotation: [f64; 4],
     pub scale: [f64; 3],
 }
@@ -41,8 +27,6 @@ impl Trs {
         }
     }
 
-    /// Construct from Sculta's exact Euler XYZ degrees (`PolyMesh::rotate_deg`), scale, and translation:
-    /// applies scale -> Euler XYZ rotation -> translation (`p' = R * (s * p) + t`).
     pub fn from_translation_rot_deg_scale(t: Vec3, rot_deg: Vec3, scale: Vec3) -> Self {
         let r = Vec3::euler_xyz_deg_matrix(rot_deg.x, rot_deg.y, rot_deg.z);
         let q = mat3_to_quat(&r);
@@ -53,14 +37,11 @@ impl Trs {
         }
     }
 
-    /// Extract exact glTF `Trs` (`L = R * diag(s)`) from a 3x3 linear matrix and translation.
-    /// Returns `None` if the matrix is singular, reflected (`det <= 0`), or sheared.
     pub fn from_mat3_translation(l: [[f64; 3]; 3], t: Vec3) -> Option<Self> {
         let det = mat3_det(&l);
         if !det.is_finite() || det <= 1e-12 {
             return None;
         }
-        // Column vectors of L
         let c0 = Vec3::new(l[0][0], l[1][0], l[2][0]);
         let c1 = Vec3::new(l[0][1], l[1][1], l[2][1]);
         let c2 = Vec3::new(l[0][2], l[1][2], l[2][2]);
@@ -74,7 +55,6 @@ impl Trs {
         let r1 = c1 * (1.0 / sy);
         let r2 = c2 * (1.0 / sz);
 
-        // Reject shear: columns of R must be mutually orthogonal and right-handed
         if r0.dot(r1).abs() > 1e-3 || r0.dot(r2).abs() > 1e-3 || r1.dot(r2).abs() > 1e-3 {
             return None;
         }
@@ -82,7 +62,6 @@ impl Trs {
             return None;
         }
 
-        // Orthonormalize cleanly via polar/Gram-Schmidt polish for exact unit quaternion
         let u0 = r0.normalized();
         let u1 = (r1 - u0 * u0.dot(r1)).normalized();
         let u2 = u0.cross(u1).normalized();
@@ -127,7 +106,6 @@ impl Trs {
         )
     }
 
-    /// Conservatively transform an axis-aligned bounding box by transforming all 8 corners.
     pub fn transform_aabb(&self, bb: crate::math::Aabb) -> crate::math::Aabb {
         if !bb.is_valid() {
             return bb;
@@ -143,8 +121,6 @@ impl Trs {
         out
     }
 
-    /// Compose `self * inner` (applying `inner` first, then `self`).
-    /// Returns `None` if the composition introduces shear (e.g. rotated non-uniform scale).
     pub fn compose(&self, inner: &Trs) -> Option<Trs> {
         if self.is_identity() {
             return Some(*inner);
@@ -161,9 +137,6 @@ impl Trs {
         Self::from_mat3_translation(l, t)
     }
 
-    /// Convert Z-up model-unit TRS to glTF coordinate space (`yup` and `unit_scale = meters_per_unit`).
-    /// Uses exact similarity transform `C * R * C^T` and `C * S * C^T = (sx, sz, sy)` where
-    /// `C(x, y, z) = (x, z, -y)` is a proper rotation (`det = +1`).
     pub fn to_gltf_space(&self, yup: bool, unit_scale: f64) -> Trs {
         if !yup {
             return Trs {
@@ -183,8 +156,6 @@ impl Trs {
         ];
         let s = [self.scale[0], self.scale[2], self.scale[1]];
         let q = if self.has_rotation() {
-            // Exact C * R * C^T for C = [[1,0,0],[0,0,1],[0,-1,0]]:
-            // Row/col remap: 0->0, 1->+2, 2->-1
             let r = self.rotation_mat3();
             let r_yup = [
                 [r[0][0], r[0][2], -r[0][1]],
@@ -235,8 +206,6 @@ impl Trs {
         !self.has_translation() && !self.has_rotation() && !self.has_scale()
     }
 
-    /// Return a transformed copy of `mesh` with this TRS baked into vertex positions
-    /// (used by software studio PNG rendering and SVG blueprints).
     pub fn transform_mesh(&self, mesh: &PolyMesh) -> PolyMesh {
         if self.is_identity() {
             return mesh.clone();
@@ -297,7 +266,6 @@ fn mat3_inv(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     ])
 }
 
-/// Convert proper 3x3 rotation matrix to unit quaternion `[x, y, z, w]` (Shepperd's method).
 pub fn mat3_to_quat(m: &[[f64; 3]; 3]) -> [f64; 4] {
     let tr = m[0][0] + m[1][1] + m[2][2];
     let (mut x, mut y, mut z, mut w) = if tr > 0.0 {
@@ -343,7 +311,6 @@ pub fn mat3_to_quat(m: &[[f64; 3]; 3]) -> [f64; 4] {
     } else {
         return [0.0, 0.0, 0.0, 1.0];
     }
-    // Canonical hemisphere (`w >= 0`) so identical rotations always produce identical quaternions
     if w < 0.0 {
         [-x, -y, -z, -w]
     } else {
@@ -372,9 +339,6 @@ pub fn quat_to_mat3(q: [f64; 4]) -> [[f64; 3]; 3] {
     ]
 }
 
-// ---------------------------------------------------------------------------
-// Layer 1: O(V) Connectivity-Hash + 4-Point Canonical Transform Deduplication
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct MeshSignature {
@@ -413,7 +377,6 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
         mat_hash = fnv_mix(mat_hash, m.transmission.to_bits() as u64);
         mat_hash = fnv_mix(mat_hash, m.ior.to_bits() as u64);
         mat_hash = fnv_mix(mat_hash, m.double_sided as u64);
-        // K-MAT18 extension fields participate in the signature.
         mat_hash = fnv_mix(mat_hash, m.clearcoat.to_bits() as u64);
         mat_hash = fnv_mix(mat_hash, m.clearcoat_roughness.to_bits() as u64);
         mat_hash = fnv_mix(mat_hash, m.sheen.to_bits() as u64);
@@ -465,8 +428,6 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
     }
 }
 
-/// Select 4 well-conditioned spanning vertex indices `[i0, i1, i2, i3]` on `mesh`
-/// using greedy max-distance / max-area / max-volume selection with a 1.01 tie margin.
 fn select_canonical_frame(mesh: &PolyMesh) -> Option<([usize; 4], [[f64; 3]; 3], f64)> {
     let nv = mesh.verts.len();
     if nv < 4 {
@@ -540,8 +501,6 @@ enum MatchKind {
     RigidScale,
 }
 
-/// Recover an exact `Trs` mapping `proto` vertices onto `cand` vertices (`cand ≈ trs(proto)`).
-/// Runs in O(V) with strict full-mesh verification (`max_err <= 1e-4 * diag`).
 fn solve_trs_between(
     proto: &PolyMesh,
     proto_frame: Option<([usize; 4], [[f64; 3]; 3], f64)>,
@@ -551,7 +510,6 @@ fn solve_trs_between(
     if nv == 0 || nv != cand.verts.len() || proto.faces.len() != cand.faces.len() {
         return None;
     }
-    // Verify identical face-vertex topology (guards against any 64-bit hash collision)
     for (fa, fb) in proto.faces.iter().zip(&cand.faces) {
         if fa.verts != fb.verts || fa.mat_id != fb.mat_id {
             return None;
@@ -566,7 +524,6 @@ fn solve_trs_between(
     let tol = 1e-4 * diag.max(cand_diag);
     let tol_sq = tol * tol;
 
-    // Fast path 1 & 2: pure translation (including identity)
     let dt = cand.verts[0] - proto.verts[0];
     let mut pure_trans = true;
     for i in 1..nv {
@@ -585,7 +542,6 @@ fn solve_trs_between(
         return Some((Trs::from_translation(dt), kind));
     }
 
-    // General path 3: 4-point canonical frame -> L = B * A^-1, t = q0 - L * p0
     let ([i0, i1, i2, i3], a_inv, _) = proto_frame?;
     let p0 = proto.verts[i0];
     let q0 = cand.verts[i0];
@@ -603,7 +559,6 @@ fn solve_trs_between(
     let l_clean = trs.linear_mat3();
     let t_clean = Vec3::new(trs.translation[0], trs.translation[1], trs.translation[2]);
 
-    // Full O(V) verification pass: guarantee zero visual error across every vertex
     for i in 0..nv {
         let pred = proto.verts[i].mul_mat3(&l_clean) + t_clean;
         if (pred - cand.verts[i]).len_sq() > tol_sq {
@@ -613,7 +568,6 @@ fn solve_trs_between(
     Some((trs, MatchKind::RigidScale))
 }
 
-/// Input node for scene GLB export (combining baked parts and explicit `inst(...)` instances).
 #[derive(Debug, Clone, Copy)]
 pub struct SceneExportNode<'a> {
     pub name: &'a str,
@@ -623,7 +577,6 @@ pub struct SceneExportNode<'a> {
 }
 
 impl<'a> SceneExportNode<'a> {
-    /// Borrow the prototype when possible, or bake the placement into world coordinates.
     pub fn world_mesh(&self) -> std::borrow::Cow<'a, PolyMesh> {
         if self.trs.is_identity() {
             std::borrow::Cow::Borrowed(self.mesh.as_ref())
@@ -658,7 +611,6 @@ pub struct DeduplicatedScene<'a> {
     pub stats: DedupStats,
 }
 
-/// Deduplicate scene nodes in O(N * V) by structural signature + exact TRS recovery.
 pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> DeduplicatedScene<'a> {
     struct ProtoEntry<'a> {
         proto_idx: usize,
@@ -684,7 +636,6 @@ pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> Deduplicate
         }
         let ptr = Arc::as_ptr(node.mesh) as usize;
 
-        // O(1) pointer fast path (explicit `inst(...)` shares the exact Arc<PolyMesh>!)
         if let Some(&proto_idx) = ptr_to_proto.get(&ptr) {
             stats.ptr_hits += 1;
             stats.deduplicated_instances += 1;
@@ -757,36 +708,20 @@ pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> Deduplicate
     }
 }
 
-// ---------------------------------------------------------------------------
-// Layer 3: Tiny Quantized (`int4`) Scene Export Packaging Bandit (~200 bytes)
-// ---------------------------------------------------------------------------
 
-/// glTF scene packaging strategy chosen per deduplicated prototype cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScenePackStrategy {
-    /// Single unique instance (`N == 1`): standard standalone glTF node.
     Standalone = 0,
-    /// Core glTF 2.0 data instancing (`nodes[i].mesh = proto` + TRS): universal
-    /// compatibility (Blender, Unreal, Three.js, Godot) with full per-node naming.
     DataInstance = 1,
-    /// Single-batch `EXT_mesh_gpu_instancing` node (`TRANSLATION`/`ROTATION`/`SCALE`).
     GpuInstance = 2,
-    /// Spatial 2x2x2 cell-partitioned `EXT_mesh_gpu_instancing` for wide instance clouds
-    /// so realtime engines preserve tight frustum culling.
     GpuInstanceSpatialCells = 3,
 }
 
-/// Export options controlling glTF 2.0 scene packaging & instancing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlbSceneOptions {
-    /// Convert Z-up model coordinates to glTF Y-up (default `true`).
     pub yup: bool,
-    /// Enable automatic O(V) structural/geometric deduplication (default `true`).
     pub deduplicate: bool,
-    /// Allow `EXT_mesh_gpu_instancing` when the `int4` packaging policy selects it
-    /// (default `false` so standard GLBs stay 100% core glTF 2.0 compatible).
     pub gpu_instancing: bool,
-    /// Force per-instance named glTF nodes (prevents collapsing into GPU batches).
     pub preserve_node_names: bool,
 }
 
@@ -802,7 +737,6 @@ impl Default for GlbSceneOptions {
 }
 
 impl GlbSceneOptions {
-    /// Realtime web/engine profile enabling `EXT_mesh_gpu_instancing` via the `int4` policy.
     pub fn realtime() -> Self {
         Self {
             yup: true,
@@ -813,7 +747,6 @@ impl GlbSceneOptions {
     }
 }
 
-/// 12 compact cluster features fed to the quantized `int4` packaging policy.
 #[derive(Debug, Clone, Copy)]
 pub struct ClusterPackFeatures {
     pub instance_count: usize,
@@ -823,30 +756,12 @@ pub struct ClusterPackFeatures {
     pub has_uvs: bool,
     pub has_rotation: bool,
     pub has_nonuniform_scale: bool,
-    /// Ratio of cluster centroid AABB diagonal to prototype AABB diagonal.
     pub spatial_spread_ratio: f64,
-    /// Fraction of instances belonging to the dominant group path (`[0, 1]`).
     pub same_group_fraction: f64,
     pub allow_gpu_instancing: bool,
     pub preserve_node_names: bool,
 }
 
-// Quantized `12 -> 8 -> 4` signed-int4 neural policy (packed 2 weights per byte = 64 bytes total!)
-// Bit-exact integer-only inference (`~0.3 µs`), zero external dependencies, deterministic on x86/ARM/WASM.
-//
-// Feature order (quantized to [0..16]):
-//  f0: n == 1 ? 16 : 0
-//  f1: n >= 2 ? 16 : 0
-//  f2: n >= 4 ? 16 : 0
-//  f3: n >= 16 ? 16 : 0
-//  f4: log2(n) clamped to [0..16]
-//  f5: faces_per_instance >= 8 ? 16 : 4
-//  f6: spatial_spread_ratio >= 8.0 ? 16 : 0
-//  f7: spatial_spread_ratio >= 20.0 ? 16 : 0
-//  f8: same_group_fraction * 16
-//  f9: allow_gpu_instancing ? 16 : 0
-//  f10: preserve_node_names ? 16 : 0
-//  f11: has_nonuniform_scale ? 16 : 0
 
 const fn pack_i4_pair(a: i8, b: i8) -> u8 {
     (((a as u8) & 0x0F) << 4) | ((b as u8) & 0x0F)
@@ -862,50 +777,26 @@ fn unpack_i4(byte: u8, high: bool) -> i32 {
     }
 }
 
-// Layer 1: 8 hidden units x 12 inputs = 96 signed int4 weights = 48 packed bytes
-// Hidden units encode clean regime detectors:
-//  h0: standalone (n == 1)
-//  h1: core data-instance baseline (n >= 2)
-//  h2: gpu eligible (n >= 4 && allow_gpu && !preserve_names)
-//  h3: high-count gpu boost (n >= 16 && allow_gpu && !preserve_names)
-//  h4: wide-spread spatial cell detector (n >= 16 && spread >= 8 && allow_gpu && !preserve_names)
-//  h5: extreme-spread boost (spread >= 20 && allow_gpu)
-//  h6: preserve-names veto on GPU instancing
-//  h7: low-poly high-count batching bonus
 const PACK_W1: [u8; 48] = [
-    // h0: +7*f0 - 4*f1
     pack_i4_pair(7, -4), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0),
-    // h1: -6*f0 + 6*f1 + 1*f8
     pack_i4_pair(-6, 6), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(1, 0), pack_i4_pair(0, 0),
-    // h2: +5*f2 + 6*f9 - 7*f10
     pack_i4_pair(0, 0), pack_i4_pair(5, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 6), pack_i4_pair(-7, 0),
-    // h3: +4*f3 + 2*f4 + 4*f9 - 7*f10
     pack_i4_pair(0, 0), pack_i4_pair(0, 4), pack_i4_pair(2, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 4), pack_i4_pair(-7, 0),
-    // h4: +4*f3 + 5*f6 + 4*f9 - 7*f10
     pack_i4_pair(0, 0), pack_i4_pair(0, 4), pack_i4_pair(0, 0), pack_i4_pair(5, 0), pack_i4_pair(0, 4), pack_i4_pair(-7, 0),
-    // h5: +3*f3 + 4*f7 + 3*f9 - 7*f10
     pack_i4_pair(0, 0), pack_i4_pair(0, 3), pack_i4_pair(0, 0), pack_i4_pair(0, 4), pack_i4_pair(0, 3), pack_i4_pair(-7, 0),
-    // h6: +7*f10 - 2*f0
     pack_i4_pair(-2, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(7, 0),
-    // h7: +2*f2 + 2*f4 - 1*f5 + 3*f9 - 6*f10
     pack_i4_pair(0, 0), pack_i4_pair(2, 0), pack_i4_pair(2, -1), pack_i4_pair(0, 0), pack_i4_pair(0, 3), pack_i4_pair(-6, 0),
 ];
 const PACK_B1: [i32; 8] = [-16, -8, -96, -96, -128, -96, -16, -64];
 
-// Layer 2: 4 arms x 8 hidden units = 32 signed int4 weights = 16 packed bytes
 const PACK_W2: [u8; 16] = [
-    // Arm 0: Standalone
     pack_i4_pair(7, -5), pack_i4_pair(-3, -3), pack_i4_pair(-3, -3), pack_i4_pair(0, -2),
-    // Arm 1: DataInstance
     pack_i4_pair(-6, 6), pack_i4_pair(-2, -1), pack_i4_pair(-1, -1), pack_i4_pair(6, -1),
-    // Arm 2: GpuInstance
     pack_i4_pair(-7, 1), pack_i4_pair(7, 4), pack_i4_pair(-4, -3), pack_i4_pair(-7, 3),
-    // Arm 3: GpuInstanceSpatialCells
     pack_i4_pair(-7, 1), pack_i4_pair(3, 3), pack_i4_pair(7, 5), pack_i4_pair(-7, 1),
 ];
 const PACK_B2: [i32; 4] = [0, 8, -4, -12];
 
-/// Select glTF scene packaging strategy for a deduplicated mesh cluster using the 64-byte `int4` MLP.
 pub fn choose_scene_pack_strategy(f: &ClusterPackFeatures) -> ScenePackStrategy {
     let n = f.instance_count;
     let spread = if f.spatial_spread_ratio.is_finite() {
@@ -947,7 +838,6 @@ pub fn choose_scene_pack_strategy(f: &ClusterPackFeatures) -> ScenePackStrategy 
             let w = unpack_i4(PACK_W1[row_off + (xi >> 1)], (xi & 1) == 0);
             acc += w * x[xi];
         }
-        // ReLU + right-shift by 4 (integer fixed-point activation)
         h[hi] = if acc > 0 { acc >> 4 } else { 0 };
     }
 
@@ -962,7 +852,6 @@ pub fn choose_scene_pack_strategy(f: &ClusterPackFeatures) -> ScenePackStrategy 
         scores[arm] = acc;
     }
 
-    // Hard safety guard: never pick GPU instancing unless explicitly enabled & N >= 4
     if !f.allow_gpu_instancing || f.preserve_node_names || n < 4 {
         scores[2] = i32::MIN / 2;
         scores[3] = i32::MIN / 2;
@@ -987,8 +876,6 @@ pub fn choose_scene_pack_strategy(f: &ClusterPackFeatures) -> ScenePackStrategy 
     }
 }
 
-/// Partition instance indices into up to 8 compact octant spatial cells (2x2x2 around centroid midpoint)
-/// for frustum-culling-friendly `EXT_mesh_gpu_instancing` batches.
 pub fn partition_spatial_cells(positions: &[[f64; 3]], indices: &[usize]) -> Vec<Vec<usize>> {
     if indices.len() < 8 {
         return vec![indices.to_vec()];
@@ -1027,12 +914,10 @@ mod tests {
     fn trs_exact_recovery_for_translation_rotation_and_nonuniform_scale() {
         let proto = Arc::new(make_box(0.4, 0.2, 1.2, 1));
 
-        // Copy 1: pure translation
         let mut c1 = (*proto).clone();
         c1.translate(Vec3::new(3.5, -1.25, 0.8));
         let c1 = Arc::new(c1);
 
-        // Copy 2: non-uniform scale + arbitrary 3D Euler rotation + translation
         let mut c2 = (*proto).clone();
         c2.scale(Vec3::new(1.5, 0.75, 2.0));
         c2.rotate_deg(25.0, -40.0, 65.0);
@@ -1049,7 +934,6 @@ mod tests {
         assert_eq!(dedup.stats.translation_hits, 1);
         assert_eq!(dedup.stats.rigid_scale_hits, 1);
 
-        // Verify exact vertex reconstruction in both Z-up and glTF Y-up space
         for (inst, orig) in dedup.instances.iter().zip([&proto, &c1, &c2]) {
             let trs_yup = inst.trs.to_gltf_space(true, 1.0);
             for (vp, vo) in proto.verts.iter().zip(&orig.verts) {
@@ -1097,23 +981,19 @@ mod tests {
         };
         assert_eq!(choose_scene_pack_strategy(&base), ScenePackStrategy::Standalone);
 
-        // Editable CAD/arch repeat (core glTF 2.0 default)
         let mut arch = base;
         arch.instance_count = 64;
         assert_eq!(choose_scene_pack_strategy(&arch), ScenePackStrategy::DataInstance);
 
-        // Compact dense grille with GPU instancing enabled -> GpuInstance
         let mut grille = arch;
         grille.allow_gpu_instancing = true;
         grille.spatial_spread_ratio = 3.0;
         assert_eq!(choose_scene_pack_strategy(&grille), ScenePackStrategy::GpuInstance);
 
-        // Wide spatially-spread forest/city cloud -> GpuInstanceSpatialCells
         let mut wide = grille;
         wide.spatial_spread_ratio = 28.0;
         assert_eq!(choose_scene_pack_strategy(&wide), ScenePackStrategy::GpuInstanceSpatialCells);
 
-        // preserve_node_names forces DataInstance even when gpu_instancing is on
         let mut named = wide;
         named.preserve_node_names = true;
         assert_eq!(choose_scene_pack_strategy(&named), ScenePackStrategy::DataInstance);

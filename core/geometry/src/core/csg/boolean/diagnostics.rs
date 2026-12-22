@@ -1,8 +1,6 @@
-//! Actionable diagnostics for failed boolean operations.
 use super::prelude::*;
 use super::*;
 
-/// Detect coplanar/grazing axis-aligned bounding planes between two boolean operands and return a concrete edit hint.
 pub fn diagnose_boolean_pair(a: &PolyMesh, b: &PolyMesh, op: BoolOp) -> Option<String> {
     let (bb_a, bb_b) = (a.aabb(), b.aabb());
     if !bb_a.is_valid() || !bb_b.is_valid() {
@@ -47,8 +45,6 @@ pub fn diagnose_boolean_pair(a: &PolyMesh, b: &PolyMesh, op: BoolOp) -> Option<S
     ))
 }
 
-/// Pinpoint offending boundary, non-manifold, or flipped-winding edges on a failed mesh with a centroid and fix hint.
-/// Only called on error paths (zero overhead on valid builds).
 pub fn diagnose_bad_edges(mesh: &PolyMesh) -> Option<String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return None;
@@ -141,10 +137,6 @@ pub fn diagnose_bad_edges(mesh: &PolyMesh) -> Option<String> {
     }
 }
 
-/// Looks for a surface sample of `probe` (vertices and face centroids) that is decisively inside
-/// (`want_inside`) or outside `container`: on the wanted side and at least 0.1% of the probe's
-/// thinnest dimension away from the container's surface, so touching or coincident surfaces
-/// never count. Returns the container/probe size ratio when such a sample exists.
 pub(crate) fn surface_sample_decisive(
     container: &PolyMesh,
     probe: &PolyMesh,
@@ -169,7 +161,6 @@ pub(crate) fn surface_sample_decisive(
             p_min = d;
         }
     }
-    // Work in probe-sized coordinates so the ray tolerances are small against the probe.
     let c = bb_p.center();
     let inv = 1.0 / p_min;
     let to_local = |p: Vec3| (p - c) * inv;

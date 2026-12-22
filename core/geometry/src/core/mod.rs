@@ -1,20 +1,3 @@
-//! sculta-core: Headless, transactional, agent-native 3D polyhedral modeling kernel.
-//!
-//! Designed around:
-//! - Double-precision polyhedral meshes with persistent topological lineage/tags
-//! - Semantic & geometric selectors (zero reliance on fragile integer indices)
-//! - Tolerance-guided BVH-localized CSG booleans with coplanar tie-breaking, repair, and perturbation retry
-//! - Catmull-Clark subdivision, polyhedral bevel, extrude, inset, revolve, sweep, shell, solidify, deformers
-//! - Copy-on-write (Arc) transactional snapshots/rollback and automatic topological invariants
-//! - Compact (~100-token) spatial/topological observation & delta channel
-//! - Native binary GLB (glTF 2.0 Y-up), analytic B-Rep STEP AP214, 3MF, OBJ, and binary STL export
-//! - A scene-level model length unit (default metre) that unit-aware exporters (3MF, STEP, GLB) honour
-//!
-//! Grouped by concern: [`model`] (mesh/scene), [`csg`] (booleans & implicits), [`shaping`]
-//! (deformers & sweeps), [`surface`] (signals, tangents, UV), [`io`] (import/export),
-//! [`queries`] (BVH & spatial), [`foundation`] (math & units), and [`render`] (headless
-//! preview). Every module is also re-exported at `core::<module>` so existing public
-//! paths stay stable.
 
 pub mod csg;
 pub mod foundation;
