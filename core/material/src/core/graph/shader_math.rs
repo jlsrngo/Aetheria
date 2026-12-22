@@ -599,16 +599,18 @@ pub fn eval_wavelength(lambda_nm: f32) -> [f32; 3] {
             flat[base + 2] + f * (flat[base + 5] - flat[base + 2]),
         ]
     };
-    // XYZ (D65) -> linear sRGB (standard OCIO default working matrix).
+    // XYZ (D65) -> linear sRGB (standard OCIO default working matrix),
+    // scaled by Cycles' spectral integral normalization factor (Blender 5.3.1).
+    const CYCLES_WAVELENGTH_SCALE: f32 = 0.396814;
     let m = [
         [3.2404542, -1.5371385, -0.4985314],
         [-0.9692660, 1.8760108, 0.0415560],
         [0.0556434, -0.2040259, 1.0572252],
     ];
     [
-        (m[0][0] * xyz[0] + m[0][1] * xyz[1] + m[0][2] * xyz[2]).max(0.0),
-        (m[1][0] * xyz[0] + m[1][1] * xyz[1] + m[1][2] * xyz[2]).max(0.0),
-        (m[2][0] * xyz[0] + m[2][1] * xyz[1] + m[2][2] * xyz[2]).max(0.0),
+        ((m[0][0] * xyz[0] + m[0][1] * xyz[1] + m[0][2] * xyz[2]) * CYCLES_WAVELENGTH_SCALE).max(0.0),
+        ((m[1][0] * xyz[0] + m[1][1] * xyz[1] + m[1][2] * xyz[2]) * CYCLES_WAVELENGTH_SCALE).max(0.0),
+        ((m[2][0] * xyz[0] + m[2][1] * xyz[1] + m[2][2] * xyz[2]) * CYCLES_WAVELENGTH_SCALE).max(0.0),
     ]
 }
 
