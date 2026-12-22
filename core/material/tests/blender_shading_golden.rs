@@ -136,16 +136,16 @@ fn wgsl_explicitly_rejects_unsupported_noise_bevel_and_nishita_sky() {
     let noise_wgsl = compile_graph_wgsl(&noise_g).expect("noise must compile in WGSL");
     assert!(noise_wgsl.contains("blender_noise_fbm_3d("), "expected blender_noise_fbm_3d call in WGSL output");
 
+    let sky_json = r#"{"version":1,"params":{},"nodes":{"s":{"op":"sky_texture","model":"nishita","sun_elevation":0.5,"sun_rotation":0.0,"turbidity":2.5},"c":{"op":"const","value":0.5}},"outputs":{"base_color":"s","roughness":"c","metallic":"c","height":"c","ao":"c"}}"#;
+    let sky_g: MaterialGraph = serde_json::from_str(sky_json).expect("valid nishita graph");
+    let sky_wgsl = compile_graph_wgsl(&sky_g).expect("nishita must compile in WGSL");
+    assert!(sky_wgsl.contains("nishita_sky("), "expected nishita_sky call in WGSL output");
+
     let cases = [
         (
             "bevel",
             r#"{"version":1,"params":{},"nodes":{"b":{"op":"bevel","radius":1.0,"samples":4},"c":{"op":"const","value":0.5}},"outputs":{"base_color":"b","roughness":"c","metallic":"c","height":"c","ao":"c"}}"#,
             "'b'",
-        ),
-        (
-            "sky_nishita",
-            r#"{"version":1,"params":{},"nodes":{"s":{"op":"sky_texture","model":"nishita","sun_elevation":0.5,"sun_rotation":0.0,"turbidity":2.5},"c":{"op":"const","value":0.5}},"outputs":{"base_color":"s","roughness":"c","metallic":"c","height":"c","ao":"c"}}"#,
-            "wgsl.nodes.s",
         ),
     ];
     for (label, json, needle) in cases {
