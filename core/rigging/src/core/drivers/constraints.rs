@@ -999,8 +999,9 @@ pub(crate) fn solve_ik_chain(
                         let to_pole = pole_pt - root_p;
                         let mut proj_pole = to_pole - axis * to_pole.dot(axis);
                         if proj_pole.length_squared() > 1e-8 {
-                            if params.pole_angle_rad.abs() > 1e-6 {
-                                proj_pole = Quat::from_axis_angle(axis, params.pole_angle_rad) * proj_pole;
+                            let eff_pole_angle = params.pole_angle_rad - std::f32::consts::FRAC_PI_2;
+                            if eff_pole_angle.abs() > 1e-6 {
+                                proj_pole = Quat::from_axis_angle(axis, eff_pole_angle) * proj_pole;
                             }
                             let to_mid = mid_p - root_p;
                             let proj_mid = to_mid - axis * to_mid.dot(axis);
@@ -1105,10 +1106,11 @@ pub(crate) fn solve_fabrik_on_skeleton(
 
     // Pole point with bend-plane rotation applied about the chain axis.
     let pole_pt = pole.map(|p| {
-        if params.pole_angle_rad.abs() > 1e-9 {
+        let eff_pole_angle = params.pole_angle_rad - std::f32::consts::FRAC_PI_2;
+        if eff_pole_angle.abs() > 1e-9 {
             let axis = (eff_target - root).normalize_or_zero();
             if axis.length_squared() > 1e-8 {
-                return root + Quat::from_axis_angle(axis, params.pole_angle_rad) * (p - root);
+                return root + Quat::from_axis_angle(axis, eff_pole_angle) * (p - root);
             }
         }
         p
