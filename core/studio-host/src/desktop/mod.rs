@@ -1,4 +1,3 @@
-//! Desktop module — modularized into workspace, fs, fs_shell, sys, and window.
 
 pub mod fs;
 pub mod fs_shell;

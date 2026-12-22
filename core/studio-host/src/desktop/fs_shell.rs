@@ -1,4 +1,3 @@
-//! Desktop OS shell & UI integration operations (folder picker dialog, Explorer open, clipboard image, backup).
 
 use super::workspace::check_allowed_path;
 use super::workspace::set_active_workspace_root;

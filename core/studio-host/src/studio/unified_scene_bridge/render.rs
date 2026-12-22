@@ -1,4 +1,3 @@
-//! `POST /api/studio/unified/render` and `render-video` handlers.
 use crate::engine::unified_scene::RenderBackend;
 use crate::tool::render::{render_registered_scene_video_sync, UnifiedRenderVideoRequest};
 use axum::{http::StatusCode, response::IntoResponse, Json};
@@ -13,8 +12,6 @@ use scene_core::scene_registry::{
     build_studio_camera, cached_rig_renderer, compute_frame_target_yup, scene_registry,
 };
 
-/// `POST /api/studio/unified/render` — Renders an RGBA PNG preview via `wgpu` (`AetheriaWgpu`)
-/// or optional offline CPU `JolteonCpu` backend.
 pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || -> Result<UnifiedRenderResponse, String> {
         let t0 = Instant::now();
@@ -132,8 +129,6 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
     }
 }
 
-/// `POST /api/studio/unified/render-video` — Renders an animated 3D `UnifiedScene` directly to an
-/// H.264 MP4 video via `render-gpu` (`wgpu`) or `render-cpu` + FFmpeg (+ optional audio tracks).
 pub async fn handle_unified_render_video(
     Json(req): Json<UnifiedRenderVideoRequest>,
 ) -> impl IntoResponse {

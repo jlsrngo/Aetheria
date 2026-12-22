@@ -1,8 +1,3 @@
-//! Thin HTTP route adapters exposing `scene_core` (`crate::engine`) construction and
-//! compositional kernel endpoints to Studio UI (`crate::studio`).
-//!
-//! Keeps `axum` HTTP concerns inside `studio_host` so `crate::engine` (`scene_core`) remains
-//! completely free of HTTP/web framework dependencies.
 
 use crate::engine::compositional_kernel::{
     evaluate_compositional_scene, get_compositional_grammars, CompositionalSceneRequest,
@@ -29,7 +24,6 @@ pub struct UniversalBuildHttpResponse {
     pub glb_bytes: usize,
 }
 
-/// `POST /api/studio/construction/build` — compiles & evaluates any universal `ConstructionIr`.
 pub async fn handle_universal_construction_build(
     Json(req): Json<UniversalBuildHttpRequest>,
 ) -> impl IntoResponse {
@@ -72,32 +66,22 @@ pub async fn handle_universal_construction_build(
     }
 }
 
-/// `GET /api/studio/kernels/grammars` — returns the four canonical GBNF grammars (`forma`, `rig`, `motion`, `material`).
 pub async fn handle_get_kernel_grammars() -> impl IntoResponse {
     (StatusCode::OK, Json(get_compositional_grammars()))
 }
 
-/// Request for `POST /api/studio/motion/sample` (K-MOT14): sample F-Curve
-/// channels / a full UniversalMotionDoc v2 through Rust `core/motion` so the
-/// Studio timeline never evaluates curves locally.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionSampleRequest {
-    /// Evaluation time in seconds.
     pub t: f32,
-    /// Series points to return per channel (1 = values only).
     #[serde(default = "default_motion_samples")]
     pub samples: usize,
-    /// Optional `[t0, t1]` series range in seconds.
     #[serde(default)]
     pub range: Option<(f32, f32)>,
-    /// Optional full UniversalMotionDoc (v1/v2) JSON.
     #[serde(default)]
     pub doc: Option<serde_json::Value>,
-    /// Standalone F-Curve channels (editor state, frame-converted by client).
     #[serde(default)]
     pub channels: Vec<motion::FcurveChannelSpec>,
-    /// Scene drivers to evaluate (context seeded with sampled channels).
     #[serde(default)]
     pub drivers: Vec<motion::SceneDriverSpec>,
 }
@@ -106,7 +90,6 @@ fn default_motion_samples() -> usize {
     1
 }
 
-/// Pure sampling core (K-MOT14), unit-testable without HTTP.
 pub fn sample_motion_document(req: &MotionSampleRequest) -> Result<serde_json::Value, String> {
     if !req.t.is_finite() {
         return Err("[CHECK] motion/sample t must be finite".into());
@@ -126,7 +109,6 @@ pub fn sample_motion_document(req: &MotionSampleRequest) -> Result<serde_json::V
             });
         }
         channel_specs.extend(doc.fcurve_channels.iter().cloned());
-        // AnimData evaluation (actions + NLA + drivers) in pose channels.
         let actions: std::collections::BTreeMap<String, motion::ActionClip> = doc
             .actions
             .iter()
@@ -216,9 +198,6 @@ pub fn sample_motion_document(req: &MotionSampleRequest) -> Result<serde_json::V
     Ok(resp)
 }
 
-/// `POST /api/studio/motion/sample` — Rust-authoritative F-Curve/AnimData
-/// sampling for the Studio timeline (K-MOT14). The suite sends editor state;
-/// all curve math happens in `core/motion`.
 pub async fn handle_post_motion_sample(
     Json(req): Json<MotionSampleRequest>,
 ) -> impl IntoResponse {
@@ -232,7 +211,6 @@ pub async fn handle_post_motion_sample(
     }
 }
 
-/// `POST /api/studio/kernels/evaluate` — delegates 4-kernel transactional evaluation to `UnifiedScene`.
 pub async fn handle_evaluate_compositional_scene(
     Json(req): Json<CompositionalSceneRequest>,
 ) -> impl IntoResponse {
@@ -288,7 +266,6 @@ mod tests {
         assert!((series[4][1].as_f64().unwrap() - 10.0).abs() < 1e-4);
         assert!((resp["drivers"]["mat:hero/roughness"].as_f64().unwrap() - 0.5).abs() < 1e-9);
 
-        // Full v2 doc path: NLA pose channels come back under `anim`.
         let doc = serde_json::json!({
             "schema": motion::UNIVERSAL_MOTION_SCHEMA,
             "schemaVersion": 1,
@@ -316,7 +293,6 @@ mod tests {
             drivers: vec![],
         };
         let resp2 = sample_motion_document(&req2).unwrap();
-        // t=3 is cycle 2 midpoint -> action t=1 -> legL 5 (Rust NLA repeat).
         assert!((resp2["anim"]["poseChannels"]["legL"].as_f64().unwrap() - 5.0).abs() < 1e-4);
     }
 }

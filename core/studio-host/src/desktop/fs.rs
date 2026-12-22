@@ -1,4 +1,3 @@
-//! Desktop file system tree & workspace CRUD operations (tree, read, write, mkdir, delete, rename, binary read).
 
 pub use super::fs_shell::{
     copy_dir_recursive, handle_backup_folder, handle_open_path, handle_pick_folder,

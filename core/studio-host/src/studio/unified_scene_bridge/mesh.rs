@@ -1,4 +1,3 @@
-//! `POST /api/studio/unified/mesh` handler.
 use crate::engine::unified_scene::UnifiedScene;
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use glam::Vec3;
@@ -8,8 +7,6 @@ use std::collections::BTreeMap;
 use super::types::{UnifiedMeshPartSnapshot, UnifiedMeshRequest, UnifiedMeshResponse};
 use scene_core::scene_registry::scene_registry;
 
-/// `POST /api/studio/unified/mesh` — Returns evaluated Y-up mesh buffers, per-part PBR scalars,
-/// live body capsules, and pinned cloth targets for Studio's 60fps WebGL2 + `tinyNeDO` viewport.
 pub async fn handle_unified_mesh(Json(req): Json<UnifiedMeshRequest>) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || -> Result<UnifiedMeshResponse, String> {
         let reg = scene_registry()
@@ -62,7 +59,6 @@ pub async fn handle_unified_mesh(Json(req): Json<UnifiedMeshRequest>) -> impl In
             });
         }
 
-        // Compute live Y-up pin targets for every attached cloth entity so browser tinyNeDO follows bone motion.
         let mut cloth_pin_targets = BTreeMap::new();
         for (cid, spec) in &scene.cloth_bindings {
             let delta_z = match (

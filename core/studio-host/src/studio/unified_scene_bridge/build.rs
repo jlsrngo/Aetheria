@@ -1,4 +1,3 @@
-//! `POST /api/studio/unified/build` handler.
 use crate::engine::demo_fixtures::{
     build_canonical_humanoid_fixture_with_style, default_mvc_action_sequence,
 };
@@ -12,8 +11,6 @@ use super::summarize::summarize_entities;
 use super::types::{UnifiedBuildRequest, UnifiedBuildResponse};
 use scene_core::scene_registry::{scene_registry, MAX_ACTIVE_UNIFIED_SCENES};
 
-/// `POST /api/studio/unified/build` — Constructs a stateful [`UnifiedScene`] with full
-/// Forma + Hullyeah + BoneDry/RigCore + Motion + Material Core + Jolt + XPBD cloth wiring.
 pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl IntoResponse {
     let scene_id = req
         .scene_id
@@ -33,7 +30,6 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
     let result = tokio::task::spawn_blocking(move || -> Result<(UnifiedScene, UnifiedBuildResponse), String> {
         let is_demo_fixture = req.construction_ir.is_none() && req.use_demo_fixture;
         let (mut scene, planned_seq) = if let Some(ref ir) = req.construction_ir {
-            // Validate ConstructionIr upfront before invoking the Universal planner/Sculta pipeline
             let _ = validate_and_order_ir(ir)?;
             let mut s = if let Some(ref rs) = req.rig_script.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                 UnifiedScene::from_universal_scene(

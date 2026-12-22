@@ -1,4 +1,3 @@
-//! Studio asset scanner, media vault indexing, static file CRUD, and isolated asset serving.
 
 pub use super::media_stream::{handle_stream_video, StreamVideoQuery};
 
@@ -57,7 +56,6 @@ fn build_asset_entry(root: &Path, path: &Path, bytes: u64) -> Option<NexusStatic
     })
 }
 
-/// GET /api/studio/ws-asset/*relpath — serves assets strictly from active project folder (plus bundled SFX).
 pub async fn handle_ws_asset(
     AxumPath(raw_rel): AxumPath<String>,
     Query(q): Query<HashMap<String, String>>,
@@ -107,7 +105,6 @@ pub async fn handle_ws_asset(
     (StatusCode::NOT_FOUND, "Asset not found in active workspace").into_response()
 }
 
-/// GET / POST /api/get-static-files (Non-blocking background scanner for active folder only)
 pub async fn handle_get_static_files(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -155,7 +152,6 @@ pub async fn handle_get_static_files(
     }))
 }
 
-/// POST /api/write-static-file
 pub async fn handle_write_static_file(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -204,7 +200,6 @@ pub async fn handle_write_static_file(
     }
 }
 
-/// POST /api/delete-static-file
 pub async fn handle_delete_static_file(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,

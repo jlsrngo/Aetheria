@@ -9,7 +9,6 @@ fn main() {
         let out_dir = std::env::var("OUT_DIR").unwrap();
         let res_path = format!("{}/aetheria.res", out_dir);
 
-        // Try standard rc.exe locations from Windows Kits or PATH
         let rc_candidates = [
             "rc.exe",
             "C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\rc.exe",

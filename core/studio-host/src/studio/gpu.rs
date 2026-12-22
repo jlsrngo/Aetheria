@@ -1,4 +1,3 @@
-//! Studio GPU hardware acceleration and telemetry detection.
 
 use super::types::GpuTelemetry;
 use axum::{response::IntoResponse, Json};

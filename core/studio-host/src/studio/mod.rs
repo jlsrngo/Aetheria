@@ -1,11 +1,3 @@
-//! Aetheria Studio — Thin UI ↔ Engine HTTP/IPC Bridge (`crate::studio`).
-//!
-//! Strictly connects Studio UI (`apps/`) to:
-//! - Core 3D Engine Orchestrator (`crate::engine`: `UnifiedScene`, Construction IR, Motion, Physics, Kernels)
-//! - Native 3D Project Registry & Scene Manifests (`crate::film`)
-//! - Workspace assets, media streaming, GPU telemetry, and Studio presets/skills.
-//!
-//! Contains ZERO domain kernels (geometry, rigging, motion, physics, material, rendering).
 
 pub mod assets;
 pub mod engine_routes;
@@ -24,7 +16,6 @@ pub use types::{GpuTelemetry, NexusStaticFile};
 
 pub fn router() -> Router {
     Router::new()
-        // 1. Unified 3D Engine Bridge (Construction -> Sculta -> Hullyeah -> BoneDry -> Motion -> Material -> Jolteon/wgpu Render -> GLB)
         .route(
             "/api/studio/unified/build",
             post(unified_scene_bridge::handle_unified_build),
@@ -73,7 +64,6 @@ pub fn router() -> Router {
             "/api/studio/motion/sample",
             post(engine_routes::handle_post_motion_sample),
         )
-        // 2. Workspace Assets, Media Streaming, GPU Telemetry & Studio Presets/Skills
         .route(
             "/api/get-static-files",
             post(assets::handle_get_static_files).get(assets::handle_get_static_files),
@@ -110,7 +100,6 @@ pub fn router() -> Router {
             "/api/studio/voice-presets/test",
             post(presets::handle_test_voice_preset),
         )
-        // 3. Workspace Project Registry Routes
         .route(
             "/api/studio/projects",
             get(crate::film::project_registry::handle_list_projects),

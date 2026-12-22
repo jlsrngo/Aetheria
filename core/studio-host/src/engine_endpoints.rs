@@ -58,7 +58,6 @@ pub async fn handle_sse_events() -> Response {
 }
 
 pub async fn handle_fallback(req: Request) -> Response {
-    // 1. Try serving static Vite frontend assets (apps/dist)
     let uri_path = req.uri().path().to_string();
     if req.method() == Method::GET {
         if let Some(static_resp) = desktop::try_serve_static_asset(&uri_path) {
@@ -66,7 +65,6 @@ pub async fn handle_fallback(req: Request) -> Response {
         }
     }
 
-    // 2. Optional TypeScript upstream fallback if explicitly configured
     if let Ok(upstream) = std::env::var("AETHERIA_TS_UPSTREAM") {
         let upstream = upstream.trim_end_matches('/');
         if !upstream.is_empty() {
@@ -143,7 +141,6 @@ mod tests {
         let mut json_headers = auth_headers();
         json_headers.push(("content-type".to_string(), "application/json".to_string()));
 
-        // 1. GPU Telemetry
         let (status, _, body) =
             handle_local_request("GET", "/api/studio/gpu-telemetry", auth_headers(), None).await;
         assert_eq!(status, 200);
@@ -151,7 +148,6 @@ mod tests {
         assert_eq!(resp["success"], true);
         assert!(resp["encoder"].is_string());
 
-        // 2. Voice Presets Studio (/add preset backend E2E: list, save custom tuning, restore)
         let (status, _, body) =
             handle_local_request("GET", "/api/studio/voice-presets", auth_headers(), None).await;
         assert_eq!(status, 200);
@@ -163,7 +159,6 @@ mod tests {
             Some("aetheria_en")
         );
 
-        // 5. Voice Preset Test Synthesis Endpoint validation (offline deterministic contract)
         let (status, _, body) = handle_local_request(
             "POST",
             "/api/studio/voice-presets/test",

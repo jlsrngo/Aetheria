@@ -1,4 +1,3 @@
-//! System, updater, notification, and static web distribution serving.
 
 use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
 use crate::paths::aetheria_dot_dir;
@@ -28,8 +27,6 @@ pub async fn handle_engine_info() -> Response {
     .into_response()
 }
 
-/// Validates that an external URL is strictly a well-formed HTTP/HTTPS URL with no control
-/// characters, whitespace, or embedded credentials before passing to OS shell-free launchers.
 pub fn validate_external_url(raw_url: &str) -> Result<String, String> {
     if raw_url.is_empty() || raw_url.len() > 2048 {
         return Err("Invalid URL: length out of bounds".to_string());
@@ -74,8 +71,6 @@ fn launch_external_url(url: &str) -> Result<(), String> {
 
     let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
     let target: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
-    // SAFETY: `op` and `target` are NUL-terminated UTF-16 buffers that live across the
-    // synchronous `ShellExecuteW` call, and optional pointer arguments are passed as null.
     let rc = unsafe { ShellExecuteW(null(), op.as_ptr(), target.as_ptr(), null(), null(), 1) };
     if rc > 32 {
         Ok(())
@@ -193,7 +188,6 @@ pub fn try_serve_static_asset(uri_path: &str) -> Option<Response> {
         if candidate.is_file() {
             candidate
         } else {
-            // SPA fallback for client routes
             dist_dir.join("index.html")
         }
     };

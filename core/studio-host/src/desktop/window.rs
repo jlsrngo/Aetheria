@@ -1,4 +1,3 @@
-//! Native Windows WebView2 desktop window & IPC lifecycle.
 
 use crate::paths::aetheria_dot_dir;
 
@@ -96,7 +95,7 @@ pub fn hide_console_window() {
     unsafe {
         let hwnd = GetConsoleWindow();
         if !hwnd.is_null() {
-            ShowWindow(hwnd, 0); // SW_HIDE = 0
+            ShowWindow(hwnd, 0);
         }
     }
 }
@@ -194,7 +193,6 @@ pub fn launch_desktop_window(url: &str) {
         style |= WS_THICKFRAME;
         SetWindowLongPtrW(hwnd, GWL_STYLE, style);
 
-        // 1. Immersive dark mode (attribute 20)
         let dark_mode: i32 = 1;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -203,7 +201,6 @@ pub fn launch_desktop_window(url: &str) {
             std::mem::size_of::<i32>() as u32,
         );
 
-        // 2. Windows 11 Rounded Corners (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
         let round_preference: u32 = 2;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -212,7 +209,6 @@ pub fn launch_desktop_window(url: &str) {
             std::mem::size_of::<u32>() as u32,
         );
 
-        // 3. Remove white border line (DWMWA_BORDER_COLOR = 34, DWMWA_COLOR_NONE = 0xFFFFFFFE)
         let border_color: u32 = 0xFFFFFFFE;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -221,7 +217,6 @@ pub fn launch_desktop_window(url: &str) {
             std::mem::size_of::<u32>() as u32,
         );
 
-        // 4. Force DWM frame recalculation
         SetWindowPos(
             hwnd,
             0,
