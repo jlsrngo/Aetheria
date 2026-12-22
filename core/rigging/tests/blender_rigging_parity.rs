@@ -281,22 +281,25 @@ fn parity_2_ik_two_bone_matches_blender() {
                 let b_lower_tail = v3(&sc["bones"]["lower"]["world_tail"]);
                 let tip_to_target = (poses["lower"].world_tail - target).length();
                 let b_tip_to_target = (b_lower_tail - target).length();
-                let (_hu, _tu, _mu) = compare_bone_pose(&tag, "upper", &poses["upper"], &sc["bones"]["upper"]);
-                let (_hl, tl, _ml) = compare_bone_pose(&tag, "lower", &poses["lower"], &sc["bones"]["lower"]);
+                let (hu, tu, mu) = compare_bone_pose(&tag, "upper", &poses["upper"], &sc["bones"]["upper"]);
+                let (hl, tl, ml) = compare_bone_pose(&tag, "lower", &poses["lower"], &sc["bones"]["lower"]);
                 println!(
                     "[{tag}] tip_to_target={tip_to_target:.6e} blender_tip_to_target={b_tip_to_target:.6e} tail_vs_blender={tl:.6e}"
                 );
-                // Both `brf=false` and `brf=true` match identically after conjugating IK writeback
-                // by `rest_orientation()` in `constraints.rs` and `ik_itasc_skeleton.rs`.
-                match solver {
-                    IkSolverKind::Fabrik => {
-                        assert!(tip_to_target < 1e-5, "{tag} tip_to_target={tip_to_target}");
-                        assert!(tl < 2e-4, "{tag} tail_vs_blender={tl}");
-                    }
-                    IkSolverKind::Itasc => {
-                        assert!(tip_to_target < 0.05, "{tag} tip_to_target={tip_to_target}");
-                    }
-                }
+                // Strictly compare position, rotation, and full 4x4 transform of every bone against Blender.
+                let (reach_tol, bone_tol) = match solver {
+                    IkSolverKind::Fabrik => (1e-5, 2e-4),
+                    IkSolverKind::Itasc => (1e-4, 2e-4),
+                };
+                assert!(tip_to_target < reach_tol, "{tag} tip_to_target={tip_to_target}");
+                assert!(
+                    hu < bone_tol && tu < bone_tol && mu < bone_tol,
+                    "{tag} upper mismatch vs Blender: head_err={hu} tail_err={tu} skin_mat_max_err={mu}"
+                );
+                assert!(
+                    hl < bone_tol && tl < bone_tol && ml < bone_tol,
+                    "{tag} lower mismatch vs Blender: head_err={hl} tail_err={tl} skin_mat_max_err={ml}"
+                );
             }
         }
     }
