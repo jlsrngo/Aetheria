@@ -271,7 +271,10 @@ fn parity_2_ik_two_bone_matches_blender() {
                     weight: 1.0,
                     pole_angle_rad,
                     use_tail: true,
-                    rot_weight: 1.0,
+                    rot_weight: match solver {
+                        IkSolverKind::Fabrik => 1.0,
+                        IkSolverKind::Itasc => 0.0,
+                    },
                     solver,
                     target_bone: None,
                 }];
