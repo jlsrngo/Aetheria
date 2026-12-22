@@ -175,6 +175,28 @@ pub fn fbm_3d(kind: u8, x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 
     }
 }
 
+/// Blender 5.0+ Cycles/OSL Voronoi cell hash (`hash_pcg3d_i`).
+fn hash_int3_to_float3(ix: i32, iy: i32, iz: i32) -> [f32; 3] {
+    let mut vx = ix.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    let mut vy = iy.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    let mut vz = iz.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    vx = vx.wrapping_add(vy.wrapping_mul(vz));
+    vy = vy.wrapping_add(vz.wrapping_mul(vx));
+    vz = vz.wrapping_add(vx.wrapping_mul(vy));
+    vx ^= vx >> 16;
+    vy ^= vy >> 16;
+    vz ^= vz >> 16;
+    vx = vx.wrapping_add(vy.wrapping_mul(vz));
+    vy = vy.wrapping_add(vz.wrapping_mul(vx));
+    vz = vz.wrapping_add(vx.wrapping_mul(vy));
+    let inv = 1.0f32 / (0x7fff_ffffu32 as f32);
+    [
+        (vx & 0x7fff_ffff) as f32 * inv,
+        (vy & 0x7fff_ffff) as f32 * inv,
+        (vz & 0x7fff_ffff) as f32 * inv,
+    ]
+}
+
 /// Deterministic 3D Worley/Voronoi cellular field returning `(f1, f2_minus_f1, cell_id)` in `[0, ~1]`.
 pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f32) {
     let ix = x.floor() as i32;
@@ -191,9 +213,10 @@ pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f
                 let cx = ix + dx;
                 let cy = iy + dy;
                 let cz = iz + dz;
-                let jx = 0.5 + (hash3_f32(cx, cy, cz, seed) - 0.5) * jit;
-                let jy = 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(3571)) - 0.5) * jit;
-                let jz = 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(7919)) - 0.5) * jit;
+                let h = hash_int3_to_float3(cx, cy, cz);
+                let jx = 0.5 + (h[0] - 0.5) * jit;
+                let jy = 0.5 + (h[1] - 0.5) * jit;
+                let jz = 0.5 + (h[2] - 0.5) * jit;
                 let px = cx as f32 + jx - x;
                 let py = cy as f32 + jy - y;
                 let pz = cz as f32 + jz - z;
@@ -214,12 +237,13 @@ pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f
 }
 
 /// Voronoi feature point for a cell, identical distribution to `worley_3d`.
-fn voronoi_point(cx: i32, cy: i32, cz: i32, jitter: f32, seed: u32) -> [f32; 3] {
+fn voronoi_point(cx: i32, cy: i32, cz: i32, jitter: f32, _seed: u32) -> [f32; 3] {
     let jit = jitter.clamp(0.0, 1.0);
+    let h = hash_int3_to_float3(cx, cy, cz);
     [
-        cx as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed) - 0.5) * jit,
-        cy as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(3571)) - 0.5) * jit,
-        cz as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(7919)) - 0.5) * jit,
+        cx as f32 + 0.5 + (h[0] - 0.5) * jit,
+        cy as f32 + 0.5 + (h[1] - 0.5) * jit,
+        cz as f32 + 0.5 + (h[2] - 0.5) * jit,
     ]
 }
 
