@@ -244,14 +244,8 @@ pub fn solve_itasc_on_skeleton(
             if step.length_squared() <= 1e-18 {
                 continue;
             }
-            // Incremental rotation in the parent frame, composed per axis.
-            let mut dq_quat = Quat::IDENTITY;
-            for c in 0..3 {
-                let comp = [step.x, step.y, step.z][c];
-                if comp != 0.0 {
-                    dq_quat = Quat::from_axis_angle(axes[c], comp) * dq_quat;
-                }
-            }
+            // Incremental rotation in the parent frame via exponential map (no order-dependent twist).
+            let dq_quat = Quat::from_scaled_axis(step);
             let brf = skel.blender_rest_frame;
             let bone_mut = skel.bones.get_mut(bone_id).unwrap();
             let dq_local = if brf {
