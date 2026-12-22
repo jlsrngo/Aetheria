@@ -257,7 +257,6 @@ void main() {
   vec3 L = normalize(vec3(0.45, 0.78, 0.42));
   vec3 H = normalize(L + V);
   float ndl = max(dot(N, L), 0.0);
-  // Stylized smooth anime-PBR shading matching Aetheria NprV2 aesthetic
   float toonRamp = smoothstep(0.08, 0.58, ndl);
   vec3 hemi = mix(vec3(0.24, 0.27, 0.34), vec3(0.95, 0.96, 1.0), N.y * 0.5 + 0.5);
   vec3 diffuse = u_baseColor.rgb * mix(hemi * 0.55, vec3(1.0), toonRamp);

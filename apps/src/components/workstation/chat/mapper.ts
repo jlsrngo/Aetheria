@@ -522,7 +522,6 @@ export function mapEngineMessages(raw: RawEngineMessage[]): Message[] {
     };
   });
 
-  // Group consecutive assistant messages belonging to the same turn
   const mergedMessages: Message[] = [];
   for (const m of individualMessages) {
     const last = mergedMessages[mergedMessages.length - 1];

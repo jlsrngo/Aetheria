@@ -7,14 +7,12 @@
     "typeRoots": ["../node_modules/@types", "./node_modules/@types"],
     "skipLibCheck": true,
 
-    /* Bundler mode */
     "module": "nodenext",
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",
     "noEmit": true,
 
-    /* Linting */
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "erasableSyntaxOnly": true,

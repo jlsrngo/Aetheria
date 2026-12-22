@@ -1005,7 +1005,6 @@ export function useWorkstationChat({
       let displayReasoning = accumulatedReasoningText;
       let displayText = accumulatedResponseText;
 
-      // Extract <think> blocks from inline content when <think> tag is present.
       if (displayText.includes("<think>")) {
         const thinkRegex = /<think>([\s\S]*?)<\/think>/g;
         let extractedReasoning = "";
@@ -1145,12 +1144,10 @@ export function useWorkstationChat({
         )
       );
 
-      // Desktop OS Notification
       const doneObj = typeof doneData === "object" && doneData !== null ? doneData : undefined;
       const completedToolsCount = doneObj?.toolOutputs?.length || accumulatedSteps.filter((s) => s.iconType === "tool").length;
       notifyOnce(completedToolsCount);
 
-      // Auto-backup + auto-open produced documents
       const autoOpenOffice =
         localStorage.getItem("aetheria_pref_auto_open_office") === "true" ||
         localStorage.getItem("aetheria_pref_auto_open_excel") === "true";
@@ -1187,7 +1184,6 @@ export function useWorkstationChat({
       refetchFiles();
       reloadOpenTabsContent();
 
-      // Refresh session title to synchronize Right Chat Header and Sessions list
       if (chatIdToUse) {
         queryClient.invalidateQueries({ queryKey: ["sessions"] });
         getSession(chatIdToUse).then((sess) => {
@@ -1519,7 +1515,6 @@ export function useWorkstationChat({
           refetchFiles();
           reloadOpenTabsContent();
 
-          // Auto-open file tab in center panel ONLY if AI is actively editing/writing a document!
           const isEditingTool = EDIT_FILE_TOOLS.has(toolName.toLowerCase());
           const toolData: EngineEventData = evData || {};
           const targetPath =
@@ -1539,7 +1534,6 @@ export function useWorkstationChat({
             }
           }
 
-          // Auto-launch ArtCraft document application in Center Panel when open_document_app tool executes
           const lowerTool = toolName.toLowerCase();
           if (lowerTool === "open_document_app" || lowerTool === "open_app") {
             const app = toolData.args?.app || toolData.args?.name || toolData.app;
@@ -1711,14 +1705,11 @@ export function useWorkstationChat({
           const hasRunningTool = accumulatedSteps.some((s) => s.status === "running");
           const hasQuestionPart = accumulatedParts.some((p) => p.type === "question");
           if (!hasToolSteps && !hasRunningTool && !hasQuestionPart) {
-            // For simple conversation without tools, finalize if 'done' hasn't arrived
             if (textEndFinalizeTimeout) clearTimeout(textEndFinalizeTimeout);
             textEndFinalizeTimeout = setTimeout(() => {
               finalizeDone();
             }, 800);
           } else {
-            // In a tool-based or question turn, intermediate text has finished; engine is now running tools
-            // or waiting for question choice. Keep live status active so the user sees progress!
             needsTextSeparator = true;
             needsReasoningSeparator = true;
             if (!hasQuestionPart) {
@@ -1729,7 +1720,6 @@ export function useWorkstationChat({
             }
           }
         } else if (event.type === "done") {
-          // Finalize all remaining tool steps to completed when engine turn finishes
           for (const s of accumulatedSteps) {
             if (s.status === "running") {
               s.status = "completed";
@@ -1755,8 +1745,6 @@ export function useWorkstationChat({
             abortCtrl.abort();
           } catch {}
           const errorMsg = evData?.message || strData || "An error occurred.";
-          // Rely strictly on the server-side retirement detection from publish-llm-event.ts,
-          // which attaches this explicit sentinel. No loose client regexes.
           if (errorMsg.includes("This model is no longer served by the provider.")) {
             markModelRetired(activeModel.id);
           }
@@ -1780,8 +1768,6 @@ export function useWorkstationChat({
         variant: reasoningEffort || "low",
         signal: abortCtrl.signal,
       });
-      // Fast turns (<100ms) can finish before /api/event finishes handshaking and miss the
-      // broadcast `done` event. Poll session activity once settled so UI never hangs in streaming.
       const schedulePostAcceptSettlementCheck = (delayMs: number) => {
         clearPostAcceptPoll();
         postAcceptPollTimeout = setTimeout(async () => {
@@ -1808,8 +1794,6 @@ export function useWorkstationChat({
         }, delayMs);
       };
       schedulePostAcceptSettlementCheck(600);
-      // Prompt was accepted by the engine. Streaming is now in progress over SSE.
-      // Finalization is handled by the SSE listener (done / error events) or watchdog.
     } catch (err: unknown) {
       if (rafUpdateId !== null) {
         cancelAnimationFrame(rafUpdateId);
