@@ -1,6 +1,4 @@
-//! Local pure-Rust Native 3D Video rendering Tauri command (`UnifiedScene` -> `wgpu`/`jolteon-cpu` -> FFmpeg MP4/AAC).
 
-/// Renders a registered 3D `UnifiedScene` directly to MP4 via `aetheria-render` / `jolteon-cpu` + FFmpeg.
 #[tauri::command]
 pub async fn render_nexus_video(
     props_json: Option<String>,

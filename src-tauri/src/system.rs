@@ -1,7 +1,3 @@
-//! Aetheria System Telemetry & Environment Inspector Module (Pure Rust)
-//!
-//! Provides hardware telemetry, OS environment details, CLI binary discovery,
-//! and high-precision system diagnostics for the desktop workstation.
 
 use std::collections::HashMap;
 
@@ -26,7 +22,6 @@ pub struct BinaryCheck {
     pub path: Option<String>,
 }
 
-/// Returns hardware specifications and desktop environment details.
 #[tauri::command]
 pub fn get_system_telemetry() -> SystemTelemetry {
     SystemTelemetry {
@@ -45,7 +40,6 @@ pub fn get_system_telemetry() -> SystemTelemetry {
     }
 }
 
-/// Scans the system PATH for known AI developer CLI tools.
 #[tauri::command]
 pub fn detect_cli_binaries() -> HashMap<String, BinaryCheck> {
     let targets = [
@@ -67,7 +61,7 @@ pub fn detect_cli_binaries() -> HashMap<String, BinaryCheck> {
         for (key, bin_name) in targets {
             let mut cmd = std::process::Command::new("where.exe");
             cmd.arg(bin_name);
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
             if let Ok(output) = cmd.output() {
                 if output.status.success() {
                     let path = String::from_utf8_lossy(&output.stdout)
@@ -115,7 +109,6 @@ pub fn detect_cli_binaries() -> HashMap<String, BinaryCheck> {
     map
 }
 
-/// High-precision latency ping test between webview frontend and pure-Rust engine.
 #[tauri::command]
 pub fn system_ping() -> serde_json::Value {
     let now = std::time::SystemTime::now()

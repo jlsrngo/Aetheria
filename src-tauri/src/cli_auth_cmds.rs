@@ -1,6 +1,4 @@
-//! Local CLI provider login, logout, and credential harvesting Tauri commands.
 
-/// Spawns native terminal windows or clears credentials for CLI providers.
 #[tauri::command]
 pub async fn tauri_cli_login(target: String) -> Result<serde_json::Value, String> {
     match target.as_str() {
@@ -52,7 +50,6 @@ pub async fn tauri_cli_login(target: String) -> Result<serde_json::Value, String
     }
 }
 
-/// Harvests credentials and builds CLI provider registry directly in Rust memory.
 #[tauri::command]
 pub async fn tauri_cli_status() -> Result<serde_json::Value, String> {
     aetheria_engine::cred_store::harvest_all();
