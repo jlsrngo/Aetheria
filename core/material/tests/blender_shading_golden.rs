@@ -18,7 +18,7 @@ use material::core::graph::ir::{
 };
 use material::core::graph::shader_math::{
     eval_blackbody, eval_bright_contrast, eval_gamma, eval_gradient_texture, eval_map_range,
-    eval_math, eval_rgb_to_bw, eval_vector_math, eval_wavelength,
+    eval_map_range_stepped, eval_math, eval_rgb_to_bw, eval_vector_math, eval_wavelength,
 };
 use material::core::graph::wgsl::compile_graph_wgsl;
 use material::core::image::blend::{blend3, mix3, BlendMode};
@@ -272,7 +272,13 @@ fn blender_shading_golden_math_and_color_nodes() {
         let bl = f32_vec(&res["map_range"][name]);
         let ours: Vec<f32> = sa
             .iter()
-            .map(|&x| eval_map_range(x, 0.0, 1.0, 0.2, 0.9, interp, true))
+            .map(|&x| {
+                if matches!(interp, MapRangeInterp::Stepped) {
+                    eval_map_range_stepped(x, 0.0, 1.0, 0.2, 0.9, 4.0, true)
+                } else {
+                    eval_map_range(x, 0.0, 1.0, 0.2, 0.9, interp, true)
+                }
+            })
             .collect();
         let err = max_err_f32(&ours, &bl);
         println!("[map_range:{name}] max_err={err:.6e}");

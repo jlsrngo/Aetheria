@@ -245,6 +245,30 @@ pub fn eval_map_range(x: f32, from_min: f32, from_max: f32, to_min: f32, to_max:
     if out.is_finite() { out } else { 0.0 }
 }
 
+/// Blender Map Range `STEPPED` interpolation:
+/// `f = (steps > 0) ? floor(t * (steps + 1)) / steps : 0`.
+pub fn eval_map_range_stepped(
+    x: f32,
+    from_min: f32,
+    from_max: f32,
+    to_min: f32,
+    to_max: f32,
+    steps: f32,
+    clamp: bool,
+) -> f32 {
+    let mut t = safe_div(x - from_min, from_max - from_min);
+    if clamp {
+        t = t.clamp(0.0, 1.0);
+    }
+    let f = if steps > 0.0 {
+        (t * (steps + 1.0)).floor() / steps
+    } else {
+        0.0
+    };
+    let out = to_min + f * (to_max - to_min);
+    if out.is_finite() { out } else { 0.0 }
+}
+
 /// Blender Brightness/Contrast (`brightness_contrast` GLSL / SVM):
 /// `out = max((1+contrast)*c + bright - 0.5*contrast, 0)`.
 pub fn eval_bright_contrast(color: [f32; 3], bright: f32, contrast: f32) -> [f32; 3] {
