@@ -3690,9 +3690,9 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                 }
             }
             NodeOp::SkyTexture { model, turbidity, sun_elevation, sun_rotation, .. } => {
-                if *model != SkyModel::Preetham {
+                if !matches!(model, SkyModel::Preetham | SkyModel::Nishita) {
                     return Err(format!(
-                        "[CHECK] {path}.nodes.{nid}: unsupported sky_texture model '{model:?}' (only 'preetham' is supported; nishita and hosek_wilkie are not implemented)"
+                        "[CHECK] {path}.nodes.{nid}: unsupported sky_texture model '{model:?}' (only 'preetham' and 'nishita' are supported; hosek_wilkie is not implemented)"
                     ));
                 }
                 if !turbidity.is_finite() || *turbidity <= 0.0 || !sun_elevation.is_finite() || !sun_rotation.is_finite() {
