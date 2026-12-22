@@ -1,6 +1,9 @@
-use crate::engine_bridge::EngineClient;
+use crate::engine_bridge::{EngineClient, EngineEvent};
 use crate::engine_stub::EngineStub;
-use crate::panels::chat::{ChatPanelState, ChatRole, PromptQueue};
+use crate::panels::chat::{
+    ChatAttachment, ChatMessage, ChatPanelState, ChatRole, ImageLightboxState, PromptQueue,
+    QuestionPromptCardState, SubagentBarState,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 use std::sync::Arc;
@@ -8,6 +11,10 @@ use std::sync::Arc;
 pub struct ChatPanel {
     pub state: ChatPanelState,
     pub queue: PromptQueue,
+    pub attachments: Vec<ChatAttachment>,
+    pub subagents: SubagentBarState,
+    pub question_card: Option<QuestionPromptCardState>,
+    pub lightbox: ImageLightboxState,
     pub engine: Arc<dyn EngineClient>,
 }
 
@@ -20,13 +27,17 @@ impl ChatPanel {
         Self {
             state: ChatPanelState::default(),
             queue: PromptQueue::default(),
+            attachments: Vec::new(),
+            subagents: SubagentBarState::default(),
+            question_card: None,
+            lightbox: ImageLightboxState::default(),
             engine,
         }
     }
 
     pub fn send_draft(&mut self) -> Result<(), String> {
         let prompt = self.state.draft.trim().to_string();
-        if prompt.is_empty() {
+        if prompt.is_empty() && self.attachments.is_empty() {
             return Ok(());
         }
         let sid = self
@@ -36,7 +47,37 @@ impl ChatPanel {
             .unwrap_or_else(|| "default".to_string());
         let _ = self.engine.send_prompt(&sid, &prompt)?;
         self.state.draft.clear();
+        self.attachments.clear();
+        self.state.streaming = true;
         Ok(())
+    }
+
+    pub fn apply_engine_event(&mut self, event: &EngineEvent) {
+        if event.event_type == "session.delta" || event.event_type == "message.part.updated" {
+            if let Some(text) = event.payload.get("text").and_then(|v| v.as_str()) {
+                if let Some(last) = self.state.messages.last_mut() {
+                    if last.role == ChatRole::Assistant {
+                        last.content.push_str(text);
+                        return;
+                    }
+                }
+                self.state.messages.push(ChatMessage {
+                    id: format!("msg-{}", self.state.messages.len() + 1),
+                    role: ChatRole::Assistant,
+                    content: text.to_string(),
+                });
+            }
+        } else if event.event_type == "session.idle" || event.event_type == "session.error" {
+            self.state.streaming = false;
+        }
+    }
+
+    pub fn dismiss_question(&mut self) {
+        self.question_card = None;
+    }
+
+    pub fn close_lightbox(&mut self) {
+        self.lightbox.open = false;
     }
 
     fn role_label(role: ChatRole) -> &'static str {
@@ -63,7 +104,11 @@ impl Render for ChatPanel {
             .unwrap_or("Default Model")
             .to_string();
         let queued_count = self.queue.items.len();
+        let attachment_count = self.attachments.len();
+        let subagent_count = self.subagents.entries.len();
         let streaming = self.state.streaming;
+        let has_question = self.question_card.is_some();
+        let lightbox_open = self.lightbox.open;
 
         div()
             .flex()
@@ -79,6 +124,15 @@ impl Render for ChatPanel {
                     .child(div().text_sm().font_semibold().child("Chat"))
                     .child(div().text_xs().child(model_label)),
             )
+            .when(subagent_count > 0, |el| {
+                el.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .child(format!("Subagents: {subagent_count}")),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -101,6 +155,24 @@ impl Render for ChatPanel {
                         el.child(div().text_xs().p_2().child("Streaming..."))
                     }),
             )
+            .when(has_question, |el| {
+                let prompt = self
+                    .question_card
+                    .as_ref()
+                    .map(|q| q.prompt.clone())
+                    .unwrap_or_default();
+                el.child(
+                    div()
+                        .mx_2()
+                        .p_2()
+                        .text_xs()
+                        .child(format!("Question: {prompt}")),
+                )
+            })
+            .when(lightbox_open, |el| {
+                let title = self.lightbox.title.clone().unwrap_or_else(|| "Preview".to_string());
+                el.child(div().mx_2().p_2().text_xs().child(format!("Lightbox: {title}")))
+            })
             .when(queued_count > 0, |el| {
                 el.child(
                     div()
@@ -108,6 +180,15 @@ impl Render for ChatPanel {
                         .py_1()
                         .text_xs()
                         .child(format!("Queued: {queued_count}")),
+                )
+            })
+            .when(attachment_count > 0, |el| {
+                el.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .child(format!("Attachments: {attachment_count}")),
                 )
             })
             .child(
