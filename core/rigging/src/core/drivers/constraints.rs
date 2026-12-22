@@ -1190,7 +1190,21 @@ pub(crate) fn solve_fabrik_on_skeleton(
         if solved_dir.length_squared() <= 1e-8 {
             continue;
         }
-        let world_rot = Quat::from_rotation_arc(rest_dir, solved_dir);
+        let mut world_rot = Quat::from_rotation_arc(rest_dir, solved_dir);
+        if pole.is_some() && end_idx >= 2 {
+            let d0 = (pts[1] - pts[0]).normalize_or_zero();
+            let d1 = (pts[2] - pts[1]).normalize_or_zero();
+            let bend_n = d1.cross(d0).normalize_or_zero();
+            if bend_n.length_squared() > 1e-8 {
+                let target_x = (bend_n - solved_dir * bend_n.dot(solved_dir)).normalize_or_zero();
+                let cur_x = world_rot * Vec3::X;
+                let cur_x_proj = (cur_x - solved_dir * cur_x.dot(solved_dir)).normalize_or_zero();
+                if target_x.length_squared() > 1e-8 && cur_x_proj.length_squared() > 1e-8 {
+                    let twist = Quat::from_rotation_arc(cur_x_proj, target_x);
+                    world_rot = (twist * world_rot).normalize();
+                }
+            }
+        }
         let solved_local = (parent_world_rot.inverse() * world_rot).normalize();
         let orig_local = if skel.blender_rest_frame {
             let rq = skel.bones[id].rest_orientation();
