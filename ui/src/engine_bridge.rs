@@ -1,4 +1,6 @@
+use crate::engine_routes;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineHealth {
@@ -8,8 +10,123 @@ pub struct EngineHealth {
 
 pub trait EngineClient: Send + Sync {
     fn health(&self) -> EngineHealth;
-    fn send_prompt(&self, session_id: &str, prompt: &str) -> Result<String, String>;
-    fn list_directory(&self, path: &str) -> Result<Vec<String>, String>;
+    fn dispatch_json(&self, method: &str, path: &str, payload: Value) -> Result<Value, String>;
+
+    fn list_sessions(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::SESSION, Value::Null)
+    }
+
+    fn create_session(&self, title: &str) -> Result<Value, String> {
+        self.dispatch_json("POST", engine_routes::SESSION, json!({ "title": title }))
+    }
+
+    fn send_prompt(&self, session_id: &str, prompt: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            &engine_routes::session_prompt(session_id),
+            json!({ "prompt": prompt }),
+        )
+    }
+
+    fn get_messages(&self, session_id: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "GET",
+            &engine_routes::session_messages(session_id),
+            Value::Null,
+        )
+    }
+
+    fn list_providers(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::PROVIDER, Value::Null)
+    }
+
+    fn list_models(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::MODEL, Value::Null)
+    }
+
+    fn list_agents(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::AGENT, Value::Null)
+    }
+
+    fn engine_info(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::DESKTOP_ENGINE_INFO, Value::Null)
+    }
+
+    fn init_workspace(&self, folder_path: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            engine_routes::DESKTOP_INIT_WORKSPACE,
+            json!({ "folderPath": folder_path }),
+        )
+    }
+
+    fn folder_tree(&self, folder_path: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            engine_routes::DESKTOP_FOLDER_TREE,
+            json!({ "folderPath": folder_path }),
+        )
+    }
+
+    fn read_file(&self, file_path: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            engine_routes::DESKTOP_READ_FILE,
+            json!({ "filePath": file_path }),
+        )
+    }
+
+    fn write_file(&self, file_path: &str, content: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            engine_routes::DESKTOP_WRITE_FILE,
+            json!({ "filePath": file_path, "content": content }),
+        )
+    }
+
+    fn create_folder(&self, folder_path: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            engine_routes::DESKTOP_CREATE_FOLDER,
+            json!({ "folderPath": folder_path }),
+        )
+    }
+
+    fn delete_path(&self, target_path: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            engine_routes::DESKTOP_DELETE_PATH,
+            json!({ "targetPath": target_path }),
+        )
+    }
+
+    fn rename_path(&self, old_path: &str, new_path: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            engine_routes::DESKTOP_RENAME_PATH,
+            json!({ "oldPath": old_path, "newPath": new_path }),
+        )
+    }
+
+    fn open_path(&self, file_path: &str) -> Result<Value, String> {
+        self.dispatch_json(
+            "POST",
+            engine_routes::DESKTOP_OPEN_PATH,
+            json!({ "filePath": file_path }),
+        )
+    }
+
+    fn list_directory(&self, path: &str) -> Result<Vec<String>, String> {
+        let mut entries = Vec::new();
+        let dir = std::fs::read_dir(path).map_err(|e| e.to_string())?;
+        for entry in dir.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                entries.push(name.to_string());
+            }
+        }
+        entries.sort();
+        Ok(entries)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -31,19 +148,10 @@ impl EngineClient for EngineBridge {
         }
     }
 
-    fn send_prompt(&self, _session_id: &str, _prompt: &str) -> Result<String, String> {
-        Err("engine bridge not connected".to_string())
-    }
-
-    fn list_directory(&self, path: &str) -> Result<Vec<String>, String> {
-        let mut entries = Vec::new();
-        let dir = std::fs::read_dir(path).map_err(|e| e.to_string())?;
-        for entry in dir.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                entries.push(name.to_string());
-            }
-        }
-        entries.sort();
-        Ok(entries)
+    fn dispatch_json(&self, method: &str, path: &str, _payload: Value) -> Result<Value, String> {
+        let Some(_ep) = &self.endpoint else {
+            return Err(format!("engine bridge not connected for {method} {path}"));
+        };
+        Err(format!("dispatch transport pending for {method} {path}"))
     }
 }

@@ -1,4 +1,6 @@
 use crate::engine_bridge::{EngineClient, EngineHealth};
+use crate::engine_routes;
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Default)]
 pub struct EngineStub;
@@ -17,8 +19,16 @@ impl EngineClient for EngineStub {
         }
     }
 
-    fn send_prompt(&self, session_id: &str, prompt: &str) -> Result<String, String> {
-        Ok(format!("[stub:{session_id}] {prompt}"))
+    fn dispatch_json(&self, _method: &str, path: &str, payload: Value) -> Result<Value, String> {
+        match path {
+            engine_routes::SESSION => Ok(json!([])),
+            engine_routes::PROVIDER => Ok(json!([])),
+            engine_routes::MODEL => Ok(json!([])),
+            engine_routes::AGENT => Ok(json!([])),
+            engine_routes::DESKTOP_ENGINE_INFO => Ok(json!({ "connected": true, "mode": "stub" })),
+            engine_routes::DESKTOP_FOLDER_TREE => Ok(json!({ "entries": ["scene.forma", "README.md"] })),
+            _ => Ok(json!({ "ok": true, "path": path, "payload": payload })),
+        }
     }
 
     fn list_directory(&self, _path: &str) -> Result<Vec<String>, String> {
