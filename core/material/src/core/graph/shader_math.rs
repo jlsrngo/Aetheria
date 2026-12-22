@@ -260,11 +260,14 @@ pub fn eval_map_range_stepped(
     if clamp {
         t = t.clamp(0.0, 1.0);
     }
-    let f = if steps > 0.0 {
+    let mut f = if steps > 0.0 {
         (t * (steps + 1.0)).floor() / steps
     } else {
         0.0
     };
+    if clamp {
+        f = f.clamp(0.0, 1.0);
+    }
     let out = to_min + f * (to_max - to_min);
     if out.is_finite() { out } else { 0.0 }
 }
