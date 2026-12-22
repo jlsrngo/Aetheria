@@ -23,7 +23,7 @@ use material::core::graph::shader_math::{
 use material::core::graph::wgsl::compile_graph_wgsl;
 use material::core::image::blend::{blend3, mix3, BlendMode};
 use material::core::synthesis::noise3d::{
-    fbm_3d, voronoi_distance_to_edge_3d, worley_3d,
+    blender_noise_fbm_3d, voronoi_distance_to_edge_3d, worley_3d,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -345,7 +345,7 @@ fn blender_shading_golden_math_and_color_nodes() {
     let bl_noise = f32_vec(&res["noise_3d"]);
     let ours_noise: Vec<f32> = coords
         .iter()
-        .map(|&p| 0.5 + 0.5 * fbm_3d(1, p[0] * 4.0, p[1] * 4.0, p[2] * 4.0, 2, 0))
+        .map(|&p| blender_noise_fbm_3d(p[0] * 4.0, p[1] * 4.0, p[2] * 4.0, 2.0, 0.5, 2.0))
         .collect();
     let n_err = max_err_f32(&ours_noise, &bl_noise);
     let n_mean_a = ours_noise.iter().sum::<f32>() / ours_noise.len() as f32;
