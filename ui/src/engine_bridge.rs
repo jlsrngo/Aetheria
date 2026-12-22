@@ -1,6 +1,7 @@
 use crate::engine_routes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::mpsc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineHealth {
@@ -8,9 +9,16 @@ pub struct EngineHealth {
     pub version: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineEvent {
+    pub kind: String,
+    pub payload: Value,
+}
+
 pub trait EngineClient: Send + Sync {
     fn health(&self) -> EngineHealth;
     fn dispatch_json(&self, method: &str, path: &str, payload: Value) -> Result<Value, String>;
+    fn subscribe_events(&self) -> mpsc::Receiver<EngineEvent>;
 
     fn list_sessions(&self) -> Result<Value, String> {
         self.dispatch_json("GET", engine_routes::SESSION, Value::Null)
@@ -138,6 +146,13 @@ impl EngineBridge {
     pub fn new(endpoint: Option<String>) -> Self {
         Self { endpoint }
     }
+
+    pub fn emit_event(&self, tx: &mpsc::Sender<EngineEvent>, kind: &str, payload: Value) {
+        let _ = tx.send(EngineEvent {
+            kind: kind.to_string(),
+            payload,
+        });
+    }
 }
 
 impl EngineClient for EngineBridge {
@@ -153,5 +168,10 @@ impl EngineClient for EngineBridge {
             return Err(format!("engine bridge not connected for {method} {path}"));
         };
         Err(format!("dispatch transport pending for {method} {path}"))
+    }
+
+    fn subscribe_events(&self) -> mpsc::Receiver<EngineEvent> {
+        let (_tx, rx) = mpsc::channel();
+        rx
     }
 }

@@ -1,6 +1,7 @@
-use crate::engine_bridge::{EngineClient, EngineHealth};
+use crate::engine_bridge::{EngineClient, EngineEvent, EngineHealth};
 use crate::engine_routes;
 use serde_json::{Value, json};
+use std::sync::mpsc;
 
 #[derive(Debug, Clone, Default)]
 pub struct EngineStub;
@@ -29,6 +30,15 @@ impl EngineClient for EngineStub {
             engine_routes::DESKTOP_FOLDER_TREE => Ok(json!({ "entries": ["scene.forma", "README.md"] })),
             _ => Ok(json!({ "ok": true, "path": path, "payload": payload })),
         }
+    }
+
+    fn subscribe_events(&self) -> mpsc::Receiver<EngineEvent> {
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(EngineEvent {
+            kind: "ready".to_string(),
+            payload: json!({ "mode": "stub" }),
+        });
+        rx
     }
 
     fn list_directory(&self, _path: &str) -> Result<Vec<String>, String> {
