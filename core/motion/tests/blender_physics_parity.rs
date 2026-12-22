@@ -195,13 +195,15 @@ fn parity_1_rigid_body_freefall_stack_and_ccd_matches_bullet_physics() {
         .as_f64()
         .unwrap() as f32;
     record_golden_comparison();
+    let ccd_err = (bx - b_ccd_last_x).abs();
     println!(
-        "[RB CCD thin wall] Jolt_x={bx:.4} (stopped <2.05) | Blender_Bullet_substeps10_x={b_ccd_last_x:.4} (tunnels >2.0)"
+        "[RB CCD thin wall] ours_x={bx:.4} blender_x={b_ccd_last_x:.4} abs_err={ccd_err:.4}"
     );
-    // Intentional engine advantage documented in PARITY-STATUS: Blender Bullet substeps=10 lacks swept-sphere CCD
-    // and tunnels past x=2.0, whereas JoltPhysics CCD catches the thin wall before tunneling.
-    assert!(b_ccd_last_x > 2.05, "Blender Bullet baseline should reflect tunneling at substeps=10");
-    assert!(bx < 2.05, "Jolt CCD projectile must stop/bounce at thin wall x=2.0: x={bx}");
+    // Strict Blender parity: divergent collision behavior is NOT considered parity even if different.
+    assert!(
+        ccd_err < 0.05,
+        "RB CCD projectile diverged from Blender Bullet baseline: ours_x={bx} blender_x={b_ccd_last_x} err={ccd_err}"
+    );
 }
 
 #[test]
