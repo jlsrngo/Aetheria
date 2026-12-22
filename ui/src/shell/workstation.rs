@@ -1,3 +1,5 @@
+use crate::engine_bridge::EngineClient;
+use crate::engine_stub::EngineStub;
 use crate::panels::chat::ChatPanel;
 use crate::panels::settings::SettingsPanel;
 use crate::panels::studio::StudioPanel;
@@ -10,10 +12,12 @@ use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window,
     div, px,
 };
+use std::sync::Arc;
 
 pub struct WorkstationShell {
     pub ui: UiState,
     pub shell: AppShell,
+    pub engine: Arc<dyn EngineClient>,
     pub explorer: Entity<WorkspaceExplorerPanel>,
     pub studio: Entity<StudioPanel>,
     pub chat: Entity<ChatPanel>,
@@ -22,14 +26,26 @@ pub struct WorkstationShell {
 }
 
 impl WorkstationShell {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_engine(Arc::new(EngineStub::new()), window, cx)
+    }
+
+    pub fn with_engine(
+        engine: Arc<dyn EngineClient>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let exp_engine = engine.clone();
+        let chat_engine = engine.clone();
+        let set_engine = engine.clone();
         Self {
             ui: UiState::default(),
             shell: AppShell::default(),
-            explorer: cx.new(|_| WorkspaceExplorerPanel::new()),
+            engine,
+            explorer: cx.new(move |_| WorkspaceExplorerPanel::with_engine(exp_engine.clone())),
             studio: cx.new(|_| StudioPanel::new()),
-            chat: cx.new(|_| ChatPanel::new()),
-            settings: cx.new(|_| SettingsPanel::new()),
+            chat: cx.new(move |_| ChatPanel::with_engine(chat_engine.clone())),
+            settings: cx.new(move |_| SettingsPanel::with_engine(set_engine.clone())),
             settings_open: false,
         }
     }

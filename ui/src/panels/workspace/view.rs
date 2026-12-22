@@ -1,15 +1,30 @@
+use crate::engine_bridge::EngineClient;
+use crate::engine_stub::EngineStub;
 use crate::panels::workspace::{FileTreeNode, WorkspaceExplorerState};
 use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use std::sync::Arc;
 
 pub struct WorkspaceExplorerPanel {
     pub state: WorkspaceExplorerState,
+    pub engine: Arc<dyn EngineClient>,
 }
 
 impl WorkspaceExplorerPanel {
     pub fn new() -> Self {
+        Self::with_engine(Arc::new(EngineStub::new()))
+    }
+
+    pub fn with_engine(engine: Arc<dyn EngineClient>) -> Self {
         Self {
             state: WorkspaceExplorerState::default(),
+            engine,
         }
+    }
+
+    pub fn open_folder(&mut self, folder_path: &str) -> Result<(), String> {
+        let _ = self.engine.init_workspace(folder_path)?;
+        self.state.root_path = Some(folder_path.to_string());
+        Ok(())
     }
 
     fn flatten_visible(&self, nodes: &[FileTreeNode], depth: usize, out: &mut Vec<(String, String, bool, usize)>) {

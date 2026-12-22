@@ -1,15 +1,29 @@
+use crate::engine_bridge::EngineClient;
+use crate::engine_stub::EngineStub;
 use crate::panels::settings::{SettingsPanelState, SettingsTab};
 use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use std::sync::Arc;
 
 pub struct SettingsPanel {
     pub state: SettingsPanelState,
+    pub engine: Arc<dyn EngineClient>,
 }
 
 impl SettingsPanel {
     pub fn new() -> Self {
+        Self::with_engine(Arc::new(EngineStub::new()))
+    }
+
+    pub fn with_engine(engine: Arc<dyn EngineClient>) -> Self {
         Self {
             state: SettingsPanelState::default(),
+            engine,
         }
+    }
+
+    pub fn refresh_providers(&mut self) -> Result<(), String> {
+        let _ = self.engine.list_providers()?;
+        Ok(())
     }
 
     fn tab_label(tab: SettingsTab) -> &'static str {

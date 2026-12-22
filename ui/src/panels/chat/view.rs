@@ -1,18 +1,42 @@
+use crate::engine_bridge::EngineClient;
+use crate::engine_stub::EngineStub;
 use crate::panels::chat::{ChatPanelState, ChatRole, PromptQueue};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use std::sync::Arc;
 
 pub struct ChatPanel {
     pub state: ChatPanelState,
     pub queue: PromptQueue,
+    pub engine: Arc<dyn EngineClient>,
 }
 
 impl ChatPanel {
     pub fn new() -> Self {
+        Self::with_engine(Arc::new(EngineStub::new()))
+    }
+
+    pub fn with_engine(engine: Arc<dyn EngineClient>) -> Self {
         Self {
             state: ChatPanelState::default(),
             queue: PromptQueue::default(),
+            engine,
         }
+    }
+
+    pub fn send_draft(&mut self) -> Result<(), String> {
+        let prompt = self.state.draft.trim().to_string();
+        if prompt.is_empty() {
+            return Ok(());
+        }
+        let sid = self
+            .state
+            .session_id
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        let _ = self.engine.send_prompt(&sid, &prompt)?;
+        self.state.draft.clear();
+        Ok(())
     }
 
     fn role_label(role: ChatRole) -> &'static str {
