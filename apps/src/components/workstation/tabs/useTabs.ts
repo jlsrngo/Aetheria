@@ -43,7 +43,6 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
   const prevFolderRef = useRef<string>(activeFolder);
   const prevChatIdRef = useRef<string>(activeChatId || "");
 
-  // Workspace folder isolation: when active folder changes, close previous folder's tabs and reset canvases
   useEffect(() => {
     if (prevFolderRef.current && prevFolderRef.current !== activeFolder) {
       setTabs([]);
@@ -53,7 +52,6 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
     prevFolderRef.current = activeFolder;
   }, [activeFolder]);
 
-  // Session isolation: when active chat session changes, load this session's canvases and close previous session's canvas tabs
   useEffect(() => {
     if (prevChatIdRef.current !== (activeChatId || "")) {
       prevChatIdRef.current = activeChatId || "";
@@ -68,13 +66,11 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
         setRecentCanvases([]);
       }
 
-      // Close canvas tabs from previous session
       setTabs((prev) => prev.filter((t) => t.type !== "canvas"));
       setActiveTabId((current) => (current && current.startsWith("tab-canvas") ? null : current));
     }
   }, [activeChatId]);
 
-  // Auto-deduplicate tabs by title/path to purge any duplicate tabs from state
   useEffect(() => {
     setTabs((prev) => {
       const seen = new Set<string>();
@@ -366,7 +362,6 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
 
         const isBinaryTab = fileEncoding === "base64" || isDirectMedia;
 
-        // CRITICAL: If silent (auto-opened in background) and file is empty or unreadable, NEVER open an empty dummy tab!
         if (silent && (!fileContent || !fileContent.trim() || fileContent === "Empty document...") && !isBinaryTab) {
           return;
         }
@@ -411,7 +406,6 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
       setTabs((prev) => {
         const targetTab = prev.find((t) => t.id === tabId);
         const targetTitle = targetTab?.title;
-        // Clean up both the tab and any accidental duplicates with the same title
         const next = prev.filter((t) => t.id !== tabId && (!targetTitle || t.title !== targetTitle));
         if (activeTabId === tabId || (targetTitle && prev.find((t) => t.id === activeTabId)?.title === targetTitle)) {
           setActiveTabId(next.length > 0 ? next[next.length - 1].id : null);

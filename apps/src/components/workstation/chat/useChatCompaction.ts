@@ -34,7 +34,6 @@ export function useChatCompaction({
   const [isCompacting, setIsCompacting] = useState(false);
   const isCompactingRef = useRef(false);
 
-  // Single source of truth shared with Settings > Automation toggle.
   const [isCompacted, setIsCompacted] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
     return localStorage.getItem(SMART_COMPACTION_PREF_KEY) !== "false";
@@ -55,7 +54,6 @@ export function useChatCompaction({
   }, []);
 
   const handleCompactSession = useCallback(async () => {
-    // Toggle OFF: disable smart compaction globally (syncs Settings)
     if (isCompacted) {
       setSmartCompactionPref(false);
       setIsCompacted(false);
@@ -63,7 +61,6 @@ export function useChatCompaction({
       return;
     }
 
-    // Toggle ON: enable globally, then compact active session if possible
     setSmartCompactionPref(true);
     setIsCompacted(true);
     if (!activeChatId || isStreaming) {

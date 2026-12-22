@@ -91,7 +91,6 @@ export function useWorkspaceSearch({
           setContentGroups(Array.from(map.values()));
         }
       } catch {
-        // Ignore transient search errors
       } finally {
         setIsSearching(false);
       }

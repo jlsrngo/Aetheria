@@ -116,7 +116,6 @@ export function ExplorerMediaAssets() {
         onChange={handleUploadChange}
       />
 
-      {/* Section Header */}
       <div className="h-7 px-2.5 flex items-center justify-between bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] transition-colors">
         <button
           type="button"
@@ -144,7 +143,6 @@ export function ExplorerMediaAssets() {
         </button>
       </div>
 
-      {/* Assets List */}
       {isOpen && (
         <div className="max-h-44 overflow-y-auto px-1.5 pb-2 space-y-0.5">
           {assets.map((asset) => (

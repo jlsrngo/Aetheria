@@ -19,10 +19,6 @@ export interface SideBySideDiffRow {
   right: SideBySideDiffCell;
 }
 
-/**
- * Calls the native Rust `engine::diff` endpoint (`POST /api/desktop/line-diff`)
- * so large document diffs run off the WebView2 UI thread. Falls back to local LCS if offline.
- */
 export async function computeLineDiffRust(
   oldText: string,
   newText: string
@@ -48,7 +44,6 @@ export async function computeLineDiffRust(
       }
     }
   } catch {
-    // Fallback to synchronous LCS below
   }
 
   const diffLines = computeLineDiff(oldText, newText);
@@ -59,9 +54,6 @@ export async function computeLineDiffRust(
   };
 }
 
-/**
- * Synchronous LCS line-diff fallback with prefix/suffix trimming.
- */
 export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
   const oldLines = oldText ? oldText.split("\n") : [];
   const newLines = newText ? newText.split("\n") : [];
@@ -160,9 +152,6 @@ export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
   return result;
 }
 
-/**
- * Computes paired side-by-side rows (Left: Before, Right: After) for visual split comparison
- */
 export function computeSideBySideDiff(oldText: string, newText: string): SideBySideDiffRow[] {
   const lines = computeLineDiff(oldText, newText);
   const rows: SideBySideDiffRow[] = [];

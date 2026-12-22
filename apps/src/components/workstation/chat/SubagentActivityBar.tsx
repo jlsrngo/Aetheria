@@ -50,10 +50,6 @@ function TrackStatusBadge({ status }: { status: SubagentTrackState["status"] }) 
   );
 }
 
-/**
- * Floating composer pill displaying background and standby subagents
- * even while the parent orchestrator turn is idle.
- */
 export const SubagentActivityBar: React.FC<SubagentActivityBarProps> = ({ tracks = [] }) => {
   const [expanded, setExpanded] = useState(false);
 

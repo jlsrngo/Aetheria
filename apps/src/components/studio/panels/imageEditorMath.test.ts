@@ -33,8 +33,8 @@ describe("image editor math", () => {
   it("builds per-channel histograms", () => {
     const hist = channelHistogram(gray2x2, 0, 4);
     expect(hist.reduce((a, b) => a + b, 0)).toBe(4);
-    expect(hist[0]).toBe(2); // 0.1, 0.2 -> bucket 0
-    expect(hist[1]).toBe(2); // 0.3, 0.4 -> bucket 1
+    expect(hist[0]).toBe(2);
+    expect(hist[1]).toBe(2);
     expect(() => channelHistogram(gray2x2, 5, 4)).toThrow();
   });
 });

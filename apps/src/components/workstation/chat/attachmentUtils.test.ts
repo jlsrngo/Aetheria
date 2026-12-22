@@ -2,8 +2,6 @@ import { describe, it, expect } from "vitest";
 import { normalizeAttachmentName, isImageFile } from "./attachmentUtils";
 
 describe("attachmentUtils", () => {
-  // The names carry a Date.now() stamp (added in e790e64d, after this test was written), so the
-  // assertion has to be on the contract - unique, sequential, correctly offset - not a literal.
   it("generates unique sequential names for generic clipboard image.png files", () => {
     const names = [0, 1, 2, 3].map((i) => normalizeAttachmentName("image.png", i, 4, 0));
 

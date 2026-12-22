@@ -182,9 +182,7 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
         !isCollapsed && "border-b border-[var(--border-color)]"
       )}
     >
-      {/* LEFT: Playback Transport, Timecode, and Essential Format Selectors */}
       <div className="flex items-center gap-1.5 shrink-0 relative z-50">
-        {/* Transport Pill */}
         <div className="h-9 px-1 rounded-[var(--radius-pill)] bg-[var(--bg-card)] border border-[var(--border-color)] flex items-center gap-0.5 shrink-0">
           <button
             type="button"
@@ -226,7 +224,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
           </button>
         </div>
 
-        {/* Timecode Pill */}
         <div
           data-testid="timeline-timecode-badge"
           className={cn(
@@ -251,7 +248,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
           )}
         </div>
 
-        {/* Aspect Ratio Circle */}
         <div ref={ratioRef} className="relative shrink-0 w-9 h-9">
           <button
             type="button"
@@ -313,7 +309,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
           )}
         </div>
 
-        {/* Playback Speed Circle */}
         <div ref={speedRef} className="relative shrink-0 w-9 h-9">
           <button
             type="button"
@@ -360,7 +355,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
           )}
         </div>
 
-        {/* Frame Rate Circle */}
         <div ref={fpsRef} className="relative shrink-0 w-9 h-9">
           <button
             type="button"
@@ -407,7 +401,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
           )}
         </div>
 
-        {/* Curve / Dope Sheet / NLA / Drivers Toggle Circle */}
         {onEditorModeChange && (
           <div className="relative shrink-0 w-9 h-9">
             <button
@@ -428,9 +421,7 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
         )}
       </div>
 
-      {/* RIGHT: Volume, Timeline Zoom, Export MP4, Collapse */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {/* Volume Pill */}
         <div
           className={cn(
             "h-9 flex items-center gap-1.5 border bg-[var(--bg-card)] rounded-[var(--radius-pill)] shrink-0",
@@ -483,7 +474,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
           )}
         </div>
 
-        {/* Timeline Zoom Pill */}
         {!isCollapsed && showZoomControl && (
           <div className="h-9 px-2.5 flex items-center gap-1 border border-[var(--border-color)] bg-[var(--bg-card)] rounded-[var(--radius-pill)] text-[10px] font-mono shrink-0">
             <button
@@ -526,7 +516,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
           </div>
         )}
 
-        {/* Export MP4 Pill */}
         <button
           type="button"
           onClick={onExport}
@@ -546,7 +535,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
           {!isCompact && <span>Export</span>}
         </button>
 
-        {/* Collapse / Expand Timeline Circle */}
         {onToggleCollapse && (
           <button
             type="button"

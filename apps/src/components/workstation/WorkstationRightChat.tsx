@@ -100,7 +100,6 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
   onSelectSession,
   onImportImageToSketch,
 }: WorkstationRightChatProps) {
-  // CRITICAL: React Rules of Hooks - all hooks declared unconditionally at top
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_CHAT_MESSAGES);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -113,7 +112,6 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
 
   useStudioMarkupFeedback(onSendMessage);
 
-  // Reset visible window to 20 whenever user switches chat sessions
   useEffect(() => {
     setVisibleLimit(INITIAL_VISIBLE_CHAT_MESSAGES);
   }, [activeChatId]);
@@ -144,7 +142,6 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
       const optText = (opt.content || "").trim();
       const optReasoning = (opt.reasoning || "").trim();
 
-      // 1. User message: deduplicate only if the latest persisted user message matches exact content
       if (opt.role === "user") {
         const lastUserText = (lastPersistedUser?.content || "").trim();
         if (optText.length > 0 && lastUserText === optText) continue;
@@ -152,13 +149,11 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
         continue;
       }
 
-      // 2. Assistant message: while actively streaming, ALWAYS keep the active assistant bubble so thinking and tokens stream live!
       if (isStreaming) {
         result.push(opt);
         continue;
       }
 
-      // 3. When streaming has finished, deduplicate if the latest persisted assistant message has matching content or reasoning
       const lastAsstText = (lastPersistedAsst?.content || "").trim();
       const lastAsstReasoning = (lastPersistedAsst?.reasoning || "").trim();
       if (lastAsstText.length > 0) {
@@ -240,7 +235,6 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
       className="relative bg-[var(--bg-panel)] border-l border-[var(--border-color)] flex flex-col h-full shrink-0 select-text overflow-hidden transition-colors duration-150"
       style={{ width: width || 320 }}
     >
-      {/* Panel Header */}
       <WorkstationRightChatHeader
         activeChatId={activeChatId}
         onSelectSession={onSelectSession}
@@ -251,7 +245,6 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
         onClose={onClose}
       />
 
-      {/* Messages List Area */}
       <div
         ref={messagesContainerRef}
         onScroll={handleScrollContainer}
@@ -304,7 +297,6 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
           </>
         )}
 
-        {/* Live Execution Telemetry & Mirror Card */}
         {isStreaming && (
           <div className="w-full px-3 py-2.5 space-y-2 border-b border-[var(--border-color)]">
             <LiveExecutionBadge status={liveStatus} />
@@ -319,7 +311,6 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Input Prompt Box & Queued Messages Card Area */}
       <div className="p-3 bg-[var(--bg-panel)] border-t border-[var(--border-color)] shrink-0 select-none transition-colors duration-150">
         <SubagentActivityBar tracks={subagentTracks} />
         <ChatQueuedPrompts
@@ -348,7 +339,6 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
         />
       </div>
 
-      {/* Scoped Chat-Only Image Preview Modal */}
       <ChatImageLightbox url={lightboxUrl} onClose={() => setLightboxUrl(null)} />
     </aside>
   );

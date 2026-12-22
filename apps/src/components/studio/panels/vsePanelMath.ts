@@ -1,8 +1,3 @@
-// Pure VSE timeline helpers for the Studio VSE panel (K-CMP20).
-// Kept free of React/DOM so timeline/scope math is unit-testable.
-// Frame semantics mirror `core/scene-core` sequencer strips:
-// inclusive start/end frames, channels sorted ascending for
-// compositing with the highest channel drawn on the top lane.
 
 export interface VseStripLike {
   id: string;
@@ -19,7 +14,6 @@ export interface StripRect {
   id: string;
   x: number;
   width: number;
-  /** Lane index from the top (highest channel first). */
   lane: number;
   channel: number;
 }
@@ -29,12 +23,10 @@ export interface ChannelHeaderLike {
   name?: string;
 }
 
-/** Frame → timeline pixel x. */
 export function frameToX(frame: number, pxPerFrame: number, originX = 0): number {
   return originX + frame * pxPerFrame;
 }
 
-/** Timeline pixel x → frame (floored, clamped at `minFrame`). */
 export function xToFrame(
   x: number,
   pxPerFrame: number,
@@ -45,18 +37,15 @@ export function xToFrame(
   return Math.max(minFrame, Math.floor((x - originX) / pxPerFrame));
 }
 
-/** Pixels-per-frame that fits `[start, end]` into `viewportWidth`. */
 export function fitPxPerFrame(start: number, end: number, viewportWidth: number): number {
   const span = Math.max(1, end - start);
   return Math.max(0.01, viewportWidth / span);
 }
 
-/** Unique channels, descending (top lane = highest channel). */
 export function timelineLanes(strips: VseStripLike[]): number[] {
   return [...new Set(strips.map((s) => s.channel))].sort((a, b) => b - a);
 }
 
-/** Display rectangles for every strip on its channel lane. */
 export function layoutStripRects(
   strips: VseStripLike[],
   pxPerFrame: number,
@@ -73,7 +62,6 @@ export function layoutStripRects(
   }));
 }
 
-/** All snap targets: strip edges plus the playhead, sorted unique. */
 export function snapTargets(strips: VseStripLike[], playheadFrame: number): number[] {
   const set = new Set<number>([playheadFrame]);
   for (const s of strips) {
@@ -83,7 +71,6 @@ export function snapTargets(strips: VseStripLike[], playheadFrame: number): numb
   return [...set].sort((a, b) => a - b);
 }
 
-/** Nearest snap target within threshold frames, else unchanged. */
 export function snapFrame(frame: number, targets: number[], thresholdFrames: number): number {
   let best: number | null = null;
   let bestD = thresholdFrames;
@@ -97,17 +84,11 @@ export function snapFrame(frame: number, targets: number[], thresholdFrames: num
   return best ?? frame;
 }
 
-/** Clamps the playhead into `[minFrame, maxFrame]`. */
 export function clampPlayhead(frame: number, minFrame: number, maxFrame: number): number {
   if (maxFrame < minFrame) return minFrame;
   return Math.min(maxFrame, Math.max(minFrame, Math.round(frame)));
 }
 
-/**
- * Non-drop timecode `HH:MM:SS:FF` (mirrors the Rust
- * `frame_to_timecode` FreeRun mode). FPS is rounded; non-positive
- * fps falls back to 24.
- */
 export function formatTimecode(frame: number, fps: number): string {
   const fpsI = Math.max(1, Math.round(fps) || 24);
   let total = Math.max(0, Math.floor(frame));
@@ -120,7 +101,6 @@ export function formatTimecode(frame: number, fps: number): string {
   return `${pad(h)}:${pad(m)}:${pad(s)}:${pad(f)}`;
 }
 
-/** Min/max peak pairs per bucket (mirrors Rust `waveform_peaks`). */
 export function waveformBuckets(
   samples: ArrayLike<number>,
   buckets: number,
@@ -143,16 +123,11 @@ export function waveformBuckets(
   return out;
 }
 
-/** Channel display label: header name when present, else `CH<n>`. */
 export function channelLabel(channel: number, headers: ChannelHeaderLike[] = []): string {
   const h = headers.find((x) => x.index === channel);
   return h?.name && h.name.length > 0 ? h.name : `CH${channel}`;
 }
 
-/**
- * Strips active at `frame` (inclusive ends, muted excluded),
- * sorted by channel ascending — the VSE resolve order.
- */
 export function visibleStripsAtFrame(strips: VseStripLike[], frame: number): VseStripLike[] {
   return strips
     .filter((s) => !s.mute && frame >= s.startFrame && frame <= s.endFrame)

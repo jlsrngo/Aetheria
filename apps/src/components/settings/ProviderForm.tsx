@@ -85,7 +85,6 @@ export function ProviderForm({
 
   const selectedModels = useMemo(() => getSelectedModels(form.model), [form.model]);
 
-  // Compute counts for quick filtering
   const freeCount = useMemo(
     () => formAvailableModels.filter(isFreeModel).length,
     [formAvailableModels]
@@ -102,7 +101,6 @@ export function ProviderForm({
       .sort((a, b) => b.count - a.count);
   }, [formAvailableModels]);
 
-  // Filter available models via category and search query
   const filteredModels = useMemo(() => {
     let list = formAvailableModels;
 
@@ -128,7 +126,6 @@ export function ProviderForm({
       toast.info("No free models found in current list.");
       return;
     }
-    // Only retain existing models that are still valid in formAvailableModels
     const validCurrent = selectedModels.filter((m) => formAvailableModels.includes(m));
     const combined = Array.from(new Set([...validCurrent, ...freeModels]));
     onReorderModels(combined);
@@ -226,7 +223,6 @@ export function ProviderForm({
       {!isEditing && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Custom Scrollable Provider Type Dropdown (Shows ~4-5 items with scrollbar and Other at the end) */}
             <div className="relative" ref={typeDropdownRef}>
               <label className="block text-[11px] text-[var(--text-muted)] mb-1 font-medium">{t("providerType")}</label>
               <button
@@ -308,7 +304,6 @@ export function ProviderForm({
         </div>
       )}
 
-      {/* ACTIVE MODEL ROUTING PRIORITY (DRAGGABLE & RE-ORDERABLE LIST) */}
       {selectedModels.length > 0 && (
         <div className="p-4 rounded-none bg-[var(--bg-panel)] border border-[var(--border-color)] space-y-2.5">
           <div className="flex items-center justify-between">
@@ -336,7 +331,6 @@ export function ProviderForm({
                 )}
                 title="Drag to reorder model priority"
               >
-                {/* 6-Dot Grip Handle */}
                 <GripVertical className="w-3.5 h-3.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0 cursor-grab active:cursor-grabbing" />
                 <span className="text-[10px] font-bold text-[var(--text-muted)]">#{idx + 1}</span>
                 <span className="font-semibold truncate max-w-[180px]">{m}</span>
@@ -344,7 +338,6 @@ export function ProviderForm({
                   {idx === 0 ? t("primary") : `${t("fallback")} ${idx}`}
                 </span>
 
-                {/* Priority controls */}
                 <div className="flex items-center gap-0.5 ml-1 border-l border-[var(--border-color)] pl-1">
                   <button
                     type="button"
@@ -381,7 +374,6 @@ export function ProviderForm({
         </div>
       )}
 
-      {/* INTEGRATED AVAILABLE MODELS SELECTOR WITH SEARCH & CATEGORY FILTERS */}
       <div className="pt-2 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
@@ -390,7 +382,6 @@ export function ProviderForm({
           </span>
 
           <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap justify-end">
-            {/* Category / Family Filter Custom Dropdown (Reasoning Effort styled) */}
             <div className="relative shrink-0" ref={categoryDropdownRef}>
               <button
                 type="button"
@@ -414,7 +405,6 @@ export function ProviderForm({
                     {t("filterModels")}
                   </div>
 
-                  {/* Top quick options */}
                   <button
                     type="button"
                     onClick={() => {
@@ -477,7 +467,6 @@ export function ProviderForm({
                     )}
                   </button>
 
-                  {/* Families section */}
                   {availableFamilies.length > 0 && (
                     <>
                       <div className="my-1 border-t border-[var(--border-color)]" />
@@ -527,7 +516,6 @@ export function ProviderForm({
               </button>
             )}
 
-            {/* Search Input */}
             <div className="relative">
               <Search className="w-3 h-3 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -561,7 +549,6 @@ export function ProviderForm({
           </div>
         </div>
 
-        {/* Model Grid */}
         <div className="max-h-[260px] overflow-y-auto pr-1 space-y-2">
           {filteredModels.length === 0 ? (
             <div className="p-6 text-center text-xs text-[var(--text-muted)] bg-[var(--bg-input)] rounded-none border border-[var(--border-color)] space-y-3">
@@ -671,7 +658,6 @@ export function ProviderForm({
         </div>
       </div>
 
-      {/* FOOTER ACTIONS & TEST CONNECTION STATUS */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pt-4 border-t border-[var(--border-color)]">
         <div className="flex items-center gap-3 flex-wrap">
           <Button
@@ -688,7 +674,6 @@ export function ProviderForm({
             <span>{isTestingForm ? t("testingPing") : t("testConnection")}</span>
           </Button>
 
-          {/* Inline Test Result Feedback */}
           {testResult && (
             <div
               className={cn(

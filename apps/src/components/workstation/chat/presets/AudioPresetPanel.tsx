@@ -36,7 +36,6 @@ export function AudioPresetPanel({
   const [selectedId, setSelectedId] = useState<string>("aetheria");
   const [isCreatingNew, setIsCreatingNew] = useState(false);
 
-  // Editable fields
   const [customId, setCustomId] = useState("");
   const [name, setName] = useState("");
   const [lang, setLang] = useState<"id" | "en">("id");
@@ -47,12 +46,10 @@ export function AudioPresetPanel({
   const [promptText, setPromptText] = useState("");
   const [controlInstruction, setControlInstruction] = useState("");
 
-  // Uploaded audio sample
   const [uploadedFileName, setUploadedFileName] = useState<string>("");
   const [uploadedBase64, setUploadedBase64] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Test & AI Tuning
   const [testText, setTestText] = useState(
     "Kalian tahu nggak, kalau ini Aetheria, agen motion grafis otomatis yang bikin konten video jadi makin hidup dan sinematik."
   );
@@ -62,7 +59,6 @@ export function AudioPresetPanel({
   const [previewAudioUrl, setPreviewAudioUrl] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Load presets from backend
   useEffect(() => {
     let mounted = true;
     apiFetch(`${API_BASE}/studio/voice-presets`)
@@ -83,7 +79,6 @@ export function AudioPresetPanel({
     };
   }, []);
 
-  // Sync form when preset or style changes
   useEffect(() => {
     if (isCreatingNew) return;
     const p = presets[selectedId];
@@ -286,7 +281,6 @@ ${note}
 
   return (
     <div className="flex flex-col gap-3.5 max-h-[78vh] overflow-y-auto pr-1">
-      {/* Header Navigation */}
       <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2.5">
         <div className="flex items-center gap-2">
           <button
@@ -309,7 +303,6 @@ ${note}
         </span>
       </div>
 
-      {/* 1. Preset Selector Pills + Add New */}
       <div className="space-y-1.5">
         <label className="text-[11px] font-medium text-[var(--text-secondary)]">
           1. Pilih Preset Suara atau Buat Baru
@@ -346,7 +339,6 @@ ${note}
         </div>
       </div>
 
-      {/* New Preset ID & Language Row */}
       <div className="grid grid-cols-12 gap-2">
         {isCreatingNew && (
           <div className="col-span-4 space-y-1">
@@ -382,7 +374,6 @@ ${note}
         </div>
       </div>
 
-      {/* 2. Upload Reference WAV & Prompt Text */}
       <div className="p-3 rounded-xl bg-[var(--bg-panel)] border border-[var(--border-color)] space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-medium text-[var(--text-primary)]">
@@ -427,7 +418,6 @@ ${note}
         </div>
       </div>
 
-      {/* 3. Manual Tuning Sliders (Style, CFG, Rate, Pitch) */}
       <div className="p-3 rounded-xl bg-[var(--bg-panel)] border border-[var(--border-color)] space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
@@ -456,7 +446,6 @@ ${note}
         </div>
 
         <div className="grid grid-cols-3 gap-3">
-          {/* CFG Value Slider */}
           <div className="space-y-1 bg-[var(--bg-card)] p-2 rounded-lg border border-[var(--border-color)]">
             <div className="flex items-center justify-between text-[10px]">
               <span className="text-[var(--text-secondary)]">CFG (Lepas vs Tegas)</span>
@@ -478,7 +467,6 @@ ${note}
             </div>
           </div>
 
-          {/* Speaking Rate Slider */}
           <div className="space-y-1 bg-[var(--bg-card)] p-2 rounded-lg border border-[var(--border-color)]">
             <div className="flex items-center justify-between text-[10px]">
               <span className="text-[var(--text-secondary)]">Tempo Bicara (Rate)</span>
@@ -502,7 +490,6 @@ ${note}
             </div>
           </div>
 
-          {/* Pitch Slider */}
           <div className="space-y-1 bg-[var(--bg-card)] p-2 rounded-lg border border-[var(--border-color)]">
             <div className="flex items-center justify-between text-[10px]">
               <span className="text-[var(--text-secondary)]">Nada Dasar (Pitch)</span>
@@ -528,7 +515,6 @@ ${note}
         </div>
       </div>
 
-      {/* 4. Live Voice Test (Zero-LLM) + Ask AI Tuning */}
       <div className="p-3 rounded-xl bg-[var(--bg-panel)] border border-[var(--border-color)] space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-medium text-[var(--text-primary)]">
@@ -595,7 +581,6 @@ ${note}
           </div>
         )}
 
-        {/* Ask AI to Tune Box */}
         <div className="pt-2 border-t border-[var(--border-color)] flex items-center gap-2">
           <input
             type="text"

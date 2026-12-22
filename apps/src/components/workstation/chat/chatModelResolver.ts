@@ -1,9 +1,6 @@
-/**
- * Model resolution, provider mapping, and retired model tracking for workstation chat.
- */
 
 export const RETIRED_MODELS_STORAGE_KEY = "aetheria_retired_models";
-export const RETIREMENT_TTL_MS = 60 * 60 * 1000; // 1 hour TTL: models can be revived or retried
+export const RETIREMENT_TTL_MS = 60 * 60 * 1000;
 
 export function isModelValidForProvider(providerId: string, modelId: string): boolean {
   if (!modelId) return false;
@@ -72,7 +69,6 @@ export function getFallbackModelForProvider(providerId: string): string {
 export function resolveActiveSingleModel(): { providerID: string; id: string } {
   let p = localStorage.getItem("aetheria_active_provider") || "kenari";
 
-  // Migrate legacy raw gemini to antigravity local bridge if no cloud API key
   if (p === "gemini" || p === "gemini-cli") {
     const geminiKey = localStorage.getItem("aetheria_gemini_api_key");
     if (!geminiKey || geminiKey === "antigravity-active") {

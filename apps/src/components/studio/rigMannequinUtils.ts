@@ -79,7 +79,6 @@ export function sanitizePointerId(raw: string): string {
   return slug || `ptr_${Date.now() % 10000}`;
 }
 
-/** Converts normalized screen drag delta (du right, dv down) to actor-local meter delta (dx right, dy up). */
 export function screenDeltaToLocalDelta(
   du: number,
   dv: number,
@@ -271,7 +270,6 @@ export function toggleHideMannequinBody(
   };
 }
 
-/** Suggests a natural 2-3 bone LBS skinning chain so attached 2.5D PNG parts flex across joints. */
 export function defaultSkinChainForBone(target: string): string[] | undefined {
   switch (target) {
     case "SpineUpper":

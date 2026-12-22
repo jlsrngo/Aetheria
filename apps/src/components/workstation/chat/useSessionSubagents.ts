@@ -16,10 +16,6 @@ interface UseSessionSubagentsOptions {
   onSubagentSettled?: () => void;
 }
 
-/**
- * Keeps live subagent running + standby telemetry alive for the entire lifetime of `activeChatId`,
- * independent of per-prompt HTTP request aborts, backed by TanStack Query `/api/session/:id/jobs`.
- */
 export function useSessionSubagents({
   activeChatId,
   activeFolder,

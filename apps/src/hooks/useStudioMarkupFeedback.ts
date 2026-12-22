@@ -11,10 +11,6 @@ type SendChatFn = (
   mode?: "queue" | "inject"
 ) => void;
 
-/**
- * Listens for dual-image visual markup feedback dispatched from StudioPreview
- * and forwards `[cleanPng, markedPng]` + structured pin coordinates into chat.
- */
 export function useStudioMarkupFeedback(onSendMessage: SendChatFn): void {
   useEffect(() => {
     const handler = (ev: Event) => {

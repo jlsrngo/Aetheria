@@ -101,7 +101,6 @@ export function useModelProviders({
   const [formNewModelInput, setFormNewModelInput] = useState("");
   const [testResults, setTestResults] = useState<Record<string, FormTestResult>>({});
 
-  // Custom Models per Provider Map (persisted in localStorage)
   const [customModelsMap, setCustomModelsMap] = useState<Record<string, string[]>>(() => {
     try {
       const saved = localStorage.getItem("aetheria_custom_provider_models");
@@ -303,7 +302,6 @@ export function useModelProviders({
     const isCurrentlyActive = Boolean(provider.active);
     const targetState = !isCurrentlyActive;
 
-    // 1. INSTANT OPTIMISTIC UI: flip switch immediately (0ms delay)
     const updateFn = (prev: Provider[]) =>
       prev.map((p) => {
         if (p.id === provider.id) {

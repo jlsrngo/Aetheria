@@ -41,10 +41,6 @@ const ASPECT_RATIO_DIMENSIONS: Record<string, { width: number; height: number }>
   "4:5": { width: 1080, height: 1350 },
 };
 
-/**
- * Encapsulates timeline store mutations, layer split/duplicate/delete commands,
- * aspect ratio updates, and quick export requests.
- */
 export function useTimelineActions({
   activeComposition,
   canvas,

@@ -28,7 +28,6 @@ export function snapAngleDeg(angleDeg: number, incrementDeg = 15): number {
   return Number((Math.round(angleDeg / inc) * inc).toFixed(3));
 }
 
-/** Builds a `/api/studio/unified/edit` transform payload for one discrete axis step. */
 export function buildGizmoEditPayload(
   sceneId: string,
   entityId: string,
@@ -76,7 +75,6 @@ export function clampBrushStrength(strength: number): number {
   return Number.isFinite(strength) ? Math.max(0.01, Math.min(1.0, strength)) : 0.45;
 }
 
-/** Smooth cubic Wendland-style brush falloff in `[0, 1]` over `[0, radius]`. */
 export function computeBrushFalloff(dist: number, radius: number): number {
   const r = clampBrushRadius(radius);
   if (!Number.isFinite(dist) || dist < 0 || dist >= r) return 0;

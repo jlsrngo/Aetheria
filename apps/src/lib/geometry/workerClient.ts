@@ -13,7 +13,6 @@ import {
 
 export const DEFAULT_FORMA_WASM_URL = "/wasm/geometry.wasm";
 
-/** Evaluates Forma-Pipe or Compact script directly via the bundled browser WebAssembly core. */
 export async function evalFormaInBrowser(
   code: string,
   options: {
@@ -31,7 +30,6 @@ export async function evalFormaInBrowser(
   });
 }
 
-/** Exports `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, or `.png` directly in browser WASM. */
 export async function exportFormaInBrowser(
   code: string,
   format: FormaExportFormat,
@@ -54,7 +52,6 @@ export async function exportFormaInBrowser(
   });
 }
 
-/** Extracts semantic planar/cylindrical/wall-thickness features from a Forma part in browser WASM. */
 export async function extractFormaFeaturesInBrowser(
   code: string,
   options: {
@@ -77,7 +74,6 @@ export async function extractFormaFeaturesInBrowser(
   }
 }
 
-/** Audits Z-sliceability and 128x128 UV layout for a Forma part directly in browser WASM. */
 export async function verifyFormaQualityInBrowser(
   code: string,
   options: {

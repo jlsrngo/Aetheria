@@ -102,9 +102,6 @@ function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/**
- * Composites freehand red Bezier strokes and numbered comment pins onto a copy of `cleanDataUrl`.
- */
 export async function composeMarkedFrameDataUrl(
   cleanDataUrl: string,
   strokes: MarkupStroke[],

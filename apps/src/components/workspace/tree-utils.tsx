@@ -91,7 +91,6 @@ export function getFileIcon(name: string) {
   const lowerName = name.toLowerCase();
   const ext = lowerName.split(".").pop() || "";
 
-  // Excel / Spreadsheets (GridCraft)
   if (["xlsx", "xls", "xlsm", "xlsb", "csv", "tsv"].includes(ext)) {
     return (
       <img
@@ -102,7 +101,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Word Documents (WordCraft - Royal Blue)
   if (["docx", "doc", "rtf", "odt"].includes(ext)) {
     return (
       <img
@@ -113,7 +111,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Plain Text Documents (TextCraft - Ocean Teal/Cyan)
   if (["txt", "text"].includes(ext)) {
     return (
       <img
@@ -124,7 +121,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Markdown Documents (MarkdownCraft - Slate Graphite)
   if (["md"].includes(ext)) {
     return (
       <img
@@ -135,7 +131,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // PDF Documents (PdfCraft)
   if (["pdf"].includes(ext)) {
     return (
       <img
@@ -146,7 +141,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Presentations / Slides (DeckCraft)
   if (["pptx", "ppt", "key"].includes(ext)) {
     return (
       <img
@@ -157,7 +151,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Images / Media (Soft Sky)
   if (["jpg", "jpeg", "png", "gif", "svg", "webp", "ico", "bmp", "tiff"].includes(ext)) {
     return (
       <FileImage
@@ -167,7 +160,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Archives / Compressed (Soft Sand / Muted Orange)
   if (["zip", "rar", "7z", "tar", "gz", "bz2"].includes(ext)) {
     return (
       <FileArchive
@@ -177,7 +169,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Audio Files (Amber)
   if (["wav", "mp3", "ogg", "m4a", "aac", "flac", "opus"].includes(ext)) {
     return (
       <FileAudio
@@ -187,7 +178,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Video Files (Sky Blue)
   if (["mp4", "mov", "webm", "mkv", "avi", "m4v"].includes(ext)) {
     return (
       <FileVideo
@@ -197,7 +187,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // HTML Documents (HTML5 Orange Badge)
   if (["html", "htm"].includes(ext)) {
     return (
       <svg
@@ -217,7 +206,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Stylesheets (CSS3 Blue Badge)
   if (["css", "scss", "sass", "less"].includes(ext)) {
     return (
       <svg
@@ -237,7 +225,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // JavaScript Files (Classic JS Yellow Badge)
   if (["js", "mjs", "cjs", "jsx"].includes(ext)) {
     return (
       <svg
@@ -254,7 +241,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // TypeScript Files (Classic TS Blue Badge)
   if (["ts", "tsx"].includes(ext)) {
     return (
       <svg
@@ -271,7 +257,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // JSON / Config Data (Soft Warm Gold / Amber Braces)
   if (["json", "yaml", "yml", "xml", "toml"].includes(ext)) {
     return (
       <Braces
@@ -281,7 +266,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // Other Code / Scripts (Soft Lilac / Muted Violet)
   if (
     ["py", "sh", "cmd", "ps1", "sql", "rs", "go", "java", "c", "cpp"].includes(ext) ||
     lowerName.startsWith(".env") ||
@@ -295,7 +279,6 @@ export function getFileIcon(name: string) {
     );
   }
 
-  // System Logs & Terminal Output (Soft Slate / Neutral)
   if (["log"].includes(ext)) {
     return (
       <FileText

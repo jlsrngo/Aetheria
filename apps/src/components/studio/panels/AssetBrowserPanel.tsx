@@ -14,7 +14,6 @@ export interface AssetBrowserPanelProps {
   width?: number | string;
   isFloating?: boolean;
   onClose?: () => void;
-  /** Catalog entries from the headless asset library (M17); empty state when none. */
   entries?: AssetBrowserEntry[];
   onSelectEntry?: (entry: AssetBrowserEntry) => void;
   onImportFiles?: (files: FileList) => void;
@@ -36,11 +35,6 @@ const TYPE_LABELS: Record<AssetBrowserEntryType, string> = {
   other: "Other",
 };
 
-/**
- * Asset Browser (roadmap M23, headless-first): thin viewer over the M17 asset
- * library catalog — search, type filter, and folder tree. All catalog logic lives
- * in `assetBrowserMath` (pure, tested); this panel only presents entries.
- */
 export const AssetBrowserPanel = memo(function AssetBrowserPanel({
   width = "100%",
   isFloating = false,

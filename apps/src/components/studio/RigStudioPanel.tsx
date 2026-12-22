@@ -65,7 +65,6 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
         throw new Error(body.error || `HTTP ${res.status}`);
       }
       const loaded = body.data.spec;
-      // Default to TikTok-first 9:16 portrait when workspace has no rig-film.json yet
       const effectiveSpec: RigFilmSpec = body.data.exists
         ? loaded
         : { ...loaded, width: 1080, height: 1920 };
@@ -85,7 +84,6 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
     void loadWorkspaceSpec();
   }, [loadWorkspaceSpec]);
 
-  // Auto-reload preview immediately when the LLM writes/edits rig-film.json or rig assets in workspace
   useEffect(() => {
     const onFileEdited = (event: Event) => {
       const detail = (event as CustomEvent<{ path?: string; file?: string }>).detail;
@@ -207,7 +205,6 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
       data-testid="rig-studio-panel"
       className="flex-1 min-h-0 flex flex-col gap-2.5 p-3 bg-[var(--bg-editor)] text-[var(--text-primary)] overflow-y-auto"
     >
-      {/* Minimal LLM-first header bar */}
       <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
         <div className="flex items-center gap-2 min-w-0">
           <Box className="w-3.5 h-3.5 text-[#cf6613] shrink-0" />
@@ -275,7 +272,6 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
         <UnifiedCharacterStudioPanel />
       ) : (
       <>
-      {/* Clean full-focus GPU Viewport */}
       <div ref={previewViewportRef} className="flex-1 min-h-[260px] flex items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2">
         {loadingSpec && !previewUrl ? (
           <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
@@ -319,7 +315,6 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
         )}
       </div>
 
-      {/* Compact scrub bar */}
       <div className="flex items-center gap-3 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
         <span className="font-mono text-[11px] text-[var(--text-primary)] tabular-nums w-16">
           {formatRigTimecode(timeSec, spec?.fps ?? 24)}

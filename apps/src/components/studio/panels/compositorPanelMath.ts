@@ -1,8 +1,3 @@
-// Pure compositor-editor helpers for the Compositor Node Editor panel
-// (K-CMP19). Kept free of React/DOM so the graph/mask math is
-// unit-testable like the other studio math modules. Node `kind` strings
-// are the serde `DagNodeKind` snake_case tags (`core/scene-core`
-// `compositor/dag.rs`); the backend validates strictly on apply.
 
 export interface DagNodeLike {
   id: string;
@@ -33,7 +28,6 @@ export interface PaletteCategory {
   kinds: PaletteEntry[];
 }
 
-/** Node palette grouped by function (K-CMP19; kinds are backend tags). */
 export const NODE_PALETTE: PaletteCategory[] = [
   {
     category: "Input",
@@ -109,11 +103,6 @@ export const NODE_PALETTE: PaletteCategory[] = [
   },
 ];
 
-/**
- * Layered (longest-path) layout for the node graph (K-CMP19):
- * producers flow left→right; nodes inside cycles are placed one
- * layer past the deepest acyclic layer, sorted by id (deterministic).
- */
 export function layoutDagNodes(
   nodes: DagNodeLike[],
   links: DagLinkLike[],
@@ -136,7 +125,6 @@ export function layoutDagNodes(
     preds.get(l.toNode)!.push(l.fromNode);
   }
   const layer = new Map<string, number>();
-  // Kahn pass assigning longest-path layers.
   const queue: string[] = nodes.filter((n) => preds.get(n.id)!.length === 0).map((n) => n.id);
   for (const id of queue) layer.set(id, 0);
   const indeg = new Map(nodes.map((n) => [n.id, preds.get(n.id)!.length]));
@@ -170,7 +158,6 @@ export function layoutDagNodes(
   return out;
 }
 
-/** Structural link errors shown live in the editor (K-CMP19). */
 export function validateDagLinks(nodes: DagNodeLike[], links: DagLinkLike[]): string[] {
   const errors: string[] = [];
   const ids = new Set(nodes.map((n) => n.id));
@@ -191,7 +178,6 @@ export interface Pt {
   y: number;
 }
 
-/** Cubic Bézier flattening for mask spline display (K-CMP19). */
 export function flattenCubicBezier(
   p0: Pt,
   p1: Pt,
@@ -212,7 +198,6 @@ export function flattenCubicBezier(
   return out;
 }
 
-/** Nearest mask point within `radius` (editor hit-testing), else -1. */
 export function maskPointHit(points: Pt[], x: number, y: number, radius: number): number {
   let best = -1;
   let bestD = radius;
@@ -226,7 +211,6 @@ export function maskPointHit(points: Pt[], x: number, y: number, radius: number)
   return best;
 }
 
-/** Axis-aligned bounds of mask points (zeros for an empty spline). */
 export function maskBounds(points: Pt[]): { minX: number; minY: number; maxX: number; maxY: number } {
   if (points.length === 0) return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -239,7 +223,6 @@ export function maskBounds(points: Pt[]): { minX: number; minY: number; maxX: nu
   return { minX, minY, maxX, maxY };
 }
 
-/** Eyedropper sample from a row-major Float32 RGBA buffer (K-CMP19). */
 export function pickPixel(
   data: ArrayLike<number>,
   width: number,
@@ -254,7 +237,6 @@ export function pickPixel(
   return [data[i], data[i + 1], data[i + 2], data[i + 3]];
 }
 
-/** Cryptomatte picker id triple (R, G, B floats) at a pixel (K-CMP19). */
 export function pickCryptomatteId(
   data: ArrayLike<number>,
   width: number,
@@ -265,7 +247,6 @@ export function pickCryptomatteId(
   return [r, g, b];
 }
 
-/** HSV (h in turns 0..1, s/v 0..1) → RGB for ASC-CDL color wheels. */
 export function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
   const hh = ((h % 1) + 1) % 1;
   const c = v * s;

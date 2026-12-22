@@ -1,7 +1,3 @@
-// Hair Sculpt mode panel (K-SIM23): 16 grooming brushes with
-// radius/strength/symmetry controls. Grooming executes in Rust
-// (`geometry::nodes::hair` brushes, K-SIM3); this panel emits typed
-// brush requests for the host to dispatch to the viewport tool.
 import { useState } from "react";
 import { HAIR_BRUSHES } from "./hairSculptMath";
 

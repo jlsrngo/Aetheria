@@ -6,7 +6,7 @@ function extractCleanWorkspaceRelPath(rawUrl: string): string {
     .replace(/^https?:\/\/[^/]+/i, "")
     .replace(/^(\.\/|\/)+/, "")
     .replace(/\\/g, "/")
-    .replace(/^(api\/)?(studio\/ws-asset|files\/raw)\//i, "");
+    .replace(/^(api\/)?(studio\/ws-asset|files\/raw)\
   try {
     return decodeURIComponent(stripped);
   } catch {
@@ -14,9 +14,6 @@ function extractCleanWorkspaceRelPath(rawUrl: string): string {
   }
 }
 
-/**
- * Resolves a relative workspace asset path against the active project folder endpoint.
- */
 export function resolveWorkspaceAssetUrl(
   rawUrl: string | null | undefined,
   dirOverride?: string | null
@@ -29,7 +26,7 @@ export function resolveWorkspaceAssetUrl(
   }
   if (
     (trimmed.startsWith("http://") || trimmed.startsWith("https://")) &&
-    !/\/(api\/)?(studio\/ws-asset|files\/raw)\//i.test(trimmed)
+    !/\/(api\/)?(studio\/ws-asset|files\/raw)\
   ) {
     return trimmed;
   }
@@ -41,9 +38,6 @@ export function resolveWorkspaceAssetUrl(
   return appendEngineAuthToken(withDir);
 }
 
-/**
- * Fetches a workspace image via authenticated `/api/file/content` IPC/HTTP and returns a `data:image/...` URL.
- */
 export async function fetchWorkspaceImageDataUrl(
   rawPathOrUrl: string | null | undefined,
   dirOverride?: string | null
@@ -71,7 +65,6 @@ export async function fetchWorkspaceImageDataUrl(
       return `data:${mime};base64,${payload.content}`;
     }
   } catch {
-    // Best-effort fallback
   }
   return null;
 }

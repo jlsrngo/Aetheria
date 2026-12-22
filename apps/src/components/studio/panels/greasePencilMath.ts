@@ -1,6 +1,3 @@
-// Pure Grease Pencil evaluation/display helpers for the GP editor panel (roadmap M16).
-// Mirrors the scene-core datablock semantics (M14): layers hold keyframed stroke sets,
-// evaluation holds the most recent keyframe at or before the current frame.
 
 export interface GpStrokeLike {
   points: Array<{ co: [number, number, number] }>;
@@ -24,7 +21,6 @@ export interface GpDatablockLike {
   layers: GpLayerLike[];
 }
 
-/** Overall keyframed range across layers, if any frame exists. */
 export function datablockFrameRange(
   datablock: GpDatablockLike,
 ): { start: number; end: number } | null {
@@ -39,7 +35,6 @@ export function datablockFrameRange(
   return start === null || end === null ? null : { start, end };
 }
 
-/** Strokes visible at `frame` for one layer (hold-last-keyframe semantics). */
 export function layerStrokesAt(layer: GpLayerLike, frame: number): GpStrokeLike[] {
   if (layer.hide) return [];
   let best: GpFrameLike | null = null;
@@ -51,7 +46,6 @@ export function layerStrokesAt(layer: GpLayerLike, frame: number): GpStrokeLike[
   return best ? best.strokes : [];
 }
 
-/** All visible strokes at `frame`, tagged with their layer index. */
 export function visibleStrokesAt(
   datablock: GpDatablockLike,
   frame: number,
@@ -65,7 +59,6 @@ export function visibleStrokesAt(
   return out;
 }
 
-/** All 2D points (x/y) across every stroke of every layer. */
 export function allStrokePoints(datablock: GpDatablockLike): Array<{ x: number; y: number }> {
   const points: Array<{ x: number; y: number }> = [];
   for (const layer of datablock.layers) {
@@ -86,11 +79,6 @@ export interface DisplayTransform {
   ty: number;
 }
 
-/**
- * Fits data points into a `canvasW x canvasH` pixel area with padding.
- * Y is flipped (data +Y up, canvas +Y down). Degenerate/empty inputs fall back
- * to a unit transform centered on the origin.
- */
 export function fitTransform(
   points: Array<{ x: number; y: number }>,
   canvasW: number,

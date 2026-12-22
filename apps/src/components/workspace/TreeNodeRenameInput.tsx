@@ -20,7 +20,6 @@ export function TreeNodeRenameInput({
 }: TreeNodeRenameInputProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Pre-select basename (without extension) when entering rename mode
   useEffect(() => {
     if (inputRef.current) {
       inputRef.current.focus();
@@ -31,7 +30,7 @@ export function TreeNodeRenameInput({
         inputRef.current.select();
       }
     }
-  }, []); // Run on mount
+  }, []);
 
   return (
     <input

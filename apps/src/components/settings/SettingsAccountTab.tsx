@@ -112,10 +112,8 @@ export const SettingsAccountTab = memo(function SettingsAccountTab() {
 
       {isLoggedIn ? (
         <div className="w-full grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left 2 Cols: Profile Card */}
           <Card className="lg:col-span-2 p-6 space-y-6">
             <div className="flex items-center gap-4">
-              {/* Avatar with Camera Overlay (Monochrome) */}
               <div className="relative group cursor-pointer shrink-0">
                 <div className="w-16 h-16 rounded-none bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center justify-center text-[var(--text-primary)] font-bold text-2xl overflow-hidden">
                   {userAvatar ? (
@@ -163,7 +161,6 @@ export const SettingsAccountTab = memo(function SettingsAccountTab() {
               </div>
             </div>
 
-            {/* Profile Form Field */}
             <div className="pt-4 border-t border-[var(--border-color)]">
               <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1.5">
                 {t("fullNameBusiness")}
@@ -200,7 +197,6 @@ export const SettingsAccountTab = memo(function SettingsAccountTab() {
             </div>
           </Card>
 
-          {/* Right 1 Col: License & Device Status (Monochrome) */}
           <div className="space-y-4">
             <Card className="p-5 space-y-4">
               <h4 className="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider text-[var(--text-muted)]">
@@ -234,7 +230,6 @@ export const SettingsAccountTab = memo(function SettingsAccountTab() {
           </div>
         </div>
       ) : (
-        /* Full Width Clean Login Form */
         <Card
           className="w-full p-6 sm:p-8 space-y-6 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)]"
         >
@@ -258,7 +253,6 @@ export const SettingsAccountTab = memo(function SettingsAccountTab() {
             </div>
           </div>
 
-          {/* Social Buttons */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
             <Button
               type="button"
@@ -357,7 +351,6 @@ export const SettingsAccountTab = memo(function SettingsAccountTab() {
             </div>
           </form>
 
-          {/* Clean Privacy Notice (No Emoji) */}
           <div className="pt-4 border-t border-[var(--border-color)] flex items-start gap-2.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <span>

@@ -27,7 +27,6 @@ export function LiveMirrorCard({
 
   return (
     <div className="my-3 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] overflow-hidden transition-all duration-200">
-      {/* Header Bar */}
       <div className="flex items-center justify-between px-4 py-2.5 bg-[var(--bg-panel-sub)] border-b border-[var(--border-color)]">
         <div className="flex items-center gap-2">
           <div className="w-2.5 h-2.5 rounded-full bg-[var(--text-primary)] animate-pulse" />
@@ -63,7 +62,6 @@ export function LiveMirrorCard({
         </div>
       </div>
 
-      {/* Content Area */}
       {!collapsed && (
         <div className={`p-2 bg-[var(--bg-app)] flex flex-col items-center justify-center transition-all ${fullScreen ? "max-h-[80vh]" : "max-h-96"}`}>
           <img

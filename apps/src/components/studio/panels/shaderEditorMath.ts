@@ -1,7 +1,3 @@
-// Shader Editor math (K-MAT19, headless-first): node catalog, socket
-// colors, deterministic graph layout, and pure graph-JSON edit helpers.
-// The editor only edits the MaterialGraph JSON document; evaluation stays
-// in Rust (`core/material` bake evaluator + render-gpu WGSL compiler).
 
 export type ShaderContextKind = "object" | "world" | "light";
 
@@ -87,7 +83,6 @@ export interface GraphJson {
   [key: string]: unknown;
 }
 
-/** Deterministic layered layout: x = longest-path depth, y = sibling order. */
 export function layoutGraph(graph: GraphJson): Map<string, { x: number; y: number }> {
   const ids = Object.keys(graph.nodes);
   const depth = new Map<string, number>();
@@ -137,7 +132,6 @@ export function layoutGraph(graph: GraphJson): Map<string, { x: number; y: numbe
   return pos;
 }
 
-/** Returns a copy of the graph JSON with one node field replaced. */
 export function setNodeField(graph: GraphJson, nodeId: string, field: string, value: unknown): GraphJson {
   const node = graph.nodes[nodeId];
   if (!node) return graph;
@@ -150,7 +144,6 @@ export function setNodeField(graph: GraphJson, nodeId: string, field: string, va
   };
 }
 
-/** Adds a fresh node of catalog op `op` with a unique id; returns [graph, id]. */
 export function addGraphNode(graph: GraphJson, op: string): [GraphJson, string] {
   let n = 1;
   let id = `${op}_${n}`;

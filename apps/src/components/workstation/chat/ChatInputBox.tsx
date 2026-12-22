@@ -55,9 +55,7 @@ interface ChatInputBoxProps {
   onNewChat?: () => void;
   reasoningEffort?: string;
   setReasoningEffort?: (val: string) => void;
-  /** Tier ids the active model actually offers. Empty means no picker and no variant on the request. */
   effortOptions?: string[];
-  /** The model in use now, and the active provider's catalogue to switch between. */
   activeModel?: { providerID: string; id: string };
   modelOptions?: Array<{ id: string; name: string }>;
   onSelectModel?: (model: { id: string; name: string }) => void;
@@ -93,7 +91,6 @@ export const ChatInputBox = memo(function ChatInputBox({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [localPrompt, setLocalPrompt] = useState("");
 
-  // Clipboard, Screenshot, Drag/Drop & File Input Custom Hook
   const {
     attachedFiles,
     fileInputRef,
@@ -105,12 +102,10 @@ export const ChatInputBox = memo(function ChatInputBox({
     clearAttachedFiles,
   } = useChatInputClipboard({ textareaRef });
 
-  // Mentions (@) popup
   const [showMentions, setShowMentions] = useState(false);
   const [mentionQuery, setMentionQuery] = useState("");
   const [mentionIndex, setMentionIndex] = useState(0);
 
-  // Slash commands (/) popup
   const [showCommands, setShowCommands] = useState(false);
   const [commandQuery, setCommandQuery] = useState("");
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
@@ -144,7 +139,6 @@ export const ChatInputBox = memo(function ChatInputBox({
         setVoicePresets(mapped);
       }
     } catch {
-      // ignore
     }
   };
 
@@ -152,7 +146,6 @@ export const ChatInputBox = memo(function ChatInputBox({
     loadVoicePresets();
   }, []);
 
-  // Reasoning effort dropdown & Model dropdown states
   const [isEffortDropdownOpen, setIsEffortDropdownOpen] = useState(false);
   const effortDropdownRef = useRef<HTMLDivElement>(null);
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
@@ -217,7 +210,6 @@ export const ChatInputBox = memo(function ChatInputBox({
       { name: "/clear", description: "Clear current conversation", icon: Eraser },
     ];
 
-    // Dynamic Voicebox audio preset styles (/audio:pocketmyth, /audio:horror, /audio:crime_conspiracy, etc.)
     const audioCmds: SlashCommandItem[] = voicePresets.map((vp) => ({
       name: vp.command,
       description: vp.description,
@@ -232,7 +224,6 @@ export const ChatInputBox = memo(function ChatInputBox({
     const q = commandQuery.toLowerCase().trim();
     if (!q) return availableCommands;
 
-    // Direct category aliases
     if (q === "audio" || q === "suara" || q === "voice" || q === "preset" || q === "sound") {
       return availableCommands.filter(
         (cmd) =>
@@ -253,7 +244,6 @@ export const ChatInputBox = memo(function ChatInputBox({
   const handleInputChange = (val: string) => {
     setLocalPrompt(val);
 
-    // Fast-path guard: only run regex if text contains '@'
     if (val.includes("@")) {
       const mentionMatch = val.match(/@(\w*)$/);
       if (mentionMatch) {
@@ -268,7 +258,6 @@ export const ChatInputBox = memo(function ChatInputBox({
       setShowMentions(false);
     }
 
-    // Slash command trigger: matches '/' at the start or after a space
     if (val.includes("/")) {
       const commandMatch = val.match(/(?:^|\s)\/([\w:-]*)$/);
       if (commandMatch) {
@@ -462,7 +451,6 @@ export const ChatInputBox = memo(function ChatInputBox({
       onDrop={handleDrop}
       className="relative bg-[var(--bg-card)] border border-[var(--border-color)] focus-within:border-[var(--border-strong)] rounded-2xl p-2.5 transition-[border-color] duration-150"
     >
-      {/* File Mentions Popup */}
       <ChatMentionsPopup
         showMentions={showMentions}
         mentionResults={mentionResults}
@@ -470,7 +458,6 @@ export const ChatInputBox = memo(function ChatInputBox({
         onSelectMention={insertMention}
       />
 
-      {/* Slash Commands Popup */}
       <ChatSlashCommandsPopup
         showCommands={showCommands}
         filteredCommands={filteredCommands}
@@ -478,23 +465,19 @@ export const ChatInputBox = memo(function ChatInputBox({
         onSelectCommand={handleCommandSelect}
       />
 
-      {/* Preset & Reference Studio Modal (/add preset) */}
       <PresetStudioModal
         open={showPresetModal}
         onClose={() => setShowPresetModal(false)}
         onSendMessage={onSendMessage}
       />
 
-      {/* Attached Files & Images Preview Chips */}
       <ChatAttachmentChips
         attachedFiles={attachedFiles}
         onRemoveFile={handleRemoveFile}
         onPreviewImage={onPreviewImage}
       />
 
-      {/* Zero-JS Auto-Sizing Input Container: CSS Grid Ghost Mirror + Native field-sizing: content */}
       <div className="grid grid-cols-1 relative min-h-[24px] max-h-[160px]">
-        {/* Invisible Ghost Sizer: sizes the grid row purely via browser layout engine with 0 JS */}
         <div
           aria-hidden="true"
           className="col-start-1 row-start-1 invisible whitespace-pre-wrap break-words text-xs leading-[20px] min-h-[24px] max-h-[160px] pointer-events-none select-none py-0.5 overflow-hidden"
@@ -502,7 +485,6 @@ export const ChatInputBox = memo(function ChatInputBox({
           {localPrompt ? localPrompt + "\n" : " "}
         </div>
 
-        {/* Textarea with native Chromium field-sizing: content for 120 FPS C++ auto-expansion */}
         <textarea
           ref={textareaRef}
           value={localPrompt}
@@ -525,7 +507,6 @@ export const ChatInputBox = memo(function ChatInputBox({
 
       <div className="flex items-center justify-between pt-1 border-t border-[var(--border-color)] mt-1">
         <div className="flex items-center gap-1.5 flex-wrap">
-          {/* Upload / Attach File Button */}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -549,7 +530,6 @@ export const ChatInputBox = memo(function ChatInputBox({
             accept="*/*"
           />
 
-          {/* Model Selection Dropdown */}
           <ChatModelPickerDropdown
             isOpen={isModelDropdownOpen}
             onToggle={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
@@ -562,7 +542,6 @@ export const ChatInputBox = memo(function ChatInputBox({
             }}
           />
 
-          {/* Reasoning Effort Dropdown */}
           <ChatReasoningEffortDropdown
             isOpen={isEffortDropdownOpen}
             onToggle={() => setIsEffortDropdownOpen(!isEffortDropdownOpen)}

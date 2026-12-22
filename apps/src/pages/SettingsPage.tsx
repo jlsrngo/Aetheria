@@ -134,7 +134,6 @@ export function SettingsPage() {
   return (
     <div className="flex-1 flex flex-col h-full w-full bg-[var(--bg-app)] text-[var(--text-primary)] overflow-y-auto select-none p-4 sm:p-6">
       <div className="max-w-4xl w-full mx-auto flex-1 flex flex-col min-h-0 space-y-4">
-        {/* Header Title */}
         <div className="border-b border-[var(--border-color)] pb-3">
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[var(--text-primary)]">
             System Telemetry & Provider Routing
@@ -144,7 +143,6 @@ export function SettingsPage() {
           </p>
         </div>
 
-        {/* Tab Navigation Capsule */}
         <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] shrink-0 overflow-x-auto">
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -168,7 +166,6 @@ export function SettingsPage() {
           })}
         </div>
 
-        {/* Main Settings Panel Content */}
         <div className="relative flex-1 w-full rounded-2xl p-5 sm:p-6 overflow-y-auto min-h-0 bg-[var(--bg-card)] border border-[var(--border-color)] shadow-xl">
           <div className={cn("w-full", activeTab !== "models" && "hidden")}>
             <ModelProviderSettings

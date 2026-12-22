@@ -1,6 +1,3 @@
-/**
- * Helpers for chat attachment normalization, unique deduplication, and media detection.
- */
 
 export function isImageFile(fileName?: string, mimeType?: string): boolean {
   if (mimeType && mimeType.startsWith("image/")) return true;

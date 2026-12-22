@@ -242,7 +242,6 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
           const dh = ih * scale;
           context.drawImage(img, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
         } catch {
-          // Keep the blank sketch pad when the imported image cannot be decoded.
         }
       }
       return canvas.toDataURL("image/png");
@@ -335,7 +334,6 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
 
   return (
     <div className="absolute inset-0 z-40 pointer-events-none select-none">
-      {/* Stage-aligned drawing & pin surface */}
       <div
         ref={surfaceRef}
         data-testid="studio-markup-surface"
@@ -452,7 +450,6 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
         )}
       </div>
 
-      {/* Floating Markup Toolbar */}
       <div
         data-testid="studio-markup-toolbar"
         onMouseDown={(e) => e.stopPropagation()}

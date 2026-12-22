@@ -6,10 +6,6 @@ export interface SubagentBadgeMeta {
   color: string;
 }
 
-/**
- * Returns icon and label metadata ONLY for subagent turns.
- * Main/default agent turns return null so ordinary assistant replies render without a role header.
- */
 export function getSubagentMeta(agent?: string): SubagentBadgeMeta | null {
   const normalized = (agent || "").trim();
   const lower = normalized.toLowerCase();

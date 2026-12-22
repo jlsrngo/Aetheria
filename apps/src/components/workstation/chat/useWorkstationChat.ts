@@ -158,7 +158,6 @@ export function useWorkstationChat({
     };
   }, [clearWatchdog]);
 
-  // 1. Fetch chat messages from engine
   const { data: chatMessages = [] } = useQuery<Message[]>({
     queryKey: ["chat-messages", activeChatId],
     queryFn: async () => {
@@ -188,7 +187,6 @@ export function useWorkstationChat({
     activeFolder,
   });
 
-  // Track external message updates (e.g. from Telegram gateway or external prompts)
   const prevMsgCountRef = useRef(0);
   useEffect(() => {
     if (chatMessages.length > prevMsgCountRef.current) {
@@ -202,7 +200,6 @@ export function useWorkstationChat({
     }
   }, [chatMessages.length, refetchFiles, reloadOpenTabsContent]);
 
-  // 2. Clear optimistic messages and abort any in-flight stream on folder/chat navigation changes
   const prevChatIdRef = useRef(activeChatId);
   const prevFolderRef = useRef(activeFolder);
   useEffect(() => {
@@ -212,8 +209,6 @@ export function useWorkstationChat({
     prevChatIdRef.current = activeChatId;
     prevFolderRef.current = activeFolder;
 
-    // A brand-new local prompt creates a session ("" -> "ses_...") while its SSE stream is already live;
-    // do not abort/reset that first turn as if the user navigated away.
     const isInitialSessionCreation =
       !folderChanged && !prevChatId && Boolean(activeChatId) && isLocalSendingRef.current;
 
@@ -236,7 +231,6 @@ export function useWorkstationChat({
     }
   }, [activeFolder, activeChatId, clearWatchdog, setStreamingState, updatePendingQuestion]);
 
-  // 3. Smart, throttled auto-scroll on new messages (respects user scrolling up in idle & streaming)
   const isAutoScrollScheduledRef = useRef(false);
   useEffect(() => {
     if (isAutoScrollScheduledRef.current) return;
@@ -281,7 +275,6 @@ export function useWorkstationChat({
     });
   }, [chatMessages, optimisticMessages, isStreaming]);
 
-  // 4. Network offline / online resilience listener
   useEffect(() => {
     const handleOffline = () => {
       if (isStreaming) {
@@ -307,7 +300,6 @@ export function useWorkstationChat({
           type: "thinking",
           preview: "Reconnecting to AI stream...",
         });
-        // Check if engine already finished processing while offline
         queryClient.invalidateQueries({ queryKey: ["chat-messages", activeChatId] }).then(async () => {
           try {
             const raw = await getMessages(activeChatId);
@@ -320,7 +312,6 @@ export function useWorkstationChat({
               return;
             }
           } catch {}
-          // Still waiting for completion: reset watchdog to generous 90s
           resetWatchdogRef.current?.(90000);
         });
       }
@@ -397,7 +388,6 @@ export function useWorkstationChat({
     setOptimisticMessages([]);
     setRecentCanvases?.([]);
 
-    // Immediately clear chat to blank state for instant feedback with 0 flicker
     setActiveChatId("");
     queryClient.setQueryData(["chat-messages", ""], []);
     localStorage.removeItem("aetheria_active_chat_id");
@@ -408,8 +398,6 @@ export function useWorkstationChat({
     const activeModel = resolveActiveSingleModel();
     const effectiveVariant = (() => {
       const tiers = tiersFor(activeModel.providerID, activeModel.id);
-      // No tiers on this model means no variant on the request: the bridge rewrites an id that has
-      // no tier suffix to the nearest tier it recognises, which is not what was asked for.
       if (!tiers.length) return undefined;
       return tiers.includes(reasoningEffort) ? reasoningEffort : tiers[0];
     })();
@@ -441,7 +429,6 @@ export function useWorkstationChat({
       const targetChatId = activeChatId;
       if (!targetChatId) return;
 
-      // Optimistically mark question as answered in existing messages
       setOptimisticMessages((prev) =>
         prev.map((m) => {
           const hasQPart = m.parts?.some(
@@ -474,8 +461,6 @@ export function useWorkstationChat({
         })
       );
 
-      // Create continuation optimistic assistant message so LiveActionIndicator ('Thinking...')
-      // and live streamed tokens display immediately below the question card
       const continuationAssistantId = `asst-cont-${Date.now()}`;
       currentTurnIdRef.current = continuationAssistantId;
 
@@ -571,7 +556,6 @@ export function useWorkstationChat({
       };
 
       try {
-        // 1. Subscribe to SSE events for real-time deltas during continuation
         subscribeEvents(
           (rawEvent) => {
             if (currentTurnIdRef.current !== continuationAssistantId) return;
@@ -633,15 +617,11 @@ export function useWorkstationChat({
           activeFolder
         );
 
-        // 2. Deliver the user's answer to the engine
         const ok = await replySessionQuestion(targetChatId, requestId, [[selectedAnswer]]);
         if (!ok) {
           console.warn("[handleAnswerQuestion] replySessionQuestion could not deliver reply:", targetChatId, requestId);
         }
 
-        // 3. Fallback active session status poller:
-        // Ensures that even if SSE connection drops or is delayed, we track when the engine
-        // transitions from running -> idle and immediately finalize without hanging.
         let pollCount = 0;
         let hasSeenRunning = false;
         const pollInterval = setInterval(async () => {
@@ -656,14 +636,12 @@ export function useWorkstationChat({
               hasSeenRunning = true;
             }
 
-            // Once the session was confirmed running and now becomes inactive, the continuation turn finished!
             if (hasSeenRunning && !active) {
               clearInterval(pollInterval);
               finalizeContinuation();
               return;
             }
 
-            // Periodic message refresh so partial progress is visible if stored in DB
             if (pollCount % 2 === 0) {
               const raw = await getMessages(targetChatId);
               if (raw && raw.length > 0) {
@@ -672,7 +650,6 @@ export function useWorkstationChat({
               }
             }
 
-            // Safety limit (180s)
             if (pollCount >= 180) {
               clearInterval(pollInterval);
               finalizeContinuation();
@@ -776,7 +753,6 @@ export function useWorkstationChat({
       return;
     }
 
-    // If there is an active pending clarification question, route normal chat input as the answer
     if (pendingQuestionRef.current) {
       const activeQ = pendingQuestionRef.current;
       updatePendingQuestion(null);
@@ -844,13 +820,10 @@ export function useWorkstationChat({
     let chatIdToUse = preferredChatId || activeChatIdRef.current;
     const effectiveVariant = (() => {
       const tiers = tiersFor(activeModel.providerID, activeModel.id);
-      // No tiers on this model means no variant on the request: the bridge rewrites an id that has
-      // no tier suffix to the nearest tier it recognises, which is not what was asked for.
       if (!tiers.length) return undefined;
       return tiers.includes(reasoningEffort) ? reasoningEffort : tiers[0];
     })();
 
-    // Strict Folder-Session Isolation Guard: verify that existing session matches activeFolder
     if (chatIdToUse && activeFolder) {
       try {
         const sess = (await getSession(chatIdToUse)) as {
@@ -892,9 +865,6 @@ export function useWorkstationChat({
         return;
       }
     } else {
-      // switchSessionModel resolves false when the engine refuses and rejects when the request
-      // never lands, so both are failures. Swallowing them let the reply arrive from the previous
-      // model while the composer showed the new one, with nothing on screen saying so.
       const warnModelNotApplied = () =>
         toast.error("Could not switch model", {
           description: `This reply may come from ${activeModel.providerID}/${activeModel.id}.`,
@@ -937,7 +907,6 @@ export function useWorkstationChat({
       clearWatchdog();
       watchdogRef.current = setTimeout(async () => {
         if (currentTurnIdRef.current !== assistantMessageId) return;
-        // If computer is offline, don't abort - wait for reconnect!
         if (typeof navigator !== "undefined" && !navigator.onLine) {
           setLiveStatus({
             type: "thinking",
@@ -946,8 +915,6 @@ export function useWorkstationChat({
           return;
         }
 
-        // Verify with engine before declaring timeout: long LLM retries or renders
-        // can legitimately go silent > 90s while the turn is still running on the backend.
         const stillRunningOnEngine = await isSessionActive(chatIdToUse).catch(() => false);
         if (stillRunningOnEngine) {
           resetWatchdog(120000);
@@ -959,7 +926,6 @@ export function useWorkstationChat({
         setStreamingState(false);
         setLiveStatus(null);
 
-        // If response content was already received, never overwrite it with a timeout error!
         const hasReceivedData =
           accumulatedResponseText.trim().length > 0 ||
           accumulatedReasoningText.trim().length > 0 ||

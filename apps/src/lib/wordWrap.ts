@@ -8,7 +8,6 @@ export function getStoredWordWrap(): boolean {
   try {
     const stored = localStorage.getItem(WORD_WRAP_STORAGE_KEY);
     if (stored === null) {
-      // Default to true so documents wrap out of the box
       return true;
     }
     return stored === "true";
@@ -36,7 +35,6 @@ export function useWordWrap() {
   const [wordWrap, setWordWrapState] = useState<boolean>(() => getStoredWordWrap());
 
   useEffect(() => {
-    // Initial sync
     setWordWrapState(getStoredWordWrap());
 
     const handleEvent = (e: Event) => {

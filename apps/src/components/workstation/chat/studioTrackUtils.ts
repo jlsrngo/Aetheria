@@ -18,7 +18,6 @@ export interface StudioColumnData {
   entries: StudioColumnEntry[];
 }
 
-/** Resolves human-readable specialist title matching backend Rust `tool_label_formatter.rs`. */
 export function resolveSubagentDisplayTitle(subagentType?: string): string {
   const normalized = (subagentType || "").trim().toLowerCase();
   if (normalized === "audio-director" || normalized.includes("audio")) return "Audio Producer";
@@ -30,7 +29,6 @@ export function resolveSubagentDisplayTitle(subagentType?: string): string {
   return subagentType?.trim() || "Specialist";
 }
 
-/** Classifies a subagent type or tool step into one of the 3 studio production columns. */
 export function classifyStudioColumn(hint: string, label = ""): StudioColumnRole {
   const combined = `${hint} ${label}`.toLowerCase();
   if (
@@ -64,7 +62,6 @@ export function classifyStudioColumn(hint: string, label = ""): StudioColumnRole
   return "director";
 }
 
-/** Applies a real-time SSE `subagent_*` event immutably to the live track list. */
 export function applySubagentEventToTracks(
   prev: SubagentTrackState[],
   event: { type: string; data?: Record<string, unknown> },
@@ -211,7 +208,6 @@ export function applySubagentEventToTracks(
   return prev;
 }
 
-/** Determines whether a turn has studio production tasks/subagents worth showing as 3 columns. */
 export function shouldShowStudioColumns(
   steps: StepItem[] | undefined,
   tracks: SubagentTrackState[] | undefined,
@@ -276,7 +272,6 @@ function mapStepStatus(s: StepItem["status"]): "running" | "completed" | "failed
   return "completed";
 }
 
-/** Builds the 3 parallel studio columns: 1. Director, 2. Audio, 3. Script & Visual. */
 export function deriveStudioColumns(
   steps: StepItem[] | undefined,
   tracks: SubagentTrackState[] | undefined,
@@ -299,7 +294,6 @@ export function deriveStudioColumns(
     script: [],
   };
 
-  // Add real spawned subagent steps to their respective columns first.
   for (const track of safeTracks) {
     if (track.tools.length === 0) {
       entriesByRole[track.role].push({
@@ -320,8 +314,6 @@ export function deriveStudioColumns(
     }
   }
 
-  // Classify main coordinator steps cleanly so Col 1 shows planning/delegation/render
-  // and direct audio/script steps still slot visibly into Col 2 / Col 3 if run inline.
   for (const step of safeSteps) {
     const tName = (step.toolName || "").toLowerCase();
     const stepRole =
@@ -330,7 +322,6 @@ export function deriveStudioColumns(
         : classifyStudioColumn(step.toolName || "", step.label);
 
     if (tName === "task") {
-      // Keep coordination dispatch record in Col 1 AND mirror summary into Col 2/3 if no track exists yet.
       entriesByRole.director.push({
         id: `dir-${step.id}`,
         label: step.label,
@@ -427,7 +418,6 @@ function hasResolvedStandbyStep(track: SubagentTrackState): boolean {
   );
 }
 
-/** Merges persisted `/api/session/:id/jobs` records with live SSE subagent tracks without dropping live tool steps. */
 export function reconcileTracksWithJobs(
   prev: SubagentTrackState[],
   jobs: SessionJobRecord[],
@@ -498,7 +488,6 @@ export function reconcileTracksWithJobs(
   );
 }
 
-/** Groups tracks for compact composer pill summary (`running`, `standby`, `completed`, `failed`). */
 export function partitionSubagentTracks(tracks: SubagentTrackState[]) {
   const active: SubagentTrackState[] = [];
   const standby: SubagentTrackState[] = [];

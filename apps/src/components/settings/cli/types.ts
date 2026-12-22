@@ -39,7 +39,6 @@ export interface CliProviderDescriptor {
   loginMode: "terminal" | "browser" | "none";
   supportsAutoConfigure: boolean;
   supportsBrowserLogin: boolean;
-  /** Subscription the vendor requires before it issues a token. */
   entitlement?: { notice: string; noticeId: string; url: string };
   note?: { text: string; textId: string };
 }
@@ -109,7 +108,6 @@ export interface LocalCliData {
   bridgePort: number;
   bridgeRunning: boolean;
   discovered?: DiscoveredCliItem[];
-  /** Provider catalog from the engine registry. */
   registry?: CliProviderDescriptor[];
   sources?: Record<string, unknown>;
 }
@@ -118,10 +116,8 @@ export interface QuotaBucket {
   id: string;
   label: string;
   window: string;
-  /** 0..1 fraction remaining */
   remaining: number;
   exhausted?: boolean;
-  /** Epoch millis, or undefined when the vendor did not report a reset time. */
   resetAt?: number;
 }
 

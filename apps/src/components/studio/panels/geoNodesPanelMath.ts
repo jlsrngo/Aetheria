@@ -1,12 +1,7 @@
-// Geometry Nodes panel math (K-SIM23): node-kind inventory groups and
-// spreadsheet row shaping. Graph evaluation stays in Rust
-// (`core/geometry` GeoNodes engine, K-SIM15..19); this module only
-// carries display vocabulary.
 
 export interface GeoNodeGroup {
   id: string;
   label: string;
-  /** Zone frames render with a colored border in the graph editor. */
   isZone: boolean;
   kinds: string[];
 }
@@ -56,7 +51,6 @@ export interface SpreadsheetRow {
   count: number;
 }
 
-/** Counts rows per attribute name+domain for the spreadsheet viewer. */
 export function spreadsheetRows(attributes: { name: string; domain: string }[]): SpreadsheetRow[] {
   const counts = new Map<string, number>();
   for (const a of attributes) {
@@ -71,7 +65,6 @@ export function spreadsheetRows(attributes: { name: string; domain: string }[]):
     .sort((a, b) => a.domain.localeCompare(b.domain) || a.name.localeCompare(b.name));
 }
 
-/** Total node kinds across all palette groups. */
 export function totalNodeKinds(groups: GeoNodeGroup[] = GEO_NODE_GROUPS): number {
   return groups.reduce((sum, g) => sum + g.kinds.length, 0);
 }

@@ -50,7 +50,6 @@ describe("grease pencil evaluation", () => {
     );
     const origin = toCanvas(t, { x: 0, y: 0 });
     const far = toCanvas(t, { x: 10, y: 5 });
-    // Y flipped: data-max maps near the top of the canvas.
     expect(far.y).toBeLessThan(origin.y);
     expect(origin.x).toBeGreaterThanOrEqual(10 - 1e-9);
     expect(far.x).toBeLessThanOrEqual(190 + 1e-9);

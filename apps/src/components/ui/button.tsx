@@ -43,7 +43,6 @@ const buttonVariants = cva(
 export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {
-  /** Optional Neo-Brutalist color override when Neo-Brutalism theme is active */
   neoColor?: "lime" | "orange" | "purple" | "white";
 }
 

@@ -29,12 +29,10 @@ export const TreeNodeItem = memo(function TreeNodeItem({
   const [isRenaming, setIsRenaming] = useState(false);
   const [editName, setEditName] = useState(node.name);
 
-  // Sync editName when node.name changes
   useEffect(() => {
     setEditName(node.name);
   }, [node.name]);
 
-  // Auto-collapse when user triggers Collapse All Quick Action
   useEffect(() => {
     if (collapseSignal && collapseSignal > 0) {
       setOpen(false);

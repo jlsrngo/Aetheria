@@ -21,8 +21,6 @@ describe("panels", () => {
   });
 
   it("keeps the same snapshot when the value does not change", () => {
-    // useSyncExternalStore compares snapshots by identity: returning a new object for an
-    // unchanged value would re-render every subscriber on every no-op write.
     const before = getPanels();
     setPanel("explorer", before.explorerOpen);
     expect(getPanels()).toBe(before);

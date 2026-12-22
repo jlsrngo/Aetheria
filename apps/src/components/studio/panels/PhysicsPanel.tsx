@@ -1,7 +1,3 @@
-// Physics Properties & Bake panel (K-SIM23): per-object simulation
-// configuration tabs + cache/bake controls. All simulation executes in
-// Rust (`core/motion` + `UnifiedScene`); this panel only emits typed
-// action requests for the host to dispatch.
 import { useState } from "react";
 import {
   FORCE_FIELD_KINDS,
@@ -20,7 +16,6 @@ export type PhysicsAction =
 
 interface Props {
   onAction: (action: PhysicsAction) => void;
-  /** Bake progress reported back by the Rust bake job (0..1). */
   bakeFraction?: number;
 }
 

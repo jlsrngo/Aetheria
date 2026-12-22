@@ -28,10 +28,6 @@ async function postDesktopJson<T = DesktopMutationResult>(
 let syncedWorkspacePath = "";
 let syncedWorkspacePromise: Promise<void> | null = null;
 
-/**
- * Ensures standard HTML5/JS project subfolders (`script`, `img`, `audio`, `ref`, `output`)
- * exist inside an opened project workspace and refreshes Explorer if any were created.
- */
 export async function syncWorkspaceScaffold(folderPath: string): Promise<void> {
   const clean = (folderPath || "").trim();
   if (!clean) return;
@@ -64,7 +60,7 @@ export function initDesktopBridge(): void {
 
   const existing = window.aetheriaDesktop;
   if (typeof existing?.getFolderTree === "function" && typeof existing?.pickFolder === "function") {
-    return; // Already initialized by Electron or prior script
+    return;
   }
 
   const tauri = getTauriInternals();
@@ -110,7 +106,6 @@ export function initDesktopBridge(): void {
     onMaximizedChange: () => () => {},
 
     pickFolder: async () => {
-      // 1. Try Tauri native command first
       if (tauri?.invoke) {
         try {
           const path = await tauri.invoke("pick_folder");
@@ -121,7 +116,6 @@ export function initDesktopBridge(): void {
           console.warn("[desktopBridge] tauri pick_folder failed, trying Axum engine:", e);
         }
       }
-      // 2. Fallback to Axum engine endpoint
       const res = await postDesktopJson("/api/desktop/pick-folder", {});
       return { path: res?.path || null };
     },

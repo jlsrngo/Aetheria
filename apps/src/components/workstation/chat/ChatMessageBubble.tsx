@@ -49,7 +49,6 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onResend,
   onAnswerQuestion,
 }: ChatMessageBubbleProps) {
-  // CRITICAL: React Rules of Hooks - all hooks unconditionally declared at the top before any condition or early return!
   const [copied, setCopied] = useState(false);
   const [liveElapsedSec, setLiveElapsedSec] = useState(0);
   const { isNeobrutalism } = useTheme();
@@ -89,7 +88,6 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
         }
       }
     }
-    // Fallback to legacy parsed @filename mentions if no structured files
     if (fromFiles.length === 0 && imageMentions.length > 0) {
       for (const imgName of imageMentions) {
         const cleanName = imgName.replace(/^`+|`+$/g, "");
@@ -233,7 +231,6 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
       }
     }
 
-    // Merge streaming steps if not yet present in msg.parts
     if (steps && steps.length > 0) {
       const activeSteps = steps.filter(
         (s) => s.toolName?.toLowerCase() !== "question" && !(s.label || "").toLowerCase().includes("question")
@@ -259,7 +256,6 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
       }
     }
 
-    // Ensure fallback reasoning is included if no thoughts were extracted from parts
     if (!groups.some((g) => g.type === "thought") && (msg?.reasoning || (isStreaming && showThinking))) {
       const thoughtTxt = (msg?.reasoning || "").trim();
       if (thoughtTxt || isStreaming) {
@@ -274,7 +270,6 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
       }
     }
 
-    // Ensure text bubble is present if displayContent exists but no text part was parsed
     const hasTextPart = groups.some((g) => g.type === "text");
     const fullText = (displayContent || "").replace(/<\/?think\??>/gi, "").trim();
     if (!hasTextPart && fullText) {
@@ -648,7 +643,6 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
         </>
       )}
 
-      {/* Action Toolbar & Timestamp - rendered once message stops streaming */}
       {hasVisibleContent && !isStreaming && (
         <div
           className="flex items-center justify-between gap-2 w-full select-none text-[10px] text-[var(--text-muted)] pt-0.5"

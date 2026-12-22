@@ -125,7 +125,6 @@ export function QuickOpenFileModal({
       return norm.slice(0, norm.length - fileName.length - 1);
     };
 
-    // 1. Open / Recent tabs first
     for (let i = tabs.length - 1; i >= 0; i--) {
       const t = tabs[i];
       if (t.type === "diff") continue;
@@ -145,7 +144,6 @@ export function QuickOpenFileModal({
       });
     }
 
-    // 2. Active folder files from workspaceFiles
     for (const f of workspaceFiles) {
       const rel = normalizeRel(f.path || f.name);
       const normKey = rel.toLowerCase();
@@ -161,7 +159,6 @@ export function QuickOpenFileModal({
       });
     }
 
-    // 3. Recursive files from /api/find/file
     for (const relRaw of indexedFiles) {
       const rel = normalizeRel(relRaw);
       const normKey = rel.toLowerCase();
@@ -263,7 +260,6 @@ export function QuickOpenFileModal({
         hideCloseButton
         className="max-w-lg p-0 gap-0 rounded-xl overflow-hidden max-h-[68vh] transform-gpu"
       >
-        {/* Top Search Input Bar */}
         <div className="px-3.5 py-3 border-b border-[var(--border-color)] flex items-center gap-2.5 bg-[var(--bg-panel)] shrink-0">
           <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
           <input
@@ -295,7 +291,6 @@ export function QuickOpenFileModal({
           )}
         </div>
 
-        {/* Clean Plain File Results List (No Footer) */}
         <div
           ref={listRef}
           className="flex-1 overflow-y-auto p-1.5 space-y-0.5 max-h-[360px] overscroll-contain custom-scrollbar"
@@ -351,7 +346,6 @@ export function QuickOpenFileModal({
                     )}
                   </div>
 
-                  {/* Right Side: Optional Size / Open Tab Close Button */}
                   <div className="flex items-center gap-2 shrink-0">
                     {entry.sizeLabel && (
                       <span className="text-[10px] font-mono text-[var(--text-dim)]">

@@ -1,9 +1,3 @@
-/**
- * Typed Studio client for Aetheria's Unified 3D Character Engine (`/api/studio/unified/*`).
- *
- * Connects Studio's Viewport, Timeline, Entity/Material/Provenance Inspector, and Export UI
- * to the authoritative Rust `UnifiedScene` (with `motion-core::XpbdSoftBody` as sole cloth solver).
- */
 
 import { API_BASE, activeDirectory, apiFetch } from "./api";
 
@@ -176,7 +170,6 @@ export interface UnifiedMeshPartSnapshot {
   id: string;
   positions: number[];
   normals: number[];
-  /** K-MAT19 per-vertex UVs (x,y interleaved); absent on older backends. */
   uvs?: number[];
   indices: number[];
   baseColor: [number, number, number, number];
@@ -268,13 +261,11 @@ export async function buildUnifiedScene(opts?: {
   objectId?: string;
   prompt?: string;
   constructionIr?: Record<string, unknown>;
-  /** Explicit opt-in for the isolated 17-part demo/benchmark fixture when `constructionIr` is omitted. */
   useDemoFixture?: boolean;
   materialDoc?: string;
   conditionTorso?: boolean;
   bakeMaterials?: boolean;
   sequence?: CharacterActionSequence;
-  /** K-REN24 viewport shading profile: legacy|npr_v2|npr_v3 (aliases solid|preview|rendered). */
   renderProfile?: string;
 }): Promise<UnifiedBuildResponse> {
   const res = await apiFetch(`${API_BASE}/studio/unified/build`, {
@@ -323,7 +314,6 @@ export async function renderUnifiedSceneFrame(opts: {
   cameraDistance?: number;
   cameraPan?: [number, number];
   transparentBackground?: boolean;
-  /** K-REN24 viewport shading profile override for this frame. */
   renderProfile?: string;
   signal?: AbortSignal;
 }): Promise<UnifiedRenderResponse> {

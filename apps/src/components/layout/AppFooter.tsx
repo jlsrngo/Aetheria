@@ -46,7 +46,6 @@ export const AppFooter = memo(function AppFooter({
 
   return (
     <footer className="h-12 bg-[var(--bg-header)] px-4 flex items-center justify-between shrink-0 border-t border-[var(--border-color)] transition-colors duration-150 text-xs">
-      {/* Left: Active Folder Display (Click to open/switch folder) */}
       <div className="flex items-center gap-2 min-w-0 max-w-[280px] sm:max-w-[380px]">
         <button
           type="button"
@@ -82,7 +81,6 @@ export const AppFooter = memo(function AppFooter({
         </button>
       </div>
 
-      {/* Center: Main Navigation Floating Capsule (Spacious & Modern) */}
       <div
         className={cn(
           "flex items-center gap-1.5 p-1 rounded-full",
@@ -130,7 +128,6 @@ export const AppFooter = memo(function AppFooter({
         })}
       </div>
 
-      {/* Right: Status Indicator (Network Online/Offline - Strict Monochrome) */}
       <div className="flex items-center gap-2 min-w-0 max-w-[280px] sm:max-w-[340px] justify-end">
         <div
           className={cn(

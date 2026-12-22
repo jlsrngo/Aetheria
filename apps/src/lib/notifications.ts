@@ -5,8 +5,6 @@ import {
 } from "@tauri-apps/plugin-notification";
 import { apiFetch } from "./api";
 
-// Global cooldown guard: trailing engine events (step.ended / session.idle / session.status idle)
-// must never produce repeated (looping) OS notifications for the same turn.
 const NOTIFICATION_COOLDOWN_MS = 2500;
 let lastNotificationAt = 0;
 let lastNotificationKey = "";
@@ -23,7 +21,6 @@ export async function sendDesktopNotification(title: string, body: string): Prom
   lastNotificationAt = now;
   lastNotificationKey = key;
 
-  // 1. Trigger Windows 10/11 Native WinRT Toast Notification via Engine (works in portable .exe too)
   try {
     const res = await apiFetch("/api/desktop/notify", {
       method: "POST",
@@ -37,7 +34,6 @@ export async function sendDesktopNotification(title: string, body: string): Prom
     console.debug("[notifications] Engine desktop notify fallback", err);
   }
 
-  // 2. Fallback to Tauri v2 native desktop notifications
   try {
     let granted = await isPermissionGranted();
     if (!granted) {
@@ -52,7 +48,6 @@ export async function sendDesktopNotification(title: string, body: string): Prom
     console.debug("[notifications] Tauri native notification fallback", err);
   }
 
-  // 3. Fallback to HTML5 Notification API if running in browser
   if (typeof window !== "undefined" && "Notification" in window) {
     try {
       if (Notification.permission === "granted") {

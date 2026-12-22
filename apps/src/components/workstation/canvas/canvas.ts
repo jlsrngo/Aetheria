@@ -4,7 +4,6 @@ export function extractCanvasTitle(content: string): string {
   const lines = content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length === 0) return "Data Table";
 
-  // Check if first non-empty line is a markdown title/heading
   const firstLine = lines[0]
     .replace(/^#+\s*/, "")
     .replace(EMOJI_REGEX, "")

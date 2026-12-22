@@ -66,7 +66,6 @@ export function useCenterPanelEditor({
     return () => window.removeEventListener("aetheria:diff-cleared", handleDiffCleared);
   }, [tabs]);
 
-  // Sync tab content when parent updates tab.content (only when user does not have local unsaved edits)
   useEffect(() => {
     if (!activeTab?.id) return;
     const incomingContent = activeTab.content ?? "";

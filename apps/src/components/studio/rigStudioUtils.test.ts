@@ -48,11 +48,9 @@ describe("rigStudioUtils", () => {
     expect(next.stage.preset).toBe("jalan_senja");
     expect(next.mode).toBe("2.5d-ghibli");
     expect(next.timeline.every((b) => b.expr === "semangat")).toBe(true);
-    // Original spec must remain untouched
     expect(withOverride.actors[0].preset).toBe("kribo");
     expect(withOverride.actors[0].style_override).toEqual({ shirt: "#2c2e34" });
 
-    // Keeping the same preset preserves style_override
     const samePreset = applyQuickRigOverrides(withOverride, {
       characterPreset: "kribo",
       stagePreset: "taman_ghibli_sore",
