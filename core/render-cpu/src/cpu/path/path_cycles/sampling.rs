@@ -1,4 +1,3 @@
-//! Path-tracer sampling state (pixel samples, MIS, light table, shadow transmittance).
 use crate::bvh::SceneBvh;
 use crate::cpu::bsdf::passes_alpha_mask;
 use crate::cpu::sampler::concentric_disk;
@@ -8,8 +7,6 @@ use crate::ir::{
 
 pub(crate) const PT_TILE: usize = 16;
 
-/// Online moments of the camera samples for one pixel. The RGB moment also
-/// catches chromatic variation between samples with the same luminance.
 #[derive(Default)]
 pub(crate) struct PixelSamples {
     pub(crate) count: u32,
@@ -43,18 +40,12 @@ impl PixelSamples {
     }
 
     pub(crate) fn relative_error(&self) -> Option<f32> {
-        // A black surface history can mean every path missed the light.
-        // Background misses and constant illuminated surfaces can converge.
         if self.count < 2 || (self.saw_surface && self.mean.max_elem() == 0.0) {
             return None;
         }
         let even_mean = self.even_sum / self.count.div_ceil(2) as f32;
         let diff = (self.mean - even_mean).abs();
-        // The two interleaved means can agree by chance on a noisy pixel.
-        // Bound the sum of channel standard errors by sqrt(3 * sum(variance)).
         let sampling_error = (3.0 * self.variance_of_mean(self.rgb_m2)).sqrt();
-        // An absolute offset here can make a shadow pass while its error is
-        // still large relative to its signal.
         let signal = (self.mean.x + self.mean.y + self.mean.z).max(f32::MIN_POSITIVE);
         Some(sampling_error.max(diff.x + diff.y + diff.z) / signal)
     }
@@ -63,8 +54,6 @@ impl PixelSamples {
         if threshold <= 0.0 || self.count < first_checkpoint || self.count & 7 != 0 {
             return false;
         }
-        // A flat surface history can hide an unsampled light. On the first
-        // batch require observed variation and a tighter error bound.
         let limit = if self.count == 8 && self.saw_surface {
             if self.rgb_m2 <= 0.0 {
                 return false;
@@ -77,7 +66,6 @@ impl PixelSamples {
     }
 }
 
-/// Direct-lighting sampling strategy selector (FullMis in production; NeeOnly/BsdfOnly for Veach MIS verification).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MisMode {
     FullMis,
@@ -92,7 +80,6 @@ pub(crate) fn power_heuristic(pdf_a: f32, pdf_b: f32) -> f32 {
     a2 / (a2 + b2).max(1e-12)
 }
 
-/// Indexed emissive triangle entry for mesh-light NEE sampling (`REN-03`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EmissiveTriEntry {
     pub(crate) tri_idx: u32,
@@ -100,7 +87,6 @@ pub(crate) struct EmissiveTriEntry {
     pub(crate) geom_n: Vec3,
 }
 
-/// Light table for fast direct light sampling (analytic lights via `LightTree` + emissive mesh triangles, `REN-03`).
 pub(crate) struct LightSampler {
     pub(crate) cdf: Vec<f32>,
     pub(crate) light_tree: Option<crate::cpu::path::light_tree::LightTree>,
@@ -108,7 +94,7 @@ pub(crate) struct LightSampler {
     pub(crate) emissive_tris: Vec<EmissiveTriEntry>,
     pub(crate) emissive_cdf: Vec<f32>,
     pub(crate) total_emissive_power: f32,
-    tri_prob_by_idx: Vec<(u32, f32, Vec3)>, // (entry_idx+1, area, geom_n)
+    tri_prob_by_idx: Vec<(u32, f32, Vec3)>,
 }
 
 impl LightSampler {
@@ -158,7 +144,6 @@ impl LightSampler {
         }
     }
 
-    /// Builds analytic + emissive-triangle CDFs for `scene` / `bvh` (`REN-03`).
     pub(crate) fn build_for_scene(scene: &Scene, bvh: &SceneBvh) -> Self {
         let mut out = Self::build(&scene.lights);
         let mut emissive_tris = Vec::new();
@@ -251,7 +236,6 @@ impl LightSampler {
         (self.emissive_cdf[entry_idx] - prev).max(1e-8)
     }
 
-    /// Returns `(selection_prob, area, geom_normal)` if `tri_idx` is in the emissive table.
     #[inline(always)]
     pub(crate) fn emissive_tri_info(&self, tri_idx: usize) -> Option<(f32, f32, Vec3)> {
         let &(tag, area, gn) = self.tri_prob_by_idx.get(tri_idx)?;
@@ -261,7 +245,6 @@ impl LightSampler {
         Some((self.emissive_prob((tag - 1) as usize), area, gn))
     }
 
-    /// Importance-samples a uniform point on an emissive mesh triangle (`REN-03`).
     pub(crate) fn sample_emissive_tri(
         &self,
         scene: &Scene,
@@ -328,8 +311,6 @@ impl LightSampler {
     }
 }
 
-/// Exact analytical ray intersection against AreaRect and AreaDisk lights (front-emitting side only).
-/// Returns `(light_idx, t, radiance, solid_angle_pdf)` for the closest hit strictly before `max_t`.
 pub(crate) fn intersect_area_lights(
     scene: &Scene,
     ray: &Ray,
@@ -346,7 +327,6 @@ pub(crate) fn intersect_area_lights(
             LightKind::AreaRect { size_x, size_y, .. } => {
                 let (lr, lu, ln) = light.area_frame();
                 let denom = ray.dir.dot(ln);
-                // Emitting side faces +ln, so an incoming ray hits the front when ray.dir . ln < 0
                 let cos_l = -denom;
                 if cos_l <= 1e-5 {
                     continue;
@@ -526,8 +506,6 @@ pub(crate) fn sample_single_light(
     }
 }
 
-/// Fast shadow transmittance: uses instant early-exit `intersect_occluded` when scene has no glass/alpha-mask;
-/// steps cleanly through `LOBE_ALPHA_MASK` cutouts (100% transmittance) and transmissive glass attenuation.
 #[inline]
 pub(crate) fn trace_shadow_transmittance(
     scene: &Scene,
@@ -609,12 +587,10 @@ mod tests {
     #[test]
     fn ren03_emissive_triangle_nee_illuminates_floor_without_analytic_lights() {
         let mut scene = Scene::default();
-        // 0: diffuse white floor at y=0, facing +Y
         let mut floor_pbr = OpenPbrParams::default();
         floor_pbr.base_color = [0.8, 0.8, 0.8];
         floor_pbr.specular_weight = 0.0;
         floor_pbr.recompute_flags();
-        // 1: bright warm emissive quad ceiling at y=2, facing -Y
         let mut em_pbr = OpenPbrParams::default();
         em_pbr.base_color = [0.0, 0.0, 0.0];
         em_pbr.emission_color = [1.0, 0.9, 0.7];
@@ -647,7 +623,6 @@ mod tests {
             Vec3::new(0.8, 2.0, 0.8),
             Vec3::new(0.8, 2.0, -0.8),
         ];
-        // Normal = (p2 - p0) x (p1 - p0) points -Y toward the floor.
         light_mesh.indices = vec![[0, 2, 1], [0, 3, 2]];
         light_mesh.tri_materials = vec![1, 1];
         light_mesh.ensure_normals();
@@ -680,7 +655,6 @@ mod tests {
             seed: 7,
             ..RenderConfig::default()
         };
-        // NeeOnly disables BSDF emission on bounces > 0 -> floor receives energy purely via triangle NEE!
         let nee_buf = render_path_cycles_with_mode(&scene, &bvh, &env, &cfg, MisMode::NeeOnly);
         let nee_mean = nee_buf.beauty.iter().map(|c| c.luminance()).sum::<f32>()
             / nee_buf.beauty.len() as f32;

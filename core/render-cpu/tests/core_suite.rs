@@ -55,7 +55,6 @@ fn test_watertight_bvh4_and_woop_tri4() {
     let bvh = SceneBvh::build(&scene, false, 0);
     assert_eq!(bvh.tris.len(), 12);
 
-    // Shoot rays directly at shared diagonal seam of top face (z=1)
     for k in 0..25 {
         let t = -0.9 + (k as f32 / 24.0) * 1.8;
         let ray = Ray::new(Vec3::new(t, t, 4.0), Vec3::new(0.0, 0.0, -1.0), 1e-4, 100.0);
@@ -95,7 +94,6 @@ fn test_png_roundtrip_and_exr_cryptomatte() {
 fn test_fast_eevee_and_cycles_pt_strict_pass_and_determinism() {
     let scene = build_studio_scene();
 
-    // 1. Fast / EEVEE-Lite mode
     let mut cfg_fast = RenderConfig::default();
     cfg_fast.width = 128;
     cfg_fast.height = 128;
@@ -106,7 +104,6 @@ fn test_fast_eevee_and_cycles_pt_strict_pass_and_determinism() {
     assert!(f1.audit.strict_pass, "fast strict failed:\n{}", f1.summary);
     assert_eq!(f1.audit.hash, f2.audit.hash, "fast render must be deterministic");
 
-    // 2. Cycles-Lite Path Tracing mode (8 spp + Welford À-Trous + PBR Neutral)
     let mut cfg_pt = RenderConfig::default();
     cfg_pt.width = 96;
     cfg_pt.height = 96;
@@ -122,7 +119,6 @@ fn test_fast_eevee_and_cycles_pt_strict_pass_and_determinism() {
 #[test]
 fn test_strict_catches_occluded_hero_and_names_occluder() {
     let mut scene = build_studio_scene();
-    // Put a big opaque pillar directly in front of hero_orb blocking the camera sightline!
     let wall_m = scene.add_mesh(make_box("blocker_wall", 2.0, 2.0, 3.0));
     let mut wall = SceneObject::new(0, "blocker_wall", wall_m);
     wall.is_hero = false;
@@ -144,13 +140,10 @@ fn test_strict_catches_occluded_hero_and_names_occluder() {
 
 #[test]
 fn test_glb_hullyeah_interop_hulls_and_embedded_png() {
-    // Build a minimal valid .glb with 1 visual triangle, 1 UCX_hull_0 collision hull, and 1 embedded 4x4 PNG normal/albedo
     let png = encode_png_rgba(4, 4, &vec![200u8; 4 * 4 * 4]);
     let mut bin: Vec<u8> = Vec::new();
-    // 3 vertices (VEC3 f32 = 36 bytes)
     let verts: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     for v in &verts { for c in v { bin.extend_from_slice(&c.to_le_bytes()); } }
-    // 3 indices (u16 = 6 bytes + 2 pad)
     for i in [0u16, 1, 2] { bin.extend_from_slice(&i.to_le_bytes()); }
     bin.extend_from_slice(&[0u8, 0]);
     let png_off = bin.len();
@@ -185,7 +178,6 @@ fn test_glb_hullyeah_interop_hulls_and_embedded_png() {
     assert!(!scene.objects[objs[0]].is_collision_hull);
     assert!(scene.objects[objs[1]].is_collision_hull);
 
-    // Default BVH excludes UCX_* collision hulls (1 tri); include_hulls=true includes both (2 tris)
     let bvh_vis = SceneBvh::build(&scene, false, 0);
     let bvh_all = SceneBvh::build(&scene, true, 0);
     assert_eq!(bvh_vis.tris.len(), 1);
@@ -218,7 +210,6 @@ def Mesh "arch_mesh" {
 fn test_realtime_mode_csm_taa_and_fxaa() {
     let scene = build_studio_scene();
 
-    // 1. Single-frame Realtime (3-cascade CSM + SIMD V-Buffer + GTAO + FXAA 3.11)
     let mut cfg_fxaa = RenderConfig::default();
     cfg_fxaa.width = 128;
     cfg_fxaa.height = 128;
@@ -232,7 +223,6 @@ fn test_realtime_mode_csm_taa_and_fxaa() {
     assert!(r1.summary.contains("cpu:realtime") && r1.summary.contains("csm=3") && r1.summary.contains("fxaa"));
     assert_eq!(r1.audit.hash, r2.audit.hash, "realtime fxaa must be deterministic");
 
-    // 2. Multi-frame Halton-jittered YCoCg TAA + Catmull-Rom + CAS (4 frames)
     let mut cfg_taa = cfg_fxaa;
     cfg_taa.taa_frames = 4;
     cfg_taa.rt_sharpen = 0.35;
@@ -242,7 +232,6 @@ fn test_realtime_mode_csm_taa_and_fxaa() {
     assert!(t1.summary.contains("taa=4"));
     assert_eq!(t1.audit.hash, t2.audit.hash, "realtime taa must be deterministic");
 
-    // 3. Schuiten-style internal render_scale (0.75) + bilinear upscale + CAS
     let mut cfg_scaled = cfg_taa;
     cfg_scaled.rt_render_scale = 0.75;
     let s1 = render_scene(&scene, &cfg_scaled);
@@ -256,8 +245,6 @@ fn test_realtime_mode_csm_taa_and_fxaa() {
 
 #[test]
 fn test_gltf_camera_lights_data_uri_and_rt_sheen() {
-    // Minimal .gltf with base64 data: URI buffer, embedded perspective camera, and KHR_lights_punctual spot light
-    // 3 vertices (36 bytes) + 3 u16 indices (6 bytes) + 2 pad = 44 bytes -> base64
     let mut bin: Vec<u8> = Vec::new();
     for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
         for c in v { bin.extend_from_slice(&c.to_le_bytes()); }
@@ -287,7 +274,6 @@ fn test_gltf_camera_lights_data_uri_and_rt_sheen() {
     assert!((scene.camera.fov_y_deg - 50.0).abs() < 0.2, "expected ~50 deg fov, got {}", scene.camera.fov_y_deg);
     assert_eq!(scene.lights.len(), 1, "expected 1 KHR_lights_punctual spot light");
 
-    // Verify Real-Time sheen lobe brightens dark velvet cloth
     let mut sc_no_sheen = build_studio_scene();
     sc_no_sheen.materials[2].pbr.base_color = [0.06, 0.01, 0.01];
     sc_no_sheen.materials[2].pbr.base_metalness = 0.0;
@@ -312,7 +298,6 @@ fn test_gltf_camera_lights_data_uri_and_rt_sheen() {
 fn test_alpha_mask_cutout_rays_and_shadows() {
     use render_cpu::ir::{Mesh, OpenPbrParams, Texture2D, Vec2, LOBE_ALPHA_MASK, LOBE_DOUBLE_SIDED};
 
-    // Create a 32x32 RGBA leaf card texture: center disc opaque green, outer border alpha=0
     let mut rgba = vec![0u8; 32 * 32 * 4];
     for y in 0..32 {
         for x in 0..32 {
@@ -330,13 +315,11 @@ fn test_alpha_mask_cutout_rays_and_shadows() {
     let mut scene = Scene::default();
     let leaf_tex = scene.add_texture(Texture2D::from_rgba8("leaf_mask", 32, 32, rgba, true));
 
-    // Material 0: bright red backdrop
     let mut p_red = OpenPbrParams::default();
     p_red.base_color = [0.95, 0.08, 0.08];
     p_red.specular_roughness = 0.9;
     let m_red = scene.add_material(Material::from_pbr("red_wall", p_red));
 
-    // Material 1: alpha-masked leaf card
     let mut p_leaf = OpenPbrParams::default();
     p_leaf.base_color = [1.0, 1.0, 1.0];
     p_leaf.specular_roughness = 0.7;
@@ -346,7 +329,6 @@ fn test_alpha_mask_cutout_rays_and_shadows() {
     mat_leaf.textures.base_color = Some(leaf_tex);
     let m_leaf = scene.add_material(mat_leaf);
 
-    // Quad helper facing -Y (camera looks along +Y)
     let make_quad = |name: &str, y: f32, half: f32, mat_id: u32| {
         let mut m = Mesh {
             name: name.into(),
@@ -381,13 +363,12 @@ fn test_alpha_mask_cutout_rays_and_shadows() {
     scene.camera.fov_y_deg = 45.0;
     scene.lights.push(Light::sun("sun", Vec3::new(0.0, -1.0, 0.25).normalize(), Vec3::ONE, 6.0, 0.5));
 
-    // Verify both Path Tracing and Real-Time see green leaf center AND red backdrop through transparent corners!
     for engine in [RenderEngineKind::Path, RenderEngineKind::Realtime] {
         let mut cfg = RenderConfig::default();
         cfg.width = 64; cfg.height = 64; cfg.spp = 4; cfg.engine = engine; cfg.strict = false;
         let out = render_scene(&scene, &cfg);
         let center = out.buffers.beauty[32 * 64 + 32];
-        let corner = out.buffers.beauty[10 * 64 + 10]; // inside leaf card quad (r=0.48 > disc r=0.28)!
+        let corner = out.buffers.beauty[10 * 64 + 10];
         assert!(center.y > center.x * 1.5, "{engine:?}: center should hit green leaf disc ({center:?})");
         assert!(corner.x > corner.y * 2.0, "{engine:?}: transparent leaf corner must pass through to red backdrop ({corner:?})");
     }
@@ -400,7 +381,6 @@ fn test_radiance_hdr_roundtrip_and_ibl_render() {
 
     let (w, h) = (64u32, 32u32);
     let mut pix = vec![Vec3::new(0.15, 0.25, 0.45); (w * h) as usize];
-    // Bright warm HDR softbox in upper hemisphere (values > 1.0 verify true HDR exponent encoding!)
     for y in 2..10 {
         for x in 10..24 {
             pix[(y * w + x) as usize] = Vec3::new(24.0, 16.0, 6.0);
@@ -455,7 +435,6 @@ fn dispersive_paths_reproduce_clear_glass_as_band_indices_converge() {
 
 #[test]
 fn filmic_matches_blender_neutral_display_swatches() {
-    // Blender 5.3 save_render, Filmic/None, sRGB display, zero dither.
     for (linear, expected) in [
         ([0.0, 0.0, 0.0], [0, 0, 0]),
         ([0.18, 0.18, 0.18], [128, 128, 128]),

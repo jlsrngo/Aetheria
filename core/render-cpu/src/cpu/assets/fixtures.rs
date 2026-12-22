@@ -1,8 +1,6 @@
-//! Procedural Z-up meshes & studio stages so `jolteon` works 100% solo or alongside Forma/Hullyeah.
 
 use crate::ir::{Mesh, Vec2, Vec3, PI, TAU};
 
-/// Axis-aligned box centered at origin (`sx × sy × sz`), Z-up with crisp per-face normals & UVs.
 pub fn make_box(name: &str, sx: f32, sy: f32, sz: f32) -> Mesh {
     let (hx, hy, hz) = (sx * 0.5, sy * 0.5, sz * 0.5);
     let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
@@ -35,7 +33,6 @@ pub fn make_box(name: &str, sx: f32, sy: f32, sz: f32) -> Mesh {
     m
 }
 
-/// UV sphere centered at origin (`radius`, Z-up).
 pub fn make_sphere(name: &str, radius: f32, segs: u32, rings: u32) -> Mesh {
     let segs = segs.max(8);
     let rings = rings.max(6);
@@ -74,7 +71,6 @@ pub fn make_sphere(name: &str, radius: f32, segs: u32, rings: u32) -> Mesh {
     m
 }
 
-/// Z-up cylinder centered at origin (`radius`, `height`).
 pub fn make_cylinder(name: &str, radius: f32, height: f32, segs: u32) -> Mesh {
     let segs = segs.max(8);
     let hz = height * 0.5;
@@ -83,7 +79,6 @@ pub fn make_cylinder(name: &str, radius: f32, height: f32, segs: u32) -> Mesh {
     let mut uvs = Vec::new();
     let mut indices = Vec::new();
 
-    // Side wall
     for i in 0..=segs {
         let u = i as f32 / segs as f32;
         let a = u * TAU;
@@ -100,7 +95,6 @@ pub fn make_cylinder(name: &str, radius: f32, height: f32, segs: u32) -> Mesh {
         indices.push([b, b + 2, b + 3]);
         indices.push([b, b + 3, b + 1]);
     }
-    // Top & bottom caps
     for &(z, nz, flip) in &[(hz, 1.0f32, false), (-hz, -1.0f32, true)] {
         let center_idx = positions.len() as u32;
         positions.push(Vec3::new(0.0, 0.0, z));
@@ -130,7 +124,6 @@ pub fn make_cylinder(name: &str, radius: f32, height: f32, segs: u32) -> Mesh {
     m
 }
 
-/// Torus centered at origin in XY plane (`major_r`, `minor_r`).
 pub fn make_torus(name: &str, major_r: f32, minor_r: f32, segs_u: u32, segs_v: u32) -> Mesh {
     let su = segs_u.max(12);
     let sv = segs_v.max(8);
@@ -168,7 +161,6 @@ pub fn make_torus(name: &str, major_r: f32, minor_r: f32, segs_u: u32, segs_v: u
     m
 }
 
-/// Flat Z=0 ground plane (`size × size`).
 pub fn make_plane(name: &str, size: f32) -> Mesh {
     let h = size * 0.5;
     let positions = vec![
@@ -186,7 +178,6 @@ pub fn make_plane(name: &str, size: f32) -> Mesh {
     m
 }
 
-/// Seamless photography studio cyclorama (flat floor at Z=0 curving smoothly up at +Y into a vertical backdrop).
 pub fn make_studio_cyclorama(name: &str, size: f32) -> Mesh {
     let half_x = size * 0.5;
     let floor_y_start = -size * 0.45;
@@ -194,7 +185,7 @@ pub fn make_studio_cyclorama(name: &str, size: f32) -> Mesh {
     let radius = size * 0.18;
     let wall_top_z = size * 0.48;
 
-    let mut profile: Vec<(f32, f32, f32, f32)> = Vec::new(); // (y, z, ny, nz)
+    let mut profile: Vec<(f32, f32, f32, f32)> = Vec::new();
     profile.push((floor_y_start, 0.0, 0.0, 1.0));
     profile.push((curve_y_start, 0.0, 0.0, 1.0));
     let arc_steps = 12;

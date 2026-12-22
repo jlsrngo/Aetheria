@@ -1,9 +1,4 @@
-//! Cycles render-pass registry (kernel K-REN9): the Blender `PassType`
-//! catalogue (pin `065ab41f`, `intern/cycles/kernel/types.h` + `scene/pass.cpp`
-//! names), pass selection, and the mist depth factor. Buffer population lives
-//! in the render loops; this module is the shared vocabulary + selection rules.
 
-/// Pass category (Blender `PASS_CATEGORY_*` groups).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PassCategory {
     Light,
@@ -12,10 +7,8 @@ pub enum PassCategory {
     Bake,
 }
 
-/// One Cycles pass type. Naming follows Blender's `pass_type_as_string`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PassType {
-    // Light passes.
     Combined,
     Emission,
     Background,
@@ -34,7 +27,6 @@ pub enum PassType {
     VolumeIndirect,
     VolumeScatter,
     VolumeTransmit,
-    // Data passes.
     Depth,
     Position,
     Normal,
@@ -62,7 +54,6 @@ pub enum PassType {
     GuidingAvgRoughness,
     VolumeMajorant,
     VolumeMajorantSampleCount,
-    // Denoising passes.
     DenoisingAlbedo,
     DenoisingSpecularAlbedo,
     DenoisingNormal,
@@ -71,7 +62,6 @@ pub enum PassType {
     DenoisingBackwardMotion,
     DenoisingSpecularMotion,
     DenoisingPrevious,
-    // Bake passes.
     BakePrimitive,
     BakeSeed,
     BakeDifferential,
@@ -237,8 +227,6 @@ impl PassType {
         }
     }
 
-    /// Float components per pixel for this pass (colour/vector = 3, uv = 2,
-    /// everything else scalar = 1; cryptomatte is 3 per depth layer).
     pub fn components(self) -> u8 {
         match self {
             PassType::Uv => 2,
@@ -268,15 +256,11 @@ impl PassType {
     }
 }
 
-/// Selected render passes plus film-level pass controls (K-REN9).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PassSelection {
     pub passes: Vec<PassType>,
-    /// `pass_alpha_threshold`: pixels with alpha below this are discarded.
     pub alpha_threshold: f32,
-    /// Overlay unconverged pixels during adaptive sampling (viewer flag).
     pub show_active_pixels: bool,
-    /// Cryptomatte coverage depth (rank count per pixel).
     pub cryptomatte_depth: u32,
 }
 
@@ -310,8 +294,6 @@ impl PassSelection {
     }
 }
 
-/// Mist factor from camera depth (Blender world mist: linear falloff raised
-/// to `falloff` exponent; infinite/background depth maps to 1).
 pub fn mist_factor(depth: f32, start: f32, distance: f32, falloff: f32) -> f32 {
     if !depth.is_finite() {
         return 1.0;
@@ -328,7 +310,6 @@ mod tests {
 
     #[test]
     fn kmot_ren9_pass_registry_matches_blender_catalogue() {
-        // 61 named passes in the pin's pass.cpp enum (categories excluded).
         assert!(PassType::ALL.len() >= 56, "passes={}", PassType::ALL.len());
         for p in PASS_NAMES_SAMPLE {
             let parsed = PassType::from_name(p).unwrap_or_else(|| panic!("missing pass {p}"));

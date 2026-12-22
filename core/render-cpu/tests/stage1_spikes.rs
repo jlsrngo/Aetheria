@@ -1,9 +1,3 @@
-//! Stage 1 Architectural Spikes (Falsification Benchmarks):
-//! - Spike A (Move 37): Sparse QMC Probe-Field `probe_audit()` vs full-frame `audit_render()`
-//!   across synthetic studio scenes, adversarial failure mutations, and all 8 real CC0 assets.
-//! - Spike B (Move 2): Unified CPU `BVH4` Ray-Realtime prototype (`render_realtime_ray_prototype`)
-//!   vs `realtime.rs` software rasterizer across low-poly to 2.21M-tri CC0 scenes.
-//! - Move 1 verification: O(1) CoW `Scene::clone()` speed on real textured/multi-million-tri assets.
 
 use render_cpu::bvh::SceneBvh;
 use render_cpu::cpu::env::BakedEnv;
@@ -100,7 +94,6 @@ fn spike_a_sparse_qmc_probe_audit_falsification() {
     cfg.tonemap = ToneMapper::Agx;
     cfg.taa_frames = 1;
 
-    // Build synthetic + adversarial failure cases
     let clean = build_studio();
     let mut clipped = clean.clone();
     clipped.camera.shift_x = 0.42;
@@ -133,7 +126,6 @@ fn spike_a_sparse_qmc_probe_audit_falsification() {
         ("mut_dark_ev-10".into(), clean.clone(), dark_cfg),
     ];
 
-    // Add real CC0 GLB assets if present on disk
     let cc0_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/cc0_assets");
     for &(fname, is_sponza) in &[
         ("WaterBottle.glb", false),
@@ -215,7 +207,6 @@ fn spike_b_unified_bvh4_ray_vs_raster_realtime_and_cow() {
             scenes.push((fname.into(), sc));
         }
     }
-    // Also check cached `.jolteon_cache` GLBs if present for bmw27 / cube_diorama (2.21M tris!)
     let cache_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.jolteon_cache");
     if let Ok(entries) = std::fs::read_dir(&cache_dir) {
         let mut glbs: Vec<(u64, std::path::PathBuf)> = entries
@@ -243,7 +234,6 @@ fn spike_b_unified_bvh4_ray_vs_raster_realtime_and_cow() {
         let env = BakedEnv::build(&sc.env);
         let n_tris = bvh.tris.len();
 
-        // Warmup + measure O(1) CoW 50x Scene::clone()
         let t_cow = Instant::now();
         let mut snaps = Vec::with_capacity(50);
         for _ in 0..50 {
@@ -252,14 +242,12 @@ fn spike_b_unified_bvh4_ray_vs_raster_realtime_and_cow() {
         let cow_ms = t_cow.elapsed().as_secs_f64() * 1000.0;
         drop(snaps);
 
-        // Measure current rasterizer (warmed steady-state frame, excluding BVH build)
         let mut hist = TemporalHistory::new();
         let _warm = render_realtime_frame(sc, &bvh, &env, &cfg, &mut hist, false);
         let t_rast = Instant::now();
         let buf_rast = render_realtime_frame(sc, &bvh, &env, &cfg, &mut hist, false);
         let rast_ms = t_rast.elapsed().as_secs_f64() * 1000.0;
 
-        // Measure unified BVH4 ray-realtime (0 AO rays and 2 AO rays)
         let t_ray0 = Instant::now();
         let buf_ray0 = render_realtime_ray_prototype(sc, &bvh, &env, &cfg, 0);
         let ray0_ms = t_ray0.elapsed().as_secs_f64() * 1000.0;
@@ -268,10 +256,8 @@ fn spike_b_unified_bvh4_ray_vs_raster_realtime_and_cow() {
         let _buf_ray2 = render_realtime_ray_prototype(sc, &bvh, &env, &cfg, 2);
         let ray2_ms = t_ray2.elapsed().as_secs_f64() * 1000.0;
 
-        // Measure Spike A probe_audit on this exact scene (including 2.21M tris!)
         let prb = probe_audit(sc, &bvh, &env, &cfg);
 
-        // Sanity-check ray0 produces non-blank valid image
         let rgba_ray0 = resolve_to_rgba8(&buf_ray0, cfg.tonemap, cfg.exposure_ev, false, false);
         assert_eq!(rgba_ray0.len(), 512 * 512 * 4);
         assert_eq!(buf_rast.beauty.len(), 512 * 512);
@@ -287,7 +273,6 @@ fn spike_b_unified_bvh4_ray_vs_raster_realtime_and_cow() {
             prb.elapsed_ms,
             cow_ms
         );
-        // Verify O(1) CoW: 50 scene clones must stay < 10 ms even on 2.21M-tri scenes!
         assert!(cow_ms < 25.0, "50x Arc CoW Scene::clone() too slow on {name}: {cow_ms:.2}ms");
     }
 }

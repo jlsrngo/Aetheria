@@ -80,7 +80,6 @@ fn random_walk_sss_transmits_warm_light_through_thin_slab() {
     use std::sync::Arc;
 
     let mut scene = Scene::default();
-    // Thin vertical slab at z in [-0.015, 0.015]
     let verts = vec![
         Vec3::new(-0.5, -0.5, -0.015),
         Vec3::new(0.5, -0.5, -0.015),
@@ -125,7 +124,6 @@ fn random_walk_sss_transmits_warm_light_through_thin_slab() {
     scene.meshes.push(Arc::new(mesh));
     scene.objects.push(SceneObject::new(1, "slab", 0));
 
-    // Backlight behind the slab (`-Z` side) illuminating the front camera (`+Z`) only via SSS
     scene.lights.push(Light::point(
         "back",
         Vec3::new(0.0, 0.0, -0.35),
@@ -280,7 +278,6 @@ fn cycles_sampling_fast_gi_ao_fills_bounces_with_ao_factor() {
 
     let mut mesh = Mesh::default();
     mesh.name = "plane_and_wall".into();
-    // Floor + side wall/ceiling so bounce-1 indirect diffuse rays hit surface geometry.
     mesh.positions = vec![
         Vec3::new(-2.0, -2.0, 0.0),
         Vec3::new(2.0, -2.0, 0.0),

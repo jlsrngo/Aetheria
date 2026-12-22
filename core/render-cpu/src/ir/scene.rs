@@ -1,16 +1,13 @@
 use crate::ir::{Aabb, Mat4, Material, Texture2D, Vec2, Vec3, PI};
 
-/// Indexed triangle mesh in local space (Z-up meters).
 #[derive(Clone, Debug, Default)]
 pub struct Mesh {
     pub name: String,
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub uvs: Vec<Vec2>,
-    /// Optional tangent `[tx, ty, tz, handedness]` (matches glTF `TANGENT` / Hullyeah normal baking).
     pub tangents: Vec<[f32; 4]>,
     pub indices: Vec<[u32; 3]>,
-    /// Per-triangle material index into `Scene::materials`.
     pub tri_materials: Vec<u32>,
     pub bounds: Aabb,
 }
@@ -47,7 +44,6 @@ impl Mesh {
         if self.uvs.len() == self.positions.len() && !self.uvs.is_empty() {
             return;
         }
-        // Box/triplanar fallback UVs so materials always have deterministic UVs
         self.uvs = self.positions.iter().enumerate().map(|(i, &p)| {
             let n = self.normals.get(i).copied().unwrap_or(Vec3::Z).abs();
             if n.z >= n.x && n.z >= n.y {
@@ -101,7 +97,6 @@ impl Mesh {
     pub fn tri_count(&self) -> usize { self.indices.len() }
 }
 
-/// Ray-visibility bit flags (Blender object ray visibility, K-REN7).
 pub mod ray_visibility {
     pub const CAMERA: u32 = 1 << 0;
     pub const DIFFUSE: u32 = 1 << 1;
@@ -112,7 +107,6 @@ pub mod ray_visibility {
     pub const ALL: u32 = CAMERA | DIFFUSE | GLOSSY | TRANSMISSION | VOLUME_SCATTER | SHADOW;
 }
 
-/// Scene object instance referencing a `Mesh`.
 #[derive(Clone, Debug)]
 pub struct SceneObject {
     pub id: u32,
@@ -123,24 +117,14 @@ pub struct SceneObject {
     pub material_override: Option<u32>,
     pub is_hero: bool,
     pub is_shadow_catcher: bool,
-    /// Approximate shadow catcher (single-estimator ratio; K-REN7).
     pub shadow_catcher_approximate: bool,
-    /// Holdout: primary rays punch alpha 0 here (K-REN7).
     pub holdout: bool,
-    /// Ray visibility bitmask (`ray_visibility::*`); defaults to all rays.
     pub ray_visibility: u32,
-    /// Light linking (receiver): light names this object receives direct
-    /// light from (`None` = all lights). Enforced at surface NEE (K-REN7).
     pub receiver_lights: Option<Vec<String>>,
-    /// Shadow linking (blocker): light names whose shadows this object blocks.
-    /// Carried as data; shadow-ray enforcement threads through
-    /// `trace_shadow_transmittance` callers in a follow-up (see report).
     pub blocker_lights: Option<Vec<String>>,
     pub visible: bool,
     pub casts_shadow: bool,
-    /// Automatically flagged for `UCX_*` / `UBX_*` / `USP_*` collision hulls (e.g. from Hullyeah).
     pub is_collision_hull: bool,
-    /// Optional LOD index parsed from `*_LOD1` / `*_LOD2` (default 0 = base mesh).
     pub lod_level: u8,
 }
 
@@ -167,12 +151,10 @@ impl SceneObject {
         }
     }
 
-    /// Whether ray type `flag` (see `ray_visibility`) sees this object.
     pub fn ray_visible(&self, flag: u32) -> bool {
         self.visible && (self.ray_visibility & flag) != 0
     }
 
-    /// Light-linking receiver test: `None` set accepts every light.
     pub fn accepts_light(&self, light_name: &str) -> bool {
         match &self.receiver_lights {
             None => true,
@@ -180,7 +162,6 @@ impl SceneObject {
         }
     }
 
-    /// Shadow-linking blocker test: true when this object blocks `light_name`.
     pub fn blocks_light(&self, light_name: &str) -> bool {
         match &self.blocker_lights {
             None => false,
@@ -198,13 +179,9 @@ impl SceneObject {
 pub enum CameraProjection {
     Perspective,
     Orthographic { ortho_scale: f32 },
-    /// Panoramic projection (K-REN8); see [`PanoramaKind`].
     Panoramic(PanoramaKind),
 }
 
-/// Blender panoramic camera types (7). Fisheye polynomial coefficients live in
-/// [`Camera::fisheye_coeffs`]; the panorama field of view in
-/// [`Camera::panorama_fov_deg`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanoramaKind {
     Equirectangular,
@@ -216,8 +193,6 @@ pub enum PanoramaKind {
     EquiangularCubemapFace,
 }
 
-/// Stereo camera modes (K-REN8). `Spherical` collapses to ToeIn in this
-/// implementation (pole merge is a film-sequencing concern, not a ray model).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StereoMode {
     OffAxis,
@@ -226,20 +201,16 @@ pub enum StereoMode {
     Spherical,
 }
 
-/// Physical camera with Blender-exact lens/sensor/shift/DoF parity.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
     pub pos: Vec3,
     pub target: Vec3,
     pub up: Vec3,
-    /// Vertical field of view in degrees (auto-computed if focal_length_mm is set via `from_lens`).
     pub fov_y_deg: f32,
     pub focal_length_mm: f32,
     pub sensor_width_mm: f32,
-    /// Architectural lens shift (fraction of sensor width/height; 0 = centered).
     pub shift_x: f32,
     pub shift_y: f32,
-    /// Depth of field: `0.0` disables thin-lens aperture (pinhole).
     pub f_stop: f32,
     pub focus_distance: f32,
     pub aperture_blades: u32,
@@ -248,11 +219,7 @@ pub struct Camera {
     pub z_near: f32,
     pub z_far: f32,
     pub projection: CameraProjection,
-    /// Panoramic field of view in degrees (latitude range for equirectangular,
-    /// full cone angle for fisheyes; K-REN8).
     pub panorama_fov_deg: f32,
-    /// Fisheye lens polynomial coefficients `[k1, k2, k3, k4]`:
-    /// `theta = (fov/2) * (k1*r + k2*r^3 + k3*r^5 + k4*r^7)` over normalized radius.
     pub fisheye_coeffs: [f32; 4],
 }
 
@@ -282,7 +249,6 @@ impl Default for Camera {
 }
 
 impl Camera {
-    /// Radius in scene meters of the perspective camera's circular aperture.
     pub fn aperture_radius(&self) -> f32 {
         if matches!(self.projection, CameraProjection::Perspective)
             && self.f_stop > 0.01 && self.focus_distance > 0.05 {
@@ -292,8 +258,6 @@ impl Camera {
         }
     }
 
-    /// Panoramic ray direction for NDC `(x, y)` in `[-1, 1]` (y up), in world
-    /// space (K-REN8). Returns `None` for non-panoramic projections.
     pub fn panorama_direction(&self, ndc: Vec2) -> Option<Vec3> {
         let CameraProjection::Panoramic(kind) = self.projection else {
             return None;
@@ -343,10 +307,6 @@ impl Camera {
         Some(dir.normalize())
     }
 
-    /// Stereo eye pair (K-REN8): offset along camera-right by `separation`.
-    /// Parallel keeps axes parallel; ToeIn/Spherical converge both eyes on the
-    /// focus point at `focus_distance`; OffAxis keeps the target and shifts
-    /// the principal point via `shift_x` (small-angle approximation).
     pub fn stereo_pair(&self, mode: StereoMode, separation: f32) -> (Camera, Camera) {
         let (r, _u, f) = self.basis();
         let half = separation.max(0.0) * 0.5;
@@ -372,7 +332,6 @@ impl Camera {
         (mk(-1.0), mk(1.0))
     }
 
-    /// Compute orthonormal camera basis `(right, up, forward)` in Z-up world space.
     pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
         let forward = (self.target - self.pos).normalize();
         let up_ref = if forward.dot(self.up).abs() > 0.999 { Vec3::Y } else { self.up };
@@ -389,7 +348,6 @@ impl Camera {
         self.fov_y_deg = fov_y * (180.0 / PI);
     }
 
-    /// Position camera to frame a world-space AABB at given azimuth/elevation (deg) and fill factor.
     pub fn frame_aabb(&mut self, bounds: Aabb, fill: f32, az_deg: f32, el_deg: f32, aspect: f32) {
         if !bounds.is_valid() { return; }
         let center = bounds.center();
@@ -397,7 +355,6 @@ impl Camera {
         let radius = (ext.len() * 0.5).max(0.01);
         let az = az_deg * (PI / 180.0);
         let el = el_deg * (PI / 180.0);
-        // Convention: az=0 sits on -Y looking toward +Y (standard Blender front view), +az orbits CCW around +Z.
         let dir_from_target = Vec3::new(
             az.sin() * el.cos(),
             -az.cos() * el.cos(),
@@ -414,12 +371,10 @@ impl Camera {
         self.focus_distance = dist;
     }
 
-    /// Project a world-space point into normalized screen UV `[0,1]×[0,1]` (y=0 top) and view depth `z > 0`.
     pub fn project_point(&self, p: Vec3, aspect: f32) -> Option<(f32, f32, f32)> {
         let (right, up, forward) = self.basis();
         let rel = p - self.pos;
         if let CameraProjection::Panoramic(kind) = self.projection {
-            // Panoramic accepts points anywhere on the sphere (depth = distance).
             let dist = rel.len();
             if dist <= self.z_near || dist < 1e-9 {
                 return None;
@@ -445,8 +400,6 @@ impl Camera {
                         (d.dot(right) / s * rr, d.dot(up) / s * rr)
                     }
                 }
-                // Central cylindrical / cubemap-face reuse the equirectangular
-                // inverse as an approximation for picking/audit only.
                 PanoramaKind::CentralCylindrical | PanoramaKind::EquiangularCubemapFace => {
                     let az = d.dot(right).atan2(d.dot(forward));
                     let el = d.dot(up).clamp(-1.0, 1.0).asin();
@@ -478,7 +431,6 @@ impl Camera {
                 let ndc_y = y / half_h - 2.0 * self.shift_y;
                 Some((0.5 * (ndc_x + 1.0), 0.5 * (1.0 - ndc_y), z))
             }
-            // Handled above before the z-plane rejection.
             CameraProjection::Panoramic(_) => None,
         }
     }
@@ -493,25 +445,18 @@ pub enum LightKind {
     Spot { radius: f32, outer_angle_rad: f32, blend: f32 },
 }
 
-/// Physical light using exact Cycles photometric normalization.
 #[derive(Clone, Debug)]
 pub struct Light {
-    /// A visible mesh supplies the radiance on rays that hit this area light.
     pub mesh_emitter: bool,
-    /// Angular emission sampled over azimuth and squared sine of polar angle.
     pub angular_profile: Option<(u32, f32)>,
     pub visible_camera: bool,
     pub name: String,
     pub kind: LightKind,
     pub pos: Vec3,
-    /// Unit direction the light shines toward (for Sun/Area/Spot).
     pub dir: Vec3,
     pub up: Vec3,
-    /// Linear RGB tint (or converted from Kelvin).
     pub color: Vec3,
-    /// Watts for Point/Spot/Area; W/m² irradiance for Sun.
     pub power: f32,
-    /// Cycles Light Falloff smoothing in squared scene units.
     pub falloff_smooth: f32,
 }
 
@@ -615,7 +560,6 @@ impl Light {
         }
     }
 
-    /// Build orthonormal `(right, up, normal_out)` for an area light (shines along `normal_out = self.dir`).
     pub fn area_frame(&self) -> (Vec3, Vec3, Vec3) {
         let n = self.dir.normalize();
         let ref_up = if n.dot(self.up).abs() > 0.99 { Vec3::Y } else { self.up };
@@ -636,7 +580,6 @@ impl Light {
         image.sample_bilinear(azimuth / std::f32::consts::TAU, v).xyz() * scale
     }
 
-    /// Physical surface radiance (W/sr/m²) for Area lights or flux proxy for importance weighting.
     pub fn radiance(&self) -> Vec3 {
         match self.kind {
             LightKind::AreaRect { size_x, size_y, .. } => self.color * (self.power / (size_x * size_y * PI).max(1e-6)),
@@ -667,35 +610,21 @@ pub enum EnvPreset {
     Hdri(Texture2D),
 }
 
-/// Homogeneous or exponential height-falloff participating medium for atmospheric haze,
-/// volumetric fog, and god rays across Real-Time, Fast, and Path-Traced engines.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldVolume {
-    /// Extinction density `sigma_t` in `m^-1` (`<= 0.0` disables volume evaluation with zero overhead).
     pub density: f32,
-    /// Linear RGB single-scattering albedo (`sigma_s = color * density`, `sigma_a = (1 - color) * density`).
     pub color: Vec3,
-    /// Henyey-Greenstein phase anisotropy `g` in `-0.95..=0.95` (`0.0` isotropic, `0.6..0.85` crisp god rays).
     pub anisotropy: f32,
-    /// Exponential height falloff `k` (`m^-1`) above `height_base` (`0.0` = uniform volume).
     pub height_falloff: f32,
-    /// Base elevation `z0` (Z-up meters) where density is full strength when `height_falloff > 0`.
     pub height_base: f32,
-    /// Maximum scattering/marching distance in meters (`<= 0.0` = auto default `60.0 m`).
     pub max_distance: f32,
-    /// Volumetric emission radiance per meter at base density (`Vec3::ZERO` by default).
     pub emission: Vec3,
-    /// Phase function family (K-REN6); HG (`anisotropy`) by default.
     pub phase_kind: VolumePhaseKind,
-    /// Fournier-Forand backscatter fraction `B` (clamped to `< 0.5`).
     pub ff_backscatter: f32,
-    /// Fournier-Forand particle IOR (`>= 1.001`; water ≈ 1.33).
     pub ff_ior: f32,
-    /// Draine second-moment parameter `alpha` (0 = HG, 1 at g=0 = Rayleigh).
     pub draine_alpha: f32,
 }
 
-/// Volume phase-function families (Blender Cycles closures, K-REN6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum VolumePhaseKind {
     #[default]
@@ -744,7 +673,6 @@ impl WorldVolume {
         self.color.clamp(0.0, 1.0)
     }
 
-    /// Local extinction density `rho(z)` at world height `z`.
     #[inline(always)]
     pub fn density_at(&self, z: f32) -> f32 {
         if self.height_falloff <= 1e-5 {
@@ -755,7 +683,6 @@ impl WorldVolume {
         }
     }
 
-    /// Exact closed-form optical depth `integral_0^t rho(o.z + s * d.z) ds`.
     #[inline]
     pub fn optical_depth(&self, o: Vec3, d: Vec3, t: f32) -> f32 {
         if !self.is_active() || t <= 0.0 {
@@ -793,9 +720,6 @@ impl WorldVolume {
         }
     }
 
-    /// Analytic inverse-CDF free-flight distance sample along `[0, t_seg]` (`u` in `[0, 1)`).
-    /// Returns `Some(t_vol)` when a scattering/absorption event occurs before `t_seg`,
-    /// or `None` when the ray transmits through to `t_seg` (exact unit weight `T / P = 1`).
     #[inline]
     pub fn sample_free_flight(&self, o: Vec3, d: Vec3, t_seg: f32, u: f32) -> Option<f32> {
         if !self.is_active() || t_seg <= 1e-6 {
@@ -851,7 +775,6 @@ impl WorldVolume {
         Some(t_vol.clamp(1e-5, t_seg))
     }
 
-    /// Normalized Henyey-Greenstein phase function `P_HG(cos_theta, g)` (integrates to 1 over sphere).
     #[inline(always)]
     pub fn eval_hg(cos_theta: f32, g: f32) -> f32 {
         let g = g.clamp(-0.95, 0.95);
@@ -860,7 +783,6 @@ impl WorldVolume {
         (1.0 - g2) / (4.0 * PI * denom * denom.sqrt())
     }
 
-    /// Exact Henyey-Greenstein importance-sampled direction around `ray_dir` (`cos_theta = dot(ray_dir, wi)`).
     #[inline]
     pub fn sample_hg(ray_dir: Vec3, g: f32, u: Vec2) -> Vec3 {
         let g = g.clamp(-0.95, 0.95);
@@ -879,14 +801,11 @@ impl WorldVolume {
         (t * (sin_t * phi.cos()) + b * (sin_t * phi.sin()) + w * cos_t).normalize()
     }
 
-    /// Rayleigh phase `3/(16π) (1 + cos²θ)` (Blender `phase_rayleigh`).
     #[inline(always)]
     pub fn eval_rayleigh(cos_theta: f32) -> f32 {
         0.1875f32 / PI * (1.0 + cos_theta * cos_theta)
     }
 
-    /// Draine phase (Blender `phase_draine`): alpha=0 reduces to HG, g=0 &
-    /// alpha=1 reduces to Rayleigh.
     pub fn eval_draine(cos_theta: f32, g: f32, alpha: f32) -> f32 {
         let g = g.clamp(-0.95, 0.95);
         let alpha = alpha.clamp(0.0, 1.0);
@@ -907,7 +826,6 @@ impl WorldVolume {
         u / (3.0 * (n - 1.0) * (n - 1.0))
     }
 
-    /// Fournier-Forand coefficients `(n, v, pf_coeff)` from backscatter `B` and IOR.
     pub fn ff_coeffs(backscatter: f32, ior: f32) -> (f32, f32, f32) {
         let b = backscatter.abs().min(0.5 - 1e-3);
         let n = ior.max(1.0 + 1e-3);
@@ -917,7 +835,6 @@ impl WorldVolume {
         (n, v, (d180.powf(-v) - 1.0) / (d180 - 1.0))
     }
 
-    /// Fournier-Forand phase (Blender `phase_fournier_forand`).
     pub fn eval_fournier_forand(cos_theta: f32, backscatter: f32, ior: f32) -> f32 {
         if cos_theta.abs() >= 1.0 {
             return 0.0;
@@ -945,7 +862,6 @@ impl WorldVolume {
         pf.max(0.0)
     }
 
-    /// Unified phase evaluation for this volume's configured family.
     pub fn eval_phase(&self, cos_theta: f32) -> f32 {
         match self.phase_kind {
             VolumePhaseKind::HenyeyGreenstein => Self::eval_hg(cos_theta, self.clamped_anisotropy()),
@@ -959,9 +875,6 @@ impl WorldVolume {
         }
     }
 
-    /// Samples `cos(theta)` for this volume's phase family from `u in [0,1)`.
-    /// HG/Rayleigh use analytic inverses; Draine/Fournier-Forand use numeric
-    /// CDF inversion (256-bin table) — same distribution as Blender's solvers.
     pub fn sample_phase_cos(&self, u: f32) -> f32 {
         let u = u.clamp(0.0, 0.999_999);
         match self.phase_kind {
@@ -984,7 +897,6 @@ impl WorldVolume {
                 }
             }
             VolumePhaseKind::Draine | VolumePhaseKind::FournierForand => {
-                // Numeric CDF inversion over cos(theta) in [-1, 1].
                 const BINS: usize = 256;
                 let mut cum = [0.0f32; BINS + 1];
                 let dmu = 2.0 / BINS as f32;
@@ -997,14 +909,11 @@ impl WorldVolume {
                 let bin = cum.partition_point(|&c| c < target).saturating_sub(1).min(BINS - 1);
                 let seg = (cum[bin + 1] - cum[bin]).max(1e-12);
                 let frac = ((target - cum[bin]) / seg).clamp(0.0, 1.0);
-                // Stay off the exact poles (FF eval is 0 there by definition).
                 (-1.0 + (bin as f32 + frac) * dmu).clamp(-1.0 + 1e-4, 1.0 - 1e-4)
             }
         }
     }
 
-    /// Importance-sampled phase direction around `ray_dir` (perfect sampling:
-    /// pdf equals `eval_phase` of the resulting cosine).
     pub fn sample_phase(&self, ray_dir: Vec3, u: Vec2) -> Vec3 {
         let cos_t = self.sample_phase_cos(u.x);
         let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
@@ -1022,11 +931,7 @@ pub struct EnvConfig {
     pub preset: EnvPreset,
     pub exposure_ev: f32,
     pub rotation_deg: f32,
-    /// Camera-visible backdrop blur (`0.0` = sharp full-res env, `1.0` = maximally blurred specular mip).
-    /// Does not alter scene lighting.
     pub bg_blur: f32,
-    /// Relative EV offset for camera-visible sky background (`0.0` = match lighting exposure).
-    /// Does not alter scene lighting.
     pub bg_exposure_ev: f32,
 }
 
@@ -1070,11 +975,8 @@ impl ToneMapper {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderEngineKind {
-    /// Fast / EEVEE-Lite Mode: Studio hybrid raster (PCSS + Contact + LTC + MS-IBL + SSILVB + SSR).
     Fast,
-    /// Real-Time Mode: 3-Cascade CSM + backface-culled SIMD V-Buffer + fast PBR/GTAO + Halton TAA / FXAA 3.11.
     Realtime,
-    /// Path / Cycles-Lite Mode: BVH4 + WiVe + Woop Tri4SoA + ZSobol + Light Tree + MIS + Adaptive + À-Trous.
     Path,
 }
 
@@ -1083,11 +985,9 @@ pub enum DenoiseMode {
     Off,
     Fast3x3,
     Atrous5x5,
-    /// Multi-scale auxiliary feature-prefiltered pyramid + À-Trous denoiser (OIDN-class).
     OidnQuality,
 }
 
-/// Denoiser prefilter strength (K-REN5, Blender OIDN Prefilter setting).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DenoisePrefilter {
     None,
@@ -1106,8 +1006,6 @@ impl DenoisePrefilter {
     }
 }
 
-/// Denoiser quality tier (K-REN5): maps onto the available pure-Rust modes
-/// (Fast → 3×3, Balanced → À-Trous 5×5, High → OIDN-quality pyramid).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DenoiseQuality {
     Fast,
@@ -1116,16 +1014,11 @@ pub enum DenoiseQuality {
     High,
 }
 
-/// Production denoiser settings (K-REN5): prefilter, quality, upscale factor,
-/// and the sample at which denoising engages. Hardware OIDN/OptiX/DLSS
-/// runtimes plug in behind `effective_mode` when available on the host.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DenoiseSettings {
     pub prefilter: DenoisePrefilter,
     pub quality: DenoiseQuality,
-    /// Denoise at `1/upscale_factor` resolution then upscale (1.0 = native).
     pub upscale_factor: f32,
-    /// Denoising engages only once rendered samples exceed this count.
     pub start_sample: u32,
 }
 
@@ -1151,8 +1044,6 @@ impl DenoiseSettings {
         Ok(())
     }
 
-    /// Effective concrete mode: `Off` always wins; otherwise the quality tier
-    /// selects the strongest available pure-Rust implementation.
     pub fn effective_mode(&self, requested: DenoiseMode) -> DenoiseMode {
         if requested == DenoiseMode::Off {
             return DenoiseMode::Off;
@@ -1181,57 +1072,35 @@ pub struct RenderConfig {
     pub ssr_enabled: bool,
     pub ssilvb_enabled: bool,
     pub sdf_ao_enabled: bool,
-    /// Real-Time Mode: number of Halton-jittered TAA accumulation frames (1 = single-frame FXAA 3.11; >=2 = TAA).
     pub taa_frames: u32,
-    /// Real-Time Mode: number of Cascaded Shadow Map splits (1..=4, default 3).
     pub csm_cascades: u32,
-    /// Real-Time Mode: enable FXAA 3.11 edge AA (used on single-frame or post-TAA).
     pub fxaa_enabled: bool,
-    /// Real-Time Mode: internal render resolution scale `0.5..=1.0` (Schuiten `post.cpp` pattern).
     pub rt_render_scale: f32,
-    /// Real-Time Mode: post-TAA/FXAA Contrast-Adaptive Sharpening (CAS, `0.0..=1.0`, default `0.35`).
     pub rt_sharpen: f32,
-    /// Real-Time / Fast Mode: stratified Vogel-disk soft shadow rays per light (`0` = auto: 1 in RT + denoiser, 2 in Fast; `1..=16`).
     pub shadow_samples: u32,
     pub seed: u32,
     pub strict: bool,
     pub include_collision_hulls: bool,
     pub lod_level: u8,
     pub transparent_bg: bool,
-    /// Indirect bounce radiance luminance clamp (`<= 0.0` disables clamping for unbiased verification).
     pub indirect_clamp: f32,
-    /// Secondary-bounce glossy roughness clamping (Filter Glossy; `false` for unbiased verification).
     pub filter_glossy: bool,
-    /// Trace refractive/reflective caustic photon map in Path mode when glass/mirror casters exist.
     pub caustics_enabled: bool,
-    /// Render Border/Crop (K-REN1): normalized `[x0, y0, x1, y1]` in `0..=1`;
-    /// pixels outside stay at buffer defaults (black/transparent). `None` = full frame.
     pub border: Option<[f32; 4]>,
-    /// Wall-clock time limit in seconds for tile/band scheduling (`0` = none).
     pub time_limit_s: f32,
-    /// K-REN21 OCIO white balance temperature in Kelvin (6500 = neutral).
     pub white_balance_kelvin: f32,
-    /// K-REN21 OCIO green–magenta tint `[-1, 1]` (0 = neutral).
     pub tint: f32,
-    /// K-REN21 view gamma exponent (`1.0` = neutral).
     pub view_gamma: f32,
-    /// K-REN21 False Color exposure view instead of the configured tonemapper.
     pub false_color: bool,
-    /// K-REN9 Mist pass range: factor ramps `mist_start .. mist_start+mist_depth`.
     pub mist_start: f32,
     pub mist_depth: f32,
-    /// K-REN9 Mist falloff exponent (1 = linear).
     pub mist_falloff: f32,
-    /// K-REN3 path guiding master toggle (field in `cpu::path::guiding`).
     pub guiding_enabled: bool,
-    /// K-REN3 BSDF/guiding mixture weight for indirect bounces (`0..=1`).
     pub guiding_weight: f32,
-    /// K-REN5 production denoiser settings (prefilter/quality/upscale/start).
     pub denoise_settings: DenoiseSettings,
 }
 
 impl RenderConfig {
-    /// Whether pixel `(px, py)` lies inside the render border (normalized coords).
     pub fn in_border(&self, px: usize, py: usize) -> bool {
         let Some([x0, y0, x1, y1]) = self.border else {
             return true;
@@ -1291,32 +1160,25 @@ impl Default for RenderConfig {
     }
 }
 
-/// Authored Cycles path limits and per-sample mean RGB clamps. Zero disables a clamp.
 #[derive(Clone, Copy, Debug)]
 pub struct CyclesSampling {
     pub max_bounces: u32,
     pub direct_clamp: f32,
     pub indirect_clamp: f32,
-    // K-REN4 per-ray-type bounce limits (0 = unlimited for that type).
     pub diffuse_bounces: u32,
     pub glossy_bounces: u32,
     pub transmission_bounces: u32,
     pub volume_bounces: u32,
     pub transparent_max_bounces: u32,
     pub transparent_min_bounces: u32,
-    /// Filter Glossy roughness clamp floor (0 = legacy auto behaviour).
     pub filter_glossy_threshold: f32,
-    /// Light sampling threshold: lights weaker than this (relative) are culled
-    /// by the light sampler when > 0 (stored for sampler configuration).
     pub light_sampling_threshold: f32,
-    // Fast GI ambient-occlusion approximation controls (K-REN4).
     pub ao_bounces: u32,
     pub ao_factor: f32,
     pub ao_distance: f32,
     pub ao_additive: bool,
 }
 
-/// Ray-type classification for per-type bounce limits (K-REN4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BounceClass {
     Diffuse,
@@ -1355,9 +1217,6 @@ impl CyclesSampling {
         }
     }
 
-    /// Whether the `count`-th bounce of `class` (1-based) is allowed.
-    /// Transparent bounces additionally respect `transparent_min_bounces`:
-    /// at least that many transparent bounces are always permitted.
     pub fn allows(&self, class: BounceClass, count: u32) -> bool {
         if class == BounceClass::Transparent && count <= self.transparent_min_bounces {
             return true;
@@ -1367,9 +1226,6 @@ impl CyclesSampling {
     }
 }
 
-/// Complete Scene IR shared across CPU, WASM, DSL, MCP, and future GPU crate.
-/// Heavy payloads (`meshes` via `Arc<Mesh>`, `textures` via `Arc<Vec<u8>>` inside `Texture2D`)
-/// make `Scene::clone()` genuinely O(1) CoW for transactional `Session::snapshot()`.
 #[derive(Clone, Debug)]
 pub struct Scene {
     pub meshes: Vec<std::sync::Arc<Mesh>>,
@@ -1378,18 +1234,14 @@ pub struct Scene {
     pub objects: Vec<SceneObject>,
     pub lights: Vec<Light>,
     pub camera: Camera,
-    /// True if `camera` was explicitly imported from a loaded `.glb`/`.gltf`/`.blend` scene.
     pub camera_from_asset: bool,
     pub view_transform: Option<ToneMapper>,
     pub exposure_ev: Option<f32>,
     pub cycles_sampling: Option<CyclesSampling>,
     pub env: EnvConfig,
     pub volume: WorldVolume,
-    /// Optional bounded 3D heterogeneous voxel smoke/fire grids evaluated alongside `volume`.
     pub volume_grids: Vec<crate::cpu::volume::VolumeGridBox>,
-    /// Non-fatal diagnostics (e.g. `.blend` unsupported nodes, loader warnings).
     pub warnings: Vec<String>,
-    /// Fatal preflight issues when `--strict` is active (e.g. `.blend` unapplied modifiers/GeoNodes).
     pub preflight_errors: Vec<String>,
 }
 
@@ -1494,7 +1346,6 @@ mod volume_tests {
             emission: Vec3::ZERO,
             ..Default::default()
         };
-        // Test ray crossing height_base both upward and downward
         for &(o, d, t) in &[
             (Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.3, 0.2, 0.6).normalize(), 8.0f32),
             (Vec3::new(0.0, 0.0, 4.0), Vec3::new(0.1, -0.2, -0.8).normalize(), 6.0f32),
@@ -1513,7 +1364,6 @@ mod volume_tests {
                 "optical_depth mismatch: analytic={analytic} quad={quad}"
             );
 
-            // Inverse CDF consistency: optical_depth(t_vol) == -ln(1 - u)
             for &u in &[0.1f32, 0.35, 0.65] {
                 if let Some(tv) = vol.sample_free_flight(o, d, t, u) {
                     let tau_tv = vol.optical_depth(o, d, tv);
@@ -1526,7 +1376,6 @@ mod volume_tests {
             }
         }
 
-        // Henyey-Greenstein normalization over sphere (integral_{-1}^1 2*pi * P_HG(mu) dmu == 1)
         for &g in &[0.0f32, 0.72, -0.5] {
             let n = 4096;
             let dmu = 2.0 / n as f32;
@@ -1542,7 +1391,6 @@ mod volume_tests {
     #[test]
     fn kmot_ren7_object_visibility_and_light_linking_predicates() {
         let mut obj = SceneObject::new(7, "hero", 0);
-        // Defaults: visible to every ray type, accepts every light, blocks none.
         for flag in [
             ray_visibility::CAMERA,
             ray_visibility::DIFFUSE,
@@ -1583,23 +1431,18 @@ mod volume_tests {
             }
             sum
         };
-        // Rayleigh normalizes and is forward/backward symmetric.
         assert!((integral(&WorldVolume::eval_rayleigh) - 1.0).abs() < 1e-3);
         assert!((WorldVolume::eval_rayleigh(0.5) - WorldVolume::eval_rayleigh(-0.5)).abs() < 1e-7);
-        // Draine reductions: alpha=0 -> HG; g=0,alpha=1 -> Rayleigh.
         for &mu in &[-0.7f32, -0.2, 0.3, 0.9] {
             assert!((WorldVolume::eval_draine(mu, 0.6, 0.0) - WorldVolume::eval_hg(mu, 0.6)).abs() < 1e-6);
             assert!((WorldVolume::eval_draine(mu, 0.0, 1.0) - WorldVolume::eval_rayleigh(mu)).abs() < 1e-6);
         }
         assert!((integral(&|mu| WorldVolume::eval_draine(mu, 0.4, 0.7)) - 1.0).abs() < 2e-3);
-        // Fournier-Forand normalizes and forward-scatters more than backwards.
         assert!((integral(&|mu| WorldVolume::eval_fournier_forand(mu, 0.25, 1.33)) - 1.0).abs() < 5e-3);
         let fwd = WorldVolume::eval_fournier_forand(0.9, 0.25, 1.33);
         let back = WorldVolume::eval_fournier_forand(-0.9, 0.25, 1.33);
         assert!(fwd > back, "FF fwd={fwd} back={back}");
 
-        // Sampling: HG mean cos ≈ g over a deterministic grid; Draine/FF numeric
-        // inversion yields in-range cosines whose eval pdf matches the family.
         let mut vol = WorldVolume::default();
         vol.anisotropy = 0.65;
         let n = 512;
@@ -1620,7 +1463,6 @@ mod volume_tests {
                 vol.eval_phase(c)
             );
         }
-        // Sampled directions are unit length.
         vol.phase_kind = VolumePhaseKind::Rayleigh;
         let d = vol.sample_phase(Vec3::Z, Vec2::new(0.3, 0.6));
         assert!((d.len() - 1.0).abs() < 1e-5);
@@ -1649,11 +1491,9 @@ mod volume_tests {
         assert!(!s.allows(BounceClass::Diffuse, 5));
         assert!(s.allows(BounceClass::Glossy, 2));
         assert!(!s.allows(BounceClass::Glossy, 3));
-        // 0 = unlimited.
         assert!(s.allows(BounceClass::Transmission, 10_000));
         assert!(s.allows(BounceClass::Volume, 1));
         assert!(!s.allows(BounceClass::Volume, 2));
-        // Transparent minimum overrides the maximum for the first bounces.
         assert!(s.allows(BounceClass::Transparent, 2));
         assert!(s.allows(BounceClass::Transparent, 3));
         assert!(!s.allows(BounceClass::Transparent, 4));
@@ -1666,45 +1506,37 @@ mod volume_tests {
     fn kmot_ren8_panoramic_directions_stereo_and_inverse_projection() {
         let mut cam = Camera::default();
         cam.pos = Vec3::ZERO;
-        cam.target = Vec3::new(0.0, 1.0, 0.0); // looking +Y (Z-up world: forward=Y)
+        cam.target = Vec3::new(0.0, 1.0, 0.0);
         cam.up = Vec3::Z;
         let (_r, _u, f) = cam.basis();
 
-        // Equirectangular: centre = forward; right rim (az=+90deg) = right axis.
         cam.projection = CameraProjection::Panoramic(PanoramaKind::Equirectangular);
         let centre = cam.panorama_direction(Vec2::new(0.0, 0.0)).unwrap();
         assert!(centre.dot(f) > 0.999, "centre={centre:?} f={f:?}");
         let rim = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
         assert!(rim.dot(f).abs() < 1e-4 && rim.len() > 0.999, "rim={rim:?}");
-        // Backwards point projects (no z-plane rejection for panoramas).
         let back = cam.project_point(Vec3::new(0.0, -10.0, 0.0), 1.0).expect("back point projects");
         assert!(back.2 > 9.9 && back.0 > 0.99, "back={back:?}");
 
-        // Fisheye equidistant: rim at fov/2 from forward.
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
         cam.panorama_fov_deg = 180.0;
         let edge = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
         assert!(edge.dot(f).abs() < 1e-4, "equidistant rim dot f={}", edge.dot(f));
-        // Equisolid rim also lands at fov/2 (by construction of f).
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquisolid);
         let edge2 = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
         assert!(edge2.dot(f).abs() < 1e-3, "equisolid rim dot f={}", edge2.dot(f));
-        // Polynomial with default coeffs matches equidistant at mid-radius too.
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyePolynomial);
         let mid_poly = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
         let mid_eq = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
         assert!(mid_poly.dot(mid_eq) > 0.9999);
-        // Mirrorball centre = forward, rim = perpendicular.
         cam.projection = CameraProjection::Panoramic(PanoramaKind::Mirrorball);
         let mb = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
         assert!(mb.dot(f).abs() < 1e-3, "mirrorball rim={mb:?}");
-        // Cubemap face centre = forward, corner within 90deg face.
         cam.projection = CameraProjection::Panoramic(PanoramaKind::EquiangularCubemapFace);
         let cc = cam.panorama_direction(Vec2::new(1.0, 1.0)).unwrap();
         assert!(cc.dot(f) > 0.3 && cc.dot(f) < 0.6, "cubemap corner dot f={}", cc.dot(f));
 
-        // Inverse projection round-trip (equidistant): direction -> uv -> direction.
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
         let orig = cam.panorama_direction(Vec2::new(0.3, -0.4)).unwrap();
         let p = cam.pos + orig * 7.0;
@@ -1714,7 +1546,6 @@ mod volume_tests {
             .unwrap();
         assert!(back_dir.dot(orig) > 0.9999, "roundtrip dot={}", back_dir.dot(orig));
 
-        // Stereo: parallel eyes symmetric; toe-in targets converge on focus pt.
         cam.projection = CameraProjection::Perspective;
         cam.focus_distance = 4.0;
         let (l, r) = cam.stereo_pair(StereoMode::Parallel, 0.12);

@@ -1,6 +1,3 @@
-//! Layer 1 — Native Pure-Rust `.blend` SDNA Reader (Blender 2.x–4.x 12 B & 5.0+ 17 B `LargeBHead8`)
-//! with mandatory `--strict` Honesty Preflight (detects unapplied Modifiers / GeoNodes / Armatures
-//! and directs the user to `--eval-blender` rather than silently rendering broken geometry).
 
 use crate::cpu::encode::inflate_raw;
 use crate::ir::{Mat4, Mesh, Scene, SceneObject, Vec3};
@@ -43,12 +40,10 @@ impl SdnaCatalog {
     }
 }
 
-/// Decompress gzip `.blend` if needed; detect zstd `.blend` cleanly.
 fn unwrap_blend_container(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.starts_with(b"BLENDER") {
         return Ok(bytes.to_vec());
     }
-    // Gzip magic 0x1F 0x8B
     if bytes.len() > 18 && bytes[0] == 0x1F && bytes[1] == 0x8B && bytes[2] == 8 {
         let flg = bytes[3];
         let mut pos = 10usize;
@@ -62,7 +57,6 @@ fn unwrap_blend_container(bytes: &[u8]) -> Result<Vec<u8>, String> {
         if pos + 8 > bytes.len() { return Err("blend(gzip): truncated header".into()); }
         return inflate_raw(&bytes[pos..bytes.len() - 8]);
     }
-    // Zstd magic 0x28 0xB5 0x2F 0xFD (Blender 3.0+ compressed .blend)
     if bytes.len() >= 4 && bytes[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
         return Err("blend(zstd): compressed .blend detected — re-run with `--eval-blender` (auto-cached) or save uncompressed in Blender".into());
     }
@@ -76,10 +70,8 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
         return Err("blend: missing BLENDER header".into());
     }
 
-    // Detect Blender 5.0+ 17-byte LargeBHead8 header vs classic 12-byte header (2.x–4.x)
     let is_v5_large = data.len() >= 17 && data[7].is_ascii_digit() && data[8].is_ascii_digit();
     let (ptr_size, big_endian, mut pos) = if is_v5_large {
-        // Blender 5.0+ header: "BLENDER17-01v0500" (17 bytes, 8-byte pointers, 32-byte LargeBHead8)
         let be = data[12] == b'V';
         (8usize, be, 17usize)
     } else {
@@ -151,7 +143,6 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
         if off + 4 <= buf.len() { f32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) } else { 0.0 }
     };
     let read_id_name = |buf: &[u8]| -> String {
-        // ID.name starts after 2 pointers (next, prev) + optional lib/asset pointers; scan for "OB"/"ME" prefix
         let search_max = buf.len().min(64);
         for off in 0..search_max.saturating_sub(3) {
             let pfx = &buf[off..off + 2];
@@ -163,7 +154,6 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
         String::new()
     };
 
-    // Inspect Objects (`OB\0\0`) for Preflight Honesty Check + direct mesh extraction
     let mut created_objs = Vec::new();
     for blk in &blocks {
         if &blk.code != b"OB\0\0" { continue; }
@@ -172,7 +162,6 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
             if s.is_empty() { format!("{alias}_ob_{}", created_objs.len()) } else { s }
         };
 
-        // Preflight check: detect unapplied modifiers (`ListBase modifiers` -> first pointer != 0)
         if let Some((mod_off, _)) = dna.field_offset(blk.sdna_nr, "modifiers") {
             let first_mod = read_ptr(blk.data, mod_off);
             if first_mod != 0 {
@@ -182,14 +171,12 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
             }
         }
 
-        // Read `Object.data` pointer -> Mesh block (`ME\0\0`)
         let Some((data_off, _)) = dna.field_offset(blk.sdna_nr, "data") else { continue };
         let data_ptr = read_ptr(blk.data, data_off);
         let Some(&me_idx) = ptr_map.get(&data_ptr) else { continue };
         let me_blk = &blocks[me_idx];
         if &me_blk.code != b"ME\0\0" { continue; }
 
-        // Read object world transform (`obmat[4][4]`)
         let obmat = if let Some((mat_off, _)) = dna.field_offset(blk.sdna_nr, "object_to_world")
             .or_else(|| dna.field_offset(blk.sdna_nr, "obmat"))
         {
@@ -204,7 +191,6 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
             } else { Mat4::IDENTITY }
         } else { Mat4::IDENTITY };
 
-        // Extract vertices (classic `mvert` or Blender 4.x/5.x `vdata` CustomData `position` layer)
         let mut positions = Vec::new();
         let mut indices = Vec::new();
 
@@ -230,7 +216,6 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
             }
         }
 
-        // Classic `mpoly` + `mloop` triangulation (Blender 2.8–3.6)
         if let (Some((mp_off, _)), Some((ml_off, _)), Some((tp_off, _))) = (
             dna.field_offset(me_blk.sdna_nr, "mpoly"),
             dna.field_offset(me_blk.sdna_nr, "mloop"),
@@ -260,7 +245,6 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
             }
         }
 
-        // Blender 4.x / 5.x CustomData attribute fallback (`position`, `.corner_vert`, `face_offset_indices`)
         if positions.is_empty() {
             if let Some((fo_off, _)) = dna.field_offset(me_blk.sdna_nr, "face_offset_indices") {
                 let fo_ptr = read_ptr(me_blk.data, fo_off);
@@ -271,7 +255,6 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
                         face_offsets.push(read_i32(fb.data, k * 4).max(0) as usize);
                     }
                 }
-                // Scan CustomDataLayer blocks attached to this mesh's vdata/ldata for "position" & ".corner_vert"
                 let mut corner_verts: Vec<u32> = Vec::new();
                 for sub in &blocks {
                     if sub.data.len() >= 120 {
@@ -368,7 +351,6 @@ fn parse_sdna(data: &[u8], ptr_size: usize) -> Result<SdnaCatalog, String> {
         Ok(s)
     };
 
-    // NAME
     if &data[pos..pos + 4] != b"NAME" { return Err("sdna: missing NAME".into()); }
     pos += 4;
     let n_names = read_u32(data, &mut pos)? as usize;
@@ -376,7 +358,6 @@ fn parse_sdna(data: &[u8], ptr_size: usize) -> Result<SdnaCatalog, String> {
     for _ in 0..n_names { names.push(read_cstr(data, &mut pos)?); }
     align4(&mut pos);
 
-    // TYPE
     if pos + 4 > data.len() || &data[pos..pos + 4] != b"TYPE" { return Err("sdna: missing TYPE".into()); }
     pos += 4;
     let n_types = read_u32(data, &mut pos)? as usize;
@@ -384,14 +365,12 @@ fn parse_sdna(data: &[u8], ptr_size: usize) -> Result<SdnaCatalog, String> {
     for _ in 0..n_types { types.push(read_cstr(data, &mut pos)?); }
     align4(&mut pos);
 
-    // TLEN
     if pos + 4 > data.len() || &data[pos..pos + 4] != b"TLEN" { return Err("sdna: missing TLEN".into()); }
     pos += 4;
     let mut tlens = Vec::with_capacity(n_types);
     for _ in 0..n_types { tlens.push(read_u16(data, &mut pos)? as usize); }
     align4(&mut pos);
 
-    // STRC
     if pos + 4 > data.len() || &data[pos..pos + 4] != b"STRC" { return Err("sdna: missing STRC".into()); }
     pos += 4;
     let n_structs = read_u32(data, &mut pos)? as usize;
@@ -411,7 +390,6 @@ fn parse_sdna(data: &[u8], ptr_size: usize) -> Result<SdnaCatalog, String> {
             } else {
                 tlens.get(f_type).copied().unwrap_or(0)
             };
-            // Parse fixed array dimensions e.g. `obmat[4][4]`
             let mut arr_mult = 1usize;
             let mut rest = fname.as_str();
             while let Some(o) = rest.find('[') {

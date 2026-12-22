@@ -1,6 +1,3 @@
-//! Zero-dependency pure-Rust Baseline Sequential JPEG Decoder (`SOF0`/`SOF1`, ITU-T T.81).
-//! Supports 1-channel grayscale & 3-channel YCbCr (4:4:4, 4:2:2, 4:2:0, 4:4:0), DQT 8/16-bit,
-//! DHT with 8-bit fast lookup table, DRI/RST restart intervals, and separable 8×8 IDCT.
 
 const ZIGZAG: [usize; 64] = [
      0,  1,  8, 16,  9,  2,  3, 10,
@@ -15,7 +12,6 @@ const ZIGZAG: [usize; 64] = [
 
 #[derive(Clone)]
 struct JpegHuff {
-    /// 8-bit fast lookup: `(len << 8) | sym` (`0` = miss -> use canonical 9..16 loop).
     fast: [u16; 256],
     max_code: [i32; 17],
     val_offset: [i32; 17],
@@ -86,7 +82,6 @@ impl<'a> JpegBitReader<'a> {
     fn fill(&mut self) {
         while self.bits <= 56 {
             if self.pos >= self.data.len() || self.marker_hit != 0 {
-                // Pad with 1-bits on EOF/marker so Huffman decode terminates gracefully
                 self.buf = (self.buf << 8) | 0xFF;
                 self.bits += 8;
                 continue;
@@ -94,14 +89,12 @@ impl<'a> JpegBitReader<'a> {
             let b = self.data[self.pos];
             self.pos += 1;
             if b == 0xFF {
-                // Skip fill 0xFF bytes
                 let mut next = if self.pos < self.data.len() { self.data[self.pos] } else { 0xD9 };
                 while next == 0xFF && self.pos + 1 < self.data.len() {
                     self.pos += 1;
                     next = self.data[self.pos];
                 }
                 if next == 0x00 {
-                    // Byte-stuffed literal 0xFF
                     self.pos += 1;
                     self.buf = (self.buf << 8) | 0xFF;
                     self.bits += 8;
@@ -187,10 +180,8 @@ impl<'a> JpegBitReader<'a> {
     }
 }
 
-/// Fast separable 8×8 inverse DCT (AAN / Loeffler scaled floating-point, exact ITU-T T.81).
 #[inline]
 fn idct_8x8(coeffs: &[f32; 64], out: &mut [u8; 64]) {
-    // Precomputed `cos((2*x + 1) * u * pi / 16) * alpha(u) * 0.5`
     const C: [[f32; 8]; 8] = [
         [ 0.35355339,  0.49039264,  0.46193977,  0.41573481,  0.35355339,  0.27778512,  0.19134172,  0.09754516],
         [ 0.35355339,  0.41573481,  0.19134172, -0.09754516, -0.35355339, -0.49039264, -0.46193977, -0.27778512],
@@ -203,10 +194,8 @@ fn idct_8x8(coeffs: &[f32; 64], out: &mut [u8; 64]) {
     ];
 
     let mut tmp = [0.0f32; 64];
-    // 1D IDCT along rows
     for r in 0..8 {
         let row = &coeffs[r * 8..r * 8 + 8];
-        // Fast DC-only row shortcut
         if row[1] == 0.0 && row[2] == 0.0 && row[3] == 0.0
             && row[4] == 0.0 && row[5] == 0.0 && row[6] == 0.0 && row[7] == 0.0
         {
@@ -220,7 +209,6 @@ fn idct_8x8(coeffs: &[f32; 64], out: &mut [u8; 64]) {
             }
         }
     }
-    // 1D IDCT along columns + +128 level shift + clamp [0, 255]
     for x in 0..8 {
         for y in 0..8 {
             let cy = &C[y];
@@ -231,7 +219,6 @@ fn idct_8x8(coeffs: &[f32; 64], out: &mut [u8; 64]) {
     }
 }
 
-/// Decode a baseline sequential JPEG byte slice into `(width, height, rgba8)`.
 pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
         return Err("jpeg: invalid SOI signature".into());
@@ -259,7 +246,7 @@ pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         let marker = data[pos];
         pos += 1;
 
-        if marker == 0xD9 { break; } // EOI
+        if marker == 0xD9 { break; }
         if marker == 0x00 || (0xD0..=0xD8).contains(&marker) { continue; }
 
         if pos + 2 > data.len() { return Err("jpeg: truncated marker length".into()); }
@@ -272,7 +259,6 @@ pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 
         match marker {
             0xDB => {
-                // DQT
                 let mut o = 0usize;
                 while o < seg.len() {
                     let pq_tq = seg[o];
@@ -294,7 +280,6 @@ pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 }
             }
             0xC4 => {
-                // DHT
                 let mut o = 0usize;
                 while o < seg.len() {
                     if o + 17 > seg.len() { return Err("jpeg: truncated DHT".into()); }
@@ -314,13 +299,11 @@ pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 }
             }
             0xDD => {
-                // DRI
                 if seg.len() >= 2 {
                     restart_interval = u16::from_be_bytes([seg[0], seg[1]]) as usize;
                 }
             }
             0xC0 | 0xC1 => {
-                // SOF0 / SOF1 baseline / extended sequential DCT
                 if seg.len() < 6 { return Err("jpeg: truncated SOF".into()); }
                 let prec = seg[0];
                 if prec != 8 { return Err(format!("jpeg: unsupported precision {prec}")); }
@@ -345,7 +328,6 @@ pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
             }
             0xC2 => return Err("jpeg: progressive SOF2 not supported in Tier 1".into()),
             0xDA => {
-                // SOS
                 if seg.len() < 1 { return Err("jpeg: truncated SOS".into()); }
                 let ns = seg[0] as usize;
                 if seg.len() < 1 + ns * 2 + 3 { return Err("jpeg: invalid SOS".into()); }
@@ -390,7 +372,6 @@ pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 for c in 0..num_comps { comps[c].dc_pred = 0; }
             }
 
-            // Decode all 8×8 blocks in this MCU
             for c in 0..num_comps {
                 let comp = &mut comps[c];
                 let qt = &qtables[comp.qt_idx];
@@ -411,7 +392,7 @@ pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                         let mut k = 1usize;
                         while k < 64 {
                             let rs = br.decode_huff(ac_t)?;
-                            if rs == 0x00 { break; } // EOB
+                            if rs == 0x00 { break; }
                             let run = (rs >> 4) as usize;
                             let size = (rs & 0x0F) as u32;
                             if rs == 0xF0 {
@@ -437,7 +418,6 @@ pub fn decode_jpeg_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 }
             }
 
-            // Write MCU pixels with upsampling & BT.601 YCbCr -> RGB conversion
             let base_x = mx * mcu_w;
             let base_y = my * mcu_h;
             let x_end = (base_x + mcu_w).min(width);

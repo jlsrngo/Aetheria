@@ -25,8 +25,6 @@ fn triangular_aperture_rotates_and_stretches_the_ray_origin() {
             0.5,
         )
     };
-    // The midpoint of the first triangle's outer edge lies on the x axis,
-    // at its apothem (half the circumradius). The radial CDF is quadratic.
     let expected = camera.aperture_radius() * 0.5 * 0.75_f32.sqrt();
     let first = ray(&camera);
     assert!((first.origin - Vec3::X * expected).len() < 1e-6);

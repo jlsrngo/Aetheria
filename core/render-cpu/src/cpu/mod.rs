@@ -1,12 +1,3 @@
-//! `jolteon-cpu` — Zero-dependency Tier 1 CPU/WASM Headless Renderer:
-//! - Fast / EEVEE-Lite Mode (`fast_eevee`)
-//! - Cycles-Lite Path Tracing Mode (`path_cycles`)
-//! - Unified OpenPBR v1.1.2 BSDF (`bsdf`)
-//! - Blender 5.0 Multiple Scattering Sky + Studio HDRIs + IBL Baker (`env`)
-//! - Welford À-Trous Denoiser + Analytical AgX / PBR Neutral / ACESFitted + Dual Kawase Bloom (`postfx`)
-//! - Pure-Rust PNG encoder/decoder + OpenEXR 2.0 writer + Contact Sheets (`encode`)
-//! - `.glb` (Forma/Hullyeah interop), `.obj`, `.stl`, `.usda`, native `.blend` SDNA (`loaders`, `blend`)
-//! - 9-Invariant `--strict` Render Oracle & ~95-Token `inspect()` (`oracle`)
 
 pub mod assets;
 pub mod blender;
@@ -24,7 +15,6 @@ pub use preview::{fast_eevee, realtime};
 use crate::bvh::SceneBvh;
 use crate::ir::{RenderConfig, RenderEngineKind, Scene};
 
-/// Complete render output containing linear AOV buffers, tonemapped RGBA8 pixels, and `--strict` audit.
 #[derive(Clone, Debug)]
 pub struct RenderOutput {
     pub buffers: postfx::RenderBuffers,
@@ -33,13 +23,11 @@ pub struct RenderOutput {
     pub summary: String,
 }
 
-/// Top-level render entry point (shared by CLI, MCP, DSL, and WASM).
 pub fn render_scene(scene: &Scene, cfg: &RenderConfig) -> RenderOutput {
     let mut history = realtime::TemporalHistory::new();
     render_scene_with_history(scene, cfg, &mut history)
 }
 
-/// Render entry point preserving `TemporalHistory` across sequential real-time frames (TAA).
 pub fn render_scene_with_history(
     scene: &Scene,
     cfg: &RenderConfig,
@@ -50,8 +38,6 @@ pub fn render_scene_with_history(
     render_scene_with_cache(scene, &bvh, &baked_env, cfg, history)
 }
 
-/// K-REN21: resolves through the unified OCIO settings when any display
-/// setting is non-neutral; otherwise the legacy tonemap path (identical).
 fn resolve_frame_rgba(buffers: &postfx::RenderBuffers, cfg: &RenderConfig) -> Vec<u8> {
     use crate::cpu::post::ocio::{OcioSettings, ViewTransform};
     use crate::ir::ToneMapper;
@@ -78,7 +64,6 @@ fn resolve_frame_rgba(buffers: &postfx::RenderBuffers, cfg: &RenderConfig) -> Ve
             ToneMapper::PbrNeutral => (ViewTransform::KhronosPbrNeutral, None),
             ToneMapper::Filmic => (ViewTransform::Filmic, None),
             ToneMapper::Standard => (ViewTransform::Standard, None),
-            // No ViewTransform equivalent: keep the legacy ACES resolve.
             ToneMapper::AcesFitted => {
                 return postfx::resolve_to_rgba8(
                     buffers,
@@ -108,7 +93,6 @@ fn resolve_frame_rgba(buffers: &postfx::RenderBuffers, cfg: &RenderConfig) -> Ve
     )
 }
 
-/// Render entry point reusing a pre-built `SceneBvh` and `BakedEnv` (0 ms BVH/IBL rebuild across iterative turns).
 pub fn render_scene_with_cache(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -151,9 +135,6 @@ pub fn render_scene_with_cache(
         postfx::apply_dual_kawase_bloom(&mut buffers.beauty, cfg.width as usize, cfg.height as usize, cfg.bloom_strength);
     }
 
-    // K-REN1 render border: zero everything outside the crop for every engine
-    // (Path already skips those pixels during tracing; Fast/Realtime are
-    // cropped here so denoise/bloom cannot bleed light across the border).
     if cfg.border.is_some() {
         let bw = buffers.width as usize;
         let bh = buffers.height as usize;
@@ -191,7 +172,6 @@ pub fn render_scene_with_cache(
     #[cfg(target_arch = "wasm32")]
     let elapsed_ms = 0.0;
 
-    // Audit uses buffers dimensions (avoid cloning rgba8 when scale=1.0!)
     let mut audit_cfg = *cfg;
     let audit = if buffers.width != cfg.width || buffers.height != cfg.height {
         audit_cfg.width = buffers.width;
@@ -206,7 +186,6 @@ pub fn render_scene_with_cache(
     RenderOutput { buffers, rgba8, audit, summary }
 }
 
-/// Fast interactive/turntable Real-Time step reusing an already-built `SceneBvh` and `BakedEnv` (0 ms rebuild).
 pub fn render_realtime_step(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -246,7 +225,6 @@ pub fn render_realtime_step(
     rgba8
 }
 
-/// Render a 1-call `turn6` (6-angle turntable) or `4view` studio contact sheet PNG reusing the built BVH & IBL!
 pub fn render_contact_sheet(scene: &Scene, cfg: &RenderConfig, kind: &str) -> Result<Vec<u8>, String> {
     let bvh = SceneBvh::build(scene, cfg.include_collision_hulls, cfg.lod_level);
     let baked_env = env::BakedEnv::build(&scene.env);
@@ -270,7 +248,6 @@ pub fn render_contact_sheet(scene: &Scene, cfg: &RenderConfig, kind: &str) -> Re
     })
 }
 
-/// Compose the same camera views using a caller-supplied renderer.
 pub fn render_contact_sheet_with(
     scene: &Scene,
     cfg: &RenderConfig,
@@ -306,10 +283,6 @@ pub fn render_contact_sheet_with(
     Ok(encode::compose_contact_sheet(&tiles, tile_w, tile_h, cols, rows))
 }
 
-/// Constant-memory (`<32 MB` peak RSS at 4K `3840×2160`!) tiled streaming renderer + streaming PNG encoder.
-/// Renders 64-row horizontal bands in parallel across CPU cores, tonemaps + dithers per band,
-/// streams Paeth+fixed-Huffman `IDAT` chunks directly to `writer`, and evaluates all 9 `--strict`
-/// invariants via `StreamingAuditAccum` without allocating full-frame AOV or RGBA8 buffers.
 pub fn render_scene_streaming_png<W: std::io::Write>(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -338,7 +311,6 @@ pub fn render_scene_streaming_png<W: std::io::Write>(
         .iter()
         .any(|m| (m.pbr.flags & LOBE_ALPHA_MASK) != 0);
 
-    // Optional coarse 64x64 probe for auto-exposure without allocating a full framebuffer
     let exp_scale = if cfg.auto_exposure {
         let mut probe_lums = Vec::with_capacity(64 * 64);
         for py in 0..64usize {
@@ -400,7 +372,6 @@ pub fn render_scene_streaming_png<W: std::io::Write>(
                 &mut audit_acc.shadow_tests,
                 &mut total_conv,
             );
-            // Tonemap band rows in parallel
             let b_ptr = band_beauty.as_ptr() as usize;
             let a_ptr = band_alpha.as_ptr() as usize;
             let o_ptr = band_obj_id.as_ptr() as usize;
@@ -431,7 +402,6 @@ pub fn render_scene_streaming_png<W: std::io::Write>(
                 }
             });
         } else {
-            // Fast / Realtime unified BVH4 ray-shaded streaming band (zero shadow map, zero V-buffer!)
             use std::sync::Mutex;
             let b_ptr = band_beauty.as_mut_ptr() as usize;
             let a_ptr = band_alpha.as_mut_ptr() as usize;
@@ -516,7 +486,6 @@ pub fn render_scene_streaming_png<W: std::io::Write>(
             }
         }
 
-        // Stream band scanlines directly to PNG writer and constant-memory audit accumulator
         for dy in 0..bh {
             let off = dy * w;
             let row_rgba = &band_rgba[off * 4..(off + w) * 4];

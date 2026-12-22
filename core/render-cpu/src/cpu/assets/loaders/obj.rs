@@ -1,9 +1,5 @@
-//! Wavefront `.obj` loader.
 use crate::ir::{Mesh, Scene, SceneObject, Vec2, Vec3};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Wavefront `.obj` Loader
-// ─────────────────────────────────────────────────────────────────────────────
 
 pub fn load_obj(scene: &mut Scene, bytes: &[u8], alias: &str) -> Result<Vec<usize>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "obj: invalid utf8")?;
