@@ -397,7 +397,57 @@ fn wave_vnoise3(p: vec3<f32>, seed: f32) -> f32 {
   let nx11 = mix(n011, n111, u.x);
   return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
 }
-fn wave_fbm3(p: vec3<f32>, octaves: u32, seed: f32) -> f32 {
+fn blender_rotl(x: u32, k: u32) -> u32 {
+  return (x << k) | (x >> (32u - k));
+}
+fn blender_hash_u3(kx: i32, ky: i32, kz: i32) -> u32 {
+  let init = 0xdeadbeefu + 25u;
+  var a = init + bitcast<u32>(kx);
+  var b = init + bitcast<u32>(ky);
+  var c = init + bitcast<u32>(kz);
+  c = (c ^ b) - blender_rotl(b, 14u);
+  a = (a ^ c) - blender_rotl(c, 11u);
+  b = (b ^ a) - blender_rotl(a, 25u);
+  c = (c ^ b) - blender_rotl(b, 16u);
+  a = (a ^ c) - blender_rotl(c, 4u);
+  b = (b ^ a) - blender_rotl(a, 14u);
+  c = (c ^ b) - blender_rotl(b, 24u);
+  return c;
+}
+fn blender_grad3(hash: u32, x: f32, y: f32, z: f32) -> f32 {
+  let h = hash & 15u;
+  let u = select(y, x, h < 8u);
+  let vt = select(z, x, h == 12u || h == 14u);
+  let v = select(vt, y, h < 4u);
+  return select(u, -u, (h & 1u) != 0u) + select(v, -v, (h & 2u) != 0u);
+}
+fn blender_fade(t: f32) -> f32 {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+fn blender_snoise_3d(p: vec3<f32>) -> f32 {
+  let ip = floor(p);
+  let f = p - ip;
+  let ix = i32(ip.x);
+  let iy = i32(ip.y);
+  let iz = i32(ip.z);
+  let u = blender_fade(f.x);
+  let v = blender_fade(f.y);
+  let w = blender_fade(f.z);
+  let n000 = blender_grad3(blender_hash_u3(ix, iy, iz), f.x, f.y, f.z);
+  let n100 = blender_grad3(blender_hash_u3(ix + 1, iy, iz), f.x - 1.0, f.y, f.z);
+  let n010 = blender_grad3(blender_hash_u3(ix, iy + 1, iz), f.x, f.y - 1.0, f.z);
+  let n110 = blender_grad3(blender_hash_u3(ix + 1, iy + 1, iz), f.x - 1.0, f.y - 1.0, f.z);
+  let n001 = blender_grad3(blender_hash_u3(ix, iy, iz + 1), f.x, f.y, f.z - 1.0);
+  let n101 = blender_grad3(blender_hash_u3(ix + 1, iy, iz + 1), f.x - 1.0, f.y, f.z - 1.0);
+  let n011 = blender_grad3(blender_hash_u3(ix, iy + 1, iz + 1), f.x, f.y - 1.0, f.z - 1.0);
+  let n111 = blender_grad3(blender_hash_u3(ix + 1, iy + 1, iz + 1), f.x - 1.0, f.y - 1.0, f.z - 1.0);
+  let nx00 = mix(n000, n100, u);
+  let nx10 = mix(n010, n110, u);
+  let nx01 = mix(n001, n101, u);
+  let nx11 = mix(n011, n111, u);
+  return 0.5 * (0.9820 * mix(mix(nx00, nx10, v), mix(nx01, nx11, v), w)) + 0.5;
+}
+fn blender_noise_fbm_3d(p: vec3<f32>, octaves: u32) -> f32 {
   var sum = 0.0;
   var norm = 0.0;
   var amp = 1.0;
@@ -405,7 +455,7 @@ fn wave_fbm3(p: vec3<f32>, octaves: u32, seed: f32) -> f32 {
   let oct = clamp(octaves, 1u, 8u);
   for (var i = 0u; i < 8u; i = i + 1u) {
     if (i >= oct) { break; }
-    sum += wave_vnoise3(p * freq, seed + f32(i)) * amp;
+    sum += blender_snoise_3d(p * freq) * amp;
     norm += amp;
     amp *= 0.5;
     freq *= 2.0;
@@ -1662,16 +1712,15 @@ pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<Compile
                     Kind::Vec3,
                 )
             }
-            NodeOp::Noise { scale, octaves, seed, coord, .. } => {
+            NodeOp::Noise { scale, octaves, coord, .. } => {
                 let p = coord
                     .as_ref()
                     .map(|i| em.as_vec3(i))
                     .unwrap_or_else(|| "pos".into());
                 let s = scale.max(1e-4);
                 let oct = (*octaves).clamp(1, 8);
-                let sf = *seed as f32;
                 (
-                    format!("wave_fbm3({p} * {s:.6}, {oct}u, {sf:.1})"),
+                    format!("blender_noise_fbm_3d({p} * {s:.6}, {oct}u)"),
                     Kind::Scalar,
                 )
             }
