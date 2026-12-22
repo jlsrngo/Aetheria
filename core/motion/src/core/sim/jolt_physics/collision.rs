@@ -1,10 +1,8 @@
-//! Narrowphase collision dispatch backed by `parry3d::query::contact`.
 use super::shape::JoltShape;
 use glam::{Quat, Vec3};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::query::contact;
 
-/// Returns `(contact_point, normal_from_a_to_b, penetration_depth)` when shapes intersect.
 pub fn collide_shapes(
     sa: &JoltShape,
     pa: Vec3,

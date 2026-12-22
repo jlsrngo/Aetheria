@@ -1,9 +1,3 @@
-//! Simulation World & Fixed-Timestep Execution Pipeline (`world.rs`).
-//!
-//! Unifies Motion IR, Transform Hierarchy, 16-Op Motion Kernel, FK/IK Kinematics,
-//! Physics Kernel, Cloth Simulation, and Deterministic Caching & Replay into one
-//! coherent engine lifecycle:
-//! `UniversalMotionDoc -> MotionIrProgram -> SimulationWorld::step_fixed() -> WorldSnapshot`.
 
 use crate::core::contract::UniversalMotionDoc;
 use crate::core::jolt_physics::{BodyCreationSettings, JoltPhysicsSystem, MotionType};
@@ -14,7 +8,6 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Immutable snapshot of the Simulation World at a specific simulation timestamp.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldSnapshot {
     pub time: f32,
@@ -23,7 +16,6 @@ pub struct WorldSnapshot {
     pub contacts: Vec<ContactEvent>,
 }
 
-/// Unified Motion + Physics Simulation World.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimulationWorld {
     pub sim_time: f32,
@@ -34,7 +26,6 @@ pub struct SimulationWorld {
     pub eval_order: Vec<String>,
     pub local_states: BTreeMap<String, TransformState>,
     pub world_states: BTreeMap<String, TransformState>,
-    /// Sole authoritative pure-Rust JoltPhysics backend unified inside `SimulationWorld` (`Rule 5`).
     #[serde(default)]
     pub jolt: JoltPhysicsSystem,
     pub cloths: BTreeMap<String, ClothSim>,
@@ -77,7 +68,6 @@ impl Default for SimulationWorld {
 }
 
 impl SimulationWorld {
-    /// Constructs a live `SimulationWorld` directly from a compiled `MotionIrProgram`.
     pub fn from_ir_program(ir: MotionIrProgram) -> Self {
         let mut jolt = JoltPhysicsSystem::new();
         jolt.gravity = ir.solver.gravity;
@@ -113,8 +103,6 @@ impl SimulationWorld {
         world
     }
 
-    /// Compiles a `UniversalMotionDoc` through the full Motion Grammar -> Parser -> Motion IR ->
-    /// Semantic Analysis pipeline into a live `SimulationWorld`.
     pub fn from_universal_doc(doc: &UniversalMotionDoc) -> Result<Self, String> {
         let ir = parse_universal_doc_to_ir(doc)?;
         Ok(Self::from_ir_program(ir))
@@ -143,8 +131,6 @@ impl SimulationWorld {
         self.chain_targets.insert(chain_id.into(), target);
     }
 
-    /// Configures a static ground plane at `ground_y` on the authoritative `JoltPhysicsSystem`
-    /// and returns a mutable handle for adding dynamic bodies/constraints.
     pub fn enable_jolt_physics(&mut self, ground_y: f32) -> &mut JoltPhysicsSystem {
         self.jolt.remove_bodies_by_label("ground_plane");
         self.jolt.add_body(BodyCreationSettings::static_plane(
@@ -155,12 +141,10 @@ impl SimulationWorld {
         &mut self.jolt
     }
 
-    /// Executes one deterministic fixed-timestep tick of Motion Kernel + Physics Kernel + Cloth.
     pub fn step_fixed(&mut self) -> WorldSnapshot {
         self.sim_time += self.fixed_dt;
         self.step_index += 1;
 
-        // 1. Evaluate Motion IR operations for kinematic entities
         if let Some(ref ir) = self.program {
             let mut updated_locals = BTreeMap::new();
             for (id, ent) in &ir.entities {
@@ -185,7 +169,6 @@ impl SimulationWorld {
             self.local_states = updated_locals;
         }
 
-        // 2. Step sole authoritative JoltPhysicsSystem with substeps & frame snapshot cache (`MOT-03`)
         if self.jolt.snapshots.is_empty() && self.step_index == 1 {
             self.jolt.record_snapshot(0, 0.0);
         }
@@ -200,7 +183,6 @@ impl SimulationWorld {
         let frame_idx = (self.sim_time * 30.0).round().max(1.0) as i32;
         self.jolt.record_snapshot(frame_idx, self.sim_time);
 
-        // 3. Step XPBD Cloth, SoftBody, Particle, Hair & Volume simulations (`MOT-02`)
         let g = self.jolt.gravity;
         for cloth in self.cloths.values_mut() {
             cloth.step(self.fixed_dt, g, 6);
@@ -218,7 +200,6 @@ impl SimulationWorld {
             vol.step(self.fixed_dt, &[]);
         }
 
-        // 4. Sync authoritative Jolt body states into local_states & compose world hierarchy
         for body in self.jolt.bodies.values() {
             if body.motion_type == MotionType::Dynamic {
                 let id = &body.label;
@@ -244,7 +225,6 @@ impl SimulationWorld {
         }
         self.world_states = compose_hierarchy(&self.eval_order, &self.parents, &self.local_states);
 
-        // 5. Evaluate articulated KinematicChains (FK or FABRIK IK) and export joint transforms
         let active_constrain_targets: BTreeMap<String, Vec3> = self
             .program
             .as_ref()
@@ -325,7 +305,6 @@ impl SimulationWorld {
         }
     }
 
-    /// Bakes a deterministic simulation cache from `0..=duration` for instant scrubbing/replay.
     pub fn bake(&mut self, duration: f32) -> usize {
         self.sim_time = 0.0;
         self.step_index = 0;
@@ -338,7 +317,6 @@ impl SimulationWorld {
         self.cache.len()
     }
 
-    /// Samples a baked snapshot by timestamp `t` with O(1) lookup.
     pub fn sample_cached(&self, t: f32) -> Option<&WorldSnapshot> {
         if self.cache.is_empty() {
             return None;
@@ -347,8 +325,6 @@ impl SimulationWorld {
         self.cache.get(idx)
     }
 
-    /// Deterministically interpolates (`lerp` translation/scale/velocity, `slerp` rotation) between
-    /// adjacent fixed-timestep `WorldSnapshot` entries in the baked simulation cache.
     pub fn sample_interpolated(&self, t: f32) -> Option<WorldSnapshot> {
         if self.cache.is_empty() {
             return None;
@@ -357,7 +333,6 @@ impl SimulationWorld {
             return Some(self.cache[0].clone());
         }
         let dt = self.fixed_dt.max(1e-5);
-        // cache[i] holds snapshot at time (i + 1) * dt
         let continuous = (t.max(0.0) / dt - 1.0).clamp(0.0, (self.cache.len() - 1) as f32);
         let i0 = continuous.floor() as usize;
         let i1 = (i0 + 1).min(self.cache.len() - 1);
@@ -395,7 +370,6 @@ impl SimulationWorld {
         })
     }
 
-    /// Converts a `WorldSnapshot` into `(local_pos, local_rot)` entries consumable by `rig_core::RigSystem::apply_bone_poses`.
     pub fn snapshot_to_pose_map(snap: &WorldSnapshot) -> BTreeMap<String, (Vec3, Quat)> {
         snap.transforms
             .iter()

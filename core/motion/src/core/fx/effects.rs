@@ -1,5 +1,3 @@
-//! Composable Effect State Machine (`MovePivot`, `HoldEnd`, `ClipToPrevious`, `Deferred`)
-//! & Prefix-Checkpointed Byte-Budgeted LRU Render Cache (Pilar 5).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -32,7 +30,6 @@ impl EffectMoves {
     }
 
     pub fn step_clipped(&mut self, reported: [f32; 2]) {
-        // Clipped effects leave `shift` & `sum` untouched, expanding only padding bounds `[min, max]`.
         let px = self.sum[0] + reported[0];
         let py = self.sum[1] + reported[1];
         self.min[0] = self.min[0].min(px);
@@ -156,11 +153,6 @@ pub struct EvaluatedEffectSample {
     pub inherited_pivot_only: bool,
 }
 
-/// Evaluates an effect at time `t` obeying the `HoldEnd` rule:
-/// - Inside `[t0, t1]`: linear progress `u in 0..=1`
-/// - After `t1` with `hold_end == true`:
-///   - `content_changed == false` (linked): locks full evaluation (`factor = 1.0`, `reported = delta`)
-///   - `content_changed == true` (unlinked): locks ONLY translation delta + pivot shift if `move_pivot`, resetting surface factor to `0.0`.
 pub fn eval_effect_at_time(
     eff: &EffectSpec,
     t: f32,
@@ -262,10 +254,6 @@ pub struct EffectStackEvaluation {
     pub checkpoint_eligible: bool,
 }
 
-/// Evaluates an effect stack deterministically across all 3 execution phases:
-/// - Phase 1 (Immediate): non-deferred effects in sequence (`ClipGroup` tracked cleanly)
-/// - Phase 2 (Non-Clipped Deferred): temporal effects (`afterimage` / `motion_blur`)
-/// - Phase 3 (Clipped Deferred): deferred effects anchored to a `ClipGroup` (`deferred && clipToPrevious`)
 pub fn evaluate_effect_stack(
     target_id: &str,
     effects: &[EffectSpec],
@@ -569,7 +557,6 @@ fn apply_single_rgba_effect(buf: &mut [u8], w: u32, h: u32, eff: &EffectSpec, fa
     }
 }
 
-/// Executes 3-phase compositing with Delta-Pixel `ClipToPrevious` isolation onto an RGBA8 buffer.
 pub fn composite_effects_rgba(
     rgba: &mut [u8],
     w: u32,
@@ -585,7 +572,6 @@ pub fn composite_effects_rgba(
     }
 
     let mut i = 0usize;
-    // Phase 1 Immediate (handle ClipGroup anchors cleanly)
     while i < effects.len() {
         let eff = &effects[i];
         if eff.deferred || eff.clip_to_previous {
@@ -612,7 +598,6 @@ pub fn composite_effects_rgba(
                 if before[off..off + 4] != anchored[off..off + 4] {
                     changed[p] = true;
                     if anchored[off + 3] == 0 {
-                        // Pixel erased by anchor -> prevent old pixel leak
                         rgba[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
                     } else {
                         clip_layer[off..off + 4].copy_from_slice(&anchored[off..off + 4]);
@@ -623,7 +608,6 @@ pub fn composite_effects_rgba(
                 let cs = eval_effect_at_time(ce, t, ce.linked_content == Some(false));
                 apply_single_rgba_effect(&mut clip_layer, w, h, ce, cs.factor);
             }
-            // Composite clip_layer onto target ONLY at baseline-changed pixels
             for (p, &ch) in changed.iter().enumerate() {
                 if ch {
                     let off = p * 4;
@@ -639,7 +623,6 @@ pub fn composite_effects_rgba(
         }
     }
 
-    // Phase 2 Non-clipped deferred (e.g. afterimage blends previous frame cleanly)
     if let Some(prev) = prev_frame_rgba {
         if prev.len() >= len {
             for eff in effects.iter().filter(|e| e.deferred && !e.clip_to_previous) {
@@ -677,7 +660,6 @@ struct PrefixCacheEntry {
     last_used_tick: u64,
 }
 
-/// Prefix-checkpointed LRU render cache with monotonic `generation` stale-async guard.
 #[derive(Debug)]
 pub struct EffectPrefixCache {
     generation: u64,
@@ -722,7 +704,6 @@ impl EffectPrefixCache {
         effects.len() >= 2 && !effects.iter().any(|e| e.clip_to_previous && e.deferred)
     }
 
-    /// Returns true when pausing/checkpointing after effect `idx` never slices inside a `ClipGroup`.
     pub fn is_safe_checkpoint(effects: &[EffectSpec], idx: usize) -> bool {
         Self::is_checkpoint_eligible(effects)
             && idx + 1 < effects.len()
@@ -776,8 +757,6 @@ impl EffectPrefixCache {
         }
     }
 
-    /// Finds the highest cached safe checkpoint index `<= changed_from_idx.saturating_sub(1)`
-    /// so editing effect `k` resumes cleanly from `checkpoint_idx < k` without re-running `0..=checkpoint_idx`.
     pub fn resume_from(
         &mut self,
         target_id: &str,
@@ -917,8 +896,6 @@ mod tests {
         e2.kind = "tint".into();
         e2.base_pivot = [10.0, 10.0];
 
-        // At t=1.5 (> t1=1.0), HoldEnd linked keeps delta [20, -10] and shifts e2's effectivePivot to [30, 0]!
-        // Clipped e1 MUST NOT alter shift or sum, only expand bounds.
         let eval_linked =
             evaluate_effect_stack("layer", &[e0.clone(), e1.clone(), e2.clone()], 1.5);
         assert_eq!(eval_linked.moves.shift, [20.0, -10.0]);
@@ -927,7 +904,6 @@ mod tests {
         assert_eq!(eval_linked.steps[2].effective_pivot, [30.0, 0.0]);
         assert_eq!(eval_linked.steps[0].factor, 1.0);
 
-        // Unlinked artwork change: inherits ONLY translation + pivot shift, resets factor = 0.0
         let sample_unlinked = eval_effect_at_time(&e0, 1.5, true);
         assert!(sample_unlinked.inherited_pivot_only);
         assert_eq!(sample_unlinked.reported, [20.0, -10.0]);
@@ -937,9 +913,6 @@ mod tests {
     #[test]
     fn delta_pixel_clip_to_previous_does_not_leak_onto_unchanged_background_and_respects_cache_gen()
     {
-        // 8x8 RGBA: unrelated white pixel at (0,0) + red core pixel at (4,4).
-        // Anchor is glow(r=1) adding new yellow glow pixels around (4,4);
-        // clipped tint changes ONLY newly changed glow pixels to green while (0,0) & (4,4) stay untouched!
         let mut rgba = vec![0u8; 8 * 8 * 4];
         rgba[0..4].copy_from_slice(&[255, 255, 255, 255]);
         let p44 = (4 * 8 + 4) * 4;
@@ -960,14 +933,11 @@ mod tests {
             None,
             0.5,
         );
-        // Unchanged background pixel (0,0) and original core pixel (4,4) stay untouched!
         assert_eq!(&rgba[0..4], &[255, 255, 255, 255]);
         assert_eq!(&rgba[p44..p44 + 4], &[240, 20, 20, 255]);
-        // Newly added glow pixel at (4,5) changed from baseline transparent -> tinted green
         let p45 = (5 * 8 + 4) * 4;
         assert_eq!(&rgba[p45..p45 + 4], &[0, 255, 0, 255]);
 
-        // Also verify translate anchor clears erased pixels so old pixel never leaks back
         let mut t_buf = vec![0u8; 8 * 8 * 4];
         let p22 = (2 * 8 + 2) * 4;
         t_buf[p22..p22 + 4].copy_from_slice(&[240, 20, 20, 255]);
@@ -985,7 +955,6 @@ mod tests {
         let p42 = (2 * 8 + 4) * 4;
         assert_eq!(&t_buf[p42..p42 + 4], &[0, 255, 0, 255]);
 
-        // Prefix-cache: boundary between (anchor, clipped_tint) is UNSAFE, boundary after group is SAFE!
         let mut tail = mk_eff("tail", "tint");
         tail.color = Some([0, 0, 255, 255]);
         let stack = vec![mv, clipped_tint, tail];
@@ -1007,7 +976,6 @@ mod tests {
         assert!(cache.resume_from("x", 2, &hashes, &stack).is_some());
 
         cache.clear();
-        // Stale generation write rejected silently
         assert!(!cache.put(
             g1,
             PrefixCacheKey {

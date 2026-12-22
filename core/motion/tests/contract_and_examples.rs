@@ -32,32 +32,26 @@ fn documented_example_jsons_migrate_validate_and_evaluate_cleanly() {
 #[test]
 fn rejects_nan_extreme_negative_zero_duration_and_broken_target_refs() {
     let cases = vec![
-        // Zero duration doc
         json!({ "schema": "aetheria.universal-motion/v1", "schemaVersion": 1, "duration": 0.0 }),
-        // Single NaN attachment bound
         json!({
             "schema": "aetheria.universal-motion/v1", "schemaVersion": 1, "duration": 2.0,
             "actors": [{ "id": "hero" }],
             "objects": [{ "id": "cup", "attach": { "parentId": "hero", "fromT": -1.0 } }]
         }),
-        // Broken camera target
         json!({
             "schema": "aetheria.universal-motion/v1", "schemaVersion": 1, "duration": 2.0,
             "cameras": [{ "id": "c1", "target": "ghost_actor" }]
         }),
-        // Broken action target
         json!({
             "schema": "aetheria.universal-motion/v1", "schemaVersion": 1, "duration": 2.0,
             "actors": [{ "id": "hero" }],
             "timeline": [{ "id": "g", "t": [0.0, 1.0], "targetId": "hero", "domain": "rig", "action": { "name": "grab", "target": { "id": "missing_prop" } } }]
         }),
-        // Empty channel keys & out-of-range channel value
         json!({
             "schema": "aetheria.universal-motion/v1", "schemaVersion": 1, "duration": 2.0,
             "actors": [{ "id": "hero" }],
             "channels": [{ "targetId": "hero", "channel": "crouch", "keys": [{ "t": 0.0, "value": 99.0 }] }]
         }),
-        // Unsupported easing name
         json!({
             "schema": "aetheria.universal-motion/v1", "schemaVersion": 1, "duration": 2.0,
             "actors": [{ "id": "hero" }],

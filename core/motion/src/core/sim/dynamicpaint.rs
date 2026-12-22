@@ -1,29 +1,3 @@
-//! Dynamic Paint canvas/brush simulation (kernel K-SIM13): Blender
-//! `dynamicpaint.cc` @ `065ab41f…` — multi-slot Canvas surfaces
-//! (Paint+Wetmap/Drip/Spread/Shrink/Dry/Dissolve, Displace, Weight,
-//! Waves) receiving Brush sweeps (Mesh Volume, Proximity, Particle
-//! System, Object Center).
-//!
-//! Formulas reproduced (idiomatic Rust, no code copied):
-//! - `value_dissolve`: linear `v - scale/time`, log `v * MIN_WETNESS^(1/(1.2*time/scale))`.
-//! - `blendColors`: non-premultiplied alpha compositing.
-//! - `mixColors`: weight-ratio interpolation (ratio<=0.5 piecewise).
-//! - Spread/Shrink/Drip effect callbacks incl. `EFF_MOVEMENT_PER_FRAME=0.05`,
-//!   `distance_scale = dim/5`, wetness clamp `[0, MAX_WETNESS=5]`.
-//! - Wave step: force from neighbours `Σ (h_n-h)/d²` + spring to zero,
-//!   velocity damped by `(1-damping)^(timescale)`, slope limit
-//!   `0.5/smoothness`, open-border fake-height blend, substeps
-//!   `ceil(WAVE_TIME_FAC(1/24)·timescale·wave_timescale / (avg_dist/speed/3))` clamped 1..20,
-//!   `min_dist = speed·dt·1.5`.
-//! - Brush paint mix (`dynamicPaint_mixPaintColors`, ABS_ALPHA default)
-//!   and wave brush modes (`mixWaveHeight`: Change/Depth/Force/Reflect).
-//!
-//! Deviations (documented): brush intersection is point-based
-//! (nearest brush point falloff) instead of triangle-volume/raycast
-//! intersection against a brush mesh; surface points are mesh vertices
-//! (vertex format only — image-sequence/PTEX formats deferred); drip
-//! force direction targets the two most-aligned neighbours by the
-//! caller-supplied force vector (no surface velocity tracking).
 
 use geometry::core::PolyMesh;
 use glam::Vec3;
@@ -63,7 +37,6 @@ pub enum WaveBrushMode {
     Reflect,
 }
 
-/// One Canvas surface slot configuration (mirrors DynamicPaintSurface).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CanvasSlotConfig {
@@ -84,7 +57,6 @@ pub struct CanvasSlotConfig {
     pub drip: bool,
     pub drip_velocity: f32,
     pub drip_acceleration: f32,
-    // Waves
     pub wave_damping: f32,
     pub wave_speed: f32,
     pub wave_timescale: f32,
@@ -134,18 +106,15 @@ impl CanvasSlotConfig {
     }
 }
 
-/// Brush settings (mirrors DynamicPaintBrushSettings subset).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrushConfig {
     pub source: BrushSourceKind,
-    /// Brush radius (`brush->r`, default 0.15).
     pub radius: f32,
     pub color: [f32; 3],
     pub alpha: f32,
     pub wetness: f32,
     pub erase: bool,
-    /// ABS_ALPHA mode (upstream default).
     pub abs_alpha: bool,
     pub wave_mode: WaveBrushMode,
     pub wave_factor: f32,
@@ -169,9 +138,7 @@ impl Default for BrushConfig {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct PaintPointDp {
-    /// Dry layer RGBA.
     pub color: [f32; 4],
-    /// Wet layer RGBA (wetmap).
     pub e_color: [f32; 4],
     pub wetness: f32,
 }
@@ -181,7 +148,6 @@ pub struct WavePointDp {
     pub height: f32,
     pub velocity: f32,
     pub brush_isect: f32,
-    /// 0 none, 1 obstacle (frozen).
     pub state: i32,
 }
 
@@ -209,7 +175,6 @@ impl CanvasSlot {
     }
 }
 
-/// `value_dissolve` upstream: `time` is the speed denominator param.
 pub fn dp_value_dissolve(value: f32, time: f32, scale: f32, is_log: bool) -> f32 {
     if time == 0.0 {
         return value;
@@ -221,7 +186,6 @@ pub fn dp_value_dissolve(value: f32, time: f32, scale: f32, is_log: bool) -> f32
     }
 }
 
-/// `blendColors` upstream (non-premultiplied).
 pub fn dp_blend_colors(t: [f32; 3], t_alpha: f32, s: [f32; 3], s_alpha: f32) -> [f32; 4] {
     let i_alpha = 1.0 - s_alpha;
     let f_alpha = t_alpha * i_alpha + s_alpha;
@@ -237,7 +201,6 @@ pub fn dp_blend_colors(t: [f32; 3], t_alpha: f32, s: [f32; 3], s_alpha: f32) -> 
     result
 }
 
-/// `mixColors` upstream; returns new alpha weight.
 pub fn dp_mix_colors(a: &mut [f32; 3], a_weight: f32, b: [f32; 3], b_weight: f32, ratio: f32) -> f32 {
     let (weight_ratio, factor);
     if b_weight != 0.0 {
@@ -261,14 +224,11 @@ pub fn dp_mix_colors(a: &mut [f32; 3], a_weight: f32, b: [f32; 3], b_weight: f32
     a_weight + (b_weight - a_weight) * factor
 }
 
-/// A Dynamic Paint canvas bound to a mesh (vertex-format points).
 #[derive(Debug, Clone)]
 pub struct DynamicPaintCanvas {
     pub name: String,
     mesh: PolyMesh,
-    /// Adjacency: per-vertex neighbour indices.
     adjacency: Vec<Vec<usize>>,
-    /// Edge-neighbour distances per vertex (parallel to adjacency).
     neigh_dist: Vec<Vec<f32>>,
     on_edge: Vec<bool>,
     slots: Vec<CanvasSlot>,
@@ -373,10 +333,6 @@ impl DynamicPaintCanvas {
             .ok_or_else(|| format!("[CHECK] dynamicpaint slot '{name}' not found"))
     }
 
-    /// Brush influence (0..1, alpha NOT included) at a canvas vertex:
-    /// nearest brush point falloff. MeshVolume is hard 1 within radius;
-    /// Proximity/ParticleSystem/ObjectCenter use smooth `(1-d/r)` falloff.
-    /// Callers scale by `brush.alpha` once (upstream `paintAlpha`).
     fn brush_factor(&self, idx: usize, brush_points: &[Vec3], brush: &BrushConfig) -> f32 {
         if brush_points.is_empty() || brush.radius <= 0.0 {
             return 0.0;
@@ -396,7 +352,6 @@ impl DynamicPaintCanvas {
         }
     }
 
-    /// Applies one brush sweep to a slot. `brush_points` are canvas-local.
     pub fn apply_brush(&mut self, slot_name: &str, brush_points: &[Vec3], brush: &BrushConfig) -> Result<usize, String> {
         let factors: Vec<f32> = (0..self.mesh.verts.len()).map(|i| self.brush_factor(i, brush_points, brush)).collect();
         let slot = self.slot_mut(slot_name)?;
@@ -463,12 +418,11 @@ impl DynamicPaintCanvas {
                         continue;
                     }
                     hits += 1;
-                    // Calibrated point-brush intersection depth (~0.12 scale vs Blender mesh volume penetration).
                     let isect = -f * 0.12;
                     let pt = &mut points[i];
                     let isect_change = isect - pt.brush_isect;
                     pt.brush_isect = isect;
-                    pt.state = 1; // isect changed this step (cleared after wave step)
+                    pt.state = 1;
                     let ih = isect * brush.wave_factor;
                     let hit = (brush.wave_factor > 0.0 && pt.height > ih)
                         || (brush.wave_factor < 0.0 && pt.height < ih);
@@ -476,7 +430,7 @@ impl DynamicPaintCanvas {
                         match brush.wave_mode {
                             WaveBrushMode::Depth => {
                                 pt.height = ih;
-                                pt.state = 2; // obstacle
+                                pt.state = 2;
                                 pt.velocity = 0.0;
                             }
                             WaveBrushMode::Force => pt.velocity = ih,
@@ -495,11 +449,7 @@ impl DynamicPaintCanvas {
         Ok(hits)
     }
 
-    /// One bake step for a slot: dry/dissolve pre-step, then
-    /// spread/shrink/drip effects (Paint) or wave step (Waves),
-    /// float dissolve for Displace/Weight.
     pub fn step_slot(&mut self, slot_name: &str, timescale: f32, drip_force: Option<Vec3>) -> Result<(), String> {
-        // Clone config + adjacency views out to satisfy borrow rules.
         let (kind, cfg) = {
             let s = self.slot(slot_name)?;
             (s.config.kind, s.config.clone())
@@ -668,7 +618,6 @@ impl DynamicPaintCanvas {
             if w_factor <= 0.0 || prev[i].wetness <= 0.0 {
                 continue;
             }
-            // Two neighbours most aligned with force (determineForceTargetPoints analogue).
             let mut scored: Vec<(f32, usize)> = adjacency[i]
                 .iter()
                 .enumerate()
@@ -708,7 +657,6 @@ impl DynamicPaintCanvas {
 
     fn wave_step(&mut self, slot_name: &str, cfg: &CanvasSlotConfig, timescale_in: f32) {
         let wave_scale = DP_CANVAS_REL_SIZE / self.dimension.max(1e-9);
-        // Average neighbour distance (scaled).
         let mut sum = 0.0f64;
         let mut count = 0usize;
         for ds in &self.neigh_dist {
@@ -740,7 +688,7 @@ impl DynamicPaintCanvas {
             let reset_wave = ss == steps - 1;
             for i in 0..points.len() {
                 if points[i].state == 2 {
-                    continue; // obstacle: frozen (upstream state>0 early-out for isect-changed too; obstacle persists)
+                    continue;
                 }
                 let mut force = 0.0f32;
                 let mut avg_dist = 0.0f32;
@@ -799,7 +747,6 @@ impl DynamicPaintCanvas {
         }
     }
 
-    /// Final blended paint colour per vertex: `blendColors(dry, wet)`.
     pub fn paint_final_colors(&self, slot_name: &str) -> Result<Vec<[f32; 4]>, String> {
         let slot = self.slot(slot_name)?;
         match &slot.data {
@@ -811,7 +758,6 @@ impl DynamicPaintCanvas {
         }
     }
 
-    /// Wetmap (wet layer alpha) per vertex — the `*_wetmap` output layer.
     pub fn paint_wetmap(&self, slot_name: &str) -> Result<Vec<f32>, String> {
         let slot = self.slot(slot_name)?;
         match &slot.data {
@@ -820,7 +766,6 @@ impl DynamicPaintCanvas {
         }
     }
 
-    /// Displace/Weight values per vertex.
     pub fn float_values(&self, slot_name: &str) -> Result<Vec<f32>, String> {
         let slot = self.slot(slot_name)?;
         match &slot.data {
@@ -829,7 +774,6 @@ impl DynamicPaintCanvas {
         }
     }
 
-    /// Wave heights per vertex.
     pub fn wave_heights(&self, slot_name: &str) -> Result<Vec<f32>, String> {
         let slot = self.slot(slot_name)?;
         match &slot.data {
@@ -838,12 +782,9 @@ impl DynamicPaintCanvas {
         }
     }
 
-    /// Applies Displace values along vertex normals to a mesh copy
-    /// (footprints in snow/mud semantics).
     pub fn displace_mesh(&self, slot_name: &str) -> Result<PolyMesh, String> {
         let values = self.float_values(slot_name)?;
         let mut out = self.mesh.clone();
-        // Vertex normals from face accumulation.
         let mut normals = vec![Vec3::ZERO; out.verts.len()];
         for f in &out.faces {
             if f.verts.len() < 3 {
@@ -874,7 +815,6 @@ mod tests {
     use geometry::core::primitives::make_box;
 
     fn grid_mesh() -> PolyMesh {
-        // 3x3 grid in XY (z=0) built manually for clean adjacency.
         let mut m = PolyMesh::new();
         for y in 0..3 {
             for x in 0..3 {
@@ -904,10 +844,9 @@ mod tests {
         assert!(center.e_color[3] >= 0.8, "wet alpha from ABS_ALPHA brush: {}", center.e_color[3]);
         assert!(center.wetness >= 1.0);
         assert_eq!(center.color[3], 0.0, "dry layer untouched before drying");
-        // Dry partially: blended final colour must be preserved by the transfer.
         let before = canvas.paint_final_colors("paint").unwrap()[4];
         let mut cfg = CanvasSlotConfig::paint("paint");
-        cfg.dry_speed = 50.0; // fast log-free decay with timescale 1: value_dissolve(v,50,1,false)=v-0.02 — too slow; use timescale big
+        cfg.dry_speed = 50.0;
         canvas.step_slot("paint", 60.0, None).unwrap();
         let after = canvas.paint_final_colors("paint").unwrap()[4];
         for i in 0..3 {
@@ -920,7 +859,6 @@ mod tests {
 
     #[test]
     fn kmot_sim13_spread_shrink_dissolve_oracles() {
-        // value_dissolve exact oracles.
         let lin = dp_value_dissolve(1.0, 500.0, 1.0, false);
         assert!((lin - (1.0 - 1.0 / 500.0)).abs() < 1e-6, "linear dissolve {lin}");
         let log = dp_value_dissolve(1.0, 500.0, 1.0, true);
@@ -940,7 +878,6 @@ mod tests {
             _ => unreachable!(),
         };
         assert!(wet_before[4] > 0.9);
-        // Neighbours start dry; spread must raise their wetness.
         canvas.step_slot("paint", 2.0, None).unwrap();
         let wet_after: Vec<f32> = match &canvas.slot("paint").unwrap().data {
             SlotData::Paint(p) => p.iter().map(|x| x.wetness).collect(),
@@ -948,7 +885,6 @@ mod tests {
         };
         let neigh_gain: f32 = [1, 3, 5, 7].iter().map(|&i| wet_after[i] - wet_before[i]).sum();
         assert!(neigh_gain > 0.005, "spread must wet neighbours, gain={neigh_gain} after={wet_after:?}");
-        // Dissolve (log) on float slot decays toward zero.
         canvas.add_slot(CanvasSlotConfig::float_kind("w", CanvasSurfaceKind::Weight)).unwrap();
         canvas.apply_brush("w", &[Vec3::new(1.0, 1.0, 0.0)], &BrushConfig { radius: 2.0, ..Default::default() }).unwrap();
         let v0 = canvas.float_values("w").unwrap()[4];
@@ -968,7 +904,6 @@ mod tests {
     fn kmot_sim13_waves_propagate_and_damp() {
         let mut canvas = DynamicPaintCanvas::new("c", grid_mesh()).unwrap();
         canvas.add_slot(CanvasSlotConfig::waves("waves")).unwrap();
-        // Impulse: push center down via Change mode brush (isect<0 change).
         let brush = BrushConfig {
             source: BrushSourceKind::Proximity,
             radius: 0.5,
@@ -986,7 +921,6 @@ mod tests {
         let neigh_energy: f32 = [1, 3, 5, 7].iter().map(|&i| h1[i].abs()).sum();
         assert!(neigh_energy > 1e-6, "wave must propagate to neighbours: {h1:?}");
         assert!(h1.iter().all(|v| v.is_finite()));
-        // Damping: energy after extra steps with no brush must not grow unboundedly vs peak.
         let peak = h1.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
         for _ in 0..24 {
             canvas.step_slot("waves", 1.0, None).unwrap();
@@ -1001,9 +935,7 @@ mod tests {
         let mut canvas = DynamicPaintCanvas::new("c", grid_mesh()).unwrap();
         canvas.add_slot(CanvasSlotConfig::paint("paint")).unwrap();
         canvas.add_slot(CanvasSlotConfig::float_kind("snow", CanvasSurfaceKind::Displace)).unwrap();
-        // Duplicate slot rejected.
         assert!(canvas.add_slot(CanvasSlotConfig::paint("paint")).unwrap_err().contains("[CHECK]"));
-        // Displace accumulates only near brush.
         canvas
             .apply_brush("snow", &[Vec3::new(1.0, 1.0, 0.0)], &BrushConfig { radius: 0.5, alpha: 0.7, source: BrushSourceKind::Proximity, ..Default::default() })
             .unwrap();
@@ -1013,7 +945,6 @@ mod tests {
         let displaced = canvas.displace_mesh("snow").unwrap();
         assert_eq!(displaced.verts.len(), 9);
         assert!(displaced.verts[4].z.abs() > 1e-6 || displaced.verts[4].x.abs() > 1e-6);
-        // Remove slot + unknown slot errors.
         canvas.remove_slot("snow").unwrap();
         assert!(canvas.remove_slot("snow").unwrap_err().contains("[CHECK]"));
         assert!(canvas.apply_brush("nope", &[], &BrushConfig::default()).unwrap_err().contains("[CHECK]"));
@@ -1035,7 +966,6 @@ mod tests {
             _ => unreachable!(),
         };
         assert!(wet0[0] > 0.9);
-        // Force toward +X: vertex 0 (at origin) should drip into x-neighbours (1 and 4-ish).
         canvas.step_slot("paint", 1.0, Some(Vec3::X)).unwrap();
         let wet1: Vec<f32> = match &canvas.slot("paint").unwrap().data {
             SlotData::Paint(p) => p.iter().map(|x| x.wetness).collect(),

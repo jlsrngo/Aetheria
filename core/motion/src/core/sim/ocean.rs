@@ -1,15 +1,3 @@
-//! Ocean FFT surface simulation (kernel K-SIM14): Blender `ocean.cc` +
-//! `ocean_spectrum.cc` @ `065ab41f…` — Phillips / Pierson-Moskowitz /
-//! JONSWAP / TexelMania (TMA shallow-water) spectra with wind alignment
-//! and reflection damping, Gaussian-random amplitude synthesis, dispersion
-//! `omega(k) = sqrt(g*k*tanh(k*depth))`, horizontal choppiness, Jacobian
-//! foam, and the Wave modifier's traveling Gaussian ring.
-//!
-//! Deviations (documented): FFTW half-spectrum storage upstream is replaced
-//! with unnormalized complex 2D IFFT via `rustfft` (matching FFTW `c2r` sum
-//! scaling and runtime SIMD AVX/SSE/NEON, supporting arbitrary resolutions);
-//! the Gaussian RNG stream is splitmix-based instead of Blender's RNG (same
-//! Marsaglia polar transform).
 
 use glam::Vec3;
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
@@ -27,25 +15,18 @@ pub enum OceanSpectrumKind {
     TexelMania,
 }
 
-/// Spectrum parameters mirroring Blender's `Ocean` internals.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OceanConfig {
-    /// Grid resolution per axis (clamped to `4..=1024`; arbitrary sizes supported via `rustfft`).
     pub resolution: u32,
-    /// Spatial size in metres (tile period Lx = Lz here).
     pub size: f32,
     pub depth: f32,
-    /// Wind velocity vector (x, z) in the ocean plane; magnitude = _V.
     pub wind: [f32; 2],
     pub wind_alignment: f32,
     pub damp_reflections: f32,
     pub spectrum: OceanSpectrumKind,
-    /// Phillips amplitude A.
     pub amplitude: f32,
-    /// Smallest wave damping length (Phillips `l`), metres.
     pub shortest_wave: f32,
-    /// JONSWAP fetch (dimensionless fetch uses Blender's sqrt(V) quirk).
     pub fetch_jonswap: f32,
     pub sharpen_peak_jonswap: f32,
     pub chop_amount: f32,
@@ -85,7 +66,6 @@ fn peak_sharpen(omega: f32, peakomega: f32, gamma: f32) -> f32 {
 fn directional_exponent(wa: f32) -> f32 {
     let wa = if wa.is_finite() { wa.max(0.0) } else { 0.0 };
     if wa > 0.0 && wa <= 1.0 {
-        // Match Blender `wave_alignment` [0..1] beam concentration onto power spectrum |k·w|^p.
         2.0 * (wa / (1.0 - 0.92 * wa)).powi(2)
     } else {
         2.0 * wa
@@ -112,7 +92,6 @@ fn jonswap_raw(cfg: &OceanConfig, k2: f32) -> f32 {
     let omega = omega_of(k_mag, cfg.depth);
     let wind_speed = cfg.wind[0].hypot(cfg.wind[1]).max(1e-3);
     let gamma = cfg.sharpen_peak_jonswap.clamp(1.0, 6.0);
-    // Blender quirk preserved: sqrt(V) (not V) in dimensionless fetch.
     let dim_fetch = (OCEAN_GRAVITY * cfg.fetch_jonswap / wind_speed.sqrt()).abs();
     let alpha = 0.076 * dim_fetch.powf(-0.22);
     let peakomega = std::f32::consts::TAU * 3.5 * (OCEAN_GRAVITY / wind_speed).abs() * dim_fetch.powf(-0.33);
@@ -121,7 +100,6 @@ fn jonswap_raw(cfg: &OceanConfig, k2: f32) -> f32 {
     val
 }
 
-/// Spectrum value P(kx, kz) per Blender `BLI_ocean_spectrum_*` / `Ph`.
 pub fn ocean_spectrum(cfg: &OceanConfig, kx: f32, kz: f32) -> f32 {
     let k2 = kx * kx + kz * kz;
     if k2 == 0.0 {
@@ -157,7 +135,6 @@ pub fn ocean_spectrum(cfg: &OceanConfig, kx: f32, kz: f32) -> f32 {
         OceanSpectrumKind::TexelMania => {
             let mut val = jonswap_raw(cfg, k2);
             val = wind_and_damp(cfg, wx, wz, kx, kz, val);
-            // TMA shallow-water Kitaigorodskii depth factor, wind/damp again (upstream double-applies).
             let gain = (cfg.depth / OCEAN_GRAVITY).sqrt();
             let omega = omega_of(k2.sqrt(), cfg.depth);
             let wh = omega * gain;
@@ -179,7 +156,6 @@ impl SplitMix {
         z
     }
     fn next_f32(&mut self) -> f32 {
-        // nextfr(rng, -1, 1) equivalent range for Marsaglia polar.
         ((self.next_u64() >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     }
     fn gauss(&mut self) -> f32 {
@@ -195,8 +171,6 @@ impl SplitMix {
     }
 }
 
-/// 2D complex FFT (rows length `m`, cols length `n`) powered by `rustfft`
-/// (normalizes by `1 / (m * n)` only when `normalize = true`; Tessendorf/FFTW ocean synthesis uses `false`).
 fn fft2_with_plan(
     grid: &mut [Complex<f32>],
     m: usize,
@@ -212,9 +186,7 @@ fn fft2_with_plan(
     if scratch.len() < need_scratch {
         scratch.resize(need_scratch, Complex::ZERO);
     }
-    // Transform all contiguous rows of length `m` in one batch.
     plan_m.process_with_scratch(grid, &mut scratch[..plan_m.get_inplace_scratch_len()]);
-    // Gather columns of length `n`, transform in one batch, scatter back.
     let mut cols = vec![Complex::ZERO; m * n];
     for i in 0..m {
         for j in 0..n {
@@ -258,7 +230,6 @@ fn fft2(grid: &mut [Complex<f32>], m: usize, n: usize, invert: bool) {
 }
 
 fn wrap_freq(idx: usize, size: usize, period: f32) -> f32 {
-    // Upstream layout: i <= size/2 positive, else negative from the top.
     if idx <= size / 2 {
         2.0 * std::f32::consts::PI * idx as f32 / period
     } else {
@@ -266,7 +237,6 @@ fn wrap_freq(idx: usize, size: usize, period: f32) -> f32 {
     }
 }
 
-/// One simulated ocean tile frame (grids at config resolution).
 #[derive(Debug, Clone)]
 pub struct OceanFrame {
     pub resolution: u32,
@@ -291,7 +261,6 @@ impl OceanFrame {
         let fx = uu - uu.floor();
         let fz = vv - vv.floor();
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        // Grid index layout: i (x) major stride res, j (z) minor — matches build order below.
         lerp(
             lerp(grid[i0 * m + j0], grid[i1 * m + j0], fx),
             lerp(grid[i0 * m + j1], grid[i1 * m + j1], fx),
@@ -299,19 +268,15 @@ impl OceanFrame {
         )
     }
 
-    /// Height at uv (0..1 tile space, wraps).
     pub fn height_at(&self, u: f32, v: f32) -> f32 {
         Self::at(&self.height, self.resolution, u, v)
     }
 
-    /// Foam coverage in [0, 1] from Jacobian minus eigenvalue (Blender
-    /// `BKE_ocean_jminus_to_foam`: foam = clamp(coverage - 0.005*Jminus)).
     pub fn foam_at(&self, u: f32, v: f32, coverage: f32) -> f32 {
         let jm = Self::at(&self.jacobian_minus, self.resolution, u, v);
         (coverage - 0.005 * jm).clamp(0.0, 1.0)
     }
 
-    /// Full displacement + normal at uv.
     pub fn sample(&self, u: f32, v: f32) -> (Vec3, Vec3) {
         let dx = Self::at(&self.disp_x, self.resolution, u, v);
         let dy = Self::at(&self.height, self.resolution, u, v);
@@ -323,11 +288,6 @@ impl OceanFrame {
     }
 }
 
-/// Applies an ocean frame to a mesh copy (Blender Ocean modifier
-/// displacement): each vertex moves by `sample(uv)`. `uv_of` maps
-/// (vertex index, position) to tile uv (Repeat X/Y tiling is inherent
-/// in the wrapped sampling). Face normals re-derive on demand from the
-/// displaced verts (`PolyMesh` stores no per-vertex normals).
 pub fn displace_mesh_by_ocean_frame(
     mesh: &geometry::core::PolyMesh,
     frame: &OceanFrame,
@@ -345,7 +305,6 @@ pub fn displace_mesh_by_ocean_frame(
     out
 }
 
-/// Ocean FFT simulator (tile-periodic, deterministic per seed).
 #[derive(Debug, Clone)]
 pub struct OceanSim {
     pub config: OceanConfig,
@@ -378,9 +337,6 @@ impl OceanSim {
                 h0[i * res + j] = Complex::new(r1 * amp, r2 * amp);
             }
         }
-        // Normalize raw spectral realization by t=0 RMS height so physical wave height scales
-        // linearly with `config.amplitude` (~0.56 * amplitude RMS) independently of resolution,
-        // matching Blender's `BKE_ocean_init` normalization across all spectra.
         let mut h_init = vec![Complex::ZERO; res * res];
         for i in 0..res {
             for j in 0..res {
@@ -414,8 +370,6 @@ impl OceanSim {
         self.res as u32
     }
 
-    /// Simulates one frame at time `t` (Blender `BKE_ocean_simulate`):
-    /// htilda synthesis + inverse FFTs via `rustfft` for height/chop/normals/Jacobian.
     pub fn simulate(&self, t: f32) -> OceanFrame {
         let res = self.res;
         let chop = self.config.chop_amount;
@@ -490,15 +444,11 @@ impl OceanSim {
         }
     }
 
-    /// Bakes frames at the given times (deterministic per seed).
     pub fn bake(&self, times: &[f32]) -> Vec<OceanFrame> {
         times.iter().map(|&t| self.simulate(t)).collect()
     }
 }
 
-/// Blender Wave modifier (K-SIM14): traveling Gaussian ring displacement
-/// along vertex normals (or +Y when no normal given). `pos2d` is the
-/// vertex XY in modifier space, `ctime` scene time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaveModifierConfig {
@@ -533,8 +483,6 @@ impl Default for WaveModifierConfig {
     }
 }
 
-/// Returns the scalar wave amplitude factor (before * height) at a point,
-/// following Blender's `MOD_wave` Gaussian ring mathematics.
 pub fn wave_modifier_amplitude(cfg: &WaveModifierConfig, pos2d: [f32; 2], ctime: f32) -> f32 {
     let width = cfg.width.max(1e-6);
     let minfac = 1.0 / (width * cfg.narrowness * width * cfg.narrowness).exp();
@@ -560,8 +508,6 @@ pub fn wave_modifier_amplitude(cfg: &WaveModifierConfig, pos2d: [f32; 2], ctime:
     let mut amplit = dist - (ctime - cfg.time_offset) * cfg.speed;
     if cfg.cyclic {
         amplit = (amplit - width).rem_euclid(2.0 * width) + width - 2.0 * width;
-        // Blender: fmodf(amplit - width, 2*width) + width (C fmod sign follows dividend);
-        // rem_euclid variant differs only at exact negatives — documented.
         amplit = {
             let mut a = amplit;
             while a < -width {
@@ -587,11 +533,8 @@ mod tests {
 
     #[test]
     fn kmot_sim14_spectrum_shape_oracles() {
-        // DC is always zero.
         let cfg = OceanConfig::default();
         assert_eq!(ocean_spectrum(&cfg, 0.0, 0.0), 0.0);
-        // Pierson-Moskowitz peaks near omega0 = 0.87*g/V: spectrum at the
-        // peak wave number exceeds half/double frequencies.
         let pm = OceanConfig { spectrum: OceanSpectrumKind::PiersonMoskowitz, depth: 1000.0, wind: [10.0, 0.0], wind_alignment: 0.0, ..Default::default() };
         let omega0 = 0.87 * OCEAN_GRAVITY / 10.0;
         let k_peak = omega0 * omega0 / OCEAN_GRAVITY;
@@ -599,13 +542,10 @@ mod tests {
         let at_half = ocean_spectrum(&pm, k_peak * 0.5, 0.0);
         let at_double = ocean_spectrum(&pm, k_peak * 2.0, 0.0);
         assert!(at_peak > at_half && at_peak > at_double, "PM peak shape: {at_peak} vs {at_half}/{at_double}");
-        // Wind alignment concentrates along-wind energy.
         let aligned = OceanConfig { wind_alignment: 2.0, ..pm.clone() };
         let along = ocean_spectrum(&aligned, k_peak, 0.0);
         let across = ocean_spectrum(&aligned, 0.0, k_peak);
         assert!(along > across * 1.5, "wind alignment must bias along-wind: {along} vs {across}");
-        // TMA shallow factor reduces energy vs JONSWAP at shallow depth
-        // (scan for the actual JONSWAP peak wavenumber first).
         let shallow = OceanConfig { spectrum: OceanSpectrumKind::TexelMania, depth: 2.0, ..pm.clone() };
         let deep_js = OceanConfig { spectrum: OceanSpectrumKind::Jonswap, depth: 2.0, ..pm.clone() };
         let mut best = (0.0f32, 0.0f32);
@@ -619,8 +559,6 @@ mod tests {
         assert!(best.1 > 0.0, "jonswap peak must be positive, scan best={best:?}");
         let tma = ocean_spectrum(&shallow, best.0, 0.0);
         assert!(tma < best.1, "TMA shallow factor must reduce energy: {tma} vs {}", best.1);
-        // Phillips decays at high k (with l=2 m the peak k=0.64/l≈0.32
-        // lies below both probes; default l=0.1 peaks near k≈6.4 instead).
         let ph = OceanConfig { spectrum: OceanSpectrumKind::Phillips, shortest_wave: 2.0, ..Default::default() };
         assert!(ocean_spectrum(&ph, 0.5, 0.0) > ocean_spectrum(&ph, 5.0, 0.0));
     }
@@ -637,22 +575,18 @@ mod tests {
             (g.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / g.len() as f32).sqrt()
         };
         assert!(var(&f0.height) > 1e-4, "height variance must be nonzero: {}", var(&f0.height));
-        // Chop horizontal displacement is zero without chop, nonzero with.
         assert!(f0.disp_x.iter().all(|&v| v == 0.0));
         let cfg2 = OceanConfig { chop_amount: 1.5, ..cfg };
         let sim2 = OceanSim::new(cfg2).unwrap();
         let fc = sim2.simulate(0.0);
         assert!(var(&fc.disp_x) > 1e-5, "chop must displace horizontally: {}", var(&fc.disp_x));
-        // Foam formula: clamp(coverage - 0.005*Jminus).
         let foam = f0.foam_at(0.3, 0.7, 0.2);
         assert!((0.0..=1.0).contains(&foam));
-        // Tile wrap: height at u and u+1 identical.
         assert_eq!(f0.height_at(0.25, 0.5), f0.height_at(1.25, 0.5));
     }
 
     #[test]
     fn kmot_sim14_fft_derivative_probe() {
-        // delta spectrum at (kx=1*2pi/L, kz=0) times -i*kx/k must give a real sinusoid.
         let res = 8usize;
         let mut grid = vec![Complex::ZERO; res * res];
         grid[1 * res + 0] = Complex::new(1.0, 0.5);
@@ -696,7 +630,6 @@ mod tests {
     fn ocean_rustfft_inverse_matches_dft_impulse() {
         let res = 12usize;
         let mut grid = vec![Complex::ZERO; res * res];
-        // Single cosine mode along X: H[1] = H[res-1] = N^2 / 2 -> real inverse is cos(2*pi*i/res).
         let scale = (res * res) as f32 * 0.5;
         grid[0 * res + 1] = Complex::new(scale, 0.0);
         grid[0 * res + (res - 1)] = Complex::new(scale, 0.0);
@@ -734,13 +667,10 @@ mod tests {
     #[test]
     fn kmot_sim14_wave_modifier_gaussian_ring() {
         let cfg = WaveModifierConfig { width: 0.5, narrowness: 1.0, speed: 0.0, height: 2.0, ..Default::default() };
-        // At the ring center (dist=0) amplitude is max: (1 - minfac) * height.
         let center = wave_modifier_amplitude(&cfg, [0.0, 0.0], 0.0);
         let expect = (1.0 - (-0.25f32).exp()) * 2.0;
         assert!((center - expect).abs() < 1e-4, "wave center {center} vs {expect}");
-        // Far away: zero (outside width band at speed 0... dist 2 > width).
         assert_eq!(wave_modifier_amplitude(&cfg, [2.0, 0.0], 0.0), 0.0);
-        // Lifetime expiry after damp.
         let cfg2 = WaveModifierConfig { lifetime: 1.0, damp: 1.0, ..cfg.clone() };
         assert_eq!(wave_modifier_amplitude(&cfg2, [0.0, 0.0], 100.0), 0.0);
     }

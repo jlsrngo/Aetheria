@@ -1,8 +1,3 @@
-//! Formal Motion Grammar, Parser, Semantic Validator, and Motion IR (`motion_ir.rs`).
-//!
-//! Compiles existing `UniversalMotionDoc` JSON (100% backward-compatible with LLM output)
-//! into a validated, dependency-ordered `MotionIrProgram` ready for execution by the
-//! `MotionKernel` and `PhysicsWorld` inside `SimulationWorld`.
 
 use crate::core::action::ActionClip;
 use crate::core::anim_data::AnimData;
@@ -15,13 +10,11 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// Formal Motion Grammar specification (canonical operation names & rules).
 pub const MOTION_GRAMMAR_SPEC: &str = r#"Aetheria Motion Grammar v1 (compiled from Universal Motion JSON):
 Ops: move | rotate | scale | follow_path | look_at | align | orbit | bounce | spring | oscillate | deform | attach | detach | blend | retime | constrain
 Compositional (K-MOT13): action | nla_strip | nla_transition | fcurve | fmod | stagger | marker | driver | retime_range | simplify | camera_cut
 Pipeline: Input(UniversalMotionDoc) -> Validate -> Parse -> MotionIrProgram -> SemanticAnalysis(DAG) -> ExecutionPlan -> MotionKernel + PhysicsKernel -> WorldSnapshot"#;
 
-/// Canonical set of 16 kernel-native motion operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MotionOpKind {
@@ -88,7 +81,6 @@ impl MotionOpKind {
     }
 }
 
-/// Entity declaration inside Motion IR.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MotionEntityIr {
     pub id: String,
@@ -100,7 +92,6 @@ pub struct MotionEntityIr {
     pub mass: f32,
 }
 
-/// A single scheduled motion operation instruction inside Motion IR.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MotionOpIr {
     pub id: String,
@@ -116,7 +107,6 @@ pub struct MotionOpIr {
     pub scalar_params: BTreeMap<String, f32>,
 }
 
-/// Solver & simulation configuration compiled into the IR.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SolverConfigIr {
     pub fixed_dt: f32,
@@ -136,29 +126,22 @@ impl Default for SolverConfigIr {
     }
 }
 
-/// Validated, dependency-ordered Motion Intermediate Representation (Motion IR).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MotionIrProgram {
     pub duration: f32,
     pub fps: f32,
     pub entities: BTreeMap<String, MotionEntityIr>,
-    /// Topologically sorted entity evaluation order (parents strictly before children).
     pub eval_order: Vec<String>,
     pub ops: Vec<MotionOpIr>,
     pub solver: SolverConfigIr,
-    /// K-MOT13: reusable action clips by id (v2 documents; empty for v1).
     #[serde(default)]
     pub actions: BTreeMap<String, ActionClip>,
-    /// K-MOT13: per-entity AnimData compiled from `nlaTracks` (+ drivers).
     #[serde(default)]
     pub anim_data: BTreeMap<String, AnimData>,
-    /// K-MOT13: standalone F-Curve channels with modifier specs.
     #[serde(default)]
     pub fcurves: Vec<FcurveChannelSpec>,
-    /// K-MOT13: scene drivers.
     #[serde(default)]
     pub drivers: Vec<SceneDriverSpec>,
-    /// K-MOT13: timeline markers (word-sync / camera cuts / events).
     #[serde(default)]
     pub markers: Vec<TimelineMarker>,
 }
@@ -176,7 +159,6 @@ fn transform_to_quat(t: &TransformSpec) -> Quat {
     )
 }
 
-/// Parses & semantically validates a `UniversalMotionDoc` into a dependency-ordered `MotionIrProgram`.
 pub fn parse_universal_doc_to_ir(doc: &UniversalMotionDoc) -> Result<MotionIrProgram, String> {
     validate_universal_motion_doc(doc)?;
 
@@ -251,10 +233,8 @@ pub fn parse_universal_doc_to_ir(doc: &UniversalMotionDoc) -> Result<MotionIrPro
         );
     }
 
-    // Topological sort of parent -> child hierarchy (detects cycles!)
     let eval_order = topo_sort_entities(&entities)?;
 
-    // Parse timeline items into canonical MotionOpIr instructions
     let mut ops = Vec::with_capacity(doc.timeline.len());
     for (idx, item) in doc.timeline.iter().enumerate() {
         let tid = item.target_id.clone();
@@ -380,7 +360,6 @@ pub fn parse_universal_doc_to_ir(doc: &UniversalMotionDoc) -> Result<MotionIrPro
     })
 }
 
-/// Kahn's topological sort for entity transform hierarchy; rejects cyclic parenting deterministically.
 pub fn topo_sort_entities(
     entities: &BTreeMap<String, MotionEntityIr>,
 ) -> Result<Vec<String>, String> {

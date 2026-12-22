@@ -1,24 +1,13 @@
-//! Graph Editor curve utilities (kernel K-MOT5): Euler discontinuity filter,
-//! curve simplify/clean, bake keys ↔ dense samples, handle ops, and
-//! sound-to-F-Curve conversion. All pure/deterministic; invalid bake inputs
-//! are `[CHECK]` errors rather than silent fallbacks.
 
 use crate::core::interpolation::{
     interpolate_keyframes_scalar_ex, FcurveSpec, HandleType, InterpMode, ScalarKeyframe,
 };
 use serde::{Deserialize, Serialize};
 
-/// Unwraps `±period` discontinuities per Euler axis (Blender
-/// `euler_discontinuity_filter` core behaviour): each axis is made continuous by
-/// walking wrapped shortest deltas, so a rotation spinning through multiple
-/// full turns no longer spikes by one period at the wrap point.
-/// `period` is `TAU` for radians or `360.0` for degrees.
 pub fn euler_discontinuity_filter(samples: &[[f32; 3]], period: f32) -> Vec<[f32; 3]> {
     euler_discontinuity_filter_report(samples, period).0
 }
 
-/// Same as [`euler_discontinuity_filter`], also returning how many per-axis
-/// wrap corrections were applied.
 pub fn euler_discontinuity_filter_report(samples: &[[f32; 3]], period: f32) -> (Vec<[f32; 3]>, usize) {
     if samples.is_empty() || !period.is_finite() || period <= 0.0 {
         return (samples.to_vec(), 0);
@@ -32,7 +21,6 @@ pub fn euler_discontinuity_filter_report(samples: &[[f32; 3]], period: f32) -> (
     for cur in &samples[1..] {
         for axis in 0..3 {
             let mut diff = cur[axis] - prev_raw[axis];
-            // Wrap the raw delta into [-period/2, period/2].
             let turns = (diff / period).floor();
             if turns != 0.0 {
                 diff -= turns * period;
@@ -56,9 +44,6 @@ pub fn euler_discontinuity_filter_report(samples: &[[f32; 3]], period: f32) -> (
     (out, corrections)
 }
 
-/// Bakes a curve to dense `(time, value)` samples at fixed `dt` over `[t0, t1]`
-/// (Blender Keys → Samples / `fcurve_eval_samples` cache fill). The final
-/// sample lands exactly on `t1`.
 pub fn bake_fcurve_to_samples(
     keys: &[ScalarKeyframe],
     spec: &FcurveSpec,
@@ -88,7 +73,6 @@ pub fn bake_fcurve_to_samples(
     Ok(out)
 }
 
-/// Alias matching the Blender "Keys to Samples" naming.
 pub fn keys_to_samples(
     keys: &[ScalarKeyframe],
     spec: &FcurveSpec,
@@ -99,7 +83,6 @@ pub fn keys_to_samples(
     bake_fcurve_to_samples(keys, spec, t0, t1, dt)
 }
 
-/// Wraps dense samples as an `FPoint` spec (Samples → curve conversion).
 pub fn samples_to_fcurve_spec(samples: &[[f32; 2]]) -> FcurveSpec {
     FcurveSpec {
         samples: samples.to_vec(),
@@ -157,9 +140,6 @@ fn rdp_keep(samples: &[[f32; 2]], tolerance: f32) -> Vec<bool> {
     keep
 }
 
-/// Simplifies dense samples (mocap/physics bake) to a minimal linear keyframe
-/// set within `tolerance` (Ramer–Douglas–Peucker, Blender Simplify F-Curve).
-/// Endpoints are always kept.
 pub fn simplify_fcurve(samples: &[[f32; 2]], tolerance: f32) -> Vec<ScalarKeyframe> {
     if samples.is_empty() {
         return Vec::new();
@@ -177,14 +157,10 @@ pub fn simplify_fcurve(samples: &[[f32; 2]], tolerance: f32) -> Vec<ScalarKeyfra
         .collect()
 }
 
-/// Samples → Keys conversion (Blender `fcurve_samples_to_keys` equivalent):
-/// simplify dense samples to keyframes within `tolerance`.
 pub fn samples_to_keys(samples: &[[f32; 2]], tolerance: f32) -> Vec<ScalarKeyframe> {
     simplify_fcurve(samples, tolerance)
 }
 
-/// Removes interior keyframes lying within `epsilon` (perpendicular distance)
-/// of the chord between their neighbours (Blender Clean F-Curve).
 pub fn clean_keyframes(keys: &[ScalarKeyframe], epsilon: f32) -> Vec<ScalarKeyframe> {
     if keys.len() < 3 {
         return keys.to_vec();
@@ -206,15 +182,10 @@ pub fn clean_keyframes(keys: &[ScalarKeyframe], epsilon: f32) -> Vec<ScalarKeyfr
     out
 }
 
-/// Smooths key values toward neighbour averages (legacy Smooth modifier core,
-/// also the Blender `smooth_keys` graph op).
 pub fn smooth_keys(keys: &[ScalarKeyframe], iterations: usize, factor: f32) -> Vec<ScalarKeyframe> {
     crate::core::interpolation::smooth_key_values_pub(keys, iterations, factor)
 }
 
-/// Equalizes left/right 2D handle lengths at every key that has both handles
-/// (Blender Equalize Handles): direction of each handle is preserved, both
-/// lengths become their average.
 pub fn equalize_handles(keys: &[ScalarKeyframe]) -> Vec<ScalarKeyframe> {
     let mut out = keys.to_vec();
     for key in &mut out {
@@ -236,8 +207,6 @@ pub fn equalize_handles(keys: &[ScalarKeyframe]) -> Vec<ScalarKeyframe> {
     out
 }
 
-/// Mirrors keys in time and/or value about the span midpoint (Blender Mirror
-/// Keys). Handles swap sides accordingly; order is re-sorted when time mirrors.
 pub fn mirror_keys(
     keys: &[ScalarKeyframe],
     mirror_time: bool,
@@ -284,9 +253,6 @@ pub fn mirror_keys(
     out
 }
 
-/// Builds a lip-sync / beat F-Curve from an audio RMS envelope
-/// (`(time_s, rms)` samples, e.g. from `core/audio` analysis): RDP-simplified
-/// so an LLM-sized key set tracks the envelope within `tolerance`.
 pub fn sound_to_fcurve(rms_samples: &[(f32, f32)], tolerance: f32) -> Vec<ScalarKeyframe> {
     let mut pts: Vec<[f32; 2]> = rms_samples
         .iter()
@@ -298,8 +264,6 @@ pub fn sound_to_fcurve(rms_samples: &[(f32, f32)], tolerance: f32) -> Vec<Scalar
     simplify_fcurve(&pts, tolerance)
 }
 
-/// Configuration mirroring Blender `GRAPH_OT_sound_to_samples` (`BKE_sound_read_file_buffer` +
-/// Audaspace `Lowpass`/`Highpass`/`Envelope`/`Threshold` pipeline).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoundToSamplesConfig {
@@ -355,11 +319,6 @@ fn apply_butterworth_biquad(samples: &mut [f64], sr: f64, cutoff_hz: f64, highpa
     }
 }
 
-/// Runs Blender's `GRAPH_OT_sound_to_samples` DSP chain on mono audio samples:
-/// bandpass (Butterworth lowpass `high_hz` + highpass `low_hz`), Audaspace
-/// exponential `Envelope` (`pow(0.1, 1/(sr*t))` with `threshold`), linear
-/// resample to `fps`, optional `use_square` gate (`sthreshold`), and optional
-/// `use_accumulate` / `use_additive`. Returns `(time_s, value)` pairs.
 pub fn bake_sound_to_samples(
     samples: &[f32],
     sample_rate: u32,
@@ -383,7 +342,6 @@ pub fn bake_sound_to_samples(
         .collect();
 
     if config.high_hz.is_finite() && (config.high_hz as f64) > 0.0 && (config.high_hz as f64) < nyquist {
-        // 4th-order Butterworth cascade (two 2nd-order sections) for crisp out-of-band rejection.
         apply_butterworth_biquad(&mut work, sr, config.high_hz as f64, false, 0.541196100146197);
         apply_butterworth_biquad(&mut work, sr, config.high_hz as f64, false, 1.3065629648763766);
     }
@@ -392,7 +350,6 @@ pub fn bake_sound_to_samples(
         apply_butterworth_biquad(&mut work, sr, config.low_hz as f64, true, 1.3065629648763766);
     }
 
-    // Audaspace EnvelopeReader: out = coeff * (out - inp) + inp, coeff = 0.1^(1/(sr*t)).
     let att_coeff = if config.attack_s.is_finite() && config.attack_s > 0.0 {
         0.1_f64.powf(1.0 / (sr * config.attack_s as f64))
     } else {
@@ -441,7 +398,6 @@ pub fn bake_sound_to_samples(
     Ok(out)
 }
 
-/// Runs [`bake_sound_to_samples`] then RDP-simplifies into an F-Curve key set.
 pub fn bake_sound_to_fcurve(
     samples: &[f32],
     sample_rate: u32,
@@ -466,7 +422,6 @@ mod tests {
 
     #[test]
     fn kmot5_euler_filter_removes_full_turn_spikes() {
-        // True rotation 0..720deg in 45deg steps, stored wrapped to [-180,180].
         let wrapped: Vec<[f32; 3]> = (0..=16)
             .map(|i| {
                 let deg = i as f32 * 45.0;
@@ -483,7 +438,6 @@ mod tests {
         for w in out.windows(2) {
             assert!((w[1][0] - w[0][0] - 45.0).abs() < 1e-3);
         }
-        // Radians path: wrapping at ±pi also unwraps.
         let rad: Vec<[f32; 3]> = vec![
             [3.0, 0.0, 0.0],
             [-3.0, 0.0, 0.0],
@@ -494,7 +448,6 @@ mod tests {
 
     #[test]
     fn kmot5_simplify_bake_clean_sound_mirror_equalize() {
-        // 300-sample sine: simplify to <= 25 keys within tolerance.
         let samples: Vec<[f32; 2]> = (0..=300)
             .map(|i| {
                 let t = i as f32 / 300.0 * 10.0;
@@ -510,8 +463,6 @@ mod tests {
         }
         assert!(max_err < 0.6, "max_err={max_err}");
 
-        // Bake round-trip: baked values equal direct evaluation; Samples spec
-        // evaluates identically to its source keys on the bake grid.
         let curve = vec![lin(0.0, 0.0), lin(1.0, 10.0), lin(3.0, -5.0)];
         let spec = FcurveSpec::default();
         let baked = bake_fcurve_to_samples(&curve, &spec, 0.0, 3.0, 0.1).unwrap();
@@ -525,12 +476,10 @@ mod tests {
         }
         assert!(bake_fcurve_to_samples(&curve, &spec, 0.0, 1.0, 0.0).is_err());
 
-        // Clean removes a collinear interior key but keeps the spike.
         let collinear = vec![lin(0.0, 0.0), lin(1.0, 1.0), lin(2.0, 2.0), lin(3.0, 9.0), lin(4.0, 4.0)];
         let cleaned = clean_keyframes(&collinear, 1e-4);
         assert_eq!(cleaned.len(), 4, "cleaned={:?}", cleaned.iter().map(|k| k.t).collect::<Vec<_>>());
 
-        // Sound envelope: pulse peaks survive simplification, count drops.
         let mut rms: Vec<(f32, f32)> = Vec::new();
         for i in 0..200 {
             let t = i as f32 * 0.05;
@@ -547,7 +496,6 @@ mod tests {
         let peak = skeys.iter().map(|k| k.value).fold(0.0f32, f32::max);
         assert!(peak >= 0.85, "peak={peak}");
 
-        // Mirror time reverses the shape; mirror value inverts around mid.
         let asym = vec![lin(0.0, 0.0), lin(1.0, 2.0), lin(4.0, 4.0)];
         let mirrored = mirror_keys(&asym, true, false);
         assert_eq!(mirrored[0].t, 0.0);
@@ -556,7 +504,6 @@ mod tests {
         let vinv = mirror_keys(&asym, false, true);
         assert!((vinv[0].value - 4.0).abs() < 1e-6 && (vinv[2].value - 0.0).abs() < 1e-6);
 
-        // Equalize: handles of unequal length become equal-length.
         let mut h0 = lin(0.0, 0.0);
         h0.handle_left = Some([-2.0, 0.0]);
         h0.handle_right = Some([0.5, 0.0]);
@@ -566,7 +513,6 @@ mod tests {
         let dr = (hr[0] - 0.0).abs();
         assert!((dl - dr).abs() < 1e-6 && (dl - 1.25).abs() < 1e-6, "dl={dl} dr={dr}");
 
-        // smooth_keys pulls the spike toward neighbours.
         let spike = vec![lin(0.0, 0.0), lin(1.0, 10.0), lin(2.0, 0.0)];
         let sm = smooth_keys(&spike, 1, 1.0);
         assert_eq!(sm[1].value, 0.0);
@@ -601,15 +547,12 @@ mod tests {
         };
         let baked = bake_sound_to_samples(&samples, sr, fps, &cfg).unwrap();
         assert_eq!(baked.len(), 30);
-        // Frames 0..10 (only 4 kHz) are rejected below threshold.
         for f in 0..10 {
             assert!(baked[f].1 < 0.02, "frame {f} should reject 4kHz, got {}", baked[f].1);
         }
-        // Frames 12..20 (440 Hz active) sit high.
         for f in 12..20 {
             assert!(baked[f].1 > 0.45, "frame {f} should track 440Hz, got {}", baked[f].1);
         }
-        // Release decay per frame @ 25 fps with release=0.2s matches 0.1^(0.04/0.2) = 0.63095.
         let expected_ratio = 0.1_f32.powf(1.0 / (fps * 0.2));
         for f in 21..26 {
             let ratio = baked[f].1 / baked[f - 1].1;

@@ -1,10 +1,3 @@
-//! Core Motion Kernel: Transform Hierarchy, 16-Op Operation Registry, and FK/IK Kinematics (`kernel.rs`).
-//!
-//! Pure mathematical computation decoupled from any renderer:
-//! - Quaternion & 3D Transform hierarchy composition (`TransformState`, `compose_hierarchy`)
-//! - Extensible `MotionOpRegistry` executing all 16 canonical `MotionOpKind` operations
-//! - Articulated body Forward Kinematics (`solve_fk`) & FABRIK Inverse Kinematics (`solve_ik_fabrik`)
-//!   with pole-vector & joint angle limits.
 
 use crate::core::interpolation::{eval_ease, sample_arc_length_path};
 use crate::core::motion_ir::{MotionOpIr, MotionOpKind};
@@ -12,7 +5,6 @@ use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Full kinematic state of an entity in 3D space.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TransformState {
     pub pos: Vec3,
@@ -55,7 +47,6 @@ impl TransformState {
     }
 }
 
-/// Evaluates world transforms across a topologically sorted parent-child hierarchy.
 pub fn compose_hierarchy(
     eval_order: &[String],
     parents: &BTreeMap<String, Option<String>>,
@@ -79,8 +70,6 @@ pub fn compose_hierarchy(
     world
 }
 
-/// Evaluates a single `MotionOpIr` on `base` at time `t`, returning the updated `TransformState`.
-/// All 16 canonical `MotionOpKind` operations are executed mathematically here.
 pub fn evaluate_motion_op(
     op: &MotionOpIr,
     base: TransformState,
@@ -241,7 +230,6 @@ pub fn evaluate_motion_op(
             }
         }
         MotionOpKind::Detach => {
-            // Detach preserves current world transform (handled by world hierarchy graph)
         }
         MotionOpKind::Blend => {
             if let Some(other) = op
@@ -280,21 +268,15 @@ pub fn evaluate_motion_op(
     out
 }
 
-// ============================================================================
-// ARTICULATED KINEMATICS: FORWARD KINEMATICS (FK) & FABRIK INVERSE KINEMATICS (IK)
-// ============================================================================
 
-/// A single bone/joint in an articulated kinematic chain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KinematicJoint {
     pub name: String,
     pub length: f32,
     pub local_rot: Quat,
-    /// Optional cone angle limit (radians) relative to rest direction.
     pub max_bend_rad: f32,
 }
 
-/// Articulated kinematic chain supporting both Forward Kinematics (FK) and FABRIK Inverse Kinematics (IK).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KinematicChain {
     pub root_pos: Vec3,
@@ -303,8 +285,6 @@ pub struct KinematicChain {
 }
 
 impl KinematicChain {
-    /// Forward Kinematics: computes world positions of every joint (`joints.len() + 1` points,
-    /// starting at `root_pos` and ending at the end-effector tip).
     pub fn solve_fk(&self) -> Vec<Vec3> {
         let mut pts = Vec::with_capacity(self.joints.len() + 1);
         let mut cur_pos = self.root_pos;
@@ -318,9 +298,6 @@ impl KinematicChain {
         pts
     }
 
-    /// FABRIK Inverse Kinematics solver delegated directly to `rigging::solve::solve_fabrik_chain`
-    /// (single IK authority across Rig & Motion kernels).
-    /// Returns world joint positions (`joints.len() + 1` points) and updates `joints[i].local_rot` in-place.
     pub fn solve_ik_fabrik(&mut self, target: Vec3, max_iters: usize, tol: f32) -> Vec<Vec3> {
         let n = self.joints.len();
         if n == 0 {
@@ -367,7 +344,6 @@ impl KinematicChain {
             .map(|p| Vec3::new(p.x as f32, p.y as f32, p.z as f32))
             .collect();
 
-        // Write back local rotations from solved joint positions
         let mut parent_world_rot = self.root_rot.normalize();
         for i in 0..n {
             let seg = (pts[i + 1] - pts[i]).normalize_or_zero();

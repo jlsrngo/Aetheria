@@ -1,16 +1,3 @@
-//! Boids flocking solver (kernel K-SIM11): Blender `boids.cc` brain rules
-//! (Goal/Avoid, Avoid Collision, Separate, Flock, Follow Leader, Average
-//! Speed, Fight) + `boid_body` steering, in Y-up (`glam::Vec3`, up = +Y;
-//! upstream Z-up axes are swapped — documented deviation).
-//!
-//! Ruleset modes follow upstream: Fuzzy (first rule whose wanted speed
-//! matches current speed within fuzziness), Random (one seeded rule per
-//! agent), Average (mean of applying rules). Steering caps turn rate by
-//! `max_ave` and speed change by `max_acc` per step, then integrates with
-//! upstream's velocity-difference-as-acceleration quirk. Fight interactions
-//! use same-system factions instead of Blender particle targets (documented
-//! simplification); external force fields are applied by the caller between
-//! steps (upstream applies effectors inside `boid_body`).
 
 use glam::Vec3;
 use std::collections::HashMap;
@@ -29,7 +16,6 @@ pub enum BoidMode {
 pub struct BoidAgent {
     pub position: Vec3,
     pub velocity: Vec3,
-    /// Facing direction (Blender `ave`), normalized on use.
     pub ave: Vec3,
     pub size: f32,
     pub health: f32,
@@ -76,7 +62,6 @@ pub struct BoidSettings {
     pub allow_land: bool,
     pub allow_climb: bool,
     pub gravity: Vec3,
-    /// Flat ground plane height (Y) for land/fall transitions.
     pub ground_y: f32,
     pub mass: f32,
 }
@@ -137,7 +122,7 @@ pub enum BoidRule {
     Separate,
     Flock,
     FollowLeader {
-        leader: Option<(Vec3, Vec3)>, // (pos, prev_pos)
+        leader: Option<(Vec3, Vec3)>,
         queue_size: usize,
         distance: f32,
         in_line: bool,
@@ -327,7 +312,6 @@ impl BoidSystem {
             }
             BoidRule::FollowLeader { leader, queue_size, distance, in_line } => {
                 let n = if *queue_size <= 1 { agents.len().max(1) } else { *queue_size };
-                // Blocking check against leaders (queue heads every n).
                 let check_block = |lpos: Vec3, lvel: Vec3| -> Option<(Vec3, f32)> {
                     let loc = pos - lpos;
                     let mul = lvel.length_squared();
@@ -378,7 +362,6 @@ impl BoidSystem {
                 let mut wanted = pa.ave.normalize_or_zero();
                 if *wander > 0.0 {
                     wanted = wanted * 1.1;
-                    // Deterministic hash wander (upstream RNG stream deviation).
                     let w = Vec3::new(
                         hash01(seed, idx as u64, self.frame as u64) * 2.0 - 1.0,
                         hash01(seed, idx as u64 + 1000, self.frame as u64) * 2.0 - 1.0,
@@ -403,7 +386,6 @@ impl BoidSystem {
                 Some((wanted, speed * val.max_speed))
             }
             BoidRule::AvoidCollision { look_ahead, obstacles } => {
-                // Deflectors (spheres) first, upstream order.
                 let speed = vel.length();
                 if speed > 1e-9 {
                     let dir = vel / speed;
@@ -436,7 +418,6 @@ impl BoidSystem {
                         return Some((wanted, ws));
                     }
                 }
-                // Boids CPA (closest point of approach), upstream formula.
                 let mut t_min = 2.0f32;
                 let mut result: Option<(Vec3, f32)> = None;
                 let look_r = look_ahead * speed;
@@ -504,9 +485,6 @@ impl BoidSystem {
                     wspeed = 0.0;
                     let facing = pa.ave.normalize_or_zero().dot(to_enemy.normalize_or_zero());
                     if facing > 0.5 {
-                        // Damage handled after brain via returned marker in wanted.z? Apply directly:
-                        // (agents is slice-shared; damage applied in step() post-pass is avoided —
-                        //  documented: health damage applied in `step` via fight bookkeeping.)
                         let _ = (facing, enemy);
                     }
                 } else {
@@ -528,8 +506,6 @@ impl BoidSystem {
         }
     }
 
-    /// Advances the whole flock one step (brain rules + body steering).
-    /// Fight damage is applied inside using a scratch copy of healths.
     pub fn step(&mut self, agents: &mut [BoidAgent], dt: f32, seed: u64) {
         let dt = if dt.is_finite() && dt > 0.0 { dt } else { 1.0 / 60.0 };
         let snapshot: Vec<BoidAgent> = agents.to_vec();
@@ -578,7 +554,6 @@ impl BoidSystem {
                     (acc, spd)
                 }
             };
-            // Fight damage: re-derive facing attacks deterministically from snapshot.
             for rule in &self.rules {
                 if let BoidRule::Fight { distance, .. } = rule {
                     let pa = &snapshot[idx];
@@ -617,7 +592,6 @@ impl BoidSystem {
 
     fn body_step(&self, agent: &mut BoidAgent, wanted: Vec3, wanted_speed_in: f32, val: &BoidValues, dt: f32) {
         let s = &self.settings;
-        // Mode transitions (simplified vs upstream ground raycast: flat ground plane).
         if agent.mode == BoidMode::OnLand && s.allow_flight && wanted.y > 0.0 {
             let dir2 = Vec3::new(agent.ave.x, 0.0, agent.ave.z).normalize_or_zero();
             let want2 = Vec3::new(wanted.x, 0.0, wanted.z).normalize_or_zero();
@@ -656,8 +630,6 @@ impl BoidSystem {
             let angle = old_dir.dot(wanted_dir).clamp(-1.0, 1.0).acos().min(val.max_ave);
             let mut axis = old_dir.cross(wanted_dir);
             if axis.length_squared() < 1e-12 {
-                // Antiparallel: pick a deterministic perpendicular axis
-                // (upstream picks random; we stay scrub-deterministic).
                 let p = if old_dir.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
                 axis = old_dir.cross(p);
             }
@@ -665,7 +637,6 @@ impl BoidSystem {
                 old_dir
             } else {
                 let axis = axis.normalize();
-                // Velocity dir rotates by the full capped angle; ave by angle*dt (upstream quirk).
                 let q = glam::Quat::from_axis_angle(axis, angle);
                 let nd = q * old_dir;
                 let qa = glam::Quat::from_axis_angle(axis, angle * dt);
@@ -680,7 +651,6 @@ impl BoidSystem {
             wanted_speed_in.min(old_speed + val.max_acc)
         };
         let mut new_vel = new_dir * new_speed;
-        // Minimum flying speed maintenance (simplified upstream level code).
         if agent.mode == BoidMode::InAir && val.min_speed > 0.0 && new_vel.length() < val.min_speed {
             new_vel = new_dir * val.min_speed;
         }
@@ -688,7 +658,6 @@ impl BoidSystem {
         if capped > val.max_speed && capped > 1e-12 {
             new_vel *= val.max_speed / capped;
         }
-        // Upstream: acc = new_vel - vel, then vel/pos integrate acc*dt (/mass).
         let mass = s.mass.max(1e-6);
         let acc = (new_vel - agent.velocity) / mass;
         agent.position += agent.velocity * dt + acc * (dt * dt * 0.5);
@@ -715,8 +684,6 @@ mod tests {
 
     #[test]
     fn kmot_sim11_flock_separate_and_goal_oracles() {
-        // Separate: two stationary agents inside personal space must move
-        // apart (with no rule they would stay exactly in place).
         let mut sys = BoidSystem::new(BoidSettings::default(), vec![BoidRule::Separate]);
         let mut a0 = agent(Vec3::new(0.0, 1.0, 0.0), Vec3::ZERO);
         a0.ave = Vec3::new(-1.0, 0.0, 0.0);
@@ -729,7 +696,6 @@ mod tests {
         assert!(agents[0].position.x < 0.0, "separate must push a0 left: {}", agents[0].position);
         assert!(agents[1].position.x > 0.4, "separate must push a1 right: {}", agents[1].position);
 
-        // Goal: lone agent steers toward target within turn/speed caps.
         let mut sys = BoidSystem::new(
             BoidSettings {
                 air_max_speed: 4.0,
@@ -755,7 +721,6 @@ mod tests {
             agents[0].position
         );
 
-        // Flock: cohesion+alignment pulls a straggler toward the group.
         let mut sys = BoidSystem::new(BoidSettings::default(), vec![BoidRule::Flock]);
         let mut agents = vec![
             agent(Vec3::new(0.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)),

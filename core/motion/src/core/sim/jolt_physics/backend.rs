@@ -1,4 +1,3 @@
-//! Authoritative `rapier3d` rigid-body, contact, and constraint solver backend for `JoltPhysicsSystem`.
 use super::body::JoltBody;
 use super::contact::JoltContactManifold;
 use super::joint::{constraint_bodies, constraint_meta, JoltConstraint};
@@ -170,7 +169,6 @@ impl std::fmt::Debug for RapierBackend {
 
 impl Clone for RapierBackend {
     fn clone(&self) -> Self {
-        // Fresh backend cleanly rebuilds from `JoltPhysicsSystem`'s serialized state on next `update`.
         Self::default()
     }
 }
@@ -390,8 +388,6 @@ fn build_rapier_joint(jc: &JoltConstraint, sub_dt: f32) -> GenericJoint {
             let locked = if *anchor_a != Vec3::ZERO || *anchor_b != Vec3::ZERO {
                 JointAxesMask::LOCKED_REVOLUTE_AXES
             } else {
-                // Pure angular motor drive (Blender MOTOR semantics): keep translation free
-                // so separate bodies do not snap inside each other at the origin.
                 JointAxesMask::ANG_Y | JointAxesMask::ANG_Z
             };
             GenericJointBuilder::new(locked)
@@ -773,7 +769,6 @@ impl RapierBackend {
         let mut broken_indices: BTreeSet<usize> = BTreeSet::new();
 
         for sub_idx in 0..n {
-            // Check fast-separating breakable constraints before stepping and real solver impulses after stepping.
             for (ci, maybe_h) in &self.joint_handles {
                 if broken_indices.contains(ci) {
                     continue;

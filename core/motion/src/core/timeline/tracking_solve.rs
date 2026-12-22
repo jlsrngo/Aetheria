@@ -1,18 +1,6 @@
-//! Feature tracking (`aetheria-motion`, roadmap M10) — deterministic marker tracking
-//! over grayscale frame sequences, in the spirit of Blender's libmv tracking pipeline
-//! (`intern/libmv/libmv/{tracking,autotrack}`) but implemented natively:
-//!
-//! - Harris corner detection for automatic track seeding (`autotrack`).
-//! - Normalized cross-correlation (NCC) patch tracking with parabolic subpixel refinement.
-//! - Forward track propagation with explicit lost-track handling (a lost track stays lost).
-//!
-//! All computations are pure functions of the input frames: identical sequences produce
-//! bit-identical tracks. Camera solving from the resulting 2D tracks lives in
-//! [`super::camera_solve`] (M11).
 
 use serde::{Deserialize, Serialize};
 
-/// Single-channel float image, row-major, values conventionally in `[0, 1]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GrayImage {
     pub width: u32,
@@ -49,19 +37,14 @@ impl GrayImage {
     }
 }
 
-/// Tracking parameters (patch template size, search window, acceptance threshold).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TrackingConfig {
     pub patch_radius: i32,
     pub search_radius: i32,
-    /// Minimum NCC score (`-1..=1`) to accept a tracked position.
     pub min_correlation: f32,
-    /// Maximum auto-detected seed points.
     pub max_points: usize,
-    /// Minimum pixel distance between auto-detected seeds.
     pub min_point_separation: f32,
-    /// Relative Harris response threshold (fraction of the maximum response).
     pub corner_threshold_rel: f32,
     pub subpixel: bool,
 }
@@ -80,7 +63,6 @@ impl Default for TrackingConfig {
     }
 }
 
-/// One accepted track observation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TrackPoint {
     pub x: f32,
@@ -88,8 +70,6 @@ pub struct TrackPoint {
     pub score: f32,
 }
 
-/// A feature track across a frame sequence; positions are `None` before seeding is
-/// impossible and after the track is lost (tracks never resurrect).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeatureTrack {
     pub id: usize,
@@ -143,9 +123,6 @@ fn ncc(a: &[f32], b: &[f32]) -> Option<f32> {
     Some(num / (da.sqrt() * db.sqrt()))
 }
 
-/// Tracks one patch from `prev` to `curr` by exhaustive NCC search around `start`.
-/// Returns the best position (with optional parabolic subpixel refinement) when its
-/// correlation reaches `cfg.min_correlation`.
 pub fn track_patch(
     prev: &GrayImage,
     curr: &GrayImage,
@@ -205,7 +182,6 @@ pub fn track_patch(
     })
 }
 
-/// Harris corner detection with greedy min-separation non-maximum suppression.
 pub fn detect_corners(image: &GrayImage, cfg: &TrackingConfig) -> Vec<(f32, f32)> {
     let w = image.width as i32;
     let h = image.height as i32;
@@ -213,13 +189,12 @@ pub fn detect_corners(image: &GrayImage, cfg: &TrackingConfig) -> Vec<(f32, f32)
     if w <= 2 * margin || h <= 2 * margin || cfg.max_points == 0 {
         return Vec::new();
     }
-    // Image gradients (central differences) and smoothed structure-tensor sums (3x3 box).
     let grad = |x: i32, y: i32| -> (f32, f32) {
         let ix = (image.pixel(x + 1, y) - image.pixel(x - 1, y)) * 0.5;
         let iy = (image.pixel(x, y + 1) - image.pixel(x, y - 1)) * 0.5;
         (ix, iy)
     };
-    let mut scored: Vec<(f32, f32, f32)> = Vec::new(); // (response, x, y)
+    let mut scored: Vec<(f32, f32, f32)> = Vec::new();
     let mut max_response = 0.0f32;
     for y in margin..h - margin {
         for x in margin..w - margin {
@@ -264,8 +239,6 @@ pub fn detect_corners(image: &GrayImage, cfg: &TrackingConfig) -> Vec<(f32, f32)
     chosen
 }
 
-/// Tracks every seed point forward through the sequence. Once a track is lost it stays
-/// lost (`None` for all remaining frames).
 pub fn track_sequence(
     frames: &[GrayImage],
     initial_points: &[(f32, f32)],
@@ -318,7 +291,6 @@ pub fn track_sequence(
     Ok(tracks)
 }
 
-/// Automatic tracking: Harris-detect seeds on frame 0, then track them through the sequence.
 pub fn autotrack_sequence(
     frames: &[GrayImage],
     cfg: &TrackingConfig,
@@ -389,7 +361,6 @@ mod tests {
 
     #[test]
     fn autotrack_seeds_corners_and_tracks_them() {
-        // Checkerboard-ish texture with strong corners everywhere.
         let mut data = Vec::new();
         for y in 0..48 {
             for x in 0..64 {

@@ -1,8 +1,3 @@
-//! Fase 2D — Deterministic Character Overlay & Layer Blending Pipeline (`aetheria-motion`).
-//!
-//! Enforces explicit stage ordering (`Base -> Locomotion -> Action -> Overlay -> Ik -> Manual -> SecondarySpring`),
-//! weight-based `Override` & `Additive` blending, per-bone/channel conflict priority,
-//! and strict separation of `RootMotionState` from `BodyPoseState`.
 
 use crate::core::action::ActionClip;
 use crate::core::interpolation::{
@@ -95,8 +90,6 @@ fn lerp_angle_shortest(a: f32, b: f32, w: f32) -> f32 {
     a + diff * w
 }
 
-/// Evaluates an arbitrary stack of character motion layers in deterministic
-/// `(stage, priority, input_order)` order with weight-based `Override` / `Additive` blending.
 pub fn evaluate_character_layer_stack(layers: &[MotionLayer]) -> EvaluatedCharacterPose {
     let mut ordered: Vec<(usize, &MotionLayer)> = layers.iter().enumerate().collect();
     ordered.sort_by(|(ia, a), (ib, b)| {
@@ -120,7 +113,6 @@ pub fn evaluate_character_layer_stack(layers: &[MotionLayer]) -> EvaluatedCharac
         }
         out.active_layers.push(layer.id.clone());
 
-        // Root motion stays strictly separated from body pose channels/bones
         if let Some(rm) = layer.root_motion {
             if !has_root {
                 out.root = rm;
@@ -183,7 +175,6 @@ pub fn evaluate_character_layer_stack(layers: &[MotionLayer]) -> EvaluatedCharac
     out
 }
 
-/// Parameterized motion personality profile decoupled from visual appearance presets (`gerak/FASE-9`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionPersonalitySpec {
@@ -280,7 +271,6 @@ impl MotionPersonalitySpec {
     }
 }
 
-/// Non-linear Animation (NLA) sequence strip scheduling a sampled keyframe sequence with fade-in/out.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NlaMotionClip {
@@ -297,7 +287,6 @@ pub struct NlaMotionClip {
     pub stage: LayerStage,
     #[serde(default)]
     pub blend_mode: BlendMode,
-    /// Sorted `(local_time_s, MotionLayer)` keyframes.
     pub keyframes: Vec<(f32, MotionLayer)>,
 }
 
@@ -371,7 +360,6 @@ fn sample_nla_clip_at(clip: &NlaMotionClip, global_t: f32) -> Option<MotionLayer
     Some(out)
 }
 
-/// Evaluates an NLA clip track with automatic blend-in/blend-out crossfades at `time_s`.
 pub fn evaluate_nla_timeline(clips: &[NlaMotionClip], time_s: f32) -> EvaluatedCharacterPose {
     let active_layers: Vec<MotionLayer> = clips
         .iter()
@@ -380,8 +368,6 @@ pub fn evaluate_nla_timeline(clips: &[NlaMotionClip], time_s: f32) -> EvaluatedC
     evaluate_character_layer_stack(&active_layers)
 }
 
-/// Separates accumulated root motion travel from body layers so animations can drive in-place
-/// skeletons while world navigation moves the character root transform independently.
 pub fn extract_root_motion(layers: &[MotionLayer]) -> (RootMotionState, Vec<MotionLayer>) {
     let evaluated = evaluate_character_layer_stack(layers);
     let mut in_place = layers.to_vec();
@@ -391,15 +377,7 @@ pub fn extract_root_motion(layers: &[MotionLayer]) -> (RootMotionState, Vec<Moti
     (evaluated.root, in_place)
 }
 
-// ============================================================================
-// Full NLA engine (kernels K-MOT7/K-MOT8): tracks, typed strips, 5 blend
-// modes, 3 extend modes, repeat/scale/reverse/trim, animated strip
-// time/influence, transitions, meta-strips, and bake-down to one ActionClip.
-// Times are seconds (Aetheria convention); strip `scale` is a duration scale:
-// action time advances at `local / scale`.
-// ============================================================================
 
-/// Blender `eNlaStrip_Blend_Mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NlaBlendMode {
@@ -411,7 +389,6 @@ pub enum NlaBlendMode {
     Combine,
 }
 
-/// Blender `eNlaStrip_Extrapolate_Mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NlaExtendMode {
@@ -421,7 +398,6 @@ pub enum NlaExtendMode {
     Nothing,
 }
 
-/// Strip flavour (Blender strip types Clip / Transition / Meta).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NlaStripKind {
@@ -431,9 +407,6 @@ pub enum NlaStripKind {
     Meta,
 }
 
-/// A strip-local F-Curve (animated influence / strip time) plus its spec.
-/// Strip-level `FcurveModifierEntry`s are appended to this spec at evaluation
-/// (Blender applies strip FModifiers to exactly these curves).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AnimatedCurve {
@@ -445,9 +418,6 @@ fn default_one_f32_nla() -> f32 {
     1.0
 }
 
-/// One NLA strip. For `Clip` strips `action_id`/`slot_id` reference an
-/// [`ActionClip`]; for `Meta` strips `strips` holds the nested strips in
-/// meta-local seconds; `Transition` strips blend their neighbouring clips.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NlaStrip {
@@ -572,7 +542,6 @@ impl NlaStrip {
     }
 }
 
-/// One NLA track (stack order bottom → top as stored in [`NlaStack`]).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NlaTrack {
@@ -583,7 +552,6 @@ pub struct NlaTrack {
     pub strips: Vec<NlaStrip>,
 }
 
-/// Ordered NLA stack evaluated by [`evaluate_nla_stack`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NlaStack {
@@ -620,11 +588,6 @@ fn eval_animated_curve(
     interpolate_keyframes_scalar_ex(&curve.keys, t, default, &spec)
 }
 
-/// Maps global time to action time for a Clip strip; `None` when the strip is
-/// inactive at `t` under its extend mode. See module docs for scale semantics.
-/// `hold_before` gates pre-start Hold extrapolation: within a sequenced track
-/// only the first clip may hold its first frame backwards (later clips must
-/// not appear before their start and overwrite transitions/predecessors).
 fn strip_action_time(strip: &NlaStrip, t: f32, hold_before: bool) -> Option<f32> {
     let span = strip.end_s - strip.start_s;
     if !(span > 0.0) || !t.is_finite() {
@@ -881,7 +844,6 @@ fn evaluate_nla_stack_inner(
         if track.muted || (solo_active && !track.solo) {
             continue;
         }
-        // Stable sort by start time (stored order breaks ties).
         let mut order: Vec<(usize, &NlaStrip)> = track.strips.iter().enumerate().collect();
         order.sort_by(|(ia, a), (ib, b)| a.start_s.total_cmp(&b.start_s).then_with(|| ia.cmp(ib)));
         for (pos, strip) in order.iter().map(|(_, s)| *s).enumerate() {
@@ -953,9 +915,6 @@ fn strip_stage_of(_strip: &NlaStrip) -> LayerStage {
     LayerStage::Action
 }
 
-/// Evaluates a full NLA stack at `time_s` (tracks bottom → top; solo silences
-/// non-solo tracks; muted tracks are skipped; `protected` is editor metadata
-/// and does not affect evaluation).
 pub fn evaluate_nla_stack(
     stack: &NlaStack,
     actions: &BTreeMap<String, ActionClip>,
@@ -964,8 +923,6 @@ pub fn evaluate_nla_stack(
     evaluate_nla_stack_inner(stack, actions, time_s).0
 }
 
-/// Generates `Transition` strips between adjacent Clip strips of a track
-/// (blend window ending at the next clip's start). Returns how many were added.
 pub fn auto_blend_transitions(track: &mut NlaTrack, blend_s: f32) -> usize {
     if !(blend_s > 0.0) {
         return 0;
@@ -1012,10 +969,6 @@ pub fn auto_blend_transitions(track: &mut NlaTrack, blend_s: f32) -> usize {
     added
 }
 
-/// NLA Bake Down: samples the live stack at `fps` over `[t0, t1]` into one
-/// clean [`ActionClip`] (single `default` slot). Evaluated at the bake sample
-/// times, the baked clip reproduces the live pose exactly (keys land on the
-/// sample grid), which is the gate for export/edit round-trips.
 pub fn bake_nla_to_action(
     stack: &NlaStack,
     actions: &BTreeMap<String, ActionClip>,
@@ -1103,7 +1056,6 @@ mod tests {
         let mut spring_bones = HashMap::new();
         spring_bones.insert("tail_0".into(), Quat::from_rotation_y(0.25));
 
-        // Intentionally supply layers out of stage order to prove deterministic ordering
         let layers = vec![
             MotionLayer {
                 id: "tail_spring".into(),
@@ -1155,14 +1107,10 @@ mod tests {
         ];
 
         let pose = evaluate_character_layer_stack(&layers);
-        // Root travel preserved intact despite overlays
         assert!((pose.root.pos.z - 1.4).abs() < 1e-5);
-        // Crouch from locomotion preserved, armR.raise overridden by wave_gesture
         assert!((pose.channels["crouch"] - 0.08).abs() < 1e-5);
         assert!((pose.channels["armR.raise"] - 0.90).abs() < 1e-5);
-        // Additive head turn applied with weight 0.5 -> 12 deg
         assert!((pose.channels["headYaw"] - 12.0).abs() < 1e-4);
-        // IK & secondary spring bones both present
         assert!(pose.bone_rot_offsets["HandR"].angle_between(Quat::from_rotation_x(0.45)) < 1e-4);
         assert!(pose.bone_rot_offsets["tail_0"].angle_between(Quat::from_rotation_y(0.20)) < 1e-3);
         assert_eq!(pose.active_layers[0], "walk_loco");
@@ -1286,23 +1234,19 @@ mod tests {
             NlaStrip::clip(id, action, start, end, 0.0, 2.0)
         };
 
-        // Repeat=2 over span 4s: t=3 -> action t=1 -> legL=5.
         let mut rep = strip("w", "walk", 0.0, 4.0);
         rep.repeat = 2.0;
         let stack = NlaStack { tracks: vec![NlaTrack { name: "base".into(), strips: vec![rep], ..Default::default() }] };
         let pose = evaluate_nla_stack(&stack, &actions, 3.0);
         assert!((pose.channels["legL"] - 5.0).abs() < 1e-4, "legL={}", pose.channels["legL"]);
-        // Hold after end: t=9 holds the end pose (legL at action end of last cycle = 10 at pos=cycle? played>total clamp -> pos=cycle -> action_end=2 -> 10).
         let pose = evaluate_nla_stack(&stack, &actions, 9.0);
         assert!((pose.channels["legL"] - 10.0).abs() < 1e-4, "hold legL={}", pose.channels["legL"]);
 
-        // Extend Nothing: inactive before start.
         let mut nothing = strip("n", "walk", 2.0, 4.0);
         nothing.extend_mode = NlaExtendMode::Nothing;
         let stack2 = NlaStack { tracks: vec![NlaTrack { name: "t".into(), strips: vec![nothing], ..Default::default() }] };
         assert!(evaluate_nla_stack(&stack2, &actions, 1.0).channels.is_empty());
 
-        // Blend modes over a Replace base of 10 (walk end): Subtract 3 -> 7 (wave legL=100 constant? use dedicated const actions instead).
         let mut base = ActionClip::new("base", "B", 30.0, (0.0, 30.0));
         base.set_channel("", "x", vec![lin(0.0, 10.0)]).unwrap();
         base.set_channel("", "hero.scale", vec![lin(0.0, 1.5)]).unwrap();
@@ -1327,7 +1271,6 @@ mod tests {
         assert!((combined.channels["x"] - 13.0).abs() < 1e-4, "combine x={}", combined.channels["x"]);
         assert!((combined.channels["hero.scale"] - 3.0).abs() < 1e-4, "combine scale={}", combined.channels["hero.scale"]);
 
-        // Bone mask: wave strip masked to HandR only adds the bone, not armR channel from walk tracks below.
         let mut wave_strip = strip("wave", "wave", 0.0, 1.0);
         wave_strip.blend_mode = NlaBlendMode::Add;
         wave_strip.bone_mask = Some(HashSet::from(["HandR".to_string()]));
@@ -1337,7 +1280,6 @@ mod tests {
         assert!(pose.bone_rot_offsets.contains_key("HandR"));
         assert!(!pose.channels.contains_key("armR"), "mask must exclude armR, got {:?}", pose.channels.keys().collect::<Vec<_>>());
 
-        // Muted track skipped; solo track silences others.
         let mut muted = strip("m", "wave", 0.0, 1.0);
         muted.id = "m".into();
         let stack_muted = NlaStack { tracks: vec![NlaTrack { name: "t".into(), muted: true, strips: vec![muted], ..Default::default() }] };
@@ -1360,7 +1302,6 @@ mod tests {
         actions.insert("a".into(), a_clip);
         actions.insert("b".into(), b_clip);
 
-        // Auto transition between A [0,1] and B [2,3]: blend window [1.5,2].
         let mut track = NlaTrack {
             name: "t".into(),
             strips: vec![
@@ -1372,11 +1313,9 @@ mod tests {
         let added = auto_blend_transitions(&mut track, 0.5);
         assert_eq!(added, 1);
         let stack = NlaStack { tracks: vec![track] };
-        // Midpoint of transition: smoothstep(0.5)=0.5 -> (10+20)/2=15 blended Replace over held A(=10?) -> transition layer 15 replaces.
         let mid = evaluate_nla_stack(&stack, &actions, 1.75);
         assert!((mid.channels["x"] - 15.0).abs() < 0.5, "transition mid x={}", mid.channels["x"]);
 
-        // Animated strip time: slow-start curve holds action time near 0 until t=1.
         let mut slow = NlaStrip::clip("sa", "a", 0.0, 2.0, 0.0, 1.0);
         slow.animated_strip_time = Some(AnimatedCurve {
             keys: vec![lin(0.0, 0.0), lin(1.0, 0.0), lin(2.0, 1.0)],
@@ -1386,7 +1325,6 @@ mod tests {
         let early = evaluate_nla_stack(&stack_slow, &actions, 0.5);
         assert!((early.channels["x"]).abs() < 1e-4, "animated time early x={}", early.channels["x"]);
 
-        // Animated influence ramps 0 -> 1: at t=0 influence 0 (no contribution).
         let mut inf = NlaStrip::clip("sa", "a", 0.0, 2.0, 0.0, 1.0);
         inf.animated_influence = Some(AnimatedCurve {
             keys: vec![lin(0.0, 0.0), lin(2.0, 1.0)],
@@ -1395,7 +1333,6 @@ mod tests {
         let stack_inf = NlaStack { tracks: vec![NlaTrack { name: "t".into(), strips: vec![inf], ..Default::default() }] };
         assert!(!evaluate_nla_stack(&stack_inf, &actions, 0.0).channels.contains_key("x"));
 
-        // Meta strip wraps A and evaluates it (offset start).
         let meta = NlaStrip {
             id: "meta".into(),
             kind: NlaStripKind::Meta,
@@ -1410,7 +1347,6 @@ mod tests {
         let mp = evaluate_nla_stack(&stack_meta, &actions, 5.5);
         assert!((mp.channels["x"] - 5.0).abs() < 1e-4, "meta x={}", mp.channels["x"]);
 
-        // Bake-down reproduces live evaluation at bake sample times (< 1e-4).
         let baked = bake_nla_to_action(&stack, &actions, "baked", "Baked", 10.0, 0.0, 3.0).unwrap();
         baked.validate().unwrap();
         for tt in [0.0, 0.5, 1.75, 2.5, 3.0] {
@@ -1442,7 +1378,6 @@ mod tests {
         let stack = NlaStack {
             tracks: vec![NlaTrack { name: "t".into(), strips: vec![hf], ..Default::default() }],
         };
-        // Blender anim_sys.cc: HoldForward produces nothing before strip start, and clamps after strip end.
         assert!(!evaluate_nla_stack(&stack, &actions, 1.0).channels.contains_key("x"));
         let at_end = evaluate_nla_stack(&stack, &actions, 4.0).channels["x"];
         let far_past = evaluate_nla_stack(&stack, &actions, 99.5).channels["x"];

@@ -1,9 +1,3 @@
-//! motion-lang: Formal Motion Grammar (GBNF), Universal Motion JSON Parser,
-//! Semantic DAG Validator, and Evaluator (exact architectural mirror of `forma-lang`).
-//!
-//! Pipeline:
-//! `UniversalMotionDoc (JSON)` -> `validate_universal_motion_doc` -> `parse_universal_doc_to_ir`
-//! -> `MotionIrProgram` -> `eval_universal_motion_doc` -> `crate::SimulationWorld`.
 
 pub use crate::core::contract::{
     migrate_universal_motion_json, validate_universal_motion_doc,
@@ -15,14 +9,8 @@ pub use crate::core::motion_ir::{
 };
 pub use crate::core::world::{SimulationWorld, WorldSnapshot};
 
-/// Formal GBNF grammar for Aetheria Motion operations (`grammar/aetheria_motion.gbnf`),
-/// mirroring `forma_lang::SPEC_PIPE_GBNF`.
 pub const SPEC_MOTION_GBNF: &str = include_str!("../../../../grammar/aetheria_motion.gbnf");
 
-/// K-SIM22 physics/simulation op names admitted by the GBNF `physics-op`
-/// production (cloth/softbody/hair/fluid/rigid/particles/force fields/
-/// dynamic paint/ocean/bake plus GeoNodes zone & spatial ops). Mirrors
-/// `grammar/aetheria_motion.gbnf`; keep the two in sync (tested below).
 pub const PHYSICS_OP_NAMES: &[&str] = &[
     "cloth_sim", "softbody_sim", "hair_sim", "hair_groom",
     "fluid_domain", "fluid_flow", "fluid_effector",
@@ -35,7 +23,6 @@ pub const PHYSICS_OP_NAMES: &[&str] = &[
     "vdb_grid", "wave_modifier",
 ];
 
-/// K-SIM22 typed vocabularies referenced by GBNF sim-arg values.
 pub const FORCE_FIELD_KINDS: &[&str] = &[
     "force", "wind", "vortex", "magnetic", "harmonic", "charge",
     "lennard_jones", "texture", "curve_guide", "boid", "turbulence",
@@ -51,14 +38,11 @@ pub const CONSTRAINT_KINDS: &[&str] = &[
 ];
 pub const FLUID_KINDS: &[&str] = &["liquid", "gas", "flip", "apic", "smoke", "fire"];
 
-/// Evaluates a `UniversalMotionDoc` JSON document through the full Grammar -> Parser -> Motion IR
-/// -> Semantic DAG Validation -> `SimulationWorld` pipeline.
 pub fn eval_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<SimulationWorld, String> {
     let ir = parse_universal_doc_to_ir(doc)?;
     Ok(SimulationWorld::from_ir_program(ir))
 }
 
-/// Evaluates raw Universal Motion JSON text (with automatic v0->v1 migration) into a `SimulationWorld`.
 pub fn eval_motion_json(raw_json: &str) -> Result<SimulationWorld, String> {
     let raw_val: serde_json::Value =
         serde_json::from_str(raw_json).map_err(|e| format!("motion-lang JSON parse error: {e}"))?;
@@ -135,7 +119,6 @@ mod tests {
                 );
             }
         }
-        // Typed productions are referenced by sim-arg (grammar stays connected).
         for rule in ["physics-op", "sim-arg-list", "force-kind", "rigid-kind", "rigid-shape", "constraint-kind", "fluid-kind"] {
             assert!(SPEC_MOTION_GBNF.contains(rule), "grammar missing rule {rule}");
         }

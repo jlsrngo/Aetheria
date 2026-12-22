@@ -1,11 +1,9 @@
-//! CPU compositing for visual effect kinds kept separate from the effect state-machine module.
 use crate::core::effects::{eval_effect_at_time, EffectSpec, EffectStackEvaluation};
 
 fn color(effect: &EffectSpec) -> [u8; 4] {
     effect.color.unwrap_or([255, 220, 90, 255])
 }
 
-/// Returns active visual overlay descriptors for renderer consumers.
 pub fn evaluate_visual_effects(effects: &[EffectSpec], t: f32) -> Vec<serde_json::Value> {
     effects
         .iter()
@@ -76,7 +74,6 @@ pub fn evaluate_visual_effects(effects: &[EffectSpec], t: f32) -> Vec<serde_json
         .collect()
 }
 
-/// Applies evaluated transform-effect descriptors to standard snapshot fields consumed by renderers.
 pub fn apply_transform_effects(entity: &mut serde_json::Value, descriptors: &[serde_json::Value]) {
     let Some(map) = entity.as_object_mut() else {
         return;
@@ -170,8 +167,6 @@ pub fn apply_transform_effects(entity: &mut serde_json::Value, descriptors: &[se
     }
 }
 
-/// Applies supported visual effect kinds in stack order to an RGBA8 image.
-/// Unknown/non-visual kinds remain no-ops here; transform and scheduling semantics stay in `effects`.
 pub fn composite_visual_effects_rgba(
     rgba: &mut [u8],
     width: u32,
@@ -263,7 +258,6 @@ pub fn composite_visual_effects_rgba(
     }
 }
 
-/// Backward-compatible combined entry point: existing movement/deferred compositing, then visual overlays.
 pub fn composite_runtime_effects_rgba(
     rgba: &mut [u8],
     width: u32,

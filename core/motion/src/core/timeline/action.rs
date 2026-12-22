@@ -1,13 +1,3 @@
-//! Reusable Action datablock (kernel K-MOT1, Blender `bAction` parity):
-//! a named, slotted clip (`ActionClip` → `ActionSlot` → channel bags) that can
-//! be driven by many NLA strips / entities / AnimData bindings without copying
-//! keyframe data. Key times are seconds (consistent with the rest of
-//! `core/motion`); `frame_range`/`fps` mirror Blender frame semantics via
-//! [`ActionClip::frame_range_s`].
-//!
-//! Channel targets are deterministic Aetheria paths, e.g.
-//! `"bone:HandR/loc.x"`, `"entity:hero/pos.y"`, `"shapekey:jawOpen"`,
-//! `"mat:cloth/roughness"`, `"camera:fov"`, `"light:key/intensity"`.
 
 use crate::core::interpolation::{interpolate_keyframes_scalar, normalize_keyframes, slerp_shortest_path, ScalarKeyframe};
 use crate::core::overlay::{LayerStage, MotionLayer, RootMotionState};
@@ -19,7 +9,6 @@ fn default_fps() -> f32 {
     30.0
 }
 
-/// Marker flavour inside an action timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ActionMarkerKind {
@@ -39,8 +28,6 @@ pub struct ActionMarker {
     pub kind: ActionMarkerKind,
 }
 
-/// Named channel group (Blender `bActionGroup`): poses/keys on these target
-/// paths move together in editors and LLM summaries.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionGroup {
@@ -49,29 +36,22 @@ pub struct ActionGroup {
     pub channels: Vec<String>,
 }
 
-/// All tracks bound to one slot of an action.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionChannelBag {
-    /// Scalar channels by target path.
     #[serde(default)]
     pub channels: BTreeMap<String, Vec<ScalarKeyframe>>,
-    /// Bone rotation-offset tracks (quaternion keys by bone name).
     #[serde(default)]
     pub bone_rot_keys: BTreeMap<String, Vec<(f32, Quat)>>,
-    /// Root-motion keys `(time_s, state)`.
     #[serde(default)]
     pub root_keys: Vec<(f32, RootMotionState)>,
 }
 
-/// Reusable, slotted action clip. Slot `""` resolves to slot `"default"` when
-/// present, so single-character clips need only one implicit slot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionClip {
     pub id: String,
     pub name: String,
-    /// `(first_frame, last_frame)` in Blender frame units at `fps`.
     pub frame_range: (f32, f32),
     #[serde(default = "default_fps")]
     pub fps: f32,
@@ -132,7 +112,6 @@ impl ActionClip {
         None
     }
 
-    /// Inserts/replaces a scalar channel track in a slot, normalizing keys.
     pub fn set_channel(
         &mut self,
         slot_id: &str,
@@ -176,7 +155,6 @@ impl ActionClip {
         Ok(())
     }
 
-    /// Samples all scalar channels of a slot at `time_s` (seconds, action-local).
     pub fn sample_slot_channels(&self, slot_id: &str, time_s: f32) -> BTreeMap<String, f32> {
         let mut out = BTreeMap::new();
         let Some(bag) = self.get_slot(slot_id) else {
@@ -193,8 +171,6 @@ impl ActionClip {
         out
     }
 
-    /// Samples a slot as a [`MotionLayer`] (channels + bone rot offsets + root)
-    /// ready for the overlay/NLA blending pipeline.
     pub fn sample_slot_layer(&self, slot_id: &str, time_s: f32) -> Option<MotionLayer> {
         let bag = self.get_slot(slot_id)?;
         let mut layer = MotionLayer {
@@ -219,7 +195,6 @@ impl ActionClip {
         Some(layer)
     }
 
-    /// Channel paths belonging to a named group (`""` = all paths in slot).
     pub fn group_channels(&self, group_name: &str) -> Vec<String> {
         if group_name.is_empty() {
             let mut all: Vec<String> = Vec::new();
@@ -335,8 +310,6 @@ mod tests {
     #[test]
     fn kmot1_two_slot_action_samples_independently() {
         let mut clip = ActionClip::new("fight", "Fight", 30.0, (0.0, 60.0));
-        // Slot A (hero) punches; slot B (partner) blocks. Same keys shape,
-        // different values: sampling must not cross-contaminate slots.
         clip.set_channel("", "bone:HandR/loc.x", vec![lin(0.0, 0.0), lin(1.0, 2.0)]).unwrap();
         clip.set_channel("partner", "bone:HandR/loc.x", vec![lin(0.0, 5.0), lin(1.0, 5.0)]).unwrap();
         clip.set_channel("", "mat:blade/emissive", vec![lin(0.0, 0.0), lin(2.0, 4.0)]).unwrap();
@@ -358,7 +331,6 @@ mod tests {
         assert!((hero["mat:blade/emissive"] - 1.0).abs() < 1e-5);
         assert!(!partner.contains_key("mat:blade/emissive"));
 
-        // Bone rot slerp midpoint is the half rotation.
         clip.set_bone_rot_keys(
             "",
             "HandR",
@@ -372,17 +344,14 @@ mod tests {
         let expect = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
         assert!(layer.bone_rot_offsets["HandR"].angle_between(expect) < 1e-4);
 
-        // Frame range converts through fps.
         assert!((clip.frame_range_s().1 - 2.0).abs() < 1e-5);
         assert!((clip.duration_s() - 2.0).abs() < 1e-5);
         assert_eq!(clip.group_channels("Arm.R"), vec!["bone:HandR/loc.x".to_string()]);
 
-        // Serde round-trip preserves slots (ScalarKeyframe now serializable).
         let json = serde_json::to_string(&clip).unwrap();
         let back: ActionClip = serde_json::from_str(&json).unwrap();
         assert_eq!(back, clip);
 
-        // Validation rejects bad fps / empty range with [CHECK].
         let bad = ActionClip::new("x", "X", 0.0, (0.0, 1.0));
         assert!(bad.validate().unwrap_err().contains("[CHECK]"));
         let bad2 = ActionClip::new("x", "X", 30.0, (5.0, 5.0));

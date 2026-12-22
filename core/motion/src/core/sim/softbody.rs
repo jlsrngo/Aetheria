@@ -1,10 +1,3 @@
-//! Soft-body solver (kernel K-SIM2): Blender `softbody.cc` spring-mass
-//! system — goal springs with snap + friction, edge pull/push springs
-//! (`sb_spring_force` with `1/(1-k)-1` stiffness mapping and ^4 spring
-//! weights), stiff-quad diagonal springs, second-order bend springs,
-//! media + spring friction, gravity and force-field effectors.
-//!
-//! Aero-edge forces are approximated by spring damping only (documented).
 
 use super::force_fields::{eval_force_fields, EffectedPoint, ForceFieldSpec};
 use glam::Vec3;
@@ -25,33 +18,22 @@ pub struct BodySpring {
     pub v2: usize,
     pub rest_len: f32,
     pub kind: SpringKind,
-    /// Vertex-group spring weight (averaged, ^4 applied per upstream).
     pub weight: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoftBodyConfig {
-    /// Pull stiffness mapping input (Blender `inspring` 0..1-ish).
     pub pull: f32,
-    /// Push stiffness mapping input (Blender `inpush`).
     pub push: f32,
-    /// Spring viscous friction (`infrict`).
     pub damping: f32,
-    /// Goal spring coefficient (`goalspring`).
     pub goal_spring: f32,
-    /// Goal friction (`goalfrict`).
     pub goal_friction: f32,
-    /// Goal weight remap range (mingoal..maxgoal).
     pub min_goal: f32,
     pub max_goal: f32,
-    /// Goal snap threshold (Blender `SOFTGOALSNAP` ~0.999): >= snaps to goal.
     pub goal_snap: f32,
-    /// Second-order bend spring factor (`secondspring`).
     pub bend_stiffness: f32,
-    /// Stiff-quad shear stiffness (`shearstiff`, squared in force).
     pub shear_stiffness: f32,
-    /// Media friction (velocity-proportional damping).
     pub media_friction: f32,
     pub gravity: [f32; 3],
     pub substeps: usize,
@@ -84,32 +66,24 @@ impl Default for SoftBodyConfig {
 pub struct SoftBody {
     pub positions: Vec<Vec3>,
     pub velocities: Vec<Vec3>,
-    /// Rest (original) positions in object space.
     pub orig: Vec<Vec3>,
-    /// Previous goal-frame positions (for goal velocity).
     pub prev_goal: Vec<Vec3>,
     pub springs: Vec<BodySpring>,
-    /// Per-vertex goal weights (0..1 before min/max remap).
     #[serde(default)]
     pub goal_weights: Vec<f32>,
-    /// Per-vertex spring weights (vgroup spring).
     #[serde(default)]
     pub spring_weights: Vec<f32>,
-    /// Per-vertex mass weights (vgroup_mass).
     #[serde(default)]
     pub mass_weights: Vec<f32>,
     pub config: SoftBodyConfig,
 }
 
 fn spring_k(k: f32) -> f32 {
-    // Blender inner-spring constant mapping: 1/(1-k) - 1 (k clamped < 1).
     let k = k.clamp(-8.0, 0.999_999);
     1.0 / (1.0 - k) - 1.0
 }
 
 impl SoftBody {
-    /// Builds from a Forma mesh: edge springs + stiff-quad diagonals +
-    /// second-order bend springs (vertex to second neighbors).
     pub fn from_mesh(
         mesh: &geometry::core::PolyMesh,
         config: SoftBodyConfig,
@@ -141,7 +115,6 @@ impl SoftBody {
             let w = 0.5 * (weight_at(&spring_weights, a, 1.0) + weight_at(&spring_weights, b, 1.0));
             springs.push(BodySpring { v1: a, v2: b, rest_len: rest, kind, weight: w });
         };
-        // Edges + quad diagonals.
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
         for fi in 0..mesh.faces.len() {
             let f = &mesh.faces[fi];
@@ -161,7 +134,6 @@ impl SoftBody {
                 push_spring(f.verts[1], f.verts[3], SpringKind::StiffQuad, &mut springs);
             }
         }
-        // Second-order bend springs: vertex <-> second neighbors via a common neighbor.
         let bend_pairs: Vec<(usize, usize)> = {
             let mut pairs = Vec::new();
             for a in 0..nv {
@@ -203,9 +175,6 @@ impl SoftBody {
         (self.config.mass * w).max(1e-6)
     }
 
-    /// Advances the soft body by `dt`. `goal_positions` (optional) are the
-    /// animated target positions (orig transformed by the caller, e.g.
-    /// bone pose); `None` keeps rest positions as goals.
     pub fn step(
         &mut self,
         dt: f32,
@@ -227,18 +196,14 @@ impl SoftBody {
         for _ in 0..(substeps as usize) {
             let mut forces: Vec<Vec3> = vec![Vec3::ZERO; nv];
             let gravity = Vec3::from_array(self.config.gravity);
-            // Goals.
             for i in 0..nv {
                 let gw = self.final_goal(i);
                 if gw >= self.config.goal_snap {
-                    // Snap: follow goal exactly, skip ODE forces.
                     self.positions[i] = goal[i];
                     self.velocities[i] = (goal[i] - self.prev_goal[i]) / h;
                     continue;
                 }
                 if gw > 0.0 && self.config.goal_spring != 0.0 {
-                    // Blender softbody.cc goal stiffness scale (~180x raw spring_k)
-                    // with semi-implicit regularization so high goal_spring never explodes.
                     let m = self.mass_at(i);
                     let raw_ks = spring_k(gw * self.config.goal_spring) * 160.0;
                     let ks = raw_ks / (1.0 + raw_ks * h * h / m);
@@ -261,7 +226,6 @@ impl SoftBody {
                     forces[i] += eval_force_fields(fields, &ep, h, 0.0) * self.mass_at(i);
                 }
             }
-            // Springs.
             for sp in &self.springs {
                 let (a, b) = (sp.v1, sp.v2);
                 let dir = self.positions[a] - self.positions[b];
@@ -282,7 +246,6 @@ impl SoftBody {
                 let f = diru * ((sp.rest_len - dist) * ff);
                 forces[a] += f;
                 forces[b] -= f;
-                // Viscous spring damping along the spring axis.
                 let kd = self.config.damping;
                 if kd != 0.0 {
                     let proj = (self.velocities[a] - self.velocities[b]).dot(diru);
@@ -291,7 +254,6 @@ impl SoftBody {
                     forces[b] -= df;
                 }
             }
-            // Integrate.
             for i in 0..nv {
                 if self.final_goal(i) >= self.config.goal_snap {
                     continue;
@@ -304,7 +266,6 @@ impl SoftBody {
                     self.velocities[i] = Vec3::ZERO;
                 }
             }
-            // Collisions: spheres + ground plane (position clamp).
             for i in 0..nv {
                 if self.final_goal(i) >= self.config.goal_snap {
                     continue;
@@ -328,7 +289,6 @@ impl SoftBody {
         self.prev_goal = goal;
     }
 
-    /// Writes simulated positions back into a template mesh.
     pub fn to_mesh(&self, template: &geometry::core::PolyMesh) -> geometry::core::PolyMesh {
         let mut out = template.clone();
         for (dst, src) in out.verts.iter_mut().zip(self.positions.iter()) {
@@ -367,8 +327,6 @@ mod tests {
         let cfg = SoftBodyConfig { gravity: [0.0, 0.0, 0.0], goal_spring: 0.5, ..Default::default() };
         let mut sb = SoftBody::from_mesh(&mesh, cfg, vec![0.5; nv], vec![], vec![]);
         assert!(!sb.springs.is_empty());
-        // Stretch everything +x by 0.5, then step with goals at rest: spring
-        // goal must pull positions back toward orig (distance shrinks).
         for p in sb.positions.iter_mut() {
             p.x += 0.5;
         }
@@ -389,7 +347,6 @@ mod tests {
             .sum();
         assert!(after < before * 0.8, "goal spring must recover ({before} -> {after})");
 
-        // Snap: goal weight >= snap threshold follows the goal exactly.
         let mut sb2 = SoftBody::from_mesh(
             &mesh,
             SoftBodyConfig { gravity: [0.0, 0.0, 0.0], ..Default::default() },
@@ -407,7 +364,6 @@ mod tests {
             .sum();
         assert!(err < 1e-5, "snap goal must follow exactly, err={err}");
 
-        // Gravity sag: free sheet falls.
         let mut sb3 = SoftBody::from_mesh(
             &mesh,
             SoftBodyConfig::default(),

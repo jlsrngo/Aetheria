@@ -1,10 +1,3 @@
-//! Motion Core — deterministic motion IR, kinematic interpolation, coordination, rigid-body
-//! physics, character ground contact, ragdolls, secondary springs, particles, and XPBD
-//! cloth/soft-body simulation.
-//!
-//! Grouped by concern: [`ir`] (contract/registry), [`timeline`] (sampling & evaluation),
-//! [`sim`] (physics & simulation), and [`fx`] (effects/compositing). Every module is also
-//! re-exported at `core::<module>` so existing public paths stay stable.
 
 pub mod fx;
 pub mod ir;

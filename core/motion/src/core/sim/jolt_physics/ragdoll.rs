@@ -1,4 +1,3 @@
-//! Articulated ragdoll assembly and pose readback.
 use super::body::BodyCreationSettings;
 use super::joint::JoltConstraint;
 use super::system::JoltPhysicsSystem;
@@ -7,7 +6,6 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Multi-body articulated ragdoll mirroring `JPH::Ragdoll`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoltRagdoll {
     pub bone_bodies: BTreeMap<String, JoltBodyId>,
@@ -15,7 +13,6 @@ pub struct JoltRagdoll {
 }
 
 impl JoltRagdoll {
-    /// Creates dynamic capsule bodies and `SwingTwist` constraints for a bone hierarchy inside `world`.
     pub fn create_from_bones(
         world: &mut JoltPhysicsSystem,
         bones: &[(String, Option<String>, Vec3, Vec3, f32)],
@@ -53,7 +50,6 @@ impl JoltRagdoll {
                         max_swing_rad: 55.0f32.to_radians(),
                         max_twist_rad: 35.0f32.to_radians(),
                         break_threshold: 0.0,
-                        // Preserve legacy ragdoll internal-pair exclusion.
                         disable_linked_collisions: true,
                         override_iterations: 0,
                     });
@@ -66,7 +62,6 @@ impl JoltRagdoll {
         }
     }
 
-    /// Reads current simulated ragdoll body transforms back as `(delta_pos, rot)` pose overrides.
     pub fn to_pose_map(&self, world: &JoltPhysicsSystem) -> BTreeMap<String, (Vec3, Quat)> {
         let mut out = BTreeMap::new();
         for (name, &bid) in &self.bone_bodies {

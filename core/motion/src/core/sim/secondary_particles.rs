@@ -1,21 +1,3 @@
-//! Secondary liquid particles (kernel K-SIM6): Spray, Foam, Bubble and
-//! Tracer generation from a FLIP/APIC liquid field (`fluid_liquid`), in
-//! the spirit of Mantaflow's `sndparticle_*` system:
-//! - **Spray**: emitted where kinetic energy exceeds `tau_min_k`
-//!   (probability ramps to `tau_max_k`), flies ballistically with drag.
-//! - **Foam**: emitted at wave-crest curvature peaks near the surface,
-//!   advected on the surface (projected to `phi = 0`).
-//! - **Bubble**: emitted from trapped-air pockets (air samples above /
-//!   around a liquid particle), rises buoyantly inside the liquid and
-//!   dies on reaching the surface (`phi > 0`).
-//! - **Tracer**: passive flow tracers advected by the MAC velocity.
-//!
-//! Deviations (documented): diagnostics are particle-based (KE per
-//! particle, curvature sampled from phi at the particle, trapped-air
-//! from 6-neighbour phi probes) instead of Mantaflow's cell-based
-//! `getKineticEnergy`/`getCrestCurvature`/`getTrappedAir` grids;
-//! generation probability uses a deterministic hash of
-//! (seed, particle, step) so bakes are reproducible.
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -49,10 +31,8 @@ pub struct SecondaryConfig {
     pub foam_enabled: bool,
     pub bubble_enabled: bool,
     pub tracer_enabled: bool,
-    /// Kinetic-energy (0.5|v|^2) spray ramp thresholds.
     pub tau_min_k: f32,
     pub tau_max_k: f32,
-    /// Foam crest threshold on `curvature * h` (negative = convex crest).
     pub crest_threshold: f32,
     pub spray_radius: f32,
     pub foam_radius: f32,
@@ -62,11 +42,8 @@ pub struct SecondaryConfig {
     pub foam_life: f32,
     pub bubble_life: f32,
     pub tracer_life: f32,
-    /// Probability scale for tracer seeding per liquid particle per step.
     pub tracer_rate: f32,
-    /// Bubble buoyancy acceleration (m/s^2 upward).
     pub bubble_buoyancy: f32,
-    /// Linear drag coefficient (1/s) for spray/bubble.
     pub drag: f32,
     pub max_particles: usize,
     pub seed: u64,
@@ -123,8 +100,6 @@ impl SecondarySystem {
         self.particles.iter().filter(|p| p.kind == kind).count()
     }
 
-    /// Per-particle diagnostics: (kinetic energy 0.5|v|^2, mean curvature
-    /// of phi at the particle, trapped-air probe count 0..6).
     pub fn diagnostics(liquid: &mut LiquidSim, idx: usize) -> Option<(f32, f32, usize)> {
         let p = liquid.particles.get(idx)?;
         let pos = p.pos;
@@ -156,7 +131,6 @@ impl SecondarySystem {
 
     fn spawn(&mut self, sp: SecondaryParticle) {
         if self.particles.len() >= self.config.max_particles {
-            // Evict the oldest particle of the same kind.
             if let Some(pos) = self.particles.iter().position(|p| p.kind == sp.kind) {
                 self.particles.remove(pos);
             } else {
@@ -166,8 +140,6 @@ impl SecondarySystem {
         self.particles.push(sp);
     }
 
-    /// One secondary step: generate from the liquid field, then integrate.
-    /// `liquid.compute_phi()` is refreshed here.
     pub fn step(&mut self, liquid: &mut LiquidSim, dt: f32) {
         liquid.compute_phi();
         let cfg = self.config.clone();
@@ -175,7 +147,6 @@ impl SecondarySystem {
         let n = liquid.particles.len();
         let step = self.step_index;
 
-        // --- generation ---
         for idx in 0..n {
             let lp = liquid.particles[idx];
             let u1 = hash01(cfg.seed, idx as u64, step * 4 + 1);
@@ -204,7 +175,6 @@ impl SecondarySystem {
 
             if cfg.foam_enabled && phi0.abs() < 1.5 * h {
                 if let Some((_, curvature, _)) = Self::diagnostics(liquid, idx) {
-                    // Convex crest: curvature*h sufficiently negative.
                     if curvature * h < cfg.crest_threshold && u2 < 0.35 {
                         self.spawn(SecondaryParticle {
                             kind: SecondaryKind::Foam,
@@ -220,7 +190,6 @@ impl SecondarySystem {
 
             if cfg.bubble_enabled && phi0 < 0.0 {
                 if let Some((ke, _, air)) = Self::diagnostics(liquid, idx) {
-                    // Trapped air: at least 2 of 6 probes in air, calm-ish water.
                     if air >= 2 && ke < cfg.tau_max_k && u3 < 0.25 {
                         self.spawn(SecondaryParticle {
                             kind: SecondaryKind::Bubble,
@@ -246,7 +215,6 @@ impl SecondarySystem {
             }
         }
 
-        // --- integration ---
         let gravity = Vec3::from_array(liquid.config.gravity);
         let mut i = 0;
         while i < self.particles.len() {
@@ -263,18 +231,15 @@ impl SecondarySystem {
                     p.vel *= (-cfg.drag * dt).exp();
                     p.pos += p.vel * dt;
                     if phi_pos < -h && p.age > 0.05 {
-                        // fell back into the liquid
                         self.particles.remove(i);
                         continue;
                     }
                 }
                 SecondaryKind::Foam => {
-                    // Advect with surface liquid velocity, project to phi=0.
                     let v = liquid.sample_velocity(p.pos);
                     p.vel = p.vel.lerp(v, (dt * 4.0).min(1.0));
                     p.pos += p.vel * dt;
                     let ph = liquid.phi_at(p.pos);
-                    // Newton projection along -grad(phi) (one iteration).
                     let hh = h;
                     let gx = liquid.phi_at(p.pos + Vec3::X * hh) - liquid.phi_at(p.pos - Vec3::X * hh);
                     let gy = liquid.phi_at(p.pos + Vec3::Y * hh) - liquid.phi_at(p.pos - Vec3::Y * hh);
@@ -282,8 +247,6 @@ impl SecondarySystem {
                     let grad = Vec3::new(gx, gy, gz);
                     let gl = grad.length();
                     if gl > 1e-9 {
-                        // Newton step for phi(p)=0: dp = -grad_f * f / |grad_f|^2
-                        // with grad_f = grad/(2h) (raw central difference over 2h).
                         p.pos -= grad * ph * (2.0 * hh) / (gl * gl);
                     }
                 }
@@ -294,7 +257,6 @@ impl SecondarySystem {
                     p.vel = p.vel.lerp(v + Vec3::Y * cfg.bubble_buoyancy * 0.15, 0.25);
                     p.pos += p.vel * dt;
                     if phi_pos > 0.0 {
-                        // reached the surface
                         self.particles.remove(i);
                         continue;
                     }
@@ -341,8 +303,7 @@ mod tests {
 
     #[test]
     fn kmot_sim6_spray_from_fast_particles_only() {
-        // Fast jet -> spray; still water -> no spray.
-        let mut fast = block_sim(Vec3::new(4.0, 2.0, 0.0)); // KE = 0.5*20 = 10 > tau_max
+        let mut fast = block_sim(Vec3::new(4.0, 2.0, 0.0));
         let mut sys = SecondarySystem::new(SecondaryConfig::default());
         for _ in 0..10 {
             sys.step(&mut fast, 1.0 / 60.0);
@@ -369,17 +330,14 @@ mod tests {
         }
         assert!(sys.count_kind(SecondaryKind::Tracer) > 0, "tracers must seed: {}", sys.particles.len());
         assert!(sys.particles.iter().all(|p| p.pos.is_finite() && p.vel.is_finite() && p.age < p.life));
-        // Tracers move with the flow (+X drift).
         let tracers: Vec<_> = sys.particles.iter().filter(|p| p.kind == SecondaryKind::Tracer).collect();
         let moved = tracers.iter().any(|t| t.pos.x > 0.36);
         assert!(moved, "tracers must advect downstream: {:?}", tracers.iter().map(|t| t.pos).collect::<Vec<_>>());
-        // Foam (if any spawned) must hug the surface |phi| small.
         sim.compute_phi();
         for f in sys.particles.iter().filter(|p| p.kind == SecondaryKind::Foam) {
             let ph = sim.phi_at(f.pos);
             assert!(ph.abs() < 0.35, "foam must stay on surface, phi={ph} at {:?}", f.pos);
         }
-        // Diagnostics sanity: interior particle KE and curvature finite.
         let d0 = SecondarySystem::diagnostics(&mut sim, 0).expect("diag");
         assert!(d0.0.is_finite() && d0.1.is_finite());
     }
@@ -387,7 +345,6 @@ mod tests {
     #[test]
     fn kmot_sim6_bubbles_rise_and_die_at_surface() {
         let mut sim = block_sim(Vec3::new(0.0, 0.0, 0.0));
-        // Zero gravity in this sim (block_sim) — bubbles rise by buoyancy only.
         let mut cfg = SecondaryConfig::default();
         cfg.spray_enabled = false;
         cfg.foam_enabled = false;

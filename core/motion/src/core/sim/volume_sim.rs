@@ -1,15 +1,6 @@
-//! Pure-CPU Deterministic 3D Eulerian Smoke, Fire & Fluid Voxel Simulator (`motion::volume_sim`).
-//!
-//! Mirrors Blender's `intern/mantaflow` core incompressible fluid pipeline strictly inside `motion-core`:
-//! - Emitter injection (`density`, `temperature`, `fuel`, `velocity`)
-//! - Fuel combustion (`fuel -> heat + soot smoke`)
-//! - Thermal buoyancy + vorticity confinement
-//! - Divergence-free MIC(0)-PCG Poisson pressure projection
-//! - Clamped MacCormack (BFECC) advection + exponential dissipation/cooling.
 
 use serde::{Deserialize, Serialize};
 
-/// Simulation configuration for a bounded 3D voxel fluid domain.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeSimConfig {
@@ -30,28 +21,22 @@ pub struct VolumeSimConfig {
     pub burn_rate: f32,
     #[serde(default = "default_pressure_iters")]
     pub pressure_iters: usize,
-    // --- K-SIM7 Mantaflow expansions (serde-defaulted, backward compatible) ---
-    /// CFL condition number; substeps = ceil(max_vel*dt/(dx*cfl)) clamped
-    /// to `[timesteps_min, timesteps_max]`.
     #[serde(default = "default_cfl")]
     pub cfl_condition: f32,
     #[serde(default = "default_ts_min")]
     pub timesteps_min: u32,
     #[serde(default = "default_ts_max")]
     pub timesteps_max: u32,
-    /// Dissolve Slow: logarithmic density decay `d /= (1 + speed*dt)` per step.
     #[serde(default)]
     pub dissolve_slow: bool,
     #[serde(default = "default_dissolve_speed")]
     pub dissolve_speed: f32,
-    /// Wavelet turbulence noise up-resolution factor (1 = off, 2/3/4 = Blender res_noise).
     #[serde(default = "default_res_noise")]
     pub res_noise: u32,
     #[serde(default = "default_noise_strength")]
     pub noise_strength: f32,
     #[serde(default)]
     pub wavelet_seed: u32,
-    /// Extra vorticity confinement scaled by local temperature (flames).
     #[serde(default)]
     pub flame_vorticity: f32,
     #[serde(default)]
@@ -131,7 +116,6 @@ impl Default for VolumeSimConfig {
     }
 }
 
-/// Spherical voxel fluid/smoke/fire emitter source.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeEmitter {
@@ -141,12 +125,10 @@ pub struct VolumeEmitter {
     pub temperature_target: f32,
     pub fuel_rate: f32,
     pub velocity: [f32; 3],
-    /// RGB smoke color mixed conservatively with resident density (K-SIM7).
     #[serde(default)]
     pub color: [f32; 3],
 }
 
-/// Deterministic 3D voxel fluid simulation grid (`Y-up` meters in Studio space).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VolumeGrid3D {
     pub config: VolumeSimConfig,
@@ -159,7 +141,6 @@ pub struct VolumeGrid3D {
     pub vel_x: Vec<f32>,
     pub vel_y: Vec<f32>,
     pub vel_z: Vec<f32>,
-    /// K-SIM7 RGB colored-smoke fields (empty in legacy payloads; lazily sized).
     #[serde(default)]
     pub color_r: Vec<f32>,
     #[serde(default)]
@@ -282,7 +263,6 @@ impl VolumeGrid3D {
         y0v + (y1v - y0v) * tz
     }
 
-    /// Samples `(density, temperature)` at world-space Y-up coordinates via trilinear interpolation.
     pub fn sample_trilinear(&self, world_pos: [f32; 3]) -> (f32, f32) {
         let bmin = self.config.bounds_min;
         let bmax = self.config.bounds_max;
@@ -319,8 +299,6 @@ impl VolumeGrid3D {
         }
     }
 
-    /// K-SIM7 adaptive time stepping: `ceil(max_vel*dt/(h*cfl))` clamped
-    /// to `[timesteps_min, timesteps_max]` (at least 1).
     pub fn cfl_timesteps(&self, dt: f32) -> u32 {
         let bmin = self.config.bounds_min;
         let bmax = self.config.bounds_max;
@@ -342,9 +320,6 @@ impl VolumeGrid3D {
         (num.ceil() as u32).clamp(lo, hi).max(1)
     }
 
-    /// Advances the fluid grid by `dt` seconds with CFL adaptive substeps
-    /// (K-SIM7). Each substep injects emitters with the substep dt so
-    /// total injected mass matches the outer step.
     pub fn step(&mut self, dt_raw: f32, emitters: &[VolumeEmitter]) {
         let dt = dt_raw.clamp(1e-4, 0.05);
         let n = self.cfl_timesteps(dt);
@@ -362,7 +337,6 @@ impl VolumeGrid3D {
         let dy = ((bmax[1] - bmin[1]) / self.ny as f32).max(1e-3);
         let dz = ((bmax[2] - bmin[2]) / self.nz as f32).max(1e-3);
 
-        // 1. Source injection + combustion
         for em in emitters {
             let r = em.radius.max(0.02);
             let r2 = r * r;
@@ -380,7 +354,6 @@ impl VolumeGrid3D {
                             let i = self.idx(x, y, z);
                             let old_d = self.density[i];
                             let add = em.density_rate * dt * falloff;
-                            // Conservative RGB mixing (K-SIM7 colored smoke).
                             let denom = old_d + add;
                             if denom > 1e-9 {
                                 self.color_r[i] = (self.color_r[i] * old_d + em.color[0] * add) / denom;
@@ -404,7 +377,6 @@ impl VolumeGrid3D {
             }
         }
 
-        // Fuel combustion -> temperature + soot
         let burn = (self.config.burn_rate * dt).clamp(0.0, 1.0);
         for i in 0..self.density.len() {
             if self.fuel[i] > 1e-4 {
@@ -415,7 +387,6 @@ impl VolumeGrid3D {
             }
         }
 
-        // K-SIM7 Dissolve Slow (logarithmic): d /= (1 + speed*dt) per step.
         if self.config.dissolve_slow {
             let f = 1.0 / (1.0 + self.config.dissolve_speed * dt);
             for d in self.density.iter_mut() {
@@ -423,7 +394,6 @@ impl VolumeGrid3D {
             }
         }
 
-        // 2. Thermal buoyancy & vorticity confinement
         let alpha = self.config.buoyancy_alpha;
         let beta = self.config.buoyancy_beta;
         for i in 0..self.density.len() {
@@ -433,7 +403,6 @@ impl VolumeGrid3D {
 
         if self.config.vorticity_eps > 1e-4 && self.nx > 2 && self.ny > 2 && self.nz > 2 {
             let eps = self.config.vorticity_eps;
-            // Store vorticity magnitude in divergence temporarily
             self.divergence.fill(0.0);
             for z in 1..(self.nz - 1) {
                 for y in 1..(self.ny - 1) {
@@ -483,7 +452,6 @@ impl VolumeGrid3D {
                             let ny_v = gy / gl;
                             let nz_v = gz / gl;
                             let w_mag = self.divergence[i];
-                            // K-SIM7 flame vorticity: confinement boosted where hot.
                             let flame_boost = 1.0
                                 + self.config.flame_vorticity
                                     * (self.temperature[i] / 3.0).clamp(0.0, 2.0);
@@ -497,10 +465,8 @@ impl VolumeGrid3D {
             }
         }
 
-        // 3. Divergence + MIC(0)-PCG Poisson pressure projection
         self.project_velocity(dx, dy, dz);
 
-        // 4. Clamped MacCormack / BFECC advection for velocities & scalars
         let inv_dx = 1.0 / dx;
         let inv_dy = 1.0 / dy;
         let inv_dz = 1.0 / dz;
@@ -512,7 +478,6 @@ impl VolumeGrid3D {
         let mut phi_hat = vec![0.0f32; nx * ny * nz];
         let mut advect_maccormack =
             |src: &[f32], dst: &mut [f32], vx: &[f32], vy: &[f32], vz: &[f32], decay: f32, non_neg: bool| {
-                // RK2 midpoint backtrace for forward semi-Lagrangian estimate phi_hat.
                 let rk2_offset = |x: usize, y: usize, z: usize, i: usize| -> (f32, f32, f32) {
                     let mx = (x as f32 - 0.5 * dt * vx[i] * inv_dx).clamp(0.0, (nx - 1) as f32);
                     let my = (y as f32 - 0.5 * dt * vy[i] * inv_dy).clamp(0.0, (ny - 1) as f32);
@@ -534,7 +499,6 @@ impl VolumeGrid3D {
                         }
                     }
                 }
-                // Backward trace + BFECC error correction, clamped to donor cell extrema.
                 for z in 0..nz {
                     for y in 0..ny {
                         for x in 0..nx {
@@ -594,7 +558,6 @@ impl VolumeGrid3D {
         advect_maccormack(&self.fuel, &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay, true);
         self.fuel.copy_from_slice(&self.scratch);
 
-        // K-SIM7 RGB color advection (same decay as density).
         advect_maccormack(&self.color_r.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay, true);
         self.color_r.copy_from_slice(&self.scratch);
         advect_maccormack(&self.color_g.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay, true);
@@ -605,8 +568,6 @@ impl VolumeGrid3D {
         self.apply_boundary_conditions();
     }
 
-    /// K-SIM7 open borders: closed faces zero the normal velocity;
-    /// open top/bottom/sides preserve outflow there.
     fn apply_boundary_conditions(&mut self) {
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
         if !self.config.open_bottom {
@@ -639,11 +600,6 @@ impl VolumeGrid3D {
         }
     }
 
-    /// K-SIM7 adaptive domain: crops the grid (dims + all fields) to the
-    /// active density AABB expanded by `margin_cells`, preserving the
-    /// world-space mapping of retained cells exactly. `orig_min/max`
-    /// clamp the result to the original domain. Empty grid: no-op.
-    /// Returns true if the grid was cropped.
     pub fn adapt_bounds(
         &mut self,
         orig_min: [f32; 3],
@@ -685,7 +641,6 @@ impl VolumeGrid3D {
         for a in 0..3 {
             wlo[a] = lo[a].saturating_sub(m);
             whi[a] = (hi[a] + m).min(dims[a] - 1);
-            // Clamp window corners inside the original domain (world space).
             while wlo[a] < dims[a] - 1 && bmin[a] + wlo[a] as f32 * cell[a] < orig_min[a] {
                 wlo[a] += 1;
             }
@@ -774,9 +729,6 @@ impl VolumeGrid3D {
         acc
     }
 
-    /// K-SIM7 wavelet detail in ~[-1, 1]: 3-octave value noise at
-    /// `res_noise`× base grid frequency (deterministic per seed).
-    /// Returns 0 when `res_noise <= 1`.
     pub fn wavelet_detail(&self, world_pos: [f32; 3]) -> f32 {
         if self.config.res_noise <= 1 {
             return 0.0;
@@ -794,7 +746,6 @@ impl VolumeGrid3D {
         n * 2.0 - 1.0
     }
 
-    /// Density with wavelet up-resolution modulation (base trilinear when off).
     pub fn sample_density_upres(&self, world_pos: [f32; 3]) -> f32 {
         let (base, _) = self.sample_trilinear(world_pos);
         if self.config.res_noise <= 1 || self.config.noise_strength == 0.0 {
@@ -804,7 +755,6 @@ impl VolumeGrid3D {
         base * f
     }
 
-    /// Velocity with wavelet perturbation (base trilinear grid coords).
     pub fn sample_velocity_upres(&self, world_pos: [f32; 3]) -> [f32; 3] {
         let bmin = self.config.bounds_min;
         let bmax = self.config.bounds_max;
@@ -836,7 +786,6 @@ impl VolumeGrid3D {
         vel
     }
 
-    /// K-SIM7 RGB smoke color at world position (trilinear; zeros if legacy).
     pub fn sample_color_trilinear(&self, world_pos: [f32; 3]) -> [f32; 3] {
         if self.color_r.len() != self.nx * self.ny * self.nz {
             return [0.0; 3];
@@ -867,8 +816,6 @@ impl VolumeGrid3D {
     fn project_velocity(&mut self, dx: f32, dy: f32, dz: f32) {
         self.divergence.fill(0.0);
         self.pressure.fill(0.0);
-        // MAC staggered face velocities (nx+1, ny, nz), (nx, ny+1, nz), (nx, ny, nz+1)
-        // to eliminate collocated checkerboard pressure decoupling.
         let mut mac_u = vec![0.0f32; (self.nx + 1) * self.ny * self.nz];
         let mut mac_v = vec![0.0f32; self.nx * (self.ny + 1) * self.nz];
         let mut mac_w = vec![0.0f32; self.nx * self.ny * (self.nz + 1)];
@@ -916,7 +863,6 @@ impl VolumeGrid3D {
             }
         }
 
-        // MIC(0)-PCG anisotropic Poisson pressure solver with Neumann/Dirichlet BC.
         let ax = inv_dx * inv_dx;
         let ay = inv_dy * inv_dy;
         let az = inv_dz * inv_dz;
@@ -933,7 +879,6 @@ impl VolumeGrid3D {
                     grid.active[i] = true;
                     rhs[i] = -self.divergence[i];
                     let mut diag = 0.0f32;
-                    // -X / +X
                     if x > 1 {
                         diag += ax;
                     } else if self.config.open_sides {
@@ -945,7 +890,6 @@ impl VolumeGrid3D {
                     } else if self.config.open_sides {
                         diag += ax;
                     }
-                    // -Y / +Y
                     if y > 1 {
                         diag += ay;
                     } else if self.config.open_bottom {
@@ -957,7 +901,6 @@ impl VolumeGrid3D {
                     } else if self.config.open_top {
                         diag += ay;
                     }
-                    // -Z / +Z
                     if z > 1 {
                         diag += az;
                     } else if self.config.open_sides {
@@ -992,7 +935,6 @@ impl VolumeGrid3D {
             }
         }
         grid.solve_pcg(&rhs, &mut self.pressure, iters, 1e-5);
-        // Populate outer boundary ghost pressure for MAC face gradient subtraction.
         for z in 0..self.nz {
             for y in 0..self.ny {
                 let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(1, y, z)] };
@@ -1053,7 +995,6 @@ impl VolumeGrid3D {
             for y in 1..(self.ny - 1) {
                 for x in 1..(self.nx - 1) {
                     let i = self.idx(x, y, z);
-                    // Subtract centered MAC face gradient average without smoothing cell velocities.
                     let gp_x = 0.5
                         * (self.pressure[self.idx(x + 1, y, z)]
                             - self.pressure[self.idx(x - 1, y, z)])
@@ -1074,7 +1015,6 @@ impl VolumeGrid3D {
         }
     }
 
-    /// Exports `(dims, bounds_min, bounds_max, density, temperature)` for CPU/GPU volumetric renderers.
     pub fn export_voxel_data(&self) -> ([usize; 3], [f32; 3], [f32; 3], Vec<f32>, Vec<f32>) {
         (
             [self.nx, self.ny, self.nz],
@@ -1130,9 +1070,7 @@ mod tests {
     #[test]
     fn kmot_sim7_cfl_and_dissolve_slow() {
         let mut grid = small_grid(VolumeSimConfig::default());
-        // Zero velocity -> timesteps_min.
         assert_eq!(grid.cfl_timesteps(1.0 / 30.0), 1);
-        // Strong velocity -> clamped to timesteps_max (default 4).
         for v in grid.vel_x.iter_mut() {
             *v = 30.0;
         }
@@ -1141,7 +1079,6 @@ mod tests {
         for v in grid.vel_x.iter_mut() {
             *v = 0.0;
         }
-        // Dissolve slow decays density monotonically (no emitters, no flow).
         let mut slow = small_grid(VolumeSimConfig::default());
         slow.config.dissolve_slow = true;
         slow.config.dissolve_speed = 2.0;
@@ -1152,9 +1089,7 @@ mod tests {
         let d0 = slow.density.iter().sum::<f32>();
         slow.step(1.0 / 30.0, &[]);
         let d1 = slow.density.iter().sum::<f32>();
-        // Per-substep factor 1/(1+2*dt_sub): strictly less, still positive.
         assert!(d1 < d0 && d1 > 0.0, "dissolve slow must decay: {d0} -> {d1}");
-        // Dissolve off + dissipation off: density unchanged by decay (advection of uniform field).
         let mut plain = small_grid(VolumeSimConfig::default());
         plain.config.dissipation = 0.0;
         for d in plain.density.iter_mut() {
@@ -1177,18 +1112,15 @@ mod tests {
             ..Default::default()
         };
         let mut grid = VolumeGrid3D::new(cfg.clone());
-        // Wavelet off returns base exactly.
         cfg.res_noise = 1;
         let plain = VolumeGrid3D::new(cfg);
         let pos = [0.03, 0.35, -0.02];
         assert_eq!(grid.sample_density_upres(pos), grid.sample_density_upres(pos));
         assert_eq!(plain.sample_density_upres(pos), plain.sample_trilinear(pos).0);
-        // Detail varies sub-grid and is deterministic.
         let d1 = grid.wavelet_detail(pos);
         let d2 = grid.wavelet_detail([pos[0] + 0.01, pos[1], pos[2]]);
         assert!((d1 - d2).abs() > 1e-4, "wavelet detail must vary sub-grid: {d1} vs {d2}");
         assert_eq!(d1, grid.wavelet_detail(pos), "wavelet must be deterministic");
-        // Colored smoke: emitter color appears near the source.
         let emitter = VolumeEmitter {
             center: [0.0, 0.2, 0.0],
             radius: 0.2,
@@ -1220,7 +1152,6 @@ mod tests {
             bounds_max: orig_max,
             ..Default::default()
         });
-        // Dense blob only in lower-center region.
         let emitter = VolumeEmitter {
             center: [0.0, 0.25, 0.0],
             radius: 0.15,
@@ -1239,7 +1170,6 @@ mod tests {
         assert!(grid.config.bounds_min[1] >= 0.0);
         let (d, _) = grid.sample_trilinear([0.0, 0.25, 0.0]);
         assert!(d > 0.05, "blob must remain sampleable after adapt: {d}");
-        // Empty grid: adapt is a no-op (bounds preserved).
         let mut empty = VolumeGrid3D::new(VolumeSimConfig {
             dims: [10, 14, 10],
             bounds_min: orig_min,
@@ -1251,7 +1181,6 @@ mod tests {
         assert_eq!(empty.config.bounds_min, orig_min);
         assert_eq!(empty.config.bounds_max, orig_max);
 
-        // Open borders: closed top zeroes top-layer vel_y; open preserves it.
         let mut closed = small_grid(VolumeSimConfig::default());
         for v in closed.vel_y.iter_mut() {
             *v = 5.0;
@@ -1320,7 +1249,6 @@ mod tests {
             open_top: true,
             ..Default::default()
         });
-        // Check MAC divergence reduction after PCG projection and staggered->collocated sync.
         for z in 0..grid.nz {
             for y in 0..grid.ny {
                 for x in 0..grid.nx {
@@ -1351,7 +1279,6 @@ mod tests {
             "MIC(0)-PCG must strongly project interior MAC divergence: {div0} -> {div1}"
         );
 
-        // Clamped MacCormack transport of a Gaussian puff preserves peak amplitude sharply.
         let mut adv = VolumeGrid3D::new(VolumeSimConfig {
             dims: [12, 16, 12],
             bounds_min: [0.0, 0.0, 0.0],

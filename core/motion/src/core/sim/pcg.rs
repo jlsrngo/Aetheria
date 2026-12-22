@@ -1,9 +1,4 @@
-//! 3D 7-point Poisson Preconditioned Conjugate Gradient (PCG) solver with MIC(0) preconditioner
-//! (Bridson, *Fluid Simulation for Computer Graphics*, §5.3) for FLIP liquid & Mantaflow gas pressure projection.
 
-/// Symmetric sparse 7-point Poisson linear system `A * p = b` on a 3D grid `[nx, ny, nz]`.
-/// Only `+X`, `+Y`, `+Z` off-diagonal negative couplings (`-ax`, `-ay`, `-az`) and diagonal `adiag`
-/// are stored so matrix-vector products and MIC(0) solves remain zero-allocation during iterations.
 pub(crate) struct PoissonGrid3D {
     pub dims: [usize; 3],
     pub active: Vec<bool>,
@@ -26,8 +21,6 @@ impl PoissonGrid3D {
         }
     }
 
-    /// Solves `A * p = b` via MIC(0)-preconditioned Conjugate Gradient, stopping when
-    /// `||r||_inf <= tol` or `max_iters` is reached.
     pub(crate) fn solve_pcg(&self, b: &[f32], p: &mut [f32], max_iters: usize, tol: f32) -> usize {
         let [nx, ny, nz] = self.dims;
         let n = nx * ny * nz;
@@ -46,7 +39,6 @@ impl PoissonGrid3D {
             return 0;
         }
 
-        // Build Modified Incomplete Cholesky MIC(0) inverse-diagonal factor (Bridson Fig. 5.3).
         let mut precon = vec![0.0f32; n];
         const TAU: f32 = 0.97;
         const SIGMA: f32 = 0.25;
@@ -89,7 +81,6 @@ impl PoissonGrid3D {
         let apply_precon = |r: &[f32], q: &mut [f32], z: &mut [f32]| {
             q.fill(0.0);
             z.fill(0.0);
-            // Forward solve L * q = r
             for zz in 0..nz {
                 for yy in 0..ny {
                     for xx in 0..nx {
@@ -111,7 +102,6 @@ impl PoissonGrid3D {
                     }
                 }
             }
-            // Backward solve L^T * z = q
             for zz in (0..nz).rev() {
                 for yy in (0..ny).rev() {
                     for xx in (0..nx).rev() {
@@ -260,7 +250,6 @@ mod tests {
         let iters = g.solve_pcg(&rhs, &mut p, 80, 1e-4);
         assert!(iters <= 30, "MIC(0) PCG should converge rapidly on 12^3 grid, took {iters}");
         assert!(p.iter().all(|v| v.is_finite()));
-        // Check residual ||A p - rhs||_inf < 1e-3
         let mut max_res = 0.0f32;
         for z in 0..dims[2] {
             for y in 0..dims[1] {
