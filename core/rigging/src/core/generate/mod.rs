@@ -1,4 +1,3 @@
-//! Rig generation (kernel parity K-RIG18: minimal Rigify-style generator).
 
 pub mod catalog;
 pub mod rigify;

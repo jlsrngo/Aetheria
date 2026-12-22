@@ -1,5 +1,3 @@
-//! Built-in semantic-tagged 2D procedural rigs (`biped_2d`, `quadruped_2d`, `ragdoll_2d`,
-//! `car_2d`, `plant_2d`) ready for 2D IK, physics simulation, walk cycles, and export.
 
 use crate::bind::d2::inertia::compute_shape2d_inertia;
 use crate::core::{
@@ -18,7 +16,6 @@ fn attach_capsule_visual(
     let len = rig.links[lid.0].bone_length.unwrap_or(0.2);
     let mut mesh = Mesh2D::make_capsule(&rig.links[lid.0].name, radius, len, false, 10)
         .with_color(rgb[0], rgb[1], rgb[2]);
-    // Shift capsule so bone head sits at local (0, 0) and tail at (len, 0)
     let shift = Transform2D::from_pos(Vec2::new(0.5 * len, 0.0));
     mesh = mesh.transformed(&shift);
     let col = Shape2D::Capsule {
@@ -31,9 +28,6 @@ fn attach_capsule_visual(
     rig.links[lid.0].mesh = Some(Arc::new(mesh));
 }
 
-/// Build a layered side-view or front-view 2D biped character with semantic tags,
-/// proper painter's `z_order` (back limbs < torso < front limbs), cape secondary chain,
-/// and 2-bone IK leg constraints grounded at `y = 0`.
 #[must_use]
 pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     let mut rig = Rig2D::new(name);
@@ -42,14 +36,12 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     let dx_leg = if front { 0.10 } else { 0.0 };
     let dx_arm = if front { 0.16 } else { 0.0 };
 
-    // Colors: warm coral front limbs, cool slate back limbs, bright torso & cape
     let col_back = [0.24, 0.34, 0.48];
     let col_torso = [0.26, 0.62, 0.86];
     let col_head = [0.95, 0.80, 0.66];
     let col_front = [0.90, 0.44, 0.24];
     let col_cape = [0.78, 0.20, 0.28];
 
-    // Core spine
     let pelvis = rig.add_bone_world(
         "pelvis",
         None,
@@ -87,7 +79,6 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     rig.links[head.0].colliders = vec![head_col];
     rig.links[head.0].mesh = Some(Arc::new(head_mesh));
 
-    // Back leg (L) — z_order negative
     let thigh_l = rig.add_bone_world(
         "thigh_L",
         Some(pelvis),
@@ -118,7 +109,6 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     );
     attach_capsule_visual(&mut rig, foot_l, 0.036, col_back, 80.0);
 
-    // Front leg (R) — z_order positive
     let thigh_r = rig.add_bone_world(
         "thigh_R",
         Some(pelvis),
@@ -149,7 +139,6 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     );
     attach_capsule_visual(&mut rig, foot_r, 0.036, col_front, 80.0);
 
-    // Back arm (L)
     let arm_l = rig.add_bone_world(
         "upper_arm_L",
         Some(torso),
@@ -170,7 +159,6 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     );
     attach_capsule_visual(&mut rig, forearm_l, 0.034, col_back, 65.0);
 
-    // Front arm (R)
     let arm_r = rig.add_bone_world(
         "upper_arm_R",
         Some(torso),
@@ -191,7 +179,6 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     );
     attach_capsule_visual(&mut rig, forearm_r, 0.034, col_front, 65.0);
 
-    // Genuine flared 2D XPBD cloth cloak pinned behind the shoulders (replaces skinny stick chain)
     let cape = crate::core::ClothGarment2D::make_cape_2d(
         "cape",
         torso,
@@ -208,7 +195,6 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     );
     rig.cloths.push(cape);
 
-    // Declarative 2-bone IK constraints for legs (hip->foot points -Y, so CCW bend=+1 bends knees forward +X!)
     rig.ik_constraints.push(IkConstraint2D {
         name: "ik_leg_L".into(),
         bones: vec![thigh_l, shin_l],
@@ -232,7 +218,6 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
         solver: IkSolver2DKind::TwoBone,
     });
 
-    // Exclude internal self-contacts between torso/limbs at rest
     let all_ids: Vec<LinkId> = rig.links.iter().map(|l| l.id).collect();
     for i in 0..all_ids.len() {
         for j in (i + 1)..all_ids.len() {
@@ -243,11 +228,9 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     rig
 }
 
-/// Build a 2D physics ragdoll with revolute joint limits and grounded collisions.
 #[must_use]
 pub fn build_ragdoll_2d(name: impl Into<String>) -> Rig2D {
     let mut rig = build_biped_2d(name, "side");
-    // Lift slightly above ground so `simulate_2d` produces a dramatic drop & tumble
     let lift = Vec2::new(0.0, 0.45);
     for link in &mut rig.links {
         link.rest_world.pos += lift;
@@ -277,8 +260,6 @@ pub fn build_ragdoll_2d(name: impl Into<String>) -> Rig2D {
         j.damping = 0.18;
     }
 
-    // Fine-grained self-collision tuning: allow arms/legs/head to collide with torso & non-adjacent parts,
-    // excluding only adjacent joint pairs, cape, and mirrored L/R overlapping limbs!
     rig.contact_excludes.clear();
     let joint_pairs: Vec<(LinkId, LinkId)> = rig.joints.iter().map(|j| (j.parent, j.child)).collect();
     for (p, c) in joint_pairs {
@@ -302,7 +283,6 @@ pub fn build_ragdoll_2d(name: impl Into<String>) -> Rig2D {
     rig
 }
 
-/// Build a side-view 2D quadruped (wolf/dog morphology) with semantic limb tags and tail chain.
 #[must_use]
 pub fn build_quadruped_2d(name: impl Into<String>) -> Rig2D {
     let mut rig = Rig2D::new(name);
@@ -330,7 +310,6 @@ pub fn build_quadruped_2d(name: impl Into<String>) -> Rig2D {
     let tail2 = rig.add_bone_world("tail_2", Some(tail1), Vec2::new(-0.52, 0.64), Vec2::new(-0.70, 0.72), -1, Some("tail".into()));
     attach_capsule_visual(&mut rig, tail2, 0.022, col_far, 25.0);
 
-    // 4 legs (BL/FL far, BR/FR near)
     let legs = [
         ("thigh_BL", "shin_BL", pelvis, Vec2::new(-0.26, 0.54), -3, col_far, "leg_L", "foot_L"),
         ("thigh_BR", "shin_BR", pelvis, Vec2::new(-0.24, 0.54), 3, col_near, "leg_R", "foot_R"),
@@ -355,7 +334,6 @@ pub fn build_quadruped_2d(name: impl Into<String>) -> Rig2D {
     rig
 }
 
-/// Build a 2D physics buggy with spring-damped `Wheel` suspension joints on `ground_y = 0`.
 #[must_use]
 pub fn build_car_2d(name: impl Into<String>) -> Rig2D {
     let mut rig = Rig2D::new(name);
@@ -426,7 +404,6 @@ pub fn build_car_2d(name: impl Into<String>) -> Rig2D {
     rig
 }
 
-/// Build a 2D cantilever plant/fern with trunk and branching fronds for `wind_sway`.
 #[must_use]
 pub fn build_plant_2d(name: impl Into<String>) -> Rig2D {
     let mut rig = Rig2D::new(name);

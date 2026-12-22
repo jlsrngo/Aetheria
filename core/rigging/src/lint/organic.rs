@@ -2,14 +2,9 @@ use crate::lint::LintConfig;
 use crate::bind::deform_skinned_mesh;
 use crate::core::{Clip, LintIssue, LintReport, LintSeverity, RigGraph};
 
-/// Organic character & skinning lint (`animsmith` + `ReConForM`):
-/// - Travel-cancelled `FOOT_SLIDE` and `FLOOR_PENETRATION`
-/// - `SKIN_WEIGHT_SUM` normalization check
-/// - `SKIN_COLLAPSE` candy-wrapper triangle pinch detector across deformed poses
 pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &LintConfig) -> LintReport {
     let mut report = LintReport::default();
 
-    // 1. Skin weight normalization check (static bind check)
     for sm in &rig.skinned_meshes {
         let mut bad_sum_count = 0usize;
         let mut worst_err = 0.0f32;
@@ -44,7 +39,6 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
         return report;
     }
 
-    // 2. Travel-cancelled Foot-Slide & Floor Penetration check
     if cfg.check_foot_slide {
         let foot_links: Vec<_> = rig
             .links
@@ -53,7 +47,6 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
             .collect();
 
         if !foot_links.is_empty() {
-            // Character height H & rest foot ground height
             let mut min_z = f64::INFINITY;
             let mut max_z = f64::NEG_INFINITY;
             for l in &rig.links {
@@ -89,18 +82,15 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
                     let z_mid = 0.5 * (p0.z + p1.z);
                     let vz = (p1.z - p0.z).abs() / dt;
 
-                    // Floor penetration check
                     let pen = ground_foot_z - p1.z;
                     if pen > worst_pen {
                         worst_pen = pen;
                         worst_pen_t = c.times[i];
                     }
 
-                    // Stance detection: both endpoints grounded & vertical speed small
                     if p0.z <= stance_z_max && p1.z <= stance_z_max && z_mid <= stance_z_max && vz <= 0.15 {
                         let vx = (p1.x - p0.x) / dt;
                         let vy = (p1.y - p0.y) / dt;
-                        // Cancel declared forward travel speed for in-place walk cycles
                         let residual = ((vx + declared_vx).powi(2) + vy.powi(2)).sqrt();
                         if residual > max_slide {
                             max_slide = residual;
@@ -140,7 +130,6 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
         }
     }
 
-    // 3. Skinning collapse ("candy-wrapper" pinch) check across sampled clip poses
     if cfg.check_skin_collapse && !rig.skinned_meshes.is_empty() {
         let sample_count = n.min(8).max(2);
         for sm in &rig.skinned_meshes {

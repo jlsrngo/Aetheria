@@ -1,31 +1,17 @@
-//! iTaSC-style weighted damped-least-squares IK directly on `RigSkeleton`
-//! (kernel parity K-RIG6): full 3-DOF-per-bone twist Jacobian (axes in each
-//! bone's parent frame), position + orientation tasks solved together via
-//! SVD-filtered WDLS (`sigma / (sigma^2 + lambda^2)`), with per-axis locks,
-//! stiffness follow factors, IK limits and smooth joint-limit weighting.
-//! This is the skeleton-native counterpart of Blender's iTaSC WDLS solver;
-//! the `RigGraph` hinge-DOF SDLS solver (`ik_sdls`) remains for graph rigs.
 
 use crate::core::graph::math::DMat;
 use crate::core::graph::skeleton::RigSkeleton;
 use crate::solve::ik_sdls::joint_limit_weight;
 use glam::{Quat, Vec3};
 
-/// Configuration for [`solve_itasc_on_skeleton`].
 #[derive(Debug, Clone, Copy)]
 pub struct ItascSkeletonConfig {
     pub max_iterations: usize,
     pub tolerance_m: f32,
-    /// WDLS damping lambda (singular-value filter).
     pub damping: f64,
-    /// Max rotation step per bone per iteration, radians.
     pub max_step_rad: f32,
-    /// Position task weight (also scaled by the chain weight).
     pub pos_weight: f32,
-    /// Orientation task weight toward the tip bone's pre-solve world
-    /// orientation (0 disables the orientation task).
     pub rot_weight: f32,
-    /// Smooth joint-limit weighting margin (0 disables, see SDLS).
     pub joint_limit_weight_margin: f64,
 }
 
@@ -54,9 +40,6 @@ fn quat_angle(q: Quat) -> f32 {
     2.0 * q.w.clamp(-1.0, 1.0).acos()
 }
 
-/// Solves a skeleton bone chain toward `target` with weighted damped
-/// least squares over per-bone rotation-vector DOFs. `chain_len == 0`
-/// walks to the root. `use_tail` selects tail vs head as the effector.
 pub fn solve_itasc_on_skeleton(
     skel: &mut RigSkeleton,
     tip_bone: &str,
@@ -120,7 +103,6 @@ pub fn solve_itasc_on_skeleton(
         let err_pos = eff_target - tip_point;
         let final_err = err_pos.length();
         let tip_rot = poses[tip_bone].world_rot;
-        // Orientation error as rotation vector (world frame).
         let err_rot_vec = if has_rot_task {
             let dq = orig_tip_rot * tip_rot.inverse();
             let (axis, angle) = dq.to_axis_angle();
@@ -143,7 +125,6 @@ pub fn solve_itasc_on_skeleton(
             });
         }
 
-        // Build weighted Jacobian + error vector.
         let mut jac = DMat::zeros(rows, dofs);
         let mut err = vec![0.0f64; rows];
         err[0] = err_pos.x as f64 * sqrt_wp as f64;
@@ -181,7 +162,6 @@ pub fn solve_itasc_on_skeleton(
             }
         }
 
-        // WDLS step via SVD filter sigma/(sigma^2+lambda^2).
         let svd = jac.svd_thin();
         let lambda2 = (config.damping as f64) * (config.damping as f64);
         let mut dq = vec![0.0f64; dofs];
@@ -200,7 +180,6 @@ pub fn solve_itasc_on_skeleton(
             }
         }
 
-        // Per-bone step clamp + stiffness follow + limit weighting, then apply.
         for (bi, bone_id) in chain.iter().enumerate() {
             let mut step = Vec3::new(
                 dq[bi * 3] as f32,
@@ -219,7 +198,6 @@ pub fn solve_itasc_on_skeleton(
                 step.z * stiff[2].clamp(0.0, 1.0),
             );
             if config.joint_limit_weight_margin > 0.0 {
-                // Directional weight per axis against the bone's pose limits.
                 if let Some(lim) = bone.limits {
                     let euler = bone.local_rotation().to_euler(glam::EulerRot::XYZ);
                     let ranges = [
@@ -244,7 +222,6 @@ pub fn solve_itasc_on_skeleton(
             if step.length_squared() <= 1e-18 {
                 continue;
             }
-            // Incremental rotation in the parent frame, composed per axis.
             let mut dq_quat = Quat::IDENTITY;
             for c in 0..3 {
                 let comp = [step.x, step.y, step.z][c];
@@ -264,7 +241,6 @@ pub fn solve_itasc_on_skeleton(
             if let Some(lim) = bone_mut.limits {
                 new_local = lim.clamp_quat(new_local);
             }
-            // IK-only limits on Euler components.
             if let (Some(mn), Some(mx)) = (bone_mut.ik_limit_min, bone_mut.ik_limit_max) {
                 let (mut ex, mut ey, mut ez) = new_local.to_euler(glam::EulerRot::XYZ);
                 ex = ex.clamp(mn.x.min(mx.x), mn.x.max(mx.x));
@@ -357,8 +333,6 @@ mod tests {
         .unwrap();
         let poses = skel.evaluate_world_poses().unwrap();
         assert!(res.final_error_m < 0.05, "pos err {}", res.final_error_m);
-        // With a strong orientation task the tip stays close to its rest
-        // orientation (identity) while reaching the position target.
         assert!(
             quat_angle(poses["b2"].world_rot) < 0.35,
             "tip rot angle {}",

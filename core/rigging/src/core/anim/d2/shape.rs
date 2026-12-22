@@ -3,20 +3,16 @@ use crate::core::d2::triangulate::{clean_polygon_ccw, triangulate_ear_clip, tria
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
-/// 2D collision primitive in link-local space.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Shape2D {
     Circle { center: Vec2, radius: f64 },
     Capsule { a: Vec2, b: Vec2, radius: f64 },
     Rect { center: Vec2, half_extents: Vec2 },
-    /// Strictly convex counter-clockwise polygon in local coordinates.
     ConvexPoly { verts: Vec<Vec2> },
-    /// Static 2D polyline / terrain edge chain.
     EdgeChain { points: Vec<Vec2>, closed: bool },
 }
 
 impl Shape2D {
-    /// Local axis-aligned bounding box of this collider primitive.
     #[must_use]
     pub fn local_aabb(&self) -> Aabb2 {
         match self {
@@ -49,7 +45,6 @@ impl Shape2D {
         }
     }
 
-    /// Convert convex primitive (`Rect`, `ConvexPoly`) into CCW local vertices for SAT/GJK.
     #[must_use]
     pub fn as_convex_verts(&self) -> Option<Vec<Vec2>> {
         match self {
@@ -69,7 +64,6 @@ impl Shape2D {
     }
 }
 
-/// Vector fill and stroke styling for a 2D mesh/part.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Style2D {
     pub name: String,
@@ -87,14 +81,12 @@ impl Default for Style2D {
     }
 }
 
-/// Triangulated 2D vector mesh with normalized UVs, boundary outline, and vector style.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Mesh2D {
     pub name: String,
     pub positions: Vec<Vec2>,
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<[u32; 3]>,
-    /// Outer CCW boundary contour for crisp vector outlines & SVG export.
     pub outline: Vec<Vec2>,
     pub style: Style2D,
 }
@@ -174,7 +166,6 @@ impl Mesh2D {
         }
     }
 
-    /// Axis-aligned rectangle centered at origin with width `w` and height `h`.
     #[must_use]
     pub fn make_rect(name: impl Into<String>, w: f64, h: f64) -> Self {
         let hx = 0.5 * w.abs().max(1e-5);
@@ -188,7 +179,6 @@ impl Mesh2D {
         Self::from_parts(name, outline.clone(), vec![[0, 1, 2], [0, 2, 3]], outline)
     }
 
-    /// Rounded rectangle centered at origin.
     #[must_use]
     pub fn make_rounded_rect(
         name: impl Into<String>,
@@ -220,7 +210,6 @@ impl Mesh2D {
         Self::make_polygon(name, &outline)
     }
 
-    /// Regular N-gon disk centered at origin.
     #[must_use]
     pub fn make_circle(name: impl Into<String>, radius: f64, segs: usize) -> Self {
         let r = radius.abs().max(1e-5);
@@ -242,7 +231,6 @@ impl Mesh2D {
         Self::from_parts(name, positions, indices, outline)
     }
 
-    /// 2D capsule aligned along local +X (or +Y if `vertical`) of total core length `len` and cap radius `r`.
     #[must_use]
     pub fn make_capsule(name: impl Into<String>, r: f64, len: f64, vertical: bool, segs: usize) -> Self {
         let r = r.abs().max(1e-5);
@@ -250,23 +238,19 @@ impl Mesh2D {
         let half_segs = segs.clamp(6, 48);
         let mut outline = Vec::with_capacity(2 * (half_segs + 1));
         if vertical {
-            // Top semicircle (+Y)
             for i in 0..=half_segs {
                 let a = PI * (i as f64) / (half_segs as f64);
                 outline.push(Vec2::new(r * a.cos(), hl + r * a.sin()));
             }
-            // Bottom semicircle (-Y)
             for i in 0..=half_segs {
                 let a = PI + PI * (i as f64) / (half_segs as f64);
                 outline.push(Vec2::new(r * a.cos(), -hl + r * a.sin()));
             }
         } else {
-            // Right semicircle (+X)
             for i in 0..=half_segs {
                 let a = -0.5 * PI + PI * (i as f64) / (half_segs as f64);
                 outline.push(Vec2::new(hl + r * a.cos(), r * a.sin()));
             }
-            // Left semicircle (-X)
             for i in 0..=half_segs {
                 let a = 0.5 * PI + PI * (i as f64) / (half_segs as f64);
                 outline.push(Vec2::new(-hl + r * a.cos(), r * a.sin()));
@@ -275,7 +259,6 @@ impl Mesh2D {
         Self::make_polygon(name, &outline)
     }
 
-    /// 2D involute-profile gear outline centered at origin.
     #[must_use]
     pub fn make_gear(name: impl Into<String>, teeth: usize, module: f64) -> Self {
         let teeth = teeth.clamp(6, 96);
@@ -295,7 +278,6 @@ impl Mesh2D {
         Self::make_polygon(name, &outline)
     }
 
-    /// Simple polygon triangulated via pure-Rust ear clipping.
     #[must_use]
     pub fn make_polygon(name: impl Into<String>, pts: &[Vec2]) -> Self {
         let outline = clean_polygon_ccw(pts);
@@ -303,7 +285,6 @@ impl Mesh2D {
         Self::from_parts(name, outline.clone(), indices, outline)
     }
 
-    /// Deformable polygon with interior Steiner vertices refined to `max_edge` for smooth 2D skinning.
     #[must_use]
     pub fn make_polygon_refined(name: impl Into<String>, pts: &[Vec2], max_edge: f64) -> Self {
         let outline = clean_polygon_ccw(pts);

@@ -2,7 +2,6 @@ use crate::core::d2::angle_diff;
 use crate::core::{JointId, JointKind2D, LinkId, Rig2D, Rot2, Transform2D, Vec2};
 use std::collections::{HashMap, VecDeque};
 
-/// Active 1-DOF joint coordinate along a 2D kinematic tree.
 #[derive(Debug, Clone, Copy)]
 pub struct ChainDof2D {
     pub joint_id: JointId,
@@ -12,8 +11,6 @@ pub struct ChainDof2D {
     pub range: Option<(f64, f64)>,
 }
 
-/// Evaluate exact spanning-tree Forward Kinematics in `SE(2)` for a [`Rig2D`].
-/// `joint_values` maps `JointId -> f64` (radians for revolute, meters for prismatic).
 #[must_use]
 pub fn evaluate_fk_2d(
     rig: &Rig2D,
@@ -117,7 +114,6 @@ pub fn evaluate_fk_2d(
     poses
 }
 
-/// Extract current scalar joint values from a full set of world `poses` relative to rest pose.
 #[must_use]
 pub fn extract_joint_values_2d(rig: &Rig2D, poses: &[Transform2D]) -> HashMap<JointId, f64> {
     let mut map = HashMap::with_capacity(rig.joints.len());
@@ -142,7 +138,6 @@ pub fn extract_joint_values_2d(rig: &Rig2D, poses: &[Transform2D]) -> HashMap<Jo
     map
 }
 
-/// Collect active 1-DOF spanning-tree joints on the path from `rig.root` to `target_link`.
 #[must_use]
 pub fn active_chain_dofs_2d(rig: &Rig2D, target_link: LinkId) -> Vec<ChainDof2D> {
     let (tree_joints, _) = rig.partition_spanning_tree();

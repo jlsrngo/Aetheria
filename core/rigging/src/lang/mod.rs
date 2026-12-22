@@ -1,8 +1,3 @@
-//! Rig-Pipe Grammar (GBNF), Parser, and Transactional Evaluator (`rig-lang`).
-//!
-//! Exact compositional mirror of `forma-lang` (`forma_pipe.gbnf`) and `motion-lang`
-//! (`aetheria_motion.gbnf`). Enables LLMs to author arbitrary rigs (humanoid, quadruped,
-//! dragon, spider, vehicle, mech, prop) with transactional rollback on any error.
 
 use geometry::core::PolyMesh;
 use glam::{Quat, Vec3};
@@ -14,10 +9,8 @@ use crate::core::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Embedded formal GBNF grammar for Rig-Pipe constrained LLM decoding.
 pub const SPEC_RIG_GBNF: &str = include_str!("../../../../grammar/aetheria_rig.gbnf");
 
-/// Deterministic observation returned after evaluating a Rig-Pipe program.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RigObservation {
     pub bone_count: usize,
@@ -1162,13 +1155,10 @@ fn execute_stmt(
     Ok(())
 }
 
-/// Evaluates a Rig-Pipe script transactionally on `rig`.
-/// If parsing, semantic validation, DAG validation, or evaluation fails, `rig` is rolled back untouched.
 pub fn eval_rig_script(rig: &mut RigSystem, src: &str) -> Result<RigObservation, String> {
     eval_rig_script_inner(rig, src, None)
 }
 
-/// Evaluates a Rig-Pipe script transactionally with Forma `PolyMesh` parts available for `bind_rigid` / `bind_auto`.
 pub fn eval_rig_script_with_meshes(
     rig: &mut RigSystem,
     src: &str,
@@ -1193,7 +1183,6 @@ fn eval_rig_script_inner(
         execute_stmt(&mut working, stmt, meshes)?;
     }
 
-    // Validate DAG & evaluate constraints/drivers before committing
     let _poses = working.evaluate()?;
     let bone_names = working.skeleton.topo_order()?;
     let root_bones: Vec<String> = working
@@ -1261,7 +1250,6 @@ mod tests {
         let bb = rig.skeleton.bones["tip"].bbone.as_ref().unwrap();
         assert_eq!(bb.segments, 4);
         assert!((bb.curve_in_x - 0.2).abs() < 1e-6);
-        // Unknown op still errors transactionally.
         let before = rig.skeleton.bones.len();
         assert!(eval_rig_script(&mut rig, "frobnicate()").is_err());
         assert_eq!(rig.skeleton.bones.len(), before);
@@ -1269,15 +1257,12 @@ mod tests {
 
     #[test]
     fn rig_lang_generate_and_track_evaluates() {
-        // generate op builds a full rig from the catalog.
         let mut rig = RigSystem::new();
         eval_rig_script(&mut rig, "generate(metarig=\"human\")").unwrap();
         assert!(rig.skeleton.bones.contains_key("DEF-spine"));
         assert!(rig.skeleton.bones.contains_key("super_face"));
         assert!(!rig.constraint_entries.is_empty());
 
-        // Track constraint created via script affects evaluate() poses
-        // (stack-evaluated kind wired through RigSystem::evaluate).
         let mut rig2 = RigSystem::new();
         eval_rig_script(
             &mut rig2,

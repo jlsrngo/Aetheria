@@ -1,8 +1,6 @@
 use crate::lint::LintConfig;
 use crate::core::{Clip, JointKind, LintIssue, LintReport, LintSeverity, RigGraph, Vec3};
 
-/// Compute Log Dimensionless Jerk (LDLJ) and peak jerk magnitude using a 7-point (or 5-point)
-/// Savitzky-Golay cubic polynomial 3rd-derivative filter to prevent 1/dt^6 noise explosion.
 pub fn compute_savitzky_golay_ldlj(times: &[f64], positions: &[Vec3]) -> Option<(f64, f64)> {
     let n = positions.len().min(times.len());
     if n < 5 {
@@ -14,13 +12,12 @@ pub fn compute_savitzky_golay_ldlj(times: &[f64], positions: &[Vec3]) -> Option<
     }
     let h = duration / ((n - 1) as f64);
 
-    // Path length L
     let mut path_len = 0.0f64;
     for i in 1..n {
         path_len += (positions[i] - positions[i - 1]).length();
     }
     if path_len < 1e-3 {
-        return None; // Static or pure in-place rotating link (< 1 mm total CoM travel)
+        return None;
     }
 
     let h3 = h * h * h;
@@ -28,8 +25,6 @@ pub fn compute_savitzky_golay_ldlj(times: &[f64], positions: &[Vec3]) -> Option<
     let mut peak_jerk = 0.0f64;
 
     if n >= 7 {
-        // Exact 7-point cubic Savitzky-Golay 3rd derivative:
-        // p'''(0) = (-y[-3] + y[-2] + y[-1] - y[1] - y[2] + y[3]) / (6 * h^3)
         let denom = 6.0 * h3;
         for i in 3..(n - 3) {
             let j = (-positions[i - 3]
@@ -44,8 +39,6 @@ pub fn compute_savitzky_golay_ldlj(times: &[f64], positions: &[Vec3]) -> Option<
             peak_jerk = peak_jerk.max(j2.sqrt());
         }
     } else {
-        // Exact 5-point cubic Savitzky-Golay 3rd derivative:
-        // p'''(0) = (-y[-2] + 2*y[-1] - 2*y[1] + y[2]) / (2 * h^3)
         let denom = 2.0 * h3;
         for i in 2..(n - 2) {
             let j = (-positions[i - 2] + positions[i - 1] * 2.0 - positions[i + 1] * 2.0
@@ -66,7 +59,6 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
     let mut report = LintReport::default();
     let n = clip.times.len();
 
-    // 1. Loop closure & seam velocity/rotation continuity
     if cfg.check_loops && clip.looped && n >= 3 {
         let dt_start = (clip.times[1] - clip.times[0]).max(1e-6);
         let dt_end = (clip.times[n - 1] - clip.times[n - 2]).max(1e-6);
@@ -93,10 +85,6 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
                 });
             }
 
-            // 2nd-order one-sided endpoint velocities, calibrated against the track's own
-            // interior 2nd-order forward-vs-backward stencil discretization floor (p75).
-            // Smooth high-frequency periodic curves (e.g. cos(4*pi*u) at 30 fps) have matching
-            // interior and seam O(h^3 f'''') stencils -> 0 excess; genuine C^0 kinks stand out cleanly.
             let (v_out, v_in) = if n >= 4 {
                 let vo = (tr.positions[0] * -3.0 + tr.positions[1] * 4.0 - tr.positions[2])
                     / (2.0 * dt_start);
@@ -207,7 +195,6 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
         }
     }
 
-    // 2. Savitzky-Golay LDLJ jerk metric (intentionally stepped/hitstop clips hold poses deliberately)
     if cfg.check_ldlj && !clip.is_stylized_stepped {
         for tr in &clip.link_tracks {
             if let Some((ldlj, peak_jerk)) = compute_savitzky_golay_ldlj(&clip.times, &tr.positions)
@@ -232,7 +219,6 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
         }
     }
 
-    // 3. Joint limits, loop closure residuals, actuator overload
     if cfg.check_joint_limits {
         if clip.max_loop_residual_m > cfg.loop_residual_tol_m {
             report.push(LintIssue {

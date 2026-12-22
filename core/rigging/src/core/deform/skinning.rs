@@ -1,7 +1,3 @@
-//! Direct Forma Core PolyMesh Binding & Dual Quaternion Skinning (DQS) / LBS (`skinning.rs`).
-//!
-//! Binds any `geometry::core::PolyMesh` to any arbitrary `RigSkeleton` (humanoid, creature,
-//! vehicle, mech) and evaluates volume-preserving Dual Quaternion Skinning (DQS) or LBS.
 
 use crate::core::skeleton::{BoneWorldPose, RigBone, RigSkeleton};
 use geometry::core::PolyMesh;
@@ -9,14 +5,12 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Up to 4 normalized bone influences per vertex.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct VertexWeights {
     pub bones: [usize; 4],
     pub weights: [f32; 4],
 }
 
-/// Skinning binding mapping a Forma `PolyMesh` onto a `RigSkeleton`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkinBinding {
     pub part_name: String,
@@ -24,7 +18,6 @@ pub struct SkinBinding {
     pub vertex_weights: Vec<VertexWeights>,
 }
 
-/// Shortest Euclidean distance from point `p` to 3D line segment `a..b`.
 pub fn point_segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     let ab = b - a;
     let len2 = ab.length_squared();
@@ -35,8 +28,6 @@ pub fn point_segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     (p - (a + ab * t)).length()
 }
 
-/// Computes normalized top-`max_influences` bone weights (`sum == 1.0`) using
-/// inverse-4th-power distance falloff (`1 / max(d, near_floor)^4`) to each segment in rest space.
 pub fn compute_inverse_quartic_weights(
     p_rest: Vec3,
     segments: &[(Vec3, Vec3)],
@@ -74,8 +65,6 @@ pub fn compute_inverse_quartic_weights(
     raw
 }
 
-/// Computes normalized top-`max_influences` bone weights with surface-normal orientation
-/// attenuation (`Heat` weighting: back-facing bones behind the vertex normal are attenuated).
 pub fn compute_heat_auto_weights(
     p_rest: Vec3,
     normal: Vec3,
@@ -134,7 +123,6 @@ pub fn compute_heat_auto_weights(
 }
 
 fn cotan_weight(a: Vec3, b: Vec3, c: Vec3) -> f64 {
-    // Blender `cotangent_tri_weight_v3`: cotangent of the angle at vertex a.
     let ab = b - a;
     let ac = c - a;
     let cross_len = ab.cross(ac).length() as f64;
@@ -202,10 +190,6 @@ fn lu_solve(lu: &[f64], n: usize, piv: &[usize], b: &[f64]) -> Vec<f64> {
     x
 }
 
-/// Ray visibility from a vertex toward a target point (Blender
-/// `heat_ray_source_visible`): origin nudged along the segment, reach
-/// shortened by `2e-5` of the segment, triangles containing the vertex
-/// skipped. Returns false when any other triangle blocks the ray.
 fn segment_visible_from_vertex(
     positions: &[Vec3],
     tris: &[[usize; 3]],
@@ -233,7 +217,6 @@ fn segment_visible_from_vertex(
 }
 
 fn ray_triangle_hit(origin: Vec3, dir: Vec3, max_t: f32, a: Vec3, b: Vec3, c: Vec3) -> bool {
-    // Möller–Trumbore, t in (0, max_t).
     let e1 = b - a;
     let e2 = c - a;
     let h = dir.cross(e2);
@@ -256,14 +239,6 @@ fn ray_triangle_hit(origin: Vec3, dir: Vec3, max_t: f32, a: Vec3, b: Vec3, c: Ve
     t > 1e-9 && t < max_t
 }
 
-/// Baran & Popović (2007) bone-heat weights (kernel parity K-RIG10 / RIG-05),
-/// following Blender `meshlaplacian.cc`:
-/// mixed-Voronoi cotangent Laplacian (edge-count divided, row-scaled by
-/// inverse vertex area), diagonal `H` from nearest-bone distances with
-/// ray-visibility gating, per-bone systems `(diag(H) + L) w = H·p` solved
-/// via dense LU for `n <= 400` and sparse Jacobi-preconditioned CG for larger
-/// meshes (no 1500-vertex fallback), `heat_limit_weight` post-clamp, then
-/// top-4 normalization for this crate's `VertexWeights`.
 pub fn compute_bone_heat_weights(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -291,7 +266,6 @@ pub fn compute_bone_heat_weights(
         .collect();
     let n = positions.len();
 
-    // Triangulated corners.
     let mut tris: Vec<[usize; 3]> = Vec::new();
     for fi in 0..mesh.faces.len() {
         for tri in mesh.triangulate_face_corners(fi) {
@@ -300,7 +274,6 @@ pub fn compute_bone_heat_weights(
         }
     }
 
-    // Unit face normals summed per vertex (Blender heat_calc_vnormals).
     let mut vnormals = vec![Vec3::ZERO; n];
     for t in &tris {
         let (a, b, c) = (positions[t[0]], positions[t[1]], positions[t[2]]);
@@ -349,7 +322,6 @@ pub fn compute_bone_heat_weights(
         segment_visible_from_vertex(&positions, &tris, vi, end)
     };
 
-    // Per-vertex H / p from nearest visible sources (heat_set_H).
     let mut h_diag = vec![0.0f64; n];
     let mut p_rhs = vec![0.0f64; n];
     let mut closest_mask: Vec<BTreeMap<usize, bool>> = Vec::with_capacity(n);
@@ -376,7 +348,6 @@ pub fn compute_bone_heat_weights(
         closest_mask.push(closest);
     }
 
-    // Mixed Voronoi areas + inverse scaling (Meyer et al. via Blender).
     let mut edge_count: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for t in &tris {
         for k in 0..3 {
@@ -423,10 +394,8 @@ pub fn compute_bone_heat_weights(
         .map(|&s| if s != 0.0 { 0.5 / s } else { 1.0 })
         .collect();
 
-    // Per-bone solutions → limited weights → top-4 normalized.
     let mut dense: Vec<Vec<f32>> = vec![vec![0.0; sources.len()]; n];
     if n <= 400 {
-        // Assemble A = diag(H) + D * Lcotan (dense LU for small meshes).
         let mut a_mat = vec![0.0f64; n * n];
         for i in 0..n {
             a_mat[i * n + i] += h_diag[i];
@@ -465,8 +434,6 @@ pub fn compute_bone_heat_weights(
             }
         }
     } else {
-        // RIG-05: Symmetrized sparse system (diag(H / vinv) + Lcotan) x = (H / vinv) * p_rhs
-        // solved with Jacobi-Preconditioned Conjugate Gradient (O(n) memory, arbitrary mesh size).
         let mut diag = vec![0.0f64; n];
         let mut off_diag: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
         for i in 0..n {
@@ -578,8 +545,6 @@ fn heat_limit_weight(weight: f32) -> f32 {
     }
 }
 
-/// Binds a Forma mesh with Baran & Popović bone-heat weights
-/// (kernel parity K-RIG10; see [`compute_bone_heat_weights`]).
 pub fn bind_forma_mesh_bone_heat(
     part_name: impl Into<String>,
     mesh: &PolyMesh,
@@ -608,14 +573,9 @@ pub fn bind_forma_mesh_bone_heat(
     })
 }
 
-/// Bounded Biharmonic Weights parameters (kernel parity K-RIG11).
 #[derive(Debug, Clone, Copy)]
 pub struct BbwParams {
-    /// Handle region radius as a fraction of each bone's rest length:
-    /// vertices closer than this to a bone segment are its handles (when
-    /// also the closest bone). Default 0.25.
     pub handle_radius_scale: f32,
-    /// Active-set iteration cap.
     pub max_iterations: usize,
 }
 
@@ -628,16 +588,6 @@ impl Default for BbwParams {
     }
 }
 
-/// Bounded Biharmonic Weights (Jacobson, Baran, Popović & Sorkine-Hornung,
-/// SIGGRAPH 2011; kernel parity K-RIG11). Per bone, minimizes the
-/// bilaplacian energy `½ wᵀ LᵀL w` (symmetric cotangent Laplacian `L`)
-/// subject to handle interpolation (w=1 on the bone's handle vertices,
-/// w=0 on other bones' handles) and box bounds `0 ≤ w ≤ 1`, solved with a
-/// dense active-set method; weights are then normalized to a partition of
-/// unity and truncated to top-4 influences (Blender has no BBW solver at
-/// the pinned revision — `SkinMethod::Bbw` was an enum stub — so this
-/// follows the paper/libigl formulation directly).
-/// Meshes above 1500 vertices fall back to bone-heat weights.
 pub fn compute_bbw_weights(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -662,7 +612,6 @@ pub fn compute_bbw_weights(
         .collect();
     let n = positions.len();
 
-    // Triangulated corners.
     let mut tris: Vec<[usize; 3]> = Vec::new();
     for fi in 0..mesh.faces.len() {
         for tri in mesh.triangulate_face_corners(fi) {
@@ -671,7 +620,6 @@ pub fn compute_bbw_weights(
         }
     }
 
-    // Sparse cotangent Laplacian (used directly for n > 400; dense LU for n <= 400).
     let mut lap_diag = vec![0.0f64; n];
     let mut lap_off: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     for t in &tris {
@@ -715,11 +663,9 @@ pub fn compute_bbw_weights(
         Vec::new()
     };
     let q_diag_sparse: Vec<f64> = if n > 400 {
-        // Exact diagonal of L^T L = L^2 (since L is symmetric).
         let mut qd = vec![0.0f64; n];
         for i in 0..n {
             let mut sum = lap_diag[i] * lap_diag[i];
-            // Accumulate off-diagonal row entries by column index to handle duplicates cleanly.
             let mut row_acc: BTreeMap<usize, f64> = BTreeMap::new();
             for &(j, val) in &lap_off[i] {
                 *row_acc.entry(j).or_insert(0.0) += val;
@@ -743,7 +689,6 @@ pub fn compute_bbw_weights(
         }
     };
 
-    // Handle assignment: closest bone within radius-scaled distance.
     let segs: Vec<(Vec3, Vec3)> = bones.iter().map(|b| (b.head, b.tail)).collect();
     let mut handle_of: Vec<Option<usize>> = vec![None; n];
     for (vi, &p) in positions.iter().enumerate() {
@@ -759,7 +704,6 @@ pub fn compute_bbw_weights(
     }
 
     let solve_bone = |target: usize| -> Result<Vec<f32>, String> {
-        // Fixed values: own handles 1, other handles 0; active bounds tracked.
         let mut fixed: Vec<Option<f64>> = handle_of
             .iter()
             .map(|h| match h {
@@ -769,7 +713,7 @@ pub fn compute_bbw_weights(
             })
             .collect();
         let mut w = vec![0.0f64; n];
-        let mut active_sign: Vec<i32> = vec![0; n]; // -1 at lower 0, +1 at upper 1
+        let mut active_sign: Vec<i32> = vec![0; n];
         for _iter in 0..params.max_iterations.max(1) {
             let free: Vec<usize> = (0..n).filter(|&i| fixed[i].is_none()).collect();
             if free.is_empty() {
@@ -814,7 +758,6 @@ pub fn compute_bbw_weights(
                     w[fi] = sol[a];
                 }
             } else {
-                // Sparse active-set Jacobi-PCG on L^2 restricted to free vertices.
                 let mut x_fixed = vec![0.0f64; n];
                 let mut is_free = vec![false; n];
                 for &fi in &free {
@@ -887,7 +830,6 @@ pub fn compute_bbw_weights(
                     w[i] = fv;
                 }
             }
-            // Activate bound violators.
             let mut changed = false;
             for &fi in &free {
                 if w[fi] < 0.0 {
@@ -905,7 +847,6 @@ pub fn compute_bbw_weights(
             if changed {
                 continue;
             }
-            // Release check: gradient sign at active bounds.
             let mut grad_sparse = Vec::new();
             if n > 400 {
                 let mut tmp = vec![0.0f64; n];
@@ -928,7 +869,6 @@ pub fn compute_bbw_weights(
                 } else {
                     grad_sparse[i]
                 };
-                // At lower bound optimum needs g >= 0; at upper g <= 0.
                 let violation = if active_sign[i] < 0 { -g } else { g };
                 if violation > worst {
                     worst = violation;
@@ -959,7 +899,6 @@ pub fn compute_bbw_weights(
     Ok(dense.iter().map(|f| factors_to_vertex_weights(f)).collect())
 }
 
-/// Binds a Forma mesh with Bounded Biharmonic Weights (kernel parity K-RIG11).
 pub fn bind_forma_mesh_bbw(
     part_name: impl Into<String>,
     mesh: &PolyMesh,
@@ -989,7 +928,6 @@ pub fn bind_forma_mesh_bbw(
     })
 }
 
-/// Rigidly binds every vertex of `mesh` with weight 1.0 to `bone_id` (ideal for props, wheels, doors, helmets).
 pub fn bind_forma_mesh_rigid(
     part_name: impl Into<String>,
     mesh: &PolyMesh,
@@ -1012,8 +950,6 @@ pub fn bind_forma_mesh_rigid(
     })
 }
 
-/// Automatically computes smooth inverse-distance weights (top-4 bones normalized to 1.0)
-/// for any Forma `PolyMesh` against any arbitrary `RigSkeleton` (or an `allowed_bones` subset).
 pub fn bind_forma_mesh_auto(
     part_name: impl Into<String>,
     mesh: &PolyMesh,
@@ -1074,8 +1010,6 @@ pub fn bind_forma_mesh_auto(
     })
 }
 
-/// Evaluates Linear Blend Skinning (LBS) on a Forma `PolyMesh` by delegating directly to
-/// `crate::bind::deform_lbs`.
 pub fn evaluate_lbs_skinning(
     mesh: &PolyMesh,
     poses: &BTreeMap<String, BoneWorldPose>,
@@ -1084,24 +1018,18 @@ pub fn evaluate_lbs_skinning(
     crate::core::gvb::evaluate_lbs_skinning_mesh(mesh, poses, binding)
 }
 
-/// Authoritative Rigid-Transform Dual Quaternion (`rot + epsilon * dual`) for volume-preserving
-/// Dual Quaternion Skinning (DQS), shared across all Forma meshes and 2.5D/3D render adapters.
 #[derive(Debug, Clone, Copy)]
 pub struct DualQuat {
-    /// Non-dual rotation quaternion.
     pub rot: Quat,
-    /// Dual translation quaternion in `[w, x, y, z]` order.
     pub dual: [f32; 4],
 }
 
 impl DualQuat {
-    /// Zero accumulator prior to weighted bone blending.
     pub const ZERO: Self = Self {
         rot: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
         dual: [0.0; 4],
     };
 
-    /// Constructs a unit dual quaternion from a rigid transform (`rot`, `t`).
     pub fn from_rot_translation(rot: Quat, t: Vec3) -> Self {
         let q = rot.normalize();
         let dual = [
@@ -1113,13 +1041,11 @@ impl DualQuat {
         Self { rot: q, dual }
     }
 
-    /// Constructs a rigid dual quaternion from a bone skinning transform `M = T_posed * T_rest^-1`.
     pub fn from_rigid_mat4(m: glam::Mat4) -> Self {
         let (_, rot, trans) = m.to_scale_rotation_translation();
         Self::from_rot_translation(rot, trans)
     }
 
-    /// Accumulates `weight * other` with antipodal hemisphere sign alignment (`dot < 0` -> flip sign).
     pub fn add_weighted(&mut self, other: &Self, weight: f32) {
         let w = if self.rot.dot(other.rot) < 0.0 {
             -weight
@@ -1137,7 +1063,6 @@ impl DualQuat {
         }
     }
 
-    /// Scales accumulated components by `1 / total_weight` prior to vertex transformation.
     pub fn normalize_by(&mut self, total_weight: f32) {
         let inv = if total_weight.abs() > 1e-8 {
             1.0 / total_weight
@@ -1155,7 +1080,6 @@ impl DualQuat {
         }
     }
 
-    /// Transforms position `p` and normal `n` via unit dual-quaternion skinning without joint collapse.
     pub fn transform_point_and_normal(&self, p: Vec3, n: Vec3) -> (Vec3, Vec3) {
         let w = self.rot.w;
         let x = self.rot.x;
@@ -1194,13 +1118,11 @@ impl DualQuat {
         (posed_p, posed_n)
     }
 
-    /// Transforms a single rest point `p`.
     pub fn transform_point(&self, p: Vec3) -> Vec3 {
         self.transform_point_and_normal(p, Vec3::Y).0
     }
 }
 
-/// Evaluates volume-preserving Dual Quaternion Skinning (DQS) on a Forma `PolyMesh`.
 pub fn evaluate_dqs_skinning(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -1221,7 +1143,6 @@ pub fn evaluate_dqs_skinning(
             let p = poses
                 .get(id)
                 .ok_or_else(|| format!("DQS skinning: missing pose for bone '{id}'"))?;
-            // Skinning rigid transform: q -> world_rot * (q - rest_head) + world_head
             let t = p.world_head - p.world_rot * b.head;
             Ok(DualQuat::from_rot_translation(p.world_rot, t))
         })
@@ -1264,10 +1185,6 @@ pub fn evaluate_dqs_skinning(
     Ok(out)
 }
 
-/// Envelope falloff for one bone capsule (Blender `bone_envelope_falloff` +
-/// `distfactor_to_bone`, `armature_deform.cc` at the pin): full weight
-/// inside the lerped head→tail radius, quadratic decay to zero at
-/// radius + falloff distance.
 pub fn bone_envelope_weight(
     p: Vec3,
     head: Vec3,
@@ -1302,9 +1219,6 @@ pub fn bone_envelope_weight(
     (1.0 - (de * de) / (falloff * falloff)).clamp(0.0, 1.0)
 }
 
-/// Raw envelope factors per vertex per binding bone (before top-4
-/// truncation): `bone_envelope_weight * bone.envelope_weight`, zero for
-/// non-deform bones (Blender `dist_bone_deform` weight accumulation).
 pub fn compute_envelope_factors(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -1364,7 +1278,6 @@ fn factors_to_vertex_weights(factors: &[f32]) -> VertexWeights {
     vw
 }
 
-/// Top-4 normalized vertex weights purely from envelope factors.
 pub fn compute_envelope_weights(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -1374,22 +1287,14 @@ pub fn compute_envelope_weights(
     Ok(factors.iter().map(|f| factors_to_vertex_weights(f)).collect())
 }
 
-/// How envelope factors combine with vertex-group weights (kernel parity
-/// K-RIG9; Blender `BONE_MULT_VG_ENV` + envelope fallback semantics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EnvelopeMixMode {
-    /// Envelope weights replace vertex-group weights entirely.
     Replace,
-    /// Multiply VG weights by envelope factors on bones flagged
-    /// `mult_vg_env` only (Blender per-bone flag), then renormalize.
     Multiply,
-    /// Fallback: use envelope weights only where the VG total is ~zero
-    /// (Blender's `deformed == false` envelope path).
     Fallback,
 }
 
-/// Mixes envelope factors into a binding copy (kernel parity K-RIG9).
 pub fn mix_envelope_weights(
     binding: &SkinBinding,
     factors: &[Vec<f32>],
@@ -1442,13 +1347,6 @@ pub fn mix_envelope_weights(
     Ok(out)
 }
 
-/// Scale/shear-corrected DQS (kernel parity K-RIG9): rigid dual-quaternion
-/// blend from each bone's polar rotation/translation, plus a blended
-/// scale/shear correction `R_blend (S_blend - I) R_blend^T (p_rigid - c)`
-/// around the weighted bone-pivot center `c`. For a single bone this
-/// reproduces the full skin matrix exactly (including non-uniform scale);
-/// Blender's pivot-dual-quaternion formulation is approximated by this
-/// decomposition (documented deviation).
 pub fn evaluate_dqs_skinning_scaled(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -1535,9 +1433,6 @@ pub fn evaluate_dqs_skinning_scaled(
     Ok(out)
 }
 
-/// One stage of a multi-modifier deform stack (kernel parity K-RIG9;
-/// Blender multi-modifier armature behaviour: sequential application with
-/// per-vertex mask blending against the previous stage's result).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DeformStackKind {
@@ -1549,8 +1444,6 @@ pub enum DeformStackKind {
     Envelope,
 }
 
-/// One deform-stack entry: skinning kind + influence + optional per-vertex
-/// mask (`invert_mask` flips mask semantics, Blender `invert_vgroup`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeformStackEntry {
@@ -1567,10 +1460,6 @@ fn default_one_f32_skin() -> f32 {
     1.0
 }
 
-/// Evaluates a sequential multi-modifier deform stack: each stage skins the
-/// previous stage's output (compounding transforms, as Blender multi
-/// armature modifiers do), blended by per-vertex mask against the previous
-/// result, then scaled toward the stage input by `influence`.
 pub fn evaluate_deform_stack(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -1606,8 +1495,6 @@ pub fn evaluate_deform_stack(
                     0.1,
                 );
                 if centers.len() != current.len() {
-                    // No triangles to derive centers from: fall back to the
-                    // current points (CoR degenerates to rigid-motion blend).
                     centers = current.clone();
                 }
                 crate::core::deform::gvb::evaluate_cor_skinning(
@@ -1680,11 +1567,6 @@ pub fn evaluate_deform_stack(
     Ok(current)
 }
 
-/// Mean-value coordinates of point `p` w.r.t. a closed cage (Floater edge
-/// formula for 3D: `w_j = Σ_{k∈N(j)} 2·tan(θ_jk/2)/|p−c_j|`, normalized).
-/// Returns per-cage-vertex weights (dense, aligned with `cage_verts`).
-/// Used by MeshDeform (kernel parity K-RIG12); Blender's harmonic cage
-/// solve is approximated by MVC here (documented deviation).
 pub fn cage_mean_value_weights(
     p: Vec3,
     cage_verts: &[Vec3],
@@ -1734,8 +1616,6 @@ pub fn cage_mean_value_weights(
     w.into_iter().map(|v| v as f32).collect()
 }
 
-/// Axis-aligned bounding box cage around `mesh` expanded by `margin`
-/// (8 corners, 12 triangles) for MeshDeform binding.
 pub fn bounding_box_cage(mesh: &PolyMesh, margin: f32) -> (Vec<Vec3>, Vec<[usize; 3]>) {
     let mut mn = Vec3::splat(f32::INFINITY);
     let mut mx = Vec3::splat(f32::NEG_INFINITY);
@@ -1777,16 +1657,13 @@ pub fn bounding_box_cage(mesh: &PolyMesh, margin: f32) -> (Vec<Vec3>, Vec<[usize
     (verts, faces)
 }
 
-/// MeshDeform binding: per-vertex MVC weights over cage vertices.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshDeformBinding {
     pub cage_verts: Vec<Vec3>,
     pub cage_faces: Vec<[usize; 3]>,
-    /// Dense per-vertex cage weights (aligned with cage_verts).
     pub weights: Vec<Vec<f32>>,
 }
 
-/// Binds a mesh to a cage with mean-value coordinates (kernel parity K-RIG12).
 pub fn bind_mesh_deform(
     mesh: &PolyMesh,
     cage_verts: &[Vec3],
@@ -1813,8 +1690,6 @@ pub fn bind_mesh_deform(
     })
 }
 
-/// Evaluates MeshDeform: `p' = Σ w_j·c'_j + (p − Σ w_j·c_j)` (translation
-/// invariant MVC interpolation of the posed cage).
 pub fn evaluate_mesh_deform(
     mesh: &PolyMesh,
     binding: &MeshDeformBinding,
@@ -1840,7 +1715,6 @@ pub fn evaluate_mesh_deform(
     Ok(out)
 }
 
-/// SurfaceDeform binding: nearest target triangle + barycentric coords.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceDeformPin {
     pub tri: [usize; 3],
@@ -1848,7 +1722,6 @@ pub struct SurfaceDeformPin {
 }
 
 fn closest_point_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f32; 3]) {
-    // Ericson-style closest point with barycentric output.
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;
@@ -1894,8 +1767,6 @@ fn closest_point_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f32; 3]
     (a + ab * v + ac * w, [1.0 - v - w, v, w])
 }
 
-/// Binds each mesh vertex to its nearest target triangle (kernel parity
-/// K-RIG12 SurfaceDeform). Target faces are index triples into `target_verts`.
 pub fn bind_surface_deform(
     mesh: &PolyMesh,
     target_verts: &[Vec3],
@@ -1926,7 +1797,6 @@ pub fn bind_surface_deform(
     Ok(out)
 }
 
-/// Evaluates SurfaceDeform: `p' = Σ bary_i·posed_i + (p − Σ bary_i·rest_i)`.
 pub fn evaluate_surface_deform(
     mesh: &PolyMesh,
     pins: &[SurfaceDeformPin],
@@ -1954,7 +1824,6 @@ pub fn evaluate_surface_deform(
     Ok(out)
 }
 
-/// WeightVG Edit remap falloff (Blender `WeightVGEdit` falloffs subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WeightEditFalloff {
@@ -1962,8 +1831,6 @@ pub enum WeightEditFalloff {
     Smooth,
 }
 
-/// WeightVG Edit: remaps every weight through `[min, max]` with the given
-/// falloff, then renormalizes per vertex (kernel parity K-RIG12).
 pub fn weight_vg_edit(
     binding: &mut SkinBinding,
     min_w: f32,
@@ -1988,7 +1855,6 @@ pub fn weight_vg_edit(
     }
 }
 
-/// How two bindings' weights combine (Blender WeightVGMix modes subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WeightMixMode {
@@ -1998,8 +1864,6 @@ pub enum WeightMixMode {
     Average,
 }
 
-/// WeightVG Mix: combines `other` into `binding` per bone (bone lists must
-/// match), then renormalizes per vertex (kernel parity K-RIG12).
 pub fn weight_vg_mix(
     binding: &mut SkinBinding,
     other: &SkinBinding,
@@ -2017,8 +1881,6 @@ pub fn weight_vg_mix(
         .iter_mut()
         .zip(&other.vertex_weights)
     {
-        // Dense combine over the union of slots, then top-4 renormalize.
-        // Zero-weight slots are padding and must not overwrite real entries.
         let mut dense = vec![0.0f32; binding.bone_names.len()];
         for slot in 0..4 {
             if a.weights[slot] > 1e-9 {
@@ -2044,9 +1906,6 @@ pub fn weight_vg_mix(
     Ok(())
 }
 
-/// WeightVG Proximity: weights from envelope-style falloff to bone segments
-/// with the given proximity range (kernel parity K-RIG12; Blender measures
-/// distance to a target object — bone segments are the available proxy).
 pub fn weight_vg_proximity(
     binding: &mut SkinBinding,
     mesh: &PolyMesh,
@@ -2075,8 +1934,6 @@ pub fn weight_vg_proximity(
     Ok(())
 }
 
-/// Per-vertex mask (weight of `bone_name`) for deform-stack masking
-/// (kernel parity K-RIG12 Mask modifier support).
 pub fn bone_weight_mask(binding: &SkinBinding, bone_name: &str) -> Result<Vec<f32>, String> {
     let Some(slot) = binding.bone_names.iter().position(|n| n == bone_name) else {
         return Err(format!("[CHECK] bone_weight_mask: bone '{bone_name}' not in binding"));
@@ -2096,17 +1953,12 @@ pub fn bone_weight_mask(binding: &SkinBinding, bone_name: &str) -> Result<Vec<f3
         .collect())
 }
 
-/// Brush falloff by normalized stroke distance (kernel parity K-RIG13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WeightFalloff {
-    /// Spherical cap `sqrt(1-u²)`.
     Sphere,
-    /// Linear `1-u`.
     Linear,
-    /// Smoothstep of `1-u`.
     Smooth,
-    /// Constant 1 inside the radius.
     Constant,
 }
 
@@ -2125,21 +1977,15 @@ impl WeightFalloff {
     }
 }
 
-/// Weight paint brush modes (Blender weight paint brushes subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WeightBrushMode {
-    /// Mix toward the brush strength value.
     Mix,
     Add,
     Subtract,
-    /// Blur toward the neighbor average of the target bone weight.
     Blur,
-    /// Average with neighbors (same kernel as Blur in this substrate).
     Average,
-    /// Smear: pull weights from the neighbor behind the stroke direction.
     Smear,
-    /// Linear gradient across the stroke direction (strength = max value).
     GradientLinear,
 }
 
@@ -2203,11 +2049,6 @@ fn set_dense_weight(vw: &mut VertexWeights, bone_slot: usize, value: f32, bone_c
     *vw = factors_to_vertex_weights(&dense);
 }
 
-/// Applies a weight-paint brush stroke to `binding` (kernel parity K-RIG13).
-/// `stroke` is the brush path (polyline centers); distance is measured to
-/// the path. `view_dir` enables backface culling when `Some` (vertices
-/// whose normal points away from the viewer are skipped). `vertex_mask`
-/// restricts painting to selected vertices when `Some`.
 #[allow(clippy::too_many_arguments)]
 pub fn weight_paint_stroke(
     binding: &mut SkinBinding,
@@ -2336,7 +2177,6 @@ pub fn weight_paint_stroke(
     Ok(())
 }
 
-/// Vertex selection mask from selected faces (verts touching any listed face).
 pub fn selection_mask_from_faces(mesh: &PolyMesh, face_ids: &[usize]) -> Vec<bool> {
     let mut mask = vec![false; mesh.verts.len()];
     for &fi in face_ids {
@@ -2351,8 +2191,6 @@ pub fn selection_mask_from_faces(mesh: &PolyMesh, face_ids: &[usize]) -> Vec<boo
     mask
 }
 
-/// Renormalizes every vertex's weights to sum 1 (zero-sum falls back to
-/// slot 0 = 1.0, consistent with the other weight computations here).
 pub fn normalize_all_weights(binding: &mut SkinBinding) {
     for vw in &mut binding.vertex_weights {
         let sum: f32 = vw.weights.iter().sum();
@@ -2367,7 +2205,6 @@ pub fn normalize_all_weights(binding: &mut SkinBinding) {
     }
 }
 
-/// Removes weights below `threshold`, then renormalizes (hygiene Clean).
 pub fn clean_weights(binding: &mut SkinBinding, threshold: f32) {
     for vw in &mut binding.vertex_weights {
         for w in &mut vw.weights {
@@ -2379,7 +2216,6 @@ pub fn clean_weights(binding: &mut SkinBinding, threshold: f32) {
     normalize_all_weights(binding);
 }
 
-/// Limits influences per vertex to the top `max_influences` (1..=4).
 pub fn limit_total_weights(binding: &mut SkinBinding, max_influences: usize) {
     let keep = max_influences.clamp(1, 4);
     let nb = binding.bone_names.len();
@@ -2410,7 +2246,6 @@ pub fn limit_total_weights(binding: &mut SkinBinding, max_influences: usize) {
     }
 }
 
-/// Quantizes weights to multiples of `1/steps`, then renormalizes.
 pub fn quantize_weights(binding: &mut SkinBinding, steps: u32) {
     let steps = steps.max(1) as f32;
     for vw in &mut binding.vertex_weights {
@@ -2421,9 +2256,6 @@ pub fn quantize_weights(binding: &mut SkinBinding, steps: u32) {
     normalize_all_weights(binding);
 }
 
-/// Levels remap (Blender WeightVG Levels): input range `[min_in, max_in]`
-/// (gamma `mid` as exponent denominator) mapped into `[min_out, max_out]`,
-/// then renormalized.
 pub fn levels_weights(
     binding: &mut SkinBinding,
     min_in: f32,
@@ -2443,7 +2275,6 @@ pub fn levels_weights(
     normalize_all_weights(binding);
 }
 
-/// Zeroes one bone's weights below `threshold` (prune), then renormalizes.
 pub fn prune_bone_weights(binding: &mut SkinBinding, bone_name: &str, threshold: f32) {
     let Some(slot) = binding.bone_names.iter().position(|n| n == bone_name) else {
         return;
@@ -2458,8 +2289,6 @@ pub fn prune_bone_weights(binding: &mut SkinBinding, bone_name: &str, threshold:
     normalize_all_weights(binding);
 }
 
-/// Computes X-mirror vertex pairs by nearest mirrored position
-/// (topology-independent mirror fallback used by `mirror_weights`).
 pub fn compute_mirror_pairs(mesh: &PolyMesh, axis: char, tolerance: f32) -> std::collections::BTreeMap<usize, usize> {
     let axis = axis.to_ascii_lowercase();
     let mirror = |p: Vec3| -> Vec3 {
@@ -2493,9 +2322,6 @@ pub fn compute_mirror_pairs(mesh: &PolyMesh, axis: char, tolerance: f32) -> std:
     pairs
 }
 
-/// Mirror Weights: copies `src_bone` weights from each vertex to the
-/// mirrored vertex's `dst_bone` weight (pairs from
-/// [`compute_mirror_pairs`] or topology correspondence), then renormalizes.
 pub fn mirror_weights(
     binding: &mut SkinBinding,
     pairs: &std::collections::BTreeMap<usize, usize>,
@@ -2528,7 +2354,6 @@ pub fn mirror_weights(
     Ok(())
 }
 
-/// Weight transfer mode (Blender Transfer Weights subsets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WeightTransferMode {
@@ -2538,11 +2363,6 @@ pub enum WeightTransferMode {
     Topology,
 }
 
-/// Transfers skin weights from `src_binding` (on `src_mesh`) onto a new
-/// binding for `dst_mesh` over `dst_bone_names`, matching bones by name
-/// (kernel parity K-RIG13). `Projected` casts along ±vertex normal and
-/// falls back to nearest-face interpolation; `Topology` requires equal
-/// vertex counts (per-index copy).
 pub fn transfer_weights(
     src_mesh: &PolyMesh,
     src_binding: &SkinBinding,
@@ -2556,7 +2376,6 @@ pub fn transfer_weights(
     if dst_bone_names.is_empty() {
         return Err("[CHECK] transfer_weights: destination bone list is empty".into());
     }
-    // Map dst bone name -> src bone slot (None = bone absent in source).
     let src_slot_of: Vec<Option<usize>> = dst_bone_names
         .iter()
         .map(|name| src_binding.bone_names.iter().position(|n| n == name))
@@ -2580,7 +2399,6 @@ pub fn transfer_weights(
         .iter()
         .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
         .collect();
-    // Source triangles (corner-index triples).
     let mut src_tris: Vec<[usize; 3]> = Vec::new();
     for fi in 0..src_mesh.faces.len() {
         for tri in src_mesh.triangulate_face_corners(fi) {
@@ -2633,7 +2451,6 @@ pub fn transfer_weights(
                 }
                 let mut chosen = best;
                 if mode == WeightTransferMode::Projected {
-                    // Re-pick by ray hit along ±dst normal (nearest hit wins).
                     let n = dst_normals[vi];
                     if n.length_squared() > 1e-9 {
                         let mut ray_best: Option<(f32, [f32; 3], [usize; 3])> = None;
@@ -2642,8 +2459,6 @@ pub fn transfer_weights(
                                 let dir = n * sgn;
                                 let (a, b, c) =
                                     (src_pos[tri[0]], src_pos[tri[1]], src_pos[tri[2]]);
-                                // Ray-plane barycentric via closest-point trick:
-                                // project p onto the triangle along dir.
                                 let denom = dir.dot((b - a).cross(c - a));
                                 if denom.abs() < 1e-12 {
                                     continue;
@@ -2693,9 +2508,6 @@ pub fn transfer_weights(
     })
 }
 
-/// Mesh-aware twist bake: inserts twist bones (see
-/// `bake_twist_bones_skeleton`) and redistributes weights using actual
-/// vertex positions projected onto the limb segment.
 pub fn bake_twist_bones_for_mesh(
     skel: &mut RigSkeleton,
     bindings: &mut [SkinBinding],
@@ -2785,10 +2597,6 @@ fn bake_twist_bones_insert_only(
     Ok(twist_ids)
 }
 
-/// Swing-twist decomposition of `q` about unit `axis`:
-/// returns `(swing, twist)` with `q = swing * twist`, where `swing` is the
-/// shortest arc taking `axis` to `q * axis` and `twist` rotates about
-/// `axis` itself (so `twist * axis == axis`).
 fn swing_twist(q: Quat, axis: Vec3) -> (Quat, Quat) {
     let a = axis.normalize_or_zero();
     if a.length_squared() <= 1e-12 {
@@ -2799,11 +2607,6 @@ fn swing_twist(q: Quat, axis: Vec3) -> (Quat, Quat) {
     (swing, twist)
 }
 
-/// Distributes the limb bone's twist (about its rest direction) across its
-/// twist bones for the current pose (kernel parity K-RIG14): the limb
-/// keeps only the swing part; each twist bone receives an equal
-/// incremental share `1/K` of the twist delta in its local channel
-/// (chain-parented, so shares accumulate to the full twist). Returns count.
 pub fn distribute_twist_pose(
     skel: &mut RigSkeleton,
     bone: &str,
@@ -2827,16 +2630,12 @@ pub fn distribute_twist_pose(
         .and_then(|p| poses.get(p))
         .map(|pw| pw.world_rot)
         .unwrap_or(Quat::IDENTITY);
-    // Delta in parent frame relative to rest (identity rest frames here).
     let delta_local = (parent_wr.inverse() * bone_pose.world_rot).normalize();
     let axis_local = bone_ref.rest_dir();
     let (swing, twist) = swing_twist(delta_local, axis_local);
-    // Limb keeps swing only.
     if let Some(b) = skel.bones.get_mut(bone) {
         b.set_local_rotation(swing);
     }
-    // Each twist bone gets an equal incremental share of the twist
-    // rotation vector (chain-parented: shares accumulate to the full twist).
     let (twist_axis, twist_angle) = twist.to_axis_angle();
     let share = twist_angle / twist_ids.len() as f32;
     let step_q = Quat::from_axis_angle(twist_axis, share);
@@ -2848,7 +2647,6 @@ pub fn distribute_twist_pose(
     Ok(twist_ids.len())
 }
 
-/// Summary of the automatic post-bind skin quality evaluation & corrective smoothing pass.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkinAutoTuneReport {
@@ -2861,8 +2659,6 @@ pub struct SkinAutoTuneReport {
 }
 
 impl SkinBinding {
-    /// Applies `iterations` neighborhood Laplacian weight smoothing passes across `mesh` edges,
-    /// preserving the top-4 bone slot normalization per vertex.
     pub fn smooth_weights(&mut self, mesh: &PolyMesh, iterations: usize, blend_alpha: f32) {
         let nv = self.vertex_weights.len().min(mesh.verts.len());
         let nb = self.bone_names.len();
@@ -2947,9 +2743,6 @@ impl SkinBinding {
     }
 }
 
-/// Evaluates DQS surface distortion across extreme joint test bends (+/-45 deg XYZ on active bones)
-/// using `bind::skin_metrics::surface_metrics`, and automatically smooths bleeding/sharp weight splits
-/// until `edge_strain_p95 <= strain_threshold` (or `max_passes` is reached).
 pub fn auto_tune_skin_gate(
     mesh: &PolyMesh,
     skel: &RigSkeleton,
@@ -3050,17 +2843,12 @@ mod tests {
     fn envelope_falloff_exact_values() {
         let head = Vec3::ZERO;
         let tail = Vec3::new(1.0, 0.0, 0.0);
-        // Inside radius.
         assert_eq!(bone_envelope_weight(Vec3::new(0.5, 0.1, 0.0), head, tail, 0.2, 0.2, 0.4), 1.0);
-        // Halfway through falloff shell: 1 - (0.2/0.4)^2 = 0.75.
         let f = bone_envelope_weight(Vec3::new(0.5, 0.4, 0.0), head, tail, 0.2, 0.2, 0.4);
         assert!((f - 0.75).abs() < 1e-6, "falloff {f}");
-        // Beyond shell.
         assert_eq!(bone_envelope_weight(Vec3::new(0.5, 0.7, 0.0), head, tail, 0.2, 0.2, 0.4), 0.0);
-        // Past tail: distance to tail point, tail radius.
         let f = bone_envelope_weight(Vec3::new(1.3, 0.0, 0.0), head, tail, 0.2, 0.2, 0.4);
         assert!((f - 0.9375).abs() < 1e-6, "past-tail {f}");
-        // Zero falloff: hard capsule.
         assert_eq!(bone_envelope_weight(Vec3::new(0.5, 0.3, 0.0), head, tail, 0.2, 0.2, 0.0), 0.0);
     }
 
@@ -3075,9 +2863,6 @@ mod tests {
         let mesh = mesh_with_verts(&[(0.5, 0.4, 0.0)]);
         let names = vec!["b0".to_string(), "b1".to_string()];
         let factors = compute_envelope_factors(&mesh, &skel, &names).unwrap();
-        // b0 segment along X at y=0: fac 0.75 (see falloff test);
-        // b1 segment starts at x=1: point height<0 -> head sphere dist
-        // sqrt(0.5^2+0.4^2)=0.64 > r+falloff=0.6 -> 0.
         assert!((factors[0][0] - 0.75).abs() < 1e-6, "factors {:?}", factors[0]);
         assert_eq!(factors[0][1], 0.0);
 
@@ -3085,7 +2870,6 @@ mod tests {
         assert_eq!(weights[0].bones[0], 0);
         assert!((weights[0].weights[0] - 1.0).abs() < 1e-6);
 
-        // Multiply mode respects per-bone mult_vg_env flag.
         let binding = SkinBinding {
             part_name: "p".into(),
             bone_names: names.clone(),
@@ -3096,11 +2880,9 @@ mod tests {
         };
         skel.bones.get_mut("b1").unwrap().mult_vg_env = true;
         let mixed = mix_envelope_weights(&binding, &factors, &skel, EnvelopeMixMode::Multiply).unwrap();
-        // b0 unflagged keeps 0.5; b1 flagged * fac 0 -> renormalized b0 = 1.
         assert!((mixed.vertex_weights[0].weights[0] - 1.0).abs() < 1e-6);
         assert_eq!(mixed.vertex_weights[0].weights[1], 0.0);
 
-        // Fallback mode: zero VG weights take envelope weights.
         let empty_binding = SkinBinding {
             part_name: "p".into(),
             bone_names: names.clone(),
@@ -3121,7 +2903,6 @@ mod tests {
 
     #[test]
     fn dqs_scaled_single_bone_exact_and_twist_volume() {
-        // Single bone with X scale 2: scaled DQS reproduces the full matrix.
         let mut skel = RigSkeleton::new();
         let mut b0 = RigBone::new("b0", None, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0));
         b0.scale = Vec3::new(2.0, 1.0, 1.0);
@@ -3141,8 +2922,6 @@ mod tests {
         let rigid = evaluate_dqs_skinning(&mesh, &skel, &poses, &binding).unwrap();
         assert!((rigid[0] - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4, "rigid ignores scale: {:?}", rigid[0]);
 
-        // Twist preservation: midpoint of a 180° twist keeps its radius
-        // under DQS (LBS collapses it to the axis).
         let mut skel = two_bone_skeleton();
         skel.bones.get_mut("b1").unwrap().local_rot =
             Quat::from_axis_angle(Vec3::X, std::f32::consts::PI);
@@ -3185,7 +2964,6 @@ mod tests {
             mask,
             invert_mask: false,
         };
-        // LBS stage -> (2,0,0); DqsScaled stage on that -> (4,0,0).
         let out = evaluate_deform_stack(
             &mesh,
             &skel,
@@ -3198,7 +2976,6 @@ mod tests {
         )
         .unwrap();
         assert!((out[0] - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-3, "stack compound {:?}", out[0]);
-        // Mask 0 on stage 2 blocks it entirely (prev result kept).
         let out = evaluate_deform_stack(
             &mesh,
             &skel,
@@ -3211,7 +2988,6 @@ mod tests {
         )
         .unwrap();
         assert!((out[0] - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-3, "masked stage {:?}", out[0]);
-        // Cor stage smoke test: finite output, no panic.
         let out = evaluate_deform_stack(
             &mesh,
             &skel,
@@ -3260,7 +3036,7 @@ mod tests {
 
     #[test]
     fn bone_heat_transitions_between_bones() {
-        let mesh = grid_mesh(7, 3, 0.5, 0.0); // x in 0..3, y in 0..1
+        let mesh = grid_mesh(7, 3, 0.5, 0.0);
         let mut skel = RigSkeleton::new();
         skel.add_bone(RigBone::new("b0", None, Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 0.5, 0.0)))
             .unwrap();
@@ -3274,29 +3050,24 @@ mod tests {
         let names = vec!["b0".to_string(), "b1".to_string()];
         let binding = bind_forma_mesh_bone_heat("p", &mesh, &skel, Some(&names)).unwrap();
         let at = |x: usize, y: usize| y * 7 + x;
-        // Left end dominated by b0, right end by b1, middle blends both.
         assert!(weight_of(&binding.vertex_weights[at(0, 1)], 0) > 0.9);
         assert!(weight_of(&binding.vertex_weights[at(6, 1)], 1) > 0.9);
         let mid_w0 = weight_of(&binding.vertex_weights[at(3, 1)], 0);
         let mid_w1 = weight_of(&binding.vertex_weights[at(3, 1)], 1);
         assert!(mid_w0 > 0.2 && mid_w0 < 0.8, "mid b0 weight {mid_w0}");
         assert!(mid_w1 > 0.2 && mid_w1 < 0.8, "mid b1 weight {mid_w1}");
-        // Monotone transition along the strip.
         let mut prev = 2.0f32;
         for x in 0..7 {
             let w0 = weight_of(&binding.vertex_weights[at(x, 1)], 0);
             assert!(w0 <= prev + 1e-4, "monotone at x={x}: {w0} > {prev}");
             prev = w0;
         }
-        // Validation.
         assert!(compute_bone_heat_weights(&PolyMesh::new(), &skel, &names).is_err());
         assert!(compute_bone_heat_weights(&mesh, &skel, &["nope".into()]).is_err());
     }
 
     #[test]
     fn bone_heat_ray_visibility_blocks_occluded_bone() {
-        // Wall grid at z=0 plus a vertex above it; far bone below the wall
-        // is geometrically closer but occluded by the wall triangles.
         let mut mesh = PolyMesh::new();
         for y in [-2.0, 0.0, 2.0] {
             for x in [-2.0, 0.0, 2.0] {
@@ -3338,9 +3109,6 @@ mod tests {
         ))
         .unwrap();
         let names = vec!["far".to_string(), "near".to_string()];
-        // Direct ray-visibility oracle: the wall blocks the apex's view of
-        // the far bone below it, but not of the near bone above, and the
-        // wall center sees the far bone below unoccluded.
         let positions: Vec<Vec3> = mesh
             .verts
             .iter()
@@ -3365,13 +3133,11 @@ mod tests {
             segment_visible_from_vertex(&positions, &tris, 4, Vec3::new(0.0, 0.0, -1.0)),
             "wall center sees the far bone below"
         );
-        // Integration smoke: solver produces normalized weights everywhere.
         let weights = compute_bone_heat_weights(&mesh, &skel, &names).unwrap();
         for (vi, vw) in weights.iter().enumerate() {
             let s: f32 = vw.weights.iter().sum();
             assert!((s - 1.0).abs() < 1e-4, "vertex {vi} weights sum {s}");
         }
-        // Wall center (vert 4 at (0,0,0)) is dominated by the far bone below.
         assert!(weight_of(&weights[4], 0) > 0.5, "wall center far weight {}", weight_of(&weights[4], 0));
     }
 
@@ -3391,16 +3157,13 @@ mod tests {
         let names = vec!["b0".to_string(), "b1".to_string()];
         let weights = compute_bbw_weights(&mesh, &skel, &names, &BbwParams::default()).unwrap();
         let at = |x: usize, y: usize| y * 7 + x;
-        // Handles: verts on b0's segment are pure b0; on b1's pure b1.
         assert!(weight_of(&weights[at(1, 1)], 0) > 0.99, "handle b0 pure");
         assert!(weight_of(&weights[at(5, 1)], 1) > 0.99, "handle b1 pure");
-        // Every weight bounded and normalized.
         for (vi, vw) in weights.iter().enumerate() {
             let s: f32 = vw.weights.iter().sum();
             assert!((s - 1.0).abs() < 1e-4, "vert {vi} sum {s}");
             assert!(vw.weights.iter().all(|&w| (0.0..=1.0).contains(&w)));
         }
-        // Smooth monotone transition across the middle column.
         let mut prev = 2.0f32;
         for x in 0..7 {
             let w0 = weight_of(&weights[at(x, 1)], 0);
@@ -3409,25 +3172,20 @@ mod tests {
         }
         let mid0 = weight_of(&weights[at(3, 1)], 0);
         assert!(mid0 > 0.15 && mid0 < 0.85, "middle blends: {mid0}");
-        // Validation.
         assert!(compute_bbw_weights(&PolyMesh::new(), &skel, &names, &BbwParams::default()).is_err());
         assert!(compute_bbw_weights(&mesh, &skel, &["nope".into()], &BbwParams::default()).is_err());
-        // Binding entry point.
         let binding = bind_forma_mesh_bbw("p", &mesh, &skel, Some(&names), &BbwParams::default()).unwrap();
         assert_eq!(binding.vertex_weights.len(), mesh.verts.len());
     }
 
     #[test]
     fn mesh_deform_cage_linear_precision_and_translation() {
-        // Unit box cage [-1,1]^3 from bounding_box_cage of a tiny mesh.
         let inner = mesh_with_verts(&[(0.25, 0.1, -0.2)]);
         let (cage_verts, cage_faces) = bounding_box_cage(&inner, 0.75);
         let binding = bind_mesh_deform(&inner, &cage_verts, &cage_faces).unwrap();
         let w = &binding.weights[0];
-        // Partition of unity.
         let sum: f32 = w.iter().sum();
         assert!((sum - 1.0).abs() < 1e-5, "mvc partition {sum}");
-        // Linear precision: Σ w_j c_j == p (holds for MVC on convex cages).
         let mut recon = Vec3::ZERO;
         for (j, &wj) in w.iter().enumerate() {
             recon += cage_verts[j] * wj;
@@ -3436,18 +3194,15 @@ mod tests {
             (recon - Vec3::new(0.25, 0.1, -0.2)).length() < 1e-4,
             "mvc linear precision: {recon:?}"
         );
-        // Uniform cage translation moves the point by the same vector.
         let posed: Vec<Vec3> = cage_verts.iter().map(|c| *c + Vec3::new(0.0, 2.0, 0.0)).collect();
         let out = evaluate_mesh_deform(&inner, &binding, &posed).unwrap();
         assert!((out[0] - Vec3::new(0.25, 2.1, -0.2)).length() < 1e-4, "translated {:?}", out[0]);
-        // Identity posed cage leaves the point unchanged.
         let out = evaluate_mesh_deform(&inner, &binding, &cage_verts).unwrap();
         assert!((out[0] - Vec3::new(0.25, 0.1, -0.2)).length() < 1e-4);
     }
 
     #[test]
     fn surface_deform_barycentric_translation() {
-        // Target: single triangle in z=0; mesh verts above it.
         let target_rest = vec![
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(2.0, 0.0, 0.0),
@@ -3459,7 +3214,6 @@ mod tests {
         assert!(pins[0].bary.iter().all(|b| *b >= -1e-6 && *b <= 1.0 + 1e-6));
         let bary_sum: f32 = pins[0].bary.iter().sum();
         assert!((bary_sum - 1.0).abs() < 1e-5);
-        // Translate target by (0,0,5): both verts follow by the same delta.
         let posed: Vec<Vec3> = target_rest.iter().map(|p| *p + Vec3::new(0.0, 0.0, 5.0)).collect();
         let out = evaluate_surface_deform(&mesh, &pins, &target_rest, &posed).unwrap();
         assert!((out[0] - Vec3::new(0.5, 0.5, 6.0)).length() < 1e-4, "surf deform {:?}", out[0]);
@@ -3476,13 +3230,11 @@ mod tests {
                 weights: [0.8, 0.2, 0.0, 0.0],
             }],
         };
-        // Edit: remap [0.2..0.8] linear -> 0.8 maps to 1.0, 0.2 maps to 0.0.
         let mut edited = binding.clone();
         weight_vg_edit(&mut edited, 0.2, 0.8, WeightEditFalloff::Linear);
         assert!((edited.vertex_weights[0].weights[0] - 1.0).abs() < 1e-6);
         assert_eq!(edited.vertex_weights[0].weights[1], 0.0);
 
-        // Mix average at factor 0.5 with swapped weights -> equalized.
         let other = SkinBinding {
             part_name: "p".into(),
             bone_names: vec!["b0".into(), "b1".into()],
@@ -3495,12 +3247,10 @@ mod tests {
         let w0 = weight_of(&binding.vertex_weights[0], 0);
         let w1 = weight_of(&binding.vertex_weights[0], 1);
         assert!((w0 - 0.5).abs() < 1e-5 && (w1 - 0.5).abs() < 1e-5, "averaged {w0} {w1}");
-        // Mismatched bone lists are rejected.
         let mut bad = other.clone();
         bad.bone_names = vec!["x".into()];
         assert!(weight_vg_mix(&mut binding, &bad, 0.5, WeightMixMode::Add).is_err());
 
-        // Proximity: vertex near b0 segment gets b0 weight.
         let skel = two_bone_skeleton();
         let mesh = mesh_with_verts(&[(0.0, 0.1, 0.0), (2.0, 0.1, 0.0)]);
         let mut prox_binding = SkinBinding {
@@ -3513,7 +3263,6 @@ mod tests {
         };
         weight_vg_proximity(&mut prox_binding, &mesh, &skel, 1.0).unwrap();
         assert!(weight_of(&prox_binding.vertex_weights[0], 0) > 0.8, "near b0 wins");
-        // Mask helper.
         let mask = bone_weight_mask(&prox_binding, "b0").unwrap();
         assert!(mask[0] > 0.8 && mask[1] < 0.2, "mask {mask:?}");
         assert!(bone_weight_mask(&prox_binding, "nope").is_err());
@@ -3546,7 +3295,6 @@ mod tests {
                 VertexWeights { bones: [0, 1, 0, 0], weights: [w0, w1, 0.0, 0.0] },
             ],
         };
-        // Mix toward 0.8 at the stroke center: raw 0.8 renormalized with other slot.
         let mut b = mk_binding(0.2, 0.8);
         weight_paint_stroke(
             &mut b,
@@ -3562,7 +3310,6 @@ mod tests {
         )
         .unwrap();
         assert!((weight_of(&b.vertex_weights[0], 0) - 0.5).abs() < 1e-5);
-        // Add half strength at center (falloff 1): raw 0.2+0.3=0.5 -> renorm (0.5,0.8)/1.3.
         let mut b = mk_binding(0.2, 0.8);
         weight_paint_stroke(
             &mut b,
@@ -3578,7 +3325,6 @@ mod tests {
         )
         .unwrap();
         assert!((weight_of(&b.vertex_weights[0], 0) - 0.5 / 1.3).abs() < 1e-5);
-        // Subtract to zero.
         let mut b = mk_binding(0.2, 0.8);
         weight_paint_stroke(
             &mut b,
@@ -3595,7 +3341,6 @@ mod tests {
         .unwrap();
         assert_eq!(weight_of(&b.vertex_weights[0], 0), 0.0);
         assert_eq!(weight_of(&b.vertex_weights[0], 1), 1.0);
-        // Backface culling: normal +Z, viewer direction -Z culls everything.
         let mut b = mk_binding(0.2, 0.8);
         weight_paint_stroke(
             &mut b,
@@ -3611,7 +3356,6 @@ mod tests {
         )
         .unwrap();
         assert!((weight_of(&b.vertex_weights[0], 0) - 0.2).abs() < 1e-6, "culled must not change");
-        // Selection mask blocks painting.
         let mut b = mk_binding(0.2, 0.8);
         let mask = [false, true, true];
         weight_paint_stroke(
@@ -3628,7 +3372,6 @@ mod tests {
         )
         .unwrap();
         assert!((weight_of(&b.vertex_weights[0], 0) - 0.2).abs() < 1e-6, "masked vert unchanged");
-        // Blur: vertex 0 (b0=0.9) has neighbors with b0=0 -> drops toward 0.
         let mut b = SkinBinding {
             part_name: "p".into(),
             bone_names: vec!["b0".into(), "b1".into()],
@@ -3652,7 +3395,6 @@ mod tests {
         )
         .unwrap();
         assert!(weight_of(&b.vertex_weights[0], 0) < 0.1, "blurred down: {}", weight_of(&b.vertex_weights[0], 0));
-        // Validation.
         assert!(weight_paint_stroke(
             &mut b,
             &mesh,
@@ -3697,7 +3439,6 @@ mod tests {
 
     #[test]
     fn mirror_weights_and_transfer() {
-        // Mirror pairs by nearest mirrored position.
         let mesh = mesh_with_verts(&[(-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]);
         let pairs = compute_mirror_pairs(&mesh, 'x', 0.1);
         assert_eq!(pairs.get(&0), Some(&1));
@@ -3711,10 +3452,8 @@ mod tests {
             ],
         };
         mirror_weights(&mut binding, &pairs, "b0", "b1").unwrap();
-        // Right vertex b1 weight becomes source b0 weight of left (0.7), renorm: 0.7/(0.7+0.1).
         assert!((weight_of(&binding.vertex_weights[1], 1) - 0.875).abs() < 1e-5);
 
-        // Transfer NearestVertex.
         let src = mesh_with_verts(&[(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)]);
         let src_binding = SkinBinding {
             part_name: "s".into(),
@@ -3729,11 +3468,9 @@ mod tests {
         let out = transfer_weights(&src, &src_binding, &dst, &names, WeightTransferMode::NearestVertex).unwrap();
         assert_eq!(weight_of(&out.vertex_weights[0], 0), 1.0);
         assert_eq!(weight_of(&out.vertex_weights[1], 1), 1.0);
-        // Topology with mismatched counts errors.
         let dst3 = mesh_with_verts(&[(0.0, 0.0, 0.0)]);
         assert!(transfer_weights(&src, &src_binding, &dst3, &names, WeightTransferMode::Topology).is_err());
 
-        // NearestFaceInterpolated: dst above triangle centroid-ish point.
         let src_tri = tri_mesh(
             &[(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)],
             &[[0, 1, 2]],
@@ -3756,10 +3493,8 @@ mod tests {
             WeightTransferMode::NearestFaceInterpolated,
         )
         .unwrap();
-        // Barycentric at (0.5,0.5): (0.5, 0.25, 0.25) -> b0 = 0.75, b1 = 0.25.
         assert!((weight_of(&out.vertex_weights[0], 0) - 0.75).abs() < 0.05, "b0 {}", weight_of(&out.vertex_weights[0], 0));
         assert!((weight_of(&out.vertex_weights[0], 1) - 0.25).abs() < 0.05);
-        // Projected smoke: finite normalized output.
         let out = transfer_weights(&src_tri, &src_b, &dst_pt, &names, WeightTransferMode::Projected).unwrap();
         let s: f32 = out.vertex_weights[0].weights.iter().sum();
         assert!((s - 1.0).abs() < 1e-4 && out.vertex_weights[0].weights.iter().all(|w| w.is_finite()));
@@ -3808,20 +3543,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ids, vec!["b1_twist_1".to_string(), "b1_twist_2".to_string()]);
-        // Chain parenting: b1 -> t1 -> t2 -> b2 (original child reparented).
         assert_eq!(skel.bones["b1_twist_1"].parent.as_deref(), Some("b1"));
         assert_eq!(skel.bones["b1_twist_2"].parent.as_deref(), Some("b1_twist_1"));
         assert_eq!(skel.bones["b2"].parent.as_deref(), Some("b1_twist_2"));
         assert_eq!(skel.bones["b1_twist_1"].head, Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(skel.bones["b1_twist_1"].tail, Vec3::new(1.5, 0.0, 0.0));
-        // Weight redistribution by projection bin.
         let slot_of = |_vw: &VertexWeights, name: &str| -> usize {
             binding.bone_names.iter().position(|n| n == name).unwrap()
         };
         assert_eq!(binding.vertex_weights[0].bones[0], slot_of(&binding.vertex_weights[0], "b1_twist_1"));
         assert_eq!(binding.vertex_weights[1].bones[0], slot_of(&binding.vertex_weights[1], "b1_twist_2"));
         assert_eq!(weight_of(&binding.vertex_weights[2], 0), 1.0, "b0 vertex untouched");
-        // Errors.
         assert!(bake_twist_bones_for_mesh(
             &mut skel,
             std::slice::from_mut(&mut binding),
@@ -3852,8 +3584,6 @@ mod tests {
             2,
         )
         .unwrap();
-        // Pure twist about the bone axis (+X): swing is identity, twist
-        // distributes in equal thirds (K=2 -> shares of 90deg/3).
         skel.bones.get_mut("b1").unwrap().local_rot =
             Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
         distribute_twist_pose(&mut skel, "b1", &ids).unwrap();
@@ -3861,7 +3591,6 @@ mod tests {
         assert!(q_angle(skel.bones["b1"].local_rotation()) < 1e-3, "limb keeps swing only");
         for tid in &ids {
             let tq = skel.bones[tid].local_rotation();
-            // K=2 incremental shares of the 90° twist: 45° each.
             assert!(
                 (q_angle(tq) - std::f32::consts::FRAC_PI_4).abs() < 1e-3,
                 "twist share 45deg: {} got {}",
@@ -3869,7 +3598,6 @@ mod tests {
                 q_angle(tq)
             );
         }
-        // Cumulative orientation at the tip is back to the full 90° twist.
         let poses = skel.evaluate_world_poses().unwrap();
         assert!(
             (q_angle(poses["b2"].world_rot) - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
@@ -3877,7 +3605,6 @@ mod tests {
             q_angle(poses["b2"].world_rot)
         );
 
-        // Swing + twist: swing stays on the limb, twist distributes.
         let mut skel = twist_chain();
         let mut binding2 = SkinBinding {
             part_name: "p".into(),
@@ -3906,7 +3633,6 @@ mod tests {
 
     #[test]
     fn rig05_bone_heat_runs_sparse_pcg_above_1500_verts() {
-        // 42x42 grid = 1,764 vertices (> 1,500 old fallback threshold).
         let mut rows = Vec::new();
         for r in 0..42 {
             let mut row = Vec::new();
@@ -3984,7 +3710,6 @@ mod tests {
 
     #[test]
     fn rig05_bbw_runs_sparse_biharmonic_above_1500_verts() {
-        // 30x30 2-sided sheet = 1,800 vertices (> 1,500 old fallback threshold).
         let mut rows = Vec::new();
         for r in 0..30 {
             let mut row = Vec::new();

@@ -2,8 +2,6 @@ use crate::bind::gvb::{bind_geodesic_voxel, GvbConfig};
 use crate::core::{Axis, MaterialPbr, Quat, RigGraph, Transform, TriMesh, Vec3};
 use std::sync::Arc;
 
-/// Build a biomechanical botanical tree rig aligned with the `../rootcause` contract
-/// (`trunk` -> `branch` -> `twig` semantic tags + GVB/CoR skinning) for wind-sway & export verification.
 pub fn build_rootcause_tree_rig(
     name: impl Into<String>,
     gvb_cfg: &GvbConfig,
@@ -23,7 +21,6 @@ pub fn build_rootcause_tree_rig(
     let b3 = rig.add_bone_world("branch_3", Some(top), Vec3::new(0.0, 0.0, 1.75), Vec3::new(0.10, -0.58, 2.20), Some("branch".into()));
     let _t3 = rig.add_bone_world("twig_3", Some(b3), Vec3::new(0.10, -0.58, 2.20), Vec3::new(0.20, -0.95, 2.50), Some("twig".into()));
 
-    // Build proxy botanical mesh from tapered capsules matching every bone segment
     let mut parts = Vec::new();
     for link in &rig.links {
         let (h, t) = rig.bone_segment_world(link.id);

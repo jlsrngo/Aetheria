@@ -1,14 +1,9 @@
-//! Pose library & breakdown tools (kernel parity K-RIG21): named pose
-//! assets captured from `RigSkeleton` local channels, blending between
-//! poses, mirroring across sides, and time-based library sampling
-//! (auto-breakdown interpolation between timed library poses).
 
 use crate::core::graph::skeleton::{flip_side_name, RigSkeleton};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// One bone's local pose channels in a pose asset.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PoseBoneTransform {
@@ -17,19 +12,15 @@ pub struct PoseBoneTransform {
     pub scale: Vec3,
 }
 
-/// A named pose snapshot (optionally timed for library sampling).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PoseAsset {
     pub name: String,
     pub bones: BTreeMap<String, PoseBoneTransform>,
-    /// Optional library time for breakdown sampling.
     #[serde(default)]
     pub time: Option<f32>,
 }
 
-/// Captures the current local pose of `bones` (all bones when `None`)
-/// from `skel` into a named asset.
 pub fn capture_pose(skel: &RigSkeleton, name: impl Into<String>, bones: Option<&[String]>) -> PoseAsset {
     let names: Vec<String> = match bones {
         Some(list) => list.to_vec(),
@@ -55,10 +46,6 @@ pub fn capture_pose(skel: &RigSkeleton, name: impl Into<String>, bones: Option<&
     }
 }
 
-/// Applies `asset` onto `skel` blended by `blend` (`-1.0..=1.0`:
-/// `0` = keep current pose, `1` = full pose, `-1` = subtract/opposite delta
-/// matching Blender `pose_lib_2.cc`). Bones missing from the skeleton are skipped.
-/// Returns the number of bones applied.
 pub fn apply_pose_asset(skel: &mut RigSkeleton, asset: &PoseAsset, blend: f32) -> usize {
     let t = blend.clamp(-1.0, 1.0);
     let mut applied = 0usize;
@@ -82,8 +69,6 @@ pub fn apply_pose_asset(skel: &mut RigSkeleton, asset: &PoseAsset, blend: f32) -
     applied
 }
 
-/// Blends two pose assets (union of bones; missing side falls back to the
-/// other side's transform) producing a breakdown pose at `t`.
 pub fn blend_pose_assets(a: &PoseAsset, b: &PoseAsset, t: f32) -> PoseAsset {
     let t = t.clamp(0.0, 1.0);
     let mut bones: BTreeMap<String, PoseBoneTransform> = BTreeMap::new();
@@ -117,9 +102,6 @@ pub fn blend_pose_assets(a: &PoseAsset, b: &PoseAsset, t: f32) -> PoseAsset {
     }
 }
 
-/// Mirrors a pose asset to the opposite side across `axis` ('x' default):
-/// bone names flip via [`flip_side_name`], positions mirror on the axis,
-/// rotations conjugate by the reflection (`(x,-y,-z,w)` for X-mirror).
 pub fn mirror_pose_asset(asset: &PoseAsset, new_name: impl Into<String>, axis: char) -> PoseAsset {
     let axis = axis.to_ascii_lowercase();
     let mirror_pos = |p: Vec3| -> Vec3 {
@@ -130,7 +112,6 @@ pub fn mirror_pose_asset(asset: &PoseAsset, new_name: impl Into<String>, axis: c
         }
     };
     let mirror_rot = |q: Quat| -> Quat {
-        // Reflection conjugation: axis mirrored, angle negated.
         let (x, y, z, w) = (q.x, q.y, q.z, q.w);
         let (x, y, z) = match axis {
             'x' => (x, -y, -z),
@@ -158,7 +139,6 @@ pub fn mirror_pose_asset(asset: &PoseAsset, new_name: impl Into<String>, axis: c
     }
 }
 
-/// Named collection of pose assets with timed breakdown sampling.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PoseLibrary {
@@ -170,7 +150,6 @@ impl PoseLibrary {
         Self::default()
     }
 
-    /// Inserts (or replaces) a pose by name. Returns true when replaced.
     pub fn insert(&mut self, asset: PoseAsset) -> bool {
         self.poses.insert(asset.name.clone(), asset).is_some()
     }
@@ -183,9 +162,6 @@ impl PoseLibrary {
         self.poses.keys().cloned().collect()
     }
 
-    /// Auto-breakdown sampling: interpolates between the nearest timed
-    /// poses bracketing `time` (clamped to the ends). `None` when no
-    /// timed poses exist.
     pub fn sample_at(&self, time: f32) -> Option<PoseAsset> {
         let mut timed: Vec<&PoseAsset> = self
             .poses
@@ -250,17 +226,14 @@ mod tests {
         skel.bones.get_mut("b").unwrap().local_pos = Vec3::new(0.1, 0.0, 0.0);
         let asset = capture_pose(&skel, "bent", None);
         assert_eq!(asset.bones.len(), 2);
-        // Reset and re-apply fully.
         skel.bones.get_mut("b").unwrap().set_local_rotation(Quat::IDENTITY);
         skel.bones.get_mut("b").unwrap().local_pos = Vec3::ZERO;
         assert_eq!(apply_pose_asset(&mut skel, &asset, 1.0), 2);
         assert!((quat_angle(skel.bones["b"].local_rotation()) - 0.8).abs() < 1e-5);
         assert_eq!(skel.bones["b"].local_pos, Vec3::new(0.1, 0.0, 0.0));
-        // Half blend: slerp halfway back toward identity.
         skel.bones.get_mut("b").unwrap().set_local_rotation(Quat::IDENTITY);
         apply_pose_asset(&mut skel, &asset, 0.5);
         assert!((quat_angle(skel.bones["b"].local_rotation()) - 0.4).abs() < 1e-4);
-        // Filtered capture.
         let partial = capture_pose(&skel, "only_b", Some(&["b".to_string()]));
         assert_eq!(partial.bones.len(), 1);
         assert!(partial.bones.contains_key("b"));
@@ -285,7 +258,6 @@ mod tests {
         assert!(mirrored.bones.contains_key("arm.R"));
         let p = mirrored.bones["arm.R"];
         assert_eq!(p.pos, Vec3::new(-1.0, 2.0, 3.0));
-        // RotZ(+30) mirrored across X -> RotZ(-30).
         let kicked = p.rot * Vec3::X;
         let expect = Vec3::new(30f32.to_radians().cos(), -30f32.to_radians().sin(), 0.0);
         assert!((kicked - expect).length() < 1e-5, "mirrored rot {kicked:?} vs {expect:?}");
@@ -321,10 +293,8 @@ mod tests {
         let q = mid.bones["b"].rot;
         assert!((quat_angle(q) - std::f32::consts::FRAC_PI_4).abs() < 1e-4, "mid angle {}", quat_angle(q));
         assert_eq!(mid.time, Some(5.0));
-        // Clamps at both ends.
         assert_eq!(lib.sample_at(-3.0).unwrap().time, Some(0.0));
         assert_eq!(lib.sample_at(99.0).unwrap().time, Some(10.0));
-        // Empty library -> None.
         assert!(PoseLibrary::new().sample_at(0.0).is_none());
         assert!(lib.remove("start"));
         assert!(!lib.remove("start"));

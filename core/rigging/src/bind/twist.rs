@@ -3,13 +3,9 @@ use crate::core::{Clip, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
 #[derive(Debug, Clone)]
 pub struct TwistBakeSpec {
     pub limb_link: LinkId,
-    /// Number of twist bones to distribute along the limb (typically 2 or 3).
     pub count: usize,
 }
 
-/// Automatically insert `K` twist bones along `limb_link` using exact Swing-Twist quaternion
-/// decomposition (`Quat::swing_twist`), updating both `SkinnedMesh` weights and an optional `Clip`
-/// so LBS-only engines (Three.js, Godot, Unity, UE5) eliminate candy-wrapper twist collapse.
 pub fn bake_twist_bones(
     rig: &mut RigGraph,
     clip: Option<&mut Clip>,
@@ -27,14 +23,12 @@ pub fn bake_twist_bones(
     let limb_name = rig.links[spec.limb_link.0].name.clone();
     let limb_rest = rig.links[spec.limb_link.0].rest_world;
 
-    // Find parent link of `limb_link` (if any) so twist is measured relative to parent!
     let parent_link = rig
         .joints
         .iter()
         .find(|j| j.child == spec.limb_link && !j.is_loop_closure)
         .map(|j| j.parent);
 
-    // 1. Insert K twist bone links along the limb segment
     let mut twist_ids = Vec::with_capacity(k);
     for idx in 0..k {
         let frac0 = (idx as f64) / (k as f64);
@@ -51,7 +45,6 @@ pub fn bake_twist_bones(
         twist_ids.push(tid);
     }
 
-    // 2. Re-distribute skin weights on `limb_link` across the K twist bones by projection u in [0, 1]
     for sm in &mut rig.skinned_meshes {
         let Some(limb_slot) = sm.joint_links.iter().position(|&id| id == spec.limb_link) else {
             continue;
@@ -84,7 +77,6 @@ pub fn bake_twist_bones(
         }
     }
 
-    // 3. If a Clip is provided, bake exact fractional Swing-Twist rotations onto each twist bone track!
     if let Some(c) = clip {
         let n_frames = c.num_frames();
         let limb_axis_local = limb_rest
@@ -118,7 +110,6 @@ pub fn bake_twist_bones(
                 .map(|tf| tf.rot)
                 .unwrap_or(parent_rest_rot);
 
-            // Local rotation delta of `limb_link` relative to its rest pose in parent frame
             let cur_rel = parent_rot.conjugate().mul(limb_tf.rot).normalize();
             let delta_local = rest_rel.conjugate().mul(cur_rel).normalize();
             let (q_swing, q_twist) = delta_local.swing_twist(limb_axis_local);
@@ -146,7 +137,6 @@ pub fn bake_twist_bones(
             }
         }
 
-        // Preserve any existing tracks & append twist bone tracks
         let _ = Transform::IDENTITY;
         c.link_tracks.extend(new_tracks);
     }

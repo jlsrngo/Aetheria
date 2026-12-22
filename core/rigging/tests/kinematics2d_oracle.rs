@@ -24,7 +24,6 @@ fn two_bone_ik_2d_exact_soft_and_stretch() {
     assert!((sol_ccw.mid - root).cross(target - root) < 0.0 || (target - root).cross(sol_ccw.mid - root) > 0.0);
     assert!(sol_ccw.mid.distance(sol_cw.mid) > 0.2, "CW and CCW bend solutions must be mirrored");
 
-    // Soft IK smoothly compresses near full extension without popping
     let soft = solve_two_bone_ik_2d(
         root,
         0.5,
@@ -34,7 +33,6 @@ fn two_bone_ik_2d_exact_soft_and_stretch() {
     );
     assert!(soft.end.x < 1.0 && soft.end.x > 0.95);
 
-    // Stretchy IK reaches beyond l1 + l2 cleanly
     let stretched = solve_two_bone_ik_2d(
         root,
         0.5,
@@ -48,7 +46,6 @@ fn two_bone_ik_2d_exact_soft_and_stretch() {
 
 #[test]
 fn fabrik_and_sdls_2d_reach_target_with_limits() {
-    // FABRIK 4-segment chain
     let init = vec![
         Vec2::new(0.0, 0.0),
         Vec2::new(0.3, 0.0),
@@ -60,7 +57,6 @@ fn fabrik_and_sdls_2d_reach_target_with_limits() {
     assert!(res.reachable);
     assert!(res.final_error_m < 1e-4, "FABRIK error={}", res.final_error_m);
 
-    // SDLS 3-DOF Revolute arm
     let mut rig = Rig2D::new("arm3");
     let b0 = rig.add_bone_world("base", None, Vec2::new(0.0, 0.0), Vec2::new(0.0, 0.1), 0, None);
     let b1 = rig.add_bone_world("l1", Some(b0), Vec2::new(0.0, 0.1), Vec2::new(0.4, 0.1), 0, None);
@@ -175,7 +171,6 @@ fn xpbd_2d_four_bar_closed_loop_residual_is_sub_millimeter() {
 
 #[test]
 fn xpbd_2d_free_fall_bounce_and_box_stacking() {
-    // 1. Free-fall + bounce of a circle on ground_y = 0
     let ball = PartInput2D {
         name: "ball".into(),
         mesh: Some(Arc::new(Mesh2D::make_circle("ball", 0.1, 20))),
@@ -203,7 +198,6 @@ fn xpbd_2d_free_fall_bounce_and_box_stacking() {
         },
     );
 
-    // After t = 0.30s (still airborne: y = 1.1 - 0.5*9.81*0.09 = 0.65855)
     let empty = HashMap::new();
     for _ in 0..18 {
         solver.step(&rig, 1.0 / 60.0, &empty);
@@ -212,7 +206,6 @@ fn xpbd_2d_free_fall_bounce_and_box_stacking() {
     let y_analytic = 1.1 - 0.5 * 9.81 * 0.30 * 0.30;
     assert!((y_air - y_analytic).abs() < 0.03, "free-fall mismatch: got {y_air}, want {y_analytic}");
 
-    // Run through impact and verify bounce rebound above 0.45 m
     let mut hit_ground = false;
     let mut peak_rebound = 0.0f64;
     for _ in 0..60 {
@@ -229,7 +222,6 @@ fn xpbd_2d_free_fall_bounce_and_box_stacking() {
     assert!(hit_ground, "ball should contact ground");
     assert!(peak_rebound > 0.55, "elastic ball (e=0.8) should rebound, peak={peak_rebound}");
 
-    // 2. Two stacked boxes resting stably on ground_y = 0 (tests 2-point SAT contact manifolds)
     let b0 = PartInput2D {
         name: "box0".into(),
         mesh: Some(Arc::new(Mesh2D::make_rect("box0", 0.4, 0.2))),

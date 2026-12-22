@@ -311,7 +311,7 @@ impl Parser {
         let mut stages = vec![self.parse_call_expr()?];
         while matches!(self.peek_non_nl(), Tok::Pipe) {
             self.skip_nls();
-            self.bump(); // '|'
+            self.bump();
             self.skip_nls();
             stages.push(self.parse_call_expr()?);
         }
@@ -387,7 +387,6 @@ impl Parser {
                 Ok(Value::List(items))
             }
             Tok::LParen => {
-                // Distinguish tuple `(a, b, ...)` from parenthesized arithmetic `(a + b)`.
                 let saved = self.pos;
                 self.bump();
                 self.skip_nls();

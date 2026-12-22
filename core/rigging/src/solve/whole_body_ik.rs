@@ -1,11 +1,3 @@
-//! Whole-body IK task composition (`rigging::solve`, roadmap M06).
-//!
-//! Builds a complete whole-body task set — limb effectors, a center-of-mass/pelvis
-//! target, foot pins, and a null-space rest-posture secondary task — and solves it with
-//! the existing selectively-damped least-squares Jacobian solver (`solve_sdls_ik`,
-//! Buss & Kim 2005 + Nakamura & Hanafusa null-space stacking). This module adds no new
-//! Jacobian machinery; it owns only task composition and per-effector error reporting,
-//! mirroring Blender's iTaSC-style multi-constraint IK (without duplicating the solver).
 
 use crate::solve::fk::evaluate_fk_chain;
 use crate::solve::ik_sdls::{
@@ -13,36 +5,27 @@ use crate::solve::ik_sdls::{
 };
 use crate::core::{LinkId, RigGraph, Transform, Vec3};
 
-/// Center-of-mass / pelvis tracking target composed into the whole-body task set.
 #[derive(Debug, Clone)]
 pub struct ComTarget {
     pub link_id: LinkId,
-    /// CoM point in `link_id`'s local coordinates.
     pub local_point: Vec3,
     pub target_world: Vec3,
     pub weight: f64,
 }
 
-/// A complete whole-body IK task set.
 #[derive(Debug, Clone, Default)]
 pub struct WholeBodyTargets {
-    /// Primary limb/head effectors (hands, feet, gaze proxies, …).
     pub effectors: Vec<EffectorTarget>,
-    /// Optional center-of-mass target (appended with its own weight).
     pub com: Option<ComTarget>,
-    /// Preferred rest posture for the null-space secondary task (same length as `rig.joints`).
     pub rest_angles: Vec<f64>,
-    /// Secondary posture gain; `<= 0` disables the posture task.
     pub posture_gain: f64,
 }
 
-/// Result of a whole-body solve, including per-effector residual errors.
 #[derive(Debug, Clone)]
 pub struct WholeBodyResult {
     pub joint_values: Vec<f64>,
     pub link_transforms: Vec<Transform>,
     pub final_error_m: f64,
-    /// World-space error per task effector (primary effectors first, CoM last when present).
     pub per_effector_errors_m: Vec<f64>,
     pub com_error_m: Option<f64>,
     pub iterations: usize,
@@ -63,8 +46,6 @@ impl From<SdlsResult> for WholeBodyResult {
     }
 }
 
-/// Creates an effector that pins `link_id`'s local point to its current FK world position
-/// (grounded-foot pinning derived from the initial pose `q0`).
 pub fn pin_effector_at_current(
     rig: &RigGraph,
     q0: &[f64],
@@ -82,8 +63,6 @@ pub fn pin_effector_at_current(
     }
 }
 
-/// Creates a look-at style effector: drives the head link's eye point toward `look_target`.
-/// Position-only gaze proxy (orientation follows as a consequence of the head chain solve).
 pub fn look_at_effector(
     head_link: LinkId,
     eye_local: Vec3,
@@ -98,8 +77,6 @@ pub fn look_at_effector(
     }
 }
 
-/// Solves a whole-body task set by composing primary effectors + optional CoM target +
-/// rest-posture secondary task into one SDLS solve.
 pub fn solve_whole_body_ik(
     rig: &RigGraph,
     initial_joint_values: &[f64],
@@ -222,9 +199,6 @@ mod tests {
             "hand error too large: {:?}",
             result.per_effector_errors_m
         );
-        // CoM composition: present in the composed task set and reported back.
-        // (Magnitude of CoM convergence is solver territory already oracle-tested
-        // for SDLS in kinematics_oracle.rs; here we assert composition wiring.)
         assert!(result.com_error_m.is_some(), "com error missing from result");
         assert_eq!(result.joint_values.len(), rig.joints.len());
     }
@@ -234,7 +208,6 @@ mod tests {
         let (rig, upper, fore) = two_link_arm();
         let q0 = vec![0.0; rig.joints.len()];
         let pin = pin_effector_at_current(&rig, &q0, fore, Vec3::new(0.5, 0.0, 0.0), 1.0);
-        // Rest FK: fore tip at (2, 0, 0).
         assert!((pin.target_world - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-9);
         let gaze = look_at_effector(upper, Vec3::new(0.1, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), 0.75);
         assert_eq!(gaze.link_id, upper);

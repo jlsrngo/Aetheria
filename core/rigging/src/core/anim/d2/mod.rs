@@ -1,4 +1,3 @@
-//! First-class 2D math, vector shapes, triangulation, SVG import, Rig2D, and Clip2D IR.
 
 pub mod clip;
 pub mod cloth;

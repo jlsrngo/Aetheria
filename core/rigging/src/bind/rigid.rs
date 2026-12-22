@@ -11,8 +11,6 @@ pub struct PartInput {
     pub tags: Vec<String>,
 }
 
-/// Bind each named part 100% rigidly (`w = 1.0`) into an MJCF-superset `RigGraph`,
-/// automatically computing exact polyhedral inertia from each part's mesh.
 pub fn bind_rigid_assembly(
     rig_name: impl Into<String>,
     parts: &[PartInput],
@@ -62,7 +60,6 @@ pub fn bind_rigid_assembly(
     Ok(rig)
 }
 
-/// Recompute exact Blow & Binstock mass properties across all links in `rig` at `density` (kg/m^3).
 pub fn recompute_rig_inertia(rig: &mut RigGraph, density: f64) {
     for link in &mut rig.links {
         if let Some(ref mesh) = link.mesh {

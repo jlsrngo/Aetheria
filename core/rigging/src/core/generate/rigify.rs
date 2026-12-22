@@ -1,19 +1,3 @@
-//! Minimal Rigify-style rig generator (kernel parity K-RIG18, generator
-//! minimal per owner decision). Eight stages:
-//! 1. extract metarig features (`rigify_*` bone collections or numeric
-//!    `rigify_type` custom-prop codes: 1=spine, 2=head, 3=arm, 4=leg,
-//!    5=super_face)
-//! 2. ORG layer (copy of the metarig chains)
-//! 3. DEF layer (deforming copies driven by ORG)
-//! 4. MCH layer (stretchy mechanism bones per segment)
-//! 5. CTRL layer (FK controls named as the metarig bones, IK targets/poles)
-//! 6. constraint wiring (IK chains on ORG, CopyTransforms ORG→DEF,
-//!    CopyRotation FK→ORG switchable, StretchTo on MCH)
-//! 7. face (super_face hierarchy under the head feature)
-//! 8. register output (widget specs for K-RIG20 geometry + stage report)
-//!
-//! This is a minimal faithful subset of Blender Rigify, not a
-//! bone-for-bone clone (documented deviation).
 
 use crate::core::drivers::constraints::RigConstraint;
 use crate::core::drivers::constraints_stack::{
@@ -23,7 +7,6 @@ use crate::core::graph::skeleton::{BoneCustomProp, RigBone, RigSkeleton};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-/// Widget shape kind assigned to a control bone (geometry built in K-RIG20).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WidgetKind {
@@ -32,7 +15,6 @@ pub enum WidgetKind {
     Octahedron,
 }
 
-/// Widget assignment spec emitted by the generator (stage 8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RigifyWidgetSpec {
@@ -40,8 +22,6 @@ pub struct RigifyWidgetSpec {
     pub kind: WidgetKind,
 }
 
-/// Generator output: assembled skeleton + constraint stack entries +
-/// widget specs + stage report.
 #[derive(Debug, Clone)]
 pub struct RigifyOutput {
     pub skeleton: RigSkeleton,
@@ -153,7 +133,6 @@ fn extract_features(meta: &RigSkeleton) -> Result<Vec<Feature>, String> {
         });
         features.push(Feature { kind, bones: ids });
     }
-    // Deterministic feature order: spine, limbs, head, super_face.
     let rank = |k: FeatureKind| match k {
         FeatureKind::Spine => 0,
         FeatureKind::Arm | FeatureKind::Leg => 1,
@@ -168,10 +147,8 @@ fn entry(name: impl Into<String>, kind: RigConstraint) -> RigConstraintEntry {
     RigConstraintEntry::new(name, kind)
 }
 
-/// Runs the minimal 8-stage Rigify-style generation (see module docs).
 pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
     let mut report: Vec<String> = Vec::new();
-    // Stage 1: extract.
     let features = extract_features(meta)?;
     report.push(format!(
         "stage1 extract: {} feature(s) [{}]",
@@ -186,9 +163,8 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
     let mut out = RigSkeleton::new();
     let mut constraints: Vec<RigConstraintEntry> = Vec::new();
     let mut widgets: Vec<RigifyWidgetSpec> = Vec::new();
-    let mut fk_name: std::collections::BTreeMap<String, String> = Default::default(); // meta -> fk (same name)
+    let mut fk_name: std::collections::BTreeMap<String, String> = Default::default();
 
-    // Stage 5 (bones created first for parenting): FK controls keep metarig names.
     let mut fk_count = 0usize;
     for feat in &features {
         if feat.kind == FeatureKind::SuperFace {
@@ -207,7 +183,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
     }
     report.push(format!("stage5 controls(fk): {fk_count} bone(s)"));
 
-    // Stages 2-4: ORG / DEF / MCH layers for spine + limb features.
     let mut org_count = 0usize;
     let mut def_count = 0usize;
     let mut mch_count = 0usize;
@@ -264,7 +239,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
     report.push(format!("stage3 def: {def_count} bone(s)"));
     report.push(format!("stage4 mech: {mch_count} bone(s)"));
 
-    // Stage 6: constraint wiring (IK first so DEF copies see solved ORG).
     let mut wired = 0usize;
     for feat in &features {
         if feat.kind == FeatureKind::SuperFace || feat.kind == FeatureKind::Head {
@@ -272,7 +246,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
         }
         let first = feat.bones.first().cloned().unwrap_or_default();
         let last = feat.bones.last().cloned().unwrap_or_default();
-        // IK chain on ORG bones toward the IK control (created below).
         let ik_ctrl = format!("{last}_ik");
         let pole_ctrl = format!("{last}_pole");
         let end_meta = &meta.bones[&last];
@@ -284,7 +257,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
         );
         ik_bone.deform = false;
         out.add_bone(ik_bone).map_err(|e| format!("[CHECK] rigify ik ctrl: {e}"))?;
-        // Pole behind the middle joint, opposite the bend plane normal.
         let mid_pos = if feat.bones.len() >= 2 {
             meta.bones[&feat.bones[feat.bones.len() / 2]].head
         } else {
@@ -328,7 +300,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
             },
         ));
         wired += 1;
-        // FK -> ORG copy rotation (switchable) + ORG -> DEF copy transforms.
         for id in &feat.bones {
             constraints.push(entry(
                 format!("fk_copy:{first}:{id}"),
@@ -351,7 +322,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
             ));
             wired += 2;
         }
-        // StretchTo on MCH segments (ORG head-to-head).
         for w in feat.bones.windows(2) {
             let (a, b) = (&w[0], &w[1]);
             constraints.push(entry(
@@ -372,7 +342,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
     }
     report.push(format!("stage6 constraints: {wired} entr(ies)"));
 
-    // Stage 7: face (super_face under head feature if present).
     let mut face_added = 0usize;
     let head_feat = features.iter().find(|f| f.kind == FeatureKind::Head);
     let super_feat = features.iter().find(|f| f.kind == FeatureKind::SuperFace);
@@ -405,7 +374,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
         report.push("stage7 face: skipped (no head/super_face feature)".into());
     }
 
-    // Stage 8: register widgets + finalize report.
     for (id, bone) in &out.bones {
         let kind = if bone.id.contains("_pole") {
             WidgetKind::Octahedron
@@ -440,9 +408,6 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
     })
 }
 
-/// Applies an IK/FK switch value: `ik:{first}` entry influence = `value`,
-/// `fk_copy:{first}…` entries influence = `1 - value` (spine/limb group by
-/// first metarig bone name). Returns adjusted entry count.
 pub fn apply_ik_fk_switch(
     entries: &mut [RigConstraintEntry],
     limb_first_bone: &str,
@@ -545,7 +510,6 @@ mod tests {
         let meta = demo_meta();
         let out = generate_rigify(&meta).unwrap();
         assert!(out.report.len() >= 8, "8-stage report: {:?}", out.report);
-        // Layers present.
         assert!(out.skeleton.bones.contains_key("ORG-spine"));
         assert!(out.skeleton.bones.contains_key("DEF-spine"));
         assert!(out.skeleton.bones["DEF-spine"].deform);
@@ -554,11 +518,9 @@ mod tests {
         assert!(out.skeleton.bones.contains_key("spine"), "FK ctrl keeps meta name");
         assert!(out.skeleton.bones.contains_key("hand.L_ik"));
         assert!(out.skeleton.bones.contains_key("hand.L_pole"));
-        // Face built under head FK.
         assert!(out.skeleton.bones.contains_key("super_face"));
         assert!(out.skeleton.bones.contains_key("eye.L"));
         assert_eq!(out.skeleton.bones["super_face"].parent.as_deref(), Some("head"));
-        // Constraint entries: IK with dynamic target bone + copy entries.
         let ik = out
             .constraints
             .iter()
@@ -576,7 +538,6 @@ mod tests {
             .any(|e| e.name == "def_copy:spine"));
         assert!(out.widgets.iter().any(|w| w.bone == "hand.L_ik"));
 
-        // IK/FK switch flips influences.
         let mut entries = out.constraints.clone();
         let n = apply_ik_fk_switch(&mut entries, "upper_arm.L", 1.0);
         assert!(n >= 4, "switch adjusted {n} entries");
@@ -588,13 +549,11 @@ mod tests {
             .unwrap();
         assert_eq!(fk_e.influence, 0.0);
 
-        // Runtime: move IK target, DEF wrist follows toward it.
         let mut skel = out.skeleton.clone();
         let before = {
             let poses = skel.evaluate_world_poses().unwrap();
             poses["DEF-hand.L"].world_tail
         };
-        // Move ik ctrl down 1 unit (its local_pos offsets from rest head).
         skel.bones.get_mut("hand.L_ik").unwrap().local_pos.y -= 1.0;
         crate::core::drivers::constraints_stack::evaluate_rig_constraint_entries(
             &mut skel,

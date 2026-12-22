@@ -1,7 +1,6 @@
 use crate::core::d2::{clean_polygon_ccw, triangulate_ear_clip};
 use crate::core::{Shape2D, Vec2};
 
-/// Test whether a CCW polygon is strictly convex.
 #[must_use]
 pub fn is_convex_ccw(pts: &[Vec2]) -> bool {
     let n = pts.len();
@@ -19,8 +18,6 @@ pub fn is_convex_ccw(pts: &[Vec2]) -> bool {
     true
 }
 
-/// Pure-Rust Hertel–Mehlhorn convex decomposition of an arbitrary simple 2D polygon
-/// into minimal strictly-convex [`Shape2D::ConvexPoly`] collision hulls.
 #[must_use]
 pub fn decompose_convex_2d(outline: &[Vec2]) -> Vec<Shape2D> {
     let ccw = clean_polygon_ccw(outline);
@@ -37,7 +34,6 @@ pub fn decompose_convex_2d(outline: &[Vec2]) -> Vec<Shape2D> {
         .map(|[a, b, c]| vec![a as usize, b as usize, c as usize])
         .collect();
 
-    // Greedily merge adjacent polygons sharing an edge `(u, v)` / `(v, u)` if merged polygon stays convex.
     let mut merged_any = true;
     while merged_any {
         merged_any = false;
@@ -50,7 +46,6 @@ pub fn decompose_convex_2d(outline: &[Vec2]) -> Vec<Shape2D> {
                     let v = pi[(ei + 1) % pi.len()];
                     for ej in 0..pj.len() {
                         if pj[ej] == v && pj[(ej + 1) % pj.len()] == u {
-                            // Build candidate merged index loop
                             let mut cand = Vec::with_capacity(pi.len() + pj.len() - 2);
                             for k in 0..pi.len() {
                                 let idx = pi[(ei + 1 + k) % pi.len()];

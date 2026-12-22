@@ -1,4 +1,3 @@
-//! 2D Spline/Path IK and Aim/Transform Constraints (Spine & Godot 2D compatible).
 
 use crate::core::d2::angle_diff;
 use crate::core::{
@@ -45,8 +44,6 @@ fn sample_polyline_arc(points: &[Vec2], closed: bool, s: f64) -> (Vec2, Vec2) {
     (points[n - 1], Vec2::X)
 }
 
-/// Evaluate a [`PathConstraint2D`], distributing the bone chain smoothly along the spline path
-/// with exact arc-length parameterization.
 pub fn apply_path_constraint_2d(
     rig: &Rig2D,
     constraint: &PathConstraint2D,
@@ -55,7 +52,6 @@ pub fn apply_path_constraint_2d(
     if constraint.bones.is_empty() || constraint.points.len() < 2 {
         return;
     }
-    // Smooth input control points via 1-step Chaikin subdivision for curve continuity
     let mut curve = constraint.points.clone();
     if curve.len() >= 3 {
         let mut smooth = Vec::with_capacity(curve.len() * 2);
@@ -115,7 +111,6 @@ pub fn apply_path_constraint_2d(
     }
 }
 
-/// Apply all declarative [`TransformConstraint2D`] (aim / look-at / copy transform) on `poses`.
 pub fn apply_transform_constraints_2d(
     constraints: &[TransformConstraint2D],
     poses: &mut [Transform2D],

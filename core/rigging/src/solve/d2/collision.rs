@@ -1,45 +1,34 @@
-//! 2D Collision Detection, 2-Point Contact Manifolds (SAT + Sutherland–Hodgman),
-//! Exact Pairwise Separation Distances, Ground/EdgeChain Contacts, and Swept Clip Resolution.
 
 use crate::solve::d2::fk::{active_chain_dofs_2d, evaluate_fk_2d, extract_joint_values_2d};
 use crate::core::d2::{angle_diff, point_segment_distance};
 use crate::core::{Aabb2, Clip2D, LinkId, Rig2D, Rot2, Shape2D, Transform2D, Vec2};
 use std::collections::HashMap;
 
-/// A single 2D contact witness point with unit normal pointing from body B to body A.
 #[derive(Debug, Clone, Copy)]
 pub struct ContactPoint2D {
     pub point_a: Vec2,
     pub point_b: Vec2,
-    /// Unit contact normal pointing from B -> A (push A along `+normal`, B along `-normal`).
     pub normal: Vec2,
-    /// Positive when penetrating (or within safety `margin`).
     pub penetration: f64,
 }
 
-/// Up to 2 contact points for a pair of shapes (2-point manifold guarantees rock-solid box stacking).
 #[derive(Debug, Clone)]
 pub struct ContactManifold2D {
     pub link_a: LinkId,
-    /// `None` represents the infinite static ground plane (`y = rig.ground_y`).
     pub link_b: Option<LinkId>,
     pub points: Vec<ContactPoint2D>,
     pub friction: f64,
     pub restitution: f64,
 }
 
-/// Distance query result between two 2D shapes.
 #[derive(Debug, Clone, Copy)]
 pub struct DistanceResult2D {
-    /// Positive when separated, `<= 0` when overlapping.
     pub distance: f64,
     pub point_a: Vec2,
     pub point_b: Vec2,
-    /// Unit normal from B -> A.
     pub normal: Vec2,
 }
 
-/// Compiled per-link collider entry for fast broadphase & narrowphase.
 #[derive(Debug, Clone)]
 pub struct LinkCollider2D {
     pub link_id: LinkId,
@@ -49,7 +38,6 @@ pub struct LinkCollider2D {
     pub center_local: Vec2,
 }
 
-/// Precompiled collider set for an entire [`Rig2D`].
 #[derive(Debug, Clone)]
 pub struct ColliderSet2D {
     pub links: Vec<LinkCollider2D>,
@@ -117,7 +105,6 @@ impl ColliderSet2D {
         Self { links, candidate_pairs }
     }
 
-    /// Detect all active 2D rigid contacts (body-body and body-ground) within `margin`.
     #[must_use]
     pub fn detect_contacts(
         &self,
@@ -127,7 +114,6 @@ impl ColliderSet2D {
     ) -> Vec<ContactManifold2D> {
         let mut manifolds = Vec::new();
 
-        // 1. Body vs flat ground plane (y = rig.ground_y)
         if let Some(gy) = rig.ground_y {
             for (li, lc) in self.links.iter().enumerate() {
                 if rig.links[li].is_static || lc.shapes.is_empty() {
@@ -143,7 +129,6 @@ impl ColliderSet2D {
                     collide_shape_ground(s, tf, gy, margin, &mut pts);
                 }
                 if !pts.is_empty() {
-                    // Keep up to 2 deepest/widest support points
                     prune_manifold_points(&mut pts);
                     let fric = (rig.links[li].friction * rig.ground_friction).sqrt();
                     let rest = rig.links[li].restitution.max(rig.ground_restitution);
@@ -158,7 +143,6 @@ impl ColliderSet2D {
             }
         }
 
-        // 2. Body vs Body
         for &(i, j) in &self.candidate_pairs {
             let la = &self.links[i];
             let lb = &self.links[j];
@@ -204,7 +188,6 @@ fn prune_manifold_points(pts: &mut Vec<ContactPoint2D>) {
     if pts.len() <= 2 {
         return;
     }
-    // Pick deepest point, then farthest point from it for maximum rotational leverage
     let mut best0 = 0usize;
     for i in 1..pts.len() {
         if pts[i].penetration > pts[best0].penetration {
@@ -298,7 +281,6 @@ fn closest_point_on_segment(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
 }
 
 fn closest_points_segments(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> (Vec2, Vec2) {
-    // Check endpoints + exact segment-segment closest pair
     let d1 = a1 - a0;
     let d2 = b1 - b0;
     let r = a0 - b0;
@@ -336,8 +318,6 @@ fn closest_points_segments(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> (Vec2, Vec
     (a0 + d1 * s, b0 + d2 * t)
 }
 
-/// Closest point on a world-space CCW convex polygon to query point `p`,
-/// returning `(closest_point, inside, outward_normal)`.
 fn closest_point_on_convex_poly(p: Vec2, poly: &[Vec2]) -> (Vec2, bool, Vec2) {
     let n = poly.len();
     let mut max_sep = f64::NEG_INFINITY;
@@ -348,7 +328,6 @@ fn closest_point_on_convex_poly(p: Vec2, poly: &[Vec2]) -> (Vec2, bool, Vec2) {
         let a = poly[i];
         let b = poly[(i + 1) % n];
         let e = b - a;
-        // Outward normal for CCW polygon is `(e.y, -e.x)`
         let norm = Vec2::new(e.y, -e.x).normalize_or_zero();
         let sep = (p - a).dot(norm);
         if sep > max_sep {
@@ -359,14 +338,12 @@ fn closest_point_on_convex_poly(p: Vec2, poly: &[Vec2]) -> (Vec2, bool, Vec2) {
     }
 
     if max_sep <= 0.0 {
-        // Point is inside the polygon: project onto nearest edge
         let a = poly[best_edge];
         let b = poly[(best_edge + 1) % n];
         let cp = closest_point_on_segment(p, a, b);
         return (cp, true, best_normal);
     }
 
-    // Point is outside: find closest point across all edges
     let mut best_cp = poly[0];
     let mut best_d2 = f64::INFINITY;
     for i in 0..n {
@@ -382,7 +359,6 @@ fn closest_point_on_convex_poly(p: Vec2, poly: &[Vec2]) -> (Vec2, bool, Vec2) {
     (best_cp, false, norm)
 }
 
-/// SAT + Sutherland–Hodgman 2-point contact manifold between two world-space CCW convex polygons.
 fn collide_convex_polys(
     pa: &[Vec2],
     pb: &[Vec2],
@@ -420,18 +396,16 @@ fn collide_convex_polys(
         return;
     }
 
-    // Choose reference face with larger (less negative) separation
     let (ref_poly, inc_poly, ref_idx, ref_n, flip) = if sep_a >= sep_b - 1e-5 {
-        (pa, pb, idx_a, n_a, true) // ref_n points from A -> B, so B->A is -ref_n
+        (pa, pb, idx_a, n_a, true)
     } else {
-        (pb, pa, idx_b, n_b, false) // ref_n points from B -> A
+        (pb, pa, idx_b, n_b, false)
     };
 
     let r0 = ref_poly[ref_idx];
     let r1 = ref_poly[(ref_idx + 1) % ref_poly.len()];
     let ref_dir = (r1 - r0).normalize_or_zero();
 
-    // Find most anti-parallel incident edge on inc_poly
     let mut best_inc = 0usize;
     let mut min_dot = f64::INFINITY;
     for i in 0..inc_poly.len() {
@@ -449,7 +423,6 @@ fn collide_convex_polys(
         inc_poly[(best_inc + 1) % inc_poly.len()],
     ];
 
-    // Clip incident segment against the two side planes of the reference edge
     let clip_halfspace = |s: [Vec2; 2], origin: Vec2, dir: Vec2| -> Option<[Vec2; 2]> {
         let d0 = (s[0] - origin).dot(dir);
         let d1 = (s[1] - origin).dot(dir);
@@ -626,7 +599,6 @@ fn collide_shapes_2d(
                 let poly: Vec<Vec2> = verts.iter().map(|&v| tfb.transform_point(v)).collect();
                 let wa = tfa.transform_point(*a);
                 let wb = tfa.transform_point(*b);
-                // Sample capsule endpoints and midpoint against polygon for 2-point support
                 for &pt in &[wa, wb, (wa + wb) * 0.5] {
                     collide_circle_poly(pt, radius.abs(), &poly, margin, true, out);
                 }
@@ -667,7 +639,6 @@ fn collide_shapes_2d(
                     continue;
                 }
                 let edge_dir = edge_vec / edge_len;
-                // Candidate outward normal (prefer +Y for open ground chains)
                 let mut edge_n = Vec2::new(-edge_dir.y, edge_dir.x);
                 if !*closed && edge_n.y < 0.0 {
                     edge_n = -edge_n;
@@ -677,8 +648,6 @@ fn collide_shapes_2d(
                 let cap = Shape2D::Capsule { a: e0, b: e1, radius: 1e-3 };
                 collide_shapes_2d(other, tfa, &cap, tfb, margin, out);
 
-                // Ghost-vertex elimination: clamp internal shared-vertex contact normals
-                // to the edge normal so sliding bodies never snag on internal terrain joints!
                 let has_prev = *closed || k > 0;
                 let has_next = *closed || (k + 1) < seg_count;
                 for pt in &mut out[start..] {
@@ -702,8 +671,6 @@ fn collide_shapes_2d(
     }
 }
 
-/// Exact separation distance between two [`Shape2D`] primitives at given world transforms
-/// (positive when separated, `<= 0` when overlapping).
 #[must_use]
 pub fn shape_pair_distance_2d(
     sa: &Shape2D,
@@ -725,7 +692,6 @@ pub fn shape_pair_distance_2d(
         };
     }
 
-    // Separated: compute exact closest points
     match (sa, sb) {
         (
             Shape2D::Circle { center: ca, radius: ra },
@@ -790,7 +756,6 @@ pub fn shape_pair_distance_2d(
             }
         }
         _ => {
-            // Exact edge-edge / vertex-edge distance over boundary polylines
             let sample_edges = |s: &Shape2D, tf: &Transform2D| -> (Vec<(Vec2, Vec2)>, f64) {
                 match s {
                     Shape2D::Circle { center, radius } => {
@@ -851,7 +816,6 @@ pub fn shape_pair_distance_2d(
     }
 }
 
-/// Minimum separation distance between two [`Link2D`] bodies at given transforms.
 #[must_use]
 pub fn link_pair_distance_2d(
     cs: &ColliderSet2D,
@@ -877,7 +841,6 @@ pub fn link_pair_distance_2d(
     best
 }
 
-/// Configuration for post-process 2D collision prevention on a [`Clip2D`].
 #[derive(Debug, Clone)]
 pub struct CollisionResolveConfig2D {
     pub margin: f64,
@@ -895,8 +858,6 @@ impl Default for CollisionResolveConfig2D {
     }
 }
 
-/// Actively project penetrating or grazing frames in a [`Clip2D`] out of collision using
-/// 2D FK Jacobian joint-space nudges so exported animations stay collision-free.
 pub fn resolve_clip_collisions_2d(
     rig: &Rig2D,
     clip: &mut Clip2D,
@@ -907,7 +868,6 @@ pub fn resolve_clip_collisions_2d(
     let mut resolved_frames = 0usize;
     let margin = cfg.margin.max(1e-4);
 
-    // Precompute chain DOFs per link
     let dofs_per_link: Vec<_> = rig
         .links
         .iter()
@@ -953,7 +913,6 @@ pub fn resolve_clip_collisions_2d(
                 if cp.penetration <= 1e-6 {
                     continue;
                 }
-                // Apply gradient step on active DOFs of link_a (and link_b if dynamic)
                 let push_targets: [(LinkId, Vec2, f64); 2] = [
                     (m.link_a, cp.point_a, 1.0),
                     (m.link_b.unwrap_or(m.link_a), cp.point_b, -1.0),
@@ -1016,7 +975,6 @@ pub fn resolve_clip_collisions_2d(
         }
     }
 
-    // Ensure point_segment_distance stays referenced if needed
     let _ = point_segment_distance;
     resolved_frames
 }

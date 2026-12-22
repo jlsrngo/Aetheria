@@ -5,11 +5,8 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct GvbConfig {
-    /// Grid resolution along the longest bounding-box axis (default 48; supports up to 256).
     pub resolution: usize,
-    /// Stiffness / falloff sharpness knob in `[0.0, 1.0]` (higher => crisper local weights).
     pub stiffness: f64,
-    /// Optional precomputation of Le & Hodgins (2016) Centers of Rotation.
     pub compute_cor: bool,
     pub deform_mode: DeformMode,
 }
@@ -25,12 +22,9 @@ impl Default for GvbConfig {
     }
 }
 
-/// Decoupled geodesic distances per `(bone, vertex)` so stiffness `alpha` can be re-tuned in O(V)
-/// without re-running 26-connected Dijkstra!
 #[derive(Debug, Clone)]
 pub struct GvbDistanceCache {
     pub joint_links: Vec<LinkId>,
-    /// Row-major `[bone_idx * num_verts + vert_idx]`, normalized by bounding-box diagonal.
     pub normalized_distances: Vec<f64>,
     pub num_verts: usize,
 }
@@ -50,7 +44,7 @@ impl Eq for HeapEntry {}
 
 impl Ord for HeapEntry {
     fn cmp(&self, other: &Self) -> Ordering {
-        other.dist.total_cmp(&self.dist) // min-heap
+        other.dist.total_cmp(&self.dist)
     }
 }
 impl PartialOrd for HeapEntry {
@@ -59,8 +53,6 @@ impl PartialOrd for HeapEntry {
     }
 }
 
-/// Dionne & de Lasa (SCA 2013 / TVCG 2014) Geodesic Voxel Binding in zero-dependency pure Rust.
-/// Survives non-manifold, open, self-intersecting, and multi-shell meshes cleanly.
 pub fn bind_geodesic_voxel(
     rig: &RigGraph,
     mesh: Arc<TriMesh>,
@@ -78,7 +70,6 @@ pub fn bind_geodesic_voxel(
         .map(|&p| mesh_rest_world.transform_point(p))
         .collect();
 
-    // 1. Compute bounding box + 1-voxel padding
     let mut bb_min = Vec3::splat(f64::INFINITY);
     let mut bb_max = Vec3::splat(f64::NEG_INFINITY);
     for &v in &world_verts {
@@ -91,7 +82,6 @@ pub fn bind_geodesic_voxel(
     let pitch = max_ext / (res as f64);
     let diag = ext.length().max(1e-4);
 
-    // Pad grid by 2 voxels on each side so exterior flood-fill wraps completely around the mesh
     let origin = bb_min - Vec3::splat(2.0 * pitch);
     let nx = ((ext.x / pitch).ceil() as usize + 5).clamp(5, res + 6);
     let ny = ((ext.y / pitch).ceil() as usize + 5).clamp(5, res + 6);
@@ -111,10 +101,8 @@ pub fn bind_geodesic_voxel(
         origin + Vec3::new((ix as f64 + 0.5) * pitch, (iy as f64 + 0.5) * pitch, (iz as f64 + 0.5) * pitch)
     };
 
-    // State: 0 = Unknown (will become Interior), 1 = Boundary, 2 = Exterior
     let mut state = vec![0u8; total_cells];
 
-    // Rasterize every triangle conservatively into Boundary voxels (AABB + point-in-tri / plane test)
     let half_vox = Vec3::splat(0.55 * pitch);
     for &[i0, i1, i2] in &mesh.indices {
         let a = world_verts[i0 as usize];
@@ -127,7 +115,7 @@ pub fn bind_geodesic_voxel(
 
         let nrm = (b - a).cross(c - a).normalize_or_zero();
         let has_nrm = nrm.length_sq() > 0.5;
-        let plane_tol = 0.87 * pitch; // half voxel diagonal
+        let plane_tol = 0.87 * pitch;
 
         for iz in z0..=z1 {
             for iy in y0..=y1 {
@@ -141,13 +129,11 @@ pub fn bind_geodesic_voxel(
         }
     }
 
-    // Also mark every vertex's containing voxel as Boundary so no vertex can ever be classified Exterior
     for &v in &world_verts {
         let (ix, iy, iz) = world_to_cell(v);
         state[cell_idx(ix, iy, iz)] = 1;
     }
 
-    // 2. 6-connected BFS flood-fill from corner (0, 0, 0) to mark Exterior cells
     let mut queue = VecDeque::new();
     if state[0] == 0 {
         state[0] = 2;
@@ -183,7 +169,6 @@ pub fn bind_geodesic_voxel(
         }
     }
 
-    // 3. Compact non-exterior (Boundary | Interior) voxels into a dense array
     let mut grid_to_compact = vec![-1i32; total_cells];
     let mut compact_coords: Vec<(u16, u16, u16)> = Vec::new();
     let mut compact_centers: Vec<Vec3> = Vec::new();
@@ -205,7 +190,6 @@ pub fn bind_geodesic_voxel(
         return Err("voxelization produced zero non-exterior voxels".into());
     }
 
-    // Precompute 26-neighbor offsets and Euclidean step lengths
     let mut neighbors26: Vec<(isize, isize, isize, f64)> = Vec::with_capacity(26);
     for dz in -1..=1isize {
         for dy in -1..=1isize {
@@ -219,7 +203,6 @@ pub fn bind_geodesic_voxel(
         }
     }
 
-    // Map each vertex to its compact voxel index
     let vert_voxels: Vec<usize> = world_verts
         .iter()
         .map(|&v| {
@@ -229,7 +212,6 @@ pub fn bind_geodesic_voxel(
         })
         .collect();
 
-    // 4. Per-bone 26-connected Dijkstra over non-exterior voxels
     let n_bones = joint_links.len();
     let n_verts = world_verts.len();
     let mut norm_dists = vec![0.0f64; n_bones * n_verts];
@@ -260,7 +242,6 @@ pub fn bind_geodesic_voxel(
             }
         }
 
-        // If bone lies outside the mesh, snap its midpoint to the nearest non-exterior voxel!
         if !seeded {
             let mid = (head + tail) * 0.5;
             let mut best_v = 0usize;
@@ -307,14 +288,12 @@ pub fn bind_geodesic_voxel(
             }
         }
 
-        // Sub-voxel compensated distance per vertex
         for vi in 0..n_verts {
             let vv = vert_voxels[vi];
             let dv = dist_buf[vv];
             let d_world = if dv.is_finite() {
                 dv + (world_verts[vi] - compact_centers[vv]).length()
             } else {
-                // Disconnected floating shell fallback: exact point-to-segment Euclidean distance * 1.5
                 1.5 * point_to_segment_dist(world_verts[vi], head, tail)
             };
             norm_dists[bi * n_verts + vi] = (d_world / diag).max(1e-4);
@@ -327,7 +306,6 @@ pub fn bind_geodesic_voxel(
         num_verts: n_verts,
     };
 
-    // 5. Evaluate decoupled weight falloff & prune to glTF top-4 influences
     let (joints, weights) = evaluate_weights_from_cache(&cache, cfg.stiffness);
 
     let inverse_bind_transforms: Vec<Transform> = joint_links
@@ -355,7 +333,6 @@ pub fn bind_geodesic_voxel(
     Ok((skinned, cache))
 }
 
-/// Evaluate top-4 normalized skinning weights from cached geodesic distances in O(V * B).
 pub fn evaluate_weights_from_cache(
     cache: &GvbDistanceCache,
     stiffness: f64,
@@ -368,13 +345,11 @@ pub fn evaluate_weights_from_cache(
     let mut weights = vec![[0.0f32; 4]; n_verts];
 
     for vi in 0..n_verts {
-        // Track top-4 (weight, bone_idx)
         let mut top: [(f64, u16); 4] = [(0.0, 0); 4];
         for bi in 0..n_bones {
             let d = cache.normalized_distances[bi * n_verts + vi];
             let denom = (1.0 - alpha) * d + alpha * d * d;
             let w = (1.0 / denom.max(1e-8)).powi(2);
-            // Insert into sorted descending top-4
             if w > top[3].0 {
                 top[3] = (w, bi as u16);
                 for k in (1..4).rev() {
@@ -391,7 +366,6 @@ pub fn evaluate_weights_from_cache(
                 joints[vi][k] = top[k].1;
                 weights[vi][k] = (top[k].0 * inv) as f32;
             }
-            // Exact partition-of-unity correction in f32
             let fsum: f32 = weights[vi].iter().sum();
             if fsum > 0.0 {
                 weights[vi][0] += 1.0 - fsum;

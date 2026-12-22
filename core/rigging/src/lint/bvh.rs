@@ -9,7 +9,6 @@ struct BvhNode {
     tri_count: usize,
 }
 
-/// Pure-Rust binary AABB BVH over a triangle mesh for exact concave mesh-to-mesh distance queries.
 #[derive(Debug, Clone)]
 pub struct MeshBvh {
     nodes: Vec<BvhNode>,
@@ -99,7 +98,6 @@ impl MeshBvh {
     }
 }
 
-/// Exact closest point on triangle `(a, b, c)` to point `p` (Ericson, Real-Time Collision Detection).
 fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let ab = b - a;
     let ac = c - a;
@@ -148,7 +146,6 @@ fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     a + ab * v + ac * w
 }
 
-/// Exact closest points between segments `p1..q1` and `p2..q2` (Ericson).
 fn closest_points_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
     let d1 = q1 - p1;
     let d2 = q2 - p2;
@@ -188,7 +185,6 @@ fn closest_points_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec
     (p1 + d1 * s, p2 + d2 * t)
 }
 
-/// Test if segment `s0..s1` intersects triangle `(t0, t1, t2)`; returns intersection point if so.
 fn segment_intersects_triangle(s0: Vec3, s1: Vec3, t0: Vec3, t1: Vec3, t2: Vec3) -> Option<Vec3> {
     let dir = s1 - s0;
     let e1 = t1 - t0;
@@ -217,9 +213,7 @@ fn segment_intersects_triangle(s0: Vec3, s1: Vec3, t0: Vec3, t1: Vec3, t2: Vec3)
     }
 }
 
-/// Exact distance (and closest/intersection points) between two 3D triangles.
 fn tri_tri_distance(a: [Vec3; 3], b: [Vec3; 3]) -> (f64, Vec3, Vec3) {
-    // 1. Intersection check (edges of A vs tri B, edges of B vs tri A)
     let edges_a = [(a[0], a[1]), (a[1], a[2]), (a[2], a[0])];
     let edges_b = [(b[0], b[1]), (b[1], b[2]), (b[2], b[0])];
     for &(s0, s1) in &edges_a {
@@ -233,7 +227,6 @@ fn tri_tri_distance(a: [Vec3; 3], b: [Vec3; 3]) -> (f64, Vec3, Vec3) {
         }
     }
 
-    // 2. Disjoint minimum distance: 6 vertex-triangle + 9 edge-edge tests
     let mut best_d2 = f64::INFINITY;
     let mut best_pa = a[0];
     let mut best_pb = b[0];
@@ -270,7 +263,6 @@ fn tri_tri_distance(a: [Vec3; 3], b: [Vec3; 3]) -> (f64, Vec3, Vec3) {
     (best_d2.sqrt(), best_pa, best_pb)
 }
 
-/// BVH-accelerated exact minimum distance between two transformed triangle meshes.
 pub fn mesh_min_distance(
     mesh_a: &TriMesh,
     bvh_a: &MeshBvh,
@@ -290,7 +282,6 @@ pub fn mesh_min_distance(
     let mut best_pa = Vec3::ZERO;
     let mut best_pb = Vec3::ZERO;
 
-    // Recursive dual-BVH traversal with AABB lower-bound pruning
     let mut stack: Vec<(usize, usize)> = Vec::with_capacity(64);
     stack.push((0, 0));
 

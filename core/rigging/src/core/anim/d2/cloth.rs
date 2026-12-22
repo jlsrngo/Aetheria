@@ -1,11 +1,9 @@
-//! First-class 2D XPBD Cloth Garment IR (`ClothGarment2D`, `ClothTrack2D`).
 
 use crate::core::cloth::ClothMaterial;
 use crate::core::d2::math::{Aabb2, Transform2D, Vec2};
 use crate::core::rig::LinkId;
 use serde::{Deserialize, Serialize};
 
-/// Hard kinematic pin attaching a 2D cloth vertex to a `Link2D` in the link's local frame.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ClothPin2D {
     pub vertex: usize,
@@ -13,14 +11,11 @@ pub struct ClothPin2D {
     pub local_offset: Vec2,
 }
 
-/// A 2D tessellated XPBD cloth garment (cape, skirt, scarf, banner) attached to a [`crate::core::Rig2D`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClothGarment2D {
     pub name: String,
-    /// Rest-pose world-space vertex positions (canonical Y-up meters).
     pub rest_positions: Vec<Vec2>,
     pub triangles: Vec<[u32; 3]>,
-    /// Ordered closed boundary vertex indices for crisp deformed silhouette strokes.
     pub outline_indices: Vec<usize>,
     pub uvs: Vec<[f32; 2]>,
     pub color: [f32; 4],
@@ -31,11 +26,6 @@ pub struct ClothGarment2D {
 }
 
 impl ClothGarment2D {
-    /// Generate a wide, naturally flared 2D cloth cloak/cape behind `attach_link` (canonical Y-up, facing `+X`).
-    ///
-    /// Unlike a skinny 2-bone stick chain, this builds a multi-column flared 2D cloth mesh
-    /// (narrow at the collar, sweeping wider toward the bottom hem) with pinned shoulder vertices
-    /// and a clean perimeter outline for crisp vector/raster rendering.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn make_cape_2d(
@@ -62,14 +52,11 @@ impl ClothGarment2D {
         for r in 0..rows {
             let v = (r as f64) / ((rows - 1) as f64);
             let w = width_top + (width_bottom - width_top) * v.powf(0.85);
-            // Sweep gently back behind the torso (-X) and downward (-Y)
             let center_x = collar_world.x - 0.14 * v - 0.06 * v * v;
             let y = collar_world.y - length * v;
             for c in 0..cols {
                 let u = (c as f64) / ((cols - 1) as f64);
-                // u = 0 is outer/back trailing edge (-X), u = 1 is inner edge closer to torso (+X)
                 let x = center_x + (u - 0.65) * w;
-                // Slight hem scallop curvature
                 let y_hem = y + 0.025 * v * (u - 0.5).abs();
                 let p = Vec2::new(x, y_hem);
                 let vi = rest_positions.len();
@@ -92,13 +79,11 @@ impl ClothGarment2D {
                 let i10 = (r * cols + c + 1) as u32;
                 let i01 = ((r + 1) * cols + c) as u32;
                 let i11 = ((r + 1) * cols + c + 1) as u32;
-                // CCW winding in Y-up: i00 (top-left), i01 (bot-left), i11 (bot-right), i10 (top-right)
                 triangles.push([i00, i01, i11]);
                 triangles.push([i00, i11, i10]);
             }
         }
 
-        // Closed CCW perimeter outline: top row (right->left), left edge (top->bot), bottom hem (left->right), right edge (bot->top)
         let mut outline_indices = Vec::with_capacity(2 * cols + 2 * rows - 4);
         for c in (0..cols).rev() {
             outline_indices.push(c);
@@ -127,7 +112,6 @@ impl ClothGarment2D {
         }
     }
 
-    /// Generate a tapered 2D XPBD ponytail / hair ribbon attached behind `head`.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn make_hair_2d(
@@ -209,7 +193,6 @@ impl ClothGarment2D {
         }
     }
 
-    /// Generate a 2D side-view flared skirt pinned at the waist (`attach_link`).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn make_skirt_2d(
@@ -304,7 +287,6 @@ impl ClothGarment2D {
     }
 }
 
-/// Sampled per-frame world-space vertex positions for a 2D [`ClothGarment2D`] in a [`crate::core::Clip2D`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClothTrack2D {
     pub garment_name: String,

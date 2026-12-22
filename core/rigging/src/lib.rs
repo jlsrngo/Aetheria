@@ -1,11 +1,3 @@
-//! Aetheria Unified Rigging, IK, Skinning, Lint & Language Kernel (`rigging`).
-//!
-//! Consolidates:
-//! - [`bind`], [`solve`], [`lint`]: GVB/CoR skinning, IK/FABRIK/XPBD solvers, and organic
-//!   hygiene linters.
-//! - [`core`]: High-level arbitrary `RigSystem`, Forma DQS/GVB/CoR binding, body colliders,
-//!   plus the low-level rig graph, clip, math, mesh, DSL, and transactional state kernel.
-//! - [`lang`]: Rig-Pipe formal GBNF grammar, parser, and transactional evaluator.
 
 pub mod bind;
 pub mod core;

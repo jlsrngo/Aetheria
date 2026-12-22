@@ -17,15 +17,10 @@ pub struct MassProperties {
     pub mass: f64,
     pub volume: f64,
     pub density: f64,
-    /// Center of mass in the link's local frame.
     pub com_local: Vec3,
-    /// Exact 3x3 symmetric inertia tensor about CoM, expressed in the link's local frame.
     pub inertia_com: Mat3,
-    /// Principal moments of inertia (Ix, Iy, Iz) in principal-axis frame.
     pub diag_inertia: Vec3,
-    /// Rotation from principal-axis frame to link local frame (det(R) = +1).
     pub principal_quat: Quat,
-    /// Maximum vertex distance from `com_local` (used for Rotational CA swept CCD).
     pub max_radius_from_com: f64,
     pub watertight: bool,
     pub winding_inverted: bool,
@@ -48,7 +43,6 @@ impl Default for MassProperties {
     }
 }
 
-/// Skinning deformation mode used for software preview & evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeformMode {
     Lbs,
@@ -62,28 +56,20 @@ impl Default for DeformMode {
     }
 }
 
-/// Skinned organic mesh bound to up to 4 skeletal bones per vertex (glTF 2.0 compatible)
-/// with optional Le & Hodgins (2016) precomputed Centers of Rotation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkinnedMesh {
     pub name: String,
     #[serde(skip)]
     pub mesh: Arc<TriMesh>,
     pub rest_world: Transform,
-    /// Ordered skeleton bone links indexed by `joints[v][k]`.
     pub joint_links: Vec<LinkId>,
-    /// Inverse bind transforms (`bone_rest_world^-1 * mesh_rest_world`) per joint in `joint_links`.
     pub inverse_bind_transforms: Vec<Transform>,
-    /// Per-vertex up to 4 bone indices into `joint_links` (glTF `JOINTS_0`).
     pub joints: Vec<[u16; 4]>,
-    /// Per-vertex normalized weights summing to 1.0 (glTF `WEIGHTS_0`).
     pub weights: Vec<[f32; 4]>,
-    /// Optional Le & Hodgins (2016) precomputed optimal centers of rotation in mesh local space.
     pub cor_centers: Option<Vec<Vec3>>,
     pub deform_mode: DeformMode,
 }
 
-/// Clean Milestone 2 extension seam: Rigid in M1, Skinned (GVB / BoneHeat / CoR) in M2.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SkinBinding {
     Rigid {
@@ -102,14 +88,11 @@ pub struct Link {
     pub name: String,
     #[serde(skip)]
     pub mesh: Option<Arc<TriMesh>>,
-    /// Optional per-part convex collision hulls (e.g. `UCX_<part>_<idx>` from Hullyeah / Forma / UE).
     #[serde(skip)]
     pub collision_hulls: Vec<Arc<TriMesh>>,
-    /// Optional per-part LOD meshes (e.g. `<part>_LOD1`, `<part>_LOD2` from Hullyeah).
     #[serde(skip)]
     pub lod_meshes: Vec<(u8, Arc<TriMesh>)>,
     pub rest_world: Transform,
-    /// Optional bone tail offset in link local frame (for skeletal bones & GVB bone-segment rasterization).
     pub bone_tail_local: Option<Vec3>,
     pub inertial: MassProperties,
     pub is_static: bool,
@@ -121,21 +104,15 @@ pub struct Link {
 pub enum JointKind {
     Fixed,
     Hinge {
-        /// Unit axis in parent local frame.
         axis: Vec3,
-        /// Optional angular limits in radians `(lo, hi)`.
         range: Option<(f64, f64)>,
     },
     Slider {
-        /// Unit axis in parent local frame.
         axis: Vec3,
-        /// Optional stroke limits in meters `(lo, hi)`.
         range: Option<(f64, f64)>,
     },
     Ball {
-        /// Maximum swing cone half-angle in radians.
         swing_limit: Option<f64>,
-        /// Optional twist range around axis in radians `(lo, hi)`.
         twist_limit: Option<(f64, f64)>,
     },
 }
@@ -147,19 +124,12 @@ pub struct Joint {
     pub parent: LinkId,
     pub child: LinkId,
     pub kind: JointKind,
-    /// Anchor position in parent link's local frame.
     pub anchor_parent: Vec3,
-    /// Anchor position in child link's local frame.
     pub anchor_child: Vec3,
-    /// Joint axis in parent local frame (for Hinge/Slider/Ball reference).
     pub axis_parent: Vec3,
-    /// Joint axis in child local frame (aligned with `axis_parent` at rest).
     pub axis_child: Vec3,
-    /// Reference axis perpendicular to `axis_parent` in parent local frame.
     pub ref_parent: Vec3,
-    /// Reference axis perpendicular to `axis_child` in child local frame.
     pub ref_child: Vec3,
-    /// Relative rest orientation `q_parent_rest^-1 * q_child_rest`.
     pub rest_rel_rot: Quat,
     pub damping: f64,
     pub armature: f64,
@@ -190,7 +160,6 @@ pub enum EqualityConstraint {
         name: String,
         master_joint: JointId,
         slave_joint: JointId,
-        /// Ratio `rho` such that `(theta_slave - theta_slave0) = rho * (theta_master - theta_master0)`.
         ratio: f64,
         phase_offset: f64,
         compliance: f64,
@@ -238,18 +207,13 @@ pub struct RigGraph {
     pub tendons: Vec<TendonSpec>,
     pub actuators: Vec<ActuatorSpec>,
     pub contact_excludes: Vec<(LinkId, LinkId)>,
-    /// Milestone 2 organic skinned meshes bound to `links` bones.
     pub skinned_meshes: Vec<SkinnedMesh>,
-    /// 3D XPBD cloth garments attached to rig links.
     #[serde(default)]
     pub cloths: Vec<ClothGarment3D>,
-    /// Guide-driven 3D hair/fur grooms (`UsdGeomBasisCurves`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grooms: Vec<GroomCurves3D>,
-    /// Named weapon/prop/VFX attachment sockets bound to rig links.
     #[serde(default)]
     pub sockets: Vec<Socket3D>,
-    /// Visual/physical weapon & prop meshes equipped onto sockets.
     #[serde(default)]
     pub equipped_props: Vec<EquippedProp3D>,
 }
@@ -274,7 +238,6 @@ impl RigGraph {
         }
     }
 
-    /// Add a skeletal bone defined by world-space `head` and `tail` positions and optional semantic tag.
     pub fn add_bone_world(
         &mut self,
         name: impl Into<String>,
@@ -332,14 +295,12 @@ impl RigGraph {
         id
     }
 
-    /// Return world-space `(head, tail)` segment for a skeletal bone link.
     pub fn bone_segment_world(&self, link_id: LinkId) -> (Vec3, Vec3) {
         let link = &self.links[link_id.0];
         let head = link.rest_world.pos;
         if let Some(tail_loc) = link.bone_tail_local {
             return (head, link.rest_world.transform_point(tail_loc));
         }
-        // Fallback: average child joint anchors, or small Z offset
         let mut sum = Vec3::ZERO;
         let mut cnt = 0usize;
         for j in &self.joints {
@@ -357,7 +318,6 @@ impl RigGraph {
         (head, head + link.rest_world.transform_dir(Vec3::Z) * 0.1)
     }
 
-    /// Find all links carrying semantic `tag` (e.g. `"leg_L"`, `"foot_R"`, `"tail"`).
     pub fn links_with_tag(&self, tag: &str) -> Vec<LinkId> {
         self.links
             .iter()
@@ -382,7 +342,6 @@ impl RigGraph {
         self.joint_by_name(name).map(|j| j.id)
     }
 
-    /// Add a joint defined by world-space `anchor_world` and `axis_world` at rest pose.
     #[allow(clippy::too_many_arguments)]
     pub fn add_joint_world(
         &mut self,
@@ -411,7 +370,6 @@ impl RigGraph {
         let ref_child = c_inv.transform_dir(ref_w).normalize_or_zero();
         let rest_rel_rot = p_tf.rot.conjugate().mul(c_tf.rot).normalize();
 
-        // Rewrite local axis inside JointKind for consistency.
         let kind_local = match kind {
             JointKind::Fixed => JointKind::Fixed,
             JointKind::Hinge { range, .. } => JointKind::Hinge { axis: axis_parent, range },
@@ -421,7 +379,6 @@ impl RigGraph {
             }
         };
 
-        // Detect if `child` already has a parent in the tree => mark as loop closure.
         let is_loop_closure = self.joints.iter().any(|j| j.child == child) || child == self.root;
 
         let id = JointId(self.joints.len());
@@ -466,7 +423,6 @@ impl RigGraph {
         self.links.iter().map(|l| l.inertial.mass).sum()
     }
 
-    /// Compute BFS spanning-tree joints rooted at `self.root` and any leftover loop-closure joints.
     pub fn partition_spanning_tree(&self) -> (Vec<JointId>, Vec<JointId>) {
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();

@@ -34,13 +34,10 @@ pub struct Clip {
     pub joint_tracks: Vec<JointTrack>,
     #[serde(default)]
     pub cloth_tracks: Vec<ClothTrack3D>,
-    /// Sampled per-frame guide-interpolated 3D groom curve CVs (`UsdGeomBasisCurves`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groom_tracks: Vec<GroomTrack3D>,
-    /// True when intentional stepped ("on-2s"/"on-3s") or hitstop holds were applied.
     #[serde(default)]
     pub is_stylized_stepped: bool,
-    /// Optional VFX motion-blur shutter sampling `(subframes, shutter_open, shutter_close)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutter: Option<(usize, f64, f64)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -51,13 +48,10 @@ pub struct Clip {
     pub smear_arcs: Vec<SmearArc3D>,
     #[serde(default)]
     pub root_motion_mode: RootMotionMode,
-    /// Additional clips bundled via `pack_clips([...])` for multi-clip engine export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packed_clips: Vec<Clip>,
-    /// Optional declarative animation state machine graph for game-engine export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_machine: Option<StateMachineSpec>,
-    /// Optional procedural facial blink & lip-sync track (glTF morph targets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facial: Option<FacialTrack>,
     pub max_loop_residual_m: f64,
@@ -100,7 +94,6 @@ impl Clip {
         self.times.len()
     }
 
-    /// Return this clip plus any additional clips bundled via `pack_clips([...])`.
     pub fn all_clips(&self) -> Vec<&Clip> {
         let mut out = Vec::with_capacity(1 + self.packed_clips.len());
         out.push(self);
@@ -156,7 +149,6 @@ impl Clip {
             .collect()
     }
 
-    /// Sample linearly interpolated 3D cloth vertex positions for `garment_name` at time `t`.
     pub fn sample_cloth_positions(&self, garment_name: &str, t: f64) -> Option<Vec<Vec3>> {
         let ct = self
             .cloth_tracks
@@ -214,7 +206,6 @@ impl Clip {
                 total = total.union(&local_bb.transformed(&link.rest_world));
             }
         }
-        // Include skinned meshes expanded over root/bone trajectories
         for sm in &rig.skinned_meshes {
             let mesh_bb = sm.mesh.aabb().transformed(&sm.rest_world);
             total = total.union(&mesh_bb);

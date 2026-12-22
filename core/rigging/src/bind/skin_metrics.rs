@@ -1,30 +1,10 @@
-//! Skinning-quality metrics for exported (glTF / LBS) skin weights.
-//!
-//! Follows the evaluation code of PIS (Yin, Lei & Liu, "Pose-Interpolation Smoothness for
-//! Skinning Weight Refinement", NeurIPS 2026, MIT, github.com/Fugtemypt123/PIS):
-//!
-//! * [`fragility`]: `core/ar_gs_fragility.py::compute_fragility`, i.e. per-vertex
-//!   edge-stretch variance + `0.5 *` normal (1 - cos) variance over random poses.
-//! * [`surface_metrics`]: `pis_rebuttal_core.py::rotation_invariant_surface_metrics`, i.e.
-//!   per-face 3x2 tangent deformation gradient -> ARAP membrane energy, Jacobian sigma-ratio,
-//!   |log area change|, plus edge strain.
-//! * [`motion_preservation`]: `pis_rebuttal_core.py::motion_preservation_metrics`, i.e.
-//!   amplitude ratios (global / high-motion / blend / part centroid), direction cosine, NRMTE.
-//!
-//! Poses rotate every non-root skin joint by a uniform-random axis and an angle drawn from
-//! `U(-max_angle, max_angle)` about its rest head, propagated down the bone tree (roots stay
-//! fixed), and are skinned with plain LBS, which is what game engines play back. The reference
-//! samples with torch; here a [`SplitMix64`] stream gives the same distribution and is mirrored
-//! bit-for-bit by `bench/oracle.py`, so the oracle can recompute every number from a `.glb`.
 
 use crate::bind::cor::deform_lbs;
 use crate::core::{Quat, RigGraph, SkinnedMesh, Transform, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// Normal-term weight in the reference fragility (`fragility = stretch_var + 0.5 * normal_var`).
 pub const FRAGILITY_NORMAL_ALPHA: f64 = 0.5;
 
-/// Deterministic SplitMix64 stream (mirrored in `bench/oracle.py`).
 #[derive(Debug, Clone)]
 pub struct SplitMix64(u64);
 
@@ -41,17 +21,14 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
-    /// Uniform in `[0, 1)` with 53 bits of precision.
     pub fn next_f64(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
     }
 }
 
-/// Random-pose protocol. Defaults match the reference (`n_poses=16, max_angle=0.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SkinPoseConfig {
     pub n_poses: usize,
-    /// Max per-joint rotation angle in radians.
     pub max_angle: f64,
     pub seed: u64,
 }
@@ -62,8 +39,6 @@ impl Default for SkinPoseConfig {
     }
 }
 
-/// Parent of every skin joint as an index into `skinned.joint_links`: the nearest tree ancestor
-/// (loop-closure joints ignored) that is itself a skin joint, or `None` for skin roots.
 pub fn skin_joint_parents(rig: &RigGraph, skinned: &SkinnedMesh) -> Vec<Option<usize>> {
     let mut link_parent: Vec<Option<usize>> = vec![None; rig.links.len()];
     for j in rig.joints.iter().filter(|j| !j.is_loop_closure) {
@@ -98,8 +73,6 @@ pub fn skin_joint_parents(rig: &RigGraph, skinned: &SkinnedMesh) -> Vec<Option<u
         .collect()
 }
 
-/// Draw one random local rotation per skin joint, consuming three uniforms in the fixed order
-/// `angle, cos_polar, azimuth` (mirrored in `bench/oracle.py`).
 fn draw_rotation(rng: &mut SplitMix64, max_angle: f64) -> Quat {
     let angle = (2.0 * rng.next_f64() - 1.0) * max_angle;
     let z = 2.0 * rng.next_f64() - 1.0;
@@ -108,8 +81,6 @@ fn draw_rotation(rng: &mut SplitMix64, max_angle: f64) -> Quat {
     Quat::from_axis_angle(Vec3::new(r * phi.cos(), r * phi.sin(), z), angle)
 }
 
-/// Sample `cfg.n_poses` random skeleton poses. Each entry is indexed by link id (the layout
-/// [`deform_lbs`] expects); links that are not skin joints keep their rest transform.
 pub fn sample_skin_poses(
     rig: &RigGraph,
     skinned: &SkinnedMesh,
@@ -125,7 +96,7 @@ pub fn sample_skin_poses(
             let rots: Vec<Quat> = (0..parents.len())
                 .map(|k| {
                     let q = draw_rotation(&mut rng, cfg.max_angle);
-                    if parents[k].is_some() { q } else { Quat::IDENTITY } // roots stay fixed, still consume draws
+                    if parents[k].is_some() { q } else { Quat::IDENTITY }
                 })
                 .collect();
             let mut posed = rest.clone();
@@ -164,12 +135,10 @@ fn parents_first_order(parents: &[Option<usize>]) -> Vec<usize> {
     order
 }
 
-/// Rest pose for every link (all skin joints at rest).
 pub fn rest_pose(rig: &RigGraph) -> Vec<Transform> {
     rig.links.iter().map(|l| l.rest_world).collect()
 }
 
-/// Unique undirected edges of a triangle list, sorted.
 pub fn unique_edges(faces: &[[u32; 3]]) -> Vec<[usize; 2]> {
     let mut e: Vec<[usize; 2]> = faces
         .iter()
@@ -184,7 +153,6 @@ pub fn unique_edges(faces: &[[u32; 3]]) -> Vec<[usize; 2]> {
     e
 }
 
-/// Mean / median / p90 / max of a non-empty sample (empty -> zeros).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScalarStats {
     pub mean: f64,
@@ -209,7 +177,6 @@ impl ScalarStats {
     }
 }
 
-/// Linear-interpolated quantile of sorted data (numpy / torch default).
 fn quantile_sorted(v: &[f64], q: f64) -> f64 {
     let pos = q * (v.len() - 1) as f64;
     let lo = pos.floor() as usize;
@@ -221,8 +188,6 @@ fn normalize_eps(v: Vec3, eps: f64) -> Vec3 {
     v / v.length().max(eps)
 }
 
-/// Per-vertex fragility (reference `compute_fragility`) for `posed[b][v]` deformations.
-/// Returns `(fragility_v, stretch_var_v, normal_var_v)`.
 pub fn fragility_per_vertex(
     rest: &[Vec3],
     faces: &[[u32; 3]],
@@ -232,7 +197,6 @@ pub fn fragility_per_vertex(
     let nb = posed.len().max(1) as f64;
     let edges = unique_edges(faces);
 
-    // Edge stretch variance (population variance over poses), mean over incident edges.
     let mut stretch_sum = vec![0.0; nv];
     let mut deg = vec![0usize; nv];
     for &[i, j] in &edges {
@@ -247,7 +211,6 @@ pub fn fragility_per_vertex(
     }
     let stretch_var: Vec<f64> = stretch_sum.iter().zip(&deg).map(|(s, &d)| s / d.max(1) as f64).collect();
 
-    // Vertex normals: sum of unit face normals (unweighted), normalized, per pose.
     let vertex_normals = |p: &[Vec3]| -> Vec<Vec3> {
         let mut vn = vec![Vec3::ZERO; nv];
         for f in faces {
@@ -271,28 +234,20 @@ pub fn fragility_per_vertex(
     (frag, stretch_var, normal_var)
 }
 
-/// Per-face surface distortion aggregated over all valid faces and poses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceMetrics {
-    /// Mean `0.5 * ((s1 - 1)^2 + (s2 - 1)^2)` (ARAP membrane energy).
     pub arap_membrane: f64,
-    /// Mean `s1 / s2` (Jacobian sigma-ratio, 1 for rigid / uniform scale).
     pub jacobian_anisotropy: f64,
-    /// Mean `|ln(s1 * s2)|` (area distortion).
     pub log_area_change: f64,
-    /// Mean and 95th percentile of `|len / rest_len - 1|` over valid edges and poses.
     pub edge_strain_mean: f64,
     pub edge_strain_p95: f64,
-    /// Faces passing the rest-quality filter / total.
     pub valid_faces: usize,
     pub total_faces: usize,
 }
 
-/// Reference `rotation_invariant_surface_metrics` over posed frames.
 pub fn surface_metrics(rest: &[Vec3], faces: &[[u32; 3]], posed: &[Vec<Vec3>]) -> SurfaceMetrics {
     let bbox_diag = bbox_diagonal(rest);
 
-    // Rest-frame inverse 2x2 edge matrices for faces passing the quality filter.
     struct FaceFrame {
         f: [usize; 3],
         inv: [[f64; 2]; 2],
@@ -311,7 +266,6 @@ pub fn surface_metrics(rest: &[Vec3], faces: &[[u32; 3]], posed: &[Vec<Vec3>]) -
         let u = normalize_eps(e1, 1e-12);
         let n = normalize_eps(e1.cross(e2), 1e-12);
         let v = n.cross(u);
-        // Columns are e1, e2 in the (u, v) frame; regularized like the reference (+1e-10 I).
         let (a, b, c, d) = (e1.dot(u) + 1e-10, e2.dot(u), e1.dot(v), e2.dot(v) + 1e-10);
         let det = a * d - b * c;
         frames.push(FaceFrame { f, inv: [[d / det, -b / det], [-c / det, a / det]] });
@@ -322,7 +276,6 @@ pub fn surface_metrics(rest: &[Vec3], faces: &[[u32; 3]], posed: &[Vec<Vec3>]) -
         for fr in &frames {
             let e1 = p[fr.f[1]] - p[fr.f[0]];
             let e2 = p[fr.f[2]] - p[fr.f[0]];
-            // G = [e1 e2] @ inv  (3x2)
             let g0 = e1 * fr.inv[0][0] + e2 * fr.inv[1][0];
             let g1 = e1 * fr.inv[0][1] + e2 * fr.inv[1][1];
             let (s1, s2) = singular_values_3x2(g0, g1);
@@ -358,7 +311,6 @@ pub fn surface_metrics(rest: &[Vec3], faces: &[[u32; 3]], posed: &[Vec<Vec3>]) -
     }
 }
 
-/// Singular values `(s_max, s_min)` of the 3x2 matrix with columns `c0, c1`.
 fn singular_values_3x2(c0: Vec3, c1: Vec3) -> (f64, f64) {
     let (a, b, d) = (c0.dot(c0), c0.dot(c1), c1.dot(c1));
     let mean = 0.5 * (a + d);
@@ -374,21 +326,18 @@ fn bbox_diagonal(p: &[Vec3]) -> f64 {
     lo.distance(hi)
 }
 
-/// Skinning quality of one skinned mesh under plain LBS (the glTF / engine playback path).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SkinQualityReport {
     pub mesh: String,
     pub vertices: usize,
     pub joints: usize,
     pub pose: SkinPoseConfig,
-    /// Per-vertex fragility summary; `fragility.mean` is the headline number.
     pub fragility: ScalarStats,
     pub stretch_var_mean: f64,
     pub normal_var_mean: f64,
     pub surface: SurfaceMetrics,
 }
 
-/// Fragility + surface metrics for `skinned` under `cfg` random poses, skinned with LBS.
 pub fn skin_quality(rig: &RigGraph, skinned: &SkinnedMesh, cfg: &SkinPoseConfig) -> SkinQualityReport {
     let rest = deform_lbs(skinned, &rest_pose(rig));
     let posed: Vec<Vec<Vec3>> = sample_skin_poses(rig, skinned, cfg).iter().map(|tfs| deform_lbs(skinned, tfs)).collect();
@@ -407,29 +356,19 @@ pub fn skin_quality(rig: &RigGraph, skinned: &SkinnedMesh, cfg: &SkinPoseConfig)
     }
 }
 
-/// How much of the original weights' motion a weight edit keeps (1.0 = unchanged amplitude).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct MotionPreservation {
-    /// `||D_final||_F / ||D_initial||_F` over all poses and vertices (displacement from rest).
     pub global_amplitude_ratio: f64,
-    /// Same, restricted to vertices in the top quartile of initial motion.
     pub high_motion_amplitude_ratio: f64,
-    /// Same, restricted to blend vertices (initial max weight < 0.9).
     pub blend_amplitude_ratio: f64,
-    /// Median over vertices of per-vertex amplitude ratios.
     pub vertex_median_amplitude_ratio: f64,
-    /// Median over dominant-bone groups (>= 8 vertices) of centroid-displacement ratios.
     pub part_centroid_amplitude_ratio: f64,
-    /// Mean per-vertex cosine between initial and final displacement trajectories.
     pub direction_cosine: f64,
     pub high_motion_direction_cosine: f64,
-    /// `||X_final - X_initial||_F / ||D_initial||_F`.
     pub trajectory_nrmte: f64,
-    /// Mean `|w_final - w_initial|` over vertices and joints (dense).
     pub weight_l1_change: f64,
 }
 
-/// Dense `[vertex][joint]` weights from glTF-style top-4 arrays.
 pub fn dense_weights(skinned: &SkinnedMesh) -> Vec<Vec<f64>> {
     let nj = skinned.joint_links.len();
     skinned
@@ -448,8 +387,6 @@ pub fn dense_weights(skinned: &SkinnedMesh) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// Reference `motion_preservation_metrics` for two weightings of the same mesh and skeleton
-/// (`initial` and `final` must share mesh, `joint_links` and inverse binds).
 pub fn motion_preservation(
     rig: &RigGraph,
     initial: &SkinnedMesh,
@@ -465,7 +402,6 @@ pub fn motion_preservation(
     motion_preservation_from_frames(&rest, &x0, &x1, &w0, &w1)
 }
 
-/// Motion metrics from precomputed deformations `x0[b][v]` (initial) and `x1[b][v]` (final).
 pub fn motion_preservation_from_frames(
     rest: &[Vec3],
     x0: &[Vec<Vec3>],
@@ -503,7 +439,6 @@ pub fn motion_preservation_from_frames(
     let mut vratios: Vec<f64> = (0..nv).filter(|&v| valid[v]).map(|v| a1[v] / a0[v].max(1e-12)).collect();
     vratios.sort_by(|a, b| a.total_cmp(b));
 
-    // Part centroids by initial dominant bone.
     let nj = w0.first().map_or(0, |r| r.len());
     let mut groups: Vec<Vec<usize>> = vec![Vec::new(); nj];
     for v in 0..nv {
@@ -563,8 +498,6 @@ pub fn motion_preservation_from_frames(
     }
 }
 
-/// Per-model percentage reduction `100 * (1 - after / before)` (the paper's per-model form;
-/// average these across models, never pooled means).
 pub fn percent_reduction(before: f64, after: f64) -> f64 {
     if before.abs() < 1e-300 { 0.0 } else { 100.0 * (1.0 - after / before) }
 }
@@ -591,7 +524,6 @@ mod tests {
 
     #[test]
     fn splitmix_matches_reference_vector() {
-        // Reference outputs of SplitMix64 seeded with 0 (Vigna's splitmix64.c).
         let mut r = SplitMix64::new(0);
         assert_eq!(r.next_u64(), 0xE220_A839_7B1D_CDAF);
         assert_eq!(r.next_u64(), 0x6E78_9E6A_A1B9_65F4);
@@ -609,7 +541,6 @@ mod tests {
                 match parents[k] {
                     None => assert_eq!(pose[lid.0], rest),
                     Some(p) => {
-                        // Child head stays attached where the parent carries it.
                         let pl = sm.joint_links[p];
                         let expect = pose[pl.0].transform_point(rig.links[pl.0].rest_world.inverse_rigid().transform_point(rest.pos));
                         assert!(pose[lid.0].pos.distance(expect) < 1e-12);
@@ -623,7 +554,6 @@ mod tests {
 
     #[test]
     fn rigid_motion_is_metric_free() {
-        // Every vertex bound 100% to the root: random poses never move the mesh.
         let (rig, mut sm) = twist_arm();
         for (j, w) in sm.joints.iter_mut().zip(sm.weights.iter_mut()) {
             *j = [0, 0, 0, 0];
@@ -633,7 +563,6 @@ mod tests {
         assert!(r.fragility.max < 1e-12, "{:?}", r.fragility);
         assert!(r.surface.arap_membrane < 1e-12);
         assert!((r.surface.jacobian_anisotropy - 1.0).abs() < 1e-6);
-        // Only the reference's +1e-10 I regularizer of the rest edge matrix remains.
         assert!(r.surface.log_area_change < 1e-6, "{:?}", r.surface);
         assert!(r.surface.valid_faces > 0);
     }
@@ -663,7 +592,6 @@ mod tests {
 
     #[test]
     fn draining_weight_to_root_shrinks_motion() {
-        // Move half of every vertex's non-root weight onto the fixed root: motion must shrink.
         let (rig, sm) = twist_arm();
         let mut drained = sm.clone();
         for (j, w) in drained.joints.iter_mut().zip(drained.weights.iter_mut()) {

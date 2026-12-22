@@ -37,13 +37,11 @@ fn cloth_3d_xpbd_gravity_wind_inextensibility_and_loop_closure() {
     let tr = &clip.cloth_tracks[0];
     assert_eq!(tr.frames.len(), clip.num_frames());
 
-    // 1. Pinned top vertex stays locked to chest shoulder
     let p0_rest = rig.cloths[0].rest_positions[0];
     for frame in &tr.frames {
         assert!(frame[0].distance(p0_rest) < 1e-4, "pinned vertex drifted");
     }
 
-    // 2. Strong -X wind pushes bottom hem further back (-X) than rest pose
     let last_idx = rig.cloths[0].rest_positions.len() - 1;
     let hem_rest_x = rig.cloths[0].rest_positions[last_idx].x;
     let hem_mid_x = tr.frames[tr.frames.len() / 2][last_idx].x;
@@ -52,14 +50,12 @@ fn cloth_3d_xpbd_gravity_wind_inextensibility_and_loop_closure() {
         "3D cloth hem should billow backward under -X wind: rest={hem_rest_x:.3}, sim={hem_mid_x:.3}"
     );
 
-    // 3. Stretch inextensibility: structural edge length stays within 6% of rest
     let sim_edge_01 = tr.frames[tr.frames.len() / 2][0].distance(tr.frames[tr.frames.len() / 2][6]);
     assert!(
         (sim_edge_01 - rest_edge_01).abs() / rest_edge_01 < 0.06,
         "3D cloth over-stretched: rest={rest_edge_01:.4}, sim={sim_edge_01:.4}"
     );
 
-    // 4. Seamless periodic loop closure
     let max_seam = tr
         .frames
         .first()
@@ -99,7 +95,6 @@ fn cloth_2d_xpbd_flared_cloak_wind_area_and_loop_closure() {
     let tr = &clip.cloth_tracks[0];
     let n_verts = rig.cloths[0].rest_positions.len();
 
-    // Bottom hem streams backward (-X) relative to collar under walk slipstream + wind
     let mid = &tr.frames[tr.frames.len() / 2];
     let collar_x = mid[0].x;
     let hem_x = mid[n_verts - 1].x;
@@ -108,7 +103,6 @@ fn cloth_2d_xpbd_flared_cloak_wind_area_and_loop_closure() {
         "2D cloth hem should billow behind collar: collar={collar_x:.3}, hem={hem_x:.3}"
     );
 
-    // Flared cloth maintains non-collapsed hem width (no collapse into a skinny line)
     let cols = 4usize;
     let hem_left = mid[n_verts - cols];
     let hem_right = mid[n_verts - 1];
@@ -118,7 +112,6 @@ fn cloth_2d_xpbd_flared_cloak_wind_area_and_loop_closure() {
         "2D flared cloth should maintain wide hem silhouette, got {hem_width:.3} m"
     );
 
-    // Seamless periodic loop closure
     let max_seam = tr
         .frames
         .first()

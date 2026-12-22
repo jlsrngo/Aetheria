@@ -22,12 +22,11 @@ fn hygiene_catches_and_repairs_quat_flip_and_seam_jump() {
     let mut rotations = Vec::with_capacity(n);
     for i in 0..n {
         let u = (i as f64) / ((n - 1) as f64);
-        // Triangle wave (sharp velocity reversal at seam & midpoint spike)
         let x = if u < 0.5 { 0.4 * u } else { 0.4 * (1.0 - u) };
         positions.push(Vec3::new(x, 0.0, 0.0));
         let mut q = Quat::from_axis_angle(Vec3::Z, 0.5 * (2.0 * PI * u).sin());
         if i == 10 {
-            q = q.neg_sign(); // Intentional hemisphere flip!
+            q = q.neg_sign();
         }
         rotations.push(q);
     }
@@ -51,12 +50,6 @@ fn hygiene_catches_and_repairs_quat_flip_and_seam_jump() {
 
 #[test]
 fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
-    // Static post at (0.30, 0.0, 0.0), size 0.06 x 0.06 x 0.40.
-    // Fast-swinging rigid arm (length 0.45 along +X, thickness 0.04) pivoted around Z at origin:
-    // At t0 = 0.0: angle = -60 deg (completely clear of post!).
-    // At t1 = 0.2: angle = +60 deg (completely clear of post!).
-    // Naive keyframe-by-keyframe checks see ZERO overlap at t0 and t1.
-    // Rotational Conservative Advancement MUST catch exact mid-frame swept collision at t ~ 0.1s!
     let arm_mesh = TriMesh::make_box("arm", 0.45, 0.04, 0.04)
         .transformed(&Transform::from_pos(Vec3::new(0.225, 0.0, 0.0)));
     let post_mesh = TriMesh::make_box("post", 0.06, 0.06, 0.40);
@@ -77,7 +70,6 @@ fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
     ];
     let rig = bind_rigid_assembly("tunnel_test", &parts, Some("post"), 2700.0).unwrap();
 
-    // 2-frame clip: ONLY t0 and t1!
     let mut clip = Clip {
         name: "sweep_hit".into(),
         duration: 0.2,
@@ -132,7 +124,6 @@ fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
         hit.toi
     );
 
-    // Now move post out of swing radius (x = 0.65): must report 0 collisions & 0 lint tokens!
     clip.link_tracks[0].positions = vec![Vec3::new(0.65, 0.0, 0.0); 2];
     let rep_clear = check_swept_collisions(&rig, &clip, 1e-4);
     assert!(rep_clear.is_clean(), "unexpected collision on clear swing");
