@@ -397,6 +397,21 @@ fn wave_vnoise3(p: vec3<f32>, seed: f32) -> f32 {
   let nx11 = mix(n011, n111, u.x);
   return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
 }
+fn wave_fbm3(p: vec3<f32>, octaves: u32, seed: f32) -> f32 {
+  var sum = 0.0;
+  var norm = 0.0;
+  var amp = 1.0;
+  var freq = 1.0;
+  let oct = clamp(octaves, 1u, 8u);
+  for (var i = 0u; i < 8u; i = i + 1u) {
+    if (i >= oct) { break; }
+    sum += wave_vnoise3(p * freq, seed + f32(i)) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.0;
+  }
+  return sum / max(norm, 1e-6);
+}
 fn wave_tex_fac(c: vec3<f32>, wtype: i32, wdir: i32, wprof: i32, sc: f32, dist: f32, det: f32, ds: f32, dr: f32, phase: f32, seed: f32) -> f32 {
   let p = c * sc;
   var n = 0.0;
@@ -1645,6 +1660,19 @@ pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<Compile
                 (
                     format!("tex_sample_env(tex_{binding}, {dir_expr}, {proj_mode}u)"),
                     Kind::Vec3,
+                )
+            }
+            NodeOp::Noise { scale, octaves, seed, coord, .. } => {
+                let p = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| "pos".into());
+                let s = scale.max(1e-4);
+                let oct = (*octaves).clamp(1, 8);
+                let sf = *seed as f32;
+                (
+                    format!("wave_fbm3({p} * {s:.6}, {oct}u, {sf:.1})"),
+                    Kind::Scalar,
                 )
             }
             other => {
