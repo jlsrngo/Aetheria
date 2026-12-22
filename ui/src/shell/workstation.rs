@@ -1,22 +1,36 @@
+use crate::panels::chat::ChatPanel;
+use crate::panels::settings::SettingsPanel;
+use crate::panels::studio::StudioPanel;
+use crate::panels::workspace::WorkspaceExplorerPanel;
 use crate::shell::{AppShell, TopMenuKind};
 use crate::ui_state::UiState;
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window,
     div, px,
 };
 
 pub struct WorkstationShell {
     pub ui: UiState,
     pub shell: AppShell,
+    pub explorer: Entity<WorkspaceExplorerPanel>,
+    pub studio: Entity<StudioPanel>,
+    pub chat: Entity<ChatPanel>,
+    pub settings: Entity<SettingsPanel>,
+    pub settings_open: bool,
 }
 
 impl WorkstationShell {
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             ui: UiState::default(),
             shell: AppShell::default(),
+            explorer: cx.new(|_| WorkspaceExplorerPanel::new()),
+            studio: cx.new(|_| StudioPanel::new()),
+            chat: cx.new(|_| ChatPanel::new()),
+            settings: cx.new(|_| SettingsPanel::new()),
+            settings_open: false,
         }
     }
 
@@ -65,8 +79,7 @@ impl Render for WorkstationShell {
                             div()
                                 .w(px(self.shell.layout.left_width_px))
                                 .flex_shrink_0()
-                                .p_3()
-                                .child("Explorer"),
+                                .child(self.explorer.clone()),
                         )
                     })
                     .child(
@@ -74,16 +87,18 @@ impl Render for WorkstationShell {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .p_4()
-                            .child("Viewport"),
+                            .child(if self.settings_open {
+                                self.settings.clone().into_any_element()
+                            } else {
+                                self.studio.clone().into_any_element()
+                            }),
                     )
                     .when(self.shell.layout.right_open, |el| {
                         el.child(
                             div()
                                 .w(px(self.shell.layout.right_width_px))
                                 .flex_shrink_0()
-                                .p_3()
-                                .child("Chat"),
+                                .child(self.chat.clone()),
                         )
                     }),
             )
