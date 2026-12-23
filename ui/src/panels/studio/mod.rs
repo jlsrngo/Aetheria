@@ -19,6 +19,7 @@ pub mod studio_preview;
 pub mod texture_paint;
 pub mod timeline;
 pub mod view;
+pub mod viewport;
 
 pub use asset_browser::{AssetBrowserState, AssetEntry};
 pub use clip_edit_modal::ClipEditModalState;
@@ -41,3 +42,4 @@ pub use studio_preview::StudioPreviewState;
 pub use texture_paint::TexturePaintState;
 pub use timeline::TimelineState;
 pub use view::{StudioPanel, StudioPanelEvent};
+pub use viewport::{StudioViewportState, ViewportModelItem, ViewportPartSummary};

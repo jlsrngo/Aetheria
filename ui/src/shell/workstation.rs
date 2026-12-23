@@ -86,11 +86,16 @@ impl WorkstationShell {
         let hist_engine = engine.clone();
         let set_engine = engine.clone();
         let rx = engine.subscribe_events();
-        let studio = cx.new(|_| StudioPanel::new());
+        let studio = cx.new(|cx| {
+            let mut s = StudioPanel::new();
+            s.refresh_viewport_models_async(cx);
+            s
+        });
         let chat = cx.new(|cx| ChatPanel::with_composer(chat_engine.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::with_search(hist_engine.clone(), window, cx));
         let settings = cx.new(|cx| SettingsPanel::with_inputs(set_engine.clone(), window, cx));
         let chat_weak = chat.downgrade();
+        let studio_weak = studio.downgrade();
 
         let quick_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search chat sessions (Ctrl+K)...")
@@ -155,12 +160,14 @@ impl WorkstationShell {
                     }
                     continue;
                 }
+                let mut turn_finished = false;
                 let updated = chat_weak.update(cx, |panel, cx| {
                     let was_streaming = panel.state.streaming;
                     for ev in &batch {
                         panel.apply_engine_event(ev);
                     }
                     if was_streaming && !panel.state.streaming {
+                        turn_finished = true;
                         if let Some(sid) = panel.state.session_id.clone() {
                             if sid != "default" {
                                 panel.load_session_messages_async(sid, false, cx);
@@ -169,6 +176,11 @@ impl WorkstationShell {
                     }
                     cx.notify();
                 });
+                if turn_finished {
+                    let _ = studio_weak.update(cx, |panel, cx| {
+                        panel.refresh_viewport_models_async(cx);
+                    });
+                }
                 if updated.is_err() {
                     break;
                 }

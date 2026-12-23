@@ -6,8 +6,8 @@ use crate::panels::studio::{
     GeoNodeItem, GeoNodesState, GpLayerSummary, GreasePencilState, HairSculptState, OutlinerNode,
     OutlinerState, PhysicsPanelState, PrevisSwapState, RenderJob, RenderJobStatus,
     RenderQueueState, RigMannequinState, RigStudioState, ScriptPanelState, ShaderEditorState,
-    ShaderNodeItem, StudioPanelKind, StudioPanelState, StudioPreviewState, TexturePaintState,
-    TimelineState,
+    ShaderNodeItem, StudioPanelKind, StudioPanelState, StudioPreviewState, StudioViewportState,
+    TexturePaintState, TimelineState,
 };
 use crate::theme::tabular_nums;
 use gpui_kit::assets::IconName as AssetIcon;
@@ -93,6 +93,7 @@ pub struct StudioPanel {
     pub rig_studio: RigStudioState,
     pub rig_mannequin: RigMannequinState,
     pub preview: StudioPreviewState,
+    pub viewport: StudioViewportState,
     pub chat_open: bool,
     pub show_sidebar: bool,
 }
@@ -124,6 +125,7 @@ impl StudioPanel {
                 playing: false,
                 muted: false,
             },
+            viewport: StudioViewportState::default(),
             chat_open: true,
             show_sidebar: true,
         }
@@ -135,6 +137,126 @@ impl StudioPanel {
 
     pub fn set_chat_open(&mut self, open: bool) {
         self.chat_open = open;
+    }
+
+    pub fn set_workspace_root(&mut self, root: Option<String>, cx: &mut Context<Self>) {
+        self.viewport.workspace_root = root;
+        self.refresh_viewport_models_async(cx);
+    }
+
+    pub fn refresh_viewport_models_async(&mut self, cx: &mut Context<Self>) {
+        let ws = self.viewport.workspace_root.clone();
+        self.viewport.initial_scan_done = true;
+        cx.spawn(async move |this, cx| {
+            let models = cx
+                .background_executor()
+                .spawn(async move { super::viewport::scan_workspace_models_sync(ws.as_deref()) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                let prev_selected = panel.viewport.selected_model_path.clone();
+                let next_selected = if let Some(prev) = &prev_selected {
+                    if models.iter().any(|m| &m.path == prev) {
+                        Some(prev.clone())
+                    } else {
+                        models.first().map(|m| m.path.clone())
+                    }
+                } else {
+                    models.first().map(|m| m.path.clone())
+                };
+                let changed_model = next_selected != prev_selected;
+                panel.viewport.models = models;
+                panel.viewport.selected_model_path = next_selected.clone();
+                if changed_model {
+                    panel.viewport.distance = None;
+                }
+                if next_selected.is_some()
+                    && (changed_model || panel.viewport.frame_image.is_none())
+                {
+                    panel.request_viewport_render_async(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_viewport_model_async(&mut self, path: String, cx: &mut Context<Self>) {
+        self.viewport.model_picker_open = false;
+        self.viewport.selected_model_path = Some(path);
+        self.viewport.distance = None;
+        self.viewport.pan = [0.0, 0.0];
+        self.viewport.orbit_deg = 35.0;
+        self.viewport.pitch_deg = 18.0;
+        self.request_viewport_render_async(cx);
+    }
+
+    pub fn request_viewport_render_async(&mut self, cx: &mut Context<Self>) {
+        let Some(model_path) = self.viewport.selected_model_path.clone() else {
+            cx.notify();
+            return;
+        };
+        if self.viewport.rendering {
+            self.viewport.pending_rerender = true;
+            return;
+        }
+        self.viewport.rendering = true;
+        self.viewport.pending_rerender = false;
+        self.viewport.last_error = None;
+        self.viewport.render_seq = self.viewport.render_seq.wrapping_add(1);
+        let width = self.viewport.width;
+        let height = self.viewport.height;
+        let orbit_deg = self.viewport.orbit_deg;
+        let pitch_deg = self.viewport.pitch_deg;
+        let distance = self.viewport.distance;
+        let pan = self.viewport.pan;
+        let profile = self.viewport.profile.clone();
+        let show_floor = self.viewport.show_floor;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    super::viewport::render_model_sync(
+                        model_path, width, height, orbit_deg, pitch_deg, distance, pan, profile,
+                        show_floor,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.viewport.rendering = false;
+                match result {
+                    Ok(out) => {
+                        let first_for_model =
+                            panel.viewport.last_model_name.as_deref() != Some(out.model_name.as_str());
+                        panel.viewport.suggested_distance = out.suggested_distance;
+                        if panel.viewport.distance.is_none() || first_for_model {
+                            panel.viewport.distance = Some(out.suggested_distance);
+                        }
+                        panel.viewport.last_model_name = Some(out.model_name);
+                        panel.viewport.vertex_count = out.vertex_count;
+                        panel.viewport.triangle_count = out.triangle_count;
+                        panel.viewport.last_render_ms = out.render_ms;
+                        panel.viewport.adapter_summary = Some(out.adapter_summary);
+                        panel.viewport.parts = out.parts;
+                        panel.viewport.last_error = None;
+                        panel.viewport.set_frame_png(out.png_bytes, cx);
+                        panel.outliner.nodes = panel.viewport.build_outliner_nodes();
+                    }
+                    Err(err) => {
+                        panel.viewport.last_error = Some(err);
+                    }
+                }
+                if panel.viewport.pending_rerender {
+                    panel.viewport.pending_rerender = false;
+                    panel.request_viewport_render_async(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn step_timeline(&mut self, delta: i32) {
@@ -440,103 +562,170 @@ impl StudioPanel {
     fn render_panel_body(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         match self.state.active_panel {
-            StudioPanelKind::Outliner => div()
-                .v_flex()
-                .gap_3()
-                .child(
-                    div().h_flex().gap_2().child(
-                        Button::new("outliner-add-obj")
-                            .xsmall()
-                            .secondary()
-                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
-                            .label("Add Object")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let n = this.outliner.nodes.len() + 1;
-                                this.outliner.nodes.push(OutlinerNode {
-                                    id: format!("obj-{n}"),
-                                    name: format!("Object {n}"),
-                                    kind: "Mesh".to_string(),
-                                    visible: true,
-                                    children: Vec::new(),
-                                });
-                                cx.notify();
-                            })),
-                    ),
-                )
-                .when(self.outliner.nodes.is_empty(), |el| {
-                    el.child(card_box(cx).child(empty_state(
-                        "Scene Outliner",
-                        "No scene objects loaded yet. Click Add Object or run a construction prompt.",
-                        cx,
-                    )))
-                })
-                .children(self.outliner.nodes.iter().enumerate().map(|(idx, node)| {
-                    let selected = self.outliner.selected_id.as_deref() == Some(node.id.as_str());
-                    let id = node.id.clone();
-                    let vis_id = node.id.clone();
-                    div()
-                        .id(("outliner-row", idx))
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .bg(if selected {
-                            theme.list_active
-                        } else {
-                            theme.popover
-                        })
-                        .border_1()
-                        .border_color(theme.border)
-                        .hover(|s| s.bg(theme.list_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.outliner.selected_id = Some(id.clone());
-                            cx.notify();
-                        }))
-                        .child(
+            StudioPanelKind::Outliner => {
+                let vp_el = super::viewport::render_viewport_card(
+                    &self.viewport,
+                    cx,
+                    |this, cx| this.refresh_viewport_models_async(cx),
+                    |this, cx| {
+                        this.viewport.reset_camera();
+                        this.request_viewport_render_async(cx);
+                    },
+                    |this, cx| {
+                        this.viewport.toggle_profile();
+                        this.request_viewport_render_async(cx);
+                    },
+                    |this, cx| {
+                        this.viewport.model_picker_open = !this.viewport.model_picker_open;
+                        if this.viewport.model_picker_open {
+                            this.refresh_viewport_models_async(cx);
+                        }
+                        cx.notify();
+                    },
+                    |this, path, cx| {
+                        this.select_viewport_model_async(path, cx);
+                    },
+                    |this, ev, cx| {
+                        this.viewport.handle_mouse_down(ev);
+                        cx.notify();
+                    },
+                    |this, ev, cx| {
+                        if this.viewport.handle_mouse_move(ev) {
+                            this.request_viewport_render_async(cx);
+                        }
+                    },
+                    |this, _, cx| {
+                        this.viewport.handle_mouse_up();
+                        cx.notify();
+                    },
+                    |this, ev, cx| {
+                        if this.viewport.handle_scroll_wheel(ev) {
+                            this.request_viewport_render_async(cx);
+                        }
+                    },
+                );
+
+                div()
+                    .v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .gap_3()
+                    .child(vp_el)
+                    .when(!self.outliner.nodes.is_empty(), |el| {
+                        el.child(
                             div()
-                                .h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(Icon::new(AssetIcon::Layers).size(px(14.)))
-                                .child(div().text_sm().child(node.name.clone())),
-                        )
-                        .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(status_badge(
-                                    node.kind.clone(),
-                                    BadgeVariant::Secondary,
-                                    cx,
-                                ))
+                                .id("outliner-parts-strip")
+                                .v_flex()
+                                .flex_shrink_0()
+                                .max_h(px(148.))
+                                .gap_1()
+                                .overflow_y_scrollbar()
                                 .child(
-                                    Button::new(("outliner-vis", idx))
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(Icon::new(if node.visible {
-                                            AssetIcon::Eye
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!(
+                                                    "Scene Parts ({})",
+                                                    self.outliner.nodes.len()
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("outliner-add-obj")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(Icon::new(AssetIcon::Plus).size(px(12.)))
+                                                .label("Add Object")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let n = this.outliner.nodes.len() + 1;
+                                                    this.outliner.nodes.push(OutlinerNode {
+                                                        id: format!("obj-{n}"),
+                                                        name: format!("Object {n}"),
+                                                        kind: "Mesh".to_string(),
+                                                        visible: true,
+                                                        children: Vec::new(),
+                                                    });
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                                .children(self.outliner.nodes.iter().enumerate().map(|(idx, node)| {
+                                    let selected = self.outliner.selected_id.as_deref()
+                                        == Some(node.id.as_str());
+                                    let id = node.id.clone();
+                                    let vis_id = node.id.clone();
+                                    div()
+                                        .id(("outliner-row", idx))
+                                        .h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .bg(if selected {
+                                            theme.list_active
                                         } else {
-                                            AssetIcon::EyeOff
-                                        }).size(px(13.)))
+                                            theme.popover
+                                        })
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .hover(|s| s.bg(theme.list_hover))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(n) = this
-                                                .outliner
-                                                .nodes
-                                                .iter_mut()
-                                                .find(|x| x.id == vis_id)
-                                            {
-                                                n.visible = !n.visible;
-                                            }
+                                            this.outliner.selected_id = Some(id.clone());
                                             cx.notify();
-                                        })),
-                                ),
+                                        }))
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(Icon::new(AssetIcon::Layers).size(px(12.)))
+                                                .child(div().text_xs().child(node.name.clone())),
+                                        )
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(status_badge(
+                                                    node.kind.clone(),
+                                                    BadgeVariant::Secondary,
+                                                    cx,
+                                                ))
+                                                .child(
+                                                    Button::new(("outliner-vis", idx))
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(Icon::new(if node.visible {
+                                                            AssetIcon::Eye
+                                                        } else {
+                                                            AssetIcon::EyeOff
+                                                        }).size(px(12.)))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            if let Some(n) = this
+                                                                .outliner
+                                                                .nodes
+                                                                .iter_mut()
+                                                                .find(|x| x.id == vis_id)
+                                                            {
+                                                                n.visible = !n.visible;
+                                                            }
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        )
+                                })),
                         )
-                }))
-                .into_any_element(),
+                    })
+                    .into_any_element()
+            }
             StudioPanelKind::AssetBrowser => div()
                 .v_flex()
                 .gap_3()
@@ -1204,6 +1393,7 @@ impl Render for StudioPanel {
                     .child(
                         div()
                             .id("studio-body-scroll")
+                            .v_flex()
                             .flex_1()
                             .h_full()
                             .min_h_0()

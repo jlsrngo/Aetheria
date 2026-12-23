@@ -14,6 +14,7 @@ pub mod media_stream;
 pub mod presets;
 pub mod types;
 pub mod unified_scene_bridge;
+pub mod viewport;
 
 use axum::{
     routing::{get, post},
@@ -56,6 +57,14 @@ pub fn router() -> Router {
         .route(
             "/api/studio/unified/mesh",
             post(unified_scene_bridge::handle_unified_mesh),
+        )
+        .route(
+            "/api/studio/viewport/models",
+            get(viewport::handle_viewport_models),
+        )
+        .route(
+            "/api/studio/viewport/render",
+            post(viewport::handle_viewport_render),
         )
         .route(
             "/api/studio/construction/build",
