@@ -16,4 +16,4 @@ pub use types::{
     AccountSettings, CliConnectionEntry, McpServerEntry, ProviderDraft, ProviderEntry,
     SettingsPanelState, SettingsTab,
 };
-pub use view::SettingsPanel;
+pub use view::{SettingsPanel, SettingsPanelEvent};

@@ -42,12 +42,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-const DEFAULT_MODELS: &[&str] = &[
-    "auto",
-    "Claude Sonnet 4.5",
-    "Gemini 2.5 Pro",
-    "GPT-5",
-];
+const DEFAULT_MODELS: &[&str] = &["auto"];
 
 const REASONING_EFFORTS: [&str; 4] = ["low", "medium", "high", "tiered"];
 const DEFAULT_CONTEXT_LIMIT: u64 = 128_000;
@@ -365,6 +360,7 @@ impl ChatPanel {
             });
         panel.composer_input = Some(composer);
         panel._subscriptions.push(sub);
+        panel.refresh_models_async(cx);
         panel
     }
 
@@ -439,6 +435,111 @@ impl ChatPanel {
     pub fn select_effort(&mut self, effort: String) {
         self.reasoning_effort = effort;
         self.effort_menu_open = false;
+    }
+
+    pub fn refresh_models_async(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let (cfg_res, prov_res, model_res) = cx
+                .background_executor()
+                .spawn(async move {
+                    let c = engine.dispatch_json("GET", "/api/config", serde_json::Value::Null);
+                    let p = engine.dispatch_json("GET", "/api/providers", serde_json::Value::Null);
+                    let m = engine.dispatch_json("GET", "/api/model", serde_json::Value::Null);
+                    (c, p, m)
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                let mut list: Vec<String> = Vec::new();
+                if let Ok(pv) = prov_res {
+                    let arr = pv
+                        .get("data")
+                        .and_then(|v| v.as_array())
+                        .or_else(|| pv.as_array());
+                    if let Some(items) = arr {
+                        for item in items {
+                            let active = item.get("active").and_then(|v| v.as_bool()).unwrap_or(true);
+                            if !active {
+                                continue;
+                            }
+                            if let Some(models) = item.get("models").and_then(|v| v.as_array()) {
+                                for m in models {
+                                    if let Some(s) = m.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                        if !list.contains(&s.to_string()) {
+                                            list.push(s.to_string());
+                                        }
+                                    }
+                                }
+                            } else if let Some(s) = item
+                                .get("model")
+                                .or_else(|| item.get("defaultModel"))
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                if !list.contains(&s.to_string()) {
+                                    list.push(s.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                if list.is_empty() {
+                    if let Ok(mv) = model_res {
+                        let arr = mv
+                            .get("data")
+                            .and_then(|v| v.as_array())
+                            .or_else(|| mv.as_array());
+                        if let Some(items) = arr {
+                            for item in items {
+                                if let Some(s) = item
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    if !list.contains(&s.to_string()) {
+                                        list.push(s.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let default_model = cfg_res
+                    .ok()
+                    .and_then(|c| c.get("model").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .map(|raw| raw.split('/').next_back().unwrap_or(&raw).trim().to_string())
+                    .filter(|s| !s.is_empty());
+
+                if !list.is_empty() {
+                    panel.available_models = list;
+                    if let Some(dm) = default_model {
+                        if let Some(found) = panel
+                            .available_models
+                            .iter()
+                            .find(|m| m.eq_ignore_ascii_case(&dm) || m.ends_with(&format!("/{dm}")))
+                            .cloned()
+                        {
+                            panel.state.active_model = Some(found);
+                        } else {
+                            panel.state.active_model = Some(panel.available_models[0].clone());
+                        }
+                    } else if panel
+                        .state
+                        .active_model
+                        .as_deref()
+                        .is_none_or(|cur| cur == "auto" || !panel.available_models.iter().any(|m| m == cur))
+                    {
+                        panel.state.active_model = Some(panel.available_models[0].clone());
+                    }
+                } else {
+                    panel.available_models = vec!["auto".to_string()];
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn select_model_async(&mut self, model: String, cx: &mut Context<Self>) {

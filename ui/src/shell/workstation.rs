@@ -5,7 +5,7 @@ use crate::engine_bridge::EngineClient;
 use crate::engine_stub::EngineStub;
 use crate::panels::chat::{ChatPanel, ChatPanelEvent};
 use crate::panels::history::{HistoryPanel, HistoryPanelEvent};
-use crate::panels::settings::SettingsPanel;
+use crate::panels::settings::{SettingsPanel, SettingsPanelEvent};
 use crate::panels::studio::{StudioPanel, StudioPanelEvent, StudioPanelKind};
 use crate::panels::workspace::WorkspaceExplorerPanel;
 use crate::shell::menu::{ShortcutEntry, default_shortcuts};
@@ -76,6 +76,7 @@ impl WorkstationShell {
         let studio = cx.new(|_| StudioPanel::new());
         let chat = cx.new(|cx| ChatPanel::with_composer(chat_engine.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::with_search(hist_engine.clone(), window, cx));
+        let settings = cx.new(|cx| SettingsPanel::with_inputs(set_engine.clone(), window, cx));
         let chat_weak = chat.downgrade();
 
         let sub_chat = cx.subscribe(&chat, |this, _, event: &ChatPanelEvent, cx| match event {
@@ -100,6 +101,12 @@ impl WorkstationShell {
             });
             this.select_route(AppRoute::Studio, cx);
             this.set_chat_open(true, cx);
+        });
+        let sub_settings = cx.subscribe(&settings, |this, _, event: &SettingsPanelEvent, cx| {
+            let SettingsPanelEvent::ProviderUpdated = event;
+            this.chat.update(cx, |c, cx| {
+                c.refresh_models_async(cx);
+            });
         });
 
         cx.spawn(async move |this, cx| {
@@ -139,12 +146,12 @@ impl WorkstationShell {
             studio,
             chat,
             history,
-            settings: cx.new(|cx| SettingsPanel::with_inputs(set_engine.clone(), window, cx)),
+            settings,
             settings_open: false,
             notice_message: None,
             shortcuts: default_shortcuts(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub_chat, sub_studio, sub_history],
+            _subscriptions: vec![sub_chat, sub_studio, sub_history, sub_settings],
         }
     }
 

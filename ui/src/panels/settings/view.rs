@@ -21,13 +21,20 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px, relative,
+    Anchor, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px, relative,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub enum SettingsPanelEvent {
+    ProviderUpdated,
+}
+
+impl EventEmitter<SettingsPanelEvent> for SettingsPanel {}
 
 pub struct SettingsPanel {
     pub state: SettingsPanelState,
@@ -293,6 +300,9 @@ impl SettingsPanel {
                             .unwrap_or("CLI sync completed.")
                             .to_string();
                         panel.set_banner(true, msg);
+                        if path == "/api/providers/local-cli/connect" {
+                            cx.emit(SettingsPanelEvent::ProviderUpdated);
+                        }
                     }
                     Err(e) => panel.set_banner(false, e),
                 }
@@ -496,6 +506,7 @@ impl SettingsPanel {
                         }
                         panel.apply_active_cli();
                         panel.set_banner(true, format!("Signed in and activated {target}."));
+                        cx.emit(SettingsPanelEvent::ProviderUpdated);
                         cx.notify();
                     });
                     return;
@@ -1765,6 +1776,7 @@ impl SettingsPanel {
                                                 inp.read(cx).value().to_string();
                                         }
                                         this.save_provider_draft();
+                                        cx.emit(SettingsPanelEvent::ProviderUpdated);
                                         for maybe in [
                                             this.prov_name_input.clone(),
                                             this.prov_url_input.clone(),
@@ -1882,6 +1894,7 @@ impl SettingsPanel {
                                         .checked(item.active)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_provider(&id_toggle);
+                                            cx.emit(SettingsPanelEvent::ProviderUpdated);
                                             cx.notify();
                                         })),
                                     ),
@@ -2003,6 +2016,7 @@ impl SettingsPanel {
                                         .tooltip("Delete provider")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.delete_provider(&id_del);
+                                            cx.emit(SettingsPanelEvent::ProviderUpdated);
                                             cx.notify();
                                         })),
                                     )
