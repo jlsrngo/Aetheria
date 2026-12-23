@@ -657,37 +657,162 @@ impl ChatPanel {
 
     pub fn apply_engine_event(&mut self, event: &EngineEvent) {
         let kind = event.kind.as_str();
-        if kind == "session.delta" || kind == "message.part.updated" {
+        if kind == "session.delta"
+            || kind == "message.part.updated"
+            || kind == "session.next.text.delta"
+            || kind == "text_delta"
+        {
             let text = event
                 .payload
-                .get("text")
-                .or_else(|| event.payload.get("delta"))
+                .get("delta")
+                .or_else(|| event.payload.get("text"))
+                .or_else(|| event.payload.get("data"))
                 .or_else(|| event.payload.get("part").and_then(|p| p.get("text")))
                 .and_then(|v| v.as_str());
             if let Some(text) = text {
+                if !text.is_empty() {
+                    if let Some(last) = self.state.messages.last_mut() {
+                        if last.role == ChatRole::Assistant {
+                            last.content.push_str(text);
+                            self.context_conversation_tokens += (text.len() as u64 / 4).max(1);
+                            return;
+                        }
+                    }
+                    self.context_conversation_tokens += (text.len() as u64 / 4).max(1);
+                    self.state.messages.push(ChatMessage {
+                        id: format!("msg-{}", self.state.messages.len() + 1),
+                        role: ChatRole::Assistant,
+                        content: text.to_string(),
+                        timestamp_ms: now_ms(),
+                    });
+                }
+            }
+        } else if kind == "session.next.text.ended" || kind == "text_end" {
+            let text = event
+                .payload
+                .get("text")
+                .or_else(|| event.payload.get("data"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !text.is_empty() {
                 if let Some(last) = self.state.messages.last_mut() {
-                    if last.role == ChatRole::Assistant {
-                        last.content.push_str(text);
+                    if last.role == ChatRole::Assistant && last.content.trim().is_empty() {
+                        last.content = text.to_string();
                         return;
                     }
                 }
-                self.state.messages.push(ChatMessage {
-                    id: format!("msg-{}", self.state.messages.len() + 1),
-                    role: ChatRole::Assistant,
-                    content: text.to_string(),
-                    timestamp_ms: now_ms(),
-                });
+                if self
+                    .state
+                    .messages
+                    .last()
+                    .is_none_or(|m| m.role != ChatRole::Assistant)
+                {
+                    self.state.messages.push(ChatMessage {
+                        id: format!("msg-{}", self.state.messages.len() + 1),
+                        role: ChatRole::Assistant,
+                        content: text.to_string(),
+                        timestamp_ms: now_ms(),
+                    });
+                }
             }
-        } else if kind == "session.idle" || kind == "session.error" || kind == "session.completed" {
+        } else if kind == "session.next.step.ended" {
+            let finish = event
+                .payload
+                .get("finish")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if finish != "tool-calls" {
+                self.state.streaming = false;
+            }
+        } else if kind == "session.idle"
+            || kind == "session.error"
+            || kind == "session.completed"
+            || kind == "session.next.step.failed"
+            || kind == "done"
+        {
             self.state.streaming = false;
-            if kind == "session.error" {
+            if kind == "session.error" || kind == "session.next.step.failed" {
                 self.last_error = event
                     .payload
                     .get("error")
+                    .or_else(|| event.payload.get("message"))
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
             }
         }
+    }
+
+    pub fn load_session_messages_async(&mut self, sid: String, cx: &mut Context<Self>) {
+        self.state.session_id = Some(sid.clone());
+        self.last_error = None;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.get_messages(&sid) })
+                .await;
+            if let Ok(val) = res {
+                let _ = this.update(cx, |panel, cx| {
+                    let arr = val
+                        .get("data")
+                        .and_then(|v| v.as_array())
+                        .or_else(|| val.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut loaded = Vec::new();
+                    for (idx, item) in arr.iter().enumerate() {
+                        let role_str = item
+                            .pointer("/info/role")
+                            .or_else(|| item.get("role"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("assistant");
+                        let role = match role_str {
+                            "user" => ChatRole::User,
+                            "system" => ChatRole::System,
+                            _ => ChatRole::Assistant,
+                        };
+                        let text = item
+                            .get("parts")
+                            .and_then(|p| p.as_array())
+                            .map(|parts| {
+                                parts
+                                    .iter()
+                                    .filter_map(|p| {
+                                        if p.get("type").and_then(|t| t.as_str()) == Some("text") {
+                                            p.get("text").and_then(|t| t.as_str())
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            })
+                            .or_else(|| {
+                                item.get("content")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string())
+                            })
+                            .unwrap_or_default();
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        let ts = item
+                            .pointer("/info/time/created")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        loaded.push(ChatMessage {
+                            id: format!("msg-{}", idx + 1),
+                            role,
+                            content: text,
+                            timestamp_ms: ts,
+                        });
+                    }
+                    panel.state.messages = loaded;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn dismiss_question(&mut self) {

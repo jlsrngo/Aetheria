@@ -96,7 +96,7 @@ impl WorkstationShell {
         let sub_history = cx.subscribe(&history, |this, _, event: &HistoryPanelEvent, cx| {
             let HistoryPanelEvent::OpenSession(sid) = event;
             this.chat.update(cx, |c, cx| {
-                c.state.session_id = Some(sid.clone());
+                c.load_session_messages_async(sid.clone(), cx);
                 cx.notify();
             });
             this.select_route(AppRoute::Studio, cx);

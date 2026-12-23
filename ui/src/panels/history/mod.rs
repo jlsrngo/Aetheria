@@ -113,8 +113,10 @@ impl HistoryPanel {
     pub fn refresh(&mut self) {
         if let Ok(val) = self.engine.list_sessions() {
             let list = val
-                .as_array()
+                .get("data")
+                .and_then(|v| v.as_array())
                 .cloned()
+                .or_else(|| val.as_array().cloned())
                 .or_else(|| val.get("sessions").and_then(|v| v.as_array()).cloned())
                 .unwrap_or_default();
             self.sessions = list
@@ -160,8 +162,10 @@ impl HistoryPanel {
             if let Ok(val) = res {
                 let _ = this.update(cx, |panel, cx| {
                     let list = val
-                        .as_array()
+                        .get("data")
+                        .and_then(|v| v.as_array())
                         .cloned()
+                        .or_else(|| val.as_array().cloned())
                         .or_else(|| val.get("sessions").and_then(|v| v.as_array()).cloned())
                         .unwrap_or_default();
                     panel.sessions = list
