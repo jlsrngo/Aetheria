@@ -4,7 +4,7 @@ use aetheria_ui::panels::chat::{ChatPanel, ChatRole};
 use aetheria_ui::panels::settings::{McpServerEntry, SettingsPanel, SettingsTab};
 use aetheria_ui::panels::studio::{StudioPanel, StudioPanelKind};
 use aetheria_ui::panels::workspace::WorkspaceExplorerPanel;
-use aetheria_ui::shell::{TopMenuBar, TopMenuKind, WorkstationShell};
+use aetheria_ui::shell::{AppRoute, TopMenuBar, TopMenuKind, WorkstationShell};
 use aetheria_ui::theme::{AETHERIA_THEME_JSON, ThemeMode, ThemeSet, apply_aetheria_theme};
 use gpui_kit::TestAppContext;
 use gpui_kit::component::ThemeSet as KitThemeSet;
@@ -69,6 +69,8 @@ fn explorer_chat_settings_and_studio_state_transitions() {
     assert_eq!(explorer.state.tree.len(), 1);
 
     let mut chat = ChatPanel::with_engine(stub.clone());
+    chat.select_model("Claude Sonnet 4.5".to_string());
+    assert_eq!(chat.state.active_model.as_deref(), Some("Claude Sonnet 4.5"));
     chat.state.draft = "Build a stylized lamp".to_string();
     chat.send_draft().expect("send draft via stub");
     assert!(chat.state.streaming);
@@ -140,18 +142,27 @@ fn workstation_shell_renders_and_toggles_panels_and_theme(cx: &mut TestAppContex
         assert!(s.shell.layout.right_open);
         assert!(!s.shell.layout.bottom_open);
         assert!(!s.settings_open);
+        assert_eq!(s.shell.active_route, AppRoute::Workstation);
         assert_eq!(s.ui.theme_mode, ThemeMode::Dark);
     });
 
     cx.update(|window, cx| {
-        window.click("tb-settings", cx);
+        window.click("nav-Settings", cx);
     });
-    shell.read_with(cx, |s, _| assert!(s.settings_open));
+    shell.read_with(cx, |s, _| {
+        assert!(s.settings_open);
+        assert_eq!(s.shell.active_route, AppRoute::Settings);
+    });
 
     cx.update(|window, cx| {
+        window.click("nav-Workstation", cx);
         window.click("tb-theme", cx);
     });
-    shell.read_with(cx, |s, _| assert_eq!(s.ui.theme_mode, ThemeMode::Light));
+    shell.read_with(cx, |s, _| {
+        assert!(!s.settings_open);
+        assert_eq!(s.shell.active_route, AppRoute::Workstation);
+        assert_eq!(s.ui.theme_mode, ThemeMode::Light);
+    });
 
     cx.update(|window, cx| {
         window.click("tb-explorer", cx);

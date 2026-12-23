@@ -1,15 +1,21 @@
-use crate::components::{BadgeVariant, empty_state, kv_row, panel_header, section_card, status_badge};
+use crate::components::{
+    BadgeVariant, card_box, empty_state, kv_row, panel_header, status_badge,
+};
 use crate::panels::studio::{
     AssetBrowserState, ClipEditorState, ClipItem, CompositorNodeItem, CompositorState,
-    GeoNodeItem, GeoNodesState, GpLayerSummary, GreasePencilState, HairSculptState,
-    OutlinerNode, OutlinerState, PhysicsPanelState, PrevisSwapState, RenderJob,
-    RenderJobStatus, RenderQueueState, RigMannequinState, RigStudioState, ScriptPanelState,
-    ShaderEditorState, ShaderNodeItem, StudioPanelKind, StudioPanelState, StudioPreviewState,
-    TexturePaintState, TimelineState,
+    GeoNodeItem, GeoNodesState, GpLayerSummary, GreasePencilState, HairSculptState, OutlinerNode,
+    OutlinerState, PhysicsPanelState, PrevisSwapState, RenderJob, RenderJobStatus,
+    RenderQueueState, RigMannequinState, RigStudioState, ScriptPanelState, ShaderEditorState,
+    ShaderNodeItem, StudioPanelKind, StudioPanelState, StudioPreviewState, TexturePaintState,
+    TimelineState,
 };
+use crate::theme::tabular_nums;
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -80,15 +86,15 @@ impl StudioPanel {
         let theme = cx.theme().clone();
         match self.state.active_panel {
             StudioPanelKind::Outliner => div()
-                .flex()
-                .flex_col()
-                .gap_2()
+                .v_flex()
+                .gap_3()
                 .child(
-                    div().flex().flex_row().gap_2().child(
+                    div().h_flex().gap_2().child(
                         Button::new("outliner-add-obj")
                             .xsmall()
-                            .outline()
-                            .label("+ Object")
+                            .secondary()
+                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                            .label("Add Object")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let n = this.outliner.nodes.len() + 1;
                                 this.outliner.nodes.push(OutlinerNode {
@@ -103,11 +109,11 @@ impl StudioPanel {
                     ),
                 )
                 .when(self.outliner.nodes.is_empty(), |el| {
-                    el.child(empty_state(
+                    el.child(card_box(cx).child(empty_state(
                         "Scene Outliner",
-                        "No scene objects loaded yet.",
+                        "No scene objects loaded yet. Click Add Object or run a construction prompt.",
                         cx,
-                    ))
+                    )))
                 })
                 .children(self.outliner.nodes.iter().enumerate().map(|(idx, node)| {
                     let selected = self.outliner.selected_id.as_deref() == Some(node.id.as_str());
@@ -115,30 +121,36 @@ impl StudioPanel {
                     let vis_id = node.id.clone();
                     div()
                         .id(("outliner-row", idx))
-                        .flex()
-                        .flex_row()
+                        .h_flex()
                         .items_center()
                         .justify_between()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
+                        .px_3()
+                        .py_2()
+                        .rounded(px(8.))
                         .cursor_pointer()
                         .bg(if selected {
                             theme.list_active
                         } else {
-                            theme.sidebar
+                            theme.popover
                         })
                         .border_1()
                         .border_color(theme.border)
+                        .hover(|s| s.bg(theme.list_hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.outliner.selected_id = Some(id.clone());
                             cx.notify();
                         }))
-                        .child(div().text_sm().child(node.name.clone()))
                         .child(
                             div()
-                                .flex()
-                                .flex_row()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(AssetIcon::Layers).size(px(14.)))
+                                .child(div().text_sm().child(node.name.clone())),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
                                 .items_center()
                                 .gap_2()
                                 .child(status_badge(
@@ -150,10 +162,17 @@ impl StudioPanel {
                                     Button::new(("outliner-vis", idx))
                                         .xsmall()
                                         .ghost()
-                                        .label(if node.visible { "Hide" } else { "Show" })
+                                        .icon(Icon::new(if node.visible {
+                                            AssetIcon::Eye
+                                        } else {
+                                            AssetIcon::EyeOff
+                                        }).size(px(13.)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(n) =
-                                                this.outliner.nodes.iter_mut().find(|x| x.id == vis_id)
+                                            if let Some(n) = this
+                                                .outliner
+                                                .nodes
+                                                .iter_mut()
+                                                .find(|x| x.id == vis_id)
                                             {
                                                 n.visible = !n.visible;
                                             }
@@ -164,41 +183,36 @@ impl StudioPanel {
                 }))
                 .into_any_element(),
             StudioPanelKind::AssetBrowser => div()
-                .flex()
-                .flex_col()
-                .gap_2()
+                .v_flex()
+                .gap_3()
                 .when(self.asset_browser.assets.is_empty(), |el| {
-                    el.child(empty_state(
+                    el.child(card_box(cx).child(empty_state(
                         "Asset Browser",
-                        "Workspace assets (3D, audio, textures) appear here.",
+                        "Workspace assets (3D meshes, audio, textures) appear here.",
                         cx,
-                    ))
+                    )))
                 })
                 .children(self.asset_browser.assets.iter().map(|a| {
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .p_2()
-                        .rounded(px(4.))
-                        .bg(theme.sidebar)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child(a.name.clone()))
-                        .child(status_badge(a.category.clone(), BadgeVariant::Outline, cx))
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().child(a.name.clone()))
+                            .child(status_badge(a.category.clone(), BadgeVariant::Outline, cx)),
+                    )
                 }))
                 .into_any_element(),
             StudioPanelKind::ShaderEditor => div()
-                .flex()
-                .flex_col()
-                .gap_2()
+                .v_flex()
+                .gap_3()
                 .child(
-                    div().flex().flex_row().gap_2().child(
+                    div().h_flex().gap_2().child(
                         Button::new("shader-add-node")
                             .xsmall()
-                            .outline()
-                            .label("+ Shader Node")
+                            .secondary()
+                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                            .label("Add Shader Node")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let n = this.shader_editor.nodes.len() + 1;
                                 this.shader_editor.nodes.push(ShaderNodeItem {
@@ -211,36 +225,33 @@ impl StudioPanel {
                     ),
                 )
                 .when(self.shader_editor.nodes.is_empty(), |el| {
-                    el.child(empty_state(
+                    el.child(card_box(cx).child(empty_state(
                         "Shader Editor",
-                        "Add material IR nodes to inspect or edit.",
+                        "Add Material IR nodes to inspect or edit.",
                         cx,
-                    ))
+                    )))
                 })
                 .children(self.shader_editor.nodes.iter().map(|n| {
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .p_2()
-                        .rounded(px(4.))
-                        .bg(theme.sidebar)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child(n.op.clone()))
-                        .child(status_badge(n.id.clone(), BadgeVariant::Secondary, cx))
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_sm().child(n.op.clone()))
+                            .child(status_badge(n.id.clone(), BadgeVariant::Secondary, cx)),
+                    )
                 }))
                 .into_any_element(),
             StudioPanelKind::GeoNodes => div()
-                .flex()
-                .flex_col()
-                .gap_2()
+                .v_flex()
+                .gap_3()
                 .child(
-                    div().flex().flex_row().gap_2().child(
+                    div().h_flex().gap_2().child(
                         Button::new("geo-add-node")
                             .xsmall()
-                            .outline()
-                            .label("+ Geo Node")
+                            .secondary()
+                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                            .label("Add Geo Node")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let n = this.geo_nodes.nodes.len() + 1;
                                 this.geo_nodes.nodes.push(GeoNodeItem {
@@ -253,35 +264,32 @@ impl StudioPanel {
                     ),
                 )
                 .when(self.geo_nodes.nodes.is_empty(), |el| {
-                    el.child(empty_state(
+                    el.child(card_box(cx).child(empty_state(
                         "Geometry Nodes",
                         "Procedural geometry node graph.",
                         cx,
-                    ))
+                    )))
                 })
                 .children(self.geo_nodes.nodes.iter().map(|n| {
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .p_2()
-                        .rounded(px(4.))
-                        .bg(theme.sidebar)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child(n.kind.clone()))
-                        .child(status_badge(n.id.clone(), BadgeVariant::Secondary, cx))
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_sm().child(n.kind.clone()))
+                            .child(status_badge(n.id.clone(), BadgeVariant::Secondary, cx)),
+                    )
                 }))
                 .into_any_element(),
             StudioPanelKind::Compositor => div()
-                .flex()
-                .flex_col()
-                .gap_2()
+                .v_flex()
+                .gap_3()
                 .child(
                     Button::new("comp-add-node")
                         .xsmall()
-                        .outline()
-                        .label("+ Effect")
+                        .secondary()
+                        .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                        .label("Add Effect")
                         .on_click(cx.listener(|this, _, _, cx| {
                             let n = this.compositor.nodes.len() + 1;
                             this.compositor.nodes.push(CompositorNodeItem {
@@ -294,102 +302,96 @@ impl StudioPanel {
                 )
                 .children(self.compositor.nodes.iter().enumerate().map(|(idx, n)| {
                     let id = n.id.clone();
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .p_2()
-                        .rounded(px(4.))
-                        .bg(theme.sidebar)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child(n.kind.clone()))
-                        .child(
-                            Button::new(("comp-toggle", idx))
-                                .xsmall()
-                                .ghost()
-                                .label(if n.enabled { "On" } else { "Off" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(item) =
-                                        this.compositor.nodes.iter_mut().find(|x| x.id == id)
-                                    {
-                                        item.enabled = !item.enabled;
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                }))
-                .into_any_element(),
-            StudioPanelKind::Physics => {
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(kv_row(
-                        "Status",
-                        if self.physics.running {
-                            "Running"
-                        } else {
-                            "Paused"
-                        },
-                        cx,
-                    ))
-                    .child(kv_row("Frame", self.physics.frame.to_string(), cx))
-                    .child(kv_row("Substeps", self.physics.substeps.to_string(), cx))
-                    .child(kv_row("Gravity Y", format!("{:.2}", self.physics.gravity_y), cx))
-                    .child(
+                    card_box(cx).child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().child(n.kind.clone()))
                             .child(
-                                Button::new("phys-toggle")
-                                    .small()
-                                    .primary()
-                                    .label(if self.physics.running {
-                                        "Pause"
-                                    } else {
-                                        "Play"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.physics.running = !this.physics.running;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("phys-step")
-                                    .small()
-                                    .outline()
-                                    .label("Step")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.physics.frame += 1;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("phys-reset")
-                                    .small()
-                                    .ghost()
-                                    .label("Reset")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.physics.running = false;
-                                        this.physics.frame = 0;
+                                Switch::new(("comp-switch", idx))
+                                    .checked(n.enabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(item) =
+                                            this.compositor.nodes.iter_mut().find(|x| x.id == id)
+                                        {
+                                            item.enabled = !item.enabled;
+                                        }
                                         cx.notify();
                                     })),
                             ),
-                    );
-                section_card("Physics Simulation", body.into_any_element(), cx).into_any_element()
-            }
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::Physics => card_box(cx)
+                .child(div().text_sm().font_semibold().child("Physics Simulation"))
+                .child(kv_row(
+                    "Status",
+                    if self.physics.running {
+                        "Running"
+                    } else {
+                        "Paused"
+                    },
+                    cx,
+                ))
+                .child(kv_row("Frame", self.physics.frame.to_string(), cx))
+                .child(kv_row("Substeps", self.physics.substeps.to_string(), cx))
+                .child(kv_row("Gravity Y", format!("{:.2}", self.physics.gravity_y), cx))
+                .child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("phys-toggle")
+                                .small()
+                                .primary()
+                                .icon(Icon::new(if self.physics.running {
+                                    AssetIcon::Pause
+                                } else {
+                                    AssetIcon::Play
+                                }).size(px(13.)))
+                                .label(if self.physics.running {
+                                    "Pause"
+                                } else {
+                                    "Play"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.physics.running = !this.physics.running;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("phys-step")
+                                .small()
+                                .secondary()
+                                .label("Step")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.physics.frame += 1;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("phys-reset")
+                                .small()
+                                .ghost()
+                                .label("Reset")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.physics.running = false;
+                                    this.physics.frame = 0;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
             StudioPanelKind::RenderQueue => div()
-                .flex()
-                .flex_col()
-                .gap_2()
+                .v_flex()
+                .gap_3()
                 .child(
                     Button::new("rq-add")
                         .xsmall()
                         .primary()
-                        .label("+ Queue Render")
+                        .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                        .label("Queue Render")
                         .on_click(cx.listener(|this, _, _, cx| {
                             let n = this.render_queue.jobs.len() + 1;
                             this.render_queue.jobs.push(RenderJob {
@@ -402,11 +404,11 @@ impl StudioPanel {
                         })),
                 )
                 .when(self.render_queue.jobs.is_empty(), |el| {
-                    el.child(empty_state(
+                    el.child(card_box(cx).child(empty_state(
                         "Render Queue",
                         "Queue shots for native FFmpeg/wgpu render.",
                         cx,
-                    ))
+                    )))
                 })
                 .children(self.render_queue.jobs.iter().map(|job| {
                     let (lbl, variant) = match job.status {
@@ -415,38 +417,34 @@ impl StudioPanel {
                         RenderJobStatus::Done => ("Done", BadgeVariant::Success),
                         RenderJobStatus::Failed => ("Failed", BadgeVariant::Danger),
                     };
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .p_2()
-                        .rounded(px(4.))
-                        .bg(theme.sidebar)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child(job.label.clone()))
-                        .child(status_badge(
-                            format!("{lbl} {:.0}%", job.progress * 100.0),
-                            variant,
-                            cx,
-                        ))
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().child(job.label.clone()))
+                            .child(status_badge(
+                                format!("{lbl} {:.0}%", job.progress * 100.0),
+                                variant,
+                                cx,
+                            )),
+                    )
                 }))
                 .into_any_element(),
             StudioPanelKind::ClipEditor => div()
-                .flex()
-                .flex_col()
-                .gap_2()
+                .v_flex()
+                .gap_3()
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
+                        .h_flex()
+                        .items_center()
                         .gap_2()
                         .child(
                             Button::new("clip-add")
                                 .xsmall()
-                                .outline()
-                                .label("+ Clip")
+                                .secondary()
+                                .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                                .label("Add Clip")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let n = this.clip_editor.clips.len() + 1;
                                     this.clip_editor.clips.push(ClipItem {
@@ -465,33 +463,31 @@ impl StudioPanel {
                         )),
                 )
                 .children(self.clip_editor.clips.iter().map(|c| {
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .p_2()
-                        .rounded(px(4.))
-                        .bg(theme.sidebar)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child(c.name.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!("{} - {}", c.start_frame, c.end_frame)),
-                        )
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_sm().child(c.name.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_features(tabular_nums())
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} - {}", c.start_frame, c.end_frame)),
+                            ),
+                    )
                 }))
                 .into_any_element(),
             StudioPanelKind::GreasePencil => div()
-                .flex()
-                .flex_col()
-                .gap_2()
+                .v_flex()
+                .gap_3()
                 .child(
                     Button::new("gp-add-layer")
                         .xsmall()
-                        .outline()
-                        .label("+ Layer")
+                        .secondary()
+                        .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                        .label("Add Layer")
                         .on_click(cx.listener(|this, _, _, cx| {
                             let n = this.grease_pencil.layers.len() + 1;
                             this.grease_pencil.layers.push(GpLayerSummary {
@@ -505,145 +501,143 @@ impl StudioPanel {
                 )
                 .children(self.grease_pencil.layers.iter().enumerate().map(|(idx, l)| {
                     let id = l.id.clone();
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().child(l.name.clone()))
+                            .child(
+                                Button::new(("gp-vis", idx))
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(if l.visible {
+                                        AssetIcon::Eye
+                                    } else {
+                                        AssetIcon::EyeOff
+                                    }).size(px(13.)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(layer) = this
+                                            .grease_pencil
+                                            .layers
+                                            .iter_mut()
+                                            .find(|x| x.id == id)
+                                        {
+                                            layer.visible = !layer.visible;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::HairSculpt => card_box(cx)
+                .child(div().text_sm().font_semibold().child("Hair Sculpt"))
+                .child(kv_row("Tool", self.hair_sculpt.active_tool.clone(), cx))
+                .child(kv_row(
+                    "Radius",
+                    format!("{:.2}", self.hair_sculpt.brush_radius),
+                    cx,
+                ))
+                .child(kv_row(
+                    "Strength",
+                    format!("{:.2}", self.hair_sculpt.strength),
+                    cx,
+                ))
+                .child(
+                    div().h_flex().gap_1p5().children(
+                        ["comb", "puff", "cut", "smooth"].into_iter().enumerate().map(
+                            |(idx, tool)| {
+                                let t = tool.to_string();
+                                let active = self.hair_sculpt.active_tool == tool;
+                                Button::new(("hair-tool", idx))
+                                    .xsmall()
+                                    .when(active, |b| b.primary())
+                                    .when(!active, |b| b.secondary())
+                                    .label(tool)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.hair_sculpt.active_tool = t.clone();
+                                        cx.notify();
+                                    }))
+                            },
+                        ),
+                    ),
+                )
+                .into_any_element(),
+            StudioPanelKind::PrevisSwap => card_box(cx)
+                .child(div().text_sm().font_semibold().child("Previs Swap"))
+                .child(kv_row(
+                    "Mode",
+                    if self.previs_swap.proxy_mode {
+                        "Proxy"
+                    } else {
+                        "Final"
+                    },
+                    cx,
+                ))
+                .child(kv_row(
+                    "Selected",
+                    self.previs_swap
+                        .selected_asset_id
+                        .clone()
+                        .unwrap_or_else(|| "None".to_string()),
+                    cx,
+                ))
+                .child(
+                    Button::new("previs-toggle")
+                        .small()
+                        .secondary()
+                        .label(if self.previs_swap.proxy_mode {
+                            "Switch to Final"
+                        } else {
+                            "Switch to Proxy"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.previs_swap.proxy_mode = !this.previs_swap.proxy_mode;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            StudioPanelKind::TexturePaint => card_box(cx)
+                .child(div().text_sm().font_semibold().child("Texture Paint"))
+                .child(kv_row(
+                    "Brush Size",
+                    format!("{:.1} px", self.texture_paint.brush_size),
+                    cx,
+                ))
+                .child(kv_row(
+                    "Opacity",
+                    format!("{:.0}%", self.texture_paint.opacity * 100.0),
+                    cx,
+                ))
+                .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .p_2()
-                        .rounded(px(4.))
-                        .bg(theme.sidebar)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child(l.name.clone()))
+                        .h_flex()
+                        .gap_2()
                         .child(
-                            Button::new(("gp-vis", idx))
+                            Button::new("tp-dec")
                                 .xsmall()
-                                .ghost()
-                                .label(if l.visible { "Visible" } else { "Hidden" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(layer) =
-                                        this.grease_pencil.layers.iter_mut().find(|x| x.id == id)
-                                    {
-                                        layer.visible = !layer.visible;
-                                    }
+                                .secondary()
+                                .label("- Size")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.texture_paint.brush_size =
+                                        (this.texture_paint.brush_size - 4.0).max(1.0);
                                     cx.notify();
                                 })),
                         )
-                }))
-                .into_any_element(),
-            StudioPanelKind::HairSculpt => {
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(kv_row("Tool", self.hair_sculpt.active_tool.clone(), cx))
-                    .child(kv_row("Radius", format!("{:.2}", self.hair_sculpt.brush_radius), cx))
-                    .child(kv_row("Strength", format!("{:.2}", self.hair_sculpt.strength), cx))
-                    .child(
-                        div().flex().flex_row().gap_1().children(
-                            ["comb", "puff", "cut", "smooth"].into_iter().enumerate().map(
-                                |(idx, tool)| {
-                                    let t = tool.to_string();
-                                    let active = self.hair_sculpt.active_tool == tool;
-                                    Button::new(("hair-tool", idx))
-                                        .xsmall()
-                                        .when(active, |b| b.primary())
-                                        .when(!active, |b| b.outline())
-                                        .label(tool)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.hair_sculpt.active_tool = t.clone();
-                                            cx.notify();
-                                        }))
-                                },
-                            ),
+                        .child(
+                            Button::new("tp-inc")
+                                .xsmall()
+                                .secondary()
+                                .label("+ Size")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.texture_paint.brush_size =
+                                        (this.texture_paint.brush_size + 4.0).min(256.0);
+                                    cx.notify();
+                                })),
                         ),
-                    );
-                section_card("Hair Sculpt", body.into_any_element(), cx).into_any_element()
-            }
-            StudioPanelKind::PrevisSwap => {
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(kv_row(
-                        "Mode",
-                        if self.previs_swap.proxy_mode {
-                            "Proxy"
-                        } else {
-                            "Final"
-                        },
-                        cx,
-                    ))
-                    .child(kv_row(
-                        "Selected",
-                        self.previs_swap
-                            .selected_asset_id
-                            .clone()
-                            .unwrap_or_else(|| "None".to_string()),
-                        cx,
-                    ))
-                    .child(
-                        Button::new("previs-toggle")
-                            .small()
-                            .outline()
-                            .label(if self.previs_swap.proxy_mode {
-                                "Switch to Final"
-                            } else {
-                                "Switch to Proxy"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.previs_swap.proxy_mode = !this.previs_swap.proxy_mode;
-                                cx.notify();
-                            })),
-                    );
-                section_card("Previs Swap", body.into_any_element(), cx).into_any_element()
-            }
-            StudioPanelKind::TexturePaint => {
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(kv_row(
-                        "Brush Size",
-                        format!("{:.1} px", self.texture_paint.brush_size),
-                        cx,
-                    ))
-                    .child(kv_row(
-                        "Opacity",
-                        format!("{:.0}%", self.texture_paint.opacity * 100.0),
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(
-                                Button::new("tp-dec")
-                                    .xsmall()
-                                    .outline()
-                                    .label("- Size")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.texture_paint.brush_size =
-                                            (this.texture_paint.brush_size - 4.0).max(1.0);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("tp-inc")
-                                    .xsmall()
-                                    .outline()
-                                    .label("+ Size")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.texture_paint.brush_size =
-                                            (this.texture_paint.brush_size + 4.0).min(256.0);
-                                        cx.notify();
-                                    })),
-                            ),
-                    );
-                section_card("Texture Paint", body.into_any_element(), cx).into_any_element()
-            }
+                )
+                .into_any_element(),
             StudioPanelKind::Script => {
                 let title = self
                     .script
@@ -651,27 +645,25 @@ impl StudioPanel {
                     .clone()
                     .unwrap_or_else(|| "Untitled.forma".to_string());
                 let dirty = if self.script.dirty { " *" } else { "" };
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
+                card_box(cx)
+                    .child(div().text_sm().font_semibold().child("Script Editor"))
                     .child(kv_row("File", format!("{title}{dirty}"), cx))
                     .child(
                         div()
-                            .p_2()
-                            .rounded(px(4.))
+                            .p_3()
+                            .rounded(px(8.))
                             .bg(theme.background)
                             .border_1()
                             .border_color(theme.border)
                             .text_xs()
                             .text_color(theme.foreground)
                             .child(if self.script.source.is_empty() {
-                                "// No script loaded".to_string()
+                                "No script loaded.".to_string()
                             } else {
                                 self.script.source.clone()
                             }),
-                    );
-                section_card("Script Editor", body.into_any_element(), cx).into_any_element()
+                    )
+                    .into_any_element()
             }
         }
     }
@@ -697,8 +689,7 @@ impl Render for StudioPanel {
         let content = self.render_panel_body(cx);
 
         div()
-            .flex()
-            .flex_col()
+            .v_flex()
             .size_full()
             .min_w_0()
             .bg(theme.background)
@@ -709,7 +700,8 @@ impl Render for StudioPanel {
                     Button::new("studio-prev-frame")
                         .xsmall()
                         .ghost()
-                        .label("<")
+                        .icon(Icon::new(AssetIcon::SkipBack).size(px(13.)))
+                        .tooltip("Previous Frame")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.step_timeline(-1);
                             cx.notify();
@@ -717,8 +709,13 @@ impl Render for StudioPanel {
                         .into_any_element(),
                     Button::new("studio-play-toggle")
                         .xsmall()
-                        .outline()
-                        .label(if self.preview.playing { "Pause" } else { "Play" })
+                        .secondary()
+                        .icon(Icon::new(if self.preview.playing {
+                            AssetIcon::Pause
+                        } else {
+                            AssetIcon::Play
+                        }).size(px(13.)))
+                        .tooltip(if self.preview.playing { "Pause" } else { "Play" })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.preview.playing = !this.preview.playing;
                             cx.notify();
@@ -727,7 +724,8 @@ impl Render for StudioPanel {
                     Button::new("studio-next-frame")
                         .xsmall()
                         .ghost()
-                        .label(">")
+                        .icon(Icon::new(AssetIcon::SkipForward).size(px(13.)))
+                        .tooltip("Next Frame")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.step_timeline(1);
                             cx.notify();
@@ -742,9 +740,9 @@ impl Render for StudioPanel {
                     .px_2()
                     .pt_1()
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(theme.sidebar_border)
                     .bg(theme.sidebar)
-                    .overflow_x_scroll()
+                    .overflow_x_scrollbar()
                     .child(
                         TabBar::new("studio-panel-tabs")
                             .underline()
@@ -768,8 +766,8 @@ impl Render for StudioPanel {
                     .id("studio-body-scroll")
                     .flex_1()
                     .min_h_0()
-                    .p_3()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .p_4()
                     .child(content),
             )
     }
