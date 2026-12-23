@@ -1,0 +1,15 @@
+app:
+  title: Aetheria Studio
+menu:
+  file: File
+  edit: Edit
+  view: View
+  composition: Composition
+  help: Help
+actions:
+  open_folder: Open Folder
+  save: Save
+  settings: Settings
+  quit: Quit
+  about: About Aetheria
+  shortcuts: Keyboard Shortcuts

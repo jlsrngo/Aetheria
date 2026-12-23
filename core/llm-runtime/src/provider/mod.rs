@@ -182,8 +182,18 @@ pub fn router() -> Router {
             "/providers/:providerId/test",
             post(catalog_probe::handle_ui_provider_id_test),
         )
-        .route("/config", get(workspace_routes::handle_config_get))
-        .route("/api/config", get(workspace_routes::handle_config_get))
+        .route(
+            "/config",
+            get(workspace_routes::handle_config_get)
+                .patch(workspace_routes::handle_config_patch)
+                .put(workspace_routes::handle_config_patch),
+        )
+        .route(
+            "/api/config",
+            get(workspace_routes::handle_config_get)
+                .patch(workspace_routes::handle_config_patch)
+                .put(workspace_routes::handle_config_patch),
+        )
         .route("/project", get(workspace_routes::handle_project_list))
         .route("/path", get(workspace_routes::handle_path_get))
 }

@@ -1,0 +1,37 @@
+[package]
+name = "aetheria-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aetheria_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aetheria-ui"
+path = "src/main.rs"
+
+[features]
+default = ["engine"]
+engine = ["dep:studio-host", "dep:tokio"]
+no-engine = []
+
+[dependencies]
+studio-host = { path = "../core/studio-host", optional = true }
+gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rust-i18n = "4"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"], optional = true }
+
+[package.metadata.i18n]
+default-locale = "en"
+available-locales = ["en", "id"]
+load-path = "locales"
+
+[dev-dependencies]
+gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets", "test-support"] }
+
+[lints]
+workspace = true

@@ -87,8 +87,11 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             json!({
                 "ok": true,
                 "architecture": "Single-Authority 6-Engine Pipeline (Sculta + Hullyeah + BoneDry + Jolteon + Motion Core + Material Core -> UnifiedScene)",
-                "actions": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"]
+                "actions": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"]
             })
+        }
+        "analyze_reference" => {
+            super::reference_analyzer::execute_analyze_reference_action(workspace_dir, args)
         }
         "forma_pipe" | "forma_tx" | "forma_inspect" | "forma_export" => {
             execute_forma_studio_action(workspace_dir, &action, args)
@@ -99,7 +102,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "unified_render_video" => execute_unified_render_video_action(workspace_dir, args),
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | forma_pipe | forma_tx | forma_inspect | forma_export | universal_build | unified_character | unified_set_motion | unified_render_video.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | forma_pipe | forma_tx | forma_inspect | forma_export | analyze_reference | universal_build | unified_character | unified_set_motion | unified_render_video.", other)
         }),
     }
 }

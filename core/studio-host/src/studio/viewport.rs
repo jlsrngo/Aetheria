@@ -1,0 +1,929 @@
+use crate::film::project_registry::{resolve_active_dir_from_request, resolve_active_film_root};
+use crate::paths::contains_path;
+use axum::{
+    extract::Query,
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use base64::Engine as _;
+use glam::{Mat4, Vec3};
+use render_gpu::{
+    derive_cel_shadow, encode_rgba_png, DrawItem, DrawKind, MeshData, RenderProfile, Vertex,
+};
+use scene_core::scene_registry::{
+    build_studio_camera, compute_frame_target_yup, scene_registry, with_cached_rig_renderer,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Instant, UNIX_EPOCH};
+
+const FLOOR_MESH_KEY: u64 = 0xAE74_E12A_F100_0001;
+const FLOOR_GRID_TEX_KEY: u64 = 0xAE74_E12A_F100_0002;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportModelEntry {
+    pub name: String,
+    pub path: String,
+    pub relative_path: String,
+    pub bytes: u64,
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportPartInfo {
+    pub name: String,
+    pub vertex_count: usize,
+    pub triangle_count: usize,
+    pub base_color: [f32; 4],
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportRenderRequest {
+    #[serde(default)]
+    pub model_path: Option<String>,
+    #[serde(default)]
+    pub scene_id: Option<String>,
+    #[serde(default = "default_width")]
+    pub width: u32,
+    #[serde(default = "default_height")]
+    pub height: u32,
+    #[serde(default = "default_orbit")]
+    pub orbit_deg: f32,
+    #[serde(default = "default_pitch")]
+    pub pitch_deg: f32,
+    #[serde(default)]
+    pub distance: Option<f32>,
+    #[serde(default)]
+    pub pan: [f32; 2],
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default = "default_true")]
+    pub show_floor: bool,
+    #[serde(default)]
+    pub hidden_parts: Vec<usize>,
+}
+
+fn default_width() -> u32 {
+    720
+}
+
+fn default_height() -> u32 {
+    540
+}
+
+fn default_orbit() -> f32 {
+    35.0
+}
+
+fn default_pitch() -> f32 {
+    18.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewportRenderOutput {
+    pub png_bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub model_name: String,
+    pub model_path: String,
+    pub parts: Vec<ViewportPartInfo>,
+    pub vertex_count: usize,
+    pub triangle_count: usize,
+    pub bounds_center: [f32; 3],
+    pub bounds_radius: f32,
+    pub suggested_distance: f32,
+    pub render_ms: u64,
+    pub adapter_summary: String,
+}
+
+#[derive(Clone)]
+struct CachedGlbPrim {
+    mesh_key: u64,
+    mesh: MeshData,
+    model: Mat4,
+    base_color: [f32; 4],
+    roughness: f32,
+    metallic: f32,
+    emissive: [f32; 3],
+    alpha_cutoff: f32,
+    alpha_blend: bool,
+    double_sided: bool,
+    texture_key: Option<u64>,
+}
+
+#[derive(Clone)]
+struct CachedGlbTexture {
+    key: u64,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct CachedGlbScene {
+    cache_stamp: (u64, u64),
+    model_name: String,
+    prims: Vec<CachedGlbPrim>,
+    textures: Vec<CachedGlbTexture>,
+    parts: Vec<ViewportPartInfo>,
+    vertex_count: usize,
+    triangle_count: usize,
+    bounds_min: Vec3,
+    bounds_max: Vec3,
+}
+
+fn glb_cache() -> &'static Mutex<HashMap<String, CachedGlbScene>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedGlbScene>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_u64<T: Hash>(value: &T) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
+fn file_stamp(path: &Path) -> (u64, u64) {
+    let meta = std::fs::metadata(path).ok();
+    let bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mod_ms = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    (bytes, mod_ms)
+}
+
+fn scan_models_dir(root: &Path, current: &Path, acc: &mut Vec<ViewportModelEntry>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(current) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            if name.starts_with('.') || name == "node_modules" || name == "target" {
+                continue;
+            }
+            scan_models_dir(root, &path, acc, depth + 1);
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "glb" | "gltf" | "vrm") {
+            continue;
+        }
+        let (bytes, modified_ms) = file_stamp(&path);
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("model.glb")
+            .to_string();
+        let relative_path = path
+            .strip_prefix(root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| name.clone());
+        acc.push(ViewportModelEntry {
+            name,
+            path: path.to_string_lossy().to_string(),
+            relative_path,
+            bytes,
+            modified_ms,
+        });
+    }
+}
+
+pub fn list_workspace_models(ws_root: &Path) -> Vec<ViewportModelEntry> {
+    let mut scan_roots = vec![ws_root.to_path_buf()];
+    if let Some(film_dir) = resolve_active_film_root(ws_root) {
+        if film_dir != ws_root {
+            scan_roots.insert(0, film_dir);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for base in &scan_roots {
+        for sub in ["models", "3d", "assets", "public", "output", "export"] {
+            let dir = base.join(sub);
+            if dir.is_dir() {
+                let mut found = Vec::new();
+                scan_models_dir(base, &dir, &mut found, 0);
+                for item in found {
+                    if seen.insert(item.path.clone()) {
+                        out.push(item);
+                    }
+                }
+            }
+        }
+        let mut top_found = Vec::new();
+        scan_models_dir(base, base, &mut top_found, 4);
+        for item in top_found {
+            if seen.insert(item.path.clone()) {
+                out.push(item);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+fn build_blender_grid_texture(size: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let center = size as i32 / 2;
+    let major_step = (size / 8).max(1) as i32;
+    let minor_step = (major_step / 4).max(1);
+    for y in 0..size as i32 {
+        for x in 0..size as i32 {
+            let mut c = [104.0f32, 105.0, 109.0];
+            let dx_c = (x - center).abs();
+            let dy_c = (y - center).abs();
+            let on_minor = (x % minor_step == 0) || (y % minor_step == 0);
+            let on_major = (x % major_step == 0) || (y % major_step == 0);
+            if on_minor {
+                c = [118.0, 120.0, 124.0];
+            }
+            if on_major {
+                c = [138.0, 140.0, 146.0];
+            }
+            if dy_c <= 1 {
+                c = [196.0, 82.0, 82.0];
+            } else if dx_c <= 1 {
+                c = [82.0, 132.0, 206.0];
+            }
+            let idx = ((y as u32 * size + x as u32) * 4) as usize;
+            rgba[idx] = c[0] as u8;
+            rgba[idx + 1] = c[1] as u8;
+            rgba[idx + 2] = c[2] as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    rgba
+}
+
+fn build_floor_mesh(size: f32, y: f32) -> MeshData {
+    let h = size * 0.5;
+    MeshData {
+        vertices: vec![
+            Vertex {
+                pos: [-h, y, -h],
+                normal: [0.0, 1.0, 0.0],
+                smooth_normal: [0.0, 1.0, 0.0],
+                uv: [0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [h, y, -h],
+                normal: [0.0, 1.0, 0.0],
+                smooth_normal: [0.0, 1.0, 0.0],
+                uv: [1.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [h, y, h],
+                normal: [0.0, 1.0, 0.0],
+                smooth_normal: [0.0, 1.0, 0.0],
+                uv: [1.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [-h, y, h],
+                normal: [0.0, 1.0, 0.0],
+                smooth_normal: [0.0, 1.0, 0.0],
+                uv: [0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ],
+        indices: vec![0, 2, 1, 0, 3, 2],
+    }
+}
+
+fn collect_node_transforms(
+    node: &gltf::Node<'_>,
+    parent: Mat4,
+    out: &mut Vec<(usize, String, Mat4)>,
+) {
+    let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+    let world = parent * local;
+    if let Some(mesh) = node.mesh() {
+        let label = node
+            .name()
+            .filter(|s| !s.is_empty())
+            .or_else(|| mesh.name().filter(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string();
+        out.push((mesh.index(), label, world));
+    }
+    for child in node.children() {
+        collect_node_transforms(&child, world, out);
+    }
+}
+
+fn load_and_cache_glb(path: &Path) -> Result<CachedGlbScene, String> {
+    let canon = std::fs::canonicalize(path)
+        .map_err(|e| format!("Cannot access 3D model '{}': {e}", path.display()))?;
+    let key_str = canon.to_string_lossy().to_string();
+    let stamp = file_stamp(&canon);
+
+    if let Ok(cache) = glb_cache().lock() {
+        if let Some(hit) = cache.get(&key_str) {
+            if hit.cache_stamp == stamp {
+                return Ok(hit.clone());
+            }
+        }
+    }
+
+    let bytes = std::fs::read(&canon)
+        .map_err(|e| format!("Failed reading 3D model '{}': {e}", canon.display()))?;
+    let (doc, buffers, images) = gltf::import_slice(&bytes)
+        .map_err(|e| format!("Failed parsing glTF/GLB '{}': {e}", canon.display()))?;
+
+    let textures: Vec<CachedGlbTexture> = images
+        .into_iter()
+        .enumerate()
+        .map(|(idx, img)| {
+            let rgba = match img.format {
+                gltf::image::Format::R8G8B8A8 => img.pixels,
+                gltf::image::Format::R8G8B8 => img
+                    .pixels
+                    .chunks_exact(3)
+                    .flat_map(|c| [c[0], c[1], c[2], 255])
+                    .collect(),
+                gltf::image::Format::R8 => img
+                    .pixels
+                    .into_iter()
+                    .flat_map(|v| [v, v, v, 255])
+                    .collect(),
+                gltf::image::Format::R8G8 => img
+                    .pixels
+                    .chunks_exact(2)
+                    .flat_map(|c| [c[0], c[1], 0, 255])
+                    .collect(),
+                _ => vec![255u8; (img.width * img.height * 4) as usize],
+            };
+            CachedGlbTexture {
+                key: hash_u64(&(&key_str, "tex", idx, stamp.1)),
+                width: img.width.max(1),
+                height: img.height.max(1),
+                rgba,
+            }
+        })
+        .collect();
+
+    let mut mesh_instances: Vec<(usize, String, Mat4)> = Vec::new();
+    if let Some(scene) = doc.default_scene().or_else(|| doc.scenes().next()) {
+        for node in scene.nodes() {
+            collect_node_transforms(&node, Mat4::IDENTITY, &mut mesh_instances);
+        }
+    } else {
+        for mesh in doc.meshes() {
+            let label = mesh.name().unwrap_or("").to_string();
+            mesh_instances.push((mesh.index(), label, Mat4::IDENTITY));
+        }
+    }
+
+    let meshes: Vec<gltf::Mesh<'_>> = doc.meshes().collect();
+    let mut prims = Vec::new();
+    let mut parts = Vec::new();
+    let mut total_verts = 0usize;
+    let mut total_tris = 0usize;
+    let mut bounds_min = Vec3::splat(f32::INFINITY);
+    let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
+
+    for (inst_idx, (mesh_idx, node_label, world)) in mesh_instances.into_iter().enumerate() {
+        let Some(mesh) = meshes.get(mesh_idx) else {
+            continue;
+        };
+        let mesh_name = if !node_label.is_empty() {
+            node_label
+        } else {
+            mesh.name()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Part {}", inst_idx + 1))
+        };
+
+        for (prim_idx, prim) in mesh.primitives().enumerate() {
+            let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+            let positions: Vec<[f32; 3]> = reader
+                .read_positions()
+                .map(|it| it.collect())
+                .unwrap_or_default();
+            if positions.is_empty() {
+                continue;
+            }
+            let indices: Vec<u32> = reader
+                .read_indices()
+                .map(|idx| idx.into_u32().collect())
+                .unwrap_or_else(|| (0..positions.len() as u32).collect());
+            if indices.len() < 3 {
+                continue;
+            }
+            let normals: Vec<[f32; 3]> = reader
+                .read_normals()
+                .map(|it| it.collect())
+                .unwrap_or_else(|| {
+                    let mut nrm = vec![Vec3::ZERO; positions.len()];
+                    for tri in indices.chunks_exact(3) {
+                        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                        if i0 < positions.len() && i1 < positions.len() && i2 < positions.len() {
+                            let p0 = Vec3::from_array(positions[i0]);
+                            let p1 = Vec3::from_array(positions[i1]);
+                            let p2 = Vec3::from_array(positions[i2]);
+                            let fnrm = (p1 - p0).cross(p2 - p0);
+                            nrm[i0] += fnrm;
+                            nrm[i1] += fnrm;
+                            nrm[i2] += fnrm;
+                        }
+                    }
+                    nrm.into_iter()
+                        .map(|n| {
+                            let v = n.normalize_or_zero();
+                            if v.length_squared() > 1e-6 {
+                                v.to_array()
+                            } else {
+                                [0.0, 1.0, 0.0]
+                            }
+                        })
+                        .collect()
+                });
+            let uvs: Vec<[f32; 2]> = reader
+                .read_tex_coords(0)
+                .map(|tc| tc.into_f32().collect())
+                .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
+            let tangents: Vec<[f32; 4]> = reader
+                .read_tangents()
+                .map(|it| it.collect())
+                .unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 1.0]; positions.len()]);
+
+            let mut vertices = Vec::with_capacity(positions.len());
+            for i in 0..positions.len() {
+                let p = positions[i];
+                let wp = (world * Vec3::from_array(p).extend(1.0)).truncate();
+                if wp.is_finite() {
+                    bounds_min = bounds_min.min(wp);
+                    bounds_max = bounds_max.max(wp);
+                }
+                let n = normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                vertices.push(Vertex {
+                    pos: p,
+                    normal: n,
+                    smooth_normal: n,
+                    uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+                    tangent: tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]),
+                });
+            }
+            let mut mesh_data = MeshData { vertices, indices };
+            mesh_data.compute_welded_smooth_normals();
+
+            let mat = prim.material();
+            let pbr = mat.pbr_metallic_roughness();
+            let base_color = pbr.base_color_factor();
+            let roughness = pbr.roughness_factor();
+            let metallic = pbr.metallic_factor();
+            let emissive = mat.emissive_factor();
+            let double_sided = mat.double_sided();
+            let (alpha_cutoff, alpha_blend) = match mat.alpha_mode() {
+                gltf::material::AlphaMode::Opaque => (-1.0, false),
+                gltf::material::AlphaMode::Mask => (mat.alpha_cutoff().unwrap_or(0.5), false),
+                gltf::material::AlphaMode::Blend => (-1.0, true),
+            };
+            let tex_key = pbr
+                .base_color_texture()
+                .and_then(|info| textures.get(info.texture().source().index()))
+                .map(|t| t.key);
+
+            let part_name = if prim_idx == 0 {
+                mesh_name.clone()
+            } else {
+                format!("{mesh_name} ({})", prim_idx + 1)
+            };
+            let v_count = mesh_data.vertices.len();
+            let t_count = mesh_data.indices.len() / 3;
+            total_verts += v_count;
+            total_tris += t_count;
+            parts.push(ViewportPartInfo {
+                name: part_name.clone(),
+                vertex_count: v_count,
+                triangle_count: t_count,
+                base_color,
+            });
+            prims.push(CachedGlbPrim {
+                mesh_key: hash_u64(&(&key_str, "mesh", mesh_idx, prim_idx, stamp.1)),
+                mesh: mesh_data,
+                model: world,
+                base_color,
+                roughness,
+                metallic,
+                emissive,
+                alpha_cutoff,
+                alpha_blend,
+                double_sided,
+                texture_key: tex_key,
+            });
+        }
+    }
+
+    if prims.is_empty() {
+        return Err(format!(
+            "3D model '{}' contains no renderable triangle meshes",
+            canon.display()
+        ));
+    }
+
+    if !bounds_min.x.is_finite() || !bounds_max.x.is_finite() {
+        bounds_min = Vec3::splat(-0.5);
+        bounds_max = Vec3::splat(0.5);
+    }
+
+    let model_name = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("model.glb")
+        .to_string();
+
+    let scene = CachedGlbScene {
+        cache_stamp: stamp,
+        model_name,
+        prims,
+        textures,
+        parts,
+        vertex_count: total_verts,
+        triangle_count: total_tris,
+        bounds_min,
+        bounds_max,
+    };
+
+    if let Ok(mut cache) = glb_cache().lock() {
+        if cache.len() >= 12 {
+            if let Some(first_key) = cache.keys().next().cloned() {
+                cache.remove(&first_key);
+            }
+        }
+        cache.insert(key_str, scene.clone());
+    }
+
+    Ok(scene)
+}
+
+fn parse_profile(raw: Option<&str>) -> RenderProfile {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("npr_v3") | Some("nprv3") => RenderProfile::NprV3,
+        Some("legacy") => RenderProfile::Legacy,
+        _ => RenderProfile::NprV2,
+    }
+}
+
+pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRenderOutput, String> {
+    let t0 = Instant::now();
+    let width = req.width.clamp(128, 1280);
+    let height = req.height.clamp(128, 1280);
+    let profile = parse_profile(req.profile.as_deref());
+    let clear_color = [0.24, 0.24, 0.25, 1.0];
+    let light_dir = Vec3::new(0.42, 0.72, 0.56).normalize();
+
+    if let Some(ref model_path) = req.model_path {
+        let p = Path::new(model_path);
+        if !p.is_file() {
+            return Err(format!("3D model file not found: {}", p.display()));
+        }
+        let scene = load_and_cache_glb(p)?;
+        let center = (scene.bounds_min + scene.bounds_max) * 0.5;
+        let extent = (scene.bounds_max - scene.bounds_min).max(Vec3::splat(0.1));
+        let radius = (extent.length() * 0.5).max(0.2);
+        let suggested_distance = (radius * 2.75).clamp(1.0, 12.0);
+        let dist = req.distance.unwrap_or(suggested_distance).clamp(0.4, 24.0);
+        let camera = build_studio_camera(
+            req.orbit_deg,
+            Some(req.pitch_deg),
+            Some(dist.clamp(1.0, 12.0)),
+            Some(req.pan),
+            center,
+        );
+
+        let mut draw_items = Vec::with_capacity(scene.prims.len() + 1);
+        let (rgba, adapter_summary) = with_cached_rig_renderer(|renderer| {
+            renderer.set_render_profile(profile);
+
+            for tex in &scene.textures {
+                if !renderer.has_texture(tex.key) {
+                    renderer.upload_rgba_texture(tex.key, tex.width, tex.height, &tex.rgba);
+                }
+            }
+
+            if req.show_floor {
+                let floor_size = (radius * 8.0).clamp(4.0, 40.0);
+                let floor_mesh = build_floor_mesh(floor_size, scene.bounds_min.y - 0.002);
+                renderer.upload_mesh(FLOOR_MESH_KEY, &floor_mesh);
+                if !renderer.has_texture(FLOOR_GRID_TEX_KEY) {
+                    let grid_rgba = build_blender_grid_texture(512);
+                    renderer.upload_rgba_texture(FLOOR_GRID_TEX_KEY, 512, 512, &grid_rgba);
+                }
+                draw_items.push(DrawItem {
+                    mesh_key: FLOOR_MESH_KEY,
+                    model: Mat4::IDENTITY,
+                    base_color: [0.95, 0.95, 0.97, 1.0],
+                    shadow_color: [0.68, 0.70, 0.74, 1.0],
+                    outline_color: [0.0, 0.0, 0.0, 1.0],
+                    outline_width: 0.0,
+                    rim_strength: 0.0,
+                    fog_strength: 0.52,
+                    texture_key: Some(FLOOR_GRID_TEX_KEY),
+                    kind: DrawKind::MToonNoOutline,
+                    double_sided: true,
+                    ..DrawItem::default()
+                });
+            }
+
+            let hidden_set: HashSet<usize> = req.hidden_parts.iter().copied().collect();
+            for (idx, prim) in scene.prims.iter().enumerate() {
+                if hidden_set.contains(&idx) {
+                    continue;
+                }
+                if !renderer.has_mesh(prim.mesh_key) {
+                    renderer.upload_mesh(prim.mesh_key, &prim.mesh);
+                }
+                let shadow = derive_cel_shadow(prim.base_color);
+                let lifted_shadow = [
+                    (prim.base_color[0] * 0.62 + shadow[0] * 0.38).min(1.0),
+                    (prim.base_color[1] * 0.62 + shadow[1] * 0.38).min(1.0),
+                    (prim.base_color[2] * 0.62 + shadow[2] * 0.38).min(1.0),
+                    1.0,
+                ];
+                let kind = if prim.texture_key.is_some() {
+                    DrawKind::MToon
+                } else {
+                    DrawKind::Toon
+                };
+                draw_items.push(DrawItem {
+                    mesh_key: prim.mesh_key,
+                    model: prim.model,
+                    base_color: prim.base_color,
+                    shadow_color: lifted_shadow,
+                    outline_color: [0.08, 0.08, 0.09, 1.0],
+                    outline_width: if profile == RenderProfile::Legacy {
+                        0.0
+                    } else {
+                        (radius * 0.0032).clamp(0.001, 0.008)
+                    },
+                    rim_strength: 0.28,
+                    fog_strength: 0.0,
+                    texture_key: prim.texture_key,
+                    kind,
+                    object_id: (idx + 1) as u32,
+                    alpha_cutoff: prim.alpha_cutoff,
+                    double_sided: prim.double_sided,
+                    alpha_blend: prim.alpha_blend,
+                    pbr_factors: [prim.roughness, prim.metallic, if prim.alpha_blend { 1.0 } else { 0.0 }, 1.0],
+                    emissive_factor: prim.emissive,
+                    ..DrawItem::default()
+                });
+            }
+
+            let pixels =
+                renderer.render_frame_rgba(width, height, clear_color, light_dir, &camera, &draw_items)?;
+            Ok((pixels, renderer.adapter_summary().to_string()))
+        })?;
+
+        let png_bytes = encode_rgba_png(width, height, rgba)?;
+        return Ok(ViewportRenderOutput {
+            png_bytes,
+            width,
+            height,
+            model_name: scene.model_name,
+            model_path: model_path.clone(),
+            parts: scene.parts,
+            vertex_count: scene.vertex_count,
+            triangle_count: scene.triangle_count,
+            bounds_center: center.to_array(),
+            bounds_radius: radius,
+            suggested_distance,
+            render_ms: t0.elapsed().as_millis() as u64,
+            adapter_summary,
+        });
+    }
+
+    if let Some(ref scene_id) = req.scene_id {
+        let mut reg = scene_registry()
+            .lock()
+            .map_err(|_| "Unified scene registry lock poisoned".to_string())?;
+        let scene = reg
+            .get_mut(scene_id)
+            .ok_or_else(|| format!("Unknown unified sceneId '{scene_id}'"))?;
+        scene.render_profile = Some(profile);
+        let frame_for_cam = scene.evaluate_at(0.0)?;
+        let auto_target = compute_frame_target_yup(&frame_for_cam);
+        let camera = build_studio_camera(
+            req.orbit_deg,
+            Some(req.pitch_deg),
+            req.distance.or(Some(3.1)),
+            Some(req.pan),
+            auto_target,
+        );
+        let (rgba, adapter_summary) = with_cached_rig_renderer(|renderer| {
+            renderer.set_render_profile(profile);
+            let (_frame, pixels, sum) = scene.render_frame_with_backend(
+                scene_core::unified_scene::RenderBackend::AetheriaWgpu,
+                Some(renderer),
+                width,
+                height,
+                &camera,
+                0.0,
+                clear_color,
+                light_dir,
+            )?;
+            Ok((
+                pixels,
+                sum.unwrap_or_else(|| renderer.adapter_summary().to_string()),
+            ))
+        })?;
+        let parts: Vec<ViewportPartInfo> = frame_for_cam
+            .parts
+            .iter()
+            .map(|(name, part)| ViewportPartInfo {
+                name: name.clone(),
+                vertex_count: part.mesh_data.vertices.len(),
+                triangle_count: part.mesh_data.indices.len() / 3,
+                base_color: [0.78, 0.78, 0.80, 1.0],
+            })
+            .collect();
+        let vertex_count: usize = parts.iter().map(|p| p.vertex_count).sum();
+        let triangle_count: usize = parts.iter().map(|p| p.triangle_count).sum();
+        let png_bytes = encode_rgba_png(width, height, rgba)?;
+        return Ok(ViewportRenderOutput {
+            png_bytes,
+            width,
+            height,
+            model_name: scene_id.clone(),
+            model_path: String::new(),
+            parts,
+            vertex_count,
+            triangle_count,
+            bounds_center: auto_target.to_array(),
+            bounds_radius: 1.0,
+            suggested_distance: 3.1,
+            render_ms: t0.elapsed().as_millis() as u64,
+            adapter_summary,
+        });
+    }
+
+    Err("No modelPath or sceneId provided for viewport render".to_string())
+}
+
+pub async fn handle_viewport_models(
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let active_dir = resolve_active_dir_from_request(&q, &headers);
+    let models = tokio::task::spawn_blocking(move || {
+        let Some(ws) = active_dir else {
+            return Vec::new();
+        };
+        list_workspace_models(&ws)
+    })
+    .await
+    .unwrap_or_default();
+    Json(json!({ "success": true, "data": models }))
+}
+
+pub async fn handle_viewport_render(
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    Json(mut req): Json<ViewportRenderRequest>,
+) -> impl IntoResponse {
+    if let Some(ref model_path) = req.model_path {
+        if let Some(ws) = resolve_active_dir_from_request(&q, &headers) {
+            let candidate = if Path::new(model_path).is_absolute() {
+                PathBuf::from(model_path)
+            } else {
+                ws.join(model_path)
+            };
+            if !contains_path(&ws, &candidate) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "success": false, "error": "Model path is outside active workspace" })),
+                )
+                    .into_response();
+            }
+            req.model_path = Some(candidate.to_string_lossy().to_string());
+        }
+    }
+
+    let res = tokio::task::spawn_blocking(move || render_viewport_frame(&req)).await;
+    match res {
+        Ok(Ok(out)) => {
+            let png_base64 = base64::engine::general_purpose::STANDARD.encode(&out.png_bytes);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "data": {
+                        "pngBase64": png_base64,
+                        "width": out.width,
+                        "height": out.height,
+                        "modelName": out.model_name,
+                        "modelPath": out.model_path,
+                        "parts": out.parts,
+                        "vertexCount": out.vertex_count,
+                        "triangleCount": out.triangle_count,
+                        "boundsCenter": out.bounds_center,
+                        "boundsRadius": out.bounds_radius,
+                        "suggestedDistance": out.suggested_distance,
+                        "renderMs": out.render_ms,
+                        "adapterSummary": out.adapter_summary,
+                    }
+                })),
+            )
+                .into_response()
+        }
+        Ok(Err(err)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "success": false, "error": err })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "error": format!("Viewport worker failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_blender_golden_chair_parity() {
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/models/chair_001.glb");
+        if !model_path.is_file() {
+            return;
+        }
+        let req_all = ViewportRenderRequest {
+            model_path: Some(model_path.to_string_lossy().to_string()),
+            scene_id: None,
+            width: 800,
+            height: 600,
+            orbit_deg: 35.0,
+            pitch_deg: 18.0,
+            distance: None,
+            pan: [0.0, 0.0],
+            profile: Some("npr_v2".to_string()),
+            show_floor: true,
+            hidden_parts: Vec::new(),
+        };
+        let out_all = render_viewport_frame(&req_all).expect("render all parts");
+        assert_eq!(out_all.parts.len(), 9, "expected 9 chair nodes");
+        assert!(
+            out_all.parts.iter().any(|p| p.name == "seat")
+                && out_all.parts.iter().any(|p| p.name == "back_top")
+                && out_all.parts.iter().any(|p| p.name == "leg_fr"),
+            "expected distinct glTF node names, got: {:?}",
+            out_all.parts.iter().map(|p| &p.name).collect::<Vec<_>>()
+        );
+        assert!((out_all.bounds_radius - 0.591).abs() < 0.05);
+
+        let img = image::load_from_memory(&out_all.png_bytes)
+            .expect("decode png")
+            .to_rgba8();
+        let corner = img.get_pixel(8, 8);
+        assert!(
+            corner[0] >= 50 && corner[1] >= 50 && corner[2] >= 50,
+            "studio backdrop too dark: {:?}",
+            corner
+        );
+
+        let mut req_hide = req_all;
+        req_hide.hidden_parts = vec![6];
+        let out_hide = render_viewport_frame(&req_hide).expect("render with hidden seat");
+        assert_ne!(
+            out_all.png_bytes, out_hide.png_bytes,
+            "hiding part index 6 (seat) must visibly change the rendered frame"
+        );
+
+        let out_file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/aetheria_chair_preview.png");
+        let _ = std::fs::write(&out_file, &out_all.png_bytes);
+    }
+}

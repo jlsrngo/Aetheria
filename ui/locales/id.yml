@@ -1,0 +1,15 @@
+app:
+  title: Aetheria Studio
+menu:
+  file: Berkas
+  edit: Sunting
+  view: Tampilan
+  composition: Komposisi
+  help: Bantuan
+actions:
+  open_folder: Buka Folder
+  save: Simpan
+  settings: Pengaturan
+  quit: Keluar
+  about: Tentang Aetheria
+  shortcuts: Pintasan Keyboard

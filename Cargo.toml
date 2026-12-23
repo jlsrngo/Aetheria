@@ -13,7 +13,9 @@ members = [
   "core/scene-core",
   "core/studio-host",
   "src-tauri",
+  "ui",
 ]
+default-members = ["ui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -48,20 +50,65 @@ dbg_macro = "warn"
 todo = "warn"
 
 [profile.dev]
-debug = 0
-codegen-units = 256
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 16
+incremental = true
 
 [profile.dev.package."*"]
 opt-level = 1
 debug = 0
 
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.ring]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.serde]
+opt-level = 2
+
+[profile.dev.package.serde_json]
+opt-level = 2
+
 [profile.test]
-debug = 0
-codegen-units = 256
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 16
 
 [profile.test.package."*"]
 opt-level = 0
 debug = 0
+
+[profile.test.package.image]
+opt-level = 2
+
+[profile.test.package.flate2]
+opt-level = 2
+
+[profile.test.package.ring]
+opt-level = 2
+
+[profile.test.package.skrifa]
+opt-level = 2
+
+[profile.test.package.zune-jpeg]
+opt-level = 2
+
+[profile.test.package.png]
+opt-level = 2
 
 # Optimize compute-heavy domain kernels during test runs so CSG/BVH/raytrace/E2E
 # suites execute in seconds rather than multi-minute unoptimized loops, while keeping

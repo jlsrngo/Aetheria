@@ -1,0 +1,1437 @@
+use crate::components::{
+    BadgeVariant, card_box, empty_state, kv_row, panel_header, primary_pill_button, status_badge,
+};
+use crate::panels::studio::{
+    AssetBrowserState, ClipEditorState, ClipItem, CompositorNodeItem, CompositorState,
+    GeoNodeItem, GeoNodesState, GpLayerSummary, GreasePencilState, HairSculptState, OutlinerNode,
+    OutlinerState, PhysicsPanelState, PrevisSwapState, RenderJob, RenderJobStatus,
+    RenderQueueState, RigMannequinState, RigStudioState, ScriptPanelState, ShaderEditorState,
+    ShaderNodeItem, StudioPanelKind, StudioPanelState, StudioPreviewState, StudioViewportState,
+    TexturePaintState, TimelineState,
+};
+use crate::theme::tabular_nums;
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+
+#[derive(Debug, Clone)]
+pub enum StudioPanelEvent {
+    RequestOpenChat,
+}
+
+const PANEL_GROUPS: &[(&str, &[StudioPanelKind])] = &[
+    (
+        "Scene",
+        &[
+            StudioPanelKind::Outliner,
+            StudioPanelKind::AssetBrowser,
+            StudioPanelKind::PrevisSwap,
+        ],
+    ),
+    (
+        "Shading",
+        &[
+            StudioPanelKind::ShaderEditor,
+            StudioPanelKind::TexturePaint,
+            StudioPanelKind::Compositor,
+            StudioPanelKind::HairSculpt,
+        ],
+    ),
+    (
+        "Animation & Sim",
+        &[
+            StudioPanelKind::GeoNodes,
+            StudioPanelKind::Physics,
+            StudioPanelKind::ClipEditor,
+            StudioPanelKind::GreasePencil,
+        ],
+    ),
+    ("Pipeline", &[StudioPanelKind::RenderQueue, StudioPanelKind::Script]),
+];
+
+fn panel_icon(kind: StudioPanelKind) -> AssetIcon {
+    match kind {
+        StudioPanelKind::Outliner => AssetIcon::Layers,
+        StudioPanelKind::AssetBrowser => AssetIcon::LayoutGrid,
+        StudioPanelKind::PrevisSwap => AssetIcon::Boxes,
+        StudioPanelKind::ShaderEditor => AssetIcon::Palette,
+        StudioPanelKind::TexturePaint => AssetIcon::Brush,
+        StudioPanelKind::Compositor => AssetIcon::SlidersHorizontal,
+        StudioPanelKind::HairSculpt => AssetIcon::WandSparkles,
+        StudioPanelKind::GeoNodes => AssetIcon::Workflow,
+        StudioPanelKind::Physics => AssetIcon::Atom,
+        StudioPanelKind::ClipEditor => AssetIcon::Clapperboard,
+        StudioPanelKind::GreasePencil => AssetIcon::PenTool,
+        StudioPanelKind::RenderQueue => AssetIcon::Film,
+        StudioPanelKind::Script => AssetIcon::FileCode,
+    }
+}
+
+pub struct StudioPanel {
+    pub state: StudioPanelState,
+    pub outliner: OutlinerState,
+    pub asset_browser: AssetBrowserState,
+    pub shader_editor: ShaderEditorState,
+    pub geo_nodes: GeoNodesState,
+    pub compositor: CompositorState,
+    pub physics: PhysicsPanelState,
+    pub render_queue: RenderQueueState,
+    pub clip_editor: ClipEditorState,
+    pub grease_pencil: GreasePencilState,
+    pub hair_sculpt: HairSculptState,
+    pub previs_swap: PrevisSwapState,
+    pub texture_paint: TexturePaintState,
+    pub script: ScriptPanelState,
+    pub timeline: TimelineState,
+    pub rig_studio: RigStudioState,
+    pub rig_mannequin: RigMannequinState,
+    pub preview: StudioPreviewState,
+    pub viewport: StudioViewportState,
+    pub chat_open: bool,
+    pub show_sidebar: bool,
+}
+
+impl EventEmitter<StudioPanelEvent> for StudioPanel {}
+
+impl StudioPanel {
+    pub fn new() -> Self {
+        Self {
+            state: StudioPanelState::default(),
+            outliner: OutlinerState::default(),
+            asset_browser: AssetBrowserState::default(),
+            shader_editor: ShaderEditorState::default(),
+            geo_nodes: GeoNodesState::default(),
+            compositor: CompositorState::default(),
+            physics: PhysicsPanelState::default(),
+            render_queue: RenderQueueState::default(),
+            clip_editor: ClipEditorState::default(),
+            grease_pencil: GreasePencilState::default(),
+            hair_sculpt: HairSculptState::default(),
+            previs_swap: PrevisSwapState::default(),
+            texture_paint: TexturePaintState::default(),
+            script: ScriptPanelState::default(),
+            timeline: TimelineState::default(),
+            rig_studio: RigStudioState::default(),
+            rig_mannequin: RigMannequinState::default(),
+            preview: StudioPreviewState {
+                resolution: [1920, 1080],
+                playing: false,
+                muted: false,
+            },
+            viewport: StudioViewportState::default(),
+            chat_open: true,
+            show_sidebar: true,
+        }
+    }
+
+    pub fn set_active_panel(&mut self, kind: StudioPanelKind) {
+        self.state.active_panel = kind;
+    }
+
+    pub fn set_chat_open(&mut self, open: bool) {
+        self.chat_open = open;
+    }
+
+    pub fn set_workspace_root(&mut self, root: Option<String>, cx: &mut Context<Self>) {
+        self.viewport.workspace_root = root;
+        self.refresh_viewport_models_async(cx);
+    }
+
+    pub fn refresh_viewport_models_async(&mut self, cx: &mut Context<Self>) {
+        let ws = self.viewport.workspace_root.clone();
+        self.viewport.initial_scan_done = true;
+        cx.spawn(async move |this, cx| {
+            let models = cx
+                .background_executor()
+                .spawn(async move { super::viewport::scan_workspace_models_sync(ws.as_deref()) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                let prev_selected = panel.viewport.selected_model_path.clone();
+                let next_selected = if let Some(prev) = &prev_selected {
+                    if models.iter().any(|m| &m.path == prev) {
+                        Some(prev.clone())
+                    } else {
+                        models.first().map(|m| m.path.clone())
+                    }
+                } else {
+                    models.first().map(|m| m.path.clone())
+                };
+                let changed_model = next_selected != prev_selected;
+                panel.viewport.models = models;
+                panel.viewport.selected_model_path = next_selected.clone();
+                if changed_model {
+                    panel.viewport.distance = None;
+                }
+                if next_selected.is_some()
+                    && (changed_model || panel.viewport.frame_image.is_none())
+                {
+                    panel.request_viewport_render_async(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_viewport_model_async(&mut self, path: String, cx: &mut Context<Self>) {
+        self.viewport.model_picker_open = false;
+        self.viewport.selected_model_path = Some(path);
+        self.viewport.distance = None;
+        self.viewport.pan = [0.0, 0.0];
+        self.viewport.orbit_deg = 35.0;
+        self.viewport.pitch_deg = 18.0;
+        self.request_viewport_render_async(cx);
+    }
+
+    pub fn request_viewport_render_async(&mut self, cx: &mut Context<Self>) {
+        let Some(model_path) = self.viewport.selected_model_path.clone() else {
+            cx.notify();
+            return;
+        };
+        if self.viewport.rendering {
+            self.viewport.pending_rerender = true;
+            return;
+        }
+        self.viewport.rendering = true;
+        self.viewport.pending_rerender = false;
+        self.viewport.last_error = None;
+        self.viewport.render_seq = self.viewport.render_seq.wrapping_add(1);
+        let width = self.viewport.width;
+        let height = self.viewport.height;
+        let orbit_deg = self.viewport.orbit_deg;
+        let pitch_deg = self.viewport.pitch_deg;
+        let distance = self.viewport.distance;
+        let pan = self.viewport.pan;
+        let profile = self.viewport.profile.clone();
+        let show_floor = self.viewport.show_floor;
+        let hidden_parts: Vec<usize> = self
+            .outliner
+            .nodes
+            .iter()
+            .filter(|n| !n.visible)
+            .filter_map(|n| n.id.strip_prefix("glb-part-")?.parse::<usize>().ok())
+            .collect();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    super::viewport::render_model_sync(
+                        model_path,
+                        width,
+                        height,
+                        orbit_deg,
+                        pitch_deg,
+                        distance,
+                        pan,
+                        profile,
+                        show_floor,
+                        hidden_parts,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.viewport.rendering = false;
+                match result {
+                    Ok(out) => {
+                        let first_for_model =
+                            panel.viewport.last_model_name.as_deref() != Some(out.model_name.as_str());
+                        panel.viewport.suggested_distance = out.suggested_distance;
+                        if panel.viewport.distance.is_none() || first_for_model {
+                            panel.viewport.distance = Some(out.suggested_distance);
+                        }
+                        panel.viewport.last_model_name = Some(out.model_name);
+                        panel.viewport.vertex_count = out.vertex_count;
+                        panel.viewport.triangle_count = out.triangle_count;
+                        panel.viewport.last_render_ms = out.render_ms;
+                        panel.viewport.adapter_summary = Some(out.adapter_summary);
+                        panel.viewport.parts = out.parts;
+                        panel.viewport.last_error = None;
+                        panel.viewport.set_frame_png(out.png_bytes, cx);
+                        let prev_hidden: std::collections::HashSet<String> = panel
+                            .outliner
+                            .nodes
+                            .iter()
+                            .filter(|n| !n.visible)
+                            .map(|n| n.id.clone())
+                            .collect();
+                        let mut next_nodes = panel.viewport.build_outliner_nodes();
+                        if !first_for_model {
+                            for n in &mut next_nodes {
+                                if prev_hidden.contains(&n.id) {
+                                    n.visible = false;
+                                }
+                            }
+                        }
+                        panel.outliner.nodes = next_nodes;
+                    }
+                    Err(err) => {
+                        panel.viewport.last_error = Some(err);
+                    }
+                }
+                if panel.viewport.pending_rerender {
+                    panel.viewport.pending_rerender = false;
+                    panel.request_viewport_render_async(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn step_timeline(&mut self, delta: i32) {
+        let next = (self.timeline.current_frame as i32 + delta)
+            .clamp(self.timeline.start_frame as i32, self.timeline.end_frame as i32);
+        self.timeline.current_frame = next as u32;
+        self.clip_editor.playhead_frame = self.timeline.current_frame;
+    }
+
+    pub fn render_assets_only(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let header = div()
+            .flex_shrink_0()
+            .w_full()
+            .px_6()
+            .pt_6()
+            .pb_4()
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .max_w(px(1020.))
+                    .mx_auto()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child("Asset Browser"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Browse and manage 3D meshes, textures, shaders, and audio in your workspace."),
+                    ),
+            );
+
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("assets-page-scroll")
+                    .v_flex()
+                    .size_full()
+                    .min_h_full()
+                    .px_6()
+                    .pb_6()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .w_full()
+                            .max_w(px(1020.))
+                            .mx_auto()
+                            .min_h(px(540.))
+                            .gap_4()
+                            .p_6()
+                            .rounded_xl()
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(Icon::new(AssetIcon::LayoutGrid).size(px(15.)))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .text_color(theme.foreground)
+                                                    .child("Workspace Asset Catalog"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "{} indexed asset(s)",
+                                                self.asset_browser.assets.len()
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .p_4()
+                                    .rounded(px(10.))
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(if self.asset_browser.assets.is_empty() {
+                                        empty_state(
+                                            "Asset Browser",
+                                            "Workspace assets (3D meshes, audio, textures) appear here.",
+                                            cx,
+                                        )
+                                        .into_any_element()
+                                    } else {
+                                        div()
+                                            .v_flex()
+                                            .gap_2()
+                                            .children(
+                                                self.asset_browser
+                                                    .assets
+                                                    .iter()
+                                                    .map(|a| kv_row(a.name.clone(), a.category.clone(), cx)),
+                                            )
+                                            .into_any_element()
+                                    }),
+                            ),
+                    ),
+            );
+
+        div()
+            .relative()
+            .v_flex()
+            .flex_1()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(theme.background)
+            .child(header)
+            .child(body)
+    }
+
+    pub fn render_render_queue_only(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let header = div()
+            .flex_shrink_0()
+            .w_full()
+            .px_6()
+            .pt_6()
+            .pb_4()
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .max_w(px(1020.))
+                    .mx_auto()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child("Render Queue"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Manage background wgpu and FFmpeg MP4/AAC export jobs."),
+                    ),
+            );
+
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("render-page-scroll")
+                    .v_flex()
+                    .size_full()
+                    .min_h_full()
+                    .px_6()
+                    .pb_6()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .w_full()
+                            .max_w(px(1020.))
+                            .mx_auto()
+                            .min_h(px(540.))
+                            .gap_4()
+                            .p_6()
+                            .rounded_xl()
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(Icon::new(AssetIcon::Film).size(px(15.)))
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .font_semibold()
+                                                            .text_color(theme.foreground)
+                                                            .child("Native Render Queue"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!(
+                                                        "{} queued job(s)",
+                                                        self.render_queue.jobs.len()
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        primary_pill_button("rq-page-add", "Queue Render")
+                                            .icon(Icon::new(AssetIcon::Plus).xsmall())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let n = this.render_queue.jobs.len() + 1;
+                                                this.render_queue.jobs.push(RenderJob {
+                                                    id: format!("job-{n}"),
+                                                    label: format!("Shot {n} (1920x1080)"),
+                                                    status: RenderJobStatus::Queued,
+                                                    progress: 0.0,
+                                                });
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .when(self.render_queue.jobs.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .p_4()
+                                        .rounded(px(10.))
+                                        .bg(theme.background)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(empty_state(
+                                            "Render Queue",
+                                            "Queue shots for native FFmpeg/wgpu render.",
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .children(self.render_queue.jobs.iter().map(|job| {
+                                let (lbl, variant) = match job.status {
+                                    RenderJobStatus::Queued => ("Queued", BadgeVariant::Secondary),
+                                    RenderJobStatus::Rendering => ("Rendering", BadgeVariant::Default),
+                                    RenderJobStatus::Done => ("Done", BadgeVariant::Success),
+                                    RenderJobStatus::Failed => ("Failed", BadgeVariant::Danger),
+                                };
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .p_4()
+                                    .rounded(px(10.))
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(div().text_sm().child(job.label.clone()))
+                                    .child(status_badge(
+                                        format!("{lbl} {:.0}%", job.progress * 100.0),
+                                        variant,
+                                        cx,
+                                    ))
+                            })),
+                    ),
+            );
+
+        div()
+            .relative()
+            .v_flex()
+            .flex_1()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(theme.background)
+            .child(header)
+            .child(body)
+    }
+
+    fn render_panel_body(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = cx.theme().clone();
+        match self.state.active_panel {
+            StudioPanelKind::Outliner => {
+                let vp_el = super::viewport::render_viewport_card(
+                    &self.viewport,
+                    cx,
+                    |this, cx| this.refresh_viewport_models_async(cx),
+                    |this, cx| {
+                        this.viewport.reset_camera();
+                        this.request_viewport_render_async(cx);
+                    },
+                    |this, cx| {
+                        this.viewport.toggle_profile();
+                        this.request_viewport_render_async(cx);
+                    },
+                    |this, cx| {
+                        this.viewport.model_picker_open = !this.viewport.model_picker_open;
+                        if this.viewport.model_picker_open {
+                            this.refresh_viewport_models_async(cx);
+                        }
+                        cx.notify();
+                    },
+                    |this, path, cx| {
+                        this.select_viewport_model_async(path, cx);
+                    },
+                    |this, ev, cx| {
+                        this.viewport.handle_mouse_down(ev);
+                        cx.notify();
+                    },
+                    |this, ev, cx| {
+                        if this.viewport.handle_mouse_move(ev) {
+                            this.request_viewport_render_async(cx);
+                        }
+                    },
+                    |this, _, cx| {
+                        this.viewport.handle_mouse_up();
+                        cx.notify();
+                    },
+                    |this, ev, cx| {
+                        if this.viewport.handle_scroll_wheel(ev) {
+                            this.request_viewport_render_async(cx);
+                        }
+                    },
+                );
+
+                div()
+                    .v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .gap_3()
+                    .child(vp_el)
+                    .when(!self.outliner.nodes.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .id("outliner-parts-strip")
+                                .v_flex()
+                                .flex_shrink_0()
+                                .max_h(px(148.))
+                                .gap_1()
+                                .overflow_y_scrollbar()
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!(
+                                                    "Scene Parts ({})",
+                                                    self.outliner.nodes.len()
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("outliner-add-obj")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(Icon::new(AssetIcon::Plus).size(px(12.)))
+                                                .label("Add Object")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let n = this.outliner.nodes.len() + 1;
+                                                    this.outliner.nodes.push(OutlinerNode {
+                                                        id: format!("obj-{n}"),
+                                                        name: format!("Object {n}"),
+                                                        kind: "Mesh".to_string(),
+                                                        visible: true,
+                                                        children: Vec::new(),
+                                                    });
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                                .children(self.outliner.nodes.iter().enumerate().map(|(idx, node)| {
+                                    let selected = self.outliner.selected_id.as_deref()
+                                        == Some(node.id.as_str());
+                                    let id = node.id.clone();
+                                    let vis_id = node.id.clone();
+                                    div()
+                                        .id(("outliner-row", idx))
+                                        .h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .bg(if selected {
+                                            theme.list_active
+                                        } else {
+                                            theme.popover
+                                        })
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .hover(|s| s.bg(theme.list_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.outliner.selected_id = Some(id.clone());
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(Icon::new(AssetIcon::Layers).size(px(12.)))
+                                                .child(div().text_xs().child(node.name.clone())),
+                                        )
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(status_badge(
+                                                    node.kind.clone(),
+                                                    BadgeVariant::Secondary,
+                                                    cx,
+                                                ))
+                                                .child(
+                                                    Button::new(("outliner-vis", idx))
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(Icon::new(if node.visible {
+                                                            AssetIcon::Eye
+                                                        } else {
+                                                            AssetIcon::EyeOff
+                                                        }).size(px(12.)))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            if let Some(n) = this
+                                                                .outliner
+                                                                .nodes
+                                                                .iter_mut()
+                                                                .find(|x| x.id == vis_id)
+                                                            {
+                                                                n.visible = !n.visible;
+                                                            }
+                                                            this.request_viewport_render_async(cx);
+                                                        })),
+                                                ),
+                                        )
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            }
+            StudioPanelKind::AssetBrowser => div()
+                .v_flex()
+                .gap_3()
+                .when(self.asset_browser.assets.is_empty(), |el| {
+                    el.child(card_box(cx).child(empty_state(
+                        "Asset Browser",
+                        "Workspace assets (3D meshes, audio, textures) appear here.",
+                        cx,
+                    )))
+                })
+                .children(self.asset_browser.assets.iter().map(|a| {
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().child(a.name.clone()))
+                            .child(status_badge(a.category.clone(), BadgeVariant::Outline, cx)),
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::ShaderEditor => div()
+                .v_flex()
+                .gap_3()
+                .child(
+                    div().h_flex().gap_2().child(
+                        Button::new("shader-add-node")
+                            .xsmall()
+                            .secondary()
+                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                            .label("Add Shader Node")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let n = this.shader_editor.nodes.len() + 1;
+                                this.shader_editor.nodes.push(ShaderNodeItem {
+                                    id: format!("sh-{n}"),
+                                    op: "PrincipledBSDF".to_string(),
+                                    position: [n as f32 * 40.0, 20.0],
+                                });
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .when(self.shader_editor.nodes.is_empty(), |el| {
+                    el.child(card_box(cx).child(empty_state(
+                        "Shader Editor",
+                        "Add Material IR nodes to inspect or edit.",
+                        cx,
+                    )))
+                })
+                .children(self.shader_editor.nodes.iter().map(|n| {
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_sm().child(n.op.clone()))
+                            .child(status_badge(n.id.clone(), BadgeVariant::Secondary, cx)),
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::GeoNodes => div()
+                .v_flex()
+                .gap_3()
+                .child(
+                    div().h_flex().gap_2().child(
+                        Button::new("geo-add-node")
+                            .xsmall()
+                            .secondary()
+                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                            .label("Add Geo Node")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let n = this.geo_nodes.nodes.len() + 1;
+                                this.geo_nodes.nodes.push(GeoNodeItem {
+                                    id: format!("gn-{n}"),
+                                    kind: "Transform".to_string(),
+                                    position: [n as f32 * 40.0, 20.0],
+                                });
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .when(self.geo_nodes.nodes.is_empty(), |el| {
+                    el.child(card_box(cx).child(empty_state(
+                        "Geometry Nodes",
+                        "Procedural geometry node graph.",
+                        cx,
+                    )))
+                })
+                .children(self.geo_nodes.nodes.iter().map(|n| {
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_sm().child(n.kind.clone()))
+                            .child(status_badge(n.id.clone(), BadgeVariant::Secondary, cx)),
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::Compositor => div()
+                .v_flex()
+                .gap_3()
+                .child(
+                    Button::new("comp-add-node")
+                        .xsmall()
+                        .secondary()
+                        .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                        .label("Add Effect")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let n = this.compositor.nodes.len() + 1;
+                            this.compositor.nodes.push(CompositorNodeItem {
+                                id: format!("fx-{n}"),
+                                kind: "Bloom".to_string(),
+                                enabled: true,
+                            });
+                            cx.notify();
+                        })),
+                )
+                .children(self.compositor.nodes.iter().enumerate().map(|(idx, n)| {
+                    let id = n.id.clone();
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().child(n.kind.clone()))
+                            .child(
+                                Switch::new(("comp-switch", idx))
+                                    .checked(n.enabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(item) =
+                                            this.compositor.nodes.iter_mut().find(|x| x.id == id)
+                                        {
+                                            item.enabled = !item.enabled;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::Physics => card_box(cx)
+                .child(div().text_sm().font_semibold().child("Physics Simulation"))
+                .child(kv_row(
+                    "Status",
+                    if self.physics.running {
+                        "Running"
+                    } else {
+                        "Paused"
+                    },
+                    cx,
+                ))
+                .child(kv_row("Frame", self.physics.frame.to_string(), cx))
+                .child(kv_row("Substeps", self.physics.substeps.to_string(), cx))
+                .child(kv_row("Gravity Y", format!("{:.2}", self.physics.gravity_y), cx))
+                .child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("phys-toggle")
+                                .small()
+                                .primary()
+                                .icon(Icon::new(if self.physics.running {
+                                    AssetIcon::Pause
+                                } else {
+                                    AssetIcon::Play
+                                }).size(px(13.)))
+                                .label(if self.physics.running {
+                                    "Pause"
+                                } else {
+                                    "Play"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.physics.running = !this.physics.running;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("phys-step")
+                                .small()
+                                .secondary()
+                                .label("Step")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.physics.frame += 1;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("phys-reset")
+                                .small()
+                                .ghost()
+                                .label("Reset")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.physics.running = false;
+                                    this.physics.frame = 0;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+            StudioPanelKind::RenderQueue => div()
+                .v_flex()
+                .gap_3()
+                .child(
+                    Button::new("rq-add")
+                        .xsmall()
+                        .primary()
+                        .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                        .label("Queue Render")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let n = this.render_queue.jobs.len() + 1;
+                            this.render_queue.jobs.push(RenderJob {
+                                id: format!("job-{n}"),
+                                label: format!("Shot {n} (1920x1080)"),
+                                status: RenderJobStatus::Queued,
+                                progress: 0.0,
+                            });
+                            cx.notify();
+                        })),
+                )
+                .when(self.render_queue.jobs.is_empty(), |el| {
+                    el.child(card_box(cx).child(empty_state(
+                        "Render Queue",
+                        "Queue shots for native FFmpeg/wgpu render.",
+                        cx,
+                    )))
+                })
+                .children(self.render_queue.jobs.iter().map(|job| {
+                    let (lbl, variant) = match job.status {
+                        RenderJobStatus::Queued => ("Queued", BadgeVariant::Secondary),
+                        RenderJobStatus::Rendering => ("Rendering", BadgeVariant::Default),
+                        RenderJobStatus::Done => ("Done", BadgeVariant::Success),
+                        RenderJobStatus::Failed => ("Failed", BadgeVariant::Danger),
+                    };
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().child(job.label.clone()))
+                            .child(status_badge(
+                                format!("{lbl} {:.0}%", job.progress * 100.0),
+                                variant,
+                                cx,
+                            )),
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::ClipEditor => div()
+                .v_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("clip-add")
+                                .xsmall()
+                                .secondary()
+                                .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                                .label("Add Clip")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let n = this.clip_editor.clips.len() + 1;
+                                    this.clip_editor.clips.push(ClipItem {
+                                        id: format!("clip-{n}"),
+                                        name: format!("Clip {n}"),
+                                        start_frame: (n as u32 - 1) * 48,
+                                        end_frame: n as u32 * 48,
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                        .child(status_badge(
+                            format!("Frame {}", self.clip_editor.playhead_frame),
+                            BadgeVariant::Outline,
+                            cx,
+                        )),
+                )
+                .children(self.clip_editor.clips.iter().map(|c| {
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_sm().child(c.name.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_features(tabular_nums())
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} - {}", c.start_frame, c.end_frame)),
+                            ),
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::GreasePencil => div()
+                .v_flex()
+                .gap_3()
+                .child(
+                    Button::new("gp-add-layer")
+                        .xsmall()
+                        .secondary()
+                        .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                        .label("Add Layer")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let n = this.grease_pencil.layers.len() + 1;
+                            this.grease_pencil.layers.push(GpLayerSummary {
+                                id: format!("gp-{n}"),
+                                name: format!("Layer {n}"),
+                                opacity: 1.0,
+                                visible: true,
+                            });
+                            cx.notify();
+                        })),
+                )
+                .children(self.grease_pencil.layers.iter().enumerate().map(|(idx, l)| {
+                    let id = l.id.clone();
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().child(l.name.clone()))
+                            .child(
+                                Button::new(("gp-vis", idx))
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(if l.visible {
+                                        AssetIcon::Eye
+                                    } else {
+                                        AssetIcon::EyeOff
+                                    }).size(px(13.)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(layer) = this
+                                            .grease_pencil
+                                            .layers
+                                            .iter_mut()
+                                            .find(|x| x.id == id)
+                                        {
+                                            layer.visible = !layer.visible;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }))
+                .into_any_element(),
+            StudioPanelKind::HairSculpt => card_box(cx)
+                .child(div().text_sm().font_semibold().child("Hair Sculpt"))
+                .child(kv_row("Tool", self.hair_sculpt.active_tool.clone(), cx))
+                .child(kv_row(
+                    "Radius",
+                    format!("{:.2}", self.hair_sculpt.brush_radius),
+                    cx,
+                ))
+                .child(kv_row(
+                    "Strength",
+                    format!("{:.2}", self.hair_sculpt.strength),
+                    cx,
+                ))
+                .child(
+                    div().h_flex().gap_1p5().children(
+                        ["comb", "puff", "cut", "smooth"].into_iter().enumerate().map(
+                            |(idx, tool)| {
+                                let t = tool.to_string();
+                                let active = self.hair_sculpt.active_tool == tool;
+                                Button::new(("hair-tool", idx))
+                                    .xsmall()
+                                    .when(active, |b| b.primary())
+                                    .when(!active, |b| b.secondary())
+                                    .label(tool)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.hair_sculpt.active_tool = t.clone();
+                                        cx.notify();
+                                    }))
+                            },
+                        ),
+                    ),
+                )
+                .into_any_element(),
+            StudioPanelKind::PrevisSwap => card_box(cx)
+                .child(div().text_sm().font_semibold().child("Previs Swap"))
+                .child(kv_row(
+                    "Mode",
+                    if self.previs_swap.proxy_mode {
+                        "Proxy"
+                    } else {
+                        "Final"
+                    },
+                    cx,
+                ))
+                .child(kv_row(
+                    "Selected",
+                    self.previs_swap
+                        .selected_asset_id
+                        .clone()
+                        .unwrap_or_else(|| "None".to_string()),
+                    cx,
+                ))
+                .child(
+                    Button::new("previs-toggle")
+                        .small()
+                        .secondary()
+                        .label(if self.previs_swap.proxy_mode {
+                            "Switch to Final"
+                        } else {
+                            "Switch to Proxy"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.previs_swap.proxy_mode = !this.previs_swap.proxy_mode;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            StudioPanelKind::TexturePaint => card_box(cx)
+                .child(div().text_sm().font_semibold().child("Texture Paint"))
+                .child(kv_row(
+                    "Brush Size",
+                    format!("{:.1} px", self.texture_paint.brush_size),
+                    cx,
+                ))
+                .child(kv_row(
+                    "Opacity",
+                    format!("{:.0}%", self.texture_paint.opacity * 100.0),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("tp-dec")
+                                .xsmall()
+                                .secondary()
+                                .label("- Size")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.texture_paint.brush_size =
+                                        (this.texture_paint.brush_size - 4.0).max(1.0);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("tp-inc")
+                                .xsmall()
+                                .secondary()
+                                .label("+ Size")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.texture_paint.brush_size =
+                                        (this.texture_paint.brush_size + 4.0).min(256.0);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+            StudioPanelKind::Script => {
+                let title = self
+                    .script
+                    .active_path
+                    .clone()
+                    .unwrap_or_else(|| "Untitled.forma".to_string());
+                let dirty = if self.script.dirty { " *" } else { "" };
+                card_box(cx)
+                    .child(div().text_sm().font_semibold().child("Script Editor"))
+                    .child(kv_row("File", format!("{title}{dirty}"), cx))
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded(px(8.))
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(if self.script.source.is_empty() {
+                                "No script loaded.".to_string()
+                            } else {
+                                self.script.source.clone()
+                            }),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl Default for StudioPanel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Render for StudioPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let active_panel = self.state.active_panel;
+        let show_sidebar = self.show_sidebar;
+        let chat_open = self.chat_open;
+        let viewport_meta = format!(
+            "{}x{}  {} fps  f{}",
+            self.preview.resolution[0],
+            self.preview.resolution[1],
+            self.timeline.fps,
+            self.timeline.current_frame
+        );
+        let content = self.render_panel_body(cx);
+
+        let mut header_actions = vec![
+            Button::new("studio-toggle-sidebar")
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(if show_sidebar {
+                    AssetIcon::PanelLeftClose
+                } else {
+                    AssetIcon::PanelLeftOpen
+                }).size(px(13.)))
+                .tooltip(if show_sidebar {
+                    "Hide Panel List"
+                } else {
+                    "Show Panel List"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_sidebar = !this.show_sidebar;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            Button::new("studio-prev-frame")
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(AssetIcon::SkipBack).size(px(13.)))
+                .tooltip("Previous Frame")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.step_timeline(-1);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            Button::new("studio-play-toggle")
+                .xsmall()
+                .secondary()
+                .icon(Icon::new(if self.preview.playing {
+                    AssetIcon::Pause
+                } else {
+                    AssetIcon::Play
+                }).size(px(13.)))
+                .tooltip(if self.preview.playing { "Pause" } else { "Play" })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.preview.playing = !this.preview.playing;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            Button::new("studio-next-frame")
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(AssetIcon::SkipForward).size(px(13.)))
+                .tooltip("Next Frame")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.step_timeline(1);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+
+        if !chat_open {
+            header_actions.push(
+                Button::new("studio-open-chat")
+                    .xsmall()
+                    .secondary()
+                    .icon(Icon::new(AssetIcon::PanelRightOpen).size(px(13.)))
+                    .tooltip("Show Chat Panel")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(StudioPanelEvent::RequestOpenChat);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let sidebar = div()
+            .id("studio-panel-sidebar")
+            .v_flex()
+            .w(px(176.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .overflow_y_scrollbar()
+            .p_2()
+            .gap_3()
+            .children(PANEL_GROUPS.iter().map(|(group_label, kinds)| {
+                div()
+                    .v_flex()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_size(px(11.))
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child(*group_label),
+                    )
+                    .children(kinds.iter().copied().map(|kind| {
+                        let is_active = kind == active_panel;
+                        div()
+                            .id(("studio-nav", kind.index()))
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(28.))
+                            .px_2()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_xs()
+                            .bg(if is_active {
+                                theme.list_active
+                            } else {
+                                theme.sidebar
+                            })
+                            .hover(|s| s.bg(theme.list_hover))
+                            .text_color(if is_active {
+                                theme.foreground
+                            } else {
+                                theme.secondary_foreground
+                            })
+                            .when(is_active, |el| el.font_semibold())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_active_panel(kind);
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(panel_icon(kind))
+                                    .size(px(13.))
+                                    .text_color(if is_active {
+                                        theme.foreground
+                                    } else {
+                                        theme.muted_foreground
+                                    }),
+                            )
+                            .child(div().truncate().child(kind.label()))
+                    }))
+            }));
+
+        div()
+            .v_flex()
+            .size_full()
+            .min_w_0()
+            .bg(theme.background)
+            .child(panel_header(
+                active_panel.label(),
+                Some(viewport_meta),
+                header_actions,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when(show_sidebar, |el| el.child(sidebar))
+                    .child(
+                        div()
+                            .id("studio-body-scroll")
+                            .v_flex()
+                            .flex_1()
+                            .h_full()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_y_scrollbar()
+                            .p_4()
+                            .child(content),
+                    ),
+            )
+    }
+}

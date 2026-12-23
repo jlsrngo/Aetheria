@@ -1,0 +1,2 @@
+pub const DEFAULT_PROVIDER_TIMEOUT_MS: u64 = 30_000;
+pub const MAX_CUSTOM_PROVIDERS: usize = 32;

@@ -4,8 +4,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
-            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `universal_build`, `unified_character` (full 6-engine pipeline), `unified_set_motion` (apply `aetheria.universal-motion/v1` doc to a registered `sceneId`), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
+            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `analyze_reference` (pure-Rust image-to-JSON silhouette/contour/palette analyzer + optional IoU comparison for non-vision LLMs), `universal_build`, `unified_character` (full 6-engine pipeline), `unified_set_motion` (apply `aetheria.universal-motion/v1` doc to a registered `sceneId`), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
         },
         "topic": { "type": "string", "enum": ["capabilities", "styles", "plan", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic or Forma progressive spec topic." }
     }) {
@@ -13,7 +13,7 @@ pub fn rig_studio_tool_definition() -> Value {
         _ => serde_json::Map::new(),
     };
     if let Value::Object(extra_forma) = json!({
-        "script": { "type": "string", "description": "For `forma_pipe` / `forma_export`: Forma-Pipe (`Dialect::Pipe`) or Compact DSL (`Dialect::Compact`) script." },
+        "script": { "type": "string", "description": "For `forma_pipe` / `forma_export`: Forma-Pipe (`Dialect::Pipe`) or Compact DSL (`Dialect::Compact`) script. COORDINATE SYSTEM IS STRICTLY Z-UP (+X right, +Y depth/forward, +Z up; floor is Z=0). All primitives (`box(sx,sy,sz)`, `cyl(r,h,axis=z)`) are centered at origin and aligned to Z-up; use `z0=Z` or `at=(x,y,z)` to place vertically along Z. NEVER treat Y as height — GLB export automatically converts Z-up -> glTF Y-up." },
         "dialect": { "type": "string", "enum": ["pipe", "compact"], "description": "For `forma_pipe`: DSL dialect (`pipe` default)." },
         "strict": { "type": "boolean", "description": "For `forma_pipe`: reject non-manifold / non-watertight solids (default true)." },
         "session": { "type": "boolean", "description": "For `forma_pipe`: reuse persistent workspace Forma session across calls (default true; false = ephemeral)." },
@@ -25,6 +25,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "part": { "type": "string", "description": "Optional part name to inspect/export from Forma scene." },
         "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect` or `forma_export`." },
         "referencePath": { "type": "string", "description": "Optional workspace-relative reference `.glb`/`.obj`/`.stl` for `forma_inspect` quantitative comparison (Chamfer, Hausdorff, Volumetric IoU, Normal Consistency)." },
+        "comparePath": { "type": "string", "description": "Optional workspace-relative rendered preview PNG for `analyze_reference` silhouette IoU & quadrant delta comparison against `inputPath`." },
         "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` / `unified_character` / `unified_render_video` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`, `.blend`, `.mp4`)." },
         "outputPaths": { "type": "array", "items": { "type": "string" }, "description": "Batch workspace-relative destination files for `forma_pipe` / `forma_export`." },
         "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png", "blend"], "description": "Target export format for `forma_export` or `forma_pipe`." },
@@ -119,7 +120,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "rig_studio",
-            "description": "Drives Aetheria's single-authority 3D engine pipeline (ConstructionIr -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core -> Jolteon/wgpu Render -> GLB).",
+            "description": "Drives Aetheria's single-authority 3D engine pipeline (ConstructionIr -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core -> Jolteon/wgpu Render -> GLB). Forma/Sculta uses strictly Z-up coordinates (+X width, +Y depth, +Z height, floor at Z=0); GLB export converts Z-up to glTF Y-up automatically. Do not mix Y-up and Z-up.",
             "parameters": {
                 "type": "object",
                 "properties": Value::Object(props),
