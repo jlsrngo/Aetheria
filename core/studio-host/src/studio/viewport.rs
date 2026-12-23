@@ -23,6 +23,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 const FLOOR_MESH_KEY: u64 = 0xAE74_E12A_F100_0001;
+const FLOOR_GRID_TEX_KEY: u64 = 0xAE74_E12A_F100_0002;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,6 +246,39 @@ pub fn list_workspace_models(ws_root: &Path) -> Vec<ViewportModelEntry> {
     }
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+fn build_blender_grid_texture(size: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let center = size as i32 / 2;
+    let major_step = (size / 8).max(1) as i32;
+    let minor_step = (major_step / 4).max(1);
+    for y in 0..size as i32 {
+        for x in 0..size as i32 {
+            let mut c = [104.0f32, 105.0, 109.0];
+            let dx_c = (x - center).abs();
+            let dy_c = (y - center).abs();
+            let on_minor = (x % minor_step == 0) || (y % minor_step == 0);
+            let on_major = (x % major_step == 0) || (y % major_step == 0);
+            if on_minor {
+                c = [118.0, 120.0, 124.0];
+            }
+            if on_major {
+                c = [138.0, 140.0, 146.0];
+            }
+            if dy_c <= 1 {
+                c = [196.0, 82.0, 82.0];
+            } else if dx_c <= 1 {
+                c = [82.0, 132.0, 206.0];
+            }
+            let idx = ((y as u32 * size + x as u32) * 4) as usize;
+            rgba[idx] = c[0] as u8;
+            rgba[idx + 1] = c[1] as u8;
+            rgba[idx + 2] = c[2] as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    rgba
 }
 
 fn build_floor_mesh(size: f32, y: f32) -> MeshData {
@@ -565,8 +599,8 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
     let width = req.width.clamp(128, 1280);
     let height = req.height.clamp(128, 1280);
     let profile = parse_profile(req.profile.as_deref());
-    let clear_color = [0.22, 0.24, 0.28, 1.0];
-    let light_dir = Vec3::new(0.45, 0.78, 0.52).normalize();
+    let clear_color = [0.24, 0.24, 0.25, 1.0];
+    let light_dir = Vec3::new(0.42, 0.72, 0.56).normalize();
 
     if let Some(ref model_path) = req.model_path {
         let p = Path::new(model_path);
@@ -601,16 +635,21 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                 let floor_size = (radius * 8.0).clamp(4.0, 40.0);
                 let floor_mesh = build_floor_mesh(floor_size, scene.bounds_min.y - 0.002);
                 renderer.upload_mesh(FLOOR_MESH_KEY, &floor_mesh);
+                if !renderer.has_texture(FLOOR_GRID_TEX_KEY) {
+                    let grid_rgba = build_blender_grid_texture(512);
+                    renderer.upload_rgba_texture(FLOOR_GRID_TEX_KEY, 512, 512, &grid_rgba);
+                }
                 draw_items.push(DrawItem {
                     mesh_key: FLOOR_MESH_KEY,
                     model: Mat4::IDENTITY,
-                    base_color: [0.34, 0.36, 0.40, 1.0],
-                    shadow_color: [0.20, 0.22, 0.26, 1.0],
+                    base_color: [0.95, 0.95, 0.97, 1.0],
+                    shadow_color: [0.68, 0.70, 0.74, 1.0],
                     outline_color: [0.0, 0.0, 0.0, 1.0],
                     outline_width: 0.0,
                     rim_strength: 0.0,
-                    fog_strength: 0.35,
-                    kind: DrawKind::ToonNoOutline,
+                    fog_strength: 0.52,
+                    texture_key: Some(FLOOR_GRID_TEX_KEY),
+                    kind: DrawKind::MToonNoOutline,
                     double_sided: true,
                     ..DrawItem::default()
                 });
@@ -625,10 +664,10 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                     renderer.upload_mesh(prim.mesh_key, &prim.mesh);
                 }
                 let shadow = derive_cel_shadow(prim.base_color);
-                let shadow = [
-                    (shadow[0] * 1.18).min(1.0),
-                    (shadow[1] * 1.18).min(1.0),
-                    (shadow[2] * 1.18).min(1.0),
+                let lifted_shadow = [
+                    (prim.base_color[0] * 0.62 + shadow[0] * 0.38).min(1.0),
+                    (prim.base_color[1] * 0.62 + shadow[1] * 0.38).min(1.0),
+                    (prim.base_color[2] * 0.62 + shadow[2] * 0.38).min(1.0),
                     1.0,
                 ];
                 let kind = if prim.texture_key.is_some() {
@@ -640,10 +679,14 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                     mesh_key: prim.mesh_key,
                     model: prim.model,
                     base_color: prim.base_color,
-                    shadow_color: [shadow[0], shadow[1], shadow[2], 1.0],
-                    outline_color: [0.06, 0.055, 0.06, 1.0],
-                    outline_width: (radius * 0.0045).clamp(0.0015, 0.012),
-                    rim_strength: 0.22,
+                    shadow_color: lifted_shadow,
+                    outline_color: [0.08, 0.08, 0.09, 1.0],
+                    outline_width: if profile == RenderProfile::Legacy {
+                        0.0
+                    } else {
+                        (radius * 0.0032).clamp(0.001, 0.008)
+                    },
+                    rim_strength: 0.28,
                     fog_strength: 0.0,
                     texture_key: prim.texture_key,
                     kind,
@@ -823,5 +866,64 @@ pub async fn handle_viewport_render(
             Json(json!({ "success": false, "error": format!("Viewport worker failed: {e}") })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_blender_golden_chair_parity() {
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/models/chair_001.glb");
+        if !model_path.is_file() {
+            return;
+        }
+        let req_all = ViewportRenderRequest {
+            model_path: Some(model_path.to_string_lossy().to_string()),
+            scene_id: None,
+            width: 800,
+            height: 600,
+            orbit_deg: 35.0,
+            pitch_deg: 18.0,
+            distance: None,
+            pan: [0.0, 0.0],
+            profile: Some("npr_v2".to_string()),
+            show_floor: true,
+            hidden_parts: Vec::new(),
+        };
+        let out_all = render_viewport_frame(&req_all).expect("render all parts");
+        assert_eq!(out_all.parts.len(), 9, "expected 9 chair nodes");
+        assert!(
+            out_all.parts.iter().any(|p| p.name == "seat")
+                && out_all.parts.iter().any(|p| p.name == "back_top")
+                && out_all.parts.iter().any(|p| p.name == "leg_fr"),
+            "expected distinct glTF node names, got: {:?}",
+            out_all.parts.iter().map(|p| &p.name).collect::<Vec<_>>()
+        );
+        assert!((out_all.bounds_radius - 0.591).abs() < 0.05);
+
+        let img = image::load_from_memory(&out_all.png_bytes)
+            .expect("decode png")
+            .to_rgba8();
+        let corner = img.get_pixel(8, 8);
+        assert!(
+            corner[0] >= 50 && corner[1] >= 50 && corner[2] >= 50,
+            "studio backdrop too dark: {:?}",
+            corner
+        );
+
+        let mut req_hide = req_all;
+        req_hide.hidden_parts = vec![6];
+        let out_hide = render_viewport_frame(&req_hide).expect("render with hidden seat");
+        assert_ne!(
+            out_all.png_bytes, out_hide.png_bytes,
+            "hiding part index 6 (seat) must visibly change the rendered frame"
+        );
+
+        let out_file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/aetheria_chair_preview.png");
+        let _ = std::fs::write(&out_file, &out_all.png_bytes);
     }
 }
