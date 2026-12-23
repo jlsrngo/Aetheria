@@ -281,7 +281,7 @@ impl WorkstationShell {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 Button::new("menu-file")
-                                    .label("File")
+                                    .label(rust_i18n::t!("menu.file").to_string())
                                     .ghost()
                                     .small()
                                     .dropdown_menu(move |menu, _, _| {
@@ -311,7 +311,7 @@ impl WorkstationShell {
                             )
                             .child(
                                 Button::new("menu-edit")
-                                    .label("Edit")
+                                    .label(rust_i18n::t!("menu.edit").to_string())
                                     .ghost()
                                     .small()
                                     .dropdown_menu(move |menu, _, _| {
@@ -331,7 +331,7 @@ impl WorkstationShell {
                             )
                             .child(
                                 Button::new("menu-view")
-                                    .label("View")
+                                    .label(rust_i18n::t!("menu.view").to_string())
                                     .ghost()
                                     .small()
                                     .dropdown_menu(move |menu, _, _| {
@@ -384,7 +384,7 @@ impl WorkstationShell {
                             )
                             .child(
                                 Button::new("menu-composition")
-                                    .label("Composition")
+                                    .label(rust_i18n::t!("menu.composition").to_string())
                                     .ghost()
                                     .small()
                                     .dropdown_menu(move |menu, _, _| {
@@ -444,7 +444,7 @@ impl WorkstationShell {
                             )
                             .child(
                                 Button::new("menu-help")
-                                    .label("Help")
+                                    .label(rust_i18n::t!("menu.help").to_string())
                                     .ghost()
                                     .small()
                                     .dropdown_menu(move |menu, _, _| {

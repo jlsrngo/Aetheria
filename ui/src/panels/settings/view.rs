@@ -2901,6 +2901,7 @@ impl SettingsPanel {
     fn render_mcp_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let servers = self.state.mcp_servers.clone();
+        let mcp_endpoint = "/mcp";
         div()
             .v_flex()
             .gap_4()
@@ -2927,45 +2928,107 @@ impl SettingsPanel {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Enable or disable Model Context Protocol tool servers."),
+                            .child("Scoped Streamable HTTP JSON-RPC endpoint and connected tool servers."),
                     ),
             )
-            .when(servers.is_empty(), |el| {
-                el.child(card_box(cx).child(empty_state(
-                    "No MCP servers",
-                    "Configured MCP servers appear here.",
-                    cx,
-                )))
-            })
-            .children(servers.into_iter().enumerate().map(|(idx, s)| {
-                let toggle_id = s.id.clone();
-                card_box(cx).child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .v_flex()
-                                .gap_0p5()
-                                .child(div().text_sm().font_semibold().child(s.name))
-                                .child(
+            .child(
+                div()
+                    .v_flex()
+                    .gap_3()
+                    .p_4()
+                    .rounded_lg()
+                    .bg(theme.secondary)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child("Built-in Aetheria MCP Bridge"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_color(theme.muted_foreground)
+                                            .child("POST / GET / DELETE  /mcp  (JSON-RPC 2.0 + SSE)"),
+                                    ),
+                            )
+                            .child(
+                                secondary_pill_button("mcp-copy-endpoint", "Copy Path")
+                                    .icon(Icon::new(AssetIcon::Copy).xsmall())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                            mcp_endpoint.to_string(),
+                                        ));
+                                        this.set_banner(true, "Copied /mcp endpoint path.");
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(["ReadOnly", "StudioAuthor", "StudioRender"].into_iter().map(
+                                |scope| {
                                     div()
+                                        .px_2p5()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(theme.background)
+                                        .border_1()
+                                        .border_color(theme.border)
                                         .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(s.transport),
-                                ),
-                        )
-                        .child(
-                            Switch::new(("mcp-switch", idx))
-                                .checked(s.enabled)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_mcp_server(&toggle_id);
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            }))
+                                        .text_color(theme.secondary_foreground)
+                                        .child(scope)
+                                },
+                            )),
+                    ),
+            )
+            .when(!servers.is_empty(), |el| {
+                el.children(servers.into_iter().enumerate().map(|(idx, s)| {
+                    let toggle_id = s.id.clone();
+                    card_box(cx).child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_semibold().child(s.name))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(s.transport),
+                                    ),
+                            )
+                            .child(
+                                Switch::new(("mcp-switch", idx))
+                                    .checked(s.enabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_mcp_server(&toggle_id);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }))
+            })
     }
 
     fn render_account_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {

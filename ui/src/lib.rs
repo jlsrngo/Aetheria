@@ -1,3 +1,5 @@
+rust_i18n::i18n!("locales", fallback = "en");
+
 pub mod components;
 pub mod engine_bridge;
 pub mod engine_routes;
