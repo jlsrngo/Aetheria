@@ -310,6 +310,7 @@ pub struct ChatPanel {
     pub context_conversation_tokens: u64,
     pub active_title: String,
     pub available_models: Vec<String>,
+    pub model_providers: HashMap<String, String>,
     pub msg_reasoning: HashMap<String, String>,
     pub msg_durations: HashMap<String, u64>,
     pub msg_steps: HashMap<String, Vec<String>>,
@@ -344,6 +345,7 @@ impl ChatPanel {
             context_conversation_tokens: 0,
             active_title: "New Chat".to_string(),
             available_models: DEFAULT_MODELS.iter().map(|s| s.to_string()).collect(),
+            model_providers: HashMap::new(),
             msg_reasoning: HashMap::new(),
             msg_durations: HashMap::new(),
             msg_steps: HashMap::new(),
@@ -411,6 +413,28 @@ impl ChatPanel {
         Ok(sid)
     }
 
+    fn build_model_ref(&self, model_id: &str) -> serde_json::Value {
+        let mid = model_id.trim();
+        let pid = self
+            .model_providers
+            .get(mid)
+            .cloned()
+            .unwrap_or_else(|| {
+                if mid.starts_with("kiro/") {
+                    "kiro-cli".to_string()
+                } else if let Some((p, _)) = mid.split_once('/') {
+                    p.to_string()
+                } else {
+                    "local-cli".to_string()
+                }
+            });
+        serde_json::json!({
+            "providerID": pid,
+            "id": mid,
+            "variant": self.reasoning_effort,
+        })
+    }
+
     pub fn send_draft_async(&mut self, cx: &mut Context<Self>) {
         let prompt = self.state.draft.trim().to_string();
         if prompt.is_empty() && self.attachments.is_empty() {
@@ -442,6 +466,12 @@ impl ChatPanel {
             .session_id
             .clone()
             .filter(|s| s != "default" && !s.is_empty());
+        let model_ref = self
+            .state
+            .active_model
+            .clone()
+            .filter(|m| !m.trim().is_empty() && m != "auto")
+            .map(|m| self.build_model_ref(&m));
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -450,7 +480,14 @@ impl ChatPanel {
                     let sid = if let Some(s) = existing_sid {
                         s
                     } else {
-                        let val = engine.create_session("New Studio Session")?;
+                        let create_body = match &model_ref {
+                            Some(m) => serde_json::json!({
+                                "title": "New Studio Session",
+                                "model": m,
+                            }),
+                            None => serde_json::json!({ "title": "New Studio Session" }),
+                        };
+                        let val = engine.dispatch_json("POST", "/api/session", create_body)?;
                         val.pointer("/data/id")
                             .or_else(|| val.get("id"))
                             .and_then(|v| v.as_str())
@@ -458,6 +495,13 @@ impl ChatPanel {
                             .map(|s| s.to_string())
                             .ok_or_else(|| "Failed to create session".to_string())?
                     };
+                    if let Some(m) = &model_ref {
+                        let _ = engine.dispatch_json(
+                            "POST",
+                            &format!("/api/session/{sid}/model"),
+                            serde_json::json!({ "model": m }),
+                        );
+                    }
                     let send_res = engine.send_prompt(&sid, &prompt);
                     Ok::<(String, Result<serde_json::Value, String>), String>((sid, send_res))
                 })
@@ -558,6 +602,7 @@ impl ChatPanel {
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 let mut list: Vec<String> = Vec::new();
+                let mut prov_map: HashMap<String, String> = HashMap::new();
                 let mut active_provider_ids: Vec<String> = Vec::new();
                 if let Ok(pv) = prov_res {
                     let arr = pv
@@ -570,12 +615,16 @@ impl ChatPanel {
                             if !active {
                                 continue;
                             }
-                            if let Some(pid) = item.get("id").and_then(|v| v.as_str()) {
-                                active_provider_ids.push(pid.to_string());
+                            let pid_opt = item.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
+                            if let Some(ref pid) = pid_opt {
+                                active_provider_ids.push(pid.clone());
                             }
                             if let Some(models) = item.get("models").and_then(|v| v.as_array()) {
                                 for m in models {
                                     if let Some(s) = m.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                        if let Some(ref pid) = pid_opt {
+                                            prov_map.entry(s.to_string()).or_insert_with(|| pid.clone());
+                                        }
                                         if !list.contains(&s.to_string()) {
                                             list.push(s.to_string());
                                         }
@@ -584,8 +633,13 @@ impl ChatPanel {
                             } else if let Some(obj) = item.get("models").and_then(|v| v.as_object()) {
                                 for k in obj.keys() {
                                     let s = k.trim();
-                                    if !s.is_empty() && !list.contains(&s.to_string()) {
-                                        list.push(s.to_string());
+                                    if !s.is_empty() {
+                                        if let Some(ref pid) = pid_opt {
+                                            prov_map.entry(s.to_string()).or_insert_with(|| pid.clone());
+                                        }
+                                        if !list.contains(&s.to_string()) {
+                                            list.push(s.to_string());
+                                        }
                                     }
                                 }
                             } else if let Some(s) = item
@@ -595,6 +649,9 @@ impl ChatPanel {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                             {
+                                if let Some(ref pid) = pid_opt {
+                                    prov_map.entry(s.to_string()).or_insert_with(|| pid.clone());
+                                }
                                 if !list.contains(&s.to_string()) {
                                     list.push(s.to_string());
                                 }
@@ -609,11 +666,9 @@ impl ChatPanel {
                         .or_else(|| mv.as_array());
                     if let Some(items) = arr {
                         for item in items {
+                            let item_pid = item.get("providerID").and_then(|v| v.as_str());
                             let pid_ok = active_provider_ids.is_empty()
-                                || item
-                                    .get("providerID")
-                                    .and_then(|v| v.as_str())
-                                    .is_some_and(|pid| active_provider_ids.iter().any(|a| a == pid));
+                                || item_pid.is_some_and(|pid| active_provider_ids.iter().any(|a| a == pid));
                             if !pid_ok {
                                 continue;
                             }
@@ -623,6 +678,9 @@ impl ChatPanel {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                             {
+                                if let Some(pid) = item_pid {
+                                    prov_map.entry(s.to_string()).or_insert_with(|| pid.to_string());
+                                }
                                 if !list.contains(&s.to_string()) {
                                     list.push(s.to_string());
                                 }
@@ -630,6 +688,7 @@ impl ChatPanel {
                         }
                     }
                 }
+                panel.model_providers = prov_map;
                 let default_model = cfg_res
                     .ok()
                     .and_then(|c| c.get("model").and_then(|v| v.as_str()).map(|s| s.to_string()))
@@ -668,6 +727,7 @@ impl ChatPanel {
 
     pub fn select_model_async(&mut self, model: String, cx: &mut Context<Self>) {
         self.select_model(model.clone());
+        let model_ref = self.build_model_ref(&model);
         if let Some(sid) = self.state.session_id.clone() {
             let engine = self.engine.clone();
             cx.spawn(async move |_, cx| {
@@ -677,7 +737,7 @@ impl ChatPanel {
                         engine.dispatch_json(
                             "POST",
                             &format!("/api/session/{sid}/model"),
-                            serde_json::json!({ "model": model }),
+                            serde_json::json!({ "model": model_ref }),
                         )
                     })
                     .await;
