@@ -953,14 +953,20 @@ impl ChatPanel {
         }
     }
 
-    pub fn load_session_messages_async(&mut self, sid: String, cx: &mut Context<Self>) {
+    pub fn load_session_messages_async(
+        &mut self,
+        sid: String,
+        replace_if_empty: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.state.session_id = Some(sid.clone());
         self.last_error = None;
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
+            let path = format!("/api/session/{sid}/message?order=asc&format=ui");
             let res = cx
                 .background_executor()
-                .spawn(async move { engine.get_messages(&sid) })
+                .spawn(async move { engine.dispatch_json("GET", &path, serde_json::Value::Null) })
                 .await;
             if let Ok(val) = res {
                 let _ = this.update(cx, |panel, cx| {
@@ -971,10 +977,13 @@ impl ChatPanel {
                         .cloned()
                         .unwrap_or_default();
                     let mut loaded = Vec::new();
+                    let mut new_reasoning = HashMap::new();
+                    let mut new_durations = HashMap::new();
+                    let mut new_steps = HashMap::new();
                     for (idx, item) in arr.iter().enumerate() {
                         let role_str = item
-                            .pointer("/info/role")
-                            .or_else(|| item.get("role"))
+                            .get("role")
+                            .or_else(|| item.pointer("/info/role"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("assistant");
                         let role = match role_str {
@@ -983,42 +992,91 @@ impl ChatPanel {
                             _ => ChatRole::Assistant,
                         };
                         let text = item
-                            .get("parts")
-                            .and_then(|p| p.as_array())
-                            .map(|parts| {
-                                parts
-                                    .iter()
-                                    .filter_map(|p| {
-                                        if p.get("type").and_then(|t| t.as_str()) == Some("text") {
-                                            p.get("text").and_then(|t| t.as_str())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            })
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
                             .or_else(|| {
                                 item.get("content")
                                     .and_then(|v| v.as_str())
                                     .map(|s| s.to_string())
                             })
+                            .or_else(|| {
+                                item.get("parts").and_then(|p| p.as_array()).map(|parts| {
+                                    parts
+                                        .iter()
+                                        .filter_map(|p| {
+                                            if p.get("type").and_then(|t| t.as_str())
+                                                == Some("text")
+                                            {
+                                                p.get("text").and_then(|t| t.as_str())
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                })
+                            })
                             .unwrap_or_default();
-                        if text.trim().is_empty() {
+                        let reasoning = item
+                            .get("reasoning")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string());
+                        if text.trim().is_empty() && reasoning.is_none() {
                             continue;
                         }
+                        let id = item
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("msg-{}", idx + 1));
                         let ts = item
-                            .pointer("/info/time/created")
+                            .pointer("/time/created")
+                            .or_else(|| item.pointer("/info/time/created"))
+                            .or_else(|| item.get("createdAt"))
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0);
+                        if let Some(r) = reasoning {
+                            new_reasoning.insert(id.clone(), r);
+                        }
+                        if let Some(ms) = item
+                            .get("thoughtMs")
+                            .or_else(|| item.get("durationMs"))
+                            .and_then(|v| v.as_u64())
+                            .filter(|&n| n > 0)
+                        {
+                            new_durations.insert(id.clone(), ms);
+                        }
+                        if let Some(steps) = item.get("steps").and_then(|v| v.as_array()) {
+                            let step_lines: Vec<String> = steps
+                                .iter()
+                                .filter_map(|s| {
+                                    s.get("label")
+                                        .or_else(|| s.get("title"))
+                                        .or_else(|| s.get("tool"))
+                                        .and_then(|v| v.as_str())
+                                        .map(|l| l.to_string())
+                                        .or_else(|| s.as_str().map(|l| l.to_string()))
+                                })
+                                .collect();
+                            if !step_lines.is_empty() {
+                                new_steps.insert(id.clone(), step_lines);
+                            }
+                        }
                         loaded.push(ChatMessage {
-                            id: format!("msg-{}", idx + 1),
+                            id,
                             role,
                             content: text,
                             timestamp_ms: ts,
                         });
                     }
-                    panel.state.messages = loaded;
+                    if replace_if_empty || !loaded.is_empty() {
+                        panel.state.messages = loaded;
+                        panel.msg_reasoning = new_reasoning;
+                        panel.msg_durations = new_durations;
+                        panel.msg_steps = new_steps;
+                    }
                     cx.notify();
                 });
             }

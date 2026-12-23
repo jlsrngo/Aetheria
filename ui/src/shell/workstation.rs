@@ -96,7 +96,7 @@ impl WorkstationShell {
         let sub_history = cx.subscribe(&history, |this, _, event: &HistoryPanelEvent, cx| {
             let HistoryPanelEvent::OpenSession(sid) = event;
             this.chat.update(cx, |c, cx| {
-                c.load_session_messages_async(sid.clone(), cx);
+                c.load_session_messages_async(sid.clone(), true, cx);
                 cx.notify();
             });
             this.select_route(AppRoute::Studio, cx);
@@ -132,7 +132,7 @@ impl WorkstationShell {
                     if was_streaming && !panel.state.streaming {
                         if let Some(sid) = panel.state.session_id.clone() {
                             if sid != "default" {
-                                panel.load_session_messages_async(sid, cx);
+                                panel.load_session_messages_async(sid, false, cx);
                             }
                         }
                     }
