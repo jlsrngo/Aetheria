@@ -1,7 +1,8 @@
-use gpui_kit::App;
 use gpui_kit::component::{Theme, ThemeMode as KitThemeMode, ThemeRegistry};
+use gpui_kit::{App, FontFeatures, Window};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub const AETHERIA_THEME_JSON: &str = include_str!("../themes/aetheria.json");
 pub const AETHERIA_LIGHT_THEME_NAME: &str = "Aetheria Light";
@@ -70,23 +71,45 @@ impl ThemeSet {
 }
 
 pub fn apply_aetheria_theme(mode: ThemeMode, cx: &mut App) {
-    let _ = ThemeRegistry::global_mut(cx).load_themes_from_str(AETHERIA_THEME_JSON);
-    let light = ThemeRegistry::global(cx)
+    let registry = ThemeRegistry::global_mut(cx);
+    let _ = registry.load_themes_from_str(AETHERIA_THEME_JSON);
+    let light = registry
         .themes()
         .get(AETHERIA_LIGHT_THEME_NAME)
         .cloned();
-    let dark = ThemeRegistry::global(cx)
+    let dark = registry
         .themes()
         .get(AETHERIA_DARK_THEME_NAME)
         .cloned();
-    {
-        let theme = Theme::global_mut(cx);
+    Theme::update(cx, |theme| {
         if let Some(cfg) = light {
             theme.light_theme = cfg;
         }
-        if let Some(cfg) = dark {
+        if let Some(cfg) = dark.clone() {
             theme.dark_theme = cfg;
         }
-    }
+        let target = match mode {
+            ThemeMode::Dark => theme.dark_theme.clone(),
+            ThemeMode::Light => theme.light_theme.clone(),
+        };
+        theme.apply_config(&target);
+    });
     Theme::change(mode.to_kit(), None, cx);
+}
+
+pub fn set_theme_mode(mode: ThemeMode, window: &mut Window, cx: &mut App) {
+    Theme::change(mode.to_kit(), Some(window), cx);
+}
+
+pub fn toggle_theme_mode(window: &mut Window, cx: &mut App) {
+    let next = if Theme::global(cx).mode.is_dark() {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    set_theme_mode(next, window, cx);
+}
+
+pub fn tabular_nums() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }

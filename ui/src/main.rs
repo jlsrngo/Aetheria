@@ -10,7 +10,7 @@ use aetheria_ui::shell::workstation::{
 };
 use aetheria_ui::theme::{ThemeMode, apply_aetheria_theme};
 use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext as _, KeyBinding, TaskExt as _, WindowOptions};
+use gpui_kit::{AppContext as _, Bounds, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size};
 use std::sync::Arc;
 
 fn build_engine() -> Arc<dyn EngineClient> {
@@ -36,11 +36,11 @@ fn build_engine() -> Arc<dyn EngineClient> {
 fn main() {
     let engine = build_engine();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_aetheria_theme(ThemeMode::Dark, cx);
             gpui_kit::base::set_popups_beyond_window(false, cx);
+            apply_aetheria_theme(ThemeMode::Dark, cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-b", ToggleExplorer, Some("WorkstationShell")),
                 KeyBinding::new("ctrl-j", ToggleChat, Some("WorkstationShell")),
@@ -49,7 +49,9 @@ fn main() {
                 KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("WorkstationShell")),
                 KeyBinding::new("escape", DismissOverlays, Some("WorkstationShell")),
             ]);
+            let bounds = Bounds::centered(None, size(px(1400.), px(880.)), cx);
             let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..TitleBar::window_options()
             };
             let eng = engine.clone();
