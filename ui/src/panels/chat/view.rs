@@ -240,11 +240,11 @@ impl RenderOnce for ModelPickerTrigger {
             .id(self.id)
             .h(px(26.))
             .px_2p5()
+            .max_w(px(140.))
             .h_flex()
             .items_center()
             .gap_1p5()
             .min_w_0()
-            .max_w_full()
             .overflow_hidden()
             .rounded_full()
             .bg(if active {
@@ -259,6 +259,7 @@ impl RenderOnce for ModelPickerTrigger {
             .tooltip(|window, cx| Tooltip::new("Select Model").build(window, cx))
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_xs()
@@ -349,8 +350,10 @@ impl ChatPanel {
                         secondary: false,
                         shift: false,
                     } => {
-                        this.state.draft = state.read(cx).value().to_string();
-                        if this.send_draft().is_ok() {
+                        let draft = state.read(cx).value().to_string();
+                        if !draft.trim().is_empty() || !this.attachments.is_empty() {
+                            this.state.draft = draft;
+                            this.send_draft_async(cx);
                             state.update(cx, |s, cx| s.set_value("", window, cx));
                         }
                         cx.notify();
@@ -380,6 +383,77 @@ impl ChatPanel {
             .unwrap_or_else(|| "default".to_string());
         self.state.session_id = Some(sid.clone());
         Ok(sid)
+    }
+
+    pub fn send_draft_async(&mut self, cx: &mut Context<Self>) {
+        let prompt = self.state.draft.trim().to_string();
+        if prompt.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        self.state.messages.push(ChatMessage {
+            id: format!("msg-{}", self.state.messages.len() + 1),
+            role: ChatRole::User,
+            content: prompt.clone(),
+            timestamp_ms: now_ms(),
+        });
+        if self.active_title == "New Chat" && !prompt.is_empty() {
+            let short: String = prompt.chars().take(34).collect();
+            self.active_title = if prompt.chars().count() > 34 {
+                format!("{short}...")
+            } else {
+                short
+            };
+        }
+        self.context_conversation_tokens += (prompt.len() as u64 / 4).max(1);
+        self.last_error = None;
+        self.state.draft.clear();
+        self.attachments.clear();
+        self.state.streaming = true;
+
+        let existing_sid = self
+            .state
+            .session_id
+            .clone()
+            .filter(|s| s != "default" && !s.is_empty());
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let sid = if let Some(s) = existing_sid {
+                        s
+                    } else {
+                        let val = engine.create_session("New Studio Session")?;
+                        val.pointer("/data/id")
+                            .or_else(|| val.get("id"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string())
+                            .ok_or_else(|| "Failed to create session".to_string())?
+                    };
+                    let send_res = engine.send_prompt(&sid, &prompt);
+                    Ok::<(String, Result<serde_json::Value, String>), String>((sid, send_res))
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                match result {
+                    Ok((sid, Ok(_))) => {
+                        panel.state.session_id = Some(sid);
+                    }
+                    Ok((sid, Err(err))) => {
+                        panel.state.session_id = Some(sid);
+                        panel.last_error = Some(err);
+                        panel.state.streaming = false;
+                    }
+                    Err(err) => {
+                        panel.last_error = Some(err);
+                        panel.state.streaming = false;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn send_draft(&mut self) -> Result<(), String> {
@@ -1372,6 +1446,7 @@ impl Render for ChatPanel {
                                             .h_flex()
                                             .flex_1()
                                             .min_w_0()
+                                            .overflow_hidden()
                                             .items_center()
                                             .gap_1p5()
                                             .child(
@@ -1761,11 +1836,18 @@ impl Render for ChatPanel {
                                                             cx.notify();
                                                             return;
                                                         }
-                                                        if let Some(input) = &this.composer_input {
-                                                            this.state.draft =
-                                                                input.read(cx).value().to_string();
-                                                        }
-                                                        if this.send_draft().is_ok() {
+                                                        let draft = this
+                                                            .composer_input
+                                                            .as_ref()
+                                                            .map(|i| i.read(cx).value().to_string())
+                                                            .unwrap_or_else(|| {
+                                                                this.state.draft.clone()
+                                                            });
+                                                        if !draft.trim().is_empty()
+                                                            || !this.attachments.is_empty()
+                                                        {
+                                                            this.state.draft = draft;
+                                                            this.send_draft_async(cx);
                                                             if let Some(input) =
                                                                 this.composer_input.clone()
                                                             {

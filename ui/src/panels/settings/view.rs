@@ -239,12 +239,13 @@ impl SettingsPanel {
     pub fn refresh_cli_status_async(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let (status_res, quota_res) = cx
+            let (status_res, quota_res, cfg_res) = cx
                 .background_executor()
                 .spawn(async move {
                     let s = engine.dispatch_json("GET", "/api/providers/local-cli/status", Value::Null);
                     let q = engine.dispatch_json("GET", "/api/providers/local-cli/quota", Value::Null);
-                    (s, q)
+                    let c = engine.dispatch_json("GET", "/api/config", Value::Null);
+                    (s, q, c)
                 })
                 .await;
             let _ = this.update(cx, |panel, cx| {
@@ -254,6 +255,31 @@ impl SettingsPanel {
                 if let Ok(q) = quota_res {
                     panel.cli_quotas = parse_cli_quota_buckets(&q);
                     apply_cli_quota_meta(&mut panel.cli_sources, &q);
+                }
+                if panel.active_cli_id.is_none() {
+                    if let Ok(cfg) = cfg_res {
+                        if let Some(m) = cfg.get("model").and_then(|v| v.as_str()) {
+                            let lower = m.to_ascii_lowercase();
+                            let inferred = if lower.contains("kiro") {
+                                Some("kiro")
+                            } else if lower.contains("codex") || lower.contains("gpt-5.") {
+                                Some("codex")
+                            } else if lower.contains("opencode") {
+                                Some("opencode")
+                            } else if lower.contains("antigravity") || lower.contains("gemini-3") {
+                                Some("antigravity")
+                            } else if lower.contains("claude") {
+                                Some("claude")
+                            } else if lower.contains("9router") {
+                                Some("9router")
+                            } else {
+                                None
+                            };
+                            if let Some(id) = inferred {
+                                panel.active_cli_id = Some(id.to_string());
+                            }
+                        }
+                    }
                 }
                 panel.apply_active_cli();
                 cx.notify();

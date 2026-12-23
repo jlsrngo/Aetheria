@@ -125,8 +125,16 @@ impl WorkstationShell {
                     continue;
                 }
                 let updated = chat_weak.update(cx, |panel, cx| {
+                    let was_streaming = panel.state.streaming;
                     for ev in &batch {
                         panel.apply_engine_event(ev);
+                    }
+                    if was_streaming && !panel.state.streaming {
+                        if let Some(sid) = panel.state.session_id.clone() {
+                            if sid != "default" {
+                                panel.load_session_messages_async(sid, cx);
+                            }
+                        }
                     }
                     cx.notify();
                 });
