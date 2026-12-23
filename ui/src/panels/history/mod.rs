@@ -16,6 +16,34 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const DAY_MS: u64 = 86_400_000;
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn date_bucket(updated_ms: u64, now_ms: u64) -> (usize, &'static str) {
+    if updated_ms == 0 || now_ms == 0 {
+        return (4, "Older");
+    }
+    let today_start = (now_ms / DAY_MS) * DAY_MS;
+    if updated_ms >= today_start {
+        (0, "Today")
+    } else if updated_ms >= today_start.saturating_sub(DAY_MS) {
+        (1, "Yesterday")
+    } else if updated_ms >= today_start.saturating_sub(7 * DAY_MS) {
+        (2, "Earlier this week")
+    } else if updated_ms >= today_start.saturating_sub(30 * DAY_MS) {
+        (3, "Earlier this month")
+    } else {
+        (4, "Older")
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HistoryFilter {
@@ -31,6 +59,7 @@ pub struct HistorySessionItem {
     pub title: String,
     pub workspace: String,
     pub message_count: usize,
+    pub updated_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -141,11 +170,17 @@ impl HistoryPanel {
                         .or_else(|| item.get("message_count"))
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0) as usize;
+                    let updated_ms = item
+                        .pointer("/time/updated")
+                        .or_else(|| item.pointer("/time/created"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
                     Some(HistorySessionItem {
                         id,
                         title,
                         workspace,
                         message_count,
+                        updated_ms,
                     })
                 })
                 .collect();
@@ -190,11 +225,17 @@ impl HistoryPanel {
                                 .or_else(|| item.get("message_count"))
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0) as usize;
+                            let updated_ms = item
+                                .pointer("/time/updated")
+                                .or_else(|| item.pointer("/time/created"))
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
                             Some(HistorySessionItem {
                                 id,
                                 title,
                                 workspace,
                                 message_count,
+                                updated_ms,
                             })
                         })
                         .collect();
@@ -346,10 +387,17 @@ impl Render for HistoryPanel {
         let empty_count = total.saturating_sub(active_count);
         let filtered = self.filtered_sessions();
 
-        let mut grouped: BTreeMap<String, Vec<HistorySessionItem>> = BTreeMap::new();
+        let now_ms = now_epoch_ms();
+        let mut grouped_map: BTreeMap<(usize, &'static str), Vec<HistorySessionItem>> =
+            BTreeMap::new();
         for s in filtered {
-            grouped.entry(s.workspace.clone()).or_default().push(s);
+            let bucket = date_bucket(s.updated_ms, now_ms);
+            grouped_map.entry(bucket).or_default().push(s);
         }
+        let grouped: Vec<(String, Vec<HistorySessionItem>)> = grouped_map
+            .into_iter()
+            .map(|((_, label), items)| (label.to_string(), items))
+            .collect();
 
         let current_filter = self.filter;
         let filter_pills = [
