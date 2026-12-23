@@ -24,8 +24,8 @@ pub use error_boundary::ErrorBoundaryState;
 pub use input::InputSpec;
 pub use notice_modal::NoticeModalSpec;
 pub use primitives::{
-    card_box, dropdown_pill_button, empty_state, icon_pill_button, kv_row, modal_backdrop,
-    panel_header, pill_badge, pill_button, pill_group, popup_card, popup_header,
+    card_box, centered_page_shell, dropdown_pill_button, empty_state, icon_pill_button, kv_row,
+    modal_backdrop, panel_header, pill_badge, pill_button, pill_group, popup_card, popup_header,
     primary_pill_button, rounded_input_box, search_input_box, secondary_pill_button, section_card,
     status_badge,
 };

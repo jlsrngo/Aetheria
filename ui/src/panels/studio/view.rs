@@ -1,5 +1,5 @@
 use crate::components::{
-    BadgeVariant, card_box, empty_state, kv_row, panel_header, status_badge,
+    BadgeVariant, card_box, centered_page_shell, empty_state, kv_row, panel_header, status_badge,
 };
 use crate::panels::studio::{
     AssetBrowserState, ClipEditorState, ClipItem, CompositorNodeItem, CompositorState,
@@ -146,101 +146,195 @@ impl StudioPanel {
 
     pub fn render_assets_only(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
-        div()
+        let body = div()
             .v_flex()
-            .size_full()
-            .bg(theme.background)
-            .child(panel_header(
-                "Asset Browser",
-                Some(format!("{} assets", self.asset_browser.assets.len())),
-                vec![],
-                cx,
-            ))
+            .gap_4()
+            .p_5()
+            .rounded(px(12.))
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
             .child(
-                div().flex_1().min_h_0().p_4().child(
-                    div().w_full().max_w(px(760.)).child(card_box(cx).child(
-                        if self.asset_browser.assets.is_empty() {
-                            empty_state(
-                                "Asset Browser",
-                                "Workspace assets (3D meshes, audio, textures) appear here.",
-                                cx,
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(Icon::new(AssetIcon::LayoutGrid).size(px(15.)))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child("Workspace Asset Catalog"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} indexed asset(s)", self.asset_browser.assets.len())),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .p_4()
+                    .rounded(px(10.))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(if self.asset_browser.assets.is_empty() {
+                        empty_state(
+                            "Asset Browser",
+                            "Workspace assets (3D meshes, audio, textures) appear here.",
+                            cx,
+                        )
+                        .into_any_element()
+                    } else {
+                        div()
+                            .v_flex()
+                            .gap_2()
+                            .children(
+                                self.asset_browser
+                                    .assets
+                                    .iter()
+                                    .map(|a| kv_row(a.name.clone(), a.category.clone(), cx)),
                             )
                             .into_any_element()
-                        } else {
-                            div()
-                                .v_flex()
-                                .gap_2()
-                                .children(self.asset_browser.assets.iter().map(|a| {
-                                    kv_row(a.name.clone(), a.category.clone(), cx)
-                                }))
-                                .into_any_element()
-                        },
-                    )),
-                ),
-            )
+                    }),
+            );
+
+        div()
+            .id("assets-page-scroll")
+            .size_full()
+            .bg(theme.background)
+            .overflow_y_scrollbar()
+            .child(centered_page_shell(
+                "Asset Browser",
+                "Browse and manage 3D meshes, textures, shaders, and audio in your workspace.",
+                body.into_any_element(),
+                cx,
+            ))
     }
 
     pub fn render_render_queue_only(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        div()
+        let body = div()
             .v_flex()
-            .size_full()
-            .bg(theme.background)
-            .child(panel_header(
-                "Render Queue",
-                Some(format!("{} jobs", self.render_queue.jobs.len())),
-                vec![
-                    Button::new("rq-page-add")
-                        .xsmall()
-                        .primary()
-                        .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
-                        .label("Queue Render")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let n = this.render_queue.jobs.len() + 1;
-                            this.render_queue.jobs.push(RenderJob {
-                                id: format!("job-{n}"),
-                                label: format!("Shot {n} (1920x1080)"),
-                                status: RenderJobStatus::Queued,
-                                progress: 0.0,
-                            });
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ],
-                cx,
-            ))
+            .gap_4()
+            .p_5()
+            .rounded(px(12.))
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
             .child(
-                div().flex_1().min_h_0().p_4().child(
-                    div().w_full().max_w(px(760.)).v_flex().gap_3()
-                        .when(self.render_queue.jobs.is_empty(), |el| {
-                            el.child(card_box(cx).child(empty_state(
-                                "Render Queue",
-                                "Queue shots for native FFmpeg/wgpu render.",
-                                cx,
-                            )))
-                        })
-                        .children(self.render_queue.jobs.iter().map(|job| {
-                            let (lbl, variant) = match job.status {
-                                RenderJobStatus::Queued => ("Queued", BadgeVariant::Secondary),
-                                RenderJobStatus::Rendering => ("Rendering", BadgeVariant::Default),
-                                RenderJobStatus::Done => ("Done", BadgeVariant::Success),
-                                RenderJobStatus::Failed => ("Failed", BadgeVariant::Danger),
-                            };
-                            card_box(cx).child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_0p5()
+                            .child(
                                 div()
                                     .h_flex()
                                     .items_center()
-                                    .justify_between()
-                                    .child(div().text_sm().child(job.label.clone()))
-                                    .child(status_badge(
-                                        format!("{lbl} {:.0}%", job.progress * 100.0),
-                                        variant,
-                                        cx,
-                                    )),
+                                    .gap_2()
+                                    .child(Icon::new(AssetIcon::Film).size(px(15.)))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child("Native Render Queue"),
+                                    ),
                             )
-                        })),
-                ),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} queued job(s)", self.render_queue.jobs.len())),
+                            ),
+                    )
+                    .child(
+                        Button::new("rq-page-add")
+                            .small()
+                            .primary()
+                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                            .label("Queue Render")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let n = this.render_queue.jobs.len() + 1;
+                                this.render_queue.jobs.push(RenderJob {
+                                    id: format!("job-{n}"),
+                                    label: format!("Shot {n} (1920x1080)"),
+                                    status: RenderJobStatus::Queued,
+                                    progress: 0.0,
+                                });
+                                cx.notify();
+                            })),
+                    ),
             )
+            .when(self.render_queue.jobs.is_empty(), |el| {
+                el.child(
+                    div()
+                        .p_4()
+                        .rounded(px(10.))
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(empty_state(
+                            "Render Queue",
+                            "Queue shots for native FFmpeg/wgpu render.",
+                            cx,
+                        )),
+                )
+            })
+            .children(self.render_queue.jobs.iter().map(|job| {
+                let (lbl, variant) = match job.status {
+                    RenderJobStatus::Queued => ("Queued", BadgeVariant::Secondary),
+                    RenderJobStatus::Rendering => ("Rendering", BadgeVariant::Default),
+                    RenderJobStatus::Done => ("Done", BadgeVariant::Success),
+                    RenderJobStatus::Failed => ("Failed", BadgeVariant::Danger),
+                };
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .p_4()
+                    .rounded(px(10.))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(div().text_sm().child(job.label.clone()))
+                    .child(status_badge(
+                        format!("{lbl} {:.0}%", job.progress * 100.0),
+                        variant,
+                        cx,
+                    ))
+            }));
+
+        div()
+            .id("render-page-scroll")
+            .size_full()
+            .bg(theme.background)
+            .overflow_y_scrollbar()
+            .child(centered_page_shell(
+                "Render Queue",
+                "Manage background wgpu and FFmpeg MP4/AAC export jobs.",
+                body.into_any_element(),
+                cx,
+            ))
     }
 
     fn render_panel_body(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {

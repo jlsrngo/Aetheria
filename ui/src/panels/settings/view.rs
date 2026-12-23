@@ -1,5 +1,5 @@
 use crate::components::{
-    BadgeVariant, card_box, empty_state, kv_row, panel_header, primary_pill_button,
+    BadgeVariant, centered_page_shell, empty_state, kv_row, primary_pill_button,
     rounded_input_box, secondary_pill_button, status_badge,
 };
 use crate::engine_bridge::EngineClient;
@@ -10,12 +10,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use std::sync::Arc;
 
@@ -192,114 +191,83 @@ impl SettingsPanel {
 
     fn tab_label(tab: SettingsTab) -> &'static str {
         match tab {
-            SettingsTab::Providers => "Providers",
-            SettingsTab::Account => "Account",
-            SettingsTab::CliConnections => "CLI",
-            SettingsTab::Mcp => "MCP",
+            SettingsTab::Providers => "Model Providers",
+            SettingsTab::CliConnections => "Connection CLI",
+            SettingsTab::Mcp => "MCP Servers",
+            SettingsTab::Account => "Account & License",
         }
     }
 
     fn tab_icon(tab: SettingsTab) -> AssetIcon {
         match tab {
             SettingsTab::Providers => AssetIcon::Cpu,
-            SettingsTab::Account => AssetIcon::User,
             SettingsTab::CliConnections => AssetIcon::Terminal,
             SettingsTab::Mcp => AssetIcon::Server,
+            SettingsTab::Account => AssetIcon::User,
         }
     }
 
-    fn tab_index(tab: SettingsTab) -> usize {
-        match tab {
-            SettingsTab::Providers => 0,
-            SettingsTab::Account => 1,
-            SettingsTab::CliConnections => 2,
-            SettingsTab::Mcp => 3,
-        }
-    }
-
-    fn tab_from_index(idx: usize) -> SettingsTab {
-        match idx {
-            1 => SettingsTab::Account,
-            2 => SettingsTab::CliConnections,
-            3 => SettingsTab::Mcp,
-            _ => SettingsTab::Providers,
-        }
-    }
-
-    fn render_account_tab(&self, cx: &App) -> impl IntoElement {
-        let state_label = if self.state.account.signed_in {
-            "Signed in"
-        } else {
-            "Signed out"
-        };
-        let display = if self.state.account.display_name.is_empty() {
-            "-".to_string()
-        } else {
-            self.state.account.display_name.clone()
-        };
-        let email = if self.state.account.email.is_empty() {
-            "-".to_string()
-        } else {
-            self.state.account.email.clone()
-        };
-        let ws = if self.state.account.workspace_dir.is_empty() {
-            "-".to_string()
-        } else {
-            self.state.account.workspace_dir.clone()
-        };
-        card_box(cx)
+    fn section_card_shell(
+        icon: AssetIcon,
+        title: &'static str,
+        subtitle: &'static str,
+        action: Option<gpui_kit::AnyElement>,
+        content: gpui_kit::AnyElement,
+        cx: &App,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .v_flex()
+            .gap_4()
+            .p_5()
+            .rounded(px(12.))
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
             .child(
                 div()
                     .h_flex()
                     .items_center()
-                    .gap_2()
-                    .child(Icon::new(AssetIcon::User).size(px(15.)))
-                    .child(div().text_sm().font_semibold().child("Account Profile")),
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(Icon::new(icon).size(px(15.)))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child(title),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(subtitle),
+                            ),
+                    )
+                    .when_some(action, |el, a| el.child(a)),
             )
-            .child(kv_row("Status", state_label, cx))
-            .child(kv_row("Display Name", display, cx))
-            .child(kv_row("Email", email, cx))
-            .child(kv_row("Workspace", ws, cx))
+            .child(content)
     }
 
-    fn render_cli_tab(&self, cx: &App) -> impl IntoElement {
+    fn inner_row_card(cx: &App) -> gpui_kit::Div {
         let theme = cx.theme();
         div()
-            .v_flex()
-            .gap_3()
-            .when(self.state.cli_connections.is_empty(), |el| {
-                el.child(card_box(cx).child(empty_state(
-                    "No CLI connections",
-                    "Local CLI providers registered by the engine appear here.",
-                    cx,
-                )))
-            })
-            .children(self.state.cli_connections.iter().map(|c| {
-                let (status, variant) = if c.connected {
-                    ("Connected", BadgeVariant::Success)
-                } else {
-                    ("Disconnected", BadgeVariant::Secondary)
-                };
-                card_box(cx).child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .v_flex()
-                                .gap_1()
-                                .child(div().text_sm().font_semibold().child(c.name.clone()))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(c.command.clone()),
-                                ),
-                        )
-                        .child(status_badge(status, variant, cx)),
-                )
-            }))
+            .p_4()
+            .rounded(px(10.))
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
     }
 }
 
@@ -314,46 +282,99 @@ impl Render for SettingsPanel {
         let theme = cx.theme().clone();
         let tabs = [
             SettingsTab::Providers,
-            SettingsTab::Account,
             SettingsTab::CliConnections,
             SettingsTab::Mcp,
+            SettingsTab::Account,
         ];
-        let active_idx = Self::tab_index(self.state.active_tab);
-        let status = self.state.status_message.clone();
+        let active_tab = self.state.active_tab;
 
-        let actions = vec![
-            Button::new("settings-refresh")
-                .xsmall()
-                .ghost()
-                .icon(Icon::new(AssetIcon::RefreshCw).size(px(13.)))
-                .label("Refresh")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let _ = this.refresh_providers();
-                    cx.notify();
-                }))
-                .into_any_element(),
-            Button::new("settings-add-provider")
-                .xsmall()
-                .primary()
-                .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
-                .label("Add Provider")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.active_tab = SettingsTab::Providers;
-                    this.open_new_provider_form();
-                    cx.notify();
-                }))
-                .into_any_element(),
-        ];
+        let tab_bar = div().h_flex().flex_wrap().gap_2().children(
+            tabs.into_iter().enumerate().map(|(idx, tab)| {
+                let is_active = tab == active_tab;
+                div()
+                    .id(("settings-tab-card", idx))
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(36.))
+                    .px_4()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_xs()
+                    .bg(if is_active {
+                        theme.secondary
+                    } else {
+                        theme.sidebar
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        theme.input
+                    } else {
+                        theme.border
+                    })
+                    .text_color(if is_active {
+                        theme.foreground
+                    } else {
+                        theme.secondary_foreground
+                    })
+                    .hover(|s| s.bg(theme.list_hover))
+                    .when(is_active, |el| el.font_semibold())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_tab(tab);
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(Self::tab_icon(tab))
+                            .size(px(14.))
+                            .text_color(if is_active {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            }),
+                    )
+                    .child(Self::tab_label(tab))
+            }),
+        );
 
-        let body = match self.state.active_tab {
+        let section = match active_tab {
             SettingsTab::Providers => {
                 let providers = self.state.providers.clone();
                 let show_form = self.state.show_provider_form;
-                div()
+                let action = div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("settings-refresh")
+                            .small()
+                            .secondary()
+                            .icon(Icon::new(AssetIcon::RefreshCw).size(px(13.)))
+                            .label("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.refresh_providers();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-add-provider")
+                            .small()
+                            .primary()
+                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
+                            .label("Add Provider")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_new_provider_form();
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element();
+
+                let content = div()
                     .v_flex()
                     .gap_3()
                     .when(show_form, |el| {
-                        let form = card_box(cx)
+                        let form = Self::inner_row_card(cx)
+                            .v_flex()
+                            .gap_3()
                             .child(div().text_sm().font_semibold().child("Add Provider"))
                             .child(if let Some(inp) = &self.label_input {
                                 rounded_input_box(inp, cx).into_any_element()
@@ -426,7 +447,7 @@ impl Render for SettingsPanel {
                         el.child(form)
                     })
                     .when(providers.is_empty() && !show_form, |el| {
-                        el.child(card_box(cx).child(empty_state(
+                        el.child(Self::inner_row_card(cx).child(empty_state(
                             "No providers configured",
                             "Click Refresh to load from the engine or Add Provider to configure one.",
                             cx,
@@ -435,65 +456,132 @@ impl Render for SettingsPanel {
                     .children(providers.into_iter().enumerate().map(|(idx, p)| {
                         let toggle_id = p.id.clone();
                         let delete_id = p.id.clone();
-                        card_box(cx).child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .v_flex()
-                                        .gap_0p5()
-                                        .min_w_0()
-                                        .child(div().text_sm().font_semibold().child(p.label))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .truncate()
-                                                .child(format!("{}  {}", p.model, p.base_url)),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .flex_shrink_0()
-                                        .child(
-                                            Switch::new(("prov-switch", idx))
-                                                .checked(p.enabled)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.toggle_provider(&toggle_id);
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new(("prov-del", idx))
-                                                .xsmall()
-                                                .ghost()
-                                                .icon(Icon::new(IconName::Close).size(px(13.)))
-                                                .tooltip("Delete provider")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.delete_provider(&delete_id);
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                ),
-                        )
-                    }))
-                    .into_any_element()
+                        Self::inner_row_card(cx)
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .min_w_0()
+                                    .child(
+                                        Switch::new(("prov-switch", idx))
+                                            .checked(p.enabled)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_provider(&toggle_id);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .v_flex()
+                                            .gap_0p5()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .font_semibold()
+                                                            .child(p.label),
+                                                    )
+                                                    .child(status_badge(
+                                                        p.model,
+                                                        BadgeVariant::Outline,
+                                                        cx,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(p.base_url),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                Button::new(("prov-del", idx))
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Close).size(px(13.)))
+                                    .tooltip("Delete provider")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_provider(&delete_id);
+                                        cx.notify();
+                                    })),
+                            )
+                    }));
+
+                Self::section_card_shell(
+                    AssetIcon::Cpu,
+                    "Language Model Routing & Provider Catalogs",
+                    "Manage provider credentials, API endpoints, and fallback model priority order.",
+                    Some(action),
+                    content.into_any_element(),
+                    cx,
+                )
+                .into_any_element()
             }
-            SettingsTab::Account => self.render_account_tab(cx).into_any_element(),
-            SettingsTab::CliConnections => self.render_cli_tab(cx).into_any_element(),
+            SettingsTab::CliConnections => {
+                let content = div()
+                    .v_flex()
+                    .gap_3()
+                    .when(self.state.cli_connections.is_empty(), |el| {
+                        el.child(Self::inner_row_card(cx).child(empty_state(
+                            "No CLI connections",
+                            "Local CLI providers registered by the engine appear here.",
+                            cx,
+                        )))
+                    })
+                    .children(self.state.cli_connections.iter().map(|c| {
+                        let (status, variant) = if c.connected {
+                            ("Connected", BadgeVariant::Success)
+                        } else {
+                            ("Disconnected", BadgeVariant::Secondary)
+                        };
+                        Self::inner_row_card(cx)
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_semibold().child(c.name.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(c.command.clone()),
+                                    ),
+                            )
+                            .child(status_badge(status, variant, cx))
+                    }));
+
+                Self::section_card_shell(
+                    AssetIcon::Terminal,
+                    "Local CLI Connections",
+                    "Authenticated CLI toolchains detected on this workstation.",
+                    None,
+                    content.into_any_element(),
+                    cx,
+                )
+                .into_any_element()
+            }
             SettingsTab::Mcp => {
                 let servers = self.state.mcp_servers.clone();
-                div()
+                let content = div()
                     .v_flex()
                     .gap_3()
                     .when(servers.is_empty(), |el| {
-                        el.child(card_box(cx).child(empty_state(
+                        el.child(Self::inner_row_card(cx).child(empty_state(
                             "No MCP servers",
                             "Configured MCP servers appear here.",
                             cx,
@@ -501,73 +589,95 @@ impl Render for SettingsPanel {
                     })
                     .children(servers.into_iter().enumerate().map(|(idx, s)| {
                         let toggle_id = s.id.clone();
-                        card_box(cx).child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .v_flex()
-                                        .gap_0p5()
-                                        .child(div().text_sm().font_semibold().child(s.name))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(s.transport),
-                                        ),
-                                )
-                                .child(
-                                    Switch::new(("mcp-switch", idx))
-                                        .checked(s.enabled)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_mcp_server(&toggle_id);
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                    }))
-                    .into_any_element()
+                        Self::inner_row_card(cx)
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_semibold().child(s.name))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(s.transport),
+                                    ),
+                            )
+                            .child(
+                                Switch::new(("mcp-switch", idx))
+                                    .checked(s.enabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_mcp_server(&toggle_id);
+                                        cx.notify();
+                                    })),
+                            )
+                    }));
+
+                Self::section_card_shell(
+                    AssetIcon::Server,
+                    "MCP Server Connections",
+                    "Enable or disable Model Context Protocol tool servers.",
+                    None,
+                    content.into_any_element(),
+                    cx,
+                )
+                .into_any_element()
+            }
+            SettingsTab::Account => {
+                let state_label = if self.state.account.signed_in {
+                    "Signed in"
+                } else {
+                    "Signed out"
+                };
+                let display = if self.state.account.display_name.is_empty() {
+                    "-".to_string()
+                } else {
+                    self.state.account.display_name.clone()
+                };
+                let email = if self.state.account.email.is_empty() {
+                    "-".to_string()
+                } else {
+                    self.state.account.email.clone()
+                };
+                let ws = if self.state.account.workspace_dir.is_empty() {
+                    "-".to_string()
+                } else {
+                    self.state.account.workspace_dir.clone()
+                };
+                let content = Self::inner_row_card(cx)
+                    .v_flex()
+                    .gap_1()
+                    .child(kv_row("Status", state_label, cx))
+                    .child(kv_row("Display Name", display, cx))
+                    .child(kv_row("Email", email, cx))
+                    .child(kv_row("Workspace", ws, cx));
+
+                Self::section_card_shell(
+                    AssetIcon::User,
+                    "Account & Workspace Profile",
+                    "Manage active account identity and workspace binding.",
+                    None,
+                    content.into_any_element(),
+                    cx,
+                )
+                .into_any_element()
             }
         };
 
+        let body = div().v_flex().gap_4().child(tab_bar).child(section);
+
         div()
-            .v_flex()
+            .id("settings-scroll")
             .size_full()
-            .min_w_0()
             .bg(theme.background)
-            .child(panel_header("Settings", status, actions, cx))
-            .child(
-                div()
-                    .px_4()
-                    .pt_2()
-                    .bg(theme.sidebar)
-                    .border_b_1()
-                    .border_color(theme.sidebar_border)
-                    .child(
-                        TabBar::new("settings-tabs")
-                            .underline()
-                            .selected_index(active_idx)
-                            .children(tabs.into_iter().enumerate().map(|(idx, tab)| {
-                                Tab::new()
-                                    .prefix(Icon::new(Self::tab_icon(tab)).size(px(13.)))
-                                    .label(Self::tab_label(tab))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_tab(Self::tab_from_index(idx));
-                                        cx.notify();
-                                    }))
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .p_4()
-                    .child(div().w_full().max_w(px(672.)).child(body)),
-            )
+            .overflow_y_scrollbar()
+            .child(centered_page_shell(
+                "Studio System Settings",
+                "Configure model routing, CLI providers, MCP servers, and workspace profile.",
+                body.into_any_element(),
+                cx,
+            ))
     }
 }

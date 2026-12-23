@@ -319,3 +319,46 @@ pub fn kv_row(label: impl Into<String>, value: impl Into<String>, cx: &App) -> i
                 .child(value.into()),
         )
 }
+
+pub fn centered_page_shell(
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    body: AnyElement,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .px_6()
+        .py_6()
+        .child(
+            div()
+                .v_flex()
+                .w(relative(0.75))
+                .max_w(px(1100.))
+                .min_w(px(560.))
+                .gap_5()
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child(title.into()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(subtitle.into()),
+                        ),
+                )
+                .child(body),
+        )
+}

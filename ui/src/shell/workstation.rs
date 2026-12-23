@@ -1,6 +1,6 @@
 use crate::components::{
-    aetheria_emblem, card_box, empty_state, kv_row, modal_backdrop, popup_card, popup_header,
-    primary_pill_button,
+    aetheria_emblem, centered_page_shell, empty_state, kv_row, modal_backdrop, popup_card,
+    popup_header, primary_pill_button,
 };
 use crate::engine_bridge::EngineClient;
 use crate::engine_stub::EngineStub;
@@ -570,27 +570,53 @@ impl WorkstationShell {
     }
 
     fn render_history_page(&self, cx: &App) -> impl IntoElement {
-        div()
+        let theme = cx.theme();
+        let body = div()
             .v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .p_6()
+            .gap_4()
+            .p_5()
+            .rounded(px(12.))
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
             .child(
-                div().w_full().max_w(px(672.)).child(
-                    card_box(cx)
-                        .child(popup_header(
-                            "Session & Render History",
-                            "Recent agent sessions and render exports appear here.",
-                            cx,
-                        ))
-                        .child(empty_state(
-                            "No history yet",
-                            "Start a conversation or queue a render to populate history.",
-                            cx,
-                        )),
-                ),
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(AssetIcon::Clock).size(px(15.)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child("Recent Activity"),
+                    ),
             )
+            .child(
+                div()
+                    .p_4()
+                    .rounded(px(10.))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(empty_state(
+                        "No history yet",
+                        "Start a conversation or queue a render to populate history.",
+                        cx,
+                    )),
+            );
+
+        div()
+            .id("history-page-scroll")
+            .size_full()
+            .bg(theme.background)
+            .child(centered_page_shell(
+                "Session & Render History",
+                "Inspect past agent conversations, builds, and video exports.",
+                body.into_any_element(),
+                cx,
+            ))
     }
 }
 
