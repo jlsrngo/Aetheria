@@ -13,6 +13,7 @@ members = [
   "core/scene-core",
   "core/studio-host",
   "src-tauri",
+  "ui",
 ]
 
 [workspace.package]
