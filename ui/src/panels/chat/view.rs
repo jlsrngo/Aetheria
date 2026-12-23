@@ -5,9 +5,11 @@ use crate::panels::chat::{
     ChatAttachment, ChatMessage, ChatPanelState, ChatRole, ImageLightboxState, PromptQueue,
     QuestionPromptCardState, SubagentBarState,
 };
+use crate::theme::tabular_nums;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::plot::shape::{Arc as RingArc, ArcData};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
@@ -17,10 +19,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, AppContext as _, Context, ElementId, Entity, EventEmitter, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Anchor, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity, EventEmitter,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    canvas, div, px, relative,
 };
+use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,11 +41,161 @@ fn now_ms() -> u64 {
 }
 
 const DEFAULT_MODELS: &[&str] = &[
-    "Default Model",
+    "auto",
     "Claude Sonnet 4.5",
     "Gemini 2.5 Pro",
     "GPT-5",
 ];
+
+const REASONING_EFFORTS: [&str; 4] = ["low", "medium", "high", "tiered"];
+const DEFAULT_CONTEXT_LIMIT: u64 = 128_000;
+
+fn format_token_compact(n: u64) -> String {
+    if n >= 1_000_000 {
+        let m = n as f64 / 1_000_000.0;
+        if (m - m.round()).abs() < 0.05 {
+            format!("{:.0}M", m)
+        } else {
+            format!("{:.1}M", m)
+        }
+    } else if n >= 1_000 {
+        let k = n as f64 / 1_000.0;
+        if (k - k.round()).abs() < 0.05 {
+            format!("{:.0}K", k)
+        } else {
+            format!("{:.1}K", k)
+        }
+    } else {
+        n.to_string()
+    }
+}
+
+fn format_hhmm(ms: u64) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    let total_mins = (ms / 60_000) % 1440;
+    let h = total_mins / 60;
+    let m = total_mins % 60;
+    format!("{h:02}.{m:02}")
+}
+
+#[derive(IntoElement)]
+struct ContextRingTrigger {
+    id: ElementId,
+    used: u64,
+    limit: u64,
+    pct: u64,
+    tooltip_text: SharedString,
+    selected: bool,
+    open: bool,
+}
+
+impl ContextRingTrigger {
+    fn new(
+        id: impl Into<ElementId>,
+        used: u64,
+        limit: u64,
+        pct: u64,
+        tooltip_text: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            used,
+            limit,
+            pct,
+            tooltip_text: tooltip_text.into(),
+            selected: false,
+            open: false,
+        }
+    }
+}
+
+impl Selectable for ContextRingTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for ContextRingTrigger {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tooltip_text = self.tooltip_text.clone();
+        let active = self.open || self.selected;
+        let used = self.used;
+        let limit = self.limit.max(1);
+        let pct = self.pct;
+        let track_color = cx.theme().muted_foreground.opacity(0.45);
+        let fill_color = if pct >= 90 {
+            cx.theme().danger
+        } else if pct >= 75 {
+            cx.theme().primary
+        } else {
+            cx.theme().foreground
+        };
+
+        div()
+            .id(self.id)
+            .w(px(24.))
+            .h(px(24.))
+            .flex_shrink_0()
+            .h_flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .when(active, |d| d.bg(cx.theme().list_active))
+            .hover(|s| s.bg(cx.theme().list_hover))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
+            .child(
+                canvas(
+                    move |bounds: Bounds<Pixels>, _, _| bounds,
+                    move |_, bounds, window, _| {
+                        let size = bounds.size.width.min(bounds.size.height).as_f32();
+                        let mid_r = (size * 0.5) - 2.0;
+                        let track_half = 0.7f32;
+                        let fill_half = 1.65f32;
+                        let base_arc = RingArc::new()
+                            .inner_radius((mid_r - track_half).max(1.0))
+                            .outer_radius(mid_r + track_half);
+                        base_arc.paint(
+                            &ArcData::new(&(), 0, 100., 0., TAU),
+                            track_color,
+                            &bounds,
+                            window,
+                        );
+                        if used > 0 {
+                            let frac = (used as f32 / limit as f32).clamp(0.08, 1.0);
+                            let active_arc = RingArc::new()
+                                .inner_radius((mid_r - fill_half).max(0.5))
+                                .outer_radius(mid_r + fill_half);
+                            active_arc.paint(
+                                &ArcData::new(&(), 1, frac * 100., 0., frac * TAU),
+                                fill_color,
+                                &bounds,
+                                window,
+                            );
+                        }
+                    },
+                )
+                .w(px(16.))
+                .h(px(16.)),
+            )
+    }
+}
 
 #[derive(IntoElement)]
 struct ModelPickerTrigger {
@@ -134,6 +288,13 @@ pub struct ChatPanel {
     pub last_error: Option<String>,
     pub show_thinking: bool,
     pub model_menu_open: bool,
+    pub effort_menu_open: bool,
+    pub reasoning_effort: String,
+    pub context_menu_open: bool,
+    pub context_limit: u64,
+    pub context_instructions_tokens: u64,
+    pub context_conversation_tokens: u64,
+    pub active_title: String,
     pub available_models: Vec<String>,
     pub engine: Arc<dyn EngineClient>,
     composer_input: Option<Entity<TextareaState>>,
@@ -156,6 +317,13 @@ impl ChatPanel {
             last_error: None,
             show_thinking: true,
             model_menu_open: false,
+            effort_menu_open: false,
+            reasoning_effort: "medium".to_string(),
+            context_menu_open: false,
+            context_limit: DEFAULT_CONTEXT_LIMIT,
+            context_instructions_tokens: 0,
+            context_conversation_tokens: 0,
+            active_title: "New Chat".to_string(),
             available_models: DEFAULT_MODELS.iter().map(|s| s.to_string()).collect(),
             engine,
             composer_input: None,
@@ -171,7 +339,7 @@ impl ChatPanel {
         let mut panel = Self::with_engine(engine);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Ask anything, type @ to mention files, / for commands...")
+                .placeholder("Ask anything, @ for files, / for commands...")
                 .auto_grow(2, 6)
         });
         let sub =
@@ -227,6 +395,15 @@ impl ChatPanel {
             content: prompt.clone(),
             timestamp_ms: now_ms(),
         });
+        if self.active_title == "New Chat" && !prompt.is_empty() {
+            let short: String = prompt.chars().take(34).collect();
+            self.active_title = if prompt.chars().count() > 34 {
+                format!("{short}...")
+            } else {
+                short
+            };
+        }
+        self.context_conversation_tokens += (prompt.len() as u64 / 4).max(1);
         match self.engine.send_prompt(&sid, &prompt) {
             Ok(_) => {
                 self.last_error = None;
@@ -248,11 +425,18 @@ impl ChatPanel {
         self.state.session_id = None;
         self.state.streaming = false;
         self.last_error = None;
+        self.active_title = "New Chat".to_string();
+        self.context_conversation_tokens = 0;
     }
 
     pub fn select_model(&mut self, model: String) {
         self.state.active_model = Some(model);
         self.model_menu_open = false;
+    }
+
+    pub fn select_effort(&mut self, effort: String) {
+        self.reasoning_effort = effort;
+        self.effort_menu_open = false;
     }
 
     pub fn apply_engine_event(&mut self, event: &EngineEvent) {
@@ -297,22 +481,6 @@ impl ChatPanel {
     pub fn close_lightbox(&mut self) {
         self.lightbox.close();
     }
-
-    fn role_label(role: ChatRole) -> &'static str {
-        match role {
-            ChatRole::User => "You",
-            ChatRole::Assistant => "Aetheria",
-            ChatRole::System => "System",
-        }
-    }
-
-    fn role_badge_variant(role: ChatRole) -> BadgeVariant {
-        match role {
-            ChatRole::User => BadgeVariant::Default,
-            ChatRole::Assistant => BadgeVariant::Secondary,
-            ChatRole::System => BadgeVariant::Outline,
-        }
-    }
 }
 
 impl Default for ChatPanel {
@@ -330,8 +498,9 @@ impl Render for ChatPanel {
             .state
             .active_model
             .clone()
-            .unwrap_or_else(|| "Default Model".to_string())
+            .unwrap_or_else(|| "auto".to_string())
             .into();
+        let effort_label: SharedString = self.reasoning_effort.clone().into();
         let models = self.available_models.clone();
         let queued_count = self.queue.items.len();
         let attachment_count = self.attachments.len();
@@ -358,7 +527,26 @@ impl Render for ChatPanel {
             .is_some_and(|c| c.read(cx).focus_handle(cx).is_focused(window));
         let self_for_open = cx.entity();
         let self_for_select = cx.entity();
-        let has_draft = !self.state.draft.trim().is_empty();
+        let self_for_effort_open = cx.entity();
+        let self_for_effort_select = cx.entity();
+        let self_for_ctx = cx.entity();
+        let used_tokens = self
+            .context_instructions_tokens
+            .saturating_add(self.context_conversation_tokens);
+        let limit_tokens = self.context_limit.max(1);
+        let free_tokens = limit_tokens.saturating_sub(used_tokens);
+        let ctx_pct = ((used_tokens as f64 / limit_tokens as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u64;
+        let inst_frac = (self.context_instructions_tokens as f32 / limit_tokens as f32).clamp(0.0, 1.0);
+        let conv_frac = (self.context_conversation_tokens as f32 / limit_tokens as f32)
+            .clamp(0.0, (1.0 - inst_frac).max(0.0));
+        let used_label = format_token_compact(used_tokens);
+        let limit_label = format_token_compact(limit_tokens);
+        let inst_label = format_token_compact(self.context_instructions_tokens);
+        let conv_label = format_token_compact(self.context_conversation_tokens);
+        let free_label = format_token_compact(free_tokens);
+        let ctx_tooltip = format!("{used_label} / {limit_label} tokens ({ctx_pct}%)");
 
         div()
             .id("right-chat-panel")
@@ -372,9 +560,9 @@ impl Render for ChatPanel {
                     .h_flex()
                     .items_center()
                     .justify_between()
-                    .h(px(36.))
-                    .px_3()
-                    .gap_2()
+                    .h(px(38.))
+                    .px_2p5()
+                    .gap_1p5()
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(theme.sidebar_border)
@@ -382,68 +570,68 @@ impl Render for ChatPanel {
                         div()
                             .h_flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
+                            .flex_1()
+                            .min_w_0()
                             .child(
-                                Icon::new(AssetIcon::Bot)
-                                    .size(px(15.))
-                                    .text_color(theme.secondary_foreground),
+                                Button::new("chat-close-panel")
+                                    .icon(IconName::PanelRightClose)
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("Hide Chat Panel")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ChatPanelEvent::RequestClosePanel);
+                                    })),
                             )
                             .child(
                                 div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(6.))
-                                    .bg(theme.secondary)
-                                    .border_1()
-                                    .border_color(theme.border)
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_xs()
                                     .font_semibold()
                                     .text_color(theme.foreground)
-                                    .child("Chat"),
+                                    .truncate()
+                                    .child(self.active_title.clone()),
                             ),
                     )
                     .child(
                         div()
                             .h_flex()
                             .items_center()
-                            .gap_1()
+                            .gap_0p5()
+                            .flex_shrink_0()
                             .child(
-                                gpui_kit::base::Button::new("chat-toggle-thinking")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(24.))
-                                    .h(px(24.))
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .bg(if show_thinking {
-                                        theme.warning
+                                Button::new("chat-toggle-thinking")
+                                    .icon(if show_thinking {
+                                        IconName::Eye
                                     } else {
-                                        theme.secondary
+                                        IconName::EyeOff
                                     })
-                                    .border_1()
-                                    .border_color(if show_thinking {
-                                        theme.warning
-                                    } else {
-                                        theme.border
-                                    })
-                                    .text_color(if show_thinking {
-                                        theme.warning_foreground
-                                    } else {
-                                        theme.secondary_foreground
-                                    })
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("Toggle Thinking & Tool Traces")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_thinking = !this.show_thinking;
                                         cx.notify();
-                                    }))
-                                    .tooltip(|w, cx| {
-                                        Tooltip::new("Toggle Thinking & Tool Traces").build(w, cx)
-                                    })
-                                    .child(Icon::new(AssetIcon::Sparkles).size(px(13.))),
+                                    })),
+                            )
+                            .child(
+                                Button::new("chat-compact")
+                                    .icon(Icon::new(AssetIcon::Minimize2).size(px(13.)))
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("Compact Session"),
+                            )
+                            .child(
+                                Button::new("chat-search-sessions")
+                                    .icon(IconName::Search)
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("Search Sessions"),
                             )
                             .child(
                                 Button::new("chat-new")
-                                    .icon(Icon::new(AssetIcon::Plus).size(px(14.)))
+                                    .icon(Icon::new(AssetIcon::MessageSquarePlus).size(px(14.)))
                                     .ghost()
                                     .xsmall()
                                     .tooltip("New Chat")
@@ -453,14 +641,11 @@ impl Render for ChatPanel {
                                     })),
                             )
                             .child(
-                                Button::new("chat-close-panel")
-                                    .icon(Icon::new(AssetIcon::PanelRightClose).size(px(14.)))
+                                Button::new("chat-session-menu")
+                                    .icon(IconName::Ellipsis)
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Hide Chat Panel")
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(ChatPanelEvent::RequestClosePanel);
-                                    })),
+                                    .tooltip("Session Options"),
                             ),
                     ),
             )
@@ -523,44 +708,125 @@ impl Render for ChatPanel {
                         )
                     })
                     .when(has_messages || streaming, |el| {
-                        el.gap_2().p_3().children(
-                            self.state.messages.iter().enumerate().map(|(idx, msg)| {
+                        el.gap_4()
+                            .px_4()
+                            .py_3()
+                            .children(self.state.messages.iter().enumerate().map(|(idx, msg)| {
                                 let is_user = msg.role == ChatRole::User;
-                                div()
-                                    .v_flex()
-                                    .gap_1p5()
-                                    .p_2p5()
-                                    .rounded(px(10.))
-                                    .bg(if is_user {
-                                        theme.secondary
-                                    } else {
-                                        theme.background
-                                    })
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .child(
-                                        div().h_flex().items_center().gap_2().child(status_badge(
-                                            Self::role_label(msg.role),
-                                            Self::role_badge_variant(msg.role),
+                                let time_str = format_hhmm(msg.timestamp_ms);
+                                let copy_text = msg.content.clone();
+                                if is_user {
+                                    div()
+                                        .v_flex()
+                                        .w_full()
+                                        .items_end()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .max_w(relative(0.92))
+                                                .text_size(px(13.))
+                                                .text_right()
+                                                .text_color(theme.foreground)
+                                                .child(msg.content.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .font_features(tabular_nums())
+                                                .when(!time_str.is_empty(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(theme.muted_foreground)
+                                                            .child(time_str),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new(("chat-copy-u", idx))
+                                                        .icon(
+                                                            Icon::new(AssetIcon::Copy)
+                                                                .size(px(12.)),
+                                                        )
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .tooltip("Copy message")
+                                                        .on_click(cx.listener(
+                                                            move |_, _, _, cx| {
+                                                                cx.write_to_clipboard(
+                                                                    ClipboardItem::new_string(
+                                                                        copy_text.clone(),
+                                                                    ),
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .v_flex()
+                                        .w_full()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .font_features(tabular_nums())
+                                                .when(!time_str.is_empty(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(theme.muted_foreground)
+                                                            .child(time_str),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new(("chat-copy-a", idx))
+                                                        .icon(
+                                                            Icon::new(AssetIcon::Copy)
+                                                                .size(px(12.)),
+                                                        )
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .tooltip("Copy response")
+                                                        .on_click(cx.listener(
+                                                            move |_, _, _, cx| {
+                                                                cx.write_to_clipboard(
+                                                                    ClipboardItem::new_string(
+                                                                        copy_text.clone(),
+                                                                    ),
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            TextView::markdown(
+                                                ("chat-md", idx),
+                                                msg.content.clone(),
+                                            )
+                                            .selectable(true),
+                                        )
+                                        .into_any_element()
+                                }
+                            }))
+                            .when(streaming, |el| {
+                                el.child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .py_1()
+                                        .child(status_badge(
+                                            "Streaming...",
+                                            BadgeVariant::Default,
                                             cx,
                                         )),
-                                    )
-                                    .child(
-                                        TextView::markdown(("chat-md", idx), msg.content.clone())
-                                            .selectable(true),
-                                    )
-                            }),
-                        )
-                        .when(streaming, |el| {
-                            el.child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .p_2()
-                                    .child(status_badge("Streaming...", BadgeVariant::Default, cx)),
-                            )
-                        })
+                                )
+                            })
                     }),
             )
             .when_some(last_error, |el, err| {
@@ -666,10 +932,8 @@ impl Render for ChatPanel {
             })
             .child(
                 div()
-                    .p_3()
+                    .p_2p5()
                     .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(theme.sidebar_border)
                     .bg(theme.sidebar)
                     .child(
                         div()
@@ -698,9 +962,7 @@ impl Render for ChatPanel {
                                         .py_2()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(
-                                            "Ask anything, type @ to mention files, / for commands...",
-                                        )
+                                        .child("Ask anything, @ for files, / for commands...")
                                         .into_any_element()
                                 },
                             ))
@@ -725,7 +987,7 @@ impl Render for ChatPanel {
                                                         Icon::new(AssetIcon::Paperclip)
                                                             .size(px(14.)),
                                                     )
-                                                    .secondary()
+                                                    .ghost()
                                                     .xsmall()
                                                     .rounded(ButtonRounded::Size(px(8.)))
                                                     .tooltip("Attach file"),
@@ -754,10 +1016,8 @@ impl Render for ChatPanel {
                                                             .state
                                                             .active_model
                                                             .clone()
-                                                            .unwrap_or_else(|| {
-                                                                "Default Model".to_string()
-                                                            });
-                                                        div().v_flex().w(px(220.)).gap_0p5().children(
+                                                            .unwrap_or_else(|| "auto".to_string());
+                                                        div().v_flex().w(px(200.)).gap_0p5().children(
                                                             list.into_iter().enumerate().map(
                                                                 |(idx, name)| {
                                                                     let is_active = name == active;
@@ -808,33 +1068,298 @@ impl Render for ChatPanel {
                                                             ),
                                                         )
                                                     }),
+                                            )
+                                            .child(
+                                                Popover::new("chat-effort-popover")
+                                                    .anchor(Anchor::BottomLeft)
+                                                    .p_1()
+                                                    .open(self.effort_menu_open)
+                                                    .on_open_change(move |open, _, cx| {
+                                                        self_for_effort_open.update(cx, |p, cx| {
+                                                            p.effort_menu_open = *open;
+                                                            cx.notify();
+                                                        });
+                                                    })
+                                                    .trigger(ModelPickerTrigger::new(
+                                                        "chat-effort-picker",
+                                                        effort_label.clone(),
+                                                    ))
+                                                    .content(move |_, _, cx| {
+                                                        let t = cx.theme().clone();
+                                                        let entity = self_for_effort_select.clone();
+                                                        let active = entity
+                                                            .read(cx)
+                                                            .reasoning_effort
+                                                            .clone();
+                                                        div().v_flex().w(px(140.)).gap_0p5().children(
+                                                            REASONING_EFFORTS
+                                                                .into_iter()
+                                                                .enumerate()
+                                                                .map(|(idx, eff)| {
+                                                                    let is_active = eff == active;
+                                                                    let chosen = eff.to_string();
+                                                                    let e = entity.clone();
+                                                                    div()
+                                                                        .id(("effort-opt", idx))
+                                                                        .h_flex()
+                                                                        .items_center()
+                                                                        .justify_between()
+                                                                        .px_2p5()
+                                                                        .py_1p5()
+                                                                        .rounded(px(6.))
+                                                                        .cursor_pointer()
+                                                                        .text_xs()
+                                                                        .bg(if is_active {
+                                                                            t.list_active
+                                                                        } else {
+                                                                            t.popover
+                                                                        })
+                                                                        .hover(|s| {
+                                                                            s.bg(t.list_hover)
+                                                                        })
+                                                                        .on_click(
+                                                                            move |_, _, cx| {
+                                                                                e.update(
+                                                                                    cx,
+                                                                                    |p, cx| {
+                                                                                        p.select_effort(
+                                                                                            chosen
+                                                                                                .clone(),
+                                                                                        );
+                                                                                        cx.notify();
+                                                                                    },
+                                                                                );
+                                                                            },
+                                                                        )
+                                                                        .child(eff)
+                                                                        .when(is_active, |el| {
+                                                                            el.child(
+                                                                                Icon::new(
+                                                                                    IconName::Check,
+                                                                                )
+                                                                                .size(px(12.)),
+                                                                            )
+                                                                        })
+                                                                }),
+                                                        )
+                                                    }),
                                             ),
                                     )
                                     .child(
-                                        Button::new("chat-send")
-                                            .when(has_draft, |b| b.primary())
-                                            .when(!has_draft, |b| b.secondary())
-                                            .w(px(32.))
-                                            .h(px(32.))
-                                            .rounded(ButtonRounded::Size(px(999.)))
-                                            .icon(Icon::new(AssetIcon::Send).size(px(14.)))
-                                            .tooltip("Send message (Enter)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                if let Some(input) = &this.composer_input {
-                                                    this.state.draft =
-                                                        input.read(cx).value().to_string();
-                                                }
-                                                if this.send_draft().is_ok() {
-                                                    if let Some(input) =
-                                                        this.composer_input.clone()
-                                                    {
-                                                        input.update(cx, |s, cx| {
-                                                            s.set_value("", window, cx)
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_shrink_0()
+                                            .child(
+                                                Popover::new("chat-context-popover")
+                                                    .anchor(Anchor::BottomRight)
+                                                    .p_0()
+                                                    .open(self.context_menu_open)
+                                                    .on_open_change(move |open, _, cx| {
+                                                        self_for_ctx.update(cx, |p, cx| {
+                                                            if p.context_menu_open != *open {
+                                                                p.context_menu_open = *open;
+                                                                cx.notify();
+                                                            }
                                                         });
-                                                    }
-                                                }
-                                                cx.notify();
-                                            })),
+                                                    })
+                                                    .trigger(ContextRingTrigger::new(
+                                                        "chat-context-btn",
+                                                        used_tokens,
+                                                        limit_tokens,
+                                                        ctx_pct,
+                                                        ctx_tooltip,
+                                                    ))
+                                                    .content(move |_, _, cx| {
+                                                        let t = cx.theme().clone();
+                                                        div()
+                                                            .v_flex()
+                                                            .w(px(280.))
+                                                            .p_4()
+                                                            .gap_3()
+                                                            .rounded_xl()
+                                                            .bg(t.popover)
+                                                            .border_1()
+                                                            .border_color(t.border)
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_semibold()
+                                                                    .text_color(t.muted_foreground)
+                                                                    .child("Context Window"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .h_flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .text_xs()
+                                                                    .font_features(tabular_nums())
+                                                                    .child(
+                                                                        div()
+                                                                            .font_semibold()
+                                                                            .text_color(t.foreground)
+                                                                            .child(format!("{ctx_pct}% used")),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_color(t.muted_foreground)
+                                                                            .child(format!("{used_label} of {limit_label} tokens")),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .h_flex()
+                                                                    .w_full()
+                                                                    .h(px(6.))
+                                                                    .rounded_full()
+                                                                    .bg(t.background)
+                                                                    .border_1()
+                                                                    .border_color(t.border)
+                                                                    .overflow_hidden()
+                                                                    .when(inst_frac > 0.0, |d| {
+                                                                        d.child(
+                                                                            div()
+                                                                                .h_full()
+                                                                                .w(relative(inst_frac))
+                                                                                .bg(t.foreground),
+                                                                        )
+                                                                    })
+                                                                    .when(conv_frac > 0.0, |d| {
+                                                                        d.child(
+                                                                            div()
+                                                                                .h_full()
+                                                                                .w(relative(conv_frac))
+                                                                                .bg(t.muted_foreground),
+                                                                        )
+                                                                    }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .v_flex()
+                                                                    .gap_2()
+                                                                    .text_xs()
+                                                                    .font_features(tabular_nums())
+                                                                    .child(
+                                                                        div()
+                                                                            .h_flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .child(
+                                                                                div()
+                                                                                    .h_flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .w(px(8.))
+                                                                                            .h(px(8.))
+                                                                                            .rounded_full()
+                                                                                            .bg(t.foreground),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_color(t.secondary_foreground)
+                                                                                            .child("Instructions and tools"),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_color(t.foreground)
+                                                                                    .child(inst_label.clone()),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .h_flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .child(
+                                                                                div()
+                                                                                    .h_flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .w(px(8.))
+                                                                                            .h(px(8.))
+                                                                                            .rounded_full()
+                                                                                            .bg(t.muted_foreground),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_color(t.secondary_foreground)
+                                                                                            .child("Conversation"),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_color(t.foreground)
+                                                                                    .child(conv_label.clone()),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .h_flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .child(
+                                                                                div()
+                                                                                    .h_flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .w(px(8.))
+                                                                                            .h(px(8.))
+                                                                                            .rounded_full()
+                                                                                            .border_1()
+                                                                                            .border_color(t.muted_foreground),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_color(t.secondary_foreground)
+                                                                                            .child("Free"),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_color(t.muted_foreground)
+                                                                                    .child(free_label.clone()),
+                                                                            ),
+                                                                    ),
+                                                            )
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("chat-send")
+                                                    .primary()
+                                                    .w(px(30.))
+                                                    .h(px(30.))
+                                                    .rounded(ButtonRounded::Size(px(999.)))
+                                                    .icon(
+                                                        Icon::new(AssetIcon::ArrowUp)
+                                                            .size(px(15.)),
+                                                    )
+                                                    .tooltip("Send message (Enter)")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        if let Some(input) = &this.composer_input {
+                                                            this.state.draft =
+                                                                input.read(cx).value().to_string();
+                                                        }
+                                                        if this.send_draft().is_ok() {
+                                                            if let Some(input) =
+                                                                this.composer_input.clone()
+                                                            {
+                                                                input.update(cx, |s, cx| {
+                                                                    s.set_value("", window, cx)
+                                                                });
+                                                            }
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     ),
                             ),
                     ),
