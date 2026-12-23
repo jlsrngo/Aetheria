@@ -1,6 +1,6 @@
 use crate::components::{
-    card_box, centered_page_shell, empty_state, icon_pill_button, kv_row, primary_pill_button,
-    rounded_input_box, secondary_pill_button,
+    card_box, empty_state, icon_pill_button, primary_pill_button, rounded_input_box,
+    secondary_pill_button,
 };
 use crate::engine_bridge::EngineClient;
 use crate::engine_stub::EngineStub;
@@ -14,7 +14,7 @@ use crate::panels::settings::{ProviderDraft, ProviderEntry, SettingsPanelState, 
 use crate::theme::tabular_nums;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
@@ -56,6 +56,10 @@ pub struct SettingsPanel {
     prov_key_input: Option<Entity<InputState>>,
     prov_model_input: Option<Entity<InputState>>,
     prov_model_search_input: Option<Entity<InputState>>,
+    acc_name_input: Option<Entity<InputState>>,
+    acc_email_input: Option<Entity<InputState>>,
+    acc_plan_input: Option<Entity<InputState>>,
+    pub license_plan: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -64,8 +68,8 @@ impl SettingsPanel {
         Self::with_engine(Arc::new(EngineStub::new()))
     }
 
-    pub fn with_engine(engine: Arc<dyn EngineClient>) -> Self {
-        let mut panel = Self {
+    fn empty_with_engine(engine: Arc<dyn EngineClient>) -> Self {
+        Self {
             state: SettingsPanelState::default(),
             engine,
             providers_list: Vec::new(),
@@ -90,8 +94,16 @@ impl SettingsPanel {
             prov_key_input: None,
             prov_model_input: None,
             prov_model_search_input: None,
+            acc_name_input: None,
+            acc_email_input: None,
+            acc_plan_input: None,
+            license_plan: "Studio Pro".to_string(),
             _subscriptions: Vec::new(),
-        };
+        }
+    }
+
+    pub fn with_engine(engine: Arc<dyn EngineClient>) -> Self {
+        let mut panel = Self::empty_with_engine(engine);
         let _ = panel.refresh_providers();
         panel.refresh_cli_status();
         panel
@@ -102,7 +114,7 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut panel = Self::with_engine(engine);
+        let mut panel = Self::empty_with_engine(engine);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. OpenAI Production"));
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1"));
         let key = cx.new(|cx| {
@@ -112,6 +124,13 @@ impl SettingsPanel {
         });
         let model = cx.new(|cx| InputState::new(window, cx).placeholder("gpt-4o"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models..."));
+        let acc_name = cx.new(|cx| InputState::new(window, cx).placeholder("Display Name"));
+        let acc_email = cx.new(|cx| InputState::new(window, cx).placeholder("you@company.com"));
+        let acc_plan = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Studio Pro")
+                .default_value("Studio Pro")
+        });
 
         let s1 = cx.subscribe_in(&name, window, |this, st, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -144,7 +163,12 @@ impl SettingsPanel {
         panel.prov_key_input = Some(key);
         panel.prov_model_input = Some(model);
         panel.prov_model_search_input = Some(search);
+        panel.acc_name_input = Some(acc_name);
+        panel.acc_email_input = Some(acc_email);
+        panel.acc_plan_input = Some(acc_plan);
         panel._subscriptions.extend([s1, s2, s3, s4, s5]);
+        panel.refresh_providers_async(cx);
+        panel.refresh_cli_status_async(cx);
         panel
     }
 
@@ -156,6 +180,355 @@ impl SettingsPanel {
 
     pub fn set_tab(&mut self, tab: SettingsTab) {
         self.state.active_tab = tab;
+    }
+
+    pub fn refresh_providers_async(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.dispatch_json("GET", "/api/providers", Value::Null) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                match res {
+                    Ok(val) => {
+                        panel.providers_list = parse_providers_list(&val);
+                        panel.state.providers = panel
+                            .providers_list
+                            .iter()
+                            .map(|p| ProviderEntry {
+                                id: p.id.clone(),
+                                label: p.name.clone(),
+                                base_url: p.base_url.clone(),
+                                model: p.model.clone(),
+                                enabled: p.active,
+                            })
+                            .collect();
+                        panel.set_banner(
+                            true,
+                            format!("Loaded {} provider(s)", panel.providers_list.len()),
+                        );
+                    }
+                    Err(err) => panel.set_banner(false, err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_cli_status_async(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let (status_res, quota_res) = cx
+                .background_executor()
+                .spawn(async move {
+                    let s = engine.dispatch_json("GET", "/api/providers/local-cli/status", Value::Null);
+                    let q = engine.dispatch_json("GET", "/api/providers/local-cli/quota", Value::Null);
+                    (s, q)
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                if let Ok(val) = status_res {
+                    panel.cli_sources = parse_cli_sources(&val);
+                }
+                if let Ok(q) = quota_res {
+                    panel.cli_quotas = parse_cli_quota_buckets(&q);
+                    apply_cli_quota_meta(&mut panel.cli_sources, &q);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_cli_action_async(
+        &mut self,
+        path: &'static str,
+        body: Value,
+        cx: &mut Context<Self>,
+    ) {
+        self.cli_busy = true;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let (action_res, status_res, quota_res) = cx
+                .background_executor()
+                .spawn(async move {
+                    let a = engine.dispatch_json("POST", path, body);
+                    let s = engine.dispatch_json("GET", "/api/providers/local-cli/status", Value::Null);
+                    let q = engine.dispatch_json("GET", "/api/providers/local-cli/quota", Value::Null);
+                    (a, s, q)
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                if let Ok(val) = status_res {
+                    panel.cli_sources = parse_cli_sources(&val);
+                }
+                if let Ok(q) = quota_res {
+                    panel.cli_quotas = parse_cli_quota_buckets(&q);
+                    apply_cli_quota_meta(&mut panel.cli_sources, &q);
+                }
+                panel.cli_busy = false;
+                match action_res {
+                    Ok(v) => {
+                        let msg = v
+                            .get("message")
+                            .or_else(|| v.get("detail"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("CLI sync completed.")
+                            .to_string();
+                        panel.set_banner(true, msg);
+                    }
+                    Err(e) => panel.set_banner(false, e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_cli_quotas_async(&mut self, cx: &mut Context<Self>) {
+        self.cli_busy = true;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.dispatch_json("GET", "/api/providers/local-cli/quota", Value::Null)
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                match res {
+                    Ok(q) => {
+                        panel.cli_quotas = parse_cli_quota_buckets(&q);
+                        apply_cli_quota_meta(&mut panel.cli_sources, &q);
+                        panel.set_banner(true, "Rate limit windows refreshed.");
+                    }
+                    Err(e) => panel.set_banner(false, e),
+                }
+                panel.cli_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ping_cli_card_async(&mut self, target: &str, model: &str, cx: &mut Context<Self>) {
+        let target_s = target.to_string();
+        let model_s = model.to_string();
+        self.cli_ping_busy = Some(target_s.clone());
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.dispatch_json(
+                        "POST",
+                        "/api/providers/local-cli/ping",
+                        json!({ "target": target_s, "model": model_s }),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.cli_ping_busy = None;
+                match res {
+                    Ok(v) => {
+                        let d = v.get("data").unwrap_or(&v);
+                        let ok = d.get("success").and_then(|b| b.as_bool()).unwrap_or(true);
+                        let ms = d.get("timeMs").and_then(|n| n.as_u64());
+                        let msg = d
+                            .get("message")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or(if ok { "Bridge reachable" } else { "Ping failed" });
+                        let full = match ms {
+                            Some(t) => format!("{msg} ({t} ms)"),
+                            None => msg.to_string(),
+                        };
+                        panel.set_banner(ok, full);
+                    }
+                    Err(e) => panel.set_banner(false, e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn activate_cli_source_async(
+        &mut self,
+        source: &str,
+        model: &str,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let path = if connected {
+            "/api/providers/local-cli/connect"
+        } else {
+            "/api/providers/local-cli/login"
+        };
+        let payload = json!({ "source": source, "target": source, "model": model });
+        self.refresh_cli_action_async(path, payload, cx);
+    }
+
+    fn sign_out_cli_async(&mut self, source: &str, cx: &mut Context<Self>) {
+        let source_s = source.to_string();
+        let path = format!("/api/providers/local-cli/{source_s}");
+        self.cli_busy = true;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let (res, status_res, quota_res) = cx
+                .background_executor()
+                .spawn(async move {
+                    let r = engine.dispatch_json("DELETE", &path, Value::Null);
+                    let s = engine.dispatch_json("GET", "/api/providers/local-cli/status", Value::Null);
+                    let q = engine.dispatch_json("GET", "/api/providers/local-cli/quota", Value::Null);
+                    (r, s, q)
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                if let Ok(val) = status_res {
+                    panel.cli_sources = parse_cli_sources(&val);
+                }
+                if let Ok(q) = quota_res {
+                    panel.cli_quotas = parse_cli_quota_buckets(&q);
+                    apply_cli_quota_meta(&mut panel.cli_sources, &q);
+                }
+                panel.cli_busy = false;
+                match res {
+                    Ok(_) => panel.set_banner(true, format!("Signed out {source_s}.")),
+                    Err(e) => panel.set_banner(false, e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn fetch_models_for_form_async(&mut self, cx: &mut Context<Self>) {
+        let payload = json!({
+            "type": self.selected_preset,
+            "baseUrl": self.state.draft.base_url.trim(),
+            "apiKey": self.state.draft.api_key.trim(),
+        });
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.dispatch_json("POST", "/api/providers/fetch-models", payload)
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                match res {
+                    Ok(v) => {
+                        let list = v
+                            .get("models")
+                            .or_else(|| v.get("data"))
+                            .and_then(|a| a.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| {
+                                        x.as_str().map(|s| s.to_string()).or_else(|| {
+                                            x.get("id").and_then(|s| s.as_str()).map(|s| s.to_string())
+                                        })
+                                    })
+                                    .take(500)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let count = list.len();
+                        panel.fetched_models = list;
+                        panel.set_banner(true, format!("Fetched {count} models."));
+                    }
+                    Err(e) => panel.set_banner(false, e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn test_provider_form_async(&mut self, cx: &mut Context<Self>) {
+        let model = self
+            .selected_models
+            .first()
+            .cloned()
+            .unwrap_or_else(|| self.state.draft.model.trim().to_string());
+        let payload = json!({
+            "type": self.selected_preset,
+            "baseUrl": self.state.draft.base_url.trim(),
+            "apiKey": self.state.draft.api_key.trim(),
+            "model": model,
+        });
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.dispatch_json("POST", "/api/providers/test", payload) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                match res {
+                    Ok(v) => {
+                        let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(true);
+                        let msg = v
+                            .get("message")
+                            .or_else(|| v.get("error"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or(if ok {
+                                "Connection OK"
+                            } else {
+                                "Connection failed"
+                            })
+                            .to_string();
+                        panel.provider_test_msg = Some((ok, msg.into()));
+                    }
+                    Err(e) => {
+                        panel.provider_test_msg = Some((false, e.into()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ping_provider_card_async(&mut self, item: &ProviderItem, cx: &mut Context<Self>) {
+        let item_name = item.name.clone();
+        self.prov_ping_busy = Some(item.id.clone());
+        let payload = json!({
+            "type": item.provider_type,
+            "baseUrl": item.base_url,
+            "apiKey": item.api_key,
+            "model": item.model,
+        });
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.dispatch_json("POST", "/api/providers/test", payload) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.prov_ping_busy = None;
+                match res {
+                    Ok(v) => {
+                        let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(true);
+                        let msg = v
+                            .get("message")
+                            .or_else(|| v.get("error"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or(if ok {
+                                "Connection OK"
+                            } else {
+                                "Connection failed"
+                            });
+                        panel.set_banner(ok, format!("{item_name}: {msg}"));
+                    }
+                    Err(e) => panel.set_banner(false, format!("{item_name}: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn refresh_providers(&mut self) -> Result<(), String> {
@@ -655,10 +1028,10 @@ impl SettingsPanel {
 
     fn render_input_box(state: &Option<Entity<InputState>>, cx: &App) -> gpui_kit::AnyElement {
         if let Some(inp) = state {
-            rounded_input_box(inp, cx).into_any_element()
+            rounded_input_box(inp, cx).h(px(38.)).into_any_element()
         } else {
             div()
-                .h(px(34.))
+                .h(px(38.))
                 .px_3()
                 .rounded(px(10.))
                 .bg(cx.theme().background)
@@ -668,17 +1041,45 @@ impl SettingsPanel {
         }
     }
 
+    fn save_local_account(&mut self, cx: &mut Context<Self>) {
+        let email = self
+            .acc_email_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if email.is_empty() {
+            self.set_banner(false, "Email address is required.");
+            return;
+        }
+        let name = self
+            .acc_name_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let plan = self
+            .acc_plan_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        self.license_plan = if plan.is_empty() {
+            "Studio Pro".to_string()
+        } else {
+            plan
+        };
+        self.state.account.display_name = name;
+        self.state.account.email = email.clone();
+        self.state.account.signed_in = true;
+        self.set_banner(true, format!("Signed in as {email}."));
+    }
+
+    fn sign_out_account(&mut self) {
+        self.state.account.signed_in = false;
+        self.set_banner(true, "Signed out. Local offline mode active.");
+    }
+
     fn render_models_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let mut container = div()
-            .v_flex()
-            .gap_4()
-            .w_full()
-            .p_5()
-            .rounded(px(12.))
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border);
+        let mut container = div().v_flex().gap_4().w_full();
 
         container = container.child(
             div()
@@ -722,7 +1123,7 @@ impl SettingsPanel {
                                 "Refresh providers",
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.refresh_providers();
+                                this.refresh_providers_async(cx);
                                 cx.notify();
                             })),
                         )
@@ -1156,7 +1557,7 @@ impl SettingsPanel {
                                 secondary_pill_button("prov-fetch-models", "Sync from API")
                                     .icon(Icon::new(IconName::RefreshCw).xsmall())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.fetch_models_for_form();
+                                        this.fetch_models_for_form_async(cx);
                                         cx.notify();
                                     })),
                             ),
@@ -1321,7 +1722,7 @@ impl SettingsPanel {
                             .secondary()
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.test_provider_form();
+                                this.test_provider_form_async(cx);
                                 cx.notify();
                             })),
                     )
@@ -1561,7 +1962,7 @@ impl SettingsPanel {
                                     .border_1()
                                     .border_color(theme.input)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.ping_provider_card(&item_for_ping);
+                                        this.ping_provider_card_async(&item_for_ping, cx);
                                         cx.notify();
                                     })),
                                 )
@@ -1654,15 +2055,7 @@ impl SettingsPanel {
 
     fn render_cli_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let mut container = div()
-            .v_flex()
-            .gap_4()
-            .w_full()
-            .p_5()
-            .rounded(px(12.))
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border);
+        let mut container = div().v_flex().gap_4().w_full();
 
         container = container.child(
             div()
@@ -1708,9 +2101,10 @@ impl SettingsPanel {
                                 .px_4()
                                 .rounded_full()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.refresh_cli_action(
+                                    this.refresh_cli_action_async(
                                         "/api/providers/local-cli/ping",
                                         json!({}),
+                                        cx,
                                     );
                                     cx.notify();
                                 })),
@@ -1730,9 +2124,10 @@ impl SettingsPanel {
                             .border_1()
                             .border_color(theme.input)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_cli_action(
+                                this.refresh_cli_action_async(
                                     "/api/providers/local-cli/refresh",
                                     json!({}),
+                                    cx,
                                 );
                                 cx.notify();
                             })),
@@ -1943,7 +2338,7 @@ impl SettingsPanel {
                         .bg(theme.background)
                         .text_color(theme.foreground)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.ping_cli_card(&sid_ping, &selected_model_for_ping);
+                            this.ping_cli_card_async(&sid_ping, &selected_model_for_ping, cx);
                             cx.notify();
                         })),
                 )
@@ -1992,80 +2387,51 @@ impl SettingsPanel {
                 );
 
             let connect_btn = if cli.active && is_ok {
-                div()
-                    .id(SharedString::from(format!("cli-connect-{}", cli.id)))
-                    .h_flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .h(px(36.))
-                    .px_4()
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .bg(theme.primary)
-                    .text_color(theme.primary_foreground)
-                    .hover(|d| d.bg(theme.primary_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_cli_source(&sid_connect, &selected_model_for_connect, is_ok);
-                        cx.notify();
-                    }))
-                    .child(
-                        Icon::new(IconName::Check)
-                            .size_3p5()
-                            .text_color(theme.primary_foreground),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_semibold()
-                            .line_height(relative(1.0))
-                            .whitespace_nowrap()
-                            .child("Active"),
-                    )
+                primary_pill_button(
+                    SharedString::from(format!("cli-connect-{}", cli.id)),
+                    "Active",
+                )
+                .icon(Icon::new(IconName::Check).xsmall())
+                .flex_shrink_0()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.activate_cli_source_async(
+                        &sid_connect,
+                        &selected_model_for_connect,
+                        is_ok,
+                        cx,
+                    );
+                    cx.notify();
+                }))
+                .into_any_element()
             } else {
                 let label = if is_ok { "Use CLI" } else { "Connect" };
-                let dot_color = if is_ok {
-                    theme.success
+                let btn = secondary_pill_button(
+                    SharedString::from(format!("cli-connect-{}", cli.id)),
+                    label,
+                )
+                .flex_shrink_0()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.input)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.activate_cli_source_async(
+                        &sid_connect,
+                        &selected_model_for_connect,
+                        is_ok,
+                        cx,
+                    );
+                    cx.notify();
+                }));
+                if is_ok {
+                    btn.icon(
+                        Icon::new(IconName::CircleCheck)
+                            .xsmall()
+                            .text_color(theme.success),
+                    )
+                    .into_any_element()
                 } else {
-                    theme.muted_foreground
-                };
-                div()
-                    .id(SharedString::from(format!("cli-connect-{}", cli.id)))
-                    .h_flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .h(px(36.))
-                    .px_4()
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.input)
-                    .text_color(theme.foreground)
-                    .hover(|d| d.bg(theme.secondary_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_cli_source(&sid_connect, &selected_model_for_connect, is_ok);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w(px(6.))
-                            .h(px(6.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(dot_color),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_semibold()
-                            .line_height(relative(1.0))
-                            .whitespace_nowrap()
-                            .child(label),
-                    )
+                    btn.into_any_element()
+                }
             };
 
             card = card.child(
@@ -2103,10 +2469,11 @@ impl SettingsPanel {
                                     .items_center()
                                     .justify_center()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.activate_cli_source(
+                                        this.activate_cli_source_async(
                                             &sid_radio,
                                             &selected_model_for_radio,
                                             is_ok,
+                                            cx,
                                         );
                                         cx.notify();
                                     }))
@@ -2257,7 +2624,7 @@ impl SettingsPanel {
                                 .rounded_lg()
                                 .tooltip("Refresh quotas")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.refresh_cli_quotas();
+                                    this.refresh_cli_quotas_async(cx);
                                     cx.notify();
                                 })),
                             ),
@@ -2389,9 +2756,10 @@ impl SettingsPanel {
                             )
                             .icon(Icon::new(IconName::RefreshCw).size_3p5())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.refresh_cli_action(
+                                this.refresh_cli_action_async(
                                     "/api/providers/local-cli/refresh",
                                     json!({ "source": sid_refresh_drawer.clone() }),
+                                    cx,
                                 );
                                 cx.notify();
                             })),
@@ -2405,7 +2773,7 @@ impl SettingsPanel {
                                 .px_4()
                                 .rounded_full()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.sign_out_cli(&sid_signout);
+                                    this.sign_out_cli_async(&sid_signout, cx);
                                     cx.notify();
                                 }))
                         } else {
@@ -2417,10 +2785,11 @@ impl SettingsPanel {
                                 .px_4()
                                 .rounded_full()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.activate_cli_source(
+                                    this.activate_cli_source_async(
                                         &sid_login,
                                         &selected_model_for_login,
                                         false,
+                                        cx,
                                     );
                                     cx.notify();
                                 }))
@@ -2442,11 +2811,6 @@ impl SettingsPanel {
             .v_flex()
             .gap_4()
             .w_full()
-            .p_5()
-            .rounded(px(12.))
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .v_flex()
@@ -2510,58 +2874,238 @@ impl SettingsPanel {
             }))
     }
 
-    fn render_account_tab(&self, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        let state_label = if self.state.account.signed_in {
-            "Signed in"
-        } else {
-            "Signed out"
-        };
-        let display = if self.state.account.display_name.is_empty() {
-            "-".to_string()
-        } else {
-            self.state.account.display_name.clone()
-        };
-        let email = if self.state.account.email.is_empty() {
-            "-".to_string()
-        } else {
-            self.state.account.email.clone()
-        };
-        let ws = if self.state.account.workspace_dir.is_empty() {
-            "-".to_string()
-        } else {
-            self.state.account.workspace_dir.clone()
-        };
-        div()
+    fn render_account_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut container = div().v_flex().gap_4().w_full();
+
+        container = container.child(
+            div()
+                .v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::new(IconName::CircleUser).size_4())
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child("User Account & License"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Manage your studio profile, local offline identity, and studio license."),
+                ),
+        );
+
+        let card = div()
             .v_flex()
-            .gap_4()
-            .w_full()
-            .p_5()
-            .rounded(px(12.))
-            .bg(theme.sidebar)
+            .flex_shrink_0()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .bg(theme.secondary)
             .border_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Icon::new(AssetIcon::User).size_4())
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(theme.foreground)
-                            .child("Account & Workspace Profile"),
-                    ),
-            )
-            .child(
-                card_box(cx)
-                    .child(kv_row("Status", state_label, cx))
-                    .child(kv_row("Display Name", display, cx))
-                    .child(kv_row("Email", email, cx))
-                    .child(kv_row("Workspace", ws, cx)),
-            )
+            .border_color(theme.border);
+
+        if self.state.account.signed_in {
+            let title = if self.state.account.display_name.is_empty() {
+                self.state.account.email.clone()
+            } else {
+                format!(
+                    "{} ({})",
+                    self.state.account.display_name, self.state.account.email
+                )
+            };
+            container = container.child(
+                card.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .w(px(36.))
+                                        .h(px(36.))
+                                        .flex_shrink_0()
+                                        .rounded_md()
+                                        .bg(theme.background)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Icon::new(IconName::CircleUser)
+                                                .size_4()
+                                                .text_color(theme.foreground),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .v_flex()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!(
+                                                    "Active license: {}",
+                                                    self.license_plan
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            Button::new("acc-signout")
+                                .label("Sign Out")
+                                .danger()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sign_out_account();
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+            );
+        } else {
+            container = container.child(
+                card.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(36.))
+                                .h(px(36.))
+                                .flex_shrink_0()
+                                .rounded_md()
+                                .bg(theme.background)
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::ArrowRight)
+                                        .size_4()
+                                        .text_color(theme.secondary_foreground),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .child("Sign In to Aetheria"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Configure your local studio profile and license metadata."),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.secondary_foreground)
+                                        .child("Display Name"),
+                                )
+                                .child(Self::render_input_box(&self.acc_name_input, cx)),
+                        )
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.secondary_foreground)
+                                        .child("Email Address"),
+                                )
+                                .child(Self::render_input_box(&self.acc_email_input, cx)),
+                        )
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.secondary_foreground)
+                                        .child("License Plan"),
+                                )
+                                .child(Self::render_input_box(&self.acc_plan_input, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(
+                            primary_pill_button("acc-signin", "Sign In")
+                                .icon(Icon::new(IconName::ArrowRight).xsmall())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_local_account(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(IconName::CircleCheck).size_3())
+                        .child("Privacy & Offline Guarantee: Aetheria operates fully offline in local mode without requiring an active account or internet login."),
+                ),
+            );
+        }
+
+        container
     }
 }
 
@@ -2582,53 +3126,62 @@ impl Render for SettingsPanel {
         ];
         let active_tab = self.state.active_tab;
 
-        let tab_bar = div().h_flex().flex_wrap().gap_2().children(
-            tabs.into_iter().enumerate().map(|(idx, tab)| {
+        let tabs_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .p_1p5()
+            .rounded_xl()
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
+            .w_full()
+            .flex_shrink_0()
+            .children(tabs.into_iter().enumerate().map(|(idx, tab)| {
                 let is_active = tab == active_tab;
+                let icon_color = if is_active {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                };
                 div()
                     .id(("settings-tab-card", idx))
+                    .flex_1()
+                    .min_w_0()
                     .h_flex()
                     .items_center()
+                    .justify_center()
                     .gap_2()
-                    .h(px(36.))
-                    .px_4()
-                    .rounded(px(8.))
+                    .h(px(34.))
+                    .px_3()
+                    .rounded_full()
                     .cursor_pointer()
                     .text_xs()
-                    .bg(if is_active {
-                        theme.secondary
-                    } else {
-                        theme.sidebar
+                    .when(is_active, |el| {
+                        el.bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.input)
+                            .text_color(theme.foreground)
+                            .font_semibold()
                     })
-                    .border_1()
-                    .border_color(if is_active {
-                        theme.input
-                    } else {
-                        theme.border
+                    .when(!is_active, |el| {
+                        el.text_color(theme.secondary_foreground)
+                            .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
                     })
-                    .text_color(if is_active {
-                        theme.foreground
-                    } else {
-                        theme.secondary_foreground
-                    })
-                    .hover(|s| s.bg(theme.list_hover))
-                    .when(is_active, |el| el.font_semibold())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_tab(tab);
+                        this.status_banner = None;
                         cx.notify();
                     }))
                     .child(
                         Icon::new(Self::tab_icon(tab))
-                            .size(px(14.))
-                            .text_color(if is_active {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            }),
+                            .xsmall()
+                            .flex_shrink_0()
+                            .text_color(icon_color),
                     )
-                    .child(Self::tab_label(tab))
-            }),
-        );
+                    .child(div().truncate().child(Self::tab_label(tab)))
+            }));
 
         let section = match active_tab {
             SettingsTab::Providers => self.render_models_tab(cx).into_any_element(),
@@ -2638,36 +3191,115 @@ impl Render for SettingsPanel {
         };
 
         let banner = self.status_banner.clone();
+        let header = div()
+            .flex_shrink_0()
+            .w_full()
+            .px_6()
+            .pt_6()
+            .pb_4()
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .max_w(px(1020.))
+                    .mx_auto()
+                    .gap_4()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child("Studio System Settings"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Configure model routing, local CLI providers, MCP servers, and workspace profile."),
+                            ),
+                    )
+                    .child(tabs_row)
+                    .when_some(banner, |el, (ok, msg)| {
+                        el.child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .rounded(px(6.))
+                                .bg(theme.secondary)
+                                .border_1()
+                                .border_color(if ok { theme.input } else { theme.danger })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.foreground)
+                                        .child(msg),
+                                )
+                                .child(
+                                    Button::new("settings-banner-close")
+                                        .icon(Icon::new(IconName::Close).xsmall())
+                                        .ghost()
+                                        .xsmall()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.status_banner = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    }),
+            );
+
         let body = div()
-            .v_flex()
-            .gap_4()
-            .child(tab_bar)
-            .when_some(banner, |el, (ok, msg)| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(theme.sidebar)
-                        .border_1()
-                        .border_color(if ok { theme.border } else { theme.danger })
-                        .text_xs()
-                        .text_color(if ok { theme.foreground } else { theme.danger })
-                        .child(msg),
-                )
-            })
-            .child(section);
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .v_flex()
+                    .size_full()
+                    .min_h_full()
+                    .px_6()
+                    .pb_6()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .w_full()
+                            .max_w(px(1020.))
+                            .mx_auto()
+                            .min_h(px(540.))
+                            .p_6()
+                            .rounded_xl()
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
+                            .overflow_hidden()
+                            .child(section),
+                    ),
+            );
 
         div()
-            .id("settings-scroll")
+            .relative()
+            .v_flex()
+            .flex_1()
             .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
             .bg(theme.background)
-            .overflow_y_scrollbar()
-            .child(centered_page_shell(
-                "Studio System Settings",
-                "Configure model routing, local CLI providers, MCP servers, and workspace profile.",
-                body.into_any_element(),
-                cx,
-            ))
+            .child(header)
+            .child(body)
     }
 }
