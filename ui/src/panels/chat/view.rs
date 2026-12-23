@@ -366,17 +366,18 @@ impl ChatPanel {
 
     pub fn ensure_session(&mut self) -> Result<String, String> {
         if let Some(sid) = &self.state.session_id {
-            return Ok(sid.clone());
+            if sid != "default" {
+                return Ok(sid.clone());
+            }
         }
-        let res = self.engine.create_session("New Studio Session");
-        let sid = match res {
-            Ok(val) => val
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "default".to_string()),
-            Err(_) => "default".to_string(),
-        };
+        let val = self.engine.create_session("New Studio Session")?;
+        let sid = val
+            .pointer("/data/id")
+            .or_else(|| val.get("id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "default".to_string());
         self.state.session_id = Some(sid.clone());
         Ok(sid)
     }
