@@ -1,3 +1,4 @@
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::{IntoElement, ParentElement as _, Styled as _, div};
 
 pub fn render_app_header(title: &str, subtitle: &str) -> impl IntoElement {
