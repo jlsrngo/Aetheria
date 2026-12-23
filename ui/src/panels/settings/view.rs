@@ -1,12 +1,26 @@
+use crate::components::{BadgeVariant, empty_state, kv_row, panel_header, section_card, status_badge};
 use crate::engine_bridge::EngineClient;
 use crate::engine_stub::EngineStub;
 use crate::panels::settings::{ProviderDraft, ProviderEntry, SettingsPanelState, SettingsTab};
-use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, Window, div, px,
+};
 use std::sync::Arc;
 
 pub struct SettingsPanel {
     pub state: SettingsPanelState,
     pub engine: Arc<dyn EngineClient>,
+    label_input: Option<Entity<InputState>>,
+    url_input: Option<Entity<InputState>>,
+    model_input: Option<Entity<InputState>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsPanel {
@@ -18,7 +32,44 @@ impl SettingsPanel {
         Self {
             state: SettingsPanelState::default(),
             engine,
+            label_input: None,
+            url_input: None,
+            model_input: None,
+            _subscriptions: Vec::new(),
         }
+    }
+
+    pub fn with_inputs(
+        engine: Arc<dyn EngineClient>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Self::with_engine(engine);
+        let label = cx.new(|cx| InputState::new(window, cx).placeholder("Provider label"));
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://api.example.com/v1"));
+        let model = cx.new(|cx| InputState::new(window, cx).placeholder("Model id"));
+
+        let s1 = cx.subscribe_in(&label, window, |this, st, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.state.draft.label = st.read(cx).value().to_string();
+            }
+        });
+        let s2 = cx.subscribe_in(&url, window, |this, st, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.state.draft.base_url = st.read(cx).value().to_string();
+            }
+        });
+        let s3 = cx.subscribe_in(&model, window, |this, st, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.state.draft.model = st.read(cx).value().to_string();
+            }
+        });
+
+        panel.label_input = Some(label);
+        panel.url_input = Some(url);
+        panel.model_input = Some(model);
+        panel._subscriptions.extend([s1, s2, s3]);
+        panel
     }
 
     pub fn set_tab(&mut self, tab: SettingsTab) {
@@ -26,8 +77,44 @@ impl SettingsPanel {
     }
 
     pub fn refresh_providers(&mut self) -> Result<(), String> {
-        let _ = self.engine.list_providers()?;
-        self.state.status_message = Some("Providers refreshed".to_string());
+        let val = self.engine.list_providers()?;
+        if let Some(arr) = val.as_array() {
+            self.state.providers = arr
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_str()?.to_string();
+                    let label = item
+                        .get("name")
+                        .or_else(|| item.get("label"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&id)
+                        .to_string();
+                    let base_url = item
+                        .get("baseUrl")
+                        .or_else(|| item.get("base_url"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let model = item
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let enabled = item.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                    Some(ProviderEntry {
+                        id,
+                        label,
+                        base_url,
+                        model,
+                        enabled,
+                    })
+                })
+                .collect();
+        }
+        self.state.status_message = Some(format!(
+            "Loaded {} provider(s)",
+            self.state.providers.len()
+        ));
         Ok(())
     }
 
@@ -89,109 +176,104 @@ impl SettingsPanel {
         match tab {
             SettingsTab::Providers => "Providers",
             SettingsTab::Account => "Account",
-            SettingsTab::CliConnections => "CLI Connections",
+            SettingsTab::CliConnections => "CLI",
             SettingsTab::Mcp => "MCP",
         }
     }
 
-    fn render_providers_tab(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap_2()
-            .children(self.state.providers.iter().map(|p| {
-                let status = if p.enabled { "Enabled" } else { "Disabled" };
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .p_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_sm().font_semibold().child(p.label.clone()))
-                            .child(div().text_xs().child(p.base_url.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(div().text_xs().child(p.model.clone()))
-                            .child(div().text_xs().child(status)),
-                    )
-            }))
+    fn tab_index(tab: SettingsTab) -> usize {
+        match tab {
+            SettingsTab::Providers => 0,
+            SettingsTab::Account => 1,
+            SettingsTab::CliConnections => 2,
+            SettingsTab::Mcp => 3,
+        }
     }
 
-    fn render_account_tab(&self) -> impl IntoElement {
+    fn tab_from_index(idx: usize) -> SettingsTab {
+        match idx {
+            1 => SettingsTab::Account,
+            2 => SettingsTab::CliConnections,
+            3 => SettingsTab::Mcp,
+            _ => SettingsTab::Providers,
+        }
+    }
+
+    fn render_account_tab(&self, cx: &App) -> impl IntoElement {
         let state_label = if self.state.account.signed_in {
             "Signed in"
         } else {
             "Signed out"
         };
-        div()
+        let display = if self.state.account.display_name.is_empty() {
+            "-".to_string()
+        } else {
+            self.state.account.display_name.clone()
+        };
+        let email = if self.state.account.email.is_empty() {
+            "-".to_string()
+        } else {
+            self.state.account.email.clone()
+        };
+        let ws = if self.state.account.workspace_dir.is_empty() {
+            "-".to_string()
+        } else {
+            self.state.account.workspace_dir.clone()
+        };
+        let body = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_2()
-            .child(div().text_sm().font_semibold().child(state_label))
-            .child(div().text_xs().child(self.state.account.display_name.clone()))
-            .child(div().text_xs().child(self.state.account.email.clone()))
-            .child(div().text_xs().child(self.state.account.workspace_dir.clone()))
+            .gap_1()
+            .child(kv_row("Status", state_label, cx))
+            .child(kv_row("Display Name", display, cx))
+            .child(kv_row("Email", email, cx))
+            .child(kv_row("Workspace", ws, cx));
+        section_card("Account", body.into_any_element(), cx)
     }
 
-    fn render_cli_tab(&self) -> impl IntoElement {
+    fn render_cli_tab(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
         div()
             .flex()
             .flex_col()
             .gap_2()
+            .when(self.state.cli_connections.is_empty(), |el| {
+                el.child(empty_state(
+                    "No CLI connections",
+                    "Local CLI providers registered by the engine appear here.",
+                    cx,
+                ))
+            })
             .children(self.state.cli_connections.iter().map(|c| {
-                let status = if c.connected { "Connected" } else { "Disconnected" };
+                let (status, variant) = if c.connected {
+                    ("Connected", BadgeVariant::Success)
+                } else {
+                    ("Disconnected", BadgeVariant::Secondary)
+                };
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .p_2()
+                    .p_3()
+                    .rounded(px(6.))
+                    .bg(theme.sidebar)
+                    .border_1()
+                    .border_color(theme.border)
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_sm().child(c.name.clone()))
-                            .child(div().text_xs().child(c.command.clone())),
+                            .child(div().text_sm().font_semibold().child(c.name.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(c.command.clone()),
+                            ),
                     )
-                    .child(div().text_xs().child(status))
-            }))
-    }
-
-    fn render_mcp_tab(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(self.state.mcp_servers.iter().map(|s| {
-                let status = if s.enabled { "Enabled" } else { "Disabled" };
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .p_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_sm().child(s.name.clone()))
-                            .child(div().text_xs().child(s.transport.clone())),
-                    )
-                    .child(div().text_xs().child(status))
+                    .child(status_badge(status, variant, cx))
             }))
     }
 }
@@ -203,43 +285,293 @@ impl Default for SettingsPanel {
 }
 
 impl Render for SettingsPanel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
         let tabs = [
             SettingsTab::Providers,
             SettingsTab::Account,
             SettingsTab::CliConnections,
             SettingsTab::Mcp,
         ];
+        let active_idx = Self::tab_index(self.state.active_tab);
+        let status = self.state.status_message.clone();
+
+        let actions = vec![
+            Button::new("settings-refresh")
+                .xsmall()
+                .ghost()
+                .label("Refresh")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.refresh_providers();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            Button::new("settings-add-provider")
+                .xsmall()
+                .primary()
+                .label("+ Provider")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.active_tab = SettingsTab::Providers;
+                    this.open_new_provider_form();
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
 
         let body = match self.state.active_tab {
-            SettingsTab::Providers => self.render_providers_tab().into_any_element(),
-            SettingsTab::Account => self.render_account_tab().into_any_element(),
-            SettingsTab::CliConnections => self.render_cli_tab().into_any_element(),
-            SettingsTab::Mcp => self.render_mcp_tab().into_any_element(),
+            SettingsTab::Providers => {
+                let providers = self.state.providers.clone();
+                let show_form = self.state.show_provider_form;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(show_form, |el| {
+                        let form = div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(if let Some(inp) = &self.label_input {
+                                Input::new(inp).small().into_any_element()
+                            } else {
+                                div().text_xs().child("Label").into_any_element()
+                            })
+                            .child(if let Some(inp) = &self.url_input {
+                                Input::new(inp).small().into_any_element()
+                            } else {
+                                div().text_xs().child("Base URL").into_any_element()
+                            })
+                            .child(if let Some(inp) = &self.model_input {
+                                Input::new(inp).small().into_any_element()
+                            } else {
+                                div().text_xs().child("Model").into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("prov-save")
+                                            .small()
+                                            .primary()
+                                            .label("Save")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Some(inp) = &this.label_input {
+                                                    this.state.draft.label =
+                                                        inp.read(cx).value().to_string();
+                                                }
+                                                if let Some(inp) = &this.url_input {
+                                                    this.state.draft.base_url =
+                                                        inp.read(cx).value().to_string();
+                                                }
+                                                if let Some(inp) = &this.model_input {
+                                                    this.state.draft.model =
+                                                        inp.read(cx).value().to_string();
+                                                }
+                                                this.save_provider_draft();
+                                                for maybe in [
+                                                    this.label_input.clone(),
+                                                    this.url_input.clone(),
+                                                    this.model_input.clone(),
+                                                ] {
+                                                    if let Some(inp) = maybe {
+                                                        inp.update(cx, |s, cx| {
+                                                            s.set_value("", window, cx)
+                                                        });
+                                                    }
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("prov-cancel")
+                                            .small()
+                                            .ghost()
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.state.show_provider_form = false;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            );
+                        el.child(section_card("Add Provider", form.into_any_element(), cx))
+                    })
+                    .when(providers.is_empty() && !show_form, |el| {
+                        el.child(empty_state(
+                            "No providers configured",
+                            "Click Refresh to load from engine or + Provider to add one.",
+                            cx,
+                        ))
+                    })
+                    .children(providers.into_iter().enumerate().map(|(idx, p)| {
+                        let toggle_id = p.id.clone();
+                        let delete_id = p.id.clone();
+                        let (status_lbl, variant) = if p.enabled {
+                            ("Enabled", BadgeVariant::Success)
+                        } else {
+                            ("Disabled", BadgeVariant::Secondary)
+                        };
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .p_3()
+                            .rounded(px(6.))
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(div().text_sm().font_semibold().child(p.label))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(format!("{}  {}", p.model, p.base_url)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_shrink_0()
+                                    .child(status_badge(status_lbl, variant, cx))
+                                    .child(
+                                        Button::new(("prov-toggle", idx))
+                                            .xsmall()
+                                            .ghost()
+                                            .label(if p.enabled { "Off" } else { "On" })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_provider(&toggle_id);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("prov-del", idx))
+                                            .xsmall()
+                                            .ghost()
+                                            .label("Del")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.delete_provider(&delete_id);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                    }))
+                    .into_any_element()
+            }
+            SettingsTab::Account => self.render_account_tab(cx).into_any_element(),
+            SettingsTab::CliConnections => self.render_cli_tab(cx).into_any_element(),
+            SettingsTab::Mcp => {
+                let servers = self.state.mcp_servers.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(servers.is_empty(), |el| {
+                        el.child(empty_state(
+                            "No MCP servers",
+                            "Configured MCP servers appear here.",
+                            cx,
+                        ))
+                    })
+                    .children(servers.into_iter().enumerate().map(|(idx, s)| {
+                        let toggle_id = s.id.clone();
+                        let (lbl, variant) = if s.enabled {
+                            ("Enabled", BadgeVariant::Success)
+                        } else {
+                            ("Disabled", BadgeVariant::Secondary)
+                        };
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .p_3()
+                            .rounded(px(6.))
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_semibold().child(s.name))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(s.transport),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(status_badge(lbl, variant, cx))
+                                    .child(
+                                        Button::new(("mcp-toggle", idx))
+                                            .xsmall()
+                                            .ghost()
+                                            .label(if s.enabled { "Off" } else { "On" })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_mcp_server(&toggle_id);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                    }))
+                    .into_any_element()
+            }
         };
 
         div()
             .flex()
             .flex_col()
             .size_full()
-            .p_3()
-            .gap_3()
-            .child(div().text_base().font_semibold().child("Settings"))
+            .min_w_0()
+            .bg(theme.background)
+            .child(panel_header("Settings", status, actions, cx))
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .children(tabs.into_iter().map(|tab| {
-                        let label = Self::tab_label(tab);
-                        let el = div().px_2().py_1().text_sm().child(label);
-                        if self.state.active_tab == tab {
-                            el.font_semibold()
-                        } else {
-                            el
-                        }
-                    })),
+                    .px_3()
+                    .pt_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        TabBar::new("settings-tabs")
+                            .underline()
+                            .selected_index(active_idx)
+                            .children(tabs.into_iter().enumerate().map(|(idx, tab)| {
+                                Tab::new().label(Self::tab_label(tab)).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.set_tab(Self::tab_from_index(idx));
+                                        cx.notify();
+                                    },
+                                ))
+                            })),
+                    ),
             )
-            .child(body)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_3()
+                    .overflow_hidden()
+                    .child(body),
+            )
     }
 }

@@ -1,4 +1,5 @@
 use crate::panels::settings::ProviderDraft;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::{IntoElement, ParentElement as _, Styled as _, div};
 
 pub fn render_provider_form(draft: &ProviderDraft) -> impl IntoElement {

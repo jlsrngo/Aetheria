@@ -1,3 +1,4 @@
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::{IntoElement, ParentElement as _, Styled as _, div};
 
 pub fn render_multi_provider_auth_modal(provider_name: &str) -> impl IntoElement {
