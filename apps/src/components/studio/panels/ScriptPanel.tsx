@@ -455,7 +455,28 @@ export const ScriptPanel = memo(function ScriptPanel({
               </p>
               <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
                 Send a video creation prompt in Chat. All modular motion script files
-                (<code>index.html</code>, <code>script}
+                (<code>index.html</code>, <code>script/*.js</code>, <code>.css</code>)
+                in the project folder will appear here.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col">
+            {allScriptFiles.map((file) => {
+              const isSelected = selectedPath === file.fullPath;
+              return (
+                <button
+                  key={file.id}
+                  type="button"
+                  onClick={() => handleSelectFile(file)}
+                  title={`Open ${file.relativePath}`}
+                  className={cn(
+                    "group w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer border-l-2",
+                    isSelected
+                      ? "bg-[var(--bg-hover)] border-[var(--border-primary)]"
+                      : "border-transparent hover:bg-[var(--bg-hover)]/70"
+                  )}
+                >
                   <span className="w-4 h-4 flex items-center justify-center shrink-0">
                     {getFileIcon(file.name)}
                   </span>
