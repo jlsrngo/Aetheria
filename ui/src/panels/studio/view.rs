@@ -334,12 +334,15 @@ impl StudioPanel {
                             .child(
                                 div()
                                     .h_flex()
+                                    .w_full()
                                     .items_center()
                                     .justify_between()
                                     .gap_3()
                                     .child(
                                         div()
                                             .v_flex()
+                                            .flex_1()
+                                            .min_w_0()
                                             .gap_0p5()
                                             .child(
                                                 div()

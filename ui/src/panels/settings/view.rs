@@ -48,6 +48,7 @@ pub struct SettingsPanel {
     pub cli_model_lists: HashMap<String, Vec<String>>,
     pub cli_model_menus_open: HashMap<String, bool>,
     pub cli_ping_busy: Option<String>,
+    pub active_cli_id: Option<String>,
     pub expanded_cli: HashSet<String>,
     pub cli_busy: bool,
 
@@ -87,6 +88,7 @@ impl SettingsPanel {
             cli_model_lists: HashMap::new(),
             cli_model_menus_open: HashMap::new(),
             cli_ping_busy: None,
+            active_cli_id: None,
             expanded_cli: HashSet::new(),
             cli_busy: false,
             prov_name_input: None,
@@ -217,6 +219,16 @@ impl SettingsPanel {
         .detach();
     }
 
+    fn apply_active_cli(&mut self) {
+        if let Some(id) = self.active_cli_id.as_deref() {
+            if !self.cli_sources.iter().any(|s| s.active) {
+                for s in &mut self.cli_sources {
+                    s.active = s.id == id && s.connected && !s.expired;
+                }
+            }
+        }
+    }
+
     pub fn refresh_cli_status_async(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -236,6 +248,7 @@ impl SettingsPanel {
                     panel.cli_quotas = parse_cli_quota_buckets(&q);
                     apply_cli_quota_meta(&mut panel.cli_sources, &q);
                 }
+                panel.apply_active_cli();
                 cx.notify();
             });
         })
@@ -268,11 +281,13 @@ impl SettingsPanel {
                     panel.cli_quotas = parse_cli_quota_buckets(&q);
                     apply_cli_quota_meta(&mut panel.cli_sources, &q);
                 }
+                panel.apply_active_cli();
                 panel.cli_busy = false;
                 match action_res {
                     Ok(v) => {
                         let msg = v
                             .get("message")
+                            .or_else(|| v.pointer("/data/message"))
                             .or_else(|| v.get("detail"))
                             .and_then(|s| s.as_str())
                             .unwrap_or("CLI sync completed.")
@@ -361,13 +376,150 @@ impl SettingsPanel {
         connected: bool,
         cx: &mut Context<Self>,
     ) {
-        let path = if connected {
-            "/api/providers/local-cli/connect"
-        } else {
-            "/api/providers/local-cli/login"
-        };
-        let payload = json!({ "source": source, "target": source, "model": model });
-        self.refresh_cli_action_async(path, payload, cx);
+        let target = source.to_string();
+        let model_s = model.to_string();
+        if connected || target == "9router" {
+            self.active_cli_id = Some(target.clone());
+            for s in &mut self.cli_sources {
+                s.active = s.id == target;
+            }
+            let payload = json!({ "source": target, "target": target, "model": model_s });
+            self.refresh_cli_action_async("/api/providers/local-cli/connect", payload, cx);
+            return;
+        }
+        self.cli_busy = true;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let start_res = cx
+                .background_executor()
+                .spawn({
+                    let engine = engine.clone();
+                    let target = target.clone();
+                    async move {
+                        engine.dispatch_json(
+                            "POST",
+                            "/api/providers/local-cli/oauth/start",
+                            json!({ "target": target, "openBrowser": true }),
+                        )
+                    }
+                })
+                .await;
+            let req_id = start_res
+                .as_ref()
+                .ok()
+                .and_then(|v| {
+                    v.pointer("/data/requestId")
+                        .or_else(|| v.get("requestId"))
+                        .and_then(|s| s.as_str())
+                })
+                .unwrap_or("")
+                .to_string();
+            if req_id.is_empty() {
+                let err_msg = start_res
+                    .err()
+                    .unwrap_or_else(|| "Failed to start browser OAuth flow.".to_string());
+                let _ = this.update(cx, |panel, cx| {
+                    panel.cli_busy = false;
+                    panel.set_banner(false, err_msg);
+                    cx.notify();
+                });
+                return;
+            }
+            let _ = this.update(cx, |panel, cx| {
+                panel.cli_busy = false;
+                panel.set_banner(true, format!("Opened browser to sign in to {target}..."));
+                cx.notify();
+            });
+            for _ in 0..120 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let poll_res = cx
+                    .background_executor()
+                    .spawn({
+                        let engine = engine.clone();
+                        let req_id = req_id.clone();
+                        async move {
+                            engine.dispatch_json(
+                                "POST",
+                                "/api/providers/local-cli/oauth/status",
+                                json!({ "requestId": req_id }),
+                            )
+                        }
+                    })
+                    .await;
+                let status_str = poll_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|d| {
+                        d.pointer("/data/status")
+                            .or_else(|| d.get("status"))
+                            .and_then(|s| s.as_str())
+                    })
+                    .unwrap_or("pending")
+                    .to_string();
+                if status_str == "success" {
+                    let (status_res, quota_res) = cx
+                        .background_executor()
+                        .spawn({
+                            let engine = engine.clone();
+                            let target = target.clone();
+                            let model_s = model_s.clone();
+                            async move {
+                                let _ = engine.dispatch_json(
+                                    "POST",
+                                    "/api/providers/local-cli/connect",
+                                    json!({ "source": target, "target": target, "model": model_s }),
+                                );
+                                let s = engine.dispatch_json(
+                                    "GET",
+                                    "/api/providers/local-cli/status",
+                                    Value::Null,
+                                );
+                                let q = engine.dispatch_json(
+                                    "GET",
+                                    "/api/providers/local-cli/quota",
+                                    Value::Null,
+                                );
+                                (s, q)
+                            }
+                        })
+                        .await;
+                    let _ = this.update(cx, |panel, cx| {
+                        panel.active_cli_id = Some(target.clone());
+                        if let Ok(st) = status_res {
+                            panel.cli_sources = parse_cli_sources(&st);
+                        }
+                        if let Ok(q) = quota_res {
+                            panel.cli_quotas = parse_cli_quota_buckets(&q);
+                            apply_cli_quota_meta(&mut panel.cli_sources, &q);
+                        }
+                        panel.apply_active_cli();
+                        panel.set_banner(true, format!("Signed in and activated {target}."));
+                        cx.notify();
+                    });
+                    return;
+                }
+                if status_str == "error" {
+                    let err_msg = poll_res
+                        .as_ref()
+                        .ok()
+                        .and_then(|d| {
+                            d.pointer("/data/message")
+                                .or_else(|| d.get("message"))
+                                .and_then(|s| s.as_str())
+                        })
+                        .unwrap_or("OAuth sign-in failed.")
+                        .to_string();
+                    let _ = this.update(cx, |panel, cx| {
+                        panel.set_banner(false, err_msg);
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn sign_out_cli_async(&mut self, source: &str, cx: &mut Context<Self>) {

@@ -25,6 +25,7 @@ pub struct ShellStatusState {
     pub timeline_frame: u32,
     pub timeline_end: u32,
     pub timeline_fps: u32,
+    pub timeline_open: bool,
     pub active_panel_label: SharedString,
 }
 
@@ -37,19 +38,22 @@ impl Default for ShellStatusState {
             timeline_frame: 0,
             timeline_end: 240,
             timeline_fps: 24,
+            timeline_open: false,
             active_panel_label: "Outliner".into(),
         }
     }
 }
 
-pub fn render_status_bar<R>(
+pub fn render_status_bar<R, T>(
     active_route: AppRoute,
     status: &ShellStatusState,
     on_select_route: R,
+    on_toggle_timeline: T,
     cx: &App,
 ) -> impl IntoElement
 where
     R: Fn(AppRoute, &mut Window, &mut App) + Clone + 'static,
+    T: Fn(&mut Window, &mut App) + 'static,
 {
     let ws_label: SharedString = if status.workspace_label.is_empty() {
         "No Folder".into()
@@ -99,8 +103,28 @@ where
                                 status.timeline_frame, status.timeline_end
                             ))
                             .child(format!("{} fps", status.timeline_fps))
-                            .child("GPUI")
-                            .child("Strict Flat"),
+                            .child(
+                                gpui_kit::base::Button::new("status-toggle-timeline")
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .h(px(20.))
+                                    .px_2()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(cx.theme().list_hover))
+                                    .text_color(cx.theme().foreground)
+                                    .on_click(move |_, window, cx| on_toggle_timeline(window, cx))
+                                    .child(
+                                        Icon::new(if status.timeline_open {
+                                            AssetIcon::ChevronDown
+                                        } else {
+                                            AssetIcon::ChevronUp
+                                        })
+                                        .size(px(12.)),
+                                    )
+                                    .child("Timeline"),
+                            ),
                     ),
             )
         })

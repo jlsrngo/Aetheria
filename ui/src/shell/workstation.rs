@@ -634,6 +634,7 @@ impl Render for WorkstationShell {
             timeline_frame,
             timeline_end,
             timeline_fps,
+            timeline_open: bottom_open,
             active_panel_label: active_studio_label.into(),
         };
 
@@ -719,6 +720,7 @@ impl Render for WorkstationShell {
         };
 
         let entity_route = cx.entity();
+        let entity_timeline = cx.entity();
 
         div()
             .id("workstation-root")
@@ -827,6 +829,12 @@ impl Render for WorkstationShell {
                 move |route, _, cx| {
                     entity_route.update(cx, |s, cx| {
                         s.select_route(route, cx);
+                    });
+                },
+                move |_, cx| {
+                    entity_timeline.update(cx, |s, cx| {
+                        s.shell.toggle_timeline();
+                        cx.notify();
                     });
                 },
                 cx,
