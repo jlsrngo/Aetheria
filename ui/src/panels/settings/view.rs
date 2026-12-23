@@ -256,8 +256,8 @@ impl SettingsPanel {
                     panel.cli_quotas = parse_cli_quota_buckets(&q);
                     apply_cli_quota_meta(&mut panel.cli_sources, &q);
                 }
-                if panel.active_cli_id.is_none() {
-                    if let Ok(cfg) = cfg_res {
+                if let Ok(cfg) = cfg_res {
+                    if panel.active_cli_id.is_none() {
                         if let Some(m) = cfg.get("model").and_then(|v| v.as_str()) {
                             let lower = m.to_ascii_lowercase();
                             let inferred = if lower.contains("kiro") {
@@ -278,6 +278,28 @@ impl SettingsPanel {
                             if let Some(id) = inferred {
                                 panel.active_cli_id = Some(id.to_string());
                             }
+                        }
+                    }
+                    if let Some(acc) = cfg.get("account").and_then(|v| v.as_object()) {
+                        let email = acc
+                            .get("email")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if !email.is_empty() {
+                            panel.state.account.email = email;
+                            panel.state.account.display_name = acc
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            panel.license_plan = acc
+                                .get("plan")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("Studio Pro")
+                                .to_string();
+                            panel.state.account.signed_in = true;
                         }
                     }
                 }
@@ -1103,14 +1125,46 @@ impl SettingsPanel {
         } else {
             plan
         };
-        self.state.account.display_name = name;
+        self.state.account.display_name = name.clone();
         self.state.account.email = email.clone();
         self.state.account.signed_in = true;
+        let plan_s = self.license_plan.clone();
+        let email_s = email.clone();
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.dispatch_json(
+                        "PATCH",
+                        "/api/config",
+                        json!({
+                            "account": {
+                                "email": email_s,
+                                "name": name,
+                                "plan": plan_s
+                            }
+                        }),
+                    )
+                })
+                .await;
+        })
+        .detach();
         self.set_banner(true, format!("Signed in as {email}."));
     }
 
-    fn sign_out_account(&mut self) {
+    fn sign_out_account(&mut self, cx: &mut Context<Self>) {
         self.state.account.signed_in = false;
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.dispatch_json("PATCH", "/api/config", json!({ "account": Value::Null }))
+                })
+                .await;
+        })
+        .detach();
         self.set_banner(true, "Signed out. Local offline mode active.");
     }
 
@@ -3021,7 +3075,7 @@ impl SettingsPanel {
                                 .danger()
                                 .small()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sign_out_account();
+                                    this.sign_out_account(cx);
                                     cx.notify();
                                 })),
                         ),

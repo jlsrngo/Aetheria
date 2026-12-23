@@ -47,6 +47,13 @@ const DEFAULT_MODELS: &[&str] = &["auto"];
 
 const REASONING_EFFORTS: [&str; 4] = ["low", "medium", "high", "tiered"];
 const DEFAULT_CONTEXT_LIMIT: u64 = 128_000;
+const SLASH_COMMANDS: &[(&str, &str)] = &[
+    ("/new", "Start a new chat session"),
+    ("/compact", "Summarize and compact context window"),
+    ("/thinking", "Toggle reasoning & tool traces"),
+    ("/history", "Open Chat History"),
+    ("/clear", "Clear current conversation"),
+];
 
 fn format_token_compact(n: u64) -> String {
     if n >= 1_000_000 {
@@ -305,6 +312,7 @@ pub struct ChatPanel {
     pub available_models: Vec<String>,
     pub msg_reasoning: HashMap<String, String>,
     pub msg_durations: HashMap<String, u64>,
+    pub msg_steps: HashMap<String, Vec<String>>,
     pub expanded_work_groups: HashSet<String>,
     stream_started_ms: Option<u64>,
     pub engine: Arc<dyn EngineClient>,
@@ -338,6 +346,7 @@ impl ChatPanel {
             available_models: DEFAULT_MODELS.iter().map(|s| s.to_string()).collect(),
             msg_reasoning: HashMap::new(),
             msg_durations: HashMap::new(),
+            msg_steps: HashMap::new(),
             expanded_work_groups: HashSet::new(),
             stream_started_ms: None,
             engine,
@@ -520,6 +529,7 @@ impl ChatPanel {
         self.context_conversation_tokens = 0;
         self.msg_reasoning.clear();
         self.msg_durations.clear();
+        self.msg_steps.clear();
         self.expanded_work_groups.clear();
         self.stream_started_ms = None;
     }
@@ -751,8 +761,76 @@ impl ChatPanel {
         .detach();
     }
 
+    pub fn run_slash_command(
+        &mut self,
+        cmd: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let trimmed = cmd.trim();
+        match trimmed {
+            "/new" | "/clear" => {
+                self.clear_messages();
+            }
+            "/compact" => {
+                self.compact_session_async(cx);
+            }
+            "/thinking" => {
+                self.show_thinking = !self.show_thinking;
+            }
+            "/history" => {
+                cx.emit(ChatPanelEvent::OpenSearchSessions);
+            }
+            _ => return false,
+        }
+        self.state.draft.clear();
+        if let Some(input) = self.composer_input.clone() {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        true
+    }
+
     pub fn apply_engine_event(&mut self, event: &EngineEvent) {
         let kind = event.kind.as_str();
+        if kind == "session.next.tool.called"
+            || kind == "session.next.tool.success"
+            || kind == "session.next.tool.failed"
+        {
+            let tool = event
+                .payload
+                .get("tool")
+                .or_else(|| event.payload.get("name"))
+                .or_else(|| event.payload.get("toolName"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool");
+            let status = match kind {
+                "session.next.tool.success" => "done",
+                "session.next.tool.failed" => "failed",
+                _ => "running",
+            };
+            let msg_id = if let Some(last) =
+                self.state.messages.last().filter(|m| m.role == ChatRole::Assistant)
+            {
+                last.id.clone()
+            } else {
+                let id = format!("msg-{}", self.state.messages.len() + 1);
+                self.state.messages.push(ChatMessage {
+                    id: id.clone(),
+                    role: ChatRole::Assistant,
+                    content: String::new(),
+                    timestamp_ms: now_ms(),
+                });
+                id
+            };
+            let entry = format!("{tool} · {status}");
+            let steps = self.msg_steps.entry(msg_id).or_default();
+            if let Some(existing) = steps.iter_mut().find(|s| s.starts_with(&format!("{tool} · "))) {
+                *existing = entry;
+            } else {
+                steps.push(entry);
+            }
+            return;
+        }
         if kind == "session.next.reasoning.delta" || kind == "reasoning_delta" {
             let delta = event
                 .payload
@@ -1244,6 +1322,7 @@ impl Render for ChatPanel {
                                 let duration_str =
                                     self.msg_durations.get(&msg.id).copied().map(format_duration_label);
                                 let reasoning_opt = self.msg_reasoning.get(&msg.id).cloned();
+                                let steps_opt = self.msg_steps.get(&msg.id).cloned().unwrap_or_default();
                                 let msg_id_toggle = msg.id.clone();
                                 let is_expanded = self.expanded_work_groups.contains(&msg.id);
 
@@ -1302,6 +1381,8 @@ impl Render for ChatPanel {
                                 } else {
                                     let trace_header = if let Some(dur) = &duration_str {
                                         Some(format!("Worked for {dur}"))
+                                    } else if !steps_opt.is_empty() {
+                                        Some(format!("Worked ({} step)", steps_opt.len()))
                                     } else if reasoning_opt.is_some() {
                                         Some("Reasoning".to_string())
                                     } else {
@@ -1360,7 +1441,9 @@ impl Render for ChatPanel {
                                                                 ),
                                                         )
                                                         .when(is_expanded, |g| {
-                                                            g.when_some(r_text, |g2, r| {
+                                                            let r_show = r_text.clone();
+                                                            let st_list = steps_opt.clone();
+                                                            g.when_some(r_show, |g2, r| {
                                                                 g2.child(
                                                                     div()
                                                                         .pl_2p5()
@@ -1376,6 +1459,41 @@ impl Render for ChatPanel {
                                                                             theme.muted_foreground,
                                                                         )
                                                                         .child(r),
+                                                                )
+                                                            })
+                                                            .when(!st_list.is_empty(), |g2| {
+                                                                g2.child(
+                                                                    div()
+                                                                        .v_flex()
+                                                                        .gap_1()
+                                                                        .pl_2p5()
+                                                                        .border_l_2()
+                                                                        .border_color(theme.border)
+                                                                        .children(st_list.into_iter().map(
+                                                                            |st| {
+                                                                                div()
+                                                                                    .h_flex()
+                                                                                    .items_center()
+                                                                                    .gap_1p5()
+                                                                                    .font_family(
+                                                                                        theme
+                                                                                            .mono_font_family
+                                                                                            .clone(),
+                                                                                    )
+                                                                                    .text_size(px(11.))
+                                                                                    .text_color(
+                                                                                        theme
+                                                                                            .muted_foreground,
+                                                                                    )
+                                                                                    .child(
+                                                                                        Icon::new(
+                                                                                            AssetIcon::Terminal,
+                                                                                        )
+                                                                                        .size(px(11.)),
+                                                                                    )
+                                                                                    .child(st)
+                                                                            },
+                                                                        )),
                                                                 )
                                                             })
                                                         }),
@@ -1562,6 +1680,63 @@ impl Render for ChatPanel {
                         }),
                 )
             })
+            .when(
+                self.state.draft.starts_with('/') && !self.state.draft.contains(' '),
+                |el| {
+                    let q = self.state.draft.to_ascii_lowercase();
+                    let matches: Vec<(&'static str, &'static str)> = SLASH_COMMANDS
+                        .iter()
+                        .copied()
+                        .filter(|(c, _)| c.starts_with(&q))
+                        .collect();
+                    el.when(!matches.is_empty(), |el2| {
+                        el2.child(
+                            div()
+                                .v_flex()
+                                .mx_2p5()
+                                .p_1p5()
+                                .gap_0p5()
+                                .rounded(px(10.))
+                                .bg(theme.popover)
+                                .border_1()
+                                .border_color(theme.border)
+                                .children(matches.into_iter().enumerate().map(
+                                    |(idx, (cmd, desc))| {
+                                        div()
+                                            .id(("slash-opt", idx))
+                                            .h_flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(6.))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .hover(|s| s.bg(theme.list_hover))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.run_slash_command(cmd, window, cx);
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .font_semibold()
+                                                    .font_family(theme.mono_font_family.clone())
+                                                    .text_color(theme.foreground)
+                                                    .child(cmd),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(desc),
+                                            )
+                                    },
+                                )),
+                        )
+                    })
+                },
+            )
             .child(
                 div()
                     .p_2p5()
