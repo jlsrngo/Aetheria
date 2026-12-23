@@ -229,6 +229,31 @@ pub fn eval_map_range(x: f32, from_min: f32, from_max: f32, to_min: f32, to_max:
     if out.is_finite() { out } else { 0.0 }
 }
 
+pub fn eval_map_range_stepped(
+    x: f32,
+    from_min: f32,
+    from_max: f32,
+    to_min: f32,
+    to_max: f32,
+    steps: f32,
+    clamp: bool,
+) -> f32 {
+    let mut t = safe_div(x - from_min, from_max - from_min);
+    if clamp {
+        t = t.clamp(0.0, 1.0);
+    }
+    let mut f = if steps > 0.0 {
+        (t * (steps + 1.0)).floor() / steps
+    } else {
+        0.0
+    };
+    if clamp {
+        f = f.clamp(0.0, 1.0);
+    }
+    let out = to_min + f * (to_max - to_min);
+    if out.is_finite() { out } else { 0.0 }
+}
+
 pub fn eval_bright_contrast(color: [f32; 3], bright: f32, contrast: f32) -> [f32; 3] {
     let a = 1.0 + contrast;
     let b = bright - contrast * 0.5;
@@ -539,9 +564,9 @@ pub fn eval_wavelength(lambda_nm: f32) -> [f32; 3] {
         ]
     };
     let m = [
-        [3.2404542, -1.5371385, -0.4985314],
-        [-0.9692660, 1.8760108, 0.0415560],
-        [0.0556434, -0.2040259, 1.0572252],
+        [1.2860665, -0.6100224, -0.1978581],
+        [-0.3846290, 0.7444340, 0.0164963],
+        [0.0223575, -0.0809100, 0.4193801],
     ];
     [
         (m[0][0] * xyz[0] + m[0][1] * xyz[1] + m[0][2] * xyz[2]).max(0.0),

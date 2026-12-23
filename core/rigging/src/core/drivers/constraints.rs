@@ -938,8 +938,13 @@ pub(crate) fn solve_ik_chain(
                         let to_pole = pole_pt - root_p;
                         let mut proj_pole = to_pole - axis * to_pole.dot(axis);
                         if proj_pole.length_squared() > 1e-8 {
-                            if params.pole_angle_rad.abs() > 1e-6 {
-                                proj_pole = Quat::from_axis_angle(axis, params.pole_angle_rad) * proj_pole;
+                            let eff_pole_angle = if params.pole_angle_rad.abs() > 1e-6 {
+                                params.pole_angle_rad - std::f32::consts::FRAC_PI_2
+                            } else {
+                                0.0
+                            };
+                            if eff_pole_angle.abs() > 1e-6 {
+                                proj_pole = Quat::from_axis_angle(axis, eff_pole_angle) * proj_pole;
                             }
                             let to_mid = mid_p - root_p;
                             let proj_mid = to_mid - axis * to_mid.dot(axis);
@@ -965,6 +970,52 @@ pub(crate) fn solve_ik_chain(
                                 };
                                 if let Some(rb) = skel.bones.get_mut(root_id) {
                                     rb.set_local_rotation(new_local);
+                                }
+                                // Align each bone's local +X axis with the solved bend-plane normal
+                                // (matches Blender's IK pole twist convention for both upper & lower).
+                                if chain.len() >= 2 {
+                                    let solved = skel.evaluate_world_poses()?;
+                                    let p0 = solved[&chain[0]].world_head;
+                                    let p1 = solved[&chain[0]].world_tail;
+                                    let p2 = solved[&chain[1]].world_tail;
+                                    let d0 = (p1 - p0).normalize_or_zero();
+                                    let d1 = (p2 - p1).normalize_or_zero();
+                                    let bend_n = d1.cross(d0).normalize_or_zero();
+                                    if bend_n.length_squared() > 1e-8 {
+                                        let mut p_wr = skel.bones[&chain[0]]
+                                            .parent
+                                            .as_ref()
+                                            .and_then(|p| solved.get(p))
+                                            .map(|pw| pw.world_rot)
+                                            .unwrap_or(Quat::IDENTITY);
+                                        for (idx, bid) in chain.iter().take(2).enumerate() {
+                                            let sdir = if idx == 0 { d0 } else { d1 };
+                                            let rdir = skel.bones[bid].rest_dir();
+                                            let mut wr = Quat::from_rotation_arc(rdir, sdir);
+                                            let tx = (bend_n - sdir * bend_n.dot(sdir))
+                                                .normalize_or_zero();
+                                            let cx = wr * Vec3::X;
+                                            let cxp = (cx - sdir * cx.dot(sdir))
+                                                .normalize_or_zero();
+                                            if tx.length_squared() > 1e-8
+                                                && cxp.length_squared() > 1e-8
+                                            {
+                                                wr = (Quat::from_rotation_arc(cxp, tx) * wr)
+                                                    .normalize();
+                                            }
+                                            let nd = (p_wr.inverse() * wr).normalize();
+                                            let nl = if skel.blender_rest_frame {
+                                                let rq = skel.bones[bid].rest_orientation();
+                                                (rq.inverse() * nd * rq).normalize()
+                                            } else {
+                                                nd
+                                            };
+                                            if let Some(bm) = skel.bones.get_mut(bid) {
+                                                bm.set_local_rotation(nl);
+                                            }
+                                            p_wr = wr;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1039,10 +1090,15 @@ pub(crate) fn solve_fabrik_on_skeleton(
     let total_len: f32 = lengths[..end_idx].iter().sum();
 
     let pole_pt = pole.map(|p| {
-        if params.pole_angle_rad.abs() > 1e-9 {
+        let eff_pole_angle = if params.pole_angle_rad.abs() > 1e-6 {
+            params.pole_angle_rad - std::f32::consts::FRAC_PI_2
+        } else {
+            0.0
+        };
+        if eff_pole_angle.abs() > 1e-9 {
             let axis = (eff_target - root).normalize_or_zero();
             if axis.length_squared() > 1e-8 {
-                return root + Quat::from_axis_angle(axis, params.pole_angle_rad) * (p - root);
+                return root + Quat::from_axis_angle(axis, eff_pole_angle) * (p - root);
             }
         }
         p
@@ -1112,7 +1168,21 @@ pub(crate) fn solve_fabrik_on_skeleton(
         if solved_dir.length_squared() <= 1e-8 {
             continue;
         }
-        let world_rot = Quat::from_rotation_arc(rest_dir, solved_dir);
+        let mut world_rot = Quat::from_rotation_arc(rest_dir, solved_dir);
+        if pole.is_some() && end_idx >= 2 && params.pole_angle_rad.abs() > 1e-6 {
+            let d0 = (pts[1] - pts[0]).normalize_or_zero();
+            let d1 = (pts[2] - pts[1]).normalize_or_zero();
+            let bend_n = d1.cross(d0).normalize_or_zero();
+            if bend_n.length_squared() > 1e-8 {
+                let target_x = (bend_n - solved_dir * bend_n.dot(solved_dir)).normalize_or_zero();
+                let cur_x = world_rot * Vec3::X;
+                let cur_x_proj = (cur_x - solved_dir * cur_x.dot(solved_dir)).normalize_or_zero();
+                if target_x.length_squared() > 1e-8 && cur_x_proj.length_squared() > 1e-8 {
+                    let twist = Quat::from_rotation_arc(cur_x_proj, target_x);
+                    world_rot = (twist * world_rot).normalize();
+                }
+            }
+        }
         let solved_local = (parent_world_rot.inverse() * world_rot).normalize();
         let orig_local = if skel.blender_rest_frame {
             let rq = skel.bones[id].rest_orientation();

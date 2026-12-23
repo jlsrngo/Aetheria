@@ -376,6 +376,71 @@ fn wave_vnoise3(p: vec3<f32>, seed: f32) -> f32 {
   let nx11 = mix(n011, n111, u.x);
   return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
 }
+fn blender_rotl(x: u32, k: u32) -> u32 {
+  return (x << k) | (x >> (32u - k));
+}
+fn blender_hash_u3(kx: i32, ky: i32, kz: i32) -> u32 {
+  let init = 0xdeadbeefu + 25u;
+  var a = init + bitcast<u32>(kx);
+  var b = init + bitcast<u32>(ky);
+  var c = init + bitcast<u32>(kz);
+  c = (c ^ b) - blender_rotl(b, 14u);
+  a = (a ^ c) - blender_rotl(c, 11u);
+  b = (b ^ a) - blender_rotl(a, 25u);
+  c = (c ^ b) - blender_rotl(b, 16u);
+  a = (a ^ c) - blender_rotl(c, 4u);
+  b = (b ^ a) - blender_rotl(a, 14u);
+  c = (c ^ b) - blender_rotl(b, 24u);
+  return c;
+}
+fn blender_grad3(hash: u32, x: f32, y: f32, z: f32) -> f32 {
+  let h = hash & 15u;
+  let u = select(y, x, h < 8u);
+  let vt = select(z, x, h == 12u || h == 14u);
+  let v = select(vt, y, h < 4u);
+  return select(u, -u, (h & 1u) != 0u) + select(v, -v, (h & 2u) != 0u);
+}
+fn blender_fade(t: f32) -> f32 {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+fn blender_snoise_3d(p: vec3<f32>) -> f32 {
+  let ip = floor(p);
+  let f = p - ip;
+  let ix = i32(ip.x);
+  let iy = i32(ip.y);
+  let iz = i32(ip.z);
+  let u = blender_fade(f.x);
+  let v = blender_fade(f.y);
+  let w = blender_fade(f.z);
+  let n000 = blender_grad3(blender_hash_u3(ix, iy, iz), f.x, f.y, f.z);
+  let n100 = blender_grad3(blender_hash_u3(ix + 1, iy, iz), f.x - 1.0, f.y, f.z);
+  let n010 = blender_grad3(blender_hash_u3(ix, iy + 1, iz), f.x, f.y - 1.0, f.z);
+  let n110 = blender_grad3(blender_hash_u3(ix + 1, iy + 1, iz), f.x - 1.0, f.y - 1.0, f.z);
+  let n001 = blender_grad3(blender_hash_u3(ix, iy, iz + 1), f.x, f.y, f.z - 1.0);
+  let n101 = blender_grad3(blender_hash_u3(ix + 1, iy, iz + 1), f.x - 1.0, f.y, f.z - 1.0);
+  let n011 = blender_grad3(blender_hash_u3(ix, iy + 1, iz + 1), f.x, f.y - 1.0, f.z - 1.0);
+  let n111 = blender_grad3(blender_hash_u3(ix + 1, iy + 1, iz + 1), f.x - 1.0, f.y - 1.0, f.z - 1.0);
+  let nx00 = mix(n000, n100, u);
+  let nx10 = mix(n010, n110, u);
+  let nx01 = mix(n001, n101, u);
+  let nx11 = mix(n011, n111, u);
+  return 0.5 * (0.9820 * mix(mix(nx00, nx10, v), mix(nx01, nx11, v), w)) + 0.5;
+}
+fn blender_noise_fbm_3d(p: vec3<f32>, octaves: u32) -> f32 {
+  var sum = 0.0;
+  var norm = 0.0;
+  var amp = 1.0;
+  var freq = 1.0;
+  let oct = clamp(octaves, 1u, 8u);
+  for (var i = 0u; i < 8u; i = i + 1u) {
+    if (i >= oct) { break; }
+    sum += blender_snoise_3d(p * freq) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.0;
+  }
+  return sum / max(norm, 1e-6);
+}
 fn wave_tex_fac(c: vec3<f32>, wtype: i32, wdir: i32, wprof: i32, sc: f32, dist: f32, det: f32, ds: f32, dr: f32, phase: f32, seed: f32) -> f32 {
   let p = c * sc;
   var n = 0.0;
@@ -1050,9 +1115,11 @@ pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<Compile
                 (e, Kind::Scalar)
             }
             NodeOp::SkyTexture { model, sun_elevation, sun_rotation, turbidity, coord } => {
-                if *model != SkyModel::Preetham {
-                    return Err(unsupported(nid, "sky_texture (only preetham model is supported in WGSL)"));
-                }
+                let fn_name = match model {
+                    SkyModel::Preetham => "preetham_sky",
+                    SkyModel::Nishita => "nishita_sky",
+                    _ => return Err(unsupported(nid, "sky_texture (only preetham and nishita models are supported in WGSL)")),
+                };
                 let dir = coord
                     .as_ref()
                     .map(|i| format!("normalize_or_zero({})", em.as_vec3(i)))
@@ -1060,7 +1127,7 @@ pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<Compile
                 let sun = super::shader_math::sky_sun_direction(*sun_elevation, *sun_rotation);
                 let sun_lit = format!("vec3<f32>({}, {}, {})", f32_lit(sun[0]), f32_lit(sun[1]), f32_lit(sun[2]));
                 (
-                    format!("preetham_sky({dir}, {sun_lit}, {})", f32_lit(*turbidity)),
+                    format!("{fn_name}({dir}, {sun_lit}, {})", f32_lit(*turbidity)),
                     Kind::Vec3,
                 )
             }
@@ -1619,6 +1686,18 @@ pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<Compile
                     Kind::Vec3,
                 )
             }
+            NodeOp::Noise { scale, octaves, coord, .. } => {
+                let p = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| "pos".into());
+                let s = scale.max(1e-4);
+                let oct = (*octaves).clamp(1, 8);
+                (
+                    format!("blender_noise_fbm_3d({p} * {s:.6}, {oct}u)"),
+                    Kind::Scalar,
+                )
+            }
             other => {
                 let op_name = format!("{other:?}");
                 let op_name = op_name.split('(').next().unwrap_or("op").to_ascii_lowercase();
@@ -1946,9 +2025,9 @@ mod tests {
           },
           "outputs": { "base_color": "n", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
         }"#;
-        let g2: MaterialGraph = serde_json::from_str(bad).expect("parse bad");
-        let err = compile_graph_wgsl(&g2).unwrap_err();
-        assert!(err.contains("[CHECK]") && err.contains("'n'"), "unsupported must be named: {err}");
+        let g2: MaterialGraph = serde_json::from_str(bad).expect("parse noise");
+        let noise_wgsl = compile_graph_wgsl(&g2).expect("noise must compile in WGSL");
+        assert!(noise_wgsl.contains("blender_noise_fbm_3d("), "expected blender_noise_fbm_3d: {noise_wgsl}");
     }
 
     #[test]
@@ -2017,10 +2096,15 @@ mod tests {
                 }}"#
             );
             let g_sky: MaterialGraph = serde_json::from_str(&sky_json).expect("parse sky");
-            let cpu_err = crate::core::graph::evaluator::CompiledGraph::compile(&g_sky, "test_sky").unwrap_err();
-            assert!(cpu_err.contains("[CHECK]") && cpu_err.contains("sky_texture"), "CPU must reject {model}: {cpu_err}");
-            let gpu_err = compile_graph_wgsl(&g_sky).unwrap_err();
-            assert!(gpu_err.contains("[CHECK]"), "WGSL must reject {model}: {gpu_err}");
+            if model == "nishita" {
+                let gpu_wgsl = compile_graph_wgsl(&g_sky).expect("WGSL must compile nishita");
+                assert!(gpu_wgsl.contains("nishita_sky("), "WGSL must emit nishita_sky: {gpu_wgsl}");
+            } else {
+                let cpu_err = crate::core::graph::evaluator::CompiledGraph::compile(&g_sky, "test_sky").unwrap_err();
+                assert!(cpu_err.contains("[CHECK]") && cpu_err.contains("sky_texture"), "CPU must reject {model}: {cpu_err}");
+                let gpu_err = compile_graph_wgsl(&g_sky).unwrap_err();
+                assert!(gpu_err.contains("[CHECK]"), "WGSL must reject {model}: {gpu_err}");
+            }
         }
     }
 
@@ -2481,5 +2565,66 @@ fn preetham_sky(dir: vec3<f32>, sun_dir: vec3<f32>, turbidity: f32) -> vec3<f32>
   let m1 = vec3<f32>(-0.9692660, 1.8760108, 0.0415560);
   let m2 = vec3<f32>(0.0556434, -0.2040259, 1.0572252);
   return max(vec3<f32>(dot(m0, xyz), dot(m1, xyz), dot(m2, xyz)), vec3<f32>(0.0));
+}
+fn nishita_sky(dir: vec3<f32>, sun_dir: vec3<f32>, turbidity: f32) -> vec3<f32> {
+  let rd = normalize_or_zero(dir);
+  let sd = normalize_or_zero(sun_dir);
+  let earth_r = 6360e3;
+  let atmo_r = 6420e3;
+  let ro = vec3<f32>(0.0, 0.0, earth_r + 1.0);
+  let b = dot(ro, rd);
+  let c = dot(ro, ro) - atmo_r * atmo_r;
+  let disc = b * b - c;
+  if (disc <= 0.0) { return vec3<f32>(0.0); }
+  let t_max = -b + sqrt(disc);
+  if (t_max <= 0.0) { return vec3<f32>(0.0); }
+  let steps = 8;
+  let dt = t_max / f32(steps);
+  let h_r = 8000.0;
+  let h_m = 1200.0;
+  let beta_r = vec3<f32>(5.8e-6, 13.5e-6, 33.1e-6);
+  let beta_m = 21e-6 * max(turbidity, 0.1) * 0.5;
+  let beta_o = vec3<f32>(0.650e-6, 1.881e-6, 0.085e-6);
+  let mu = dot(rd, sd);
+  let phase_r = (3.0 / (16.0 * 3.14159265)) * (1.0 + mu * mu);
+  let g = 0.76;
+  let g2 = g * g;
+  let denom = max(pow(max(1.0 + g2 - 2.0 * g * mu, 1e-4), 1.5), 1e-4);
+  let phase_m = (3.0 / (8.0 * 3.14159265)) * ((1.0 - g2) * (1.0 + mu * mu)) / ((2.0 + g2) * denom);
+  var opt_r = 0.0;
+  var opt_m = 0.0;
+  var opt_o = 0.0;
+  var sum_r = vec3<f32>(0.0);
+  var sum_m = vec3<f32>(0.0);
+  for (var i = 0; i < 8; i = i + 1) {
+    let p = ro + rd * ((f32(i) + 0.5) * dt);
+    let h = max(length(p) - earth_r, 0.0);
+    let hr = exp(-h / h_r) * dt;
+    let hm = exp(-h / h_m) * dt;
+    let ho = max(0.0, 1.0 - abs(h - 25000.0) / 15000.0) * dt;
+    opt_r += hr;
+    opt_m += hm;
+    opt_o += ho;
+    let sb = dot(p, sd);
+    let sc = dot(p, p) - atmo_r * atmo_r;
+    let sdisc = sb * sb - sc;
+    let st_max = select(0.0, max(-sb + sqrt(max(sdisc, 0.0)), 0.0), sdisc > 0.0);
+    let sdt = st_max * 0.25;
+    var sopt_r = 0.0;
+    var sopt_m = 0.0;
+    var sopt_o = 0.0;
+    for (var j = 0; j < 4; j = j + 1) {
+      let sp = p + sd * ((f32(j) + 0.5) * sdt);
+      let sh = max(length(sp) - earth_r, 0.0);
+      sopt_r += exp(-sh / h_r) * sdt;
+      sopt_m += exp(-sh / h_m) * sdt;
+      sopt_o += max(0.0, 1.0 - abs(sh - 25000.0) / 15000.0) * sdt;
+    }
+    let tau = beta_r * (opt_r + sopt_r) + vec3<f32>(beta_m * 1.1 * (opt_m + sopt_m)) + beta_o * (opt_o + sopt_o);
+    let atten = exp(-tau);
+    sum_r += hr * atten;
+    sum_m += hm * atten;
+  }
+  return max((sum_r * beta_r * phase_r + sum_m * beta_m * phase_m) * 20.0, vec3<f32>(0.0));
 }
 "#;

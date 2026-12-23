@@ -27,10 +27,17 @@ pub struct BodyCreationSettings {
     pub sleep_linear_threshold: f32,
     #[serde(default = "default_sleep_threshold")]
     pub sleep_angular_threshold: f32,
+    /// Continuous collision detection for fast-moving dynamic bodies (defaults to true).
+    #[serde(default = "default_ccd_enabled")]
+    pub ccd_enabled: bool,
 }
 
 fn default_sleep_threshold() -> f32 {
     0.05
+}
+
+fn default_ccd_enabled() -> bool {
+    true
 }
 
 impl BodyCreationSettings {
@@ -56,6 +63,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -78,6 +86,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -105,6 +114,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -132,6 +142,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -163,6 +174,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -190,6 +202,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -232,6 +245,8 @@ pub struct JoltBody {
     pub sleep_linear_threshold: f32,
     #[serde(default = "default_sleep_threshold")]
     pub sleep_angular_threshold: f32,
+    #[serde(default = "default_ccd_enabled")]
+    pub ccd_enabled: bool,
 }
 
 pub fn mass_from_mesh(mesh: &geometry::core::PolyMesh, density_kg_m3: f32) -> f32 {
