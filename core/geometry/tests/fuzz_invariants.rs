@@ -1,12 +1,3 @@
-//! Property-based fuzzing, determinism, and latency proof suite (10,000+ operation sequences).
-//!
-//! Verifies:
-//! 1. Zero panics/crashes across 10,000+ randomized modeling operations (primitives, transforms,
-//!    semantic selectors, extrude, inset, bevel, Catmull-Clark subsurf, shell, mirror, booleans,
-//!    checkpoints, rollbacks, undos, and both Sculta-Pipe & Sculta-DSL parser fuzzing).
-//! 2. Zero NaNs / infinite coordinates ever produced.
-//! 3. 100% deterministic byte-identical `.glb` export on repeated replays.
-//! 4. <50 ms typical script evaluation + export latency proof.
 
 use geometry::core::boolean::BoolOp;
 use geometry::core::export::write_glb;
@@ -16,7 +7,6 @@ use geometry::core::selector::{EdgeSelector, FaceSelector};
 use geometry::core::Scene;
 use std::time::Instant;
 
-/// Deterministic xorshift64* PRNG (zero external crate dependency, 100% reproducible).
 struct Rng(u64);
 impl Rng {
     fn next_u64(&mut self) -> u64 {
@@ -86,12 +76,8 @@ fn test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans() {
     let mut valid_booleans = 0usize;
 
     let t0 = Instant::now();
-    // 1,000 independent episodes x 10-12 operations = >10,500 fuzzed operations!
-    // Uses curved tools (box/cyl/cone/sphere/torus/revolve), 1,500-face boolean ceiling,
-    // and excludes skipped no-ops from the watertightness denominator for honest reporting.
     for ep in 0..1000 {
         let mut s = Scene::new();
-        // Seed scene with 1 valid watertight primitive
         let kind = rng.usize(5);
         let init_res = match kind {
             0 => s.add_box("p0", rng.range(0.5, 3.0), rng.range(0.5, 3.0), rng.range(0.5, 3.0), Vec3::ZERO),
@@ -292,13 +278,6 @@ fn test_deterministic_byte_identical_glb_replay() {
     assert!(a.len() > 100);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Seeded random operation chains with extreme and degenerate arguments.
-//
-// Every chain must end in a valid solid or a clean error: never a panic, never a hang, never a
-// part that strict accepts while it is open, non-manifold, inside out, non-finite or
-// self-intersecting. `SCULTA_FUZZ_CHAINS=<n>` runs a longer soak (default 300 chains).
-// ---------------------------------------------------------------------------------------------
 
 fn extreme(rng: &mut Rng) -> f64 {
     const POOL: [f64; 13] = [
@@ -319,7 +298,6 @@ fn extreme(rng: &mut Rng) -> f64 {
     POOL[rng.usize(POOL.len())]
 }
 
-/// A sane value in `lo..hi` most of the time, an extreme one about one time in six.
 fn val(rng: &mut Rng, lo: f64, hi: f64) -> f64 {
     if rng.usize(6) == 0 {
         extreme(rng)
@@ -395,14 +373,12 @@ fn chain_primitive(s: &mut Scene, name: &str, rng: &mut Rng) -> Result<MeshInvar
                 .and_then(|m| s.set_part(name, m).map_err(|e| e.to_string()));
         }
         9 => {
-            // Issue #258: exercise make_thread with sane + extreme arguments.
             let r_min = val(rng, 0.2, 0.6);
             let r_maj = r_min + val(rng, 0.04, 0.2);
             return prim::make_thread(r_min, r_maj, val(rng, 0.1, 0.4), val(rng, 0.5, 4.0), count(rng, &[12, 24]), op)
                 .and_then(|m| s.set_part(name, m).map_err(|e| e.to_string()));
         }
         10 => {
-            // Issue #258: exercise make_sweep with sane + extreme 2D profiles and 3D paths.
             let np = 3 + rng.usize(4);
             let rad = val(rng, 0.05, 0.25);
             let prof: Vec<(f64, f64)> = (0..np)
@@ -419,7 +395,6 @@ fn chain_primitive(s: &mut Scene, name: &str, rng: &mut Rng) -> Result<MeshInvar
                 .and_then(|m| s.set_part(name, m).map_err(|e| e.to_string()));
         }
         11 => {
-            // Issue #258: exercise make_arc_tube with sane + extreme spans and radii.
             return prim::make_arc_tube(
                 at,
                 val(rng, 0.4, 1.2),
@@ -489,7 +464,6 @@ fn chain_op(s: &mut Scene, rng: &mut Rng) -> Result<MeshInvariants, String> {
     r.map_err(|e| e.to_string())
 }
 
-/// What strict accepted must really be a solid. Returns a description of the first violation.
 fn chain_audit(s: &Scene) -> Option<String> {
     for name in s.part_names() {
         let m = s.get_part(&name).ok()?;
@@ -564,7 +538,6 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
     let _hook_guard = PanicHookGuard(Some(std::panic::take_hook()));
     std::panic::set_hook(Box::new(|_| {}));
 
-    // Chains run on a worker so a hang is reported with its seed instead of stalling the suite.
     let (tx, rx) = mpsc::channel::<(u64, Option<Result<(), String>>)>();
     std::thread::spawn(move || {
         for seed in first..first + chains {
@@ -603,7 +576,6 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
                 }
             }
             Err(_) => {
-                // The worker silences the panic hook, so print before panicking.
                 eprintln!("chain seed {current} did not finish within {limit} s (hang); failures so far: {failures:#?}");
                 panic!("chain seed {current} did not finish within {limit} s (hang)");
             }
@@ -618,9 +590,6 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
     assert!(slowest.0 < max_chain_s, "chain seed {} took {:.1}s (limit {max_chain_s:.0}s)", slowest.1, slowest.0);
 }
 
-/// Same script, byte-identical exports in every format: across repeated runs (every HashMap gets
-/// a fresh random seed per instance, so iteration-order leaks show up in-process), across
-/// concurrent worker threads, and through the boolean's threaded path (>= 8,000 triangles).
 #[test]
 #[ignore = "nightly soak suite (nightly-fuzz.yml); not run on every PR"]
 fn test_exports_are_byte_identical_across_runs_and_threads() {
@@ -643,7 +612,6 @@ fn test_exports_are_byte_identical_across_runs_and_threads() {
         s.extrude("blk", &FaceSelector::Bottom, -0.25, None).unwrap();
         s.array_linear("blk", 3, Vec3::new(1.5, 0.0, 0.0), true).unwrap();
 
-        // Dense torus (9,216 triangles): the boolean takes its two-thread path.
         s.add_torus("ball", 1.0, 0.3, 96, 48, Vec3::ZERO).unwrap();
         s.add_box("bite", 1.0, 1.1, 1.2, Vec3::new(1.0, 0.13, 0.07)).unwrap();
         s.boolean_parts("ball", "bite", BoolOp::Difference, false).unwrap();
@@ -687,10 +655,6 @@ fn test_exports_are_byte_identical_across_runs_and_threads() {
     }
 }
 
-/// Issue #258: Fuzz the untrusted-input import parsers (`read_obj_bytes`, `read_stl_bytes`,
-/// `read_glb_bytes`) with structured-valid-mutated and purely random byte payloads.
-/// Every call must return either a clean `Err` or a finite mesh with in-bounds face indices,
-/// with zero panics and zero NaN/Inf coordinates.
 #[test]
 #[ignore = "nightly soak suite (nightly-fuzz.yml); not run on every PR"]
 fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
@@ -727,12 +691,10 @@ fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
         let mut buf = base.to_vec();
         match rng.usize(5) {
             0 => {
-                // Truncate at a random byte offset.
                 let cut = rng.usize(buf.len().max(1));
                 buf.truncate(cut);
             }
             1 => {
-                // Flip 1..8 random bytes.
                 let flips = 1 + rng.usize(8);
                 for _ in 0..flips {
                     if !buf.is_empty() {
@@ -742,7 +704,6 @@ fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
                 }
             }
             2 => {
-                // Overwrite a 4-byte span with extreme/crafted u32 values (0, u32::MAX, NaN float bits).
                 if buf.len() >= 4 {
                     let off = rng.usize(buf.len() - 3);
                     let pat = [0u32, 1, u32::MAX, 0x7FC0_0000, 0x7F80_0000, 0x4000_0000][rng.usize(6)];
@@ -750,7 +711,6 @@ fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
                 }
             }
             3 => {
-                // Splice/duplicate a random slice.
                 if !buf.is_empty() {
                     let a = rng.usize(buf.len());
                     let b = (a + 1 + rng.usize(32)).min(buf.len());
@@ -759,7 +719,6 @@ fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
                 }
             }
             _ => {
-                // Pure random bytes (0..512 B).
                 let len = rng.usize(512);
                 buf = (0..len).map(|_| (rng.next_u64() & 0xFF) as u8).collect();
             }
@@ -767,7 +726,6 @@ fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
         buf
     };
 
-    // Edge cases: empty, whitespace, NaN/Inf text, crafted huge headers.
     for edge in [
         &b""[..],
         b"v NaN 0 0\nv 1 inf 0\nv 0 0 -inf\nf 1 2 3\n",
@@ -791,9 +749,6 @@ fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
     }
 }
 
-/// Regression test for #245: `bevel("vertical", w)` on boolean unions must bevel isolated
-/// vertical edges cleanly (watertight, manifold, reduced volume) instead of silently returning
-/// the input unchanged.
 #[test]
 fn test_issue_245_bevel_vertical_on_boolean_union_produces_bevel_strips() {
     use geometry::core::boolean::boolean_op;
@@ -825,8 +780,6 @@ fn test_issue_245_bevel_vertical_on_boolean_union_produces_bevel_strips() {
     assert!(inv2.volume < v2_before - 1e-4, "bevel must remove corner material ({} vs {})", inv2.volume, v2_before);
 }
 
-/// Regression test for #172: `assign_material` must honor aggregate FaceSelectors (`"sides"`,
-/// `"all"`, `"top"`, etc.) in addition to literal face tags.
 #[test]
 fn test_issue_172_assign_material_honors_sides_and_all_selectors() {
     use geometry::core::mesh::Material;

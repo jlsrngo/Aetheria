@@ -7,7 +7,6 @@ use std::f64::consts::FRAC_PI_4;
 #[derive(Debug, Clone)]
 pub struct EffectorTarget {
     pub link_id: LinkId,
-    /// Effector point in `link_id`'s local coordinates.
     pub local_tip: Vec3,
     pub target_world: Vec3,
     pub weight: f64,
@@ -15,7 +14,6 @@ pub struct EffectorTarget {
 
 #[derive(Debug, Clone)]
 pub struct SecondaryTask {
-    /// Preferred joint rest configuration `theta_rest` (same length as `rig.joints`).
     pub rest_angles: Vec<f64>,
     pub gain: f64,
 }
@@ -24,19 +22,10 @@ pub struct SecondaryTask {
 pub struct SdlsConfig {
     pub max_iterations: usize,
     pub tolerance_m: f64,
-    /// Per-mode & total max angular step in radians (Buss & Kim default: pi/4).
     pub gamma_max: f64,
-    /// Damping factor for null-space pseudoinverse projection.
     pub nullspace_lambda: f64,
-    /// Enable active GJK/EPA self-collision & obstacle barrier avoidance during IK solves.
     pub avoid_collisions: bool,
-    /// Minimum surface clearance in meters when `avoid_collisions` is enabled.
     pub collision_margin: f64,
-    /// iTaSC-style smooth joint-limit weighting margin in joint units
-    /// (kernel parity II.2): DOF steps are scaled by a linear ramp that
-    /// reaches 0 at a range limit and 1 at `margin` away from it, so joints
-    /// decelerate into limits instead of only hitting the active-set wall.
-    /// `0.0` disables the weighting (historical behavior).
     pub joint_limit_weight_margin: f64,
 }
 
@@ -54,11 +43,6 @@ impl Default for SdlsConfig {
     }
 }
 
-/// Smooth directional joint-limit weight in `[0, 1]` (iTaSC-style): a step
-/// is damped only when it moves *toward* the nearest limit — 0 at the
-/// limit, ramping linearly to 1 at `margin` away from it. Steps moving
-/// away from both limits are unweighted, so a joint resting on a limit can
-/// still leave it. Unbounded joints and non-positive margins weight 1.
 pub(crate) fn joint_limit_weight(q: f64, range: Option<(f64, f64)>, margin: f64, dq: f64) -> f64 {
     let Some((lo, hi)) = range else {
         return 1.0;
@@ -117,8 +101,6 @@ fn clamp_max_abs_rot(v: &mut [f64], is_rotational: &[bool], limit: f64) {
     }
 }
 
-/// Buss & Kim (2005) Selectively Damped Least Squares (SDLS) Jacobian IK with
-/// Nakamura & Hanafusa (1986) multi-priority null-space task stacking.
 pub fn solve_sdls_ik(
     rig: &RigGraph,
     initial_joint_values: &[f64],
@@ -126,7 +108,6 @@ pub fn solve_sdls_ik(
     secondary: Option<&SecondaryTask>,
     config: &SdlsConfig,
 ) -> SdlsResult {
-    // Collect active movable tree DOFs (hinge & slider).
     let (tree_joints, _) = rig.partition_spanning_tree();
     let active_joints: Vec<JointId> = tree_joints
         .into_iter()
@@ -184,7 +165,6 @@ pub fn solve_sdls_ik(
         iters_done = iter + 1;
         let transforms = evaluate_fk_chain(rig, &q);
 
-        // 1. Compute task error vector e (3k) and geometric Jacobian J (3k x n).
         let mut e = vec![0.0; m];
         let mut max_err = 0.0f64;
         let mut j_mat = DMat::zeros(m, n);
@@ -195,7 +175,6 @@ pub fn solve_sdls_ik(
             let dist = err_v.length();
             max_err = max_err.max(dist);
 
-            // Clamp step error per effector to keep linear approximation well-behaved.
             let w = target.weight.max(1e-6);
             let clamped = if dist > 0.5 { err_v * (0.5 / dist) } else { err_v } * w;
             e[3 * ell] = clamped.x;
@@ -225,7 +204,6 @@ pub fn solve_sdls_ik(
 
         let final_err = max_err;
         if max_err <= config.tolerance_m {
-            // If a secondary task is active and we converged primary, still allow one nullspace step.
             if secondary.is_none() || iter > 4 {
                 return SdlsResult {
                     joint_values: q,
@@ -237,9 +215,6 @@ pub fn solve_sdls_ik(
             }
         }
 
-        // 2-4. Active-set SDLS + exact SVD orthogonal null-space stacking:
-        // If a joint is already at a box limit and the step pushes further into the wall,
-        // deactivate its Jacobian column and re-solve so remaining free DOFs absorb the error.
         let mut active_mask = vec![true; n];
         let mut dq_total = vec![0.0; n];
 
@@ -302,7 +277,6 @@ pub fn solve_sdls_ik(
                 }
             }
             clamp_max_abs_rot(&mut dq_primary, &is_rotational, config.gamma_max);
-            // Soft linear step cap for prismatic DOFs to preserve linear Jacobian validity
             for col in 0..n {
                 if !is_rotational[col] {
                     dq_primary[col] = dq_primary[col].clamp(-0.25, 0.25);
@@ -351,7 +325,6 @@ pub fn solve_sdls_ik(
                 }
             }
 
-            // Check if any currently active joint is pushing strictly into an already-hit box wall
             let mut newly_blocked = false;
             for (col, &jid) in active_joints.iter().enumerate() {
                 if !active_mask[col] {
@@ -375,8 +348,6 @@ pub fn solve_sdls_ik(
             }
         }
 
-        // Exact collinear straight-arm singularity escape: if primary error is still large
-        // but all free DOFs produced ~0 motion, apply a tiny symmetry-breaking bend.
         let step_norm_sq: f64 = dq_total.iter().map(|v| v * v).sum();
         if max_err > 1e-3 && step_norm_sq < 1e-10 {
             for (col, &jid) in active_joints.iter().enumerate() {
@@ -388,7 +359,6 @@ pub fn solve_sdls_ik(
             }
         }
 
-        // 4b. Active GJK/EPA self-collision & obstacle repulsive projection inside SDLS IK
         if let (Some(ref cs), Some(ref mut sc), Some(ref link_anc)) =
             (&colliders, &mut col_scratch, &all_link_ancestors)
         {
@@ -423,7 +393,6 @@ pub fn solve_sdls_ik(
                     g_norm2 += grad * grad;
                 }
                 if g_norm2 > 1e-12 {
-                    // Cancel any inward-penetrating velocity component along the contact normal
                     let proj_in: f64 = (0..n).map(|i| dq_total[i] * g[i]).sum();
                     if proj_in < 0.0 {
                         let cancel = -proj_in / (g_norm2 + 1e-6);
@@ -431,7 +400,6 @@ pub fn solve_sdls_ik(
                             dq_total[i] += cancel * g[i];
                         }
                     }
-                    // Add smooth repulsive clearance push
                     let push = (viol * 0.85) / (g_norm2 + 1e-4);
                     for i in 0..n {
                         dq_total[i] += push * g[i];
@@ -440,9 +408,6 @@ pub fn solve_sdls_ik(
             }
         }
 
-        // 4c. iTaSC-style smooth joint-limit weighting (kernel parity II.2):
-        // scale steps by proximity to range limits so joints decelerate
-        // into their stops; disabled when the margin is 0.
         if config.joint_limit_weight_margin > 0.0 {
             for (col, &jid) in active_joints.iter().enumerate() {
                 let range = match rig.joints[jid.0].kind {
@@ -458,7 +423,6 @@ pub fn solve_sdls_ik(
             }
         }
 
-        // 5. Apply joint updates and clamp to box limits
         for (col, &jid) in active_joints.iter().enumerate() {
             q[jid.0] += dq_total[col];
             match rig.joints[jid.0].kind {
@@ -499,16 +463,11 @@ mod tests {
     #[test]
     fn joint_limit_weight_is_directional() {
         let range = Some((0.0, 1.0));
-        // Moving away from the lo limit at the limit itself: unweighted.
         assert_eq!(joint_limit_weight(0.0, range, 0.5, 0.1), 1.0);
-        // Moving toward hi at the limit: fully damped.
         assert_eq!(joint_limit_weight(1.0, range, 0.5, 0.1), 0.0);
-        // Halfway into the margin: linear ramp.
         assert!((joint_limit_weight(0.75, range, 0.5, 0.1) - 0.5).abs() < 1e-12);
         assert!((joint_limit_weight(0.25, range, 0.5, -0.1) - 0.5).abs() < 1e-12);
-        // Far from the approached limit: full weight.
         assert_eq!(joint_limit_weight(0.25, range, 0.5, 0.1), 1.0);
-        // Disabled margin / unbounded joint: no effect.
         assert_eq!(joint_limit_weight(0.99, range, 0.0, 0.1), 1.0);
         assert_eq!(joint_limit_weight(0.99, None, 0.5, 0.1), 1.0);
     }
@@ -545,7 +504,6 @@ mod tests {
         let target = EffectorTarget {
             link_id: arm,
             local_tip: Vec3::new(0.5, 0.0, 0.0),
-            // Tip target at 2.0 rad — beyond the 1.0 rad joint limit.
             target_world: Vec3::new(2.0f64.cos(), 2.0f64.sin(), 0.0),
             weight: 1.0,
         };
@@ -571,7 +529,6 @@ mod tests {
             on.joint_values[0]
         );
 
-        // Reachable target still converges with weighting enabled.
         let (rig2, arm2) = single_hinge_rig(Some((0.0, 1.0)));
         let reachable = EffectorTarget {
             link_id: arm2,

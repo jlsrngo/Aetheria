@@ -11,8 +11,6 @@ fn json_auth_headers() -> Vec<(String, String)> {
 
 #[tokio::test]
 async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
-    // 0. Production guard: missing `constructionIr` without `useDemoFixture: true` MUST be rejected
-    // (zero silent fallback to hardcoded canonical humanoid).
     let missing_ir_payload = serde_json::json!({
         "objectId": "studio_hero",
         "conditionTorso": true,
@@ -41,8 +39,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "error must explicitly mention missing constructionIr: {err_json}"
     );
 
-    // 0b. Production build with an explicit non-humanoid ConstructionIr succeeds with exact custom parts
-    // and does NOT inject a default humanoid walk sequence.
     let custom_ir_payload = serde_json::json!({
         "objectId": "studio_beacon",
         "bakeMaterials": false,
@@ -95,7 +91,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         .unwrap()
         .is_empty());
 
-    // 1. Explicit opt-in demo fixture (`useDemoFixture: true`) with Hullyeah conditioning + fast no-bake smoke
     let build_payload = serde_json::json!({
         "objectId": "studio_hero",
         "useDemoFixture": true,
@@ -188,7 +183,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         .as_f64()
         .unwrap();
 
-    // 2. Evaluate at t=0.0 and t=1.5 with Jolt physics + XPBD cloth stepping
     let eval_payload = serde_json::json!({
         "sceneId": scene_id,
         "timeS": 1.5,
@@ -219,7 +213,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         .unwrap()
         .is_empty());
 
-    // 3. Render PNG preview frame via wgpu backend
     let render_payload = serde_json::json!({
         "sceneId": scene_id,
         "timeS": 1.5,
@@ -248,7 +241,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         .unwrap();
     assert_eq!(&png_bytes[0..4], b"\x89PNG");
 
-    // 3b. Render second frame via cached RigRenderer to prove device reuse works cleanly
     let render_payload_2 = serde_json::json!({
         "sceneId": scene_id,
         "timeS": 2.0,
@@ -280,7 +272,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "second camera angle/time frame must differ"
     );
 
-    // 3c. Interactive 3D ray picking at viewport center hits a character part
     let pick_payload = serde_json::json!({
         "sceneId": scene_id,
         "timeS": 0.0,
@@ -311,7 +302,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "center viewport ray must pick a 3D character entity: {pick_json}"
     );
 
-    // 3d. Live Transform Gizmo (resyncs XPBD cloth!) + Material ORM Re-Bake (with UV unwrap)
     let edit_payload = serde_json::json!({
         "sceneId": scene_id,
         "entityId": "cloak",
@@ -354,7 +344,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         (cloak_y1 - cloak_y0 - 0.12).abs() < 0.02,
         "Transform gizmo on cloth entity must resync XPBD/ClothBindingSpec rest mesh (y0={cloak_y0:.3}, y1={cloak_y1:.3})"
     );
-    // Verify baked ORM map channels G (roughness ~0.25) & B (metallic ~0.80) reflect Material Inspector overrides
     {
         let reg = super::scene_registry().lock().unwrap();
         let sc = reg.get(&scene_id).unwrap();
@@ -384,7 +373,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         );
     }
 
-    // 3e. Evaluated mesh snapshot for 60fps client-side WebGL2 + live tinyNeDO viewport
     let mesh_payload = serde_json::json!({
         "sceneId": scene_id,
         "timeS": 1.2
@@ -416,7 +404,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         .unwrap()
         .is_empty());
 
-    // 3f. Transparent background PNG (`MVC §2.6`), per-bone keyframe track (`MVC §2.7`), and Jolt Ragdoll toggle (`MVC §2.4`)
     let tr_payload = serde_json::json!({
         "sceneId": scene_id,
         "timeS": 0.5,
@@ -499,7 +486,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
     let er_json: serde_json::Value = serde_json::from_slice(&body_er).unwrap();
     assert_eq!(er_json["data"]["ragdollEnabled"], true);
 
-    // Disable ragdoll before exporting rigged rest GLB
     let dis_rag_payload = serde_json::json!({
         "sceneId": scene_id,
         "ragdollEnabled": false
@@ -513,7 +499,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
     .await;
     assert_eq!(st_dr, 200);
 
-    // 3f. Extended viewport sculpt (falloff + cavity automask + persistent session) + face-set extract + landmark retopo
     let brush_extract_payload = serde_json::json!({
         "sceneId": scene_id,
         "entityId": "cloak",
@@ -579,9 +564,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "retopoLandmarks failed: {}",
         String::from_utf8_lossy(&body_rt)
     );
-    // Audit Fase 1: HTTP 200 alone is not evidence the retopo ran. The
-    // edit must report success and bump cloak_fs0's meshRevision exactly
-    // once (retopologize_entity_with_landmarks -> update_part_geometry).
     let rt_json: serde_json::Value = serde_json::from_slice(&body_rt).unwrap();
     assert_eq!(
         rt_json["success"], true,
@@ -610,7 +592,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "retopoLandmarks must bump meshRevision exactly once ({rev_before} -> {rev_after})"
     );
 
-    // 4. Export validated GLB bytes
     let export_payload = serde_json::json!({
         "sceneId": scene_id,
         "format": "glb"
@@ -636,7 +617,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         .unwrap();
     assert_eq!(&glb_bytes[0..4], b"glTF");
 
-    // 5. Workspace isolation check: path traversal must be rejected with HTTP 403
     let tmp_ws = std::env::temp_dir().join("aetheria_unified_export_test_ws");
     let _ = std::fs::create_dir_all(&tmp_ws);
     let escape_payload = serde_json::json!({
@@ -654,7 +634,6 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
     .await;
     assert_eq!(st, 403, "workspace escape must be rejected with 403");
 
-    // 6. Valid isolated export inside tmp workspace succeeds
     let safe_payload = serde_json::json!({
         "sceneId": scene_id,
         "format": "glb",

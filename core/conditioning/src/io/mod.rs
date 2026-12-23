@@ -1,4 +1,3 @@
-//! Pure-Rust zero-dependency mesh import/export, interchange, and software preview rendering.
 
 mod detect;
 mod glb;

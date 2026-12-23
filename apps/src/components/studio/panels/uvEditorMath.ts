@@ -1,10 +1,5 @@
-// UV editor math (roadmap M31, headless-first): UV islands, bounds, and island
-// transforms over plain triangle/UV data. Mirrors the conditioning crate's UV
-// pipeline concepts (`core/conditioning/src/uv.rs`) on the TypeScript side so the
-// (minimal) editor surface and LLM tools share one tested implementation.
 
 export interface UvTriangle {
-  /** Per-corner UV coordinates (typically 3 corners). */
   uv: Array<[number, number]>;
 }
 
@@ -37,11 +32,6 @@ function quantizeKey(u: number, v: number): string {
   return `${Math.round(u * 10000)},${Math.round(v * 10000)}`;
 }
 
-/**
- * Groups triangles into UV islands: triangles are connected when they share a UV
- * edge (both endpoints equal within quantization). Returns island index lists
- * sorted by descending size.
- */
 export function uvIslands(tris: UvTriangle[]): number[][] {
   const parent = tris.map((_, i) => i);
   const find = (a: number): number => {
@@ -92,10 +82,6 @@ export interface UvIslandTransform {
   scale?: number;
 }
 
-/**
- * Applies translate/rotate/scale (around the island centroid) to the UVs of the
- * selected triangles, returning a transformed copy of the whole triangle list.
- */
 export function transformUvIsland(
   tris: UvTriangle[],
   island: number[],

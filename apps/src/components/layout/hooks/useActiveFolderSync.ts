@@ -38,7 +38,6 @@ export function useActiveFolderSync() {
         localStorage.setItem("aetheria_active_folder", selectedPath);
         setActiveFolder(selectedPath);
 
-        // Strictly isolate active chat per folder
         const folderChatId =
           localStorage.getItem(`aetheria_active_chat_id_${selectedPath}`) || "";
         if (folderChatId) {

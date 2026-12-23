@@ -1,5 +1,3 @@
-//! Prompt 35 Batch C — Data-driven style routing, anti-hardcode proofs (§0b-5),
-//! 5-composition generic Forma gap audit (§6.2), and 1080p 4-angle turnarounds.
 
 use scene_core::character_style::resolve_style_entry;
 use scene_core::unified_scene::UnifiedScene;
@@ -49,7 +47,6 @@ fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
 }
 
 fn skip_quoted_string(bytes: &[u8], mut i: usize) -> usize {
-    // bytes[i] == '"'
     i += 1;
     while i < bytes.len() {
         match bytes[i] {
@@ -61,7 +58,6 @@ fn skip_quoted_string(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// If a raw string (`r"..."`, `r#"..."#`, `br#"..."#`, ...) starts at `i`, returns its `#` count.
 fn raw_string_hashes(bytes: &[u8], i: usize) -> Option<usize> {
     let mut j = i;
     if j < bytes.len() && bytes[j] == b'b' {
@@ -88,7 +84,7 @@ fn skip_raw_string(bytes: &[u8], i: usize, hashes: usize) -> usize {
     if bytes[j] == b'b' {
         j += 1;
     }
-    j += 1 + hashes + 1; // r + hashes + opening quote
+    j += 1 + hashes + 1;
     while j < bytes.len() {
         if bytes[j] == b'"'
             && (0..hashes).all(|h| bytes.get(j + 1 + h) == Some(&b'#'))
@@ -100,7 +96,6 @@ fn skip_raw_string(bytes: &[u8], i: usize, hashes: usize) -> usize {
     j
 }
 
-/// If a char literal starts at `i` (vs a lifetime), returns the index just past it.
 fn char_literal_end(bytes: &[u8], i: usize) -> Option<usize> {
     if bytes[i] != b'\'' || i + 1 >= bytes.len() {
         return None;
@@ -108,7 +103,6 @@ fn char_literal_end(bytes: &[u8], i: usize) -> Option<usize> {
     if bytes[i + 1] == b'\\' {
         let mut j = i + 2;
         if j < bytes.len() && bytes[j] == b'u' {
-            // '\u{...}' escape form: scan to the closing quote.
             while j < bytes.len() && bytes[j] != b'\'' {
                 j += 1;
             }
@@ -125,7 +119,6 @@ fn char_literal_end(bytes: &[u8], i: usize) -> Option<usize> {
     None
 }
 
-/// Skips one `#[...]` attribute starting at `i` (the `#`); returns index just past `]`.
 fn skip_attribute(bytes: &[u8], i: usize) -> usize {
     let mut j = i + 2;
     while j < bytes.len() {
@@ -142,7 +135,6 @@ fn skip_attribute(bytes: &[u8], i: usize) -> usize {
     j
 }
 
-/// Skips whitespace, comments, and further `#[...]` attributes starting at `i`.
 fn skip_trivia_and_attrs(bytes: &[u8], mut i: usize) -> usize {
     loop {
         while i < bytes.len() && (bytes[i] as char).is_whitespace() {
@@ -165,8 +157,6 @@ fn skip_trivia_and_attrs(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// Returns the index just past the item starting at `start` (after `#[cfg(test)]`):
-/// either a `;`-terminated item or a brace-balanced block item (with optional trailing `;`).
 fn skip_item(bytes: &[u8], start: usize) -> usize {
     let mut i = skip_trivia_and_attrs(bytes, start);
     let mut depth = 0i32;
@@ -217,8 +207,6 @@ fn skip_item(bytes: &[u8], start: usize) -> usize {
     i
 }
 
-/// True when the `#[...]` attribute at `i` (already known to start there) is exactly `cfg(test)`
-/// (whitespace-insensitive). Returns the index just past the attribute either way via `attr_end`.
 fn is_cfg_test_attr(bytes: &[u8], i: usize, attr_end: usize) -> bool {
     if attr_end > bytes.len() || attr_end < i + 3 {
         return false;
@@ -232,9 +220,6 @@ fn is_cfg_test_attr(bytes: &[u8], i: usize, attr_end: usize) -> bool {
     normalized == b"cfg(test)"
 }
 
-/// Masks every item gated by `#[cfg(test)]` (inline `mod {..}` blocks, external `mod ..;`
-/// declarations, `use`/fn items) with spaces, preserving newlines/offsets so production
-/// code before AND after test items remains scannable at the correct line numbers.
 fn mask_cfg_test_items(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut masked: Vec<u8> = bytes.to_vec();
@@ -288,8 +273,6 @@ fn ident_at(bytes: &[u8], i: usize, word: &[u8]) -> bool {
             .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
 }
 
-/// Module names declared as external files (`mod NAME;`) under a `#[cfg(test)]` attribute
-/// (optionally with visibility, e.g. `#[cfg(test)] pub(crate) mod tests;`).
 fn cfg_test_module_decls(src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
@@ -368,8 +351,6 @@ fn cfg_test_module_decls(src: &str) -> Vec<String> {
     out
 }
 
-/// Resolves candidate file paths for `mod NAME;` declared in `declaring_file`
-/// (`mod.rs`/`lib.rs` declare in their own directory; other files in `<stem>/`).
 fn resolve_declared_module_file(declaring_file: &Path, name: &str) -> Vec<PathBuf> {
     let dir = declaring_file.parent().unwrap_or_else(|| Path::new(""));
     let stem = declaring_file
@@ -401,8 +382,6 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// §0b-5 Mandatory Literal Guard: scans every `core/*/src/**/*.rs` production source (items gated by `#[cfg(test)]` and files declared test-only via a parent `#[cfg(test)] mod` are excluded)
-/// and asserts ZERO new hits beyond the frozen 5-hit baseline allowlist.
 #[test]
 fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
     let root = repo_root();
@@ -426,8 +405,6 @@ fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
 
     let forbidden = ["storybook", "round_big", "flower", "satchel", "braid", "potion"];
 
-    // Files declared test-only by a parent's `#[cfg(test)] mod NAME;` are test sources,
-    // not production code, and must not be scanned for production literals.
     let mut test_only_files: std::collections::HashSet<PathBuf> = Default::default();
     for path in &rs_files {
         let Ok(raw) = std::fs::read_to_string(path) else {
@@ -469,7 +446,6 @@ fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
         }
     }
 
-    // Frozen baseline allowlist (all deleted legacy files removed — 1 remaining hit max!)
     let mut expected: BTreeMap<String, usize> = BTreeMap::new();
     expected.insert(
         "core/scene-core/src/character_style.rs".into(),
@@ -500,7 +476,6 @@ fn guard_token_hits(src: &str, token: &str) -> usize {
         .count()
 }
 
-/// Scanner regression: forbidden literals in production code must still be detected.
 #[test]
 fn guard_scanner_detects_literal_in_production_code() {
     let src = "pub fn storybook_helper() -> u32 { 1 }\n";
@@ -509,15 +484,12 @@ fn guard_scanner_detects_literal_in_production_code() {
     assert_eq!(guard_token_hits(src, "flower"), 1);
 }
 
-/// Scanner regression: literals inside an inline `#[cfg(test)] mod` block are not production hits.
 #[test]
 fn guard_scanner_ignores_inline_cfg_test_block() {
     let src = "pub fn ok() {}\n#[cfg(test)]\nmod tests { #[test] fn t() { let _ = \"storybook\"; } }\n";
     assert_eq!(guard_token_hits(src, "storybook"), 0);
 }
 
-/// Scanner regression (previous tail-truncation bug): production code AFTER an inline
-/// `#[cfg(test)]` block must still be scanned.
 #[test]
 fn guard_scanner_still_scans_code_after_cfg_test_block() {
     let src = "#[cfg(test)]\nmod tests { fn t() { let _ = \"flower\"; } }\npub fn production_storybook_fn() {}\n";
@@ -525,23 +497,18 @@ fn guard_scanner_still_scans_code_after_cfg_test_block() {
     assert_eq!(guard_token_hits(src, "storybook"), 1);
 }
 
-/// Scanner regression: a `#[cfg(test)]` single item (use/fn) is masked, following items are not.
 #[test]
 fn guard_scanner_ignores_cfg_test_item_but_scans_following_item() {
     let src = "#[cfg(test)]\nuse crate::foo::Bar as storybook_alias;\npub fn use_storybook() {}\n";
     assert_eq!(guard_token_hits(src, "storybook"), 1);
 }
 
-/// Scanner regression: braces inside string literals inside a test block do not break masking,
-/// and a production string literal containing a forbidden token is still detected.
 #[test]
 fn guard_scanner_handles_braces_in_strings() {
     let src = "pub const S: &str = \"storybook\";\n#[cfg(test)]\nmod t { pub const T: &str = \"} storybook {\"; }\npub fn after() {}\n";
     assert_eq!(guard_token_hits(src, "storybook"), 1);
 }
 
-/// Scanner regression: parent `#[cfg(test)] mod NAME;` declarations mark external files test-only,
-/// while plain (non-cfg) declarations do not.
 #[test]
 fn guard_parent_cfg_test_decl_marks_external_file_test_only() {
     let decl = "#[cfg(test)]\npub(crate) mod tests;\n";
@@ -561,7 +528,6 @@ fn guard_parent_cfg_test_decl_marks_external_file_test_only() {
     let candidates = resolve_declared_module_file(declaring_file_style, "tests");
     assert!(candidates.contains(&PathBuf::from("core/geometry/src/nodes/tests.rs")));
 }
-/// §0b-7 Explicit error on unknown style names (no silent fallback to chibi).
 #[test]
 fn unknown_style_names_return_explicit_check_error_with_valid_list() {
     let err_pack = resolve_style_pack("unknown_style_xyz", None)
@@ -575,7 +541,6 @@ fn unknown_style_names_return_explicit_check_error_with_valid_list() {
     assert!(err_mat.contains("chibi"), "got: {err_mat}");
 }
 
-/// §6.2 Mandatory 5-composition generic Forma gap audit purely via Forma-Pipe scripts.
 #[test]
 fn five_generic_forma_compositions_audit() {
     let cases: [(&str, &str); 5] = [
@@ -670,7 +635,6 @@ fn render_turnaround_1080p(
     let bg = scene.visual_style.background_color;
     let light = Vec3::new(0.45, 0.80, 0.55);
 
-    // 4 angles: front (0 deg), 3/4 (38 deg), side (90 deg), back (180 deg)
     let angles_deg = [0.0f32, 38.0, 90.0, 180.0];
     let tile_w = 540u32;
     let tile_h = 1080u32;
@@ -708,8 +672,6 @@ fn render_turnaround_1080p(
     front_rgba
 }
 
-/// Samples silhouette outline pixels (dark pixels immediately bordering the light backdrop)
-/// so dark hair/clothing interior fills cannot mask the rendered outline ink color.
 fn median_silhouette_ink_rgb(rgba: &[u8], w: u32, h: u32) -> [u8; 3] {
     let mut edge_cols: Vec<[u8; 3]> = Vec::new();
     let luma_at = |x: u32, y: u32| -> u32 {
@@ -746,15 +708,10 @@ fn median_silhouette_ink_rgb(rgba: &[u8], w: u32, h: u32) -> [u8; 3] {
     [rs[rs.len() / 2], gs[gs.len() / 2], bs[bs.len() / 2]]
 }
 
-/// §6.3 + §0b-5 Anti-Hardcode Second-Style E2E:
-/// Same Universal `ConstructionIr` scene rendered under two pure-data styles (`storybook_soft` vs
-/// `noir_ink.style.json`) produces measurable shifts in ink color, shading, face look,
-/// and mesh head-to-body ratio with ZERO style-specific Rust code.
 #[test]
 fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_1080p_turnarounds() {
     let root = repo_root();
 
-    // Style 1: embedded `storybook_soft` data pack
     let scene_sb = UnifiedScene::build_canonical_humanoid_with_style(
         "tunic_adventurer_sb",
         Some("storybook_soft"),
@@ -762,7 +719,6 @@ fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_
     )
     .expect("build scene with storybook_soft");
 
-    // Style 2: external pure-JSON `noir_ink.style.json` (zero Rust code mentions it!)
     let scene_noir = UnifiedScene::build_canonical_humanoid_with_style(
         "tunic_adventurer_noir",
         Some("benchmarks/anime-quality/style-packs/noir_ink.style.json"),
@@ -770,7 +726,6 @@ fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_
     )
     .expect("build scene with noir_ink.style.json");
 
-    // 1. Verify no 2-ring limbs (legs have knee rings >= 4, arms have elbow rings >= 5)
     for part in ["leg_l", "leg_r"] {
         let rings = distinct_axial_rings(&scene_sb, part);
         assert!(
@@ -786,7 +741,6 @@ fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_
         );
     }
 
-    // 2. Verify explicit rig_groups & rig bindings exist for every entity (no unmapped fallback)
     let rig_sb = scene_sb.rig.as_ref().expect("rig attached");
     for (id, ent) in &scene_sb.entities {
         assert!(
@@ -799,7 +753,6 @@ fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_
         );
     }
 
-    // 3. Verify mesh head-to-body ratios reflect each style pack's continuous data
     let htb_sb = compute_mesh_head_to_body(&scene_sb);
     let htb_noir = compute_mesh_head_to_body(&scene_noir);
     assert!(
@@ -815,7 +768,6 @@ fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_
         "data-only proportionsOverride must shift head_to_body significantly ({htb_sb:.2} vs {htb_noir:.2})"
     );
 
-    // 4. Verify FaceLook propagated into Material Core anchored visage baking for both scenes
     let target_dir = root.join("target");
     let _ = std::fs::create_dir_all(&target_dir);
 
@@ -836,7 +788,6 @@ fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_
         "Material Core anchored visage albedo must differ between storybook_soft and noir_ink"
     );
 
-    // 5. Render 1080p 4-angle turnarounds for BOTH styles & verify ink shift (warm brown vs dark green)
     let mut renderer = RigRenderer::new().expect("headless wgpu RigRenderer");
     renderer.set_render_profile(RenderProfile::NprV3);
 

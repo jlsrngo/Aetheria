@@ -1,10 +1,6 @@
-//! MuJoCo MJCF exporter.
 use super::strings::{sanitize_ident, xml_escape};
 use crate::io::prelude::*;
 
-/// Export self-contained pure-Rust MuJoCo 3.x MJCF `.xml` with inline `<mesh>` visual/collision
-/// geometry, preserved PBR `<material>`s, exact polyhedral `<inertial fullinertia="..."/>`,
-/// and multi-part `<body>` hierarchy when the asset carries named sub-parts.
 pub fn export_mujoco_mjcf(asset: &AssetState) -> String {
     let m = &asset.mesh;
     let phys = asset
@@ -29,7 +25,6 @@ pub fn export_mujoco_mjcf(asset: &AssetState) -> String {
     s.push_str("    </default>\n");
     s.push_str("  </default>\n");
 
-    // <asset>: materials + inline visual & convex collision meshes (zero external file deps!)
     s.push_str("  <asset>\n");
     let mut mat_names_xml: Vec<String> = Vec::new();
     if !m.materials.is_empty() {

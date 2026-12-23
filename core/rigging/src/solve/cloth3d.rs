@@ -1,22 +1,13 @@
-//! 3D Müller / Macklin XPBD Cloth Physics Solver (`solve::cloth3d`).
-//!
-//! Solves stretch distance constraints, isometric cross-hinge bending constraints, aerodynamic
-//! triangle drag/lift + wind gusts + travel slipstream, 3D character body capsule collisions with
-//! Coulomb friction, ground-plane collisions, and periodic warm-up for seamless looped clips.
 
 use crate::core::{Clip, ClothGarment3D, ClothTrack3D, RigGraph, Transform, Vec3};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-/// Simulation parameters for 3D XPBD cloth.
 #[derive(Debug, Clone)]
 pub struct ClothSim3DConfig {
     pub gravity: Vec3,
-    /// Ambient world wind velocity in `m/s` (canonical Z-up).
     pub wind: Vec3,
-    /// Peak harmonic gust amplitude in `m/s`.
     pub gust_amp: f64,
-    /// Gust frequency in Hz.
     pub gust_hz: f64,
     pub substeps: usize,
     pub iterations: usize,
@@ -106,7 +97,6 @@ fn build_constraints_3d(garment: &ClothGarment3D) -> (Vec<f64>, Vec<EdgeConstrai
     let mut mass = vec![0.0f64; n];
     let density = garment.material.density_kg_m2.max(0.02);
 
-    // Map undirected edge (min, max) -> opposite vertices of incident triangles
     let mut edge_opp: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for &[i0, i1, i2] in &garment.triangles {
         let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
@@ -185,7 +175,6 @@ fn solve_edge_xpbd_3d(
     }
 }
 
-/// Simulate all [`ClothGarment3D`]s attached to `rig` over `clip` and populate `clip.cloth_tracks`.
 pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig) {
     if rig.cloths.is_empty() || clip.times.is_empty() {
         return;
@@ -196,10 +185,8 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
     let dt_frame = (clip.duration / ((n_frames - 1).max(1) as f64)).max(1e-5);
     let h = dt_frame / (substeps as f64);
 
-    // Character travel slipstream (walking +X creates apparent wind along -X!)
     let travel_wind = Vec3::new(-clip.declared_speed_mps.unwrap_or(0.0), 0.0, 0.0);
 
-    // Pre-sample rig poses for every clip frame
     let frame_poses: Vec<Vec<Transform>> = (0..n_frames)
         .map(|fi| clip.sample_all_links(rig, clip.times[fi]))
         .collect();
@@ -217,7 +204,6 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
         let damp = (-garment.material.damping * h).exp();
         let rho_air = 1.225;
 
-        // Initialize particles at frame 0 pin-aligned pose
         let mut pos = garment.rest_positions.clone();
         let mut vel = vec![Vec3::ZERO; n_verts];
         for pin in &garment.pins {
@@ -238,7 +224,6 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
                 let frac = ((s + 1) as f64) / (substeps as f64);
                 let t_now = t_base + frac * dt_frame;
 
-                // Interpolated link poses for pins & body capsules
                 let interp_poses: Vec<Transform> = p_prev
                     .iter()
                     .zip(p_curr.iter())
@@ -254,7 +239,6 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
                     Vec::new()
                 };
 
-                // Ambient wind + periodic gust + travel slipstream
                 let gust_omega = if clip.looped {
                     2.0 * PI * (cfg.gust_hz * clip.duration).round().max(1.0) / clip.duration
                 } else {
@@ -264,7 +248,6 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
                 let gust_y = 0.45 * cfg.gust_amp * (gust_omega * t_now * 1.5 + 0.9).cos();
                 let v_wind = cfg.wind + travel_wind + Vec3::new(gust_x, gust_y, 0.15 * gust_x);
 
-                // Compute per-vertex forces (gravity + aerodynamic drag & lift on faces)
                 let mut forces = vec![Vec3::ZERO; n_verts];
                 for i in 0..n_verts {
                     if inv_mass[i] > 0.0 {
@@ -296,7 +279,6 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
                     }
                 }
 
-                // Predict positions
                 let prev_pos = pos.clone();
                 for i in 0..n_verts {
                     if inv_mass[i] > 0.0 {
@@ -305,14 +287,12 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
                     }
                 }
 
-                // Project pins
                 for pin in &garment.pins {
                     if pin.vertex < n_verts {
                         pos[pin.vertex] = interp_poses[pin.link.0].transform_point(pin.local_offset);
                     }
                 }
 
-                // XPBD constraint iterations + body capsule & ground collision projection
                 let thick = garment.material.thickness;
                 for _ in 0..iters {
                     for &e in &stretch_edges {
@@ -343,7 +323,6 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
                                         Vec3::new(-1.0, 0.0, 0.0)
                                     };
                                     pos[i] = q + nrm * min_d;
-                                    // Tangential Coulomb friction
                                     let dp = pos[i] - prev_pos[i];
                                     let tan = dp - nrm * dp.dot(nrm);
                                     pos[i] -= tan * (garment.material.friction * 0.25).clamp(0.0, 0.5);
@@ -366,7 +345,6 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
                     }
                 }
 
-                // Velocity update with exponential damping
                 for i in 0..n_verts {
                     if inv_mass[i] > 0.0 {
                         vel[i] = ((pos[i] - prev_pos[i]) / h) * damp;
@@ -377,14 +355,12 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
             }
         };
 
-        // Periodic warm-up cycles for looped animations
         for _ in 0..warmup_cycles {
             for fi in 1..n_frames {
                 step_frame(fi - 1, fi, clip.times[fi - 1], &mut pos, &mut vel);
             }
         }
 
-        // Record actual clip frames
         let mut frames = Vec::with_capacity(n_frames);
         frames.push(pos.clone());
         for fi in 1..n_frames {
@@ -392,7 +368,6 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
             frames.push(pos.clone());
         }
 
-        // Seamless periodic loop closure blend (eliminates any tiny chaotic cloth flutter mismatch)
         if clip.looped && n_frames >= 2 {
             let f0 = frames[0].clone();
             let flast = frames[n_frames - 1].clone();

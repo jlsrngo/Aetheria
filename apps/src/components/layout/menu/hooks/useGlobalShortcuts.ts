@@ -23,14 +23,12 @@ export function useGlobalShortcuts({
         return;
       }
 
-      // If user is currently typing in an input/textarea, do not intercept regular keys
       const target = e.target as HTMLElement;
       const isTyping =
         target.tagName === "INPUT" ||
         target.tagName === "TEXTAREA" ||
         target.isContentEditable;
 
-      // When typing, only allow specific shortcuts like Escape or modal openers
       if (isTyping && !e.ctrlKey && !e.metaKey) {
         return;
       }

@@ -1,11 +1,3 @@
-//! Knife cut operator (`geometry::core::model::ops::knife`, parity K18;
-//! Blender `editors/mesh/editmesh_knife.cc` algorithm core, reimplemented
-//! declaratively): intersect a cut polyline with the mesh surface, sort hits
-//! along the path, chain hits per face, and split faces along the chains.
-//! Editor interaction (drawing, snapping, ortho lock) is `[C]` and not ported.
-//! Polyline vertices lying on the surface count as hits (as do transversal
-//! segment crossings); chains with fewer than two boundary points in a face
-//! (path endpoints inside a face) do not split that face.
 
 use super::*;
 
@@ -21,17 +13,12 @@ struct KnifeHit {
     kind: HitKind,
 }
 
-/// Segment/triangle intersections (Möller–Trumbore; `d` is the full segment
-/// vector). Returns `(t, barycentric)` pairs with `t ∈ [0, 1]`. Coplanar
-/// segments (knife strokes lying in a face) return the overlap interval
-/// endpoints, clipped in barycentric space.
 fn seg_tri_hits(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec<(f64, [f64; 3])> {
     let e1 = b - a;
     let e2 = c - a;
     let pvec = d.cross(e2);
     let det = e1.dot(pvec);
     if det.abs() < 1e-15 {
-        // Parallel: only coplanar segments intersect.
         let n = e1.cross(e2);
         let nl = n.len();
         if nl < 1e-24 || ((o - a).dot(n) / nl).abs() > 1e-7 {
@@ -106,8 +93,6 @@ fn knife_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f64; 3] {
     [1.0 - v - w, v, w]
 }
 
-/// Cuts the mesh along a polyline (kernel parity K18). Returns the mesh
-/// unchanged when the polyline does not cross any face with a splittable chain.
 pub fn knife_cut(
     mesh: &PolyMesh,
     cut_points: &[Vec3],
@@ -123,13 +108,11 @@ pub fn knife_cut(
         return Err("knife_cut: empty mesh".into());
     }
     let mut out_verts: Vec<Vec3> = mesh.verts.clone();
-    // Cumulative arc length at each polyline point.
     let mut cum = vec![0.0f64; cut_points.len()];
     for i in 1..cut_points.len() {
         cum[i] = cum[i - 1] + (cut_points[i] - cut_points[i - 1]).len();
     }
 
-    // Insert registries (dedupe by identity).
     let mut edge_inserts: BTreeMap<(usize, usize), Vec<(f64, usize)>> = BTreeMap::new();
     let mut interior_inserts: BTreeMap<(i64, i64, i64), usize> = BTreeMap::new();
     let mut interior_uv: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
@@ -173,8 +156,6 @@ pub fn knife_cut(
                     list.push((t_from_lo, idx));
                     return Some(HitKind::Insert(idx));
                 } else if t_seg > 1e-9 && t_seg < 1.0 - 1e-9 {
-                    // Internal triangulation diagonal crossed strictly in the middle of a
-                    // straight cut segment: skip adding a redundant collinear vertex.
                     return None;
                 }
             }
@@ -208,7 +189,6 @@ pub fn knife_cut(
     };
 
     let mut hits: Vec<KnifeHit> = Vec::new();
-    // Transversal segment crossings.
     for seg in 0..cut_points.len() - 1 {
         let (o, q) = (cut_points[seg], cut_points[seg + 1]);
         let d = q - o;
@@ -221,9 +201,6 @@ pub fn knife_cut(
             if m < 3 {
                 continue;
             }
-            // Audit A22: tessellate with the kernel ear-clipping
-            // triangulation instead of a verts[0] fan, which covers area
-            // outside concave faces (bogus hits in the notch region).
             for tri in mesh.triangulate_face(fi) {
                 let (a, b, c) = (
                     mesh.verts[tri[0]],
@@ -253,21 +230,12 @@ pub fn knife_cut(
             }
         }
     }
-    // Polyline vertices on the surface are already covered as segment
-    // endpoints (t=0/1) by the crossings above; no separate joint pass.
     if hits.is_empty() {
         return Ok(mesh.clone());
     }
     hits.sort_by(|x, y| x.s.total_cmp(&y.s).then_with(|| x.face.cmp(&y.face)));
-    // Dedupe identical (point, face) hits (fan-triangle duplicates), but keep
-    // the same point attributed to several faces (shared edges/vertices) so
-    // each face's chain can use it as a boundary point.
     hits.dedup_by(|a, b| a.kind == b.kind && a.face == b.face);
 
-    // Group hits into per-face chains: within one face, hits are consecutive
-    // along the path unless another face's hit lies strictly between them in
-    // arc length (shared-edge/vertex points, present in several faces at the
-    // same s, do not break a chain).
     struct Chain {
         face: usize,
         pts: Vec<usize>,
@@ -323,7 +291,6 @@ pub fn knife_cut(
     }
     chains.sort_by(|a, b| a.s_start.total_cmp(&b.s_start).then_with(|| a.face.cmp(&b.face)));
 
-    // Expanded face loops with edge inserts (and per-face UVs for inserts).
     let mut loops: Vec<(usize, Vec<usize>)> = Vec::with_capacity(mesh.faces.len());
     let mut face_uv: Vec<BTreeMap<usize, [f32; 2]>> = Vec::with_capacity(mesh.faces.len());
     for (fi, face) in mesh.faces.iter().enumerate() {
@@ -367,22 +334,15 @@ pub fn knife_cut(
         loops.push((fi, ring));
     }
 
-    // Split faces along chains, in path order.
     for chain in &chains {
         if chain.pts.len() < 2 {
             continue;
         }
-        // Find the loop holding this chain: at least two chain points on the
-        // ring, and every other chain point must be an insert (interior or
-        // fan-diagonal points legitimately float off the ring).
         let insert_set: BTreeSet<usize> = edge_inserts
             .values()
             .flat_map(|list| list.iter().map(|&(_, idx)| idx))
             .chain(interior_inserts.values().copied())
             .collect();
-        // Prefer the chain's own face loop; an interior-ending chain has a
-        // single ring point, so accept in_ring>=1 there (audit B5), while
-        // the generic fallback still requires >=2 ring points.
         let loop_ok = |src: usize, ring: &[usize], min_in_ring: usize| -> bool {
             let in_ring = chain.pts.iter().filter(|pt| ring.contains(pt)).count();
             in_ring >= min_in_ring
@@ -412,8 +372,7 @@ pub fn knife_cut(
         };
         let (src_face, ring) = loops[li].clone();
         let _ = src_face;
-        // Boundary points of this chain present in the ring, in chain order.
-        let mut boundary: Vec<(usize, usize)> = Vec::new(); // (ring_pos, pt)
+        let mut boundary: Vec<(usize, usize)> = Vec::new();
         for &pt in &chain.pts {
             if let Some(pos) = ring.iter().position(|&x| x == pt) {
                 boundary.push((pos, pt));
@@ -421,11 +380,6 @@ pub fn knife_cut(
         }
         let mut seq: Vec<usize> = chain.pts.clone();
         if boundary.len() < 2 {
-            // Audit B5: the cut ends inside this face. Connect each
-            // interior end to the nearest ring vertex (Blender knife
-            // behavior for a cut terminating in a face), turning the
-            // chain into a splittable boundary-to-boundary path. The
-            // distinctness check below rejects degenerate extensions.
             let nearest_ring_vertex = |pt: usize, seq: &[usize]| -> Option<usize> {
                 let p = out_verts[pt];
                 ring.iter()
@@ -459,7 +413,6 @@ pub fn knife_cut(
                 continue;
             }
         }
-        // Orient the chain so its boundary points ascend in ring position.
         let ascending = boundary.windows(2).all(|w| w[0].0 < w[1].0);
         let descending = boundary.windows(2).all(|w| w[0].0 > w[1].0);
         if descending {
@@ -536,7 +489,6 @@ pub fn knife_cut(
     }
     out.faces = new_faces;
     out.uv_layers = out_uv_layers;
-    // Propagate edge marks onto split edge chains from `edge_inserts`.
     for (key, inserts) in &edge_inserts {
         if inserts.is_empty() {
             continue;
@@ -565,8 +517,6 @@ pub fn knife_cut(
             }
         }
     }
-    // Barycentrically transfer per-corner colors, corner_normals, multi-UV layers,
-    // sculpt_mask, vertex_creases, and named_attributes onto the new cut rings/vertices.
     let mut need_transfer = !mesh.uv_layers.is_empty()
         || !mesh.color_layers.is_empty()
         || !mesh.sculpt_mask.is_empty()
@@ -599,10 +549,6 @@ mod tests {
 
     #[test]
     fn knife_cut_concave_face_notch_is_not_hit() {
-        // Audit A22: raycast tessellation used a verts[0] fan, which
-        // covers the notch of a concave face — a cut through the notch
-        // (outside the polygon) inserted a bogus interior vertex there.
-        // Kernel ear-clipping triangulation must drive hit testing.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -613,10 +559,6 @@ mod tests {
             m.add_vert(v);
         }
         m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
-        // Endpoint (0.2, 1.5) lies inside the verts[0]-fan triangle
-        // (0,0),(0,2),(1,1) but outside the dart polygon (scanline
-        // y=1.5 interior is x in [0.5, 1]). Fan raycast inserts a bogus
-        // interior vertex there; ear-clip tessellation must not.
         let end = Vec3::new(0.2, 1.5, 0.0);
         let out = knife_cut(&m, &[Vec3::new(0.2, -1.0, 0.0), end], 7).unwrap();
         assert!(
@@ -645,8 +587,6 @@ mod tests {
     #[test]
     fn knife_cut_bends_over_edge_on_surface() {
         let base = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
-        // Surface path: top edge midpoint -> top face interior -> top/+X edge
-        // midpoint -> down the +X face to its bottom edge midpoint.
         let pts = [
             Vec3::new(-1.0, 0.0, 1.0),
             Vec3::new(0.0, 0.0, 1.0),
@@ -657,7 +597,6 @@ mod tests {
         assert_eq!(out.faces.len(), base.faces.len() + 2, "top and +X faces split");
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.consistent_winding, "manifold preserved: {inv:?}");
-        // New vertices were inserted on the cut path.
         assert!(out.verts.len() > base.verts.len());
     }
 
@@ -683,10 +622,6 @@ mod tests {
 
     #[test]
     fn knife_cut_ending_in_face_interior_splits_face() {
-        // Audit B5: segment enters the top face through its -X edge and
-        // terminates in the face interior. The cut must connect to the
-        // nearest ring vertex and split the top face (before+1 faces),
-        // staying watertight — previously the face was left unsplit.
         let base = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let before = base.faces.len();
         let out = knife_cut(
@@ -698,7 +633,6 @@ mod tests {
         assert_eq!(out.faces.len(), before + 1, "top face split by interior-ending cut");
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.consistent_winding, "manifold preserved: {inv:?}");
-        // The interior endpoint vertex exists on the top plane.
         assert!(out.verts.iter().any(|v| (*v - Vec3::new(0.0, 0.0, 1.0)).len() < 1e-9));
     }
 

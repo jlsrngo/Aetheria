@@ -1,4 +1,3 @@
-//! Native LCS line-diff and side-by-side row generator with prefix/suffix slicing.
 
 use axum::{
     response::{IntoResponse, Response},
@@ -44,7 +43,6 @@ pub struct LineDiffRequest {
     pub include_side_by_side: bool,
 }
 
-/// Computes line-by-line diff using common prefix/suffix trimming + LCS table on the changed core.
 pub fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
     let old_lines: Vec<&str> = if old_text.is_empty() {
         Vec::new()
@@ -60,13 +58,11 @@ pub fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
     let n = old_lines.len();
     let m = new_lines.len();
 
-    // 1. Trim common prefix
     let mut prefix_len = 0;
     while prefix_len < n && prefix_len < m && old_lines[prefix_len] == new_lines[prefix_len] {
         prefix_len += 1;
     }
 
-    // 2. Trim common suffix
     let mut suffix_len = 0;
     while suffix_len < (n - prefix_len)
         && suffix_len < (m - prefix_len)
@@ -77,7 +73,6 @@ pub fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
 
     let mut result = Vec::with_capacity(n.max(m));
 
-    // Push unchanged prefix
     for idx in 0..prefix_len {
         result.push(DiffLine {
             kind: "unchanged".to_string(),
@@ -87,7 +82,6 @@ pub fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
         });
     }
 
-    // 3. Run LCS on the middle slice [prefix_len .. n - suffix_len] and [prefix_len .. m - suffix_len]
     let old_mid = &old_lines[prefix_len..(n - suffix_len)];
     let new_mid = &new_lines[prefix_len..(m - suffix_len)];
     let mid_n = old_mid.len();
@@ -145,7 +139,6 @@ pub fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
         result.extend(mid_diff);
     }
 
-    // Push unchanged suffix
     for offset in 0..suffix_len {
         let old_idx = n - suffix_len + offset;
         let new_idx = m - suffix_len + offset;
@@ -160,7 +153,6 @@ pub fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
     result
 }
 
-/// Pairs `DiffLine` items into left/right rows for side-by-side visual split comparison.
 pub fn compute_side_by_side_diff(lines: &[DiffLine]) -> Vec<SideBySideDiffRow> {
     let mut rows = Vec::with_capacity(lines.len());
     let mut row_idx = 0usize;
@@ -241,7 +233,6 @@ pub fn compute_side_by_side_diff(lines: &[DiffLine]) -> Vec<SideBySideDiffRow> {
     rows
 }
 
-/// `POST /api/desktop/line-diff`
 pub async fn handle_line_diff(Json(req): Json<LineDiffRequest>) -> Response {
     let diff_lines = compute_line_diff(&req.old_text, &req.new_text);
     let added_count = diff_lines.iter().filter(|l| l.kind == "added").count();

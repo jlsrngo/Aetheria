@@ -1,15 +1,7 @@
-//! Previs → hero asset swap (`scene_core::previs`, K-WF7).
-//!
-//! Blocking is done fast with a stand-in (proxy) collection whose
-//! `proxy_for_asset_id` names the final hero asset. The swap moves
-//! the proxy's root placement (`instance_offset`), its objects and
-//! its timeline markers onto the hero collection, so camera
-//! blocking and rough timing survive without redoing layout.
 
 use crate::collection::CollectionTree;
 use motion::TimelineMarker;
 
-/// Planned swap (K-WF7 inspection before execution).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeroSwapPlan {
     pub proxy_collection_id: String,
@@ -18,7 +10,6 @@ pub struct HeroSwapPlan {
     pub object_count: usize,
 }
 
-/// Outcome of an executed swap (K-WF7).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrevisSwapReport {
     pub proxy_collection_id: String,
@@ -28,7 +19,6 @@ pub struct PrevisSwapReport {
     pub transferred_markers: usize,
 }
 
-/// Marks a collection as a previs stand-in for `hero_asset_id`.
 pub fn mark_proxy_collection(
     tree: &mut CollectionTree,
     collection_id: &str,
@@ -44,7 +34,6 @@ pub fn mark_proxy_collection(
     Ok(())
 }
 
-/// All previs proxy bindings in the tree, sorted by collection id.
 pub fn find_previs_proxies(tree: &CollectionTree) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = tree
         .collections
@@ -55,7 +44,6 @@ pub fn find_previs_proxies(tree: &CollectionTree) -> Vec<(String, String)> {
     out
 }
 
-/// Inspects a swap without mutating (K-WF7 plan).
 pub fn plan_swap(tree: &CollectionTree, proxy_collection_id: &str) -> Result<HeroSwapPlan, String> {
     let proxy = tree
         .get(proxy_collection_id)
@@ -71,13 +59,6 @@ pub fn plan_swap(tree: &CollectionTree, proxy_collection_id: &str) -> Result<Her
     })
 }
 
-/// Executes proxy → hero swap (K-WF7):
-/// - hero collection inherits the proxy's `instance_offset`
-///   (root blocking transform carries over),
-/// - proxy objects move into the hero collection,
-/// - markers naming/bound to the proxy collection are repointed
-///   at the hero collection,
-/// - the proxy marker is cleared (swap complete).
 pub fn execute_swap(
     tree: &mut CollectionTree,
     markers: &mut Vec<TimelineMarker>,
@@ -97,11 +78,9 @@ pub fn execute_swap(
     if !tree.collections.contains_key(hero_collection_id) {
         return Err(format!("[CHECK] hero collection '{hero_collection_id}' not found"));
     }
-    // Root transform carries to the hero collection.
     tree.get_mut(hero_collection_id)
         .expect("hero checked")
         .instance_offset = root_offset;
-    // Objects move proxy -> hero (dedup within hero).
     let mut moved = Vec::new();
     for obj in &objects {
         let hero = tree.get_mut(hero_collection_id).expect("hero checked");
@@ -114,7 +93,6 @@ pub fn execute_swap(
         .expect("proxy checked")
         .objects
         .clear();
-    // Markers repoint: name mentions the proxy id or camera_id binds it.
     let mut transferred = 0usize;
     for m in markers.iter_mut() {
         let mut hit = false;
@@ -130,7 +108,6 @@ pub fn execute_swap(
             transferred += 1;
         }
     }
-    // Swap complete: proxy no longer stands in for the hero.
     tree.get_mut(proxy_collection_id)
         .expect("proxy checked")
         .proxy_for_asset_id = None;
@@ -180,16 +157,13 @@ mod tests {
         assert_eq!(report.hero_asset_id, "hero_rig_v2");
         assert_eq!(report.moved_objects, vec!["standin_body", "standin_prop"]);
         assert_eq!(report.transferred_markers, 2);
-        // Placement + objects landed on the hero; proxy emptied/unmarked.
         assert_eq!(tree.get(&hero).unwrap().instance_offset, [1.0, 2.0, 3.0]);
         assert_eq!(tree.get(&hero).unwrap().objects.len(), 2);
         assert!(tree.get(&proxy).unwrap().objects.is_empty());
         assert!(tree.get(&proxy).unwrap().proxy_for_asset_id.is_none());
-        // Markers repointed.
         assert_eq!(markers[0].camera_id.as_deref(), Some(hero.as_str()));
         assert!(markers[1].name.contains(&hero));
         assert_eq!(markers[2].name, "unrelated");
-        // Second swap now fails: no longer a proxy.
         assert!(execute_swap(&mut tree, &mut markers, &proxy, &hero).is_err());
     }
 

@@ -1,6 +1,3 @@
-//! Turn-Aware Relevance Filtering & Configurable Caps for Dynamic System Context (`F6`).
-//! Keeps `<living_memory>` and `<knowledge_base>` bounded, focused on the current turn's intent,
-//! and explicitly logged when truncated or filtered.
 
 use crate::tool::is_greeting_prompt;
 use serde_json::Value;
@@ -92,7 +89,6 @@ fn score_relevance(tokens: &[String], haystack: &str) -> usize {
     hits
 }
 
-/// Compacts `## Workspace Catalog` bloat and enforces `max_chars` cap on `<living_memory>`.
 pub(crate) fn filter_and_cap_living_memory(
     raw: &str,
     prompt_text: &str,
@@ -153,7 +149,6 @@ pub(crate) fn filter_and_cap_living_memory(
     (capped, was_reduced)
 }
 
-/// Filters active knowledge notes by turn relevance and enforces char/note budget.
 pub(crate) fn filter_and_cap_knowledge(
     nodes: &[Value],
     prompt_text: &str,
@@ -236,8 +231,6 @@ pub(crate) fn filter_and_cap_knowledge(
     (out.trim_end().to_string(), kept, total, truncated)
 }
 
-/// Applies the overall `maxDynamicChars` budget across already per-block-capped dynamic blocks,
-/// trimming `living_memory` then `knowledge` only if combined size overflows.
 pub(crate) fn apply_global_dynamic_budget(
     living_mem: &mut String,
     knowledge_block: &mut String,
@@ -280,7 +273,6 @@ mod tests {
 
     #[test]
     fn relevance_filtering_drops_noise_on_greetings_and_caps_overflow() {
-        // Greeting gets zero living memory
         assert!(filter_and_cap_living_memory(
             "# Memory\ncontent",
             "hi",
@@ -289,7 +281,6 @@ mod tests {
         .0
         .is_empty());
 
-        // Living memory compacts >8 catalog lines cleanly and honors strict char cap
         let bloated_mem = format!(
             "# LOCAL RULES\n## Domain Profile\nHTML5\n\n## Workspace Catalog\n{}\n## Operating Invariants\n- Stay isolated\n",
             (1..=30).map(|i| format!("- file_{}.js", i)).collect::<Vec<_>>().join("\n")
@@ -300,7 +291,6 @@ mod tests {
         assert!(capped_mem.chars().count() <= 320);
         assert!(capped_mem.contains("more files; inspect via `glob`"));
 
-        // Knowledge base filters irrelevant notes and keeps pinned/relevant ones under cap
         let kn_nodes = vec![
             json!({ "id": "k1", "title": "Coffee Roasting Notes", "content": "Dark roast beans smell great." }),
             json!({ "id": "k2", "title": "Kubernetes YAML", "content": "Pod replica limits for cloud cluster." }),

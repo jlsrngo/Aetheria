@@ -1,4 +1,3 @@
-//! Path-cycles render entry points (full frame, MIS modes, scanline bands).
 use crate::bvh::SceneBvh;
 use crate::cpu::env::BakedEnv;
 use crate::cpu::path::caustics::CausticMap;
@@ -10,7 +9,6 @@ use crate::ir::{RenderConfig, Scene, Vec2, Vec3, LOBE_ALPHA_MASK, LOBE_TRANSMISS
 use super::sampling::{LightSampler, MisMode, PixelSamples, PT_TILE};
 use super::trace::{generate_camera_ray, trace_path, trace_path_with_guide_record};
 
-/// Builds a spatial-directional [`GuidingField`] training pass when `cfg.guiding_enabled && spp >= 4` (`K-REN3` / `REN-02`).
 #[allow(clippy::too_many_arguments)]
 fn build_guiding_field(
     scene: &Scene,
@@ -113,7 +111,6 @@ fn build_guiding_field(
     Some(field)
 }
 
-/// Render using Cycles-Lite Path Tracing Mode (`BVH4`+WiVe+Woop + `ZSobol` + Light Tree + MIS + Adaptive).
 pub fn render_path_cycles(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -123,7 +120,6 @@ pub fn render_path_cycles(
     render_path_cycles_with_mode(scene, bvh, env, cfg, MisMode::FullMis)
 }
 
-/// Render Cycles-Lite Path Tracing with explicit MIS strategy (used by Veach MIS verification suite).
 pub fn render_path_cycles_with_mode(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -142,7 +138,6 @@ pub fn render_path_cycles_with_mode(
     let spp = cfg.spp.max(1);
     let log2_spp = (spp.next_power_of_two().trailing_zeros()).min(12);
     let has_aperture = scene.camera.aperture_radius() > 0.0;
-    // Samples across the lens can still discover an occluder after a flat first batch.
     let first_checkpoint = if has_aperture { 16 } else { 8 };
     let light_sampler = LightSampler::build_for_scene(scene, bvh);
     let has_transmissive = scene
@@ -160,7 +155,6 @@ pub fn render_path_cycles_with_mode(
         None
     };
 
-    // Morton-ordered 16×16 tiles for L1 cache coherence
     let tx_cnt = (w + PT_TILE - 1) / PT_TILE;
     let ty_cnt = (h + PT_TILE - 1) / PT_TILE;
     let mut tile_coords: Vec<(usize, usize)> = Vec::with_capacity(tx_cnt * ty_cnt);
@@ -235,7 +229,6 @@ pub fn render_path_cycles_with_mode(
         let mut tile_conv = 0u64;
 
         for py in y0..y1 {
-            // SAFETY: Tile bounds assign disjoint row segments to workers until this pass joins.
             let start = py * w + x0;
             let len = x1 - x0;
             let albedo = unsafe { albedo_plane.span(start, len) };
@@ -375,8 +368,6 @@ pub fn render_path_cycles_with_mode(
     buf
 }
 
-/// Render a horizontal scanline band `[y0..y1)` of Cycles-Lite Path Tracing directly into compact band buffers
-/// for constant-memory (`<32 MB`) 4K/8K streaming renders.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_path_cycles_band(
     scene: &Scene,
@@ -404,7 +395,6 @@ pub(crate) fn render_path_cycles_band(
     let spp = cfg.spp.max(1);
     let log2_spp = (spp.next_power_of_two().trailing_zeros()).min(12);
     let has_aperture = scene.camera.aperture_radius() > 0.0;
-    // Samples across the lens can still discover an occluder after a flat first batch.
     let first_checkpoint = if has_aperture { 16 } else { 8 };
     let light_sampler = LightSampler::build_for_scene(scene, bvh);
     let has_transmissive = scene

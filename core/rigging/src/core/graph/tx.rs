@@ -5,7 +5,6 @@ use crate::core::rig::RigGraph;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Active scene domain in [`SceneState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SceneDomain {
     #[default]
@@ -13,12 +12,10 @@ pub enum SceneDomain {
     D2,
 }
 
-/// O(1) Copy-on-Write scene state backed by Arc snapshots (supports both 3D and 2D domains).
 #[derive(Debug, Clone)]
 pub struct SceneState {
     pub active_domain: SceneDomain,
     pub units_scale: f64,
-    /// Pixels per meter for 2D `units("px", ppu=...)` mode and pixel-space exporters.
     pub ppu_2d: f64,
     pub parts: Arc<BTreeMap<String, Arc<TriMesh>>>,
     pub rig: Option<Arc<RigGraph>>,
@@ -48,7 +45,6 @@ impl Default for SceneState {
     }
 }
 
-/// Transactional state manager mirroring Forma's `tx(checkpoint/rollback/undo/reset)`.
 #[derive(Debug, Default)]
 pub struct TxStore {
     pub current: SceneState,

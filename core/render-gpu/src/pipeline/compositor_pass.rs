@@ -1,26 +1,7 @@
-//! GPU compute evaluator for compositor image ops (kernel K-CMP1.3).
-//!
-//! Headless `wgpu` storage-buffer dispatch mirroring the CPU Float32
-//! semantics of `scene-core`'s linear compositor kernels: box blur with
-//! edge clamp (direct window in one dispatch, mathematically equal to the
-//! CPU separable two-pass up to float summation order), 3x3 dilate/erode
-//! (one dispatch per iteration, host-side ping-pong so each iteration
-//! reads the previous iteration's snapshot exactly like the CPU loop),
-//! lift/gamma/gain color balance, brightness/contrast, two-input mix,
-//! and mask multiply. Pure leaf: consumes plain RGBA f32 buffers and
-//! knows nothing about DAGs, AOVs, or scene types.
-//!
-//! v1 simplifications (documented): a fresh headless device and pipeline
-//! per call (the live 60 FPS viewport presentation with
-//! Disabled/Camera/Always modes is wired in K-CMP1.4), and no silent CPU
-//! fallback — when no adapter exists the call errors with `[CHECK]` so
-//! callers can surface or skip explicitly.
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-/// WGSL for the six image ops. Params layout (96 bytes):
-/// three vec4 color params first, then dimensions/mode, then scalars.
 pub const COMPOSITOR_PASS_WGSL: &str = r#"
 struct Params {
     lift: vec4<f32>,
@@ -57,7 +38,6 @@ fn load_b(x: i32, y: i32) -> vec3<f32> {
 }
 
 fn pow_g(base: f32, e: f32) -> f32 {
-    // Match the CPU f32::powf corner: pow(x, 0) == 1 even for x == 0.
     if (e == 0.0) {
         return 1.0;
     }
@@ -73,7 +53,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y = i32(gid.y);
     var out = load_a(x, y);
     if (p.mode == 0u) {
-        // Direct box blur window, edge-clamped per axis.
         let r = i32(p.radius);
         if (r > 0) {
             var acc = vec4<f32>(0.0);
@@ -87,7 +66,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             out = acc / cnt;
         }
     } else if (p.mode == 1u) {
-        // One 3x3 dilate/erode pass; the host dispatches per iteration.
         var best = out;
         for (var dy = -1; dy <= 1; dy = dy + 1) {
             for (var dx = -1; dx <= 1; dx = dx + 1) {
@@ -101,7 +79,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         out = best;
     } else if (p.mode == 2u) {
-        // Lift/gamma/gain on RGB (alpha preserved), as the CPU kernel.
         let lifted = max(out.rgb + p.lift.xyz, vec3<f32>(0.0));
         out = vec4<f32>(
             p.gain.x * pow_g(lifted.x, p.gamma.x),
@@ -131,7 +108,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// Uniform params mirroring `COMPOSITOR_PASS_WGSL` (96 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct CompositorParams {
@@ -150,26 +126,17 @@ struct CompositorParams {
     _pad: [f32; 3],
 }
 
-/// One GPU-evaluatable image op; semantics mirror the CPU kernels named
-/// in the variant docs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GpuImageOp {
-    /// Box blur, edge-clamped (CPU-summation-order equivalent).
     Blur { radius: u32 },
-    /// 3x3 max (`erode=false`) / min filter, `iterations` passes.
     DilateErode { iterations: u32, erode: bool },
-    /// Per-channel `gain * pow(max(c + lift, 0), gamma)` on RGB.
     ColorBalance {
         lift: [f32; 3],
         gamma: [f32; 3],
         gain: [f32; 3],
     },
-    /// `(c - 0.5) * contrast + 0.5 + brightness` on RGB.
     BrightContrast { brightness: f32, contrast: f32 },
-    /// `a * (1 - f) + b * f` on all channels; `f` clamped to 0..=1 here
-    /// (matching the CPU mix kernel).
     Mix { factor: f32 },
-    /// RGB multiplied by the second input's red channel; alpha preserved.
     MaskMultiply,
 }
 
@@ -234,9 +201,6 @@ fn create_headless_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
     })
 }
 
-/// Evaluates one image op on the GPU over RGBA f32 buffers
-/// (`width * height * 4`). `src_b` is required (and length-checked) for
-/// `Mix`/`MaskMultiply` and ignored otherwise.
 pub fn evaluate_image_op_gpu(
     op: GpuImageOp,
     width: u32,
@@ -456,8 +420,6 @@ pub fn evaluate_image_op_gpu(
         queue.submit(std::iter::once(encoder.finish()));
     };
 
-    // Dilate/erode ping-pongs per iteration (previous-iteration snapshot
-    // semantics); every other op is a single dispatch a -> out.
     let mut in_a = true;
     let dispatches = match op {
         GpuImageOp::DilateErode { iterations, .. } => iterations,
@@ -505,8 +467,6 @@ pub fn evaluate_image_op_gpu(
 mod tests {
     use super::*;
 
-    /// Runs one op, skipping (with a printed reason) when no adapter
-    /// exists; any other error fails the test.
     fn run_or_skip(
         op: GpuImageOp,
         width: u32,
@@ -534,7 +494,6 @@ mod tests {
 
     #[test]
     fn gpu_blur_matches_analytic_impulse() {
-        // 5x1 impulse, radius 1: [0, 1/3, 1/3, 1/3, 0] (matches CPU kernel).
         let a = gray(&[0.0, 0.0, 1.0, 0.0, 0.0]);
         let Some(out) = run_or_skip(GpuImageOp::Blur { radius: 1 }, 5, 1, &a, None) else {
             return;
@@ -550,7 +509,6 @@ mod tests {
 
     #[test]
     fn gpu_dilate_iterations_match_snapshot_semantics() {
-        // [1,0,0,0,1]: iter1 -> [1,1,0,1,1]; iter2 -> all ones.
         let a = gray(&[1.0, 0.0, 0.0, 0.0, 1.0]);
         let Some(out) = run_or_skip(
             GpuImageOp::DilateErode {
@@ -567,7 +525,6 @@ mod tests {
         for x in 0..5 {
             assert!((out[x * 4] - 1.0).abs() < 1e-6, "dilate x={x}: {}", out[x * 4]);
         }
-        // Erode once on [1,1,0,1,1] -> [1,0,0,0,1] (edge-clamped min).
         let b = gray(&[1.0, 1.0, 0.0, 1.0, 1.0]);
         let Some(out) = run_or_skip(
             GpuImageOp::DilateErode {
@@ -594,7 +551,6 @@ mod tests {
 
     #[test]
     fn gpu_pointwise_ops_match_analytic() {
-        // BrightContrast: (0.25-0.5)*2+0.5+0.1 = 0.1 (alpha untouched).
         let a = gray(&[0.25]);
         let Some(out) = run_or_skip(
             GpuImageOp::BrightContrast {
@@ -611,7 +567,6 @@ mod tests {
         assert!((out[0] - 0.1).abs() < 1e-6, "brightcontrast: {}", out[0]);
         assert!((out[3] - 1.0).abs() < 1e-6, "alpha preserved: {}", out[3]);
 
-        // ColorBalance: gain 1 * pow(max(0.4+0.1,0), 2) = 0.25.
         let a = gray(&[0.4]);
         let Some(out) = run_or_skip(
             GpuImageOp::ColorBalance {
@@ -628,7 +583,6 @@ mod tests {
         };
         assert!((out[0] - 0.25).abs() < 1e-5, "colorbalance: {}", out[0]);
 
-        // Mix: 0.2*0.75 + 0.8*0.25 = 0.35.
         let a = gray(&[0.2]);
         let b = gray(&[0.8]);
         let Some(out) = run_or_skip(GpuImageOp::Mix { factor: 0.25 }, 1, 1, &a, Some(&b)) else {
@@ -636,7 +590,6 @@ mod tests {
         };
         assert!((out[0] - 0.35).abs() < 1e-6, "mix: {}", out[0]);
 
-        // MaskMultiply: RGB *= other.r (0.5), alpha preserved.
         let a = gray(&[0.8]);
         let b = gray(&[0.5]);
         let Some(out) = run_or_skip(GpuImageOp::MaskMultiply, 1, 1, &a, Some(&b)) else {

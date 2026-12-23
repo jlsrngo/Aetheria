@@ -1,4 +1,3 @@
-//! Entity summary projection for build/evaluate/edit responses.
 use crate::engine::unified_scene::UnifiedScene;
 
 use super::types::UnifiedEntitySummary;

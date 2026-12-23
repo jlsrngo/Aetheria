@@ -1,4 +1,3 @@
-//! Parser state, statement/expression grammar, and macro definitions.
 use super::prelude::*;
 use super::*;
 
@@ -162,13 +161,11 @@ impl<'a> Parser<'a> {
         self.pending_group = None;
         self.consumed_reads.clear();
         self.refined_reads.clear();
-        // Check `def name(p1, p2=default) = expr`
         if matches!(self.peek(), Tok::Ident(s) if s == "def")
             && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Eq))
         {
             return self.parse_def_stmt();
         }
-        // Check `ID = expr`
         if let Tok::Ident(name) = self.peek().clone() {
             if self.pos + 1 < self.toks.len() && matches!(self.toks[self.pos + 1].0, Tok::Eq) {
                 if is_reserved_constant(&name) {
@@ -176,8 +173,8 @@ impl<'a> Parser<'a> {
                         "line {stmt_line}: cannot assign to built-in constant '{name}'"
                     ));
                 }
-                self.bump(); // ident
-                self.bump(); // '='
+                self.bump();
+                self.bump();
                 let rhs_start = self.pos;
                 let val = self.parse_pipe()?;
                 let rhs_end = self.pos;
@@ -219,7 +216,6 @@ impl<'a> Parser<'a> {
                                     }
                                 }
                             }
-                            // Keep Parser::vars synced with the winding-corrected mesh stored in Scene.
                             Val::Mesh(
                                 (**self
                                     .scene
@@ -246,7 +242,6 @@ impl<'a> Parser<'a> {
         let val = self.parse_pipe()?;
         let pending_consumed = std::mem::take(&mut self.consumed_reads);
         let pending_refined = std::mem::take(&mut self.refined_reads);
-        // If a standalone expression evaluates to a mesh and scene has no parts yet, keep it as "result"
         if let Val::Mesh(m) = val {
             if self.scene.part_names().is_empty() {
                 let ctx = format!("line {stmt_line}");
@@ -275,7 +270,7 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn parse_def_stmt(&mut self) -> Result<(), String> {
         let def_line = self.line();
-        self.bump(); // 'def'
+        self.bump();
         let macro_name = match self.bump() {
             Tok::Ident(s) => s,
             other => {
@@ -310,7 +305,7 @@ impl<'a> Parser<'a> {
                 ));
             }
             let default_range = if matches!(self.peek(), Tok::Eq) {
-                self.bump(); // '='
+                self.bump();
                 let d_start = self.pos;
                 let mut p_depth = 0usize;
                 let mut b_depth = 0usize;
@@ -628,7 +623,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Look ahead from just after `[` for a top-level `for` keyword before any depth-0 `,` or `]`.
     pub(crate) fn find_list_comp_for(&self) -> Option<usize> {
         let mut k = self.pos;
         let mut p_depth = 0usize;
@@ -664,7 +658,7 @@ impl<'a> Parser<'a> {
         if body_start == for_pos {
             return Err(format!("{ctx}: missing expression before 'for'"));
         }
-        self.pos = for_pos + 1; // past 'for'
+        self.pos = for_pos + 1;
         let var_name = match self.bump() {
             Tok::Ident(s) if !matches!(s.as_str(), "for" | "in" | "def") => s,
             other => {

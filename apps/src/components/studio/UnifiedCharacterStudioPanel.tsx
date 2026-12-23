@@ -131,7 +131,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [timeSec, setTimeSec] = useState(0.8);
 
-  // Interactive 3D camera state (Orbit + Pitch + Zoom + Pan)
   const [orbitDeg, setOrbitDeg] = useState(20);
   const [pitchDeg, setPitchDeg] = useState(8);
   const [cameraDist, setCameraDist] = useState(3.1);
@@ -155,7 +154,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [renderMeta, setRenderMeta] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<UnifiedExportResponse | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
-  // K-MAT19 authoring panels (Shader Editor / UV Editor / Texture Paint).
   const [showAuthoring, setShowAuthoring] = useState(false);
   const [shaderGraphJson, setShaderGraphJson] = useState(DEFAULT_SHADER_GRAPH);
   const [uvTris, setUvTris] = useState<UvTriangle[]>([]);
@@ -190,8 +188,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     return () => {
       cancelled = true;
     };
-    // timeSec intentionally read at open time only (avoid fetch thrash).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showAuthoring, scene?.sceneId, selectedEntityId]);
 
   const handleUvAction = (action: UvAction) => {
@@ -204,8 +200,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     setAuthoringStatus(`UV action queued: ${label} (Rust endpoint menyusul di sesi wiring berikutnya)`);
   };
 
-  // K-SIM23 physics/hair/geonodes panels: actions queue to Rust
-  // UnifiedScene endpoints (handlers mirror the K-MAT19 pattern).
   const handlePhysicsAction = (action: PhysicsAction) => {
     const label =
       action.type === "bake"
@@ -241,7 +235,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   };
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
   const [toolMode, setToolMode] = useState<ViewportToolMode>("gizmo");
-  // K-REN24 viewport shading mode -> Rust render profile (bridge parse_render_profile).
   const [shadingMode, setShadingMode] = useState<"solid" | "preview" | "rendered">("rendered");
   const renderProfile = shadingMode === "solid" ? "legacy" : shadingMode === "preview" ? "npr_v2" : "npr_v3";
   const [brushRadius, setBrushRadius] = useState(0.12);
@@ -290,7 +283,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       const built = await buildUnifiedScene({
         objectId: cleanPrompt ? "prompted_character" : "hero_character",
         prompt: cleanPrompt || undefined,
-        // Explicit opt-in to the isolated 17-part demo fixture (this panel has no ConstructionIr input).
         useDemoFixture: true,
         conditionTorso: true,
         bakeMaterials: true,
@@ -320,7 +312,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   useEffect(() => {
     void handleBuild();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const selectedEntity = scene?.entities.find((e) => e.id === selectedEntityId) ?? null;
@@ -334,7 +325,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   const duration = scene?.durationSec ?? actionSequence.duration;
 
-  // Mount/unmount 60fps WebGL2 client viewport rendering authoritative Rust UnifiedScene meshes
   useEffect(() => {
     if (backend !== "webgl2" || !canvasRef.current) return;
     let vp: UnifiedWebglViewport;
@@ -342,7 +332,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       vp = new UnifiedWebglViewport(canvasRef.current);
       glViewportRef.current = vp;
     } catch {
-      // Headless / WebGL2-unavailable environment: fall back cleanly to server wgpu
       setBackend("wgpu");
       return;
     }
@@ -368,7 +357,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     };
   }, [backend]);
 
-  // Fetch evaluated 3D mesh snapshot for 60fps WebGL2 mode (does NOT refetch on camera orbit/pan/zoom!)
   useEffect(() => {
     if (!scene || backend !== "webgl2") return;
     const ctrl = new AbortController();
@@ -404,7 +392,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     };
   }, [scene, timeSec, duration, backend, isPlaying, renderBump, ragdollEnabled, clothEnabled]);
 
-  // Timeline playback loop (`AT-11`)
   useEffect(() => {
     if (!isPlaying || !scene) return;
     let rafId = 0;
@@ -422,7 +409,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     return () => window.cancelAnimationFrame(rafId);
   }, [isPlaying, scene, duration]);
 
-  // Server-rendered PNG sync for `wgpu` GPU Final & `Jolteon` CPU backends
   useEffect(() => {
     if (!scene || backend === "webgl2") return;
     const ctrl = new AbortController();
@@ -491,7 +477,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    // In WebGL2 mode, check direct hit on the 3D X/Y/Z Transform Gizmo arrows first
     if (backend === "webgl2" && canvasRef.current && glViewportRef.current && selectedEntityId) {
       const origin = glViewportRef.current.getEntityCentroid(selectedEntityId);
       if (origin) {
@@ -619,7 +604,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
               : prev
           );
           if (res.clothBindings && res.clothBindings.length > 0 && selectedEntityId === res.clothBindings[0].entityId) {
-            // Cloth bindings updated authoritatively on Rust motion-core
           }
           setRenderBump((n) => n + 1);
         } catch (err) {
@@ -722,7 +706,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         setSelectedEntityId(pick.entityId);
       }
     } catch {
-      // Ignore transient pick errors during rebuild
     }
   };
 
@@ -857,7 +840,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       });
       setRagdollEnabled(Boolean(res.ragdollEnabled));
       if (next) {
-        // Step Jolt ragdoll immediately so visible collapse shows on toggle
         const ev = await evaluateUnifiedScene({
           sceneId: scene.sceneId,
           timeS: clampUnifiedTime(timeSec, duration),
@@ -937,7 +919,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       data-testid="unified-character-studio-panel"
       className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-y-auto"
     >
-      {/* Top Toolbar + Natural-Language AI Prompt Bar */}
       <div className="flex flex-col gap-2 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -1070,9 +1051,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         </form>
       </div>
 
-      {/* Main Split: Interactive 3D Viewport + Inspector */}
       <div className="flex-1 min-h-[280px] grid grid-cols-1 lg:grid-cols-[1fr_290px] gap-2.5">
-        {/* Interactive Viewport (WebGL2 60fps Canvas + 3D Gizmo OR Server wgpu/Jolteon PNG) */}
         <div
           onPointerDown={handleViewportPointerDown}
           onPointerMove={handleViewportPointerMove}
@@ -1136,7 +1115,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           )}
         </div>
 
-        {/* Inspector Sidebar: Entities + Transform Gizmo + Material Inspector */}
         <div className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-[11px] overflow-y-auto max-h-[460px]">
           <div className="flex items-center justify-between">
             <span className="font-semibold inline-flex items-center gap-1">
@@ -1193,7 +1171,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
                 )}
               </div>
 
-              {/* K-REN24 Viewport Shading switcher (Solid / Material Preview / Rendered NPR) */}
               <div
                 data-testid="viewport-shading-switcher"
                 className="flex items-center gap-1 p-1 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px]"
@@ -1223,7 +1200,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
                 ))}
               </div>
 
-              {/* Interactive Viewport Tools (Transform Gizmo, Sculpt Brush, Weight/Texture Paint) */}
               <TransformGizmoControls
                 gizmoMode={gizmoMode}
                 toolMode={toolMode}
@@ -1237,7 +1213,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
                 onGizmoStep={(axis, sign) => void handleGizmoStep(axis, sign)}
               />
 
-              {/* Material Parameter Inspector */}
               <div className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] space-y-1.5 text-[10px]">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold inline-flex items-center gap-1">
@@ -1304,7 +1279,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* K-MAT19 Authoring: Shader Editor / UV Editor / Texture Paint */}
       <div className="flex flex-col gap-1.5 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
         <button
           type="button"
@@ -1323,7 +1297,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             />
             <UvEditorPanel tris={uvTris} onAction={handleUvAction} />
             <TexturePaintPanel onToolRequest={handlePaintTool} />
-            {/* K-SIM23 Physics / Hair Sculpt / Geometry Nodes */}
             <PhysicsPanel onAction={handlePhysicsAction} />
             <HairSculptPanel onBrush={handleHairBrush} />
             <GeoNodesPanel
@@ -1341,7 +1314,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         )}
       </div>
 
-      {/* Play / Pause / Scrub Timeline + Editable Action Tracks */}
       <div className="flex flex-col gap-1.5 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
         <div className="flex items-center gap-2">
           <button
@@ -1458,7 +1430,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* Editable Per-Bone Keyframe Track (MVC §2.7) */}
         <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[var(--border-color)]/60">
           <span className="text-[10px] font-mono text-[var(--text-secondary)] mr-1">
             Bone Keys:

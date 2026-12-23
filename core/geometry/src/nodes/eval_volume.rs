@@ -1,5 +1,3 @@
-//! Geometry node evaluation: eval_volume nodes (`geometry::nodes::eval_volume`, parity G38 split).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::GeometryNodeGraph;
 use super::*;
@@ -62,8 +60,6 @@ pub(super) fn eval_volume_to_mesh(
             if sg.bricks.is_empty() {
                 return Ok(GeoValue::Mesh(PolyMesh::new()));
             }
-            // Cluster active bricks by 26-connectivity so multi-part sparse
-            // volumes never trigger a dense allocation or 128^3 clamp.
             let mut remaining: BTreeSet<(i32, i32, i32)> = sg.bricks.keys().copied().collect();
             let mut merged = PolyMesh::new();
             let mut q = std::collections::VecDeque::new();
@@ -334,8 +330,6 @@ fn sparse_binary_in_a_space(
 ) -> Result<SparseVolumeGrid, String> {
     let mut out = SparseVolumeGrid::new(sa.origin, sa.voxel_size, bg_out)?;
     let mut keys: BTreeSet<(i32, i32, i32)> = sa.bricks.keys().copied().collect();
-    // Map each active brick of sb into sa's brick coordinates so disjoint/far
-    // active regions in sb are also included without scanning the bounding box.
     for &(bx, by, bz) in sb.bricks.keys() {
         let bmin = sparse_voxel_pos(sb, bx * 8, by * 8, bz * 8);
         let bmax = sparse_voxel_pos(sb, bx * 8 + 7, by * 8 + 7, bz * 8 + 7);
@@ -455,9 +449,6 @@ fn voxel_pos(g: &VolumeGrid, x: usize, y: usize, z: usize) -> Vec3 {
     )
 }
 
-/// Min/max over the 8 donor voxels of the trilinear cell containing world
-/// position `p` (MacCormack overshoot limiter, audit B6). Voxel centers sit
-/// at `(i + 0.5) * voxel_size`, matching `voxel_pos`.
 fn donor_range(g: &VolumeGrid, p: Vec3) -> (f32, f32) {
     let to_grid = |w: f64, origin: f64| (w - origin) / g.voxel_size - 0.5;
     let base = |w: f64, origin: f64, dim: usize| -> isize {
@@ -605,8 +596,6 @@ fn sparse_donor_range(sg: &SparseVolumeGrid, p: Vec3) -> (f32, f32) {
     (lo, hi)
 }
 
-/// Sparse-native MacCormack advection directly over active 8x8x8 bricks
-/// without ever densifying the grid (`to_dense()`).
 fn advect_sparse_maccormack(sg: &SparseVolumeGrid, vel: Vec3, dt: f64) -> Result<SparseVolumeGrid, String> {
     let shift = vel * dt;
     let brick_world = 8.0 * sg.voxel_size;
@@ -683,12 +672,6 @@ fn advect_sparse_maccormack(sg: &SparseVolumeGrid, vel: Vec3, dt: f64) -> Result
     Ok(out_sg)
 }
 
-/// MacCormack (predictor-corrector) semi-Lagrangian advection by constant
-/// velocity (audit B6): forward advect, advect back, add half the
-/// round-trip error back. Corrected values are clamped to the forward
-/// donor-cell min/max to prevent overshoot. Blender's
-/// `node_geo_grid_advect` uses this BFECC/MacCormack family (instead of
-/// the single Euler backtrace used here previously).
 fn advect_maccormack(g: &VolumeGrid, vel: Vec3, dt: f64) -> Result<VolumeGrid, String> {
     let shift = vel * dt;
     let [nx, ny, nz] = g.dims;
@@ -1539,7 +1522,6 @@ pub(super) fn eval_sdf_box_volume(
                                 origin.y + (iy as f64 + 0.5) * voxel,
                                 origin.z + (iz as f64 + 0.5) * voxel,
                             );
-                            // Axis-aligned box SDF.
                             let q = Vec3::new(
                                 (p.x - center.x).abs() - half.x,
                                 (p.y - center.y).abs() - half.y,
@@ -1560,7 +1542,6 @@ pub(super) fn eval_sdf_box_volume(
 }
 
 
-// --- K-SIM17 remainder grid/SDF ops ---
 
 fn volume_out(g: &VolumeGrid, density: Vec<f32>) -> Result<GeoValue, String> {
     Ok(GeoValue::Volume(VolumeGrid::new(g.origin, g.voxel_size, g.dims, density)?))
@@ -2083,7 +2064,6 @@ pub(super) fn eval_points_to_sdf_grid(
     let voxel = (*voxel_size).clamp(0.01, 10.0);
     let dims = grid_dims_for_bounds(*bounds_min, *bounds_max, voxel);
     let origin = Vec3::new(bounds_min[0], bounds_min[1], bounds_min[2]);
-    // Unsigned distance to the nearest sample point (surface through samples).
     let mut density = Vec::with_capacity(dims[0] * dims[1] * dims[2]);
     for iz in 0..dims[2] {
         for iy in 0..dims[1] {
@@ -2225,7 +2205,6 @@ mod tests {
     use super::*;
 
     fn bump_grid() -> VolumeGrid {
-        // 24^3 grid, voxel 0.5 (domain 12^3), Gaussian bump sigma=1 at center.
         let dims = [24usize, 24, 24];
         let mut density = vec![0.0f32; dims[0] * dims[1] * dims[2]];
         for z in 0..dims[2] {
@@ -2263,13 +2242,9 @@ mod tests {
 
     #[test]
     fn grid_advect_maccormack_moves_bump_and_retains_peak() {
-        // Audit B6: 20 half-voxel steps (+X) = 10 voxels of travel.
-        // MacCormack must move the peak by ~+10 x-voxels while retaining
-        // far more amplitude than single-backtrace semi-Lagrangian.
         let mut g = bump_grid();
         let (peak0, at0) = peak_and_argmax(&g);
         assert!(peak0 > 0.9, "initial bump peak {peak0}");
-        // Plain SL baseline for comparison (one Euler backtrace per step).
         let mut sl = g.clone();
         for _ in 0..20 {
             let mut next = vec![0.0f32; sl.density.len()];
@@ -2295,13 +2270,11 @@ mod tests {
             "MacCormack must retain peak better than Euler SL: mc={peak_mc} sl={peak_sl}"
         );
         assert!(peak_mc > 0.55, "MacCormack peak retention: {peak_mc}");
-        // No overshoot beyond the original maximum (limiter contract).
         assert!(g.density.iter().all(|v| *v <= peak0 + 1e-6), "no new maxima");
     }
 
     #[test]
     fn sparse_grid_advect_maccormack_runs_without_densification_at_large_coords() {
-        // Place a bump at voxel x=5000 (far outside dense 128^3 cap) and advect +4 voxels along +X.
         let mut sg = SparseVolumeGrid::new(Vec3::ZERO, 1.0, 0.0).unwrap();
         for dz in -1..=1 {
             for dy in -1..=1 {
@@ -2312,7 +2285,6 @@ mod tests {
                 }
             }
         }
-        // Dense conversion would fail (span or offset exceeds dense grid semantics); sparse advection succeeds directly.
         let adv = advect_sparse_maccormack(&sg, Vec3::new(4.0, 0.0, 0.0), 1.0).unwrap();
         assert!(adv.brick_count() <= 8, "stays sparse: {} bricks", adv.brick_count());
         let peak = adv.get_voxel(5004, 100, -200);
@@ -2322,9 +2294,6 @@ mod tests {
 
     #[test]
     fn sparse_native_volume_and_sdf_nodes_avoid_dense_clamp_everywhere() {
-        // Two disjoint sparse spheres separated by 4000 voxels along +X (well past
-        // any 128^3 dense VolumeGrid). Every Grid*/Sdf*/VolumeToMesh node must stay
-        // SparseVolume and execute without densification!
         let mut sa = SparseVolumeGrid::new(Vec3::ZERO, 0.5, 10.0).unwrap();
         let mut sb = SparseVolumeGrid::new(Vec3::new(0.25, 0.0, 0.0), 0.5, 10.0).unwrap();
         for gz in -3..=3 {

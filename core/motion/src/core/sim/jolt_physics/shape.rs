@@ -1,8 +1,6 @@
-//! `JoltShape` hierarchy: AABB and local inverse-inertia derivation.
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// Collision shape primitives mirroring `JPH::Shape` hierarchy (including Forma `TriangleMesh`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 pub enum JoltShape {
@@ -25,32 +23,25 @@ pub enum JoltShape {
         aabb_min: Vec3,
         aabb_max: Vec3,
     },
-    /// K-SIM8 cylinder along local Y (flat caps approximated as capsule in
-    /// some pair tests — documented in collision.rs).
     Cylinder {
         half_height: f32,
         radius: f32,
     },
-    /// K-SIM8 cone along local Y (apex at +Y, base at -Y).
     Cone {
         half_height: f32,
         radius: f32,
     },
-    /// K-SIM8 convex hull from mesh points/faces (VHACD-lite: one hull per
-    /// connected component via `convex_decompose`).
     ConvexHull {
         points: Vec<Vec3>,
         faces: Vec<[u32; 3]>,
         aabb_min: Vec3,
         aabb_max: Vec3,
     },
-    /// K-SIM8 compound parent: child shapes with local transforms.
     Compound {
         children: Vec<CompoundChild>,
     },
 }
 
-/// Child of a `JoltShape::Compound` (local transform vs compound origin).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompoundChild {
     pub position: Vec3,
@@ -59,7 +50,6 @@ pub struct CompoundChild {
 }
 
 impl JoltShape {
-    /// Builds a convex hull shape from mesh points + triangulated faces.
     pub fn convex_hull_from_points(points: Vec<Vec3>, faces: Vec<[u32; 3]>) -> Self {
         let mut mn = Vec3::splat(f32::INFINITY);
         let mut mx = Vec3::splat(f32::NEG_INFINITY);
@@ -74,7 +64,6 @@ impl JoltShape {
         JoltShape::ConvexHull { points, faces, aabb_min: mn, aabb_max: mx }
     }
 
-    /// Convex decomposition using `parry3d`'s voxel-based V-HACD algorithm.
     pub fn convex_decompose(mesh: &geometry::core::PolyMesh, max_hulls: usize) -> Vec<JoltShape> {
         use rapier3d::math::Vector;
         use rapier3d::parry::transformation::vhacd::{VHACDParameters, VHACD};
@@ -93,7 +82,6 @@ impl JoltShape {
         if points.len() < 4 || indices.is_empty() {
             return vec![JoltShape::Sphere { radius: 0.1 }];
         }
-        // Guard against flat/zero-volume meshes where voxelization would degenerate.
         let mut mn = points[0];
         let mut mx = points[0];
         for &p in &points {
@@ -104,7 +92,6 @@ impl JoltShape {
         if span.x < 1e-4 && span.y < 1e-4 && span.z < 1e-4 {
             return vec![JoltShape::Sphere { radius: 0.1 }];
         }
-        // Slightly perturb degenerate planar thickness if one axis is zero so V-HACD voxelizes cleanly.
         if span.x < 1e-4 || span.y < 1e-4 || span.z < 1e-4 {
             for p in &mut points {
                 *p += Vector::new(0.0, 0.0, 0.0);
@@ -143,7 +130,6 @@ impl JoltShape {
         hulls
     }
 
-    /// Converts this `JoltShape` to a `parry3d` `SharedShape` plus its local-space origin offset.
     pub(crate) fn to_shared_shape(&self) -> (rapier3d::prelude::SharedShape, Vec3) {
         use rapier3d::math::{Pose, Rotation, Vector};
         use rapier3d::prelude::SharedShape;
@@ -361,7 +347,6 @@ impl JoltShape {
                 Vec3::new(1.0 / ix, 1.0 / iy, 1.0 / iz)
             }
             JoltShape::Cylinder { half_height, radius } => {
-                // Solid cylinder: Iy = ½mr², Ix/z = m(3r²+h²)/12.
                 let r = radius.max(1e-3);
                 let h = (half_height * 2.0).max(1e-3);
                 let iy = (0.5 * m * r * r).max(1e-5);
@@ -369,7 +354,6 @@ impl JoltShape {
                 Vec3::new(1.0 / ixz, 1.0 / iy, 1.0 / ixz)
             }
             JoltShape::Cone { half_height, radius } => {
-                // Solid cone (apex +Y): Iy = (3/10)mr², Ix/z ≈ (3/20)m(r² + h²/4).
                 let r = radius.max(1e-3);
                 let h = (half_height * 2.0).max(1e-3);
                 let iy = (0.3 * m * r * r).max(1e-5);
@@ -384,8 +368,6 @@ impl JoltShape {
                 Vec3::new(1.0 / ix, 1.0 / iy, 1.0 / iz)
             }
             JoltShape::Compound { children } => {
-                // Parallel-axis sum with volume-proportional child masses
-                // (bounding-sphere volumes; documented approximation).
                 if children.is_empty() {
                     return Vec3::ZERO;
                 }

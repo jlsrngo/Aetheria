@@ -1,4 +1,3 @@
-//! Workspace file HTTP API (listing, text/binary reads, writes) and re-exports.
 
 pub use crate::file_changes::{
     capture_baseline_before_write, ensure_workspace_baseline, record_document_change,

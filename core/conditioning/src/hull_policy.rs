@@ -1,17 +1,10 @@
-//! Pure-Rust zero-dependency `int8`-quantized micro-MLP policy for non-myopic convex
-//! hull split-plane pre-ranking (MCTS / 2-ply lookahead distilled from Forma CAD/scan meshes).
-//!
-//! Zero external crates, ~1.3 KB weights, ~15 us inference, bit-exact across native & WASM.
 
 use crate::math::{Aabb, Vec3};
 
 pub const NUM_FEATURES: usize = 16;
 
-/// Candidate cut fractions covering both thin cavity walls (`0.12`/`0.88`) and interior bisections.
 pub const SPLIT_FRACS: [f64; 7] = [0.12, 0.22, 0.35, 0.50, 0.65, 0.78, 0.88];
 
-/// Extract 16 cheap O(T) geometric & topological features for candidate plane `p.dot(axis) = cut`
-/// on `tris` in a single linear pass (no triangle clipping or Quickhull required).
 #[allow(clippy::too_many_arguments)]
 pub fn extract_plane_features(
     tris: &[[Vec3; 3]],
@@ -30,7 +23,6 @@ pub fn extract_plane_features(
     let slab_half = (span * 0.06).max(1e-5);
     let wall_half = (span * 0.04).max(1e-5);
 
-    // Orthonormal 2D basis on the cut plane for cross-section void/fill estimation
     let up = if axis.z.abs() < 0.9 {
         Vec3::new(0.0, 0.0, 1.0)
     } else {
@@ -51,7 +43,6 @@ pub fn extract_plane_features(
     let mut left_bb = Aabb::empty();
     let mut right_bb = Aabb::empty();
 
-    // 2D cross-section bounds (overall part projection vs straddling intersection points)
     let mut part_u_min = f64::INFINITY;
     let mut part_u_max = f64::NEG_INFINITY;
     let mut part_v_min = f64::INFINITY;
@@ -106,7 +97,6 @@ pub fn extract_plane_features(
             cross_area += area;
         }
 
-        // Track clipped AABBs on left and right + cross-section intersection bounds
         let ds = [d0, d1, d2];
         for k in 0..3 {
             let a = t[k];
@@ -151,7 +141,6 @@ pub fn extract_plane_features(
     };
     let cross_fill = (cross_cs_area / part_cs_area).clamp(0.0, 1.0);
 
-    // Compact thin-slab indicator: high when one side is a narrow dense wall slab
     let min_vol_ratio = (left_aabb_v.min(right_aabb_v) / hull_v).clamp(0.0, 2.0);
     let wall_align_frac = (wall_align_area / tot_a).clamp(0.0, 1.0);
     let slab_density = (slab_area / tot_a).clamp(0.0, 1.0);
@@ -176,9 +165,6 @@ pub fn extract_plane_features(
     ]
 }
 
-/// Score a candidate split plane using the compiled-in `int8` MLP (`16 -> 32 -> 16 -> 1`).
-/// Trained on 1922 disjoint 2-ply Forma oracle groups (69020 labeled planes).
-/// Val Top-4 recall: 70.6% (mean regret 0.0227) · Weight footprint: 1248 bytes.
 const W1: [i8; 512] = [
     93, 101, -3, 97, -1, 46, -29, 77, 98, -48, 97, 25, 98, 29, 54, 7, 106, 56, -17, 36, -11, 11,
     -39, 75, -66, -14, -27, -65, 21, -97, 89, -55, 86, 13, -13, 69, 31, 74, 37, -22, 36, -16, 59,

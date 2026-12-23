@@ -1,9 +1,3 @@
-//! PBR channel packing presets, Sobel/Sharp height-to-normal conversion, RNM layering,
-//! and 8×8 Bayer ordered dithering (`pack.rs`).
-//!
-//! Adapted from TextureCraft `crates/formats/src/{presets.rs, export/mod.rs, height_to_normal.rs}`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0).
-//! Pure CPU, deterministic, `#![forbid(unsafe_code)]`, Edition 2021 / MSRV 1.82, WASM-safe.
 
 use crate::bake::BakedMaterialMaps;
 use crate::blend::rnm;
@@ -11,24 +5,16 @@ use crate::image_buf::TextureRgba;
 use crate::pbr_map::NormalFormat;
 use serde::{Deserialize, Serialize};
 
-/// Engine-specific PBR channel packing presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelPackPreset {
-    /// glTF 2.0: `R = AO, G = Roughness, B = Metallic, A = 1.0`.
     #[default]
     GltfOrm,
-    /// Unreal Engine packed: `R = AO, G = Roughness, B = Metallic, A = 1.0` (with DirectX normals).
     UnrealPacked,
-    /// Unity HDRP MaskMap: `R = Metallic, G = AO, B = 0, A = 1.0 - Roughness`.
     UnityHdrpMask,
-    /// Unity URP/Standard MetallicSmoothness: `R = Metallic, G = 0, B = 0, A = 1.0 - Roughness`.
     UnityUrpMetallicSmoothness,
-    /// Godot 4 ORM: `R = AO, G = Roughness, B = Metallic, A = 1.0`.
     Godot4,
-    /// Blender Principled separate/packed compatibility (`R = AO, G = Roughness, B = Metallic, A = Opacity`).
     Blender,
-    /// OpenPBR standard packing (`R = AO, G = Roughness, B = Metallic, A = Opacity`).
     OpenPbr,
 }
 
@@ -52,7 +38,6 @@ const BAYER8: [u8; 64] = [
     63, 31, 55, 23, 61, 29, 53, 21,
 ];
 
-/// Ordered 8×8 Bayer dithering quantizing `val` in `[0.0, 1.0]` to `u8`.
 #[inline]
 pub fn dither_bayer8_u8(val: f32, x: u32, y: u32) -> u8 {
     if !val.is_finite() {
@@ -64,7 +49,6 @@ pub fn dither_bayer8_u8(val: f32, x: u32, y: u32) -> u8 {
         .clamp(0.0, 255.0) as u8
 }
 
-/// Converts a scalar height map (`[0.0, 1.0]`) into a tangent-space normal [`TextureRgba`].
 pub fn height_to_normal_rgba(
     height: &[f32],
     w: u32,
@@ -111,7 +95,6 @@ pub fn height_to_normal_rgba(
                 }
             };
             let nx = -gx * scale;
-            // OpenGL / glTF (+v = +B): matches `bake.rs` `normalize([-dh_dt, -dh_db, 1.0])`.
             let mut ny = -gy * scale;
             if flip_y {
                 ny = -ny;
@@ -132,7 +115,6 @@ pub fn height_to_normal_rgba(
     out
 }
 
-/// Combines baked base normal map with optional height/detail tangent normals via RNM.
 pub fn combine_normals_rnm(base: &TextureRgba, detail: &TextureRgba) -> TextureRgba {
     let w = base.width;
     let h = base.height;
@@ -148,7 +130,6 @@ pub fn combine_normals_rnm(base: &TextureRgba, detail: &TextureRgba) -> TextureR
     out
 }
 
-/// Packs engine-specific PBR utility texture according to `preset` with optional 8×8 Bayer dithering.
 pub fn pack_pbr_channels(
     maps: &BakedMaterialMaps,
     preset: ChannelPackPreset,
@@ -203,7 +184,6 @@ mod tests {
 
     #[test]
     fn height_to_normal_opengl_y_matches_bake_convention() {
-        // Height increases down (+y = +v = +B) and right (+x = +u = +T).
         let mut h = vec![0.0f32; 9];
         for y in 0..3 {
             for x in 0..3 {
@@ -214,7 +194,6 @@ mod tests {
         let dx = height_to_normal_rgba(&h, 3, 3, 2.0, HeightToNormalMethod::Sharp, NormalFormat::DirectX);
         let c_gl = gl.get(1, 1);
         let c_dx = dx.get(1, 1);
-        // OpenGL +T/+B slope tilts normal toward -T (< 0.5) and -B (< 0.5), matching bake_material.
         assert!(c_gl[0] < 0.5 && c_gl[1] < 0.5, "expected OpenGL -dh/dt,-dh/db < 0.5, got {c_gl:?}");
         assert!(c_dx[1] > 0.5, "expected DirectX flipped +Y > 0.5, got {c_dx:?}");
     }

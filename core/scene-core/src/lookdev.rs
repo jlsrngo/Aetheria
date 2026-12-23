@@ -1,17 +1,7 @@
-//! Lookdev turnaround rig, per-shot light linking and the AOV
-//! matrix checklist (`scene_core::lookdev`, K-WF11).
-//!
-//! The standard 3-point rig (Key/Fill/Rim) plus chrome/diffuse
-//! lookdev sphere material specs give lighting/material artists a
-//! calibrated reference. Per-shot linking derives a
-//! `LightLinkingSet` from the rig roles. The AOV checklist maps
-//! compositor node kinds to the render passes they consume and
-//! gates submission when a required pass is unavailable.
 
 use crate::viewlayer::{LightLinkEntry, LightLinkingSet};
 use serde::{Deserialize, Serialize};
 
-/// Lookdev light role (K-WF11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LightRole {
@@ -21,7 +11,6 @@ pub enum LightRole {
     Background,
 }
 
-/// One lookdev light (K-WF11).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LookdevLight {
@@ -33,7 +22,6 @@ pub struct LookdevLight {
     pub collection_id: Option<String>,
 }
 
-/// Standard lookdev rig (K-WF11).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LookdevRig {
@@ -45,8 +33,6 @@ pub struct LookdevRig {
 }
 
 impl LookdevRig {
-    /// Standard 3-point turnaround rig: Key 1.0 warm, Fill 0.4
-    /// neutral, Rim 0.8 cool (K-WF11 preset values).
     pub fn standard_three_point() -> Self {
         Self {
             lights: vec![
@@ -77,9 +63,6 @@ impl LookdevRig {
         }
     }
 
-    /// Per-shot linking (K-WF11): Key and Rim receivers are
-    /// restricted to the shot collection (hero-only rim), Fill
-    /// stays unlinked (lights everything).
     pub fn per_shot_linking(&self, shot_collection: &str) -> LightLinkingSet {
         let mut set = LightLinkingSet::default();
         for light in &self.lights {
@@ -94,7 +77,6 @@ impl LookdevRig {
     }
 }
 
-/// Lookdev sphere material spec (K-WF11 calibration spheres).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LookdevSphereSpec {
@@ -103,7 +85,6 @@ pub struct LookdevSphereSpec {
     pub roughness: f32,
 }
 
-/// Chrome calibration sphere (metallic 1, roughness 0.05).
 pub fn chrome_sphere_spec() -> LookdevSphereSpec {
     LookdevSphereSpec {
         name: "Lookdev Chrome".into(),
@@ -112,7 +93,6 @@ pub fn chrome_sphere_spec() -> LookdevSphereSpec {
     }
 }
 
-/// Diffuse calibration sphere (metallic 0, roughness 0.9).
 pub fn diffuse_sphere_spec() -> LookdevSphereSpec {
     LookdevSphereSpec {
         name: "Lookdev Diffuse".into(),
@@ -121,8 +101,6 @@ pub fn diffuse_sphere_spec() -> LookdevSphereSpec {
     }
 }
 
-/// Required render passes for a set of compositor node kinds
-/// (K-WF11 AOV matrix v1 mapping; `beauty` always required).
 pub fn required_aovs_for_kinds(kind_tags: &[String]) -> Vec<String> {
     const TABLE: [(&str, &str); 7] = [
         ("defocus", "depth"),
@@ -150,8 +128,6 @@ pub fn required_aovs_for_kinds(kind_tags: &[String]) -> Vec<String> {
     out
 }
 
-/// Required passes for a compositor DAG (K-WF11): extracts each
-/// node's kind tag from its Debug form (first identifier).
 pub fn required_aovs_from_dag(dag: &crate::compositor::CompositorDag) -> Vec<String> {
     let tags: Vec<String> = dag
         .nodes
@@ -167,7 +143,6 @@ pub fn required_aovs_from_dag(dag: &crate::compositor::CompositorDag) -> Vec<Str
     required_aovs_for_kinds(&tags)
 }
 
-/// AOV checklist result (K-WF11).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AovChecklist {
     pub required: Vec<String>,
@@ -181,7 +156,6 @@ impl AovChecklist {
     }
 }
 
-/// Compares required vs available passes (K-WF11 gate data).
 pub fn check_aovs(required: &[String], available: &[String]) -> AovChecklist {
     let missing: Vec<String> = required
         .iter()
@@ -195,8 +169,6 @@ pub fn check_aovs(required: &[String], available: &[String]) -> AovChecklist {
     }
 }
 
-/// Submission gate (K-WF11): every pass the DAG needs must be
-/// available, else `[CHECK]` naming the missing passes.
 pub fn validate_aov_gate(
     dag: &crate::compositor::CompositorDag,
     available_passes: &[String],
@@ -212,8 +184,6 @@ pub fn validate_aov_gate(
     Ok(checklist)
 }
 
-/// World label for a view layer (K-WF11 per-view-layer override):
-/// the rig's world override when set, else the scene world.
 pub fn world_override_for_layer(
     _layer: &crate::viewlayer::ViewLayer,
     rig: &LookdevRig,
@@ -245,12 +215,9 @@ mod tests {
     fn per_shot_linking_restricts_key_and_rim() {
         let rig = LookdevRig::standard_three_point();
         let set = rig.per_shot_linking("shot_chars");
-        // Key + Rim receivers (2 entries for the shot collection);
-        // Fill unlinked.
         assert_eq!(set.receivers.len(), 2);
         assert!(set.receivers.iter().all(|r| r.target_id == "shot_chars"));
         assert!(set.blockers.is_empty());
-        // World override resolution.
         let layer = crate::viewlayer::ViewLayer::new("Beauty");
         assert_eq!(world_override_for_layer(&layer, &rig), "scene-world");
         let rig2 = LookdevRig {
@@ -279,7 +246,6 @@ mod tests {
         assert!(!checklist.is_complete());
         assert!(checklist.missing.contains(&"vector".to_string()));
 
-        // Gate over a real DAG: empty DAG needs only beauty.
         let dag = crate::compositor::CompositorDag::default();
         let ok = validate_aov_gate(&dag, &["beauty".to_string()]).unwrap();
         assert!(ok.is_complete());

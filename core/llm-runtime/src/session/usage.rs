@@ -1,5 +1,3 @@
-//! Token usage parsing, tiered USD cost calculation, and multi-step turn aggregation.
-//! Mirrors OpenCode `packages/core/src/session/usage.ts`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -67,8 +65,6 @@ impl TurnUsageAccumulator {
         Some(out)
     }
 
-    /// Returns the most recent step's usage so context-window tracking measures active
-    /// context rather than cumulative multi-step input + cache sums.
     pub fn last_step(&self) -> Option<RecordedUsage> {
         self.steps.last().cloned()
     }
@@ -103,8 +99,6 @@ fn as_f64(val: Option<&Value>) -> Option<f64> {
     v.as_f64().filter(|f| f.is_finite() && *f >= 0.0)
 }
 
-/// Parses provider-reported `/usage` into canonical `TokenUsage` + optional provider-reported `cost`.
-/// Returns `None` when the provider omitted `usage` (never estimates or fabricates numbers).
 pub fn parse_provider_usage(raw_usage: Option<&Value>) -> Option<(TokenUsage, Option<f64>)> {
     let obj = raw_usage?.as_object()?;
     if obj.is_empty() {
@@ -139,7 +133,6 @@ pub fn parse_provider_usage(raw_usage: Option<&Value>) -> Option<(TokenUsage, Op
     {
         v
     } else if let Some(prompt_tokens) = as_u64(obj.get("prompt_tokens")) {
-        // OpenAI/9router `prompt_tokens` can include cached read + write tokens.
         prompt_tokens.saturating_sub(cache_read.saturating_add(cache_write))
     } else if let Some(input_tokens) = as_u64(obj.get("input_tokens")) {
         input_tokens
@@ -192,7 +185,6 @@ pub fn parse_provider_usage(raw_usage: Option<&Value>) -> Option<(TokenUsage, Op
     ))
 }
 
-/// Parses model catalog `cost` metadata (either a single object or tiered array).
 pub fn parse_cost_tiers(cost_value: Option<&Value>) -> Vec<CostTier> {
     let Some(val) = cost_value else {
         return Vec::new();
@@ -245,7 +237,6 @@ pub fn parse_cost_tiers(cost_value: Option<&Value>) -> Vec<CostTier> {
     out
 }
 
-/// Computes tiered USD cost matching OpenCode `SessionUsage.calculateCost`.
 pub fn calculate_cost(tiers: &[CostTier], usage: &TokenUsage) -> f64 {
     let context = usage
         .input
@@ -270,8 +261,6 @@ pub fn calculate_cost(tiers: &[CostTier], usage: &TokenUsage) -> f64 {
         / 1_000_000.0
 }
 
-/// Converts raw provider `/usage` + catalog pricing into canonical `RecordedUsage`.
-/// Authoritative zero or reported cost from the provider overrides catalog fallback.
 pub fn record_step_usage(raw_usage: Option<&Value>, tiers: &[CostTier]) -> Option<RecordedUsage> {
     let (tokens, reported_cost) = parse_provider_usage(raw_usage)?;
     let cost = match reported_cost {

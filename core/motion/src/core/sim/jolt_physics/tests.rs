@@ -1,4 +1,3 @@
-//! JoltPhysics rigid-body, character-controller, and ragdoll regression tests.
 use super::*;
 use glam::Vec3;
 
@@ -132,7 +131,6 @@ fn jolt_ragdoll_falls_and_preserves_joint_attachments() {
 
 #[test]
 fn kmot_sim9_slider_piston_motor_and_breakable() {
-    // Slider: box constrained to slide along X, off-axis drift removed.
     let mut sys = JoltPhysicsSystem::new();
     sys.gravity = Vec3::ZERO;
     let anchor = sys.add_body(BodyCreationSettings::static_box(
@@ -167,7 +165,6 @@ fn kmot_sim9_slider_piston_motor_and_breakable() {
     assert!(pos.z.abs() < 0.05, "slider must kill perpendicular drift: {pos:?}");
     assert!(pos.x >= 0.5, "slider axial position retained: {pos:?}");
 
-    // Breakable Point constraint: fast separation breaks it.
     let mut sys2 = JoltPhysicsSystem::new();
     sys2.gravity = Vec3::ZERO;
     let a = sys2.add_body(BodyCreationSettings::dynamic_sphere("a", Vec3::ZERO, 0.1, 1.0));
@@ -186,7 +183,6 @@ fn kmot_sim9_slider_piston_motor_and_breakable() {
     assert!(!sys2.broken_constraints.is_empty(), "breakable constraint must break under impulse");
     assert!(sys2.constraints.is_empty(), "broken constraint removed");
 
-    // Sleeping: slow body falls asleep; impulse wakes it.
     let mut sys3 = JoltPhysicsSystem::new();
     let _floor = sys3.add_body(BodyCreationSettings::static_plane("floor", Vec3::Y, 0.0));
     let ball = sys3.add_body(BodyCreationSettings::dynamic_sphere("ball", Vec3::new(0.0, 0.26, 0.0), 0.25, 1.0));
@@ -200,7 +196,6 @@ fn kmot_sim9_slider_piston_motor_and_breakable() {
 
 #[test]
 fn kmot_sim9_motor_and_generic6dof_drive() {
-    // Motor: hinge motor spins body B about Y toward target speed.
     let mut sys = JoltPhysicsSystem::new();
     sys.gravity = Vec3::ZERO;
     let a = sys.add_body(BodyCreationSettings::static_box("hub", Vec3::ZERO, Vec3::splat(0.05)));
@@ -229,7 +224,6 @@ fn kmot_sim9_motor_and_generic6dof_drive() {
     let w = sys.body(b).unwrap().angular_velocity.y;
     assert!(w > 1.0, "motor must spin arm toward target speed, w={w}");
 
-    // Generic6Dof spring: body pulled back toward anchor coincidence.
     let mut sys2 = JoltPhysicsSystem::new();
     sys2.gravity = Vec3::ZERO;
     let a2 = sys2.add_body(BodyCreationSettings::static_box("anchor2", Vec3::ZERO, Vec3::splat(0.05)));
@@ -253,7 +247,6 @@ fn kmot_sim9_motor_and_generic6dof_drive() {
     let d = sys2.body(b2).unwrap().position.length();
     assert!(d < 0.5, "6dof spring must pull bob toward anchor, dist={d}");
 
-    // Connect chain creates Point constraints between consecutive bodies.
     let mut sys3 = JoltPhysicsSystem::new();
     let ids: Vec<_> = (0..3)
         .map(|i| sys3.add_body(BodyCreationSettings::dynamic_sphere(format!("c{i}"), Vec3::new(i as f32 * 0.3, 0.0, 0.0), 0.1, 1.0)))
@@ -265,7 +258,6 @@ fn kmot_sim9_motor_and_generic6dof_drive() {
 
 #[test]
 fn jolt_substeps_avoid_slow_motion_clamping_and_scrub_snapshots() {
-    // Low-FPS step (dt=1/12s = 0.0833s) previously clamped silently to 0.05s (slow-motion).
     let mut slow = JoltPhysicsSystem::new();
     let b_slow = slow.add_body(BodyCreationSettings::dynamic_sphere(
         "ball",
@@ -297,13 +289,11 @@ fn jolt_substeps_avoid_slow_motion_clamping_and_scrub_snapshots() {
         (y_slow - y_fast).abs() < 0.02,
         "Substepping must integrate full 12fps dt without slow-motion clamp: y_slow={y_slow:.4} y_fast={y_fast:.4}"
     );
-    // Analytic freefall at t=0.25s is ~ 2.0 - 0.5*9.81*0.0625 = 1.693m (old 0.05 clamp gave ~1.89m).
     assert!(
         y_slow < 1.75,
         "Ball must reach analytic ~1.69m, not clamped ~1.89m: y_slow={y_slow:.4}"
     );
 
-    // Backward scrub restores exact snapshot.
     assert!(slow.restore_snapshot(0));
     assert!((slow.body(b_slow).unwrap().position.y - 2.0).abs() < 1e-5);
     assert!(slow.snapshot_at_time(0.25).is_some());
@@ -353,8 +343,6 @@ fn jolt_embedded_box_depenetrates_without_upward_launch() {
         "box at y=0.5 on ground must stay settled without bouncing: {:?}",
         c_ontop
     );
-    // Embedded box (penetration 0.5m) must separate cleanly to y=0.5 without launching:
-    // max upward velocity <= 0.25 m/s (< 3.2 mm ballistic hop = v^2/(2g)) and max_y <= 0.52.
     assert!(
         c_embedded.3 <= 0.25,
         "embedded box depenetration velocity too high (launched): {:?}",
@@ -370,7 +358,6 @@ fn jolt_embedded_box_depenetrates_without_upward_launch() {
 #[test]
 fn rapier_convex_hull_vs_convex_hull_and_trimesh_collision() {
     let mut sys = JoltPhysicsSystem::new();
-    // Static beveled wedge TriangleMesh ramp
     let floor_tris = vec![
         [Vec3::new(-3.0, 0.0, -3.0), Vec3::new(-3.0, 0.0, 3.0), Vec3::new(3.0, 0.0, 3.0)],
         [Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 0.0, 3.0), Vec3::new(3.0, 0.0, -3.0)],
@@ -383,7 +370,6 @@ fn rapier_convex_hull_vs_convex_hull_and_trimesh_collision() {
     };
     sys.add_body(ramp_settings);
 
-    // Chamfered frustum convex hull (flat top & bottom faces)
     let hull_pts = vec![
         Vec3::new(-0.35, -0.3, -0.35),
         Vec3::new(0.35, -0.3, -0.35),
@@ -481,7 +467,6 @@ fn rapier_vhacd_decomposes_concave_l_shape_into_multiple_hulls() {
     use geometry::core::primitives::make_box;
     use geometry::core::PolyMesh;
 
-    // Combine two orthogonal arms sharing a seam into one connected concave L-mesh.
     let mut arm_a = make_box(2.0, 0.5, 0.5, 1);
     arm_a.translate(DVec3::new(0.0, 0.0, 0.25));
     let mut arm_b = make_box(0.5, 2.0, 0.5, 1);
@@ -511,7 +496,6 @@ fn rapier_ccd_prevents_high_speed_bullet_tunneling_thin_wall() {
     let mut sys = JoltPhysicsSystem::new();
     sys.gravity = Vec3::ZERO;
     sys.substeps = 1;
-    // Thin wall at x = 1.0 (thickness 0.04m)
     sys.add_body(BodyCreationSettings::static_box(
         "thin_wall",
         Vec3::new(1.0, 0.0, 0.0),
@@ -525,7 +509,6 @@ fn rapier_ccd_prevents_high_speed_bullet_tunneling_thin_wall() {
     );
     bullet.restitution = 0.0;
     let bid = sys.add_body(bullet);
-    // 180 m/s moves 3.0m per 1/60s step (15x bullet diameter per frame!).
     sys.set_linear_velocity(bid, Vec3::new(180.0, 0.0, 0.0));
     for _ in 0..5 {
         sys.update(1.0 / 60.0);

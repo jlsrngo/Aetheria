@@ -1,8 +1,3 @@
-//! Fase 1C — Unified Deterministic Motion Interpolation (`aetheria-motion`).
-//!
-//! Standardizes time sampling, duplicate-keyframe & zero-duration edge cases,
-//! linear/cubic-Bézier/Catmull-Rom/Penner easing, shortest-path quaternion SLERP,
-//! and unified `Transform3D` interpolation across characters, objects, and cameras.
 
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -25,30 +20,21 @@ impl Default for Transform3D {
     }
 }
 
-/// Graph Editor handle mode (Blender `eBezTriple_Handle`, kernel K-MOT3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HandleType {
-    /// Handles are free 2D points exactly as stored.
     #[default]
     Free,
-    /// Both handles stay collinear through the keyframe (lengths preserved).
     Aligned,
-    /// Handles point at the neighbouring keyframes (1/3 of the neighbour delta).
     Vector,
-    /// Handles recomputed from neighbour slopes (`calchandleNurb_intern`).
     Auto,
-    /// Auto handles clamped at extrema / neighbour values (`HD_AUTO_ANIM`).
     AutoClamped,
-    /// Double-sided aligned handles (`HD_ALIGN_DOUBLESIDE`, Blender 6th handle type).
     AlignDoubleside,
 }
 
-/// Easing direction of a Penner interpolation mode (Blender `eBezTriple_Easing`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EasingDir {
-    /// Blender default: same as EaseOut.
     #[default]
     Auto,
     EaseIn,
@@ -56,8 +42,6 @@ pub enum EasingDir {
     EaseInOut,
 }
 
-/// Per-segment interpolation mode (Blender `eBezTriple_Interpolation`, K-MOT3).
-/// Stored on the *first* keyframe of the segment, like Blender `prevbezt->ipo`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InterpMode {
@@ -77,8 +61,6 @@ pub enum InterpMode {
 }
 
 impl InterpMode {
-    /// Penner family name for the non-Bezier ease modes (`elastic`/`back` are
-    /// evaluated with their Blender parameters instead of the legacy presets).
     pub fn family(self) -> Option<&'static str> {
         match self {
             InterpMode::Constant
@@ -98,7 +80,6 @@ impl InterpMode {
     }
 }
 
-/// Semantic keyframe type (Blender `eBezTriple_KeyframeType`, K-MOT3/K-MOT6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KeyframeType {
@@ -118,23 +99,15 @@ pub struct ScalarKeyframe {
     pub value: f32,
     pub ease: Option<String>,
     pub bezier: Option<[f32; 4]>,
-    /// 2D `(time, value)` left handle (Blender `vec[0]`); `None` = resolved from `handle_type`.
     pub handle_left: Option<[f32; 2]>,
-    /// 2D `(time, value)` right handle (Blender `vec[2]`); `None` = resolved from `handle_type`.
     pub handle_right: Option<[f32; 2]>,
     pub handle_type: HandleType,
-    /// Optional per-side left handle type (`MOT-05`, Blender `h1`). Falls back to `handle_type`.
     pub handle_left_type: Option<HandleType>,
-    /// Optional per-side right handle type (`MOT-05`, Blender `h2`). Falls back to `handle_type`.
     pub handle_right_type: Option<HandleType>,
-    /// Explicit segment interpolation; `None` keeps the legacy `ease`/`bezier` path.
     pub interpolation: Option<InterpMode>,
     pub easing_dir: EasingDir,
-    /// Blender `back` overshoot parameter (default 1.70158).
     pub back_overshoot: f32,
-    /// Blender `amplitude` for Elastic (0 = auto: tracks the value change).
     pub elastic_amplitude: f32,
-    /// Blender `period` for Elastic in segment-time units (0 = auto: 0.3 * duration).
     pub elastic_period: f32,
     pub keyframe_type: KeyframeType,
 }
@@ -175,7 +148,6 @@ impl ScalarKeyframe {
     }
 }
 
-/// Clamps and sanitizes sample time `t` onto `[0, duration]` cleanly even for zero-duration timelines.
 pub fn sample_time_clamped(t: f32, duration: f32) -> f32 {
     if !t.is_finite() || !duration.is_finite() || duration <= 0.0 {
         return 0.0;
@@ -183,7 +155,6 @@ pub fn sample_time_clamped(t: f32, duration: f32) -> f32 {
     t.clamp(0.0, duration)
 }
 
-/// Sorts keyframes by timestamp and deduplicates exact duplicate timestamps deterministically (last wins).
 pub fn normalize_keyframes(mut keys: Vec<ScalarKeyframe>) -> Result<Vec<ScalarKeyframe>, String> {
     if keys
         .iter()
@@ -253,9 +224,6 @@ pub fn eval_cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u
 }
 
-/// Blender `BKE_fcurve_correct_bezpart` (pin `065ab41f`): clamp handle time-lengths
-/// so a Bezier segment's handles cannot exceed the keyframe span (anti-looping).
-/// `v2`/`v3` are the mutable segment handles; `v1`/`v4` are the keyframe points.
 pub fn correct_bezpart(v1: [f32; 2], v2: &mut [f32; 2], v3: &mut [f32; 2], v4: [f32; 2]) {
     let h1 = [v1[0] - v2[0], v1[1] - v2[1]];
     let h2 = [v4[0] - v3[0], v4[1] - v3[1]];
@@ -289,10 +257,6 @@ fn bezier2d(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], u: f32) -> [
     ]
 }
 
-/// Evaluates a corrected 2D Bezier segment at absolute time `t` (Blender
-/// `findzero` + `berekeny`): scan for the first `x(u) = t` crossing, then bisect.
-/// On monotonic segments this matches Blender's cubic-root result; the scan also
-/// stays defined for the (post-correction) mildly non-monotonic handle case.
 pub fn eval_bezier_segment_2d(
     v1: [f32; 2],
     v2_in: [f32; 2],
@@ -313,7 +277,6 @@ pub fn eval_bezier_segment_2d(
     let lo_t = v1[0].min(v4[0]);
     let hi_t = v1[0].max(v4[0]);
     let tt = t.clamp(lo_t.min(x_at(0.0)), hi_t.max(x_at(1.0)));
-    // First crossing scan (deterministic), then bisection refinement.
     let steps = 64usize;
     let mut prev_u = 0.0f32;
     let mut prev_err = x_at(0.0) - tt;
@@ -335,7 +298,6 @@ pub fn eval_bezier_segment_2d(
         }
     }
     let Some((mut a, mut b)) = bracket else {
-        // No crossing inside the segment: clamp to the nearer endpoint value.
         return if (x_at(1.0) - tt).abs() < (x_at(0.0) - tt).abs() {
             v4[1]
         } else {
@@ -360,9 +322,6 @@ pub fn eval_bezier_segment_2d(
     bezier2d(v1, v2, v3, v4, 0.5 * (a + b))[1]
 }
 
-/// Resolves Auto/AutoClamped handles for every key; `continuous_acceleration`
-/// requests Blender `FCURVE_SMOOTH_CONT_ACCEL` handling (uniform 1/3 spans).
-/// Faithful 2D port of `calchandleNurb_intern`'s F-Curve branch.
 pub fn recompute_auto_handles(
     keys: &[ScalarKeyframe],
     continuous_acceleration: bool,
@@ -482,7 +441,6 @@ pub fn recompute_auto_handles(
         if matches!(ht_l, HandleType::Aligned | HandleType::AlignDoubleside)
             || matches!(ht_r, HandleType::Aligned | HandleType::AlignDoubleside)
         {
-            // Enforce per-keyframe collinearity through `p2` preserving handle lengths (`MOT-05`).
             let hl_cur = out[idx]
                 .handle_left
                 .unwrap_or([p2[0] - dvec_a[0] / 3.0, p2[1] - dvec_a[1] / 3.0]);
@@ -517,9 +475,6 @@ pub fn recompute_auto_handles(
     out
 }
 
-/// Segment handles `(right handle of k0, left handle of k1)` resolved from stored
-/// 2D handles / handle types for the pair (Auto types take pre-resolved handles
-/// when `resolved` is supplied by the caller).
 fn resolve_segment_handles(
     k0: &ScalarKeyframe,
     k1: &ScalarKeyframe,
@@ -576,7 +531,6 @@ fn resolve_segment_handles(
     (hr0, hl1)
 }
 
-/// Blender-parameterized Back easing (`BLI_easing_back_*`).
 pub fn eval_back_param(dir: EasingDir, t: f32, overshoot: f32) -> f32 {
     let u = t.clamp(0.0, 1.0);
     let s = overshoot;
@@ -592,7 +546,6 @@ pub fn eval_back_param(dir: EasingDir, t: f32, overshoot: f32) -> f32 {
                 0.5 * (v * v * ((so + 1.0) * v + so) + 2.0)
             }
         }
-        // EaseOut (and Auto, Blender's default).
         _ => {
             let v = u - 1.0;
             v * v * ((s + 1.0) * v + s) + 1.0
@@ -600,7 +553,6 @@ pub fn eval_back_param(dir: EasingDir, t: f32, overshoot: f32) -> f32 {
     }
 }
 
-/// Blender-parameterized Elastic easing (`BLI_easing_elastic_*`, normalized duration 1).
 pub fn eval_elastic_param(
     dir: EasingDir,
     t: f32,
@@ -835,9 +787,6 @@ fn resolved_auto_keys(keys: &[ScalarKeyframe]) -> Option<Vec<ScalarKeyframe>> {
     }
 }
 
-/// Evaluates segment `idx -> idx+1` at `t`. Explicit `interpolation` on the first
-/// key wins (Blender semantics); otherwise stored 2D handles select the 2D Bezier
-/// path, and legacy `ease`/`bezier` behaviour is preserved exactly.
 fn eval_segment_at(
     keys: &[ScalarKeyframe],
     resolved: Option<&[ScalarKeyframe]>,
@@ -937,28 +886,18 @@ pub fn interpolate_keyframes_scalar(keys: &[ScalarKeyframe], t: f32, default_val
     eval_segment_at(keys, resolved_ref, idx, t)
 }
 
-// ============================================================================
-// Per-curve extrapolation & F-Curve modifier stack (Blender parity: M01)
-// ============================================================================
 
-/// Extrapolation mode used outside `[first.t, last.t]` (Blender FCurve extrapolation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExtrapolationMode {
-    /// Hold the edge keyframe value (default; matches legacy behavior).
     #[default]
     Constant,
-    /// Extend the first/last segment slope.
     Linear,
-    /// Repeat the keyframe span cyclically.
     Cycle,
-    /// Repeat cyclically, accumulating the value span on every cycle.
     CycleWithOffset,
-    /// Mirror the span back and forth (ping-pong).
     Bounce,
 }
 
-/// Shape of a function-generator modifier (Blender FModifier FnGenerator).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FnGeneratorKind {
@@ -973,15 +912,11 @@ pub enum FnGeneratorKind {
     Sawtooth,
 }
 
-/// How a `Cycles` modifier repeats the curve (Blender FModifier Cycles modes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CycleRepeatMode {
-    /// Repeat the motion as-is.
     Absolute,
-    /// Repeat with offset: each cycle shifts by the curve's value span.
     Offset,
-    /// Mirror (ping-pong) every odd cycle (`MOT-04`, Blender `FCM_EXTRAPOLATE_MIRROR`).
     Mirror,
 }
 
@@ -1001,9 +936,6 @@ fn default_filter_width() -> f32 {
     6.0
 }
 
-/// How a Noise modifier combines with the curve (Blender `FCM_NOISE_MODIF_*`).
-/// Default is `Add` for backward compatibility with legacy Aetheria noise spec
-/// (Blender's own default is Replace; select it explicitly for Blender parity).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoiseBlendMode {
@@ -1014,22 +946,13 @@ pub enum NoiseBlendMode {
     Replace,
 }
 
-/// One entry of a Blender-style F-Curve modifier stack (kernel K-MOT4).
-/// Execution order follows Blender `evaluate_fcurve_ex`: time modifiers
-/// (Stepped/Cycles/Limits-time) run in *reverse* stack order, then the base
-/// curve, then value modifiers in forward order — each blended by its
-/// `influence` including `restrict_range`/`blend_in`/`blend_out` ramps
-/// (`eval_fmodifier_influence`, ported from `fmodifier.cc`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum FcurveModifier {
-    /// Polynomial generator `a*t^3 + b*t^2 + c*t + d`; replaces the curve unless `additive`.
     Generator {
         coefficients: [f32; 4],
         additive: bool,
     },
-    /// Function generator: `offset + amplitude * kind(frequency*t + phase)`;
-    /// `additive` adds to the curve instead of replacing it (Blender flag).
     FnGenerator {
         kind: FnGeneratorKind,
         amplitude: f32,
@@ -1039,11 +962,6 @@ pub enum FcurveModifier {
         #[serde(default)]
         additive: bool,
     },
-    /// Envelope. Legacy form (`points` multipliers blended by `influence`) is
-    /// kept for backward compatibility; when `points_minmax` is non-empty the
-    /// true Blender model applies: `fac = (v - (midval + ref_min)) /
-    /// (ref_max - ref_min)`, result `min(t) + fac * (max(t) - min(t))` with
-    /// `(min, max)` interpolated from the `(time, min, max)` points.
     Envelope {
         points: Vec<(f32, f32)>,
         influence: f32,
@@ -1056,7 +974,6 @@ pub enum FcurveModifier {
         #[serde(default)]
         points_minmax: Vec<(f32, f32, f32)>,
     },
-    /// Repeat the curve outside its range; `-1` repeats forever in that direction.
     Cycles {
         before: i32,
         after: i32,
@@ -1066,9 +983,6 @@ pub enum FcurveModifier {
         #[serde(default)]
         after_mode: Option<CycleRepeatMode>,
     },
-    /// Deterministic value noise. `roughness` is the per-octave amplitude
-    /// factor and `lacunarity` the per-octave frequency factor (Blender
-    /// `FMod_Noise`); defaults 0.5 / 2.0 reproduce the legacy octaves exactly.
     Noise {
         scale: f32,
         strength: f32,
@@ -1083,8 +997,6 @@ pub enum FcurveModifier {
         #[serde(default = "default_noise_lacunarity")]
         lacunarity: f32,
     },
-    /// Clamp evaluated value (`min`/`max`) and optionally evaluation time
-    /// (`time_min`/`time_max`, Blender `rect.xmin/xmax` limits).
     Limits {
         min: Option<f32>,
         max: Option<f32>,
@@ -1093,7 +1005,6 @@ pub enum FcurveModifier {
         #[serde(default)]
         time_max: Option<f32>,
     },
-    /// Quantize evaluation time to a fixed step (Blender Stepped modifier).
     Stepped {
         step: f32,
         offset: f32,
@@ -1102,9 +1013,6 @@ pub enum FcurveModifier {
         #[serde(default)]
         no_after: bool,
     },
-    /// Legacy key-value smoothing (`gaussian: false`, pre-pass over key values,
-    /// backward compatible) or Blender Gaussian sample smoothing
-    /// (`gaussian: true`, sigma/filter_width over the unmodified curve).
     Smooth {
         iterations: usize,
         factor: f32,
@@ -1117,9 +1025,6 @@ pub enum FcurveModifier {
     },
 }
 
-/// Common Blender `FModifier` properties wrapping one modifier kind (K-MOT4).
-/// Serialized flat alongside the kind (legacy JSON without these fields reads
-/// back as enabled / influence 1 / unrestricted).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FcurveModifierEntry {
@@ -1127,9 +1032,7 @@ pub struct FcurveModifierEntry {
     pub modifier: FcurveModifier,
     pub enabled: bool,
     pub influence: f32,
-    /// Blender `sfra..efra` restriction (curve-time units); `None` = unrestricted.
     pub restrict_range: Option<(f32, f32)>,
-    /// Blend-in/out ramps inside the restricted range (curve-time units).
     pub blend_in: f32,
     pub blend_out: f32,
 }
@@ -1184,8 +1087,6 @@ impl FcurveModifierEntry {
         }
     }
 
-    /// Blender `eval_fmodifier_influence`: 0 when disabled or outside the
-    /// restricted range, linear ramps across blend_in/blend_out, else influence.
     pub fn influence_at(&self, evaltime: f32) -> f32 {
         if !self.enabled {
             return 0.0;
@@ -1214,16 +1115,12 @@ impl FcurveModifierEntry {
     }
 }
 
-/// Full per-curve evaluation spec: extrapolation on both ends + modifier stack
-/// + optional dense `FPoint` samples (Blender `fcurve_eval_samples`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FcurveSpec {
     pub extrapolate_before: ExtrapolationMode,
     pub extrapolate_after: ExtrapolationMode,
     pub modifiers: Vec<FcurveModifierEntry>,
-    /// Dense `(time, value)` samples; when non-empty they are the base curve
-    /// (evaluated piecewise-linearly) instead of `keys`.
     pub samples: Vec<[f32; 2]>,
 }
 
@@ -1253,7 +1150,6 @@ fn edge_slope(keys: &[ScalarKeyframe], at_start: bool) -> f32 {
     }
 }
 
-/// Wraps `t` into `[first.t, last.t]`; returns `(wrapped_t, signed_cycle_count)`.
 fn wrap_into_span(t: f32, first_t: f32, last_t: f32) -> (f32, i32) {
     let span = last_t - first_t;
     if span <= 1e-6 {
@@ -1348,9 +1244,6 @@ fn lattice_hash(n: f32, phase: f32) -> f32 {
     s.rem_euclid(1.0) * 2.0 - 1.0
 }
 
-/// Deterministic 1D value noise in `[-1, 1]` (Blender Noise modifier equivalent).
-/// `roughness` scales amplitude per octave, `lacunarity` frequency per octave
-/// (defaults 0.5 / 2.0 reproduce the pre-K-MOT4 octaves exactly).
 fn fcurve_noise_1d_params(
     t: f32,
     scale: f32,
@@ -1452,8 +1345,6 @@ fn fn_generator_eval(kind: FnGeneratorKind, arg: f32) -> f32 {
     }
 }
 
-/// Blender envelope `(min, max)` at `t` from `(time, min, max)` points
-/// (`fcm_envelope_evaluate` interpolation, edge values extended outside).
 fn envelope_minmax_at(points: &[(f32, f32, f32)], t: f32) -> (f32, f32) {
     if points.is_empty() {
         return (0.0, 1.0);
@@ -1483,8 +1374,6 @@ fn envelope_minmax_at(points: &[(f32, f32, f32)], t: f32) -> (f32, f32) {
     (last.1, last.2)
 }
 
-/// Cycles time remap (Blender `fcm_cycles_time`): `(wrapped_time, y_offset)`
-/// where the value phase adds `y_offset` (`storage->cycyofs`).
 fn cycles_time_remap(
     t: f32,
     first_t: f32,
@@ -1547,11 +1436,6 @@ fn cycles_time_remap(
     }
 }
 
-/// Blender Gaussian Smooth sample (`fcm_smooth_frame`): weighted average of the
-/// unmodified curve at unit-spaced samples in `[t - filter_width, t + filter_width]`
-/// with weights `exp(-((d / filter_width)^2) / (2 sigma^2))` (normalized).
-/// Sub-unit times interpolate between the smoothed neighbouring unit frames,
-/// exactly like `fcm_smooth_evaluate`.
 pub fn gaussian_smooth_at(keys: &[ScalarKeyframe], t: f32, sigma: f32, filter_width: f32) -> f32 {
     if keys.is_empty() {
         return 0.0;
@@ -1594,14 +1478,6 @@ pub fn gaussian_smooth_at(keys: &[ScalarKeyframe], t: f32, sigma: f32, filter_wi
     }
 }
 
-/// Evaluates a curve with per-curve extrapolation modes and an F-Curve modifier stack.
-///
-/// Pipeline (Blender `evaluate_fcurve_ex` parity, K-MOT4): legacy Smooth pre-pass
-/// (compat) → time modifiers in reverse stack order (Stepped/Cycles/Limits-time,
-/// each blended by its influence) → base evaluation at the modified time (FPoint
-/// samples when present, else Cycles-remapped time inside the span, else
-/// extrapolation) → value modifiers in forward stack order, each blended by
-/// `eval_fmodifier_influence` (enabled/range/blend ramps).
 pub fn interpolate_keyframes_scalar_ex(
     keys: &[ScalarKeyframe],
     t: f32,
@@ -1611,7 +1487,6 @@ pub fn interpolate_keyframes_scalar_ex(
     if keys.is_empty() && spec.samples.is_empty() {
         return default_val;
     }
-    // FPoint dense samples become the base curve (piecewise-linear keys).
     let sample_keys: Vec<ScalarKeyframe> = spec
         .samples
         .iter()
@@ -1625,8 +1500,6 @@ pub fn interpolate_keyframes_scalar_ex(
             }
         })
         .collect();
-    // Legacy Smooth pre-pass (compat): first enabled non-Gaussian Smooth entry
-    // smooths key values before base evaluation, as before K-MOT4.
     let smoothed;
     let working: &[ScalarKeyframe] = if !sample_keys.is_empty() {
         &sample_keys
@@ -1652,7 +1525,6 @@ pub fn interpolate_keyframes_scalar_ex(
     let last = &working[working.len() - 1];
     let (first_t, last_t, first_v, last_v) = (first.t, last.t, first.value, last.value);
 
-    // Time modifiers in reverse stack order (Blender evaluate_time_fmodifiers).
     let mut devaltime = t;
     let mut cycles_yofs: std::collections::HashMap<usize, f32> = std::collections::HashMap::new();
     let mut cycles_active = false;
@@ -1710,7 +1582,6 @@ pub fn interpolate_keyframes_scalar_ex(
         }
     }
 
-    // Base evaluation at the modified time.
     let mut value = if devaltime < first_t || devaltime > last_t {
         if cycles_active {
             eval_inside_range(working, devaltime.clamp(first_t, last_t))
@@ -1721,7 +1592,6 @@ pub fn interpolate_keyframes_scalar_ex(
         eval_inside_range(working, devaltime)
     };
 
-    // Value modifiers in forward stack order (Blender evaluate_value_fmodifiers).
     for (idx, entry) in spec.modifiers.iter().enumerate() {
         if !entry.enabled {
             continue;
@@ -1762,8 +1632,6 @@ pub fn interpolate_keyframes_scalar_ex(
                 points_minmax,
             } => {
                 if points_minmax.is_empty() {
-                    // Legacy multiplier form; entry influence and the variant's
-                    // own influence combine (both default 1 in legacy data).
                     let env = envelope_at(points, devaltime);
                     let inf = influence.clamp(0.0, 1.0) * fac;
                     value *= 1.0 + inf * (env - 1.0);
@@ -1801,7 +1669,6 @@ pub fn interpolate_keyframes_scalar_ex(
                     NoiseBlendMode::Add => value + n * strength,
                     NoiseBlendMode::Subtract => value - n * strength,
                     NoiseBlendMode::Multiply => value * n * strength,
-                    // Blender Replace: cvalue + (noise01 - 0.5) * strength.
                     NoiseBlendMode::Replace => value + 0.5 * n * strength,
                 };
                 value += (nval - value) * fac;
@@ -1843,7 +1710,6 @@ pub fn interpolate_keyframes_scalar_ex(
     value
 }
 
-/// Shortest-arc scalar interpolation over a cyclic `[min, max]` interval (e.g. `-180..=180` deg).
 pub fn interpolate_keyframes_wrapped_scalar(
     keys: &[ScalarKeyframe],
     t: f32,
@@ -1891,7 +1757,6 @@ fn safe_normalize_quat(q: Quat) -> Quat {
     }
 }
 
-/// Shortest-path quaternion SLERP guaranteeing hemisphere continuity (`dot >= 0`) and zero-quat safety.
 pub fn slerp_shortest_path(q0: Quat, q1: Quat, t: f32) -> Quat {
     let a = safe_normalize_quat(q0);
     let mut b = safe_normalize_quat(q1);
@@ -1950,7 +1815,6 @@ fn lookup_path_pos(samples: &[Vec3], cum_len: &[f32], dist: f32) -> Vec3 {
     samples[idx - 1].lerp(samples[idx], f)
 }
 
-/// Evaluates an arc-length parameterized C1 Catmull-Rom 3D path from `start` through `waypoints` to `end`.
 pub fn sample_arc_length_path(
     start: Vec3,
     waypoints: &[[f32; 3]],
@@ -2031,7 +1895,6 @@ pub fn sample_arc_length_path(
     }
 }
 
-/// Converts a horizontal 3D travel tangent into yaw in degrees (`+Z` = 0 deg, `+X` = 90 deg).
 pub fn tangent_to_yaw_deg(tangent: Vec3, fallback_yaw_deg: f32) -> f32 {
     if tangent.x * tangent.x + tangent.z * tangent.z < 1e-6 {
         fallback_yaw_deg
@@ -2040,10 +1903,6 @@ pub fn tangent_to_yaw_deg(tangent: Vec3, fallback_yaw_deg: f32) -> f32 {
     }
 }
 
-/// Monotonic piecewise-linear clip retiming map `source_time = f(output_time)` (`gerak/FASE-1`).
-///
-/// Each knot is `(output_t, source_t)`. Rejects non-finite, negative, duplicate-or-reversing knots
-/// with `[CHECK]` so planted foot contacts and temporal landmarks are never silently reversed.
 pub fn retime_monotonic_time(
     output_t: f32,
     knots: &[(f32, f32)],
@@ -2170,7 +2029,6 @@ mod tests {
         assert_eq!(eval_ease(Some("anime_hold"), None, 0.5), 0.0);
         assert!(eval_ease(Some("anime_overshoot"), None, 0.65) > 1.02);
 
-        // Wrapped angle shortest arc: +170 deg -> -170 deg goes across +-180 (mid = 180 or -180, not 0)
         let wrap_keys = vec![
             ScalarKeyframe {
                 t: 0.0,
@@ -2193,7 +2051,6 @@ mod tests {
             "expected shortest wrap across +-180, got {mid_ang}"
         );
 
-        // Reject NaN/Inf keyframes
         assert!(normalize_keyframes(vec![ScalarKeyframe {
             t: f32::NAN,
             value: 1.0,
@@ -2203,14 +2060,12 @@ mod tests {
         }])
         .is_err());
 
-        // Arc-length spline maintains endpoints & uniform spacing
         let s0 = Vec3::ZERO;
         let e0 = Vec3::new(2.0, 0.0, 0.0);
         let path_mid = sample_arc_length_path(s0, &[[1.0, 0.0, 1.0]], e0, 0.5);
         assert!(path_mid.total_length > 2.2);
         assert!(path_mid.pos.z > 0.5);
 
-        // Monotonic retiming preserves contact landmark and rejects reverse time
         let retime_knots = [(0.0, 0.0), (1.0, 0.5), (2.0, 2.0)];
         assert!((retime_monotonic_time(1.0, &retime_knots, 2.0).unwrap() - 0.5).abs() < 1e-5);
         assert!((retime_monotonic_time(1.5, &retime_knots, 2.0).unwrap() - 1.25).abs() < 1e-5);
@@ -2235,7 +2090,6 @@ mod tests {
     fn fcurve_extrapolation_modes_match_blender_semantics() {
         let keys = lin_keys(&[(0.0, 0.0), (1.0, 10.0)]);
 
-        // Default spec == legacy behavior everywhere.
         let legacy = FcurveSpec::default();
         for t in [-2.0, -0.5, 0.0, 0.25, 0.5, 1.0, 1.5, 3.0] {
             assert_eq!(
@@ -2288,7 +2142,6 @@ mod tests {
     fn fcurve_modifiers_generator_cycles_noise_limits_stepped_smooth_envelope() {
         let keys = lin_keys(&[(0.0, 0.0), (1.0, 10.0)]);
 
-        // Generator (non-additive replaces, additive adds): poly = t + 2.
         let gen = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Generator {
                 coefficients: [0.0, 0.0, 1.0, 2.0],
@@ -2306,7 +2159,6 @@ mod tests {
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &gen_add) - 7.5).abs() < 1e-4);
 
-        // FnGenerator sine at phase PI/2 -> offset + amplitude.
         let fng = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::FnGenerator {
                 kind: FnGeneratorKind::Sine,
@@ -2320,7 +2172,6 @@ mod tests {
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 123.0, 0.0, &fng) - 3.0).abs() < 1e-4);
 
-        // Cycles modifier, finite repeats then hold.
         let cyc_abs = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Cycles {
                 before: 0,
@@ -2346,7 +2197,6 @@ mod tests {
         assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cyc_off) - 15.0).abs() < 1e-4);
         assert!((interpolate_keyframes_scalar_ex(&keys, 2.5, 0.0, &cyc_off) - 20.0).abs() < 1e-4);
 
-        // Noise: deterministic and bounded by strength around the base curve.
         let noisy = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Noise {
                 scale: 3.0,
@@ -2368,7 +2218,6 @@ mod tests {
             assert!((a - base).abs() <= 1.0 + 1e-6, "t={t} a={a} base={base}");
         }
 
-        // Limits clamp.
         let lim = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Limits { min: Some(0.0), max: Some(5.0), time_min: None, time_max: None })],
             ..Default::default()
@@ -2376,7 +2225,6 @@ mod tests {
         assert_eq!(interpolate_keyframes_scalar_ex(&keys, 1.0, 0.0, &lim), 5.0);
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.25, 0.0, &lim) - 2.5).abs() < 1e-4);
 
-        // Stepped quantizes base evaluation time.
         let stepped = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Stepped {
                 step: 0.5,
@@ -2389,7 +2237,6 @@ mod tests {
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.7, 0.0, &stepped) - 5.0).abs() < 1e-4);
         assert_eq!(interpolate_keyframes_scalar_ex(&keys, 0.49, 0.0, &stepped), 0.0);
 
-        // Envelope multiplies (influence 1): env(0.5)=1.5 over base 5 -> 7.5.
         let env = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Envelope {
                 points: vec![(0.0, 1.0), (1.0, 2.0)],
@@ -2403,7 +2250,6 @@ mod tests {
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &env) - 7.5).abs() < 1e-4);
 
-        // Smooth pulls the middle key toward the neighbor average.
         let tri = lin_keys(&[(0.0, 0.0), (1.0, 10.0), (2.0, 0.0)]);
         let smooth = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Smooth { iterations: 1, factor: 1.0, sigma: 0.33, filter_width: 6.0, gaussian: false })],
@@ -2414,12 +2260,10 @@ mod tests {
 
     #[test]
     fn kmot3_correct_bezpart_clamps_handle_time_lengths() {
-        // Blender formula: len=2, len1=|0-5|=5 -> fac=0.4; h1=v1-v2=(-5,-10).
         let mut v2 = [5.0f32, 10.0];
         let mut v3 = [2.0f32, 2.0];
         correct_bezpart([0.0, 0.0], &mut v2, &mut v3, [2.0, 2.0]);
         assert!((v2[0] - 2.0).abs() < 1e-6 && (v2[1] - 4.0).abs() < 1e-5, "v2={v2:?}");
-        // Handles already inside the span are untouched.
         let mut a = [0.5f32, 3.0];
         let mut b = [1.5f32, 3.0];
         correct_bezpart([0.0, 0.0], &mut a, &mut b, [2.0, 2.0]);
@@ -2429,7 +2273,6 @@ mod tests {
 
     #[test]
     fn kmot3_bezier_2d_handles_and_auto_clamped_extremum() {
-        // Free 2D handles above the chord: midpoint value 2.625, not linear 1.5.
         let mut k0 = ScalarKeyframe::new(0.0, 0.0);
         k0.interpolation = Some(InterpMode::Bezier);
         k0.handle_right = Some([1.0, 3.0]);
@@ -2439,8 +2282,6 @@ mod tests {
         let mid = interpolate_keyframes_scalar(&keys, 1.5, 0.0);
         assert!((mid - 2.625).abs() < 1e-3, "mid={mid}");
 
-        // Same fixture with looping handles gets corrected (finite, monotonic-ish):
-        // handle_right time overshoots the whole span.
         let mut k0 = ScalarKeyframe::new(0.0, 0.0);
         k0.interpolation = Some(InterpMode::Bezier);
         k0.handle_right = Some([30.0, -20.0]);
@@ -2454,7 +2295,6 @@ mod tests {
         assert_eq!(interpolate_keyframes_scalar(&keys, 0.0, 0.0), 0.0);
         assert_eq!(interpolate_keyframes_scalar(&keys, 3.0, 0.0), 3.0);
 
-        // AutoClamped extremum: middle key handles are locked horizontal (y = peak).
         let mk = |t: f32, v: f32| {
             let mut k = ScalarKeyframe::new(t, v);
             k.handle_type = HandleType::AutoClamped;
@@ -2468,13 +2308,11 @@ mod tests {
 
     #[test]
     fn kmot3_interp_modes_back_elastic_constant_vector() {
-        // Constant holds the first key's value for the whole segment.
         let mut k0 = ScalarKeyframe::new(0.0, 2.0);
         k0.interpolation = Some(InterpMode::Constant);
         let k1 = ScalarKeyframe::new(2.0, 8.0);
         assert_eq!(interpolate_keyframes_scalar(&[k0.clone(), k1.clone()], 1.99, 0.0), 2.0);
 
-        // Back EaseIn dips below zero; overshoot parameter changes the dip.
         let mut b0 = ScalarKeyframe::new(0.0, 0.0);
         b0.interpolation = Some(InterpMode::Back);
         b0.easing_dir = EasingDir::EaseIn;
@@ -2484,8 +2322,6 @@ mod tests {
         let dip3 = interpolate_keyframes_scalar(&[b0.clone(), ScalarKeyframe::new(1.0, 10.0)], 0.5, 0.0);
         assert!((dip3 - dip_default).abs() > 0.5, "dip3={dip3} dip={dip_default}");
 
-        // Elastic with explicit period/amplitude differs from the auto preset
-        // somewhere in (0,1) and still hits the endpoints exactly.
         let mut e0 = ScalarKeyframe::new(0.0, 0.0);
         e0.interpolation = Some(InterpMode::Elastic);
         e0.easing_dir = EasingDir::EaseOut;
@@ -2498,18 +2334,16 @@ mod tests {
         let paramd = interpolate_keyframes_scalar(&keys, 0.37, 0.0) / 10.0;
         assert!((paramd - legacy).abs() > 0.02, "param={paramd} legacy={legacy}");
 
-        // Vector handles override stale stored handles (point at neighbours).
         let mut v0 = ScalarKeyframe::new(0.0, 0.0);
         v0.handle_type = HandleType::Vector;
-        v0.handle_right = Some([0.1, -99.0]); // must be ignored
+        v0.handle_right = Some([0.1, -99.0]);
         let mut v1 = ScalarKeyframe::new(3.0, 9.0);
         v1.handle_type = HandleType::Vector;
-        v1.handle_left = Some([2.9, 99.0]); // must be ignored
+        v1.handle_left = Some([2.9, 99.0]);
         let keys = vec![v0, v1];
         let v = interpolate_keyframes_scalar(&keys, 1.5, 0.0);
         assert!((v - 4.5).abs() < 1e-3, "vector mid={v}");
 
-        // KeyframeType defaults and round-trips through struct update.
         let mut g = ScalarKeyframe::new(0.0, 0.0);
         assert_eq!(g.keyframe_type, KeyframeType::Keyframe);
         g.keyframe_type = KeyframeType::Breakdown;
@@ -2524,14 +2358,12 @@ mod tests {
             additive: false,
         };
 
-        // influence 0.5 blends halfway between base (5.0) and poly (2.5) at t=0.5.
         let half = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::with_influence(gen.clone(), 0.5)],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &half) - 3.75).abs() < 1e-4);
 
-        // restrict_range: outside [0.25, 0.75] the modifier contributes nothing.
         let ranged = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::with_range(gen.clone(), 0.25, 0.75, 0.0, 0.0)],
             ..Default::default()
@@ -2539,15 +2371,12 @@ mod tests {
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.1, 0.0, &ranged) - 1.0).abs() < 1e-4);
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &ranged) - 2.5).abs() < 1e-4);
 
-        // blend_in ramp: at sfra+blend/2 the factor is 0.5 (Blender formula).
         let ramped = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::with_range(gen.clone(), 0.0, 1.0, 0.4, 0.0)],
             ..Default::default()
         };
-        // t=0.2: fac=0.5, base=2.0, poly=2.2 -> 2.1
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.2, 0.0, &ramped) - 2.1).abs() < 1e-4);
 
-        // disabled modifier is inert.
         let mut disabled = FcurveModifierEntry::new(gen.clone());
         disabled.enabled = false;
         let off = FcurveSpec {
@@ -2556,8 +2385,6 @@ mod tests {
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &off) - 5.0).abs() < 1e-4);
 
-        // Stack order: Limits after Generator clamps the replaced value;
-        // reversed order lets the Generator overwrite the clamp (order matters).
         let lim = FcurveModifier::Limits {
             min: Some(0.0),
             max: Some(2.0),
@@ -2586,7 +2413,6 @@ mod tests {
     fn kmot4_fn_additive_noise_modes_envelope_blender_gaussian_and_samples() {
         let keys = lin_keys(&[(0.0, 0.0), (1.0, 10.0)]);
 
-        // FnGenerator additive adds offset+amp*sin(...) to the base curve.
         let fng_add = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::FnGenerator {
                 kind: FnGeneratorKind::Sine,
@@ -2600,7 +2426,6 @@ mod tests {
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &fng_add) - 8.0).abs() < 1e-4);
 
-        // Noise Subtract mirrors Add around the base curve for same params.
         let mk_noise = |mode: NoiseBlendMode| FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Noise {
                 scale: 3.0,
@@ -2623,8 +2448,6 @@ mod tests {
             assert!(mul.is_finite());
         }
 
-        // Blender Envelope: midval=0 ref [0,10]; at t=0.5 points give min=1 max=3;
-        // base=5 -> fac=0.5 -> 1 + 0.5*(3-1) = 2.0.
         let env = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Envelope {
                 points: vec![],
@@ -2638,7 +2461,6 @@ mod tests {
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &env) - 2.0).abs() < 1e-4);
 
-        // Gaussian Smooth flattens a spike toward neighbours (legacy Smooth differs).
         let spike = lin_keys(&[(0.0, 0.0), (1.0, 10.0), (2.0, 0.0), (3.0, 0.0), (4.0, 0.0)]);
         let gauss = FcurveSpec {
             modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Smooth {
@@ -2653,7 +2475,6 @@ mod tests {
         let smoothed = interpolate_keyframes_scalar_ex(&spike, 1.0, 0.0, &gauss);
         assert!(smoothed > 2.0 && smoothed < 8.0, "gaussian smoothed spike={smoothed}");
 
-        // FPoint samples are the base curve (piecewise linear), keys ignored.
         let sampled = FcurveSpec {
             samples: vec![[0.0, 0.0], [1.0, 4.0], [2.0, 4.0]],
             ..Default::default()
@@ -2661,7 +2482,6 @@ mod tests {
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &sampled) - 2.0).abs() < 1e-4);
         assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &sampled) - 4.0).abs() < 1e-4);
 
-        // Legacy JSON (bare kind objects, no common fields) still deserializes.
         let legacy_json = r#"{"extrapolateBefore":"constant","extrapolateAfter":"constant","modifiers":[{"type":"generator","coefficients":[0,0,1,2],"additive":false}]}"#;
         let spec: FcurveSpec = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(spec.modifiers.len(), 1);

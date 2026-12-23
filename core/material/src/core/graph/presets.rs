@@ -1,7 +1,3 @@
-//! Data-driven material preset registry (`presets.rs`).
-//!
-//! All built-in surface presets live in external JSON graphs (`presets/*.json`) and can be
-//! extended or composed at runtime from JSON strings without modifying Rust code.
 
 use crate::evaluator::CompiledGraph;
 use crate::ir::{MaterialGraph, MaterialRef, ParamValue};
@@ -11,7 +7,6 @@ use std::collections::BTreeMap;
 const BUILTIN_SMART_MASKS_JSON: &str = include_str!("../../../presets/smart_masks.json");
 const BUILTIN_SMART_MATERIALS_JSON: &str = include_str!("../../../presets/smart_materials.json");
 
-/// Embedded JSON presets resolved purely as generic data graphs.
 const BUILTIN_PRESETS: &[(&str, &str)] = &[
     (
         "anchored_visage",
@@ -51,8 +46,6 @@ const BUILTIN_PRESETS: &[(&str, &str)] = &[
     ("woven_plain", include_str!("../../../presets/woven_plain.json")),
 ];
 
-/// Deterministic registry of named [`MaterialRef`] presets, [`SmartMaskDef`]s, and
-/// [`SmartMaterialDef`]s loaded from JSON data.
 #[derive(Debug, Clone, Default)]
 pub struct PresetRegistry {
     presets: BTreeMap<String, MaterialRef>,
@@ -137,7 +130,6 @@ impl PresetRegistry {
         }
         let parsed: MaterialRef = serde_json::from_str(json_str)
             .map_err(|e| format!("[CHECK] preset '{trimmed}': invalid JSON: {e}"))?;
-        // Validate eagerly (inline graph or composition target if already registered)
         if let MaterialRef::Inline(ref g) = parsed {
             crate::ir::validate_graph(g, &format!("presets.{trimmed}"))?;
         }

@@ -1,11 +1,3 @@
-//! High-performance Rust UI Message Mapper & Reasoning Stripper.
-//!
-//! Offloads:
-//! 1. Regex stripping of `<think>...</think>` tags and reasoning extraction.
-//! 2. Antigravity-style tool step label formatting (`format_tool_step_label`).
-//! 3. Internal dotfile tool invocation suppression (`.aetheria`, `.git`, `aetheria.md`).
-//! 4. Thought timing calculation (`thoughtMs`, `thoughtSec`).
-//! 5. Consecutive assistant turn merging and reasoning paragraph deduplication.
 
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -13,18 +5,11 @@ use std::collections::HashSet;
 pub use super::reasoning_cleaner::{clean_reasoning_tags, is_internal_tool_target};
 pub use super::tool_label_formatter::format_tool_step_label;
 
-/// Transforms raw stored session messages into clean, UI-ready messages:
-/// - Filters internal compaction/system noise.
-/// - Parses and cleans reasoning blocks (`<think>`).
-/// - Builds Antigravity step labels for tools.
-/// - Calculates thought duration in ms/sec.
-/// - Merges consecutive assistant messages.
 pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
     if raw_messages.is_empty() {
         return Vec::new();
     }
 
-    // 1. Filter out compaction, system, and summary messages
     let mut filtered: Vec<&Value> = raw_messages
         .iter()
         .filter(|m| {
@@ -51,7 +36,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
         })
         .collect();
 
-    // 2. Sort chronologically
     filtered.sort_by_key(|m| {
         m.pointer("/time/created")
             .or_else(|| m.get("time_created"))
@@ -123,7 +107,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
         let mut thought_ms: Option<u64> = None;
         let mut parts: Vec<Value> = Vec::new();
 
-        // A. Extract text & reasoning from msg.content
         if let Some(s) = msg.get("content").and_then(|v| v.as_str()) {
             content = s.to_string();
         } else if let Some(s) = msg.get("text").and_then(|v| v.as_str()) {
@@ -195,7 +178,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
             }
         }
 
-        // B. Calculate thought timing fallback
         if role == "assistant" && thought_sec.is_none() {
             let start = msg
                 .pointer("/time/created")
@@ -219,7 +201,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
             }
         }
 
-        // C. Clean reasoning tags from content
         let (cleaned_content, extracted_thoughts) = clean_reasoning_tags(&content);
         if !extracted_thoughts.is_empty() {
             if !reasoning.is_empty() {
@@ -242,7 +223,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
             }
         }
 
-        // D. Build parts array
         if role == "assistant" {
             if !reasoning.is_empty() {
                 parts.push(json!({
@@ -295,7 +275,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
         }));
     }
 
-    // 3. Merge consecutive assistant messages belonging to the same turn
     let mut merged: Vec<Value> = Vec::with_capacity(individual_messages.len());
     for m in individual_messages {
         let is_asst = m.get("role").and_then(|v| v.as_str()) == Some("assistant");
@@ -310,8 +289,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
             .and_then(|last| last.get("agent").and_then(|v| v.as_str()))
             .unwrap_or("default");
 
-        // ONLY merge if both are assistant AND both belong to default agent (same turn).
-        // Specialized subagents (Audio Producer, Motion Engineer, etc.) remain as distinct chat bubbles!
         if is_asst && last_is_asst && m_agent == last_agent && m_agent == "default" {
             let Some(last) = merged.last_mut() else {
                 continue;
@@ -327,7 +304,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
                 last["content"] = Value::String(combined);
             }
 
-            // Merge reasoning with paragraph deduplication
             let new_reasoning = m.get("reasoning").and_then(|v| v.as_str()).unwrap_or("");
             if !new_reasoning.is_empty() {
                 let existing_reasoning =
@@ -352,7 +328,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
                 }
             }
 
-            // Append parts
             if let Some(new_parts) = m.get("parts").and_then(|v| v.as_array()) {
                 if let Some(old_parts) = last.get_mut("parts").and_then(|v| v.as_array_mut()) {
                     old_parts.extend(new_parts.clone());
@@ -361,7 +336,6 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
                 }
             }
 
-            // Append executionSteps so tool progress stays unified across step continuations
             if let Some(new_steps) = m.get("executionSteps").and_then(|v| v.as_array()) {
                 if let Some(old_steps) = last
                     .get_mut("executionSteps")

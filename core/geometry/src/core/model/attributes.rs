@@ -1,10 +1,3 @@
-//! Named attribute system (`geometry::core::attributes`, geometry-parity G1) —
-//! Blender-style per-domain attributes on a [`PolyMesh`]: Point / Edge / Face /
-//! FaceCorner domains with typed storage, validation against mesh topology counts,
-//! and domain interpolation (the operation behind the *Interpolate Domain* node).
-//!
-//! Attributes are the currency of Geometry Nodes fields: nodes read/write named
-//! attributes instead of hard-coding channels (radius, ID, density, custom data).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::core::math::Vec3;
 use crate::core::mesh::PolyMesh;
 
-/// Attribute domain (Blender `AttributeDomain` equivalent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AttributeDomain {
@@ -20,14 +12,11 @@ pub enum AttributeDomain {
     Edge,
     Face,
     FaceCorner,
-    /// A single curve spline (valid on curve components, not on meshes).
     Curve,
     Instance,
-    /// A Grease Pencil layer (valid on GP components, not on meshes).
     Layer,
 }
 
-/// Typed attribute storage (all values aligned 1:1 with the domain elements).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum AttributeStorage {
@@ -37,10 +26,8 @@ pub enum AttributeStorage {
     Int(Vec<i64>),
     Bool(Vec<bool>),
     Color(Vec<[f32; 4]>),
-    /// Rotation quaternions `[w, x, y, z]` (Blender rotation attributes).
     Quaternion(Vec<[f64; 4]>),
     String(Vec<String>),
-    /// Constant single value broadcast over the whole domain (Blender `AttrStorageType::Single`).
     Single(Box<AttributeStorage>),
 }
 
@@ -63,7 +50,6 @@ impl AttributeStorage {
         self.len() == 0
     }
 
-    /// Creates an empty storage of the same concrete kind as `self`.
     pub fn empty_like(&self) -> Self {
         match self {
             AttributeStorage::Float(_) => AttributeStorage::Float(Vec::new()),
@@ -78,7 +64,6 @@ impl AttributeStorage {
         }
     }
 
-    /// Expands `Single` into a flat array of `count` copies; clones already-flat arrays.
     pub fn expanded_to(&self, count: usize) -> Self {
         match self {
             AttributeStorage::Single(inner) => match &**inner {
@@ -96,7 +81,6 @@ impl AttributeStorage {
         }
     }
 
-    /// Appends `count` default values (promoting `Single` to a concrete buffer first if needed).
     pub fn push_default(&mut self, count: usize) {
         if count == 0 {
             return;
@@ -118,7 +102,6 @@ impl AttributeStorage {
         }
     }
 
-    /// Appends all elements from `other` into `self` (expanding `Single` when appending arrays).
     pub fn append_from(&mut self, other: &Self) -> Result<(), String> {
         if let AttributeStorage::Single(inner) = self {
             *self = inner.expanded_to(1);
@@ -140,7 +123,6 @@ impl AttributeStorage {
         Ok(())
     }
 
-    /// Remaps element indices via `remap[old] -> new` (`usize::MAX` drops the entry).
     pub fn remap_indices(&self, remap: &[usize], new_len: usize) -> Self {
         if matches!(self, AttributeStorage::Single(_)) {
             return self.clone();
@@ -183,7 +165,6 @@ impl AttributeStorage {
         }
     }
 
-    /// Gathers elements indexed by `old_indices` into a new storage of `old_indices.len()`.
     pub fn reindex(&self, old_indices: &[usize]) -> Self {
         if matches!(self, AttributeStorage::Single(_)) {
             return self.clone();
@@ -216,7 +197,6 @@ impl AttributeStorage {
         }
     }
 
-    /// Reverses the sub-slice `[start..start + len]` (e.g. when flipping face corner winding).
     pub fn reverse_slice(&mut self, start: usize, len: usize) {
         let end = start.saturating_add(len);
         match self {
@@ -232,7 +212,6 @@ impl AttributeStorage {
         }
     }
 
-    /// Pushes one element computed as an arbitrary weighted combination of `src` indices.
     pub fn push_weighted_from(
         &mut self,
         src: &Self,
@@ -322,7 +301,6 @@ impl AttributeStorage {
         }
     }
 
-    /// Appends one element computed as the uniform average of `src` at `indices`.
     pub fn push_average_from(&mut self, src: &Self, indices: &[usize]) {
         if indices.is_empty() {
             self.push_default(1);
@@ -333,7 +311,6 @@ impl AttributeStorage {
         self.push_weighted_from(src, indices, &weights);
     }
 
-    /// Pushes one barycentrically interpolated (or nearest discrete) sample from `src`.
     pub fn push_barycentric_from(
         &mut self,
         src: &Self,
@@ -343,7 +320,6 @@ impl AttributeStorage {
         self.push_weighted_from(src, &indices, &weights);
     }
 
-    /// Float view of length `expected_len` (Single broadcasts; strings become zeros).
     fn as_f64_vec_len(&self, expected_len: usize) -> Vec<f64> {
         match self {
             AttributeStorage::Single(inner) => {
@@ -368,7 +344,6 @@ impl AttributeStorage {
     }
 }
 
-/// One named attribute: a name, a domain, and typed storage aligned to that domain.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NamedAttribute {
@@ -386,8 +361,6 @@ impl NamedAttribute {
         }
     }
 
-    /// Expected element count for `domain` on `mesh` (instances are caller-counted;
-    /// Curve/Layer domains have no mesh elements and report 0).
     pub fn expected_count(mesh: &PolyMesh, domain: AttributeDomain, instance_count: usize) -> usize {
         match domain {
             AttributeDomain::Point => mesh.verts.len(),
@@ -399,9 +372,6 @@ impl NamedAttribute {
         }
     }
 
-    /// Validates storage length against the mesh topology for this attribute's domain.
-    /// `Single` storage broadcasts and only requires one inner value; Curve/Layer
-    /// domains are rejected on mesh components.
     pub fn validate_on_mesh(&self, mesh: &PolyMesh, instance_count: usize) -> Result<(), String> {
         if matches!(self.domain, AttributeDomain::Curve | AttributeDomain::Layer) {
             return Err(format!(
@@ -433,7 +403,6 @@ impl NamedAttribute {
     }
 }
 
-/// Derived sorted undirected edge list of a mesh (face edges union `loose_edges`).
 pub fn mesh_edge_list(mesh: &PolyMesh) -> Vec<(usize, usize)> {
     let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
     for face in &mesh.faces {
@@ -455,7 +424,6 @@ pub fn mesh_edge_list(mesh: &PolyMesh) -> Vec<(usize, usize)> {
     edges.into_iter().collect()
 }
 
-/// A named-attribute container attached to one geometry component (mesh here).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeometryAttributes {
@@ -467,7 +435,6 @@ impl GeometryAttributes {
         Self::default()
     }
 
-    /// Inserts/replaces an attribute after validating it against `mesh` topology.
     pub fn set(&mut self, mesh: &PolyMesh, instance_count: usize, attribute: NamedAttribute) -> Result<(), String> {
         if attribute.name.trim().is_empty() {
             return Err("[CHECK] Attribute name must not be empty".into());
@@ -489,7 +456,6 @@ impl GeometryAttributes {
         self.attributes.remove(name)
     }
 
-    /// Merge all attributes from `other` into `self` (`other` overwrites matching names).
     pub fn merge_from(&mut self, other: &Self) {
         for (k, v) in &other.attributes {
             self.attributes.insert(k.clone(), v.clone());
@@ -520,8 +486,6 @@ impl GeometryAttributes {
         self.attributes.len()
     }
 
-    /// Interpolates `name` from its domain to `target` domain as Float storage
-    /// (Blender *Interpolate Domain* node semantics: averaging connected elements).
     pub fn interpolate_domain(
         &self,
         mesh: &PolyMesh,
@@ -626,7 +590,6 @@ mod tests {
     fn set_validate_and_domain_interpolation() {
         let mesh = make_box(2.0, 2.0, 2.0, 1);
         let mut attrs = GeometryAttributes::new();
-        // Point attribute: x coordinate of every vertex.
         let point_values: Vec<f64> = mesh.verts.iter().map(|v| v.x).collect();
         attrs
             .set(
@@ -636,7 +599,6 @@ mod tests {
             )
             .unwrap();
 
-        // Point -> Face corner: values must match per-face vertex x average.
         let face_attr = attrs
             .interpolate_domain(&mesh, "px", AttributeDomain::Face)
             .unwrap();
@@ -649,14 +611,12 @@ mod tests {
             }
         }
 
-        // Face -> Point roundtrip keeps the attribute queryable.
         attrs.set(&mesh, 0, face_attr).unwrap();
         let back = attrs
             .interpolate_domain(&mesh, "px", AttributeDomain::Point)
             .unwrap();
         assert_eq!(back.storage.len(), mesh.verts.len());
 
-        // Wrong-length storage is rejected at set time.
         let bad = NamedAttribute::new("bad", AttributeDomain::Face, AttributeStorage::Float(vec![1.0]));
         assert!(attrs.set(&mesh, 0, bad).is_err());
         assert!(attrs.interpolate_domain(&mesh, "missing", AttributeDomain::Point).is_err());
@@ -702,7 +662,6 @@ mod tests {
             AttributeStorage::Quaternion(vec![[1.0, 0.0, 0.0, 0.0]]),
         );
         assert!(attrs.set(&mesh, 0, bad).is_err(), "wrong-length quaternion rejected");
-        // Single quaternion broadcasts through domain interpolation to faces.
         let single = NamedAttribute::new(
             "rot1",
             AttributeDomain::Point,
@@ -728,7 +687,6 @@ mod tests {
                 ),
             )
             .unwrap();
-        // Single broadcasts through domain interpolation: every face is 2.5.
         let face_vals = attrs
             .interpolate_domain(&mesh, "const_w", AttributeDomain::Face)
             .unwrap();
@@ -738,7 +696,6 @@ mod tests {
             panic!("expected Float storage after interpolation");
         }
 
-        // String attribute validates by length like other array storage.
         let labels: Vec<String> = mesh.verts.iter().map(|_| "vtx".to_string()).collect();
         attrs
             .set(
@@ -749,7 +706,6 @@ mod tests {
             .unwrap();
         assert_eq!(attrs.get("label").unwrap().storage.len(), mesh.verts.len());
 
-        // Curve/Layer domains do not belong on a mesh component.
         let curve_attr = NamedAttribute::new(
             "curve_attr",
             AttributeDomain::Curve,

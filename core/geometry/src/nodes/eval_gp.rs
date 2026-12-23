@@ -1,5 +1,3 @@
-//! Geometry node evaluation: eval_gp nodes (`geometry::nodes::eval_gp`, parity G38 split).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::GeometryNodeGraph;
 use super::*;
@@ -7,10 +5,6 @@ use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Populates the Grease Pencil input-field slots from a stroke's
-/// current values. Stroke-domain contexts (`point: None`) broadcast
-/// the first point for point-domain slots — this kernel has no
-/// domain-interpolation layer between GP field domains.
 fn gp_fill_ctx(ctx: &mut FieldContext, stroke: &GeoGpStroke, point: Option<usize>) {
     let c4 = |c: [f32; 4]| [c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64];
     let idx = point.unwrap_or(0);
@@ -398,9 +392,6 @@ pub(super) fn eval_set_grease_pencil_color(
                         };
                         if selected {
                             let c = color_field.eval_color(&ctx);
-                            // Fill color and fill opacity are separate attributes
-                            // (Blender Set Grease Pencil Color): the opacity field
-                            // never overwrites the color's alpha channel.
                             let opacity = opacity_field
                                 .as_ref()
                                 .map(|f| f.eval(&ctx).clamp(0.0, 1.0))

@@ -1,9 +1,6 @@
 use crate::paths::{aetheria_config_dir, home_dir};
 use serde_json::{json, Value};
 
-/// Dynamically normalizes a provider entry from any config/db schema
-/// (OpenCode `api.url` / `request.body.apiKey` or modern `options.baseURL` / `options.apiKey`).
-/// Pure generic normalizer — zero hardcoded provider names.
 pub fn normalize_provider_entry(pid: &str, raw_val: &Value) -> Value {
     let name = raw_val.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
 
@@ -108,8 +105,6 @@ pub fn read_aetheria_config() -> Value {
         val["provider"] = json!({});
     }
 
-    // Dynamically discover and merge all user-configured providers from all database & storage candidates.
-    // Zero hardcoded provider names — entirely database and config store driven.
     let db_candidates = [
         home_dir().join(".aetheria").join("aetheria.json"),
         aetheria_config_dir().join("config.json"),
@@ -173,7 +168,6 @@ pub fn read_aetheria_config() -> Value {
         }
     }
 
-    // Ensure default free cloud provider (Kenari Cloud) is available if missing
     let has_kenari =
         val.pointer("/provider/kenari").is_some() || val.pointer("/providers/kenari").is_some();
     if !has_kenari {
@@ -222,7 +216,6 @@ pub fn read_aetheria_config() -> Value {
         changed = true;
     }
 
-    // Mirror to "providers" key for backward compatibility across all modules
     val["providers"] = val["provider"].clone();
 
     if changed {
@@ -238,7 +231,6 @@ mod tests {
 
     #[test]
     fn test_normalize_provider_entry_both_schemas() {
-        // Modern schema
         let modern = json!({
             "name": "Custom Provider",
             "type": "openai",
@@ -268,7 +260,6 @@ mod tests {
             Some("sk-123456")
         );
 
-        // OpenCode / DB schema
         let opencode_style = json!({
             "name": "Legacy DB Provider",
             "api": {

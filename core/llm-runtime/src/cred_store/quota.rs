@@ -1,4 +1,3 @@
-//! Provider quota checking and live usage queries across AI developer tools.
 
 use super::harvest::harvest_all;
 use super::refresh::ensure_fresh_credential;

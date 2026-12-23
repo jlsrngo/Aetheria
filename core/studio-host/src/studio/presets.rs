@@ -1,9 +1,3 @@
-//! Voicebox Preset Studio Handlers for Aetheria Engine.
-//!
-//! Endpoints:
-//! - GET  `/api/studio/voice-presets`        — List presets from `core/audio/presets/presets.json`
-//! - POST `/api/studio/voice-presets/save`   — Add or update a voice preset (and optional base64 WAV sample)
-//! - POST `/api/studio/voice-presets/test`   — Synthesize a live preview sample with custom tuning (no LLM)
 
 use axum::{response::IntoResponse, Json};
 use base64::Engine as _;
@@ -23,7 +17,6 @@ fn presets_json_path() -> PathBuf {
     presets_dir().join("presets.json")
 }
 
-/// GET / POST `/api/studio/voice-presets`
 pub async fn handle_get_voice_presets() -> impl IntoResponse {
     let path = presets_json_path();
     let raw = std::fs::read_to_string(&path).unwrap_or_else(|_| r#"{"presets":{}}"#.to_string());
@@ -84,7 +77,6 @@ fn sanitize_sample_filename(raw: Option<&str>, preset_id: &str) -> Result<String
     }
 }
 
-/// POST `/api/studio/voice-presets/save`
 pub async fn handle_save_voice_preset(
     Json(payload): Json<SaveVoicePresetPayload>,
 ) -> impl IntoResponse {
@@ -342,8 +334,6 @@ pub struct TestVoicePresetPayload {
     pub no_dsp: Option<bool>,
 }
 
-/// POST `/api/studio/voice-presets/test`
-/// Synthesizes a preview audio sample without any LLM call and returns a `data:audio/wav;base64,...` URI.
 pub async fn handle_test_voice_preset(
     Json(payload): Json<TestVoicePresetPayload>,
 ) -> impl IntoResponse {

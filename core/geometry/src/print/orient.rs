@@ -1,5 +1,3 @@
-//! Pure-Rust print orientation solver using canonical axes, spherical-quantized
-//! planar face clusters, 3D incremental convex hull facets, and fast DFM scoring.
 
 use crate::print::dfm::{audit_mesh, DfmCheckStatus, DfmOptions, DfmReport, FaceSeverity};
 use crate::print::profiles::{Kinematics, MaterialProfile, PrinterProfile, Tech};
@@ -9,7 +7,6 @@ use crate::core::PolyMesh;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// A single evaluated candidate orientation in [`OrientResult`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrientCandidate {
     pub index: usize,
@@ -35,8 +32,6 @@ pub struct OrientCandidate {
     pub purge_mass_g: f64,
 }
 
-/// Output of [`auto_orient`], containing the bed-aligned optimal mesh, its full
-/// DFM report, the winning candidate, and all evaluated candidates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrientResult {
     pub mesh: PolyMesh,
@@ -70,7 +65,6 @@ fn validate_mesh(mesh: &PolyMesh) -> crate::print::Result<()> {
     Ok(())
 }
 
-/// Build proper rotation matrix (`det = +1`) aligning unit `down_dir` to `-Z`.
 fn rotation_align_to_neg_z(down_dir: Vec3) -> [[f64; 3]; 3] {
     let u = down_dir.normalized();
     if u.len_sq() < 0.5 || !u.is_finite() {
@@ -82,7 +76,6 @@ fn rotation_align_to_neg_z(down_dir: Vec3) -> [[f64; 3]; 3] {
         return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     }
     if c < -1.0 + 1e-12 {
-        // 180 deg around X preserves det = +1 and maps +Z -> -Z.
         return [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
     }
     let v = u.cross(t);
@@ -117,8 +110,6 @@ fn rotate_mat_z_deg(r: &[[f64; 3]; 3], yaw_deg: f64) -> [[f64; 3]; 3] {
     ]
 }
 
-/// Extract intrinsic/extrinsic Euler XYZ angles matching `Vec3::rotate_euler_xyz_deg`
-/// (`R = Rz(gamma) * Ry(beta) * Rx(alpha)`).
 fn matrix_to_euler_xyz_deg(r: &[[f64; 3]; 3]) -> [f64; 3] {
     let beta = (-r[2][0]).clamp(-1.0, 1.0).asin();
     let cos_b = beta.cos();
@@ -213,9 +204,6 @@ fn angle_diff_mod360(a: f64, b: f64) -> f64 {
     d.min(360.0 - d)
 }
 
-/// Compute a Z-yaw rotation (in degrees `[0, 360)`) that aligns an edge of the
-/// 2D minimum-area bounding rectangle (rotating calipers on the 2D convex hull
-/// of XY vertices) with the `+X` axis.
 fn mbr_xy_yaw_deg(mesh: &PolyMesh) -> Option<f64> {
     let mut pts: Vec<(f64, f64)> = mesh
         .verts
@@ -420,7 +408,6 @@ fn cmp_vec3_desc_normal(a: Vec3, b: Vec3) -> std::cmp::Ordering {
 }
 
 fn planar_face_cluster_candidates(mesh: &PolyMesh) -> Vec<(String, Vec3)> {
-    // Preserve opposite normal signs via signed quantized buckets (never merge n and -n).
     let mut buckets: BTreeMap<(i32, i32, i32), (f64, Vec3)> = BTreeMap::new();
     for fi in 0..mesh.faces.len() {
         let area = mesh.face_area(fi);
@@ -601,7 +588,6 @@ fn convex_hull_facet_candidates(mesh: &PolyMesh) -> Vec<(String, Vec3)> {
         return Vec::new();
     }
 
-    // Step 1: pick maximally separated pair (p0, p1)
     let i0 = 0usize;
     let mut i1 = 0usize;
     let mut best_d2 = 0.0f64;
@@ -616,7 +602,6 @@ fn convex_hull_facet_candidates(mesh: &PolyMesh) -> Vec<(String, Vec3)> {
         return Vec::new();
     }
 
-    // Step 2: pick point maximizing triangle area with (p0, p1)
     let e01 = pts[i1] - pts[i0];
     let mut i2 = i0;
     let mut best_area2 = 0.0f64;
@@ -637,7 +622,6 @@ fn convex_hull_facet_candidates(mesh: &PolyMesh) -> Vec<(String, Vec3)> {
     }
     let plane_n = plane_cross / plane_len;
 
-    // Step 3: pick point farthest from plane (p0, p1, p2)
     let mut i3 = i0;
     let mut best_h = 0.0f64;
     for (i, &p) in pts.iter().enumerate() {
@@ -651,7 +635,6 @@ fn convex_hull_facet_candidates(mesh: &PolyMesh) -> Vec<(String, Vec3)> {
         }
     }
     if best_h <= 1e-6 * diag {
-        // 2D coplanar point cloud: emit both plane normals.
         return vec![
             ("hull_coplanar_0".into(), plane_n),
             ("hull_coplanar_1".into(), -plane_n),
@@ -691,7 +674,6 @@ fn convex_hull_facet_candidates(mesh: &PolyMesh) -> Vec<(String, Vec3)> {
             continue;
         }
 
-        // Collect directed boundary edges from visible faces whose partner is NOT visible.
         let mut directed_vis: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         for (fi, f) in faces.iter().enumerate() {
             if !visible[fi] {
@@ -713,7 +695,6 @@ fn convex_hull_facet_candidates(mesh: &PolyMesh) -> Vec<(String, Vec3)> {
             continue;
         }
 
-        // Verify simple 1-manifold horizon cycle and non-degenerate new faces before mutating.
         let mut out_deg: BTreeMap<usize, usize> = BTreeMap::new();
         let mut in_deg: BTreeMap<usize, usize> = BTreeMap::new();
         for &(u, v) in &horizon {
@@ -751,7 +732,6 @@ fn convex_hull_facet_candidates(mesh: &PolyMesh) -> Vec<(String, Vec3)> {
         faces = next_faces;
     }
 
-    // Group coplanar outward hull facets (within 1 deg) and sum areas.
     let cos_coplanar = 1.0_f64.to_radians().cos();
     let mut grouped: Vec<(f64, Vec3)> = Vec::new();
     for f in faces {
@@ -945,12 +925,6 @@ fn score_candidate(
     )
 }
 
-/// Search candidate orientations and return the bed-aligned mesh, final DFM report,
-/// and ranked candidate telemetry.
-///
-/// Scores candidates using `DfmOptions { skip_wall_thickness: true, ..options }`
-/// (since wall thickness is rotation-invariant), then runs a full `audit_mesh`
-/// honoring `options.skip_wall_thickness` on the winning orientation.
 pub fn auto_orient(
     mesh: &PolyMesh,
     printer: &PrinterProfile,
@@ -1081,7 +1055,6 @@ mod tests {
     use crate::core::primitives::make_box;
 
     fn make_t_bracket_flange_up() -> PolyMesh {
-        // Flange at top (z in [25, 30], 40x40 mm), stem at bottom (z in [0, 25], 12x12 mm)
         let mut flange = make_box(40.0, 40.0, 5.0, 1);
         flange.translate(Vec3::new(0.0, 0.0, 27.5));
         let mut stem = make_box(12.0, 12.0, 25.5, 2);
@@ -1090,7 +1063,6 @@ mod tests {
     }
 
     fn make_u_arch(span_mm: f64) -> PolyMesh {
-        // Two wide-footed pillars supporting a narrower horizontal top bridge bar (span <= 25 mm)
         let pillar_w = 10.0;
         let pillar_h = 12.0;
         let depth = 14.0;
@@ -1104,7 +1076,6 @@ mod tests {
         right.translate(Vec3::new(span_mm * 0.5 + pillar_w * 0.5, 0.0, foot_h - 0.5 + pillar_h * 0.5));
         let mut top = make_box(total_w, depth, bar_h + 0.5, 3);
         top.translate(Vec3::new(0.0, 0.0, foot_h + pillar_h - 0.25 + bar_h * 0.5));
-        // Wide bottom feet so upright bed contact >> top bridge area
         let mut foot_l = make_box(16.0, 28.0, foot_h, 6);
         foot_l.translate(Vec3::new(-(span_mm * 0.5 + pillar_w * 0.5), 0.0, foot_h * 0.5));
         let mut foot_r = make_box(16.0, 28.0, foot_h, 7);
@@ -1117,8 +1088,6 @@ mod tests {
     }
 
     fn make_split_two_color_block() -> PolyMesh {
-        // Single watertight 40x40x20 mm manifold block with a seam at x=0:
-        // left half faces (x in [-20, 0]) get mat_id=0, right half faces (x in [0, 20]) get mat_id=1.
         let mut m = PolyMesh::new();
         let mat_a = m.add_material(crate::core::Material {
             name: "left_red".into(),
@@ -1135,8 +1104,6 @@ mod tests {
             ..Default::default()
         });
 
-        // Rings at x = -20 (0..4), x = 0 (4..8), x = +20 (8..12)
-        // Each ring: (-y, z=0), (+y, z=0), (+y, z=20), (-y, z=20)
         for x in [-20.0, 0.0, 20.0] {
             m.add_vert(Vec3::new(x, -20.0, 0.0));
             m.add_vert(Vec3::new(x, 20.0, 0.0));
@@ -1144,22 +1111,18 @@ mod tests {
             m.add_vert(Vec3::new(x, -20.0, 20.0));
         }
 
-        // Left cap (x = -20, normal -X)
         let f = m.add_face(vec![0, 3, 2, 1], 1, None);
         m.faces[f].mat_id = mat_a;
-        // Left half 4 sides (0..4 -> 4..8)
         for k in 0..4 {
             let kn = (k + 1) % 4;
             let f = m.add_face(vec![k, kn, 4 + kn, 4 + k], 1, None);
             m.faces[f].mat_id = mat_a;
         }
-        // Right half 4 sides (4..8 -> 8..12)
         for k in 0..4 {
             let kn = (k + 1) % 4;
             let f = m.add_face(vec![4 + k, 4 + kn, 8 + kn, 8 + k], 2, None);
             m.faces[f].mat_id = mat_b;
         }
-        // Right cap (x = +20, normal +X)
         let f = m.add_face(vec![8, 9, 10, 11], 2, None);
         m.faces[f].mat_id = mat_b;
 
@@ -1261,7 +1224,6 @@ mod tests {
 
     #[test]
     fn test_orient_rectangular_bed_z_yaw_fit() {
-        // prusa_mk4s build volume is [250, 210, 220]: 220 mm along Y fails 210 mm until Z-yaw 90 deg.
         let mut bar = make_box(30.0, 220.0, 10.0, 1);
         bar.translate(Vec3::new(0.0, 0.0, 5.0));
         let printer = get_printer("prusa_mk4s").unwrap();
@@ -1281,7 +1243,6 @@ mod tests {
 
     #[test]
     fn test_orient_tetrahedron_or_tripod_convex_hull() {
-        // Build a regular tetrahedron resting precariously on one sharp vertex (tilted so no face is flat on Z)
         let mut tet = PolyMesh::new();
         let p0 = Vec3::new(0.0, 0.0, 0.0);
         let p1 = Vec3::new(30.0, 0.0, 25.0);
@@ -1296,7 +1257,6 @@ mod tests {
         tet.add_face(vec![v0, v3, v1], 1, None);
         tet.add_face(vec![v1, v3, v2], 1, None);
         tet.ensure_outward_winding();
-        // Slight tilt so top face isn't aligned with +Z canonical axis either
         tet.rotate_deg(17.0, 11.0, 0.0);
 
         let printer = get_printer("bambu_p1s").unwrap();
@@ -1308,7 +1268,6 @@ mod tests {
         assert!(res.report.stats.bed_contact_area_mm2 > 200.0);
         assert!(res.report.printable, "issues: {:?}", res.report.issues);
 
-        // Also directly test pure-Rust 3D convex hull on a 3-legged tripod whose bottom hull plane is not a mesh face
         let mut tripod = PolyMesh::new();
         let mut leg1 = make_box(6.0, 6.0, 20.0, 1);
         leg1.translate(Vec3::new(20.0, 0.0, 10.0));
@@ -1333,7 +1292,6 @@ mod tests {
 
     #[test]
     fn test_orient_final_audit_runs_wall_thickness() {
-        // Thin 0.3 mm wall fails FDM min_wall_mm (0.84 mm on bambu_p1s) when skip_wall_thickness=false
         let mut thin = make_box(0.3, 30.0, 20.0, 1);
         thin.translate(Vec3::new(0.0, 0.0, 10.0));
         let printer = get_printer("bambu_p1s").unwrap();
@@ -1377,13 +1335,11 @@ mod tests {
     #[test]
     fn test_orient_high_poly_cone_tip_down_flips_onto_base() {
         use crate::core::primitives::make_cylinder;
-        // High-poly (>512 verts) stepped assembly/cone: wide cylinder base + tapered cone inverted tip-down
         let mut base = make_cylinder(18.0, 10.0, 128, 1);
         base.translate(Vec3::new(0.0, 0.0, 5.0));
-        // Tip-down frustum/cone using make_cone (r_bot=2, r_top=18)
         let mut cone = crate::core::primitives::make_cone(18.0, 2.0, 30.0, 128, 2);
-        cone.rotate_deg(180.0, 0.0, 0.0); // now r=2 is at bottom (-Z), r=18 wide flat face is at top (+Z)
-        cone.rotate_deg(13.0, -9.0, 0.0); // tilt off canonical axes
+        cone.rotate_deg(180.0, 0.0, 0.0);
+        cone.rotate_deg(13.0, -9.0, 0.0);
         assert!(cone.verts.len() > 250);
 
         let printer = get_printer("bambu_p1s").unwrap();
@@ -1393,7 +1349,6 @@ mod tests {
         assert!(res.report.stats.bed_contact_area_mm2 > 900.0);
         assert!(res.report.printable, "issues: {:?}", res.report.issues);
 
-        // Also exercise >512 vertex Fibonacci hull downsampling with a 128-seg cylinder + 128-seg sphere
         let mut hi_poly = make_cylinder(15.0, 40.0, 128, 1);
         let mut cap = crate::core::primitives::make_sphere(15.0, 32, 16, 2);
         cap.translate(Vec3::new(0.0, 0.0, 20.0));
@@ -1405,8 +1360,6 @@ mod tests {
 
     #[test]
     fn test_orient_twisted_wide_plate_mbr_xy_fit() {
-        // 235 x 195 x 10 mm flat plate rotated off-axis (37, 23, 35) deg:
-        // must rotate flat on prusa_mk4s ([250, 210, 220]) using MBR XY yaw instead of standing on edge.
         let mut plate = make_box(235.0, 195.0, 10.0, 1);
         plate.rotate_deg(37.0, 23.0, 35.0);
         let printer = get_printer("prusa_mk4s").unwrap();
@@ -1429,7 +1382,6 @@ mod tests {
         );
         assert!(res.report.printable, "issues: {:?}", res.report.issues);
 
-        // Verify Euler & rotation matrix consistency on the winning candidate
         let probe = Vec3::new(1.5, -2.5, 3.5);
         let by_mat = apply_mat3(&res.best.rotation_matrix, probe);
         let [rx, ry, rz] = res.best.rotation_deg;
@@ -1439,8 +1391,6 @@ mod tests {
 
     #[test]
     fn test_orient_plate_center_false_no_negative_spill() {
-        // Box at [0..40, 0..20, 0..10] overlaps bambu_p1s BAMBU_CUTTER_ZONE;
-        // with plate_center_xy=false, rotating around orig_bb.center() must not spill into negative XY.
         let mut bar = make_box(40.0, 20.0, 10.0, 1);
         bar.translate(Vec3::new(20.0, 10.0, 5.0));
         let printer = get_printer("bambu_p1s").unwrap();
@@ -1466,7 +1416,6 @@ mod tests {
 
     #[test]
     fn test_mbr_xy_yaw_large_hull_rotating_calipers() {
-        // Exercise the >512 hull-vertex 4-caliper branch against a rotated elliptical cylinder
         let mut ell = crate::core::primitives::make_cylinder(50.0, 10.0, 600, 1);
         for v in &mut ell.verts {
             v.y *= 0.4;

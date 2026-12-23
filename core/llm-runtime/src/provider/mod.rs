@@ -30,7 +30,6 @@ pub fn router() -> Router {
         .route("/api/agent", get(catalog::handle_agent_list))
         .route("/agent", get(catalog::handle_agent_list))
         .route("/api/agent/:id", get(catalog::handle_agent_get))
-        // UI Provider CRUD & probe endpoints
         .route(
             "/api/providers",
             get(catalog::handle_ui_providers_list).post(catalog_crud::handle_ui_providers_upsert),
@@ -55,7 +54,6 @@ pub fn router() -> Router {
             "/providers/fetch-models",
             post(catalog_probe::handle_providers_fetch_models),
         )
-        // Cloud Provider management & Model Pool routes
         .route(
             "/api/providers/cloud/classify",
             post(cloud_manager::handle_classify_provider),
@@ -72,7 +70,6 @@ pub fn router() -> Router {
             "/providers/cloud/pool",
             post(cloud_manager::handle_combine_model_pool),
         )
-        // Local-CLI status & connect routes
         .route(
             "/api/providers/local-cli/status",
             get(local_cli::handle_local_cli_status),
@@ -123,7 +120,6 @@ pub fn router() -> Router {
             "/providers/local-cli/inject",
             post(local_cli::handle_local_cli_inject),
         )
-        // Local-CLI authentication & OAuth routes
         .route(
             "/api/providers/local-cli/login",
             post(local_cli_auth::handle_local_cli_login),
@@ -160,7 +156,6 @@ pub fn router() -> Router {
             "/api/providers/local-cli/:source",
             delete(local_cli_auth::handle_local_cli_delete),
         )
-        // Wildcard provider ID routes
         .route(
             "/api/providers/:providerId",
             put(catalog_crud::handle_ui_providers_update)
@@ -187,7 +182,6 @@ pub fn router() -> Router {
             "/providers/:providerId/test",
             post(catalog_probe::handle_ui_provider_id_test),
         )
-        // Engine config & workspace path metadata routes
         .route(
             "/config",
             get(workspace_routes::handle_config_get)

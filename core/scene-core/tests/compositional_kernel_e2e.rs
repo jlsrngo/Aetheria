@@ -1,6 +1,3 @@
-//! End-to-End Integration Test for the Unified 3-Kernel Studio Bridge in `aetheria-engine`:
-//! Forma-Pipe (`forma-lang`) + Rig-Pipe (`rig-lang`) + Universal Motion JSON (`motion-lang`)
-//! -> GPU-ready DQS skinned meshes (`aetheria-render::rig_core_bridge`).
 
 use scene_core::compositional_kernel::{
     evaluate_compositional_scene, get_compositional_grammars, CompositionalSceneRequest,

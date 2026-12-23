@@ -1,4 +1,3 @@
-//! Primitive generators: loft_refine (`geometry::core::model::primitives::loft_refine`, parity G42 split).
 
 use super::*;
 use super::tube_loft::catmull_rom_vec3;

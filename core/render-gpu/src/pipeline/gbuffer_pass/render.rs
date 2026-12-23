@@ -1,4 +1,3 @@
-//! The NprV3 G-buffer, outline, and medoid-resolve render passes.
 use super::pipeline::GbufferPipeline;
 use super::prelude::*;
 use super::types::*;
@@ -51,7 +50,6 @@ impl GbufferPipeline {
         let inv_view_mat = view_mat.inverse();
         let cam_fwd = (camera.target - camera.eye).normalize_or_zero();
         let mut cur_vp = camera.view_proj(aspect);
-        // K-REN17: Halton (2,3) sub-pixel jitter for temporal accumulation.
         if settings.taa_enabled {
             let (jx, jy) = halton_jitter(frame_index, t.out_w, t.out_h);
             cur_vp = Mat4::from_translation(glam::Vec3::new(jx, jy, 0.0)) * cur_vp;
@@ -104,8 +102,6 @@ impl GbufferPipeline {
                 (0.0, 0.0, 0.0, 0.0, 0.0, 24.0, [0.0; 3], [0.0; 3], [0.0; 4])
             };
 
-        // K-REN18 physical DoF packing: aperture radius (m) from f-stop/focal,
-        // focus distance (m), and focal length in output pixels.
         let dof_physical = settings.dof_fstop > 0.0 || settings.dof_focus_distance_m > 0.0;
         let dof_aperture_r_m = if settings.dof_fstop > 0.0 {
             (settings.dof_focal_mm.max(1.0) / 1000.0) / (2.0 * settings.dof_fstop)
@@ -299,7 +295,6 @@ impl GbufferPipeline {
             } else {
                 (0.0, 0.0, [[0.0; 4]; 9])
             };
-        // K-REN14 sphere-probe volume packing (max 4 probes, shader-blended).
         let sphere_count = settings.sphere_probes.len().min(4);
         let (probe_enabled, probe_intensity) = if sphere_count > 0 {
             (1.0, 1.0)
@@ -311,7 +306,6 @@ impl GbufferPipeline {
         for (i, p) in settings.sphere_probes.iter().take(4).enumerate() {
             probe_points[i] = [p.center[0], p.center[1], p.center[2], p.intensity.max(0.0)];
             probe_coeffs[i * 9..i * 9 + 9].copy_from_slice(&p.sh_coeffs);
-            // Radius rides in the unused .w of the first SH coefficient.
             probe_coeffs[i * 9][3] = p.radius.max(0.0);
         }
         let probe_vol_meta = [sphere_count as f32, 0.0, 0.0, 0.0];
@@ -512,7 +506,6 @@ impl GbufferPipeline {
             label: Some("nprv3-encoder"),
         });
 
-        // Pass 0: 2048 Shadow Depth
         {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("nprv3-shadow-pass"),
@@ -560,7 +553,6 @@ impl GbufferPipeline {
             }
         }
 
-        // Pass 0b: Optional 3-CSM Cascades (layers 0..2) + Spot/Point Shadow Slots (layers 3..7)
         let mut extra_layer_jobs: Vec<(usize, Mat4)> = Vec::new();
         if settings.csm_enabled {
             for c in 0..crate::csm_shadows::CSM_CASCADE_COUNT {
@@ -640,7 +632,6 @@ impl GbufferPipeline {
             }
         }
 
-        // Pass 0c: Optional Planar Mirror Reflection Pass (M34)
         if let Some(pr) = pr_active {
             let p0 = glam::Vec3::from_array(pr.plane_origin);
             let pn = glam::Vec3::from_array(pr.plane_normal).normalize_or_zero();
@@ -736,7 +727,6 @@ impl GbufferPipeline {
             }
         }
 
-        // Pass 1: 4-Attachment G-Buffer MRT at SSAA resolution
         {
             let mut gpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("nprv3-gbuffer-pass"),
@@ -796,7 +786,6 @@ impl GbufferPipeline {
                 timestamp_writes: None,
             });
 
-            // 2.5D backdrops first (alpha-blended nocull for NprV3 parity, F-15)
             gpass.set_pipeline(&self.alpha_mtoon_nocull_pipeline);
             gpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
@@ -816,7 +805,6 @@ impl GbufferPipeline {
                 }
             }
 
-            // Opaque Toon & MToon solids
             for ds in [false, true] {
                 gpass.set_pipeline(if ds {
                     &self.nocull_pipeline
@@ -851,7 +839,6 @@ impl GbufferPipeline {
                 }
             }
 
-            // Double-sided CutoutPart layers (alpha-blended, sorted back-to-front by z_order & camera distance, F-15)
             let mut cutout_indices: Vec<(usize, i32, f32)> = items
                 .iter()
                 .enumerate()
@@ -886,7 +873,6 @@ impl GbufferPipeline {
                 }
             }
 
-            // Alpha-blended FacePatch layers
             gpass.set_pipeline(&self.alpha_pipeline);
             gpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
@@ -906,7 +892,6 @@ impl GbufferPipeline {
                 }
             }
 
-            // Alpha-blended Toon / MToon layers sorted back-to-front (F-14)
             let mut blend_indices: Vec<(usize, f32)> = items
                 .iter()
                 .enumerate()
@@ -955,7 +940,6 @@ impl GbufferPipeline {
             }
         }
 
-        // Blended floor shadows are composited before outline and resolve.
         {
             let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("nprv3-contact-shadow-pass"),
@@ -998,7 +982,6 @@ impl GbufferPipeline {
             }
         }
 
-        // Pass 2: Fullscreen 5-Tier G-Buffer Outline Cascade at SSAA resolution
         {
             let mut opass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("nprv3-outline-pass"),
@@ -1019,7 +1002,6 @@ impl GbufferPipeline {
             opass.draw(0..3, 0..1);
         }
 
-        // Pass 3: Perceptual OKLab Medoid SSAA Resolve (ssaa_w x ssaa_h -> width x height)
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("nprv3-medoid-resolve-pass"),
@@ -1040,7 +1022,6 @@ impl GbufferPipeline {
             rpass.draw(0..3, 0..1);
         }
 
-        // K-SIM21: 3D simulation volume raymarching over the resolved frame.
         if !self.sim_volumes.is_empty() {
             self.draw_sim_volumes(
                 device,
@@ -1056,7 +1037,6 @@ impl GbufferPipeline {
             );
         }
 
-        // K-REN19: Gaussian splats composite over the resolved frame.
         if !self.splat_sets.is_empty() {
             self.draw_splats(
                 device,
@@ -1069,7 +1049,6 @@ impl GbufferPipeline {
             );
         }
 
-        // K-REN19: hair-curve segments over the resolved frame.
         if !self.curve_sets.is_empty() {
             self.draw_curves(
                 device,
@@ -1082,7 +1061,6 @@ impl GbufferPipeline {
             );
         }
 
-        // K-GP1/K-GP7: Grease Pencil strokes over the resolved frame.
         if !self.gp_stroke_sets.is_empty()
             || !self.gp_holdout_sets.is_empty()
             || !self.gp_fill_sets.is_empty()
@@ -1103,7 +1081,6 @@ impl GbufferPipeline {
             );
         }
 
-        // K-REN17: snapshot this frame into the TAA history for the next frame.
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &t.final_tex,
@@ -1174,8 +1151,6 @@ impl GbufferPipeline {
         Ok(rgba)
     }
 
-    /// K-REN20: reads back the last frame's G-buffer passes (normal-Z, albedo,
-    /// object-id) at output resolution (2×2 SSAA downsample).
     pub(crate) fn readback_passes(
         &mut self,
         device: &wgpu::Device,
@@ -1211,7 +1186,6 @@ impl GbufferPipeline {
         for y in 0..out_h as usize {
             for x in 0..out_w as usize {
                 let di = y * out_w as usize + x;
-                // Normal + normalized-Z: average the SSAA block (f16 decode).
                 let (mut nx, mut ny, mut nz, mut zw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
                 let mut alb = [0u32; 4];
                 let mut cnt = 0.0f64;
@@ -1240,7 +1214,6 @@ impl GbufferPipeline {
                     (alb[2] as f64 * inv).round() as u8,
                     (alb[3] as f64 * inv).round() as u8,
                 ];
-                // Object id: centre sample of the SSAA block.
                 let cb = decode_px(&oid_bytes, sw as usize, x * s + s / 2, y * s + s / 2, 4);
                 object_id[di] = u32::from_le_bytes(cb.try_into().unwrap());
             }
@@ -1257,8 +1230,6 @@ impl GbufferPipeline {
     }
 }
 
-/// Copies a whole texture into a freshly allocated staging buffer and returns
-/// tightly-packed rows. `bytes_per_texel` is the texel size (4 or 8 here).
 fn readback_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -1319,7 +1290,6 @@ fn readback_texture(
     out
 }
 
-/// Radical-inverse Halton sequence value in `(0, 1)` (K-REN17 TAA jitter).
 pub(crate) fn halton(base: u32, mut index: u32) -> f32 {
     if index == 0 {
         index = 1;
@@ -1334,14 +1304,12 @@ pub(crate) fn halton(base: u32, mut index: u32) -> f32 {
     result
 }
 
-/// Halton (2,3) sub-pixel jitter in NDC units for frame `index` (K-REN17).
 pub(crate) fn halton_jitter(index: u32, width: u32, height: u32) -> (f32, f32) {
     let jx = (halton(2, index) - 0.5) * 2.0 / (width.max(1) as f32);
     let jy = (halton(3, index) - 0.5) * 2.0 / (height.max(1) as f32);
     (jx, jy)
 }
 
-/// IEEE-754 half-precision bits → f32 (for Rgba16Float G-buffer readback).
 fn f16_to_f32_bits(h: u16) -> f32 {
     let sign = ((h >> 15) & 0x1) as u32;
     let exp = ((h >> 10) & 0x1f) as i32;
@@ -1350,7 +1318,6 @@ fn f16_to_f32_bits(h: u16) -> f32 {
         if frac == 0 {
             sign << 31
         } else {
-            // Subnormal half → normalize into f32.
             let mut e = -14i32;
             let mut f = frac;
             while f & 0x400 == 0 {

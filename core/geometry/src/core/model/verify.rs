@@ -1,9 +1,3 @@
-//! Quantitative mesh-vs-reference geometric verification, multi-layer planar sliceability,
-//! and 128x128 UV overlap & utilization auditing.
-//!
-//! Selective pure-Rust port of Forma's reference verification algorithms (`bench/verify.py`,
-//! `bench/gate_verify.py`, and `bench/colab_autoresearch_w2.py`) so native Rust tools,
-//! AI Artist evaluation, and `wasm32` browser Workers run them with zero Python runtime deps.
 
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
@@ -155,7 +149,6 @@ fn section_z_with_closure(mesh: &PolyMesh, z: f64) -> (SectionReport, bool) {
     )
 }
 
-/// Options & grading thresholds matching Forma `bench/verify.py`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifyOptions {
@@ -186,7 +179,6 @@ impl Default for VerifyOptions {
     }
 }
 
-/// Topological & geometric fidelity report matching Forma `VerifyResult`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifyResult {
@@ -213,7 +205,6 @@ pub struct VerifyResult {
     pub fail_reasons: Vec<String>,
 }
 
-/// Multi-layer planar Z-sliceability audit matching `bench/gate_verify.py:check_sliceability`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SliceabilityReport {
@@ -224,7 +215,6 @@ pub struct SliceabilityReport {
     pub max_layer_area: f64,
 }
 
-/// 128x128 UV raster utilization & overlap report matching `colab_autoresearch_w2.py`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UvLayoutAudit {
@@ -235,11 +225,8 @@ pub struct UvLayoutAudit {
     pub uv_area_sum: f64,
     pub raster_coverage: f64,
     pub overlap_ratio: f64,
-    /// True inter-island overlap ratio (separating stacked distinct UV islands from intra-chart shared edges;
-    /// adapted from Potemkin3D `unwrap.ts::uvHealth`, Apache-2.0).
     #[serde(default)]
     pub inter_island_overlap_ratio: f64,
-    /// Fraction of 3D surface area mapped to degenerate (near-zero area) UV triangles.
     #[serde(default)]
     pub area_weighted_degenerate_ratio: f64,
     pub clean: bool,
@@ -302,7 +289,6 @@ fn collect_mesh_tris(mesh: &PolyMesh) -> (Vec<SampledTri>, Vec<f64>, f64) {
     (tris, cdf, total_area)
 }
 
-/// Uniform area-weighted deterministic surface samples `(point, unit_face_normal)`.
 fn sample_surface_deterministic(
     tris: &[SampledTri],
     cdf: &[f64],
@@ -333,8 +319,6 @@ fn sample_surface_deterministic(
     out
 }
 
-/// Directed nearest-neighbor Euclidean distances and `|dot(n_src, n_dst[nn])|`
-/// using X-sorted band pruning for exact, fast execution even in debug builds.
 fn directed_surface_metrics(src: &[(Vec3, Vec3)], dst: &[(Vec3, Vec3)]) -> (Vec<f64>, Vec<f64>) {
     if src.is_empty() || dst.is_empty() {
         return (Vec::new(), Vec::new());
@@ -351,7 +335,6 @@ fn directed_surface_metrics(src: &[(Vec3, Vec3)], dst: &[(Vec3, Vec3)]) -> (Vec<
         let mut best_d2 = (sp - dst_sorted[seed_idx].0).len_sq();
         let mut best_dot = sn.dot(dst_sorted[seed_idx].1).abs();
 
-        // Sweep right while delta_x^2 < best_d2
         for &(dp, dn) in &dst_sorted[seed_idx..] {
             let dx = dp.x - sp.x;
             if dx * dx >= best_d2 {
@@ -363,7 +346,6 @@ fn directed_surface_metrics(src: &[(Vec3, Vec3)], dst: &[(Vec3, Vec3)]) -> (Vec<
                 best_dot = sn.dot(dn).abs();
             }
         }
-        // Sweep left while delta_x^2 < best_d2
         for &(dp, dn) in dst_sorted[..seed_idx].iter().rev() {
             let dx = sp.x - dp.x;
             if dx * dx >= best_d2 {
@@ -397,7 +379,6 @@ fn percentile_sorted(sorted: &[f64], pct: f64) -> f64 {
     sorted[lo] * (1.0 - t) + sorted[hi] * t
 }
 
-/// Evaluates whether each 3D query point lies inside `mesh` via exact Generalized Winding Number (`|w| > 0.5`).
 pub fn points_inside_winding(mesh: &PolyMesh, points: &[Vec3]) -> Vec<bool> {
     let (tris, _, _) = collect_mesh_tris(mesh);
     if tris.is_empty() || points.is_empty() {
@@ -433,7 +414,6 @@ pub fn points_inside_winding(mesh: &PolyMesh, points: &[Vec3]) -> Vec<bool> {
         .collect()
 }
 
-/// Computes exact 3D Volumetric IoU between two closed meshes via padded grid Generalized Winding Number sampling.
 pub fn compute_volumetric_iou(a: &PolyMesh, b: &PolyMesh, res_in: usize) -> f64 {
     let bba = a.aabb();
     let bbb = b.aabb();
@@ -486,8 +466,6 @@ pub fn compute_volumetric_iou(a: &PolyMesh, b: &PolyMesh, res_in: usize) -> f64 
     }
 }
 
-/// Evaluates `cand` quantitatively against ground-truth `reference` mesh using
-/// topological invariants, Chamfer distance, Hausdorff-99/max, Volumetric IoU, and Normal Consistency.
 pub fn verify_mesh_against_reference(
     cand: &PolyMesh,
     reference: &PolyMesh,
@@ -636,7 +614,6 @@ pub fn verify_mesh_against_reference(
     }
 }
 
-/// Verifies that slicing `mesh` at `layers` planar Z heights yields closed non-zero-area contours.
 pub fn check_sliceability(mesh: &PolyMesh, layers: usize) -> SliceabilityReport {
     let layers = layers.max(1);
     let inv = MeshInvariants::compute(mesh);
@@ -695,8 +672,6 @@ pub fn check_sliceability(mesh: &PolyMesh, layers: usize) -> SliceabilityReport 
     }
 }
 
-/// Audits `[0, 1]^2` UV coordinates for OOB/NaN coordinates, utilization, chart overlap,
-/// island-aware inter-island overlap, and 3D area-weighted degenerate UV triangles on a 128x128 raster.
 pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
     use crate::invariants::{dsu_find, dsu_union};
     use std::collections::BTreeMap;
@@ -713,7 +688,6 @@ pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
     let mut total_world_area = 0.0f64;
     let mut degen_world_area = 0.0f64;
 
-    // Build UV-island IDs per face via Union-Find on quantized UV corner coordinates.
     let nf = mesh.faces.len();
     let mut face_parent: Vec<u32> = (0..nf as u32).collect();
     let mut uv_key_first: BTreeMap<(i64, i64), u32> = BTreeMap::new();
@@ -849,13 +823,11 @@ pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
     }
 }
 
-/// Adaptive face budget cap: `min(max_faces_per_part, 4 * upstream_faces)`.
 pub fn adaptive_face_budget(upstream_faces: usize, max_faces_per_part: usize) -> usize {
     let four_x = upstream_faces.saturating_mul(4).max(64);
     max_faces_per_part.min(four_x)
 }
 
-/// Deterministic FNV-1a 64-bit hash over vertex coordinates (IEEE-754 bits), face indices, and tags.
 pub fn mesh_deterministic_hash(m: &PolyMesh) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     let mix = |h: &mut u64, bytes: &[u8]| {
@@ -866,7 +838,6 @@ pub fn mesh_deterministic_hash(m: &PolyMesh) -> u64 {
     };
     mix(&mut h, &(m.verts.len() as u64).to_le_bytes());
     for v in &m.verts {
-        // Normalize -0.0 to +0.0 for cross-platform bit determinism
         let x = if v.x == 0.0 { 0.0f64 } else { v.x };
         let y = if v.y == 0.0 { 0.0f64 } else { v.y };
         let z = if v.z == 0.0 { 0.0f64 } else { v.z };

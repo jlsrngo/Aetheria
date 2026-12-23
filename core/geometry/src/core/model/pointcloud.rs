@@ -1,9 +1,3 @@
-//! Pointcloud object (`geometry::core::pointcloud`, roadmap M27) — unstructured point
-//! sets with optional per-point colors/radii (Blender pointcloud datablock equivalent):
-//! bounds/centroid queries, voxel downsampling, and nearest-point lookup.
-//!
-//! Pointclouds feed geometry-nodes point domains, scatter/instancing bases, and
-//! scan-derived animation reference (e.g. tracking remnants from M10).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,7 +5,6 @@ use std::collections::BTreeMap;
 use crate::core::math::Vec3;
 use crate::core::mesh::PolyMesh;
 
-/// A pointcloud: positions plus optional per-point colors (RGBA) and radii.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PointCloud {
@@ -64,7 +57,6 @@ impl PointCloud {
         Ok(self)
     }
 
-    /// Samples mesh vertices (every `stride`-th vertex) into a pointcloud.
     pub fn from_mesh(mesh: &PolyMesh, stride: usize) -> Self {
         let positions: Vec<Vec3> = mesh
             .verts
@@ -88,7 +80,6 @@ impl PointCloud {
         self.positions.is_empty()
     }
 
-    /// Axis-aligned bounds; `None` when empty.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         let first = self.positions.first()?;
         let mut min = *first;
@@ -104,7 +95,6 @@ impl PointCloud {
         Some((min, max))
     }
 
-    /// Mean position; `None` when empty.
     pub fn centroid(&self) -> Option<Vec3> {
         if self.positions.is_empty() {
             return None;
@@ -116,7 +106,6 @@ impl PointCloud {
         Some(sum * (1.0 / self.positions.len() as f64))
     }
 
-    /// Nearest point to `query` as `(index, distance)`; `None` when empty.
     pub fn nearest(&self, query: Vec3) -> Option<(usize, f64)> {
         let mut best: Option<(usize, f64)> = None;
         for (i, p) in self.positions.iter().enumerate() {
@@ -128,8 +117,6 @@ impl PointCloud {
         best
     }
 
-    /// Voxel downsampling: keeps the first point of every occupied voxel cell,
-    /// preserving colors/radii selection. Deterministic in input order.
     pub fn voxel_downsample(&self, voxel_size: f64) -> Result<PointCloud, String> {
         if !(voxel_size > 0.0 && voxel_size.is_finite()) {
             return Err("[CHECK] Pointcloud voxel size must be positive and finite".into());

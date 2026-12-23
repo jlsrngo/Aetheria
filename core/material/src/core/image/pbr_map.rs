@@ -1,8 +1,3 @@
-//! Artist-convention PBR texture filename classifier & set resolver (`pbr_map.rs`).
-//!
-//! Adapted from TextureCraft `crates/formats/src/pbr_map/mod.rs`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0).
-//! Pure CPU, deterministic, `#![forbid(unsafe_code)]`, Edition 2021 / MSRV 1.82, WASM-safe.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -84,7 +79,6 @@ fn tokenize_stem(stem: &str) -> Vec<String> {
         raw_tokens.push(cur.to_ascii_lowercase());
     }
 
-    // Rejoin resolution/bitdepth pairs like `["4", "k"]`, `["16", "bit"]`, `["512", "px"]`.
     let mut out = Vec::with_capacity(raw_tokens.len());
     let mut i = 0;
     while i < raw_tokens.len() {
@@ -119,7 +113,6 @@ fn parse_res_hint(tok: &str) -> Option<u32> {
     None
 }
 
-/// Classifies a single texture path into [`PbrCandidate`] if it matches standard PBR naming tokens.
 pub fn classify_pbr_filename(path: &str) -> Option<PbrCandidate> {
     let lower_path = path.replace('\\', "/").to_ascii_lowercase();
     for junk in ["/preview", "/thumb", "/thumbnail", "preview.", "sphere."] {
@@ -204,7 +197,6 @@ pub fn classify_pbr_filename(path: &str) -> Option<PbrCandidate> {
             _ => None,
         };
         if let Some(s) = single {
-            // Later filename tokens override earlier descriptors (e.g. `brick_color_roughness` -> Roughness).
             winner = Some(s);
         }
         i += 1;
@@ -219,8 +211,6 @@ pub fn classify_pbr_filename(path: &str) -> Option<PbrCandidate> {
     })
 }
 
-/// Groups a list of file paths into the highest-priority [`PbrSet`], ranking OpenGL normals above DirectX,
-/// then stronger keyword matches, then higher resolution hints.
 pub fn detect_pbr_set<S: AsRef<str>>(paths: &[S]) -> PbrSet {
     let mut cands: Vec<PbrCandidate> = paths
         .iter()

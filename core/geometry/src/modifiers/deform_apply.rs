@@ -1,4 +1,3 @@
-//! Vertex-displacement modifiers (screw, cast, smooth, wave, hook, displace, warp, mask).
 use crate::core::math::Vec3;
 use crate::core::repair::repair_topology;
 use crate::core::PolyMesh;
@@ -28,7 +27,6 @@ pub(crate) fn apply_screw(
     if !angle_deg.is_finite() || !screw_offset.is_finite() {
         return Err("[CHECK] screw angle/offset must be finite".into());
     }
-    // Audit A5: steps were silently clamped to 1..256; validate instead.
     if steps == 0 {
         return Err("[CHECK] screw steps must be at least 1".into());
     }
@@ -42,12 +40,7 @@ pub(crate) fn apply_screw(
         let m = angle_deg.rem_euclid(360.0);
         m < 1e-9 || m > 360.0 - 1e-9
     };
-    // Exact seam splice for full-turn merges (no tolerance repair):
-    // the final ring reuses the first ring's vertices directly.
     let seam_splice = merge_vertices && full_turn && screw_offset == 0.0;
-    // Unique undirected edges with first-incident face corner data
-    // (audit A5: walls were emitted per face-edge, duplicating shared
-    // edges as coincident wall pairs).
     let mut edge_list: Vec<((usize, usize), usize, usize, usize)> = Vec::new();
     let mut seen: BTreeSet<(usize, usize)> = BTreeSet::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
@@ -76,8 +69,6 @@ pub(crate) fn apply_screw(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
     out.pivot = mesh.pivot;
-    // Audit AC-N3/A5: carry aligned named UV layers onto screw walls
-    // with an entry per emitted wall (empty when the source is misaligned).
     out.uv_layers = mesh
         .uv_layers
         .iter()
@@ -233,11 +224,6 @@ pub(crate) fn apply_smooth(mesh: &PolyMesh, factor: f64, iterations: usize) -> P
     out
 }
 
-/// Orthonormal tangent basis at one face corner (one `BMLoop`), following
-/// Blender `calc_tangent_loop` in `MOD_correctivesmooth.cc`: columns are
-/// `normalize(prev_dir + next_dir)`, `normalize(cross) x col0`, and
-/// `normalize(prev_dir x next_dir)`. `weight` is the corner angle; invalid
-/// (near-parallel or degenerate) corners get the identity basis, weight 0.
 #[derive(Clone, Copy)]
 struct TangentBasis {
     cols: [Vec3; 3],
@@ -256,7 +242,6 @@ fn tangent_basis(prev_dir: Vec3, next_dir: Vec3) -> TangentBasis {
     }
     let prev = prev_dir * (1.0 / prev_len);
     let next = next_dir * (1.0 / next_len);
-    // Blender rejects directions equal within `FLT_EPSILON * 10` per component.
     let eps = f32::EPSILON as f64 * 10.0;
     if (prev.x - next.x).abs() < eps
         && (prev.y - next.y).abs() < eps
@@ -267,8 +252,6 @@ fn tangent_basis(prev_dir: Vec3, next_dir: Vec3) -> TangentBasis {
     let b2_raw = prev.cross(next);
     let b2_len = b2_raw.len();
     if b2_len <= 1e-12 {
-        // Straight-through corner (opposite dirs): Blender's basis degenerates
-        // here; contribute nothing instead.
         return invalid;
     }
     let b2 = b2_raw * (1.0 / b2_len);
@@ -322,12 +305,6 @@ fn corrective_edges(mesh: &PolyMesh, vert_count: usize) -> Vec<(usize, usize)> {
     edges.into_iter().collect()
 }
 
-/// Matrix-free preconditioned conjugate-gradient solve of the LaplacianDeform
-/// normal equations `(LᵀL + D) x = rhs` (audit B3), where `D` is the unit
-/// diagonal on `extra_diag` vertices (anchors / isolated). Jacobi
-/// preconditioner from `diag(LᵀL) + D`; warm-started at the deformed input
-/// positions. Returns `None` on breakdown/non-convergence (caller reports
-/// the system as singular, matching the dense path's contract).
 fn pcg_solve_laplacian_normal(
     lap_rows: &[Vec<(usize, f64)>],
     extra_diag: &[bool],
@@ -338,7 +315,6 @@ fn pcg_solve_laplacian_normal(
     if nv == 0 || lap_rows.len() != nv || extra_diag.len() != nv || x0.len() != nv {
         return None;
     }
-    // Jacobi diagonal of LᵀL (+1 where extra_diag).
     let mut diag = vec![0.0f64; nv];
     for row in lap_rows {
         for &(i, li) in row {
@@ -354,7 +330,6 @@ fn pcg_solve_laplacian_normal(
         }
     }
     let matvec = |x: &[f64], out: &mut [f64]| {
-        // t = L x
         let mut t = vec![0.0f64; nv];
         for (r, row) in lap_rows.iter().enumerate() {
             let mut s = 0.0;
@@ -363,7 +338,6 @@ fn pcg_solve_laplacian_normal(
             }
             t[r] = s;
         }
-        // out = Lᵀ t (+ x on extra_diag)
         out.iter_mut().for_each(|v| *v = 0.0);
         for (r, row) in lap_rows.iter().enumerate() {
             for &(i, li) in row {
@@ -436,16 +410,6 @@ fn pcg_solve_laplacian_normal(
     Some(solution)
 }
 
-/// Anchored Laplacian deform (Blender `MOD_laplaciandeform`, kernel parity K12):
-/// solve `L x = delta_rotated(rest)` in the least-squares sense with anchor
-/// rows pinning `anchors` to their positions in the deformed input `mesh`,
-/// where `L` is the cotangent Laplacian of the rest shape (`rest`) and
-/// `delta` its differential coordinates. `iterations` extra solves re-rotate
-/// the differential coordinates into the current solution's local frames
-/// (Blender `rotateDifferentialCoordinates`, `repeat` default 1).
-/// Solver (audit B3): meshes up to 1200 vertices keep the exact dense
-/// normal-equations path; larger meshes use a matrix-free preconditioned
-/// conjugate-gradient solve of the same normal equations (no vertex cap).
 pub(crate) fn apply_laplacian_deform(
     mesh: &PolyMesh,
     rest: &[Vec3],
@@ -473,13 +437,11 @@ pub(crate) fn apply_laplacian_deform(
             return Err(format!("[CHECK] LaplacianDeform anchor index {a} out of range"));
         }
     }
-    // Audit B3: no vertex cap — >1200 vertices take the PCG path below.
     let mut out = mesh.clone();
     if nv == 0 {
         return Ok(out);
     }
 
-    // Fan triangles over the rest topology.
     let mut tris: Vec<[usize; 3]> = Vec::new();
     for face in &mesh.faces {
         let m = face.verts.len();
@@ -491,9 +453,6 @@ pub(crate) fn apply_laplacian_deform(
         }
     }
 
-    // Cotangent Laplacian L (sparse rows, audit B3: no dense nv×nv matrix) and
-    // differential coordinates delta on the rest shape. Contributions are
-    // accumulated in triangle order per entry, identical to the old dense build.
     let mut lap_acc: Vec<std::collections::BTreeMap<usize, f64>> = vec![std::collections::BTreeMap::new(); nv];
     let mut delta = vec![Vec3::ZERO; nv];
     let mut no_acc = vec![Vec3::ZERO; nv];
@@ -519,7 +478,6 @@ pub(crate) fn apply_laplacian_deform(
         }
     }
     let v_normals: Vec<Vec3> = no_acc.iter().map(|n| n.normalized()).collect();
-    // Most-tangent ring neighbor per vertex (Blender `computeImplictRotations`).
     let mut unit_verts = vec![0usize; nv];
     for i in 0..nv {
         unit_verts[i] = i;
@@ -537,8 +495,6 @@ pub(crate) fn apply_laplacian_deform(
         }
     }
 
-    // Sparse rows of L for normal-equation assembly (zero entries dropped,
-    // exactly as the former dense-row filter did).
     let lap_rows: Vec<Vec<(usize, f64)>> = lap_acc
         .iter()
         .map(|row| {
@@ -555,7 +511,6 @@ pub(crate) fn apply_laplacian_deform(
         }
         flags
     };
-    // Extra unit diagonal (anchors + isolated-unanchored vertices pin to input).
     let extra_diag: Vec<bool> = (0..nv)
         .map(|i| is_anchor[i] || lap_rows[i].is_empty())
         .collect();
@@ -573,7 +528,6 @@ pub(crate) fn apply_laplacian_deform(
             rhs[a][1] += mesh.verts[a].y;
             rhs[a][2] += mesh.verts[a].z;
         }
-        // Isolated vertices (zero L row, unanchored) stay at their input position.
         for i in 0..nv {
             if extra_diag[i] && !is_anchor[i] {
                 rhs[i][0] += mesh.verts[i].x;
@@ -582,7 +536,6 @@ pub(crate) fn apply_laplacian_deform(
             }
         }
         if nv > 1200 {
-            // Audit B3: matrix-free PCG on the same normal equations.
             return pcg_solve_laplacian_normal(&lap_rows, &extra_diag, &rhs, &mesh.verts);
         }
         let mut mat = vec![vec![0.0f64; nv]; nv];
@@ -605,8 +558,6 @@ pub(crate) fn apply_laplacian_deform(
     let Some(mut solution) = solve_once(&delta) else {
         return Err("[CHECK] LaplacianDeform linear system is singular".into());
     };
-    // Face lists per vertex for the rotation pass (audit B3: was an
-    // O(nv x faces) scan per vertex per iteration; order preserved).
     let mut vert_faces: Vec<Vec<usize>> = vec![Vec::new(); nv];
     for (fi, face) in mesh.faces.iter().enumerate() {
         for &vi in &face.verts {
@@ -616,7 +567,6 @@ pub(crate) fn apply_laplacian_deform(
         }
     }
     for _ in 0..iterations {
-        // Rotate differential coordinates into the current solution's frames.
         let mut rotated = delta.clone();
         for i in 0..nv {
             let ni = v_normals[i];
@@ -630,7 +580,6 @@ pub(crate) fn apply_laplacian_deform(
             let uij = uij.normalized();
             let e2 = ni.cross(uij);
             let (alpha, beta, gamma) = (ni.dot(delta[i]), uij.dot(delta[i]), e2.dot(delta[i]));
-            // Deformed frame from the current solution.
             let mut ni2 = Vec3::ZERO;
             for &fi in &vert_faces[i] {
                 let face = &mesh.faces[fi];
@@ -669,9 +618,6 @@ pub(crate) fn apply_laplacian_deform(
     Ok(out)
 }
 
-/// Blender `smooth_iter` (`smooth_iter__simple` / `smooth_iter__length_weight`)
-/// applied to an arbitrary position array over `mesh` topology. Iterations are
-/// honored exactly (0 = no smoothing), unlike the plain Smooth modifier.
 fn smooth_positions(
     positions: &[Vec3],
     edges: &[(usize, usize)],
@@ -733,13 +679,6 @@ fn smooth_positions(
     pos
 }
 
-/// Blender CorrectiveSmooth (delta-mush, kernel parity K13) on the Aetheria
-/// substrate: smooth the rest shape, store `rest - smoothed(rest)` per loop in
-/// rest tangent frames (delta cache), smooth the deformed mesh, then add the
-/// delta back through the deformed tangent frames, weighted by corner angle
-/// per loop and scaled by `scale`. Rigid deformations are preserved exactly;
-/// high-frequency artifacts are smoothed away. `rest` must align 1:1 with the
-/// deformed mesh vertices, otherwise this is a `[CHECK]` error.
 pub(crate) fn apply_corrective_smooth(
     mesh: &PolyMesh,
     rest: &[Vec3],
@@ -867,7 +806,6 @@ pub(crate) fn apply_hook_ex(
         if falloff != HookFalloff::None && falloff_radius > 0.0 && d >= falloff_radius {
             continue;
         }
-        // Blender MOD_hook.cc falloff curves (`f = 1 - d/radius`).
         let f = if falloff_radius > 0.0 {
             (1.0 - d / falloff_radius).clamp(0.0, 1.0)
         } else {

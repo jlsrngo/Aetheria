@@ -234,7 +234,6 @@ export const TimelineClipLanes: React.FC<TimelineClipLanesProps> = ({
           )}
         </div>
 
-        {/* Playhead Vertical Line */}
         <div
           className="absolute top-0 bottom-0 w-px bg-[var(--btn-primary-bg)] pointer-events-none z-20"
           style={{ left: `${progress * 100}%` }}

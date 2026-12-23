@@ -1,4 +1,3 @@
-//! Faceted STEP (.step/.stp) export via analytic B-Rep STEP lifting.
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::units::Unit;
@@ -6,15 +5,10 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-/// Export a PolyMesh to faceted ISO 10303-21 STEP (AP214) bytes (watertight planar-face solid;
-/// no analytic cylindrical/NURBS surfaces).
 pub fn write_step_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     write_step_bytes_with_unit(mesh, Unit::Meter)
 }
 
-/// STEP `#9` LENGTH_UNIT entity (plus helper entities `#14..#17` for non-SI units such as inches).
-/// Metric units use `SI_UNIT` with an SI prefix; imperial units use `CONVERSION_BASED_UNIT`
-/// defined against millimetres.
 fn step_length_unit_entities(unit: Unit) -> String {
     let si = |prefix: &str| format!("#9=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.METRE.));\n");
     let imperial = |name: &str, mm: &str| {
@@ -41,9 +35,6 @@ fn step_escape_str(s: &str) -> String {
         .collect()
 }
 
-/// Connected outer shells become solids; an inward shell belongs to the smallest
-/// outer shell that contains it. The signed volume is computed about a local
-/// origin so translating a small solid does not change its classification.
 struct StepShell {
     faces: Vec<usize>,
     bounds: crate::math::Aabb,
@@ -254,7 +245,6 @@ fn append_step_solids(
     let mut face_ids = vec![Vec::new(); shells.len()];
     let mut shell_face_mats: Vec<Vec<(usize, u16)>> = vec![Vec::new(); shells.len()];
     for (shell_id, fv, mat_id) in &mut planar_faces {
-        // STEP voids reference an outward closed shell with reversed orientation.
         if !shells[*shell_id].is_open && shells[*shell_id].volume < 0.0 {
             fv.reverse();
         }
@@ -413,8 +403,6 @@ fn append_step_solids(
     Ok(solids)
 }
 
-/// Emit ISO 10303-21 AP214 `COLOUR_RGB` / `STYLED_ITEM` /
-/// `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION` for all solids carrying materials.
 fn emit_step_presentation_styles(
     solids: &[(crate::step_brep::StepSolidInfo, &PolyMesh)],
     s: &mut String,
@@ -520,11 +508,6 @@ fn emit_step_presentation_styles(
     }
 }
 
-/// Export a multi-solid analytic B-Rep STEP (AP214) scene declaring `unit`.
-///
-/// Single-part exports emit one `ADVANCED_BREP_SHAPE_REPRESENTATION`; multi-part scenes emit a
-/// true AP214 assembly hierarchy (`PRODUCT` + `NEXT_ASSEMBLY_USAGE_OCCURRENCE` per part). Any
-/// part/face `mat(...)` colors are preserved via `COLOUR_RGB` / `STYLED_ITEM`.
 pub fn write_scene_step_bytes_with_unit(
     parts: &[(&str, &PolyMesh)],
     unit: Unit,
@@ -532,7 +515,6 @@ pub fn write_scene_step_bytes_with_unit(
     write_scene_step_bytes_inner(parts, unit, true)
 }
 
-/// Export a strictly closed manifold solid STEP (AP214) byte buffer declaring `unit`.
 pub fn write_step_solid_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
     write_scene_step_bytes_inner(&[("sculta_part", mesh)], unit, false)
 }
@@ -624,7 +606,6 @@ fn write_scene_step_bytes_inner(
             "#{prpc_id}=PRODUCT_RELATED_PRODUCT_CATEGORY('part','',(#4));\n"
         ));
     } else {
-        // Multi-part AP214 assembly hierarchy with per-part PRODUCT + NEXT_ASSEMBLY_USAGE_OCCURRENCE.
         let orig_cp = alloc();
         let dir_z = alloc();
         let dir_x = alloc();
@@ -725,10 +706,6 @@ fn write_scene_step_bytes_inner(
     Ok(s.into_bytes())
 }
 
-/// Export a PolyMesh to analytic B-Rep STEP (AP214), falling back to planar-face STEP on
-/// untagged or non-manifold meshes. Coordinates are written in model units and the
-/// geometric context declares `unit` as its length unit. The 1e-6 m distance accuracy is
-/// converted into model units so it stays physically constant.
 pub fn write_step_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot export empty mesh to STEP".into());
@@ -736,12 +713,10 @@ pub fn write_step_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>
     write_scene_step_bytes_with_unit(&[("sculta_solid", mesh)], unit)
 }
 
-/// Export a PolyMesh to ISO 10303-21 STEP (AP214) analytic B-Rep manifold solid (`.step` / `.stp`).
 pub fn write_step(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
     write_step_with_unit(mesh, path, Unit::Meter)
 }
 
-/// Export a PolyMesh to an analytic B-Rep STEP file declaring `unit`.
 pub fn write_step_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
     let bytes = write_step_bytes_with_unit(mesh, unit)?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;

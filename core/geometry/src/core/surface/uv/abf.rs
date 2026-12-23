@@ -1,17 +1,3 @@
-//! Angle-Based Flattening (ABF / ABF++ subset, UV Addendum P1.4 —
-//! Sheffer & de Sturler / Blender `uv_parametrizer.cc` `abf_solve`).
-//!
-//! Pure-Rust solver (zero external crates):
-//! 1. Computes 3D interior angles `beta[t][k]` for every chart triangle and
-//!    normalizes interior vertex target angles so their sum equals `2*pi`.
-//! 2. Optimizes flat 2D interior angles `alpha[t][k]` minimizing weighted
-//!    angular distortion `sum w * (alpha - beta_star)^2` subject to:
-//!    - per-triangle angle sum `alpha0 + alpha1 + alpha2 = pi`,
-//!    - per-interior-vertex sum `sum alpha = 2*pi`,
-//!    - per-interior-vertex wheel compatibility `sum (ln sin a_prev - ln sin a_next) = 0`.
-//! 3. Reconstructs 2D UV coordinates from optimal angles by solving the
-//!    linear complex triangle-similarity system via sparse PCG normal equations
-//!    with the two farthest boundary vertices pinned.
 
 use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
@@ -54,7 +40,6 @@ fn tri_3d_angles(pa: Vec3, pb: Vec3, pc: Vec3) -> [f64; 3] {
     a
 }
 
-/// Jacobi-preconditioned Conjugate Gradient solver for symmetric positive-definite sparse `mat * x = rhs`.
 fn solve_spd_cg(mat: &[BTreeMap<usize, f64>], rhs: &[f64], max_iters: usize) -> Vec<f64> {
     let dim = rhs.len();
     let mut x = vec![0.0f64; dim];
@@ -102,10 +87,6 @@ fn solve_spd_cg(mat: &[BTreeMap<usize, f64>], rhs: &[f64], max_iters: usize) -> 
     x
 }
 
-/// Optimize 2D triangle angles for one chart using the ABF++ Schur-complement
-/// KKT Newton solver (Sheffer & de Sturler / Blender `uv_parametrizer.cc` `abf_solve`,
-/// `ABF_MAX_ITER = 20`). Eliminates diagonal per-triangle Lagrange multipliers
-/// analytically to form a sparse SPD Schur complement of size `2 * n_interior`.
 fn solve_abf_angles(
     n_verts: usize,
     tris: &[[usize; 3]],
@@ -116,7 +97,6 @@ fn solve_abf_angles(
     if nt == 0 {
         return Vec::new();
     }
-    // Detect boundary vs interior vertices.
     let mut edge_cnt: HashMap<(usize, usize), usize> = HashMap::new();
     let mut vert_corners: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_verts];
     for (ti, t) in tris.iter().enumerate() {
@@ -144,7 +124,6 @@ fn solve_abf_angles(
     }
     let ni = interior_verts.len();
 
-    // Target angles beta_star: normalize interior vertex angle sums to 2*pi (Blender `abf_setup`).
     let mut beta = beta_in.to_vec();
     for &v in &interior_verts {
         let sum: f64 = vert_corners[v].iter().map(|&(ti, k)| beta[ti][k]).sum();
@@ -155,7 +134,6 @@ fn solve_abf_angles(
             }
         }
     }
-    // Inverse-squared target weights `w = 2 / beta^2` (Blender `uv_parametrizer.cc`).
     let inv_weights: Vec<[f64; 3]> = beta
         .iter()
         .map(|b| {
@@ -170,10 +148,6 @@ fn solve_abf_angles(
     let mut alpha = beta.clone();
     let dim_v = ni * 2;
     for _iter in 0..ABF_MAX_ITER {
-        // Evaluate nonlinear constraint residuals:
-        // 1) sum_k alpha[t][k] - PI = 0
-        // 2) sum_{(t,k) around v} alpha[t][k] - 2*PI = 0
-        // 3) sum_{(t,k) around v} (ln sin(a_kn) - ln sin(a_kp)) = 0
         let mut c_tri = vec![0.0f64; nt];
         let mut max_res = 0.0f64;
         for ti in 0..nt {
@@ -195,7 +169,6 @@ fn solve_abf_angles(
             max_res = max_res.max(c_v[vi].abs()).max(c_v[ni + vi].abs());
         }
 
-        // Per-triangle Schur assembly: S = (A_22 - A_12^T A_11^{-1} A_12) + 1e-8 * I.
         let mut schur: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); dim_v];
         for i in 0..dim_v {
             schur[i].insert(i, 1e-8);
@@ -203,7 +176,6 @@ fn solve_abf_angles(
         let mut r_tri = vec![0.0f64; nt];
         let mut a11_inv = vec![0.0f64; nt];
         let mut r_v = c_v;
-        // Cache J_v entries per triangle corner to avoid rebuilding during back-substitution.
         let mut tri_corner_rows: Vec<[Vec<(usize, f64)>; 3]> = Vec::with_capacity(nt);
         let mut tri_a12: Vec<Vec<(usize, f64)>> = Vec::with_capacity(nt);
 
@@ -261,7 +233,6 @@ fn solve_abf_angles(
             Vec::new()
         };
 
-        // Back-substitute lambda_tri and recover primal step d_alpha.
         let mut d_alpha = vec![[0.0f64; 3]; nt];
         let mut max_step_safe = 1.0f64;
         let mut max_delta = 0.0f64;
@@ -298,7 +269,6 @@ fn solve_abf_angles(
             break;
         }
     }
-    // Final exact triangle-sum normalization.
     for ti in 0..nt {
         let s = alpha[ti][0] + alpha[ti][1] + alpha[ti][2];
         if s > 1e-12 {
@@ -311,14 +281,6 @@ fn solve_abf_angles(
     alpha
 }
 
-/// Farthest pair (by squared 3D distance) among `cand` candidate vertices.
-///
-/// Exact exhaustive search for up to 128 candidates. Above that, a
-/// deterministic two-sweep farthest-point search over ALL candidates
-/// (farthest from `cand[0]`, then farthest from that point): the previous
-/// first-128 cap meant boundary vertices past position 128 in hash order
-/// could never become ABF anchors (audit residual, E8-adjacent).
-/// Returns `(p0, p1, squared_distance)`; requires `cand.len() >= 2`.
 fn farthest_pair(verts_3d: &[Vec3], cand: &[usize]) -> (usize, usize, f64) {
     fn farthest_from(verts_3d: &[Vec3], cand: &[usize], from: usize) -> (usize, f64) {
         let mut best = (cand[0], -1.0f64);
@@ -350,10 +312,6 @@ fn farthest_pair(verts_3d: &[Vec3], cand: &[usize]) -> (usize, usize, f64) {
     }
 }
 
-/// Reconstruct 2D UV coordinates from optimal ABF triangle angles via sparse
-/// normal-equation Conjugate Gradient (minimizing `sum_t |M_t * z|^2` with two
-/// pins: user pins when `>= 2` exist in this chart, else the two farthest
-/// boundary vertices).
 fn reconstruct_uvs_from_angles(
     n_verts: usize,
     tris: &[[usize; 3]],
@@ -381,7 +339,6 @@ fn reconstruct_uvs_from_angles(
         return out;
     }
 
-    // Pick two farthest boundary vertices (or farthest pair overall) as pins.
     let mut ec: HashMap<(usize, usize), usize> = HashMap::new();
     for t in tris {
         for k in 0..3 {
@@ -407,8 +364,6 @@ fn reconstruct_uvs_from_angles(
     let mut fixed_pins: Vec<usize> = user_pins.to_vec();
     fixed_pins.sort_unstable();
     fixed_pins.dedup();
-    // Compute planar tangent-frame coordinates for user pins (or single pin + farthest partner)
-    // so every pin holds its exact planar coordinate matching Blender `PVERT_PIN` semantics (`E8`).
     let mut planar_pin_uvs = vec![[0.0f64; 2]; n_verts];
     if !fixed_pins.is_empty() {
         let mut avg_n = Vec3::ZERO;
@@ -448,7 +403,6 @@ fn reconstruct_uvs_from_angles(
         fixed_pins = vec![p0, p1];
     }
 
-    // Canonical fallback coordinates when no user pins were provided.
     let (canon_p0, canon_p1) = if fixed_pins.len() >= 2 {
         (fixed_pins[0], fixed_pins[1])
     } else {
@@ -463,7 +417,6 @@ fn reconstruct_uvs_from_angles(
         }
     }
 
-    // Unknown mapping: each non-pinned vertex has 2 DOFs (u, v).
     let mut v_to_unk = vec![usize::MAX; n_verts];
     let mut n_unk = 0usize;
     for v in 0..n_verts {
@@ -491,9 +444,6 @@ fn reconstruct_uvs_from_angles(
         }
     };
 
-    // Build sparse normal equations `A^T A x = A^T b`.
-    // For each triangle `(i, j, k)` with ABF angles `(ai, aj, ak)`:
-    // complex similarity `(z_k - z_i) - s * e^(i*ai) * (z_j - z_i) = 0`, where `s = sin(aj)/sin(ak)`.
     let mut ata: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); dim];
     let mut atb = vec![0.0f64; dim];
 
@@ -511,12 +461,9 @@ fn reconstruct_uvs_from_angles(
         let s = aj.sin() / ak.sin().max(1e-6);
         let c = s * ai.cos();
         let sn = s * ai.sin();
-        // Weight by triangle 3D area^0.5 so small sliver triangles don't dominate.
         let area = 0.5 * (verts_3d[vj] - verts_3d[vi]).cross(verts_3d[vk] - verts_3d[vi]).len();
         let w = area.max(1e-9).sqrt();
 
-        // Real part:  u_k + (c - 1)*u_i - sn*v_i - c*u_j + sn*v_j = 0
-        // Imag part:  v_k + sn*u_i + (c - 1)*v_i - sn*u_j - c*v_j = 0
         let eqs: [[(usize, f64, f64); 3]; 2] = [
             [(vi, c - 1.0, -sn), (vj, -c, sn), (vk, 1.0, 0.0)],
             [(vi, sn, c - 1.0), (vj, -sn, -c), (vk, 0.0, 1.0)],
@@ -541,7 +488,6 @@ fn reconstruct_uvs_from_angles(
         }
     }
 
-    // Jacobi-preconditioned Conjugate Gradient solve on symmetric positive-definite `ata`.
     let x = solve_spd_cg(&ata, &atb, dim.min(600) + 64);
 
     let mut out = vec![[0.0, 0.0]; n_verts];
@@ -553,7 +499,6 @@ fn reconstruct_uvs_from_angles(
             out[v] = [x[base], x[base + 1]];
         }
     }
-    // Check net signed UV area; flip V if inverted.
     let net_area: f64 = tris
         .iter()
         .map(|&[a, b, c]| {
@@ -569,8 +514,6 @@ fn reconstruct_uvs_from_angles(
     out
 }
 
-/// Rotate 2D chart UVs to their minimum-area oriented bounding box via
-/// convex-hull edge alignment (rotating calipers).
 fn align_min_area_bbox(uvs: &mut [[f64; 2]]) {
     if uvs.len() < 3 {
         return;
@@ -688,8 +631,6 @@ fn bisect_faces_3d(mesh: &PolyMesh, faces: &[usize]) -> (Vec<usize>, Vec<usize>)
     (left, right)
 }
 
-/// Unwrap `mesh` using Angle-Based Flattening (ABF++, Blender `uv_parametrizer.cc`
-/// KKT Schur-complement solver) + MaxRects 90°-rotation atlas packing into `[0, 1]^2`.
 pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<UvStats, String> {
     let opts = UnwrapOptions {
         angle_deg,
@@ -699,8 +640,6 @@ pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<Uv
     unwrap_abf_inner(mesh, &opts, false)
 }
 
-/// ABF++ unwrap with explicit Blender-style options (manual seams, vertex pins,
-/// non-square image aspect correction, and optional minimize-stretch polish).
 pub fn unwrap_abf_with_options(
     mesh: &mut PolyMesh,
     options: &UnwrapOptions,
@@ -767,7 +706,6 @@ fn unwrap_abf_inner(
         return Err("[CHECK] unwrap_abf: no charts segmented".into());
     }
 
-    // Solve each chart with ABF++.
     struct SolvedChart {
         faces: Vec<usize>,
         face_local: Vec<Vec<usize>>,
@@ -808,9 +746,6 @@ fn unwrap_abf_inner(
                 betas.push(tri_3d_angles(verts_3d[t[0]], verts_3d[t[1]], verts_3d[t[2]]));
             }
         }
-        // Audit E9 residual: fill holes must not be gated by
-        // apply_options — plain unwrap_abf builds default options
-        // (fill_holes=true) and Blender defaults Fill Holes on.
         let (hole_tris, hole_pos) = if options.fill_holes {
             collect_inner_hole_fill_tris(verts_3d.len(), &tris, &|v| verts_3d[v])
         } else {
@@ -824,7 +759,6 @@ fn unwrap_abf_inner(
             solve_tris.push(*t);
             solve_betas.push(tri_3d_angles(solve_verts[t[0]], solve_verts[t[1]], solve_verts[t[2]]));
         }
-        // ABF++ requires a topological disk (Euler characteristic V - E + F == 1).
         if !chart_is_disk(solve_verts.len(), &solve_tris) && faces.len() >= 2 && depth < 8 {
             let (left, right) = bisect_faces_3d(mesh, &faces);
             for half in [left, right] {
@@ -875,7 +809,6 @@ fn unwrap_abf_inner(
         }
         total_area_3d += area_3d;
         align_min_area_bbox(&mut uvs);
-        // Rescale chart UV area to match 3D area for uniform texel density across charts.
         let area_2d: f64 = tris
             .iter()
             .map(|&[a, b, c]| {
@@ -914,15 +847,12 @@ fn unwrap_abf_inner(
         });
     }
 
-    // Pack charts into [0, 1]^2 via MaxRects with 90-degree rotation.
     let sizes: Vec<(f64, f64)> = solved.iter().map(|c| c.size).collect();
     let total_box: f64 = sizes.iter().map(|(w, h)| w * h).sum();
     let max_dim = sizes.iter().map(|(w, h)| w.max(*h)).fold(1e-6f64, f64::max);
     let pad = UnwrapOptions::clamp_margin(margin) * total_box.sqrt().max(max_dim);
     let mut lo = total_box.sqrt().max(max_dim + pad);
     let mut hi = lo * 2.0 + pad * (sizes.len() as f64);
-    // Bounded bin growth (audit E11): mirror the LSCM packer's 64-step
-    // cap with a strip-packing fallback instead of looping forever.
     let mut pack_attempts = 0usize;
     let mut best_pack_opt = try_pack_maxrects(&sizes, hi, pad, &policy);
     while best_pack_opt.is_none() {
@@ -1096,7 +1026,6 @@ mod tests {
 
     #[test]
     fn abf_kkt_newton_converges_on_cone_and_with_options() {
-        // 6-triangle interior-apex cone: solve_abf_angles must satisfy KKT sum=2*pi & wheel=0.
         let mut pts = vec![Vec3::new(0.0, 0.0, 0.6)];
         for i in 0..6 {
             let a = (i as f64) * std::f64::consts::TAU / 6.0;
@@ -1137,7 +1066,6 @@ mod tests {
 
     #[test]
     fn farthest_pair_exact_for_small_candidate_sets() {
-        // Cube corners: diameter pair is a body diagonal (d2 = 12).
         let pts: Vec<Vec3> = (0..8)
             .map(|i| {
                 Vec3::new(
@@ -1158,9 +1086,6 @@ mod tests {
 
     #[test]
     fn farthest_pair_reaches_tail_anchors_beyond_128() {
-        // Audit residual: with 300 candidates on a line, the diameter
-        // endpoints are candidates 0 and 299. The old first-128 cap could
-        // never select candidate 299 (d2 would cap at 127^2).
         let pts: Vec<Vec3> = (0..300).map(|i| Vec3::new(i as f64, 0.0, 0.0)).collect();
         let cand: Vec<usize> = (0..300).collect();
         let (a, b, d2) = farthest_pair(&pts, &cand);
@@ -1175,8 +1100,6 @@ mod tests {
 
     #[test]
     fn reconstruct_pins_strip_endpoints_beyond_candidate_cap() {
-        // Long flat strip (180x3): boundary diameter endpoints are the
-        // strip corners. Vertex 0 must end up pinned at a u-extreme.
         let (nx, ny) = (180usize, 3usize);
         let mut pts = Vec::new();
         for j in 0..ny {
@@ -1208,7 +1131,6 @@ mod tests {
 
     #[test]
     fn unwrap_abf_holds_three_user_pins_and_respects_uv_seams() {
-        // E8: ABF++ reconstruction holds >= 3 user pins at planar-projection UVs.
         let mut pts = Vec::new();
         for iy in 0..4 {
             for ix in 0..4 {
@@ -1240,7 +1162,6 @@ mod tests {
         let p_ratio = (pts[1] - pts[0]).len() / (pts[3] - pts[0]).len();
         assert!((ratio - p_ratio).abs() < 0.05, "E8: middle pin must hold planar spacing: {ratio} vs {p_ratio}");
 
-        // E12/E16: mesh.uv_seams automatically splits charts even without explicit options.seams.
         let mut cube = make_box(2.0, 2.0, 2.0, 1);
         cube.uv_seams.insert(UnwrapOptions::seam(0, 1));
         let st = unwrap_abf(&mut cube, 179.0, 0.02).expect("ABF with uv_seams");

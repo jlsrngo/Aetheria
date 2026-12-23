@@ -1,18 +1,13 @@
-//! Exponential Retry Backoff, Jitter & Network Classification — mirrors `packages/core/src/model-retry.ts`
-//! and `packages/core/src/session/runner/retry.ts`.
 
 use crate::paths::now_ms;
 
-/// Maximum retry attempts specifically for request timeouts (`packages/core/src/session/runner/retry.ts`).
 pub const MAX_TIMEOUT_RETRIES: usize = 3;
 
-/// Synthetic continuation prompt injected when a model response is truncated by `max_tokens` (`finish_reason == "length"`).
 pub const SYNTHETIC_OUTPUT_LIMIT_PROMPT: &str =
     "Your last response hit the output token limit (stop reason: length). \
      Do not apologize, recap, or repeat yourself. Continue exactly from where you left off, \
      and break the remaining work into smaller pieces.";
 
-/// Detects whether a transport error indicates a temporarily unreachable network, DNS outage, or offline interface.
 pub fn is_unreachable_network_error(err_text: &str) -> bool {
     let lower = err_text.to_lowercase();
     lower.contains("enotfound")
@@ -28,7 +23,6 @@ pub fn is_unreachable_network_error(err_text: &str) -> bool {
         || lower.contains("os error 10065")
 }
 
-/// Detects whether an error is a request/gateway timeout (`408`, `504`, `ETIMEDOUT`, `timed out`).
 pub fn is_timeout_error(err_text: &str) -> bool {
     let lower = err_text.to_lowercase();
     lower.contains("timed out")
@@ -39,8 +33,6 @@ pub fn is_timeout_error(err_text: &str) -> bool {
         || lower.contains("http 504")
 }
 
-/// Parses `Retry-After-Ms` or `Retry-After` headers (mirroring OpenCode `executor.ts` & `model-retry.ts`),
-/// clamping waits to at most 15 minutes (900,000 ms).
 pub fn parse_retry_after_ms(
     retry_after_ms_header: Option<&str>,
     retry_after_header: Option<&str>,
@@ -66,7 +58,6 @@ pub fn parse_retry_after_ms(
     None
 }
 
-/// Computes exponential backoff with deterministic pseudo-jitter (mirrors OpenCode `model-retry.ts`).
 pub fn compute_retry_backoff_ms(
     attempt: usize,
     is_unreachable: bool,

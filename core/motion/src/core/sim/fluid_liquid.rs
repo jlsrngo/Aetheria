@@ -1,25 +1,3 @@
-//! Mantaflow-class liquid solver (kernel K-SIM5): MAC staggered grid +
-//! FLIP/APIC particle transfer, fractional obstacles, pressure Poisson
-//! (MIC(0)-preconditioned Conjugate Gradient), viscosity/diffusion,
-//! surface tension, fluid guiding, inflow/outflow, narrow-band pressure
-//! solve, particle→level-set meshing (canonical 256-case Marching Cubes
-//! with welded edge vertices).
-//!
-//! Blender/Mantaflow semantics reproduced idiomatically (no code copied):
-//! - MAC staggered faces; fractional solid fraction per cell → face apertures.
-//! - Hybrid transfer: `v_p = pic + flip_ratio·(v_p_old + Δu − pic)`
-//!   (ratio 1 = FLIP increment method, 0 = PIC); APIC affine `C` in P2G.
-//! - Adaptive substeps from CFL (`ceil(vmax·dt/(h·cfl))`, clamped min/max).
-//! - Viscosity coefficient `base·10^-exponent` (water/honey/lava presets).
-//! - MIC(0)-PCG Poisson pressure solve on the narrow band (fluid cells dilated by 1).
-//! - Level set `phi` from smoothed particle density; surface meshing at
-//!   `mesh_upres`× sampling of phi via 256-case Marching Cubes oriented by ∇phi.
-//! - Surface tension via mean-curvature force on near-surface particles.
-//!
-//! Deviations (documented): viscosity is explicit face diffusion;
-//! guide field is a set of spherical guide volumes (cursor-curve guiding
-//! is left to scene wiring); OpenVDB `.vdb` cache export deferred
-//! (phi grid exportable via `phi_grid()`).
 
 use geometry::core::PolyMesh;
 use glam::Vec3;
@@ -28,10 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LiquidTransferMode {
-    /// PIC/FLIP blend via `flip_ratio`.
     #[default]
     Flip,
-    /// APIC affine transfer.
     Apic,
 }
 
@@ -49,14 +25,12 @@ pub struct LiquidConfig {
     pub timesteps_max: u32,
     #[serde(default)]
     pub gravity: [f32; 3],
-    /// FLIP↔PIC blend 0..1 (1 = pure FLIP).
     #[serde(default = "d_flip")]
     pub flip_ratio: f32,
     #[serde(default)]
     pub transfer_mode: LiquidTransferMode,
     #[serde(default = "d_pressure_iters")]
     pub pressure_iters: usize,
-    /// Kinematic viscosity = viscosity_base * 10^-viscosity_exponent.
     #[serde(default = "d_visc_base")]
     pub viscosity_base: f32,
     #[serde(default)]
@@ -65,14 +39,12 @@ pub struct LiquidConfig {
     pub surface_tension: f32,
     #[serde(default = "d_density")]
     pub density: f32,
-    /// Target particles per cell inside liquid (for phi normalization).
     #[serde(default = "d_ppc")]
     pub particles_per_cell: f32,
     #[serde(default = "d_upres")]
     pub mesh_upres: u32,
     #[serde(default)]
     pub mesh_smoothen: u32,
-    /// Level-set offset for concave/convex shrink/grow of the surface.
     #[serde(default)]
     pub mesh_concave: f32,
     #[serde(default = "d_guide_alpha")]
@@ -127,7 +99,6 @@ impl LiquidConfig {
     pub fn viscosity(&self) -> f32 {
         self.viscosity_base * 10f32.powf(-self.viscosity_exponent)
     }
-    /// Presets matching spec examples (water, honey/syrup, lava).
     pub fn preset_water() -> Self {
         Self { viscosity_base: 1e-6, viscosity_exponent: 0.0, surface_tension: 0.072, ..Default::default() }
     }
@@ -143,7 +114,6 @@ impl LiquidConfig {
 pub struct LiquidParticle {
     pub pos: Vec3,
     pub vel: Vec3,
-    /// APIC affine matrix C (row-major 3x3), velocity gradient.
     pub affine: [f32; 9],
 }
 
@@ -157,7 +127,6 @@ pub enum SolidShape {
 pub struct FlowSource {
     pub center: Vec3,
     pub radius: f32,
-    /// Particles per second.
     pub rate: f32,
     pub velocity: Vec3,
 }
@@ -174,13 +143,10 @@ pub struct LiquidSim {
     pub nx: usize,
     pub ny: usize,
     pub nz: usize,
-    ///cell size per axis
     pub dx: Vec3,
-    // MAC face velocities
-    u: Vec<f32>, // (nx+1)*ny*nz
-    v: Vec<f32>, // nx*(ny+1)*nz
-    w: Vec<f32>, // nx*ny*(nz+1)
-    // solid fraction per cell 0..1
+    u: Vec<f32>,
+    v: Vec<f32>,
+    w: Vec<f32>,
     solid: Vec<f32>,
     pressure: Vec<f32>,
     phi: Vec<f32>,
@@ -271,7 +237,6 @@ impl LiquidSim {
         }
     }
     fn face_aperture_u(&self, x: usize, y: usize, z: usize) -> f32 {
-        // face at x (0..nx): between cell x-1 and x
         let l = self.open_frac(x as i32 - 1, y as i32, z as i32);
         let r = self.open_frac(x as i32, y as i32, z as i32);
         if x == 0 || x == self.nx { 0.0 } else { 0.5 * (l + r) }
@@ -287,12 +252,10 @@ impl LiquidSim {
         if z == 0 || z == self.nz { 0.0 } else { 0.5 * (b + f) }
     }
 
-    // ---------- setup API ----------
     pub fn add_particle(&mut self, pos: Vec3, vel: Vec3) {
         self.particles.push(LiquidParticle { pos, vel, affine: [0.0; 9] });
     }
 
-    /// Seeds a jitter-free block of particles with interior spacing.
     pub fn add_block(&mut self, min: Vec3, max: Vec3, spacing: f32, vel: Vec3) {
         let mut p = min;
         while p.x <= max.x + 1e-6 {
@@ -323,7 +286,6 @@ impl LiquidSim {
 
     fn rasterize_solids(&mut self) {
         self.solid.iter_mut().for_each(|s| *s = 0.0);
-        // 2x2x2 subcell sampling for fractional coverage.
         for z in 0..self.nz {
             for y in 0..self.ny {
                 for x in 0..self.nx {
@@ -397,7 +359,6 @@ impl LiquidSim {
         self.guides.push(g);
     }
 
-    // ---------- sampling ----------
     fn trilinear(grid: &[f32], dims: [usize; 3], gx: f32, gy: f32, gz: f32) -> f32 {
         let (nx, ny, nz) = (dims[0], dims[1], dims[2]);
         let fx = gx.clamp(0.0, (nx - 1) as f32);
@@ -419,7 +380,6 @@ impl LiquidSim {
         )
     }
 
-    /// MAC velocity sampled at a world position (staggered trilinear).
     pub fn sample_velocity(&self, p: Vec3) -> Vec3 {
         Self::sample_vel_grid(&self.u, &self.v, &self.w, self.nx, self.ny, self.nz, self.dx,
             Vec3::from_array(self.config.bounds_min), p)
@@ -443,7 +403,6 @@ impl LiquidSim {
         (ur - ul) / self.dx.x + (vt - vb) / self.dx.y + (wf - wk) / self.dx.z
     }
 
-    /// Max |divergence| over active non-solid fluid cells (projection quality metric).
     pub fn max_divergence(&self) -> f32 {
         let active = self.active_fluid_cells();
         let mut m = 0.0f32;
@@ -471,7 +430,6 @@ impl LiquidSim {
         (num.ceil() as u32).clamp(lo, hi).max(1)
     }
 
-    // ---------- transfer ----------
     fn cic_weights(g: f32, n: usize) -> [(usize, f32); 2] {
         let g = g.clamp(0.0, (n - 1) as f32);
         let i0 = g.floor() as usize;
@@ -481,7 +439,6 @@ impl LiquidSim {
     }
 
     fn particle_to_grid(&mut self) {
-        // u faces: dims (nx+1, ny, nz), face-node coords.
         let mut uw = vec![0.0f32; self.u.len()];
         let mut vw = vec![0.0f32; self.v.len()];
         let mut ww = vec![0.0f32; self.w.len()];
@@ -502,7 +459,6 @@ impl LiquidSim {
                     )
                 } else { Vec3::ZERO }
             };
-            // u component at (fx, fy-.5, fz-.5)
             {
                 let (xs, ys, zs) = (
                     Self::cic_weights(rel.x / self.dx.x, self.nx + 1),
@@ -570,7 +526,6 @@ impl LiquidSim {
         for i in 0..self.w.len() {
             self.w[i] = if ww[i] > 1e-12 { wsum[i] / ww[i] } else { 0.0 };
         }
-        // Zero velocity on closed boundary faces & inside full solids.
         {
             let (nx, ny, nz) = (self.nx, self.ny, self.nz);
             for z in 0..nz {
@@ -665,7 +620,6 @@ impl LiquidSim {
 
     fn extrapolate_air_velocities(&mut self, active: &[bool], layers: usize) {
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
-        // u faces: (nx+1, ny, nz)
         {
             let mut valid = vec![false; self.u.len()];
             for z in 0..nz {
@@ -710,7 +664,6 @@ impl LiquidSim {
                 }
             }
         }
-        // v faces: (nx, ny+1, nz)
         {
             let mut valid = vec![false; self.v.len()];
             for z in 0..nz {
@@ -755,7 +708,6 @@ impl LiquidSim {
                 }
             }
         }
-        // w faces: (nx, ny, nz+1)
         {
             let mut valid = vec![false; self.w.len()];
             for y in 0..ny {
@@ -803,8 +755,6 @@ impl LiquidSim {
     }
 
     fn project_pressure(&mut self) {
-        // Active fluid cells contain particles; adjacent non-solid empty cells are
-        // immediate p = 0 Dirichlet free-surface air boundaries (standard FLIP).
         let mut band = vec![false; self.nx * self.ny * self.nz];
         if self.config.narrow_band {
             for p in &self.particles {
@@ -887,7 +837,6 @@ impl LiquidSim {
                                 grid.a_pz[i] = w;
                             }
                         } else if self.solid[qi] < 0.99 {
-                            // Air cell enforces free-surface Dirichlet BC p = 0.
                             has_dirichlet = true;
                         }
                     }
@@ -896,7 +845,6 @@ impl LiquidSim {
             }
         }
         if !has_dirichlet {
-            // Pure Neumann domain: center RHS over connected active cells so A*p = b is compatible.
             let mut sum = 0.0f64;
             let mut cnt = 0usize;
             for i in 0..n {
@@ -915,8 +863,6 @@ impl LiquidSim {
             }
         }
         grid.solve_pcg(&rhs, &mut self.pressure, iters.clamp(16, 256), 1e-5);
-        // Apply pressure gradient on every open face adjacent to at least one active fluid cell
-        // (with p = 0 in free-surface air cells).
         let p = self.pressure.clone();
         for z in 0..self.nz {
             for y in 0..self.ny {
@@ -972,7 +918,6 @@ impl LiquidSim {
                 }
             }
         }
-        // Boundary faces stay closed.
         {
             let (nx, ny, nz) = (self.nx, self.ny, self.nz);
             for z in 0..nz {
@@ -1008,7 +953,6 @@ impl LiquidSim {
         for p in self.particles.iter_mut() {
             let pic_new = sample_new(p.pos);
             if apic {
-                // Velocity-gradient (affine C) from central differences of the new grid.
                 let h = dx.x.min(dx.y).min(dx.z);
                 let grad = |axis: usize, dir: f32| -> Vec3 {
                     let mut o = Vec3::ZERO;
@@ -1040,7 +984,6 @@ impl LiquidSim {
         }
         self.compute_phi();
         let phi = self.phi.clone();
-        // Mean curvature at surface particles via phi Laplacian / |grad|.
         let sample_phi = |pos: Vec3, this: &Self| -> f32 {
             let b = Vec3::from_array(this.config.bounds_min);
             let rel = pos - b;
@@ -1070,8 +1013,6 @@ impl LiquidSim {
                 + sample_phi(p.pos + Vec3::Z * h, self) + sample_phi(p.pos - Vec3::Z * h, self)
                 - 6.0 * phi0) / (h * h);
             let curvature = lap / gl;
-            // Force toward inside of curvature: -sigma * kappa * normal / rho
-            // (phi decreases inward, so sign gives contraction for droplets).
             updates.push(-normal * curvature * sigma / self.config.density.max(1.0) * dt);
         }
         for (p, a) in self.particles.iter_mut().zip(updates) {
@@ -1105,15 +1046,13 @@ impl LiquidSim {
         let (nx, ny, nz, dx) = (self.nx, self.ny, self.nz, self.dx);
         for p in &mut self.particles {
             let old_pos = p.pos;
-            // RK2 midpoint.
             let v1 = Self::sample_vel_grid(&gu, &gv, &gw, nx, ny, nz, dx, bmin, p.pos);
             let mid = p.pos + v1 * (dt * 0.5);
             let v2 = Self::sample_vel_grid(&gu, &gv, &gw, nx, ny, nz, dx, bmin, mid);
             p.pos += v2 * dt;
-            // Domain bounds.
             if allow_outflow {
                 if p.pos.x < bmin.x || p.pos.x > bmax.x || p.pos.y < bmin.y || p.pos.y > bmax.y || p.pos.z < bmin.z || p.pos.z > bmax.z {
-                    p.pos = Vec3::splat(f32::NAN); // marked for removal below
+                    p.pos = Vec3::splat(f32::NAN);
                     continue;
                 }
             } else {
@@ -1122,7 +1061,6 @@ impl LiquidSim {
                     if p.pos[a] > bmax[a] { p.pos[a] = bmax[a]; if p.vel[a] > 0.0 { p.vel[a] = 0.0; } }
                 }
             }
-            // Solid collision (swept slab guard prevents fast particles tunneling thin walls).
             for s in &solids {
                 match s {
                     SolidShape::Box { min, max, fraction } => {
@@ -1174,7 +1112,6 @@ impl LiquidSim {
                             }
                         }
                         if p.pos.x > min.x && p.pos.x < max.x && p.pos.y > min.y && p.pos.y < max.y && p.pos.z > min.z && p.pos.z < max.z {
-                            // Already inside box: push out closest face.
                             let pens = [
                                 (p.pos.x - min.x, 0, -1.0f32),
                                 (max.x - p.pos.x, 0, 1.0),
@@ -1215,7 +1152,6 @@ impl LiquidSim {
     }
 
     fn inject_sources(&mut self, dt: f32) {
-        // Deterministic hash jitter inside source sphere.
         let mut seed = 0x12345678u32 ^ (self.particles.len() as u32);
         let mut rnd = move || {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -1233,7 +1169,6 @@ impl LiquidSim {
         }
     }
 
-    /// Advances the liquid by `dt` with CFL substeps.
     pub fn step(&mut self, dt_raw: f32) {
         let dt = dt_raw.clamp(1e-5, 0.1);
         let n = self.cfl_timesteps(dt);
@@ -1244,7 +1179,6 @@ impl LiquidSim {
     }
 
     fn step_once(&mut self, dt: f32) {
-        // Gravity onto particles.
         let g = Vec3::from_array(self.config.gravity);
         for p in &mut self.particles {
             p.vel += g * dt;
@@ -1252,8 +1186,6 @@ impl LiquidSim {
         self.inject_sources(dt);
         self.apply_guides();
         self.apply_surface_tension(dt);
-        // P2G, diffuse, then snapshot = pre-projection grid so the FLIP
-        // increment measures only the projection delta.
         self.particle_to_grid();
         self.diffuse_viscosity(dt);
         let active = self.active_fluid_cells();
@@ -1268,8 +1200,6 @@ impl LiquidSim {
         self.push_particles_apart(2);
     }
 
-    /// Bridson FLIP particle-separation relaxation: prevents particles from collapsing
-    /// into zero-thickness sheets along floors/walls so dam-break waves preserve depth.
     fn push_particles_apart(&mut self, iters: usize) {
         let np = self.particles.len();
         if np < 2 || self.config.allow_outflow {
@@ -1360,7 +1290,6 @@ impl LiquidSim {
                 if deltas[i].length_squared() > 0.0 {
                     let mut p = self.particles[i].pos + deltas[i];
                     p = p.clamp(bmin, bmax);
-                    // Only commit separation if it does not enter a solid cell.
                     if self.solid_fraction_at(p) < 0.5 {
                         self.particles[i].pos = p;
                     }
@@ -1369,8 +1298,6 @@ impl LiquidSim {
         }
     }
 
-    // ---------- level set & meshing ----------
-    /// Recomputes phi (signed distance approx) from smoothed particle density.
     pub fn compute_phi(&mut self) {
         let n = self.nx * self.ny * self.nz;
         let mut frac = vec![0.0f32; n];
@@ -1384,7 +1311,6 @@ impl LiquidSim {
         for f in frac.iter_mut() {
             *f /= ppc;
         }
-        // Smooth (Jacobi blur) mesh_smoothen passes.
         let passes = self.config.mesh_smoothen;
         let mut tmp = frac.clone();
         for _ in 0..passes {
@@ -1409,7 +1335,6 @@ impl LiquidSim {
         }
         let h = self.dx.x.min(self.dx.y).min(self.dx.z);
         for i in 0..n {
-            // phi<0 inside liquid (fraction>0.35), >0 outside; solid = outside.
             let mut v = (0.35 - frac[i].clamp(0.0, 1.5)) * h * 4.0 - self.config.mesh_concave * h;
             if self.solid[i] > 0.5 {
                 v = v.abs().max(h);
@@ -1434,16 +1359,12 @@ impl LiquidSim {
         )
     }
 
-    /// Surface mesh via canonical 256-case Marching Cubes over the phi lattice sampled
-    /// at `mesh_upres`× resolution. Returns empty mesh if no surface.
     pub fn surface_mesh(&mut self) -> PolyMesh {
         self.compute_phi();
         let upres = self.config.mesh_upres.clamp(1, 4) as usize;
         let b = Vec3::from_array(self.config.bounds_min);
-        // Sample lattice points at cell centers (upsampled by trilinear interp).
         let (sx, sy, sz) = (self.nx, self.ny, self.nz);
         let sample_at = |i: usize, j: usize, k: usize, this: &Self| -> (Vec3, f32) {
-            // i indexes the upsampled lattice; map to base cell-center coords.
             let fx = i as f32 / upres as f32;
             let fy = j as f32 / upres as f32;
             let fz = k as f32 / upres as f32;
@@ -1473,7 +1394,6 @@ impl LiquidSim {
         super::marching_cubes::extract_isosurface_marching_cubes([ux, uy, uz], &pos_s, &phi_s)
     }
 
-    /// Volume estimate from phi<0 cells (cell count * cell volume).
     pub fn liquid_volume_estimate(&mut self) -> f32 {
         self.compute_phi();
         let cell_vol = self.dx.x * self.dx.y * self.dx.z;
@@ -1505,7 +1425,6 @@ mod tests {
     fn kmot_sim5_dambreak_slumps_and_conserves_particles() {
         let mut sim = sim_default();
         sim.config.particles_per_cell = 1.0;
-        // Block in left/top region, free fall + slosh.
         sim.add_block(Vec3::new(0.15, 0.55, 0.35), Vec3::new(0.45, 0.85, 0.85), 0.1, Vec3::ZERO);
         let n0 = sim.particles.len();
         assert!(n0 > 50, "block must seed particles: {n0}");
@@ -1518,7 +1437,6 @@ mod tests {
         assert!(y_mean1 < y_mean0 - 0.02, "block must slump under gravity: {y_mean0} -> {y_mean1}");
         assert!(sim.particles.iter().all(|p| p.pos.is_finite() && p.vel.is_finite()));
         assert!(sim.particles.iter().all(|p| p.pos.y >= -0.01 && p.pos.y <= 1.21));
-        // Volume estimate from phi roughly matches particle block extent order.
         let vol = sim.liquid_volume_estimate();
         assert!(vol > 0.02 && vol < 0.6, "phi volume sane: {vol}");
     }
@@ -1544,7 +1462,6 @@ mod tests {
     fn kmot_sim5_solid_wall_blocks_particles() {
         let mut sim = sim_default();
         sim.config.gravity = Vec3::ZERO.into();
-        // Wall at x in [0.6, 0.7], full yz span.
         sim.add_solid_box(Vec3::new(0.6, 0.0, 0.0), Vec3::new(0.7, 1.2, 1.2), 1.0);
         sim.add_block(Vec3::new(0.2, 0.4, 0.4), Vec3::new(0.35, 0.7, 0.7), 0.1, Vec3::new(3.0, 0.0, 0.0));
         for _ in 0..50 {
@@ -1568,7 +1485,6 @@ mod tests {
         let mut mesh = sim.surface_mesh();
         assert!(!mesh.faces.is_empty(), "surface mesh must have faces");
         assert!(mesh.verts.iter().all(|v| v.is_finite()));
-        // Mesh vertices lie near the block bounds (expanded a bit).
         let near = mesh.verts.iter().all(|v| v.x > 0.15 && v.x < 1.0 && v.y > 0.15 && v.y < 1.0 && v.z > 0.15 && v.z < 1.0);
         assert!(near, "surface nets verts must hug the block");
         let _ = &mut mesh;
@@ -1576,12 +1492,10 @@ mod tests {
 
     #[test]
     fn kmot_sim5_viscosity_smooths_and_apic_runs() {
-        // Viscosity: random-ish velocities diffuse toward uniform; variance drops.
         let mut sim = sim_default();
         sim.config.gravity = Vec3::ZERO.into();
-        sim.config.viscosity_base = 0.05; // honey-ish via base
+        sim.config.viscosity_base = 0.05;
         sim.add_block(Vec3::new(0.3, 0.3, 0.3), Vec3::new(0.8, 0.8, 0.8), 0.1, Vec3::ZERO);
-        // Alternate velocities checkerboard.
         for (i, p) in sim.particles.iter_mut().enumerate() {
             p.vel = if i % 2 == 0 { Vec3::new(2.0, 0.0, 0.0) } else { Vec3::new(-2.0, 0.0, 0.0) };
         }
@@ -1595,7 +1509,6 @@ mod tests {
         }
         let v1 = var(&sim);
         assert!(v1 < v0, "viscosity+projection must reduce checkerboard variance: {v0} -> {v1}");
-        // APIC mode runs and keeps particles finite/bounded.
         let mut sim2 = sim_default();
         sim2.config.transfer_mode = LiquidTransferMode::Apic;
         sim2.add_block(Vec3::new(0.3, 0.5, 0.3), Vec3::new(0.7, 0.9, 0.7), 0.1, Vec3::new(0.5, 0.0, 0.0));
@@ -1604,7 +1517,6 @@ mod tests {
         }
         assert!(sim2.particles.iter().all(|p| p.pos.is_finite() && p.vel.is_finite()));
         assert!(sim2.particles.iter().any(|p| p.affine.iter().any(|a| a.abs() > 1e-9)), "APIC affine must be populated");
-        // CFL: fast particles require more substeps.
         let mut sim3 = sim_default();
         assert_eq!(sim3.cfl_timesteps(0.05), 1);
         sim3.add_particle(Vec3::new(0.5, 0.5, 0.5), Vec3::new(50.0, 0.0, 0.0));
@@ -1621,7 +1533,6 @@ mod tests {
         }
         assert!(!sim.particles.is_empty(), "inflow must spawn particles");
         assert!(sim.particles.iter().all(|p| p.pos.is_finite()));
-        // Guiding: guide volume pushes velocities toward +Y.
         let mut sim2 = sim_default();
         sim2.config.gravity = Vec3::ZERO.into();
         sim2.config.guide_alpha = 1.0;

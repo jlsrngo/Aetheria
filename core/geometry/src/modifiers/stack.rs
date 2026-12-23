@@ -1,4 +1,3 @@
-//! Modifier stack evaluation dispatch.
 use crate::core::boolean::{boolean_op_opts, BoolOp, BoolOptions, BoolSolver};
 use crate::core::deform::{
     deform_curve_ex, deform_lattice, deform_simple_opts, solidify_mesh_ex, symmetrize_mesh,
@@ -23,20 +22,12 @@ use super::transfer_apply::*;
 use super::types::{DecimateMode, EvaluatedMesh, ModifierEntry, ModifierKind};
 use crate::core::shaping::dyntopo::{dyntopo_retessellate_local, DyntopoSettings};
 
-/// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModifierStack {
     pub modifiers: Vec<ModifierEntry>,
 }
 
-/// Merges authoring per-edge crease weights (GEO-02) into a clone of `mesh`.
-/// Returns `None` when there is nothing to merge (caller uses the mesh as-is).
-/// Adaptive render tessellation (GEO-02): retessellate toward a target edge
-/// length derived from the effective subdivision levels, using dyntopo's
-/// local split/collapse over the whole mesh. Deviation from Blender: true
-/// adaptive subdivision is screen-space dicing at render time; this stack
-/// has no camera, so density adapts by world-space edge length instead.
 fn adaptive_retessellate(
     mesh: &PolyMesh,
     levels: u8,
@@ -52,7 +43,6 @@ fn adaptive_retessellate(
     if !(diag > 0.0) || !diag.is_finite() {
         return Ok(mesh.clone());
     }
-    // Curvature & dicing-rate scaled edge target (`C9`): lower dicing_rate = denser mesh.
     let target = (diag / ((1usize << (levels.min(8) as usize)) as f64 * 4.0)) * dicing_rate;
     let settings = DyntopoSettings {
         max_edge_length: target,
@@ -143,11 +133,6 @@ fn resolve_vertex_group_weights(
     }
 }
 
-/// Blender Build modifier semantics (GEO-07): reveal the first
-/// `ceil(factor * n)` faces ordered by centroid distance from the mesh
-/// AABB center (ties by face index), with vertices compactly remapped.
-/// `factor >= 1` (or non-finite) returns the mesh unchanged; `factor <= 0`
-/// reveals nothing.
 fn apply_build_reveal(mesh: &PolyMesh, factor: f64, _op_id: u32) -> PolyMesh {
     if mesh.faces.is_empty() || !factor.is_finite() || factor >= 1.0 {
         return mesh.clone();
@@ -239,19 +224,12 @@ impl ModifierStack {
         }
     }
 
-    /// Evaluates every enabled modifier sequentially without mutating `base`.
     pub fn evaluate(&self, base: &PolyMesh, base_op_id: u32) -> Result<PolyMesh, String> {
         Ok(self
             .evaluate_evaluated(EvaluatedMesh::from_mesh(base.clone()), base_op_id)?
             .mesh)
     }
 
-    /// Evaluates over an [`EvaluatedMesh`] (parity G35): attributes, corner
-    /// custom normals, and multires displacement layers flow through the
-    /// stack. After each step, custom data that no longer validates is
-    /// dropped: corner normals whose length mismatches the new corner count,
-    /// and multires layers when a non-Subsurf/Multires modifier changes the
-    /// vertex count.
     pub fn evaluate_evaluated(
         &self,
         base: EvaluatedMesh,
@@ -260,8 +238,6 @@ impl ModifierStack {
         self.evaluate_evaluated_impl(base, base_op_id, false)
     }
 
-    /// Like [`Self::evaluate_evaluated`] but honors per-modifier render-only
-    /// levels (Subsurf `render_levels`, GEO-02).
     pub fn evaluate_for_render(
         &self,
         base: EvaluatedMesh,
@@ -270,8 +246,6 @@ impl ModifierStack {
         self.evaluate_evaluated_impl(base, base_op_id, true)
     }
 
-    /// Evaluates every enabled modifier for final render (see
-    /// [`Self::evaluate_for_render`]) without mutating `base`.
     pub fn evaluate_render(&self, base: &PolyMesh, base_op_id: u32) -> Result<PolyMesh, String> {
         Ok(self
             .evaluate_for_render(EvaluatedMesh::from_mesh(base.clone()), base_op_id)?
@@ -290,8 +264,6 @@ impl ModifierStack {
             mut corner_custom_normals,
             mut multires_layers,
         } = base;
-        // Rest shape for CorrectiveSmooth entries without an explicit rest mesh
-        // (Blender ORCO rest source): the undeformed mesh entering the stack.
         let stack_base_verts: Vec<Vec3> = if self.modifiers.iter().any(|entry| {
             matches!(
                 &entry.kind,
@@ -397,12 +369,6 @@ impl ModifierStack {
                             ))
                         }
                     };
-                    // Audit A12: segments were silently clamped 1..=8 here,
-                    // masking the kernel clamp reporting. The stack has
-                    // no warning channel (evaluate returns a bare mesh),
-                    // so out-of-range segments error explicitly instead
-                    // of dropping the kernel clamp warning tuple tail.
-                    // Direct kernel callers keep the clamp+warning APIs.
                     if *segments == 0 {
                         return Err("[CHECK] bevel modifier: segments must be at least 1".into());
                     }
@@ -770,8 +736,6 @@ impl ModifierStack {
                                     .into(),
                             );
                         }
-                        // Re-audit residual of B9: the self branch must not
-                        // silently ignore an unknown/non-union op string.
                         match op.trim().to_ascii_lowercase().as_str() {
                             "union" => crate::boolean::boolean_self_union(&cur, op_id)?,
                             "difference" | "diff" | "sub" | "intersect" => {
@@ -790,16 +754,12 @@ impl ModifierStack {
                         "difference" | "diff" | "sub" => BoolOp::Difference,
                         "intersect" => BoolOp::Intersect,
                         "union" => BoolOp::Union,
-                        // Audit B9: unknown op strings must error instead of
-                        // silently evaluating as Union.
                         other => {
                             return Err(format!(
                                 "[CHECK] boolean modifier: unknown op '{other}' (expected difference/intersect/union)"
                             ))
                         }
                     };
-                    // Collection operand (Blender operand_type=Collection):
-                    // disjoint-union the collection meshes into one operand.
                     let operand: PolyMesh = if collection.is_empty() {
                         (**other).clone()
                     } else {
@@ -901,10 +861,6 @@ impl ModifierStack {
                     vgroup,
                     invert_vertex_group,
                 } => {
-                    // Audit E17: bake Blender-style weighted corner normals
-                    // into the evaluated custom-normals channel AND face
-                    // corner_normals so both `evaluate` and `evaluate_evaluated`
-                    // preserve them identically.
                     let vertex_weights =
                         resolve_vertex_group_weights(&cur, &attributes, vgroup.as_deref());
                     let computed = cur.compute_weighted_corner_normals_ex(

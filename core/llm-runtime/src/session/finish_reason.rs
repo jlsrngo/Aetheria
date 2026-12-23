@@ -1,8 +1,4 @@
-//! Finish Reason Normalization & Length Continuation Policy.
-//! Mirrors OpenCode `schema/llm.ts`, `publish-llm-event.ts`, and `session/runner/llm.ts`.
 
-/// Maximum consecutive `length`-terminated assistant steps in one streak before failing
-/// with `output-limit` (2 continuations = 3 total attempts: request 1, cont 1, cont 2 -> error).
 pub const MAX_LENGTH_CONTINUATION_STREAK: usize = 3;
 
 pub const OUTPUT_LIMIT_EXHAUSTED_MESSAGE: &str =
@@ -29,9 +25,6 @@ impl FinishReason {
     }
 }
 
-/// Normalizes provider `finish_reason` strings into canonical OpenCode finish reasons.
-/// If tool calls were produced on the step (and the response wasn't blocked by content filtering),
-/// a raw `"stop"` / empty finish reason promotes to `"tool-calls"`.
 pub fn normalize_finish_reason(raw: Option<&str>, has_tool_calls: bool) -> FinishReason {
     let norm = raw
         .map(|s| s.trim().to_ascii_lowercase().replace('_', "-"))

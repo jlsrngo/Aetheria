@@ -78,7 +78,6 @@ const CODE_EXT_REGEX = /\.(tsx|ts|css|jsx|js|mjs|json|html)$/i;
 
 function isInternalAppFile(filePath: string): boolean {
   const norm = filePath.replace(/\\/g, "/").toLowerCase();
-  // Filter out internal studio UI / engine source files unless inside a user workspace project
   if (
     norm.includes("/apps/src/components/") ||
     norm.includes("/apps/src/pages/") ||
@@ -107,7 +106,6 @@ function toDisplayRelativePath(fullPath: string, activeFolder?: string): string 
     const idx = norm.toLowerCase().lastIndexOf("/workspace/");
     norm = norm.slice(idx + 1);
   }
-  // Strip leading workspace/ if present so paths look clean like "script/..."
   norm = norm.replace(/^workspace\//i, "");
   return norm;
 }
@@ -144,7 +142,6 @@ export const ScriptPanel = memo(function ScriptPanel({
     try {
       const fileMap = new Map<string, GeneratedScriptFile>();
 
-      // 1. Process session tool calls if activeChatId is present
       if (activeChatId && activeChatId.startsWith("ses_")) {
         try {
           const res = await engineFetch(`/api/session/${activeChatId}/message`);
@@ -233,7 +230,6 @@ export const ScriptPanel = memo(function ScriptPanel({
         }
       }
 
-      // Scan active project folder subdirectories directly on disk
       const scanDirs = [".", "script", "src", "workspace/script", "workspace"];
       for (const scanDir of scanDirs) {
         try {
@@ -321,7 +317,6 @@ export const ScriptPanel = memo(function ScriptPanel({
     return () => clearInterval(timer);
   }, [fetchSessionScripts]);
 
-  // Combine session-tracked LLM files with any workspace script files in `workspace/`
   const allScriptFiles = useMemo<GeneratedScriptFile[]>(() => {
     const map = new Map<string, GeneratedScriptFile>();
     for (const sf of sessionFiles) {
@@ -333,7 +328,6 @@ export const ScriptPanel = memo(function ScriptPanel({
       if (!CODE_EXT_REGEX.test(fullPath)) continue;
       if (isInternalAppFile(fullPath)) continue;
       const normKey = fullPath.replace(/\\/g, "/").toLowerCase();
-      // Only include workspace files that are inside workspace/ or a user project folder
       const relPath = toDisplayRelativePath(fullPath, activeFolder);
       if (
         !map.has(normKey) &&
@@ -379,7 +373,6 @@ export const ScriptPanel = memo(function ScriptPanel({
       style={{ width }}
       className="h-full bg-[var(--bg-panel)] text-[var(--text-primary)] border-r border-[var(--border-color)] flex flex-col shrink-0 transition-colors duration-150 select-none"
     >
-      {/* Panel Header */}
       <div
         className="h-9 px-3 box-border border-b border-[var(--border-color)] flex items-center justify-between shrink-0"
         title="Drag header to detach into a floating resizable window"
@@ -420,7 +413,6 @@ export const ScriptPanel = memo(function ScriptPanel({
         </div>
       </div>
 
-      {/* Summary Bar */}
       {allScriptFiles.length > 0 && (
         <div className="px-3 py-1.5 border-b border-[var(--border-color)] bg-[var(--bg-panel-sub)] flex items-center justify-between text-[11px]">
           <span className="text-[var(--text-muted)]">
@@ -451,7 +443,6 @@ export const ScriptPanel = memo(function ScriptPanel({
         </div>
       )}
 
-      {/* File Diff List */}
       <div className="flex-1 overflow-y-auto py-1.5 custom-scrollbar">
         {allScriptFiles.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center px-6 text-center gap-2.5 text-[var(--text-muted)]">
@@ -486,12 +477,10 @@ export const ScriptPanel = memo(function ScriptPanel({
                       : "border-transparent hover:bg-[var(--bg-hover)]/70"
                   )}
                 >
-                  {/* File Type Icon (HTML, JS, CSS, etc.) */}
                   <span className="w-4 h-4 flex items-center justify-center shrink-0">
                     {getFileIcon(file.name)}
                   </span>
 
-                  {/* Monospace Diff Counter (+N -M) */}
                   <div className="flex items-center gap-1 font-mono text-[11px] shrink-0 min-w-[54px]">
                     <span className="text-[var(--text-primary)] font-medium">
                       +{file.addedLines}
@@ -507,7 +496,6 @@ export const ScriptPanel = memo(function ScriptPanel({
                     </span>
                   </div>
 
-                  {/* Bold Filename + Muted Relative Path */}
                   <div className="flex items-baseline gap-2 min-w-0 flex-1 overflow-hidden">
                     <span className="text-[12px] font-semibold text-[var(--text-primary)] shrink-0">
                       {file.name}

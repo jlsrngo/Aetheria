@@ -1,19 +1,8 @@
-//! Tool Name Canonicalization & Input Type Coercion — mirrors OpenCode
-//! `packages/core/src/plugin/tool-input-repair.ts`.
-//!
-//! Normalizes aliased tool names emitted by LLMs, strips `null` optional keys,
-//! coerces stringified numbers/booleans back to native JSON primitives,
-//! and unwraps stringified nested JSON arrays/objects.
 
 use serde_json::{json, Value};
 
 pub use super::tool_alias::canonicalize_tool_name;
 
-/// Recursively normalizes parsed tool arguments (mirrors OpenCode `tool-input-repair.ts`):
-/// - Strips `null` values from optional fields so downstream `.get(key)` checks don't trip on `Value::Null`.
-/// - Coerces numeric strings (`"20" -> 20`) on known numeric parameter keys.
-/// - Coerces boolean strings (`"true" -> true`, `"false" -> false`) on known boolean parameter keys.
-/// - Unwraps stringified JSON arrays/objects on structured fields (`todos`, `scenes`, `questions`, `cues`, etc.).
 pub fn normalize_tool_input_types(val: Value) -> Value {
     const NUMERIC_KEYS: &[&str] = &[
         "limit",
@@ -66,7 +55,6 @@ pub fn normalize_tool_input_types(val: Value) -> Value {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
                 if v.is_null() {
-                    // Strip null placeholders on optional parameters
                     continue;
                 }
                 let normalized_v = match v {

@@ -1,7 +1,3 @@
-//! Modular Local-CLI Ping Diagnostics & Card State Reconciler (`engine::provider::cli_diagnostics`).
-//!
-//! Offloads Local-CLI bridge health probing, latency measurement, and multi-source
-//! credential/installation state normalization (`cardStates`) from `useCliConnections.ts` to Rust.
 
 use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
 use crate::cred_store::get_all_credentials;
@@ -22,7 +18,6 @@ pub struct CliPingRequest {
     pub model: String,
 }
 
-/// Evaluates the live health and descriptive status message for a Local-CLI provider target.
 pub fn evaluate_cli_ping(
     target: &str,
     model: &str,
@@ -130,8 +125,6 @@ pub fn evaluate_cli_ping(
     }
 }
 
-/// Computes normalized `{ installed, signedIn, email, version }` per CLI provider id
-/// from the `/api/providers/local-cli/status` envelope so the React UI does not need `SIGNALS` reconciliation.
 pub fn build_normalized_card_states(envelope: &Value) -> Value {
     let discovered = envelope
         .get("discovered")
@@ -209,7 +202,6 @@ pub fn build_normalized_card_states(envelope: &Value) -> Value {
     })
 }
 
-/// `POST /api/providers/local-cli/ping` — Native Rust CLI bridge & gateway ping diagnostics.
 pub async fn handle_local_cli_ping(Json(req): Json<CliPingRequest>) -> Response {
     let started = Instant::now();
     let open_ports =

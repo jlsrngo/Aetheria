@@ -1,4 +1,3 @@
-//! UI Provider Configuration Mutation Routes (Upsert, Connect, State Update, Delete).
 
 use super::catalog::build_ui_providers_list;
 use super::config::{read_aetheria_config, write_aetheria_config};

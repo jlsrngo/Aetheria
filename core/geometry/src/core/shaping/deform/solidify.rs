@@ -1,16 +1,8 @@
-//! True normal-offset Solidify (pseudonormals, miter clamping, trimmed Z caps).
 use crate::analytic::SurfaceRef;
 use crate::core::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
 use smallvec::{smallvec, SmallVec};
 
-/// Blender even-thickness multipliers (`MOD_solidify_extrude`, kernel parity K6):
-/// per vertex, the corner-angle-weighted mean of
-/// `shell_v3v3_normalized_to_dist(n_v, n_f) = 1/|cos(n_v . n_f)|` over incident
-/// faces, so offsetting along `n_v` by `thickness * m(v)` keeps the
-/// perpendicular distance to each incident face plane at `thickness`
-/// (exactly, when the incident cosines agree). `v_unit` holds the
-/// angle-weighted unit vertex normals over the same face set.
 fn solidify_even_multipliers(mesh: &PolyMesh, faces: &[usize], v_unit: &[Vec3]) -> Vec<f64> {
     let nv = mesh.verts.len();
     let mut accum = vec![0.0f64; nv];
@@ -53,10 +45,6 @@ fn solidify_even_multipliers(mesh: &PolyMesh, faces: &[usize], v_unit: &[Vec3]) 
         .collect()
 }
 
-/// True normal-offset Solidify modifier (angle-weighted vertex pseudonormals + miter clamping).
-/// Works cleanly on concave L-shapes, curved vaults, and open shells without AABB distortion!
-/// When `open_top == true` on a closed solid, removes top faces (`normal.z > 0.85` at `z_max`) first,
-/// then offsets the remaining shell along exact vertex pseudonormals and bridges the rim cleanly.
 pub fn solidify_mesh(
     mesh: &PolyMesh,
     thickness: f64,
@@ -67,12 +55,6 @@ pub fn solidify_mesh(
     solidify_mesh_ex(mesh, thickness, offset, open_top, false, false, op_id)
 }
 
-/// [`solidify_mesh`] with explicit even-thickness mode and rim crease output
-/// (kernel parity K6, Blender `MOD_solidify` `use_even_offset` / `edge_crease_rim`):
-/// - `even_thickness`: per-vertex displacement scaled by the Blender
-///   [`solidify_even_multipliers`] instead of the clamped min-dot miter;
-/// - `rim_crease`: tag rim faces with `rim_crease` (in addition to `rim`) in
-///   the main builder (the trimmed-Z-caps fallback path does not tag).
 pub fn solidify_mesh_ex(
     mesh: &PolyMesh,
     thickness: f64,
@@ -118,7 +100,6 @@ pub fn solidify_mesh_ex(
         return Err("solidify: no faces left after removing top".into());
     }
 
-    // Compute angle-weighted vertex pseudonormals & even-thickness miter scale factor
     let nv = mesh.verts.len();
     let mut v_norm = vec![Vec3::ZERO; nv];
     let mut v_face_normals: Vec<Vec<Vec3>> = vec![Vec::new(); nv];
@@ -143,8 +124,6 @@ pub fn solidify_mesh_ex(
         }
     }
 
-    // Displacement along the pseudonormal: min-dot miter clamped to [1.0, 2.2]
-    // by default; Blender even-thickness multipliers when `even_thickness`.
     let v_unit: Vec<Vec3> = v_norm.iter().map(|n| n.normalized()).collect();
     let even_mult: Vec<f64> = if even_thickness {
         solidify_even_multipliers(mesh, &keep_faces, &v_unit)
@@ -172,7 +151,6 @@ pub fn solidify_mesh_ex(
         }
     }
 
-    // offset in [-1.0, +1.0]: -1.0 = inward only, 0.0 = centered, +1.0 = outward only
     let off = offset.clamp(-1.0, 1.0);
     let outer_fac = (off + 1.0) * 0.5;
     let inner_fac = (off - 1.0) * 0.5;
@@ -183,7 +161,6 @@ pub fn solidify_mesh_ex(
     out.weighted_normals = mesh.weighted_normals;
     out.pivot = mesh.pivot;
 
-    // Precompute exact offset analytic surfaces for outer (`outer_fac`) and inner (`inner_fac`) shells.
     let mut outer_surf_map: Vec<Option<u32>> = vec![None; mesh.surfaces.len()];
     let mut inner_surf_map: Vec<Option<u32>> = vec![None; mesh.surfaces.len()];
     let mut outer_surf_neg_map: Vec<Option<u32>> = vec![None; mesh.surfaces.len()];
@@ -219,14 +196,12 @@ pub fn solidify_mesh_ex(
         }
     }
 
-    // Track directed boundary edges of the kept face set so we bridge the rim deterministically
     let mut dir_count: std::collections::BTreeMap<(usize, usize), usize> =
         std::collections::BTreeMap::new();
     let mut has_pinched_face = false;
     for &fi in &keep_faces {
         let f = &mesh.faces[fi];
         let k = f.verts.len();
-        // Outer shell face (original winding)
         let mut ov: SmallVec<[usize; 4]> = SmallVec::with_capacity(k);
         let mut iv: SmallVec<[usize; 4]> = SmallVec::with_capacity(k);
         for &vi in &f.verts {
@@ -249,7 +224,6 @@ pub fn solidify_mesh_ex(
             }
         }
 
-        // Inner shell face (reversed winding)
         iv.reverse();
         let ifi = out.add_face(iv, op_id, Some("cavity"));
         out.faces[ifi].mat_id = f.mat_id;
@@ -264,7 +238,6 @@ pub fn solidify_mesh_ex(
             }
         }
 
-        // Guard against excessive thickness folding/inverting outer or inner offset faces
         let orig_n = mesh.face_normal(fi);
         if orig_n.len_sq() > 1e-12 {
             let out_n = out.face_normal(ofi);
@@ -277,11 +250,6 @@ pub fn solidify_mesh_ex(
             if in_n.len_sq() < 1e-12 {
                 has_pinched_face = true;
             } else if (-in_n).dot(orig_n) <= 1e-4 {
-                // On densely sampled solids with flat Z caps (e.g. smooth lofts/revolves where
-                // vertical ring spacing <= wall thickness), 1-to-1 vertex-miter offset pushes the
-                // bottom/top cap rim past the adjacent side ring even though the surface curvature
-                // easily accommodates `thickness`. Fall back to offsetting the side walls with
-                // side-only normals and trimming/capping the inner cavity at the exact offset Z plane(s).
                 if thickness > 0.0 && inner_fac < -1e-9 {
                     if let Some(trimmed) = solidify_trimmed_z_caps(
                         mesh,
@@ -310,14 +278,12 @@ pub fn solidify_mesh_ex(
         }
     }
 
-    // Bridge every naked boundary half-edge (a -> b where (b -> a) is absent) with a rim quad
     for (&(a, b), &cnt) in &dir_count {
         if cnt == 1 && !dir_count.contains_key(&(b, a)) {
             let oa = outer_map[a].expect("boundary vertex mapped to outer shell");
             let ob = outer_map[b].expect("boundary vertex mapped to outer shell");
             let ib = inner_map[b].expect("boundary vertex mapped to inner shell");
             let ia = inner_map[a].expect("boundary vertex mapped to inner shell");
-            // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
             let rim_fi = out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
             if rim_crease {
                 out.faces[rim_fi].add_tag("rim_crease");
@@ -339,7 +305,6 @@ pub fn solidify_mesh_ex(
     Ok(out)
 }
 
-/// Check whether two 2D segments `(a, b)` and `(c, d)` properly cross.
 #[inline]
 fn segs_intersect_2d(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
     let orient = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| -> f64 {
@@ -352,7 +317,6 @@ fn segs_intersect_2d(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64))
     (o1 * o2 < 0.0) && (o3 * o4 < 0.0)
 }
 
-/// Returns `true` if a closed 2D polygon loop has any non-adjacent self-intersecting edges.
 fn loop_self_intersects_2d(pts: &[(f64, f64)]) -> bool {
     let n = pts.len();
     if n < 4 {
@@ -375,9 +339,6 @@ fn loop_self_intersects_2d(pts: &[(f64, f64)]) -> bool {
     false
 }
 
-/// Clip an open triangle mesh (with original face normals) against half-space `dir · p <= d_plane`
-/// (with `dir = ±Z`), cap the resulting open loop(s) on `z = z_plane` with outward normal `+dir`,
-/// and preserve the vertex-index map for untouched vertices (e.g. open-top rim vertices).
 fn clip_and_cap_wall_z(
     wall: &PolyMesh,
     orig_normals: &[Vec3],
@@ -680,16 +641,6 @@ fn clip_and_cap_wall_z(
     Some((out, out_normals))
 }
 
-/// Non-manifold-aware Solidify entry (kernel parity K6; Blender
-/// `MOD_solidify_nonmanifold.cc` subset): meshes whose only defect is
-/// T-junctions (a vertex lying on another face's edge without being
-/// referenced by that face) are first split at those vertices so every
-/// face loop references them, then delegated to [`solidify_mesh_ex`].
-/// Boundary edges (open shells) are supported by the delegate. Edges
-/// still shared by more than two faces after the split (true
-/// non-manifold edges needing Blender's edge-group shell splitting)
-/// are rejected with an explicit error instead of silently producing
-/// a broken solid.
 pub fn solidify_mesh_nonmanifold(
     mesh: &PolyMesh,
     thickness: f64,
@@ -715,8 +666,6 @@ pub fn solidify_mesh_nonmanifold(
             *edge_faces.entry(key).or_insert(0) += 1;
         }
     }
-    // T-junction insertions per undirected edge: (t along a->b, vert),
-    // collinear and strictly between the endpoints (relative tolerance).
     let mut splits: std::collections::BTreeMap<(usize, usize), Vec<(f64, usize)>> =
         std::collections::BTreeMap::new();
     for &(a, b) in edge_faces.keys() {
@@ -769,9 +718,6 @@ pub fn solidify_mesh_nonmanifold(
                 }
                 let key = if a < b { (a, b) } else { (b, a) };
                 if let Some(vlist) = splits.get(&key) {
-                    // Insert in face direction a->b: ascending t when a
-                    // is the low endpoint, descending otherwise. Corner
-                    // data interpolates at the matching edge parameter.
                     let ordered: Vec<(f64, usize)> = if a == key.0 {
                         vlist.clone()
                     } else {
@@ -808,8 +754,6 @@ pub fn solidify_mesh_nonmanifold(
         }
         out
     };
-    // Any edge still shared by >2 faces is a true non-manifold edge:
-    // Blender splits shells per edge group there; we reject explicitly.
     let mut recount: std::collections::BTreeMap<(usize, usize), usize> =
         std::collections::BTreeMap::new();
     for face in &work.faces {
@@ -829,10 +773,6 @@ pub fn solidify_mesh_nonmanifold(
         return solidify_mesh_ex(&work, thickness, offset, false, even_thickness, false, op_id);
     }
 
-    // True non-manifold edges (count > 2, e.g. T-wall / 3-way fin):
-    // partition faces into manifold sheet components by BFS across ONLY
-    // manifold edges (count <= 2), solidify each manifold sheet into a
-    // clean closed slab, and union the slabs via exact IMesh boolean!
     let mut manifold_edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
         std::collections::BTreeMap::new();
     for (fi, face) in work.faces.iter().enumerate() {
@@ -902,8 +842,6 @@ pub fn solidify_mesh_nonmanifold(
     }
     let mut acc = sheets.remove(0);
     for slab in sheets {
-        // Audit B13: route slab union through the single unified boolean
-        // entry point instead of a silent Exact -> Auto fallback.
         acc = crate::boolean::boolean_op_opts(
             &acc,
             &slab,
@@ -919,10 +857,6 @@ pub fn solidify_mesh_nonmanifold(
     Ok(acc)
 }
 
-/// Planar-trimmed cavity fallback for `solidify_mesh` on solids with flat Z bottom/top caps
-/// meeting densely spaced side rings (where 1-to-1 vertex-miter offset folds the cap rim past
-/// the adjacent side ring). Offsets side faces along side-only pseudonormals and trims/caps the
-/// inner cavity at exact offset Z planes (`z_min + inward` / `z_max - inward`).
 #[expect(
     clippy::too_many_arguments,
     reason = "internal solidify cap-trimming helper taking precomputed shell offsets"
@@ -1183,7 +1117,6 @@ mod tests {
     use crate::core::mesh::Face;
 
     fn roof_strip(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> PolyMesh {
-        // 3 columns along X x 3 cross-section points (y,z) = a (left), b (ridge), c (right).
         let mut mesh = PolyMesh::new();
         for x in [0.0f64, 1.0, 2.0] {
             for &(y, z) in &[a, b, c] {
@@ -1192,13 +1125,11 @@ mod tests {
         }
         let idx = |xi: usize, ri: usize| xi * 3 + ri;
         for xi in 0..2 {
-            // Left slope quad: A_i, A_i+1, B_i+1, B_i
             mesh.faces.push(Face::new(
                 smallvec![idx(xi, 0), idx(xi + 1, 0), idx(xi + 1, 1), idx(xi, 1)],
                 1,
                 1,
             ));
-            // Right slope quad: B_i, B_i+1, C_i+1, C_i (consistent winding)
             mesh.faces.push(Face::new(
                 smallvec![idx(xi, 1), idx(xi + 2 - 1, 1), idx(xi + 1, 2), idx(xi, 2)],
                 1,
@@ -1216,30 +1147,20 @@ mod tests {
 
     #[test]
     fn solidify_even_thickness_matches_blender_multiplier_on_asymmetric_ridge() {
-        // Bent sheet: left slope drops 0.5 over 1.5, right drops 0.5 over 1.0,
-        // and the right slope only covers x in [1,2]. At the ridge vertex x=1
-        // the corner-angle weights are 2:1 (left:right), so the Blender
-        // angle-weighted multiplier differs from the legacy min-dot miter.
         let mut mesh = PolyMesh::new();
-        // Rows: A (left edge), B (ridge), C (right edge, x=1..2 only).
         for x in [0.0f64, 1.0, 2.0] {
-            mesh.add_vert(Vec3::new(x, -1.5, 0.0)); // A: 0,1,2
+            mesh.add_vert(Vec3::new(x, -1.5, 0.0));
         }
         for x in [0.0f64, 1.0, 2.0] {
-            mesh.add_vert(Vec3::new(x, 0.0, 0.5)); // B: 3,4,5
+            mesh.add_vert(Vec3::new(x, 0.0, 0.5));
         }
-        mesh.add_vert(Vec3::new(1.0, 1.0, 0.0)); // C at x=1: 6
-        mesh.add_vert(Vec3::new(2.0, 1.0, 0.0)); // C at x=2: 7
-        // Left slope quads [A_i, A_{i+1}, B_{i+1}, B_i]
+        mesh.add_vert(Vec3::new(1.0, 1.0, 0.0));
+        mesh.add_vert(Vec3::new(2.0, 1.0, 0.0));
         mesh.faces.push(Face::new(smallvec![0, 1, 4, 3], 1, 1));
         mesh.faces.push(Face::new(smallvec![1, 2, 5, 4], 1, 1));
-        // Right slope quad over x in [1,2] only: [B_1, B_2, C_2, C_1]
         mesh.faces.push(Face::new(smallvec![4, 5, 7, 6], 1, 1));
 
         let t = 0.1f64;
-        // Independent oracle from the Blender formulas: slope normals, then
-        // n_v = angle-weighted normal (weights pi, pi/2 at ridge x=1 since all
-        // corners are right angles), m = weighted mean of 1/|cos(n_v . n_f)|.
         let bl = Vec3::new(0.0, -1.5, -0.5).normalized();
         let br = Vec3::new(0.0, 1.0, -0.5).normalized();
         let mut nl = Vec3::X.cross(bl).normalized();
@@ -1260,7 +1181,6 @@ mod tests {
             "even inner ridge at {expect_inner:?}; verts={:?}",
             out.verts
         );
-        // Legacy clamped min-dot miter predicts a genuinely different point.
         let min_dot = nv.dot(nl).min(nv.dot(nr));
         let legacy = ridge - nv * (t * (1.0 / min_dot.max(0.45)).clamp(1.0, 2.2));
         assert!(
@@ -1277,11 +1197,9 @@ mod tests {
         let mesh = roof_strip((-1.0, 0.0), (0.0, 1.0), (1.0, 0.0));
         let t = 0.1f64;
         let out = solidify_mesh_ex(&mesh, t, -1.0, false, true, false, 1).unwrap();
-        // Inner ridge vertex: straight down by t*sqrt(2) from the apex.
         let inner = find_vert(&out, Vec3::new(1.0, 0.0, 1.0 - t * std::f64::consts::SQRT_2))
             .expect("inner ridge vertex");
         let p = out.verts[inner];
-        // Perpendicular distances to both original slope planes equal t.
         let a0 = Vec3::new(0.0, -1.0, 0.0);
         let ridge0 = Vec3::new(0.0, 0.0, 1.0);
         let nl = Vec3::new(0.0, -1.0, 1.0).normalized();
@@ -1294,9 +1212,6 @@ mod tests {
 
     #[test]
     fn solidify_nonmanifold_splits_t_junctions_and_rejects_true_nonmanifold_edges() {
-        // Audit K6 (Blender `MOD_solidify_nonmanifold.cc` subset): a sheet
-        // whose left quad spans the T-junction vertex on its right edge.
-        // Verts: 0:(0,0) 1:(2,0) 2:(2,2) 3:(0,2) 4:(2,1) 5:(3,0) 6:(3,1) 7:(3,2)
         let mut mesh = PolyMesh::new();
         for &(x, y) in &[
             (0.0, 0.0),
@@ -1317,14 +1232,8 @@ mod tests {
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "T-split solid must be watertight: {inv:?}");
         assert!((inv.volume.abs() - 1.2).abs() < 1e-6, "volume = area 6 * thickness 0.2: {}", inv.volume);
-        // The direct 1-1 path cannot represent the T-junction: its
-        // self-intersection guard rejects the fixture outright, which is
-        // exactly the gap the non-manifold entry closes.
         let direct_err = solidify_mesh_ex(&mesh, 0.2, 0.0, false, false, false, 1).unwrap_err();
         assert!(direct_err.contains("self-intersecting"), "direct path guard: {direct_err}");
-        // True non-manifold edge (three sheets meeting at a shared spine edge,
-        // T-wall / 3-way fin): decomposes into manifold sheets, solidifies each,
-        // and unions via exact IMesh boolean into a watertight closed solid!
         let mut nm_fin = PolyMesh::new();
         for &(x, y, z) in &[
             (0.0, 0.0, 0.0),
@@ -1348,8 +1257,6 @@ mod tests {
             fin_inv.watertight && fin_inv.non_manifold_edges == 0,
             "non-manifold 3-way fin solid must be watertight: {fin_inv:?}"
         );
-        // Horizontal sheet [-1,1]x[0,1]x[-0.1,0.1] (vol 0.4) + vertical fin [0,1]x[-0.1,0.1]x[0,1]
-        // minus overlap [0,1]x[-0.1,0.1]x[0,0.1] (vol 0.02) = 0.4 + 0.2 - 0.02 = 0.58.
         assert!(
             (fin_inv.volume.abs() - 0.58).abs() < 1e-4,
             "3-way fin solid exact volume 0.58, got {}",

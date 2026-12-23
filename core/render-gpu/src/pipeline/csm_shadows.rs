@@ -1,4 +1,3 @@
-//! Cascaded Shadow Maps (3-split CSM) and dynamic Point/Spot light shadow projection math (`render-gpu::csm_shadows`).
 
 use crate::camera::Camera3D;
 use crate::render_settings::{GpuExtraLight, GpuLightKind};
@@ -9,8 +8,6 @@ pub const MAX_EXTRA_SHADOW_LIGHTS: usize = 5;
 pub const SHADOW_ARRAY_LAYERS: u32 = (CSM_CASCADE_COUNT + MAX_EXTRA_SHADOW_LIGHTS) as u32;
 pub const SHADOW_ARRAY_SIZE: u32 = 1024;
 
-/// Computes 3 directional orthographic light view-projection matrices and far view-space split planes
-/// using a practical logarithmic/uniform split scheme with texel-grid snapping to minimize shimmer.
 pub fn compute_csm_cascades(
     camera: &Camera3D,
     aspect: f32,
@@ -102,7 +99,6 @@ pub fn compute_csm_cascades(
     (vps, splits)
 }
 
-/// Builds a perspective shadow projection matrix for a shadow-casting Spot or Point light.
 pub fn compute_extra_light_shadow_vp(light: &GpuExtraLight, fallback_target: Vec3) -> Mat4 {
     let pos = Vec3::from_array(light.position);
     let far = light.range.max(0.5);
@@ -141,8 +137,6 @@ pub fn compute_extra_light_shadow_vp(light: &GpuExtraLight, fallback_target: Vec
     }
 }
 
-/// Builds 6-face (`+X, -X, +Y, -Y, +Z, -Z`) 90° perspective view-projection matrices
-/// for omnidirectional point-light cube shadow maps (`REN-06`).
 pub fn compute_point_light_cube_vps(pos: Vec3, range: f32) -> [Mat4; 6] {
     let far = range.max(0.5);
     let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.08, far);

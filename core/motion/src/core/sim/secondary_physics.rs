@@ -1,48 +1,26 @@
-//! Deterministic Secondary Animation Physics (`secondary_physics.rs`).
-//!
-//! Single-authority CPU physics module in `motion-core` holding:
-//! - Ballistic gravity jump kinematics & volume-preserving squash-and-stretch (`evaluate_ballistic_jump`)
-//! - Stateless 4-substep backward-Euler damped harmonic oscillator (`evaluate_stateless_spring`)
-//! - Stateless chained angular pendulum integrator (`step_angular_pendulum_substeps`)
-//! - VRM SpringBone Verlet strand & sphere/capsule collider projection (`evaluate_vrm_spring_bone_tip`)
-//!
-//! Previously duplicated inside `aetheria-render`; consolidated here so `aetheria-render`
-//! remains a pure GPU renderer with zero physics solvers (`docs/RENDER.md`, `docs/MOTION.md`).
 
 use glam::Vec3;
 use std::f32::consts::TAU;
 
 pub const GRAVITY_M_S2: f32 = 9.81;
 
-// ============================================================================
-// 1. BALLISTIC GRAVITY JUMP & VOLUME-PRESERVING SQUASH-AND-STRETCH
-// ============================================================================
 
 #[derive(Debug, Clone, Copy)]
 pub struct BallisticJumpSample {
-    /// Pelvis vertical offset in meters (`< 0` crouch/landing squash, `> 0` airborne height).
     pub pelvis_y: f32,
-    /// Vertical velocity in m/s (`> 0` rising, `< 0` falling).
     pub vel_y: f32,
-    /// Airborne foot lift height above floor in meters (`0` when grounded).
     pub foot_air_y: f32,
-    /// True when character is in parabolic free-fall flight.
     pub airborne: bool,
-    /// Forward torso lean angle in radians (crouches forward on wind-up & landing, opens in air).
     pub torso_lean: f32,
-    /// Volume-preserving squash & stretch multiplier `(sx, sy, sz)` with `sx * sy * sz ≈ 1.0`.
     pub squash_stretch: Vec3,
 }
 
-/// Builds a volume-preserving squash & stretch vector from vertical stretch factor `sy` (`0.84..=1.16`).
 pub fn volume_preserving_squash(sy: f32) -> Vec3 {
     let sy = sy.clamp(0.84, 1.16);
     let sxz = (1.0 / sy).sqrt();
     Vec3::new(sxz, sy, sxz)
 }
 
-/// Evaluates a physically grounded jump (`anticipation -> ballistic gravity flight -> landing impulse`)
-/// over normalized beat progress `p in [0, 1]` and total beat duration `dur_sec`.
 pub fn evaluate_ballistic_jump(p: f32, dur_sec: f32, scale: f32) -> BallisticJumpSample {
     let p = p.clamp(0.0, 1.0);
     let dur = dur_sec.max(0.45);
@@ -105,9 +83,6 @@ pub fn evaluate_ballistic_jump(p: f32, dur_sec: f32, scale: f32) -> BallisticJum
     }
 }
 
-// ============================================================================
-// 2. STATELESS BACKWARD-EULER DAMPED HARMONIC SPRING
-// ============================================================================
 
 #[derive(Debug, Clone, Copy)]
 pub struct SpringParams {
@@ -119,7 +94,6 @@ pub struct SpringParams {
 }
 
 impl SpringParams {
-    /// Default damped spring constant for secondary attachments (N/m, N·s/m, kg, m, m).
     pub const DEFAULT_SECONDARY: Self = Self {
         stiffness: 150.0,
         damping: 14.0,
@@ -128,7 +102,6 @@ impl SpringParams {
         gravity_sag: -0.004,
     };
 
-    /// Stiffer secondary spring for lightweight chest/collar accessories (N/m, N·s/m, kg, m, m).
     pub const BOWTIE: Self = Self {
         stiffness: 220.0,
         damping: 16.0,
@@ -138,9 +111,6 @@ impl SpringParams {
     };
 }
 
-/// Evaluates deterministic secondary-motion world offset at time `t` by integrating a damped
-/// harmonic oscillator with 4 backward-Euler substeps per frame across a fixed `pre_roll_frames`
-/// history window.
 pub fn evaluate_stateless_spring<F>(
     t: f32,
     fps: f32,
@@ -186,16 +156,11 @@ where
     offset
 }
 
-// ============================================================================
-// 3. CHAINED ANGULAR PENDULUM INTEGRATOR
-// ============================================================================
 
-/// Natural angular frequency `omega` (rad/s) from normalized strength `0..=1`.
 pub fn angular_omega(strength: f32) -> f32 {
     TAU * 0.8 * 8.0f32.powf(strength.clamp(0.0, 1.0))
 }
 
-/// Damping ratio `zeta` from normalized damping `0..=1` (`1.0` disables oscillation).
 pub fn angular_zeta(damping: f32) -> f32 {
     let d = damping.clamp(0.0, 1.0);
     if d >= 0.999 {
@@ -205,7 +170,6 @@ pub fn angular_zeta(damping: f32) -> f32 {
     }
 }
 
-/// Smooth cubic taper over the older half of the lookback window so leaving the window never pops.
 pub fn angular_window_taper(age: usize, window: usize) -> f32 {
     let x = age as f32 / window.max(1) as f32;
     if x <= 0.5 {
@@ -223,8 +187,6 @@ pub struct AngularPendulumState {
     pub vel_z: f32,
 }
 
-/// Advances a 2-axis angular pendulum oscillator by one frame (`dt`) using backward-Euler substeps
-/// and hard angular swing clamping.
 pub fn step_angular_pendulum_substeps(
     state: &mut AngularPendulumState,
     drive_x: f32,
@@ -264,9 +226,6 @@ pub fn step_angular_pendulum_substeps(
     }
 }
 
-// ============================================================================
-// 4. VRM SPRINGBONE VERLET CHAIN & COLLIDER PROJECTION
-// ============================================================================
 
 #[derive(Debug, Clone, Copy)]
 pub struct SpringBoneCollider {
@@ -289,8 +248,6 @@ pub struct SpringBoneJointParams {
     pub phase_seed: f32,
 }
 
-/// Pushes a spring-bone tip outside all world-space sphere/capsule colliders while preserving
-/// exact bone length from `base_pos`.
 pub fn push_spring_tip_out_of_colliders(
     tip: Vec3,
     base_pos: Vec3,
@@ -340,8 +297,6 @@ pub fn push_spring_tip_out_of_colliders(
     }
 }
 
-/// Evaluates deterministic stateless pre-warmed Verlet spring-bone tip position at `t_sec`
-/// with wind gusts, walk bounce, actor inertia, gravity, stiffness restore, and collider pushout.
 pub fn evaluate_vrm_spring_bone_tip(
     params: &SpringBoneJointParams,
     actor_world_vel: Vec3,

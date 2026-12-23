@@ -1,8 +1,3 @@
-//! Deterministic Construction Grammar (`ConstructionGrammar`).
-//!
-//! Validates a universal `ConstructionIr` and compiles every component intent, modifier stack,
-//! relational placement, and material assignment into deterministic, valid **Forma-Pipe** code.
-//! Zero hardcoded per-object templates; works identically across all 3D domains.
 
 use crate::universal_construction::ir::{
     BooleanOpKind, ConstructionIr, GeometryIntent, LoftSectionSpec, MaterialSpec, ModifierOp,
@@ -468,7 +463,6 @@ fn validate_modifier_op(op: &ModifierOp, ctx: &str) -> Result<(), String> {
     }
 }
 
-/// Validate a `ConstructionIr` and compute a deterministic topological build order (rejecting cycles).
 pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> {
     if ir.object_id.trim().is_empty() {
         return Err("[CHECK] ConstructionIr.object_id cannot be empty".into());
@@ -497,7 +491,6 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
         }
     }
 
-    // Build dependency graph (parent + placement target) and run Kahn's topological sort.
     let n = ir.components.len();
     let mut in_deg = vec![0usize; n];
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -560,7 +553,6 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
     Ok(order)
 }
 
-/// Compile a `GeometryIntent` into a valid Forma-Pipe geometry expression.
 pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
     match intent {
         GeometryIntent::Primitive {
@@ -842,8 +834,6 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
             let exprs: Vec<String> = items.iter().map(emit_geometry_expr).collect();
             format!("union([{}])", exprs.join(", "))
         }
-        // Direct Forma surface & Loverocks SDF field intents are materialized natively
-        // in `materialize_direct_geometry_intent` before Forma-Pipe modifiers run.
         GeometryIntent::SdfHalfspace { .. } => "# direct:geometry::core::sdf::extract_sdf_field".to_string(),
         GeometryIntent::DynamicRibbon { .. } => "# direct:geometry::core::surfaces::make_ribbon_from_chain".to_string(),
         GeometryIntent::ConformalPatch { .. } => "# direct:geometry::core::surfaces::make_conformal_spherical_patch".to_string(),
@@ -854,9 +844,6 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
     }
 }
 
-/// Materializes `GeometryIntent` variants backed directly by `geometry::core::{surfaces, sdf}`
-/// (`DynamicRibbon`, `ConformalPatch`, `TaperedCapsule`, `OpenSheet`, `SdfHalfspace`).
-/// Returns `Ok(None)` for standard Forma-Pipe intents compiled via [`emit_geometry_expr`].
 pub fn materialize_direct_geometry_intent(
     intent: &GeometryIntent,
     op_id: u32,
@@ -1012,8 +999,6 @@ pub fn materialize_direct_geometry_intent(
     }
 }
 
-/// Compile a `ModifierOp` into an optional Forma-Pipe stage.
-/// Returns `None` for [`ModifierOp::Condition`] and [`ModifierOp::Stack`], which execute outside Forma-Pipe stages.
 pub fn emit_modifier_stage_opt(op: &ModifierOp) -> Option<String> {
     if matches!(op, ModifierOp::Condition { .. } | ModifierOp::Stack { .. }) {
         return None;
@@ -1021,7 +1006,6 @@ pub fn emit_modifier_stage_opt(op: &ModifierOp) -> Option<String> {
     Some(emit_modifier_stage(op))
 }
 
-/// Compile a `ModifierOp` into a Forma-Pipe stage.
 pub fn emit_modifier_stage(op: &ModifierOp) -> String {
     match op {
         ModifierOp::Bevel {
@@ -1221,7 +1205,6 @@ pub fn emit_modifier_stage(op: &ModifierOp) -> String {
     }
 }
 
-/// Compile a `MaterialSpec` into a Forma-Pipe `mat(...)` stage.
 pub fn emit_material_stage(name: &str, mat: &MaterialSpec) -> String {
     let [r, g, b] = mat.color;
     let mut parts = vec![

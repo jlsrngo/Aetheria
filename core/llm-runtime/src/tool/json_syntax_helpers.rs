@@ -1,8 +1,4 @@
-//! Low-level string-scanning syntax repair primitives for malformed JSON tool arguments.
-//!
-//! Used by `tool::json_repair::parse_or_repair_tool_args`.
 
-/// Strips ```` ```json ```` and ```` ``` ```` wrapper fences.
 pub(crate) fn strip_markdown_fences(s: &str) -> &str {
     let mut cleaned = s.trim();
     if cleaned.starts_with("```") {
@@ -18,7 +14,6 @@ pub(crate) fn strip_markdown_fences(s: &str) -> &str {
     cleaned.trim()
 }
 
-/// Escapes literal newlines, carriage returns, and unescaped tabs inside string literals.
 pub(crate) fn escape_control_chars_in_strings(input: &str) -> String {
     let mut output = String::with_capacity(input.len() + 32);
     let mut in_string = false;
@@ -58,7 +53,6 @@ pub(crate) fn escape_control_chars_in_strings(input: &str) -> String {
     output
 }
 
-/// Removes trailing commas before `}` or `]`.
 pub(crate) fn remove_trailing_commas(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let chars: Vec<char> = input.chars().collect();
@@ -109,7 +103,6 @@ pub(crate) fn remove_trailing_commas(input: &str) -> String {
     output
 }
 
-/// Closes any unclosed string literals and matching braces/brackets.
 pub(crate) fn auto_close_json_brackets(input: &str) -> String {
     let mut output = input.to_string();
     let mut in_string = false;
@@ -159,7 +152,6 @@ pub(crate) fn auto_close_json_brackets(input: &str) -> String {
     output
 }
 
-/// Simple heuristic to convert single-quoted JSON keys and strings to double-quoted JSON.
 pub(crate) fn repair_single_quotes(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut in_double_quote = false;

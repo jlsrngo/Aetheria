@@ -1,29 +1,16 @@
-//! VSE real-time video scopes (`scene_core::sequencer::scopes`, K-CMP15).
-//!
-//! Pure functions over a preview `FloatImage`: luma waveform
-//! (per-column 256-bin luma histograms), RGB parade (per-channel
-//! 256-bin histograms), vectorscope (64×64 Cb/Cr density, BT.601),
-//! per-channel statistics, over/underexposed zebra counts, safe-area
-//! geometry, and small grayscale/tinted scope renders for UI
-//! previews. Luma uses BT.709 coefficients; parade/waveform bins
-//! quantize `round(clamp(v,0,1)*255)`.
 
 use crate::compositor::FloatImage;
 use serde::{Deserialize, Serialize};
 
 pub const SCOPE_BINS: usize = 256;
 pub const VECTOR_BINS: usize = 64;
-/// Luma at/above this counts as overexposed (zebra).
 pub const OVEREXPOSED_LUMA: f32 = 0.99;
-/// Luma at/below this counts as underexposed (zebra).
 pub const UNDEREXPOSED_LUMA: f32 = 0.01;
 
-/// BT.709 luma of a pixel.
 pub fn bt709_luma(r: f32, g: f32, b: f32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// BT.601 luma (vectorscope reference).
 fn bt601_luma(r: f32, g: f32, b: f32) -> f32 {
     0.299 * r + 0.587 * g + 0.114 * b
 }
@@ -32,7 +19,6 @@ fn bin256(v: f32) -> usize {
     (v.clamp(0.0, 1.0) * 255.0).round() as usize
 }
 
-/// Per-channel min/max/mean statistics (K-CMP15).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelStats {
@@ -41,15 +27,11 @@ pub struct ChannelStats {
     pub mean: f32,
 }
 
-/// Full scope analysis of one frame (K-CMP15).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopeData {
-    /// Per-column luma histograms: `waveform[x][bin]`, width = image width.
     pub waveform: Vec<Vec<u32>>,
-    /// RGB parade histograms: `parade[channel][bin]`, 3×256.
     pub parade: Vec<Vec<u32>>,
-    /// Vectorscope density, row-major 64×64 (y down).
     pub vectorscope: Vec<u32>,
     pub channel_stats: [ChannelStats; 3],
     pub luma_min: f32,
@@ -60,7 +42,6 @@ pub struct ScopeData {
     pub pixel_count: u32,
 }
 
-/// Analyzes a frame into all scope data (K-CMP15).
 pub fn analyze_scopes(img: &FloatImage) -> ScopeData {
     let w = img.width as usize;
     let mut waveform = vec![vec![0u32; SCOPE_BINS]; w];
@@ -134,8 +115,6 @@ pub fn analyze_scopes(img: &FloatImage) -> ScopeData {
     }
 }
 
-/// Safe-area rectangles (K-CMP15): action-safe (90 %) and title-safe
-/// (80 %) centered rects as `(x0, y0, x1, y1)` in pixels.
 pub fn safe_area_rects(width: u32, height: u32) -> ([f32; 4], [f32; 4]) {
     let rect = |frac: f32| -> [f32; 4] {
         let mx = (1.0 - frac) * 0.5 * width as f32;
@@ -145,8 +124,6 @@ pub fn safe_area_rects(width: u32, height: u32) -> ([f32; 4], [f32; 4]) {
     (rect(0.9), rect(0.8))
 }
 
-/// Grayscale luma-waveform render: `width = image width`,
-/// `height = 256` (bin 255 at top), intensity normalized per column.
 pub fn render_waveform(img: &FloatImage) -> FloatImage {
     let data = analyze_scopes(img);
     let h = SCOPE_BINS as u32;
@@ -170,8 +147,6 @@ pub fn render_waveform(img: &FloatImage) -> FloatImage {
     }
 }
 
-/// Tinted RGB parade render: three 256-wide panels side by side,
-/// grayscale intensity tinted by channel, `height = 256`.
 pub fn render_parade(img: &FloatImage) -> FloatImage {
     let data = analyze_scopes(img);
     let h = SCOPE_BINS as u32;
@@ -202,7 +177,6 @@ pub fn render_parade(img: &FloatImage) -> FloatImage {
     }
 }
 
-/// Grayscale vectorscope render (64×64, density-normalized).
 pub fn render_vectorscope(img: &FloatImage) -> FloatImage {
     let data = analyze_scopes(img);
     let max = data.vectorscope.iter().copied().max().unwrap_or(0).max(1) as f32;
@@ -238,20 +212,16 @@ mod tests {
         let img = px(&[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]);
         let s = analyze_scopes(&img);
         assert_eq!(s.pixel_count, 2);
-        // Parade: R bin255 + bin0; B bin255 (px1) + bin0 (px0).
         assert_eq!(s.parade[0][255], 1);
         assert_eq!(s.parade[0][0], 1);
         assert_eq!(s.parade[2][255], 1);
         assert_eq!(s.parade[2][0], 1);
         assert_eq!(s.parade[1][0], 2);
-        // Stats.
         assert_eq!(s.channel_stats[0].min, 0.0);
         assert_eq!(s.channel_stats[0].max, 1.0);
         assert!((s.channel_stats[0].mean - 0.5).abs() < 1e-6);
-        // Waveform: red luma 0.2126 -> bin 54; blue 0.0722 -> bin 18.
         assert_eq!(s.waveform[0][54], 1, "red luma bin");
         assert_eq!(s.waveform[1][18], 1, "blue luma bin");
-        // Vectorscope totals equal pixel count; red lands at (22, 0).
         assert_eq!(s.vectorscope.iter().sum::<u32>(), 2);
         assert_eq!(s.vectorscope[22], 1, "red at gx=22, gy=0");
         assert_eq!((s.overexposed, s.underexposed), (0, 0));
@@ -270,7 +240,6 @@ mod tests {
 
         let wave = render_waveform(&px(&[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]));
         assert_eq!((wave.width, wave.height), (2, 256));
-        // bin 54 (row 201) col 0 is the column max -> intensity 1.
         let i = (201 * 2) * 4;
         assert!((wave.data[i] - 1.0).abs() < 1e-6, "waveform peak {}", wave.data[i]);
         let parade = render_parade(&white);

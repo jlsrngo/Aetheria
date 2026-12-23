@@ -1,6 +1,3 @@
-//! Smart Sound Effects (SFX) Tool for Aetheria Engine.
-//! Intelligently computes context-aware sound effect cues (whoosh, pop, impact, chime, typewriter)
-//! with a built-in density guard to ensure video audio stays clean, dynamic, and never cluttered.
 
 use serde_json::{json, Value};
 use tokio::process::Command;

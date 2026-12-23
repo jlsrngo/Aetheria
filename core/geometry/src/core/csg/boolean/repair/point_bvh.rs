@@ -1,4 +1,3 @@
-//! Point BVH over seam vertices (T-junction resolver support).
 use super::super::prelude::*;
 
 pub(crate) struct PtBvhNode {
@@ -8,7 +7,6 @@ pub(crate) struct PtBvhNode {
     pub(crate) count: u32,
 }
 
-/// Compact 3D point-BVH over boundary vertex indices for O(log B + k) T-junction queries.
 pub(crate) struct PointBvh {
     nodes: Vec<PtBvhNode>,
     verts: Vec<usize>,

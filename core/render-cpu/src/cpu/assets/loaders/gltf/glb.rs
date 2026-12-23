@@ -1,4 +1,3 @@
-//! GLB container parsing (JSON chunk, binary-source streaming, loader entry points).
 use crate::ir::Scene;
 
 use super::super::json::parse_json;
@@ -161,8 +160,6 @@ impl<'a> BinSource<'a> {
     }
 }
 
-/// Stream a `.glb` directly from disk: reads only the small JSON chunk + on-demand accessor/image
-/// byte ranges so a 70 MB `.glb` never sits in RAM simultaneously with decoded meshes & BVH4!
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn load_glb_file(
     scene: &mut Scene,

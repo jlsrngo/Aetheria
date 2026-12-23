@@ -106,7 +106,6 @@ export const Timeline: React.FC<TimelineProps> = ({
     return Array.isArray(saved) ? saved : [];
   }, [activeComposition.props.propertyDrivers]);
 
-  // Merge local 60fps drag override so dragging never re-renders the player on every pixel
   const layers = useMemo(() => {
     if (!interactions.dragOverride) return baseLayers;
     const override = interactions.dragOverride;
@@ -255,7 +254,6 @@ export const Timeline: React.FC<TimelineProps> = ({
             actions.updateActiveProps({ fcurveChannels: nextChannels });
             const offsetYCh = nextChannels.find((c) => c.property === "offsetY");
             if (offsetYCh) {
-              // K-MOT14: offset preview value comes from Rust `core/motion`.
               const safeFps = Math.max(1, fps);
               void sampleMotion({
                 t: currentFrame / safeFps,

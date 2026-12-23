@@ -1,7 +1,3 @@
-//! Local Video Attachment Probing & Keyframe Extraction via FFmpeg.
-//!
-//! Provides lightweight duration/dimension probing, audio track extraction, sample frame
-//! extraction, and 4x4 storyboard contact-sheet rendering for locally attached videos.
 
 use base64::prelude::*;
 use std::path::Path;

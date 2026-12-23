@@ -1,10 +1,3 @@
-//! Core Compositional Arbitrary Rigging, Constraints, Drivers & Forma DQS/GVB/CoR Skinning
-//! (`rigging::core`), plus the low-level rig graph, clip, math, mesh, DSL, and transactional
-//! state kernel.
-//!
-//! Grouped by concern: [`graph`] (rig DAG & scene), [`anim`] (clips, cloth, DSL, 2D kernel),
-//! [`deform`] (GVB/CoR/DQS/LBS), and [`drivers`] (constraints). Every module is also
-//! re-exported at `core::<module>` so existing public paths stay stable.
 
 pub mod anim;
 pub mod deform;

@@ -1,4 +1,3 @@
-//! Garland-Heckbert quadric-error decimation.
 use crate::math::{SymMat4, Vec3};
 use crate::mesh::Mesh;
 use crate::qem_policy::{extract_live_qem_features, score_qem_multiplier};
@@ -37,9 +36,6 @@ impl PartialOrd for CollapseCandidate {
     }
 }
 
-/// Garland-Heckbert Quadric Error Metric (QEM) edge-collapse decimation.
-/// Reduces `mesh` toward `target_tris` while preserving silhouette, boundary edges,
-/// manifoldness, and preventing triangle fold-overs.
 pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
     let target_tris = target_tris.max(4);
     if mesh.tris.len() <= target_tris {
@@ -75,7 +71,6 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
     let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); nv];
     let mut quadrics = vec![SymMat4::zero(); nv];
 
-    // Count undirected edges to detect boundary edges
     let mut edge_cnt: HashMap<(usize, usize), usize> = HashMap::with_capacity(nt * 2);
     for (ti, &t) in tris.iter().enumerate() {
         let a = verts[t[0]];
@@ -98,7 +93,6 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
         }
     }
 
-    // Detect material-seam & part-seam vertices so multi-material / multi-part borders stay sharp
     let mut is_mat_seam = vec![false; nv];
     if keep_mats || keep_parts {
         for vi in 0..nv {
@@ -118,14 +112,12 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
         }
     }
 
-    // Add strong perpendicular preservation planes along boundary edges
     let mut is_boundary_vert = vec![false; nv];
     for (&(u, v), &cnt) in &edge_cnt {
         if cnt == 1 {
             is_boundary_vert[u] = true;
             is_boundary_vert[v] = true;
             let e = (verts[v] - verts[u]).norm();
-            // Pick arbitrary perpendicular plane weighted 25x
             let up = if e.z.abs() < 0.9 {
                 Vec3::new(0.0, 0.0, 1.0)
             } else {
@@ -156,7 +148,6 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
         let q = quadrics[u].add(&quadrics[v]);
         let mid = (verts[u] + verts[v]) * 0.5;
         let (pos, raw_cost) = if let Some(opt) = q.solve_optimal() {
-            // Clamp wild optimal points that jump far outside edge segment
             let edge_len = (verts[v] - verts[u]).len().max(1e-6);
             if (opt - mid).len() <= edge_len * 1.5 {
                 (opt, q.eval(opt).max(0.0))
@@ -197,14 +188,14 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
             is_b[u] || is_b[v],
         ) {
             Some(feat) => score_qem_multiplier(&feat),
-            None => 1e4, // Currently folds/degenerates 1-ring; defer behind valid collapses
+            None => 1e4,
         };
         let mut cost = (raw_cost / diag2 + 1e-10) * mult;
         if is_b[u] != is_b[v] {
-            cost += 1e3; // strongly discourage collapsing interior onto boundary
+            cost += 1e3;
         }
         if is_ms[u] != is_ms[v] {
-            cost += 0.25; // discourage drifting material seams across multi-material parts
+            cost += 0.25;
         }
         CollapseCandidate {
             cost,
@@ -244,8 +235,6 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
             continue;
         }
 
-        // Link condition check: for manifold preservation, vertices shared by u and v's 1-rings
-        // must ONLY be the opposite vertices of triangles containing edge (u, v).
         let mut u_nbrs: HashSet<usize> = HashSet::new();
         let mut v_nbrs: HashSet<usize> = HashSet::new();
         let mut shared_tris: Vec<usize> = Vec::new();
@@ -282,7 +271,6 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
             continue;
         }
 
-        // Check normal flip / fold-over on all surviving adjacent triangles
         let mut flip = false;
         for &ti in vert_tris[u].iter().chain(vert_tris[v].iter()) {
             if !tri_alive[ti] || shared_tris.contains(&ti) {
@@ -318,7 +306,6 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
             continue;
         }
 
-        // Commit collapse: merge v into u at cand.pos
         if keep_colors {
             for k in 0..4 {
                 colors[u][k] = 0.5 * (colors[u][k] + colors[v][k]);
@@ -360,7 +347,6 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
         }
         vert_tris[u].retain(|&ti| tri_alive[ti]);
 
-        // Re-push incident edges of u
         let mut pushed: HashSet<usize> = HashSet::new();
         for &ti in &vert_tris[u] {
             for &w in &tris[ti] {
@@ -407,7 +393,7 @@ pub fn decimate_qem(mesh: &mut Mesh, target_tris: usize) {
     }
     mesh.verts = verts;
     mesh.tris = out_tris;
-    mesh.uvs.clear(); // UVs should be re-packed after decimation
+    mesh.uvs.clear();
     mesh.tri_mat = out_mats;
     mesh.tri_part = out_parts;
     mesh.colors = colors;

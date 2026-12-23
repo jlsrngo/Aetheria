@@ -1,9 +1,6 @@
-//! Output assembly, vertex welding, and precomputed operand-A state.
 use super::prelude::*;
 use super::*;
 
-/// Precomputed operand-A state (`tris_a`, `bvh_a`, material remap, tag table prefix) so
-/// perturbation retries only re-triangulate and re-index perturbed operand B.
 pub(crate) struct PreparedCsgA<'a> {
     a: &'a PolyMesh,
     tris_a: Vec<Tri>,
@@ -16,11 +13,6 @@ pub(crate) struct PreparedCsgA<'a> {
 
 impl<'a> PreparedCsgA<'a> {
     pub(crate) fn new(a: &'a PolyMesh, b: &PolyMesh, index_materials: bool) -> Self {
-        // Merge material palettes from A and B (invariant across vertex perturbations of B).
-        // Transfer mode dedup-appends B materials by equality; Index mode
-        // (audit B9 residual) keeps A's palette and remaps B slots by
-        // material match, else slot index, else 0
-        // (BKE_object_material_remap_calc semantics).
         let mut merged_mats = a.materials.clone();
         let mut b_mat_remap: Vec<u16> = Vec::new();
         if !b.materials.is_empty() {
@@ -105,16 +97,11 @@ impl<'a> PreparedCsgA<'a> {
         let tris_a = &self.tris_a;
         let bvh_a = &self.bvh_a;
 
-        // Only spawn an OS thread for very large meshes (>=8,000 tris) on native targets (never wasm32).
         #[cfg(not(target_arch = "wasm32"))]
         let out_tris = if tris_a.len() + tris_b.len() >= 8_000 {
             std::thread::scope(|s| {
                 let h_b = s.spawn(|| process_csg_side(&tris_b, tris_a, bvh_a, op, false, &tol));
                 let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true, &tol);
-                // Audit B14: a worker panic degrades to an empty side
-                // contribution; the assembled mesh then has boundary
-                // edges and the candidate is rejected downstream
-                // instead of unwinding through the caller.
                 let out_b = h_b.join().unwrap_or_default();
                 out_a.extend(out_b);
                 out_a
@@ -155,8 +142,6 @@ pub(crate) fn assemble_clean_mesh(
     let mut m = PolyMesh::new();
     m.verts.reserve(out_tris.len() * 3);
     m.faces.reserve(out_tris.len());
-    // Stash `ot.tag_idx` in `f.op_id` while running weld/cancel/T-junction/simplify so zero heap
-    // `String` tag clones occur for intermediate or collapsed faces; materialize tags once at end.
     for ot in out_tris {
         let base = m.verts.len();
         m.verts.push(ot.v[0]);

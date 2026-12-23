@@ -1,6 +1,3 @@
-//! Canonical Session Error Taxonomy & Event Helper — mirrors `packages/core/src/session/to-session-error.ts`.
-//! Maps raw provider or transport error strings into structured UI-safe error categories
-//! and emits canonical `session.error` events.
 
 use serde_json::{json, Value};
 

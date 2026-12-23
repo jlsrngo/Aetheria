@@ -1,14 +1,9 @@
-//! Curves & 2D Sketch Extrusion with Holes:
-//! - Bezier & clamped uniform B-Spline / NURBS 3D curve evaluators (Cox-de Boor)
-//! - 2D polygon extrusion with arbitrary inner holes (mutual-visibility bridge + ear-clipping)
-//! - Variable-scale & twist 3D rail sweep (`make_sweep_advanced`)
 
 use crate::analytic::{AnalyticSurface, SurfaceRef};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::{smallvec, SmallVec};
 
-/// Single cubic Bezier control point matching Blender `BezTriple` (`C15`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BezTriple {
     pub handle_left: Vec3,
@@ -16,7 +11,6 @@ pub struct BezTriple {
     pub handle_right: Vec3,
 }
 
-/// Evaluate a multi-segment cubic Bezier spline from Blender `BezTriple`s (`C15`).
 pub fn eval_bezier_poly_curve(
     triples: &[BezTriple],
     cyclic: bool,
@@ -65,7 +59,6 @@ pub fn eval_bezier_poly_curve(
     Ok(out)
 }
 
-/// Knot vector family for NURBS evaluation (`C12`/`C14`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NurbsKnotMode {
     #[default]
@@ -75,8 +68,6 @@ pub enum NurbsKnotMode {
     Custom,
 }
 
-/// Full NURBS curve options supporting cyclic periodic splines, arbitrary knot modes,
-/// and per-span resolution (`C12–C14`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NurbsCurveOptions {
     pub degree: usize,
@@ -115,7 +106,6 @@ fn nurbs_build_knots(
         {
             return Ok(custom.to_vec());
         }
-        // Uniform periodic spacing so cyclic wrap evaluates cleanly over [knots[p], knots[n]].
         return Ok((0..m).map(|i| i as f64).collect());
     }
     match mode {
@@ -135,7 +125,6 @@ fn nurbs_build_knots(
         }
         NurbsKnotMode::Uniform => Ok((0..m).map(|i| i as f64 / (m - 1).max(1) as f64).collect()),
         NurbsKnotMode::Bezier => {
-            // Endpoint-clamped piecewise Bezier knots (multiplicity p at interior segment joins).
             let mut knots = Vec::with_capacity(m);
             for _ in 0..=p {
                 knots.push(0.0);
@@ -269,7 +258,6 @@ pub(crate) fn eval_nurbs_with_knots_core(
     out
 }
 
-/// Evaluate a Bezier curve (De Casteljau) across `segs` segments.
 pub fn eval_bezier_3d(ctrl: &[Vec3], segs: usize) -> Result<Vec<Vec3>, String> {
     if ctrl.len() < 2 {
         return Err("bezier requires at least 2 control points".into());
@@ -306,10 +294,6 @@ fn eval_nurbs_core(ctrl: &[Vec3], weights: &[f64], p: usize, total_segments: usi
     out
 }
 
-/// Evaluate a clamped uniform B-Spline / NURBS curve (Cox-de Boor) of `degree` (1..=5).
-/// Weights must be finite and positive; legacy segments clamp remains on [`eval_nurbs_3d`],
-/// whereas [`eval_nurbs_3d_opts`] supports cyclic periodic curves, custom/uniform/Bezier
-/// knots, and arbitrary positive per-span resolution (`C12–C14`).
 pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs: usize) -> Result<Vec<Vec3>, String> {
     let n = ctrl.len();
     if n < 2 {
@@ -341,9 +325,6 @@ pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs
     Ok(eval_nurbs_core(ctrl, &resolved, p, segs))
 }
 
-/// Full Blender-parity NURBS evaluator supporting cyclic periodic curves, uniform /
-/// clamped-uniform / Bezier / custom knot vectors, validated finite positive weights,
-/// and per-span resolution (`C12–C14`).
 pub fn eval_nurbs_3d_opts(
     ctrl: &[Vec3],
     weights: Option<&[f64]>,
@@ -434,11 +415,6 @@ pub fn eval_nurbs_3d_opts(
     }
 }
 
-/// Per-span-resolution NURBS evaluation with validated degree and
-/// weights (audit C12 residual): `resolution_per_span` samples per
-/// knot span (Blender curve resolution semantics), degree is taken
-/// verbatim (1..n-1, no silent cap at 5), and weights must be
-/// finite and positive with length matching the control points.
 pub fn eval_nurbs_3d_ex(
     ctrl: &[Vec3],
     weights: Option<&[f64]>,
@@ -509,7 +485,6 @@ fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
             for &k in &rem {
                 if k == ip || k == ic || k == inx { continue; }
                 let pk = poly[k];
-                // Ignore bridge duplicate coordinates
                 if (pk.0 - a.0).abs() < 1e-10 && (pk.1 - a.1).abs() < 1e-10 { continue; }
                 if (pk.0 - b.0).abs() < 1e-10 && (pk.1 - b.1).abs() < 1e-10 { continue; }
                 if (pk.0 - c.0).abs() < 1e-10 && (pk.1 - c.1).abs() < 1e-10 { continue; }
@@ -528,7 +503,6 @@ fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
             }
         }
         if !clipped {
-            // Degenerate/collinear fallback: clip best positive-area corner
             let mut best_i = 0usize;
             let mut best_a = -1e30;
             for i in 0..m {
@@ -556,7 +530,6 @@ fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
     tris
 }
 
-/// Ray-casting point-in-polygon test in 2D (even-odd rule).
 pub(crate) fn pt_in_poly_2d(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
     let n = poly.len();
     let mut inside = false;
@@ -578,7 +551,6 @@ pub(crate) fn pt_in_poly_2d(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
 
 pub(crate) type HoleLoop2d = (Vec<(f64, f64)>, Vec<usize>);
 
-/// Whether `p` lies on the open segment `a`-`b` (not at its ends), within a scale-relative tolerance.
 fn pt_on_open_seg_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
@@ -595,8 +567,6 @@ fn pt_on_open_seg_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
     t > end_eps && t < 1.0 - end_eps
 }
 
-/// Whether the direction from loop vertex `a` (between `prev` and `next`) toward `b` points into
-/// the region on the loop's left (the material side of a CCW outer loop or a CW hole loop).
 fn locally_inside_2d(prev: (f64, f64), a: (f64, f64), next: (f64, f64), b: (f64, f64)) -> bool {
     if cross2d(prev, a, next) > 0.0 {
         cross2d(a, next, b) > 0.0 && cross2d(prev, a, b) > 0.0
@@ -605,13 +575,6 @@ fn locally_inside_2d(prev: (f64, f64), a: (f64, f64), next: (f64, f64), b: (f64,
     }
 }
 
-/// Index of the vertex of `stitched` to bridge hole vertex `h_pts[h_start]` to.
-///
-/// Prefers the closest vertex (penalising ones to the left) whose bridge provably stays inside the
-/// region: it crosses no edge, passes through no vertex of the stitched loop, this hole or any hole
-/// still to be stitched, and its midpoint lies inside `outer` and outside every hole (#184: a bridge
-/// that ran through its own hole produced overlapping triangles). If no such bridge exists (degenerate
-/// input) it falls back to plain edge-crossing visibility, as before.
 fn choose_hole_bridge(
     stitched: &[(f64, f64)],
     h_pts: &[(f64, f64)],
@@ -638,8 +601,6 @@ fn choose_hole_bridge(
                 ei != h_start && en != h_start && segs_properly_intersect(hp, op, h_pts[ei], h_pts[en])
             });
             if !blocked && strict {
-                // Enter each end through its material-side wedge: a vertex already used by an
-                // earlier bridge appears twice, and only one copy faces this hole.
                 let (sp, sn_) = (stitched[(oi + sn - 1) % sn], stitched[(oi + 1) % sn]);
                 let (hp_prev, hp_next) = (h_pts[(h_start + hn - 1) % hn], h_pts[(h_start + 1) % hn]);
                 if !locally_inside_2d(sp, op, sn_, hp) || !locally_inside_2d(hp_prev, hp, hp_next, op) {
@@ -683,8 +644,6 @@ fn choose_hole_bridge(
     0
 }
 
-/// Triangulate a CCW 2D outer polygon with zero or more CW inner holes, returning
-/// triangle index triples using the caller's mesh vertex indices.
 pub(crate) fn triangulate_polygon_with_holes_2d(
     outer_pts: &[(f64, f64)],
     outer_idx: &[usize],
@@ -696,7 +655,6 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
     let mut stitched_pts: Vec<(f64, f64)> = outer_pts.to_vec();
     let mut stitched_idx: Vec<usize> = outer_idx.to_vec();
 
-    // Sort holes descending by rightmost X so earlier bridges never obstruct later holes.
     let mut hole_order: Vec<(usize, usize, f64)> = holes
         .iter()
         .enumerate()
@@ -742,8 +700,6 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
     ear_clip_2d(&stitched_pts, &stitched_idx)
 }
 
-/// Extrude a 2D polygon with arbitrary inner holes along Z in `[z0, z1]` into a 100% watertight solid!
-/// Uses mutual-visibility hole bridging (sorted by rightmost hole vertex) + ear-clipping triangulation.
 pub fn make_extrude_2d_with_holes(
     outer_in: &[(f64, f64)],
     holes_in: &[Vec<(f64, f64)>],
@@ -764,7 +720,7 @@ pub fn make_extrude_2d_with_holes(
 
     let mut outer = outer_in.to_vec();
     if poly_area_2d(&outer) < 0.0 {
-        outer.reverse(); // CCW
+        outer.reverse();
     }
 
     let mut holes: Vec<Vec<(f64, f64)>> = Vec::with_capacity(holes_in.len());
@@ -774,12 +730,11 @@ pub fn make_extrude_2d_with_holes(
         }
         let mut hv = h.clone();
         if poly_area_2d(&hv) > 0.0 {
-            hv.reverse(); // CW for inner holes
+            hv.reverse();
         }
         holes.push(hv);
     }
 
-    // Add all bottom and top vertices directly to PolyMesh
     let mut m = PolyMesh::new();
     let mut bot_loops: Vec<Vec<usize>> = Vec::with_capacity(1 + holes.len());
     let mut top_loops: Vec<Vec<usize>> = Vec::with_capacity(1 + holes.len());
@@ -802,7 +757,6 @@ pub fn make_extrude_2d_with_holes(
         top_loops.push(ht);
     }
 
-    // Build side walls: outer (CCW -> outward) and inner holes (CW -> inward toward hole cavity!)
     for (li, (bl, tl)) in bot_loops.iter().zip(top_loops.iter()).enumerate() {
         let k = bl.len();
         let tag = if li == 0 { "side" } else { "hole" };
@@ -812,7 +766,6 @@ pub fn make_extrude_2d_with_holes(
         }
     }
 
-    // Bridge all holes into the outer polygon (sorted descending by max-X vertex of each hole)
     let mut hole_order: Vec<(usize, usize, f64)> = holes
         .iter()
         .enumerate()
@@ -841,7 +794,6 @@ pub fn make_extrude_2d_with_holes(
         let best_oi = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, &outer, &all_holes);
         let sn = stitched_pts.len();
 
-        // Splice hole loop (starting at h_start) into stitched polygon at best_oi
         let hn = h_pts.len();
         let mut new_pts = Vec::with_capacity(sn + hn + 2);
         let mut new_top = Vec::with_capacity(sn + hn + 2);
@@ -868,7 +820,6 @@ pub fn make_extrude_2d_with_holes(
         stitched_bot = new_bot;
     }
 
-    // Triangulate top cap (CCW -> +Z) and bottom cap (CW -> -Z)
     let top_tris = ear_clip_2d(&stitched_pts, &stitched_top);
     let bot_tris = ear_clip_2d(&stitched_pts, &stitched_bot);
     let s_top = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z_hi), Vec3::Z));
@@ -914,7 +865,6 @@ pub(crate) fn arc_length_params(path: &[Vec3], closed: bool) -> Vec<f64> {
     }
 }
 
-/// Advanced 3D rail sweep supporting arc-length linear taper (`scale_end`) and progressive twist (`twist_deg`, `C18`).
 pub fn make_sweep_advanced(
     profile_2d: &[(f64, f64)],
     path: &[Vec3],
@@ -971,20 +921,13 @@ pub fn make_sweep_advanced(
     Ok(m)
 }
 
-/// Bevel/taper/twist controls for [`make_curve_tube`] (Blender curve bevel settings).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurveBevelSpec {
-    /// Scales the profile into bevel radius units (Blender `bevel_depth`).
     pub bevel_depth: f64,
-    /// Chaikin subdivision passes applied to the profile before sweeping.
     pub bevel_resolution: usize,
-    /// Per-station taper samples along the curve; empty means linear to `scale_end`.
     pub taper_curve: Vec<f64>,
-    /// Linear taper end scale used when `taper_curve` is empty.
     pub scale_end: f64,
-    /// Progressive twist over the curve length, in degrees.
     pub twist_deg: f64,
-    /// Fill the tube ends with cap faces (open curves only).
     pub fill_caps: bool,
 }
 
@@ -1016,8 +959,6 @@ fn chaikin_closed_profile(profile: &[(f64, f64)], iterations: usize) -> Vec<(f64
     current
 }
 
-/// Sweeps a bevel profile along a curve with per-point radii, taper curve, twist, and
-/// optional end caps (Blender curve-object bevel depth/resolution/taper equivalent).
 pub fn make_curve_tube(
     centers: &[Vec3],
     radii: &[f64],
@@ -1129,10 +1070,6 @@ mod curve_tube_tests {
 
     #[test]
     fn nurbs_ex_per_span_resolution_and_degree_validation() {
-        // Audit C12 residual: legacy eval clamps degree to <=5 and
-        // treats resolution as a total segment count. The _ex entry
-        // uses Blender-style per-span resolution, validated degree
-        // (no silent cap) and strict weights.
         let ctrl = vec![
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(1.0, 2.0, 0.0),
@@ -1140,11 +1077,9 @@ mod curve_tube_tests {
             Vec3::new(4.0, 0.0, 0.0),
             Vec3::new(5.0, 1.0, 0.0),
         ];
-        // degree 3, n=5 -> 2 spans; resolution 3/span -> 7 points.
         let out = eval_nurbs_3d_ex(&ctrl, None, 3, 3).unwrap();
         assert_eq!(out.len(), 7);
         assert!((out[0] - ctrl[0]).len() < 1e-12 && (out[6] - ctrl[4]).len() < 1e-12);
-        // degree 6 with n=8 exceeds the legacy cap 5 but is valid here.
         let ctrl8: Vec<Vec3> = (0..8)
             .map(|i| Vec3::new(i as f64, ((i * i) % 3) as f64, 0.0))
             .collect();
@@ -1162,8 +1097,6 @@ mod curve_tube_tests {
 
     #[test]
     fn nurbs_ex_cubic_matches_bezier_midpoint() {
-        // n=4, degree 3 clamped is exactly cubic Bezier; the u=0.5
-        // sample must equal the Bernstein combination (1,3,3,1)/8.
         let ctrl = vec![
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(1.0, 3.0, 0.0),
@@ -1191,7 +1124,6 @@ mod curve_tube_tests {
             ..Default::default()
         };
         let mesh = make_curve_tube(&centers, &radii, &square_profile(), &spec, false, 1).unwrap();
-        // Profile corner at (0.5, 0.5) scaled by radius*depth*taper: ring radius = 0.5*2*taper*sqrt(0.5).
         let r_start = ring_radius_at(&mesh, 0.0);
         let r_end = ring_radius_at(&mesh, 2.0);
         assert!((r_start - 0.707_1).abs() < 0.02, "start ring radius {r_start}");

@@ -1,6 +1,3 @@
-//! End-to-end Audio parity tests verifying Aetheria (`scene_core::sequencer` + `motion::curve_ops` +
-//! `scene_core::video_export`) directly against Blender 5.3.1 (VSE/Audaspace + Graph Editor
-//! `sound_to_samples`) and FFmpeg two-pass EBU R128 mastering.
 
 use motion::{bake_sound_to_fcurve, bake_sound_to_samples, SoundToSamplesConfig};
 use scene_core::sequencer::audio_mix::{
@@ -148,7 +145,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
     let fps = 25.0f32;
     let sine_1s = gen_sine(440.0, sr, sr as usize, 0.5);
 
-    // S1: Equal-power stereo pan law matches Audaspace ChannelMapperReader.
     for pan in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
         let mut sources = BTreeMap::new();
         sources.insert("s".into(), sine_1s.clone());
@@ -163,7 +159,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         assert!((rms_ch(&out, 1) - expected_rms * ang.sin()).abs() < 5e-4, "pan={pan} R");
     }
 
-    // S2: Per-sample smooth volume ramp 0->1 over frames 0..=9 (no step clicks).
     {
         let mut sources = BTreeMap::new();
         sources.insert("s".into(), sine_1s.clone());
@@ -179,7 +174,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         }
     }
 
-    // S3: Echo impulse taps at 0, 50ms, 100ms, 150ms.
     {
         let mut imp = vec![0.0f32; sr as usize];
         imp[0] = 0.8;
@@ -190,7 +184,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         assert!((echoed[7200] - 0.05).abs() < 1e-5);
     }
 
-    // S4: StripModifier::SoundPitch +7 semitones preserves duration (48000 samples) & shifts pitch.
     {
         let pitched = apply_sound_modifiers(
             &sine_1s,
@@ -208,7 +201,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         assert!(rms_mono(&pitched[38400..]) > 0.15, "S4 tail must not drop out");
     }
 
-    // S5: Retiming 2x (pitch shifts to ~880 Hz) and 0.5x pitch-corrected mid slice (frames 10..=20 non-silent).
     {
         let sine_2s = gen_sine(440.0, sr, (sr * 2) as usize, 0.5);
         let mut sources = BTreeMap::new();
@@ -230,7 +222,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         assert!((est_freq_zero_cross(&m05, sr) - 440.0).abs() < 2.0);
     }
 
-    // S6: 3D spatial speaker at (1, 1, 0) vs camera at origin looking +Y, up +Z.
     {
         let (gain, pan) = spatial_gain_pan_ex(
             [0.0, 0.0, 0.0],
@@ -245,7 +236,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         assert!((base_rms * gain * ang.sin() - 0.23094).abs() < 5e-4);
     }
 
-    // S7: SoundEqualizer +6 dB @ 1 kHz on multitone (100/1000/4000 Hz).
     {
         let multi: Vec<f32> = (0..sr as usize)
             .map(|i| {
@@ -276,7 +266,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         assert!((m4000 - 0.25).abs() < 0.03, "m4000={m4000}");
     }
 
-    // S8: Sound-to-F-Curve bandpass + Envelope pipeline.
     {
         let n = (1.2 * sr as f32) as usize;
         let t1 = (0.4 * sr as f32) as usize;
@@ -309,7 +298,6 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
         assert!(fkeys.len() >= 4);
     }
 
-    // BS.1770 loudness target check.
     let g = loudness_gain_to_lufs_bs1770(&sine_1s, sr, TARGET_LOUDNESS_LUFS).unwrap();
     let norm: Vec<f32> = sine_1s.iter().map(|&v| v * g).collect();
     let lufs = measure_bs1770_lufs(&norm, sr).unwrap();
@@ -339,7 +327,6 @@ fn audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels() {
     let bgm_wav = tmp.join("bgm.wav");
     let out_wav = tmp.join("out.wav");
 
-    // Mono 440 Hz VO (track 0) + Stereo 220 Hz L / 330 Hz R BGM (track 1).
     let vo_mono = gen_sine(440.0, sr, sr as usize, 0.35);
     write_wav_mono_pcm16(&vo_wav, &vo_mono, sr);
 
@@ -400,7 +387,6 @@ fn audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels() {
     let ch = u16::from_le_bytes(bytes[22..24].try_into().unwrap());
     assert_eq!(ch, 2, "stereo BGM layout must NOT collapse to mono after mono VO");
 
-    // Verify stereo asymmetry in BGM-only tail [1.3s..1.9s] and EBU R128 loudness near -16 LUFS.
     let (_sr_out, rendered) = read_wav_stereo_f32(&out_wav);
     let tail_l: Vec<f32> = rendered[62_400..91_200].iter().map(|p| p[0]).collect();
     let tail_r: Vec<f32> = rendered[62_400..91_200].iter().map(|p| p[1]).collect();
@@ -780,7 +766,6 @@ with open(r"{out_json}", "w") as f:
 
     let mut blender_comparisons: usize = 0;
 
-    // Compare S1 pan = +0.5 L/R RMS
     let (_, b_s1) = read_wav_stereo_f32(&out_s1);
     let mut src1 = BTreeMap::new();
     src1.insert("s".into(), sine_1s.clone());
@@ -795,7 +780,6 @@ with open(r"{out_json}", "w") as f:
     assert!((bl1 - al1).abs() < 2e-4 && (br1 - ar1).abs() < 2e-4);
     blender_comparisons += 1;
 
-    // Compare S2 smooth volume ramp (frame RMS; accuracy=16 block steps explain Δ<=0.00099).
     let (_, b_s2) = read_wav_stereo_f32(&out_s2);
     let mut stk2 = StripStack::new();
     let mut st2 = Strip::new("s", "S", StripKind::Sound, 1, 0, 9);
@@ -811,7 +795,6 @@ with open(r"{out_json}", "w") as f:
     }
     blender_comparisons += 1;
 
-    // Compare S3 Echo taps (with pan=0 -> Blender scales by cos(pi/4))
     let (_, b_s3) = read_wav_stereo_f32(&out_s3);
     let a_s3 = apply_echo(&imp_1s, sr, 50.0, 0.5, 0.5).unwrap();
     let pan0 = std::f32::consts::FRAC_1_SQRT_2;
@@ -823,7 +806,6 @@ with open(r"{out_json}", "w") as f:
     }
     blender_comparisons += 1;
 
-    // Compare S4 SoundPitch +7st (tail_rms Δ=0.01064 due to WSOLA Hann tail in sound.rs vs AUD_PitchReader)
     let (_, b_s4) = read_wav_stereo_f32(&out_s4);
     let b_s4_mono: Vec<f32> = b_s4.iter().map(|p| p[0]).collect();
     let a_s4 = apply_sound_modifiers(
@@ -844,7 +826,6 @@ with open(r"{out_json}", "w") as f:
     assert!((b_s4_tail - a_s4_tail).abs() < 0.022);
     blender_comparisons += 1;
 
-    // Compare S5 Retiming 2x (!pitch_correction) and 0.5x mid-timeline (pitch_correction=true)
     {
         let (_, b_s5a) = read_wav_stereo_f32(&out_s5a);
         let (_, b_s5b) = read_wav_stereo_f32(&out_s5b);
@@ -876,7 +857,6 @@ with open(r"{out_json}", "w") as f:
     }
     blender_comparisons += 1;
 
-    // Compare S6 3D Speaker (1,1,0)
     let (_, b_s6) = read_wav_stereo_f32(&out_s6);
     let (gain, pan) = spatial_gain_pan_ex(
         [0.0, 0.0, 0.0],
@@ -893,7 +873,6 @@ with open(r"{out_json}", "w") as f:
     assert!((bl6 - al6).abs() < 1e-4 && (br6 - ar6).abs() < 1e-4);
     blender_comparisons += 1;
 
-    // Compare S7 Equalizer (+6 dB @ 1 kHz; 4k Δ=0.0044: 2nd-order RBJ biquad in sound.rs vs Blender 2048-pt FFT FIR)
     {
         let (_, b_s7) = read_wav_stereo_f32(&out_s7);
         let b_tail: Vec<f32> = b_s7[24000..48000].iter().map(|p| p[0]).collect();
@@ -927,7 +906,6 @@ with open(r"{out_json}", "w") as f:
     }
     blender_comparisons += 1;
 
-    // Compare S7b Arbitrary Multi-band Curve Equalizer (FFT minimum-phase FIR parity vs Blender SOUND_EQUALIZER)
     {
         let (_, b_s7b) = read_wav_stereo_f32(&out_s7b);
         let b_tail: Vec<f32> = b_s7b[24000..48000].iter().map(|p| p[0]).collect();
@@ -966,10 +944,6 @@ with open(r"{out_json}", "w") as f:
     }
     blender_comparisons += 1;
 
-    // Compare S8 sound_to_samples release curve & bandpass rejection
-    // Note: Blender Audaspace Highpass/Lowpass Q=1.0 cascaded biquads give 1.19x passband gain at 440Hz
-    // vs flat 1.0x 4th-order Butterworth in `motion/src/core/timeline/curve_ops.rs:386-393` (Δ=0.0941 @ f=15),
-    // while normalized envelope shape matches to <1e-3.
     let s8_doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&out_json).unwrap()).unwrap();
     let b_s8: Vec<f32> = s8_doc["s8"]
@@ -1011,7 +985,6 @@ with open(r"{out_json}", "w") as f:
     assert!((b_rel_ratio - a_rel_ratio).abs() < 2e-4);
     blender_comparisons += 1;
 
-    // Compare S10 Doppler Shift (440 Hz @ v = -34.33 m/s -> ~488.89 Hz)
     {
         let (_, b_s10) = read_wav_stereo_f32(&out_s10);
         let mut srcs = BTreeMap::new();
@@ -1036,7 +1009,6 @@ with open(r"{out_json}", "w") as f:
     }
     blender_comparisons += 1;
 
-    // Compare S11 Animated NLA 3D Speaker L->R sweep (-2,2,0) -> (+2,2,0)
     {
         let (_, b_s11) = read_wav_stereo_f32(&out_s11);
         let mut srcs = BTreeMap::new();
@@ -1051,7 +1023,6 @@ with open(r"{out_json}", "w") as f:
             velocity: [0.0, 0.0, 0.0],
         }];
         let a_s11 = mixdown_scene_speakers_stereo(&[spk11], &srcs, &listeners, sr, fps, 0, 24).unwrap();
-        // Early segment [0.05s..0.25s] is left-heavy; late segment [0.75s..0.95s] is right-heavy.
         let (be_l, be_r) = (rms_ch(&b_s11[2400..12000], 0), rms_ch(&b_s11[2400..12000], 1));
         let (ae_l, ae_r) = (rms_ch(&a_s11[2400..12000], 0), rms_ch(&a_s11[2400..12000], 1));
         let (bl_l, bl_r) = (rms_ch(&b_s11[36000..45600], 0), rms_ch(&b_s11[36000..45600], 1));
@@ -1109,7 +1080,6 @@ fn audio_e2e_software_device_realtime_streaming_matches_mixdown() {
     let fps = 25.0f32;
     let sine = gen_sine(440.0, sr, sr as usize, 0.5);
 
-    // 1. Streaming 256-frame blocks at pan=+0.5 matches offline mixdown_stereo to 4 decimal places.
     let mut dev = SoftwareAudioDevice::new(sr).unwrap();
     dev.play(
         sine.clone(),
@@ -1134,7 +1104,6 @@ fn audio_e2e_software_device_realtime_streaming_matches_mixdown() {
     assert!((rms_ch(&streamed, 0) - rms_ch(&offline, 0)).abs() < 2e-4);
     assert!((rms_ch(&streamed, 1) - rms_ch(&offline, 1)).abs() < 2e-4);
 
-    // 2. Streaming 3D Speaker (1,1,0) matches Blender 5.3.1 S6 (L=0.09565, R=0.23095).
     let mut dev3d = SoftwareAudioDevice::new(sr).unwrap();
     dev3d.set_listener([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]);
     dev3d.play(

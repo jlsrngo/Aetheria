@@ -30,12 +30,10 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(4196);
     let mut hostname = String::from("127.0.0.1");
-    // Engine binary defaults to headless/server mode (never opens WebView2 GUI)
     let mut headless = is_engine;
     let mut mcp_stdio = false;
     let mut mcp_workspace: Option<String> = None;
     let mut mcp_scope = mcp::McpScope::StudioAuthor;
-    // K-WF15: collected Blender-style render flags for batch mode.
     let mut batch_raw: Vec<String> = Vec::new();
 
     let mut i = 1;
@@ -120,9 +118,6 @@ fn main() {
         }
     }
 
-    // K-WF15: validate/print the headless batch plan (JSONL) before
-    // serving; frame rendering itself runs through the HTTP render
-    // APIs / scene-core sequence job in this process.
     if !batch_raw.is_empty() {
         match scene_core::cli_render::parse_render_cli(&batch_raw) {
             Ok(plan) => {
@@ -167,7 +162,6 @@ fn main() {
             run_axum_server(listener, actual_port).await;
         });
     } else {
-        // Standalone Desktop GUI Mode
         if std::env::var("AETHERIA_HIDE_CONSOLE").as_deref() == Ok("1") {
             desktop::hide_console_window();
         } else {
@@ -198,7 +192,6 @@ fn main() {
                 .build()
                 .expect("Failed to create background Tokio runtime");
             rt.block_on(async move {
-                // Check if another aetheria-engine is already listening on `port`
                 let probe_url = format!("http://{}:{}/api/health", host_clone, port);
                 let already_up = reqwest::Client::builder()
                     .timeout(Duration::from_millis(400))

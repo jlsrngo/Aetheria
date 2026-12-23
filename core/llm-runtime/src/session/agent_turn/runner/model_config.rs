@@ -1,4 +1,3 @@
-//! Provider/model capability detection for vision and reasoning support.
 use serde_json::Value;
 
 pub(crate) fn find_model_config<'a>(
@@ -108,7 +107,6 @@ pub(crate) fn local_bridge_supports_reasoning_effort(
         return Some(true);
     }
     if m.starts_with("claude-") {
-        // Antigravity/Claude OAuth bridge uses fixed model variants and ignores OpenAI reasoning_effort.
         return Some(false);
     }
     let is_openai_reasoning = m.starts_with("gpt-5")
@@ -119,7 +117,6 @@ pub(crate) fn local_bridge_supports_reasoning_effort(
     Some(is_openai_reasoning)
 }
 
-/// Checks whether a provider/model advertises configurable reasoning effort in config or bridge routing.
 pub(crate) fn model_supports_reasoning_from_config(
     cfg: Option<&Value>,
     provider_id: &str,
@@ -155,9 +152,6 @@ pub(crate) fn model_supports_reasoning_from_config(
     .any(|prefix| lower.contains(prefix))
 }
 
-/// Resolves the effective `reasoning_effort` for a turn, preferring an explicit
-/// session `model.variant` (e.g. `9router/ComboMaut` with `variant: "high"`) and
-/// falling back to global `/agent/default/reasoning` or `/reasoning_effort`.
 pub(crate) fn resolve_session_reasoning_effort(
     session_id: &str,
     cfg: &Value,

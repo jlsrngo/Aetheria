@@ -1,14 +1,7 @@
-//! Three-stage animation workflow (`scene_core::anim_phases`, K-WF9):
-//! Blocking (constant/stepped golden poses) → Splining (bezier/fast
-//! in-betweens with pose-slide tools) → Polishing (library blend,
-//! backups). Pure functions over scalar keyframe tracks and over
-//! `BoneKeyframe` pose lists; bone/motion kernels stay owners of
-//! evaluation, this module owns the phase protocol and slide math.
 
 use crate::unified_scene::BoneKeyframe;
 use serde::{Deserialize, Serialize};
 
-/// Animation production phase (K-WF9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnimationPhase {
@@ -17,8 +10,6 @@ pub enum AnimationPhase {
     Polishing,
 }
 
-/// Phase transitions only move forward (or stay); going backward is
-/// `[CHECK]` (reopen the previous phase explicitly in production).
 pub fn validate_phase_transition(from: AnimationPhase, to: AnimationPhase) -> Result<(), String> {
     if to < from {
         return Err(format!(
@@ -28,17 +19,14 @@ pub fn validate_phase_transition(from: AnimationPhase, to: AnimationPhase) -> Re
     Ok(())
 }
 
-/// Scalar keyframe interpolation mode (K-WF9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterpMode {
     Constant,
     Linear,
-    /// Cubic smoothstep hermite (auto-clamped handles, v1).
     Bezier,
 }
 
-/// One scalar animation key (K-WF9 track element).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScalarKey {
@@ -63,9 +51,6 @@ fn check_sorted(keys: &[ScalarKey]) -> Result<(), String> {
     Ok(())
 }
 
-/// Samples a scalar track (K-WF9): Constant holds the previous key,
-/// Linear interpolates, Bezier uses smoothstep hermite between
-/// keys. Outside the range the end values hold.
 pub fn sample_track(keys: &[ScalarKey], t: f32) -> Result<f32, String> {
     check_sorted(keys)?;
     if keys.is_empty() {
@@ -94,7 +79,6 @@ pub fn sample_track(keys: &[ScalarKey], t: f32) -> Result<f32, String> {
     Ok(keys[keys.len() - 1].value)
 }
 
-/// Batch-convert Constant keys to Bezier (Splining entry, K-WF9).
 pub fn convert_constant_to_bezier(keys: &mut [ScalarKey]) -> usize {
     let mut n = 0;
     for k in keys.iter_mut() {
@@ -106,7 +90,6 @@ pub fn convert_constant_to_bezier(keys: &mut [ScalarKey]) -> usize {
     n
 }
 
-/// Batch-convert any interpolation to Constant (Blocking audit).
 pub fn convert_to_constant(keys: &mut [ScalarKey]) -> usize {
     let mut n = 0;
     for k in keys.iter_mut() {
@@ -118,8 +101,6 @@ pub fn convert_to_constant(keys: &mut [ScalarKey]) -> usize {
     n
 }
 
-/// Heuristic phase of a track (K-WF9 v1): all-Constant = Blocking,
-/// any Linear = Splining, Bezier-only = Polishing.
 pub fn phase_of_track(keys: &[ScalarKey]) -> AnimationPhase {
     if keys.iter().all(|k| k.interp == InterpMode::Constant) {
         AnimationPhase::Blocking
@@ -130,7 +111,6 @@ pub fn phase_of_track(keys: &[ScalarKey]) -> AnimationPhase {
     }
 }
 
-/// Built-in keying set names (K-WF9; mirrors motion keying sets).
 pub const KEYING_SET_NAMES: [&str; 6] = [
     "Loc",
     "Rot",
@@ -140,7 +120,6 @@ pub const KEYING_SET_NAMES: [&str; 6] = [
     "WholeCharacter",
 ];
 
-/// Channel list for a built-in keying set (K-WF9 v1 mapping).
 pub fn keying_set_channels(name: &str) -> Result<Vec<&'static str>, String> {
     Ok(match name {
         "Loc" => vec!["loc"],
@@ -158,18 +137,12 @@ pub fn keying_set_channels(name: &str) -> Result<Vec<&'static str>, String> {
     })
 }
 
-/// Auto-keying behavior (K-WF9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoKeyMode {
-    /// Always insert (duplicates at same time are caller's choice).
     Normal,
-    /// Replace an existing key at the exact same time.
     Replace,
 }
 
-/// Whether auto-keying inserts a key (K-WF9): disabled never;
-/// Normal always; Replace only when no same-time key exists
-/// (replacement itself is the caller's slide op).
 pub fn autokey_should_insert(enabled: bool, mode: AutoKeyMode, same_time_exists: bool) -> bool {
     if !enabled {
         return false;
@@ -194,9 +167,6 @@ fn lerp3(a: [f32; 3], b: [f32; 3], f: f32) -> [f32; 3] {
     ]
 }
 
-/// Breakdowner (pose slide): inserts a key at `at_time_s` blended
-/// between the neighboring keys of `bone` by `strength` (0 = prev,
-/// 1 = next, 0.5 = midpoint breakdown). Returns the new key list.
 pub fn pose_breakdown(
     keys: &[BoneKeyframe],
     bone: &str,
@@ -234,8 +204,6 @@ pub fn pose_breakdown(
     Ok(out)
 }
 
-/// Push (pose slide): adds `delta_deg` to the rotation of the key
-/// at exactly `at_time_s` for `bone`.
 pub fn pose_push(
     keys: &[BoneKeyframe],
     bone: &str,
@@ -253,8 +221,6 @@ pub fn pose_push(
     Ok(out)
 }
 
-/// Relax (pose slide): moves each interior key toward the average
-/// of its neighbors by `strength` (endpoints untouched).
 pub fn pose_relax(
     keys: &[BoneKeyframe],
     bone: &str,
@@ -281,8 +247,6 @@ pub fn pose_relax(
     Ok(out)
 }
 
-/// Blend to neighbor average at a time (pose slide): the key at
-/// `at_time_s` moves toward the average of its immediate neighbors.
 pub fn pose_blend_neighbors(
     keys: &[BoneKeyframe],
     bone: &str,
@@ -311,8 +275,6 @@ pub fn pose_blend_neighbors(
     Ok(out)
 }
 
-/// Blend with Rest pose (pose slide): key rotation moves toward
-/// `rest_deg` by `weight`.
 pub fn pose_blend_to_rest(
     keys: &[BoneKeyframe],
     bone: &str,
@@ -332,8 +294,6 @@ pub fn pose_blend_to_rest(
     Ok(out)
 }
 
-/// Propagate (pose slide): copies the pose at `source_time_s` onto
-/// every `bone` key in `target_times` (inserting missing keys).
 pub fn pose_propagate(
     keys: &[BoneKeyframe],
     bone: &str,
@@ -366,7 +326,6 @@ pub fn pose_propagate(
     Ok(out)
 }
 
-/// A copied pose for world-space copy/paste (K-WF9).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PoseClipboard {
@@ -376,7 +335,6 @@ pub struct PoseClipboard {
     pub position_offset: Option<[f32; 3]>,
 }
 
-/// Copies the pose at `at_time_s` (world-space copy).
 pub fn copy_pose(keys: &[BoneKeyframe], bone: &str, at_time_s: f32) -> Result<PoseClipboard, String> {
     let k = keys
         .iter()
@@ -389,16 +347,12 @@ pub fn copy_pose(keys: &[BoneKeyframe], bone: &str, at_time_s: f32) -> Result<Po
     })
 }
 
-/// Paste mode (K-WF9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteMode {
     Replace,
     Add,
 }
 
-/// Pastes a clipboard pose at `at_time_s` (world-space paste):
-/// Replace overwrites/inserts, Add adds rotation deltas onto an
-/// existing key (inserting when absent).
 pub fn paste_pose(
     keys: &[BoneKeyframe],
     clip: &PoseClipboard,
@@ -433,11 +387,9 @@ pub fn paste_pose(
     out
 }
 
-/// Motion-path report over sampled points (K-WF9 arc/spacing audit).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionPathReport {
     pub points: Vec<[f32; 3]>,
-    /// Distance between consecutive samples.
     pub spacing: Vec<f32>,
     pub total_length: f32,
 }
@@ -460,8 +412,6 @@ pub fn motion_path(samples: &[[f32; 3]]) -> MotionPathReport {
     }
 }
 
-/// Indices (`i` = segment i→i+1) whose spacing is below `min_spacing`
-/// (density/penetration audit flags).
 pub fn motion_path_tight_segments(report: &MotionPathReport, min_spacing: f32) -> Vec<usize> {
     report
         .spacing
@@ -472,7 +422,6 @@ pub fn motion_path_tight_segments(report: &MotionPathReport, min_spacing: f32) -
         .collect()
 }
 
-/// Pose backup snapshot stack (K-WF9 polishing safety).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PoseBackup {
@@ -480,7 +429,6 @@ pub struct PoseBackup {
     pub keys: Vec<BoneKeyframe>,
 }
 
-/// LIFO pose backup stack.
 #[derive(Debug, Clone, Default)]
 pub struct PoseBackupStack {
     stack: Vec<PoseBackup>,
@@ -540,7 +488,6 @@ mod tests {
         assert_eq!(phase_of_track(&constant), AnimationPhase::Blocking);
         let mut bez = constant.clone();
         assert_eq!(convert_constant_to_bezier(&mut bez), 2);
-        // Smoothstep midpoint = average.
         assert!((sample_track(&bez, 0.5).unwrap() - 5.0).abs() < 1e-6);
         assert_eq!(phase_of_track(&bez), AnimationPhase::Polishing);
         let linear = vec![sk(0.0, 0.0, InterpMode::Linear), sk(2.0, 10.0, InterpMode::Linear)];
@@ -548,10 +495,8 @@ mod tests {
         assert_eq!(phase_of_track(&linear), AnimationPhase::Splining);
         assert_eq!(convert_to_constant(&mut bez), 2);
         assert_eq!(phase_of_track(&bez), AnimationPhase::Blocking);
-        // Phase gate: forward ok, backward [CHECK].
         assert!(validate_phase_transition(AnimationPhase::Blocking, AnimationPhase::Polishing).is_ok());
         assert!(validate_phase_transition(AnimationPhase::Polishing, AnimationPhase::Blocking).is_err());
-        // Keying sets + autokey rules.
         assert_eq!(keying_set_channels("WholeCharacter").unwrap(), vec!["loc", "rot", "scale", "custom"]);
         assert!(keying_set_channels("Nope").is_err());
         assert!(!autokey_should_insert(false, AutoKeyMode::Normal, false));
@@ -563,26 +508,21 @@ mod tests {
     #[test]
     fn pose_slide_ops_exact() {
         let keys = vec![bk("spine", 0.0, 0.0), bk("spine", 2.0, 10.0), bk("spine", 4.0, 0.0)];
-        // Breakdown at t=1 strength .5 -> rot 5 inserted.
         let out = pose_breakdown(&keys, "spine", 1.0, 0.5).unwrap();
         let mid = out.iter().find(|k| k.time_s == 1.0).unwrap();
         assert!((mid.rotation_deg[0] - 5.0).abs() < 1e-6);
         assert!(pose_breakdown(&keys, "spine", 0.0, 0.5).is_err(), "coincident rejected");
         assert!(pose_breakdown(&keys, "spine", 9.0, 0.5).is_err(), "outside rejected");
         assert!(pose_breakdown(&keys, "spine", 1.0, 2.0).is_err(), "strength range");
-        // Push exact delta.
         let out = pose_push(&keys, "spine", 2.0, [3.0, 0.0, 0.0]).unwrap();
         assert_eq!(out.iter().find(|k| k.time_s == 2.0).unwrap().rotation_deg[0], 13.0);
         assert!(pose_push(&keys, "spine", 1.0, [1.0, 0.0, 0.0]).is_err());
-        // Relax strength 1: middle -> avg(neighbors) = 0.
         let out = pose_relax(&keys, "spine", 1.0).unwrap();
         assert_eq!(out.iter().find(|k| k.time_s == 2.0).unwrap().rotation_deg[0], 0.0);
-        // Blend neighbors / to rest.
         let out = pose_blend_neighbors(&keys, "spine", 2.0, 1.0).unwrap();
         assert_eq!(out.iter().find(|k| k.time_s == 2.0).unwrap().rotation_deg[0], 0.0);
         let out = pose_blend_to_rest(&keys, "spine", 2.0, 0.5, [0.0, 0.0, 0.0]).unwrap();
         assert_eq!(out.iter().find(|k| k.time_s == 2.0).unwrap().rotation_deg[0], 5.0);
-        // Propagate source pose to targets (insert + overwrite).
         let out = pose_propagate(&keys, "spine", 2.0, &[3.0, 4.0]).unwrap();
         assert_eq!(out.iter().find(|k| k.time_s == 3.0).unwrap().rotation_deg[0], 10.0);
         assert_eq!(out.iter().find(|k| k.time_s == 4.0).unwrap().rotation_deg[0], 10.0);

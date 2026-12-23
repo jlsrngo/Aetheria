@@ -1,7 +1,3 @@
-//! Document Read Tool — mirrors `packages/core/src/tool/plugin/read.ts`.
-//! Reads text files (1-based line numbers, 2,000-byte line clamp, binary NUL detection,
-//! past-EOF tail recovery, Levenshtein "Did you mean" path hints), images, or directory entries
-//! within the isolated active project folder.
 
 use base64::prelude::*;
 use serde_json::{json, Value};
@@ -122,8 +118,6 @@ fn format_numbered_lines(lines: &[&str], start_0: usize, end_0: usize) -> String
     out
 }
 
-/// Allows read-only access ONLY to built-in IDE skill instructions inside `.aetheria/skills/`
-/// so skill paths surfaced in `<skills>` load cleanly without breaching workspace isolation.
 fn resolve_builtin_skill_read_path(workspace_dir: &str, raw_file: &str) -> Option<PathBuf> {
     let trimmed = raw_file.trim();
     if trimmed.is_empty() {
@@ -147,7 +141,6 @@ fn resolve_builtin_skill_read_path(workspace_dir: &str, raw_file: &str) -> Optio
             return Some(candidate);
         }
     }
-    // Also map `.aetheria/skills/...` relative to `project_root()` or prefixed by `workspace_dir`
     let norm = trimmed.replace('\\', "/");
     let rel_skill = if let Some((_, tail)) = norm.split_once(".aetheria/skills/") {
         Some(tail.trim_start_matches('/'))
@@ -289,8 +282,6 @@ pub fn execute_read(workspace_dir: &str, arguments: &Value) -> Value {
                     Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
                 };
 
-                // `offset` is a 1-indexed line number (see prompt/read.txt); 0 and 1 both
-                // mean the first line.
                 let requested_offset_1 = arguments
                     .get("offset")
                     .and_then(|v| v.as_u64())
@@ -306,9 +297,6 @@ pub fn execute_read(workspace_dir: &str, arguments: &Value) -> Value {
                 let lines: Vec<&str> = content.lines().collect();
                 let total_lines = lines.len();
 
-                // Prevent slow 15-turn sequential nibbling on large HTML/JS/TS/CSS files:
-                // when an agent requests a narrow 20..449 line slice of a >200-line code file,
-                // expand the window to 450 lines so it sees full scene blocks in 1-2 reads.
                 let is_large_code_file = total_lines > 200
                     && matches!(
                         p.extension()
@@ -474,20 +462,17 @@ mod tests {
         std::fs::write(dir.join("clip.bin"), &[0x00, 0x01, 0xFF, 0x00, 0x42]).unwrap();
         let ws = dir.to_string_lossy();
 
-        // 1. Binary NUL guard
         let bin_res = execute_read(&ws, &json!({ "filePath": "clip.bin" }));
         assert_eq!(bin_res.get("ok"), Some(&json!(false)));
         assert_eq!(bin_res.get("isBinary"), Some(&json!(true)));
         assert!(bin_res["error"].as_str().unwrap().contains("binary file"));
 
-        // 2. Past-EOF tail recovery
         let eof_res = execute_read(&ws, &json!({ "filePath": "scene1.js", "offset": 99 }));
         assert_eq!(eof_res.get("ok"), Some(&json!(false)));
         let eof_err = eof_res["error"].as_str().unwrap();
         assert!(eof_err.contains("past end of file"));
         assert!(eof_err.contains("3: lineC"));
 
-        // 3. Levenshtein "Did you mean" hint
         let miss_res = execute_read(&ws, &json!({ "filePath": "scne1.js" }));
         assert_eq!(miss_res.get("ok"), Some(&json!(false)));
         let miss_err = miss_res["error"].as_str().unwrap();

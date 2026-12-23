@@ -34,7 +34,6 @@ describe("clip editor track math", () => {
       { x: 10, y: 12 },
       { x: 12, y: 13 },
     ]);
-    // Lost frames do not extend the path.
     expect(trackPathUpTo(track, 4)).toEqual([
       { x: 10, y: 12 },
       { x: 12, y: 13 },

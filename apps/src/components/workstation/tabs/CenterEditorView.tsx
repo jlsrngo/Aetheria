@@ -93,7 +93,6 @@ export const CenterEditorView = memo(function CenterEditorView({
     return currentContent.split("\n");
   }, [wordWrap, currentContent]);
 
-  // Track textarea clientWidth
   useEffect(() => {
     if (!wordWrap) {
       setLineHeights(null);
@@ -112,14 +111,12 @@ export const CenterEditorView = memo(function CenterEditorView({
     return () => ro.disconnect();
   }, [wordWrap, textareaRef]);
 
-  // Synchronize line heights when content or width changes
   useLayoutEffect(() => {
     if (!wordWrap || !mirrorRef.current || lines.length === 0) {
       setLineHeights(null);
       return;
     }
 
-    // Only compute heights if lines count is within reasonable threshold (< 1000)
     if (lines.length > 1000) {
       setLineHeights(null);
       return;
@@ -137,7 +134,6 @@ export const CenterEditorView = memo(function CenterEditorView({
   return (
     <div className="h-full w-full flex flex-col bg-[var(--bg-editor)] overflow-hidden transition-colors">
       <div className="flex-1 min-w-0 flex overflow-hidden bg-[var(--bg-editor)] relative font-mono text-[13px]">
-        {/* Memoized gutter that only re-renders when lineCount or active line changes */}
         <CenterEditorGutter
           lineCount={lineCount}
           cursorLine={cursorPos.line}
@@ -146,7 +142,6 @@ export const CenterEditorView = memo(function CenterEditorView({
           lineHeights={lineHeights}
         />
 
-        {/* Hidden mirror element to measure line heights for gutter alignment */}
         {wordWrap && lines.length <= 1000 && (
           <div
             ref={mirrorRef}
@@ -167,7 +162,6 @@ export const CenterEditorView = memo(function CenterEditorView({
           </div>
         )}
 
-        {/* Editable live document area */}
         <textarea
           ref={textareaRef}
           value={currentContent}

@@ -8,8 +8,6 @@ static ACTIVE_WORKSPACE_ROOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 pub const WORKSPACE_SUBDIRS: &[&str] = &["audio", "ref", "output"];
 
-/// Ensures standard native 3D project subfolders exist inside an opened user project folder
-/// while never modifying root drives or the engine source repo.
 pub fn ensure_workspace_scaffold(dir: &Path) -> Vec<String> {
     if !dir.is_dir() || dir.parent().is_none() {
         return Vec::new();
@@ -57,8 +55,6 @@ pub fn restore_active_workspace_root(prev: Option<String>) {
     }
 }
 
-/// Resolves an explicit workspace path (falling back to the active workspace), ensuring it exists
-/// and is not the IDE source repository root.
 pub fn resolve_workspace_root(explicit: Option<&str>) -> Result<PathBuf, String> {
     let cand = if let Some(ws) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         PathBuf::from(ws)
@@ -93,7 +89,6 @@ pub fn now_iso() -> String {
     let mins = (rem % 3600) / 60;
     let s = rem % 60;
 
-    // Civil date calculation from days since 1970-01-01
     let z = days as i64 + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
     let doe = (z - era * 146097) as u64;
@@ -174,8 +169,6 @@ pub fn aetheria_data_dir() -> PathBuf {
     dir
 }
 
-/// Locates the repo or app installation root containing engine assets.
-/// Checks AETHERIA_ROOT, the current dir and its ancestors, then upwards from the executable.
 pub fn project_root() -> PathBuf {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -227,8 +220,6 @@ pub use crate::binary_locator::{
     locate_ffmpeg_binary, locate_python_binary, locate_ytdlp_binary,
 };
 
-/// Stable folder for engine render caches and temporary artifacts.
-/// Kept out of the install dir, which is read-only under Program Files.
 pub fn render_cache_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -284,7 +275,6 @@ fn clean_win_path_str(p: &Path) -> String {
     stripped.trim_end_matches('\\').to_lowercase()
 }
 
-/// Strictly verifies that `child` is inside `parent` (Project Folder Isolation).
 pub fn contains_path(parent: &Path, child: &Path) -> bool {
     for comp in child.components() {
         if matches!(comp, std::path::Component::ParentDir) {
@@ -412,7 +402,6 @@ pub fn log_engine(category: &str, message: &str) {
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-/// Configures a `std::process::Command` so background child processes do not open a console window on Windows.
 pub fn configure_hidden_std_command(cmd: &mut std::process::Command) -> &mut std::process::Command {
     #[cfg(windows)]
     {
@@ -422,7 +411,6 @@ pub fn configure_hidden_std_command(cmd: &mut std::process::Command) -> &mut std
     cmd
 }
 
-/// Configures a `tokio::process::Command` so background child processes do not open a console window on Windows.
 pub fn configure_hidden_tokio_command(
     cmd: &mut tokio::process::Command,
 ) -> &mut tokio::process::Command {

@@ -153,7 +153,6 @@ fn test_all_18_printers_and_9_materials_matrix() {
         );
     }
 
-    // Compatible pairings across all 9 materials
     let compat_pairs = [
         ("bambu_x1c", "PLA"),
         ("bambu_x1c", "PETG"),
@@ -172,7 +171,6 @@ fn test_all_18_printers_and_9_materials_matrix() {
         assert!(rep.printable, "{pid} + {mid} should be printable: {:?}", rep.issues);
     }
 
-    // Incompatible pairings: enclosure/hardened warnings & cross-tech failures
     let a1_mini = get_printer("bambu_a1_mini").unwrap();
     let abs = get_material("ABS").unwrap();
     let pacf = get_material("PA_CF").unwrap();
@@ -285,7 +283,6 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_sculta() {
     std::fs::write(&sculta_m_path, "b = box(0.04, 0.03, 0.02, z0=0)").unwrap();
     std::fs::write(&sculta_mm_path, "b = box(40, 30, 20, z0=0)").unwrap();
 
-    // Direct load_mesh_bytes & load_input_path for STL, OBJ, GLB, SCULTA
     for (label, loaded) in [
         ("stl_bytes", load_mesh_bytes(&stl_bytes, "stl", "b").unwrap()),
         ("obj_bytes", load_mesh_bytes(&obj_bytes, "obj", "b").unwrap()),
@@ -305,14 +302,12 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_sculta() {
         );
     }
 
-    // --unit mm on mm-authored .sculta
     let sculta_mm = load_input_path(sculta_mm_path.to_str().unwrap()).unwrap();
     let u_mm = sculta_mm.resolve_units_and_scale(UnitMode::Millimeters, None).unwrap();
     assert!((u_mm.scale_to_mm - 1.0).abs() < 1e-9);
     let sz_mm = sculta_mm.scaled_to_mm(u_mm.scale_to_mm).aabb().size();
     assert!((sz_mm.x - 40.0).abs() < 0.1 && (sz_mm.y - 30.0).abs() < 0.1 && (sz_mm.z - 20.0).abs() < 0.1);
 
-    // --unit m --scale 2.0 must compose (1000 * 2.0 = 2000.0 -> 80x60x40 mm)
     let sculta_m = load_input_or_inline(sculta_m_path.to_str().unwrap()).unwrap();
     let u_scaled = sculta_m.resolve_units_and_scale(UnitMode::Meters, Some(2.0)).unwrap();
     assert!((u_scaled.scale_to_mm - 2000.0).abs() < 1e-9);
@@ -323,7 +318,6 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_sculta() {
             && (sz_scaled.z - 40.0).abs() < 0.1
     );
 
-    // Sub-meter STL auto-inference -> 1000x
     let mut sub_m = make_box(0.04, 0.03, 0.02, 1);
     sub_m.translate(Vec3::new(0.0, 0.0, 0.01));
     let sub_stl = export_mesh_bytes(&sub_m, "stl").unwrap();
@@ -333,7 +327,6 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_sculta() {
     let sz_sub = loaded_sub.scaled_to_mm(u_sub.scale_to_mm).aabb().size();
     assert!((sz_sub.x - 40.0).abs() < 0.1 && (sz_sub.y - 30.0).abs() < 0.1 && (sz_sub.z - 20.0).abs() < 0.1);
 
-    // Inline Sculta-Pipe fallback vs missing file error
     let inline = load_input_or_inline("x = box(0.02, 0.02, 0.02, z0=0)").unwrap();
     assert_eq!(inline.part_count(), 1);
     let inline_bare = load_input_or_inline("box(0.02, 0.02, 0.02, z0=0)").unwrap();
@@ -364,7 +357,6 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_sculta() {
     }
     assert!(load_input_or_inline("-").is_err());
 
-    // Empty export extension reports '<none>' rather than '.'
     let p1s = get_printer("bambu_p1s").unwrap();
     let pla = get_material("PLA").unwrap();
     let noext_err = inline_bare
@@ -391,7 +383,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
     let pla = get_material("PLA").unwrap();
     let pa12 = get_material("SLS_PA12").unwrap();
 
-    // 1. Watertight / manifold (open mesh fails, closed passes)
     let mut open_box = make_box(30.0, 30.0, 20.0, 1);
     open_box.translate(Vec3::new(0.0, 0.0, 10.0));
     open_box.faces.pop();
@@ -401,7 +392,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
     assert_eq!(open_rep.checks.get("watertight").copied(), Some(DfmCheckStatus::Fail));
     assert!(!open_rep.printable);
 
-    // 2. Build volume + exclusion zones
     let cutter = load_sculta_script("p = box(0.254, 0.254, 0.010, z0=0)", "cutter").unwrap();
     let cutter_mm = cutter.scaled_to_mm(1000.0);
     let cutter_rep = cutter_mm.audit(p1s, pla, &DfmOptions::default());
@@ -418,7 +408,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         Some(DfmCheckStatus::Fail)
     );
 
-    // 3. Overhangs: 68 deg cone fails a1_mini, passes SLS; 48 deg cone warns a1, passes mk4s with 55 deg
     let mut cone70 = make_cone(5.0, 30.0, 10.0, 32, 1);
     cone70.translate(Vec3::new(0.0, 0.0, 5.0));
     let cone70_stl = export_mesh_bytes(&cone70, "stl").unwrap();
@@ -449,7 +438,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         Some(DfmCheckStatus::Pass)
     );
 
-    // 4. Floating islands
     let island = load_sculta_script(
         "p = box(0.04, 0.04, 0.01, z0=0) | add(box(0.01, 0.01, 0.01, at=(0, 0, 0.03)))",
         "island",
@@ -461,7 +449,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         Some(DfmCheckStatus::Fail)
     );
 
-    // 5. Bridges vs unsupported ceilings
     let arch_12 = load_sculta_script(
         "p = box(0.010, 0.020, 0.020, at=(-0.011, 0, 0), z0=0) | add(box(0.010, 0.020, 0.020, at=(0.011, 0, 0), z0=0)) | add(box(0.032, 0.020, 0.005, z0=0.019))",
         "arch12",
@@ -482,7 +469,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         Some(DfmCheckStatus::Fail)
     );
 
-    // 6. Wall thickness (0.3 mm fails, 2.0 mm passes)
     let thin = load_sculta_script("p = box(0.03, 0.03, 0.02, z0=0) | shell(0.0003, open_top=true)", "thin").unwrap();
     assert_eq!(
         thin.scaled_to_mm(1000.0).audit(x1c, pla, &DfmOptions::default()).checks.get("wall_thickness").copied(),
@@ -494,7 +480,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         Some(DfmCheckStatus::Pass)
     );
 
-    // 7. Bed adhesion & tipping stability
     let tip = load_sculta_script(
         "p = box(0.010, 0.010, 0.040, at=(0, 0, 0), z0=0) | add(box(0.060, 0.010, 0.010, at=(0.025, 0, 0), z0=0.035))",
         "tip",
@@ -510,7 +495,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         Some(DfmCheckStatus::Pass)
     );
 
-    // 8. Multi-part scene clearance (colliding fails, 0.3 mm fails SLS < 0.5 mm, 0.8 mm passes SLS)
     let collide = load_sculta_script(
         "a = box(0.03, 0.03, 0.02, z0=0)\nb = box(0.03, 0.03, 0.02, at=(0.01, 0, 0), z0=0)",
         "collide",
@@ -539,7 +523,6 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         Some(DfmCheckStatus::Pass)
     );
 
-    // 9. AMS swaps & purge mass (Prusa XL toolchanger < Bambu X1C AMS)
     let ams = load_sculta_script(
         "combo = (box(0.03, 0.03, 0.01, z0=0) | mat(\"red\", color=(0.9,0.1,0.1))) | add(box(0.02, 0.02, 0.01, z0=0.009) | mat(\"blue\", color=(0.1,0.2,0.9))) | add(box(0.01, 0.01, 0.01, z0=0.018) | mat(\"white\", color=(0.95,0.95,0.95)))",
         "ams",
@@ -559,7 +542,6 @@ fn test_heatmap_orient_3mf_deflate_and_step_e2e() {
     let p1s = get_printer("bambu_p1s").unwrap();
     let pla = get_material("PLA").unwrap();
 
-    // 1. Heatmap PNG comparison (clean vs failing)
     let clean = load_sculta_script("b = box(0.04, 0.03, 0.02, z0=0)", "clean")
         .unwrap()
         .scaled_to_mm(1000.0);
@@ -579,13 +561,11 @@ fn test_heatmap_orient_3mf_deflate_and_step_e2e() {
     assert_eq!(check_png_valid(&bad_png), (256, 256));
     assert_ne!(clean_png, bad_png);
 
-    // 2. Auto-orient flips upside-down T-bracket cleanly to z0=0 & printable
     let (oriented, orient_res) = bad.auto_orient_mm(x1c, pla, &DfmOptions::default()).unwrap();
     assert!(orient_res.rotated_from_input);
     assert!(orient_res.report.printable);
     assert!(oriented.aabb().min.z.abs() < 1e-6);
 
-    // 3. Multi-part rigid auto_orient_mm preserves 2 parts + inter-part clearance
     let multi = load_sculta_script(
         "base = box(0.012, 0.030, 0.030, at=(-0.05, 0, 0), z0=0) | add(box(0.060, 0.060, 0.008, at=(-0.05, 0, 0.028))) | mat(\"dark\", color=(0.2,0.2,0.25))\nlid = box(0.060, 0.050, 0.006, at=(0.05, 0, 0), z0=0) | mat(\"orange\", color=(0.95,0.4,0.1))",
         "enclosure",
@@ -608,7 +588,6 @@ fn test_heatmap_orient_3mf_deflate_and_step_e2e() {
         assert!((c0 - c1).abs() < 0.05, "rigid multi-part orient altered clearance: {c0} vs {c1}");
     }
 
-    // 4. Multi-part multi-color .3mf Deflate export & mm .step export
     let opts_3mf = Export3mfOptions {
         part_name: "enclosure".into(),
         scale_to_mm: 1.0,

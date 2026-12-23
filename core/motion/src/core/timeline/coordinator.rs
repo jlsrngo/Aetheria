@@ -1,15 +1,8 @@
-//! Unified Motion Fase 2 — Joint/Transform Ownership & Conflict Coordinator (`aetheria-motion`).
-//!
-//! Validates overlapping multi-engine motion claims (`Mocap`, `Locomotion`, `IK`, `Physics`,
-//! `Secondary`, `Facial`, `Camera`, `Html2d`), rejects conflicting simultaneous `Override`
-//! writes without blend rules (`[CHECK]`), arbitrates `Carry` vs `Physics` handoffs, and
-//! emits a deterministic 8-stage execution schedule.
 
 use crate::core::interaction::InteractionActionKind;
 use crate::core::overlay::BlendMode;
 use serde::{Deserialize, Serialize};
 
-/// Fixed deterministic DAG evaluation order across all specialized engines.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,7 +133,6 @@ fn shared_joint(a: &[JointGroup], b: &[JointGroup]) -> Option<JointGroup> {
     a.iter().copied().find(|j| b.contains(j))
 }
 
-/// Coordinates multi-engine claims, enforces single-owner transform windows, and orders passes.
 pub fn coordinate_motion_claims(
     claims: &[MotionClaim],
 ) -> Result<CoordinatedExecutionPlan, String> {
@@ -193,7 +185,6 @@ pub fn coordinate_motion_claims(
                 continue;
             };
 
-            // 1. Exclusive Base Kinematics Window
             if a.source.is_base_kinematics()
                 && b.source.is_base_kinematics()
                 && a.blend_mode == BlendMode::Override
@@ -217,7 +208,6 @@ pub fn coordinate_motion_claims(
                 }
             }
 
-            // 2. Carry / Contact vs Physics Arbitration
             let a_is_carry = matches!(
                 a.handoff_phase,
                 Some(InteractionActionKind::Grab | InteractionActionKind::Attach)
@@ -247,7 +237,6 @@ pub fn coordinate_motion_claims(
                 continue;
             }
 
-            // Reject un-arbitrated simultaneous Override on RigidBodyPhysics vs KeyframeReplace for Props
             if joint == JointGroup::PropTransform
                 && a.blend_mode == BlendMode::Override
                 && b.blend_mode == BlendMode::Override

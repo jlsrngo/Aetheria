@@ -112,7 +112,6 @@ export const QuestionPromptCard = memo(function QuestionPromptCard({
       className="my-2.5 w-full max-w-xl min-w-0 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] text-left transition-all duration-200"
       data-testid="question-prompt-card"
     >
-      {/* Table Header Bar */}
       <div className="flex items-center justify-between px-3.5 py-2 bg-[var(--bg-panel-sub)] border-b border-[var(--border-color)] text-[11px] select-none">
         <div className="flex items-center gap-2 text-[var(--text-primary)]">
           <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--text-primary)] shrink-0 select-none">
@@ -138,14 +137,12 @@ export const QuestionPromptCard = memo(function QuestionPromptCard({
         </span>
       </div>
 
-      {/* Question Prompt */}
       <div className="px-3.5 py-2.5 bg-[var(--bg-panel)] border-b border-[var(--border-color)]">
         <p className="text-xs sm:text-[13px] font-medium text-[var(--text-primary)] leading-relaxed break-words [overflow-wrap:anywhere]">
           {firstQuestion.question}
         </p>
       </div>
 
-      {/* Option Rows (Table Style, separated by hairline border) */}
       <div className="divide-y divide-[var(--border-color)]">
         {firstQuestion.options?.map((rawOpt: string | { label?: string; text?: string; name?: string; value?: string; description?: string }, idx: number) => {
           const optLabel = typeof rawOpt === "string"
@@ -195,7 +192,6 @@ export const QuestionPromptCard = memo(function QuestionPromptCard({
         })}
       </div>
 
-      {/* Custom Input Row (Table Footer) */}
       {firstQuestion.custom !== false && (
         <form
           onSubmit={handleCustomSubmit}

@@ -1,7 +1,3 @@
-//! Multi-Shot Video & Camera Timeline Sequencer (`scene_core::sequencer`).
-//!
-//! Mirrors Blender's Video Sequence Editor (VSE) for multi-shot camera cutting, smooth camera
-//! interpolation across shot durations, transition crossfades, and aligned audio/clip ranges.
 
 use glam::Vec3;
 use render_gpu::camera::Camera3D;
@@ -22,7 +18,6 @@ pub use strips::{
     StripStack, StripTransformFit, VseChannel,
 };
 
-/// Transition mode applied when exiting a shot into the next shot.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ShotTransition {
@@ -30,7 +25,6 @@ pub enum ShotTransition {
     CrossDissolve { duration_s: f32 },
 }
 
-/// Serializable camera keyframe specification for one shot boundary.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShotCameraKey {
@@ -59,7 +53,6 @@ impl ShotCameraKey {
     }
 }
 
-/// Single shot strip inside a [`ShotSequencer`] timeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShotClip {
@@ -70,19 +63,14 @@ pub struct ShotClip {
     pub camera_end: Option<ShotCameraKey>,
     #[serde(default = "default_cut")]
     pub transition_out: ShotTransition,
-    /// Optional scene evaluation time offset allowing non-linear retiming per shot.
     #[serde(default)]
     pub scene_time_offset_s: f32,
-    /// Optional keyframed FOV `(local_time_s, fov_deg)` track evaluated smoothly over the shot.
     #[serde(default)]
     pub fov_track: Vec<(f32, f32)>,
-    /// Optional target entity ID for automatic look-at camera tracking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_target_entity: Option<String>,
-    /// Procedural sinusoidal camera shake amplitude in meters (`0.0` disables).
     #[serde(default)]
     pub shake_amplitude: f32,
-    /// Camera shake oscillation frequency in Hz (`0.0` disables).
     #[serde(default)]
     pub shake_frequency_hz: f32,
 }
@@ -112,7 +100,6 @@ fn default_cut() -> ShotTransition {
     ShotTransition::Cut
 }
 
-/// Sampled active shot & optional crossfade partner at timeline timestamp `t_s`.
 #[derive(Debug, Clone)]
 pub struct EvaluatedShotSample<'a> {
     pub primary_index: usize,
@@ -122,7 +109,6 @@ pub struct EvaluatedShotSample<'a> {
     pub blend_to_next: Option<(usize, &'a ShotClip, Camera3D, f32)>,
 }
 
-/// Multi-shot timeline sequencing shots cleanly from `0.0..total_duration_s()`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShotSequencer {
@@ -174,7 +160,6 @@ impl ShotSequencer {
             .sum()
     }
 
-    /// Evaluates active shot(s) at global timeline time `t_s`, with optional entity focus tracking.
     pub fn sample_at_with_entities(
         &self,
         t_s: f32,
@@ -241,13 +226,11 @@ impl ShotSequencer {
         None
     }
 
-    /// Evaluates active shot(s) at global timeline time `t_s`.
     pub fn sample_at(&self, t_s: f32) -> Option<EvaluatedShotSample<'_>> {
         self.sample_at_with_entities(t_s, None)
     }
 }
 
-/// Linearly blends two same-sized `RGBA8` framebuffers for cross-dissolve transitions.
 pub fn blend_rgba8_frames(a: &[u8], b: &[u8], alpha: f32, out: &mut [u8]) -> Result<(), String> {
     if a.len() != b.len() || a.len() != out.len() {
         return Err("sequencer: frame buffer size mismatch during cross-dissolve".to_string());

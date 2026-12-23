@@ -49,7 +49,6 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
       )}
 
       <div className="flex items-center gap-2 pt-0.5">
-        {/* Native Eyedropper / Color Picker Button */}
         <label
           className="relative flex items-center justify-center w-8 h-8 rounded-lg border border-white/20 cursor-pointer overflow-hidden shadow-md shrink-0 hover:scale-105 transition-transform"
           style={{ backgroundColor: cleanVal }}
@@ -68,7 +67,6 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
           <Pipette className="w-3.5 h-3.5 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] pointer-events-none" />
         </label>
 
-        {/* Hex Input Box */}
         <div className="flex-1 flex items-center gap-1 px-2.5 h-8 rounded-lg bg-[var(--bg-input)] border border-[var(--border-color)] focus-within:border-amber-400 transition-colors">
           <span className="text-[11px] font-mono text-[var(--text-muted)] font-semibold">#</span>
           <input
@@ -87,7 +85,6 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
           />
         </div>
 
-        {/* Live Preview Pill */}
         <div
           className="h-8 px-3 rounded-lg border flex items-center gap-1.5 text-[10px] font-mono font-bold shrink-0 transition-colors"
           style={{

@@ -1,22 +1,12 @@
-//! Pure-Rust lightweight SVG vector importer for BoneDry 2D.
-//!
-//! Parses `<rect>`, `<circle>`, `<ellipse>`, `<polygon>`, `<polyline>`, and `<path d="...">`
-//! elements (with `M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`,
-//! `fill`, `stroke`, `style`, `<g>` style/transform inheritance, `id`, and multi-subpath paths),
-//! flipping SVG Y-down into BoneDry 2D Y-up meters.
 
 use crate::core::d2::math::Vec2;
 use crate::core::d2::shape::Mesh2D;
 use std::f64::consts::PI;
 
-/// Options controlling SVG -> BoneDry 2D coordinate scaling.
 #[derive(Debug, Clone)]
 pub struct SvgImportOptions {
-    /// Pixels per meter (`100.0` means `100 px = 1.0 m`).
     pub ppu: f64,
-    /// Number of curve subdivisions per cubic/quadratic Bézier segment.
     pub curve_steps: usize,
-    /// Optional interior refinement edge length (meters) for deformable meshes.
     pub refine_edge: Option<f64>,
 }
 
@@ -30,7 +20,6 @@ impl Default for SvgImportOptions {
     }
 }
 
-/// An imported SVG shape with its local `Mesh2D` and world rest center in BoneDry Y-up meters.
 #[derive(Debug, Clone)]
 pub struct SvgPart {
     pub name: String,
@@ -142,7 +131,6 @@ fn parse_f64_list(s: &str) -> Vec<f64> {
     nums
 }
 
-/// 2D affine matrix `[a, b, c, d, e, f]` matching SVG `matrix(a b c d e f)`.
 #[derive(Debug, Clone, Copy)]
 struct SvgMat([f64; 6]);
 
@@ -240,7 +228,6 @@ struct GroupState {
     stroke: Option<([f32; 4], f64)>,
 }
 
-/// Sample an SVG elliptical arc per W3C SVG 1.1 Implementation Notes F.6.5.
 #[allow(clippy::too_many_arguments)]
 fn sample_svg_arc(
     p0: Vec2,
@@ -267,7 +254,6 @@ fn sample_svg_arc(
     let x1p = cos_p * dx2 + sin_p * dy2;
     let y1p = -sin_p * dx2 + cos_p * dy2;
 
-    // Ensure radii are large enough
     let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
     if lambda > 1.0 {
         let s = lambda.sqrt();
@@ -577,7 +563,6 @@ fn parse_path_d(d: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
                 prev_cmd = cmd;
             }
             _ => {
-                // Skip unknown command token safely
                 if read_num(&mut i).is_none() {
                     i += 1;
                 }
@@ -590,10 +575,6 @@ fn parse_path_d(d: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
     subpaths
 }
 
-/// Parse an SVG document into named BoneDry 2D `SvgPart`s in canonical Y-up meters.
-///
-/// # Errors
-/// Returns an error if the SVG contains no valid vector shapes.
 pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>, String> {
     let ppu = opts.ppu.max(1e-3);
     let inv_ppu = 1.0 / ppu;
@@ -755,7 +736,6 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
                 continue;
             }
 
-            // Apply SVG affine matrix and flip Y-down into BoneDry Y-up meters
             let world_pts: Vec<Vec2> = svg_pts
                 .into_iter()
                 .map(|p| {
@@ -770,7 +750,6 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
                 })
                 .collect();
 
-            // Center vertices around AABB center so link rest_world sits cleanly at the shape center
             let mut min_p = Vec2::splat(f64::INFINITY);
             let mut max_p = Vec2::splat(f64::NEG_INFINITY);
             for &p in &world_pts {
@@ -800,7 +779,6 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
                 continue;
             }
 
-            // Inherit group fill/stroke, overridden by element attributes or inline CSS style
             if let Some(rgba) = parent.fill {
                 mesh.style.fill = rgba;
             }

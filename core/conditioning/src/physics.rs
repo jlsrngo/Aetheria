@@ -1,47 +1,29 @@
-//! Exact closed-form polyhedral mass, center of mass, 3x3 inertia tensor, principal axes,
-//! and static tipping stability analysis for watertight 3D meshes and multi-part assemblies.
-//!
-//! Uses the exact signed-tetrahedron canonical second-moment integral (Mirtich 1996 / Eberly 2002)
-//! shifted to the mesh bounding-box center for numerical precision — zero voxelization error and
-//! zero external crate dependencies.
 
 use crate::math::{pca_axes, Vec2, Vec3};
 use crate::mesh::Mesh;
 
-/// Exact rigid-body inertial properties of a single solid mesh or assembly sub-part (SI units: kg, m).
 #[derive(Debug, Clone)]
 pub struct BodyInertia {
     pub name: String,
     pub density: f64,
     pub volume: f64,
     pub mass: f64,
-    /// Center of mass in Z-up meters.
     pub com: Vec3,
-    /// Symmetric 3x3 inertia tensor about `com` in body frame: `[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]` (kg·m²).
     pub inertia: [f64; 6],
-    /// Principal moments of inertia `[I1, I2, I3]` (descending eigenvalues, kg·m²).
     pub principal_inertia: [f64; 3],
-    /// Principal axes rotation quaternion `[w, x, y, z]` (right-handed, aligns diagonal inertia to body frame).
     pub principal_quat: [f64; 4],
 }
 
-/// Complete physical & static-stability report for an asset (whole-body + optional per-part breakdown).
 #[derive(Debug, Clone)]
 pub struct PhysicsReport {
     pub total: BodyInertia,
     pub parts: Vec<BodyInertia>,
-    /// True if the center of mass XY projection lies inside the bottom contact footprint convex hull.
     pub stable: bool,
-    /// Minimum signed horizontal distance (meters) from CoM XY to the support-polygon boundary
-    /// (`> 0` = statically stable margin, `< 0` = tips over).
     pub support_margin: f64,
-    /// Tip-over margin angle in degrees: `atan2(support_margin, com.z - min.z)` (`> 0` stable, `< 0` tips).
     pub tip_angle_deg: f64,
-    /// Euclidean distance (meters) between solid physical CoM and hollow-shell surface-area centroid.
     pub com_visual_offset: f64,
 }
 
-/// Infer realistic default SI density (kg/m³) from a Forma / glTF material name when not explicitly given.
 pub fn infer_density_from_material(mat_name: &str) -> f64 {
     let n = mat_name.to_ascii_lowercase();
     if n.contains("titanium") {
@@ -76,7 +58,6 @@ pub fn infer_density_from_material(mat_name: &str) -> f64 {
     }
 }
 
-/// Compute exact closed-form volume, center of mass, and 3x3 inertia tensor for `mesh` at uniform `density` (kg/m³).
 pub fn compute_body_inertia(mesh: &Mesh, density: f64) -> BodyInertia {
     let density = density.max(1e-3);
     let bb = mesh.aabb();
@@ -88,7 +69,6 @@ pub fn compute_body_inertia(mesh: &Mesh, density: f64) -> BodyInertia {
 
     let mut vol6 = 0.0_f64;
     let mut c_acc = Vec3::ZERO;
-    // Canonical covariance matrix C_ij = \int x_i x_j dV around `origin`
     let mut cov = [[0.0_f64; 3]; 3];
 
     for &t in &mesh.tris {
@@ -99,7 +79,7 @@ pub fn compute_body_inertia(mesh: &Mesh, density: f64) -> BodyInertia {
         vol6 += det;
         c_acc = c_acc + (a + b + c) * det;
 
-        let w = det / 120.0; // (det / 6) / 20
+        let w = det / 120.0;
         let av = [a.x, a.y, a.z];
         let bv = [b.x, b.y, b.z];
         let cv = [c.x, c.y, c.z];
@@ -144,7 +124,6 @@ pub fn compute_body_inertia(mesh: &Mesh, density: f64) -> BodyInertia {
     let com = origin + com_rel;
     let cr = [com_rel.x, com_rel.y, com_rel.z];
 
-    // Parallel-axis shift to center of mass: C_com = sign * C - volume * (com_rel * com_rel^T)
     let mut c_com = [[0.0_f64; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {
@@ -175,10 +154,6 @@ pub fn compute_body_inertia(mesh: &Mesh, density: f64) -> BodyInertia {
     }
 }
 
-/// Compute full rigid-body physics report for `mesh`.
-/// - If `explicit_density` is `Some(rho)`, uses uniform density `rho` (kg/m³).
-/// - Otherwise infers per-part/primary density from preserved PBR material names.
-/// - If `target_mass` is `Some(m)`, scales density/mass/inertia uniformly so total mass equals `m`.
 pub fn compute_physics_report(
     mesh: &Mesh,
     explicit_density: Option<f64>,
@@ -208,7 +183,6 @@ pub fn compute_physics_report(
         } else {
             mesh.aabb().center()
         };
-        // Combine per-part inertia tensors around aggregate CoM via parallel axis theorem
         let mut agg = [0.0_f64; 6];
         for p in &parts {
             let d = p.com - com;
@@ -272,7 +246,6 @@ pub fn compute_physics_report(
     }
 }
 
-/// Area-weighted hollow-shell surface centroid of `mesh`.
 pub fn surface_area_centroid(mesh: &Mesh) -> Vec3 {
     let mut acc = Vec3::ZERO;
     let mut area_sum = 0.0_f64;
@@ -295,8 +268,6 @@ pub fn surface_area_centroid(mesh: &Mesh) -> Vec3 {
     }
 }
 
-/// Support polygon geometry on the resting base plane (`z <= min.z + tol`):
-/// returns `(hull_centroid_xy, hull_vertices_ccw, z_min, z_tol)`.
 pub fn support_hull_info(mesh: &Mesh) -> Option<(Vec2, Vec<Vec2>, f64, f64)> {
     let bb = mesh.aabb();
     if !bb.is_valid() || mesh.verts.is_empty() {
@@ -316,7 +287,6 @@ pub fn support_hull_info(mesh: &Mesh) -> Option<(Vec2, Vec<Vec2>, f64, f64)> {
     }
     let hull = convex_hull_2d(&mut pts);
     let centroid = if hull.len() >= 3 {
-        // Exact 2D polygon area centroid for non-uniform base tessellations
         let mut a2 = 0.0_f64;
         let mut cx = 0.0_f64;
         let mut cy = 0.0_f64;
@@ -358,10 +328,7 @@ fn scale_inertia(b: &mut BodyInertia, s: f64) {
     }
 }
 
-/// Diagonalize symmetric 3x3 inertia tensor `[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]` using Jacobi rotation.
-/// Returns `(principal_moments [I0, I1, I2], unit_quaternion [w, x, y, z])`.
 fn diagonalize_inertia(i: [f64; 6]) -> ([f64; 3], [f64; 4]) {
-    // Symmetric Jacobi eigensolver on 3x3 inertia matrix `A = R * diag(d) * R^T`
     let mut a = [[i[0], i[3], i[4]], [i[3], i[1], i[5]], [i[4], i[5], i[2]]];
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..24 {
@@ -410,7 +377,6 @@ fn diagonalize_inertia(i: [f64; 6]) -> ([f64; 3], [f64; 4]) {
         }
     }
 
-    // Ensure right-handed rotation matrix `det(v) = +1` (flip column 2 if det < 0)
     let c0 = Vec3::new(v[0][0], v[1][0], v[2][0]);
     let c1 = Vec3::new(v[0][1], v[1][1], v[2][1]);
     let c2 = Vec3::new(v[0][2], v[1][2], v[2][2]);
@@ -419,13 +385,12 @@ fn diagonalize_inertia(i: [f64; 6]) -> ([f64; 3], [f64; 4]) {
             v[row][2] = -v[row][2];
         }
     }
-    let _ = pca_axes; // keep module math cohesive
+    let _ = pca_axes;
     let moments = [a[0][0].max(1e-12), a[1][1].max(1e-12), a[2][2].max(1e-12)];
     let quat = rot3_to_quat(v);
     (moments, quat)
 }
 
-/// Convert a proper 3x3 rotation matrix `m[row][col]` into unit quaternion `[w, x, y, z]`.
 fn rot3_to_quat(m: [[f64; 3]; 3]) -> [f64; 4] {
     let tr = m[0][0] + m[1][1] + m[2][2];
     let (w, x, y, z) = if tr > 0.0 {
@@ -465,9 +430,6 @@ fn rot3_to_quat(m: [[f64; 3]; 3]) -> [f64; 4] {
     [w / len, x / len, y / len, z / len]
 }
 
-/// Exact 2D support-polygon tipping stability test:
-/// projects all bottom-contact vertices (`z <= min.z + tol`) onto XY, computes their exact
-/// Andrew monotone-chain 2D convex hull, and returns `(inside, min_signed_edge_margin)`.
 fn compute_tipping_stability(mesh: &Mesh, com: Vec3) -> (bool, f64) {
     let bb = mesh.aabb();
     if !bb.is_valid() || mesh.verts.is_empty() {
@@ -484,7 +446,6 @@ fn compute_tipping_stability(mesh: &Mesh, com: Vec3) -> (bool, f64) {
     let c = Vec2::new(com.x, com.y);
     let hull = convex_hull_2d(&mut pts);
     if hull.len() < 3 {
-        // Point or line contact only: zero-area support polygon -> statically unstable.
         let min_d = pts
             .iter()
             .map(|p| ((c.x - p.x).powi(2) + (c.y - p.y).powi(2)).sqrt())
@@ -501,7 +462,6 @@ fn compute_tipping_stability(mesh: &Mesh, com: Vec3) -> (bool, f64) {
         if elen < 1e-10 {
             continue;
         }
-        // CCW hull: interior lies to the LEFT of directed edge a -> b
         let cross = e.x * (c.y - a.y) - e.y * (c.x - a.x);
         let signed_dist = cross / elen;
         if signed_dist < min_margin {

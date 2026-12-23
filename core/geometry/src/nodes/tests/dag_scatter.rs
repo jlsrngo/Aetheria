@@ -82,7 +82,6 @@
         let inv = MeshInvariants::compute(&out);
         assert!(inv.volume > 0.05);
 
-        // Cycle guard
         let mut cyc = nodes;
         cyc.insert(
             "joined".into(),

@@ -1,4 +1,3 @@
-//! Workspace LSP Diagnostics & Symbol Extractor — mirrors `packages/core/src/tool/lsp.ts`.
 
 use serde_json::{json, Value};
 

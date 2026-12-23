@@ -1,10 +1,3 @@
-//! Zero-restart `aetheria-engine --mcp` Stdio <-> Streamable HTTP Bridge.
-//!
-//! Strict stdio rule: `stdout` carries ONLY line-delimited JSON-RPC 2.0 responses;
-//! every diagnostic/log goes exclusively to `stderr`.
-//! On every incoming JSON-RPC request line, re-reads `~/.aetheria/engine-info.json`
-//! and `~/.aetheria/dev-server-password` (validating loopback target) so restarting the
-//! main daemon never breaks active external MCP clients (Claude Code / Codex / Cursor).
 
 use crate::paths::aetheria_dot_dir;
 use crate::server_auth::init_server_credentials;
@@ -95,7 +88,6 @@ async fn forward_line_to_mcp(
         }
     }
 
-    // In-process fallback when daemon is down or restarting (zero dropped calls)
     let (user, pass) = init_server_credentials();
     let local_auth = format!(
         "Basic {}",

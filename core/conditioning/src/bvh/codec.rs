@@ -1,10 +1,9 @@
-//! Packed leaf-child descriptor codec (single-`u32` child slots).
 
 pub(crate) const LEAF_BIT: u32 = 0x8000_0000;
 pub(crate) const EMPTY_CHILD: u32 = u32::MAX;
-pub(crate) const PKT_START_MASK: u32 = 0x03FF_FFFF; // 26 bits -> up to 67M packets (268M tris)
+pub(crate) const PKT_START_MASK: u32 = 0x03FF_FFFF;
 pub(crate) const PKT_CNT_SHIFT: u32 = 26;
-pub(crate) const PKT_CNT_MAX_INLINE: u32 = 30; // 1..=30 packets inline; 31 = overflow lookup
+pub(crate) const PKT_CNT_MAX_INLINE: u32 = 30;
 
 #[inline(always)]
 pub(crate) fn encode_leaf(

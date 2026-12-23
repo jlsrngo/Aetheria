@@ -1,8 +1,3 @@
-//! Müller et al. (2020) Rigid-Body XPBD Physics Solver in `SE(2)`.
-//!
-//! Supports revolute (limits + position/velocity motors + torque recovery), prismatic,
-//! distance, spring, wheel suspension, weld, closed-loop pin/weld linkages (`< 1e-6 m`),
-//! gear ratios, hydraulic pistons, 2-point contact manifolds, Coulomb friction, and restitution.
 
 use crate::solve::d2::collision::{ColliderSet2D, ContactManifold2D};
 use crate::core::d2::{angle_diff, wrap_angle_pi};
@@ -11,7 +6,6 @@ use crate::core::{
 };
 use std::collections::HashMap;
 
-/// Configuration for [`XpbdSolver2D`].
 #[derive(Debug, Clone)]
 pub struct XpbdConfig2D {
     pub substeps: usize,
@@ -39,14 +33,12 @@ impl Default for XpbdConfig2D {
     }
 }
 
-/// Motor drive target for a 2D joint.
 #[derive(Debug, Clone, Copy)]
 pub enum JointDrive2D {
     Position { target: f64, compliance: f64 },
     Velocity { target_vel: f64, max_torque: f64 },
 }
 
-/// Per-step diagnostics from [`XpbdSolver2D::step`].
 #[derive(Debug, Clone, Default)]
 pub struct XpbdStepReport2D {
     pub max_loop_residual_m: f64,
@@ -66,7 +58,6 @@ struct Body2D {
     omega: f64,
     inv_mass: f64,
     inv_inertia: f64,
-    /// Offset of CoM in link-local space.
     com_local: Vec2,
     scale: Vec2,
 }
@@ -151,7 +142,6 @@ struct ActiveContact {
     pre_vn: f64,
 }
 
-/// Pure-Rust `SE(2)` Rigid-Body XPBD Physics & Closed-Loop Mechanism Solver.
 pub struct XpbdSolver2D {
     bodies: Vec<Body2D>,
     joint_rt: Vec<JointRuntime2D>,
@@ -162,7 +152,6 @@ pub struct XpbdSolver2D {
 impl XpbdSolver2D {
     #[must_use]
     pub fn from_rig(rig: &Rig2D, config: XpbdConfig2D) -> Self {
-        // Propagate static flag across Fixed joints anchored to a static parent
         let mut eff_static: Vec<bool> = rig.links.iter().map(|l| l.is_static).collect();
         let mut changed = true;
         while changed {
@@ -340,7 +329,6 @@ impl XpbdSolver2D {
         dlambda / (h * h)
     }
 
-    /// Advance the 2D physics & mechanism state by `dt` seconds with optional joint drives.
     pub fn step(
         &mut self,
         rig: &Rig2D,
@@ -354,7 +342,6 @@ impl XpbdSolver2D {
         let mut last_contact_count = 0usize;
 
         for _ in 0..substeps {
-            // 1. Predict positions & angles under gravity
             for b in &mut self.bodies {
                 b.prev_pos = b.pos;
                 b.prev_angle = b.angle;
@@ -365,7 +352,6 @@ impl XpbdSolver2D {
                 }
             }
 
-            // 2. Collect contacts once per substep (with pre-solve normal velocity for restitution)
             let mut active_contacts: Vec<ActiveContact> = Vec::new();
             if self.config.enable_contacts {
                 let poses = self.link_transforms();
@@ -403,9 +389,7 @@ impl XpbdSolver2D {
             }
             last_contact_count = last_contact_count.max(active_contacts.len());
 
-            // 3. Gauss-Seidel XPBD constraint iterations
             for _ in 0..iters {
-                // 3a. Joints
                 for (ji, j) in rig.joints.iter().enumerate() {
                     let ip = j.parent.0;
                     let ic = j.child.0;
@@ -506,7 +490,6 @@ impl XpbdSolver2D {
                             }
                         }
                         JointKind2D::Prismatic { range, .. } => {
-                            // Keep angle locked + constrain child anchor onto parent's slide line
                             let err_a = wrap_angle_pi(
                                 self.bodies[ic].angle - self.bodies[ip].angle - j.rest_rel_angle,
                             );
@@ -519,7 +502,6 @@ impl XpbdSolver2D {
                             let axis_w = self.bodies[ip].rot().rotate(rt.axis_parent).normalize_or_zero();
                             let perp_w = axis_w.perp();
                             let diff = pb - pa;
-                            // Zero perpendicular offset
                             let off_perp = diff.dot(perp_w);
                             if off_perp.abs() > 1e-12 {
                                 let w1 = self.bodies[ip].generalized_inv_mass(ra_w, perp_w);
@@ -572,7 +554,6 @@ impl XpbdSolver2D {
                             let perp_w = axis_w.perp();
                             let diff = pb - pa;
 
-                            // Lock perpendicular to suspension axis
                             let off_perp = diff.dot(perp_w);
                             if off_perp.abs() > 1e-12 {
                                 let w1 = self.bodies[ip].generalized_inv_mass(ra_w, perp_w);
@@ -584,7 +565,6 @@ impl XpbdSolver2D {
                                 }
                             }
 
-                            // Suspension spring along axis + travel limits
                             let s = diff.dot(axis_w);
                             let comp = 1.0 / suspension_stiffness.max(1e-3);
                             let w1 = self.bodies[ip].generalized_inv_mass(ra_w, axis_w);
@@ -609,7 +589,6 @@ impl XpbdSolver2D {
                                     self.bodies[ic].apply_positional_impulse(-p, rb_w);
                                 }
                             }
-                            // Optional torque-limited wheel spin motor
                             if let Some(JointDrive2D::Velocity { target_vel, max_torque }) = drives.get(&j.id) {
                                 let cur_w = self.bodies[ic].omega - self.bodies[ip].omega;
                                 let err = (cur_w - target_vel) * h;
@@ -672,7 +651,6 @@ impl XpbdSolver2D {
                     }
                 }
 
-                // 3b. Closed-loop equalities, gears, pistons
                 for eq in &rig.equalities {
                     match eq {
                         EqualityConstraint2D::PinConnect {
@@ -802,7 +780,6 @@ impl XpbdSolver2D {
                     }
                 }
 
-                // 3c. Unilateral rigid contacts + static Coulomb friction
                 let alpha_c = self.config.contact_compliance / (h * h);
                 for ac in &mut active_contacts {
                     let ra_w = self.bodies[ac.link_a].world_r_from_com_local(ac.r_a_local);
@@ -832,7 +809,6 @@ impl XpbdSolver2D {
                         self.bodies[ib].apply_positional_impulse(-pn, rb_w);
                     }
 
-                    // Static Coulomb friction on tangential displacement since substep start
                     if ac.friction > 0.0 {
                         let prev_pa = self.bodies[ac.link_a].prev_pos
                             + Rot2::from_angle(self.bodies[ac.link_a].prev_angle)
@@ -872,7 +848,6 @@ impl XpbdSolver2D {
                 }
             }
 
-            // 4. Derive velocities from position/angle deltas (XPBD §3.3)
             let inv_h = 1.0 / h;
             let lin_damp = (1.0 - self.config.velocity_damping * h).clamp(0.0, 1.0);
             let ang_damp = (1.0 - self.config.angular_damping * h).clamp(0.0, 1.0);
@@ -886,7 +861,6 @@ impl XpbdSolver2D {
                 }
             }
 
-            // 5. Velocity-level restitution & dynamic Coulomb friction (Müller 2020 §3.5)
             let bounce_thresh = 2.0 * self.config.gravity.length() * h;
             for ac in &active_contacts {
                 if ac.lambda_n <= 0.0 {
@@ -905,7 +879,6 @@ impl XpbdSolver2D {
                 let tang = ac.normal.perp();
                 let vt = v_rel.dot(tang);
 
-                // Dynamic friction impulse
                 if ac.friction > 0.0 && vt.abs() > 1e-9 {
                     let wt1 = self.bodies[ac.link_a].generalized_inv_mass(ra_w, tang);
                     let wt2 = if let Some(ib) = ac.link_b {
@@ -925,7 +898,6 @@ impl XpbdSolver2D {
                     }
                 }
 
-                // Restitution impulse along normal
                 let e = if ac.pre_vn.abs() <= bounce_thresh {
                     0.0
                 } else {
@@ -951,7 +923,6 @@ impl XpbdSolver2D {
                 }
             }
 
-            // 6. Joint viscous damping & wheel suspension damping
             for j in &rig.joints {
                 if j.damping <= 0.0 {
                     continue;
@@ -972,7 +943,6 @@ impl XpbdSolver2D {
             self.update_joint_angle_tracking(rig);
         }
 
-        // Compute residuals and report
         let mut max_loop_residual_m = 0.0f64;
         let mut max_joint_anchor_error_m = 0.0f64;
         for (ji, j) in rig.joints.iter().enumerate() {

@@ -58,7 +58,6 @@ fn layer_a_lint_zero_false_positives_on_clean_solids_and_assemblies() {
         );
     }
 
-    // Verify flush stacked assembly is classified as FlushContact, NOT Intersecting
     let stacked = eval_clean_scene(
         "base = box(4, 4, 0.6, z0=0)\n\
          pillar = cyl(0.6, 2.0, segs=24) | on(base)",
@@ -70,7 +69,6 @@ fn layer_a_lint_zero_false_positives_on_clean_solids_and_assemblies() {
 
 #[test]
 fn layer_a_lint_detects_all_failure_modes() {
-    // 1. FLOATING_SHELL (disconnected component inside a single named part)
     let s_float = eval_clean_scene("a = box(1, 1, 1) | add(box(1, 1, 1, at=(4, 0, 0)))");
     let r_float = s_float.lint(LintOptions::default());
     assert!(!r_float.clean);
@@ -80,7 +78,6 @@ fn layer_a_lint_detects_all_failure_modes() {
         r_float.findings
     );
 
-    // 2. THIN_WALL (paper-thin wall relative to part diagonal)
     let s_thin = eval_clean_scene("sheet = box(10, 10, 0.02)");
     let r_thin = s_thin.lint(LintOptions::default());
     assert!(!r_thin.clean);
@@ -90,7 +87,6 @@ fn layer_a_lint_detects_all_failure_modes() {
         r_thin.findings
     );
 
-    // 3. EXTREME_ASPECT (needle / rod > 20:1)
     let s_aspect = eval_clean_scene("needle = box(25, 0.5, 0.5)");
     let r_aspect = s_aspect.lint(LintOptions::default());
     assert!(!r_aspect.clean);
@@ -100,7 +96,6 @@ fn layer_a_lint_detects_all_failure_modes() {
         r_aspect.findings
     );
 
-    // 4. GRAZING_GAP (microscopic unintended air gap < 5e-4 * pair_diag)
     let s_gap = eval_clean_scene(
         "a = box(2, 2, 1, z0=0)\n\
          b = box(2, 2, 1, z0=1.0005)",
@@ -115,7 +110,6 @@ fn layer_a_lint_detects_all_failure_modes() {
     assert_eq!(r_gap.contacts.len(), 1);
     assert_eq!(r_gap.contacts[0].kind, ContactKind::NearGap);
 
-    // 5. PART_INTERSECTION (deep volumetric interpenetration, NOT flush contact)
     let s_clash = eval_clean_scene(
         "a = box(2, 2, 2, at=(0, 0, 0))\n\
          b = box(2, 2, 2, at=(1, 0, 0))",
@@ -130,7 +124,6 @@ fn layer_a_lint_detects_all_failure_modes() {
     assert_eq!(r_clash.contacts.len(), 1);
     assert_eq!(r_clash.contacts[0].kind, ContactKind::Intersecting);
 
-    // 6. Oversized pin piercing through a smaller bore -> PART_INTERSECTION
     let s_pin_clash = eval_clean_scene(
         "block = box(3, 3, 1) | cut(cyl(0.4, 2, segs=24))\n\
          pin = cyl(0.6, 1.4, segs=24)",
@@ -142,7 +135,6 @@ fn layer_a_lint_detects_all_failure_modes() {
         r_pin_clash.findings
     );
 
-    // 7. RAW_BOX is opt-in only (silent by default, reported when include_raw_box=true)
     let s_raw = eval_clean_scene("b = box(2, 2, 2)");
     assert!(s_raw.lint(LintOptions::default()).clean);
     let r_raw = s_raw.lint(LintOptions {
@@ -173,12 +165,10 @@ fn contacts_cover_transformed_instances_and_large_assemblies() {
     );
     assert!(!report.findings.iter().any(|f| f.code == "CONTACT_CHECK_INCOMPLETE"));
 
-    // 65 disjoint instances along Y pass cleanly via AABB overlap filtering before budget decrement!
     let disjoint_y = eval_clean_scene("_p=box(1,1,1)\ninst(_p,at=[(0,3*i,0) for i in range(65)])");
     let rep_y = disjoint_y.lint(LintOptions::default());
     assert!(rep_y.clean && rep_y.findings.is_empty(), "{:?}", rep_y.findings);
 
-    // Pathological overlapping cluster (>4096 overlapping AABB pairs) cleanly triggers CONTACT_CHECK_INCOMPLETE
     let dense = eval_clean_scene("_p=box(1,1,1)\ninst(_p,at=[(0,0.01*i,0) for i in range(95)])");
     let report = dense.lint(LintOptions::default());
     assert!(!report.clean);
@@ -187,8 +177,6 @@ fn contacts_cover_transformed_instances_and_large_assemblies() {
 
 #[test]
 fn contact_tolerance_and_disjoint_reporting() {
-    // Regression: on a `units("mm")` model a 0.05 mm gap is 2.5e-5 of the pair diagonal, so the
-    // default scale-relative window (5e-4) never fires and the pair was silently dropped.
     let mm_gap = "units(\"mm\")\n\
                   a = box(10,10,2, z0=0)\n\
                   b = box(10,10,2, z0=2.05)";
@@ -204,7 +192,6 @@ fn contact_tolerance_and_disjoint_reporting() {
     assert!((abs.contacts[0].min_distance - 0.05).abs() < 1e-9);
     assert!(abs.findings.iter().any(|f| f.code == "GRAZING_GAP"));
 
-    // An absolute window also bounds the far side: a 0.5 mm gap stays disjoint at 0.1.
     let far = eval_clean_scene("units(\"mm\")\na = box(10,10,2, z0=0)\nb = box(10,10,2, z0=2.5)");
     assert!(far
         .lint(LintOptions {
@@ -214,7 +201,6 @@ fn contact_tolerance_and_disjoint_reporting() {
         .contacts
         .is_empty());
 
-    // DISJOINT pairs are opt-in and reported with their true separation.
     let disjoint = scene.lint(LintOptions {
         report_disjoint: true,
         ..Default::default()
@@ -226,7 +212,6 @@ fn contact_tolerance_and_disjoint_reporting() {
 
 #[test]
 fn dag_provenance_profiles_and_text3d_zero_false_positives() {
-    // Boolean consumed helpers (plate, wall, h1, h2) excluded from default lint
     let s = eval_clean_scene(
         "plate = box(2.0, 1.0, 0.4, at=(0, 0, -0.8))\n\
          wall = box(0.4, 1.0, 2.0, at=(-0.8, 0, 0))\n\
@@ -245,7 +230,6 @@ fn dag_provenance_profiles_and_text3d_zero_false_positives() {
     });
     assert!(rep_all.findings.iter().any(|f| f.code == "PART_INTERSECTION"));
 
-    // Unary in-place refinement chain (raw -> bevel -> cut) suppresses superseded ancestors
     let s_chain = eval_clean_scene(
         "raw = box(4, 2, 0.5)\n\
          bev = raw | bevel(vertical, 0.2, segs=2)\n\
@@ -255,7 +239,6 @@ fn dag_provenance_profiles_and_text3d_zero_false_positives() {
     assert_eq!(s_chain.consumed_helper_names(), vec!["bev", "raw"]);
     assert!(s_chain.lint(LintOptions::default()).clean);
 
-    // Disjoint sibling copy keeps source active; accidental overlapping move still catches clash
     let s_sib = eval_clean_scene(
         "leg_l = cyl(0.4, 3, segs=20) | move(-2, 0, 0)\n\
          leg_r = leg_l | move(4, 0, 0)\n\
@@ -272,11 +255,9 @@ fn dag_provenance_profiles_and_text3d_zero_false_positives() {
         .iter()
         .any(|f| f.code == "PART_INTERSECTION"));
 
-    // Bare expression with existing parts does NOT mark existing part consumed
     let s_bare = eval_clean_scene("a = box(2, 2, 2)\na | add(box(2, 2, 2, at=(0.5, 0, 0)))");
     assert!(!s_bare.is_consumed_operand("a"));
 
-    // text3d multi-glyph solids must not false-positive FLOATING_SHELL
     let s_text = eval_clean_scene("lbl = text3d(\"SCULTA\", height=1.0, depth=0.2)");
     assert!(!s_text
         .lint(LintOptions::default())
@@ -284,7 +265,6 @@ fn dag_provenance_profiles_and_text3d_zero_false_positives() {
         .iter()
         .any(|f| f.code == "FLOATING_SHELL"));
 
-    // Flat PCB/card clean under General, thin card guarded under Print
     let s_pcb = eval_clean_scene("units(\"mm\")\npcb = box(100, 80, 1.6)");
     assert!(s_pcb.lint(LintOptions::default()).clean);
     let s_card = eval_clean_scene("units(\"mm\")\ncard = box(120, 80, 1.0)");
@@ -293,7 +273,6 @@ fn dag_provenance_profiles_and_text3d_zero_false_positives() {
         .lint(LintOptions::for_profile(geometry::core::LintProfile::Print))
         .clean);
 
-    // 3:1 meshing spur gear pair clean under General
     let s_gears = eval_clean_scene(
         "units(\"mm\")\nm = 1.5\n\
          p = gear(12, module=m, h=8, bore=3, z0=0)\n\

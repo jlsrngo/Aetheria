@@ -1,4 +1,3 @@
-//! Hole filling (boundary-loop extraction + ear-clip triangulation).
 use crate::math::Vec3;
 use crate::mesh::Mesh;
 use std::cmp::Ordering;
@@ -6,9 +5,6 @@ use std::collections::{HashMap, HashSet};
 
 use super::normals::fix_normals;
 
-/// Extract closed directed boundary loops and triangulate every hole up to `max_edges`
-/// via 3D Newell-plane ear clipping (with manifold chord check and centroid-fan fallback)
-/// so curved & concave holes close cleanly without self-intersecting spikes.
 pub fn fill_holes(mesh: &mut Mesh, max_edges: usize) -> usize {
     let keep_mats = mesh.has_materials();
     let keep_parts = mesh.has_parts();
@@ -37,7 +33,6 @@ pub fn fill_holes(mesh: &mut Mesh, max_edges: usize) -> usize {
         }
     }
 
-    // Every boundary half-edge (u -> v) without twin (v -> u) requires a fill edge (v -> u).
     let mut next_map: HashMap<usize, Vec<usize>> = HashMap::new();
     for (&(u, v), &cnt) in &directed {
         if cnt == 1 && !directed.contains_key(&(v, u)) {
@@ -74,9 +69,6 @@ pub fn fill_holes(mesh: &mut Mesh, max_edges: usize) -> usize {
                 let mut closed = false;
                 for _ in 0..max_edges {
                     if let Some(pos) = loop_verts.iter().position(|&v| v == cur) {
-                        // Found a guaranteed-simple vertex-disjoint cycle `loop_verts[pos..]`!
-                        // Release any prefix edges `0..pos` so another pass closes the remaining branch
-                        // of a figure-8 pinch boundary without ever creating a non-manifold centroid fan.
                         for &e in &trail_edges[..pos] {
                             used_edges.remove(&e);
                         }
@@ -88,7 +80,6 @@ pub fn fill_holes(mesh: &mut Mesh, max_edges: usize) -> usize {
                     let Some(nexts) = next_map.get(&cur) else {
                         break;
                     };
-                    // At pinch vertices with >1 outgoing boundary edge, choose the smoothest turn
                     let prev_dir = (mesh.verts[cur] - mesh.verts[prev]).norm();
                     let best_next = nexts
                         .iter()
@@ -149,7 +140,6 @@ pub fn fill_holes(mesh: &mut Mesh, max_edges: usize) -> usize {
                     continue;
                 }
 
-                // Try ear-clipping on best-fit Newell plane (no new vertices, handles concave holes!)
                 if let Some(ear_tris) =
                     triangulate_loop_ear_clip(&mesh.verts, &loop_verts, &existing_edges)
                 {
@@ -169,7 +159,6 @@ pub fn fill_holes(mesh: &mut Mesh, max_edges: usize) -> usize {
                         }
                     }
                 } else {
-                    // Fallback: centroid fan triangulation (guaranteed strictly manifold cap with 0 chords)
                     let mut sum = Vec3::ZERO;
                     let mut col_sum = [0.0f32; 4];
                     for &vi in &loop_verts {
@@ -231,7 +220,6 @@ fn triangulate_loop_ear_clip(
     if m < 3 {
         return None;
     }
-    // Reject loops with repeated vertices (figure-8 pinch loops need centroid or split)
     let mut uniq = HashSet::with_capacity(m);
     for &vi in loop_verts {
         if !uniq.insert(vi) {
@@ -239,7 +227,6 @@ fn triangulate_loop_ear_clip(
         }
     }
 
-    // Best-fit plane normal via Newell's method
     let mut n = Vec3::ZERO;
     for i in 0..m {
         let a = verts[loop_verts[i]];
@@ -265,7 +252,6 @@ fn triangulate_loop_ear_clip(
         .map(|&vi| (verts[vi].dot(u_ax), verts[vi].dot(v_ax)))
         .collect();
 
-    // Ensure positive (CCW) 2D signed area for ear test
     let mut area2 = 0.0;
     for i in 0..m {
         let (x0, y0) = pts2[i];
@@ -308,7 +294,6 @@ fn triangulate_loop_ear_clip(
             let vc = loop_verts[ic];
             let vn = loop_verts[inx];
 
-            // Disallow creating a chord edge that already exists in the mesh (would create NM edge!)
             let chord = if vp < vn { (vp, vn) } else { (vn, vp) };
             if chord_set.contains(&chord) {
                 continue;
@@ -319,10 +304,9 @@ fn triangulate_loop_ear_clip(
             let c = pts2[inx];
             let cr = cross2(a, b, c);
             if cr <= 1e-9 {
-                continue; // Reflex or collinear vertex
+                continue;
             }
 
-            // Ensure no other polygon vertex lies inside ear (a, b, c)
             let mut empty = true;
             for &other in &poly {
                 if other == ip || other == ic || other == inx {
@@ -337,7 +321,6 @@ fn triangulate_loop_ear_clip(
                 continue;
             }
 
-            // Prefer short chords with good triangle aspect ratio in 3D
             let e_ab = verts[vc] - verts[vp];
             let e_bc = verts[vn] - verts[vc];
             let e_ca = verts[vp] - verts[vn];
@@ -353,7 +336,7 @@ fn triangulate_loop_ear_clip(
         }
 
         let Some((ear_i, _)) = best_ear else {
-            return None; // Fall back to centroid fan
+            return None;
         };
         let ip = poly[(ear_i + len - 1) % len];
         let ic = poly[ear_i];

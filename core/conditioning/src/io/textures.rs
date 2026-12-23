@@ -1,4 +1,3 @@
-//! Baked texture map export and PNG encoding bridge.
 use crate::io::prelude::*;
 
 pub(crate) fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {

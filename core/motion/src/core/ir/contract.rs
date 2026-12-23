@@ -1,5 +1,3 @@
-//! Fase 1A — Decoupled Universal Motion JSON Contract (`aetheria.universal-motion/v1`),
-//! schema versioning, v0->v1 migration, and strict `[CHECK]` validation.
 
 use crate::core::action::ActionClip;
 use crate::core::dope_ops::TimelineMarker;
@@ -116,10 +114,8 @@ pub struct UniversalCamera {
     pub transform: TransformSpec,
     #[serde(default = "default_fov")]
     pub fov: f32,
-    /// Depth-of-field focus distance (scene units, K-MOT10).
     #[serde(default = "default_focus_distance")]
     pub focus_distance: f32,
-    /// Depth-of-field f-stop (K-MOT10).
     #[serde(default = "default_f_stop")]
     pub f_stop: f32,
 }
@@ -166,7 +162,6 @@ pub struct UniversalKeyframe {
     pub ease: Option<String>,
     #[serde(default)]
     pub bezier: Option<[f32; 4]>,
-    /// K-MOT3 2D Graph Editor handles `(time, value)`.
     #[serde(default)]
     pub handle_left: Option<[f32; 2]>,
     #[serde(default)]
@@ -192,7 +187,6 @@ fn default_back_overshoot() -> f32 {
 }
 
 impl UniversalKeyframe {
-    /// Converts this JSON keyframe to the kernel [`ScalarKeyframe`] (K-MOT3 fields carried).
     pub fn to_scalar(&self) -> crate::core::interpolation::ScalarKeyframe {
         crate::core::interpolation::ScalarKeyframe {
             t: self.t,
@@ -214,8 +208,6 @@ impl UniversalKeyframe {
     }
 }
 
-/// A standalone F-Curve channel with full modifier spec (K-MOT13): the
-/// declarative form an LLM emits instead of hundreds of baked keys.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FcurveChannelSpec {
@@ -385,20 +377,14 @@ pub struct UniversalMotionDoc {
     pub channels: Vec<UniversalChannelTrack>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<MotionExtensionsSpec>,
-    // --- K-MOT13 (v2, fully backward compatible: all default-empty) ---
-    /// Reusable slotted action clips referenced by NLA strips.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionClip>,
-    /// Per-entity NLA stacks by entity id.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub nla_tracks: std::collections::BTreeMap<String, NlaStack>,
-    /// Standalone F-Curve channels with modifier specs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fcurve_channels: Vec<FcurveChannelSpec>,
-    /// Scene drivers (K-MOT9).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drivers: Vec<SceneDriverSpec>,
-    /// Timeline markers (word-sync, beats, camera cuts).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<TimelineMarker>,
 }
@@ -407,8 +393,6 @@ fn default_fps() -> u32 {
     30
 }
 
-/// Migrates legacy/v0 JSON (e.g. `version: 0` or `RigFilmSpec`-shaped `actors`/`stage.props`/`camera`/`timeline`)
-/// cleanly into `aetheria.universal-motion/v1` without dropping timeline, props, or camera data, and validates it.
 pub fn migrate_universal_motion_json(mut raw: Value) -> Result<UniversalMotionDoc, String> {
     let obj = raw
         .as_object_mut()
@@ -458,7 +442,6 @@ pub fn migrate_universal_motion_json(mut raw: Value) -> Result<UniversalMotionDo
             obj.insert("duration".into(), Value::from(max_t));
         }
 
-        // Preserve legacy `actors[]` `pos`/`yawDeg` into `transform` when absent
         if let Some(actors) = obj.get_mut("actors").and_then(Value::as_array_mut) {
             for a in actors {
                 if let Some(am) = a.as_object_mut() {
@@ -480,7 +463,6 @@ pub fn migrate_universal_motion_json(mut raw: Value) -> Result<UniversalMotionDo
             }
         }
 
-        // Migrate legacy `stage.props` -> `objects` preserving transform, anchors, and attachTo
         if !obj.contains_key("objects") {
             if let Some(props) = obj
                 .get("stage")
@@ -528,7 +510,6 @@ pub fn migrate_universal_motion_json(mut raw: Value) -> Result<UniversalMotionDo
             }
         }
 
-        // Migrate legacy `camera` -> `cameras` preserving eyePos/transform/target/fov
         if !obj.contains_key("cameras") {
             if let Some(cams) = obj.get("camera").and_then(Value::as_array).cloned() {
                 let migrated: Vec<Value> = cams
@@ -554,7 +535,6 @@ pub fn migrate_universal_motion_json(mut raw: Value) -> Result<UniversalMotionDo
             }
         }
 
-        // Migrate legacy Rig `timeline[]` entries (`actor`, `base`, `ease`) -> `UniversalTimelineItem`
         if let Some(tl) = obj.get_mut("timeline").and_then(Value::as_array_mut) {
             for (i, item) in tl.iter_mut().enumerate() {
                 if let Some(im) = item.as_object_mut() {
@@ -809,7 +789,6 @@ pub fn validate_universal_motion_doc_with_registry(
         validate_transform(&c.transform, &format!("cameras[{i}]"))?;
     }
 
-    // Validate attachment parent references and cycle-free DAG at schema validation time
     let mut graph = AttachmentGraph::default();
     for (i, o) in doc.objects.iter().enumerate() {
         if let Some(att) = &o.attach {
@@ -990,7 +969,6 @@ pub fn validate_universal_motion_doc_with_registry(
         }
     }
 
-    // K-MOT13 v2 collections.
     {
         let mut action_ids = HashSet::new();
         for (i, clip) in doc.actions.iter().enumerate() {
@@ -1199,7 +1177,6 @@ mod tests {
         assert_eq!(doc.timeline.len(), 2);
         assert!(doc.extensions.is_some());
 
-        // Reject future version, NaN offset, zero duration, broken target refs, cycles, unknown channel
         assert!(
             migrate_universal_motion_json(serde_json::json!({ "schemaVersion": 99 }))
                 .unwrap_err()
@@ -1271,7 +1248,6 @@ mod tests {
         assert_eq!(ir.drivers.len(), 1);
         assert_eq!(ir.markers.len(), 2);
 
-        // Unknown action referenced by an NLA strip is a [CHECK] error.
         let bad = serde_json::json!({
             "schema": UNIVERSAL_MOTION_SCHEMA, "schemaVersion": 1, "duration": 2.0,
             "actors": [{ "id": "hero", "domain": "rig" }],

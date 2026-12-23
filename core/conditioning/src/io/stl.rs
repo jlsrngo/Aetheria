@@ -1,10 +1,7 @@
-//! STL import and export.
 use crate::io::prelude::*;
 
-/// Parse binary OR ASCII `.stl` into a `Mesh`.
 pub fn parse_stl(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> {
     let name = name.into();
-    // Detect binary STL: 80-byte header + u32 tri count + 50 bytes/tri matches length
     if bytes.len() >= 84 {
         let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         if 84 + count * 50 == bytes.len() && count > 0 {
@@ -12,7 +9,7 @@ pub fn parse_stl(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             mesh.verts.reserve(count * 3);
             mesh.tris.reserve(count);
             for i in 0..count {
-                let base = 84 + i * 50 + 12; // skip 12-byte facet normal
+                let base = 84 + i * 50 + 12;
                 let v_base = mesh.verts.len();
                 for k in 0..3 {
                     let o = base + k * 12;
@@ -38,7 +35,6 @@ pub fn parse_stl(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
         }
     }
 
-    // Fallback: ASCII STL
     let txt = std::str::from_utf8(bytes).map_err(|_| "invalid STL binary/UTF-8")?;
     let mut mesh = Mesh::new(name);
     let mut tri_verts = Vec::with_capacity(3);
@@ -66,7 +62,6 @@ pub fn parse_stl(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     Ok(mesh)
 }
 
-/// Export binary `.stl` for `mesh`.
 pub fn export_stl_binary(mesh: &Mesh) -> Vec<u8> {
     let mut out = Vec::with_capacity(84 + mesh.tris.len() * 50);
     let mut header = [0u8; 80];

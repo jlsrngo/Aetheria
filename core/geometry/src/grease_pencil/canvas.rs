@@ -1,37 +1,21 @@
-//! 3D canvas placement (kernel K-GP9): pointer-ray projection onto
-//! drawing planes (`View`/`Front`/`Side`/`Top`/`Cursor`), mesh
-//! surfaces, and existing strokes, plus pen/primitive stroke
-//! generators in a plane basis. Coordinates are datablock space
-//! (Z-up) as `f64` [`Vec3`] like the rest of `grease_pencil`.
 
 use crate::core::math::Vec3;
 use crate::grease_pencil::curve_eval::{evaluate_curve_samples, GpCurveKind};
 
-/// Drawing plane kind for ray projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpCanvasPlane {
-    /// Camera-facing plane through the anchor point.
     View,
-    /// XZ plane (front view in Z-up space).
     Front,
-    /// YZ plane (side view).
     Side,
-    /// XY plane (top view).
     Top,
-    /// Plane through the 3D cursor with the selected orientation.
     Cursor,
 }
 
-/// Placement mode for a pointer ray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpCanvasMode {
-    /// Plane through the object origin.
     Origin,
-    /// Plane through the 3D cursor.
     Cursor,
-    /// Nearest mesh surface along the ray (+ normal offset).
     Surface,
-    /// Nearest point on an existing stroke (within tolerance).
     Stroke,
 }
 
@@ -63,7 +47,6 @@ fn ray_plane(o: Vec3, d: Vec3, point: Vec3, normal: Vec3) -> Option<Vec3> {
     Some(o + d * t)
 }
 
-/// Moller-Trumbore ray/triangle intersection (nearest hit).
 fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f64, Vec3)> {
     let e1 = b - a;
     let e2 = c - a;
@@ -92,7 +75,6 @@ fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f64, Vec
 }
 
 fn closest_ray_segment(o: Vec3, d: Vec3, a: Vec3, b: Vec3) -> (f64, Vec3) {
-    // Closest point pair between ray (o + t d) and segment [a, b].
     let u = d;
     let v = b - a;
     let w0 = o - a;
@@ -114,9 +96,6 @@ fn closest_ray_segment(o: Vec3, d: Vec3, a: Vec3, b: Vec3) -> (f64, Vec3) {
     ((pa - pr).len(), pa)
 }
 
-/// Projects a pointer ray onto the canvas; returns `(point, normal)`.
-/// `Surface` searches `triangles` (vertex triples) brute-force;
-/// `Stroke` searches `stroke_points` polylines within `tolerance`.
 #[allow(clippy::too_many_arguments)]
 pub fn gp_canvas_project(
     mode: GpCanvasMode,
@@ -169,7 +148,6 @@ pub fn gp_canvas_project(
     }
 }
 
-/// Closest point on a triangle (Ericson) for surface reprojection.
 fn closest_point_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let ab = b - a;
     let ac = c - a;
@@ -212,10 +190,6 @@ fn closest_point_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     a + ab * v + ac * w
 }
 
-/// Reprojects points orthogonally onto a drawing plane:
-/// `View`/`Cursor` use the camera-forward normal (anchor at the
-/// cursor for `Cursor`, at the origin otherwise); `Front`/`Side`/`Top`
-/// use their axis planes through the origin.
 pub fn gp_reproject_points(
     points: &[Vec3],
     plane: GpCanvasPlane,
@@ -237,7 +211,6 @@ pub fn gp_reproject_points(
         .collect()
 }
 
-/// Surface reprojection: nearest point on the triangle soup.
 pub fn gp_reproject_points_surface(points: &[Vec3], triangles: &[Vec3]) -> Vec<Vec3> {
     points
         .iter()
@@ -258,7 +231,6 @@ pub fn gp_primitive_line(a: Vec3, b: Vec3) -> Vec<Vec3> {
     vec![a, b]
 }
 
-/// Arc primitive in the `(u, v)` plane basis (angles in radians).
 pub fn gp_primitive_arc(
     center: Vec3,
     u: Vec3,
@@ -277,7 +249,6 @@ pub fn gp_primitive_arc(
         .collect()
 }
 
-/// Full circle primitive (no duplicated closing point; use cyclic).
 pub fn gp_primitive_circle(
     center: Vec3,
     u: Vec3,
@@ -294,7 +265,6 @@ pub fn gp_primitive_circle(
         .collect()
 }
 
-/// Axis-aligned box outline (4 corners, no duplicated closing point).
 pub fn gp_primitive_box(center: Vec3, u: Vec3, v: Vec3, half_u: f64, half_v: f64) -> Vec<Vec3> {
     vec![
         center - u * half_u - v * half_v,
@@ -304,8 +274,6 @@ pub fn gp_primitive_box(center: Vec3, u: Vec3, v: Vec3, half_u: f64, half_v: f64
     ]
 }
 
-/// Bezier pen stroke: samples control points through their handles at
-/// `resolution` samples per segment (kernel K-GP19 evaluator).
 pub fn gp_pen_bezier_stroke(
     points: &[Vec3],
     handles_right: &[Vec3],
@@ -326,9 +294,6 @@ pub fn gp_pen_bezier_stroke(
     .collect()
 }
 
-/// Moving-average stroke stabilizer (Blender lazy/stabilizer equivalent).
-/// Preserves endpoints (`0` and `n - 1`) and blends interior points toward the
-/// centered window average over `window` neighbors by `factor` in `[0, 1]`.
 pub fn gp_stabilize_stroke(points: &[Vec3], window: usize, factor: f64) -> Vec<Vec3> {
     let n = points.len();
     if n <= 2 || window <= 1 || !(factor > 0.0) {
@@ -360,7 +325,6 @@ mod tests {
         let o = Vec3::new(0.0, 0.0, 5.0);
         let d = Vec3::new(0.0, 0.0, -1.0);
         let fwd = Vec3::new(0.0, 0.0, -1.0);
-        // Top plane through origin (z=0): ray hits (0,0,0).
         let (p, n) = gp_canvas_project(
             GpCanvasMode::Origin,
             GpCanvasPlane::Top,
@@ -376,7 +340,6 @@ mod tests {
         .expect("top hit");
         assert!((p - Vec3::ZERO).len() < 1e-9, "{p:?}");
         assert_eq!(n, Vec3::new(0.0, 0.0, 1.0));
-        // Cursor at z=2: hit there.
         let (p, _) = gp_canvas_project(
             GpCanvasMode::Cursor,
             GpCanvasPlane::Top,
@@ -391,7 +354,6 @@ mod tests {
         )
         .expect("cursor hit");
         assert!((p.z - 2.0).abs() < 1e-9);
-        // Parallel ray misses.
         let miss = gp_canvas_project(
             GpCanvasMode::Origin,
             GpCanvasPlane::Top,
@@ -412,7 +374,6 @@ mod tests {
         let o = Vec3::new(0.0, 0.0, 5.0);
         let d = Vec3::new(0.0, 0.0, -1.0);
         let fwd = d;
-        // Triangle in z=1 plane facing +z.
         let tris = vec![
             Vec3::new(-1.0, -1.0, 1.0),
             Vec3::new(1.0, -1.0, 1.0),
@@ -434,7 +395,6 @@ mod tests {
         assert!((p.z - 1.01).abs() < 1e-6, "offset applied: {p:?}");
         assert!(n.z > 0.99);
 
-        // Stroke mode: segment along x at z=1, ray passes within tol.
         let lines = vec![vec![Vec3::new(-1.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 1.0)]];
         let hit = gp_canvas_project(
             GpCanvasMode::Stroke,
@@ -467,13 +427,10 @@ mod tests {
     #[test]
     fn reproject_planes_and_surface() {
         let pts = vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 5.0, 6.0)];
-        // Top (z=0 plane): z flattened.
         let top = gp_reproject_points(&pts, GpCanvasPlane::Top, Vec3::ZERO, Vec3::ZERO);
         assert_eq!(top[0], Vec3::new(1.0, 2.0, 0.0));
-        // Front (y=0 plane).
         let front = gp_reproject_points(&pts, GpCanvasPlane::Front, Vec3::ZERO, Vec3::ZERO);
         assert_eq!(front[0], Vec3::new(1.0, 0.0, 3.0));
-        // Surface: nearest point on z=0 quad triangles.
         let tris = vec![
             Vec3::new(-10.0, -10.0, 0.0),
             Vec3::new(10.0, -10.0, 0.0),
@@ -519,7 +476,6 @@ mod tests {
         );
         assert_eq!(bx.len(), 4);
         assert_eq!(bx[0], Vec3::new(-0.5, -0.25, 0.0));
-        // Bezier pen midpoint is the analytic average.
         let pen = gp_pen_bezier_stroke(
             &[Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0)],
             &[Vec3::new(0.0, 2.0, 0.0), Vec3::new(2.0, 0.0, 0.0)],
@@ -546,7 +502,6 @@ mod tests {
         assert_eq!(stab[4], jittery[4]);
         assert!(stab[1].y.abs() < jittery[1].y.abs());
         assert!(stab[2].y.abs() < jittery[2].y.abs());
-        // Factor 0.0 is identity.
         assert_eq!(gp_stabilize_stroke(&jittery, 3, 0.0), jittery);
     }
 }

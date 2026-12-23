@@ -5,14 +5,12 @@ export type Language = "en" | "id";
 export const LANGUAGE_STORAGE_KEY = "aetheria_language";
 
 const enDict = {
-    // Menu Bar
     file: "File",
     edit: "Edit",
     view: "View",
     apps: "Apps",
     help: "Help",
 
-    // File Menu
     newSession: "New Session",
     openFolder: "Open Folder...",
     openFolderDescription: "Open a project folder to inspect documents and start working with Aetheria.",
@@ -38,7 +36,6 @@ const enDict = {
     revertSuccess: "Restored last saved version",
     saveSuccess: "Saved changes to disk",
 
-    // Edit Menu
     undo: "Undo",
     redo: "Redo",
     cut: "Cut",
@@ -48,7 +45,6 @@ const enDict = {
     findInSession: "Find in Session...",
     keyboardShortcuts: "Keyboard Shortcuts",
 
-    // View Menu
     explorerPanel: "Explorer Panel",
     chatPanel: "Chat Panel",
     wrapText: "Wrap Text",
@@ -64,7 +60,6 @@ const enDict = {
     toggleFullscreen: "Toggle Fullscreen",
     resetZoom: "Reset Zoom",
 
-    // Help Menu
     knowledgeRules: "Knowledge & Rules",
     documentation: "Documentation",
     githubRepo: "GitHub Repository",
@@ -72,7 +67,6 @@ const enDict = {
     aboutAetheria: "About Aetheria",
     about: "About",
 
-    // Settings Navigation
     settingsTitle: "Workstation System Settings",
     settingsSubtitle: "Configure model routing, desktop office automation behavior, and user account licensing.",
     modelRouting: "Model Providers",
@@ -82,7 +76,6 @@ const enDict = {
     messagingApps: "Messaging Apps",
     accountLicense: "Account & License",
 
-    // Common Actions
     saveChanges: "Save Changes",
     saving: "Saving...",
     setupGuide: "Setup Guide",
@@ -94,7 +87,6 @@ const enDict = {
     testToken: "Test Token",
     useActiveFolder: "Use Active Workspace Folder",
 
-    // App Connections Tab
     appConnectionsSubtitle: "Connect external systems, AetheriaZen retail engines, and third-party workstation tools.",
     aetheriaZenTitle: "AetheriaZen Engine",
     aetheriaZenBadge: "Retail AetheriaZen & Inventory",
@@ -143,7 +135,6 @@ const enDict = {
     posToastSaveFailed: "Failed to save configuration:",
     posConnectionFailed: "Connection failed or AetheriaZen server not reachable",
 
-    // Messaging Tab
     messagingSubtitle: "Control Aetheria remotely from Telegram. Forward WhatsApp messages, raw notes, or document tasks to your bot, and Aetheria executes them locally on this computer.",
     telegramGateway: "Telegram BYOB Gateway",
     telegramGatewayDesc: "Direct outward long-polling connection from your PC to Telegram. Free, private, and zero VPS hosting required.",
@@ -157,7 +148,6 @@ const enDict = {
     targetFolderLabel: "Target Project Folder",
     targetFolderDesc: "The directory on this computer where Aetheria will read, modify, and create document files when receiving instructions from Telegram.",
 
-    // Setup Guide Modal
     guideModalTitle: "Telegram Bot Setup Guide",
     guideModalSubtitle: "Connect your Telegram bot in 4 simple steps (takes 2-3 minutes)",
     step1Title: "1. Create Bot",
@@ -168,7 +158,6 @@ const enDict = {
     next: "Next",
     doneClose: "Done & Close Guide",
 
-    // Setup Guide Steps Content
     step1Badge: "Step 1 of 4",
     step1Link: "Open @BotFather on Telegram",
     step1Heading: "Create a New Bot via @BotFather",
@@ -203,17 +192,14 @@ const enDict = {
     step4Example: '"Create a 5-second vertical product showcase video with 3 bullet points"',
     step4Success: "Aetheria on your PC will automatically process the instruction and reply back to your phone.",
 
-    // Test Token Messages
     tokenValidConnected: "Token is valid! Connected to",
     failedVerifyToken: "Failed to verify token.",
 
-    // Main Navigation Tabs
     navWorkstation: "Workstation",
     navTasks: "Tasks",
     navKnowledge: "Knowledge",
     navHistory: "History",
     navSettings: "Settings",
-    // Tasks Board & Assistant
     tasksBoardTitle: "Operational Agenda",
     tasksCount: "Tasks",
     addNewTaskToday: "Add Today's Agenda",
@@ -300,7 +286,6 @@ const enDict = {
     timePresetAfternoon: "Afternoon (14:30)",
     timePresetEndOfDay: "End of Work (17:00)",
 
-    // Footer & Status Bar
     noFolderOpened: "No folder opened",
     online: "Online",
     offline: "Offline",
@@ -311,7 +296,6 @@ const enDict = {
     switchToNeobrutalism: "Switch to Neo-Brutalism",
     userProfileSettings: "User Profile & Settings",
 
-    // Workstation Explorer
     explorer: "Explorer",
     refreshExplorer: "Refresh Explorer",
     closeFolderTooltip: "Close Folder",
@@ -321,7 +305,6 @@ const enDict = {
     tryAgain: "Try again",
     recentCanvases: "Recent Documents",
 
-    // Workstation Chat
     chat: "Chat",
     newChat: "New Chat",
     sessionNamePlaceholder: "Session Name...",
@@ -346,7 +329,6 @@ const enDict = {
     thinking: "Thinking...",
     executingTasks: "Executing document tasks",
 
-    // Modals
     aboutDesktopTitle: "Aetheria Desktop",
     aboutSubtitle: "Sandboxed Computer Use Agent for Documents",
     version: "Version",
@@ -359,7 +341,6 @@ const enDict = {
     resetAllShortcuts: "Reset All",
     pressDesiredKeys: "Press desired key combo...",
 
-    // Model Provider Settings & Routing
     modelRoutingCatalogTitle: "Language Model Routing & Provider Catalogs",
     modelRoutingCatalogSubtitle: "Manage provider credentials, API endpoints, and fallback model priority order.",
     addProvider: "Add Provider",
@@ -369,7 +350,6 @@ const enDict = {
     noProvidersConfigured: "No model providers configured yet.",
     addFirstProvider: "+ Add First Provider",
 
-    // Provider Card
     moveProviderUp: "Move provider up in routing priority",
     moveProviderDown: "Move provider down in routing priority",
     primaryActive: "Primary Active",
@@ -401,7 +381,6 @@ const enDict = {
     clickToTurnOnPrimary: "Click to turn ON as Primary API Provider",
     provider: "Provider",
 
-    // Provider Form
     configureProvider: "Configure Provider",
     addNewProviderConnection: "Add New Provider Connection",
     noEndpointSpecified: "No endpoint specified",
@@ -437,7 +416,6 @@ const enDict = {
     cancel: "Cancel",
     saveProvider: "Save Provider",
 
-    // Automation Tab
     desktopAutomationTitle: "Desktop Automation & OS Behavior",
     desktopAutomationSubtitle: "Configure desktop Office automation (Word, Excel, PowerPoint), document application interaction, and operating system notifications.",
     launchOfficeTitle: "Launch Microsoft Office on Edit",
@@ -453,7 +431,6 @@ const enDict = {
     electronShellTitle: "Electron Native Desktop Shell",
     electronShellDesc: "Native OS filesystem, window overlay, and IPC bridge",
 
-    // Account Tab
     userAccountLicenseTitle: "User Account & License",
     userAccountLicenseSubtitle: "Manage your workstation profile, encrypted cloud sync, and multi-device workstation license.",
     proLicense: "Pro License",
@@ -484,7 +461,6 @@ const enDict = {
     privacyGuaranteeTitle: "Privacy & Offline Guarantee:",
     privacyGuaranteeDesc: "Aetheria operates fully offline in local mode without requiring an active account or internet login.",
 
-    // Spreadsheet & Canvas Viewer
     openInExcel: "Open in Excel",
     openInExcelNative: "Open in Microsoft Excel",
     openInExcelTooltip: "Open this document directly in native Microsoft Excel desktop application",

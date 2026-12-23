@@ -1,4 +1,3 @@
-//! Opposing-feature and convex-corner/apex self-hit detection.
 use super::prelude::*;
 use super::*;
 
@@ -285,8 +284,6 @@ pub(crate) fn is_convex_apex_self_hit(
     let max_apex_dist = 3.0 * min_wall;
     let min_span = 2.0 * min_wall;
 
-    // If patch and hit_patch share a boundary edge near the hit, is_convex_corner_self_hit
-    // already evaluated whether both flanks meet the >= 2 * min_wall inward span requirement.
     if patch.boundary_edges.iter().any(|be| {
         be.adj_patch == Some(hit_patch_idx)
             && dist_pt_seg_3d(origin, mesh.verts[be.u], mesh.verts[be.v]) <= max_apex_dist

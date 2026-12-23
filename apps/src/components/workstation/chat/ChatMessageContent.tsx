@@ -26,16 +26,13 @@ export function parseContentBlocks(rawContent: string): ContentBlock[] {
   const content = rawContent
     .replace(/\[\/?CANVAS\]/gi, "")
     .replace(/<\/?think\??>/gi, "")
-    // Remove Claude / Kiro / Anthropic XML tool invocations
     .replace(/<invoke\s+name=["'][^"']+["']>[\s\S]*?<\/invoke>/gi, "")
     .replace(/<function_calls>[\s\S]*?<\/function_calls>/gi, "")
     .replace(/Calling tools\.\s*/gi, "")
-    // Remove Hunyuan / open-source XML tool calls & arguments
     .replace(/(?:\[Assistant tool call\]:\s*)?(?:<tool_calls(?::[a-zA-Z0-9_-]+)?>)?(?:<tool_call(?::[a-zA-Z0-9_-]+)?>)?[a-zA-Z0-9_-]+<tool_sep(?::[a-zA-Z0-9_-]+)?>[\s\S]*?<\/tool_call(?::[a-zA-Z0-9_-]+)?>(?:\s*<\/tool_calls(?::[a-zA-Z0-9_-]+)?>)?/gi, "")
     .replace(/<arg_key:[a-zA-Z0-9_-]+>[\s\S]*?<\/arg_key:[a-zA-Z0-9_-]+>/gi, "")
     .replace(/<arg_value:[a-zA-Z0-9_-]+>[\s\S]*?<\/arg_value:[a-zA-Z0-9_-]+>/gi, "")
     .replace(/<\/?(?:tool_call|tool_calls|tool_sep|arg_key|arg_value)(?::[a-zA-Z0-9_-]+)?>/gi, "")
-    // Remove pseudo tool calls and compaction transcript leaks
     .replace(/\[Tool call:\s*[a-zA-Z0-9_-]+(?:\([\s\S]*?\))?\]/gi, "")
     .replace(/\[Tool call:[^\]]*\]/gi, "")
     .replace(/\[Assistant tool call\]:[^\n]*(\n|$)/gi, "")
@@ -43,12 +40,10 @@ export function parseContentBlocks(rawContent: string): ContentBlock[] {
     .replace(/\[Tool result:[^\n]*(\n|$)/gi, "")
     .replace(/\[Assistant\]:\s*/gi, "")
     .replace(/^Wrote file successfully:.*(\n|$)/gmi, "")
-    // Clean raw LaTeX dollar tags & formulas into readable plain markdown
     .replace(/\\(?:text|mathrm|operatorname)\{([^}]+)\}/g, "$1")
     .replace(/\\mathbf\{([^}]+)\}/g, "**$1**")
     .replace(/\$\$([\s\S]*?)\$\$/g, "$1")
     .replace(/\$([^\$\n]+)\$/g, "$1")
-    // Prevent CommonMark from treating platform prefixes (e.g. [Telegram @user]: ...) as invisible link reference definitions
     .replace(/^\[([^\]\n]+)\]:\s*/gm, "\\[$1\\]: ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -207,7 +202,6 @@ const CELL_MARKDOWN_COMPONENTS = {
 };
 
 function renderMarkdownCell(text: string) {
-  // Fast path: plain text without markdown syntax skips mounting React-Markdown completely
   if (!text.includes("*") && !text.includes("`") && !text.includes("_") && !text.includes("[")) {
     return text;
   }

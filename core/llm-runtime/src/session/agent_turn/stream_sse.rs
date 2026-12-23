@@ -1,7 +1,3 @@
-//! Asynchronous OpenAI-Compatible SSE Stream Reader (`W1` Streaming).
-//! Reads `text/event-stream` chunks incrementally with 100ms delta batching,
-//! instant cooperative abort via `watch::Receiver<bool>`, mid-stream disconnect
-//! detection (`K06`), and non-SSE JSON fallback.
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};

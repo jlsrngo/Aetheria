@@ -1,21 +1,13 @@
-//! Zero-Asset Procedural Studio HDRIs, Blender 5.0 Multiple Scattering Physical Sky (Rayleigh +
-//! Mie + Ozone + multi-scatter), Radiance `.hdr` RGBE RLE reader, and `<3 ms` CPU IBL Baker
-//! (L2 SH + 5-mip GGX FIS + 2D Piecewise-Constant CDF for MIS path tracing).
 
 use crate::ir::{kelvin_to_rgb, EnvConfig, EnvPreset, Texture2D, Vec2, Vec3, INV_PI, PI, TAU};
 
-/// Baked environment map ready for both Fast/EEVEE-Lite (L2 SH + 5-mip GGX) and Cycles-Lite (2D CDF).
 #[derive(Clone, Debug)]
 pub struct BakedEnv {
     pub width: usize,
     pub height: usize,
-    /// Linear HDR equirectangular pixels (`width * height`).
     pub pixels: Vec<Vec3>,
-    /// L2 Spherical Harmonics (9 RGB coefficients) for diffuse irradiance (`~1% error`).
     pub sh_l2: [Vec3; 9],
-    /// 5-mip prefiltered specular equirectangular pyramid (`roughness` levels 0.0..1.0).
     pub spec_mips: Vec<(usize, usize, Vec<Vec3>)>,
-    /// 2D Piecewise-Constant CDF for importance sampling (`L * sin(theta)`).
     pub row_cdf: Vec<f32>,
     pub cond_cdf: Vec<f32>,
     pub total_weight: f32,
@@ -43,7 +35,6 @@ impl BakedEnv {
                     && tex.rgba32f.len() >= w * h * 4;
                 let pix_ptr = pix.as_mut_ptr() as usize;
                 crate::cpu::sampler::parallel_for_chunks(h, |y| {
-                    // SAFETY: Each row `y` writes disjoint `[y*w .. (y+1)*w)` in `pix`.
                     let row = unsafe {
                         std::slice::from_raw_parts_mut((pix_ptr as *mut Vec3).add(y * w), w)
                     };
@@ -112,14 +103,11 @@ impl BakedEnv {
             }
         }
 
-        // 1. Build 5-mip GGX prefiltered specular pyramid (base capped at 256x128 for <1 ms bake)
         let spec_mips = bake_specular_mips(width, height, &pixels);
 
-        // 2. Project onto L2 Spherical Harmonics using specular base (<=256x128, <0.15 ms)
         let (sh_w, sh_h, ref sh_pix) = spec_mips[0];
         let sh_l2 = bake_sh_l2(sh_w, sh_h, sh_pix, rotation_rad);
 
-        // 3. Build 2D Piecewise-Constant CDF weighted by L * sin(theta)
         let mut row_cdf = vec![0.0f32; height];
         let mut cond_cdf = vec![0.0f32; width * height];
         let mut row_sums = vec![0.0f32; height];
@@ -128,7 +116,6 @@ impl BakedEnv {
         crate::cpu::sampler::parallel_for_chunks(height, |y| {
             let theta = ((y as f32 + 0.5) / height as f32) * PI;
             let sin_t = theta.sin().max(1e-5);
-            // SAFETY: Each row `y` writes disjoint `[y*width .. (y+1)*width)` and `row_sums[y]`.
             let row_out = unsafe {
                 std::slice::from_raw_parts_mut((cond_ptr as *mut f32).add(y * width), width)
             };
@@ -187,8 +174,6 @@ impl BakedEnv {
         sample_equirect(&self.pixels, self.width, self.height, u, v)
     }
 
-    /// Evaluate camera-visible sky background respecting `bg_blur` and `bg_exposure_ev`
-    /// without altering scene lighting.
     #[inline]
     pub fn eval_background(&self, dir: Vec3) -> Vec3 {
         let c = if self.bg_blur <= 1e-4 {
@@ -199,7 +184,6 @@ impl BakedEnv {
         c * self.bg_exposure_scale
     }
 
-    /// Evaluate diffuse irradiance `E(n)` from L2 Spherical Harmonics (Ramamoorthi & Hanrahan 2001).
     #[inline]
     pub fn eval_irradiance_sh(&self, n: Vec3) -> Vec3 {
         let n = n.normalize();
@@ -222,7 +206,6 @@ impl BakedEnv {
         out.max(Vec3::ZERO)
     }
 
-    /// Evaluate prefiltered specular radiance from 5-mip pyramid (`roughness` in `[0, 1]`).
     #[inline]
     pub fn eval_specular_ibl(&self, r_dir: Vec3, roughness: f32) -> Vec3 {
         let d = r_dir.normalize();
@@ -242,7 +225,6 @@ impl BakedEnv {
         c0.lerp(c1, t)
     }
 
-    /// Fast Real-Time specular IBL (single nearest mip; falls back to L2 SH for very rough surfaces >= 0.85).
     #[inline]
     pub fn eval_specular_ibl_fast(&self, r_dir: Vec3, roughness: f32) -> Vec3 {
         if roughness >= 0.85 {
@@ -259,7 +241,6 @@ impl BakedEnv {
         sample_equirect(pm, wm, hm, u, v)
     }
 
-    /// Importance-sample the environment map via 2D Piecewise-Constant CDF -> `(dir, radiance, pdf)`.
     pub fn sample(&self, u: Vec2) -> (Vec3, Vec3, f32) {
         if self.total_weight <= 0.0 {
             let d = crate::cpu::sampler::sample_uniform_sphere(u);
@@ -314,11 +295,9 @@ fn sample_equirect(pix: &[Vec3], w: usize, h: usize, u: f32, v: f32) -> Vec3 {
     c00.lerp(c10, tx).lerp(c01.lerp(c11, tx), ty)
 }
 
-/// Procedural studio HDRI synthesizer (0 KB bundled assets, <1 ms on CPU).
 fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<Vec3>) {
     struct Softbox { dir: Vec3, half_ang: f32, power: f32, color: Vec3 }
     let (zenith, horizon, ground, boxes): (Vec3, Vec3, Vec3, Vec<Softbox>) = match style {
-        // 1: Studio 3-Point (Key + Fill + Cool Rim)
         1 => (
             Vec3::new(0.24, 0.26, 0.30),
             Vec3::new(0.16, 0.17, 0.19),
@@ -329,7 +308,6 @@ fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<
                 Softbox { dir: Vec3::new(-0.35, 0.85, 0.38).normalize(), half_ang: 0.28, power: 5.0, color: kelvin_to_rgb(7800.0) },
             ],
         ),
-        // 2: Product Dark Rim (dramatic dark studio with crisp overhead & side strips)
         2 => (
             Vec3::new(0.05, 0.06, 0.08),
             Vec3::new(0.03, 0.03, 0.04),
@@ -340,7 +318,6 @@ fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<
                 Softbox { dir: Vec3::new(-0.85, 0.45, 0.25).normalize(), half_ang: 0.22, power: 6.5, color: kelvin_to_rgb(7600.0) },
             ],
         ),
-        // 3: Architectural Overcast
         3 => (
             Vec3::new(0.75, 0.82, 0.92),
             Vec3::new(0.95, 0.96, 0.98),
@@ -349,7 +326,6 @@ fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<
                 Softbox { dir: Vec3::new(0.2, -0.3, 0.93).normalize(), half_ang: 0.65, power: 1.8, color: Vec3::ONE },
             ],
         ),
-        // 0: Studio Soft (neutral balanced CAD/product softbox dome)
         _ => (
             Vec3::new(0.32, 0.35, 0.40),
             Vec3::new(0.24, 0.25, 0.27),
@@ -389,7 +365,6 @@ fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<
     (w, h, pix)
 }
 
-/// Blender 5.0-style Multiple Scattering Physical Sky (Rayleigh + Mie + Ozone + multi-scatter, 0 KB assets).
 fn synthesize_ms_sky(
     w: usize,
     h: usize,
@@ -419,13 +394,11 @@ fn synthesize_ms_sky(
             let phi = ((x as f32 + 0.5) / w as f32) * TAU;
             let d = Vec3::new(st * phi.cos(), st * phi.sin(), ct);
             if d.z < 0.0 {
-                // Ground albedo bounce illuminated by sun + ambient sky
                 let sun_vis = (sun_dir.z * 3.0).clamp(0.05, 1.0);
                 let ground_c = Vec3::new(0.18, 0.17, 0.15) * (0.25 + 1.2 * sun_vis);
                 pix[y * w + x] = ground_c;
                 continue;
             }
-            // Optical airmass (Kasten-Young approximation)
             let view_m = 1.0 / (d.z + 0.15 * (d.z * 57.3 + 3.885).max(0.1).powf(-1.253));
             let sun_m = 1.0 / (sun_dir.z.max(0.0) + 0.15 * (sun_dir.z.max(0.0) * 57.3 + 3.885).max(0.1).powf(-1.253));
             let opt_r_v = beta_r * (view_m * 10.0);
@@ -445,10 +418,8 @@ fn synthesize_ms_sky(
                 * trans_s
                 * sun_intensity;
 
-            // Multiple-scattering isotropic fill (keeps shadows & twilight naturally lit)
             let ms_fill = (beta_r * 14.0 + beta_m * 3.0) * (Vec3::ONE - trans_v) * (0.35 + 0.65 * sun_dir.z.max(0.0)) * 2.4;
 
-            // Smooth analytical solar disc (kept moderate to avoid fireflies)
             let sun_disc = if cos_g > 0.9994 {
                 trans_s * 24.0
             } else {
@@ -515,7 +486,6 @@ fn downsample_box(w: usize, h: usize, src: &[Vec3], nw: usize, nh: usize) -> Vec
 fn blur_equirect_once(w: usize, h: usize, src: &[Vec3]) -> Vec<Vec3> {
     let mut tmp = vec![Vec3::ZERO; w * h];
     let mut dst = vec![Vec3::ZERO; w * h];
-    // Horizontal spherical wrap pass (latitude-compensated stride so poles stay smooth)
     for y in 0..h {
         let theta = ((y as f32 + 0.5) / h as f32) * PI;
         let sin_t = theta.sin().max(0.2);
@@ -527,7 +497,6 @@ fn blur_equirect_once(w: usize, h: usize, src: &[Vec3]) -> Vec<Vec3> {
             tmp[row + x] = (src[row + xm] + src[row + x] * 2.0 + src[row + xp]) * 0.25;
         }
     }
-    // Vertical pass
     for y in 0..h {
         let ym = y.saturating_sub(1);
         let yp = (y + 1).min(h - 1);
@@ -554,7 +523,6 @@ fn bake_specular_mips(w: usize, h: usize, base: &[Vec3]) -> Vec<(usize, usize, V
         let nh = (ch / 2).max(4);
         let prev = &mips[level - 1].2;
         let mut next = vec![Vec3::ZERO; nw * nh];
-        // Separable spherical box-Gaussian downsample + smoothing pass for clean GGX rough reflections & bg_blur
         for y in 0..nh {
             for x in 0..nw {
                 let mut sum = Vec3::ZERO;
@@ -579,7 +547,6 @@ fn bake_specular_mips(w: usize, h: usize, base: &[Vec3]) -> Vec<(usize, usize, V
     mips
 }
 
-/// Zero-dependency Radiance `.hdr` (RGBE: uncompressed, legacy RLE, and new-style adaptive RLE) loader.
 pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
     let mut pos = 0usize;
     let read_line = |pos: &mut usize| -> Option<&[u8]> {
@@ -591,7 +558,6 @@ pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> 
         Some(&bytes[start..end])
     };
 
-    // Parse header until blank line (accumulating Radiance EXPOSURE= lines)
     let mut found_blank = false;
     let mut header_exposure = 1.0f32;
     while let Some(line) = read_line(&mut pos) {
@@ -653,7 +619,6 @@ pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> 
                 }
             }
         } else {
-            // Uncompressed or legacy Radiance RLE (`1, 1, 1, count`)
             let mut x = 0usize;
             let mut rshift = 0u32;
             while x < width {
@@ -695,7 +660,6 @@ pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> 
     Ok(Texture2D::from_rgba32f(name, width as u32, height as u32, rgba32f))
 }
 
-/// Encode linear HDR RGB pixels into standard Radiance `.hdr` (RGBE) bytes.
 pub fn encode_radiance_hdr(width: u32, height: u32, pixels: &[Vec3]) -> Vec<u8> {
     let mut out = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {height} +X {width}\n").into_bytes();
     out.reserve((width * height * 4) as usize);
@@ -719,7 +683,6 @@ pub fn encode_radiance_hdr(width: u32, height: u32, pixels: &[Vec3]) -> Vec<u8> 
     out
 }
 
-/// IEEE 754 binary16 (half-float) to binary32 decoder (clamping NaN/Inf safely to `0.0`).
 #[inline]
 pub fn f16_to_f32(bits: u16) -> f32 {
     let sign = ((bits >> 15) as u32) << 31;
@@ -790,9 +753,6 @@ fn exr_unpredict_and_deinterleave(raw: &mut [u8]) -> Vec<u8> {
     out
 }
 
-/// Zero-dependency pure-Rust OpenEXR scanline reader for custom HDRI environment maps.
-/// Supports `NONE`, `RLE`, `ZIPS`, and `ZIP` compression with `HALF` (`f16`) and `FLOAT` (`f32`)
-/// RGB/RGBA/Y channels, parallelized across scanline chunks.
 pub fn load_openexr_env(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
     if bytes.len() < 8 || &bytes[0..4] != b"\x76\x2f\x31\x01" {
         return Err("exr: invalid OpenEXR magic header".into());
@@ -812,7 +772,7 @@ pub fn load_openexr_env(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
     #[derive(Clone)]
     struct ExrChan {
         name: String,
-        pixel_type: i32, // 0=UINT, 1=HALF, 2=FLOAT
+        pixel_type: i32,
     }
 
     let mut pos = 8usize;
@@ -907,10 +867,10 @@ pub fn load_openexr_env(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
     }
 
     let lines_per_block: usize = match compression {
-        0 => 1,  // NO_COMPRESSION
-        1 => 1,  // RLE_COMPRESSION
-        2 => 1,  // ZIPS_COMPRESSION
-        3 => 16, // ZIP_COMPRESSION
+        0 => 1,
+        1 => 1,
+        2 => 1,
+        3 => 16,
         4 => return Err("exr: PIZ compression is not yet supported (re-save as ZIP/ZIPS/RLE/NONE .exr or .hdr)".into()),
         other => return Err(format!("exr: unsupported compression mode {other} (supported: NONE=0, RLE=1, ZIPS=2, ZIP=3)")),
     };
@@ -1030,7 +990,6 @@ pub fn load_openexr_env(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
                     off_c += stride;
                 }
                 let dst_y = row0 + r;
-                // SAFETY: Each scanline block owns disjoint rows `[row0 .. row0 + n_rows)`.
                 let dst_row = unsafe {
                     std::slice::from_raw_parts_mut(
                         (out_ptr as *mut f32).add(dst_y * width * 4),
@@ -1071,8 +1030,6 @@ pub fn load_openexr_env(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
     Ok(Texture2D::from_rgba32f(name, width as u32, height as u32, rgba32f))
 }
 
-/// Load any supported custom environment map (`.exr`, `.hdr`/`.pic`, `.png`, `.jpg`/`.jpeg`)
-/// into a linear HDR [`Texture2D`], detecting format by magic bytes with extension fallback.
 pub fn load_env_image(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
     if bytes.len() >= 4 && &bytes[0..4] == b"\x76\x2f\x31\x01" {
         return load_openexr_env(name, bytes);
@@ -1106,7 +1063,6 @@ pub fn load_env_image(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
     }
 }
 
-/// Returns true if `s` looks like a custom environment image file path.
 pub fn is_env_image_path(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     lower.ends_with(".exr")
@@ -1155,7 +1111,6 @@ mod tests {
     }
 
     fn zlib_stored_block(data: &[u8]) -> Vec<u8> {
-        // Minimal valid RFC 1950 zlib stream with uncompressed DEFLATE blocks
         let mut out = vec![0x78u8, 0x01];
         let mut pos = 0usize;
         while pos < data.len() || (data.is_empty() && pos == 0) {
@@ -1214,7 +1169,6 @@ mod tests {
         buf.extend_from_slice(b"\x76\x2f\x31\x01");
         buf.extend_from_slice(&2u32.to_le_bytes());
 
-        // channels attribute (B, G, R sorted alphabetically per OpenEXR spec)
         let pt = if use_half { 1i32 } else { 2i32 };
         let mut chlist = Vec::new();
         for cname in ["B", "G", "R"] {
@@ -1243,7 +1197,7 @@ mod tests {
         write_attr(&mut buf, "dataWindow", "box2i", &dw);
         write_attr(&mut buf, "displayWindow", "box2i", &dw);
         write_attr(&mut buf, "lineOrder", "lineOrder", &[0]);
-        buf.push(0); // end of header
+        buf.push(0);
 
         let lpb = if compression == 3 { 16 } else { 1 };
         let n_blocks = (h + lpb - 1) / lpb;
@@ -1256,7 +1210,7 @@ mod tests {
             let mut raw = Vec::new();
             for r in 0..n_rows {
                 let row = &pixels[(y0 + r) * w..(y0 + r + 1) * w];
-                for ch in [2usize, 1, 0] { // B, G, R
+                for ch in [2usize, 1, 0] {
                     for c in row {
                         let v = match ch { 0 => c.x, 1 => c.y, _ => c.z };
                         if use_half {
@@ -1276,12 +1230,8 @@ mod tests {
                 }
                 2 | 3 => {
                     let pred = exr_interleave_and_predict(&raw);
-                    // Force a smaller compressed payload by using deflate or fallback
                     let z = zlib_stored_block(&pred);
-                    // Note: stored zlib is slightly larger than raw; test both uncompressed fallback and compressed via RLE/DEFLATE
                     let _ = z;
-                    // Build a tiny valid fixed-Huffman DEFLATE block via crate::cpu::encode helper?
-                    // Test real deflate compression by using a repetitive scanline when compression is ZIP/ZIPS!
                     crate::cpu::encode::zlib_compress_for_test(&pred)
                 }
                 _ => raw,
@@ -1300,7 +1250,6 @@ mod tests {
     fn openexr_env_roundtrip_none_rle_zips_zip_half_and_float() {
         let (w, h) = (32, 20);
         let mut pixels = vec![Vec3::new(0.15, 0.25, 0.45); w * h];
-        // Bright HDR sun hotspot (> 10.0) + gradient rows
         pixels[4 * w + 10] = Vec3::new(14.5, 9.25, 3.5);
         pixels[18 * w + 25] = Vec3::new(0.8, 2.25, 6.0);
 
@@ -1345,7 +1294,6 @@ mod tests {
         let png = crate::cpu::encode::encode_png_rgba(w, h, &rgba);
         let tex = load_env_image("sky.png", &png).expect("decode PNG env");
         assert_eq!((tex.width, tex.height), (w, h));
-        // Dark pixel (32/255 sRGB) must decode to linear ~0.014, NOT raw 0.125
         assert!(tex.rgba32f[0] < 0.03, "expected linear sRGB decode, got {}", tex.rgba32f[0]);
 
         let cfg_sharp = EnvConfig {
@@ -1364,11 +1312,8 @@ mod tests {
         };
         let sharp = BakedEnv::build(&cfg_sharp);
         let blur_dim = BakedEnv::build(&cfg_blur_dim);
-        // Hotspot direction (u=0.5 -> phi=PI -> -X, v=0.5 -> equator z=0)
         let hot_dir = Vec3::new(-1.0, 0.0, 0.0);
-        // Scene lighting (`eval_dir`) must remain identical regardless of bg_blur / bg_exposure_ev!
         assert!((sharp.eval_dir(hot_dir) - blur_dim.eval_dir(hot_dir)).len() < 1e-5);
-        // Blurred + dimmed background must be much softer/darker at the hotspot peak
         let peak_sharp = sharp.eval_background(hot_dir).luminance();
         let peak_blur = blur_dim.eval_background(hot_dir).luminance();
         assert!(

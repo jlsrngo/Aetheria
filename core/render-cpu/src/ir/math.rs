@@ -145,7 +145,6 @@ impl Vec4 {
     #[inline(always)] pub const fn xyz(self) -> Vec3 { Vec3::new(self.x, self.y, self.z) }
 }
 
-/// Column-major 4x4 transformation matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Mat4 {
@@ -219,13 +218,11 @@ impl Mat4 {
         }
     }
 
-    /// Euler XYZ rotation in degrees (matches Blender & Forma).
     pub fn from_euler_deg(rx: f32, ry: f32, rz: f32) -> Self {
         let d = PI / 180.0;
         Self::from_rotation_z(rz * d) * Self::from_rotation_y(ry * d) * Self::from_rotation_x(rx * d)
     }
 
-    /// Quaternion `(x, y, z, w)` to Mat4.
     pub fn from_quat(q: [f32; 4]) -> Self {
         let [x, y, z, w] = q;
         let len = (x * x + y * y + z * z + w * w).sqrt();
@@ -243,8 +240,6 @@ impl Mat4 {
         }
     }
 
-    /// Convert glTF Y-up (+Y up, +Z forward) to Jolteon/Blender/Forma Z-up (+Z up, -Y forward):
-    /// `(x, y, z)_gltf -> (x, -z, y)_zup`.
     pub fn yup_to_zup() -> Self {
         Self {
             cols: [
@@ -297,7 +292,6 @@ impl Mat4 {
         Self { cols: out }
     }
 
-    /// General 4x4 matrix inverse (Gauss-Jordan / cofactor). Falls back to IDENTITY if singular.
     pub fn inverse(self) -> Self {
         let mut a = [[0.0f64; 8]; 4];
         for r in 0..4 {
@@ -339,7 +333,6 @@ impl Mat4 {
         Self { cols: out }
     }
 
-    /// Transform a surface normal using the inverse-transpose of the upper 3x3.
     pub fn transform_normal_with_inv(inv_self: Self, n: Vec3) -> Vec3 {
         let it = inv_self.transpose();
         it.transform_vector(n).normalize()
@@ -362,7 +355,6 @@ impl Mul for Mat4 {
     }
 }
 
-/// Branchless Duff et al. (2017) Orthonormal Basis.
 #[derive(Clone, Copy, Debug)]
 pub struct Onb {
     pub t: Vec3,
@@ -486,7 +478,6 @@ impl Ray {
     pub fn at(self, t: f32) -> Vec3 { self.origin + self.dir * t }
 }
 
-/// IEEE-754 `f32` -> `f16` bit-twiddle (for OpenEXR / compact LUTs, zero external deps).
 #[inline(always)]
 pub fn f32_to_f16(v: f32) -> u16 {
     let bits = v.to_bits();
@@ -508,7 +499,6 @@ pub fn f32_to_f16(v: f32) -> u16 {
     sign | ((new_exp as u16) << 10) | ((mant + 0x0000_1000) >> 13) as u16
 }
 
-/// IEEE-754 `f16` -> `f32`.
 #[inline(always)]
 pub fn f16_to_f32(h: u16) -> f32 {
     let sign = ((h as u32) & 0x8000) << 16;
@@ -535,20 +525,17 @@ pub fn f16_to_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-/// IEC 61966-2-1 sRGB -> Linear.
 #[inline(always)]
 pub fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// IEC 61966-2-1 Linear -> sRGB.
 #[inline(always)]
 pub fn linear_to_srgb(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
 
-/// Tanner Helland correlated color temperature (Kelvin -> linear Rec.709 RGB).
 pub fn kelvin_to_rgb(temp_k: f32) -> Vec3 {
     let t = (temp_k.clamp(1000.0, 40000.0)) * 0.01;
     let r = if t <= 66.0 { 1.0 } else { (329.69873 * (t - 60.0).powf(-0.13320476) / 255.0).clamp(0.0, 1.0) };
@@ -567,7 +554,6 @@ pub fn kelvin_to_rgb(temp_k: f32) -> Vec3 {
     Vec3::new(srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b))
 }
 
-/// 64-bit FNV-1a deterministic hash (for `--strict` pixel hash & caching).
 pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
@@ -577,7 +563,6 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Cryptomatte v1.2.0 `MurmurHash3_x86_32` (seed = 0) -> float32 ID with exponent clamped to `[1..254]`.
 pub fn cryptomatte_hash_f32(name: &str) -> (u32, f32) {
     let data = name.as_bytes();
     let len = data.len();
@@ -607,7 +592,6 @@ pub fn cryptomatte_hash_f32(name: &str) -> (u32, f32) {
     h1 = h1.wrapping_mul(0xc2b2_ae35);
     h1 ^= h1 >> 16;
 
-    // Cryptomatte float encoding: avoid denormals (exp=0) and Inf/NaN (exp=255)
     let exp = (h1 >> 23) & 0xFF;
     let f_bits = if exp == 0 {
         h1 | (1 << 23)

@@ -5,11 +5,9 @@ use geometry::core::primitives::{make_box, make_loft, make_sphere};
 use geometry::core::selector::EdgeSelector;
 use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 
-/// Build a subdivided open L-shaped corner wall (floor + 2 walls meeting at origin) for G1a.
 fn make_hollow_l_box(side: f64, segs: usize) -> PolyMesh {
     let mut m = PolyMesh::new();
     let step = side / segs as f64;
-    // Helper to add a subdivided grid patch with explicit vertex coords
     let mut add_grid = |pt_fn: &dyn Fn(usize, usize) -> Vec3, flip: bool| {
         let mut grid = vec![vec![0usize; segs + 1]; segs + 1];
         for i in 0..=segs {
@@ -33,18 +31,14 @@ fn make_hollow_l_box(side: f64, segs: usize) -> PolyMesh {
         }
     };
 
-    // Wall A: z = 0 plane, x in [0, side], y in [0, side], normal +Z
     add_grid(&|i, j| Vec3::new(i as f64 * step, j as f64 * step, 0.0), false);
-    // Wall B: x = 0 plane, y in [0, side], z in [0, side], normal +X
     add_grid(&|j, k| Vec3::new(0.0, j as f64 * step, k as f64 * step), false);
-    // Wall C: y = 0 plane, x in [0, side], z in [0, side], normal +Y
     add_grid(&|i, k| Vec3::new(i as f64 * step, 0.0, k as f64 * step), true);
 
     m.weld_and_clean(1e-7);
     m
 }
 
-/// Subdivide each planar quad of a beveled box into an n x n grid so flat face interiors have vertices.
 fn subdivide_planar_faces(mesh: &PolyMesh, n: usize) -> PolyMesh {
     let mut out = PolyMesh::new();
     for f in &mesh.faces {
@@ -133,7 +127,6 @@ fn g1b_beveled_box_edge_wear_concentrates_along_bevel_edges() {
         let ay = p.y.abs();
         let az = p.z.abs();
         let dist_to_bevel_band = ((0.5 - ax).max(0.5 - ay).min((0.5 - ax).max(0.5 - az)).min((0.5 - ay).max(0.5 - az))).abs();
-        // Vertices near any edge within 1.5x bevel_w vs centers of the 6 flat faces
         let max_c = ax.max(ay).max(az);
         let second_c = (ax + ay + az) - max_c - ax.min(ay).min(az);
         let in_face_center = max_c > 0.49 && second_c < 0.25;
@@ -160,7 +153,6 @@ fn g1d_mean_curvature_matches_sphere_and_cylinder_analytics() {
     let r_sph = 0.35f64;
     let sphere = make_sphere(r_sph, 32, 24, 1);
     let sig_s = compute_surface_signals(&sphere, Vec3::Z, &SurfaceSignalBudget::default());
-    // Mean curvature on all non-pole vertices of sphere
     let vals_s: Vec<f64> = sphere
         .verts
         .iter()
@@ -175,7 +167,6 @@ fn g1d_mean_curvature_matches_sphere_and_cylinder_analytics() {
         "G1d sphere failed: mean_H={mean_s:.4}, expected={expected_s:.4}"
     );
 
-    // Multi-ring smooth cylinder of radius R along Z
     let r_cyl = 0.25f64;
     let ring: Vec<(f64, f64)> = (0..36)
         .map(|i| {
@@ -306,7 +297,6 @@ fn bvh_boundary_slab_transfer_uv_and_thin_cage_reach_hold() {
         compute_corner_tangents, partition_uv_islands, UvGBuffer,
     };
 
-    // 1. Axis-aligned ray lying exactly on bmax.z plane (dir.z == 0) must NOT false-miss.
     let mut b = make_box(0.4, 0.4, 0.4, 1);
     let bvh = MeshBvh::build(&b);
     let hit = bvh
@@ -314,7 +304,6 @@ fn bvh_boundary_slab_transfer_uv_and_thin_cage_reach_hold() {
         .expect("boundary plane ray at z=0.2 must hit vertical face of box");
     assert!((hit.pos.x + 0.2).abs() < 1e-6);
 
-    // 2. High-poly (>100 tris) UV transfer must look up high_bvh.tri_by_id, not BVH-reordered index.
     let mut low = make_box(0.4, 0.4, 0.4, 1);
     unwrap_lscm(&mut low, 45.0, 0.02).unwrap();
     let mut high = make_sphere(0.28, 16, 12, 1);
@@ -350,7 +339,6 @@ fn bvh_boundary_slab_transfer_uv_and_thin_cage_reach_hold() {
     let ns_umax = ns_tri.uvs.iter().map(|u| u[0]).fold(f32::NEG_INFINITY, f32::max);
     assert!(ns.uv[0] >= ns_umin - 1e-4 && ns.uv[0] <= ns_umax + 1e-4);
 
-    // 3. Thin slab: cage_reach must NOT expand across the far wall (~0.02m) when offset is 0.002m.
     let thin_low = make_box(1.0, 1.0, 0.02, 1);
     let thin_high = make_box(1.004, 1.004, 0.024, 1);
     let thin_bvh = MeshBvh::build(&thin_high);
@@ -360,7 +348,6 @@ fn bvh_boundary_slab_transfer_uv_and_thin_cage_reach_hold() {
         "thin slab cage_reach should stay near surface (<0.015m), got {thin_reach:?}"
     );
 
-    // 4. Split vertices sharing 3D position + UV must merge into a single UV island.
     let mut split_mesh = PolyMesh::new();
     let v0 = split_mesh.add_vert(Vec3::new(0.0, 0.0, 0.0));
     let v1 = split_mesh.add_vert(Vec3::new(1.0, 0.0, 0.0));
@@ -394,7 +381,6 @@ fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors(
     use geometry::core::uv_gbuffer::UvGBuffer;
     use std::sync::Arc;
 
-    // 1. MeshBvh NaN vertex guard + point_within_dist_sq + visit_closest_aabb
     let mut nan_box = make_box(1.0, 1.0, 1.0, 1);
     nan_box.add_vert(Vec3::new(f64::NAN, 0.0, 0.0));
     let n_nv = nan_box.verts.len() - 1;
@@ -404,7 +390,6 @@ fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors(
     assert!(bvh_clean.point_within_dist_sq(Vec3::new(0.5, 0.0, 0.0), 1e-8));
     assert!(!bvh_clean.point_within_dist_sq(Vec3::new(2.0, 0.0, 0.0), 0.1));
 
-    // 2. spatial.rs & features.rs parity using unified MeshBvh
     let box_a = make_box(1.0, 1.0, 1.0, 1);
     let mut box_b = make_box(1.0, 1.0, 1.0, 1);
     box_b.translate(Vec3::new(2.0, 0.0, 0.0));
@@ -425,7 +410,6 @@ fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors(
     assert_eq!(f1.symmetry, f2.symmetry);
     assert_eq!(f1.wall_thickness.is_some(), f2.wall_thickness.is_some());
 
-    // 3. SurfaceTriMeshView + UvGBuffer::build_from_view parity
     let mut uv_box = make_box(1.0, 1.0, 1.0, 1);
     unwrap_lscm(&mut uv_box, 45.0, 0.02).unwrap();
     let view = SurfaceTriMeshView::from_mesh(&uv_box);
@@ -435,7 +419,6 @@ fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors(
     assert_eq!(g_mesh.covered, g_view.covered);
     assert_eq!(g_mesh.tri, g_view.tri);
 
-    // 4. Opposing thin-shell welded normals must not cancel to zero + quad-aware tangents
     let mut shell = PolyMesh::new();
     let p0 = shell.add_vert(Vec3::new(0.0, 0.0, 0.0));
     let p1 = shell.add_vert(Vec3::new(1.0, 0.0, 0.0));
@@ -451,7 +434,6 @@ fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors(
     assert_eq!(tans.len(), 2);
     assert!((tans[fa][0][0] - tans[fa][2][0]).abs() < 1e-4);
 
-    // 5. Scene OnceLock BVH & surface_signals caching + invalidation
     let mut scene = Scene::new();
     scene.add_box("cube", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
     let bvh_ptr1 = scene.part_bvh("cube").unwrap();
@@ -464,7 +446,6 @@ fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors(
     let bvh_ptr3 = scene.part_bvh("cube").unwrap();
     assert!(!Arc::ptr_eq(&bvh_ptr1, &bvh_ptr3), "replacing part must invalidate cached BVH");
 
-    // 6. Extended FaceSelector & EdgeSelector variants
     uv_box.materials = vec![
         Material { name: "body".into(), ..Default::default() },
         Material { name: "trim".into(), ..Default::default() },

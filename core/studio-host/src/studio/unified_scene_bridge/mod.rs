@@ -1,8 +1,3 @@
-//! HTTP/IPC Studio Bridge for [`UnifiedScene`] (`AT-11` & `AT-12`).
-//!
-//! Exposes stateful Construction -> Forma -> Hullyeah -> BoneDry/RigCore -> Motion/Jolt/XPBD
-//! -> Material Core -> `wgpu`/`Jolteon` Render & `.glb` Export endpoints under `/api/studio/unified/*`
-//! with strict `contains_path` / `resolve_isolated_path` workspace isolation.
 mod build;
 mod edit;
 mod evaluate;

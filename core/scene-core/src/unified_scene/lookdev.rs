@@ -1,9 +1,6 @@
-//! Lookdev settings, viewport brush, baked materials, and state hashing.
 use super::prelude::*;
 use super::*;
 
-/// Extended brush parameters for interactive viewport sculpting
-/// (`UnifiedScene::apply_viewport_brush_ex`).
 #[derive(Debug, Clone, Copy)]
 pub struct ViewportSculptOptions {
     pub falloff: geometry::core::deform::SculptFalloff,
@@ -75,15 +72,12 @@ fn parse_viewport_sculpt_mode(name: &str) -> Result<geometry::core::deform::Scul
 }
 
 impl UnifiedScene {
-    /// Applies `NprV3Settings` (multi-light Point/Spot, IBL, PCSS, SSAO, Bloom, DoF, AgX) and selects `RenderProfile::NprV3`.
     pub fn set_lookdev_settings(&mut self, settings: NprV3Settings) {
         self.render_profile = Some(RenderProfile::NprV3);
         self.npr_v3_settings = Some(settings);
         self.datablocks.invalidate_frames();
     }
 
-    /// Applies an interactive viewport brush (`sculpt`, `weight_paint`, or `texture_paint`)
-    /// at a Studio Y-up 3D hit point directly on the authoritative Rust scene data.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_viewport_brush(
         &mut self,
@@ -102,7 +96,6 @@ impl UnifiedScene {
             .ok_or_else(|| format!("[CHECK] apply_viewport_brush: unknown entity '{entity_id}'"))?
             .forma_part
             .clone();
-        // Convert Studio Y-up [x, y, z] -> Forma Z-up [x, -z, y]
         let center_zup = geometry::core::math::Vec3::new(
             hit_point_yup[0] as f64,
             -(hit_point_yup[2] as f64),
@@ -145,7 +138,6 @@ impl UnifiedScene {
                         return Err(format!("[CHECK] weight_paint: bone '{bname}' not found in skeleton"));
                     }
                 } else {
-                    // Choose nearest bound bone centroid in Forma Z-up
                     let hp = glam::Vec3::new(
                         center_zup.x as f32,
                         center_zup.y as f32,
@@ -353,9 +345,6 @@ impl UnifiedScene {
         }
     }
 
-    /// Extended interactive viewport brush with explicit `SculptFalloff`,
-    /// cavity automasking, directional grab vector, optional local dyntopo
-    /// retessellation, and all 34 `SculptMode` brushes.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_viewport_brush_ex(
         &mut self,
@@ -444,9 +433,6 @@ impl UnifiedScene {
                 self.sculpt_sessions
                     .insert(entity_id.to_string(), (current_rev, session));
             }
-            // Audit B4: localized dabs return a vertex delta and update the
-            // Forma store in place (no full PolyMesh clone per dab);
-            // wholesale modes keep the full-clone path below.
             let mut wholesale: Option<geometry::core::PolyMesh> = None;
             let mut delta: Option<Vec<(usize, geometry::core::math::Vec3)>> = None;
             {
@@ -499,8 +485,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Landmark-guided quad retopology for an entity's authoritative Forma mesh.
-    /// Converts Studio Y-up curve polylines into Forma Z-up before invoking `hullyeah_quadrify_with_landmarks_forma`.
     pub fn retopologize_entity_with_landmarks(
         &mut self,
         entity_id: &str,
@@ -538,8 +522,6 @@ impl UnifiedScene {
         Ok(report.quads.len())
     }
 
-    /// Extracts one or more face-set IDs from `source_entity_id` and registers the result
-    /// as a standalone Studio entity `target_entity_id`. Returns the extracted face count.
     pub fn extract_entity_face_set_as_part(
         &mut self,
         source_entity_id: &str,
@@ -552,8 +534,6 @@ impl UnifiedScene {
         Ok(face_count)
     }
 
-    /// Extracts one or more connected face sets from an entity's authoritative
-    /// Forma mesh (`geometry::core::deform::extract_face_sets`).
     pub fn extract_entity_face_set(
         &self,
         entity_id: &str,
@@ -571,16 +551,12 @@ impl UnifiedScene {
         geometry::core::deform::extract_face_sets(&poly, set_ids)
     }
 
-    /// Updates editable per-bone keyframes and invalidates ONLY Pose/Frame evaluation
-    /// (never touching Geometry, UV, Rig bindings, or baked Materials).
     pub fn set_bone_keyframes(&mut self, keyframes: Vec<BoneKeyframe>) {
         self.bone_keyframes = keyframes;
         self.depsgraph.mark_pose_dirty();
         self.datablocks.invalidate_frames();
     }
 
-    /// Stores a freshly baked per-entity material into both `baked_materials` and the shared
-    /// `DatablockStore`, marking ONLY that entity's material node clean.
     pub fn set_part_baked_material(
         &mut self,
         entity_id: &str,

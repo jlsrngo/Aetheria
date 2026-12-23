@@ -1,13 +1,9 @@
-//! Wavefront (.obj + companion .mtl) export.
 use crate::mesh::PolyMesh;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-/// Engine Z-up -> OBJ file space (audit F2): Blender's OBJ exporter
-/// defaults are forward=-Z, up=+Y, mapping `(x, y, z)` to
-/// `(x, z, -y)` (proper rotation; verified against Blender 5.3.1).
 fn engine_to_obj(v: crate::math::Vec3) -> (f64, f64, f64) {
     (v.x, v.z, -v.y)
 }
@@ -75,7 +71,6 @@ fn collect_vert_colors(mesh: &PolyMesh) -> Vec<Option<[f32; 4]>> {
     vert_colors
 }
 
-/// Build companion `.mtl` bytes for `mesh` materials (or `None` when empty/only default).
 pub fn write_mtl_bytes(mesh: &PolyMesh) -> Result<Option<Vec<u8>>, String> {
     if !has_non_default_materials(mesh) {
         return Ok(None);
@@ -104,7 +99,6 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
         }
     }
 
-    // Deduplicate UVs (`vt`) while collecting per-face normal (`vn`) entries.
     let mut uv_map: BTreeMap<[i32; 2], usize> = BTreeMap::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut face_vt: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
@@ -127,8 +121,6 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
     for uv in &uvs {
         writeln!(out, "vt {:.6} {:.6}", uv[0], uv[1]).map_err(|e| e.to_string())?;
     }
-    // Audit F6: per-corner split normals when stored (deduplicated by
-    // value like UVs); otherwise the flat face normal per corner.
     let mut vn_map: BTreeMap<[i32; 3], usize> = BTreeMap::new();
     let mut vns: Vec<(f64, f64, f64)> = Vec::new();
     let mut face_vn: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
@@ -201,22 +193,17 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
     Ok(out)
 }
 
-/// Export to Wavefront `.obj` bytes with companion `mtllib model.mtl` header when materials exist (`F14`).
 pub fn write_obj_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     let mtllib = if has_non_default_materials(mesh) { Some("model.mtl") } else { None };
     write_obj_bytes_inner(mesh, mtllib)
 }
 
-/// Export `(obj_bytes, optional_mtl_bytes)` pair with synchronized `mtllib model.mtl` header (`F14`).
 pub fn write_obj_with_mtl_bytes(mesh: &PolyMesh) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
     let mtl = write_mtl_bytes(mesh)?;
     let obj = write_obj_bytes_inner(mesh, mtl.as_ref().map(|_| "model.mtl"))?;
     Ok((obj, mtl))
 }
 
-/// Export a multi-object named scene to `(obj_bytes, optional_mtl_bytes)` with
-/// synchronized `mtllib model.mtl`, `usemtl`, vertex colors, `s` smoothing groups,
-/// `vt`, `vn`, and `l` loose edges (`G-F-IO-02`).
 pub fn write_scene_obj_with_mtl_bytes(parts: &[(&str, &PolyMesh)]) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
     if parts.is_empty() {
         return Err("cannot export empty scene to OBJ".into());
@@ -279,7 +266,6 @@ pub fn write_scene_obj_with_mtl_bytes(parts: &[(&str, &PolyMesh)]) -> Result<(Ve
                 }
             }
         }
-        // Audit F6: per-corner split normals when stored (part-local dedup).
         let mut part_vn_map: BTreeMap<[i32; 3], usize> = BTreeMap::new();
         let mut part_vns: Vec<(f64, f64, f64)> = Vec::new();
         let mut part_face_vn: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
@@ -361,7 +347,6 @@ pub fn write_scene_obj_with_mtl_bytes(parts: &[(&str, &PolyMesh)]) -> Result<(Ve
     Ok((out, mtl))
 }
 
-/// Export a multi-object named scene to Wavefront `.obj` bytes with `o <name>`, `mtllib`/`usemtl`, vertex colors, `vt`, and `vn`.
 pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, String> {
     write_scene_obj_with_mtl_bytes(parts).map(|(obj, _)| obj)
 }

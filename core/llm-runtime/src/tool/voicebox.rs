@@ -1,13 +1,8 @@
-//! Voicebox TTS Tool for Aetheria Engine.
-//! Invokes the embedded Voicebox TTS engine (Kokoro-82M + Indonesian Neural + Spotify Pedalboard DSP)
-//! to produce broadcast-quality voiceovers and word-level alignment for HTML Motion videos.
 
 use serde_json::{json, Value};
 use std::path::Path;
 use tokio::process::Command;
 
-/// Ensure a generated audio file (and its companion `.words.json`) stays accessible inside
-/// `<active_workspace>/audio/` without ever leaking into engine source directories.
 fn sync_audio_inside_workspace(ws: &Path, target_out: &Path) {
     if !target_out.is_file() {
         return;
@@ -233,7 +228,6 @@ pub async fn execute_voicebox(workspace_dir: &str, arguments: &Value) -> Value {
         voice_design,
     );
 
-    // Fast Cache Hit: Only reuse existing WAV if BOTH text and synthesis parameters match!
     let force_regen = arguments
         .get("force")
         .and_then(|v| v.as_bool())
@@ -331,7 +325,6 @@ pub async fn execute_voicebox(workspace_dir: &str, arguments: &Value) -> Value {
             }
             sync_audio_inside_workspace(&ws, &target_out);
 
-            // Parse json output from python if possible
             if let Some(idx) = stdout.rfind('{') {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&stdout[idx..]) {
                     return parsed;

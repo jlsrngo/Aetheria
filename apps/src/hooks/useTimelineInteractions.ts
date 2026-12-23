@@ -23,10 +23,6 @@ interface UseTimelineInteractionsParams {
   onDeleteSelectedLayer: () => void;
 }
 
-/**
- * Manages timeline DOM measurements, scrubbing, vertical panel resize,
- * 60fps requestAnimationFrame clip drag/trim with snapping, and hotkeys.
- */
 export function useTimelineInteractions({
   durationInFrames,
   lastFrame,
@@ -54,7 +50,6 @@ export function useTimelineInteractions({
   const leftScrollRef = useRef<HTMLDivElement>(null);
   const rightScrollRef = useRef<HTMLDivElement>(null);
 
-  // Zoom scale: negative = compact frames (down to 0.15x), 0% = 1.0x (fit), positive = stretch up to 25.0x
   const zoomMultiplier =
     timelineZoom >= 0
       ? 1 + (timelineZoom / 100) * 24
@@ -84,7 +79,6 @@ export function useTimelineInteractions({
     [lastFrame, onSeek]
   );
 
-  // Keep latest handlers in a ref so the global keydown listener stays fresh
   const hotkeyHandlersRef = useRef({
     onUndo,
     onRedo,

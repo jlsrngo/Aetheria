@@ -1,4 +1,3 @@
-//! `POST /api/studio/unified/evaluate` handler.
 use crate::engine::unified_scene::UnifiedScene;
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use glam::Vec3;
@@ -7,7 +6,6 @@ use serde_json::json;
 use super::types::{BonePoseSummary, UnifiedEvaluateRequest, UnifiedEvaluateResponse};
 use scene_core::scene_registry::scene_registry;
 
-/// `POST /api/studio/unified/evaluate` — Evaluates poses, Jolt ground contact, and XPBD cloth at `timeS`.
 pub async fn handle_unified_evaluate(Json(req): Json<UnifiedEvaluateRequest>) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || -> Result<UnifiedEvaluateResponse, String> {
         let mut reg = scene_registry()

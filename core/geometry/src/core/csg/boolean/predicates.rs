@@ -1,25 +1,9 @@
-//! Adaptive exact-sign geometric predicates (kernel parity K7): sign of the
-//! `orient2d` / `orient3d` determinants in the style of Shewchuk's robust
-//! predicates — a floating-point filter with a conservative error bound, and
-//! an exact integer-arithmetic fallback (coordinates decomposed into
-//! mantissa × 2^exp and scaled to a common exponent, determinant evaluated
-//! with a small arbitrary-precision integer). The result is the exact sign
-//! (-1, 0, +1) of the determinant of the given f64 inputs whenever they are
-//! finite; near-degenerate configurations that f64 evaluation rounds to zero
-//! or the wrong sign are decided exactly. Orchestration (BVH, clipping,
-//! repair) is unchanged; tolerances elsewhere remain as they were.
 
 use crate::math::Vec3;
 use std::cmp::Ordering;
 
-/// Filter bound as a fraction of the sum of absolute determinant terms.
-/// Shewchuk's tight constant is ~`3 * 2^-52`; this deliberately conservative
-/// `2^-40` (≈9000 ulps of the term sum) keeps the filter rigorous for the
-/// difference-based determinant form while still deciding almost every
-/// generic configuration in plain f64.
-const FILTER_REL_BOUND: f64 = 1.0 / 1_099_511_627_776.0; // 2^-40
+const FILTER_REL_BOUND: f64 = 1.0 / 1_099_511_627_776.0;
 
-/// Exact sign of det(b-a, c-a) for 2D points `(x, y)`.
 #[inline]
 pub(crate) fn orient2d_sign(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> i32 {
     if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite() && c.0.is_finite() && c.1.is_finite()) {
@@ -51,8 +35,6 @@ pub(crate) fn orient2d_sign(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> i32 
     orient2d_exact(a, b, c)
 }
 
-/// Exact sign of det(b-a, c-a, d-a) (positive iff `d` lies to the positive
-/// side of the oriented plane through `a`, `b`, `c`).
 #[inline]
 pub(crate) fn orient3d_sign(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> i32 {
     if !(a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()) {
@@ -138,14 +120,13 @@ fn orient3d_exact(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> i32 {
     det.sign()
 }
 
-/// Decompose a finite f64 into `(mantissa, exp)` with `x = mantissa * 2^exp`.
 fn decompose(x: f64) -> (i64, i32) {
     let bits = x.to_bits();
     let negative = bits >> 63 != 0;
     let exp_field = ((bits >> 52) & 0x7ff) as i32;
     let frac = (bits & ((1u64 << 52) - 1)) as i64;
     let (mag, exp) = if exp_field == 0 {
-        (frac, -1074) // subnormal (or zero): no implicit leading bit
+        (frac, -1074)
     } else {
         ((1i64 << 52) | frac, exp_field - 1023 - 52)
     };
@@ -163,7 +144,6 @@ fn min_exponent(coords: &[f64]) -> Option<i32> {
     emin
 }
 
-/// `x / 2^emin` as an exact integer (emin <= x's own exponent).
 fn scaled_int(x: f64, emin: i32) -> BigInt {
     let (m, e) = decompose(x);
     if m == 0 {
@@ -172,8 +152,6 @@ fn scaled_int(x: f64, emin: i32) -> BigInt {
     BigInt::from_i64(m).shl_bits((e - emin) as usize)
 }
 
-/// Minimal signed arbitrary-precision integer: magnitude in little-endian
-/// u32 limbs (trimmed), separate sign flag; zero is empty magnitude.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct BigInt {
     neg: bool,
@@ -361,7 +339,6 @@ impl BigInt {
         out
     }
 
-    /// Binary GCD (Stein's algorithm) on magnitudes; returns non-negative BigInt.
     pub(crate) fn gcd_mag(&self, other: &Self) -> Self {
         if self.is_zero() {
             return other.abs();
@@ -385,7 +362,6 @@ impl BigInt {
         }
     }
 
-    /// Unsigned quotient `|self| / |rhs|` (requires `rhs != 0`).
     pub(crate) fn div_mag(&self, rhs: &Self) -> Self {
         assert!(!rhs.is_zero(), "BigInt division by zero");
         if self.is_zero() || cmp_mag(&self.mag, &rhs.mag) == Ordering::Less {
@@ -413,7 +389,6 @@ impl BigInt {
         out
     }
 
-    /// Convert magnitude to `(top_53_bits_as_f64, extra_shift)` so ratios never overflow f64.
     fn top_mantissa_and_exp(&self) -> (f64, i32) {
         if self.is_zero() {
             return (0.0, 0);
@@ -465,7 +440,6 @@ fn add_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
-/// `a - b` on magnitudes; requires `a >= b`.
 fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
     let mut out = Vec::with_capacity(a.len());
     let mut borrow = 0i64;
@@ -482,8 +456,6 @@ fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
-/// Exact arbitrary-precision canonical signed rational `num / den`
-/// (invariant: `den > 0`, `gcd(|num|, den) == 1`, zero is `0 / 1`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BigRat {
     num: BigInt,
@@ -653,9 +625,6 @@ impl BigRat {
     }
 }
 
-/// Exact SoS sign of `(v - u) x ((p + (eps, eps^2)) - u)` in the YZ plane:
-/// symbolically shifts `p` by `(eps, eps^2)` with `0 < eps^2 << eps << 1` so
-/// shared edges/vertices never fail to decide cleanly.
 #[inline]
 fn sos_orient2d_yz(u: (f64, f64), v: (f64, f64), p: (f64, f64)) -> i32 {
     let s = orient2d_sign(u, v, p);
@@ -671,8 +640,6 @@ fn sos_orient2d_yz(u: (f64, f64), v: (f64, f64), p: (f64, f64)) -> i32 {
     0
 }
 
-/// Exact rational `+X` ray-triangle intersection (§2 Fase D) using SoS edge
-/// ties in YZ and exact `orient3d_sign` for half-space depth `t > 0`.
 pub(crate) fn exact_ray_hits_tri_pos_x(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
     let a2 = (a.y, a.z);
     let b2 = (b.y, b.z);
@@ -688,15 +655,10 @@ pub(crate) fn exact_ray_hits_tri_pos_x(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bo
     {
         return false;
     }
-    // Plane equation dot(N, p + t*X - a) = det3 + t * N.x = 0 where N.x == 2 * tri_area_yz.
-    // N = (b - a) x (c - a) has N.x = (b.y - a.y)*(c.z - a.z) - (b.z - a.z)*(c.y - a.y)
-    // and det3 = orient3d_sign(a, b, c, p). Strictly t > 0 iff det3 and N.x have opposite signs.
     let det3_sign = orient3d_sign(a, b, c, p);
     det3_sign * tri_sign < 0
 }
 
-/// Exact rational point-in-solid classification over raw triangle slices via
-/// exact SoS parity counting along `+X` (§2 Fase D oracle/fallback).
 pub fn exact_point_in_solid_parity(p: Vec3, tris: &[(Vec3, Vec3, Vec3)]) -> bool {
     if !p.is_finite() || tris.is_empty() {
         return false;
@@ -730,7 +692,6 @@ mod tests {
 
     #[test]
     fn orient_signs_match_exact_integer_determinants() {
-        // Independent oracle: i128 determinant over small integer coordinates.
         let mut state = 0x1234_5678_9abc_def0u64;
         let mut next = move |range: i128| -> i128 {
             state ^= state << 13;
@@ -776,9 +737,7 @@ mod tests {
 
     #[test]
     fn orient3d_exact_where_f64_cancels_to_zero() {
-        // det = (2^27+1)(2^27-1) - 2^27*2^27 = -1 exactly, but both f64
-        // products round to 2^54, so the naive f64 determinant is 0.
-        let n = 268_435_456.0f64; // 2^27
+        let n = 268_435_456.0f64;
         let a = v(0.0, 0.0, 0.0);
         let b = v(n + 1.0, n, 0.0);
         let c = v(n, n - 1.0, 0.0);
@@ -786,10 +745,8 @@ mod tests {
         let naive = (b - a).dot((c - a).cross(d - a));
         assert_eq!(naive, 0.0, "fixture must actually cancel in f64");
         assert_eq!(orient3d_sign(a, b, c, d), -1);
-        // Swapped b/c flips the exact sign; mirrored d flips it back.
         assert_eq!(orient3d_sign(a, c, b, d), 1);
         assert_eq!(orient3d_sign(a, b, c, v(0.0, 0.0, -1.0)), 1);
-        // 2D analogue: det = -1 exactly, f64 products both round to 2^54.
         assert_eq!(
             orient2d_sign((0.0, 0.0), (n + 1.0, n), (n, n - 1.0)),
             -1
@@ -798,16 +755,11 @@ mod tests {
 
     #[test]
     fn orient3d_exact_zero_for_coplanar_large_coords() {
-        // Integer points (exactly representable): d = b + c - a is exactly
-        // coplanar with a, b, c by construction (all in the z=0 plane here).
         let a = v(123_456.0, -78_910.0, 0.0);
         let b = v(1.0e9 + 1.0, 2.0e9, 0.0);
         let c = v(-4.0e8, 5.0e9, 0.0);
         let d = b + c - a;
         assert_eq!(orient3d_sign(a, b, c, d), 0);
-        // A point a tiny exact step (2^-30 in z) off that plane is decided
-        // nonzero with the sign of (b-a)x(c-a) z-component (positive here),
-        // far below any absolute plane tolerance used by the boolean engine.
         let d2 = d + v(0.0, 0.0, f64::powi(2.0, -30));
         assert_eq!(orient3d_sign(a, b, c, d2), 1);
         let d3 = d - v(0.0, 0.0, f64::powi(2.0, -30));
@@ -816,8 +768,6 @@ mod tests {
 
     #[test]
     fn orient3d_tiny_determinant_below_plane_eps() {
-        // det = 2^-60: volumes/tolerances at 1e-7 would call this coplanar;
-        // the exact predicate still returns the true sign.
         let a = v(0.0, 0.0, 0.0);
         let b = v(1.0, 0.0, 0.0);
         let c = v(0.0, 1.0, 0.0);
@@ -834,7 +784,6 @@ mod tests {
         assert_eq!(r2.sub(&r1).div(&r2).sign(), 1);
         assert_eq!(r1.mul(&BigRat::from_f64(2.0)).sub(&r2).sign(), 0);
 
-        // Unit box [0, 1]^3 triangulated cleanly (12 outward tris).
         let c = [
             v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0), v(0.0, 1.0, 0.0),
             v(0.0, 0.0, 1.0), v(1.0, 0.0, 1.0), v(1.0, 1.0, 1.0), v(0.0, 1.0, 1.0),
@@ -848,12 +797,10 @@ mod tests {
             tris.push((c[i0], c[i1], c[i2]));
             tris.push((c[i0], c[i2], c[i3]));
         }
-        // Grazing along internal diagonal (y == z == 0.5) 1e-14 inside vs 1e-14 outside x=0 face:
         let inside_tiny = v(1.0e-14, 0.5, 0.5);
         let outside_tiny = v(-1.0e-14, 0.5, 0.5);
         assert!(exact_point_in_solid_parity(inside_tiny, &tris));
         assert!(!exact_point_in_solid_parity(outside_tiny, &tris));
-        // Point aligned with triangle shared vertex (0.5, 1.0, 1.0? no, internal vertex hit (0.2, 0.0, 0.0) inside vs outside):
         assert!(exact_point_in_solid_parity(v(0.5, 0.5, 0.5), &tris));
         assert!(!exact_point_in_solid_parity(v(1.0 + 1e-14, 0.5, 0.5), &tris));
     }

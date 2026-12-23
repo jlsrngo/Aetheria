@@ -1,13 +1,9 @@
-//! Exact watertight plane bisect (half-space clipping + planar cap triangulation).
 use crate::boolean::{boolean_op, BoolOp};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::smallvec;
 
-/// Direct exact half-space plane clipping + 2D planar cap triangulation.
-/// Avoids 3D triangle-triangle CSG splitting on dense organic/remeshed solids while sharing
-/// exact boundary vertex indices between the clipped shell and planar cap (guaranteed B=0, NM=0).
 fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> Option<PolyMesh> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return None;
@@ -16,7 +12,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
     let scale = bb.size().len().max(1e-6);
     let eps = 1e-9 * scale;
 
-    // Signed distance along `dir`: keep `sd <= eps`, cut `sd > eps`.
     let sd: Vec<f64> = mesh.verts.iter().map(|v| v.dot(dir) - d_plane).collect();
     let any_cut = sd.iter().any(|&d| d > eps);
     let any_keep = sd.iter().any(|&d| d < -eps);
@@ -38,7 +33,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
             return mapped;
         }
         let p = if sd[vi].abs() <= eps {
-            // Project on-plane vertices onto the exact mathematical plane
             mesh.verts[vi] - dir * sd[vi]
         } else {
             mesh.verts[vi]
@@ -72,7 +66,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
         idx
     };
 
-    // Clip every triangulated face of `mesh`, preserving original material & face tag.
     for fi in 0..mesh.faces.len() {
         let mat_id = mesh.faces[fi].mat_id;
         let tags = mesh.faces[fi].tags.clone();
@@ -90,7 +83,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
             match n_kept {
                 0 => {}
                 3 => {
-                    // Drop faces lying entirely on the cut plane (they belong to the cap or cut boundary)
                     if sd[tri[0]] < -eps || sd[tri[1]] < -eps || sd[tri[2]] < -eps {
                         let a = get_kept_v(tri[0], &mut vert_map, &mut out);
                         let b = get_kept_v(tri[1], &mut vert_map, &mut out);
@@ -150,9 +142,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
         return Some(PolyMesh::new());
     }
 
-    // Extract open directed boundary half-edges from `out`: every unpaired `(u -> v)` needs
-    // a matching cap half-edge `(v -> u)` so the cap seals the cut plane with outward normal `+dir`.
-    // Use BTreeMap so loop extraction and cap triangulation are 100% deterministic across native & WASM.
     let mut directed: std::collections::BTreeMap<(usize, usize), usize> =
         std::collections::BTreeMap::new();
     for f in &out.faces {
@@ -172,7 +161,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
             if cnt - rev_cnt != 1 {
                 return None;
             }
-            // Cap uses reversed direction `(v -> u)` so cap normal aligns with `+dir`.
             next_map.entry(v).or_default().push(u);
             boundary_count += 1;
         }
@@ -186,7 +174,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
         };
     }
 
-    // Orthonormal 2D basis `(bu, bv)` on the cut plane with `bu × bv = +dir`.
     let up = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
     let bu = up.cross(dir).normalized();
     let bv = dir.cross(bu).normalized();
@@ -196,7 +183,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
         (d.dot(bu), d.dot(bv))
     };
 
-    // Stitch boundary half-edges into closed loops (if a vertex has degree > 1, turn sharpest right).
     let mut loops: Vec<Vec<usize>> = Vec::new();
     while let Some((&start, nexts)) = next_map.iter().find(|(_, vs)| !vs.is_empty()) {
         let first_next = nexts[0];
@@ -217,7 +203,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
             let pick = if cands.len() == 1 {
                 0
             } else {
-                // Choose outgoing edge making the smallest CCW turn to keep simple loops disjoint.
                 let p_prev = proj2d(prev);
                 let p_cur = proj2d(cur);
                 let in_dx = p_cur.0 - p_prev.0;
@@ -249,7 +234,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
         loops.push(loop_v);
     }
 
-    // Partition loops by signed 2D area: positive => CCW outer loop, negative => CW inner hole.
     type OuterLoop2d = (Vec<(f64, f64)>, Vec<usize>, f64);
     let mut outers: Vec<OuterLoop2d> = Vec::new();
     let mut holes: Vec<crate::curves::HoleLoop2d> = Vec::new();
@@ -266,7 +250,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
         return None;
     }
 
-    // Assign each hole to its smallest enclosing outer loop.
     let mut assigned_holes: Vec<Vec<crate::curves::HoleLoop2d>> = vec![Vec::new(); outers.len()];
     for (h_pts, h_idx) in holes {
         let probe = h_pts[0];
@@ -304,8 +287,6 @@ fn bisect_plane_direct(mesh: &PolyMesh, dir: Vec3, d_plane: f64, op_id: u32) -> 
     }
 }
 
-/// Exact watertight plane bisect: cuts `mesh` along plane `n · x = offset`, keeping the `n · x <= offset`
-/// side (or `n · x >= offset` when `clear_inner == true`) with a clean manifold planar cap!
 pub fn bisect_mesh(
     mesh: &PolyMesh,
     normal: Vec3,
@@ -320,19 +301,16 @@ pub fn bisect_mesh(
     let dir = if clear_inner { -n } else { n };
     let d_plane = if clear_inner { -offset } else { offset };
 
-    // Fast, exact direct half-space clip + 2D planar cap (zero 3D CSG splitting artifacts).
     if let Some(res) = bisect_plane_direct(mesh, dir, d_plane, op_id) {
         return Ok(res);
     }
 
-    // Fallback to half-space CSG box for non-watertight or unusual inputs.
     let bb = mesh.aabb();
     let span = bb.size().len().max(1.0) * 4.0;
     let up = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
     let u = up.cross(dir).normalized();
     let v = dir.cross(u).normalized();
 
-    // Build an oriented half-space cutting box starting exactly on plane `n · x = offset` extending in `+dir`
     let p_plane = n * offset;
     let center_proj = bb.center() - n * (bb.center().dot(n) - offset);
     let base_c = if center_proj.x.is_finite() {

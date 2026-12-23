@@ -1,8 +1,3 @@
-//! Shared Stateful Registry for Live [`UnifiedScene`] Instances & Cached GPU [`RigRenderer`].
-//!
-//! Lives inside `scene-core` (zero `axum` / HTTP dependency) so both `llm-runtime` tools
-//! (`rig_studio`, `universal_motion`, `render_video`) and `studio-host` HTTP routes
-//! (`/api/studio/unified/*`) operate on the exact same authoritative scene instances.
 
 use crate::unified_scene::{EvaluatedSceneFrame, RenderBackend, UnifiedScene};
 use crate::video_export::{AudioTrackSpec, UnifiedVideoRenderRequest, UnifiedVideoRenderResult};
@@ -26,7 +21,6 @@ pub fn cached_rig_renderer() -> &'static Mutex<Option<RigRenderer>> {
     RENDERER.get_or_init(|| Mutex::new(None))
 }
 
-/// Registers (or replaces) a live [`UnifiedScene`] in the bounded global scene registry.
 pub fn register_unified_scene(scene_id: String, scene: UnifiedScene) {
     if let Ok(mut reg) = scene_registry().lock() {
         if reg.len() >= MAX_ACTIVE_UNIFIED_SCENES && !reg.contains_key(&scene_id) {
@@ -38,7 +32,6 @@ pub fn register_unified_scene(scene_id: String, scene: UnifiedScene) {
     }
 }
 
-/// Runs a closure with exclusive mutable access to a registered [`UnifiedScene`].
 pub fn with_unified_scene_mut<F, R>(scene_id: &str, f: F) -> Result<R, String>
 where
     F: FnOnce(&mut UnifiedScene) -> Result<R, String>,
@@ -52,7 +45,6 @@ where
     f(scene)
 }
 
-/// Runs a closure with exclusive mutable access to the shared cached [`RigRenderer`].
 pub fn with_cached_rig_renderer<F, R>(f: F) -> Result<R, String>
 where
     F: FnOnce(&mut RigRenderer) -> Result<R, String>,
@@ -71,7 +63,6 @@ where
     f(renderer)
 }
 
-/// Computes an automatic framing target in Y-up studio space from an evaluated frame's vertices.
 pub fn compute_frame_target_yup(frame: &EvaluatedSceneFrame) -> Vec3 {
     let mut min_v = Vec3::splat(f32::INFINITY);
     let mut max_v = Vec3::splat(f32::NEG_INFINITY);
@@ -98,7 +89,6 @@ pub fn compute_frame_target_yup(frame: &EvaluatedSceneFrame) -> Vec3 {
     }
 }
 
-/// Constructs an orbit camera around `base_target` in Y-up studio space.
 pub fn build_studio_camera(
     orbit_deg: f32,
     pitch_deg: Option<f32>,
@@ -134,7 +124,6 @@ pub fn build_studio_camera(
     }
 }
 
-/// Parameters for rendering a registered scene to an already-validated output path on disk.
 #[derive(Debug, Clone)]
 pub struct RegisteredVideoExportParams {
     pub scene_id: String,
@@ -154,12 +143,9 @@ pub struct RegisteredVideoExportParams {
     pub audio_tracks: Vec<AudioTrackSpec>,
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     pub compositor: Option<crate::compositor::CompositorStack>,
-    /// Branching compositor DAG forwarded to the video request (K-CMP1.4).
     pub compositor_dag: Option<crate::compositor::CompositorDag>,
-    /// Production mastering settings (K-CMP17.1/K-CMP18); `None` = default.
     pub mastering: Option<crate::video_export::MasteringSettings>,
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
-    // K-REN23 production render controls (JolteonCpu backend).
     pub denoise: Option<String>,
     pub seed: Option<u32>,
     pub adaptive_threshold: Option<f32>,
@@ -170,7 +156,6 @@ pub struct RegisteredVideoExportParams {
     pub exposure_ev: Option<f32>,
 }
 
-/// Parses a denoise mode name for the offline backend (K-REN23).
 pub fn parse_denoise_mode(name: &str) -> Result<render_cpu::ir::DenoiseMode, String> {
     use render_cpu::ir::DenoiseMode;
     match name.trim().to_ascii_lowercase().as_str() {
@@ -182,8 +167,6 @@ pub fn parse_denoise_mode(name: &str) -> Result<render_cpu::ir::DenoiseMode, Str
     }
 }
 
-/// Renders a registered [`UnifiedScene`] directly into an H.264/AAC MP4 file on disk.
-/// Returns `Err((http_status_hint, message))` where `404` indicates unknown `scene_id`.
 pub fn render_registered_scene_video_on_disk(
     params: RegisteredVideoExportParams,
 ) -> Result<UnifiedVideoRenderResult, (u16, String)> {
@@ -194,8 +177,6 @@ pub fn render_registered_scene_video_on_disk(
     let backend = if use_jolteon {
         RenderBackend::JolteonCpu {
             path_traced: params.path_traced,
-            // K-REN1/K-REN23: no silent clamp here — the bridge validates
-            // (1..=8192 spp) and errors [CHECK] beyond production limits.
             spp: params.spp.unwrap_or(1),
         }
     } else {
@@ -284,7 +265,6 @@ pub fn render_registered_scene_video_on_disk(
     }
 }
 
-/// Procedural surface-scatter instance generated from an arbitrary Forma `PolyMesh`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScatteredInstance {
@@ -307,8 +287,6 @@ fn rand01_scatter(seed: u64, idx: usize, ch: u64) -> f32 {
     ((h >> 40) as f32) / ((1u32 << 24) as f32)
 }
 
-/// Area-weighted deterministic procedural surface scatter over any Forma `PolyMesh`
-/// outputting Y-up Studio column-major 4x4 instance transforms.
 pub fn scatter_instances_on_mesh(
     mesh: &geometry::core::PolyMesh,
     count: usize,
@@ -380,7 +358,6 @@ pub fn scatter_instances_on_mesh(
     out
 }
 
-/// Workspace-isolated reusable `ConstructionIr` asset prefab entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrefabCatalogEntry {
@@ -413,7 +390,6 @@ impl PrefabCatalog {
             .map_err(|e| format!("[CHECK] prefab '{id}' parse failed: {e}"))
     }
 
-    /// Loads a `*.prefab.json` strictly within `ws_root` using canonical prefix containment.
     pub fn load_from_workspace(
         &mut self,
         ws_root: &Path,

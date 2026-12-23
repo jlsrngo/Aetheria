@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-/// Analytic circle-circle intersection for 2D XZ planar 4-bar verification.
 fn analytic_four_bar_pin_c(p_b: Vec3, l_coupler: f64, p_d: Vec3, l_rocker: f64) -> Vec3 {
     let dx = p_d.x - p_b.x;
     let dz = p_d.z - p_b.z;
@@ -17,7 +16,6 @@ fn analytic_four_bar_pin_c(p_b: Vec3, l_coupler: f64, p_d: Vec3, l_rocker: f64) 
     let h = (l_coupler * l_coupler - a * a).max(0.0).sqrt();
     let mx = p_b.x + a * dx / d;
     let mz = p_b.z + a * dz / d;
-    // Upper (+Z) assembly branch
     let c1 = Vec3::new(mx - h * dz / d, 0.0, mz + h * dx / d);
     let c2 = Vec3::new(mx + h * dz / d, 0.0, mz - h * dx / d);
     if c1.z >= c2.z { c1 } else { c2 }
@@ -25,12 +23,6 @@ fn analytic_four_bar_pin_c(p_b: Vec3, l_coupler: f64, p_d: Vec3, l_rocker: f64) 
 
 #[test]
 fn closed_loop_four_bar_crank_rocker_residual_under_1e5() {
-    // Grashof crank-rocker in XZ plane (rotation around +Y):
-    // Ground A=(0,0,0), D=(0.40,0,0) (L0=0.40)
-    // Crank AB: L1 = 0.12 (starts along +Z: B=(0,0,0.12))
-    // Coupler BC: L2 = 0.36
-    // Rocker DC: L3 = 0.28
-    // Grashof: s + l = 0.12 + 0.40 = 0.52 <= p + q = 0.36 + 0.28 = 0.64 (full crank rotation!)
     let a = Vec3::new(0.0, 0.0, 0.0);
     let d = Vec3::new(0.40, 0.0, 0.0);
     let l1 = 0.12;
@@ -73,7 +65,6 @@ fn closed_loop_four_bar_crank_rocker_residual_under_1e5() {
     let j_crank = rig.add_joint_world("j_crank", g, cr, JointKind::Hinge { axis: Vec3::Y, range: None }, a, Vec3::Y, 0.2);
     rig.add_joint_world("j_b", cr, co, JointKind::Hinge { axis: Vec3::Y, range: None }, b0, Vec3::Y, 0.1);
     rig.add_joint_world("j_d", g, ro, JointKind::Hinge { axis: Vec3::Y, range: None }, d, Vec3::Y, 0.1);
-    // Closed loop pin C!
     rig.add_joint_world("j_c_loop", co, ro, JointKind::Hinge { axis: Vec3::Y, range: None }, c0, Vec3::Y, 0.1);
 
     let cfg = XpbdConfig {
@@ -97,7 +88,6 @@ fn closed_loop_four_bar_crank_rocker_residual_under_1e5() {
         let rep = solver.step(&rig, dt, &drives);
         worst_residual = worst_residual.max(rep.max_loop_residual_m);
 
-        // Compare solved pin C world position against exact analytic circle-circle intersection
         let poses = solver.link_world_transforms();
         let b_solved = poses[cr.0].transform_point(Vec3::new(0.5 * l1, 0.0, 0.0));
         let c_solved = poses[ro.0].transform_point(Vec3::new(0.5 * l3, 0.0, 0.0));
@@ -145,7 +135,7 @@ fn gear_ratio_phase_lock_over_three_revolutions() {
     let j1 = rig.add_joint_world("j1", f, g1, JointKind::Hinge { axis: Vec3::Z, range: None }, Vec3::new(-0.054, 0.0, 0.0), Vec3::Z, 0.05);
     let j2 = rig.add_joint_world("j2", f, g2, JointKind::Hinge { axis: Vec3::Z, range: None }, Vec3::new(0.054, 0.0, 0.0), Vec3::Z, 0.05);
 
-    let ratio = -2.0; // 24-tooth driving 12-tooth
+    let ratio = -2.0;
     rig.equalities.push(EqualityConstraint::GearCouple {
         name: "mesh_2to1".into(),
         master_joint: j1,
@@ -167,7 +157,7 @@ fn gear_ratio_phase_lock_over_three_revolutions() {
     );
 
     let steps = 180;
-    let total_angle = 6.0 * PI; // 3 full revolutions (1080 deg)
+    let total_angle = 6.0 * PI;
     let mut max_phase_err = 0.0f64;
 
     for s in 1..=steps {
@@ -258,7 +248,6 @@ fn hydraulic_piston_coaxial_and_stroke_bounds() {
 
 #[test]
 fn analytic_two_bone_and_sdls_nullspace_ik() {
-    // 1. Analytic 2-Bone IK
     let root = Vec3::new(0.0, 0.0, 0.0);
     let target = Vec3::new(0.45, 0.0, 0.35);
     let pole = Vec3::new(0.0, 0.0, 1.0);
@@ -268,7 +257,6 @@ fn analytic_two_bone_and_sdls_nullspace_ik() {
     assert!(((tb.mid - root).length() - 0.4).abs() < 1e-9);
     assert!(((tb.end - tb.mid).length() - 0.35).abs() < 1e-9);
 
-    // 2. 4-DOF Redundant Planar Arm for SDLS + Null-Space Stacking
     let parts = vec![
         PartInput {
             name: "base".into(),
@@ -312,7 +300,6 @@ fn analytic_two_bone_and_sdls_nullspace_ik() {
     rig.add_joint_world("j3", l2, l3, JointKind::Hinge { axis: Vec3::Y, range: Some((-2.2, 2.2)) }, Vec3::new(0.6, 0.0, 0.0), Vec3::Y, 0.1);
     rig.add_joint_world("j4", l3, l4, JointKind::Hinge { axis: Vec3::Y, range: Some((-2.2, 2.2)) }, Vec3::new(0.9, 0.0, 0.0), Vec3::Y, 0.1);
 
-    // (a) Reachable target with secondary rest-posture null-space task
     let targets = vec![EffectorTarget {
         link_id: l4,
         local_tip: Vec3::new(0.1, 0.0, 0.0),
@@ -324,7 +311,6 @@ fn analytic_two_bone_and_sdls_nullspace_ik() {
     assert!(res.final_error_m < 1e-4, "SDLS error too high: {}", res.final_error_m);
     assert!(res.joint_values.iter().all(|v| v.is_finite()));
 
-    // (b) Out-of-reach singularity stability (must never blow up or produce NaN)
     let far_target = vec![EffectorTarget {
         link_id: l4,
         local_tip: Vec3::new(0.1, 0.0, 0.0),

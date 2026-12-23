@@ -1,8 +1,3 @@
-//! Deterministic compiled evaluator for `MaterialGraph` IR (`evaluator.rs`).
-//!
-//! Evaluates nodes against a full geometry-aware `SurfaceSample` context
-//! (3D object/world position, normal, tangent frame, curvature, AO, geodesic boundary distance,
-//! convex edge wear, and mesh tags) rather than an isolated 2D UV square.
 
 use crate::ir::{
     validate_graph, AttrKind, CellMode, CoordSpace, MaterialGraph, NodeInput, NodeOp, NoiseKind,
@@ -14,7 +9,6 @@ use crate::noise3d::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::{PI, TAU};
 
-/// Geometry-aware surface sample passed to [`CompiledGraph::evaluate`].
 #[derive(Debug, Clone)]
 pub struct SurfaceSample {
     pub position_obj: [f32; 3],
@@ -32,18 +26,12 @@ pub struct SurfaceSample {
     pub bent_normal: [f32; 3],
     pub mat_id: u32,
     pub tags: BTreeSet<String>,
-    /// K-MAT12 view direction from the surface point toward the camera.
     pub incoming: [f32; 3],
-    /// K-MAT12 camera world position (for Camera Data ray length/depth).
     pub camera_pos: [f32; 3],
-    /// K-MAT12 front/back facing flag (Geometry Backfacing, Fresnel eta sign).
     pub backfacing: bool,
-    /// Linear vertex/color attribute color (`MAT-08`, default `[1.0; 4]`).
     pub vertex_color: [f32; 4],
-    /// Object-space bounding box min/max for normalized `Generated` coordinates (`MAT-07`).
     pub bbox_min: [f32; 3],
     pub bbox_max: [f32; 3],
-    /// Triangle barycentric coordinates for `Wireframe` node evaluation (`MAT-07`).
     pub barycentric: [f32; 3],
 }
 
@@ -76,7 +64,6 @@ impl Default for SurfaceSample {
     }
 }
 
-/// Linear-space physical surface output produced at a single surface sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EvalResult {
     pub base_color: [f32; 3],
@@ -86,7 +73,6 @@ pub struct EvalResult {
     pub ao: f32,
     pub emissive: [f32; 3],
     pub opacity: f32,
-    /// World/shading normal override (`MAT-08`), `None` when derived only from height derivatives.
     pub normal: Option<[f32; 3]>,
     pub ior: f32,
     pub subsurface_weight: f32,
@@ -300,7 +286,6 @@ enum CompiledOp {
         seed: u32,
         invert: bool,
     },
-    // K-MAT14 full Blender math/vector/color catalog.
     Math {
         op: crate::core::graph::ir::MathOp,
         a: CompiledInput,
@@ -380,7 +365,6 @@ enum CompiledOp {
         b: CompiledInput,
         t: CompiledInput,
     },
-    // K-MAT12/13/14 remainder.
     Fresnel {
         normal: Option<CompiledInput>,
         ior: CompiledInput,
@@ -522,8 +506,6 @@ enum CompiledOp {
         mid_level: CompiledInput,
         scale: CompiledInput,
     },
-    // K-MAT9/10/11/16/20 closures and world/light nodes (bake semantics:
-    // closure color passthrough + emission; see shader_math docs).
     BsdfColor {
         color: CompiledInput,
         emission: Option<CompiledInput>,
@@ -675,11 +657,9 @@ struct PrincipledSocketBindings {
     weight: Option<CompiledInput>,
 }
 
-/// Flattened, validated, cycle-free graph ready for fast repeated texel evaluation.
 #[derive(Debug, Clone)]
 pub struct CompiledGraph {
     ops: Vec<CompiledOp>,
-    /// Indices into `ops` reachable backward from `out_height` (skips color-only nodes during normal taps).
     height_op_indices: Vec<usize>,
     out_base_color: CompiledInput,
     out_roughness: CompiledInput,
@@ -720,7 +700,6 @@ pub struct CompiledGraph {
     out_weight: Option<CompiledInput>,
     pub toon: Option<ToonOverride>,
     pub bake_lighting_into_albedo: bool,
-    /// K-MAT20 custom AOVs by name (from OutputAov nodes + outputs.aovs).
     aovs: std::collections::BTreeMap<String, CompiledInput>,
 }
 
@@ -947,7 +926,6 @@ fn eval_op(
                 let (p1, c1) = w[1];
                 if t <= p1 {
                     let f = ((t - p0) / (p1 - p0).max(1e-6)).clamp(0.0, 1.0);
-                    // K-MAT14 ColorRamp interpolation between stops.
                     let col = match interp {
                         crate::core::graph::ir::RampInterp::Linear => [
                             c0[0] + (c1[0] - c0[0]) * f,
@@ -964,8 +942,6 @@ fn eval_op(
                             ]
                         }
                         crate::core::graph::ir::RampInterp::Cardinal => {
-                            // Catmull-Rom spline through stops (endpoint
-                            // duplication), tension 0.5 — Blender "Cardinal".
                             let n = stops.len();
                             let pm = stops[wi.saturating_sub(1)];
                             let p2 = stops[(wi + 2).min(n - 1)];
@@ -992,8 +968,6 @@ fn eval_op(
                             cardinal(pm.1, c0, c1, p2.1)
                         }
                         crate::core::graph::ir::RampInterp::BSpline => {
-                            // Uniform B-spline segment (does not pass through
-                            // interior stops) with duplicated endpoints.
                             let n = stops.len();
                             let pm = stops[wi.saturating_sub(1)].1;
                             let p2 = stops[(wi + 2).min(n - 1)].1;
@@ -1056,7 +1030,6 @@ fn eval_op(
             space,
         } => {
             let c = resolve_coord(coord, *space, sample, regs);
-            // Project 3D position onto two orthogonal axes in world/object tangent space (seam-free)
             let p_u = c[0] + c[1] * std::f32::consts::FRAC_1_SQRT_2;
             let p_v = c[2] + c[1] * std::f32::consts::FRAC_1_SQRT_2 - c[0] * 0.25;
             let s_u = (p_u * *freq_u * TAU).sin();
@@ -1076,8 +1049,6 @@ fn eval_op(
         } => {
             let c = resolve_coord(coord, *space, sample, regs);
             let (x, y, z) = (c[0] * *scale, c[1] * *scale, c[2] * *scale);
-            // Legacy modes keep their preset-tuned inverted semantics;
-            // K-MAT13 modes return raw Blender distances/radii.
             let v = match mode {
                 CellMode::F1 | CellMode::F2MinusF1 | CellMode::CellId => {
                     let (f1, f2_f1, cid) = worley_3d(x, y, z, *jitter, *seed);
@@ -1171,7 +1142,6 @@ fn eval_op(
             let p = (*period).max(1e-5);
             match mode {
                 RepeatMode::AlongBoundary => {
-                    // Tangential arc-length coordinate around Z/vertical symmetry axis combined with boundary_dist
                     let r = sample.position_obj[0]
                         .hypot(sample.position_obj[1])
                         .max(0.01);
@@ -1420,7 +1390,6 @@ fn eval_op(
             };
             ParamValue::Scalar(crate::generators::evaluate_generator(*kind, &params, &inputs))
         }
-        // K-MAT14 full Blender math/vector/color catalog.
         CompiledOp::Math { op, a, b, c, clamp } => {
             let av = a.eval(regs).as_scalar();
             let bv = b.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(0.0);
@@ -1508,7 +1477,6 @@ fn eval_op(
             b.eval(regs).as_vec3(),
             t.eval(regs).as_scalar(),
         )),
-        // K-MAT12 runtime inputs.
         CompiledOp::Fresnel { normal, ior } => {
             let n = normal.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal);
             let cosi = dot3(normalize3(sample.incoming), normalize3(n));
@@ -1544,7 +1512,6 @@ fn eval_op(
         }
         CompiledOp::LightPathInfo { output } => {
             use crate::core::graph::ir::LightPathOutput as L;
-            // Bake context evaluates a single camera ray (documented).
             ParamValue::Scalar(match output {
                 L::IsCameraRay => 1.0,
                 L::RayLength | L::RayDepth => 0.0,
@@ -1628,8 +1595,6 @@ fn eval_op(
             }
         }
         CompiledOp::Attribute { attr } => {
-            // Delegates to the Attr evaluation by constructing a temp op is
-            // overkill; replicate the scalar/vec3 mapping used by AttrKind.
             match attr {
                 AttrKind::Position => ParamValue::Vec3(sample.position_obj),
                 AttrKind::Normal => ParamValue::Vec3(sample.normal),
@@ -1728,7 +1693,6 @@ fn eval_op(
             };
             ParamValue::Vec3([u.clamp(0.0, 1.0), eff_r, seg_id / n])
         }
-        // K-MAT13 textures.
         CompiledOp::GradientTexture { coord, kind, space } => {
             let c = resolve_coord(coord, *space, sample, regs);
             ParamValue::Scalar(crate::core::graph::shader_math::eval_gradient_texture(*kind, c))
@@ -1840,7 +1804,6 @@ fn eval_op(
                 None => ParamValue::Vec3([0.0; 3]),
             }
         }
-        // K-MAT14 curves + perturbation.
         CompiledOp::FloatCurve { input, points } => ParamValue::Scalar(
             crate::core::graph::shader_math::eval_curve_1d(points, input.eval(regs).as_scalar()),
         ),
@@ -1916,8 +1879,6 @@ fn eval_op(
                 *space,
             ))
         }
-        // Bake-time geometric proxy (bent_normal weighted by edge_wear/curvature;
-        // does not perform multi-ray `samples` BVH integration). GPU WGSL rejects this op.
         CompiledOp::Bevel { radius, normal } => {
             let n_in = normalize3(
                 normal.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal),
@@ -1954,7 +1915,6 @@ fn eval_op(
                     cam_fwd[2] * cam_right[0] - cam_fwd[0] * cam_right[2],
                     cam_fwd[0] * cam_right[1] - cam_fwd[1] * cam_right[0],
                 ]);
-                // Convert `convert_from` -> World
                 let mut w = match convert_from {
                     S::World => v,
                     S::Object => {
@@ -1981,7 +1941,6 @@ fn eval_op(
                         }
                     }
                 };
-                // Convert World -> `convert_to`
                 v = match convert_to {
                     S::World => w,
                     S::Object => {
@@ -2023,8 +1982,6 @@ fn eval_op(
                 * scale.eval(regs).as_scalar();
             ParamValue::Vec3([dn[0] * amt, dn[1] * amt, dn[2] * amt])
         }
-        // K-MAT9/10/11/16/20 closures (bake-evaluator semantics documented
-        // at the NodeOp definitions; runtime shading is render-gpu/cpu).
         CompiledOp::BsdfColor { color, emission, emission_strength, toon } => {
             let mut c = color.eval(regs).as_vec3();
             if let Some((size_in, smooth_in)) = toon {
@@ -2412,7 +2369,6 @@ fn eval_op(
 
 impl CompiledGraph {
     pub fn compile(graph: &MaterialGraph, path: &str) -> Result<Self, String> {
-        // K-MAT15: inline node groups before validation/compilation.
         let expanded = graph.expand_groups()?;
         let graph = &expanded;
         let order = validate_graph(graph, path)?;
@@ -2817,7 +2773,6 @@ impl CompiledGraph {
                     wavelength: lower_in(wavelength),
                 },
                 NodeOp::Group { .. } => {
-                    // expand_groups runs before compilation; unreachable in practice.
                     CompiledOp::Const(ParamValue::Scalar(0.0))
                 }
                 NodeOp::MixRotation { a, b, t } => CompiledOp::MixRotation {
@@ -3308,7 +3263,6 @@ impl CompiledGraph {
             ops.push(cop);
         }
 
-        // Collect exact backward dependency slice for `outputs.height` so 4-tap normal baking skips color nodes
         let mut needed = vec![false; ops.len()];
         let mut stack = Vec::new();
         if let NodeInput::Node(ref h_root) = graph.outputs.height {
@@ -3336,7 +3290,6 @@ impl CompiledGraph {
         }
         let height_op_indices: Vec<usize> = (0..ops.len()).filter(|&i| needed[i]).collect();
 
-        // K-MAT20: collect AOV inputs (outputs.aovs entries + OutputAov nodes).
         let mut aovs: std::collections::BTreeMap<String, CompiledInput> = graph
             .outputs
             .aovs
@@ -3443,7 +3396,6 @@ impl CompiledGraph {
         self.evaluate_into(sample, &mut regs)
     }
 
-    /// K-MAT20: evaluates the frame outputs plus every custom AOV in one pass.
     pub fn evaluate_with_aovs(
         &self,
         sample: &SurfaceSample,
@@ -3460,9 +3412,6 @@ impl CompiledGraph {
 
     pub fn evaluate_into(&self, sample: &SurfaceSample, regs: &mut Vec<ParamValue>) -> EvalResult {
         regs.clear();
-        // K-MAT14 Bump taps: re-evaluate the op prefix at offset samples.
-        // Taps run with tap=None internally (no recursive bump), and
-        // `evaluate_height_into` passes no tap at all (documented).
         let tap = |slot: usize, s: &SurfaceSample| -> f32 {
             let mut scratch: Vec<ParamValue> = Vec::with_capacity(slot + 1);
             for op in &self.ops[..=(slot.min(self.ops.len().saturating_sub(1)))] {
@@ -3682,8 +3631,6 @@ impl CompiledGraph {
         self.out_height.eval(regs).as_scalar()
     }
 
-    /// Returns `true` when `outputs.height` depends only on constant ops, so tangent-plane
-    /// height derivatives are identically zero across the mesh.
     pub fn has_constant_height(&self) -> bool {
         self.height_op_indices
             .iter()

@@ -1,11 +1,3 @@
-//! Fast / EEVEE-Lite Mode (`<2 MB` CPU / `<1 MB` WASM zero-GPU):
-//! - Two-Level Tiled V-Buffer (`64×64` bins, packed `u64 = (rev_z_u32 << 32) | tri_idx`, 28.4 fixed-point)
-//! - Tight-frustum Reverse-Z Shadow Map + 16-tap Vogel-IGN PCSS + Blender 4.5 Shadow Terminator Bias
-//! - Bend Studio 1D Screen-Space Contact Shadows
-//! - LTC Area Lights (Heitz & Hill 2016 algebraic proxy-sphere form factor)
-//! - Turquin MS-GGX + Fdez-Agüera MS-IBL + L2 SH + Hullyeah baked AO & tangent-space normals
-//! - Half-Res SSILVB (`u32` 32-sector visibility bitmask AO + 1-bounce colored GI + bent normal)
-//! - Selective Half-Res Screen-Space Reflections (`roughness < 0.35`, IBL fallback)
 
 use crate::cpu::bsdf::{eval_bsdf, fresnel_dielectric, fresnel_f82_tint, ggx_ess, SurfacePoint};
 use crate::cpu::env::BakedEnv;
@@ -23,7 +15,6 @@ const TILE_SIZE: usize = 64;
 struct ProjectedTri {
     sx: [f32; 3],
     sy: [f32; 3],
-    /// Reverse-Z depth `z_near / z` in `(0, 1]` (`1.0` = near, `0.0` = inf).
     rev_z: [f32; 3],
     min_x: i32,
     max_x: i32,
@@ -35,7 +26,6 @@ struct ProjectedTri {
 #[derive(Clone)]
 struct ShadowMap {
     size: usize,
-    /// Reverse-Z depth (`1.0` near -> `0.0` far; initialized to `0.0`).
     depth: Vec<f32>,
     origin: Vec3,
     right: Vec3,
@@ -93,7 +83,6 @@ impl ShadowMap {
                     let lz = rel.dot(dir);
                     sx[k] = (lx * inv_2h + 0.5) * s_f;
                     sy[k] = (0.5 - ly * inv_2h) * s_f;
-                    // Reverse-Z linear ortho depth: 1.0 at z_min, 0.0 at z_max
                     rz[k] = (1.0 - (lz - z_min) * inv_zrange).clamp(0.0, 1.0);
                 }
                 let min_x = (sx[0].min(sx[1]).min(sx[2]).floor() as i32).max(0);
@@ -117,7 +106,6 @@ impl ShadowMap {
                             let z = (w0 * rz[0] + w1 * rz[1] + w2 * rz[2]).max(0.0);
                             let z_bits = z.to_bits();
                             let idx = py as usize * size + px as usize;
-                            // Non-negative f32 bit patterns preserve total order; pre-check avoids contention.
                             if z_bits > depth_atomic[idx].load(Ordering::Relaxed) {
                                 depth_atomic[idx].fetch_max(z_bits, Ordering::Relaxed);
                             }
@@ -134,7 +122,6 @@ impl ShadowMap {
         Some(Self { size, depth, origin, right, up, dir, half_extent, z_min, z_max, light_radius })
     }
 
-    /// 16-tap Vogel-IGN PCSS contact-hardening soft shadow visibility `[0, 1]`.
     #[inline]
     fn sample_pcss(&self, pos: Vec3, normal: Vec3, px: u32, py: u32) -> f32 {
         let rel = pos - self.origin;
@@ -148,14 +135,12 @@ impl ShadowMap {
         let z_range = (self.z_max - self.z_min).max(1e-4);
         let recv_rz = 1.0 - (lz - self.z_min) / z_range;
         let ndl = normal.dot(-self.dir).clamp(0.05, 1.0);
-        // Normal + slope-scaled bias in reverse-Z units
         let texel_world = (2.0 * self.half_extent) / self.size as f32;
         let bias = (texel_world * (1.2 + 2.0 * (1.0 - ndl))) / z_range;
 
         let phi = interleaved_gradient_noise(px, py) * TAU;
         let search_rad_uv = (self.light_radius / (2.0 * self.half_extent)).clamp(0.002, 0.04);
 
-        // Step 1: 8-tap blocker search
         let mut blocker_sum = 0.0f32;
         let mut blocker_cnt = 0u32;
         for i in 0..8u32 {
@@ -170,12 +155,10 @@ impl ShadowMap {
         }
         if blocker_cnt == 0 { return 1.0; }
 
-        // Step 2: Contact-hardening penumbra radius
         let avg_blocker_rz = blocker_sum / blocker_cnt as f32;
         let dz = (avg_blocker_rz - recv_rz).max(0.0);
         let penumbra_uv = (dz * z_range * 0.25 * (self.light_radius / (2.0 * self.half_extent))).clamp(1.2 / self.size as f32, 0.05);
 
-        // Step 3: 16-tap Vogel-IGN PCF
         let mut lit = 0.0f32;
         for i in 0..16u32 {
             let d = vogel_disk_sample(i, 16, phi);
@@ -195,7 +178,6 @@ fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
     (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
 }
 
-/// Render using Fast / EEVEE-Lite Mode (two-level tiled V-Buffer + PCSS + Contact + LTC + MS-IBL + SSILVB + SSR).
 pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &RenderConfig) -> RenderBuffers {
     let w = cfg.width as usize;
     let h = cfg.height as usize;
@@ -205,10 +187,8 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
     let half_h = (scene.camera.fov_y_deg * 0.5 * PI / 180.0).tan();
     let half_w = half_h * aspect;
 
-    // Pass 1: Tight-frustum Reverse-Z Shadow Map for primary key light (if any)
     let shadow_map = scene.lights.first().and_then(|l| ShadowMap::build(scene, bvh, l, 512));
 
-    // Pass 2: Parallel Vertex Transform + Frustum Clip + 64×64 Tile Binning
     let tiles_x = (w + TILE_SIZE - 1) / TILE_SIZE;
     let tiles_y = (h + TILE_SIZE - 1) / TILE_SIZE;
     const PROJ_CHUNK: usize = 4096;
@@ -235,8 +215,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
         };
         let proj_v = |v: Vec3| -> (f32, f32, f32) {
             let (ndc_x, ndc_y, rev_z) = match proj {
-                // Preview approximation: panoramic projections reuse the perspective
-                // divide here (exact handling lives in `Camera::project_point`).
                 CameraProjection::Perspective | CameraProjection::Panoramic(_) => {
                     let iw = 1.0 / v.z.max(zn);
                     let nx = v.x * iw / half_w - 2.0 * shift_x;
@@ -258,7 +236,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
         for ti in start..end {
             let (p0, p1, p2) = bvh.tris[ti].positions(scene);
             let poly_in = [to_view(p0), to_view(p1), to_view(p2)];
-            // Fast all-behind-near rejection
             if poly_in[0].z < zn && poly_in[1].z < zn && poly_in[2].z < zn {
                 continue;
             }
@@ -302,7 +279,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
                 });
             }
         }
-        // SAFETY: Each chunk index `ci` is unique across worker iterations.
         unsafe {
             *(cp_ptr as *mut Vec<ProjectedTri>).add(ci) = local_proj;
         }
@@ -327,7 +303,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
         }
     }
 
-    // Pass 3: Two-Level Tiled V-Buffer Rasterization (packed u64 = rev_z_u32 << 32 | tri_idx_plus_1)
     let vbuf: Vec<AtomicU64> = (0..w * h).map(|_| AtomicU64::new(0)).collect();
     let num_tiles = tiles_x * tiles_y;
     parallel_for_chunks(num_tiles, |tile_id| {
@@ -337,7 +312,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
         let y0 = (ty * TILE_SIZE) as i32;
         let x1 = ((tx + 1) * TILE_SIZE).min(w) as i32 - 1;
         let y1 = ((ty + 1) * TILE_SIZE).min(h) as i32 - 1;
-        // 32 KB L1-resident tile V+Z buffer
         let mut local_vz = [0u64; TILE_SIZE * TILE_SIZE];
 
         for &p_idx in &bins[tile_id] {
@@ -372,7 +346,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
             }
         }
 
-        // Commit tile to full-frame V-Buffer
         for py in y0..=y1 {
             let row_off = (py - y0) as usize * TILE_SIZE;
             let dst_off = py as usize * w + x0 as usize;
@@ -386,15 +359,12 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
         }
     });
 
-    // Pass 4: Deferred V-Buffer Resolve + Direct PBR + LTC Area Lights + PCSS + MS-IBL
-    // Store raw view-space depth & world pos for SSILVB + Bend Contact Shadows + SSR
     let mut world_pos = vec![Vec3::ZERO; w * h];
     let mut direct_hdr = vec![Vec3::ZERO; w * h];
     let mut view_z = vec![f32::INFINITY; w * h];
     let mut light_accum_total = vec![0.0f64; scene.lights.len()];
     let mut env_accum_total = 0.0f64;
 
-    // Parallel row bands for resolve
     let row_results: Vec<(Vec<f64>, f64, u64, u64)> = {
         use std::sync::Mutex;
         use crate::cpu::sampler::PixelPlane;
@@ -416,7 +386,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
             let mut sh_hits = 0u64;
             let mut sh_tests = 0u64;
 
-            // SAFETY: Each worker owns a distinct row until this pass joins.
             let start = y * w;
             let albedo = unsafe { albedo_plane.span(start, w) };
             let alpha = unsafe { alpha_plane.span(start, w) };
@@ -460,7 +429,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
                 roughness[x] = sp.roughness;
                 obj_id[x] = scene.objects[tri.obj_idx as usize].id;
 
-                // Direct Lighting: LTC Area Lights + Sun/Point/Spot + PCSS + Shadow Terminator Bias
                 let mut direct = sp.emission;
                 let mut unocc_lum = 0.0f32;
                 let mut occ_lum = 0.0f32;
@@ -486,7 +454,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
                     row_l[li] += contrib.luminance() as f64;
                 }
 
-                // Multi-Scattering Split-Sum IBL (Fdez-Agüera 2019 + L2 SH + baked Hullyeah AO)
                 let nov = sp.shading_n.dot(wo).clamp(0.01, 1.0);
                 let r_dir = (-wo).reflect(sp.shading_n).normalize();
                 let ess = ggx_ess(nov, sp.roughness);
@@ -502,7 +469,6 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
                 let kd = (Vec3::ONE - f_spec_ibl) * (1.0 - sp.metalness) * (1.0 - sp.transmission_weight);
                 let diff_ibl = diff_irrad * sp.base_color * kd * INV_PI;
 
-                // Transmission approximation in Fast mode (refracted env lookup)
                 let trans_ibl = if sp.transmission_weight > 1e-3 {
                     let refr = ray_dir.normalize();
                     let env_color = if sp.dispersion > 0.0 {
@@ -554,22 +520,18 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
     for (i, &v) in light_accum_total.iter().enumerate() { buf.light_energy[i] = v as f32; }
     buf.env_energy = env_accum_total as f32;
 
-    // Pass 5: Bend Studio 1D Screen-Space Contact Shadows (eliminates CAD crevice light leaks)
     if let Some(key_light) = scene.lights.first() {
         apply_contact_shadows(&mut buf, &world_pos, &view_z, &scene.camera, key_light, w, h, aspect);
     }
 
-    // Pass 6: Half-Res SSILVB (`u32` 32-sector visibility bitmask AO + 1-bounce colored GI)
     if cfg.ssilvb_enabled && w >= 16 && h >= 16 {
         apply_ssilvb_halfres(&mut buf, &direct_hdr, &world_pos, &view_z, w, h);
     }
 
-    // Pass 7: Selective Half-Res Screen-Space Reflections (`roughness < 0.35`, IBL fallback)
     if cfg.ssr_enabled && w >= 16 && h >= 16 {
         apply_selective_ssr(&mut buf, &direct_hdr, &world_pos, &view_z, &scene.camera, w, h, aspect);
     }
 
-    // Pass 8: Single-scattering shadowed volumetric fog & god rays (zero overhead when density == 0)
     if scene.volume.is_active() {
         crate::cpu::realtime::apply_world_volume_raymarch(scene, bvh, env, &mut buf, w, h, cfg.seed, true);
     }
@@ -595,7 +557,6 @@ fn primary_ray_dir(
     (f + r * (ndc_x * half_w) + u * (ndc_y * half_h)).normalize()
 }
 
-/// Analytic V-Buffer ray-triangle reconstruction (exact perspective-correct barycentrics & depth).
 #[inline]
 fn reconstruct_vbuf_hit(
     scene: &Scene,
@@ -624,7 +585,6 @@ fn reconstruct_vbuf_hit(
     (pos, n, uv, tan, view_z, front)
 }
 
-/// Evaluate analytical direct lighting (with LTC polygonal softboxes & Blender 4.5 Shadow Terminator Bias).
 pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec3 {
     match light.kind {
         LightKind::Sun { .. } => {
@@ -657,7 +617,6 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
             eval_bsdf(sp, wo, wi) * (light.radiance() / dist2) * (ndl * spot * spot * term)
         }
         LightKind::AreaRect { size_x, size_y, .. } => {
-            // Heitz & Hill (SIGGRAPH 2016) LTC Vector Form Factor + Proxy-Sphere Horizon Clip
             let (lr, lu, ln) = light.area_frame();
             let hx = lr * (size_x * 0.5);
             let hy = lu * (size_y * 0.5);
@@ -670,7 +629,6 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
             let to_c = light.pos - sp.pos;
             if (-to_c).dot(ln) <= 0.0 { return Vec3::ZERO; }
 
-            // Exact cosine irradiance via polygonal vector form factor F = sum (theta/sin(theta)) (v1 x v2)
             let mut f_vec = Vec3::ZERO;
             for i in 0..4 {
                 let v1 = corners[i].normalize();
@@ -682,11 +640,9 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
             }
             let f_len = f_vec.len();
             if f_len < 1e-6 { return Vec3::ZERO; }
-            // Hill & Heitz algebraic proxy-sphere horizon clip (0 KB 2nd LUT!)
             let f_z = f_vec.dot(sp.shading_n) / f_len;
             let form_diff = ((f_len * f_len + f_z * f_len) / (f_len + 1.0)).max(0.0) * (0.5 * INV_PI);
 
-            // Closest representative point on rectangle for crisp specular softbox highlight
             let r_dir = (-wo).reflect(sp.shading_n).normalize();
             let denom = r_dir.dot(ln);
             let rep_pt = if denom.abs() > 1e-4 {
@@ -704,8 +660,6 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
             let solid_ang = (form_diff * PI).min(2.0 * PI);
             let rad = light.radiance();
 
-            // Karis (UE4 2013) roughness-broadened representative-point energy conservation:
-            // prevents smooth clearcoat/metal lobes from exploding when multiplied by area solid_ang!
             let dist_rep = (rep_pt - sp.pos).len().max(0.2);
             let light_ang_r = (0.35 * (size_x + size_y) / dist_rep).clamp(0.02, 0.8);
             let mut sp_area = *sp;
@@ -716,13 +670,11 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
             sp_area.alpha_y = sp.alpha_y.max(a_eff);
             sp_area.coat_roughness = sp.coat_roughness.max(a_eff.sqrt() * 0.65);
 
-            // Combine analytical LTC diffuse + energy-normalized softbox specular
             let diff_c = sp.base_color * ((1.0 - sp.metalness) * (1.0 - sp.transmission_weight) * form_diff);
             let full_spec = if ndl_s > 1e-4 {
                 let total_f = eval_bsdf(&sp_area, wo, wi_spec);
                 let pure_diff = sp.base_color * ((1.0 - sp.metalness) * (1.0 - sp.transmission_weight) * INV_PI);
                 let norm = (a_base / a_eff).clamp(0.05, 1.0);
-                // Specular integral over area light cannot exceed 1.0 * Fresnel * rad
                 ((total_f - pure_diff).max(Vec3::ZERO) * (ndl_s * solid_ang * norm.sqrt())).min(Vec3::splat(1.2))
             } else {
                 Vec3::ZERO
@@ -743,7 +695,6 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
     }
 }
 
-/// Blender 4.5 smooth Shadow Terminator Bias (prevents dark banding on faceted/CAD silhouettes).
 #[inline(always)]
 fn shadow_terminator_factor(geom_n: Vec3, shading_n: Vec3, wi: Vec3) -> f32 {
     let gn_l = geom_n.dot(wi);
@@ -754,7 +705,6 @@ fn shadow_terminator_factor(geom_n: Vec3, shading_n: Vec3, wi: Vec3) -> f32 {
     1.0
 }
 
-/// Bend Studio-style 1D Screen-Space Contact Shadows (parallel row workers).
 fn apply_contact_shadows(
     buf: &mut RenderBuffers,
     world_pos: &[Vec3],
@@ -807,9 +757,6 @@ fn apply_contact_shadows(
     }
 }
 
-/// Half-Res SSILVB (Therrien, Levesque & Gilet 2023 / Blender EEVEE Next PR #118924):
-/// Computes `u32` 32-sector visibility bitmask AO + 1-bounce colored indirect diffuse GI in parallel,
-/// then bilaterally upsamples to full resolution.
 fn apply_ssilvb_halfres(
     buf: &mut RenderBuffers,
     direct_hdr: &[Vec3],
@@ -892,7 +839,6 @@ fn apply_ssilvb_halfres(
         }
     });
 
-    // 4-tap bilateral upsample + GTAO multi-bounce albedo polynomial (parallel rows)
     let beauty_ptr = buf.beauty.as_mut_ptr() as usize;
     let albedo = &buf.albedo;
     let obj_id = &buf.obj_id;
@@ -929,7 +875,6 @@ fn apply_ssilvb_halfres(
     });
 }
 
-/// Selective Screen-Space Reflections for smooth glossy/metallic surfaces (`roughness < 0.35`, parallel rows).
 fn apply_selective_ssr(
     buf: &mut RenderBuffers,
     direct_hdr: &[Vec3],

@@ -1,4 +1,3 @@
-//! Turn-scoped state: run guards, turn targets, and the deterministic plan executor.
 use crate::session::agent_turn::plan_executor::PlanExecutor;
 use crate::session::agent_turn::transaction::{AiTurnTransaction, TxState};
 
@@ -17,8 +16,6 @@ pub(crate) struct TurnTxGuard {
 impl TurnTxGuard {
     pub(crate) fn new(mut tx: Option<AiTurnTransaction>) -> Self {
         if let Some(ref mut t) = tx {
-            // Mid-turn recoverable tool retries are handled by the agent loop;
-            // turn-level failures or interrupts trigger `cancel()` on Drop.
             t.policy.rollback_on_failure = false;
         }
         Self {

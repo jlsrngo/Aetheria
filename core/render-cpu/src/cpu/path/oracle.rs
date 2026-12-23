@@ -1,5 +1,3 @@
-//! Agent-Native 9-Invariant `--strict` Mathematical Render Oracle & ~95-Token `inspect()` Summary.
-//! "If a question can be answered by a number, never spend a screenshot on it."
 
 use crate::cpu::bsdf::white_furnace_check;
 use crate::cpu::postfx::RenderBuffers;
@@ -51,7 +49,6 @@ pub struct RenderAudit {
 }
 
 impl RenderAudit {
-    /// Format compact ~95-token photometric & spatial `inspect()` summary.
     pub fn format_summary(&self, scene: &Scene, cfg: &RenderConfig) -> String {
         let mut s = String::with_capacity(512);
         let status = if self.strict_pass { "OK" } else { "FAIL" };
@@ -121,8 +118,6 @@ impl RenderAudit {
                 write_obj_line(&mut s, o);
             }
         } else {
-            // Keep summary compact (~250-350 tokens) even on 1,000+ object scenes:
-            // surface occluded heroes first (up to 4), then top visible objects by pixel coverage.
             let mut chosen: Vec<usize> = Vec::with_capacity(MAX_SUMMARY_OBJS);
             for (i, o) in self.objects.iter().enumerate() {
                 if o.is_hero && o.visible_px == 0 && o.occluder.is_some() {
@@ -205,7 +200,6 @@ impl RenderAudit {
     }
 }
 
-/// Evaluate all 9 falsifiable mathematical invariants on the rendered frame (using constant-memory `StreamingAuditAccum`).
 pub fn audit_render(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -218,10 +212,6 @@ pub fn audit_render(
     acc.finalize(scene, bvh, cfg, elapsed_ms)
 }
 
-/// Evaluate all 9 falsifiable mathematical invariants without requiring a prebuilt CPU [`SceneBvh`].
-///
-/// Traces the few audit rays (camera clearance and occluded-object attribution) directly against
-/// object world AABBs sorted nearest-first and local-space triangles.
 pub fn audit_render_no_bvh(
     scene: &Scene,
     buf: &RenderBuffers,
@@ -295,7 +285,6 @@ fn compute_mesh_local_aabbs(scene: &Scene) -> Vec<crate::ir::Aabb> {
         for &p in &scene.meshes[mi].positions {
             b.grow_point(p);
         }
-        // SAFETY: Each mesh index `mi` exclusively writes `out[mi]`.
         unsafe {
             *(out_ptr as *mut crate::ir::Aabb).add(mi) = b;
         }
@@ -351,7 +340,6 @@ fn collect_audit_accum(scene: &Scene, buf: &RenderBuffers, rgba8: &[u8]) -> Stre
             let obj_id = &buf.obj_id;
             let mut exact_hash = 0xcbf2_9ce4_8422_2325u64;
             std::thread::scope(|s| {
-                // Compute the exact sequential FNV-1a beauty hash concurrently with row-strip stats.
                 let hash_handle = s.spawn(move || {
                     let mut h_val = 0xcbf2_9ce4_8422_2325u64;
                     for &c in beauty {
@@ -407,7 +395,6 @@ fn collect_audit_accum(scene: &Scene, buf: &RenderBuffers, rgba8: &[u8]) -> Stre
     acc
 }
 
-/// Fast AABB-slabs hit test returning entry distance if the ray intersects `aabb` within `[t_min, t_max]`.
 #[inline]
 fn ray_aabb_enter(ray: &Ray, aabb: crate::ir::Aabb, t_max: f32) -> Option<f32> {
     let inv = Vec3::new(
@@ -424,7 +411,6 @@ fn ray_aabb_enter(ray: &Ray, aabb: crate::ir::Aabb, t_max: f32) -> Option<f32> {
     (enter <= exit).then_some(enter)
 }
 
-/// Direct closest-hit raycast over visible objects using world-AABB pruning and local-space Möller–Trumbore.
 fn raycast_scene_direct(
     scene: &Scene,
     obj_bounds: &[(usize, crate::ir::Aabb)],
@@ -482,7 +468,6 @@ fn raycast_scene_direct(
     best_obj.map(|oi| (best_t, oi))
 }
 
-/// Ray probe at normalized screen `(u, v)` (`[0,1]×[0,1]`, y=0 top) for agent `inspect(probe=(u,v))`.
 pub fn probe_pixel(scene: &Scene, bvh: &SceneBvh, u: f32, v: f32, aspect: f32) -> String {
     let (r, up, f) = scene.camera.basis();
     let half_h = (scene.camera.fov_y_deg * 0.5 * std::f32::consts::PI / 180.0).tan();
@@ -508,7 +493,6 @@ pub fn probe_pixel(scene: &Scene, bvh: &SceneBvh, u: f32, v: f32, aspect: f32) -
     }
 }
 
-/// Halton radical-inverse helper for deterministic QMC survey rays.
 #[inline]
 fn halton_seq(mut idx: u32, base: u32) -> f32 {
     let mut f = 1.0f32;
@@ -522,10 +506,6 @@ fn halton_seq(mut idx: u32, base: u32) -> f32 {
     r
 }
 
-/// Stage 1 Spike A (Move 37): Statistical Survey Rendering — Sparse QMC Probe-Field Audit.
-/// Casts 4,096 Halton(2,3) camera rays + 256 viewport-perimeter rays + CAM_CLEAR + per-hero centroid
-/// rays over `SceneBvh` in `O(4096 * log N_tris)` — completely independent of output resolution
-/// (`512²` or `4K`) and allocating ZERO dense `RenderBuffers` framebuffers!
 pub fn probe_audit(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -548,7 +528,6 @@ pub fn probe_audit(
         failures.push(pe.clone());
     }
 
-    // 1. CAM_CLEAR (exact same 7-dir + 8-step parity check as full-frame audit_render)
     let mut cam_clear_m = f32::INFINITY;
     let probe_dirs = [
         Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z,
@@ -572,7 +551,6 @@ pub fn probe_audit(
         failures.push(format!("CAM_CLEAR: camera too close or inside mesh (clear={cam_clear_m:.3}m, inside={cam_inside})"));
     }
 
-    // Helper: generate primary camera ray at normalized UV (u, v) in [0,1]^2
     let make_ray = |u: f32, v: f32| -> Ray {
         let ndc_x = 2.0 * u - 1.0 + 2.0 * scene.camera.shift_x;
         let ndc_y = 1.0 - 2.0 * v + 2.0 * scene.camera.shift_y;
@@ -584,7 +562,6 @@ pub fn probe_audit(
             || (m.pbr.opacity < 0.99 && m.pbr.transmission_weight < 0.1)
     });
 
-    // 2. 4,096 Halton(2,3)-stratified survey rays in parallel chunks of 256
     const N_SURVEY: usize = 4096;
     const CHUNK: usize = 256;
     const N_CHUNKS: usize = N_SURVEY / CHUNK;
@@ -652,7 +629,6 @@ pub fn probe_audit(
         shadow_tests += st;
     }
 
-    // 3. Aggregate photometry + object visibility + deterministic probe hash
     let mut nan_count = 0u32;
     let mut lums = Vec::with_capacity(N_SURVEY);
     let mut black_cnt = 0u32;
@@ -684,7 +660,6 @@ pub fn probe_audit(
         }
     }
 
-    // 4. 256 viewport-perimeter rays (64 per border edge) for exact CLIP=0 border detection
     let mut border_count: HashMap<u32, u32> = HashMap::new();
     const PER_EDGE: usize = 64;
     for k in 0..PER_EDGE {
@@ -717,14 +692,12 @@ pub fn probe_audit(
         failures.push(format!("VAR_OK: flat/blank frame (stdev={stdev:.4}, dynamic_range={:.3})", y_p99 - y_p01));
     }
     if y_p50 < 0.04 || y_p50 > 0.85 || black_pct > 55.0 || blown_pct > 25.0 {
-        // Closed-form exposure correction hint so agents converge in 1 turn
         let delta_ev = (0.35 / y_p50.max(0.005)).log2().clamp(-6.0, 6.0);
         failures.push(format!(
             "EXP_OK: exposure out of range (Y_p50={y_p50:.2}, black={black_pct:.1}%, blown={blown_pct:.1}%, hint: ev {delta_ev:+.2})"
         ));
     }
 
-    // 5. Per-object visibility, hero framing, border clip, and targeted centroid occluder rays
     let hero_total_b = scene.hero_bounds(cfg.include_collision_hulls, cfg.lod_level);
     let cp = scene.camera.pos;
     let is_interior = hero_total_b.is_valid()
@@ -755,8 +728,6 @@ pub fn probe_audit(
         let mut occluder = None;
         let mut occluder_is_hero = false;
 
-        // Targeted surface-vertex + centroid rays if 4,096 survey missed a thin/hollow/occluded hero
-        // (catches <1px thin chains and chair frames whose AABB center sits in empty space or behind another part).
         if vis_hits == 0 && b.is_valid() {
             let mut probes = Vec::with_capacity(13);
             probes.push(b.center());
@@ -916,7 +887,7 @@ const DENSE_OID_LIMIT: u32 = 65_536;
 struct ObjAccum {
     px: u32,
     border: u32,
-    uv: [f32; 4], // min_u, min_v, max_u, max_v
+    uv: [f32; 4],
     rgb: [u64; 3],
 }
 
@@ -960,8 +931,6 @@ impl ObjAccum {
     }
 }
 
-/// Constant-memory (`~12 KB`) streaming 9-invariant `--strict` audit accumulator for tiled 4K/8K renders.
-/// Uses a 1024-bin perceptual luminance histogram and streaming FNV-1a hash instead of O(W×H) temporary buffers.
 pub struct StreamingAuditAccum {
     w: usize,
     h: usize,
@@ -1051,7 +1020,6 @@ impl StreamingAuditAccum {
         }
     }
 
-    /// Accumulate one rendered scanline (`y` in `0..h`) into all 9 oracle invariants in O(W) time and O(1) RAM.
     pub fn push_row(&mut self, y: usize, beauty_row: &[Vec3], rgba_row: &[u8], obj_id_row: &[u32]) {
         let mut hash = self.hash;
         for &c in &beauty_row[..self.w] {
@@ -1156,7 +1124,6 @@ impl StreamingAuditAccum {
             failures.push(pe.clone());
         }
 
-        // 1. CAM_CLEAR
         let mut cam_clear_m = f32::INFINITY;
         let probe_dirs = [
             Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z,
@@ -1180,7 +1147,6 @@ impl StreamingAuditAccum {
             failures.push(format!("CAM_CLEAR: camera too close or inside mesh (clear={cam_clear_m:.3}m, inside={cam_inside})"));
         }
 
-        // 5 & 6. VAR_OK & EXP_OK
         let y_p01 = self.hist_percentile(0.01);
         let y_p05 = self.hist_percentile(0.05);
         let y_p50 = self.hist_percentile(0.50);
@@ -1201,7 +1167,6 @@ impl StreamingAuditAccum {
             failures.push(format!("EXP_OK: exposure out of range (Y_p50={y_p50:.2}, black={black_pct:.1}%, blown={blown_pct:.1}%)"));
         }
 
-        // 2, 3, 4. FRAME_OK, CLIP=0, VIS_OK
         let mut objects_inspect = Vec::new();
         let mut total_hero_border = 0u32;
         let mut total_hero_vis_px = 0u32;
@@ -1355,13 +1320,11 @@ impl StreamingAuditAccum {
             }
         }
 
-        // 7. FURNACE_OK (43k-sample BSDF self-test; only needed under `--strict`)
         let furnace_range = if cfg.strict { white_furnace_check() } else { (1.0, 1.0) };
         if cfg.strict && (furnace_range.0 < 0.97 || furnace_range.1 > 1.01) {
             failures.push(format!("FURNACE_OK: BSDF energy conservation violated ({:.3}..{:.3})", furnace_range.0, furnace_range.1));
         }
 
-        // 8. NOISE_OK
         if cfg.engine == RenderEngineKind::Path && cfg.spp >= 16 && cfg.adaptive_threshold > 0.0 && self.noise_p95 > cfg.adaptive_threshold * 5.0 {
             failures.push(format!("NOISE_OK: unconverged frame (noise_p95={:.3} > {:.3})", self.noise_p95, cfg.adaptive_threshold * 5.0));
         }

@@ -1,7 +1,3 @@
-//! Pure-CPU, renderer-independent Transactional Forma Session (`forma_lang::session`).
-//!
-//! Owns sandboxed `crate::core::Scene` construction, 64 KiB / 64K-tri resource caps,
-//! copy-on-write script evaluation with rollback, inspection, transactions, and exports.
 
 use crate::lang::workflow::{
     eval_with_critique, inspect_route, tx_dispatch, EvalCritiqueResult, InspectQuery, TxAction,
@@ -12,13 +8,9 @@ use crate::core::mesh::PolyMesh;
 use crate::core::scene::SceneTransaction;
 use crate::core::{MeshFeatures, Scene};
 
-/// Maximum Forma-Pipe/Compact script size (64 KiB) accepted from untrusted inputs.
 pub const MAX_FORMA_SCRIPT_BYTES: usize = 65_536;
-/// Maximum total triangles permitted per sandboxed Forma script evaluation.
 pub const MAX_GENERATED_TRIS: usize = 65_536;
 
-/// Canonical sandboxed `crate::core::Scene` constructor for all non-test Aetheria code.
-/// Disables arbitrary filesystem imports (`allow_fs_import = false`).
 pub fn new_sandboxed_forma_scene() -> Scene {
     let mut scene = Scene::new();
     scene.allow_fs_import = false;
@@ -26,7 +18,6 @@ pub fn new_sandboxed_forma_scene() -> Scene {
     scene
 }
 
-/// Evaluates a Forma script transactionally on `scene` with script-size and triangle caps.
 pub fn eval_sandboxed_script(
     scene: &mut Scene,
     dialect: Dialect,
@@ -58,7 +49,6 @@ pub fn eval_sandboxed_script(
     Ok(res)
 }
 
-/// Runs a fallible batch of operations on `scene` inside a copy-on-write transaction.
 pub fn run_scene_tx<F, T>(scene: &mut Scene, f: F) -> Result<T, String>
 where
     F: FnOnce(&mut Scene) -> Result<T, String>,
@@ -76,8 +66,6 @@ where
     }
 }
 
-/// Safely loads a workspace-relative mesh asset into `scene` after verifying no `..` traversal
-/// and no symlink escape outside `workspace_root`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn insert_workspace_asset_into(
     scene: &mut Scene,
@@ -110,7 +98,6 @@ pub fn insert_workspace_asset_into(
     Ok(())
 }
 
-/// Exports the active part or whole scene to a `.blend` file via local Blender CLI.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export_scene_blend_to_path(
     scene: &mut Scene,
@@ -137,7 +124,6 @@ pub fn export_scene_blend_to_path(
     Ok(len)
 }
 
-/// Renderer-independent transactional modeling session backed by `crate::core::Scene`.
 #[derive(Clone)]
 pub struct FormaSession {
     pub scene: Scene,
@@ -175,9 +161,6 @@ impl FormaSession {
             .map_err(|e| format!("[CHECK] {e}"))
     }
 
-    /// Audit B4: in-place vertex-position update of a stored part
-    /// (sculpt-dab fast path; no full-mesh clone). See
-    /// `Scene::update_part_verts`.
     pub fn update_poly_verts(
         &mut self,
         name: &str,

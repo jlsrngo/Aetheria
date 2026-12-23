@@ -1,13 +1,3 @@
-//! Adversarial & randomized fuzzing suite for `geometry::core::features`.
-//!
-//! Exercises:
-//! - Malformed, OOB-index, NaN/Inf, degenerate, and random triangle-soup meshes (0 panics, 0 NaNs)
-//! - 60 randomized multi-bore plates across X/Y/Z axes + STL/GLB round-trips
-//! - 20 arbitrarily rotated oblique cylinders/pipes + counterbored coaxial stepped holes
-//! - Negative shapes (cones, 90deg filleted boxes, hex prisms, spheres, tori) for zero false cylinders
-//! - 100 randomized complex CAD meshes (gears, lofts, revolves, shells, remesh, deform) for determinism
-//! - Extreme scales (1e-3..1e4) and huge translations (1e6)
-//! - Scene `OnceLock` cache hit, invalidation on mutation, and CoW rollback/undo parity
 
 use geometry::core::boolean::BoolOp;
 use geometry::core::export::export_mesh_bytes_with_unit;
@@ -103,33 +93,29 @@ fn assert_features_sane(label: &str, f: &MeshFeatures) {
 
 #[test]
 fn fuzz_malformed_degenerate_and_nan_meshes_never_panic() {
-    // 1. Empty mesh
     let empty = PolyMesh::new();
     let f = extract_features(&empty);
     assert!(f.planes.is_empty() && f.cylinders.is_empty());
     assert_features_sane("empty", &f);
 
-    // 2. Vertices only, no faces
     let mut v_only = PolyMesh::new();
     v_only.add_vert(Vec3::new(1.0, 2.0, 3.0));
     assert_features_sane("v_only", &extract_features(&v_only));
 
-    // 3. Out-of-bounds vertex indices + <3 vert faces + NaN/Inf vertices
     let mut bad = PolyMesh::new();
     bad.add_vert(Vec3::new(0.0, 0.0, 0.0));
     bad.add_vert(Vec3::new(1.0, 0.0, 0.0));
     bad.add_vert(Vec3::new(0.0, 1.0, 0.0));
     bad.add_vert(Vec3::new(f64::NAN, 0.0, 0.0));
     bad.add_vert(Vec3::new(f64::INFINITY, -f64::INFINITY, 1.0));
-    bad.add_face(vec![0, 1, 2], 1, None); // valid
-    bad.add_face(vec![0, 1, 9999], 1, None); // OOB
-    bad.add_face(vec![0, 1], 1, None); // degenerate 2-vert
-    bad.add_face(vec![0, 3, 2], 1, None); // NaN vert
-    bad.add_face(vec![0, 4, 1], 1, None); // Inf vert
-    bad.add_face(vec![0, 0, 0], 1, None); // zero-area
+    bad.add_face(vec![0, 1, 2], 1, None);
+    bad.add_face(vec![0, 1, 9999], 1, None);
+    bad.add_face(vec![0, 1], 1, None);
+    bad.add_face(vec![0, 3, 2], 1, None);
+    bad.add_face(vec![0, 4, 1], 1, None);
+    bad.add_face(vec![0, 0, 0], 1, None);
     assert_features_sane("malformed", &extract_features(&bad));
 
-    // 4. 200 random triangle soups with mixed valid, degenerate, and OOB faces
     let mut rng = Rng::new(0xBAD_F00D);
     for case in 0..200 {
         let mut m = PolyMesh::new();
@@ -169,7 +155,7 @@ fn fuzz_malformed_degenerate_and_nan_meshes_never_panic() {
 fn fuzz_60_random_multi_bore_plates_exact_recovery() {
     let mut rng = Rng::new(0xF1A9_6E01);
     for case in 0..60 {
-        let axis_idx = case % 3; // 0=Z, 1=X, 2=Y
+        let axis_idx = case % 3;
         let w = rng.range_f64(6.0, 12.0);
         let d = rng.range_f64(5.0, 10.0);
         let h = rng.range_f64(0.4, 2.0);
@@ -310,12 +296,11 @@ fn fuzz_oblique_cylinders_and_counterbored_coaxial_holes() {
         }
     }
 
-    // Counterbored stepped coaxial hole: blind r=0.8 depth=0.4 + through r=0.35 depth=1.0
     let mut scene = Scene::new();
     scene.strict_manifold = true;
     scene.add_box("block", 4.0, 4.0, 1.0, Vec3::ZERO).unwrap();
     let mut cbore = make_cylinder(0.8, 0.6, 32, 2);
-    cbore.translate(Vec3::new(0.0, 0.0, 0.4)); // cuts z in [0.1, 0.5] (depth 0.4)
+    cbore.translate(Vec3::new(0.0, 0.0, 0.4));
     scene.set_part("cbore", cbore).unwrap();
     scene.boolean_parts("block", "cbore", BoolOp::Difference, false).unwrap();
     let through = make_cylinder(0.35, 2.0, 28, 3);
@@ -336,7 +321,6 @@ fn fuzz_oblique_cylinders_and_counterbored_coaxial_holes() {
 fn fuzz_negative_shapes_no_false_cylinders() {
     let mut rng = Rng::new(0xDEC0_DE01);
 
-    // 1. Cones & frustums (15 random tapers with half-angle >= 5deg)
     for i in 0..15 {
         let r0 = rng.range_f64(0.8, 2.5);
         let r1 = rng.range_f64(0.0, r0 * 0.72);
@@ -348,7 +332,6 @@ fn fuzz_negative_shapes_no_false_cylinders() {
         assert!(f.cylinders.is_empty(), "cone_{i} (r0={r0:.2}, r1={r1:.2}, h={h:.2}) false cyl: {:?}", f.cylinders);
     }
 
-    // 2. Beveled boxes (90deg fillets must NOT trigger false cylinders)
     for segs in 1..=4 {
         let b = make_box(3.0, 2.0, 1.5, 1);
         let bev = bevel_edges(&b, &EdgeSelector::Vertical, 0.25, segs, 2).unwrap();
@@ -357,14 +340,12 @@ fn fuzz_negative_shapes_no_false_cylinders() {
         assert!(f.cylinders.is_empty(), "bevel segs={segs} false cyl: {:?}", f.cylinders);
     }
 
-    // 3. Hexagonal prism (60deg dihedral => 6 planar walls, 0 cylinders)
     let hex = make_cylinder(1.0, 2.0, 6, 1);
     let hf = extract_features(&hex);
     assert_features_sane("hex_prism", &hf);
     assert!(hf.cylinders.is_empty(), "hex prism false cyl: {:?}", hf.cylinders);
     assert_eq!(hf.planes.len(), 8, "hex prism should have 8 planar faces, got {:?}", hf.planes);
 
-    // 4. Multiple sphere & torus resolutions
     for (u, v) in [(12, 8), (20, 12), (32, 20)] {
         let s = make_sphere(1.2, u, v, 1);
         let sf = extract_features(&s);
@@ -384,7 +365,6 @@ fn fuzz_100_random_complex_cad_parts_determinism_and_finiteness() {
     for case in 0..100 {
         let mesh: PolyMesh = match case % 7 {
             0 => {
-                // Spur gear with central bore — must detect the bore cleanly!
                 let teeth = rng.range_usize(10, 26);
                 let module = rng.range_f64(0.5, 2.0);
                 let h = rng.range_f64(1.0, 4.0);
@@ -400,7 +380,6 @@ fn fuzz_100_random_complex_cad_parts_determinism_and_finiteness() {
                 g
             }
             1 => {
-                // Revolve profile
                 let prof = [
                     (0.4, 0.0),
                     (rng.range_f64(0.7, 1.4), 0.2),
@@ -411,7 +390,6 @@ fn fuzz_100_random_complex_cad_parts_determinism_and_finiteness() {
                 make_revolve(&prof, rng.range_usize(16, 36), 1).unwrap()
             }
             2 => {
-                // Multi-section loft
                 let s0 = rng.range_f64(0.8, 1.6);
                 let s1 = rng.range_f64(0.4, 1.1);
                 let h = rng.range_f64(1.0, 3.0);
@@ -426,24 +404,20 @@ fn fuzz_100_random_complex_cad_parts_determinism_and_finiteness() {
                 .unwrap()
             }
             3 => {
-                // Shelled beveled box
                 let b = make_box(rng.range_f64(2.0, 4.0), rng.range_f64(2.0, 4.0), rng.range_f64(1.5, 3.0), 1);
                 let bev = bevel_edges(&b, &EdgeSelector::Vertical, 0.2, 2, 2).unwrap();
                 shell_solid(&bev, 0.15, true, 3).unwrap()
             }
             4 => {
-                // Subdivided box
                 let b = make_box(2.0, 1.5, 1.0, 1);
                 subsurf_catmull_clark(&b, 2, 2)
             }
             5 => {
-                // Bisected cylinder
                 let c = make_cylinder(rng.range_f64(0.6, 1.5), rng.range_f64(1.5, 3.0), 24, 1);
                 let n = Vec3::new(rng.range_f64(-1.0, 1.0), rng.range_f64(-1.0, 1.0), 0.5).normalized();
                 bisect_mesh(&c, n, 0.1, false, 2).unwrap()
             }
             _ => {
-                // Voxel remeshed box
                 let b = make_box(2.0, 1.6, 1.2, 1);
                 remesh_voxel(&b, 0.22, 2).unwrap()
             }
@@ -489,14 +463,12 @@ fn cache_invalidation_on_mutation_and_cow_rollback() {
     let mut scene = Scene::new();
     scene.add_box("p", 4.0, 2.0, 0.4, Vec3::ZERO).unwrap();
 
-    // Populate cache before checkpoint
     let (_, f_before) = scene.features(Some("p")).unwrap();
     let ptr_before = f_before as *const _;
     assert_eq!(f_before.cylinders.len(), 0);
 
     scene.checkpoint("clean");
 
-    // Mutate part -> cache must invalidate and reflect the new bore
     let hole = make_cylinder(0.5, 1.0, 24, 2);
     scene.set_part("h", hole).unwrap();
     scene.boolean_parts("p", "h", BoolOp::Difference, false).unwrap();
@@ -506,14 +478,12 @@ fn cache_invalidation_on_mutation_and_cow_rollback() {
     assert!(!std::ptr::eq(ptr_before, ptr_after));
     assert_eq!(f_after.cylinders.len(), 1);
 
-    // Rollback restores the original Arc<CachedPart> WITH its already-compiled features!
     scene.rollback("clean").unwrap();
     let (_, f_rolled) = scene.features(Some("p")).unwrap();
     let ptr_rolled = f_rolled as *const _;
     assert!(std::ptr::eq(ptr_before, ptr_rolled), "rollback should restore original cached Arc");
     assert_eq!(f_rolled.cylinders.len(), 0);
 
-    // Undo restores the mutated Arc<CachedPart> WITH its cached features!
     scene.undo().unwrap();
     let (_, f_undone) = scene.features(Some("p")).unwrap();
     let ptr_undone = f_undone as *const _;

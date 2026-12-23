@@ -439,7 +439,6 @@ export const studioActions = {
         }
       }
     } catch {
-      // Backend may still be booting
     }
 
     try {
@@ -452,7 +451,6 @@ export const studioActions = {
         }
       }
     } catch {
-      // Backend may still be booting
     }
   },
 };

@@ -1,9 +1,7 @@
-//! Non-linear deformers (simple bend/twist/taper, curve, lattice, symmetrize, screw).
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::{smallvec, SmallVec};
 
-/// x, y or z in either case, as mirror and align take it. Any other letter used to mean z.
 fn check_axis(axis: char) -> Result<(), String> {
     match axis.to_ascii_lowercase() {
         'x' | 'y' | 'z' => Ok(()),
@@ -11,21 +9,12 @@ fn check_axis(axis: char) -> Result<(), String> {
     }
 }
 
-/// Blender SimpleDeform options (`C19`, `C20`): origin pivot, normalized `[0..=1]`
-/// limits, axis locks, and explicit angle units (radians vs degrees).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SimpleDeformOptions {
-    /// Pivot point; `None` uses the mesh bounding-box center (legacy behavior),
-    /// `Some(pt)` matches Blender's object origin (`Vec3::ZERO` in local space).
     pub origin: Option<Vec3>,
-    /// Lower and upper normalized deformation limits along the deform axis in `[0, 1]`.
     pub limits: [f64; 2],
-    /// Lock X/Y/Z coordinates against non-axial deformation (`MOD_simpledeform.cc`).
     pub lock_axes: [bool; 3],
-    /// Explicit angle unit contract (`C20`): true interprets `angle` as radians, false as degrees.
     pub amount_is_radians: bool,
-    /// When true (`deform_simple_opts` Blender mode), allows unconstrained taper/stretch scale
-    /// without silent `0.05` floor clamping (`C20`).
     pub allow_negative_scale: bool,
 }
 
@@ -41,7 +30,6 @@ impl Default for SimpleDeformOptions {
     }
 }
 
-/// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`, `stretch` + extensions).
 pub fn deform_simple(
     mesh: &PolyMesh,
     mode: &str,
@@ -63,7 +51,6 @@ pub fn deform_simple(
     )
 }
 
-/// Blender-parity SimpleDeform with origin, normalized limits, axis locks, and unit selection (`C19`/`C20`).
 #[expect(
     clippy::too_many_arguments,
     reason = "deform kernel entry taking mode, axis, scalar parameters, and option bundle"
@@ -369,7 +356,6 @@ fn eff_origin_frac(axis: char, c: Vec3, min_t: f64, span_t: f64) -> f64 {
     (coord - min_t) / span_t
 }
 
-/// Deform a mesh smoothly along a 3D polyline/curve using twist-free parallel transport frames.
 pub fn deform_curve(
     mesh: &PolyMesh,
     path: &[Vec3],
@@ -379,12 +365,6 @@ pub fn deform_curve(
     deform_curve_ex(mesh, path, axis, false, None, None, true, op_id)
 }
 
-/// Curve deform with Blender axis direction, per-point radius/tilt
-/// and stretch mapping (audit C24 residual): `negative` flips the
-/// deform axis, `radii`/`tilts_deg` are per-path-point arrays applied
-/// when present, and `stretch=false` maps by absolute axis distance
-/// from the path start (extrapolating past the ends along the end
-/// tangents) instead of normalizing to the curve length.
 pub fn deform_curve_ex(
     mesh: &PolyMesh,
     path: &[Vec3],
@@ -426,7 +406,6 @@ pub fn deform_curve_ex(
             return Err("deform_curve tilts must be finite".into());
         }
     }
-    // Audit C22: OnlyDeform — no forced triangulate/subdivide.
     let mut out = mesh.clone();
     out.vertex_normals.clear();
     for f in &mut out.faces {
@@ -436,7 +415,6 @@ pub fn deform_curve_ex(
     let c = bb.center();
     let sz = bb.size();
 
-    // Arc-length parameterization of path
     let mut cum = vec![0.0f64; path.len()];
     for i in 1..path.len() {
         cum[i] = cum[i - 1] + (path[i] - path[i - 1]).len();
@@ -446,7 +424,6 @@ pub fn deform_curve_ex(
         return Err("deform_curve path has zero length".into());
     }
 
-    // Build parallel-transport frames (T, N, B) along path with C25 180-deg kink safety.
     let n = path.len();
     let mut tangents = Vec::with_capacity(n);
     let mut prev_t = Vec3::X;
@@ -498,8 +475,6 @@ pub fn deform_curve_ex(
                 (cur_n * cs + k.cross(cur_n) * s + k * (k.dot(cur_n) * (1.0 - cs))).normalized();
             cur_b = tangents[i].cross(cur_n).normalized();
         } else if dot_t < -0.99 {
-            // 180-deg kink: reflect across orthogonal normal plane so frame flips deterministically
-            // instead of collapsing or becoming tangent-parallel (audit C25).
             cur_n = -cur_n;
             cur_b = tangents[i].cross(cur_n).normalized();
         }
@@ -589,8 +564,6 @@ pub fn deform_curve_ex(
     Ok(out)
 }
 
-/// Trilinear 3D Free-Form Deformation (FFD Lattice) mapping the mesh AABB into 8 deformed corner points:
-/// order: `[000, 100, 010, 110, 001, 101, 011, 111]` in `(x, y, z)` bit order.
 pub fn deform_lattice(
     mesh: &PolyMesh,
     corners: &[Vec3; 8],
@@ -599,7 +572,6 @@ pub fn deform_lattice(
     if mesh.faces.is_empty() {
         return Err("lattice: empty mesh".into());
     }
-    // Audit C22: OnlyDeform — no forced triangulate/subdivide.
     let mut out = mesh.clone();
     out.vertex_normals.clear();
     for f in &mut out.faces {
@@ -629,8 +601,6 @@ pub fn deform_lattice(
     Ok(out)
 }
 
-/// Symmetrizes any mesh cleanly across the `X=0`, `Y=0`, or `Z=0` plane by keeping one half
-/// (`positive_to_negative == true` keeps `+axis` and mirrors to `-axis`) and unioning cleanly.
 pub fn symmetrize_mesh(
     mesh: &PolyMesh,
     axis: char,
@@ -665,8 +635,6 @@ pub fn symmetrize_mesh(
     crate::ops::mirror_mesh(&kept, axis, true, op_id)
 }
 
-/// Generates a helical / screw surface along `+Z` by revolving `profile_2d` `(radius, z)`
-/// around Z by `turns` revolutions with axial pitch `height`.
 pub fn screw_profile(
     profile_2d: &[(f64, f64)],
     steps: usize,
@@ -677,11 +645,6 @@ pub fn screw_profile(
     if profile_2d.len() < 3 {
         return Err("screw: profile requires at least 3 points".into());
     }
-    // Audit residual: steps/turns were silently clamped (8..256 / 0.1..12)
-    // and a non-finite height became 0, so invalid requests produced
-    // plausible-looking wrong geometry. Validate explicitly instead;
-    // the 256-step / 12-turn bounds stay as resource guards, now as Err.
-    // Negative turns remain allowed (left-handed helix).
     if profile_2d.iter().any(|&(r, z)| !r.is_finite() || !z.is_finite()) {
         return Err("[CHECK] screw: profile points must be finite".into());
     }
@@ -728,7 +691,6 @@ pub fn screw_profile(
             );
         }
     }
-    // Cap start and end cross-sections
     let start_cap: SmallVec<[usize; 4]> = (0..n_prof).rev().collect();
     let end_base = st * n_prof;
     let end_cap: SmallVec<[usize; 4]> = (0..n_prof).map(|i| end_base + i).collect();
@@ -778,8 +740,6 @@ mod tests {
 
     #[test]
     fn simple_deform_is_only_deform_preserves_topology_and_uvs() {
-        // Audit C22 regression: SimpleDeform must not triangulate,
-        // subdivide, or strip UVs even when `subdivs` is requested.
         let m = quad_box_with_uvs();
         for mode in ["twist", "bend", "taper"] {
             let out = deform_simple(&m, mode, 'z', 90.0, 0.5, 12, 1).expect(mode);
@@ -814,14 +774,10 @@ mod tests {
 
     #[test]
     fn curve_deform_negative_axis_radius_tilt_and_non_stretch() {
-        // Audit C24 residual: Blender curve deform supports negative
-        // axes, per-point radius/tilt, and non-stretch mapping.
-        // Straight +X path frames: N=(0,-1,0), B=(0,0,-1).
         let straight = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)];
         let mut m = PolyMesh::new();
         m.add_vert(Vec3::new(0.0, 1.0, 0.0));
         m.add_vert(Vec3::new(10.0, 3.0, 0.0));
-        // bbox y in [1,3] -> cy=2; axis-x offsets lx=y-2, ly=0.
         let close = |a: Vec3, b: Vec3| (a - b).len() < 1e-9;
 
         let neg = deform_curve_ex(&m, &straight, 'x', true, None, None, true, 1).unwrap();
@@ -835,8 +791,6 @@ mod tests {
         let tilt = deform_curve_ex(&m, &straight, 'x', false, None, Some(&[0.0, 90.0]), true, 1).unwrap();
         assert!(close(tilt.verts[1], Vec3::new(10.0, 0.0, -1.0)), "tilt 90 rotates offset N->B: {:?}", tilt.verts[1]);
 
-        // Non-stretch: verts past the curve end extrapolate along the
-        // end tangent instead of clamping to the endpoint.
         let short = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0)];
         let mut flat = PolyMesh::new();
         flat.add_vert(Vec3::new(0.0, 1.0, 0.0));
@@ -853,9 +807,6 @@ mod tests {
 
     #[test]
     fn screw_profile_rejects_invalid_parameters_instead_of_clamping() {
-        // Audit residual: steps/turns were silently clamped (min 8 / 0.1,
-        // max 256 / 12) and non-finite height became 0 — invalid requests
-        // produced plausible-looking wrong geometry instead of errors.
         let prof = [(0.2, 0.0), (0.3, 0.0), (0.3, 0.08), (0.2, 0.08)];
         assert!(screw_profile(&prof, 0, 1.0, 0.3, 1).is_err(), "steps=0");
         assert!(screw_profile(&prof, 257, 1.0, 0.3, 1).is_err(), "steps>256");
@@ -866,8 +817,6 @@ mod tests {
         assert!(screw_profile(&prof, 16, 1.0, f64::NAN, 1).is_err(), "height NaN");
         let bad_prof = [(0.2, 0.0), (f64::NAN, 0.0), (0.3, 0.08), (0.2, 0.08)];
         assert!(screw_profile(&bad_prof, 16, 1.0, 0.3, 1).is_err(), "profile NaN");
-        // Values below the old silent clamps are honored, not raised:
-        // steps=2 and turns=0.05 and a negative (left-handed) turn count.
         let small = screw_profile(&prof, 2, 0.05, 0.3, 1).expect("small screw");
         assert_eq!(small.verts.len(), 3 * prof.len());
         let left = screw_profile(&prof, 16, -1.0, 0.3, 1).expect("left-handed screw");
@@ -877,8 +826,6 @@ mod tests {
 
     #[test]
     fn deform_simple_rejects_out_of_range_factor_and_nonfinite_angle() {
-        // Audit C20 residual: taper/stretch factors were silently clamped
-        // and non-finite angles produced NaN geometry without error.
         let m = quad_box_with_uvs();
         assert!(deform_simple(&m, "taper", 'z', 0.0, 99.0, 0, 1).is_err());
         assert!(deform_simple(&m, "stretch", 'z', 0.0, -2.0, 0, 1).is_err());

@@ -1,4 +1,3 @@
-//! `film_audio` tool schema definition.
 use serde_json::{json, Value};
 
 pub fn film_audio_tool_definition() -> Value {

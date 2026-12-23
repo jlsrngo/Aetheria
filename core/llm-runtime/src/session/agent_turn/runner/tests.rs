@@ -389,7 +389,6 @@
         assert!(p1.contains("<project_context"));
         assert!(p1.contains("<domain_skills"));
 
-        // Mutate workspace + change prompt domain on turn 2 inside same session
         std::fs::write(
             dir.join("script/intro.js"),
             "/* v2 updated motion script */",
@@ -420,7 +419,6 @@
         std::fs::write(&target, "baseline").unwrap();
         let ws = dir.to_string_lossy().to_string();
 
-        // Aborted/failed turn drops guard without `mark_succeeded()` -> rolls back unsafe checkpoint
         {
             let mut tx =
                 super::super::transaction::AiTurnTransaction::begin(&ws, "t_fail", "Fail").unwrap();
@@ -431,7 +429,6 @@
         }
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "baseline");
 
-        // Completed turn calls `mark_succeeded()` -> commits & supports tx_undo
         {
             let mut tx =
                 super::super::transaction::AiTurnTransaction::begin(&ws, "t_ok", "OK").unwrap();

@@ -3,8 +3,6 @@ use crate::primitives::make_box;
 
 #[test]
 fn iso_places_the_positive_x_marker_on_the_right() {
-    // Looking from (+X, -Y, +Z), +X projects to the right.
-    // Render unlike boxes so a horizontal reflection changes the result.
     let mut mesh = make_box(1.0, 1.0, 1.0, 0);
     let mut marker = make_box(0.3, 0.3, 0.3, 0);
     for p in &mut marker.verts {

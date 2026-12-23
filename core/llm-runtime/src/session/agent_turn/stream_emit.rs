@@ -1,7 +1,3 @@
-//! Incremental OpenCode-compatible Stream Fragment Emitter (`W1` Streaming).
-//! Batches text and reasoning deltas at 100ms intervals while flushing pending
-//! deltas immediately on block switches, assembling streaming tool call arguments,
-//! and cleanly closing open parts on finish or user abort.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -12,7 +8,6 @@ use tokio::time::Instant;
 use crate::paths::{gen_id, now_ms};
 use crate::session::message::emit_event;
 
-/// OpenCode delta batching interval (`publish-llm-event.ts`).
 pub const DELTA_BATCH_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
@@ -312,8 +307,6 @@ where
         blk.full
     }
 
-    /// Appends a streamed reasoning fragment, holding open text (flushing its
-    /// pending delta first) so text blocks remain unified across reasoning bursts.
     pub fn on_reasoning_delta(&mut self, frag: &str) {
         self.on_reasoning_delta_with_field("reasoning_content", frag);
     }
@@ -348,9 +341,6 @@ where
         self.arm_deadline();
     }
 
-    /// Appends a streamed assistant text fragment. When switching into a brand-new
-    /// text block from reasoning, flushes reasoning deltas, emits `text.started`,
-    /// and then closes the reasoning block (matching OpenCode event ordering).
     pub fn on_text_delta(&mut self, frag: &str) {
         if frag.is_empty() {
             return;
@@ -382,8 +372,6 @@ where
         self.arm_deadline();
     }
 
-    /// Resolves the logical slot index for an incoming streamed tool-call delta, handling
-    /// gateways that omit `index` or emit sparse indices keyed only by `id`.
     pub fn resolve_tool_call_index(
         &self,
         explicit_index: Option<usize>,
@@ -417,8 +405,6 @@ where
         arr_pos
     }
 
-    /// Accumulates a streamed tool call chunk, flushing any buffered deltas first
-    /// and emitting `session.next.tool.input.started` as soon as the tool name arrives.
     pub fn on_tool_call_delta(
         &mut self,
         index: usize,
@@ -497,14 +483,12 @@ where
         }
     }
 
-    /// Flushes any accumulated deltas when the 100ms batch window fires.
     pub fn flush_timer_tick(&mut self) {
         self.flush_reasoning_pending();
         self.flush_text_pending();
         self.flush_deadline = None;
     }
 
-    /// Finalizes all open blocks and tool inputs cleanly on normal stream completion.
     pub fn finish_all(mut self) -> StreamStepOutput {
         let _ = self.close_reasoning();
         let reasoning = std::mem::take(&mut self.accumulated_reasoning);
@@ -607,8 +591,6 @@ where
         }
     }
 
-    /// Discards any un-started buffered chunks on mid-stream disconnect before
-    /// retry, or closes already-started blocks cleanly if aborted mid-turn (`K06`/`K07`).
     pub fn close_started_on_abort(mut self) -> Vec<Value> {
         if self
             .reasoning
@@ -770,7 +752,6 @@ mod tests {
 
         em.on_text_delta("par");
         em.on_text_delta("tial");
-        // Un-named partial tool call should NOT emit tool.input.started on abort.
         em.on_tool_call_delta(0, Some("c1"), None, Some("{\"a\":1"));
         let parts = em.close_started_on_abort();
         let kinds: Vec<String> = log.borrow().iter().map(|(k, _)| k.clone()).collect();
@@ -805,7 +786,6 @@ mod tests {
 
         let idx0 = em.resolve_tool_call_index(None, Some("call_a"), 0);
         em.on_tool_call_delta(idx0, Some("call_a"), Some("write"), Some("{\"file"));
-        // Subsequent continuation omits index and id, and sends an overwritten name that must not clobber "write"
         let idx0_cont = em.resolve_tool_call_index(None, None, 0);
         assert_eq!(idx0_cont, idx0);
         em.on_tool_call_delta(
@@ -815,7 +795,6 @@ mod tests {
             Some("Path\":\"index.html\"}"),
         );
 
-        // Second tool call without explicit `index`, keyed only by new `id`
         let idx1 = em.resolve_tool_call_index(None, Some("call_b"), 0);
         assert_ne!(idx1, idx0);
         em.on_tool_call_delta(

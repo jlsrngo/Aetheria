@@ -1,5 +1,3 @@
-//! Question Tool — mirrors `packages/engine/engine/src/tool/question.ts`.
-//! Pauses turn execution and asks the user interactive questions via `crate::question`.
 
 use serde_json::{json, Value};
 

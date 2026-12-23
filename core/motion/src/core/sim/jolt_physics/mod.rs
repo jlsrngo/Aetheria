@@ -1,5 +1,3 @@
-//! Pure-Rust Rigid-Body, Collision, Constraint, Character-Controller, and Ragdoll Kernel (`jolt_physics`),
-//! backed by `rapier3d` + `parry3d` behind Motion Core's authoritative `PhysicsAdapter` / `JoltPhysicsSystem` contract.
 
 mod backend;
 mod body;

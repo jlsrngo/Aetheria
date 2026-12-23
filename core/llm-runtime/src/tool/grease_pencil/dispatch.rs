@@ -1,4 +1,3 @@
-//! Action dispatch for the `grease_pencil` tool.
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -1011,7 +1010,6 @@ mod m8_tests {
         assert!(GREASE_PENCIL_GBNF.contains("root"));
         assert!(GREASE_PENCIL_GBNF.contains("::="));
 
-        // All 18 actions in both schema and GBNF
         let def = grease_pencil_tool_definition();
         let actions = def["function"]["parameters"]["properties"]["action"]["enum"]
             .as_array()
@@ -1025,7 +1023,6 @@ mod m8_tests {
             );
         }
 
-        // All 26 modifiers and 9 shader FX present
         for m in [
             "simplify", "thickness", "dash", "subdivide", "smooth", "envelope", "noise",
             "lengthTrim", "build", "outline", "timeOffset", "shrinkwrap", "weightAngle",
@@ -1048,7 +1045,6 @@ mod m8_tests {
         }
         assert!(GREASE_PENCIL_GBNF.contains("\\\"onion\\\""));
 
-        // Verify every referenced non-terminal is defined as a LHS rule.
         let mut lhs = std::collections::HashSet::new();
         for line in GREASE_PENCIL_GBNF.lines() {
             let t = line.trim();

@@ -1,7 +1,3 @@
-//! Multi-File Patch Application Tool — mirrors `packages/core/src/tool/plugin/patch.ts`.
-//! Parses `*** Begin Patch`, `*** Add File:`, `*** Update File:` (including `*** Move to:`),
-//! and `*** Delete File:` blocks and applies them atomically inside the isolated workspace
-//! using `edit::replace_content`'s 6-tier cascading fuzzy matchers and full rollback.
 
 use serde_json::{json, Value};
 
@@ -339,7 +335,6 @@ mod tests {
         std::fs::write(&src_file, "function demo() {   \n  const x = 1;  \n}\n").expect("write");
         let ws = tmp.to_string_lossy().to_string();
 
-        // Intentionally omit trailing spaces so exact find misses and 6-tier fuzzy matcher kicks in.
         let patch = concat!(
             "*** Begin Patch\n",
             "*** Update File: old_name.js\n",

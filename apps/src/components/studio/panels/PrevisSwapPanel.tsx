@@ -20,17 +20,11 @@ export interface PrevisSwapPanelProps {
   onClose?: () => void;
   proxies?: ProxyInfo[];
   heroes?: HeroInfo[];
-  /** Markers bound to the selected proxy (for the step preview). */
   markerCountFor?: (proxyId: string) => number;
   report?: PrevisSwapReportLike | null;
   onSwap?: (proxyId: string, heroId: string) => void;
 }
 
-/**
- * Previs → Hero Swap wizard (K-WF20): pick a stand-in proxy and a
- * hero collection, preview the exact transfer steps the Rust
- * `previs::execute_swap` performs, then execute via callback.
- */
 export const PrevisSwapPanel = memo(function PrevisSwapPanel({
   width = "100%",
   isFloating = false,

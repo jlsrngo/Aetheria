@@ -1,4 +1,3 @@
-//! `unified_character` full 6-engine pipeline action.
 use crate::tool::path_guard::{resolve_isolated_path, resolve_writable_isolated_path};
 use serde_json::{json, Value};
 use std::path::Path;

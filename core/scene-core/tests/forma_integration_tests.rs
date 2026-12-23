@@ -61,7 +61,6 @@ fn forma_polyhedral_ops_bevel_shell_extrude_inset_subsurf_and_selectors() {
     let subsurf = forma_subsurf_catmull_clark(&box_m, 1, Some(60.0)).expect("subsurf");
     assert!(subsurf.indices.len() > box_m.indices.len());
 
-    // Combined pipeline + Forma invariant check
     let combined = forma_extrude_faces(&inset, "top", 0.2).expect("combined extrude after inset");
     let inv_combined = forma_check_invariants(&combined);
     assert!(
@@ -90,7 +89,6 @@ fn forma_spatial_clearance_and_transactional_rollback() {
     let (kind, _gap) = forma_contact(&a, &b);
     assert_eq!(format!("{:?}", kind), "Disjoint");
 
-    // Transaction rollback test
     let mut sess = FormaSceneSession::new();
     sess.insert_mesh("base", &a).unwrap();
     let before_verts = sess.export_mesh("base").unwrap().vertices.len();
@@ -119,7 +117,6 @@ fn forma_repeat_grid_and_mirror_preserve_winding_normals_uv_and_budget() {
         Mat4::from_translation(Vec3::new(1.0, 0.2, 0.8)),
     );
 
-    // 1. Mirror X + Z (4 symmetric copies, negative-scale winding must stay outward & watertight)
     let mir = forma_mirror_mesh(&unit, true, false, true).expect("mirror x+z");
     let inv_mir = forma_check_invariants(&mir);
     assert_eq!(
@@ -137,7 +134,6 @@ fn forma_repeat_grid_and_mirror_preserve_winding_normals_uv_and_budget() {
         "mirrored mesh must have positive signed volume"
     );
 
-    // 2. Grammar apply_operators uses Forma mirror & repeat_grid directly
     let grid = forma_repeat_grid(&unit, [3, 2, 2], [1.0, 1.0, 1.0]).expect("repeat_grid");
     let inv_grid = forma_check_invariants(&grid);
     assert_eq!(inv_grid.components, 12);

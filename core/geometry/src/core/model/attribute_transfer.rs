@@ -1,13 +1,3 @@
-//! Mesh-wide spatial barycentric and corner-exact attribute transfer (`PolyMesh` extension,
-//! audits A16 / D4 / D11 / E16 / F20 / F21).
-//!
-//! Provides two canonical pathways so rebuild ops (Boolean, Subsurf, Remesh, Dyntopo, Trim,
-//! Join, Extrude, Inset, Knife) never reinvent attribute copying:
-//! - [`PolyMesh::copy_face_corner_data`]: exact face-corner copying for local topology splits.
-//! - [`PolyMesh::transfer_attributes_nearest_barycentric`]: spatially accelerated closest-triangle
-//!   barycentric interpolation across rebuilt topologies for all per-vertex, per-edge, per-face,
-//!   and per-corner channels (`uvs`, `colors`, `uv_layers`, `named_attributes`, `sculpt_mask`,
-//!   `vertex_creases`, `sharp_faces`, `sharp_edges`, `uv_seams`, `edge_creases`).
 
 use crate::core::model::attributes::{
     mesh_edge_list, AttributeDomain, AttributeStorage, NamedAttribute,
@@ -135,7 +125,6 @@ impl TriGrid {
         let mut best_w = [1.0, 0.0, 0.0];
         let mut best_d2 = f64::INFINITY;
 
-        // Expand rings until a hit or max grid span, then fall back to exact linear scan if empty.
         let max_r = self.dims[0].max(self.dims[1]).max(self.dims[2]).min(4) as i32;
         for r in 0..=max_r {
             for ix in (cx - r)..=(cx + r) {
@@ -185,7 +174,6 @@ fn cell_coord(p: Vec3, min: Vec3, inv_cell: Vec3) -> (i32, i32, i32) {
     )
 }
 
-/// Real-Time Collision Detection (Christer Ericson) closest point & barycentric coords on `(a, b, c)`.
 pub(crate) fn closest_point_tri_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> ([f64; 3], f64) {
     let ab = b - a;
     let ac = c - a;
@@ -266,8 +254,6 @@ fn lerp_normal3(a: Vec3, b: Vec3, c: Vec3, w: [f64; 3], fallback: Vec3) -> Vec3 
     }
 }
 
-/// Returns `true` when `mesh` carries any vertex, edge, generic, or (optionally)
-/// face/corner attribute channels beyond bare positions/materials.
 pub(crate) fn mesh_has_transferable_attrs(mesh: &PolyMesh, check_face_corner: bool) -> bool {
     let has_vert_edge_named = mesh.sculpt_mask.len() == mesh.verts.len()
         || !mesh.skin_vertices.is_empty()
@@ -295,8 +281,6 @@ pub(crate) fn mesh_has_transferable_attrs(mesh: &PolyMesh, check_face_corner: bo
         })
 }
 
-/// Concatenate non-empty operands into one attribute lookup source when transferring
-/// attributes after CSG operations.
 pub(crate) fn combine_attribute_sources(sources: &[&PolyMesh]) -> PolyMesh {
     let mut combined = PolyMesh::new();
     for &src in sources {
@@ -318,9 +302,6 @@ fn dist_sq_point_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
 }
 
 impl PolyMesh {
-    /// Copies per-face metadata and per-corner data (`uvs`, `colors`, `corner_normals`, `uv_layers`)
-    /// from `src.faces[src_fi]` using caller-provided corner indices `src_corners` aligned with
-    /// `dst.faces[dst_fi].verts`.
     pub fn copy_face_corner_data(
         src: &PolyMesh,
         src_fi: usize,
@@ -380,8 +361,6 @@ impl PolyMesh {
         }
     }
 
-    /// Remaps all per-vertex channels (`vertex_normals`, `skin_vertices`, `sculpt_mask`,
-    /// `vertex_creases`, and `Point` `named_attributes`) using `new_to_old[new_vi] = old_vi`.
     pub(crate) fn remap_vertex_attrs(src: &PolyMesh, dst: &mut PolyMesh, new_to_old: &[usize]) {
         if src.vertex_normals.len() == src.verts.len() {
             dst.vertex_normals = new_to_old
@@ -427,8 +406,6 @@ impl PolyMesh {
         }
     }
 
-    /// Remaps edge marks (`edge_creases`, `sharp_edges`, `uv_seams`) and `Edge` `named_attributes`
-    /// under `old_to_new[old_vi] = new_vi` (`usize::MAX` for removed vertices).
     pub(crate) fn remap_edge_attrs(src: &PolyMesh, dst: &mut PolyMesh, old_to_new: &[usize]) {
         dst.edge_creases.clear();
         for (&(a, b), &w) in &src.edge_creases {
@@ -496,8 +473,6 @@ impl PolyMesh {
         }
     }
 
-    /// Remaps edge marks & `Edge` `named_attributes` for vertex-splitting ops (`split_edges_core`)
-    /// where multiple new vertices share `new_to_old[new_vi] = old_vi`.
     pub(crate) fn remap_edge_attrs_from_verts(src: &PolyMesh, dst: &mut PolyMesh, new_to_old: &[usize]) {
         dst.edge_creases.clear();
         dst.sharp_edges.clear();
@@ -558,8 +533,6 @@ impl PolyMesh {
         }
     }
 
-    /// Rebuilds face/corner layers (`uv_layers`, `color_layers`, `sharp_faces`, `Face`/`FaceCorner`
-    /// `named_attributes`) on `dst` from exact corner mappings `face_sources[dst_fi] = (src_fi, corners)`.
     pub(crate) fn remap_face_corner_attrs_from_sources(
         src: &PolyMesh,
         dst: &mut PolyMesh,
@@ -572,8 +545,6 @@ impl PolyMesh {
         Self::remap_face_corner_attrs_from_corner_origins(src, dst, &origins);
     }
 
-    /// Rebuilds face/corner layers on `dst` when a single output face draws corners from
-    /// arbitrary `(src_fi, src_corner_idx)` pairs (e.g. `dissolve_limited` merging faces).
     pub(crate) fn remap_face_corner_attrs_from_corner_origins(
         src: &PolyMesh,
         dst: &mut PolyMesh,
@@ -669,17 +640,10 @@ impl PolyMesh {
         }
     }
 
-    /// Transfers all mesh attribute domains from `src` onto `self` by closest-point barycentric
-    /// projection onto `src`'s surface. Intended for topology-rebuilding passes (Remesh, Boolean,
-    /// Dyntopo, Subsurf fallback, Trim).
     pub fn transfer_attributes_nearest_barycentric(&mut self, src: &PolyMesh) {
         self.transfer_attributes_with_policy(src, true, true);
     }
 
-    /// Policy-controlled attribute transfer:
-    /// - `transfer_materials`: overwrite `mat_id` & seed empty `materials`
-    /// - `transfer_face_corner`: transfer `uvs`, `uv_layers`, `colors`, `corner_normals`,
-    ///   `sharp_faces`, `face_set`, and `active_uv_layer`.
     pub(crate) fn transfer_attributes_with_policy(
         &mut self,
         src: &PolyMesh,
@@ -699,7 +663,6 @@ impl PolyMesh {
             return;
         };
 
-        // 1. Per-vertex continuous sample (points + mask + vertex creases + Point named attrs).
         let mut vert_hits: Vec<(usize, [f64; 3])> = Vec::with_capacity(self.verts.len());
         for &p in &self.verts {
             let (ti, w, _) = grid.closest(p);
@@ -756,7 +719,6 @@ impl PolyMesh {
                 .collect();
         }
 
-        // 2. Per-face and per-corner projection (seam-safe via closest triangle inside hit face).
         let src_has_uv = src.faces.iter().any(|f| f.uvs.len() == f.verts.len());
         let src_has_col = src.faces.iter().any(|f| f.colors.len() == f.verts.len());
         let src_has_cn = src
@@ -943,7 +905,6 @@ impl PolyMesh {
             }
         }
 
-        // 3. Edge marks (`sharp_edges`, `uv_seams`, `edge_creases`) by midpoint/endpoint proximity.
         if !src.sharp_edges.is_empty() || !src.uv_seams.is_empty() || !src.edge_creases.is_empty() {
             let mut src_edges: Vec<((usize, usize), Vec3, Vec3)> = Vec::new();
             let mut mark_set: Vec<(usize, usize)> = src
@@ -995,9 +956,7 @@ impl PolyMesh {
             }
         }
 
-        // 4. Generic NamedAttributes (Point, Face, FaceCorner).
         if !src.named_attributes.is_empty() {
-            // Prefix corner offsets on `src` so we can map `(src_fi, corner)` -> flat index.
             let mut src_corner_offsets = Vec::with_capacity(src.faces.len());
             let mut acc = 0usize;
             for sf in &src.faces {
@@ -1087,7 +1046,6 @@ mod tests {
         .unwrap();
 
         let mut dst = src.triangulated();
-        // Clear destination attributes so transfer must genuinely populate them from `src`.
         for f in &mut dst.faces {
             f.uvs.clear();
             f.colors.clear();
@@ -1173,7 +1131,6 @@ mod tests {
         ))
         .unwrap();
 
-        // G-A-01: ops preserve color_layers + active_color_layer + named_attributes cleanly.
         let tri = triangulate_faces(&src, &FaceSelector::All, 2).unwrap();
         assert_eq!(tri.color_layers["Col"].len(), tri.faces.len());
         assert_eq!(tri.active_color_layer.as_deref(), Some("Col"));
@@ -1202,7 +1159,6 @@ mod tests {
         assert_eq!(split.color_layers["Col"].len(), split.faces.len());
         assert!(!split.uv_seams.is_empty());
 
-        // G-D-03: dyntopo split_long_edges & collapse_short_edges preserve masks, creases, seams, color_layers, named_attrs.
         let sp = split_long_edges(&tri, Vec3::ZERO, 10.0, 0.5, 7);
         assert_eq!(sp.sculpt_mask.len(), sp.verts.len());
         assert_eq!(sp.color_layers["Col"].len(), sp.faces.len());
@@ -1215,7 +1171,6 @@ mod tests {
         assert_eq!(cl.sculpt_mask.len(), cl.verts.len());
         assert_eq!(cl.color_layers["Col"].len(), cl.faces.len());
 
-        // G-B-02: Exact boolean preserves color_layers & exact Face/FaceCorner named attributes.
         let mut b = src.clone();
         for v in &mut b.verts {
             v.x += 1.0;
@@ -1228,8 +1183,6 @@ mod tests {
             bool_out.faces.len()
         );
 
-        // G-C-01: Blender 5.3.1 Subsurf uv_smooth exact parity on 2x2 quad grid
-        // (`center` UV moved to (0.7, 0.7), `left_mid` boundary UV moved to (0.0, 0.2)).
         let mut g = PolyMesh::new();
         for iy in 0..=2 {
             for ix in 0..=2 {
@@ -1288,7 +1241,6 @@ mod tests {
         .unwrap();
         let c_none = center_uv_at(&sub_none, 4);
         assert!((c_none[0] - 0.7).abs() < 1e-5 && (c_none[1] - 0.7).abs() < 1e-5, "{c_none:?}");
-        // Verify quad/ngon Point average + Edge + FaceCorner named_attributes propagation:
         let out_c: usize = sub_none.faces.iter().map(|f| f.verts.len()).sum();
         assert_eq!(sub_none.named_attributes.get("g_fc").unwrap().storage.len(), out_c);
         assert_eq!(
@@ -1296,7 +1248,6 @@ mod tests {
             mesh_edge_list(&sub_none).len()
         );
         if let AttributeStorage::Float(ref pts) = sub_none.named_attributes.get("g_pt").unwrap().storage {
-            // Face 0 has vertices [0, 1, 4, 3] -> mean = 2.0 (previously bugged to verts[0] = 0.0!)
             assert!((pts[9] - 2.0).abs() < 1e-9, "quad center Point avg expected 2.0, got {}", pts[9]);
         }
 

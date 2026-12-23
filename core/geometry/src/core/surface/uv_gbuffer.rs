@@ -1,18 +1,11 @@
-//! UV-space G-buffer, canonical per-corner tangent basis, UV seam extraction, and island partitioning.
-//!
-//! Portions adapted from TextureCraft `crates/geom/src/{gbuffer.rs, uv_seam.rs, triangle_partition.rs}`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0)
-//! ported onto `geometry::mesh::PolyMesh`. Pure CPU, deterministic, WASM-safe.
 
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 use crate::surface_view::SurfaceTriMeshView;
 use std::collections::BTreeMap;
 
-/// Sentinel value stored in [`UvGBuffer::tri`] for uncovered texels.
 pub const NO_TRI: u32 = u32::MAX;
 
-/// Interpolated surface geometry at one covered texel center in UV space.
 #[derive(Debug, Clone, Copy)]
 pub struct SurfacePoint {
     pub pos: Vec3,
@@ -25,20 +18,16 @@ pub struct SurfacePoint {
     pub mat_id: u16,
 }
 
-/// Pair of 3D-welded triangle edges split across a UV seam.
 #[derive(Debug, Clone, Copy)]
 pub struct UvSeamEdge {
     pub a_tri: usize,
     pub b_tri: usize,
     pub a_uv: [[f32; 2]; 2],
     pub b_uv: [[f32; 2]; 2],
-    /// Third (interior) vertex UV of triangle `a_tri` opposite the seam edge.
     pub interior_a: [f32; 2],
-    /// Third (interior) vertex UV of triangle `b_tri` opposite the seam edge.
     pub interior_b: [f32; 2],
 }
 
-/// Connected UV island assignment per triangulated triangle.
 #[derive(Debug, Clone, Default)]
 pub struct UvIslandPartition {
     pub tri_island: Vec<u32>,
@@ -51,7 +40,6 @@ pub(crate) struct UvTriRef {
     pub corners: [usize; 3],
 }
 
-/// Dense per-texel UV-space G-buffer mapping texel index → triangle + barycentric `(b1, b2)`.
 #[derive(Debug, Clone)]
 pub struct UvGBuffer {
     pub width: u32,
@@ -80,15 +68,11 @@ fn quant_pos(p: Vec3, inv_tol: f64) -> (i64, i64, i64) {
     )
 }
 
-/// Computes canonical seam-safe per-face-corner tangents (`[tx, ty, tz, handedness_w]`, OpenGL/glTF handedness)
-/// aligned with `mesh.faces[fi].verts[ci]`, using quad-aware basis reconstruction.
 pub fn compute_corner_tangents(mesh: &PolyMesh) -> Result<Vec<Vec<[f32; 4]>>, String> {
     crate::tangents::compute_quad_aware_tangents(mesh)
 }
 
 impl UvGBuffer {
-    /// Rasterizes a pre-triangulated [`SurfaceTriMeshView`] (`width x height`), optionally
-    /// filtering to triangles with `mat_id == Some(id)`.
     pub fn build_from_view(
         view: &SurfaceTriMeshView,
         mat_filter: Option<u16>,
@@ -116,8 +100,6 @@ impl UvGBuffer {
         )
     }
 
-    /// Rasterizes `mesh` UVs (`width x height`), optionally filtering to faces with `mat_id == Some(id)`.
-    /// Uses a conservative `-1e-4` inside check plus `0.5` best-barycentric edge snap so UV island borders stay watertight.
     pub fn build(
         mesh: &PolyMesh,
         mat_filter: Option<u16>,
@@ -247,7 +229,6 @@ impl UvGBuffer {
         self.tri_refs.len()
     }
 
-    /// Evaluates the interpolated 3D surface point at texel `index`.
     pub fn surface(
         &self,
         mesh: &PolyMesh,
@@ -351,7 +332,6 @@ impl UvGBuffer {
         })
     }
 
-    /// Returns the face & corner UVs for a rasterized `tri_idx` (`0..self.tri_count()`).
     pub fn triangle_uvs(&self, mesh: &PolyMesh, tri_idx: usize) -> Option<([[f32; 2]; 3], [Vec3; 3])> {
         let tref = self.tri_refs.get(tri_idx)?;
         let f = mesh.faces.get(tref.face)?;
@@ -365,8 +345,6 @@ impl UvGBuffer {
         Some(([u0, u1, u2], [p0, p1, p2]))
     }
 
-    /// Returns the triangle corner vertex indices `[v0, v1, v2]` and clamped barycentric weights
-    /// `[b0, b1, b2]` at covered texel `index`.
     pub fn texel_corners_and_bary(
         &self,
         mesh: &PolyMesh,
@@ -388,7 +366,6 @@ impl UvGBuffer {
     }
 }
 
-/// Extracts pairs of 3D-welded triangle edges whose UV coordinates diverge across a seam (`> 1e-5`).
 pub fn extract_uv_seams(mesh: &PolyMesh) -> Vec<UvSeamEdge> {
     let bb = mesh.aabb();
     let diag = if bb.is_valid() {
@@ -472,7 +449,6 @@ pub fn extract_uv_seams(mesh: &PolyMesh) -> Vec<UvSeamEdge> {
     seams
 }
 
-/// Groups triangulated triangles into connected UV islands based on shared `(welded_3d_pos, quantized_uv)` edges.
 pub fn partition_uv_islands(mesh: &PolyMesh) -> UvIslandPartition {
     let bb = mesh.aabb();
     let diag = if bb.is_valid() {
@@ -556,7 +532,6 @@ pub fn partition_uv_islands(mesh: &PolyMesh) -> UvIslandPartition {
     }
 }
 
-/// Deterministic golden-ratio HSV color helper for `BakedMap::Id` maps (or material sRGB color when provided).
 pub fn material_id_color(mat_id: u16, mat: Option<&Material>) -> [f32; 3] {
     if let Some(m) = mat {
         return [

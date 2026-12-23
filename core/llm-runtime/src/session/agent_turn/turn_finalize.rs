@@ -1,6 +1,3 @@
-//! Turn Finalization, Synthesis & Persistence Helper
-//! Isolated from `runner.rs` so final text synthesis, store saving, job settlement,
-//! auto-title generation, usage/finish persistence, and terminal event emission live cleanly here.
 
 use crate::paths::{gen_id, now_ms};
 use crate::provider::catalog::resolve_model_cost_tiers;

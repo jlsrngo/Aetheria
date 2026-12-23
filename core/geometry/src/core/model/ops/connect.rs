@@ -1,10 +1,6 @@
-//! BMesh-style operators: connect (`geometry::core::model::ops::connect`, parity G39 split).
 
 use super::*;
 
-/// Connects vertex pairs by splitting every face that contains both endpoints
-/// along the new diagonal (Blender BMesh `connect` / `connect_pair` core;
-/// pairs not sharing a face are an error).
 pub fn connect_verts(
     mesh: &PolyMesh,
     pairs: &[(usize, usize)],
@@ -40,8 +36,6 @@ pub fn connect_verts(
     }
     Ok(out)
 }
-/// Alias entry point for connecting explicit vertex pairs (Blender BMesh
-/// `connect_pair`); semantics documented on [`connect_verts`].
 pub fn connect_pair(
     mesh: &PolyMesh,
     pairs: &[(usize, usize)],
@@ -49,9 +43,6 @@ pub fn connect_pair(
 ) -> Result<PolyMesh, String> {
     connect_verts(mesh, pairs, op_id)
 }
-/// Connects concave corners within selected faces (Blender BMesh `connect_concave`):
-/// splits any selected face with at least 1 concave corner into minimal convex polygons
-/// (ear-clip triangulation followed by greedy convex merging), preserving corner attributes.
 pub fn connect_concave(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -96,8 +87,6 @@ pub fn connect_concave(
             let fn_u = if fn_raw.len_sq() > 1e-24 { fn_raw.normalized() } else { Vec3::Z };
             let tris = op_triangulate_face(mesh, face);
             let mut polys: Vec<Vec<usize>> = tris.into_iter().map(|t| t.into_iter().collect()).collect();
-            // Greedy Blender `BM_face_convex_dissolve`: merge adjacent coplanar polygons whose
-            // shared diagonal dissolves into a strictly convex polygon.
             loop {
                 let mut best_merge: Option<(usize, usize, Vec<usize>)> = None;
                 'search: for i in 0..polys.len() {
@@ -154,8 +143,6 @@ pub fn connect_concave(
     PolyMesh::remap_face_corner_attrs_from_sources(mesh, &mut out, &face_sources);
     Ok(out)
 }
-/// Splits selected non-planar faces along their sharpest dihedral diagonals until sub-faces are
-/// flatter than `angle_limit_rad` (Blender `bmo_connect_nonplanar`).
 pub fn connect_nonplanar(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -164,7 +151,6 @@ pub fn connect_nonplanar(
     connect_nonplanar_ex(mesh, sel, 1e-4, op_id)
 }
 
-/// Angle-threshold variant of [`connect_nonplanar`] (audit A26).
 pub fn connect_nonplanar_ex(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -286,8 +272,6 @@ pub fn connect_nonplanar_ex(
     Ok(out)
 }
 
-/// Multi-segment cubic Hermite spline loft between two equal-length vertex loops
-/// (Blender BMesh `bmo_curve_edge_loops_between_selected`, audit A26).
 pub fn curve_edge_loops_spline(
     mesh: &PolyMesh,
     loop_a: &[usize],
@@ -352,7 +336,6 @@ mod tests {
 
     #[test]
     fn connect_concave_nonplanar_ex_and_spline_bridge_work() {
-        // 1 concave corner L-polygon (6 verts): connect_concave splits into 2 convex quads!
         let mut lpoly = PolyMesh::new();
         for (x, y) in [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)] {
             lpoly.add_vert(Vec3::new(x, y, 0.0));
@@ -362,7 +345,6 @@ mod tests {
         assert_eq!(c_out.faces.len(), 2, "2 convex quads of 6-vert L-poly: {}", c_out.faces.len());
         assert!(c_out.faces.iter().all(|f| f.verts.len() == 4));
 
-        // Non-planar quad with dihedral angle ~ 54 deg: below limit -> kept, above -> split.
         let mut np = PolyMesh::new();
         for (x, y, z) in [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 1.0), (0.0, 1.0, 0.0)] {
             np.add_vert(Vec3::new(x, y, z));
@@ -373,7 +355,6 @@ mod tests {
         let split = connect_nonplanar_ex(&np, &FaceSelector::All, 0.1, 3).unwrap();
         assert_eq!(split.faces.len(), 2);
 
-        // Curve edge loops spline between two open square loops.
         let mut tubes = PolyMesh::new();
         for z in [0.0, 2.0] {
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
@@ -384,9 +365,6 @@ mod tests {
         assert_eq!(bridged.faces.len(), 16, "4 sides * 4 rings = 16 quads");
     }
 }
-/// Connects an ordered chain of vertices with face splits along consecutive
-/// pairs (Blender BMesh flow `curve_edge_loops_between_selected`: the ordered
-/// vertex sequence is the curve; each consecutive pair must share a face).
 pub fn curve_edge_loops_between_selected(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -398,8 +376,6 @@ pub fn curve_edge_loops_between_selected(
     let pairs: Vec<(usize, usize)> = vert_indices.windows(2).map(|w| (w[0], w[1])).collect();
     connect_verts(mesh, &pairs, op_id)
 }
-/// Bridges two equal-length vertex loops with a quad strip (Blender BMesh
-/// `fill_edgeloop`); the second loop is reversed when that is shorter overall.
 pub fn fill_edgeloop(
     mesh: &PolyMesh,
     loop_a: &[usize],
@@ -440,9 +416,6 @@ pub fn fill_edgeloop(
     }
     Ok(out)
 }
-/// Creates quad faces from 4-cycles in the selected edge graph (Blender
-/// BMesh `edgenet`): every pair of vertices with two distinct common
-/// neighbors that are not already face-mates yields one quad.
 pub fn edgenet_faces(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -471,7 +444,6 @@ pub fn edgenet_faces(
             }
             for i in 0..common.len() {
                 for j in (i + 1)..common.len() {
-                    // Only emit cycles whose four edges are all selected (common neighbors guarantee a-b, a-d, c-b, c-d).
                     let quad = [a, common[i], c, common[j]];
                     let key: BTreeSet<usize> = quad.iter().copied().collect();
                     if key.len() != 4 || existing.contains(&key) || !added.insert(key) {

@@ -1,4 +1,3 @@
-// Pass 2: 2-band Ghibli cel shading + Fresnel rim light + optional curved 2D face texture + distance fog.
 
 struct FrameUniform {
     view_proj: mat4x4<f32>,
@@ -13,23 +12,14 @@ struct ObjectUniform {
     base_color: vec4<f32>,
     shadow_color: vec4<f32>,
     outline_color: vec4<f32>,
-    // x = outline_width, y = rim_strength, z = use_texture (0/1/2/3), w = fog_strength
     params: vec4<f32>,
-    // rgb = MToon rim tint, w = rim Fresnel power
     rim_color: vec4<f32>,
-    // x = shade_shift, y = shade_toony, z = rim_lift, w = use_custom_mtoon (0/1)
     mtoon_params: vec4<f32>,
-    // xy = UV scale, zw = UV offset (default [1, 1, 0, 0])
     uv_transform: vec4<f32>,
-    // x = has_normal, y = normal_scale, z = ao_strength, w = has_orm
     material_flags: vec4<f32>,
-    // rgb = emissive factor, w = has_emissive
     emissive_factor: vec4<f32>,
-    // x = has_height, y = height_scale, z = alpha_cutoff, w = surface_mode
     extra_material: vec4<f32>,
-    // x = roughness_factor, y = metallic_factor, z = alpha_blend_flag, w = has_scalar_pbr
     pbr_factors: vec4<f32>,
-    // xyz = world-space head forward direction for 3D face SDF, w = 1.0 when active
     head_forward: vec4<f32>,
 };
 
@@ -134,12 +124,10 @@ fn brush_noise_3d(p: vec3<f32>) -> f32 {
 }
 
 fn apply_painterly_finish(col_in: vec3<f32>, world_pos: vec3<f32>, clip_xy: vec2<f32>, ndotl: f32, p_str: f32) -> vec3<f32> {
-    // Subtle multi-scale gouache brush variation + warm paper grain
     let b1 = brush_noise_3d(world_pos * 14.0);
     let b2 = brush_noise_3d(world_pos * 34.0 + vec3<f32>(4.1, 7.3, 2.9));
     let brush = (b1 * 0.65 + b2 * 0.35) - 0.5;
     let grain = hash31(vec3<f32>(floor(clip_xy * 0.5), 1.0)) - 0.5;
-    // Slight warm midtone lift near terminator + subtle pigment texture
     let term = exp(-pow((ndotl - 0.10) / 0.22, 2.0));
     var c = col_in * (1.0 + brush * 0.14 * p_str + grain * 0.045 * p_str);
     c = mix(c, c * vec3<f32>(1.04, 0.99, 0.93), term * 0.35 * p_str);
@@ -160,7 +148,6 @@ fn linear_to_srgb_vec3(c: vec3<f32>) -> vec3<f32> {
     return select(low, high, clamped > vec3<f32>(0.0031308));
 }
 
-// Gentle anime filmic tone curve (preserves pastel skin & saturated cloth without harsh highlight clipping)
 fn anime_filmic_tonemap(x: vec3<f32>) -> vec3<f32> {
     let e = x * 1.08;
     let a = 2.15;
@@ -171,7 +158,6 @@ fn anime_filmic_tonemap(x: vec3<f32>) -> vec3<f32> {
     return clamp((e * (a * e + b)) / (e * (c * e + d) + f), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// 3x3 PCF directional shadow map lookup (NprV2 only; returns 0.0 in shadow, 1.0 in light)
 fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
     let bias_pos = world_pos + n * 0.008 + l * 0.006;
     let lp = frame.light_view_proj * vec4<f32>(bias_pos, 1.0);
@@ -227,8 +213,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             n = normalize(T * ts_n.x + B * ts_n.y + geom_n * ts_n.z);
         }
     }
-    // glTF doubleSided: back faces of Toon / MToon solids light with the reversed shading normal.
-    // (Single-sided pipelines cull back faces, so `front_facing` is always true there.)
     let flip_backface = !front_facing && (obj.params.z < 0.5 || (obj.params.z > 1.5 && obj.params.z < 2.5));
     if (flip_backface) {
         n = -n;
@@ -246,7 +230,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     let p_str = frame.light_dir.w;
 
     if (obj.params.z > 2.5) {
-        // 2.5D Cut-Out Puppet layer: preserve hand-painted shading & ink outlines, apply layer tint/opacity
         let alpha = tex.a * obj.base_color.a;
         if (alpha < 0.04) {
             discard;
@@ -258,7 +241,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     }
 
     if (obj.params.z > 1.5) {
-        // MToon anime textured cel-shading for .glb / .vrm characters (with alpha cutout / alpha blend)
         let alpha = tex.a * obj.base_color.a;
         if (is_alpha_blend && alpha < 0.004) {
             discard;
@@ -266,7 +248,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         if (obj.extra_material.z >= 0.0 && alpha < obj.extra_material.z) {
             discard;
         }
-        // face_tex is Rgba8UnormSrgb -> tex.rgb is already hardware-decoded linear RGB
         let tex_rgb = select(linear_to_srgb_vec3(tex.rgb), tex.rgb, is_v2);
         let base_rgb = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
         let shadow_mul = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
@@ -275,8 +256,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         let is_hair_angel = is_v2 && ((obj.mtoon_params.w > 2.5) || (obj.extra_material.w > 1.5));
         var ndotl = dot(n, l);
         if (is_face_sdf) {
-            // Geometry-invariant 3D anime face SDF shadow curve (works identically on planar & LSCM UVs
-            // without overwriting mtoon_params.xy shadeShift/shadeToony).
             let hf_src = select(vec2<f32>(0.0, 1.0), obj.head_forward.xz, obj.head_forward.w > 0.5);
             let f_len = max(length(hf_src), 0.001);
             let head_fwd = vec3<f32>(hf_src.x / f_len, 0.0, hf_src.y / f_len);
@@ -307,7 +286,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         var band = smoothstep(band_lo, band_hi, ndotl);
         if (is_v2) {
             let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);
-            // Soft anime cast shadow (more delicate on face so bangs don't blot out eyes)
             let cast_floor = select(0.28, 0.62, is_face_sdf);
             band = band * mix(cast_floor, 1.0, shadow_vis);
         }
@@ -321,15 +299,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         }
 
         if (is_v2) {
-            // Genshin-style warm subsurface terminator band along light/shadow boundary
             let sss_term = exp(-pow((ndotl - 0.08) / 0.14, 2.0)) * (1.0 - abs(band * 2.0 - 1.0) * 0.45);
             let sss_w = select(0.32, 0.44, is_face_sdf);
             col = mix(col, min(col * vec3<f32>(1.08, 0.96, 0.91) + vec3<f32>(0.020, 0.005, 0.002), vec3<f32>(1.0)), sss_term * sss_w);
 
-            // Surface-calibrated specular:
-            // - Face SDF: strictly 0.0 specular (silky matte anime skin, zero plastic ball glare)
-            // - Hair Angel-Ring: crisp horizontal halo highlight band on upper lit hair locks
-            // - Cloth / general MToon / Metallic: modulated by ORM roughness & metallic
             if (is_hair_angel) {
                 let h_vec = normalize(l + v);
                 let ndoth = max(dot(n, h_vec), 0.0);
@@ -347,12 +320,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             }
         }
 
-        // Restrained crown highlight (0.0 on matte anime face, subtle on cloth/hair)
         let spec_band = smoothstep(0.78, 0.88, ndotl);
         let spec_w = select(0.42, select(0.05, 0.0, is_face_sdf), is_v2);
         col = mix(col, min(col * 1.06 + vec3<f32>(0.018, 0.015, 0.012), vec3<f32>(1.0)), spec_band * spec_w);
 
-        // Anime Fresnel rim light along lit silhouette edge (respects MToon rimColor/lift/power)
         let ndotv = max(dot(n, v), 0.0);
         let rim_pow = select(3.0, max(obj.rim_color.w, 0.5), use_mtoon);
         let rim_lift = select(0.0, obj.mtoon_params.z, use_mtoon);
@@ -361,7 +332,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         let rim = pow(clamp(1.0 - ndotv + rim_lift, 0.0, 1.0), rim_pow) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
         col = clamp(col + rim_rgb * rim * 0.40, vec3<f32>(0.0), vec3<f32>(1.0));
         if (p_str > 0.001) {
-            // Subtle anime half-vector specular sheen (hair/crown highlight) + painterly finish
             let h_vec = normalize(l + v);
             let ndoth = max(dot(n, h_vec), 0.0);
             let anime_sheen = smoothstep(0.84, 0.94, ndoth) * smoothstep(0.0, 0.35, ndotl);
@@ -387,21 +357,17 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     }
 
     if (obj.params.z > 0.5) {
-        // Curved 2D face patch: sample crisp tiny-skia RGBA texture; discard transparent pixels
         if (tex.a < 0.04) {
             discard;
         }
         let srgb_tex = linear_to_srgb_vec3(tex.rgb);
-        // Very subtle light tint so 2D face integrates softly into the 3D head
         let face_shade = mix(0.92, 1.02, smoothstep(-0.35, 0.35, dot(n, l)));
         return vec4<f32>(clamp(srgb_tex * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), tex.a);
     }
 
-    // 2-band Ghibli cel shading with soft transition terminator (plus optional painterly brush edge)
     if (is_alpha_blend && obj.base_color.a < 0.004) {
         discard;
     }
-    // glTF MASK on untextured draws: honor alphaCutoff against the scalar base alpha.
     if (obj.extra_material.z >= 0.0 && obj.base_color.a < obj.extra_material.z) {
         discard;
     }
@@ -423,7 +389,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     }
 
     if (is_v2) {
-        // Genshin-style warm subsurface terminator + restrained matte specular highlight
         let sss_term = exp(-pow((ndotl - 0.10) / 0.15, 2.0));
         col = mix(col, min(col * vec3<f32>(1.07, 0.96, 0.91) + vec3<f32>(0.016, 0.005, 0.002), vec3<f32>(1.0)), sss_term * 0.34);
         let h_vec = normalize(l + v);
@@ -440,12 +405,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         }
     }
 
-    // Subtle warm top-light highlight on upper-lit crown
     let spec_band = smoothstep(0.78, 0.88, ndotl);
     let spec_w = select(0.45, 0.12, is_v2);
     col = mix(col, min(col * 1.08 + vec3<f32>(0.025, 0.02, 0.015), vec3<f32>(1.0)), spec_band * spec_w);
 
-    // Soft Fresnel rim light on lit silhouette edge
     let ndotv = max(dot(n, v), 0.0);
     let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.1, 0.45, ndotl) * obj.params.y;
     col = clamp(col + vec3<f32>(0.98, 0.94, 0.86) * rim * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -457,11 +420,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
     }
 
-    // Optional gentle atmospheric distance fog
     let dist = length(frame.camera_pos.xyz - in.world_pos);
     let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
     col = mix(col, frame.fog_color.rgb, fog_f);
 
-    // OPAQUE / MASK surfaces must write full coverage; only BLEND carries scalar alpha.
     return vec4<f32>(col, select(1.0, obj.base_color.a, is_alpha_blend));
 }

@@ -108,7 +108,6 @@ export function formatToastError(rawError?: string): string {
     return "Network error: Cannot reach endpoint";
   }
 
-  // Strip nested Effect Cause([Fail(... (cause: ...))]) wrappers
   let cleaned = str
     .replace(/^Request failed:\s*/i, "")
     .replace(/Cause\(\[Fail\([^)]*\(cause:\s*/i, "")

@@ -1,12 +1,6 @@
-//! Binary glTF 2.0 (.glb) reader.
 use super::json::{parse_json, JVal};
 use crate::io::prelude::*;
 
-/// Pure-Rust zero-dependency binary glTF 2.0 (`.glb`) mesh reader!
-/// Traverses scene-graph `nodes` (composing `matrix` / `translation`/`rotation`/`scale`, handling
-/// mirrored negative-determinant winding flips), supports TRIANGLES/STRIP/FAN modes, preserves
-/// `TEXCOORD_0`, `COLOR_0`, and decodes embedded PNG `baseColorTexture` for albedo re-baking!
-/// Converts glTF Y-up `(x, y, z)` to HullYeah Z-up `(x, -z, y)`.
 pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
         return Err("not a valid binary .glb (missing glTF header)".into());
@@ -202,7 +196,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                 5121 => (bin[o] as f64 / 255.0, bin[o + 1] as f64 / 255.0),
                 _ => (0.0, 0.0),
             };
-            // Convert glTF top-down v to internal OBJ bottom-up v
             out.push(Vec2::new(
                 if u.is_finite() { u } else { 0.0 },
                 if v.is_finite() { 1.0 - v } else { 0.0 },
@@ -326,7 +319,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
         Ok(out)
     };
 
-    // Build list of `(mesh_idx, world_transform, part_name)` by traversing the scene graph (or fallback to all meshes)
     let mut mesh_instances: Vec<(usize, Mat4, String)> = Vec::new();
     let mut name_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut alloc_part_name = |raw: Option<&str>, fallback_idx: usize| -> String {
@@ -392,7 +384,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             Mat4::from_trs(t, r, s)
         };
 
-        // Find root nodes from default scene (or nodes that are not children of any other node)
         let mut root_indices: Vec<usize> = Vec::new();
         let scene_idx = root.get("scene").and_then(|v| v.as_usize()).unwrap_or(0);
         if let Some(scenes) = root.get("scenes").and_then(|v| v.as_arr()) {
@@ -426,7 +417,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             }
         }
 
-        // Iterative DFS traversal with cycle guard
         let mut stack: Vec<(usize, Mat4, usize)> = root_indices
             .into_iter()
             .rev()
@@ -472,8 +462,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     let mut all_have_uv = true;
     let mut all_have_color = true;
 
-    // Decode all PBR materials from glTF `materials[]` (preserving baseColorFactor, metallic,
-    // roughness, emissive, names, and per-material embedded PNG baseColorTextures).
     let mut decoded_imgs: BTreeMap<usize, Arc<Texture2D>> = BTreeMap::new();
     let textures_arr = root.get("textures").and_then(|v| v.as_arr());
     let images_arr = root.get("images").and_then(|v| v.as_arr());
@@ -611,7 +599,7 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
         for prim in prims {
             let mode = prim.get("mode").and_then(|v| v.as_usize()).unwrap_or(4);
             if mode != 4 && mode != 5 && mode != 6 {
-                continue; // skip POINTS / LINES
+                continue;
             }
             let Some(attrs) = prim.get("attributes") else {
                 continue;
@@ -663,7 +651,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             let base = mesh.verts.len();
             for p_local in &raw_verts {
                 let p_w = world.transform_point(*p_local);
-                // glTF Y-up -> HullYeah Z-up: (x, -z, y)
                 mesh.verts.push(Vec3::new(p_w.x, -p_w.z, p_w.y));
             }
             if let Some(ref cols) = prim_cols {
@@ -704,7 +691,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                     }
                 }
                 5 => {
-                    // TRIANGLE_STRIP
                     for k in 0..raw_idxs.len().saturating_sub(2) {
                         if k % 2 == 0 {
                             emit_tri(raw_idxs[k], raw_idxs[k + 1], raw_idxs[k + 2]);
@@ -714,7 +700,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                     }
                 }
                 6 => {
-                    // TRIANGLE_FAN
                     if raw_idxs.len() >= 3 {
                         let root_v = raw_idxs[0];
                         for k in 1..(raw_idxs.len() - 1) {
@@ -738,7 +723,6 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     }
 
     if any_prim_mat {
-        // Populate legacy `mesh.albedo_tex` from the first material that carries a decoded PNG
         mesh.albedo_tex = parsed_mats.iter().find_map(|m| m.albedo_tex.clone());
         mesh.materials = parsed_mats;
     } else {

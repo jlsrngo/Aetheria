@@ -3,12 +3,9 @@ pub mod engine_endpoints;
 pub mod http_guard;
 pub mod studio;
 
-/// Re-export canonical 3D Scene Core (`core/scene-core`).
 pub use scene_core;
 pub use scene_core as engine;
 
-/// Re-export canonical Agent / LLM Runtime (`core/llm-runtime`) and its submodules so HTTP routes,
-/// desktop shell, and `src-tauri` share one clean host facade.
 pub use llm_runtime;
 pub use llm_runtime::{
     aetheria, binary_locator, bridge, cred_store, diff, file_changes, file_search,
@@ -16,7 +13,6 @@ pub use llm_runtime::{
     server_auth, session, tool,
 };
 
-/// Architectural Domain Boundary 3 facade (`studio_host`).
 pub mod studio_host {
     pub use crate::{desktop, engine_endpoints, http_guard, studio};
 }
@@ -43,12 +39,9 @@ pub async fn init_engine_and_bind(
     hostname: &str,
     port: u16,
 ) -> (tokio::net::TcpListener, String, u16) {
-    // 0. Initialize per-launch auth credentials and persist password files immediately
-    // so early WebView/media/IPC callers never read stale credentials from a previous run.
     let creds = crate::server_auth::init_server_credentials();
     crate::server_auth::persist_dev_server_password_files(creds);
 
-    // 1. Harvest local CLI credentials & start Local-CLI Bridge on :20188
     harvest_all();
     register_local_cli_to_config(LOCAL_CLI_BRIDGE_PORT);
     if let Err(e) = start_bridge_server(LOCAL_CLI_BRIDGE_PORT).await {
@@ -63,7 +56,6 @@ pub async fn init_engine_and_bind(
         );
     }
 
-    // 2. Recover any orphaned jobs/sessions from prior crash/restart (OpenCode SessionRestart)
     let recovered_jobs = session::job_registry::recover_orphaned_jobs_on_startup();
     if recovered_jobs > 0 {
         println!(
@@ -102,7 +94,6 @@ pub async fn init_engine_and_bind(
         }
     }
 
-    // 3. Credentials were initialized at step 0; bind TCP listener next
     let bind_addr = format!("{}:{}", hostname, port);
     let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
         Ok(l) => l,
@@ -123,7 +114,6 @@ pub async fn init_engine_and_bind(
     let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     let url = format!("http://{}:{}", hostname, actual_port);
 
-    // 5. Write ~/.aetheria/engine-info.json with complete dynamic stack metadata
     let info_path = aetheria_dot_dir().join("engine-info.json");
     let _ = std::fs::write(
         info_path,
@@ -170,15 +160,11 @@ pub fn build_router() -> Router {
         .layer(middleware::from_fn(cors_and_auth_middleware))
 }
 
-/// Same router, built once, so in-process dispatch does not re-register routes per call.
 fn shared_router() -> &'static Router {
     static ROUTER: std::sync::OnceLock<Router> = std::sync::OnceLock::new();
     ROUTER.get_or_init(build_router)
 }
 
-/// Dispatches a request through the same router the Axum server uses, without touching a socket.
-/// The desktop shell uses this so the UI never depends on the local HTTP port; third-party
-/// integrations still speak HTTP on 127.0.0.1:4096.
 pub async fn handle_local_request(
     method: &str,
     path: &str,

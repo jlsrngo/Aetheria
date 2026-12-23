@@ -1,11 +1,3 @@
-//! Tiny quantized (`int4`) contextual-bandit decision model for adaptive UV unwrapping.
-//!
-//! Architecture: `16 -> 24 -> 16 -> 12` integer-only MLP (`960` 4-bit packed weights = `480 B`,
-//! `832 B` total including biases, feature normalization, and fixed-point requantizers),
-//! zero external dependencies, `~1 µs` CPU/WASM inference, bit-exact across x86/ARM/WASM.
-//!
-//! Given 16 fast, invariant geometric features extracted from a `PolyMesh`, the model predicts
-//! expected UV packing quality for 12 diverse `UvPolicy` arms and selects `argmax`.
 
 use crate::math::Vec3;
 use crate::mesh::{EdgeAdjacency, PolyMesh};
@@ -14,51 +6,32 @@ pub const UV_FEATURE_DIM: usize = 16;
 pub const UV_NUM_ARMS: usize = 12;
 pub const UV_SPLIT_FEATURE_DIM: usize = 16;
 
-/// Candidate cut fractions (including thin rim/flange cuts at `0.12` / `0.88`, inspired by `hullyeah`).
 pub const SPLIT_FRACS: [f64; 7] = [0.12, 0.22, 0.35, 0.50, 0.65, 0.78, 0.88];
 
-/// Per-mesh UV unwrapping & packing strategy controlled by the tiny quantized decision model.
 #[derive(Debug, Clone, Copy)]
 pub struct UvPolicy {
-    /// Max angular drift from chart seed normal (`cos(theta)`).
     pub seed_dot_min: f64,
-    /// Minimum fill ratio (`area_3d / bbox_area`) below which concave charts are bisected.
     pub split_fill_thresh: f64,
-    /// Minimum face count to attempt concave bisection.
     pub split_min_faces: usize,
-    /// Required bbox-area reduction ratio (`sum_child_bb < parent_bb * split_gain_ratio`).
     pub split_gain_ratio: f64,
-    /// Maximum recursion depth for Pass-1 concave bisection.
     pub split_max_depth: usize,
-    /// Minimum wasted bbox area as a fraction of total mesh area.
     pub waste_frac: f64,
-    /// Pass-2 elongated-strip threshold as a multiple of `sqrt(total_mesh_area)`.
     pub target_max_side_mult: f64,
-    /// Pass-2 required worst-side reduction ratio.
     pub strip_gain_ratio: f64,
-    /// Pass-2 max recursion depth.
     pub strip_max_depth: usize,
-    /// Number of deterministic 2-opt swap permutation trials in MaxRects.
     pub perm_trials: usize,
-    /// Preferred first sort order index (`0=max, 1=area, 2=perim, 3=diff, 4=min, 5=ratio`).
     pub primary_sort: u8,
-    /// Preferred first MaxRects heuristic (`0=Bssf, 1=Blsf, 2=Baf, 3=Bl, 4=Cp`).
     pub primary_heur: u8,
-    /// Enable fold-free small-island absorption (from `hullyeah`) during segmentation.
     pub absorb_small: bool,
 }
 
 impl UvPolicy {
-    /// Exact pre-model baseline policy (Arm 0).
     pub const fn baseline() -> Self {
         UV_POLICY_ARMS[0]
     }
 }
 
-/// 12 diverse geometric UV strategy arms spanning prismatic, concave/L-shape, perforated plate,
-/// cylindrical/pipe, curved dome/organic, twisted/swept rail, and high-poly assembly regimes.
 pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
-    // Arm 0: Exact original baseline
     UvPolicy {
         seed_dot_min: 0.2588,
         split_fill_thresh: 0.8200,
@@ -74,7 +47,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 0,
         absorb_small: false,
     },
-    // Arm 1: Tight-curved balanced (Wave 2.5 style)
     UvPolicy {
         seed_dot_min: 0.5733,
         split_fill_thresh: 0.8500,
@@ -90,7 +62,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 1,
         absorb_small: false,
     },
-    // Arm 2: Aggressive concave / L-bracket & shell splitter
     UvPolicy {
         seed_dot_min: 0.3500,
         split_fill_thresh: 0.8800,
@@ -106,7 +77,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 0,
         absorb_small: false,
     },
-    // Arm 3: Tight strip slicer + island absorption (twisted bars, pipes, cylinders)
     UvPolicy {
         seed_dot_min: 0.4500,
         split_fill_thresh: 0.8400,
@@ -122,7 +92,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 2,
         absorb_small: true,
     },
-    // Arm 4: High-curvature dome / beveled cylinder / L-bracket (no absorption)
     UvPolicy {
         seed_dot_min: 0.7200,
         split_fill_thresh: 0.8600,
@@ -138,7 +107,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 1,
         absorb_small: false,
     },
-    // Arm 5: Medium-curvature + concave hybrid (beveled enclosures, mugs)
     UvPolicy {
         seed_dot_min: 0.5800,
         split_fill_thresh: 0.8800,
@@ -154,7 +122,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 0,
         absorb_small: false,
     },
-    // Arm 6: Fast compact prismatic + island absorption (clean boxes, twisted bars)
     UvPolicy {
         seed_dot_min: 0.2588,
         split_fill_thresh: 0.7800,
@@ -170,7 +137,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 0,
         absorb_small: true,
     },
-    // Arm 7: Low-drift strip preservation + aggressive length cut (twisted/swept rails)
     UvPolicy {
         seed_dot_min: 0.2000,
         split_fill_thresh: 0.8500,
@@ -186,7 +152,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 2,
         absorb_small: true,
     },
-    // Arm 8: Perforated plate / flange / concave shell specialist
     UvPolicy {
         seed_dot_min: 0.5000,
         split_fill_thresh: 0.9000,
@@ -202,7 +167,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 0,
         absorb_small: false,
     },
-    // Arm 9: Fine curvature + island absorption (spheres, domes, organic)
     UvPolicy {
         seed_dot_min: 0.6600,
         split_fill_thresh: 0.8400,
@@ -218,7 +182,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 4,
         absorb_small: true,
     },
-    // Arm 10: Loose-curvature moderate-split + absorption (smooth ducts, revolved vessels)
     UvPolicy {
         seed_dot_min: 0.3800,
         split_fill_thresh: 0.8600,
@@ -234,7 +197,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
         primary_heur: 0,
         absorb_small: true,
     },
-    // Arm 11: Conservative low-chart budget (heavy assemblies, clean boxes/mugs)
     UvPolicy {
         seed_dot_min: 0.3000,
         split_fill_thresh: 0.7800,
@@ -252,7 +214,6 @@ pub const UV_POLICY_ARMS: [UvPolicy; UV_NUM_ARMS] = [
     },
 ];
 
-/// Extract 16 fast, deterministic, scale/translation-invariant geometric features from `mesh`.
 pub fn extract_uv_features(mesh: &PolyMesh, angle_deg: f64, _margin: f32) -> [f32; UV_FEATURE_DIM] {
     let nf = mesh.faces.len();
     let nv = mesh.verts.len();
@@ -274,7 +235,6 @@ pub fn extract_uv_features(mesh: &PolyMesh, angle_deg: f64, _margin: f32) -> [f3
     extract_uv_features_cached(mesh, angle_deg, &face_n, &face_c, &face_a, total_area, &adj)
 }
 
-/// Extract 16 mesh features reusing precomputed normals, centroids, areas, and adjacency (0 redundant scans).
 pub fn extract_uv_features_cached(
     mesh: &PolyMesh,
     angle_deg: f64,
@@ -292,7 +252,6 @@ pub fn extract_uv_features_cached(
 
     let cos_thresh = angle_deg.clamp(5.0, 179.0).to_radians().cos();
 
-    // Bounding box & per-face stats
     let mut bb_min = Vec3::splat(f64::INFINITY);
     let mut bb_max = Vec3::splat(f64::NEG_INFINITY);
     for &v in &mesh.verts {
@@ -336,7 +295,6 @@ pub fn extract_uv_features_cached(
     let total_area_safe = total_area.max(1e-12);
     let centroid = area_weighted_centroid / total_area_safe;
 
-    // Rotation-invariant compactness proxy (surface area / 4*pi*R_rms^2) and dominant-normal alignment
     let mut r2_sum = 0.0f64;
     let mut dom_aligned_area = 0.0f64;
     for fi in 0..nf {
@@ -356,7 +314,6 @@ pub fn extract_uv_features_cached(
         .clamp(0.0, 1.0);
     let dom_aligned_frac = (dom_aligned_area / total_area_safe).clamp(0.0, 1.0);
 
-    // Dihedral edge distribution & genus proxy
     let ne = adj.edge_faces.len();
     let mut n_interior = 0usize;
     let mut n_flat = 0usize;
@@ -386,7 +343,6 @@ pub fn extract_uv_features_cached(
             } else {
                 n_sharp += 1;
             }
-            // Concave / reflex edge check: centroid of fb lies in +na half-space
             let elen = (mesh.verts[v] - mesh.verts[u]).len().max(1e-9);
             if (face_c[fb] - face_c[fa]).dot(na) > 1e-4 * elen {
                 n_concave += 1;
@@ -435,13 +391,6 @@ pub fn extract_uv_features_cached(
     ]
 }
 
-// ---------------------------------------------------------------------------
-// Quantized `int4` Contextual-Bandit MLP (`16 -> 24 -> 16 -> 12`, 832 bytes)
-// ---------------------------------------------------------------------------
-// Trained offline via QAT on 706 synthetic procedural Sculta meshes across 18
-// geometric families (strictly disjoint from UV benchmarks) and selected on
-// 178 unseen synthetic validation meshes.
-// Footprint: 480 B packed int4 weights + 208 B i32 biases + 144 B norm/scales = 832 B total.
 
 const MODEL_ENABLED: bool = true;
 const H1: usize = 24;
@@ -515,8 +464,6 @@ const B3: [i32; UV_NUM_ARMS] = [
     18, 22, 6, -18, 11, 19, -48, 25, 16, -15, 3, -20,
 ];
 
-/// Dot product of an `int8` activation slice against a row of nibble-packed signed `int4` weights
-/// (offset-binary `w + 8`, low nibble = even index, high nibble = odd index).
 #[inline]
 fn dot_int4_row(packed: &[u8], row_byte_offset: usize, x: &[i8]) -> i32 {
     let mut acc = 0i32;
@@ -530,13 +477,11 @@ fn dot_int4_row(packed: &[u8], row_byte_offset: usize, x: &[i8]) -> i32 {
     acc
 }
 
-/// Evaluate the pure-integer `int4` Q-network and return raw scores for all 12 policy arms.
 pub fn score_policy_arms(features: &[f32; UV_FEATURE_DIM]) -> [i32; UV_NUM_ARMS] {
     if !MODEL_ENABLED {
         return [0; UV_NUM_ARMS];
     }
 
-    // Quantize normalized features to signed int8 (Q2.5: scale = 32)
     let mut q0 = [0i8; UV_FEATURE_DIM];
     for i in 0..UV_FEATURE_DIM {
         let f = if features[i].is_finite() { features[i] } else { 0.0 };
@@ -545,7 +490,6 @@ pub fn score_policy_arms(features: &[f32; UV_FEATURE_DIM]) -> [i32; UV_NUM_ARMS]
         q0[i] = q as i8;
     }
 
-    // Layer 1: 16 -> 24 (int4 * int8 -> i32 + ReLU + fixed-point requant to [0, 127])
     let mut q1 = [0i8; H1];
     for o in 0..H1 {
         let acc = B1[o] + dot_int4_row(&W1_PACKED, o * (UV_FEATURE_DIM / 2), &q0);
@@ -556,7 +500,6 @@ pub fn score_policy_arms(features: &[f32; UV_FEATURE_DIM]) -> [i32; UV_NUM_ARMS]
         };
     }
 
-    // Layer 2: 24 -> 16 (int4 * int8 -> i32 + ReLU + fixed-point requant to [0, 127])
     let mut q2 = [0i8; H2];
     for o in 0..H2 {
         let acc = B2[o] + dot_int4_row(&W2_PACKED, o * (H1 / 2), &q1);
@@ -567,7 +510,6 @@ pub fn score_policy_arms(features: &[f32; UV_FEATURE_DIM]) -> [i32; UV_NUM_ARMS]
         };
     }
 
-    // Layer 3: 16 -> 12 linear Q-value head
     let mut out = [0i32; UV_NUM_ARMS];
     for o in 0..UV_NUM_ARMS {
         out[o] = B3[o] + dot_int4_row(&W3_PACKED, o * (H2 / 2), &q2);
@@ -575,7 +517,6 @@ pub fn score_policy_arms(features: &[f32; UV_FEATURE_DIM]) -> [i32; UV_NUM_ARMS]
     out
 }
 
-/// Predict the optimal UV strategy arm index (`0..12`) for `mesh`.
 pub fn predict_policy_arm(mesh: &PolyMesh, angle_deg: f64, margin: f32) -> usize {
     if !MODEL_ENABLED {
         return 0;
@@ -584,7 +525,6 @@ pub fn predict_policy_arm(mesh: &PolyMesh, angle_deg: f64, margin: f32) -> usize
     predict_arm_from_features(&feats)
 }
 
-/// Predict the optimal UV strategy arm index (`0..12`) reusing precomputed mesh geometry & adjacency.
 pub fn predict_policy_arm_cached(
     mesh: &PolyMesh,
     angle_deg: f64,
@@ -615,16 +555,7 @@ fn predict_arm_from_features(feats: &[f32; UV_FEATURE_DIM]) -> usize {
     best_arm
 }
 
-// ---------------------------------------------------------------------------
-// Quantized `int4` Non-Myopic Chart Split-Cut Pre-Ranker (`16 -> 24 -> 12 -> 1`)
-// ---------------------------------------------------------------------------
-// Inspired by `hullyeah/hull_policy.rs`: scores 28 candidate cuts (U, V, +45°, -45°
-// × 7 fractions) in ~15 µs using cheap O(F) 2D features so Pass 1 only invokes
-// expensive sparse LSCM solves on the Top-K ranked cuts.
 
-// Trained quantized `int4` chart split-cut pre-ranker (`16 -> 24 -> 12 -> 1`)
-// Footprint: 342 B packed int4 weights + 148 B i32 biases + 144 B norm/scales = 634 B total.
-// Val Top-3 Recall: 93.5% (regret 0.0045 vs heuristic 0.0332) on 828 unseen chart split groups.
 pub const SPLIT_MODEL_ENABLED: bool = true;
 const SH1: usize = 24;
 const SH2: usize = 12;
@@ -683,8 +614,6 @@ const SW3_PACKED: [u8; SH2 / 2] = [
 ];
 const SB3: i32 = -7;
 
-/// Score a single candidate 2D chart split cut (`16 -> 24 -> 12 -> 1` packed `int4` MLP).
-/// When `SPLIT_MODEL_ENABLED == false`, falls back to ranking by `aabb_gain` (`features[8]`).
 #[inline]
 pub fn score_split_cut(features: &[f32; UV_SPLIT_FEATURE_DIM]) -> i32 {
     if !SPLIT_MODEL_ENABLED {

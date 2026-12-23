@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 #[test]
 fn messy_genai_statue_repairs_to_watertight_and_decimates_cleanly() {
-    // Generate messy raw scan: 1200+ tris, 4 holes, 5 floating debris shards, 20% flipped tris, 100x cm scale!
     let mut m = generate_scan_fixture("statue", 6, 0.008, 4, 5, 0.20, 100.0).unwrap();
     let raw = m.stats();
     assert!(!raw.watertight, "raw scan must start non-watertight");
@@ -38,7 +37,6 @@ fn messy_genai_statue_repairs_to_watertight_and_decimates_cleanly() {
     assert!(repaired.grounded);
     assert!((repaired.bbox.size().z - 1.8).abs() < 1e-3);
 
-    // Garland-Heckbert QEM decimate down to 250 tris while keeping watertightness!
     decimate_qem(&mut m, 250);
     let dec = m.stats();
     assert!(
@@ -52,13 +50,11 @@ fn messy_genai_statue_repairs_to_watertight_and_decimates_cleanly() {
         dec.boundary_edges, dec.non_manifold_edges, dec.winding_conflicts
     );
 
-    // UV unwrap & pack
     let uv = unwrap_and_pack_uvs(&mut m, 45.0, 0.01);
     assert!(uv.charts >= 1);
     assert!(uv.coverage > 0.20, "UV coverage too low: {}", uv.coverage);
     assert_eq!(uv.overlapping_charts, 0);
 
-    // Convex hull decomposition
     let hr = decompose_convex_hulls(&m, 6, 0.08, 32);
     assert!(!hr.hulls.is_empty() && hr.hulls.len() <= 6);
     assert!(hr.max_verts_per_hull <= 32);
@@ -115,7 +111,6 @@ fn messy_genai_statue_repairs_to_watertight_and_decimates_cleanly() {
 
 #[test]
 fn weld_bridges_spatial_hash_cell_boundaries() {
-    // Two triangles whose shared seam vertices straddle x = 1.0 (cell boundary at eps = 1e-2)
     let mut m = Mesh::new("seam");
     m.verts = vec![
         Vec3::new(0.0, 0.0, 0.0),
@@ -139,7 +134,6 @@ fn repair_non_manifold_strips_fins_and_duplicates() {
     let mut m = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut m, 1e-5);
     assert!(m.stats().watertight);
-    // Inject a duplicate reversed face and a dangling non-manifold fin on an existing edge
     let t0 = m.tris[0];
     m.tris.push([t0[0], t0[2], t0[1]]);
     let fin_v = m.verts.len();
@@ -164,7 +158,6 @@ fn concave_hole_ear_clipping_closes_without_adding_center_spike() {
     let mut m = generate_scan_fixture("crate", 4, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut m, 1e-5);
     fix_normals(&mut m);
-    // Punch an L-shaped multi-triangle concave hole on the top (+Z) face (z > 0.99)
     let mut drop_set = std::collections::HashSet::new();
     for (ti, &t) in m.tris.iter().enumerate() {
         let c = (m.verts[t[0]] + m.verts[t[1]] + m.verts[t[2]]) / 3.0;
@@ -217,7 +210,6 @@ fn malformed_inputs_never_panic() {
         assert!(decode_png(bad).is_err());
     }
     assert!(parse_obj("v nan inf 0\nf 999 1000 1001\n", "bad").is_err());
-    // Valid-looking PNG header with corrupt zlib payload
     let mut corrupt_png = vec![137, 80, 78, 71, 13, 10, 26, 10];
     corrupt_png.extend_from_slice(&[0, 0, 0, 13]);
     corrupt_png.extend_from_slice(b"IHDR");

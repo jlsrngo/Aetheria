@@ -1,10 +1,6 @@
-//! Bridge edge chains and 2D slice contour support checks.
 use super::prelude::*;
 use super::*;
 
-// -----------------------------------------------------------------------------
-// Bridge Chain Helpers
-// -----------------------------------------------------------------------------
 
 pub(crate) fn build_edge_chains(edges: &[(usize, usize)]) -> Vec<(Vec<usize>, bool)> {
     if edges.is_empty() {
@@ -18,7 +14,6 @@ pub(crate) fn build_edge_chains(edges: &[(usize, usize)]) -> Vec<(Vec<usize>, bo
     let mut used = vec![false; edges.len()];
     let mut chains = Vec::new();
 
-    // Walk open chains starting from degree-1 endpoints first
     let mut starts: Vec<usize> = adj
         .iter()
         .filter(|(_, nbrs)| nbrs.len() == 1)
@@ -53,7 +48,6 @@ pub(crate) fn build_edge_chains(edges: &[(usize, usize)]) -> Vec<(Vec<usize>, bo
         }
     }
 
-    // Remaining closed loops or components
     let mut all_verts: Vec<usize> = adj.keys().copied().collect();
     all_verts.sort_unstable();
     for s in all_verts {
@@ -95,9 +89,6 @@ pub(crate) fn build_edge_chains(edges: &[(usize, usize)]) -> Vec<(Vec<usize>, bo
     chains
 }
 
-// -----------------------------------------------------------------------------
-// 2D Slice Contour Extraction & Winding-Number Support Check
-// -----------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
 pub(crate) struct SliceSeg {
@@ -393,7 +384,6 @@ pub(crate) fn is_loop_supported_by_prev(
         return false;
     }
 
-    // Sample up to 32 vertices + 1 scanline interior point
     let step = (lp.pts.len() / 32).max(1);
     let mut samples: Vec<(f64, f64)> = lp.pts.iter().step_by(step).copied().collect();
     if let Some(ip) = interior_point_of_loop(lp) {
@@ -416,7 +406,6 @@ pub(crate) fn is_loop_supported_by_prev(
         }
     }
 
-    // Check whether any solid point of prev_loops supports lp from underneath (covers wide flanges & hollow flanged pipes)
     for &pi in &aabb_overlap_prev {
         let prev = &prev_loops[pi];
         let p_step = (prev.pts.len() / 32).max(1);
@@ -433,7 +422,6 @@ pub(crate) fn is_loop_supported_by_prev(
         }
     }
 
-    // Check crossing edges (thin crossing ribs)
     for &pi in &aabb_overlap_prev {
         let prev = &prev_loops[pi];
         for i in 0..lp.pts.len() {

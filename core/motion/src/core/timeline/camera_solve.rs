@@ -1,21 +1,7 @@
-//! Camera solving (`aetheria-motion`, roadmap M11) — deterministic camera resection
-//! and refinement from 2D/3D correspondences, in the spirit of Blender's libmv
-//! multiview/bundle-adjustment pipeline (`intern/libmv/libmv/multiview`):
-//!
-//! - **PnP resection**: Direct Linear Transform (DLT) recovers a camera pose
-//!   `X_cam = R * X_world + t` from known 3D points and normalized 2D observations.
-//! - **Triangulation**: DLT multi-view point reconstruction from camera poses.
-//! - **Bundle adjustment**: Levenberg-Marquardt refinement of cameras + points with a
-//!   numeric Jacobian (no external linear-algebra dependency).
-//!
-//! Observation convention: normalized image coordinates (`u = x/z`, `v = y/z` in camera
-//! space), i.e. principal point at origin and focal length 1 — exactly what
-//! [`super::tracking_solve`] tracks in pixel space after calibration normalization.
 
 use glam::{Mat3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// World-to-camera pose: `X_cam = R * X_world + t`, normalized projection `u = x/z, v = y/z`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CameraPose {
@@ -31,7 +17,6 @@ impl CameraPose {
         }
     }
 
-    /// Projects a world point to normalized image coordinates (`None` when behind/at camera).
     pub fn project(&self, point: Vec3) -> Option<Vec2> {
         let pc = self.rotation * point + self.translation;
         if pc.z <= 1e-6 {
@@ -87,7 +72,6 @@ fn solve_dense(a_in: &[Vec<f64>], b_in: &[f64]) -> Option<Vec<f64>> {
     Some(x)
 }
 
-/// Smallest-eigenvalue eigenvector of a symmetric matrix via shifted inverse iteration.
 fn smallest_eigenvector_sym(a: &[Vec<f64>]) -> Option<Vec<f64>> {
     let n = a.len();
     if n == 0 || a.iter().any(|r| r.len() != n) {
@@ -137,7 +121,6 @@ fn mat3_rows(m: &Mat3) -> [[f64; 3]; 3] {
     ]
 }
 
-/// Solves a camera pose from 3D-2D correspondences via DLT resection (normalized coords).
 pub fn solve_camera_pnp(points3d: &[Vec3], points2d: &[Vec2]) -> Result<CameraPose, String> {
     if points3d.len() != points2d.len() {
         return Err("[CHECK] PnP inputs have mismatched lengths".into());
@@ -148,7 +131,6 @@ pub fn solve_camera_pnp(points3d: &[Vec3], points2d: &[Vec2]) -> Result<CameraPo
     if points3d.iter().any(|p| !p.is_finite()) || points2d.iter().any(|p| !p.is_finite()) {
         return Err("[CHECK] PnP inputs contain NaN/Inf".into());
     }
-    // Accumulate A^T A for the 12-parameter projection matrix P (row-major).
     let mut ata = vec![vec![0.0f64; 12]; 12];
     let mut add_equation = |row: [f64; 12]| {
         for i in 0..12 {
@@ -189,7 +171,6 @@ pub fn solve_camera_pnp(points3d: &[Vec3], points2d: &[Vec2]) -> Result<CameraPo
     if !(scale > 1e-12) {
         return Err("[CHECK] PnP DLT scale collapsed".into());
     }
-    // Orthonormalize rows (Gram-Schmidt), enforce right-handed rotation.
     let v3 = Vec3::new(m_new[2][0] as f32, m_new[2][1] as f32, m_new[2][2] as f32);
     let r3 = v3.normalize();
     let m1 = Vec3::new(m_new[0][0] as f32, m_new[0][1] as f32, m_new[0][2] as f32);
@@ -215,7 +196,6 @@ pub fn solve_camera_pnp(points3d: &[Vec3], points2d: &[Vec2]) -> Result<CameraPo
     Ok(pose)
 }
 
-/// Triangulates one 3D point from multi-view normalized observations via DLT.
 pub fn triangulate_point(
     cameras: &[CameraPose],
     observations: &[(usize, Vec2)],
@@ -267,7 +247,6 @@ pub fn triangulate_point(
     ))
 }
 
-/// Mean reprojection error (normalized units) over all observations.
 pub fn mean_reprojection_error(
     cameras: &[CameraPose],
     points: &[Vec3],
@@ -292,12 +271,10 @@ pub fn mean_reprojection_error(
     Ok(sum / observations.len() as f64)
 }
 
-/// Bundle-adjustment parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BundleAdjustmentConfig {
     pub iterations: usize,
-    /// Levenberg damping added to the JTJ diagonal (relative).
     pub damping: f64,
 }
 
@@ -319,8 +296,6 @@ fn delta_rotation(w: Vec3) -> Mat3 {
     }
 }
 
-/// Refines cameras + points jointly (Levenberg-Marquardt, numeric Jacobian) to minimize
-/// reprojection error. Returns the final mean reprojection error.
 pub fn bundle_adjust(
     cameras: &mut [CameraPose],
     points: &mut [Vec3],
@@ -364,8 +339,6 @@ pub fn bundle_adjust(
         }
         let r0 = residuals(cameras, points);
         let m = r0.len();
-        // Numeric Jacobian (central differences per parameter block are too costly;
-        // forward differences with fixed epsilons are deterministic and sufficient here).
         let mut jac = vec![vec![0.0f64; n_params]; m];
         let eps_rot = 1e-6f32;
         let eps_lin = 1e-6f32;
@@ -419,7 +392,6 @@ pub fn bundle_adjust(
                 }
             }
         }
-        // Normal equations (J^T J + lambda*diag) delta = -J^T r.
         let mut normal = vec![vec![0.0f64; n_params]; n_params];
         let mut rhs = vec![0.0f64; n_params];
         for row in 0..m {
@@ -504,7 +476,6 @@ mod tests {
         let recovered = solve_camera_pnp(&points, &obs).unwrap();
         let err = mean_reprojection_error(&[recovered.clone()], &points, &obs.iter().enumerate().map(|(i, o)| (0, i, *o)).collect::<Vec<_>>()).unwrap();
         assert!(err < 1e-3, "pnp reprojection err={err}");
-        // Rotation agreement: R_rec * R_true^T should be near identity.
         let rel = recovered.rotation * cam.rotation.transpose();
         let trace = rel.to_cols_array()[0] + rel.to_cols_array()[4] + rel.to_cols_array()[8];
         let angle = ((trace - 1.0) * 0.5).clamp(-1.0, 1.0).acos();
@@ -526,7 +497,6 @@ mod tests {
             obs.push((1usize, i, cam2.project(*p).unwrap()));
         }
 
-        // Triangulation from the two exact cameras recovers the points.
         for (i, p) in points.iter().enumerate() {
             let recovered = triangulate_point(
                 &cameras,
@@ -536,7 +506,6 @@ mod tests {
             assert!((recovered - *p).length() < 1e-3, "point {i}: {recovered} vs {p}");
         }
 
-        // Perturb structure + second camera, then bundle-adjust back to (near) zero.
         let mut moved_points = points.clone();
         for (i, p) in moved_points.iter_mut().enumerate() {
             if i % 2 == 0 {

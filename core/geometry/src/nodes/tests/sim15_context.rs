@@ -15,7 +15,6 @@ fn cube(s: f64) -> GeoNodeKind {
 
 #[test]
 fn kmot_sim15_control_flow_and_context_nodes() {
-    // MenuSwitch selects the second cube.
     let g = graph(
         vec![
             ("a", cube(1.0)),
@@ -27,7 +26,6 @@ fn kmot_sim15_control_flow_and_context_nodes() {
     let m = g.evaluate_mesh(&BTreeMap::new()).unwrap();
     let max_x = m.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
     assert!((max_x - 1.0).abs() < 1e-9, "menu switch picked 2-size cube: {max_x}");
-    // IndexSwitch out-of-range is a [CHECK] error.
     let g2 = graph(
         vec![
             ("a", cube(1.0)),
@@ -36,7 +34,6 @@ fn kmot_sim15_control_flow_and_context_nodes() {
         "sel",
     );
     assert!(g2.evaluate_mesh(&BTreeMap::new()).unwrap_err().contains("[CHECK]"));
-    // Viewer passthrough + evaluate_viewer preview.
     let g3 = graph(
         vec![
             ("a", cube(1.0)),
@@ -46,7 +43,6 @@ fn kmot_sim15_control_flow_and_context_nodes() {
     );
     let mv = g3.evaluate_viewer("view", &BTreeMap::new()).unwrap();
     assert!(matches!(mv, GeoValue::Mesh(_)), "viewer returns mesh value");
-    // Warning passthrough + collect.
     let g4 = graph(
         vec![
             ("a", cube(1.0)),
@@ -56,7 +52,6 @@ fn kmot_sim15_control_flow_and_context_nodes() {
     );
     assert_eq!(g4.collect_warnings(), vec!["careful".to_string()]);
     assert!(g4.evaluate_mesh(&BTreeMap::new()).is_ok());
-    // ObjectInfo passthrough of an external mesh; unknown key errors.
     let mut ext = BTreeMap::new();
     ext.insert("hero".to_string(), PolyMesh::new());
     let mut ext_mesh = crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1);
@@ -71,7 +66,6 @@ fn kmot_sim15_control_flow_and_context_nodes() {
 
 #[test]
 fn kmot_sim15_nested_node_group_and_scene_time() {
-    // Subgraph: Transform("input", translate +x by 1).
     let sub = graph(
         vec![
             ("ext", GeoNodeKind::ExternalMesh { input_key: "input".into() }),
@@ -104,7 +98,6 @@ fn kmot_sim15_nested_node_group_and_scene_time() {
     let min_x = m.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
     assert!((min_x - 0.5).abs() < 1e-9, "group translated cube by +1: min_x={min_x}");
 
-    // SceneTime field drives SetPosition displacement along normals.
     let g2 = graph(
         vec![
             (
@@ -138,7 +131,6 @@ fn kmot_sim15_nested_node_group_and_scene_time() {
         (z2 - z0 - 1.0).abs() < 0.05,
         "SceneTime*0.5 at t=2 must displace +1.0 along normal: z0={z0} z2={z2}"
     );
-    // Direct FieldContext scene_time_s path also works outside graph scope.
     let ctx = FieldContext { scene_time_s: 3.5, ..Default::default() };
     assert_eq!(FieldExpr::SceneTime.eval(&ctx), 3.5);
 }

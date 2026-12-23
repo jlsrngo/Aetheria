@@ -1,6 +1,3 @@
-//! Document Edit Tool — mirrors `packages/opencode/src/tool/edit.ts`.
-//! Modifies existing files with CRLF/LF normalization and cascading fuzzy replacers
-//! (Simple, LineTrimmed, BlockAnchor, WhitespaceNormalized, IndentationFlexible, TrimmedBoundary).
 
 use serde_json::{json, Value};
 
@@ -11,7 +8,6 @@ use super::edit_matchers::{
 use super::resolve_writable_isolated_path;
 use crate::session::message::emit_event;
 
-/// Default line limit for un-ranged `oldString` replacements without explicit `startLine`/`endLine`.
 pub const DEFAULT_MAX_UNRANGED_EDIT_LINES: usize = 800;
 
 fn resolve_max_unranged_edit_lines() -> usize {
@@ -36,7 +32,6 @@ fn is_short_scene_script(path: &std::path::Path) -> bool {
     norm.contains("/script/") && file_name.starts_with("scene") && file_name.ends_with(".js")
 }
 
-/// Enforces line-ranged or full-`write` edits instead of fragile multi-line `oldString` blobs.
 pub fn validate_edit_strategy(
     path: &std::path::Path,
     norm_old: &str,
@@ -123,7 +118,6 @@ fn convert_to_line_ending(text: &str, ending: &str) -> String {
     }
 }
 
-/// Finds the closest line window in `content` when `old_string` misses by a few characters.
 fn find_closest_snippet(content: &str, old_string: &str) -> Option<String> {
     let file_lines: Vec<&str> = content.lines().collect();
     let needle_lines: Vec<&str> = old_string
@@ -217,7 +211,6 @@ fn replace_line_range(
     Ok((out.join("\n"), 1))
 }
 
-/// Applies OpenCode-style cascading replacers on LF-normalized content.
 pub fn replace_content(
     content: &str,
     old_string: &str,

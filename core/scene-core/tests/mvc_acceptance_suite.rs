@@ -1,13 +1,3 @@
-//! Aetheria Minimum Viable Capability Acceptance Suite (`AT-01` .. `AT-10`, `AT-12`).
-//!
-//! Proves ONE consistent articulated humanoid entity flowing end-to-end across all kernels
-//! with ZERO dummy skeletons, ZERO dummy meshes, and ZERO dummy animations:
-//!   ConstructionIr -> FormaSession -> Hullyeah conditioning (provenance + attributes)
-//!   -> Rig Core (GVB + rig lint hygiene) -> Motion Core (walk -> stop -> look_at + raise_hand)
-//!   -> JoltPhysics (pure-Rust gravity/ground/collision) + XPBD Cloth (cloak)
-//!   -> Material Core (PBR skin/hair/shirt/pants/shoes/cloak)
-//!   -> Aetheria Render (wgpu) + Jolteon CPU (RenderAudit)
-//!   -> GLB export & LoadedGltfModel re-import roundtrip.
 
 use scene_core::unified_scene::{
     CharacterActionKind, CharacterActionSequence, CharacterActionStep, RenderBackend, UnifiedScene,
@@ -48,7 +38,6 @@ fn pixel_diff_count(a: &[u8], b: &[u8]) -> usize {
 
 #[test]
 fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
-    // AT-01: Generate articulated humanoid with separate editable body & clothing components
     let mut scene =
         UnifiedScene::build_canonical_humanoid("mvc_hero_001").expect("AT-01 humanoid build");
     for required in [
@@ -61,7 +50,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         );
     }
 
-    // AT-02: Mesh conditioning via Hullyeah preserves UVs, materials, watertight topology, and provenance
     scene.unwrap_missing_uvs().expect("unwrap before conditioning");
     let rev_before = scene.entities["torso"].mesh_revision;
     let prov = scene
@@ -79,7 +67,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     assert_eq!(scene.entities["torso"].mesh_revision, rev_before + 1);
     assert!(scene.entities["torso"].conditioning_provenance.is_some());
 
-    // Re-bind rig after torso conditioning so vertex counts match conditioned geometry
     let rig = scene.rig.as_ref().expect("AT-03 rig exists");
     assert!(rig.skeleton.bones.len() >= 14, "AT-03 humanoid bone hierarchy");
     assert!(rig.bindings.len() >= 14, "AT-03 skin bindings generated");
@@ -90,8 +77,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         hygiene.issues
     );
 
-    // AT-05 & AT-06: Compile realistic multi-stage character action sequence:
-    // walk forward (0..3.5s) -> smooth stop (3.5..4.0s) -> look_at right + raise_hand (4.0..5.0s)
     let seq = CharacterActionSequence {
         actor: "mvc_hero_001".into(),
         duration: 5.0,
@@ -145,7 +130,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         scene.motion_phase_tags
     );
 
-    // AT-04: Pose evaluation deforms mesh deterministically with zero frame accumulation
     let f0 = scene.evaluate_at(0.05).expect("eval t=0.05");
     let f_walk = scene.evaluate_at(1.75).expect("eval t=1.75");
     let f_walk_repeat = scene.evaluate_at(1.75).expect("repeat eval t=1.75");
@@ -199,8 +183,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         "AT-05 walk must articulate foot_l ankle pitch (rad={ankle_walk_rot:.4})"
     );
 
-    // AT-07: Physics (Jolt pure-Rust adapter) enforces gravity, ground contact, obstacle collision,
-    // AND feeds authoritative ground height & travel back into evaluated character poses & mesh.
     if let Some(ref mut jw) = scene.jolt_world {
         jw.add_body(BodyCreationSettings::static_box(
             "obstacle_crate",
@@ -241,7 +223,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         "AT-07 Jolt ground height must genuinely drive evaluated character mesh (y0={min_y_ground0:.3}, y_up={min_y_up:.3})"
     );
 
-    // AT-08: Cloth simulation (`cloak` XPBD soft-body + real Forma mesh + body colliders + scrub determinism)
     let cloak_spec = scene
         .cloth_bindings
         .get("cloak")
@@ -273,7 +254,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         "AT-08 scrubbing backward to t=0 must reset deterministically ({cloth_scrub_back_a} vs {cloth_scrub_back_b})"
     );
 
-    // AT-09: Material Core bakes distinct PBR maps (skin, eyes, hair, shirt, pants, shoes, cloak)
     let baked_mats = scene.bake_materials().expect("AT-09 bake materials");
     assert!(
         baked_mats >= 17,
@@ -286,7 +266,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         );
     }
 
-    // AT-10: Real rendering via BOTH AetheriaWgpu (when GPU available) AND JolteonCpu (always available)
     let cam = Camera3D {
         eye: Vec3::new(1.8, 1.5, 2.8),
         target: Vec3::new(0.0, 0.9, 0.4),
@@ -387,7 +366,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
             pixel_diff_count(&w_rgba1, &w_rgba2) > 80,
             "AT-10 AetheriaWgpu GPU render must show clear visual motion between t=0.05 and t=4.85"
         );
-        // MVC §2.6: Transparent background PNG verification on AetheriaWgpu NprV2
         let (_wft, w_rgba_tr, _) = scene
             .render_frame_with_backend(
                 RenderBackend::AetheriaWgpu,
@@ -410,7 +388,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         );
     }
 
-    // MVC §2.6: Transparent background verification on JolteonCpu
     let (_jft, j_rgba_tr, _) = scene
         .render_frame_with_backend(
             RenderBackend::JolteonCpu {
@@ -435,7 +412,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         "MVC 2.6 JolteonCpu transparent render must keep opaque foreground pixels"
     );
 
-    // MVC §2.4: End-to-end Jolt Ragdoll collapse under gravity & clean disable recovery
     let mut rag_scene = UnifiedScene::build_canonical_humanoid("mvc_ragdoll_check")
         .expect("MVC 2.4 ragdoll scene build");
     let head_z_before = rag_scene.evaluate_at(0.0).expect("ragdoll pre-eval").poses["head"]
@@ -455,7 +431,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     rag_scene.disable_jolt_ragdoll();
     assert!(rag_scene.jolt_ragdoll.is_none());
 
-    // AT-12: Export animated skinned textured GLB and re-import cleanly via LoadedGltfModel
     let glb_bytes = scene.export_glb_bytes().expect("AT-12 export GLB");
     assert!(glb_bytes.len() > 4096 && &glb_bytes[0..4] == b"glTF", "AT-12 valid GLB header");
     let json_len = u32::from_le_bytes(glb_bytes[12..16].try_into().unwrap()) as usize;
@@ -482,7 +457,6 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     assert!(!reimported.meshes.is_empty(), "AT-12 re-imported GLB must have meshes");
     assert!(!reimported.skins.is_empty(), "AT-12 re-imported GLB must preserve skeleton skin");
 
-    // MVC §2.1 & §3: Action-prompt compiler drives a Universal UnifiedScene cleanly
     let mut prompted = UnifiedScene::build_canonical_humanoid("mvc_prompt_knight")
         .expect("Universal canonical humanoid build");
     let pseq = UnifiedScene::parse_action_sequence_from_prompt(

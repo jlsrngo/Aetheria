@@ -1,8 +1,3 @@
-//! Stage 0 Radiometric, Sampling, Colorimetric & Adversarial Oracle Verification Suite.
-//! Zero external crates: includes pure-Rust chi-square p-value computation, Helmholtz reciprocity,
-//! full-domain white-furnace + glass energy tests, Veach 4-light glossy-bar MIS consistency,
-//! 10-light Local RIS unbiasedness, ZSobol stratification, Khronos PBR Neutral parity, and
-//! adversarial `--strict` negative tests.
 
 use render_cpu::bvh::SceneBvh;
 use render_cpu::cpu::bsdf::{eval_bsdf, eval_bsdf_pdf, sample_bsdf, SurfacePoint};
@@ -18,12 +13,8 @@ use render_cpu::ir::{
     RenderEngineKind, Scene, SceneObject, ToneMapper, Vec2, Vec3, PI, TAU,
 };
 
-// ============================================================================
-// Pure-Rust Chi-Square Upper-Tail P-Value (Regularized Incomplete Gamma Q(a, x))
-// ============================================================================
 
 fn ln_gamma(z: f64) -> f64 {
-    // Lanczos approximation (g=7, 9 coefficients), accurate to ~1e-13
     const COEFFS: [f64; 9] = [
         0.99999999999980993,
         676.5203681218851,
@@ -44,7 +35,6 @@ fn ln_gamma(z: f64) -> f64 {
     0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + x.ln()
 }
 
-/// Upper-tail regularized incomplete gamma Q(a, x) = P(chi2 >= 2x) for dof = 2a.
 fn chi2_p_value(chi2: f64, dof: usize) -> f64 {
     if dof == 0 || chi2 <= 0.0 {
         return 1.0;
@@ -53,7 +43,6 @@ fn chi2_p_value(chi2: f64, dof: usize) -> f64 {
     let x = 0.5 * chi2;
     let lg = ln_gamma(a);
     if x < a + 1.0 {
-        // Series representation for P(a, x), return 1 - P
         let mut ap = a;
         let mut sum = 1.0 / a;
         let mut del = sum;
@@ -68,7 +57,6 @@ fn chi2_p_value(chi2: f64, dof: usize) -> f64 {
         let p = sum * (-x + a * x.ln() - lg).exp();
         (1.0 - p).clamp(0.0, 1.0)
     } else {
-        // Continued fraction (Lentz's method) for Q(a, x)
         let mut b = x + 1.0 - a;
         let mut c = 1.0 / 1e-30;
         let mut d = 1.0 / b;
@@ -98,9 +86,6 @@ fn make_sp(pbr: OpenPbrParams) -> SurfacePoint {
     SurfacePoint::resolve(&mat, &[], Vec3::ZERO, Vec3::Z, Vec3::Z, [1.0, 0.0, 0.0, 1.0], Vec2::ZERO, true)
 }
 
-// ============================================================================
-// 1. ZSobol 1D & 2D Exact Stratification Test
-// ============================================================================
 
 #[test]
 fn test_zsobol_1d_and_2d_exact_stratification() {
@@ -139,9 +124,6 @@ fn test_zsobol_1d_and_2d_exact_stratification() {
     }
 }
 
-// ============================================================================
-// 2. BSDF Chi-Square PDF vs. Sampling Goodness-of-Fit Test (pbrt-v4 / Mitsuba)
-// ============================================================================
 
 #[test]
 fn test_bsdf_chi2_pdf_matches_sampling() {
@@ -194,14 +176,11 @@ fn test_bsdf_chi2_pdf_matches_sampling() {
     let d_theta = (0.5 * PI) / N_THETA as f32;
     let d_phi = TAU / N_PHI as f32;
 
-    // Non-trivial oblique view direction
     let wo = Vec3::new(0.6, 0.25, (1.0f32 - 0.36 - 0.0625).sqrt()).normalize();
 
     for (name, pbr) in &materials {
         let sp = make_sp(*pbr);
 
-        // 1. Numerically integrate eval_bsdf_pdf over each spherical cell (16x16 sub-quadrature so
-        //    sharp glossy GGX peaks are integrated well below 1/sqrt(N) statistical noise).
         let mut expected = vec![0.0f64; N_BINS + 1];
         let mut total_prob = 0.0f64;
         for it in 0..N_THETA {
@@ -225,10 +204,8 @@ fn test_bsdf_chi2_pdf_matches_sampling() {
                 total_prob += cell_p;
             }
         }
-        // Remaining probability mass goes to lower-hemisphere / rejected VNDF samples (returns None)
         expected[N_BINS] = ((1.0 - total_prob).max(0.0)) * N_SAMPLES as f64;
 
-        // 2. Histogram N_SAMPLES independent draws from sample_bsdf using simple PCG32 (strictly i.i.d. for chi2!)
         let mut observed = vec![0.0f64; N_BINS + 1];
         let mut state = 0x853c_49e6_748f_ea9bu64;
         let mut next_f32 = || -> f32 {
@@ -256,7 +233,6 @@ fn test_bsdf_chi2_pdf_matches_sampling() {
             }
         }
 
-        // 3. Pool low-expectation cells (E < 10.0) and compute Pearson's chi2 statistic
         let mut chi2 = 0.0f64;
         let mut dof = 0usize;
         let mut pool_e = 0.0f64;
@@ -279,7 +255,6 @@ fn test_bsdf_chi2_pdf_matches_sampling() {
         let dof = dof.saturating_sub(1);
         let p_val = chi2_p_value(chi2, dof);
         eprintln!("chi2[{name}]: chi2={chi2:.2} dof={dof} p={p_val:.5} total_pdf={total_prob:.5}");
-        // Bonferroni threshold: 0.01 / 5 = 0.002
         assert!(
             p_val > 0.002,
             "BSDF chi2 FAILED for '{name}': chi2={chi2:.2}, dof={dof}, p={p_val:.6}"
@@ -287,9 +262,6 @@ fn test_bsdf_chi2_pdf_matches_sampling() {
     }
 }
 
-// ============================================================================
-// 3. Helmholtz Reciprocity Sweep Across All OpenPBR Lobes
-// ============================================================================
 
 #[test]
 fn test_bsdf_helmholtz_reciprocity_all_lobes() {
@@ -388,16 +360,12 @@ fn test_bsdf_helmholtz_reciprocity_all_lobes() {
     }
 }
 
-// ============================================================================
-// 4. Full-Domain White-Furnace & Glass Transmission Energy Conservation
-// ============================================================================
 
 #[test]
 fn test_bsdf_full_domain_white_furnace_and_transmission() {
     let cos_list = [0.08f32, 0.25, 0.55, 0.90];
     let rough_list = [0.08f32, 0.30, 0.65, 0.95];
 
-    // A. Opaque dielectrics (specular + diffuse) and conductors across all angles & roughnesses
     for &metal in &[0.0f32, 1.0f32] {
         for &rough in &rough_list {
             let mut pbr = OpenPbrParams::default();
@@ -429,7 +397,6 @@ fn test_bsdf_full_domain_white_furnace_and_transmission() {
         }
     }
 
-    // B. Smooth & thin-walled non-absorbing glass transmission: total reflected + transmitted must be ~1.0 (never >1.02!)
     for &thin_walled in &[false, true] {
         let mut pbr = OpenPbrParams::default();
         pbr.base_color = [1.0, 1.0, 1.0];
@@ -464,15 +431,11 @@ fn test_bsdf_full_domain_white_furnace_and_transmission() {
     }
 }
 
-// ============================================================================
-// 5. Veach 4-Light Glossy-Bar MIS Consistency + 10-Light Local RIS Unbiasedness
-// ============================================================================
 
 fn build_veach_mis_scene(num_lights: usize) -> Scene {
     let mut scene = Scene::default();
     scene.env.preset = EnvPreset::Solid(Vec3::ZERO);
 
-    // 4 glossy horizontal bars of varying roughness reflecting area lights above them
     let roughs = [0.16f32, 0.28, 0.45, 0.68];
     for (idx, &r) in roughs.iter().enumerate() {
         let m = scene.add_mesh(make_box(&format!("bar_{idx}"), 5.0, 0.65, 0.04));
@@ -489,7 +452,6 @@ fn build_veach_mis_scene(num_lights: usize) -> Scene {
     }
 
     if num_lights == 4 {
-        // Classic Veach 4 area-disk lights with exponentially varied radii and equal power
         let radii = [0.07f32, 0.18, 0.42, 0.90];
         for (i, &rad) in radii.iter().enumerate() {
             let x = -2.1 + i as f32 * 1.4;
@@ -503,7 +465,6 @@ fn build_veach_mis_scene(num_lights: usize) -> Scene {
             ));
         }
     } else {
-        // 10-light array exercising Local RIS (m_cand = 4 when lights.len() > 8)
         for i in 0..num_lights {
             let x = -2.5 + (i as f32 / (num_lights - 1) as f32) * 5.0;
             scene.lights.push(Light::area_disk(
@@ -536,7 +497,6 @@ fn mean_and_var_lum(buf: &RenderBuffers) -> (f64, f64) {
 
 #[test]
 fn test_veach_mis_four_lights_and_ris_unbiasedness() {
-    // 1. Classic 4-light Veach glossy-bar MIS consistency (NEE-only vs BSDF-only vs Full MIS)
     let scene4 = build_veach_mis_scene(4);
     let bvh4 = SceneBvh::build(&scene4, false, 0);
     let env4 = BakedEnv::build(&scene4.env);
@@ -573,7 +533,6 @@ fn test_veach_mis_four_lights_and_ris_unbiasedness() {
         "Full MIS variance ({v_mis:.6}) must beat both NEE-only ({v_nee:.6}) and BSDF-only ({v_bsdf:.6})"
     );
 
-    // 2. 10-light Local RIS (m_cand=4) unbiasedness: FullMis must agree with BsdfOnly!
     let scene10 = build_veach_mis_scene(10);
     let bvh10 = SceneBvh::build(&scene10, false, 0);
     let env10 = BakedEnv::build(&scene10.env);
@@ -586,13 +545,9 @@ fn test_veach_mis_four_lights_and_ris_unbiasedness() {
     assert!(rel_ris < 4.5, "10-light RIS+MIS biased vs BSDF-only by {rel_ris:.2}%");
 }
 
-// ============================================================================
-// 6. Khronos PBR Neutral Reference Parity (17^3 HDR Rec.709 Lattice)
-// ============================================================================
 
 #[test]
 fn test_tonemap_pbr_neutral_matches_khronos_reference() {
-    // Exact KhronosGroup/ToneMapping PBR_Neutral/pbrNeutral.glsl reference
     fn khronos_ref(color: [f64; 3]) -> [f64; 3] {
         let start = 0.8 - 0.04;
         let desat = 0.15;
@@ -635,9 +590,6 @@ fn test_tonemap_pbr_neutral_matches_khronos_reference() {
     assert!(max_err < 1e-5, "PBR Neutral drifted from Khronos spec: max_err={max_err}");
 }
 
-// ============================================================================
-// 7. Adversarial `--strict` Negative Tests (Oracle Cannot Be Weakened!)
-// ============================================================================
 
 fn build_clean_studio() -> Scene {
     let mut scene = Scene::default();
@@ -683,7 +635,6 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
     let clean = render_scene(&base_scene, &cfg);
     assert!(clean.audit.strict_pass, "baseline studio must pass: {:?}", clean.audit.failures);
 
-    // 1. Injected NaN pixel -> must fail VAR_OK
     {
         let mut buf = clean.buffers.clone();
         buf.beauty[100] = Vec3::new(f32::NAN, 0.5, 0.5);
@@ -691,7 +642,6 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
         assert!(!a.strict_pass && a.failures.iter().any(|f| f.contains("VAR_OK") && f.contains("NaN")));
     }
 
-    // 2. Flat / blank frame -> must fail VAR_OK
     {
         let mut buf = clean.buffers.clone();
         buf.beauty.fill(Vec3::splat(0.25));
@@ -700,7 +650,6 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
         assert!(!a.strict_pass && a.failures.iter().any(|f| f.contains("VAR_OK") && f.contains("flat/blank")));
     }
 
-    // 3. Blown-out overexposure -> must fail EXP_OK
     {
         let mut cfg_hot = cfg;
         cfg_hot.exposure_ev = 9.0;
@@ -708,7 +657,6 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
         assert!(!out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("EXP_OK")));
     }
 
-    // 4. Pitch-black underexposure -> must fail EXP_OK
     {
         let mut cfg_dark = cfg;
         cfg_dark.exposure_ev = -10.0;
@@ -716,15 +664,13 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
         assert!(!out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("EXP_OK")));
     }
 
-    // 5. Hero clipped against frame border -> must fail CLIP=0
     {
         let mut sc = base_scene.clone();
-        sc.camera.shift_x = 0.42; // shifts hero_orb directly across the viewport border
+        sc.camera.shift_x = 0.42;
         let out = render_scene(&sc, &cfg);
         assert!(!out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("CLIP=0")), "failures: {:?}", out.audit.failures);
     }
 
-    // 6. Camera inside closed solid mesh -> must fail CAM_CLEAR
     {
         let mut sc = base_scene.clone();
         let box_m = sc.add_mesh(make_box("enclosure", 0.5, 0.5, 0.5));
@@ -736,7 +682,6 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
         assert!(!out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("CAM_CLEAR")));
     }
 
-    // 7. Preflight error (e.g. unapplied .blend modifier) -> must fail strict
     {
         let mut sc = base_scene.clone();
         sc.preflight_errors.push("BLEND_UNAPPLIED: object 'Cube' has unapplied Subdivision modifier".into());

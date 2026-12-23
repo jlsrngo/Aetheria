@@ -1,6 +1,3 @@
-//! A bevel must never return an open or self-intersecting surface from a closed solid:
-//! either it produces a valid watertight manifold (positive volume, zero self-intersections),
-//! or it fails cleanly with `"would leave an open surface"`.
 
 use geometry::boolean::{check_self_intersections, OverlapCheck, SELF_INTERSECTION_BUDGET};
 use geometry::core::{MeshInvariants, Scene};

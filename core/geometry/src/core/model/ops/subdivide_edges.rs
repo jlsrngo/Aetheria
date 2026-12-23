@@ -1,36 +1,21 @@
-//! Blender-parity `bmesh.ops.subdivide_edges` (`geometry::core::model::ops::subdivide_edges`, audit A13).
-//!
-//! Supports full quad/tri/n-gon edge-cut pattern routing, quad corner types
-//! (`InnerVert`, `Path`, `StraightCut`, `Fan`), grid fill, smooth Hermite displacement,
-//! deterministic fractal noise, and full corner/edge/face attribute interpolation.
 
 use super::*;
 use crate::core::model::attributes::AttributeDomain;
 
-/// Corner routing for quads with adjacent subdivided edges (Blender `eQuadCornerType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SubdivideQuadCornerType {
-    /// Inner vertex splits the corner into quad/tri sub-faces cleanly.
     #[default]
     InnerVert,
-    /// Connects cut endpoints along a continuous strip/path across the corner.
     Path,
-    /// Direct diagonal cut across the corner vertex.
     StraightCut,
-    /// Triangle fan from opposite vertex to every new edge-cut vertex.
     Fan,
 }
 
-/// Options for [`subdivide_edges_ex`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SubdivideOptions {
-    /// Number of cuts per selected edge (`cuts = 1` produces 2 segments per edge).
     pub cuts: usize,
-    /// Smoothness factor (`0.0..=10.0`) pushing new midpoints onto curved Hermite arcs.
     pub smooth: f64,
-    /// Fractal displacement magnitude (`>= 0.0`).
     pub fractal: f64,
-    /// Fraction (`0.0..=1.0`) aligning fractal offset along vertex normal vs isotropic noise.
     pub fractal_along_normal: f64,
     pub quad_corner_type: SubdivideQuadCornerType,
     pub use_grid_fill: bool,
@@ -127,8 +112,6 @@ fn hash_noise(vi: usize, seed: u64, channel: u64) -> f64 {
     (x as f64 / u64::MAX as f64) * 2.0 - 1.0
 }
 
-/// Subdivides selected edges with full Blender `bmo_subdivide` pattern, smooth, fractal, and
-/// attribute interpolation parity (audit A13).
 pub fn subdivide_edges_ex(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -139,7 +122,6 @@ pub fn subdivide_edges_ex(
     subdivide_edge_list(mesh, &edges, opts, op_id)
 }
 
-/// Explicit edge-list variant of [`subdivide_edges_ex`].
 pub fn subdivide_edge_list(
     mesh: &PolyMesh,
     edges: &[(usize, usize)],
@@ -190,7 +172,6 @@ pub fn subdivide_edge_list(
         out.color_layers.insert(cname.clone(), Vec::new());
     }
 
-    // Vertex normals for smooth/fractal along-normal displacement.
     let mut vert_nrms = vec![Vec3::ZERO; nv0];
     for fi in 0..mesh.faces.len() {
         let fn_vec = mesh.face_normal(fi) * mesh.face_area(fi).max(1e-12);
@@ -254,7 +235,6 @@ pub fn subdivide_edge_list(
         idx
     };
 
-    // 1. Subdivide each selected edge `(a, b)` into interior points `1..segs`.
     let mut edge_chain: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     for &(a, b) in &selected {
         if a >= nv0 || b >= nv0 || a == b {
@@ -270,7 +250,6 @@ pub fn subdivide_edge_list(
             let t = i as f64 / segs as f64;
             let mut p = pa + (pb - pa) * t;
             if opts.smooth.abs() > 1e-12 && elen > 1e-12 {
-                // Cubic Hermite tangent projection smooth arc matching Blender `subd_mid_smooth`.
                 let ed = (pb - pa) / elen;
                 let ta = ed - na * ed.dot(na);
                 let tb = ed - nb * ed.dot(nb);
@@ -358,7 +337,6 @@ pub fn subdivide_edge_list(
         }
     };
 
-    // 2. Per-face subdivision pattern routing.
     for (fi, face) in mesh.faces.iter().enumerate() {
         let m = face.verts.len();
         if m < 3 {
@@ -426,7 +404,6 @@ pub fn subdivide_edge_list(
             continue;
         }
 
-        // Helper for an edge `ei`'s full vertex chain `(start, mids..., end)` and corner data.
         let edge_chain_with_data = |ei: usize| -> Vec<(usize, CornerData)> {
             let ej = (ei + 1) % m;
             let mut res = Vec::new();
@@ -444,7 +421,6 @@ pub fn subdivide_edge_list(
         };
 
         if m == 4 && cut_indices.len() == 4 && opts.use_grid_fill {
-            // 4-edge full quad grid fill: `(segs+1) x (segs+1)` Coons/bilinear lattice.
             let bottom = edge_chain_with_data(0);
             let right = edge_chain_with_data(1);
             let top = edge_chain_with_data(2);
@@ -463,7 +439,6 @@ pub fn subdivide_edge_list(
                     } else if i == segs {
                         grid[j].push(right[j].clone());
                     } else {
-                        // Coons patch position combining edge-smooth positions smoothly.
                         let p_u = out.verts[left[segs - j].0] * (1.0 - u) + out.verts[right[j].0] * u;
                         let p_v = out.verts[bottom[i].0] * (1.0 - v) + out.verts[top[segs - i].0] * v;
                         let p_bil = cdata[0].pos * ((1.0 - u) * (1.0 - v))
@@ -504,7 +479,6 @@ pub fn subdivide_edge_list(
         }
 
         if m == 4 && cut_indices.len() == 2 && (cut_indices[1] - cut_indices[0]) == 2 {
-            // 2 opposite edges on quad -> parallel quad strips.
             let e0 = cut_indices[0];
             let e2 = cut_indices[1];
             let c_a = edge_chain_with_data(e0);
@@ -523,7 +497,6 @@ pub fn subdivide_edge_list(
         }
 
         if m == 4 && cut_indices.len() == 2 {
-            // 2 adjacent edges on quad -> corner type routing.
             let first = if (cut_indices[0] + 1) % 4 == cut_indices[1] {
                 cut_indices[0]
             } else {
@@ -537,7 +510,6 @@ pub fn subdivide_edge_list(
             let opp = (face.verts[fourth], cdata[fourth].clone());
             match opts.quad_corner_type {
                 SubdivideQuadCornerType::StraightCut | SubdivideQuadCornerType::Path => {
-                    // Corner triangle across `second` (`c_in[segs] == c_out[0]`), zero degenerate quads.
                     emit_face(
                         &mut out,
                         vec![c_in[segs - 1].0, c_in[segs].0, c_out[1].0],
@@ -545,7 +517,6 @@ pub fn subdivide_edge_list(
                         face,
                         fi,
                     );
-                    // Interior diagonal quad strips between `c_in[1..segs-1]` and `c_out[1..segs-1]`.
                     for k in 1..(segs - 1) {
                         let a0 = &c_in[segs - k - 1];
                         let a1 = &c_in[segs - k];
@@ -560,7 +531,6 @@ pub fn subdivide_edge_list(
                         );
                     }
                     if opts.quad_corner_type == SubdivideQuadCornerType::StraightCut {
-                        // Single far pentagon `[first, c_in[1], c_out[segs-1], third, opp]`.
                         emit_face(
                             &mut out,
                             vec![c_in[0].0, c_in[1].0, c_out[segs - 1].0, c_out[segs].0, opp.0],
@@ -575,7 +545,6 @@ pub fn subdivide_edge_list(
                             fi,
                         );
                     } else {
-                        // Path mode connects far cut pair across to `opp` without leaving an n-gon.
                         emit_face(
                             &mut out,
                             vec![c_in[0].0, c_in[1].0, c_out[segs - 1].0, opp.0],
@@ -602,7 +571,6 @@ pub fn subdivide_edge_list(
                     }
                 }
                 SubdivideQuadCornerType::InnerVert => {
-                    // Add center anchor connecting both cut midpoints + opposite uncut corner.
                     let mid_pos = (cdata[first].pos + cdata[second].pos + cdata[third].pos + cdata[fourth].pos) * 0.25;
                     let mut inner_cd = bilerp_corner(&cdata[0], &cdata[1], &cdata[2], &cdata[3], 0.5, 0.5);
                     inner_cd.pos = mid_pos;
@@ -610,7 +578,6 @@ pub fn subdivide_edge_list(
                     let mut poly_a = vec![(face.verts[first], cdata[first].clone())];
                     poly_a.extend(c_in[1..=segs].iter().cloned());
                     poly_a.extend(c_out[1..=cuts].iter().cloned());
-                    // Simplify cleanly into quad around inner_v + fan tris along extra cuts:
                     emit_face(
                         &mut out,
                         vec![iv, c_in[segs - 1].0, c_in[segs].0, c_out[1].0],
@@ -670,7 +637,6 @@ pub fn subdivide_edge_list(
         }
 
         if m == 3 && cut_indices.len() == 3 && opts.use_grid_fill {
-            // Triangular grid subdivision: `segs` rows splitting triangle into `segs * segs` sub-tris.
             let e0 = edge_chain_with_data(0);
             let mut e1 = edge_chain_with_data(1);
             e1.reverse();
@@ -730,7 +696,6 @@ pub fn subdivide_edge_list(
             continue;
         }
 
-        // General pattern: build subdivided perimeter ring and fan cleanly across cut vertices.
         let mut ring: Vec<(usize, CornerData)> = Vec::new();
         for i in 0..m {
             ring.push((face.verts[i], cdata[i].clone()));
@@ -745,7 +710,6 @@ pub fn subdivide_edge_list(
             }
         }
         if m == 3 && cut_indices.len() == 1 {
-            // Fan from opposite vertex of triangle to divided edge.
             let ei = cut_indices[0];
             let opp_i = (ei + 2) % 3;
             let chain = edge_chain_with_data(ei);
@@ -759,14 +723,12 @@ pub fn subdivide_edge_list(
                 );
             }
         } else {
-            // Ear-clip / ring emission preserving all interpolated corners.
             let verts: Vec<usize> = ring.iter().map(|r| r.0).collect();
             let corners: Vec<CornerData> = ring.into_iter().map(|r| r.1).collect();
             emit_face(&mut out, verts, corners, face, fi);
         }
     }
 
-    // 3. Propagate edge marks & creases onto sub-edges and point named attributes.
     let split_edge_marks = |set: &mut BTreeSet<(usize, usize)>, orig: &BTreeSet<(usize, usize)>| {
         for &ek in orig {
             if let Some(mids) = edge_chain.get(&ek) {
@@ -834,14 +796,12 @@ mod tests {
             3,
         )
         .unwrap();
-        // 6 faces * (2+1)^2 = 54 quads.
         assert_eq!(out.faces.len(), 54);
         assert!(out.faces.iter().all(|f| f.verts.len() == 4 && f.uvs.len() == 4));
         assert_eq!(out.uv_layers["UVMap"].len(), 54);
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.consistent_winding && inv.non_manifold_edges == 0, "{inv:?}");
 
-        // Opposite-edge pattern on single quad (Top edges) produces 2 parallel quads.
         let mut q = PolyMesh::new();
         for (x, y) in [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)] {
             q.add_vert(Vec3::new(x, y, 0.0));
@@ -857,7 +817,6 @@ mod tests {
         assert_eq!(two_cuts.faces.len(), 2);
         assert!(two_cuts.faces.iter().all(|f| f.verts.len() == 4));
 
-        // Adjacent-edge Fan, InnerVert, StraightCut & Path patterns on single quad (cuts=1 & cuts=2).
         for ctype in [
             SubdivideQuadCornerType::Fan,
             SubdivideQuadCornerType::InnerVert,

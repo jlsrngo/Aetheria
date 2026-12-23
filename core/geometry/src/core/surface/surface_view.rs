@@ -1,13 +1,7 @@
-//! Read-only triangulated surface view over [`PolyMesh`].
-//!
-//! Pure CPU, deterministic, WASM-safe view providing pre-resolved vertex positions,
-//! corner normals, face material/lineage metadata, and per-triangle UV coordinates
-//! for rasterizers (`UvGBuffer`), surface signal evaluation, and `material` bakers.
 
 use crate::math::Vec3;
 use crate::mesh::{LineageId, PolyMesh};
 
-/// One triangle slice backed by a [`PolyMesh`] face.
 #[derive(Debug, Clone, Copy)]
 pub struct SurfaceTri {
     pub verts: [usize; 3],
@@ -19,7 +13,6 @@ pub struct SurfaceTri {
     pub has_uvs: bool,
 }
 
-/// Immutable, pre-triangulated read-only view of a [`PolyMesh`].
 #[derive(Debug, Clone)]
 pub struct SurfaceTriMeshView {
     pub positions: Vec<Vec3>,
@@ -31,7 +24,6 @@ pub struct SurfaceTriMeshView {
 }
 
 impl SurfaceTriMeshView {
-    /// Constructs a read-only triangulated view directly from `mesh`.
     pub fn from_mesh(mesh: &PolyMesh) -> Self {
         let nv = mesh.verts.len();
         let all_faces_safe = mesh.faces.iter().all(|f| {

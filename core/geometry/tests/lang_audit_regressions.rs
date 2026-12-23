@@ -156,7 +156,7 @@ fn mid_expression_max_faces_enforced_on_subsurf_and_array() {
 fn clearance_micro_scale_disjoint_boxes_not_false_positive() {
     let a = make_box(1e-4, 1e-4, 1e-4, 1);
     let mut b = make_box(1e-4, 1e-4, 1e-4, 2);
-    b.translate(Vec3::new(1.08e-4, 0.0, 0.0)); // 8e-6 m gap
+    b.translate(Vec3::new(1.08e-4, 0.0, 0.0));
     let rep = clearance(&a, &b);
     assert!(!rep.intersecting, "disjoint micro-scale boxes must not report intersecting");
     assert!((rep.min_distance - 8e-6).abs() < 1e-9, "got {}", rep.min_distance);
@@ -197,7 +197,6 @@ fn eval_script_transaction_atomicity_and_parser_vars_sync() {
     let mut s = Scene::new();
     eval_script(&mut s, Dialect::Pipe, "a = box(1, 1, 1)\ncheckpoint(\"v1\")").unwrap();
 
-    // 1. In-script rollback + error must restore pre-eval state (not mid-script state) and not leak checkpoints/notes
     let err = eval_script(
         &mut s,
         Dialect::Pipe,
@@ -208,18 +207,15 @@ fn eval_script_transaction_atomicity_and_parser_vars_sync() {
     assert!(s.rollback("leaked").is_err(), "aborted checkpoint must not persist");
     assert!(s.query_notes.is_empty(), "aborted query_notes must not leak");
 
-    // 2. Standalone eval("undo()") actually undoes the prior transaction
     eval_script(&mut s, Dialect::Pipe, "a = box(2, 2, 2)").unwrap();
     assert!((MeshInvariants::compute(s.get_part("a").unwrap()).volume - 8.0).abs() < 1e-6);
     eval_script(&mut s, Dialect::Pipe, "undo()").unwrap();
     assert!((MeshInvariants::compute(s.get_part("a").unwrap()).volume - 1.0).abs() < 1e-6);
 
-    // 3. In-script undo() followed by error must NOT pop prior committed state
     eval_script(&mut s, Dialect::Pipe, "a = box(3, 3, 3)").unwrap();
     assert!(eval_script(&mut s, Dialect::Pipe, "undo()\nb = box(-1, 1, 1)").is_err());
     assert!((MeshInvariants::compute(s.get_part("a").unwrap()).volume - 27.0).abs() < 1e-6);
 
-    // 4. Parser::vars stays synced across in-script rollback and del
     let mut s2 = Scene::new();
     eval_script(
         &mut s2,
@@ -252,8 +248,6 @@ fn insert_asset_overwrite_at_capacity_does_not_evict() {
 
 #[test]
 fn remesh_voxel_unions_overlapping_shells_without_xor_cavity() {
-    // Two overlapping 2x2x2 cubes shifted by 0.5 along X -> union volume is 2.5 * 2 * 2 = 10.0.
-    // Even-odd XOR would hollow out the 1.5x2x2 overlap (volume 6.0), leaving only ~4.0.
     let mut combined = make_box(2.0, 2.0, 2.0, 1);
     let mut b2 = make_box(2.0, 2.0, 2.0, 2);
     b2.translate(Vec3::new(0.5, 0.0, 0.0));
@@ -273,7 +267,6 @@ fn decimate_mesh_preserves_4_tri_tetrahedron_component() {
     use geometry::core::ops::decimate_mesh;
     use geometry::core::PolyMesh;
 
-    // Build a multi-component mesh: a box (12 tris) + a regular tetrahedron (4 tris).
     let mut m = make_box(2.0, 2.0, 2.0, 1);
     let mut tet = PolyMesh::new();
     let v0 = tet.add_vert(Vec3::new(5.0, 0.0, 0.0));
@@ -362,7 +355,6 @@ fn remove_part_keeps_last_modified_on_remaining_part_and_step_triangulates_nonpl
     eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1)\nb = box(1,1,1) | move(3,0,0)\ndel(\"b\")").unwrap();
     assert_eq!(s.last_part_name(), Some("a"));
 
-    // Non-planar quad on a distorted box must export valid STEP without zero-length directions
     let mut b = make_box(2.0, 2.0, 2.0, 1);
     b.verts[0].z += 0.4;
     let step = String::from_utf8(write_step_bytes_with_unit(&b, Unit::Meter).unwrap()).unwrap();
@@ -372,7 +364,6 @@ fn remove_part_keeps_last_modified_on_remaining_part_and_step_triangulates_nonpl
 
 #[test]
 fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
-    // 1. subsurf(levels > 4) warns; levels <= 4 does not
     let mut s_ok = Scene::new();
     s_ok.strict_manifold = true;
     let obs_ok = eval_script(&mut s_ok, Dialect::Pipe, "s4 = box(1, 1, 1) | subsurf(4)").unwrap();
@@ -387,7 +378,6 @@ fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
         obs_hi.warnings
     );
 
-    // 2. bevel(all, w) oversized width on unit cube warns
     let mut b_all = Scene::new();
     b_all.strict_manifold = true;
     let obs_all = eval_script(&mut b_all, Dialect::Pipe, "b8 = box(1, 1, 1) | bevel(all, 0.8)").unwrap();
@@ -397,7 +387,6 @@ fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
         obs_all.warnings
     );
 
-    // 3. bevel(top_rim, w) warns when clamped, clean when within range
     let mut c_ok = Scene::new();
     c_ok.strict_manifold = true;
     let obs_c_ok = eval_script(&mut c_ok, Dialect::Pipe, "c05 = cyl(1, 2) | bevel(top_rim, 0.5, segs=3)").unwrap();
@@ -412,7 +401,6 @@ fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
         obs_c_hi.warnings
     );
 
-    // 4. bevel(vertical, w) warns when clamped, clean when within range
     let mut v_ok = Scene::new();
     v_ok.strict_manifold = true;
     let obs_v_ok = eval_script(&mut v_ok, Dialect::Pipe, "v = box(1, 1, 1) | bevel(vertical, 0.2, segs=2)").unwrap();
@@ -427,7 +415,6 @@ fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
         obs_v_hi.warnings
     );
 
-    // 5. Compact DSL subdiv & bev propagate warnings too
     let mut sc = Scene::new();
     sc.strict_manifold = true;
     let obs_c = eval_script(&mut sc, Dialect::Compact, "new p box 1 1 1\nbev p all 0.8\nsubdiv p 6").unwrap();
@@ -445,7 +432,6 @@ fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
 
 #[test]
 fn reserved_constant_assignment_rejected_and_bare_selector_last_assignment_diagnosed() {
-    // 1. Assigning to `pi` / `PI` / `true` / `false` must fail cleanly instead of creating an unreferenceable part
     for name in ["pi", "PI", "true", "false"] {
         let mut s = Scene::new();
         s.strict_manifold = true;
@@ -456,7 +442,6 @@ fn reserved_constant_assignment_rejected_and_bare_selector_last_assignment_diagn
         );
     }
 
-    // 2. Final assignment `result = all` under strict mode fails loudly instead of exporting `knob`
     let mut s_strict = Scene::new();
     s_strict.strict_manifold = true;
     let err = eval_script(
@@ -470,7 +455,6 @@ fn reserved_constant_assignment_rejected_and_bare_selector_last_assignment_diagn
         "expected selector assignment error, got: {err}"
     );
 
-    // 3. Under non-strict mode, final bare selector assignment warns clearly
     let mut s_lax = Scene::new();
     s_lax.strict_manifold = false;
     let obs = eval_script(
@@ -485,7 +469,6 @@ fn reserved_constant_assignment_rejected_and_bare_selector_last_assignment_diagn
         obs.warnings
     );
 
-    // 4. Intermediate bare selector variable followed by real mesh assignment still works cleanly
     let mut s_ok = Scene::new();
     s_ok.strict_manifold = true;
     let obs_ok = eval_script(
@@ -613,7 +596,6 @@ fn issue_116_lattice_mast_crossing_box_and_tube_beams() {
         out.join("\n")
     }
 
-    // Box-brace lattice masts: 3 tiers (40 beams), 6 tiers (76 beams), 12 tiers (148 beams)
     let mut prev_vol: Option<(usize, f64)> = None;
     for (tiers, expected_genus) in [(3usize, 45i64), (6, 93), (12, 189)] {
         let script = gen_mast(tiers, false);
@@ -637,7 +619,6 @@ fn issue_116_lattice_mast_crossing_box_and_tube_beams() {
         prev_vol = Some((tiers, inv.volume));
     }
 
-    // Tube-brace lattice masts: 3 tiers (40 beams) and 12 tiers (148 beams)
     for (tiers, expected_genus) in [(3usize, 45i64), (12, 189)] {
         let script = gen_mast(tiers, true);
         let mut s = Scene::new();
@@ -744,7 +725,6 @@ stepped = cyl(32, 4, segs=96) | add(cyl(8, 36, segs=48, z0=1)) | bevel(outer_rim
         );
     }
 
-    // Cut-then-bevel(outer_rim) must match bevel-first cut-second volume accurately.
     let v_plain = MeshInvariants::compute(s.get_part("plain").unwrap()).volume;
     let v_holed = MeshInvariants::compute(s.get_part("holed_outer").unwrap()).volume;
     let hole_vol = 0.5 * 32.0 * 36.0 * (2.0 * std::f64::consts::PI / 32.0).sin() * 4.0;
@@ -870,7 +850,6 @@ fn gpu_instance_rotation_uses_accessor_stride_and_parent_transform() {
     for value in [0.0_f32, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
         bin.extend_from_slice(&value.to_le_bytes());
     }
-    // Padding before each normalized i8 quaternion. The second rotates 180 degrees around Z.
     bin.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0, 127, 0]);
     let json = r#"{
         "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],

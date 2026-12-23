@@ -1,4 +1,3 @@
-//! Binary document detection and diffable UTF-8/digest extraction.
 
 use std::path::Path;
 

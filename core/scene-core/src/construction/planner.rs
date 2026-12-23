@@ -1,10 +1,3 @@
-//! Universal Construction Planner & Transactional Execution Engine (`ConstructionPlanner`).
-//!
-//! Takes any domain-agnostic `ConstructionIr`, resolves topological component dependencies and
-//! exact face-contact/relational placements incrementally against live Forma `PolyMesh` bounding
-//! boxes, compiles the deterministic Forma-Pipe script, executes transactionally via
-//! single-authority `geometry::core`, verifies geometry quality (`GeometryQualityReport`) and semantic
-//! constraints (contact, grounding, symmetry, proportion ratios), and optionally exports GLB.
 
 use crate::universal_construction::grammar::{
     emit_geometry_expr, emit_material_stage, emit_modifier_stage_opt,
@@ -26,7 +19,6 @@ use geometry::lang::Dialect;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Result of verifying one semantic constraint against the built Forma assembly.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConstraintEvalResult {
@@ -35,7 +27,6 @@ pub struct ConstraintEvalResult {
     pub passed: bool,
 }
 
-/// Complete deterministic output of `ConstructionPlanner::plan_and_build`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConstructionBuildResult {
@@ -76,8 +67,6 @@ fn part_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
     (mn, mx)
 }
 
-/// Plan, compile, execute transactionally on single-authority `geometry::core`, and verify quality,
-/// returning a renderer-independent [`FormaSession`].
 pub fn plan_and_build_session(
     ir: &ConstructionIr,
 ) -> Result<(ConstructionBuildResult, FormaSession), String> {
@@ -191,8 +180,6 @@ pub fn plan_and_build_session(
                         gap,
                         offset,
                     } => {
-                        // Materialize the unplaced component once directly in `session`, measure its bbox,
-                        // then apply move/material stages in-place without rebuilding geometry twice.
                         let (t_min, t_max) = part_bboxes.get(target).copied().ok_or_else(|| {
                             format!("[CHECK] target '{target}' not yet materialized")
                         })?;
@@ -290,7 +277,6 @@ pub fn plan_and_build_session(
                     )
                 })?;
         }
-        // Execute declarative Hullyeah / Forma conditioning stages directly on the materialized part.
         if !pending_conditions.is_empty() {
             let mut rev = 1u64;
             for (ci, stage) in pending_conditions.into_iter().enumerate() {
@@ -323,7 +309,6 @@ pub fn plan_and_build_session(
         build_order.push(comp.id.clone());
     }
 
-    // Collect parts and run unified GeometryQualityReport on every component.
     let mut parts_map: BTreeMap<String, PolyMesh> = BTreeMap::new();
     let mut part_qualities: BTreeMap<String, GeometryQualityReport> = BTreeMap::new();
     let mut total_vertices = 0usize;
@@ -345,7 +330,6 @@ pub fn plan_and_build_session(
         parts_map.insert(name.clone(), (**mesh_arc).clone());
     }
 
-    // Evaluate all declared SemanticConstraints against actual built meshes.
     let mut constraint_results = Vec::with_capacity(ir.constraints.len());
     let mut all_constraints_passed = true;
 
@@ -455,7 +439,6 @@ pub fn plan_and_build_session(
         constraint_results.push(res);
     }
 
-    // Compute global assembly bounds and evaluate optional `overall_bounds` / `reference_hints`.
     let (global_min, global_max) = if part_bboxes.is_empty() {
         ([0.0; 3], [0.0; 3])
     } else {
@@ -536,8 +519,6 @@ pub fn plan_and_build_session(
     Ok((result, session))
 }
 
-/// Plan, compile, execute transactionally on single-authority `geometry::core`, and wrap in
-/// `FormaSceneSession` for legacy callers.
 pub fn plan_and_build(
     ir: &ConstructionIr,
 ) -> Result<(ConstructionBuildResult, FormaSceneSession), String> {

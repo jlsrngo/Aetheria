@@ -1,7 +1,3 @@
-// Pure asset-browser view-model helpers (roadmap M23, headless-first).
-// Mirrors the Rust `scene-core::asset_library` catalog semantics (M17) on the
-// TypeScript side: entries carry catalog paths; this module builds the folder
-// tree and applies search/type filters for the thin Asset Browser panel.
 
 export type AssetBrowserEntryType =
   | "audio"
@@ -28,13 +24,11 @@ export interface AssetBrowserEntry {
 
 export interface CatalogTreeNode {
   name: string;
-  /** Full catalog path of this folder (empty array for the synthetic root). */
   path: string[];
   folders: CatalogTreeNode[];
   entries: AssetBrowserEntry[];
 }
 
-/** Builds the nested catalog tree from flat entries (folder = path segment). */
 export function buildCatalogTree(entries: AssetBrowserEntry[]): CatalogTreeNode {
   const root: CatalogTreeNode = { name: "", path: [], folders: [], entries: [] };
   for (const entry of entries) {
@@ -60,7 +54,6 @@ export function buildCatalogTree(entries: AssetBrowserEntry[]): CatalogTreeNode 
   return root;
 }
 
-/** Case-insensitive search over name/tags/catalog segments (empty query matches all). */
 export function filterAssets(
   entries: AssetBrowserEntry[],
   query: string,
@@ -78,7 +71,6 @@ export function filterAssets(
   });
 }
 
-/** Distinct asset types present, in first-seen order (for filter chips). */
 export function presentTypes(entries: AssetBrowserEntry[]): AssetBrowserEntryType[] {
   const seen: AssetBrowserEntryType[] = [];
   for (const e of entries) {
@@ -111,7 +103,6 @@ const VALID_TYPES = new Set<AssetBrowserEntryType>([
   "other",
 ]);
 
-/** Maps a backend `NexusStaticFile` (`assets.rs`) into an `AssetBrowserEntry`. */
 export function mapWorkspaceFileToAssetEntry(
   file: WorkspaceStaticFileLike,
 ): AssetBrowserEntry {
@@ -131,7 +122,6 @@ export function mapWorkspaceFileToAssetEntry(
   };
 }
 
-/** Chooses the workspace subfolder for an imported file by extension. */
 export function targetSubfolderForImportFile(fileName: string): string {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
   if (["mp3", "wav", "m4a", "aac", "ogg", "flac"].includes(ext)) return "audio";

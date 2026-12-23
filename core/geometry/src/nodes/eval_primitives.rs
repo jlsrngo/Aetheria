@@ -1,5 +1,3 @@
-//! Geometry node evaluation: eval_primitives nodes (`geometry::nodes::eval_primitives`, parity G38 split).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::{GeometryNodeGraph, MeshCircleFillType};
 use super::*;
@@ -27,8 +25,6 @@ pub(super) fn eval_grid(
     else {
         unreachable!()
     };
-    // Audit F32 residual: flat UV-mapped plane (was a thick sheet
-    // solid without UVs; Blender Grid has no thickness).
     let nx = (*verts_x).clamp(2, 2048);
     let ny = (*verts_y).clamp(2, 2048);
     if (nx - 1).saturating_mul(ny - 1) > 1_000_000 {
@@ -71,7 +67,6 @@ pub(super) fn eval_cube(
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::Cube { sx, sy, sz } = kind else { unreachable!() };
-    // Audit F35 residual: cube primitive emits UVs via kernel calc_uvs.
     Ok(GeoValue::Mesh(crate::core::primitives::make_box_ex(
         *sx, *sy, *sz, true, 1,
     )?))
@@ -331,8 +326,6 @@ pub(super) fn eval_mesh_primitive_cone(
     else {
         unreachable!()
     };
-    // Audit F33 residual: centered origin + fill-type caps via the
-    // kernel cone constructor (was a base-anchored tube sweep).
     let (cap_ends, cap_tris) = match fill_type {
         MeshCircleFillType::None => (false, false),
         MeshCircleFillType::Ngon => (true, false),
@@ -394,8 +387,6 @@ pub(super) fn eval_mesh_primitive_ico_sphere(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::MeshPrimitiveIcoSphere { radius,
                 subdivisions, } = kind else { unreachable!() };
-    // Audit F35 residual: ico sphere emits spherical UVs via the
-    // kernel primitive path (level = subdivisions + 1 iterations).
     Ok(GeoValue::Mesh(crate::core::ops::primitive_mesh_ex(
         "ico_sphere",
         *radius * 2.0,
@@ -483,12 +474,12 @@ pub(super) fn eval_mesh_primitive_cube(
             }
         }
     };
-    emit_grid(nx, ny, &|i, j| (i, j, 0), true);          // -Z
-    emit_grid(nx, ny, &|i, j| (i, j, nz - 1), false);    // +Z
-    emit_grid(nx, nz, &|i, j| (i, 0, j), false);         // -Y
-    emit_grid(nx, nz, &|i, j| (i, ny - 1, j), true);     // +Y
-    emit_grid(ny, nz, &|i, j| (0, i, j), true);          // -X
-    emit_grid(ny, nz, &|i, j| (nx - 1, i, j), false);    // +X
+    emit_grid(nx, ny, &|i, j| (i, j, 0), true);
+    emit_grid(nx, ny, &|i, j| (i, j, nz - 1), false);
+    emit_grid(nx, nz, &|i, j| (i, 0, j), false);
+    emit_grid(nx, nz, &|i, j| (i, ny - 1, j), true);
+    emit_grid(ny, nz, &|i, j| (0, i, j), true);
+    emit_grid(ny, nz, &|i, j| (nx - 1, i, j), false);
     Ok(GeoValue::Mesh(mesh))
 }
 
@@ -508,7 +499,6 @@ pub(super) fn eval_mesh_primitive_circle(
     else {
         unreachable!()
     };
-    // Audit F34: FillType::None emits a bare closed ring of `loose_edges`.
     let segs = (*vertices).clamp(3, 4096);
     let mut mesh = PolyMesh::new();
     if matches!(fill_type, MeshCircleFillType::TriangleFan) {
@@ -551,7 +541,6 @@ pub(super) fn eval_mesh_primitive_line(
     let GeoNodeKind::MeshPrimitiveLine { start, end, count } = kind else {
         unreachable!()
     };
-    // Audit F34: Mesh Line emits `count` vertices connected by `count - 1` loose edges.
     if *count == 0 {
         return Err("[CHECK] mesh primitive line count must be at least 1".into());
     }
@@ -584,14 +573,9 @@ pub(super) fn eval_curve_primitive_quadratic_bezier(
                 handle,
                 end,
                 resolution, } = kind else { unreachable!() };
-    // Audit F36 residual: return a single true Bezier segment
-    // (converted cubic handles + resolution attribute, mirroring the
-    // cubic segment node) instead of sampled polyline points labeled
-    // Bezier. Star/circle cyclic markers remain a representation gap.
     let s = Vec3::new(start[0], start[1], start[2]);
     let h = Vec3::new(handle[0], handle[1], handle[2]);
     let e = Vec3::new(end[0], end[1], end[2]);
-    // Quadratic -> cubic conversion: c1 = s + 2/3 (h-s), c2 = e + 2/3 (h-e).
     let c1 = s + (h - s) * (2.0 / 3.0);
     let c2 = e + (h - e) * (2.0 / 3.0);
     let mut attributes = crate::core::attributes::GeometryAttributes::new();

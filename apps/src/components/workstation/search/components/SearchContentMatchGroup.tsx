@@ -46,7 +46,6 @@ export const SearchContentMatchGroup = memo(function SearchContentMatchGroup({
 
   return (
     <div className="space-y-0.5">
-      {/* Group File Header */}
       <button
         type="button"
         onClick={() => onToggleCollapse(group.filePath)}
@@ -66,7 +65,6 @@ export const SearchContentMatchGroup = memo(function SearchContentMatchGroup({
         </span>
       </button>
 
-      {/* Matched Lines */}
       {!isCollapsed && (
         <div className="pl-6 space-y-0.5">
           {group.lines.map((line) => (

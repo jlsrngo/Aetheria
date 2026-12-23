@@ -1,4 +1,3 @@
-//! XML/identifier escaping shared by the XML-based exporters.
 
 pub(super) fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

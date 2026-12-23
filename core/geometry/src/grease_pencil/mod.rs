@@ -1,12 +1,3 @@
-//! Grease Pencil geometry operations (`geometry::grease_pencil`, roadmap M15) —
-//! stroke-level algorithms over plain point slices (Blender
-//! `grease_pencil_{fills,modifiers,attributes}` equivalents): polyline simplification
-//! (Ramer–Douglas–Peucker), Chaikin smoothing, arc-length resampling, 2D normal
-//! offsetting, bounds/length queries, and closed-stroke fill triangulation (ear clipping).
-//!
-//! The datablock itself lives in `scene-core` (M14); this module intentionally operates
-//! on generic point slices so `geometry` stays dependency-free of `scene-core`.
-//! Callers convert GP points (`[f32; 3]`) to [`Vec3`] at the bridge boundary.
 
 use crate::core::math::Vec3;
 
@@ -50,7 +41,6 @@ pub use interpolate::{
     GpInterpolateParams, GpStrokeData,
 };
 
-/// Total polyline length (open or closed per `cyclic`).
 pub fn stroke_length(points: &[Vec3], cyclic: bool) -> f64 {
     if points.len() < 2 {
         return 0.0;
@@ -62,7 +52,6 @@ pub fn stroke_length(points: &[Vec3], cyclic: bool) -> f64 {
     total
 }
 
-/// Axis-aligned bounds of a stroke; `None` for empty input.
 pub fn stroke_bounds(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
     let first = points.first()?;
     let mut min = *first;
@@ -88,12 +77,10 @@ fn perpendicular_distance(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     (p - (a + ab * t)).len()
 }
 
-/// Ramer–Douglas–Peucker simplification preserving both endpoints.
 pub fn simplify_stroke(points: &[Vec3], tolerance: f64) -> Vec<Vec3> {
     if points.len() <= 2 || !(tolerance > 0.0) {
         return points.to_vec();
     }
-    // Iterative Ramer–Douglas–Peucker with an explicit index stack.
     let mut keep = vec![false; points.len()];
     keep[0] = true;
     keep[points.len() - 1] = true;
@@ -127,10 +114,6 @@ pub fn simplify_stroke(points: &[Vec3], tolerance: f64) -> Vec<Vec3> {
         .collect()
 }
 
-/// Simplify modifier modes (Blender `MOD_grease_pencil_simplify` at the pin):
-/// Fixed keeps every `2^step`-th point, Adaptive is Ramer–Douglas–Peucker,
-/// Sample resamples to a target spacing, Merge clusters interior points
-/// whose arc distance from the cluster start is within the merge distance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GpSimplifyMode {
     Fixed(u32),
@@ -139,8 +122,6 @@ pub enum GpSimplifyMode {
     Merge(f64),
 }
 
-/// Applies one simplify mode to an open stroke (endpoints always preserved
-/// except in Sample mode, which preserves them by resampling).
 pub fn simplify_stroke_mode(points: &[Vec3], mode: GpSimplifyMode) -> Vec<Vec3> {
     match mode {
         GpSimplifyMode::Adaptive(tolerance) => simplify_stroke(points, tolerance),
@@ -161,10 +142,6 @@ pub fn simplify_stroke_mode(points: &[Vec3], mode: GpSimplifyMode) -> Vec<Vec3> 
             if points.len() <= 2 || !(distance > 0.0) {
                 return points.to_vec();
             }
-            // Spatial 3D Euclidean clustering over interior points (Blender
-            // `MOD_grease_pencil_simplify.cc` `curves_merge_by_distance`):
-            // keeps endpoints and drops interior points within `distance` of
-            // the current cluster anchor.
             let dist_sq = distance * distance;
             let mut out = vec![points[0]];
             let mut anchor = points[0];
@@ -180,7 +157,6 @@ pub fn simplify_stroke_mode(points: &[Vec3], mode: GpSimplifyMode) -> Vec<Vec3> 
     }
 }
 
-/// Chaikin corner-cutting smoothing; preserves endpoints (open strokes keep first/last).
 pub fn smooth_stroke(points: &[Vec3], iterations: usize) -> Vec<Vec3> {
     if points.len() < 3 || iterations == 0 {
         return points.to_vec();
@@ -200,7 +176,6 @@ pub fn smooth_stroke(points: &[Vec3], iterations: usize) -> Vec<Vec3> {
     current
 }
 
-/// Arc-length resampling: evenly spaced points (endpoints preserved).
 pub fn resample_stroke(points: &[Vec3], spacing: f64) -> Vec<Vec3> {
     if points.len() < 2 || !(spacing > 0.0) {
         return points.to_vec();
@@ -229,8 +204,6 @@ pub fn resample_stroke(points: &[Vec3], spacing: f64) -> Vec<Vec3> {
     out
 }
 
-/// Offsets a planar (XY) polyline along its 2D normals by `distance`.
-/// Z coordinates are carried through unchanged.
 pub fn offset_stroke_xy(points: &[Vec3], distance: f64) -> Vec<Vec3> {
     if points.len() < 2 {
         return points.to_vec();
@@ -283,8 +256,6 @@ fn point_in_triangle_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f6
     !(has_neg && has_pos)
 }
 
-/// Triangulates a closed stroke's XY projection via ear clipping.
-/// Returns index triangles into `points`; empty when the outline is degenerate.
 pub fn triangulate_fill(points: &[Vec3]) -> Vec<[usize; 3]> {
     let n = points.len();
     if n < 3 {
@@ -309,7 +280,7 @@ pub fn triangulate_fill(points: &[Vec3]) -> Vec<[usize; 3]> {
             let next = idx[(i + 1) % idx.len()];
             let (a, b, c) = (pts2[prev], pts2[curr], pts2[next]);
             if cross2(a, b, c) <= 1e-12 {
-                continue; // reflex or degenerate: not an ear tip
+                continue;
             }
             let mut ear = true;
             for &other in &idx {
@@ -335,7 +306,6 @@ pub fn triangulate_fill(points: &[Vec3]) -> Vec<[usize; 3]> {
     if idx.len() == 3 {
         triangles.push([idx[0], idx[1], idx[2]]);
     } else if triangles.is_empty() && n >= 3 {
-        // Degenerate/self-intersecting fallback: fan from vertex 0.
         for i in 1..n - 1 {
             triangles.push([0, i, i + 1]);
         }
@@ -375,7 +345,6 @@ mod tests {
         assert!(smoothed.len() > corner.len());
         assert_eq!(smoothed[0], corner[0]);
         assert_eq!(*smoothed.last().unwrap(), *corner.last().unwrap());
-        // The cut corner moves away from the sharp (1,0) vertex.
         let corner_point = v(1.0, 0.0);
         let min_dist = smoothed.iter().map(|p| (*p - corner_point).len()).fold(f64::INFINITY, f64::min);
         assert!(min_dist > 0.05);
@@ -390,7 +359,6 @@ mod tests {
         assert!(stroke_bounds(&[]).is_none());
 
         let offset = offset_stroke_xy(&[v(0.0, 0.0), v(1.0, 0.0), v(2.0, 0.0)], 0.5);
-        // Bottom edge (left->right) normal points +Y: midpoint moves up by 0.5.
         assert!((offset[1].y - 0.5).abs() < 1e-9, "offset mid = {:?}", offset[1]);
 
         let tris = triangulate_fill(&square);
@@ -408,20 +376,15 @@ mod tests {
     #[test]
     fn simplify_modes_fixed_sample_merge() {
         let line: Vec<Vec3> = (0..=8).map(|i| v(i as f64, 0.0)).collect();
-        // Fixed step 2^1 = 2: indices 0,2,4,6,8.
         let fixed = simplify_stroke_mode(&line, GpSimplifyMode::Fixed(1));
         assert_eq!(fixed, vec![v(0.0, 0.0), v(2.0, 0.0), v(4.0, 0.0), v(6.0, 0.0), v(8.0, 0.0)]);
-        // Fixed step 2^0 = 1 keeps everything.
         assert_eq!(simplify_stroke_mode(&line, GpSimplifyMode::Fixed(0)).len(), 9);
-        // Sample spacing 2.5.
         let sampled = simplify_stroke_mode(&line, GpSimplifyMode::Sample(2.5));
         assert_eq!(sampled.len(), 5);
         assert_eq!(sampled[1], v(2.5, 0.0));
-        // Merge: interior points within 0.15 arc of cluster start collapse.
         let cluster = vec![v(0.0, 0.0), v(0.1, 0.0), v(0.2, 0.0), v(2.0, 0.0)];
         let merged = simplify_stroke_mode(&cluster, GpSimplifyMode::Merge(0.15));
         assert_eq!(merged, vec![v(0.0, 0.0), v(0.2, 0.0), v(2.0, 0.0)]);
-        // Adaptive delegates to RDP.
         let bent = vec![v(0.0, 0.0), v(1.0, 0.05), v(2.0, 0.0)];
         assert_eq!(simplify_stroke_mode(&bent, GpSimplifyMode::Adaptive(0.1)).len(), 2);
     }

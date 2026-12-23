@@ -1,4 +1,3 @@
-//! Compile quoted surface assignments into bounded, straight-line vector bytecode.
 
 use crate::ir::{
     shader::{op, MAX_OPS},
@@ -6,7 +5,6 @@ use crate::ir::{
 };
 use std::collections::BTreeMap;
 
-/// Compile a surface program or return a diagnostic before rendering.
 pub fn compile(source: &str) -> Result<Vec<SvmOp>, String> {
     let mut program = Vec::new();
     let mut names = BTreeMap::new();

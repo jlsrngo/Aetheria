@@ -1,10 +1,8 @@
-//! Quad valence regularity diagnostics.
 use crate::mesh::Mesh;
 
 use super::field::edge_key_u64;
 use super::types::QuadReport;
 
-/// Summary of quad-mesh pole regularity (MIT/Apache pure-Rust diagnostic).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct QuadValenceStats {
     pub interior_verts: usize,
@@ -13,7 +11,6 @@ pub struct QuadValenceStats {
     pub extreme_pole_verts: usize,
 }
 
-/// Computes vertex valence regularity metrics across an extracted quad topology (`QuadReport`).
 pub fn count_quad_valence_stats(mesh: &Mesh, qr: &QuadReport) -> QuadValenceStats {
     let nv = mesh.verts.len();
     let mut deg = vec![0usize; nv];

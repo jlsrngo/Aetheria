@@ -1,13 +1,3 @@
-//! Topological Mesh Repair & Implicit Cotangent-Laplacian Fairing (`core::repair`).
-//!
-//! Pure-CPU, deterministic (`f64`, `BTreeMap`/`BTreeSet`), zero-`unsafe`, WASM-safe.
-//! Algorithms adapted from `wrong-nebula/hullyeah` (`MIT OR Apache-2.0`, commit `5813da5`):
-//! - `repair_topology`: duplicate/degenerate face removal, non-manifold fin pruning,
-//!   umbrella-based pinch-vertex splitting, floating debris pruning, BFS winding harmonization,
-//!   and Newell-plane ear-clip open-hole capping (`fill_holes`).
-//! - `fair_mesh_cotangent`: SPD implicit cotangent-Laplacian fairing `(M + tau L) X = M X0`
-//!   solved via Jacobi-preconditioned Conjugate Gradient with crease/boundary pinning and
-//!   optional exact volume restoration.
 
 use crate::invariants::dsu_find;
 use crate::invariants::dsu_union;
@@ -17,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Summary of topological fixes performed by [`repair_topology`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepairStats {
@@ -62,7 +51,6 @@ fn triangulate_ear_clip_3d(verts: &[Vec3], loop_verts: &[usize]) -> Vec<[usize; 
         return vec![[loop_verts[0], loop_verts[1], loop_verts[2]]];
     }
 
-    // Compute Newell polygon normal to project the 3D boundary loop onto its best-fit 2D plane.
     let mut normal = Vec3::ZERO;
     for i in 0..n {
         let a = verts[loop_verts[i]];
@@ -88,7 +76,6 @@ fn triangulate_ear_clip_3d(verts: &[Vec3], loop_verts: &[usize]) -> Vec<[usize; 
         })
         .collect();
 
-    // Ensure CCW winding in the projected Newell 2D plane.
     let mut area2 = 0.0f64;
     for i in 0..poly.len() {
         let j = (i + 1) % poly.len();
@@ -140,7 +127,6 @@ fn triangulate_ear_clip_3d(verts: &[Vec3], loop_verts: &[usize]) -> Vec<[usize; 
             }
         }
         if !clipped {
-            // Degenerate / self-touching boundary loop: ear-clip best available convex corner.
             let prev = poly[0];
             let curr = poly[1];
             let next = poly[2];
@@ -154,14 +140,6 @@ fn triangulate_ear_clip_3d(verts: &[Vec3], loop_verts: &[usize]) -> Vec<[usize; 
     tris
 }
 
-/// Comprehensive topological mesh repair for imported, boolean, or damaged `PolyMesh` solids:
-/// 1. Weld coincident vertices + remove degenerate & duplicate faces
-/// 2. Iteratively prune non-manifold fin faces (`> 2` faces per undirected edge)
-/// 3. Split non-manifold pinch vertices into edge-connected umbrellas
-/// 4. Prune floating micro-debris components below `prune_debris_ratio` of largest component area
-/// 5. Harmonize face winding per connected component via BFS over shared manifold edges
-/// 6. Cap open boundary loops via Newell-plane ear-clipping (when `fill_open_holes == true`)
-/// 7. Compact unused vertices & ensure consistent outward winding
 pub fn repair_topology(
     mesh: &PolyMesh,
     weld_eps: f64,
@@ -175,7 +153,6 @@ pub fn repair_topology(
         m.weld_and_clean(weld_eps);
     }
 
-    // 1. Remove degenerate & duplicate faces (order-independent vertex set key).
     let mut seen_faces: BTreeSet<Vec<usize>> = BTreeSet::new();
     let mut clean_faces = Vec::with_capacity(m.faces.len());
     for f in m.faces {
@@ -194,7 +171,6 @@ pub fn repair_topology(
     }
     m.faces = clean_faces;
 
-    // 2. Iteratively prune non-manifold fin faces on edges shared by > 2 faces.
     loop {
         let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
         for (fi, f) in m.faces.iter().enumerate() {
@@ -209,7 +185,6 @@ pub fn repair_topology(
         let mut drop_set: BTreeSet<usize> = BTreeSet::new();
         for inc in edge_faces.values() {
             if inc.len() > 2 {
-                // Keep the 2 faces with largest area (deterministic tie-break by face index).
                 let mut scored: Vec<(f64, usize)> = inc
                     .iter()
                     .map(|&fi| (face_area_est(&m.verts, &m.faces[fi].verts), fi))
@@ -233,7 +208,6 @@ pub fn repair_topology(
         m.faces = kept;
     }
 
-    // 3. Split non-manifold pinch vertices into edge-connected face umbrellas.
     {
         let mut vert_faces: Vec<Vec<usize>> = vec![Vec::new(); m.verts.len()];
         for (fi, f) in m.faces.iter().enumerate() {
@@ -246,7 +220,6 @@ pub fn repair_topology(
             if inc.len() <= 1 {
                 continue;
             }
-            // Group incident faces sharing a radial edge out of `vi`.
             let k = inc.len();
             let mut parent: Vec<u32> = (0..k as u32).collect();
             let mut radial_map: BTreeMap<usize, usize> = BTreeMap::new();
@@ -292,7 +265,6 @@ pub fn repair_topology(
         }
     }
 
-    // 4. Prune floating micro-debris components below `prune_debris_ratio` of largest component area.
     if prune_debris_ratio > 0.0 && m.faces.len() > 1 {
         let nf = m.faces.len();
         let mut parent: Vec<u32> = (0..nf as u32).collect();
@@ -335,7 +307,6 @@ pub fn repair_topology(
         }
     }
 
-    // 4b. Harmonize face winding per connected component via BFS over shared manifold edges.
     if !m.faces.is_empty() {
         let nf = m.faces.len();
         let mut edge_faces: BTreeMap<(usize, usize), Vec<(usize, bool)>> = BTreeMap::new();
@@ -387,7 +358,6 @@ pub fn repair_topology(
         }
     }
 
-    // 5. Cap open boundary loops via Newell-plane ear clipping.
     if fill_open_holes && !m.faces.is_empty() {
         let mut edge_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         let mut directed_edges: Vec<(usize, usize)> = Vec::new();
@@ -400,7 +370,6 @@ pub fn repair_topology(
                 directed_edges.push((u, v));
             }
         }
-        // Reverse each boundary half-edge so the cap face closes with matching manifold orientation.
         let mut next_map: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (u, v) in directed_edges {
             if edge_counts.get(&undirected_edge(u, v)).copied().unwrap_or(0) == 1 {
@@ -451,7 +420,6 @@ pub fn repair_topology(
         }
     }
 
-    // 6. Compact away unreferenced vertices left over from pruned debris/fins.
     let mut remap = vec![usize::MAX; m.verts.len()];
     let mut new_verts = Vec::with_capacity(m.verts.len());
     for f in &mut m.faces {
@@ -470,9 +438,6 @@ pub fn repair_topology(
     (m, stats)
 }
 
-/// SPD implicit cotangent-Laplacian mesh fairing `(M + tau L) X = M X0` solved via
-/// Jacobi-preconditioned Conjugate Gradient with boundary + sharp-crease pinning and
-/// optional exact volume preservation (adapted from Hullyeah `form.rs::fair_mesh`, MIT/Apache-2.0).
 pub fn fair_mesh_cotangent(
     mesh: &PolyMesh,
     tau: f64,
@@ -487,7 +452,6 @@ pub fn fair_mesh_cotangent(
 
     let vol_before = crate::invariants::MeshInvariants::compute(&out).volume;
 
-    // 1. Identify boundary and sharp-crease vertices to pin (Dirichlet constraints).
     let mut edge_face_normals: BTreeMap<(usize, usize), Vec<Vec3>> = BTreeMap::new();
     for fi in 0..out.faces.len() {
         let fn_ = out.face_normal(fi);
@@ -509,7 +473,6 @@ pub fn fair_mesh_cotangent(
         }
     }
 
-    // 2. Assemble symmetric positive-definite cotangent weights & lumped barycentric mass.
     let mut adj: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); nv];
     let mut mass = vec![0.0f64; nv];
 
@@ -571,7 +534,6 @@ pub fn fair_mesh_cotangent(
         }
     };
 
-    // Solve per coordinate axis using Jacobi-preconditioned Conjugate Gradient.
     let mut coords = [vec![0.0; nv], vec![0.0; nv], vec![0.0; nv]];
     for i in 0..nv {
         coords[0][i] = out.verts[i].x;
@@ -628,7 +590,6 @@ pub fn fair_mesh_cotangent(
         }
     }
 
-    // 3. Optional exact uniform volume preservation around centroid.
     if preserve_volume && vol_before > 1e-12 {
         let vol_after = crate::invariants::MeshInvariants::compute(&out).volume;
         if vol_after > 1e-12 {
@@ -653,19 +614,14 @@ mod tests {
     #[test]
     fn repair_topology_caps_open_hole_and_prunes_duplicate_fin_and_debris() {
         let mut m = make_box(1.0, 1.0, 1.0, 1);
-        // Remove 1 face to open a square hole
         let removed = m.faces.pop().unwrap();
-        // Inject a duplicate of face 0
         let dup = m.faces[0].clone();
         m.faces.push(dup);
-        // Inject a non-manifold fin attached to an intact 2-face edge of face 0
         let fin_tip = m.add_vert(Vec3::new(0.0, 0.0, 2.0));
         let e0 = m.faces[0].verts[0];
         let e1 = m.faces[0].verts[1];
         m.add_face(smallvec![e0, e1, fin_tip], 2, Some("fin"));
-        // Also ensure removed face existed
         assert!(removed.verts.len() >= 3);
-        // Inject a tiny floating debris triangle
         let d0 = m.add_vert(Vec3::new(5.0, 5.0, 5.0));
         let d1 = m.add_vert(Vec3::new(5.01, 5.0, 5.0));
         let d2 = m.add_vert(Vec3::new(5.0, 5.01, 5.0));

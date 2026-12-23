@@ -1,9 +1,6 @@
-//! Blender BMesh `contextual_create`, `holes_fill`, `grid_fill`, and `flip_quad_tessellation` (audit A28).
 
 use super::*;
 
-/// Creates a loose edge (2 verts) or a face (>= 3 distinct verts) in `mesh`
-/// (`bmesh.ops.contextual_create`).
 pub fn contextual_create(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -40,8 +37,6 @@ pub fn contextual_create(
     Ok(out)
 }
 
-/// Fills closed boundary edge loops incident to `sel` with polygon caps
-/// (`bmesh.ops.holes_fill`, sides <= `sides_max`, 0 = unlimited).
 pub fn holes_fill_selected(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -53,7 +48,6 @@ pub fn holes_fill_selected(
         .into_iter()
         .map(|(a, b)| edge_key(a, b))
         .collect();
-    // Directed half-edges from faces: boundary half-edge (u, v) lacks (v, u).
     let mut directed: HashSet<(usize, usize)> = HashSet::new();
     for f in &mesh.faces {
         let m = f.verts.len();
@@ -61,7 +55,6 @@ pub fn holes_fill_selected(
             directed.insert((f.verts[i], f.verts[(i + 1) % m]));
         }
     }
-    // Hole next-edge map in cap orientation (reverse of existing boundary half-edge).
     let mut next_map: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &(u, v) in &directed {
         if !directed.contains(&(v, u)) {
@@ -126,8 +119,6 @@ pub fn holes_fill_selected(
     Ok(out)
 }
 
-/// Fills a closed even-length boundary loop with a Coons-patch all-quad grid
-/// (`bmesh.ops.grid_fill`).
 pub fn grid_fill_loop(
     mesh: &PolyMesh,
     loop_verts: &[usize],
@@ -153,8 +144,6 @@ pub fn grid_fill_loop(
         ));
     }
     let sv = half - su;
-    // Partition perimeter into 4 sides:
-    // bottom (0..=su), right (su..=su+sv), top (su+sv..=2*su+sv), left (2*su+sv..=n).
     let pt = |k: usize| loop_verts[k % n];
     let mut out = mesh.clone();
     let mut grid = vec![vec![0usize; su + 1]; sv + 1];
@@ -210,8 +199,6 @@ pub fn grid_fill_loop(
     Ok(out)
 }
 
-/// Flips the triangulation diagonal across pairs of selected adjacent triangles forming quads
-/// (`bmesh.ops.flip_quad_tessellation`).
 pub fn flip_quad_tessellation(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -262,7 +249,6 @@ mod tests {
         let edge_mesh = contextual_create(&open, &[0, 4], 2).unwrap();
         assert!(edge_mesh.loose_edges.contains(&edge_key(0, 4)));
 
-        // Square perimeter split into 8 boundary verts -> 2x2 quad grid fill -> 4 quads.
         let mut ring = PolyMesh::new();
         for (x, y) in [
             (0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (2.0, 1.0),
@@ -274,7 +260,6 @@ mod tests {
         assert_eq!(gf.faces.len(), 4);
         assert!(gf.faces.iter().all(|f| f.verts.len() == 4));
 
-        // 2 triangles forming a unit square: flip_quad_tessellation swaps diagonal.
         let mut quad_tri = PolyMesh::new();
         for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
             quad_tri.add_vert(Vec3::new(x, y, 0.0));

@@ -1,8 +1,3 @@
-//! Isolated Test, Benchmark & Opt-In Demo Fixtures for [`UnifiedScene`].
-//!
-//! Separated strictly from production construction paths (`POST /api/studio/unified/build` and
-//! `rig_studio(unified_character)`). Production endpoints MUST validate and compile an explicit
-//! [`ConstructionIr`] and MUST NEVER silently fall back to these fixtures.
 
 use crate::unified_scene::{
     CharacterActionKind, CharacterActionSequence, CharacterActionStep, UnifiedScene,
@@ -14,8 +9,6 @@ use crate::universal_construction::{
 use crate::style_pack::resolve_style_pack;
 use std::collections::BTreeMap;
 
-/// Default 4-second MVC action sequence (`Idle -> Walk -> Stop -> LookAt -> RaiseHand`)
-/// used strictly for explicit demo/benchmark fixtures (`useDemoFixture: true`).
 pub fn default_mvc_action_sequence(actor: &str) -> CharacterActionSequence {
     CharacterActionSequence {
         actor: actor.to_string(),
@@ -65,17 +58,10 @@ pub fn default_mvc_action_sequence(actor: &str) -> CharacterActionSequence {
     }
 }
 
-/// Builds the 17-part articulated humanoid test/benchmark/demo fixture (`AT-01..AT-12`)
-/// directly via the single Universal [`ConstructionIr`] -> [`UnifiedScene::from_universal_scene`] pipeline.
-///
-/// NOTE: Strictly for tests, benchmarks, and explicit `useDemoFixture: true` requests.
-/// Never invoke as a silent production fallback when `ConstructionIr` is absent.
 pub fn build_canonical_humanoid_fixture(object_id: &str) -> Result<UnifiedScene, String> {
     build_canonical_humanoid_fixture_with_style(object_id, None, None)
 }
 
-/// Same Universal 17-part [`ConstructionIr`] test/benchmark/demo fixture with an optional
-/// data-driven [`StylePackSpec`].
 pub fn build_canonical_humanoid_fixture_with_style(
     object_id: &str,
     style_ref: Option<&str>,

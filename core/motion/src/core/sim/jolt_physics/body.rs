@@ -1,10 +1,8 @@
-//! Body creation settings and live rigid-body state.
 use super::shape::JoltShape;
 use super::types::{BroadPhaseLayer, JoltBodyId, MotionType};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// Creation settings mirroring `JPH::BodyCreationSettings`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BodyCreationSettings {
     pub label: String,
@@ -19,24 +17,27 @@ pub struct BodyCreationSettings {
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub gravity_factor: f32,
-    /// Optional exact polyhedral inverse inertia diagonal (e.g. Blow & Binstock from Forma mesh).
     #[serde(default)]
     pub local_inv_inertia_override: Option<Vec3>,
-    /// K-SIM8 Start Deactivated (sleeping at spawn).
     #[serde(default)]
     pub start_deactivated: bool,
-    /// K-SIM8 collision collections bitmask (0 = collide with all; 20 bits used).
     #[serde(default)]
     pub collision_collections: u32,
-    /// K-SIM8 sleeping velocity thresholds.
     #[serde(default = "default_sleep_threshold")]
     pub sleep_linear_threshold: f32,
     #[serde(default = "default_sleep_threshold")]
     pub sleep_angular_threshold: f32,
+    /// Continuous collision detection for fast-moving dynamic bodies (defaults to true).
+    #[serde(default = "default_ccd_enabled")]
+    pub ccd_enabled: bool,
 }
 
 fn default_sleep_threshold() -> f32 {
     0.05
+}
+
+fn default_ccd_enabled() -> bool {
+    true
 }
 
 impl BodyCreationSettings {
@@ -62,6 +63,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -84,6 +86,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -111,6 +114,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -138,6 +142,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -169,10 +174,10 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
-    /// K-SIM8 generic dynamic body from any shape (cylinder/cone/hull/compound).
     pub fn dynamic_shape(
         label: impl Into<String>,
         shape: JoltShape,
@@ -197,6 +202,7 @@ impl BodyCreationSettings {
             collision_collections: 0,
             sleep_linear_threshold: default_sleep_threshold(),
             sleep_angular_threshold: default_sleep_threshold(),
+            ccd_enabled: true,
         }
     }
 
@@ -209,7 +215,6 @@ impl BodyCreationSettings {
     }
 }
 
-/// Live rigid body stored inside [`JoltPhysicsSystem`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoltBody {
     pub id: JoltBodyId,
@@ -230,21 +235,20 @@ pub struct JoltBody {
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub gravity_factor: f32,
-    /// K-SIM8 sleeping state (skipped by integration while true).
     #[serde(default)]
     pub sleeping: bool,
     #[serde(default)]
     pub sleep_time: f32,
-    /// K-SIM8 collision collections bitmask (0 = collide with all).
     #[serde(default)]
     pub collision_collections: u32,
     #[serde(default = "default_sleep_threshold")]
     pub sleep_linear_threshold: f32,
     #[serde(default = "default_sleep_threshold")]
     pub sleep_angular_threshold: f32,
+    #[serde(default = "default_ccd_enabled")]
+    pub ccd_enabled: bool,
 }
 
-/// K-SIM8 Calculate Mass: mesh signed volume × material density preset.
 pub fn mass_from_mesh(mesh: &geometry::core::PolyMesh, density_kg_m3: f32) -> f32 {
     let mut vol = 0.0f64;
     for fi in 0..mesh.faces.len() {

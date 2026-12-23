@@ -1,9 +1,7 @@
-//! Joint constraint data contract (solved by Rapier `ImpulseJointSet`).
 use super::types::JoltBodyId;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// Joint constraints mirroring `JPH::TwoBodyConstraint`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JoltConstraint {
@@ -89,7 +87,6 @@ pub enum JoltConstraint {
         #[serde(default)]
         override_iterations: u32,
     },
-    /// K-SIM9 Universal (Hinge2): two hinge axes through the anchor.
     Universal {
         body_a: JoltBodyId,
         body_b: JoltBodyId,
@@ -106,7 +103,6 @@ pub enum JoltConstraint {
         #[serde(default)]
         override_iterations: u32,
     },
-    /// K-SIM9 Slider: translation only along the axis, rotation locked.
     Slider {
         body_a: JoltBodyId,
         body_b: JoltBodyId,
@@ -123,7 +119,6 @@ pub enum JoltConstraint {
         #[serde(default)]
         override_iterations: u32,
     },
-    /// K-SIM9 Piston: slider + motor drive along the axis.
     Piston {
         body_a: JoltBodyId,
         body_b: JoltBodyId,
@@ -142,7 +137,6 @@ pub enum JoltConstraint {
         #[serde(default)]
         override_iterations: u32,
     },
-    /// K-SIM9 Motor: hinge with angular velocity drive.
     Motor {
         body_a: JoltBodyId,
         body_b: JoltBodyId,
@@ -159,7 +153,6 @@ pub enum JoltConstraint {
         #[serde(default)]
         override_iterations: u32,
     },
-    /// K-SIM9 Generic 6DOF: per-axis linear/angular limits + velocity drives.
     Generic6Dof {
         body_a: JoltBodyId,
         body_b: JoltBodyId,
@@ -179,7 +172,6 @@ pub enum JoltConstraint {
         #[serde(default)]
         override_iterations: u32,
     },
-    /// K-SIM9 Generic 6DOF Spring (Type2): spring-damper to rest pose per axis.
     Generic6DofSpring {
         body_a: JoltBodyId,
         body_b: JoltBodyId,
@@ -198,7 +190,6 @@ pub enum JoltConstraint {
     },
 }
 
-/// (break_threshold, disable_linked_collisions, override_iterations).
 pub fn constraint_meta(jc: &JoltConstraint) -> (f32, bool, u32) {
     match jc {
         JoltConstraint::Fixed { break_threshold, disable_linked_collisions, override_iterations, .. }
@@ -218,7 +209,6 @@ pub fn constraint_meta(jc: &JoltConstraint) -> (f32, bool, u32) {
     }
 }
 
-/// (body_a, body_b) of any constraint variant.
 pub fn constraint_bodies(jc: &JoltConstraint) -> (JoltBodyId, JoltBodyId) {
     match jc {
         JoltConstraint::Fixed { body_a, body_b, .. }

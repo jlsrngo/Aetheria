@@ -164,7 +164,6 @@ async fn film_audio_supports_user_vo_path_with_mood_bgm_levels_and_path_guard() 
     std::fs::create_dir_all(&dir).unwrap();
     let ws = dir.to_string_lossy().to_string();
 
-    // Failure path: outside-workspace traversal in voPath must be rejected cleanly.
     let bad = execute_film_audio(
         "ses_vo_bad",
         &ws,
@@ -177,7 +176,6 @@ async fn film_audio_supports_user_vo_path_with_mood_bgm_levels_and_path_guard() 
     assert_eq!(bad["ok"], false);
     assert_eq!(bad["code"], "INVALID_VO_PATH");
 
-    // Success path: fixture WAV in workspace produces levels.json, words.json, bgm, and audioMix.
     let film_dir = resolve_target_film_dir(&dir, "Motion Film").unwrap();
     write_test_pcm_wav(&film_dir.join("input").join("vo1.wav"), 2.2, 24000);
     let ok = execute_film_audio(

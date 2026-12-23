@@ -1,8 +1,3 @@
-//! Procedural bone widget shapes (kernel parity K-RIG20): unit-space
-//! widget meshes in bone space (origin at the bone head, +Y along the
-//! bone, spanning y∈[0,1] unless noted), transformed into place by the
-//! bone's rest frame + per-bone widget scale/offset. Assigned through
-//! `RigBone::custom_shape` canonical names (`WGT-oct`, `WGT-box`, …).
 
 use crate::core::graph::skeleton::RigSkeleton;
 use crate::core::generate::rigify::WidgetKind as RigifyWidgetKind;
@@ -11,7 +6,6 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Bone widget shape kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BoneWidgetKind {
@@ -25,7 +19,6 @@ pub enum BoneWidgetKind {
 }
 
 impl BoneWidgetKind {
-    /// Canonical widget object name (Rigify `WGT-*` convention).
     pub fn canonical_name(self) -> &'static str {
         match self {
             BoneWidgetKind::Octahedron => "WGT-oct",
@@ -191,7 +184,6 @@ fn cylinder_mesh(segs: usize) -> PolyMesh {
 }
 
 fn arrow_mesh() -> PolyMesh {
-    // Shaft cylinder y 0..0.6 r=0.15 + cone head y 0.6..1 r=0.4.
     let mut m = PolyMesh::new();
     let segs = 8usize;
     let bot_c = add_vert(&mut m, Vec3::new(0.0, 0.0, 0.0));
@@ -211,8 +203,6 @@ fn arrow_mesh() -> PolyMesh {
     m
 }
 
-/// Generates a unit bone-widget mesh in bone space (origin at bone head,
-/// +Y along the bone; authored extents documented per kind).
 pub fn generate_widget_mesh(kind: BoneWidgetKind) -> PolyMesh {
     match kind {
         BoneWidgetKind::Octahedron => octahedron_mesh(0.5, 1.0, 0.0),
@@ -220,14 +210,11 @@ pub fn generate_widget_mesh(kind: BoneWidgetKind) -> PolyMesh {
         BoneWidgetKind::Sphere => sphere_mesh(),
         BoneWidgetKind::Cone => cone_mesh(),
         BoneWidgetKind::Cylinder => cylinder_mesh(8),
-        // Elongated octahedron extending past both bone ends.
         BoneWidgetKind::Diamond => octahedron_mesh(0.35, 1.25, -0.25),
         BoneWidgetKind::Arrow => arrow_mesh(),
     }
 }
 
-/// Builds the widget mesh for one bone in world rest space:
-/// `head + R_rest * (widget_scale * p * scale + widget_offset)`.
 pub fn widget_mesh_for_bone(
     skel: &RigSkeleton,
     bone_id: &str,
@@ -256,8 +243,6 @@ pub fn widget_mesh_for_bone(
     Ok(mesh)
 }
 
-/// Assigns canonical widget names from Rigify widget specs onto bones
-/// (`custom_shape = "WGT-…"`). Returns the number of bones assigned.
 pub fn assign_widget_shapes(
     skel: &mut RigSkeleton,
     specs: &[crate::core::generate::rigify::RigifyWidgetSpec],
@@ -272,8 +257,6 @@ pub fn assign_widget_shapes(
     assigned
 }
 
-/// Collects placed widget meshes for every bone with a canonical
-/// `custom_shape` name (unknown names are skipped).
 pub fn collect_widget_meshes(
     skel: &RigSkeleton,
     scale: f32,
@@ -341,7 +324,6 @@ mod tests {
     #[test]
     fn widget_placement_and_assignment() {
         let mut skel = RigSkeleton::new();
-        // Bone along +X: rest frame maps widget +Y to world +X.
         let mut b = RigBone::new("spine", None, Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0));
         b.custom_shape = Some("WGT-oct".into());
         skel.add_bone(b).unwrap();
@@ -351,13 +333,11 @@ mod tests {
         assert!((xmax - 1.0).abs() < 1e-5, "widget top reaches bone mid/end: xmax={xmax}");
         assert!(vs.iter().all(|v| v.x.abs() <= 1.0 + 1e-6));
 
-        // Per-bone widget scale applies in bone space (x2 along bone Y).
         skel.bones.get_mut("spine").unwrap().widget_scale = Vec3::new(1.0, 2.0, 1.0);
         let mesh2 = widget_mesh_for_bone(&skel, "spine", BoneWidgetKind::Octahedron, 1.0).unwrap();
         let xmax2 = verts_of(&mesh2).iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max);
         assert!((xmax2 - 2.0).abs() < 1e-5, "widget_scale doubles reach: {xmax2}");
 
-        // Assignment from Rigify specs + collection.
         let mut skel2 = RigSkeleton::new();
         skel2
             .add_bone(RigBone::new("ctrl", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)))
@@ -371,7 +351,6 @@ mod tests {
         let collected = collect_widget_meshes(&skel2, 1.0);
         assert!(collected.contains_key("ctrl"));
         assert!(collected["ctrl"].faces.len() > 8, "sphere has more than octa faces");
-        // Canonical name roundtrip.
         for kind in [
             BoneWidgetKind::Octahedron,
             BoneWidgetKind::Box,

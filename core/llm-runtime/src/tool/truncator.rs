@@ -1,27 +1,15 @@
-//! Tool Output Formatter, Truncator & Spill-to-Disk Guard.
-//!
-//! Mirrors OpenCode `packages/core/src/tool-output.ts`:
-//! 1. Formats structured tool JSON into clean multiline text for the LLM so `content`/`output`
-//!    never collapses onto a single escaped JSON line and gets chopped at 2 KB.
-//! 2. Bounds outputs to 50 KiB / 2,000 lines (Head mode for reads/grep, Tail mode for bash/codemode
-//!    so error tracebacks at the bottom stay intact).
-//! 3. Spills full untruncated outputs > limit to `<workspace>/.aetheria/tool-output/tool_<id>.txt`
-//!    (with 7-day automatic pruning) and returns an actionable `read`/`grep` hint.
 
 use serde_json::Value;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-/// Maximum byte limit for a single tool response in the model context.
-pub const MAX_TOOL_OUTPUT_BYTES: usize = 100 * 1024; // 100 KiB
+pub const MAX_TOOL_OUTPUT_BYTES: usize = 100 * 1024;
 
-/// Maximum lines allowed in a single tool response.
 pub const MAX_TOOL_OUTPUT_LINES: usize = 2_000;
 
-/// Maximum byte length for a single line before truncating.
 pub const MAX_LINE_LENGTH: usize = 2_000;
 
-const SPILL_RETENTION_SECS: u64 = 7 * 24 * 60 * 60; // 7 days
+const SPILL_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TruncateDirection {
@@ -29,8 +17,6 @@ pub enum TruncateDirection {
     Tail,
 }
 
-/// Returns the preferred truncation direction for a given tool.
-/// Shell/execution tools keep the tail so final exit errors & stack traces survive.
 pub fn preferred_direction_for_tool(tool_name: &str) -> TruncateDirection {
     match tool_name {
         "bash" | "shell" | "terminal" | "codemode" => TruncateDirection::Tail,
@@ -38,12 +24,6 @@ pub fn preferred_direction_for_tool(tool_name: &str) -> TruncateDirection {
     }
 }
 
-/// Formats a structured tool result JSON into clean model-facing text.
-///
-/// Crucial invariant: multiline text fields (`content`, `output`, `stdout`, `stderr`,
-/// `editedSnippet`, `diagnostics`) are emitted verbatim as real lines rather than JSON-escaped
-/// single-line strings, preventing false single-line 2 KB truncation while keeping structured
-/// metadata intact for UI telemetry.
 pub fn format_tool_result_for_model(tool_name: &str, result: &Value) -> String {
     let Some(obj) = result.as_object() else {
         return match result {
@@ -272,8 +252,6 @@ pub fn format_tool_result_for_model(tool_name: &str, result: &Value) -> String {
         _ => {}
     }
 
-    // Generic fallback: if the payload has a large multi-line primary text field, keep remaining
-    // metadata as compact JSON and emit the primary text verbatim so it is never trapped on 1 line.
     for key in ["output", "content", "diagnostics", "report"] {
         if let Some(text) = obj.get(key).and_then(Value::as_str) {
             if text.len() > 1_200 || text.contains('\n') {
@@ -383,10 +361,6 @@ fn clamp_single_line(line: &str) -> String {
     }
 }
 
-/// Bounds a tool output string to standard limits (50 KiB / 2,000 lines), optionally spilling the
-/// full output to `<workspace>/.aetheria/tool-output/tool_<id>.txt` when truncated.
-///
-/// Returns `(bounded_string, was_truncated, spill_relative_path)`.
 pub fn bound_tool_output_with_spill(
     tool_name: &str,
     raw_output: &str,
@@ -485,9 +459,6 @@ pub fn bound_tool_output_with_spill(
     (final_out, true, spill_rel)
 }
 
-/// Bounds a tool output string to standard limits (Head mode, no spill path).
-///
-/// Returns `(bounded_string, was_truncated)`.
 pub fn bound_tool_output(tool_name: &str, raw_output: &str) -> (String, bool) {
     let (out, truncated, _) = bound_tool_output_with_spill(
         tool_name,
@@ -529,7 +500,7 @@ mod tests {
 
     #[test]
     fn test_truncates_giant_single_line() {
-        let giant = "A".repeat(80 * 1024); // 80 KB
+        let giant = "A".repeat(80 * 1024);
         let (output, truncated) = bound_tool_output("read", &giant);
 
         assert!(truncated);
@@ -539,7 +510,7 @@ mod tests {
 
     #[test]
     fn test_multibyte_utf8_char_boundary_truncation() {
-        let prefix = format!("{}\nend", "─".repeat(700)); // 700 * 3 = 2,100 bytes
+        let prefix = format!("{}\nend", "─".repeat(700));
         let (output, truncated) = bound_tool_output("read", &prefix);
 
         assert!(truncated);

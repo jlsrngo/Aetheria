@@ -1,12 +1,3 @@
-//! Persistent PBVH-style sculpt session (`geometry::core::shaping::deform::sculpt_session`,
-//! kernel parity §9).
-//!
-//! Keeps persistent spatial grid, vertex-to-face adjacency, cached per-face
-//! weighted normals, and optional neighbor adjacency across consecutive brush
-//! dabs and strokes. Each localized dab touches only vertices inside the brush
-//! sphere and updates grid cells and vertex normals only on the 1-ring of moved
-//! vertices — eliminating the whole-mesh clone, full normal pass, and
-//! signed-volume scan on every dab.
 
 use super::sculpt::{
     cloth_deform_solve_stateful, collect_cloth_rest_edges, compute_cavity_weight,
@@ -38,8 +29,6 @@ fn face_weighted_normal(mesh: &PolyMesh, fi: usize) -> Vec3 {
     n * a
 }
 
-/// Persistent sculpt session amortizing spatial lookup, adjacency, and
-/// normal updates across multi-dab sculpting on large meshes (`>= 500k` tris).
 #[derive(Debug, Clone)]
 pub struct SculptSession {
     mesh: PolyMesh,
@@ -57,8 +46,6 @@ pub struct SculptSession {
     cloth_velocities: Vec<Vec3>,
 }
 
-/// Localized-path predicate shared by `apply_dab`/`apply_dab_delta` (audit B4):
-/// modes whose effect stays inside the brush query sphere.
 fn dab_is_localized(mode: SculptMode, params: &SculptParams<'_>) -> bool {
     params.restrict_seed.is_none()
         && params.direction >= 0.0
@@ -113,10 +100,6 @@ fn dab_query_radius(mode: SculptMode, radius: f64, params: &SculptParams<'_>) ->
     }
 }
 
-/// Count vertices that moved between two snapshots, comparing index-wise
-/// over the common prefix and counting every added/removed vertex from a
-/// length change as moved. Wholesale topology-changing dabs change the
-/// vertex count, where a plain zip silently under-reports (audit residual).
 fn count_moved_verts(old: &[Vec3], new: &[Vec3]) -> usize {
     let common = old.len().min(new.len());
     let moved_common = new[..common]
@@ -128,8 +111,6 @@ fn count_moved_verts(old: &[Vec3], new: &[Vec3]) -> usize {
 }
 
 impl SculptSession {
-    /// Creates a new persistent sculpt session for `mesh` with spatial grid
-    /// cell size `cell_size` (auto-derived from bounds when non-positive/non-finite).
     pub fn new(mesh: PolyMesh, cell_size: f64) -> Self {
         let auto_cell = (mesh.aabb().size().len() / 32.0).max(1e-3);
         let cell_size = if cell_size.is_finite() && cell_size > 1e-6 {
@@ -190,8 +171,6 @@ impl SculptSession {
         }
     }
 
-    /// Snapshots the current mesh & normals as the persistent rest base used by
-    /// `Layer`, `Clay`, and cloth strokes on subsequent dabs.
     pub fn reset_rest_base(&mut self) {
         self.rest_verts = self.mesh.verts.clone();
         self.rest_normals = self.normals.clone();
@@ -207,21 +186,15 @@ impl SculptSession {
         &self.normals
     }
 
-    /// Consumes the session and returns the sculpted [`PolyMesh`] without
-    /// altering orientation (`D13`).
     pub fn into_mesh(self) -> PolyMesh {
         self.mesh
     }
 
-    /// Queries all vertex indices strictly within `radius` of `center` using
-    /// the persistent spatial hash grid.
     pub fn query_sphere(&self, center: Vec3, radius: f64) -> Vec<usize> {
         if !center.is_finite() || !radius.is_finite() || !(radius > 0.0) {
             return Vec::new();
         }
         let r_cells = (radius * self.inv_cell).ceil() as i32 + 1;
-        // Guard against absurdly large queries (e.g. radius >> bounds) by
-        // scanning linearly when the cell box would touch more blocks than verts.
         let side = (2 * r_cells as i64 + 1).max(1);
         let box_cells = side.saturating_mul(side).saturating_mul(side);
         if box_cells > (self.grid.len() as i64).saturating_mul(2).max(4096) {
@@ -272,9 +245,6 @@ impl SculptSession {
         }
     }
 
-    /// Rebuilds incremental state after a whole-mesh fallback edit while
-    /// preserving the persistent stroke rest basis whenever vertex count
-    /// stayed intact (`D19`).
     fn rebuild_caches(&mut self) {
         let cell_size = self.cell_size;
         let old_rest_verts = std::mem::take(&mut self.rest_verts);
@@ -292,7 +262,6 @@ impl SculptSession {
         }
     }
 
-    /// Updates spatial hash cells and 1-ring vertex normals only for `moved` vertices.
     fn commit_moved_vertices(&mut self, moved: &[(usize, Vec3)]) {
         if moved.is_empty() {
             return;
@@ -374,12 +343,6 @@ impl SculptSession {
         }
     }
 
-    /// Audit B4: like [`SculptSession::apply_dab`], but for localized modes
-    /// also returns the exact vertex-position delta `(index, new_pos)` so
-    /// callers holding a second copy of the mesh can update it in place
-    /// instead of cloning the whole `PolyMesh` per dab. Returns `None`
-    /// for wholesale (non-localized) modes, where topology/colors may
-    /// change and the caller must take the full mesh.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_dab_delta(
         &mut self,
@@ -413,7 +376,6 @@ impl SculptSession {
         Ok((moved, Some(delta)))
     }
 
-    /// Applies one sculpt dab in-place. Returns the number of displaced vertices.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_dab(
         &mut self,
@@ -453,9 +415,6 @@ impl SculptSession {
                 return Err("[CHECK] sculpt mask entries must be finite".into());
             }
         }
-        // Audit BD-N4: Layer/Clay index rest arrays directly; validate
-        // their lengths here (stateless path already does) instead of
-        // panicking on a short caller-supplied slice.
         if let Some(rv) = params.rest_verts {
             if rv.len() != self.mesh.verts.len() {
                 return Err(format!(
@@ -477,7 +436,6 @@ impl SculptSession {
 
         validate_sculpt_mode_inputs(self.mesh.verts.len(), mode, &params)?;
 
-        // Delegate non-localized / topological / face-set restricted modes cleanly.
         let use_localized = dab_is_localized(mode, &params);
         if !use_localized {
             let next = deform_sculpt_ex(
@@ -961,7 +919,6 @@ impl SculptSession {
             _ => unreachable!(),
         }
 
-        // Apply mask, cavity, view-normal, and topology automask weights cleanly before committing.
         let mut moved: Vec<(usize, Vec3)> = Vec::with_capacity(updates.len());
         let adj_opt = self.adjacency.as_deref();
         let topo_allowed = if params.topology_automask {
@@ -1017,7 +974,6 @@ impl SculptSession {
         Ok(count)
     }
 
-    /// Applies a continuous brush stroke along `path` at `radius * spacing` intervals.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_stroke(
         &mut self,
@@ -1105,8 +1061,6 @@ mod tests {
 
     #[test]
     fn sculpt_session_short_rest_slice_errors_not_panics() {
-        // Audit BD-N4 regression: short rest_verts must Err, not panic
-        // when Layer indexes rv[i].
         let base = make_sphere(1.0, 16, 12, 1);
         let mut sess = SculptSession::new(base, 0.35);
         let short_rest = [Vec3::ZERO; 2];
@@ -1146,9 +1100,6 @@ mod tests {
 
     #[test]
     fn sculpt_session_apply_dab_delta_matches_mesh_change() {
-        // Audit B4: localized dab delta must reproduce the session mesh
-        // exactly when applied to the pre-dab positions; wholesale modes
-        // (Mask) must return None so callers take the full-mesh path.
         let base = make_sphere(1.0, 32, 16, 1);
         let mut sess = SculptSession::new(base.clone(), 0.2);
         let before = base.verts.clone();
@@ -1174,7 +1125,6 @@ mod tests {
         for (i, (a, b)) in replayed.iter().zip(sess.mesh().verts.iter()).enumerate() {
             assert!((*a - *b).len() < 1e-12, "vert {i}: delta replay {a:?} vs mesh {b:?}");
         }
-        // Wholesale mode: no delta (caller clones the full mesh).
         let (_m, wholesale) = sess
             .apply_dab_delta(
                 SculptMode::Mask,
@@ -1218,23 +1168,17 @@ mod tests {
 
     #[test]
     fn count_moved_verts_counts_added_and_removed_vertices() {
-        // Audit residual: wholesale dab moved-count zipped old/new vertex
-        // lists, truncating at the shorter one — topology-changing dabs
-        // (Trim/Simplify) silently under-reported moved vertices.
         let v = |x: f64| Vec3::new(x, 0.0, 0.0);
         let old: Vec<Vec3> = (0..5).map(|i| v(i as f64)).collect();
         assert_eq!(count_moved_verts(&old, &old), 0);
         let mut moved_one = old.clone();
         moved_one[2] = v(99.0);
         assert_eq!(count_moved_verts(&old, &moved_one), 1);
-        // Two trailing verts removed, prefix untouched: both count.
         assert_eq!(count_moved_verts(&old, &old[..3]), 2);
-        // Two verts appended, prefix untouched: both count.
         let mut appended = old.clone();
         appended.push(v(5.0));
         appended.push(v(6.0));
         assert_eq!(count_moved_verts(&old, &appended), 2);
-        // One prefix vert moved plus two removed.
         let mut shrunk_moved = old[..3].to_vec();
         shrunk_moved[1] = v(-7.0);
         assert_eq!(count_moved_verts(&old, &shrunk_moved), 3);
@@ -1245,8 +1189,6 @@ mod tests {
         let base = make_sphere(1.0, 24, 12, 1);
         let center = Vec3::new(0.0, 1.0, 0.0);
 
-        // D2: Pose (with pose_target + ScaleTranslate), DrawVectorDisplacement,
-        // SceneProject, MultiresDisplacementEraser/Smear match stateless exactly.
         let mut vdisp = vec![Vec3::new(0.15, 0.0, 0.2); base.verts.len()];
         let pose_p = SculptParams {
             pose_mode: SculptPoseMode::RotateTwist,
@@ -1295,14 +1237,12 @@ mod tests {
             assert!((*a - *b).len() < 1e-10, "D2 MultiresEraser mismatch");
         }
 
-        // D18: Session rejects missing VDM/Multires/SceneProject inputs.
         vdisp.pop();
         let mut sess_err = SculptSession::new(base.clone(), 0.3);
         assert!(sess_err.apply_dab(SculptMode::DrawVectorDisplacement, center, 0.8, 0.5, Vec3::X, SculptParams::default(), 5).is_err());
         assert!(sess_err.apply_dab(SculptMode::SceneProject, center, 0.8, 0.5, Vec3::Y, SculptParams::default(), 6).is_err());
         assert!(sess_err.apply_dab(SculptMode::MultiresDisplacementEraser, center, 0.8, 0.5, Vec3::Z, SculptParams::default(), 7).is_err());
 
-        // D19: Wholesale non-topological dab (FaceSets) preserves Layer rest basis.
         let mut sess_layer = SculptSession::new(base.clone(), 0.3);
         sess_layer.apply_dab(SculptMode::Layer, center, 0.8, 0.2, Vec3::Y, SculptParams::default(), 8).unwrap();
         sess_layer.apply_dab(SculptMode::FaceSets, Vec3::new(0.0, -1.0, 0.0), 0.3, 1.0, Vec3::Z, SculptParams::default(), 9).unwrap();
@@ -1311,7 +1251,6 @@ mod tests {
         let max_disp = layer_res.verts.iter().zip(&base.verts).map(|(a, b)| (*a - *b).len()).fold(0.0f64, f64::max);
         assert!(max_disp <= 0.2 + 1e-6, "D19: Layer plateau must still cap at 0.2 after FaceSets, got {max_disp}");
 
-        // D9: Multi-dab Cloth stroke matches between deform_sculpt_stroke and SculptSession.
         let path = [Vec3::new(-0.2, 1.0, 0.0), Vec3::new(0.2, 1.0, 0.0)];
         let cloth_p = SculptParams {
             cloth_deform: SculptClothDeform::Drag,

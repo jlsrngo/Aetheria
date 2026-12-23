@@ -1,15 +1,8 @@
-//! Manifold Next Event Estimation (`REN-01`, Cycles `mnee.h` Newton solver).
-//!
-//! Solves the specular manifold half-vector constraint `C(x) = T(x) . h(x) = 0`
-//! via damped Newton iterations (up to [`MNEE_MAX_ITERATIONS`] = 64) on
-//! transmissive/refractive interfaces between a diffuse receiver and a light
-//! source, producing low-variance caustics without photon-map density blur.
 
 use crate::bvh::SceneBvh;
 use crate::cpu::bsdf::{fresnel_dielectric, intersect_closest_alpha, SurfacePoint};
 use crate::ir::{LightKind, Onb, Ray, Scene, Vec3, LOBE_TRANSMISSION, PI};
 
-/// Maximum Newton iterations matching Blender Cycles `MNEE_MAX_ITERATIONS`.
 pub const MNEE_MAX_ITERATIONS: usize = 64;
 const MNEE_CONSTRAINT_EPS: f32 = 1e-4;
 const MNEE_STEP_EPS: f32 = 1e-3;
@@ -39,8 +32,6 @@ fn constraint_tangent(x: Vec3, n: Vec3, x_prev: Vec3, x_next: Vec3, eta: f32) ->
     (h.dot(onb.t), h.dot(onb.b))
 }
 
-/// Attempts a 1-bounce refractive/reflective MNEE caustic connection from `sp`
-/// toward `light_idx` through a transmissive seed ray.
 pub fn evaluate_mnee_caustic(
     scene: &Scene,
     bvh: &SceneBvh,

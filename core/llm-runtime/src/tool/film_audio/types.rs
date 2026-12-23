@@ -1,4 +1,3 @@
-//! Scene-audio manifest types, serde defaults, and buffer constants.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -1,12 +1,9 @@
-//! 4-view diagnostic DFM heatmap material mapping and PNG rendering.
 
 use crate::print::dfm::{DfmReport, FaceSeverity};
 use crate::print::PrintError;
 use crate::core::render::render_quad_png_bytes;
 use crate::core::{Material, PolyMesh, Scene};
 
-/// 5-slot diagnostic severity palette mapped 1-to-1 from [`FaceSeverity`] (`0..=4`)
-/// onto `PolyMesh::materials` and `Face::mat_id`.
 pub struct HeatmapPalette;
 
 impl HeatmapPalette {
@@ -16,18 +13,12 @@ impl HeatmapPalette {
     pub const WARNING_NAME: &'static str = "dfm_warning";
     pub const CRITICAL_NAME: &'static str = "dfm_critical";
 
-    /// Neutral sage green (`Ok`, slot 0).
     pub const OK_COLOR: [f32; 4] = [0.52, 0.76, 0.56, 1.0];
-    /// Cyan/blue (`BedContact`, slot 1).
     pub const BED_CONTACT_COLOR: [f32; 4] = [0.18, 0.66, 0.92, 1.0];
-    /// Yellow/amber (`Bridge`, slot 2).
     pub const BRIDGE_COLOR: [f32; 4] = [0.95, 0.82, 0.18, 1.0];
-    /// Orange (`Warning`, slot 3).
     pub const WARNING_COLOR: [f32; 4] = [0.96, 0.50, 0.10, 1.0];
-    /// Red (`Critical`, slot 4).
     pub const CRITICAL_COLOR: [f32; 4] = [0.90, 0.14, 0.14, 1.0];
 
-    /// Return the RGBA linear diagnostic color for a [`FaceSeverity`].
     #[inline]
     pub const fn color_for(severity: FaceSeverity) -> [f32; 4] {
         match severity {
@@ -39,7 +30,6 @@ impl HeatmapPalette {
         }
     }
 
-    /// Return the material name for a [`FaceSeverity`].
     #[inline]
     pub const fn name_for(severity: FaceSeverity) -> &'static str {
         match severity {
@@ -51,7 +41,6 @@ impl HeatmapPalette {
         }
     }
 
-    /// Build the ordered 5-slot `PolyMesh` material table (`0..=4`).
     pub fn materials() -> Vec<Material> {
         [
             FaceSeverity::Ok,
@@ -72,9 +61,6 @@ impl HeatmapPalette {
     }
 }
 
-/// Clone `mesh`, replace its material table with the 5-slot DFM severity palette,
-/// and assign each face's `mat_id` from `face_severities` (defaulting trailing
-/// faces to `FaceSeverity::Ok` if `face_severities` is shorter).
 pub fn build_heatmap_mesh(mesh: &PolyMesh, face_severities: &[FaceSeverity]) -> PolyMesh {
     let mut out = mesh.clone();
     out.materials = HeatmapPalette::materials();
@@ -85,9 +71,6 @@ pub fn build_heatmap_mesh(mesh: &PolyMesh, face_severities: &[FaceSeverity]) -> 
     out
 }
 
-/// Merge all parts of `scene` and placed instances in deterministic scene order using
-/// `PolyMesh::append_mesh`, matching [`crate::print::dfm::audit_scene`]'s face order.
-/// (Unlike `Scene::merged_mesh(None)`, which only returns the last part.)
 pub fn merge_scene_for_heatmap(scene: &Scene) -> PolyMesh {
     let mut merged = PolyMesh::new();
     for node in scene.placed_nodes() {
@@ -96,7 +79,6 @@ pub fn merge_scene_for_heatmap(scene: &Scene) -> PolyMesh {
     merged
 }
 
-/// Merge `scene` in `audit_scene` order and apply the 5-slot DFM severity palette.
 pub fn build_heatmap_scene_mesh(scene: &Scene, face_severities: &[FaceSeverity]) -> PolyMesh {
     let merged = merge_scene_for_heatmap(scene);
     build_heatmap_mesh(&merged, face_severities)
@@ -125,11 +107,6 @@ fn validate_mesh_for_render(mesh: &PolyMesh) -> crate::print::Result<()> {
     Ok(())
 }
 
-/// Render a 2x2 diagnostic heatmap PNG (`Front`, `Right`, `Top`, `Iso`).
-///
-/// `size` is the total square image side in pixels (`size > 0`); nonzero sizes are
-/// clamped to `[128, 2048]` by `crate::core::render::render_quad_png_bytes`
-/// (e.g. `512` renders four `256x256` quadrants).
 pub fn render_heatmap_png(
     mesh: &PolyMesh,
     face_severities: &[FaceSeverity],
@@ -150,7 +127,6 @@ pub fn render_heatmap_png(
     render_quad_png_bytes(&diag, size).map_err(PrintError::Render)
 }
 
-/// Convenience wrapper rendering a [`DfmReport`] heatmap for a single [`PolyMesh`].
 pub fn render_report_heatmap_png(
     mesh: &PolyMesh,
     report: &DfmReport,
@@ -159,7 +135,6 @@ pub fn render_report_heatmap_png(
     render_heatmap_png(mesh, &report.face_severities, size)
 }
 
-/// Convenience wrapper rendering a [`DfmReport`] heatmap for a multi-part [`Scene`].
 pub fn render_scene_heatmap_png(
     scene: &Scene,
     report: &DfmReport,
@@ -217,7 +192,6 @@ mod tests {
         assert_eq!(diag.materials[3].name, "dfm_warning");
         assert_eq!(diag.materials[4].name, "dfm_critical");
 
-        // Verify distinct RGB channel dominance
         let ok = diag.materials[0].color;
         assert!(ok[1] > ok[0] && ok[1] > ok[2]);
         let bed = diag.materials[1].color;
@@ -251,7 +225,6 @@ mod tests {
             }
             pos += 12 + len;
         }
-        // Strip 2-byte zlib header + 4-byte Adler-32 trailer and inflate raw RFC-1951 stream
         let raw = crate::print::export_3mf::tests::inflate_rfc1951(&idat[2..idat.len() - 4]);
         let row_bytes = (w as usize) * 3;
         let stride = 1 + row_bytes;
@@ -300,7 +273,6 @@ mod tests {
         assert_eq!(color_type, 2);
         assert!(png.len() > 500);
 
-        // Critical-colored mesh must render red-dominant pixels in the PNG framebuffer
         let all_ok = vec![FaceSeverity::Ok; box_mesh.faces.len()];
         let all_crit = vec![FaceSeverity::Critical; box_mesh.faces.len()];
         let png_ok = render_heatmap_png(&box_mesh, &all_ok, 128).unwrap();
@@ -366,7 +338,6 @@ mod tests {
         a.translate(Vec3::new(-20.0, 0.0, 10.0));
         let mut b = make_box(20.0, 20.0, 20.0, 2);
         b.translate(Vec3::new(20.0, 0.0, 10.0));
-        // Insert in reverse alphabetical order to confirm audit_scene sorting match
         scene.set_part("zeta", b).unwrap();
         scene.set_part("alpha", a).unwrap();
 

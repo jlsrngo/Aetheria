@@ -14,7 +14,7 @@ export interface QuestionInfo {
 }
 
 export interface QuestionData {
-  id: string; // requestID
+  id: string;
   sessionID: string;
   questions: QuestionInfo[];
   selectedAnswer?: string | string[];

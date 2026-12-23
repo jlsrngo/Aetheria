@@ -1,28 +1,8 @@
-//! Adaptive UV unwrap & pack (print-prep adapter).
-//!
-//! GEO-04 delegation: the canonical unwrap/pack algorithm lives in
-//! `core/geometry` (`geometry::core::uv::unwrap_lscm`: dihedral chart
-//! segmentation + LSCM/ARAP + policy-guided MaxRects packing). This
-//! crate's former vendored policy-scored packer (and its `uv_policy`
-//! micro-MLP module, which only served it) was retired;
-//! `unwrap_and_pack_uvs` here converts `Mesh` <-> `PolyMesh` and
-//! delegates. The K-MAT3 island utilities below (island grouping,
-//! average-islands-scale, texel density, UDIM shift, overlap counting)
-//! operate directly on this crate's per-triangle UVs and are retained.
-//!
-//! Report mapping: `coverage` is geometry's atlas utilization,
-//! `texel_cv` its texel-density coefficient of variation, and
-//! `overlapping_charts` is measured on the returned UVs with
-//! `overlapping_island_pairs`. On delegation failure the mesh UVs are
-//! cleared and a zero report returned.
 
 use std::collections::{HashMap, VecDeque};
 use crate::math::Vec2;
 use crate::mesh::{Mesh, UvReport};
 
-/// Unwrap and pack UVs by delegating to geometry's canonical
-/// `unwrap_lscm` pipeline (angle-based chart segmentation, LSCM/ARAP
-/// flattening, MaxRects atlas packing with the given margin).
 pub fn unwrap_and_pack_uvs(mesh: &mut Mesh, max_angle_deg: f64, margin: f64) -> UvReport {
     let zero = UvReport { charts: 0, coverage: 0.0, overlapping_charts: 0, texel_cv: 0.0 };
     if mesh.tris.is_empty() || mesh.verts.is_empty() || !max_angle_deg.is_finite() {
@@ -33,7 +13,6 @@ pub fn unwrap_and_pack_uvs(mesh: &mut Mesh, max_angle_deg: f64, margin: f64) -> 
     for v in &mesh.verts {
         poly.add_vert(geometry::core::math::Vec3::new(v.x, v.y, v.z));
     }
-    // PolyMesh face index -> original Mesh triangle index.
     let mut tri_map: Vec<usize> = Vec::new();
     for (ti, &t) in mesh.tris.iter().enumerate() {
         if t.iter().any(|&i| i >= mesh.verts.len()) || t[0] == t[1] || t[1] == t[2] || t[0] == t[2] {
@@ -84,8 +63,6 @@ pub fn build_edge_tris(mesh: &Mesh) -> HashMap<(usize, usize), Vec<usize>> {
     edge_tris
 }
 
-/// Groups triangle indices into UV islands: face-edge-connected tris whose
-/// shared-edge UV coordinates agree (continuity across the seam).
 pub fn uv_island_tris(mesh: &Mesh) -> Vec<Vec<usize>> {
     let n = mesh.tris.len();
     let edge_tris = build_edge_tris(mesh);
@@ -131,7 +108,6 @@ pub fn uv_island_tris(mesh: &Mesh) -> Vec<Vec<usize>> {
 }
 
 fn island_scales(mesh: &Mesh, islands: &[Vec<usize>]) -> Vec<(f64, f64, Vec2)> {
-    // (area3d, uv_area, centroid) per island.
     islands
         .iter()
         .map(|island| {
@@ -154,10 +130,6 @@ fn island_scales(mesh: &Mesh, islands: &[Vec<usize>]) -> Vec<(f64, f64, Vec2)> {
         .collect()
 }
 
-/// K-MAT3 Average Islands Scale (Blender `UV_OT_average_islands_scale`):
-/// scales every island about its centroid so all islands share the
-/// area-weighted mean texel scale. Returns the mean scale applied
-/// (sqrt(uv_area/area3d) units). Repack afterwards to resolve overlaps.
 pub fn average_islands_scale(mesh: &mut Mesh) -> f64 {
     let islands = uv_island_tris(mesh);
     let stats = island_scales(mesh, &islands);
@@ -191,7 +163,6 @@ pub fn average_islands_scale(mesh: &mut Mesh) -> f64 {
     target
 }
 
-/// K-MAT3 texel density in pixels per metre for an atlas of `texture_px`.
 pub fn texel_density(mesh: &Mesh, texture_px: f64) -> f64 {
     let islands = uv_island_tris(mesh);
     let stats = island_scales(mesh, &islands);
@@ -206,8 +177,6 @@ pub fn texel_density(mesh: &Mesh, texture_px: f64) -> f64 {
     (auv_tot / a3_tot).sqrt() * texture_px
 }
 
-/// K-MAT3 set texel density: scales each island about its centroid to the
-/// target density (px/m at `texture_px`). Repack afterwards.
 pub fn set_texel_density(mesh: &mut Mesh, target_px_per_m: f64, texture_px: f64) {
     if target_px_per_m <= 0.0 || texture_px <= 0.0 {
         return;
@@ -232,8 +201,6 @@ pub fn set_texel_density(mesh: &mut Mesh, target_px_per_m: f64, texture_px: f64)
     }
 }
 
-/// K-MAT3 UDIM offset: shifts all UVs into the given UDIM tile
-/// (`1001 + floor(u) + floor(v)*10` targeting, Blender `setUDIMOffset`).
 pub fn shift_uvs_to_udim_tile(mesh: &mut Mesh, tile: u32) {
     let d = tile as i32 - 1001;
     let (tu, tv) = (d.rem_euclid(10) as f64, d.div_euclid(10) as f64);
@@ -245,8 +212,6 @@ pub fn shift_uvs_to_udim_tile(mesh: &mut Mesh, tile: u32) {
     }
 }
 
-/// Counts UV island pairs whose bounding boxes overlap (pack diagnostics;
-/// Blender's "Merge Overlapping" target detection).
 pub fn overlapping_island_pairs(mesh: &Mesh) -> usize {
     let islands = uv_island_tris(mesh);
     let mut boxes: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(islands.len());
@@ -282,7 +247,6 @@ mod island_tests {
     fn kmot_mat3_average_scale_and_texel_density() {
         use crate::math::Vec3;
         use crate::mesh::Mesh;
-        // Two disjoint triangles: A at correct density, B at 4x uv scale.
         let mut mesh = Mesh::new("density_test");
         mesh.verts = vec![
             Vec3::new(0.0, 0.0, 0.0),
@@ -298,11 +262,9 @@ mod island_tests {
             [Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(0.0, 4.0)],
         ];
         let before = texel_density(&mesh, 1024.0);
-        // Equal areas: densities are 1024 and 4096 px/m, mean sqrt-mean > 1024.
         assert!(before > 1500.0, "mixed density before averaging: {before}");
         average_islands_scale(&mut mesh);
         let after = texel_density(&mesh, 1024.0);
-        // After averaging both islands share one density (~2560 px/m area-weighted of uv/area ratios).
         assert!((900.0..3000.0).contains(&after), "averaged density: {after}");
         let islands = uv_island_tris(&mesh);
         assert_eq!(islands.len(), 2);
@@ -323,7 +285,6 @@ mod island_tests {
         assert!((set_density - 512.0).abs() < 20.0, "set density must hit 512: {set_density}");
         shift_uvs_to_udim_tile(&mut mesh, 1003);
         assert!(mesh.uvs.iter().flat_map(|t| t.iter()).all(|p| p.x >= 2.0));
-        // Centroid-scaled islands remain disjoint (0 overlapping pairs), and overlapping them yields 1.
         assert_eq!(overlapping_island_pairs(&mesh), 0);
         mesh.uvs[1] = mesh.uvs[0];
         assert_eq!(overlapping_island_pairs(&mesh), 1);

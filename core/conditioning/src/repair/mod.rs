@@ -1,4 +1,3 @@
-//! Mesh repair pipeline: weld, non-manifold repair, prune, normals, hole fill, QEM decimation.
 
 mod fill_holes;
 mod manifold;

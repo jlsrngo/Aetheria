@@ -1,38 +1,28 @@
-//! Color field expressions (`geometry::nodes::color_field`, parity G38
-//! split): `ColorFieldExpr` over scalar and vector fields.
 
 use super::field::{splitmix64_geo, FieldContext, FieldExpr};
 use super::vector_field::VectorFieldExpr;
 use serde::{Deserialize, Serialize};
 
-/// Composable color field expression (Blender Color socket fields), parity G32.
-/// Colors are `[r, g, b, a]` and are stored unclamped (HDR allowed), matching
-/// Blender float colors; only mix factors clamp to `[0, 1]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ColorFieldExpr {
     ConstColor { value: [f64; 4] },
-    /// Color from four scalar fields (Blender Combine Color, RGB mode).
     CombineColor {
         r: Box<FieldExpr>,
         g: Box<FieldExpr>,
         b: Box<FieldExpr>,
         a: Box<FieldExpr>,
     },
-    /// Vector as color: RGB = XYZ, alpha = 1 (Blender socket conversion).
     FromVector { inner: Box<VectorFieldExpr> },
     MixColor {
         a: Box<ColorFieldExpr>,
         b: Box<ColorFieldExpr>,
         factor: Box<FieldExpr>,
     },
-    /// Color Ramp (K-SIM19): linear interpolation across RGBA stops
-    /// `[position, r, g, b, a]` sorted by position; clamped at the ends.
     ColorRamp {
         value: Box<FieldExpr>,
         stops: Vec<[f64; 5]>,
     },
-    /// Checker texture (K-SIM19): parity of floor(vector*scale) cells.
     Checker {
         vector: Box<VectorFieldExpr>,
         #[serde(default = "default_checker_scale")]
@@ -40,18 +30,12 @@ pub enum ColorFieldExpr {
         color1: [f64; 4],
         color2: [f64; 4],
     },
-    /// Stored Grease Pencil stroke point color (Blender Grease
-    /// Pencil Color input field, stroke domain).
     GreasePencilColor,
-    /// Stored Grease Pencil fill color (fill domain).
     GreasePencilFillColor,
-    /// Named color attribute by name with fallback across mesh & curve
-    /// domains (Blender Named Attribute, Color data type).
     NamedColorAttribute {
         name: String,
         fallback: Box<ColorFieldExpr>,
     },
-    /// White noise color (K-SIM19): per-index deterministic hash RGB, alpha 1.
     WhiteNoise {
         #[serde(default)]
         seed_offset: u64,

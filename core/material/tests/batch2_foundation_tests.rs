@@ -145,7 +145,6 @@ fn micro_detail_curvature_sizes_and_cross_seams_work() {
     let sharp = pyr.sample_weighted(32.0, 32.0, &EDGE_WEIGHTS);
     assert!(broad > 0.5 && sharp > 0.5);
 
-    // Cross-seams padding test on UV-unwrapped box
     let mut cube = make_box(1.0, 1.0, 1.0, 1);
     unwrap_lscm(&mut cube, 45.0, 0.02).expect("unwrap");
     let gbuf = UvGBuffer::build(&cube, None, w, h).expect("gbuf");
@@ -216,7 +215,6 @@ fn filters_pbr_map_pack_and_layers_cache_hold() {
     hsl_adjust_rgba(&mut rgba_px, 0.25, 0.1, 0.2, true);
     assert_ne!(rgba_px[0], [0.6, 0.2, 0.1, 1.0]);
 
-    // pbr_map & pack
     let cand = classify_pbr_filename("ArmorTrim_Normal_GL_4k.png").expect("classified");
     assert_eq!(cand.kind, MapKind::Normal);
     assert_eq!(cand.normal_format, NormalFormat::OpenGl);
@@ -260,7 +258,6 @@ fn filters_pbr_map_pack_and_layers_cache_hold() {
     let unity = pack_pbr_channels(&fake_maps, ChannelPackPreset::UnityHdrpMask, true);
     assert!(unity.pixels[0] <= 66 && unity.pixels[1] >= 198);
 
-    // Layers BelowCache & AnchorRead + new MaskEffectDef variants
     let mut box_m = make_box(1.0, 1.0, 1.0, 1);
     unwrap_lscm(&mut box_m, 45.0, 0.02).unwrap();
     let mut map_settings = MeshMapSettings::default();
@@ -403,7 +400,6 @@ fn paint_symmetry_stroke_eyedepth_stencil_and_isolated_smudge_hold() {
     );
     assert!(dabs.len() >= 2);
 
-    // Ortho-like camera looking from +X toward origin
     let view_proj = [
         [0.0, 0.0, -0.25, 0.0],
         [1.0, 0.0, 0.0, 0.0],

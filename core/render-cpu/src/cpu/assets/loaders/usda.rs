@@ -1,11 +1,7 @@
-//! Minimal OpenUSD `.usda` ASCII loader and Blender equirect remap.
 use crate::ir::{Mat4, Mesh, Scene, SceneObject, Texture2D, Vec3};
 
 use super::names::{detect_lod_level, is_collision_hull_name};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Minimal OpenUSD (`.usda`) ASCII Loader (supports Hullyeah `.usda` exports!)
-// ─────────────────────────────────────────────────────────────────────────────
 
 pub fn load_usda(scene: &mut Scene, bytes: &[u8], alias: &str) -> Result<Vec<usize>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "usda: invalid utf8")?;
@@ -24,7 +20,6 @@ pub fn load_usda(scene: &mut Scene, bytes: &[u8], alias: &str) -> Result<Vec<usi
             break;
         };
         let block_start = body_start + brace_open + 1;
-        // Find matching closing brace
         let mut depth = 1i32;
         let mut block_end = block_start;
         for (off, ch) in text[block_start..].char_indices() {
@@ -127,8 +122,6 @@ fn parse_usda_u32_array(block: &str, marker: &str) -> Vec<u32> {
         .collect()
 }
 
-/// Remap an equirectangular environment image from Blender Cycles' horizontal convention
-/// (`u_blender = (0.5 - atan2(y, x) / TAU) mod 1`) into Jolteon's (`u = atan2(y, x) / TAU`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn remap_blender_equirect(mut tex: Texture2D) -> Texture2D {
     let w = tex.width as usize;

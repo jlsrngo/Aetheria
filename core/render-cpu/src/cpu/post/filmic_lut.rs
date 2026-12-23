@@ -1,5 +1,3 @@
-// Blender neutral Filmic, Troy James Sobotka. Quantized from filmic_desat_33.cube
-// and filmic_to_0-70_1-03.spi1d. Rows index the maximum log channel, then the channel.
 pub const FILMIC_LUT: [u16; 1602] = [
     12, 2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720,
     32768, 34815, 36863, 38911, 40959, 43007, 45055, 47103, 49151, 51199, 53247, 55295, 57343, 59391, 61439, 63487,

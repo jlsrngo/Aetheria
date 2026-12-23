@@ -363,7 +363,6 @@ fn simulation_zone_bake_and_import_nodes_work() {
         _ => panic!("expected Attributed mesh from BakeGeometry"),
     }
 
-    // Temp import files
     let tmp = std::env::temp_dir().join(format!("aetheria_geonode_imports_{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
 
@@ -422,7 +421,6 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
     use crate::core::model::geometry_set::SparseVolumeGrid;
     use crate::nodes::io_formats::{encode_vdb_sparse, parse_spz_bytes, parse_vdb_bytes};
 
-    // 1. SparseVolumeGrid brick allocation + trilinear sample + roundtrip
     let mut sparse = SparseVolumeGrid::new(Vec3::ZERO, 0.25, 0.0).unwrap();
     sparse.set_voxel(1, 2, 1, 1.0).unwrap();
     sparse.set_voxel(12, 12, 12, 0.75).unwrap();
@@ -433,46 +431,37 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
     assert_eq!(parsed_vdb.brick_count(), 2);
     assert!((parsed_vdb.get_voxel(12, 12, 12) - 0.75).abs() < 1e-6);
 
-    // Audit B1: a real OpenVDB file (starts with the u32 format version, no
-    // custom magic) must be rejected with an explicit "not supported" error,
-    // never silently misparsed as the Aetheria custom container.
-    let mut fake_openvdb = 224u32.to_le_bytes().to_vec(); // real .vdb header version
+    let mut fake_openvdb = 224u32.to_le_bytes().to_vec();
     fake_openvdb.extend_from_slice(&[0u8; 64]);
     let err = parse_vdb_bytes(&fake_openvdb).unwrap_err();
     assert!(err.contains("OpenVDB") && err.contains("not supported"), "B1 honest error: {err}");
 
-    // 2. SPZ NGSP v2 wrapped in RFC 1952 gzip + stored DEFLATE block
     let mut spz_raw = Vec::new();
-    spz_raw.extend_from_slice(&0x5053_474Eu32.to_le_bytes()); // NGSP
-    spz_raw.extend_from_slice(&2u32.to_le_bytes()); // v2
-    spz_raw.extend_from_slice(&1u32.to_le_bytes()); // 1 point
-    spz_raw.extend_from_slice(&[0, 12, 0, 0]); // sh_degree=0, fractional_bits=12 (scale=1/4096)
+    spz_raw.extend_from_slice(&0x5053_474Eu32.to_le_bytes());
+    spz_raw.extend_from_slice(&2u32.to_le_bytes());
+    spz_raw.extend_from_slice(&1u32.to_le_bytes());
+    spz_raw.extend_from_slice(&[0, 12, 0, 0]);
     let enc_i24 = |v: i32| -> [u8; 3] {
         [(v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8]
     };
-    spz_raw.extend_from_slice(&enc_i24(4096)); // x = 1.0
-    spz_raw.extend_from_slice(&enc_i24(-2048)); // y = -0.5
-    spz_raw.extend_from_slice(&enc_i24(8192)); // z = 2.0
-    // B2: full v2 sections after positions (alpha, DC colors, log scales,
-    // first-three rotation) — the parser now requires and decodes all of them.
-    spz_raw.push(255); // alpha byte -> opacity 1.0
-    spz_raw.extend_from_slice(&[128, 128, 128]); // DC bytes -> display ~0.5+0.2821*(128/255-0.5)/0.15
-    spz_raw.extend_from_slice(&[160, 160, 160]); // log scales: 160/16-10 = 0 -> linear 1.0
-    spz_raw.extend_from_slice(&[128, 128, 128]); // v2 rotation xyz ~0.00392 each, w ~ 1
+    spz_raw.extend_from_slice(&enc_i24(4096));
+    spz_raw.extend_from_slice(&enc_i24(-2048));
+    spz_raw.extend_from_slice(&enc_i24(8192));
+    spz_raw.push(255);
+    spz_raw.extend_from_slice(&[128, 128, 128]);
+    spz_raw.extend_from_slice(&[160, 160, 160]);
+    spz_raw.extend_from_slice(&[128, 128, 128]);
 
     let mut gzip_spz = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3];
-    // Stored DEFLATE block: BFINAL=1, BTYPE=00 => 0x01, LEN, NLEN
     let len = spz_raw.len() as u16;
     gzip_spz.push(0x01);
     gzip_spz.extend_from_slice(&len.to_le_bytes());
     gzip_spz.extend_from_slice(&(!len).to_le_bytes());
     gzip_spz.extend_from_slice(&spz_raw);
-    gzip_spz.extend_from_slice(&[0u8; 8]); // trailer (CRC32 + ISIZE)
+    gzip_spz.extend_from_slice(&[0u8; 8]);
     let pts = parse_spz_bytes(&gzip_spz).unwrap();
     assert_eq!(pts.len(), 1);
-    // RUB (1.0, -0.5, 2.0) -> Blender RFU (1.0, -2.0, -0.5)
     assert!((pts[0].pos - Vec3::new(1.0, -2.0, -0.5)).len() < 1e-6);
-    // B2: full Gaussian decode (opacity / DC color / linear scale / quaternion).
     let g = crate::nodes::io_formats::parse_spz_gaussians(&gzip_spz).unwrap();
     assert_eq!(g.opacity, vec![1.0]);
     assert!((g.color_dc[0][0] - 0.503_68).abs() < 1e-3, "DC color: {:?}", g.color_dc[0]);
@@ -486,7 +475,6 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
     );
     assert!(g.sh_raw.is_empty() && g.sh_degree == 0);
 
-    // 3. Graph evaluation: ImportVdb -> VolumeToMesh, ToSparseVolume -> ToDenseVolume, ImportSpz, XpbdSolver
     let tmp = std::env::temp_dir().join(format!("aetheria_vdb_spz_{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let vdb_path = tmp.join("smoke.vdb");

@@ -79,7 +79,6 @@ fn flange_with_five_holes_survives_stl_and_glb_roundtrip() {
         scene.boolean_parts("flange", "bolt", BoolOp::Difference, false).unwrap();
     }
 
-    // Verify lazy caching returns the exact same allocation on repeated calls.
     let (n1, f1) = scene.features(Some("flange")).unwrap();
     let p1 = f1 as *const _;
     let (n2, f2) = scene.features(Some("flange")).unwrap();
@@ -131,7 +130,6 @@ fn horizontal_bore_and_asymmetry_detection() {
     assert!((c.radius - 0.4).abs() < 0.01, "r={}", c.radius);
     assert!((c.height - 3.0).abs() < 0.01, "h={}", c.height);
     assert!((c.center[1] - 0.3).abs() < 0.01, "cy={}", c.center[1]);
-    // Symmetric in X and Z, asymmetric in Y (hole shifted +0.3 in Y).
     assert_eq!(f.symmetry, [true, false, true], "symmetry={:?}", f.symmetry);
 }
 
@@ -161,7 +159,6 @@ fn shelled_box_measures_wall_thickness() {
 
 #[test]
 fn wall_thickness_p01_and_small_face_fallback() {
-    // High-segment pipe has >= 100 sampled faces so p01 is a genuine 1st-percentile check.
     let pipe = make_pipe(1.0, 0.75, 2.0, 64, 1).unwrap();
     let f = extract_features(&pipe);
     let wt = f.wall_thickness.as_ref().expect("expected wall thickness on high-seg pipe");
@@ -169,7 +166,6 @@ fn wall_thickness_p01_and_small_face_fallback() {
     assert!(wt.min <= wt.p01 && wt.p01 <= wt.median);
     assert!((wt.p01 - 0.25).abs() < 0.02, "expected pipe wall_p01 ~0.25, got {}", wt.p01);
 
-    // Micro-scale collar where every triangle area falls below 1e-12 still samples via fallback.
     let mut micro = make_pipe(1.0e-5, 0.75e-5, 2.0e-5, 32, 1).unwrap();
     micro.translate(Vec3::ZERO);
     let mf = extract_features(&micro);
@@ -184,8 +180,6 @@ fn wall_thickness_p01_and_small_face_fallback() {
 
 #[test]
 fn analytic_surfaces_give_machine_exact_bore_radius_even_at_low_segs() {
-    // At segs=16, polygon chord fitting exhibits ~1.9% radial error, whereas reading
-    // mesh.surfaces directly recovers the exact analytic radius & center to < 1e-12.
     let mut scene = Scene::new();
     scene.add_box("plate", 20.0, 20.0, 4.0, Vec3::ZERO).unwrap();
     let mut hole = make_cylinder(5.0, 10.0, 16, 2);

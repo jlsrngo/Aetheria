@@ -1,4 +1,3 @@
-//! Topology/surface modifiers (triangulate, edge split, shrinkwrap, multires, wireframe, decimate).
 use crate::core::math::Vec3;
 use crate::core::ops::{subsurf_catmull_clark_creased, triangulate_faces};
 use crate::core::selector::FaceSelector;
@@ -7,21 +6,15 @@ use crate::core::PolyMesh;
 use super::helpers::{closest_point_on_triangle, local_vertex_normals};
 use super::types::{MultiresLayer, ShrinkwrapCullFace, ShrinkwrapMethod, ShrinkwrapSnapMode};
 
-/// Blender Triangulate modifier defaults: Beauty quad criterion + ngon
-/// ear-clip via the shared `triangulate_faces` kernel (parity K9).
 pub(crate) fn apply_triangulate(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
     triangulate_faces(mesh, &FaceSelector::All, op_id).unwrap_or_else(|_| mesh.clone())
 }
 
 pub(crate) fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64, op_id: u32) -> PolyMesh {
-    // Audit A24: the EdgeSplit modifier delegates to the kernel
-    // split_edges_by_angle (single owner for corner-space splitting,
-    // including per-vertex layer remapping).
     crate::core::model::ops::split_edges_by_angle(mesh, split_angle_deg, op_id)
         .unwrap_or_else(|_| mesh.clone())
 }
 
-/// Resolved shrinkwrap parameters (kernel parity K14 + `C27` controls).
 #[derive(Debug, Clone)]
 pub(crate) struct ShrinkwrapOptions<'a> {
     pub method: ShrinkwrapMethod,
@@ -98,12 +91,6 @@ fn shrinkwrap_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f64; 3] {
     [1.0 - v - w, v, w]
 }
 
-/// Newton iteration for the closest point on a flat triangle (Blender
-/// shrinkwrap `target_project` / `BLI_newton3d_solve` analogue, K14):
-/// minimizes `|S(u,v) - p|^2` over barycentric `(u, v)` with the analytic
-/// constant Hessian, clamping each iterate back into the triangle; once a
-/// clamp activates, the solve finishes with 1D Newton steps along that
-/// edge. Returns `(point, barycentric [wa, wb, wc])`.
 fn shrinkwrap_newton_closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64; 3]) {
     let e1 = b - a;
     let e2 = c - a;
@@ -115,7 +102,6 @@ fn shrinkwrap_newton_closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64;
         return (a, [1.0, 0.0, 0.0]);
     }
     let edge_finish = |u: f64, v: f64| -> (Vec3, [f64; 3]) {
-        // Active constraint from the violated region of (u, v).
         if u < 0.0 && v < 0.0 {
             return (a, [1.0, 0.0, 0.0]);
         }
@@ -146,7 +132,6 @@ fn shrinkwrap_newton_closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64;
         if g.0.abs() < 1e-13 && g.1.abs() < 1e-13 {
             break;
         }
-        // H = 2*[[d00, d01], [d01, d11]]; step = H^-1 g.
         let step_u = (d11 * g.0 - d01 * g.1) / (2.0 * det);
         let step_v = (-d01 * g.0 + d00 * g.1) / (2.0 * det);
         uv.0 -= step_u;
@@ -162,14 +147,6 @@ fn shrinkwrap_newton_closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64;
     (pt, [1.0 - uv.0 - uv.1, uv.0, uv.1])
 }
 
-/// True 3x3 smooth-normal Newton solver for Blender `TargetProject`
-/// (`shrinkwrap.cc:649-818` `BLI_newton3d_solve(target_project_tri_deviation)`, K14):
-/// solves `F(u, v, d) = P(u, v) + d * n_interp(u, v) - p = 0`, where
-/// `P(u, v) = (1-u-v)*a + u*b + v*c` and
-/// `n_interp(u, v) = (1-u-v)*na + u*nb + v*nc` (unnormalized inside the Newton
-/// loop, with `target_project_tri_correct` step-clamping & boundary-sliding).
-/// Returns `Some((surface_point, bary, smooth_normal))` when the iterate converges
-/// inside the triangle.
 fn shrinkwrap_target_project_smooth_newton(
     p: Vec3,
     a: Vec3,
@@ -183,7 +160,6 @@ fn shrinkwrap_target_project_smooth_newton(
     let e2 = c - a;
     let dn1 = nb - na;
     let dn2 = nc - na;
-    // Start from planar closest point barycentrics.
     let (cp0, b0) = shrinkwrap_newton_closest(p, a, b, c);
     let mut x = [
         b0[1].max(0.0),
@@ -212,7 +188,6 @@ fn shrinkwrap_target_project_smooth_newton(
     let eps = (dist + manhattan(a) + manhattan(b) + manhattan(c)) * 1.0e-6;
     let eps_sq = eps * eps;
 
-    // Step-correction mirroring Blender `target_project_tri_correct` (shrinkwrap.cc:686-757).
     let correct_step = |x: &[f64; 3], step: &mut [f64; 3], x_next: &mut [f64; 3]| -> bool {
         const BOUND_EPS: f64 = 1e-5;
         const DIR_EPS: f64 = 0.5;
@@ -284,7 +259,6 @@ fn shrinkwrap_target_project_smooth_newton(
         if det.abs() < 1e-18 || !det.is_finite() {
             return None;
         }
-        // Solve J * step = f (so x_next = x - step).
         let mut step = [
             f.dot(c1.cross(c2)) / det,
             c0.dot(f.cross(c2)) / det,
@@ -349,8 +323,6 @@ struct SwBoundaryEdge {
     fnrm: Vec3,
 }
 
-/// Lightweight flat binary AABB BVH over target triangles for O(log F)
-/// shrinkwrap nearest-surface and ray-projection queries (K14).
 struct ShrinkwrapBvh {
     tris: Vec<SwTri>,
     nodes: Vec<SwBvhNode>,
@@ -400,7 +372,6 @@ impl ShrinkwrapBvh {
                 fnrm,
             })
             .collect();
-        // Coherent average boundary edge tangent per boundary vertex (`shrinkwrap.cc:149-170, 240-267`).
         let mut boundary_vert_dirs: std::collections::HashMap<usize, Vec3> =
             std::collections::HashMap::new();
         let mut boundary_vert_status: std::collections::HashMap<usize, i8> =
@@ -710,15 +681,9 @@ impl ShrinkwrapBvh {
         Some(hit)
     }
 
-    /// Blender `shrinkwrap_calc_target_project_cb_ex`: solves the 3x3 smooth-normal
-    /// Newton equation `P(u,v) + d * n_smooth(u,v) = p` across all candidate triangles
-    /// in the neighborhood of the closest surface point, picking the minimum-distance
-    /// valid interior hit instead of giving up if a single triangle's diagonal edge fails.
     fn target_project_hit(&self, point: Vec3, vnormals: &[Vec3]) -> Option<ShrinkHit> {
         let fallback = self.nearest_hit(point, vnormals, false)?;
         let near_d2 = (point - fallback.point).len_sq();
-        // Smooth-normal projection radius can slightly exceed orthogonal nearest-point
-        // distance, so search triangles within a generous neighborhood bound.
         let search_r2 = (near_d2.sqrt() * 2.0 + 1e-4).powi(2);
         let mut best_d2 = search_r2;
         let mut best_hit: Option<ShrinkHit> = None;
@@ -754,7 +719,6 @@ impl ShrinkwrapBvh {
                             });
                         }
                     } else if !self.boundary_edge_map.is_empty() {
-                        // Blender `shrinkwrap.cc:973-986`: check only this triangle's boundary edges.
                         for &(u, v) in &[(t.tri[0], t.tri[1]), (t.tri[1], t.tri[2]), (t.tri[2], t.tri[0])] {
                             let ek = if u < v { (u, v) } else { (v, u) };
                             if let Some(&be_idx) = self.boundary_edge_map.get(&ek) {
@@ -854,8 +818,6 @@ impl ShrinkwrapBvh {
         best_hit
     }
 
-    /// Blender `target_project_edge` (`shrinkwrap.cc:845-923`): projects onto
-    /// boundary edges as thin cylinders when triangle Newton solves fail.
     #[cfg_attr(not(test), allow(dead_code))]
     fn target_project_edge(
         &self,
@@ -897,7 +859,6 @@ fn shrinkwrap_smooth_normal(
     }
 }
 
-/// Blender `shrinkwrap_snap_with_side` (kernel parity K14).
 fn shrinkwrap_snap_with_side(
     point: Vec3,
     hit: Vec3,
@@ -972,12 +933,6 @@ fn shrinkwrap_snap(
     }
 }
 
-/// Shrinkwrap with explicit method/snap-mode options (kernel parity K14).
-/// `TargetProject` resolves the nearest target surface normal at each source
-/// vertex (closest triangle refined by Newton iteration, K14) and raycasts
-/// along +/- that normal (no project_limit: audit C28, the limit is
-/// Project-only), falling back to the
-/// nearest-surface hit if neither ray hits.
 pub(crate) fn apply_shrinkwrap_ex(
     mesh: &PolyMesh,
     target: &PolyMesh,
@@ -1003,7 +958,6 @@ pub(crate) fn apply_shrinkwrap_ex(
     if target.faces.is_empty() || mesh.verts.is_empty() {
         return Ok(out);
     }
-    // Optional target pre-subdivision (`C27`: Blender Shrinkwrap subsurfLevels).
     let subdiv_target_buf;
     let eff_target = if opts.subsurf_levels > 0 && !target.faces.is_empty() {
         subdiv_target_buf = subsurf_catmull_clark_creased(
@@ -1123,8 +1077,6 @@ pub(crate) fn apply_shrinkwrap_ex(
                 }
             }
             ShrinkwrapMethod::TargetProject => {
-                // Audit C28: project_limit applies to Project only
-                // (Blender shrinkwrap.cc); TargetProject always snaps.
                 match bvh.target_project_hit(p, &vnormals) {
                     Some(hit) => shrinkwrap_snap(opts.snap_mode, p, &hit, offset),
                     None => p,
@@ -1136,10 +1088,6 @@ pub(crate) fn apply_shrinkwrap_ex(
     Ok(out)
 }
 
-/// Multires with stored displacement layers (parity G35): Catmull-Clark to
-/// `levels`, then add the matching layer's displacements × `strength`.
-/// A layer whose length mismatches the subdivided vertex count is a
-/// `[CHECK]` error (explicit failure for headless/LLM consumers, never silent).
 pub(crate) fn apply_multires(
     mesh: &PolyMesh,
     layers: &[MultiresLayer],
@@ -1148,8 +1096,6 @@ pub(crate) fn apply_multires(
     apply_displacements: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    // Audit REG-N14: level 0 shows the base mesh (Blender level-0
-    // semantics, same as the Subsurf stack fix C1).
     let lvl = levels.clamp(0, 3);
     let mut out = subsurf_catmull_clark_creased(mesh, lvl, None, op_id);
     if apply_displacements {
@@ -1170,9 +1116,6 @@ pub(crate) fn apply_multires(
     Ok(out)
 }
 
-/// Surface follow with a per-evaluation target snapshot (parity G35):
-/// each vertex moves toward the closest point on the target surface plus
-/// `offset` along that face's normal, blended by `factor` in [0, 1].
 pub(crate) fn apply_surface(
     mesh: &PolyMesh,
     target: &PolyMesh,
@@ -1222,9 +1165,6 @@ pub(crate) fn apply_surface(
     out
 }
 
-/// Per-corner edited normals for NormalEdit modes (parity G35). Unknown
-/// modes are a `[CHECK]` error; degenerate directions fall back to the
-/// face normal (radial) or +Z (flatten axis).
 pub(crate) fn normal_edit_corner_normals(
     mesh: &PolyMesh,
     mode: &str,
@@ -1288,7 +1228,6 @@ pub(crate) fn apply_wireframe(
     if mesh.verts.is_empty() || (mesh.faces.is_empty() && mesh.loose_edges.is_empty()) {
         return Ok(PolyMesh::new());
     }
-    // Delegate face-backed wireframe construction to the canonical kernel owner (`edge_ops::wireframe_faces`, audit A25 / G-A-05).
     if !mesh.faces.is_empty() {
         let mut out = crate::core::model::ops::wireframe_faces(
             mesh,
@@ -1301,7 +1240,6 @@ pub(crate) fn apply_wireframe(
         return Ok(out);
     }
 
-    // Fallback beam struts for pure loose-edge wireframes with zero faces.
     use crate::core::model::primitives::make_box;
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
@@ -1328,13 +1266,6 @@ pub(crate) fn apply_wireframe(
     Ok(out)
 }
 
-/// Stack decimate (Collapse mode) delegating to the single kernel QEM
-/// owner (audit A15 residual): the stack previously carried a second
-/// divergent QEM implementation (different plane weights, weaker link
-/// guard, no UV/color/layer carry). Identity requests (empty mesh or
-/// ratio >= 1) keep the stack's lenient clone; everything else goes
-/// through `ops::decimate_mesh` and surfaces its explicit errors
-/// (invalid ratio, <4 triangles, zero-progress).
 pub(crate) fn apply_decimate(
     mesh: &PolyMesh,
     ratio: f64,
@@ -1377,7 +1308,6 @@ pub(crate) fn apply_explode(mesh: &PolyMesh, factor: f64) -> PolyMesh {
                 base + out.verts.len() - base - 1
             })
             .collect();
-        // Fix indices: pushed sequentially from base.
         let start = base;
         nf.verts = (0..face.verts.len()).map(|k| start + k).collect();
         out.faces.push(nf);
@@ -1406,10 +1336,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
             }
         }
     }
-    // GEO-07: when the mesh carries an aligned skin layer, the skeleton is
-    // only edges whose endpoints both have skin data (radius > 0), and limb
-    // radii come from the layer (root/tip average per vertex) instead of the
-    // uniform modifier radius. Without a layer, legacy behavior is kept.
     let skin_layer: Option<&[crate::mesh::SkinVertex]> =
         if !mesh.skin_vertices.is_empty() && mesh.skin_vertices.len() == mesh.verts.len() {
             Some(&mesh.skin_vertices)
@@ -1452,7 +1378,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
     }
 
     let mut out = PolyMesh::new();
-    // Per (vertex, edge_index) store its 4-vertex collar ring in `out` for valence >= 3 hubs.
     let mut rings: Vec<Vec<([usize; 4], [Vec3; 4], Vec3)>> = vec![Vec::new(); mesh.verts.len()];
 
     let ortho_frame = |dir: Vec3| -> (Vec3, Vec3) {
@@ -1462,8 +1387,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
         (u, w)
     };
 
-    // Pre-build shared 4-gon rings for valence-1 (leaf) and valence-2 (mitered elbow) vertices,
-    // matching Blender's Skin modifier topology without separate collar stubs at elbows.
     let mut shared_ring: Vec<Option<([usize; 4], [Vec3; 4])>> = vec![None; mesh.verts.len()];
     for vi in 0..mesh.verts.len() {
         let deg = inc[vi].len();
@@ -1479,7 +1402,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
                 pos[k] = mesh.verts[vi] + corners[k] * r;
                 idx[k] = out.add_vert(pos[k]);
             }
-            // Outward normal at leaf end is `-dir`, so reverse `[0, 3, 2, 1]`.
             out.add_face(
                 smallvec::smallvec![idx[0], idx[3], idx[2], idx[1]],
                 op_id,
@@ -1570,7 +1492,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
             (idx, pos)
         };
 
-        // Subdivide long edges into `~2 * radius` segments (matching Blender Skin).
         let span = (elen - off_a - off_b).max(0.0);
         let r_avg = 0.5 * (ra + rb);
         let n_segs = if r_avg > 1e-6 {
@@ -1621,8 +1542,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
         }
     }
 
-    // Stitch joint hubs at valence >= 3 vertices (and isolated 0-valence verts)
-    // so branches meet as closed stitched manifold geometry.
     for (vi, stubs) in rings.iter().enumerate() {
         let vp = mesh.verts[vi];
         if inc[vi].is_empty() {
@@ -1632,8 +1551,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
             }
             out.append_mesh(&s);
         } else if stubs.len() >= 3 {
-                // Valence >= 3 branching junction: convex hull of all 4*k collar corners
-                // minus the k planar port squares stitches every port ring into one closed hub.
                 let mut hub_pts: Vec<Vec3> = Vec::with_capacity(stubs.len() * 4);
                 let mut hub_glob: Vec<usize> = Vec::with_capacity(stubs.len() * 4);
                 for (idx, pos, _) in stubs {
@@ -1657,7 +1574,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
                     }
                     for hface in &hull.faces {
                         let tri: Vec<usize> = hface.verts.iter().map(|&v| hull_to_out[v]).collect();
-                        // Drop triangles completely inside one of the k port squares.
                         let is_port_cap = stubs.iter().any(|(p_idx, _, _)| {
                             tri.iter().all(|gv| p_idx.contains(gv))
                         });
@@ -1666,7 +1582,6 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
                         }
                     }
                 } else {
-                    // Fallback spherical joint only when hub corners are completely degenerate.
                     let mut s = crate::core::model::primitives::make_sphere(radius, 8, 6, op_id);
                     for p in &mut s.verts {
                         *p = *p + vp;
@@ -1705,23 +1620,18 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 0.0),
         );
-        // Beyond the hypotenuse: constrained optimum is its midpoint.
         let (pt, bary) = shrinkwrap_newton_closest(Vec3::new(0.8, 0.8, 1.0), a, b, c);
         assert!((pt - Vec3::new(0.5, 0.5, 0.0)).len() < 1e-12, "pt={pt:?}");
         assert!((bary[1] - 0.5).abs() < 1e-12 && (bary[2] - 0.5).abs() < 1e-12, "bary={bary:?}");
-        // Beyond vertex b: optimum is the vertex itself.
         let (pt, bary) = shrinkwrap_newton_closest(Vec3::new(2.0, -1.0, 3.0), a, b, c);
         assert!((pt - b).len() < 1e-12, "pt={pt:?}");
         assert!((bary[1] - 1.0).abs() < 1e-12, "bary={bary:?}");
-        // Below the a-c edge (u < 0): optimum on that edge segment.
         let (pt, _) = shrinkwrap_newton_closest(Vec3::new(-0.5, 0.4, 1.0), a, b, c);
         assert!((pt - Vec3::new(0.0, 0.4, 0.0)).len() < 1e-12, "pt={pt:?}");
     }
 
     #[test]
     fn target_project_smooth_normal_newton_converges_on_curved_normals() {
-        // Flat XY triangle with tilted vertex normals simulating a curved surface:
-        // na = (-0.3, 0, 1), nb = (0.3, 0, 1), nc = (0, 0.3, 1) (normalized).
         let (a, b, c) = (
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(2.0, 0.0, 0.0),
@@ -1730,8 +1640,6 @@ mod tests {
         let na = Vec3::new(-0.3, 0.0, 1.0).normalized();
         let nb = Vec3::new(0.3, 0.0, 1.0).normalized();
         let nc = Vec3::new(0.0, 0.3, 1.0).normalized();
-        // Construct a point p = S(0.4, 0.2) + 1.5 * n_smooth(0.4, 0.2):
-        // planar projection would land at (p.x, p.y, 0), NOT at S(0.4, 0.2)!
         let u_true = 0.4;
         let v_true = 0.2;
         let s_true = a + (b - a) * u_true + (c - a) * v_true;
@@ -1742,14 +1650,11 @@ mod tests {
         assert!((spt - s_true).len() < 1e-9, "must recover smooth-normal surface point: got {spt:?} vs {s_true:?}");
         assert!((sbary[1] - u_true).abs() < 1e-9 && (sbary[2] - v_true).abs() < 1e-9, "bary={sbary:?}");
         assert!((snrm - n_true).len() < 1e-9, "normal={snrm:?} vs {n_true:?}");
-        // Verify this genuinely differs from planar projection!
         assert!((spt - Vec3::new(p.x, p.y, 0.0)).len() > 0.05, "fixture must discriminate smooth vs planar");
     }
 
     #[test]
     fn target_project_edge_hits_curved_boundary() {
-        // Two-triangle curved boundary arc in XY: (0,0)->(1,0.2)->(2,0) with top apex (1,1,0).
-        // `d0` and `d1` at boundary vertices (0,1) have different tangents, so `a != 0`.
         let mut target = PolyMesh::new();
         let v0 = target.add_vert(Vec3::new(0.0, 0.0, 0.0));
         let v1 = target.add_vert(Vec3::new(1.0, 0.2, 0.0));

@@ -1,5 +1,3 @@
-//! Thin agent tool directly delegating `aetheria.universal-motion/v1` validation,
-//! evaluation, and effect-stack editing to `motion-core` (sole motion authority).
 
 use serde_json::{json, Value};
 
@@ -127,8 +125,6 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
     }
 }
 
-/// Deterministic animation telemetry for LLM inspection (K-MOT13): action
-/// inventory with durations/slots, NLA/driver/marker counts, camera cuts.
 fn animation_summary(doc: &motion::UniversalMotionDoc) -> Value {
     json!({
         "actions": doc.actions.iter().map(|a| json!({

@@ -1,8 +1,3 @@
-//! Stateful Newtonian particle simulation (kernel K-SIM10): stepped
-//! integration with substeps, force-field acceleration, sphere/ground
-//! collision (Kill/Bounce/Stick), sub-emitters on death/impact, dynamic
-//! rotation (Blender `PART_ROT_*` modes), Brownian jitter, and size
-//! deflect. Complements the closed-form `evaluate_emitter_particles` path.
 
 use super::force_fields::{eval_force_fields, EffectedPoint, ForceFieldSpec};
 use super::particles::{
@@ -99,8 +94,6 @@ fn orthonormal(dir: Vec3) -> (Vec3, Vec3, Vec3) {
 }
 
 impl ParticleSim {
-    /// Spawns `count` particles from a spec at `origin` (same sampling math
-    /// as the closed-form evaluator: cone/direction/speed/lifetime draws).
     pub fn spawn(spec: &EmitterSpecV1, origin: Vec3, count: usize, config: ParticleSimConfig) -> Self {
         let seed = if config.seed != 0 { config.seed } else { spec.default_seed };
         let (fwd, right, up) = orthonormal(Vec3::from_array(spec.direction));
@@ -131,8 +124,6 @@ impl ParticleSim {
                     }
                 }
                 EmitterSourceShape::MeshSurface | EmitterSourceShape::MeshVolume => {
-                    // Reuse closed-form evaluator at t=0 for burst sampling:
-                    // evaluate age 0 to get the surface offset position.
                     match super::particles::evaluate_emitter_particles(
                         spec,
                         Vec3::ZERO,
@@ -187,10 +178,6 @@ impl ParticleSim {
         self.particles.iter().filter(|p| p.alive).count()
     }
 
-    /// Advances the sim by `dt` (split into configured substeps).
-    /// `colliders` are spheres (center, radius); `ground_y` optional plane.
-    /// On death/impact, each sub-emitter spec spawns `burst_count` children
-    /// at the event position (capped by the global particle budget).
     pub fn step(
         &mut self,
         dt: f32,
@@ -240,14 +227,12 @@ impl ParticleSim {
                 }
                 p.position += p.velocity * h;
                 p.age += h;
-                // Spin integration about the mode axis.
                 if self.config.rot_mode != RotationMode::None {
                     let axis = rotation_axis(self.config.rot_mode, p.velocity, p.spin_axis);
                     let q = Quat::from_axis_angle(axis, self.config.spin_rate * h);
                     p.rotation = (q * p.rotation).normalize();
                     p.spin_axis = axis;
                 }
-                // Size deflect: grow near collider surfaces / ground.
                 let mut deflect = 0.0f32;
                 for &(center, radius) in colliders {
                     let d = p.position.distance(center) - radius;
@@ -258,7 +243,6 @@ impl ParticleSim {
                     deflect = deflect.max((-d * 4.0).exp());
                 }
                 p.size = p.base_size * (1.0 + self.config.size_deflect * deflect);
-                // Collisions.
                 let mut dead = false;
                 let mut hit_pos: Option<Vec3> = None;
                 for &(center, radius) in colliders {
@@ -324,7 +308,6 @@ impl ParticleSim {
                 }
             }
         }
-        // Sub-emitters (death/impact bursts), budget-capped.
         for pos in events {
             for sub_spec in sub_emitters {
                 let count = sub_spec.burst_count.min(256);
@@ -346,7 +329,6 @@ impl ParticleSim {
         self.particles.retain(|p| p.alive);
     }
 
-    /// Alive particles as render samples (size curve + color ramp applied).
     pub fn samples(&self) -> Vec<Particle3dSample> {
         self.particles
             .iter()
@@ -364,8 +346,6 @@ impl ParticleSim {
             .collect()
     }
 
-    /// Per-particle orientations for instanced rendering (velocity-aligned
-    /// when `rot_mode` is Normal/Velocity — axis already integrated above).
     pub fn orientations(&self) -> Vec<Quat> {
         self.particles.iter().filter(|p| p.alive).map(|p| p.rotation).collect()
     }
@@ -390,8 +370,6 @@ fn rotation_axis(mode: RotationMode, velocity: Vec3, fallback: Vec3) -> Vec3 {
     }
 }
 
-/// Minimal SPH fluid (K-SIM10 Fluid particles): standard Poly6 density /
-/// spiky-gradient pressure / viscosity laplacian over neighbor pairs.
 pub struct SphFluid {
     pub positions: Vec<Vec3>,
     pub velocities: Vec<Vec3>,
@@ -448,7 +426,6 @@ impl SphFluid {
     pub fn step(&mut self, dt: f32, gravity: Vec3, ground_y: f32) {
         let n = self.positions.len();
         let h = self.h;
-        // Density + pressure.
         for i in 0..n {
             let mut dens = 0.0f32;
             for j in 0..n {
@@ -458,14 +435,12 @@ impl SphFluid {
                 let r = (self.positions[j] - self.positions[i]).length();
                 dens += self.mass * Self::poly6(r, h);
             }
-            // Self term: poly6(0) * mass.
             dens += self.mass * Self::poly6(0.0, h);
             self.densities[i] = dens.max(1e-6);
         }
         for i in 0..n {
             self.pressures[i] = self.stiffness * (self.densities[i] - self.rest_density).max(0.0);
         }
-        // Forces.
         let mut acc = vec![gravity; n];
         for i in 0..n {
             for j in 0..n {
@@ -496,8 +471,6 @@ impl SphFluid {
     }
 }
 
-/// Keyed-particle morph (K-SIM10): blends two sample sets pairwise by index
-/// (Blender Keyed particles morphing between systems by lifetime pairing).
 pub fn morph_keyed_samples(
     from: &[Particle3dSample],
     to: &[Particle3dSample],
@@ -555,7 +528,6 @@ mod tests {
 
     #[test]
     fn kmot_sim10_stepped_bounce_kill_and_subemitter() {
-        // Bounce: particle falls onto ground and rebounds.
         let mut sim = ParticleSim::spawn(
             &spec(),
             Vec3::new(0.0, 1.0, 0.0),
@@ -573,7 +545,6 @@ mod tests {
         }
         assert!(bounced, "particle must bounce off ground: vel={}", sim.particles[0].velocity);
 
-        // Kill on sphere contact + sub-emitter children spawned.
         let mut sim = ParticleSim::spawn(
             &spec(),
             Vec3::new(0.0, 1.0, 0.0),
@@ -595,7 +566,6 @@ mod tests {
 
     #[test]
     fn kmot_sim10_sph_and_keyed_morph() {
-        // SPH: two close particles repel (pressure) apart.
         let mut fluid = SphFluid::new(vec![Vec3::ZERO, Vec3::new(0.05, 0.0, 0.0)], 0.2);
         fluid.rest_density = 1.0;
         for _ in 0..30 {
@@ -605,7 +575,6 @@ mod tests {
         assert!(sep > 0.05, "SPH pressure must separate close particles: {sep}");
         assert!(fluid.densities.iter().all(|d| *d > 0.0));
 
-        // Keyed morph midpoint is the average.
         let a = vec![Particle3dSample { index: 0, world_pos: Vec3::ZERO, size: 1.0, color: [0.0; 4], age_norm: 0.0 }];
         let b = vec![Particle3dSample { index: 0, world_pos: Vec3::new(2.0, 0.0, 0.0), size: 3.0, color: [1.0; 4], age_norm: 1.0 }];
         let mid = morph_keyed_samples(&a, &b, 0.5);

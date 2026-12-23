@@ -1,8 +1,3 @@
-//! 10-map geometry & high-to-low raycast baker (`maps.rs`).
-//!
-//! Adapted from TextureCraft `crates/bake/src/map/{normal_curvature.rs, seam.rs, transfer.rs, ao.rs, thickness.rs}`
-//! (MIT OR Apache-2.0, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors)
-//! onto `geometry::core::{bvh, uv_gbuffer, transfer}` (`PolyMesh` + `f64` BVH, WASM-safe).
 
 use crate::image_buf::{
     clamp_u8, diffuse_f32_pull_push, DilationMap, TextureGray, TextureRgba,
@@ -18,7 +13,6 @@ use geometry::core::uv_gbuffer::{
     compute_corner_tangents, extract_uv_seams, material_id_color, SurfacePoint, UvGBuffer, NO_TRI,
 };
 
-/// Supported baked geometry/transfer mesh map channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MeshMapKind {
     Normal,
@@ -33,32 +27,23 @@ pub enum MeshMapKind {
     Opacity,
     SdfShadow,
     MatCap,
-    /// K-MAT8 signed displacement along the low shading normal (normalized
-    /// by max |height| over the bake, 0.5 = zero) — requires a high/cage mesh.
     Displacement,
-    /// K-MAT8 vector displacement offsets (hit - low), encoded per component.
     VectorDisplacement,
 }
 
-/// K-MAT8 bake normal space (Blender `BakeType` Normal Space).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NormalSpace {
     #[default]
     Tangent,
     Object,
     World,
-    /// Camera/view space via `MeshMapSettings::camera_basis` (right, up,
-    /// backward rows); falls back to World when no basis is supplied.
     Camera,
 }
 
-/// K-MAT8 bake margin mode (Blender Margin type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MarginMode {
-    /// Dilate by `padding` texels only (legacy behavior).
     #[default]
     AdjacentFaces,
-    /// Extend: pull-push diffusion fills the whole atlas from covered texels.
     Extend,
 }
 
@@ -77,7 +62,6 @@ impl MeshMapKind {
     ];
 }
 
-/// Configuration for [`bake_mesh_maps`].
 #[derive(Debug, Clone)]
 pub struct MeshMapSettings {
     pub resolution: u32,
@@ -91,15 +75,10 @@ pub struct MeshMapSettings {
     pub max_frontal: f64,
     pub max_rear: f64,
     pub enabled: Vec<MeshMapKind>,
-    /// K-MAT8 normal space for the Normal map.
     pub normal_space: NormalSpace,
-    /// K-MAT8 per-axis normal sign flips (Blender Flip X/Y/Z toggles).
     pub normal_flip: [bool; 3],
-    /// K-MAT8 camera basis rows (right, up, backward) for Camera-space normals.
     pub camera_basis: Option<[[f32; 3]; 3]>,
-    /// K-MAT8 supersampling factor (1, 2 or 4): bake at res*factor, box-downsample.
     pub samples: u32,
-    /// K-MAT8 margin mode.
     pub margin_mode: MarginMode,
 }
 
@@ -133,7 +112,6 @@ impl MeshMapSettings {
     }
 }
 
-/// Bundle of baked mesh maps aligned to a shared UV layout (`width x height`).
 #[derive(Debug, Clone)]
 pub struct BakedMeshMaps {
     pub width: u32,
@@ -151,14 +129,11 @@ pub struct BakedMeshMaps {
     pub opacity: Option<TextureGray>,
     pub sdf_shadow: Option<TextureGray>,
     pub matcap: Option<TextureRgba>,
-    /// K-MAT8 displacement map (signed height normalized, 0.5 = zero).
     pub displacement: Option<TextureGray>,
-    /// K-MAT8 vector displacement map (offsets encoded 0.5 = zero).
     pub vector_displacement: Option<TextureRgba>,
 }
 
 impl BakedMeshMaps {
-    /// Returns any requested map normalized to an RGBA8 buffer (`TextureGray` expanded via `to_rgba`).
     pub fn get_rgba(&self, kind: MeshMapKind) -> Option<TextureRgba> {
         match kind {
             MeshMapKind::Normal => self.normal.clone(),
@@ -179,7 +154,6 @@ impl BakedMeshMaps {
     }
 }
 
-/// Abstract ray/visibility tracer backend (defaulting to [`CpuBakeTracer`]).
 pub trait BakeTracer {
     fn ao_and_bent_normal(
         &self,
@@ -210,7 +184,6 @@ pub trait BakeTracer {
     ) -> Option<TransferHit>;
 }
 
-/// CPU BVH ray tracer backed by `geometry::core::bvh::MeshBvh`.
 pub struct CpuBakeTracer<'a> {
     pub bvh: &'a MeshBvh,
 }
@@ -275,15 +248,12 @@ fn world_to_tangent_opengl(n_ws: Vec3, low_tangent: [f64; 4], low_normal: Vec3) 
 }
 
 fn per_vertex_face_reach(_mesh: &PolyMesh, vertex_reach: &[f64]) -> Vec<[f64; 2]> {
-    // Average vertex reach at texels via face lookup; simpler & exact per triangle corner later.
     vertex_reach
         .iter()
         .map(|&r| [r, r])
         .collect::<Vec<[f64; 2]>>()
 }
 
-/// Computes curvature `[0..1]` (`0.5` flat, `>0.5` convex, `<0.5` concave) from baked world normals
-/// along per-triangle surface UV derivative directions (TextureCraft `normal_curvature.rs`).
 pub fn curvature_from_normal(
     world_normal_01: &[f32],
     gbuf: &UvGBuffer,
@@ -403,7 +373,6 @@ pub fn curvature_from_normal(
     out
 }
 
-/// Smooths scalar `0..1` map values across UV seam edges (TextureCraft `seam.rs`).
 pub fn fix_uv_seams_f32(
     mesh: &PolyMesh,
     covered: &[bool],
@@ -476,8 +445,6 @@ pub fn fix_uv_seams_f32(
     }
 }
 
-/// Bakes up to all 10 mesh maps (`Normal`, `WorldNormal`, `Id`, `AmbientOcclusion`, `Curvature`,
-/// `Position`, `Thickness`, `Height`, `BentNormal`, `Opacity`) onto `low` with optional high-poly transfer.
 pub fn bake_mesh_maps(
     low: &PolyMesh,
     high: Option<&PolyMesh>,
@@ -486,8 +453,6 @@ pub fn bake_mesh_maps(
     bake_mesh_maps_supersampled(low, high, None, settings)
 }
 
-/// K-MAT8 bake with an explicit custom cage mesh: transfer rays target the
-/// cage (Blender Custom Cage), falling back to `high` when no cage is given.
 pub fn bake_mesh_maps_with_cage(
     low: &PolyMesh,
     high: Option<&PolyMesh>,
@@ -514,7 +479,6 @@ fn bake_mesh_maps_supersampled(
     Ok(downsample_maps(maps, factor))
 }
 
-/// Box-downsamples every map in a supersampled bake by `factor`.
 fn downsample_maps(maps: BakedMeshMaps, factor: u32) -> BakedMeshMaps {
     let f = factor.max(1) as usize;
     if f == 1 {
@@ -593,7 +557,6 @@ fn bake_mesh_maps_inner(
     cage: Option<&PolyMesh>,
     settings: &MeshMapSettings,
 ) -> Result<BakedMeshMaps, String> {
-    // K-MAT8: transfer source is the custom cage when given, else high mesh.
     let transfer_src = cage.or(high);
     if low.verts.is_empty() || low.faces.is_empty() {
         return Err("[CHECK] bake_mesh_maps: low-poly mesh is empty".into());
@@ -712,7 +675,6 @@ fn bake_mesh_maps_inner(
             wn_f32[i * 3 + 2] = wn.z as f32 * 0.5 + 0.5;
         }
         if need_norm {
-            // K-MAT8 normal space + per-axis flip toggles (encoded space).
             let raw_n: [f32; 3] = match settings.normal_space {
                 NormalSpace::Tangent => world_to_tangent_opengl(
                     trace_pt.shading_normal,
@@ -855,7 +817,6 @@ fn bake_mesh_maps_inner(
     );
     let dilated_covered: Vec<bool> = (0..total).map(|i| dmap.is_filled(i)).collect();
 
-    // K-MAT8: Extend margin forces pull-push fill regardless of the legacy toggle.
     let use_pull_push = settings.pull_push_diffusion || settings.margin_mode == MarginMode::Extend;
     let finish_rgb = |mut buf: Vec<f32>, normalize_vec: bool| -> TextureRgba {
         dmap.apply(&mut buf, 3);
@@ -959,8 +920,6 @@ fn bake_mesh_maps_inner(
     })
 }
 
-/// K-MAT8 UDIM batch bake: bakes one tile-local map set per requested UDIM
-/// tile by shifting the low mesh UVs into that tile's local [0,1] square.
 pub fn bake_mesh_maps_udim(
     low: &PolyMesh,
     high: Option<&PolyMesh>,
@@ -984,8 +943,6 @@ pub fn bake_mesh_maps_udim(
     Ok(out)
 }
 
-/// K-MAT8 bake target = vertex colors: samples baked albedo at each
-/// vertex's corner UVs and averages per vertex (sRGB 0..1 RGBA).
 pub fn vertex_colors_from_maps(
     mesh: &PolyMesh,
     maps: &crate::bake::BakedMaterialMaps,
@@ -1022,7 +979,6 @@ pub fn vertex_colors_from_maps(
         .collect()
 }
 
-/// K-MAT8 writes per-vertex colors into per-corner `Face::colors`.
 pub fn write_vertex_colors(mesh: &mut PolyMesh, colors: &[[f32; 4]]) {
     for f in mesh.faces.iter_mut() {
         f.colors = f
@@ -1033,21 +989,17 @@ pub fn write_vertex_colors(mesh: &mut PolyMesh, colors: &[[f32; 4]]) {
     }
 }
 
-/// Computes standard Mari/Blender UDIM tile ID (`1001 + tile_u + tile_v * 10`) for UV coordinate `(u, v)`.
 pub fn udim_tile_for_uv(u: f32, v: f32) -> u32 {
     let tu = (u.floor() as i32).clamp(0, 9) as u32;
     let tv = (v.floor() as i32).clamp(0, 99) as u32;
     1001 + tu + tv * 10
 }
 
-/// Maps world UV `(u, v)` into `(udim_tile_id, [local_u, local_v])` in `[0, 1]^2`.
 pub fn udim_local_uv(u: f32, v: f32) -> (u32, [f32; 2]) {
     let tile = udim_tile_for_uv(u, v);
     (tile, [(u - u.floor()).clamp(0.0, 1.0), (v - v.floor()).clamp(0.0, 1.0)])
 }
 
-/// Bakes a Smooth Anime directional SDF shadow threshold map over world normals (`[0..1]` encoded RGB)
-/// across UV coverage (`covered`), storing smooth horizon sweep thresholds in `[0..255]`.
 pub fn bake_anime_sdf_shadow_map(
     covered: &[bool],
     world_normals_encoded: &[f32],
@@ -1065,7 +1017,6 @@ pub fn bake_anime_sdf_shadow_map(
         let ny = world_normals_encoded[i * 3 + 1] * 2.0 - 1.0;
         let nz = world_normals_encoded[i * 3 + 2] * 2.0 - 1.0;
         let horiz = nx.hypot(nz).max(1e-5);
-        // Signed transition threshold: center/front-lit = ~0.15, side terminator = ~0.5, back = ~0.95
         let facing = ny.clamp(-1.0f32, 1.0f32);
         let lat_bias = (nx / horiz).abs() * 0.25f32;
         let threshold = (0.5f32 - 0.35f32 * facing + lat_bias * 0.35f32).clamp(0.02f32, 0.98f32);
@@ -1080,7 +1031,6 @@ pub fn bake_anime_sdf_shadow_map(
     }
 }
 
-/// Bakes a smooth view-space normal MatCap sphere texture (`res x res` RGBA8) for Anime / Stylized lookdev.
 pub fn bake_anime_matcap_sphere(
     res: u32,
     key_dir: [f32; 3],
@@ -1110,7 +1060,6 @@ pub fn bake_anime_matcap_sphere(
             let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
             let (vx, vy, vz) = (nx / len, ny / len, nz / len);
             let ndotl = (vx * kd[0] + vy * kd[1] + vz * kd[2]).clamp(-1.0, 1.0);
-            // Smooth 2-band anime cel ramp
             let ramp = ((ndotl - 0.05) / 0.14).clamp(0.0, 1.0);
             let band = ramp * ramp * (3.0 - 2.0 * ramp);
             let fresnel = (1.0 - vz.clamp(0.0, 1.0)).powf(3.5) * 0.45;
@@ -1180,7 +1129,6 @@ mod batch2_material_tests {
         let mut high = make_sphere(0.56, 20, 14, 1);
         unwrap_lscm(&mut high, 66.0, 0.001).unwrap();
 
-        // Displacement kinds with high->low transfer.
         let mut settings = MeshMapSettings {
             resolution: 64,
             enabled: vec![MeshMapKind::Displacement, MeshMapKind::VectorDisplacement, MeshMapKind::Normal],
@@ -1189,7 +1137,6 @@ mod batch2_material_tests {
         let maps = bake_mesh_maps(&low, Some(&high), &settings).unwrap();
         let disp = maps.displacement.clone().expect("displacement baked");
         assert_eq!(disp.pixels.len(), 64 * 64);
-        // Concentric spheres: signed height ~ +0.06 everywhere -> encoded > 0.5 for most covered texels.
         let covered_vals: Vec<u8> = maps
             .covered
             .iter()
@@ -1203,7 +1150,6 @@ mod batch2_material_tests {
         let vd = maps.vector_displacement.clone().expect("vector displacement baked");
         assert_eq!(vd.pixels.len(), 64 * 64 * 4);
 
-        // Normal spaces differ: Object vs Tangent encodings must not be identical.
         settings.enabled = vec![MeshMapKind::Normal];
         settings.normal_space = NormalSpace::Tangent;
         let tangent_maps = bake_mesh_maps(&low, None, &settings).unwrap();
@@ -1213,7 +1159,6 @@ mod batch2_material_tests {
         let w_norm = world_maps.normal.unwrap();
         assert_ne!(t_norm.pixels, w_norm.pixels, "world vs tangent normal spaces must differ");
 
-        // Supersampling: samples=2 output resolution returns to requested size.
         settings.samples = 2;
         settings.resolution = 32;
         let ss = bake_mesh_maps(&low, None, &settings).unwrap();
@@ -1222,14 +1167,11 @@ mod batch2_material_tests {
         settings.samples = 1;
         settings.resolution = 64;
 
-        // Custom cage = high sphere as cage only.
         let caged = bake_mesh_maps_with_cage(&low, None, Some(&high), &settings).unwrap();
         assert!(caged.normal.is_some());
 
-        // UDIM batch: two tiles present with distinct covered sets.
         let mut udim_low = make_box(2.0, 2.0, 2.0, 1);
         unwrap_lscm(&mut udim_low, 66.0, 0.001).unwrap();
-        // Shift half the faces' UVs into tile 1002 space for a two-tile bake.
         let half = udim_low.faces.len() / 2;
         for f in udim_low.faces.iter_mut().take(half) {
             for uv in f.uvs.iter_mut() {

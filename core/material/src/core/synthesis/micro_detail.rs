@@ -1,9 +1,3 @@
-//! Micro-detail curvature (DoG/Sobel), 16-dir horizon micro-AO, multi-radius `CurvatureSizes` pyramid,
-//! and Amanatides-Woo DDA 3D cross-seam padding (`micro_detail.rs`).
-//!
-//! Adapted from TextureCraft `crates/compose/src/{micro_detail/mod.rs, curvature_sizes.rs, seam_padding.rs}`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0).
-//! Pure CPU, deterministic, `#![forbid(unsafe_code)]`, Edition 2021 / MSRV 1.82, WASM-safe.
 
 use crate::image_buf::DilationMap;
 use geometry::core::uv_gbuffer::{UvGBuffer, UvIslandPartition, UvSeamEdge, NO_TRI};
@@ -137,7 +131,6 @@ fn gaussian_wrapped(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     }
 }
 
-/// Evaluates TextureCraft micro-detail curvature deviation centered at `0.0` (clamped output in `[-1.0, 1.0]`).
 pub fn micro_curvature(
     height: Option<&[f32]>,
     normal_xy: Option<&[[f32; 2]]>,
@@ -222,7 +215,6 @@ fn horizon_sin(s: f32) -> f32 {
     s / (1.0 + s * s).sqrt()
 }
 
-/// 16-direction × up to 16-step screen/height-field horizon micro-AO returning `[0.0, 1.0]`.
 pub fn micro_occlusion_factor(
     height: &[f32],
     w: u32,
@@ -299,7 +291,6 @@ pub fn micro_occlusion_factor(
     out
 }
 
-/// 8-radius normalized curvature mip pyramid (`1, 2, 4, 8, 16, 32, 64, 128` px at 2K).
 #[derive(Debug, Clone)]
 pub struct CurvatureSizes {
     pub width: u32,
@@ -366,7 +357,6 @@ fn box_blur_edge_normalized(src: &[f32], w: usize, h: usize, radius: usize) -> V
 }
 
 impl CurvatureSizes {
-    /// Builds the 8-radius coarsened `i16` curvature deviation pyramid from `[0.0, 1.0]` curvature.
     pub fn build(curvature: &[f32], covered: &[bool], width: u32, height: u32) -> Self {
         let wi = width.max(1) as usize;
         let hi = height.max(1) as usize;
@@ -428,7 +418,6 @@ impl CurvatureSizes {
         }
     }
 
-    /// Bilinearly samples deviation (`[-0.5, 0.5]`) at full-res pixel `(x, y)` on pyramid `level`.
     pub fn sample_level(&self, level: usize, x: f32, y: f32) -> f32 {
         let Some(lvl) = self.levels.get(level) else {
             return 0.0;
@@ -454,7 +443,6 @@ impl CurvatureSizes {
         top + (bot - top) * fy
     }
 
-    /// Weighted multi-scale curvature value normalized back around `0.5` (`[0.0, 1.0]`).
     pub fn sample_weighted(&self, x: f32, y: f32, weights: &[f32]) -> f32 {
         let mut sum = 0.0f32;
         let mut wsum = 0.0f32;
@@ -472,17 +460,14 @@ impl CurvatureSizes {
     }
 }
 
-/// Precomputed 3D seam-crossing padding table (`gutter_idx -> far_island_covered_idx`).
 #[derive(Debug, Clone, Default)]
 pub struct SeamPadMap {
     pub width: u32,
     pub height: u32,
-    /// Pairs `(gutter_texel_idx, source_texel_idx_on_far_island)`.
     pub pairs: Vec<(usize, usize)>,
 }
 
 impl SeamPadMap {
-    /// Copies covered texels across UV seams into opposite exterior gutters for scalar maps.
     pub fn apply_scalar(&self, buf: &mut [f32]) {
         for &(dst, src) in &self.pairs {
             if dst < buf.len() && src < buf.len() {
@@ -491,7 +476,6 @@ impl SeamPadMap {
         }
     }
 
-    /// Copies covered texels across UV seams into opposite exterior gutters for RGBA8 maps (RGB+A).
     pub fn apply_rgba(&self, rgba: &mut [u8]) {
         for &(dst, src) in &self.pairs {
             if dst * 4 + 3 < rgba.len() && src * 4 + 3 < rgba.len() {
@@ -533,7 +517,6 @@ fn make_texel_edge(uv0: [f32; 2], uv1: [f32; 2], interior: [f32; 2], wf: f32, hf
     })
 }
 
-/// Amanatides-Woo 2D grid DDA traversal verifying every traversed texel stays inside `far_island`.
 fn follows_island(
     from: [f32; 2],
     to: [f32; 2],
@@ -617,7 +600,6 @@ fn follows_island(
     cx == gx && cy == gy
 }
 
-/// Builds a 3D seam-crossing gutter padding map (`SEAM_REACH = 32` at 2048px, min 4px scaled cleanly).
 pub fn build_cross_seams(
     seams: &[UvSeamEdge],
     islands: &UvIslandPartition,

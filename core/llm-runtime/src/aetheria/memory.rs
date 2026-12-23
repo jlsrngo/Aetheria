@@ -1,5 +1,3 @@
-//! Aetheria Living Workspace Memory — Cartographer & Workspace Rules Loader.
-//! Mirrors OpenCode `Instruction.Service` + workspace catalog synthesis for `.aetheria/AETHERIA.md`.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,7 +6,6 @@ use crate::files::collect_files_recursive;
 
 pub const AETHERIA_MD_NAME: &str = "AETHERIA.md";
 
-/// Infers domain dynamically based on scanned file extensions.
 pub fn infer_domain(extensions: &[&str]) -> String {
     let mut types = Vec::new();
     let has_3d_specs = extensions
@@ -38,7 +35,6 @@ pub fn infer_domain(extensions: &[&str]) -> String {
     }
 }
 
-/// Derives universal syntax invariants based on file types.
 pub fn derive_syntax_invariants(_extensions: &[&str]) -> Vec<String> {
     vec![
         "- Native 6-Engine 3D Production Pipeline: Author 3D geometry via Sculta/Forma + Hullyeah, rigging via BoneDry/Rig Core, deterministic motion & physics via Motion Core, lookdev via Material Core, and render/export via Aetheria Render (`wgpu`/`jolteon-cpu`) + FFmpeg MP4/AAC.".to_string(),
@@ -46,8 +42,6 @@ pub fn derive_syntax_invariants(_extensions: &[&str]) -> Vec<String> {
     ]
 }
 
-/// Reads the active workspace living memory from `.aetheria/AETHERIA.md`.
-/// If it doesn't exist yet, automatically synthesizes it on the fly.
 pub fn get_living_memory_for_workspace(workspace_dir: &str) -> String {
     let ws_path = Path::new(workspace_dir);
     let aetheria_md = ws_path.join(".aetheria").join(AETHERIA_MD_NAME);
@@ -68,11 +62,9 @@ pub fn get_living_memory_for_workspace(workspace_dir: &str) -> String {
         }
     }
 
-    // Auto-synthesize on first run or when upgrading legacy document rules
     synthesize_living_memory(workspace_dir)
 }
 
-/// Scans active folder and synthesizes `.aetheria/AETHERIA.md`.
 pub fn synthesize_living_memory(workspace_dir: &str) -> String {
     let ws_path = Path::new(workspace_dir);
     let folder_name = ws_path

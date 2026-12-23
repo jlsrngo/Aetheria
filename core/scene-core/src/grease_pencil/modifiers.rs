@@ -1,8 +1,3 @@
-//! Grease Pencil Modifier Stack (26/26 modifiers, M2 parity):
-//! `GpInfluence` (layer/material/vertex-group/layer-pass filters + custom
-//! normalized arc-length falloff curve), topology-aware stroke blending,
-//! `GpModifier` enum + `GpModifierStack`, and upgraded Generate / Deform /
-//! Color / Time modifier kernels.
 
 use super::{
     default_gp_one, default_gp_true, dot3, gp_armature_stroke_multibone, gp_build_stroke,
@@ -23,10 +18,6 @@ fn default_gp_scale_one() -> [f32; 3] {
     [1.0, 1.0, 1.0]
 }
 
-/// Modifier influence filter (kernel D1, M2): enabled flag, blend
-/// influence `0..1`, layer/material/vertex-group/layer-pass filters
-/// (each with invert), and optional normalized `[0..1]` arc-length
-/// falloff curve evaluated per stroke point.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpInfluence {
@@ -139,8 +130,6 @@ impl GpInfluence {
         true
     }
 
-    /// Evaluates `custom_falloff_curve` at normalized arc-length `u in [0, 1]`.
-    /// Empty curves evaluate to `1.0`.
     pub fn eval_curve(&self, u: f32) -> f32 {
         if self.custom_falloff_curve.is_empty() {
             return 1.0;
@@ -173,7 +162,6 @@ impl GpInfluence {
     }
 }
 
-/// Build modifier mode (kernel K-GP13 alignment).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpBuildMode {
@@ -184,7 +172,6 @@ pub enum GpBuildMode {
     Fade,
 }
 
-/// Time modifier remap mode (kernel D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpTimeModeDb {
@@ -196,7 +183,6 @@ pub enum GpTimeModeDb {
     Chain,
 }
 
-/// One GP modifier (26/26 Blender GP modifier parity).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum GpModifier {
@@ -277,7 +263,6 @@ pub enum GpModifier {
         #[serde(default)]
         end_factor: f32,
     },
-    /// Build by frame range; mode selects the reveal curve.
     Build {
         #[serde(default)]
         mode: GpBuildMode,
@@ -288,7 +273,6 @@ pub enum GpModifier {
         #[serde(default)]
         discrete_points: bool,
     },
-    /// View-facing outline loop (kernel K-GP12).
     Outline {
         thickness: f32,
         #[serde(default)]
@@ -300,9 +284,6 @@ pub enum GpModifier {
         #[serde(default)]
         unified_outline: bool,
     },
-    /// Frame remapping (kernel K-GP13 alignment): Regular shift,
-    /// Fixed absolute frame, Scale multiply, CustomMap lookup,
-    /// Chain cumulative `(start, end, offset)` segment table.
     TimeOffset {
         frames: i32,
         #[serde(default)]
@@ -314,7 +295,6 @@ pub enum GpModifier {
         #[serde(default)]
         chain_segments: Vec<[i32; 3]>,
     },
-    /// Shrinkwrap to a scene entity's mesh (resolved in evaluation).
     Shrinkwrap {
         target_entity: String,
         #[serde(default)]
@@ -322,7 +302,6 @@ pub enum GpModifier {
         #[serde(default)]
         offset: f32,
     },
-    /// Bend-angle weights into a bone channel (kernel D3).
     WeightAngle {
         power: f32,
         group: String,
@@ -333,7 +312,6 @@ pub enum GpModifier {
         #[serde(default)]
         min_angle_deg: Option<f32>,
     },
-    /// Proximity weights into a bone channel (kernel D3).
     WeightProximity {
         center: [f32; 3],
         radius: f32,
@@ -429,8 +407,6 @@ pub enum GpModifier {
         #[serde(default)]
         uv_offset: Option<f32>,
     },
-    /// Armature deformation (resolved when bone poses are provided via
-    /// [`GpModifierStack::apply_with_poses`]; passthrough in pose-less stack).
     Armature {
         #[serde(default)]
         invert_vertex_group: bool,
@@ -439,12 +415,10 @@ pub enum GpModifier {
         #[serde(default)]
         preserve_volume: bool,
     },
-    /// Scene-level LineArt extraction parameters (26/26 parity).
     LineArt {
         #[serde(default)]
         params: GpLineArtParams,
     },
-    /// Arbitrary Geometry Nodes graph evaluated over the GP datablock (parity G34/37).
     GeometryNodes {
         graph_name: String,
         #[serde(default)]
@@ -452,7 +426,6 @@ pub enum GpModifier {
     },
 }
 
-/// A modifier with its influence filter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpModifierEntry {
@@ -461,7 +434,6 @@ pub struct GpModifierEntry {
     pub influence: GpInfluence,
 }
 
-/// Ordered GP modifier stack on a datablock (kernel D1).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpModifierStack {
@@ -473,7 +445,6 @@ fn gp_point_distance(a: &GpPoint, b: &GpPoint) -> f32 {
     glam::Vec3::from_array(a.co).distance(glam::Vec3::from_array(b.co))
 }
 
-/// Resamples a stroke's points to `count` evenly spaced arc-length samples.
 pub fn gp_resample_points_arc_length(stroke: &GpStroke, count: usize) -> Vec<GpPoint> {
     let n = stroke.points.len();
     if n == 0 || count == 0 {
@@ -560,10 +531,6 @@ fn normalized_arc_us(points: &[GpPoint]) -> Vec<f32> {
     us
 }
 
-/// Blends `orig` and `modified` by `t in [0, 1]`. When point counts differ and
-/// `0 < t < 1`, both strokes are resampled to `max(len_a, len_b)` arc-length
-/// points before interpolating positions, pressure, radius, color, and
-/// `fill_opacity`.
 pub(crate) fn gp_blend_stroke_pair(orig: &GpStroke, modified: &GpStroke, t: f32) -> GpStroke {
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
     if t <= 0.0 {
@@ -606,8 +573,6 @@ pub(crate) fn gp_blend_stroke_pair(orig: &GpStroke, modified: &GpStroke, t: f32)
     out
 }
 
-/// Blends `orig` and `modified` using [`GpInfluence`] scalar `influence` and
-/// optional `custom_falloff_curve` over normalized arc-length `u in [0, 1]`.
 pub fn gp_blend_stroke_with_influence(
     orig: &GpStroke,
     modified: &GpStroke,
@@ -660,7 +625,6 @@ pub fn gp_blend_stroke_with_influence(
     out
 }
 
-/// Public alias of the stack blend helper (evaluation shrinkwrap).
 pub fn gp_blend_stroke_pair_public(
     orig: &GpStroke,
     modified: &GpStroke,
@@ -682,7 +646,6 @@ fn stroke_length_f32(stroke: &GpStroke) -> f32 {
     total
 }
 
-/// Sub-stroke between arc lengths `[from, to]` (endpoints lerped).
 fn gp_arc_range_stroke(stroke: &GpStroke, from: f32, to: f32) -> GpStroke {
     let mut out = stroke.clone();
     let mut points: Vec<GpPoint> = Vec::new();
@@ -733,10 +696,6 @@ fn gp_arc_range_stroke(stroke: &GpStroke, from: f32, to: f32) -> GpStroke {
     out
 }
 
-/// Simplifies a datablock stroke in the selected mode; in `Sample(dist)`,
-/// projects each sample onto the original polyline segments and linearly
-/// interpolates all point attributes (`pressure`, `radius`, `color`,
-/// `uv_rotation`, `u_scale`, `aspect_ratio`, `opacity`, `vertex_group_weight`).
 pub fn gp_simplify_stroke_mode(
     stroke: &GpStroke,
     mode: GpSimplifyModeDb,
@@ -765,8 +724,6 @@ pub fn gp_simplify_stroke_mode(
         if n <= 2 || !(distance > 0.0) {
             return stroke.clone();
         }
-        // Matches Blender `MOD_grease_pencil_simplify.cc` `curves_merge_by_distance`:
-        // endpoints stay fixed; interior consecutive points within `distance` merge to centroid.
         let mut out_pts = Vec::with_capacity(n);
         out_pts.push(stroke.points[0]);
         let mut i = 1usize;
@@ -825,8 +782,6 @@ pub fn gp_simplify_stroke_mode(
     out
 }
 
-/// GP modifier: resamples a stroke to even arc-length spacing (legacy `spacing`
-/// path when `levels == 0`), interpolating all point attributes.
 pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
     if stroke.points.len() < 2 || !(spacing > 0.0) {
         return stroke.clone();
@@ -859,9 +814,6 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
     }
 }
 
-/// GP Subdivide v2: Blender `levels` (`1..=5`, `2^levels` Simple subdivision
-/// with optional Catmull-Clark curve smoothing) and `stroke.cyclic` closing
-/// segment support. When `levels == 0`, falls back to legacy `spacing`.
 pub fn gp_subdivide_stroke_v2(
     stroke: &GpStroke,
     spacing: f32,
@@ -936,8 +888,6 @@ fn gp_hash3(x: i64, y: i64, z: i64, seed: u64) -> f32 {
     (((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
 }
 
-/// Smooth 3D value noise (cubic Hermite trilinear interpolation over lattice
-/// cells of `p`).
 fn gp_value_noise3(p: glam::Vec3, seed: u64) -> f32 {
     let ix = p.x.floor() as i64;
     let iy = p.y.floor() as i64;
@@ -983,9 +933,6 @@ fn stroke_plane_normal(stroke: &GpStroke) -> glam::Vec3 {
     }
 }
 
-/// GP Noise modifier aligned (kernel K-GP11, M2): smooth 3D trilinear value
-/// noise over `(p * scale)`, frame-step quantization (`frame / step.max(1)`),
-/// independent position, radius, opacity, and `uv_rotation` channels.
 #[allow(clippy::too_many_arguments)]
 pub fn gp_noise_stroke_v3(
     stroke: &GpStroke,
@@ -1043,7 +990,6 @@ pub fn gp_noise_stroke_v3(
     out
 }
 
-/// GP Noise modifier aligned (kernel K-GP11): smooth 3D value noise at frame 0.
 pub fn gp_noise_stroke_aligned(
     stroke: &GpStroke,
     scale: f32,
@@ -1065,9 +1011,6 @@ pub fn gp_noise_stroke_aligned(
     )
 }
 
-/// GP Outline v2 (kernel K-GP12, M2): handles `stroke.cyclic` closed outline
-/// loops (emitting separate outer & inner cyclic loops without cross bridges)
-/// and `subdiv > 0` rounded end-caps / Catmull corner smoothing.
 pub fn gp_outline_stroke_v2(
     stroke: &GpStroke,
     view_dir: [f32; 3],
@@ -1150,7 +1093,6 @@ pub fn gp_outline_stroke_v2(
 
     let mut points: Vec<GpPoint> = left;
     if subdiv > 0 {
-        // Semicircular end cap around last point from +normal to -normal.
         let end_pt = pt(n - 1);
         let end_dir = (pt(n - 1) - pt(n - 2)).normalize_or_zero();
         let end_n = normals[n - 1];
@@ -1166,7 +1108,6 @@ pub fn gp_outline_stroke_v2(
     }
     points.extend(right.into_iter().rev());
     if subdiv > 0 {
-        // Semicircular start cap around first point from -normal to +normal.
         let start_pt = pt(0);
         let start_dir = (pt(0) - pt(1)).normalize_or_zero();
         let start_n = normals[0];
@@ -1190,7 +1131,6 @@ pub fn gp_outline_stroke_v2(
     vec![out]
 }
 
-/// GP Outline modifier aligned (kernel K-GP12): single-stroke legacy entry point.
 pub fn gp_outline_stroke_aligned(
     stroke: &GpStroke,
     view_dir: [f32; 3],
@@ -1203,7 +1143,6 @@ pub fn gp_outline_stroke_aligned(
         .unwrap_or_else(|| stroke.clone())
 }
 
-/// GP modifier: uniform scale from the stroke centroid (legacy Multiply).
 pub fn gp_multiply_stroke(stroke: &GpStroke, factor: f32) -> GpStroke {
     let c = stroke_centroid(stroke);
     let mut out = stroke.clone();
@@ -1217,9 +1156,6 @@ pub fn gp_multiply_stroke(stroke: &GpStroke, factor: f32) -> GpStroke {
     out
 }
 
-/// GP Multiply v2: when `duplicates > 0`, generates parallel normal-offset
-/// copies with fading alpha & thickness; when `duplicates == 0`, preserves
-/// legacy centroid scale factor.
 pub fn gp_multiply_stroke_v2(
     stroke: &GpStroke,
     factor: f32,
@@ -1298,7 +1234,6 @@ pub fn gp_multiply_stroke_v2(
     out
 }
 
-/// GP modifier: mirrors a stroke across the origin plane of `axis` (Blender Mirror).
 pub fn gp_mirror_stroke(stroke: &GpStroke, axis: char) -> GpStroke {
     let mut out = stroke.clone();
     let idx = match axis.to_ascii_lowercase() {
@@ -1318,8 +1253,6 @@ pub fn gp_mirror_stroke(stroke: &GpStroke, axis: char) -> GpStroke {
     out
 }
 
-/// GP Mirror v2: mirrors across `axes` (or `axis` when `axes == [false; 3]`),
-/// optionally keeping original + mirrored strokes across checked axes.
 pub fn gp_mirror_stroke_v2(
     stroke: &GpStroke,
     axis: char,
@@ -1386,7 +1319,6 @@ pub fn gp_mirror_stroke_v2(
     }
 }
 
-/// GP modifier: duplicates a stroke into an array along `step` (Blender Array).
 pub fn gp_array_stroke(stroke: &GpStroke, count: usize, step: [f32; 3]) -> Vec<GpStroke> {
     let count = count.clamp(1, 256);
     (0..count)
@@ -1405,8 +1337,6 @@ pub fn gp_array_stroke(stroke: &GpStroke, count: usize, step: [f32; 3]) -> Vec<G
         .collect()
 }
 
-/// GP Array v2: cumulative TRS (`step + relative_offset * bbox`, `rotation_deg`,
-/// `scale`) and optional `offset_material` replacement on generated copies.
 pub fn gp_array_stroke_v2(
     stroke: &GpStroke,
     count: usize,
@@ -1466,14 +1396,10 @@ pub fn gp_array_stroke_v2(
     out
 }
 
-/// GP modifier: splits a stroke into dash sub-strokes by arc length (Blender Dash).
 pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> Vec<GpStroke> {
     gp_dash_stroke_segments(stroke, &[(dash_length, gap_length)], false)
 }
 
-/// Dash over a cyclic stroke (kernel D3): pattern continues around
-/// the loop; a dash in progress at the wrap merges first+last pieces
-/// into one cyclic piece.
 pub fn gp_dash_stroke_cyclic(
     stroke: &GpStroke,
     dash_length: f32,
@@ -1482,10 +1408,6 @@ pub fn gp_dash_stroke_cyclic(
     gp_dash_stroke_segments(stroke, &[(dash_length, gap_length)], true)
 }
 
-/// GP Dash v2: supports multi-segment `(on, off)` dash pattern lists and
-/// cyclic stroke wrap-around merging when `cyclic` is true.
-/// Point-index Dash modifier matching Blender `MOD_grease_pencil_dash.cc`:
-/// `(dash_count, gap_count)` slices integer point ranges sequentially.
 pub fn gp_dash_point_segments(stroke: &GpStroke, segments: &[(f32, f32)]) -> Vec<GpStroke> {
     let n = stroke.points.len();
     if n < 2 || segments.is_empty() {
@@ -1620,7 +1542,6 @@ pub fn gp_dash_stroke_segments(
     }
 }
 
-/// GP modifier: multiplies stroke colors by a tint color (Blender Tint).
 pub fn gp_tint(stroke: &GpStroke, tint: [f32; 4]) -> GpStroke {
     let mut out = stroke.clone();
     for p in &mut out.points {
@@ -1634,8 +1555,6 @@ pub fn gp_tint(stroke: &GpStroke, tint: [f32; 4]) -> GpStroke {
     out
 }
 
-/// GP modifier: tints points by a color ramp over arc-length position
-/// (Blender Tint modifier, color-based variant, parity G34).
 pub fn gp_tint_ramp(stroke: &GpStroke, ramp: &[(f32, [f32; 4])]) -> GpStroke {
     if ramp.is_empty() || stroke.points.len() < 2 {
         return stroke.clone();
@@ -1688,8 +1607,6 @@ pub fn gp_tint_ramp(stroke: &GpStroke, ramp: &[(f32, [f32; 4])]) -> GpStroke {
     out
 }
 
-/// GP Tint v2: uses `gp_tint_ramp` when `stops` is non-empty (sorting stops
-/// by position), otherwise uniform `gp_tint`, plus optional `apply_to_fill`.
 pub fn gp_tint_v2(
     stroke: &GpStroke,
     tint: [f32; 4],
@@ -1729,7 +1646,6 @@ pub fn gp_tint_v2(
     out
 }
 
-/// GP modifier: assigns one color to every stroke point.
 pub fn gp_color(stroke: &GpStroke, color: [f32; 4]) -> GpStroke {
     let mut out = stroke.clone();
     for p in &mut out.points {
@@ -1776,8 +1692,6 @@ fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// GP Color v2: blends point colors toward `color` by `factor` and applies
-/// periodic `hue_shift` (`0.0` or `1.0` = no shift) in HSV space.
 pub fn gp_color_v2(
     stroke: &GpStroke,
     color: [f32; 4],
@@ -1807,8 +1721,6 @@ pub fn gp_color_v2(
     out
 }
 
-/// Multi-bone GP armature deformation with M2 modifier flags
-/// (`invert_vertex_group`, `use_bone_envelopes`, `preserve_volume` DQS).
 pub fn gp_armature_stroke_multibone_opts(
     stroke: &GpStroke,
     bone_names: &[String],
@@ -1928,8 +1840,6 @@ pub fn gp_armature_stroke_multibone_opts(
 }
 
 impl GpModifierStack {
-    /// Maps a frame through enabled `TimeOffset` entries in stack order
-    /// (kernel D4 time modes + M2 cumulative `Chain` table).
     pub fn mapped_frame(&self, frame: i32) -> i32 {
         let mut f = frame;
         for e in &self.modifiers {
@@ -1983,8 +1893,6 @@ impl GpModifierStack {
         f
     }
 
-    /// Total frame shift from enabled `TimeOffset` entries (Regular semantics;
-    /// retained for simple callers).
     pub fn time_offset_total(&self) -> i32 {
         self.mapped_frame(0)
     }
@@ -2133,7 +2041,6 @@ impl GpModifierStack {
                     let inf = factor.clamp(0.0, 1.0) as f64;
                     let iters = (*iterations as i64).max(0);
                     if n >= 2 && iters > 0 && inf > 0.0 {
-                        // Matches Blender `geometry::gaussian_blur_1D` (`smooth_curves.cc`).
                         let n_half = if *keep_shape {
                             (iters * iters) / 8 + iters
                         } else {
@@ -2429,7 +2336,6 @@ impl GpModifierStack {
                 min_angle_deg,
             } => {
                 if let Some(deg) = min_angle_deg {
-                    // Matches Blender MOD_grease_pencil_weight_angle.cc (default Y axis, z_up rotated by angle-90deg).
                     let mut out = stroke.clone();
                     let n = out.points.len();
                     if n >= 2 {
@@ -2491,7 +2397,6 @@ impl GpModifierStack {
                 distance_start,
             } => {
                 if let Some(d_start) = distance_start {
-                    // Matches Blender MOD_grease_pencil_weight_proximity.cc linear ramp.
                     let mut out = stroke.clone();
                     let span = (*radius - *d_start).abs().max(1e-4);
                     let values: Vec<f32> = out
@@ -2772,8 +2677,6 @@ impl GpModifierStack {
     }
 }
 
-/// Evaluates Blender 5.3's GP Noise modifier (`factor * 0.1` displacement in stroke-view plane,
-/// 1D random table indexed by `i * noise_scale` with linear interpolation).
 #[allow(clippy::too_many_arguments)]
 fn gp_noise_stroke_blender(
     stroke: &GpStroke,
@@ -2798,7 +2701,6 @@ fn gp_noise_stroke_blender(
             let b = glam::Vec3::from_array(stroke.points[(i + 1) % n].co);
             pn += a.cross(b);
         }
-        // Straight lines lie in the XZ view plane (`view = -Y`) rather than XY.
         if pn.length_squared() < 1e-12 {
             glam::Vec3::new(0.0, -1.0, 0.0)
         } else {
@@ -2859,9 +2761,6 @@ fn gp_noise_stroke_blender(
     out
 }
 
-/// Exact Blender 5.3 GP Outline modifier (`GREASE_PENCIL_OUTLINE`):
-/// emits start cap (`2<<subdiv`+1 pts), inner miter / outer corner arc forward,
-/// end cap (`2<<subdiv`+1 pts), and outer corner arc / inner miter backward.
 fn gp_outline_blender_exact(
     stroke: &GpStroke,
     view_dir: [f32; 3],
@@ -2964,14 +2863,12 @@ fn gp_outline_blender_exact(
     }
 
     let mut pts_out = Vec::new();
-    // 1. Start cap around P0 from left_ns[0] through -tangents[0] to -left_ns[0].
     let r0 = r_off(0);
     for k in 0..=cap_steps {
         let a = std::f32::consts::PI * (k as f32) / (cap_steps as f32);
         let dir = left_ns[0] * a.cos() - tangents[0] * a.sin();
         push_pt(&mut pts_out, &stroke.points[0], pt(0) + dir * r0);
     }
-    // 2. Right side forward: interior points 1..n-1.
     for i in 1..(n - 1) {
         let cross_v = tangents[i - 1].cross(tangents[i]).dot(view);
         push_corner(
@@ -2984,14 +2881,12 @@ fn gp_outline_blender_exact(
             cross_v > 0.0,
         );
     }
-    // 3. End cap around P_{n-1} from -left_ns[n-2] through +tangents[n-2] to +left_ns[n-2].
     let rn = r_off(n - 1);
     for k in 0..=cap_steps {
         let a = std::f32::consts::PI * (k as f32) / (cap_steps as f32);
         let dir = -left_ns[n - 2] * a.cos() + tangents[n - 2] * a.sin();
         push_pt(&mut pts_out, &stroke.points[n - 1], pt(n - 1) + dir * rn);
     }
-    // 4. Left side backward: interior points n-2..=1.
     for i in (1..(n - 1)).rev() {
         let cross_v = tangents[i - 1].cross(tangents[i]).dot(view);
         push_corner(
@@ -3010,8 +2905,6 @@ fn gp_outline_blender_exact(
     vec![out]
 }
 
-/// Evaluates an arbitrary `GeometryNodeGraph` over evaluated GP strokes (`GpModifier::GeometryNodes`),
-/// bridging `GpStroke` <-> `geometry::nodes::GeoGreasePencil`.
 pub fn gp_evaluate_geometry_nodes(
     strokes: &[GpStroke],
     layer_name: &str,
@@ -3088,8 +2981,6 @@ pub fn gp_evaluate_geometry_nodes(
 }
 
 impl GpModifierStack {
-    /// Applies the stack to one stroke (influence-filtered, blended by
-    /// influence factor and optional `custom_falloff_curve`).
     pub fn apply(
         &self,
         stroke: &GpStroke,
@@ -3100,7 +2991,6 @@ impl GpModifierStack {
         self.apply_with_layer_pass(stroke, frame, layer_name, 0, bone_names)
     }
 
-    /// Applies the stack to one stroke, filtering `layer_pass` as well.
     pub fn apply_with_layer_pass(
         &self,
         stroke: &GpStroke,
@@ -3148,8 +3038,6 @@ impl GpModifierStack {
         current
     }
 
-    /// Applies the stack to one stroke with scene armature poses so
-    /// [`GpModifier::Armature`] entries execute in stack order.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_with_poses(
         &self,
@@ -3210,8 +3098,6 @@ impl GpModifierStack {
         current
     }
 
-    /// Applies the stack over a slice of strokes in a frame so `Build` in
-    /// `Sequential` mode reveals strokes in stroke-by-stroke arc-length order.
     pub fn apply_frame(
         &self,
         strokes: &[GpStroke],
@@ -3410,7 +3296,6 @@ mod tests {
         assert_eq!(f0[0].points[0].co, f3[0].points[0].co, "step=4 holds frames 0..3");
         assert_ne!(f0[0].points[0].co, f4[0].points[0].co, "step=4 changes at frame 4");
         assert!(f0[0].points.iter().any(|p| p.uv_rotation.abs() > 1e-6));
-        // Smoothness: nearby points (0.1 and 0.12) must differ slightly, not jump identically or randomly.
         let dy = (f0[0].points[0].co[1] - f0[0].points[1].co[1]).abs();
         assert!(dy > 1e-5 && dy < 0.05, "smooth noise gradient dy={dy}");
     }
@@ -3470,7 +3355,6 @@ mod tests {
         ]);
         let mut stack = GpModifierStack::default();
 
-        // Multiply parallel copies with fading.
         let mult = gp_multiply_stroke_v2(&line, 1.0, 3, 0.5, 0.0, 0.5);
         assert_eq!(mult.len(), 3);
         assert!((mult[0].points[0].co[1].abs() - 0.5).abs() < 1e-5);
@@ -3478,7 +3362,6 @@ mod tests {
         assert!((mult[0].points[0].color[3] - 0.5).abs() < 1e-5);
         assert!((mult[1].points[0].color[3] - 1.0).abs() < 1e-5);
 
-        // Mirror keep_original + multi-axes.
         let shifted = GpStroke::new(vec![
             GpPoint::new(1.0, 1.0, 0.0),
             GpPoint::new(2.0, 1.0, 0.0),
@@ -3486,7 +3369,6 @@ mod tests {
         let mir = gp_mirror_stroke_v2(&shifted, 'x', true, [true, true, false]);
         assert_eq!(mir.len(), 4, "orig + x + y + xy");
 
-        // Array with relative_offset + scale + offset_material.
         let arr = gp_array_stroke_v2(
             &line,
             3,
@@ -3501,7 +3383,6 @@ mod tests {
         assert_eq!(arr[1].material_index, 2);
         assert!((arr[1].points[0].co[0] - 2.0).abs() < 1e-5);
 
-        // Build Concurrent preserves 0-point trim when frac <= 0.0.
         stack.modifiers.push(mk_entry(GpModifier::Build {
             mode: GpBuildMode::Concurrent,
             start_frame: 10,
@@ -3512,7 +3393,6 @@ mod tests {
         let trimmed0 = stack.apply(&line, 0, "ink", &mut Vec::new());
         assert_eq!(trimmed0[0].points.len(), 0);
 
-        // Build Sequential across 2 strokes in apply_frame.
         let mut seq_stack = GpModifierStack::default();
         seq_stack.modifiers.push(mk_entry(GpModifier::Build {
             mode: GpBuildMode::Sequential,
@@ -3527,12 +3407,10 @@ mod tests {
         assert_eq!(built[0].points.len(), 2, "first stroke completed at midpoint");
         assert_eq!(built[1].points.len(), 0, "second stroke has not started yet");
 
-        // Dash multi-segment.
         let long = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0), GpPoint::new(10.0, 0.0, 0.0)]);
         let dashes = gp_dash_stroke_segments(&long, &[(2.0, 1.0), (1.0, 1.0)], false);
         assert!(dashes.len() >= 3);
 
-        // Tint ramp + fill tinting.
         let mut filled = line.clone();
         filled.fill_color = [1.0, 1.0, 1.0, 1.0];
         let tinted = gp_tint_v2(
@@ -3545,13 +3423,11 @@ mod tests {
         assert!((tinted.points[1].color[2] - 1.0).abs() < 1e-5);
         assert!((tinted.fill_color[0] - 0.5).abs() < 1e-5);
 
-        // Color factor + hue_shift.
         let mut red = line.clone();
         red.points[0].color = [1.0, 0.0, 0.0, 1.0];
         let green = gp_color_v2(&red, [1.0, 0.0, 0.0, 1.0], 1.0, 1.0 / 3.0);
         assert!(green.points[0].color[1] > 0.99 && green.points[0].color[0] < 0.01);
 
-        // Outline cyclic + subdiv.
         let mut sq = GpStroke::new(vec![
             GpPoint::new(0.0, 0.0, 0.0),
             GpPoint::new(2.0, 0.0, 0.0),
@@ -3564,7 +3440,6 @@ mod tests {
         assert!(out_loops[0].cyclic && out_loops[1].cyclic);
         assert_eq!(out_loops[0].points.len(), 8);
 
-        // TimeOffset Chain cumulative table.
         let mut tstack = GpModifierStack::default();
         tstack.modifiers.push(mk_entry(GpModifier::TimeOffset {
             frames: 0,
@@ -3577,7 +3452,6 @@ mod tests {
         assert_eq!(tstack.mapped_frame(7), 12);
         assert_eq!(tstack.mapped_frame(12), 17);
 
-        // Armature & LineArt variants roundtrip JSON & Armature apply_with_poses runs.
         let arm = GpModifier::Armature {
             invert_vertex_group: false,
             use_bone_envelopes: false,

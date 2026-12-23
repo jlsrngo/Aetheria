@@ -1,9 +1,3 @@
-//! Landmark-constrained quadrify (kernel parity §6): polyline landmark
-//! curves lying on the mesh surface (eyelids, lips, jaw…) snapped to mesh
-//! edges, which quad pairing and retopo edge flips must respect as hard
-//! boundaries — no quad may merge across a constraint edge, and no flip may
-//! remove one. This is an Aetheria domain need (Blender has no landmark
-//! retopo); the pairing/flip machinery itself is unchanged.
 
 use crate::math::Vec3;
 use crate::mesh::Mesh;
@@ -18,7 +12,6 @@ fn edge_key(a: usize, b: usize) -> (usize, usize) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-/// Vertex adjacency from triangle edges, for landmark path snapping.
 fn vertex_adjacency(mesh: &Mesh) -> Vec<BTreeSet<usize>> {
     let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); mesh.verts.len()];
     for t in &mesh.tris {
@@ -33,8 +26,6 @@ fn vertex_adjacency(mesh: &Mesh) -> Vec<BTreeSet<usize>> {
     adj
 }
 
-/// Shortest path (by geometric edge length, ties by vertex index) between
-/// two vertices over the mesh edge graph; `None` when disconnected.
 fn shortest_path(mesh: &Mesh, adj: &[BTreeSet<usize>], from: usize, to: usize) -> Option<Vec<usize>> {
     let n = mesh.verts.len();
     let mut dist = vec![f64::INFINITY; n];
@@ -42,8 +33,6 @@ fn shortest_path(mesh: &Mesh, adj: &[BTreeSet<usize>], from: usize, to: usize) -
     let mut done = vec![false; n];
     dist[from] = 0.0;
     loop {
-        // O(V^2) extraction: landmark snapping runs on moderate meshes and
-        // stays deterministic without a heap.
         let mut u: Option<usize> = None;
         let mut best = f64::INFINITY;
         for i in 0..n {
@@ -78,11 +67,6 @@ fn shortest_path(mesh: &Mesh, adj: &[BTreeSet<usize>], from: usize, to: usize) -
     Some(path)
 }
 
-/// Snaps landmark curves (polylines on the surface) to mesh edges: every
-/// curve point snaps to its nearest vertex, consecutive snapped pairs
-/// become constraint edges — routed along the shortest mesh-edge path when
-/// they are not directly connected. The returned edge set is what quad
-/// pairing and retopo flips must preserve.
 pub fn landmark_constraint_edges(
     mesh: &Mesh,
     landmark_curves: &[Vec<Vec3>],
@@ -145,8 +129,6 @@ pub fn landmark_constraint_edges(
     Ok(edges)
 }
 
-/// [`super::quadrify_mesh`] with landmark curves respected as quad
-/// boundaries (see [`landmark_constraint_edges`]).
 pub fn quadrify_mesh_with_landmarks(
     mesh: &Mesh,
     opts: QuadOptions,
@@ -156,9 +138,6 @@ pub fn quadrify_mesh_with_landmarks(
     Ok(quadrify_mesh_constrained(mesh, opts, &constraints))
 }
 
-/// [`super::quadrify_retopo`] with landmark curves respected: constraint
-/// edges are neither flipped during retopo alignment nor merged across
-/// during pairing.
 pub fn quadrify_retopo_with_landmarks(
     mesh: &mut Mesh,
     opts: QuadOptions,

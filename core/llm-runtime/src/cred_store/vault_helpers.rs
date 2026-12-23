@@ -1,5 +1,3 @@
-//! Credential expiry checks, JWT payload decoding, ISO-8601 timestamp parsing,
-//! and Windows Credential Manager lookups.
 
 use super::types::CredentialEntry;
 use crate::paths::now_ms;

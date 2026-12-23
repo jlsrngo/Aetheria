@@ -1,6 +1,3 @@
-//! Agent tool `rig_studio` — exposes Aetheria's single-authority 3D engine pipeline
-//! (`ConstructionIr` -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core ->
-//! Material Core -> Jolteon/wgpu Render -> GLB) directly to the LLM agent.
 
 mod args;
 mod definition;

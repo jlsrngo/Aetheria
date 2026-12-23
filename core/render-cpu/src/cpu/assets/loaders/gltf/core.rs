@@ -1,4 +1,3 @@
-//! glTF scene construction core (nodes, meshes, materials, textures, cameras, lights).
 use crate::ir::{
     CameraProjection, Light, Mat4, Material, MaterialTextures, Mesh, OpenPbrParams, Scene,
     SceneObject, Texture2D, UvTransform, Vec2, Vec3, LOBE_ALPHA_BLEND, LOBE_ALPHA_MASK,
@@ -32,7 +31,6 @@ pub(crate) fn load_gltf_core<'a>(
     let images = root.get("images").and_then(|v| v.as_arr()).unwrap_or(&[]);
     let textures_j = root.get("textures").and_then(|v| v.as_arr()).unwrap_or(&[]);
 
-    // 1. Resolve & decode PNG/JPEG images (bufferView, data: URI, or external files)
     let mut gltf_tex_to_scene: Vec<Option<u32>> = vec![None; textures_j.len()];
     enum ImgSource {
         None,
@@ -73,7 +71,6 @@ pub(crate) fn load_gltf_core<'a>(
     #[cfg(target_arch = "wasm32")]
     let _ = base_dir;
 
-    // Decode images in bounded batches (max 2 concurrent) + box-filter cap >1024px to keep peak RSS low!
     fn downscale_rgba_cap(
         mut w: u32,
         mut h: u32,
@@ -128,7 +125,6 @@ pub(crate) fn load_gltf_core<'a>(
         };
         if let Some((w, h, rgba)) = dec {
             let (cw, ch, crgba) = downscale_rgba_cap(w, h, rgba, 1024);
-            // SAFETY: each index `img_i` exclusively writes `decoded_images[img_i]`.
             unsafe {
                 *(dec_ptr as *mut Option<(u32, u32, std::sync::Arc<Vec<u8>>)>).add(img_i) =
                     Some((cw, ch, std::sync::Arc::new(crgba)));
@@ -151,7 +147,6 @@ pub(crate) fn load_gltf_core<'a>(
             let avail = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(2);
-            // Leave 1 core free so concurrent Metal/Vulkan shader compilation isn't starved.
             let threads = avail.saturating_sub(1).clamp(1, 6).min(images.len());
             if threads <= 1 {
                 for img_i in 0..images.len() {
@@ -174,10 +169,8 @@ pub(crate) fn load_gltf_core<'a>(
             }
         }
     }
-    // Drop raw owned image buffers immediately now that decode is complete.
     drop(img_sources);
 
-    // Deduplicate textures by `(src_image_idx, is_srgb)` and share `Arc<Vec<u8>>` with 0 copies!
     let mut src_to_scene_lin: Vec<Option<u32>> = vec![None; images.len()];
     let mut src_to_scene_srgb: Vec<Option<u32>> = vec![None; images.len()];
     let mut register_tex = |scene: &mut Scene, tex_idx: usize, is_srgb: bool| -> Option<u32> {
@@ -210,7 +203,6 @@ pub(crate) fn load_gltf_core<'a>(
         Some(id)
     };
 
-    // 2. Parse materials (OpenPBR v1.1.2 + KHR extensions)
     let mats_j = root
         .get("materials")
         .and_then(|v| v.as_arr())
@@ -225,7 +217,6 @@ pub(crate) fn load_gltf_core<'a>(
             .unwrap_or("gltf_mat")
             .to_string();
         let mut pbr = OpenPbrParams::default();
-        // glTF 2.0 spec §3.7.2.1 defaults: omitted baseColorFactor=[1,1,1,1], metallicFactor=1.0, roughnessFactor=1.0
         pbr.base_color = [1.0, 1.0, 1.0];
         pbr.base_metalness = 1.0;
         pbr.specular_roughness = 1.0;
@@ -332,7 +323,6 @@ pub(crate) fn load_gltf_core<'a>(
             pbr.flags |= LOBE_DOUBLE_SIDED;
         }
 
-        // KHR extensions
         if let Some(ext) = mj.get("extensions") {
             if let Some(v) = ext
                 .get("KHR_materials_ior")
@@ -388,7 +378,6 @@ pub(crate) fn load_gltf_core<'a>(
             }
             if let Some(sh) = ext.get("KHR_materials_sheen") {
                 if let Some(c) = sh.get("sheenColorFactor").and_then(|v| v.as_vec3()) {
-                    // glTF packs the total sheen reflectance into a single RGB factor.
                     pbr.fuzz_weight = c[0].max(c[1]).max(c[2]);
                     if pbr.fuzz_weight > 0.0 {
                         pbr.fuzz_color = c.map(|v| v / pbr.fuzz_weight);
@@ -484,7 +473,6 @@ pub(crate) fn load_gltf_core<'a>(
         mat_map.push(scene.add_material(mat));
     }
 
-    // Helper to fetch raw accessor byte span + (count, stride) with zero intermediate Vec<f32>/<u32> copies.
     let fetch_accessor_raw = |acc_idx: usize,
                               elem_bytes: usize|
      -> Option<(std::borrow::Cow<'_, [u8]>, usize, usize, usize)> {
@@ -515,7 +503,6 @@ pub(crate) fn load_gltf_core<'a>(
         Some((raw, count, stride, comp_type))
     };
 
-    // 3. Parse meshes in parallel across CPU cores directly into Mesh buffers.
     let meshes_j = root.get("meshes").and_then(|v| v.as_arr()).unwrap_or(&[]);
     let parse_one_mesh = |mi: usize| -> (Mesh, String) {
         let mj = &meshes_j[mi];
@@ -788,7 +775,6 @@ pub(crate) fn load_gltf_core<'a>(
         let out_ptr = out.as_mut_ptr() as usize;
         crate::cpu::sampler::parallel_for_chunks(meshes_j.len(), |mi| {
             let item = parse_one_mesh(mi);
-            // SAFETY: Each index `mi` writes exclusively to `out[mi]`.
             unsafe {
                 *(out_ptr as *mut Option<(Mesh, String)>).add(mi) = Some(item);
             }
@@ -802,7 +788,6 @@ pub(crate) fn load_gltf_core<'a>(
         mesh_scene_ids.push((s_idx, mname));
     }
 
-    // 4. Traverse glTF node hierarchy applying Y-up -> Z-up root transform
     let nodes = root.get("nodes").and_then(|v| v.as_arr()).unwrap_or(&[]);
     let cameras_j = root.get("cameras").and_then(|v| v.as_arr()).unwrap_or(&[]);
     let khr_lights = root
@@ -1058,7 +1043,6 @@ pub(crate) fn load_gltf_core<'a>(
             }
         }
 
-        // Embedded glTF camera (first camera node becomes the active scene camera)
         if !scene.camera_from_asset {
             if let Some(ci) = node.get("camera").and_then(|v| v.as_usize()) {
                 if let Some(cj) = cameras_j.get(ci) {
@@ -1143,7 +1127,6 @@ pub(crate) fn load_gltf_core<'a>(
             }
         }
 
-        // KHR_lights_punctual (directional, point, spot)
         if let Some(li) = node
             .get("extensions")
             .and_then(|e| e.get("KHR_lights_punctual"))

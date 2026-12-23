@@ -1,12 +1,8 @@
-//! Tensor-product NURBS surface patch generator (GEO-08): the U×V surface
-//! analogue of the existing 1D [`crate::shaping::curves::eval_nurbs_3d`]
-//! (Blender surface `Nurb{pntsu/pntsv, orderu/orderv, knots}`).
 
 use crate::core::shaping::curves::{nurbs_basis_with_knots, NurbsKnotMode};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 
-/// Full NURBS surface patch options supporting cyclic wrapping and knot modes (`C14`, `C16`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NurbsPatchOptions {
     pub degree_u: usize,
@@ -75,8 +71,6 @@ fn axis_knots(n: usize, p: usize, cyclic: bool, mode: NurbsKnotMode) -> Vec<f64>
     knots
 }
 
-/// Builds a watertight-edge quad/triangle mesh by evaluating a tensor-product B-spline/NURBS patch,
-/// emitting per-corner UVs (`0..=1`) and deduplicating collapsed pole vertices (`C13`/`C14`/`C16`).
 pub fn make_nurbs_patch(
     ctrl: &[Vec<Vec3>],
     weights: Option<&[Vec<f64>]>,
@@ -144,7 +138,6 @@ pub fn make_nurbs_patch_ex(
     let du = opts.degree_u.clamp(1, nu_raw - 1);
     let dv = opts.degree_v.clamp(1, nv_raw - 1);
 
-    // Wrap cyclic rows/columns cleanly before basis evaluation.
     let nu_eff = if opts.cyclic_u { nu_raw + du } else { nu_raw };
     let nv_eff = if opts.cyclic_v { nv_raw + dv } else { nv_raw };
     let ku = axis_knots(nu_eff, du, opts.cyclic_u, opts.knot_mode_u);
@@ -192,7 +185,6 @@ pub fn make_nurbs_patch_ex(
         }
     }
 
-    // Deduplicate collapsed pole rows AND columns (`C16`, `G-C-02`) without merging non-pole grid points.
     let mut v_remap: Vec<usize> = vec![usize::MAX; grid_pts.len()];
     let mut is_row_pole = vec![false; rows];
     for iv in 0..rows {
@@ -299,8 +291,6 @@ mod tests {
         assert_eq!(m.faces.len(), 16);
         assert!(m.verts.iter().all(|p| p.z.abs() < 1e-12), "quadratic plane stays planar");
 
-        // Raise the center control point and give it a dominant weight: the
-        // evaluated center must bulge strongly toward it (rational effect).
         ctrl[1][1] = v(0.5, 0.5, 1.0);
         let weights: Vec<Vec<f64>> = (0..3)
             .map(|j| (0..3).map(|i| if i == 1 && j == 1 { 40.0 } else { 1.0 }).collect())
@@ -327,8 +317,6 @@ mod tests {
 
     #[test]
     fn nurbs_patch_bezier_mode_and_col_pole_dedup() {
-        // 4 U-rows (Bezier cubic) x 3 V-cols: U=0 is a pinched column pole (0,0,0),
-        // while U>0 spreads in Y so triangles meet cleanly at a single pole vertex.
         let ctrl = vec![
             vec![v(0.0, 0.0, 0.0), v(0.0, 0.0, 0.0), v(0.0, 0.0, 0.0)],
             vec![v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0), v(1.0, 2.0, 0.0)],
@@ -356,7 +344,6 @@ mod tests {
             m.faces.iter().any(|f| f.verts.len() == 3),
             "pinched U=0 pole should emit deduped triangles"
         );
-        // Cyclic custom knot validation (G-C-02): eff_n = 4 + 3 = 7 => m = 11.
         let custom: Vec<f64> = (0..11).map(|i| i as f64 * 0.5).collect();
         let c = crate::core::shaping::curves::eval_nurbs_3d_opts(
             &[v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, -1.0, 0.0)],

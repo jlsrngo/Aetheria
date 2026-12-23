@@ -1,13 +1,7 @@
-// UV Editor (K-MAT19): island canvas over plain triangle UV data.
-// All unwrap/pack/sculpt math stays in Rust (`core/geometry` UV kernels);
-// this panel only displays islands and emits action requests.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { uvBounds, uvIslands, type UvTriangle } from "./uvEditorMath";
 
 export type UvAction =
-  // Audit UV-P0c: "abf" removed — no ABF solver exists in the Rust backend
-  // (only LSCM `unwrap_lscm` and Smart UV `smart_uv_project`); offering it
-  // in the UI implied a capability that was never implemented.
   | { type: "unwrap"; method: "lscm" | "smart" }
   | { type: "pack_exact" }
   | { type: "arrange" }
@@ -43,7 +37,6 @@ export function UvEditorPanel({ tris, onAction }: Props) {
     const h = canvas.height;
     ctx.fillStyle = "#191922";
     ctx.fillRect(0, 0, w, h);
-    // UDIM grid lines at integer coords (fit bounds expands view).
     ctx.strokeStyle = "#33333f";
     ctx.lineWidth = 1;
     const view = bounds ?? { minU: 0, minV: 0, maxU: 1, maxV: 1 };
@@ -148,7 +141,6 @@ export function UvEditorPanel({ tris, onAction }: Props) {
         <button type="button" className="h-6 px-2 rounded bg-[var(--bg-panel)] cursor-pointer" onClick={() => onAction({ type: "mark_seam" })}>
           Mark Seam
         </button>
-        {/* Audit UV-P0c: Align action existed in the type but had no control. */}
         <span className="text-[var(--text-muted)]">Align:</span>
         <button type="button" className="h-6 px-2 rounded bg-[var(--bg-panel)] cursor-pointer" onClick={() => onAction({ type: "align", mode: "auto" })}>
           Auto

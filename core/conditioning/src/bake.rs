@@ -1,8 +1,3 @@
-//! Pure-Rust zero-GPU CPU baker for glTF 2.0 tangent-space normal maps & Fast-SDF-AO / ray-traced AO maps.
-//!
-//! Default AO uses a pure-Rust CPU port of `Fast-SDF-AO` (3D exact Felzenszwalb-Huttenlocher EDT
-//! distance field + 4-tap SDF cone occlusion + 1-Lipschitz empty-sphere skip + short-range Contact BVH),
-//! eliminating Monte Carlo grain while running dramatically faster than brute-force hemisphere raytracing.
 
 use crate::ao_policy::eval_sdf_ao_fast;
 use crate::bvh::TriBvh;
@@ -13,13 +8,10 @@ use crate::parallel::{fx_map, par_chunks_mut};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AoMode {
-    /// Fast-SDF-AO Hybrid: 3D exact EDT distance field + 4-tap SDF AO + 1-Lipschitz empty-sphere skip + short Contact BVH.
     FastSdf,
-    /// Pure Monte Carlo cosine-weighted hemisphere BVH raytracing.
     Raytrace,
 }
 
-/// Compact 3D isotropic Euclidean Unsigned Distance Field built in O(N^3) via exact separable EDT.
 pub struct SdfGrid {
     nx: usize,
     ny: usize,
@@ -54,7 +46,6 @@ impl SdfGrid {
         let total = nx * ny * nz;
         let mut d2 = vec![INF; total];
 
-        // Rasterize every triangle surface into the 3D grid with sub-voxel sampling
         let step = voxel * 0.45;
         for &t in &mesh.tris {
             let a = mesh.verts[t[0]];
@@ -92,7 +83,6 @@ impl SdfGrid {
             }
         }
 
-        // Pass 1 (X) + Pass 2 (Y) fused per Z-slice in parallel (lock-free, cache-hot!)
         let slice_sz = nx * ny;
         par_chunks_mut(&mut d2, slice_sz, 4, |_z0, _z1, z_slices| {
             let max_xy = nx.max(ny);
@@ -119,7 +109,6 @@ impl SdfGrid {
                 }
             }
         });
-        // Pass 3: Z (fast contiguous pass)
         let mut f_buf = vec![0.0f32; nz];
         let mut out_buf = vec![0.0f32; nz];
         let mut v_idx = vec![0usize; nz];
@@ -136,7 +125,6 @@ impl SdfGrid {
             }
         }
 
-        // Convert squared voxel distances to world-space meters
         let v_f32 = voxel as f32;
         for val in &mut d2 {
             *val = val.max(0.0).sqrt() * v_f32;
@@ -169,7 +157,6 @@ impl SdfGrid {
         )
     }
 
-    /// Fast `f32`-native trilinear SDF lookup (single hoisted slice check for all 8 corners).
     #[inline]
     pub fn sample_f32(&self, px: f32, py: f32, pz: f32) -> f32 {
         let gx = (px - self.min_f[0]) * self.inv_voxel_f;
@@ -217,7 +204,6 @@ impl SdfGrid {
         (c0 + (c1 - c0) * tz) + extra
     }
 
-    /// Trilinearly sample world-space unsigned distance; points outside grid add exact box distance (1-Lipschitz).
     #[inline]
     pub fn sample(&self, p: Vec3) -> f64 {
         let gx = (p.x - self.min.x) * self.inv_voxel;
@@ -266,7 +252,6 @@ impl SdfGrid {
     }
 }
 
-/// Exact 1D squared Euclidean Distance Transform (Felzenszwalb & Huttenlocher 2012).
 fn edt_1d(f: &[f32], out: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     let n = f.len();
     let mut k = 0usize;
@@ -316,7 +301,6 @@ fn edt_1d(f: &[f32], out: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     }
 }
 
-/// Bakes a glTF 2.0 tangent-space Normal Map and Ambient Occlusion Map from `high` onto UV-mapped `low`.
 pub fn bake_pbr_maps(
     low: &Mesh,
     high: &Mesh,
@@ -374,8 +358,6 @@ pub fn bake_pbr_maps_with_options(
     let corner_normals = baked_corner_normals(&low.verts, &low.tris);
     let corner_tangents = compute_seam_tangents(&low.verts, &low.tris, &low.uvs, &corner_normals);
 
-    // Enable albedo baking whenever `high` has per-material/mesh albedo textures + UVs, vertex colors,
-    // or >1 distinct PBR material (collapsing multi-material Forma assemblies into 1 draw call!).
     let has_mat_tex = high.materials.iter().any(|m| m.albedo_tex.is_some());
     let has_multi_mat = high.used_material_count() > 1;
     let bake_albedo = ((high.albedo_tex.is_some() || has_mat_tex) && high.has_uvs())
@@ -386,7 +368,6 @@ pub fn bake_pbr_maps_with_options(
     } else {
         Vec::new()
     };
-    // Precompute UV-space triangle descriptors with incremental barycentric edge steps
     struct BakeTri {
         ti: usize,
         p0: Vec3,
@@ -471,7 +452,6 @@ pub fn bake_pbr_maps_with_options(
     ];
     let ao_radius_f = ao_radius as f32;
 
-    // Bin triangles into horizontal scanline bands once (avoids O(bands * tris) rescanning)
     const BAND_H: usize = 16;
     let n_bands = (h + BAND_H - 1) / BAND_H;
     let mut band_bins: Vec<Vec<u32>> = vec![Vec::new(); n_bands];
@@ -483,7 +463,6 @@ pub fn bake_pbr_maps_with_options(
         }
     }
 
-    // Zero-copy pre-allocated output buffers written directly by disjoint parallel horizontal workers
     let total_px = w * h;
     let mut norm_rgb = vec![128u8; total_px * 3];
     let mut ao_rgb = vec![255u8; total_px * 3];
@@ -785,7 +764,6 @@ pub fn bake_pbr_maps_with_options(
         }
     };
 
-    // Single-dispatch Apple Metal GPU AO evaluation across all baked texels (Unified Memory)
     if gpu_active {
         let total_gt: usize = gpu_batches.iter().map(|v| v.len()).sum();
         if total_gt > 0 {
@@ -811,7 +789,6 @@ pub fn bake_pbr_maps_with_options(
             let ao_vec = match ao_vals {
                 Ok(v) => v,
                 Err(_) => {
-                    // Graceful CPU SIMD fallback if GPU kernel declined (e.g. overflow BVH leaf)
                     texels
                         .iter()
                         .map(|gt| {
@@ -850,7 +827,6 @@ pub fn bake_pbr_maps_with_options(
         }
     }
 
-    // Flood-fill gutter dilation (8 passes) so mipmaps never bleed background seams
     dilate_gutter(
         &mut norm_rgb,
         &mut ao_rgb,
@@ -862,7 +838,6 @@ pub fn bake_pbr_maps_with_options(
         8,
     );
 
-    // Parallel PNG compression across the 3-4 baked texture maps on native targets!
     #[cfg(not(target_arch = "wasm32"))]
     let (normal_png, ao_png, orm_png, albedo_png) = std::thread::scope(|s| {
         let h_nrm = s.spawn(|| encode_png(res, res, &norm_rgb));
@@ -920,7 +895,6 @@ fn project_to_high_bary(
     (pos, n_low, None)
 }
 
-/// IEC 61966-2-1 linear RGB -> sRGB conversion (for glTF `baseColorFactor` -> sRGB PNG texels).
 #[inline]
 pub(crate) fn linear_to_srgb(c: f64) -> f64 {
     let c = c.clamp(0.0, 1.0);
@@ -931,7 +905,6 @@ pub(crate) fn linear_to_srgb(c: f64) -> f64 {
     }
 }
 
-/// IEC 61966-2-1 sRGB -> linear RGB conversion.
 #[inline]
 pub(crate) fn srgb_to_linear(c: f64) -> f64 {
     let c = c.clamp(0.0, 1.0);
@@ -942,8 +915,6 @@ pub(crate) fn srgb_to_linear(c: f64) -> f64 {
     }
 }
 
-/// Sample sRGB albedo at `(tri_idx, bary)` on `high`, combining per-material `baseColorFactor`
-/// (linear), per-material or mesh-level `baseColorTexture` (sRGB), and optional `COLOR_0`.
 fn sample_high_albedo(high: &Mesh, tri_idx: usize, bary: [f64; 3]) -> [f64; 3] {
     let mat = high.tri_material(tri_idx);
     let mut lin = mat
@@ -999,16 +970,12 @@ fn sample_high_albedo(high: &Mesh, tri_idx: usize, bary: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// UV seams and hard normal seams both require separate glTF vertices and tangent sums.
 pub(crate) fn seam_key(vertex: usize, uv: Vec2, normal: Vec3) -> (usize, [i32; 2], [i32; 3]) {
     let uv = [uv.x, uv.y].map(|c| (c * 1e4).round() as i32);
     let normal = [normal.x, normal.y, normal.z].map(|c| (c * 1e6).round() as i32);
     (vertex, uv, normal)
 }
 
-/// Compute area-weighted per-seam-vertex orthonormal tangent frames `(tangent, handedness)`
-/// in glTF UV space. Shared verbatim between `bake_pbr_maps_with_mode` and `export_glb` so baked
-/// normal maps align seamlessly with vertex-interpolated glTF `TANGENT` attributes.
 pub(crate) fn compute_seam_tangents(
     verts: &[Vec3],
     tris: &[[usize; 3]],
@@ -1125,7 +1092,6 @@ fn fibonacci_cosine_hemisphere(n: usize) -> Vec<Vec3> {
     dirs
 }
 
-/// Frontier-only multi-source BFS gutter dilation (O(boundary pixels), zero full-image copies!).
 fn dilate_gutter(
     norm: &mut [u8],
     ao: &mut [u8],
@@ -1143,7 +1109,6 @@ fn dilate_gutter(
     let mut queued = vec![false; total];
     let mut frontier: Vec<usize> = Vec::with_capacity(total / 8);
 
-    // Collect initial 1-ring boundary of unmasked texels touching at least one baked texel
     for y in 0..h {
         let y0 = y.saturating_sub(1);
         let y1 = (y + 1).min(h - 1);

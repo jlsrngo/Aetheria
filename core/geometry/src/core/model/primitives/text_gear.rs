@@ -1,14 +1,6 @@
-//! Primitive generators: text_gear (`geometry::core::model::primitives::text_gear`, parity G42 split).
 
 use super::*;
 
-/// Watertight 3D extruded block-stroke typography centered in XY, resting on z in [0, depth].
-/// Supports A-Z, 0-9, '-', '.', '_', ':' and spaces for embossed/debossed CAD labels.
-///
-/// Deviation (GEO-08): this default path uses a built-in 5x7 bitmap font
-/// extruded as boxes. True-font outline text is available via
-/// `make_text_3d_from_ttf` (ttf_text module) with caller-supplied font
-/// bytes — bundling a font asset into the crate remains an owner decision.
 pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<PolyMesh, String> {
     if text.trim().is_empty() {
         return Err("text3d requires non-empty text".into());
@@ -66,8 +58,6 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
     };
 
     let chars: Vec<char> = text.chars().collect();
-    // A character outside the built-in 5x7 font would render as a blank cell: refuse it by name
-    // instead of silently dropping part of the text.
     let mut unsupported: Vec<char> = Vec::new();
     for &ch in &chars {
         if ch != ' ' && glyph(ch) == [0; 7] && !unsupported.contains(&ch) {
@@ -90,8 +80,6 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
     let x_off = -0.5 * total_w;
     let y_off = -0.5 * height;
 
-    // Emit merged horizontal pixel runs as disjoint watertight bars with a 4% inter-row gap
-    // so adjacent rows never share non-manifold edges.
     let mut out = PolyMesh::new();
     let gap = cell * 0.04;
     for (ci, &ch) in chars.iter().enumerate() {
@@ -125,12 +113,6 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
     Ok(out)
 }
 
-/// Watertight involute-approximated metric spur gear aligned with Z, centered at origin
-/// (`z in [-height/2, +height/2]`), with tooth 0 centered on the +X axis (angle 0).
-///
-/// Two meshing gears of the same `module` with tooth counts `z1` and `z2` placed at center
-/// distance `module * (z1 + z2) / 2` (with gear 2 rotated by `180 / z2` deg for even `z2`)
-/// mesh cleanly with positive clearance.
 pub fn make_gear(
     teeth: usize,
     module: f64,
@@ -173,7 +155,6 @@ pub fn make_gear(
     }
 
     let inv_p = alpha.tan() - alpha;
-    // Standard circumferential backlash per gear (~0.04 * module) ensures meshing teeth clear cleanly.
     let backlash_half_ang = (0.04 * module) / (2.0 * rp);
     let half_tooth_ang = (PI / (2.0 * z)) - backlash_half_ang;
     let half_pitch = PI / z;
@@ -191,7 +172,6 @@ pub fn make_gear(
     let raw_half_ang = |r: f64| -> f64 { half_tooth_ang + inv_p - inv_at_r(r) };
 
     let r_start = rb.max(rf);
-    // Truncate tip radius if flanks would otherwise cross (extreme low-tooth / high-pressure-angle gears).
     let r_tip = if raw_half_ang(ra) >= min_tip_ang {
         ra
     } else {
@@ -219,7 +199,6 @@ pub fn make_gear(
     }
     let root_ang = flank_samples[0].1;
     let tip_ang = flank_samples[n_flank - 1].1;
-    // Only emit arc midpoints when arc curvature clearly exceeds self-intersection plane_eps (1e-7 * scale).
     let emit_valley_mid = (half_pitch - root_ang) > 0.015;
     let emit_tip_mid = tip_ang > 0.015;
     let pts_per_tooth = (if emit_valley_mid { 1 } else { 0 })
@@ -230,37 +209,31 @@ pub fn make_gear(
 
     for k in 0..teeth {
         let theta_c = 2.0 * PI * (k as f64) / z;
-        // Valley midpoint on root circle (when wide enough to avoid near-collinear slivers)
         if emit_valley_mid {
             let (sv, cv) = (theta_c - half_pitch).sin_cos();
             profile.push((rf * cv, rf * sv));
         }
 
-        // Lower root corner (when root circle lies below base circle)
         if has_root_step {
             let (sr, cr) = (theta_c - root_ang).sin_cos();
             profile.push((rf * cr, rf * sr));
         }
 
-        // Lower involute flank (from r_start up to r_tip)
         for &(r, ang) in &flank_samples {
             let (s, c) = (theta_c - ang).sin_cos();
             profile.push((r * c, r * s));
         }
 
-        // Tip midpoint (places tooth 0 tip cleanly at (r_tip, 0) on +X when arc is wide enough)
         if emit_tip_mid {
             let (st, ct) = theta_c.sin_cos();
             profile.push((r_tip * ct, r_tip * st));
         }
 
-        // Upper involute flank (from r_tip down to r_start)
         for &(r, ang) in flank_samples.iter().rev() {
             let (s, c) = (theta_c + ang).sin_cos();
             profile.push((r * c, r * s));
         }
 
-        // Upper root corner
         if has_root_step {
             let (sr, cr) = (theta_c + root_ang).sin_cos();
             profile.push((rf * cr, rf * sr));

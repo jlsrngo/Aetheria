@@ -1,11 +1,3 @@
-//! Native 3D Video Exporter (`UnifiedScene` -> `aetheria-render` / `jolteon-cpu` -> FFmpeg MP4 + Audio/SFX).
-//!
-//! Closes the production gap between Aetheria's 6 core 3D engines and final video delivery:
-//! loops deterministically across `0..duration_s` at `fps`, evaluates `UnifiedScene` (FK/IK/DQS,
-//! Motion Core, JoltPhysics, XPBD cloth, Material Core), renders RGBA frames directly via `wgpu`
-//! (`aetheria-render`) or CPU OpenPBR (`jolteon-cpu`), and pipes raw RGBA frames straight into
-//! FFmpeg alongside optional generic audio/SFX tracks (`.wav`/`.mp3`) — with ZERO HTML/JS or
-//! headless browser CDP dependency.
 
 use crate::unified_scene::{RenderBackend, UnifiedScene};
 use render_gpu::camera::Camera3D;
@@ -17,25 +9,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-/// One generic audio track (voiceover, SFX, or BGM) muxed onto the 3D rendered video timeline.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTrackSpec {
-    /// Absolute, workspace-isolated path to an existing audio file (`.wav`, `.mp3`, `.m4a`, `.ogg`).
     pub path: PathBuf,
-    /// Timeline start offset in seconds (`>= 0.0`).
     #[serde(default)]
     pub start_s: f32,
-    /// Linear gain multiplier (`0.0..=2.0`, default `1.0`).
     #[serde(default = "default_audio_volume")]
     pub volume: f32,
-    /// Semantic track role (`"vo"` | `"bgm"` | `"sfx"`). Drives automatic BGM sidechain ducking underneath VO.
     #[serde(default)]
     pub kind: Option<String>,
-    /// Enable/disable FFmpeg `sidechaincompress` ducking of BGM under VO (`None` = true when VO+BGM exist).
     #[serde(default)]
     pub duck: Option<bool>,
-    /// Enable/disable EBU R128 `loudnorm=I=-16:TP=-1.0:LRA=11` (`None` = true).
     #[serde(default)]
     pub loudnorm: Option<bool>,
 }
@@ -64,7 +49,6 @@ fn classify_audio_track_role(tr: &AudioTrackSpec) -> &'static str {
     }
 }
 
-/// Measured BS.1770-4 loudness parameters from FFmpeg `loudnorm` Pass 1 (`AUD-01`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoudnormMeasurements {
     pub input_i: f32,
@@ -74,7 +58,6 @@ pub struct LoudnormMeasurements {
     pub target_offset: f32,
 }
 
-/// Parses FFmpeg `loudnorm=...:print_format=json` stderr block (`AUD-01`).
 pub fn parse_loudnorm_json(stderr: &str) -> Option<LoudnormMeasurements> {
     let start = stderr.rfind('{')?;
     let end = stderr[start..].find('}')? + start;
@@ -93,8 +76,6 @@ pub fn parse_loudnorm_json(stderr: &str) -> Option<LoudnormMeasurements> {
     })
 }
 
-/// Builds the canonical FFmpeg `-filter_complex` string and final output pad for muxed tracks
-/// (`INT-03` single authority, `AUD-01` sidechain ducking + `AUD-02` EBU R128 -16 LUFS loudnorm).
 #[cfg(test)]
 pub(crate) fn build_ffmpeg_audio_filtergraph(audio_tracks: &[AudioTrackSpec]) -> Option<(String, String)> {
     build_ffmpeg_audio_filtergraph_ex(audio_tracks, 1, None, false)
@@ -210,7 +191,6 @@ pub fn build_ffmpeg_audio_filtergraph_ex(
     Some((fc_parts.join(";"), final_pad))
 }
 
-/// Runs FFmpeg Pass 1 `loudnorm=...:print_format=json` to measure true BS.1770-4 stats (`AUD-01`).
 pub fn measure_ffmpeg_loudnorm(
     ffmpeg_bin: &Path,
     audio_tracks: &[AudioTrackSpec],
@@ -231,7 +211,6 @@ pub fn measure_ffmpeg_loudnorm(
     parse_loudnorm_json(&stderr)
 }
 
-/// Appends canonical `-i` inputs, `-filter_complex`, `-map`, `-ar 48000`, and audio codec args (`INT-03`).
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) fn configure_ffmpeg_audio_args(
@@ -242,9 +221,6 @@ pub(crate) fn configure_ffmpeg_audio_args(
     configure_ffmpeg_audio_args_inner(cmd, audio_tracks, audio_codec, None);
 }
 
-/// Renders an optional VSE [`crate::sequencer::StripStack`] (including modifiers
-/// like `SoundEqualizerCurve`, `SoundPitch`, `SoundEcho`, retiming, and 3D spatial
-/// strips) into a temporary stereo 48 kHz PCM WAV [`AudioTrackSpec`] for FFmpeg muxing.
 pub fn render_vse_audio_stack_to_wav_track(
     stack: &crate::sequencer::StripStack,
     sources: &std::collections::BTreeMap<String, Vec<f32>>,
@@ -298,7 +274,6 @@ impl Drop for TempAudioCleanup {
     }
 }
 
-/// Two-pass `loudnorm` variant: measures Pass 1 on disk inputs when available, then configures Pass 2 (`AUD-01`).
 pub(crate) fn configure_ffmpeg_audio_args_with_pass1(
     cmd: &mut Command,
     ffmpeg_bin: &Path,
@@ -333,7 +308,6 @@ fn default_audio_volume() -> f32 {
     1.0
 }
 
-/// Parameters for rendering an animated `UnifiedScene` directly to an H.264 MP4 video file.
 #[derive(Debug, Clone)]
 pub struct UnifiedVideoRenderRequest {
     pub width: u32,
@@ -344,29 +318,17 @@ pub struct UnifiedVideoRenderRequest {
     pub clear_color: [f32; 4],
     pub light_dir: Vec3,
     pub camera_start: Camera3D,
-    /// Optional end camera for smooth camera orbit/dolly interpolation across `0..duration_s`.
     pub camera_end: Option<Camera3D>,
-    /// Optional voice/SFX/BGM audio tracks muxed directly onto the output MP4.
     pub audio_tracks: Vec<AudioTrackSpec>,
-    /// Optional multi-shot camera & transition timeline (`ShotSequencer`) overriding `scene.sequencer`.
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
-    /// Optional post-render lookdev pass chain (`CompositorStack`) overriding `scene.compositor`.
     pub compositor: Option<crate::compositor::CompositorStack>,
-    /// Optional branching compositor DAG overriding `scene.compositor_dag` (K-CMP1.4).
     pub compositor_dag: Option<crate::compositor::CompositorDag>,
-    /// Optional explicit `(time_s, rms)` envelope samples driving facial `ShapeKeyBank` lip-sync.
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
-    /// Absolute, workspace-isolated destination `.mp4` path.
     pub output_path: PathBuf,
-    /// Production mastering settings (K-CMP17.1; default = H.264 MP4
-    /// 8-bit CRF 18 "medium", the historical exporter behavior).
     pub mastering: MasteringSettings,
-    /// K-REN23 production offline options for the JolteonCpu backend
-    /// (denoise/seed/adaptive/bounces/border/time-limit/tonemap).
     pub offline_options: crate::bridges::jolteon_bridge::OfflineRenderOptions,
 }
 
-/// Summary metadata returned after native 3D MP4 encoding succeeds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedVideoRenderResult {
@@ -383,7 +345,6 @@ pub struct UnifiedVideoRenderResult {
     pub render_ms: u64,
 }
 
-/// Output container for mastering export (K-CMP17.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MasteringContainer {
@@ -394,7 +355,6 @@ pub enum MasteringContainer {
     Webm,
 }
 
-/// Video codec for mastering export (K-CMP17.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MasteringCodec {
@@ -409,7 +369,6 @@ pub enum MasteringCodec {
     Ffv1,
 }
 
-/// Pixel bit depth for mastering export (K-CMP17.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BitDepth {
@@ -426,8 +385,6 @@ fn default_mastering_crf() -> Option<u32> {
     Some(18)
 }
 
-/// Production mastering settings (K-CMP17.1): container × codec ×
-/// bit-depth × CRF/preset × color space, validated as one unit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MasteringSettings {
@@ -437,16 +394,12 @@ pub struct MasteringSettings {
     pub codec: MasteringCodec,
     #[serde(default)]
     pub bit_depth: BitDepth,
-    /// CRF for lossy codecs (ignored by ProRes/DNxHR/FFV1).
     #[serde(default = "default_mastering_crf")]
     pub crf: Option<u32>,
     #[serde(default = "default_mastering_preset")]
     pub preset: String,
-    /// Two-pass encoding (requires a CRF; the raw-pipe exporter is
-    /// single-pass and rejects it — see `render_unified_scene_to_mp4`).
     #[serde(default)]
     pub two_pass: bool,
-    /// Color space tag: `"bt709"`, `"bt2020"` or `"p3display"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_space: Option<String>,
 }
@@ -470,7 +423,6 @@ const MASTERING_PRESETS: [&str; 8] = [
 ];
 
 impl MasteringSettings {
-    /// File extension (no dot) implied by the container.
     pub fn extension(&self) -> &'static str {
         match self.container {
             MasteringContainer::Mp4 => "mp4",
@@ -480,7 +432,6 @@ impl MasteringSettings {
         }
     }
 
-    /// FFmpeg video encoder name for the codec.
     pub fn encoder_name(&self) -> &'static str {
         match self.codec {
             MasteringCodec::H264 => "libx264",
@@ -493,7 +444,6 @@ impl MasteringSettings {
         }
     }
 
-    /// Pixel format implied by codec × bit-depth.
     pub fn pix_fmt(&self) -> &'static str {
         let ten = self.bit_depth == BitDepth::Ten;
         match self.codec {
@@ -509,7 +459,6 @@ impl MasteringSettings {
         }
     }
 
-    /// Validates the whole combination (`[CHECK]` on any problem).
     pub fn validate(&self) -> Result<(), String> {
         if self.crf.is_some_and(|c| c > 63) {
             return Err(format!("[CHECK] mastering CRF must be <= 63 (got {:?})", self.crf));
@@ -546,9 +495,6 @@ impl MasteringSettings {
         }
     }
 
-    /// Builds the FFmpeg video argument tail for single-pass export,
-    /// or one pass of a two-pass encode when `pass` is `Some(1|2)`
-    /// (requires `passlog_prefix` and a CRF).
     pub fn ffmpeg_video_args(
         &self,
         pass: Option<u32>,
@@ -628,7 +574,6 @@ impl MasteringSettings {
 
 fn lerp_camera(a: &Camera3D, b: &Camera3D, u: f32) -> Camera3D {
     let t = u.clamp(0.0, 1.0);
-    // Smoothstep easing for natural camera motion
     let s = t * t * (3.0 - 2.0 * t);
     Camera3D {
         eye: a.eye.lerp(b.eye, s),
@@ -642,7 +587,6 @@ fn lerp_camera(a: &Camera3D, b: &Camera3D, u: f32) -> Camera3D {
     }
 }
 
-/// Selects the fastest working H.264 encoder supported by `ffmpeg_bin` (cached per binary path).
 pub(crate) fn select_h264_encoder(ffmpeg_bin: &Path) -> &'static str {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
@@ -710,8 +654,6 @@ pub(crate) fn select_h264_encoder(ffmpeg_bin: &Path) -> &'static str {
     chosen
 }
 
-/// Renders `scene` frame-by-frame through `aetheria-render` (`wgpu`) or `jolteon-cpu` and encodes
-/// a H.264/AAC `.mp4` directly via FFmpeg raw RGBA pipe (no Chrome CDP, no HTML/JS).
 pub fn render_unified_scene_to_mp4(
     scene: &mut UnifiedScene,
     mut renderer: Option<&mut RigRenderer>,
@@ -734,8 +676,6 @@ pub fn render_unified_scene_to_mp4(
         .or_else(|| scene.sequencer.clone())
         .filter(|s| !s.shots.is_empty());
     let active_comp = req.compositor.clone().or_else(|| scene.compositor.clone());
-    // Mirror of active_comp resolution for the branching DAG (K-CMP1.4);
-    // published onto the scene so the sequenced helper reads one source.
     let active_dag = req
         .compositor_dag
         .clone()
@@ -749,7 +689,6 @@ pub fn render_unified_scene_to_mp4(
             .to_string()
     })?;
 
-    // H.264 yuv420p requires even width and height.
     let width = (req.width.clamp(64, 3840) & !1).max(64);
     let height = (req.height.clamp(64, 2160) & !1).max(64);
     let fps = req.fps.clamp(1, 60);
@@ -864,9 +803,6 @@ pub fn render_unified_scene_to_mp4(
         }
     }
 
-    // K-CMP17.1 mastering validation: settings must be coherent, the
-    // output extension must match the container, and two-pass is
-    // rejected here (single-pass pipe; use file-based passes).
     req.mastering.validate()?;
     if req.mastering.two_pass {
         return Err("[CHECK] two-pass mastering is not supported by the raw-pipe exporter (single-pass); use MasteringSettings::ffmpeg_video_args with file inputs".into());
@@ -893,8 +829,6 @@ pub fn render_unified_scene_to_mp4(
             .map_err(|e| format!("Failed to create output directory: {e}"))?;
     }
 
-    // K-CMP17.1: default settings keep the probed hardware-encoder
-    // selection; explicit mastering picks its codec encoder directly.
     let encoder: String = if req.mastering == MasteringSettings::default() {
         select_h264_encoder(&ffmpeg_bin).to_string()
     } else {
@@ -906,7 +840,6 @@ pub fn render_unified_scene_to_mp4(
     let size_arg = format!("{width}x{height}");
     let fps_arg = fps.to_string();
 
-    // Input 0: raw RGBA frames streamed from 3D renderer over stdin
     cmd.args([
         "-y",
         "-hide_banner",
@@ -924,15 +857,12 @@ pub fn render_unified_scene_to_mp4(
         "pipe:0",
     ]);
 
-    // Canonical FFmpeg audio muxing: inputs + adelay + sidechain ducking + -16 LUFS loudnorm + -ar 48000
     let audio_codec = match req.mastering.container {
         MasteringContainer::Webm => "libopus",
         _ => "aac",
     };
     configure_ffmpeg_audio_args_with_pass1(&mut cmd, &ffmpeg_bin, &effective_tracks, audio_codec);
 
-    // Video encoder settings (K-CMP17.1 mastering; the default-settings
-    // hardware-encoder probe path keeps legacy preset/crf behavior).
     if req.mastering == MasteringSettings::default() && encoder != "libx264" {
         cmd.args(["-c:v", &encoder, "-pix_fmt", req.mastering.pix_fmt()]);
     } else {
@@ -977,7 +907,6 @@ pub fn render_unified_scene_to_mp4(
             0.0
         };
 
-        // Step live physics & XPBD cloth deterministically between frames if enabled
         if frame_idx > 0 {
             if scene.jolt_character.is_some() || scene.jolt_ragdoll.is_some() {
                 let _ = scene.step_jolt_physics(1, dt, Vec3::ZERO);
@@ -1073,7 +1002,6 @@ pub fn render_unified_scene_to_mp4(
         }
     }
 
-    // Close stdin so FFmpeg flushes and finalizes the MP4 moov atom.
     drop(stdin);
 
     let output = child
@@ -1122,8 +1050,6 @@ pub fn render_unified_scene_to_mp4(
     })
 }
 
-/// Evaluates a single frame through [`crate::sequencer::ShotSequencer`] + optional [`crate::compositor::CompositorStack`],
-/// supporting multi-shot cuts, cross-dissolve blending, and post-render look-dev grading.
 pub fn render_sequenced_frame_rgba(
     scene: &mut UnifiedScene,
     renderer: Option<&mut RigRenderer>,
@@ -1151,7 +1077,6 @@ pub fn render_sequenced_frame_rgba(
     )
 }
 
-/// K-REN23: sequenced frame render with explicit offline options.
 #[allow(clippy::too_many_arguments)]
 pub fn render_sequenced_frame_rgba_ex(
     scene: &mut UnifiedScene,
@@ -1200,8 +1125,6 @@ pub fn render_sequenced_frame_rgba_ex(
     if let Some(comp) = compositor {
         comp.apply_rgba8(width, height, &mut rgba)?;
     }
-    // K-CMP1.4: branching DAG (scene-published by the export entry point)
-    // after the legacy pass chain, mirroring the single-shot path.
     if let Some(ref dag) = scene.compositor_dag {
         dag.apply_to_rgba8(
             width,
@@ -1213,8 +1136,6 @@ pub fn render_sequenced_frame_rgba_ex(
     Ok(rgba)
 }
 
-/// Pure-Rust extractor building `(time_s, rms)` lip-sync samples from companion `.levels.json`,
-/// PCM16 `.wav` audio, or `.words.json` alignment files next to `AudioTrackSpec` inputs.
 pub fn extract_audio_lipsync_rms(tracks: &[AudioTrackSpec]) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     for tr in tracks {
@@ -1242,9 +1163,6 @@ pub fn extract_audio_lipsync_rms(tracks: &[AudioTrackSpec]) -> Vec<(f32, f32)> {
                 continue;
             }
         }
-        // Fallback synthetic lip-sync contour when WAV/levels are unavailable (`AUD-05`):
-        // uses explicit word `rms`/`amplitude` if present, otherwise a word-length-paced
-        // raised-cosine syllable pulse instead of flat fixed keypoints.
         let words_path = tr.path.with_extension("words.json");
         if words_path.is_file() {
             if let Ok(raw) = std::fs::read_to_string(&words_path) {
@@ -1340,15 +1258,11 @@ fn extract_wav_pcm16_rms(path: &Path, start_s: f32, fps: f32) -> Vec<(f32, f32)>
         .collect()
 }
 
-/// Image-sequence file format for mastering stills (K-CMP17.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageSequenceFormat {
-    /// 16-bit RGBA PNG.
     Png16,
-    /// Multi-layer-capable OpenEXR (single `beauty` RGBA layer here).
     Exr,
-    /// Minimal DPX v2.0, 8-bit RGB (documented v1 subset).
     Dpx,
 }
 
@@ -1362,10 +1276,6 @@ impl ImageSequenceFormat {
     }
 }
 
-/// Writes a minimal DPX v2.0 file (K-CMP17.2): 2176-byte header
-/// (file-info 640 + image-info 768 + film-info 768, big-endian),
-/// single RGB element, 8-bit components, packed RGB pixel rows.
-/// Reserved/user sections are zeroed (documented v1 subset).
 fn encode_dpx_minimal(img: &crate::compositor::FloatImage) -> Vec<u8> {
     let data_len = (img.width as usize) * (img.height as usize) * 3;
     let total = 2176 + data_len;
@@ -1375,16 +1285,13 @@ fn encode_dpx_minimal(img: &crate::compositor::FloatImage) -> Vec<u8> {
     out[12..16].copy_from_slice(&(total as u32).to_be_bytes());
     let dt = b"2026:01:01:00:00:00:LZ";
     out[316..316 + dt.len()].copy_from_slice(dt);
-    // Image information header at 640.
-    out[642..644].copy_from_slice(&1u16.to_be_bytes()); // one element
+    out[642..644].copy_from_slice(&1u16.to_be_bytes());
     out[644..648].copy_from_slice(&img.width.to_be_bytes());
     out[648..652].copy_from_slice(&img.height.to_be_bytes());
-    // Element 0 descriptor at 680.
-    out[680..682].copy_from_slice(&1u16.to_be_bytes()); // RGB descriptor
-    out[683] = 1; // colorimetric: ITU-R BT.601
-    out[684] = 8; // bit depth
-    out[685] = 0; // packing: packed
-    // scale=1/min=0 float fields for R,G,B,A start at 689.
+    out[680..682].copy_from_slice(&1u16.to_be_bytes());
+    out[683] = 1;
+    out[684] = 8;
+    out[685] = 0;
     for off in [689usize, 697, 705, 713] {
         out[off..off + 4].copy_from_slice(&1.0f32.to_be_bytes());
     }
@@ -1398,8 +1305,6 @@ fn encode_dpx_minimal(img: &crate::compositor::FloatImage) -> Vec<u8> {
     out
 }
 
-/// Writes one frame image to an exact path in the given format
-/// (K-WF12 shared by the crash-safe sequence job).
 pub fn write_image_file(
     path: &Path,
     format: ImageSequenceFormat,
@@ -1456,9 +1361,6 @@ pub fn write_image_file(
     Ok(())
 }
 
-/// Exports frames as a numbered image sequence (K-CMP17.2):
-/// `directory/{number:06}.{ext}` starting at `first_number`.
-/// Returns the written paths in frame order.
 pub fn export_image_sequence(
     frames: &[crate::compositor::FloatImage],
     format: ImageSequenceFormat,
@@ -1490,7 +1392,6 @@ pub fn export_image_sequence(
 mod tests {
     use super::*;
 
-    /// K-CMP17.1: mastering settings validate and build exact args.
     #[test]
     fn mastering_args_and_validation() {
         let def = MasteringSettings::default();
@@ -1502,7 +1403,6 @@ mod tests {
             args,
             vec!["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
         );
-        // 10-bit ProRes 4444 in MOV.
         let pr = MasteringSettings {
             container: MasteringContainer::Mov,
             codec: MasteringCodec::ProRes4444,
@@ -1516,7 +1416,6 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-profile:v", "4"]), "args {args:?}");
         assert!(args.windows(2).any(|w| w == ["-color_primaries", "bt2020"]), "args {args:?}");
         assert!(args.windows(2).any(|w| w == ["-colorspace", "bt2020nc"]), "args {args:?}");
-        // Incompatible combos rejected.
         let vp9_mp4 = MasteringSettings {
             container: MasteringContainer::Mp4,
             codec: MasteringCodec::Vp9,
@@ -1531,7 +1430,6 @@ mod tests {
         assert!(vp9_webm.validate().is_ok());
         let args = vp9_webm.ffmpeg_video_args(None, None).unwrap();
         assert!(args.windows(2).any(|w| w == ["-b:v", "0"]), "vp9 crf mode {args:?}");
-        // Bad preset / crf / color space rejected.
         let bad_preset = MasteringSettings { preset: "ludicrous".into(), ..Default::default() };
         assert!(bad_preset.validate().unwrap_err().contains("preset"));
         let bad_crf = MasteringSettings { crf: Some(99), ..Default::default() };
@@ -1541,7 +1439,6 @@ mod tests {
             ..Default::default()
         };
         assert!(bad_color.validate().unwrap_err().contains("color space"));
-        // Two-pass: requires CRF + prefix; pass args exact.
         let two = MasteringSettings { two_pass: true, ..Default::default() };
         let args = two
             .ffmpeg_video_args(Some(1), Some(Path::new("passlog")))
@@ -1552,14 +1449,12 @@ mod tests {
         assert!(two.ffmpeg_video_args(Some(3), Some(Path::new("x"))).is_err(), "pass range");
         let two_no_crf = MasteringSettings { two_pass: true, crf: None, ..Default::default() };
         assert!(two_no_crf.validate().unwrap_err().contains("CRF"));
-        // Extension mapping.
         assert_eq!(
             MasteringSettings { container: MasteringContainer::Mkv, ..Default::default() }.extension(),
             "mkv"
         );
     }
 
-    /// K-CMP17.2: image sequence writers produce valid headers.
     #[test]
     fn image_sequence_formats_write_valid_headers() {
         use crate::compositor::FloatImage;
@@ -1572,7 +1467,6 @@ mod tests {
         let dir = std::env::temp_dir().join("aetheria_imgseq_test");
         let _ = std::fs::remove_dir_all(&dir);
 
-        // PNG16: signature + IHDR bit depth 16 / color type 6.
         let paths = export_image_sequence(&frames, ImageSequenceFormat::Png16, &dir, 1).unwrap();
         assert_eq!(paths.len(), 2);
         assert!(paths[0].ends_with("000001.png"), "name {:?}", paths[0]);
@@ -1581,12 +1475,10 @@ mod tests {
         assert_eq!(png[24], 16, "PNG bit depth");
         assert_eq!(png[25], 6, "PNG color type RGBA");
 
-        // EXR: magic 0x762f3101.
         let paths = export_image_sequence(&frames, ImageSequenceFormat::Exr, &dir, 1).unwrap();
         let exr = std::fs::read(&paths[0]).unwrap();
         assert_eq!(&exr[0..4], &[0x76, 0x2f, 0x31, 0x01]);
 
-        // DPX: magic SDPX, size field == file len, width field, data.
         let paths = export_image_sequence(&frames, ImageSequenceFormat::Dpx, &dir, 1).unwrap();
         let dpx = std::fs::read(&paths[0]).unwrap();
         assert_eq!(&dpx[0..4], b"SDPX");
@@ -1596,7 +1488,6 @@ mod tests {
         assert_eq!(dpx[2176], 64, "first red byte round(0.25*255)");
         assert_eq!(dpx.len(), 2176 + 2 * 3);
 
-        // Validation: no frames / zero-dimension frame.
         assert!(export_image_sequence(&[], ImageSequenceFormat::Png16, &dir, 1).is_err());
         let empty = FloatImage { width: 0, height: 0, data: vec![] };
         assert!(export_image_sequence(&[empty], ImageSequenceFormat::Dpx, &dir, 1).is_err());
@@ -1638,7 +1529,6 @@ mod tests {
         assert!(fg.contains("loudnorm=I=-16:TP=-1.0:LRA=11"), "-16 LUFS loudnorm required: {fg}");
         assert!(fg.contains("aresample=48000"), "48kHz resample required: {fg}");
 
-        // Explicit opt-out disables ducking & loudnorm cleanly.
         let opt_out: Vec<_> = tracks
             .into_iter()
             .map(|mut t| {

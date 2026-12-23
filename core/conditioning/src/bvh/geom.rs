@@ -1,9 +1,7 @@
-//! Exact triangle geometry predicates (closest point, intersection).
 use crate::math::Vec3;
 
 use super::build::ray_tri;
 
-/// Exact closest point on triangle `(a, b, c)` returning `(point, bary_a, bary_b, bary_c)`.
 pub fn closest_pt_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, f64, f64, f64) {
     let ab = b - a;
     let ac = c - a;
@@ -53,8 +51,6 @@ pub fn closest_pt_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, f64, f64,
     (a + ab * v + ac * w, u, v, w)
 }
 
-/// Strict non-adjacent triangle-triangle intersection test (segment-vs-triangle piercing).
-/// Uses a small interior margin `1e-7` so flush touching boundaries never false-positive.
 pub(crate) fn tri_tri_intersect_strict(
     a0: Vec3,
     a1: Vec3,

@@ -6,13 +6,11 @@ export interface ShortcutDefinition {
 }
 
 export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
-  // General & Navigation
   { id: "shortcuts", category: "General & Navigation", desc: "Show Keyboard Shortcuts", defaultKey: "Ctrl + /" },
   { id: "settings", category: "General & Navigation", desc: "Open Preferences & Settings", defaultKey: "Ctrl + ," },
   { id: "fullscreen", category: "General & Navigation", desc: "Toggle Fullscreen Mode", defaultKey: "F11" },
   { id: "reset-zoom", category: "General & Navigation", desc: "Reset Display Zoom", defaultKey: "Ctrl + 0" },
   
-  // Edit & Text
   { id: "undo", category: "Edit & Text", desc: "Undo last change", defaultKey: "Ctrl + Z" },
   { id: "redo", category: "Edit & Text", desc: "Redo last change", defaultKey: "Ctrl + Y" },
   { id: "cut", category: "Edit & Text", desc: "Cut selected text", defaultKey: "Ctrl + X" },
@@ -20,7 +18,6 @@ export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
   { id: "paste", category: "Edit & Text", desc: "Paste from clipboard", defaultKey: "Ctrl + V" },
   { id: "select-all", category: "Edit & Text", desc: "Select all text", defaultKey: "Ctrl + A" },
 
-  // File & Workstation
   { id: "quick-open-file", category: "File & Workstation", desc: "Quick Open File by Name", defaultKey: "Ctrl + P" },
   { id: "workspace-search", category: "File & Workstation", desc: "Search in Workspace Documents", defaultKey: "Ctrl + Shift + F" },
   { id: "open-folder", category: "File & Workstation", desc: "Open Workspace Folder", defaultKey: "Ctrl + O" },
@@ -28,7 +25,6 @@ export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
   { id: "new-session", category: "File & Workstation", desc: "Start New Chat Session", defaultKey: "Ctrl + N" },
   { id: "find-session", category: "File & Workstation", desc: "Find Session in History", defaultKey: "Ctrl + F" },
 
-  // Panels & Views
   { id: "toggle-explorer", category: "Panels & Views", desc: "Toggle Explorer Panel", defaultKey: "Ctrl + B" },
   { id: "toggle-chat", category: "Panels & Views", desc: "Toggle Chat Panel", defaultKey: "Ctrl + J" },
   { id: "toggle-word-wrap", category: "Panels & Views", desc: "Toggle Word Wrap", defaultKey: "Alt + Z" },
@@ -83,9 +79,6 @@ export function getEffectiveShortcut(id: string): string {
   return def ? def.defaultKey : "";
 }
 
-/**
- * Normalizes a shortcut string for standardized comparison (e.g. "Ctrl+B" vs "ctrl + b")
- */
 export function normalizeShortcutString(combo: string): string {
   return combo
     .replace(/\s+/g, "")
@@ -93,14 +86,9 @@ export function normalizeShortcutString(combo: string): string {
     .replace("control", "ctrl");
 }
 
-/**
- * Converts a KeyboardEvent into a readable shortcut string (e.g. "Ctrl + Shift + K")
- * Returns null if only modifier keys are pressed.
- */
 export function parseEventToShortcut(e: KeyboardEvent): string | null {
   const key = e.key;
 
-  // Ignore standalone modifier presses
   if (["Control", "Shift", "Alt", "Meta"].includes(key)) {
     return null;
   }
@@ -110,7 +98,6 @@ export function parseEventToShortcut(e: KeyboardEvent): string | null {
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
 
-  // Format special keys nicely
   let formattedKey = key;
   if (key === " ") formattedKey = "Space";
   else if (key.length === 1) formattedKey = key.toUpperCase();
@@ -121,9 +108,6 @@ export function parseEventToShortcut(e: KeyboardEvent): string | null {
   return parts.join(" + ");
 }
 
-/**
- * Checks whether a KeyboardEvent matches a given shortcut string (e.g. "Ctrl + B")
- */
 export function matchesShortcut(e: KeyboardEvent, shortcutStr: string): boolean {
   if (!shortcutStr) return false;
   const current = parseEventToShortcut(e);

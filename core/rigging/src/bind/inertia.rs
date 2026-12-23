@@ -1,15 +1,11 @@
 use crate::core::{MassProperties, Mat3, Quat, TriMesh, Vec3};
 
-/// Canonical unit tetrahedron covariance matrix:
-/// diag = 1/60, off-diag = 1/120.
 const CANON_COV: Mat3 = Mat3::from_cols(
     Vec3::new(1.0 / 60.0, 1.0 / 120.0, 1.0 / 120.0),
     Vec3::new(1.0 / 120.0, 1.0 / 60.0, 1.0 / 120.0),
     Vec3::new(1.0 / 120.0, 1.0 / 120.0, 1.0 / 60.0),
 );
 
-/// Blow & Binstock (2004) exact single-pass O(F) mass, CoM, 3x3 inertia tensor,
-/// and 3x3 cyclic Jacobi principal-axis diagonalization for a watertight polyhedron.
 pub fn compute_polyhedral_inertia(mesh: &TriMesh, density: f64) -> MassProperties {
     let density = density.max(1e-6);
     let watertight = mesh.is_watertight();
@@ -22,7 +18,6 @@ pub fn compute_polyhedral_inertia(mesh: &TriMesh, density: f64) -> MassPropertie
         };
     }
 
-    // Always shift by vertex mean to prevent catastrophic cancellation on off-origin parts.
     let p_ref = mesh.vertex_mean();
 
     let mut volume = 0.0f64;
@@ -58,7 +53,6 @@ pub fn compute_polyhedral_inertia(mesh: &TriMesh, density: f64) -> MassPropertie
     let r_bbox = (0.5 * bb.diagonal()).max(1e-4);
 
     if volume < 1e-15 {
-        // Fallback for degenerate / flat sheet meshes using bounding-box proxy.
         let ext = bb.extents().max(Vec3::splat(1e-4));
         let fallback_vol = ext.x * ext.y * ext.z;
         let mass = density * fallback_vol;
@@ -84,16 +78,13 @@ pub fn compute_polyhedral_inertia(mesh: &TriMesh, density: f64) -> MassPropertie
     let com_local = p_ref + c_rel;
     let mass = density * volume;
 
-    // Parallel-axis shift to Center of Mass: C_com = rho * C - m * (c_rel * c_rel^T)
     let c_com = cov
         .scale(density)
         .sub(&Mat3::outer_product(c_rel, c_rel).scale(mass));
 
-    // Exact 3x3 inertia tensor about CoM: I = tr(C_com) * I3 - C_com
     let tr = c_com.trace();
     let inertia_com = Mat3::from_diagonal(Vec3::splat(tr)).sub(&c_com);
 
-    // 3x3 cyclic Jacobi eigendecomposition: I = R * diag(evals) * R^T, det(R) = +1
     let (raw_evals, r_mat) = inertia_com.jacobi_eigen_symmetric(12);
     let eps_i = 1e-6 * mass * r_bbox * r_bbox;
     let diag_inertia = Vec3::new(

@@ -1,4 +1,3 @@
-//! No-tool-call continuation policy (length, steers, verification gate).
 use crate::session::agent_turn::turn_finalize::finalize_execution_failure;
 use crate::session::agent_turn::vision::find_ffmpeg_bin;
 use crate::session::finish_reason::{

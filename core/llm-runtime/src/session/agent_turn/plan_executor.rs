@@ -1,4 +1,3 @@
-//! Plan Execution State Machine, Recovery, Cancellation & Tasks View Sync (`Pilar 11` — Fase 3).
 
 use crate::paths::now_ms;
 use crate::session::agent_turn::plan::{is_node_write_tool, validate_task_plan, TaskPlan};
@@ -51,7 +50,6 @@ pub struct PlanStateError {
     pub message: String,
 }
 
-/// Enforces valid PlanState transitions so illegal transitions are explicit errors.
 pub fn transition_plan_state(from: PlanState, to: PlanState) -> Result<PlanState, PlanStateError> {
     if matches!(to, PlanState::Failed | PlanState::Cancelled)
         && !matches!(
@@ -122,7 +120,6 @@ impl PlanExecutor {
         Ok(next)
     }
 
-    /// Transitions Analyzing -> Planning -> (WaitingForClarification | Validating -> Executing).
     pub fn prepare(&mut self) -> Result<Vec<Vec<String>>, String> {
         self.transition(PlanState::Planning)
             .map_err(|e| e.message)?;
@@ -144,7 +141,6 @@ impl PlanExecutor {
         Ok(waves)
     }
 
-    /// Returns ready node IDs whose dependencies are all completed (skipping already completed nodes).
     pub fn next_ready_nodes(&self) -> Vec<String> {
         let mut ready = Vec::new();
         let mut has_write = false;
@@ -161,7 +157,6 @@ impl PlanExecutor {
             let deps_ok = node.depends_on.iter().all(|d| self.completed.contains(d));
             if deps_ok {
                 let writes = is_node_write_tool(node.tool.as_deref());
-                // Parallelism is allowed ONLY for non-mutating nodes; serialize write nodes safely.
                 if writes && (has_write || !ready.is_empty()) {
                     continue;
                 }
@@ -177,7 +172,6 @@ impl PlanExecutor {
         ready
     }
 
-    /// Synchronizes current node states to `.aetheria/tasks.json` as read-only display view.
     pub fn sync_tasks_view(&self, workspace_dir: &str) {
         if workspace_dir.trim().is_empty() || !std::path::Path::new(workspace_dir).is_dir() {
             return;
@@ -215,7 +209,6 @@ impl PlanExecutor {
         );
     }
 
-    /// Executes the next ready wave of nodes using real engine tools & optional transaction tracking.
     pub async fn step_wave(
         &mut self,
         session_id: &str,
@@ -318,7 +311,6 @@ impl PlanExecutor {
         Ok(executed)
     }
 
-    /// Computes affected downstream nodes for a failed node without clearing unrelated completed nodes.
     pub fn revise(&mut self, failed: &FailureInfo) -> PlanRevision {
         self.plan.revision += 1;
         let mut downstream = Vec::new();
@@ -431,11 +423,9 @@ mod tests {
         let mut exec = PlanExecutor::new(plan);
         let _waves = exec.prepare().unwrap();
 
-        // Step 1: inspect_context completes
         let done1 = exec.step_wave("s", &ws_str, None).await.unwrap();
         assert_eq!(done1, vec!["inspect_context".to_string()]);
 
-        // Step 2: must_fail_read fails (attempt 1 of 2 -> retryable!)
         let err = exec.step_wave("s", &ws_str, None).await.unwrap_err();
         assert_eq!(err.node_id, "must_fail_read");
         assert!(err.retryable);
@@ -444,10 +434,8 @@ mod tests {
             rev.affected_downstream,
             vec!["downstream_after_fail".to_string()]
         );
-        // Completed node `inspect_context` was NOT cleared!
         assert!(exec.completed.contains("inspect_context"));
 
-        // Budget exhaustion test
         exec.plan.budget = PlanBudget {
             max_steps: 1,
             max_corrections: 0,

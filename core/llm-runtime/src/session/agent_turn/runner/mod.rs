@@ -1,6 +1,3 @@
-//! Autonomous Agent Turn Execution Loop (Orchestrator).
-//! Delegates HTTP recovery (`step_http`), XML recovery (`xml_tool_parser`),
-//! parallel tool execution (`tool_batch`), and persistence/synthesis (`turn_finalize`).
 
 mod budget;
 mod compaction;
@@ -26,7 +23,6 @@ pub(crate) use model_config::{
     resolve_session_reasoning_effort,
 };
 
-/// Returns general coordinator tools (`General` profile — full catalog minus subagent-only audio).
 #[cfg(test)]
 fn build_main_coordinator_tools() -> Vec<serde_json::Value> {
     crate::tool::profiles::filter_tools_for_profile(

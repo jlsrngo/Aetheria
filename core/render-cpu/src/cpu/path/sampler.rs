@@ -1,9 +1,6 @@
-//! Zero-LUT `ZSobol` + Burley (2020) Hash-Based Owen Scrambling, IGN, Vogel disk, and zero-dep
-//! Morton-ordered parallel tile scheduler (`std::thread::scope` native / sequential `wasm32`).
 
 use crate::ir::{Vec2, PI, TAU};
 
-/// Laine-Karras (2011) / Burley (2020) reversible Owen-scrambling permutation hash.
 #[inline(always)]
 pub fn laine_karras_perm(mut x: u32, seed: u32) -> u32 {
     x = x.wrapping_add(seed);
@@ -29,7 +26,6 @@ pub fn hash_u32(mut x: u32) -> u32 {
     x
 }
 
-/// 2D Morton Z-order interleave (Ahmed & Wonka 2020 `ZSobol` blue-noise error diffusion).
 #[inline(always)]
 pub fn morton2d(x: u32, y: u32) -> u32 {
     fn part1by1(mut n: u32) -> u32 {
@@ -43,9 +39,6 @@ pub fn morton2d(x: u32, y: u32) -> u32 {
     part1by1(x) | (part1by1(y) << 1)
 }
 
-/// For the second Sobol coordinate, direction column j has a one at every
-/// reversed bit position k whose set bits are a subset of j. Each stage XORs
-/// the upper half of each block into the lower half, applying all 32 columns.
 #[inline(always)]
 fn sobol_second(mut index: u32) -> u32 {
     index ^= (index >> 1) & 0x5555_5555;
@@ -56,7 +49,6 @@ fn sobol_second(mut index: u32) -> u32 {
     index.reverse_bits()
 }
 
-/// Zero-LUT `ZSobol` sampler with Burley hash-based Owen scrambling (pbrt-v4 default pattern).
 #[derive(Clone, Copy, Debug)]
 pub struct ZSobolSampler {
     morton_idx: u32,
@@ -75,17 +67,12 @@ impl ZSobolSampler {
     pub fn next_1d(&mut self) -> f32 {
         let d = self.dim;
         self.dim = self.dim.wrapping_add(1);
-        // Burley (2020) / pbrt-v4 ZSobol 1D: Owen-permute the Morton sample index per dimension
-        // (preserving exact dyadic 1D strata for every power-of-2 spp), then apply Van der Corput
-        // bit-reversal + independent output Owen scramble.
         let s_idx = owen_scramble(self.morton_idx, hash_u32(self.seed ^ d.wrapping_mul(0x9e37_79b9)));
         let raw = s_idx.reverse_bits();
         let scrambled = owen_scramble(raw, hash_u32(self.seed ^ (d.wrapping_add(1)).wrapping_mul(0x85eb_ca6b)));
         ((scrambled >> 8) as f32) * (1.0 / 16_777_216.0)
     }
 
-    /// Reserve the lens dimensions on pinhole cameras so later samples keep
-    /// their original scrambles without evaluating an unused coordinate pair.
     #[inline]
     pub(crate) fn lens_sample(&mut self, has_aperture: bool) -> Vec2 {
         if has_aperture {
@@ -111,14 +98,12 @@ impl ZSobolSampler {
     }
 }
 
-/// Jimenez (2014) Interleaved Gradient Noise for PCSS / SSILVB / dithering (`[0, 1)`).
 #[inline(always)]
 pub fn interleaved_gradient_noise(x: u32, y: u32) -> f32 {
     let v = 0.06711056_f32 * x as f32 + 0.00583715_f32 * y as f32;
     (52.9829189_f32 * v.fract()).fract()
 }
 
-/// 16-tap Vogel spiral disk sample rotated by `phi` radians.
 #[inline(always)]
 pub fn vogel_disk_sample(idx: u32, count: u32, phi: f32) -> Vec2 {
     const GOLDEN_ANGLE: f32 = 2.399_963_2;
@@ -127,7 +112,6 @@ pub fn vogel_disk_sample(idx: u32, count: u32, phi: f32) -> Vec2 {
     Vec2::new(r * theta.cos(), r * theta.sin())
 }
 
-/// Shirley-Chiu concentric disk mapping `[0,1]^2 -> unit disk`.
 #[inline(always)]
 pub fn concentric_disk(u: Vec2) -> Vec2 {
     let sx = 2.0 * u.x - 1.0;
@@ -141,7 +125,6 @@ pub fn concentric_disk(u: Vec2) -> Vec2 {
     Vec2::new(r * theta.cos(), r * theta.sin())
 }
 
-/// Cosine-weighted hemisphere sampling in local Z-up space.
 #[inline(always)]
 pub fn sample_cosine_hemisphere(u: Vec2) -> crate::ir::Vec3 {
     let d = concentric_disk(u);
@@ -149,7 +132,6 @@ pub fn sample_cosine_hemisphere(u: Vec2) -> crate::ir::Vec3 {
     crate::ir::Vec3::new(d.x, d.y, z)
 }
 
-/// Uniform sphere sampling.
 #[inline(always)]
 pub fn sample_uniform_sphere(u: Vec2) -> crate::ir::Vec3 {
     let z = 1.0 - 2.0 * u.x;
@@ -158,7 +140,6 @@ pub fn sample_uniform_sphere(u: Vec2) -> crate::ir::Vec3 {
     crate::ir::Vec3::new(r * phi.cos(), r * phi.sin(), z)
 }
 
-/// Zero-dependency parallel work distributor using `std::thread::scope` (sequential on `wasm32`).
 pub fn parallel_for_chunks<F>(count: usize, f: F)
 where
     F: Fn(usize) + Sync,
@@ -200,14 +181,12 @@ where
     }
 }
 
-/// Scoped write access to disjoint pixel spans in a parallel render pass.
 pub(crate) struct PixelPlane<'a, T> {
     ptr: *mut T,
     len: usize,
     borrow: std::marker::PhantomData<&'a mut [T]>,
 }
 
-// SAFETY: span callers guarantee exclusive access to each element.
 unsafe impl<T: Send> Sync for PixelPlane<'_, T> {}
 
 impl<'a, T> PixelPlane<'a, T> {
@@ -219,8 +198,6 @@ impl<'a, T> PixelPlane<'a, T> {
         }
     }
 
-    /// # Safety
-    /// No other live reference may overlap this range.
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn span(&self, start: usize, len: usize) -> &mut [T] {
         assert!(len <= self.len && start <= self.len - len);
@@ -244,7 +221,6 @@ mod tests {
 
     #[test]
     fn second_sobol_coordinate_matches_direction_numbers() {
-        // Each column is obtained by the Sobol direction-number recurrence.
         let mut direction = 1u32 << 31;
         for bit in 0..32 {
             assert_eq!(sobol_second(1 << bit), direction);
@@ -276,7 +252,6 @@ mod tests {
             let y = (tile / columns) * TILE;
             let width = TILE.min(WIDTH - x);
             for row in y..HEIGHT.min(y + TILE) {
-                // SAFETY: Each tile owns a distinct column range on these rows.
                 let span = unsafe { plane.span(row * WIDTH + x, width) };
                 span.fill(tile + 1);
             }

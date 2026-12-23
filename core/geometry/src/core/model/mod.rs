@@ -1,5 +1,3 @@
-//! Geometry Model — polyhedral B-Rep mesh, primitives, semantic selectors, modeling ops,
-//! feature compilation, instancing, quality/verification/invariants, and transactional scene.
 
 pub mod attribute_transfer;
 pub mod attributes;

@@ -1,4 +1,3 @@
-//! Scoped Streamable HTTP `/mcp` & Zero-Restart `--mcp` Stdio Bridge (Pilar 7B).
 
 pub mod http;
 pub mod protocol;

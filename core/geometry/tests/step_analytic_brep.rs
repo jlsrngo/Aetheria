@@ -1,5 +1,3 @@
-//! Pure-Rust ISO 10303-21 (STEP AP214) B-Rep topology + geometry verifier and integration tests
-//! for polyhedral-witnessed analytic STEP lifting (`step_brep.rs`).
 
 use geometry::core::analytic::AnalyticSurface;
 use geometry::core::boolean::{boolean_batch, boolean_op, BoolOp};
@@ -353,7 +351,6 @@ fn eval_surface(ents: &HashMap<usize, StepEntity>, id: usize) -> AnalyticSurface
     }
 }
 
-/// Sample points along a STEP edge curve between `p0` and `p1` and return `(samples, max_endpoint_err)`.
 fn sample_edge_curve(
     ents: &HashMap<usize, StepEntity>,
     curve_id: usize,
@@ -464,7 +461,6 @@ fn sample_edge_curve(
             assert_eq!(*degree, 3, "verifier expects degree-3 Hermite B-spline");
             let cpts: Vec<Vec3> = ctrl_pts.iter().map(|&id| get_point(ents, id)).collect();
             let end_err = (cpts[0] - p0).len().max((cpts[cpts.len() - 1] - p1).len());
-            // Piecewise cubic Bezier spans (multiplicities [4, 3, ..., 3, 4]): 3*n + 1 control pts
             let n_spans = mults.len() - 1;
             assert_eq!(cpts.len(), 3 * n_spans + 1);
             let mut pts = Vec::with_capacity(n_spans * 4 + 1);
@@ -490,7 +486,6 @@ fn sample_edge_curve(
     }
 }
 
-/// Full BRepCheck-equivalent verification of a STEP string.
 fn verify_step_brep(step: &str, max_allowed_surf_err: f64) -> StepStats {
     assert!(step.starts_with("ISO-10303-21;"));
     assert!(step.trim_end().ends_with("END-ISO-10303-21;"));
@@ -501,7 +496,6 @@ fn verify_step_brep(step: &str, max_allowed_surf_err: f64) -> StepStats {
     let ents = parse_step_entities(step);
     let mut stats = StepStats::default();
 
-    // Count unique curve primitives
     for ent in ents.values() {
         match ent {
             StepEntity::Line(_, _) => stats.lines += 1,
@@ -612,7 +606,6 @@ fn verify_step_brep(step: &str, max_allowed_surf_err: f64) -> StepStats {
                                 stats.max_curve_surface_err = stats.max_curve_surface_err.max(se);
                             }
                         }
-                        // Verify closed vertex-to-vertex loop continuity.
                         for i in 0..chain_verts.len() {
                             let (_, end_i) = chain_verts[i];
                             let (start_next, _) = chain_verts[(i + 1) % chain_verts.len()];
@@ -627,7 +620,6 @@ fn verify_step_brep(step: &str, max_allowed_surf_err: f64) -> StepStats {
             }
         }
 
-        // Verify strict closed-manifold edge sharing: every EDGE_CURVE used exactly once .T. and once .F.
         assert!(!ec_uses.is_empty(), "solid {name} has no edges");
         for (ec_id, (t_cnt, f_cnt)) in ec_uses {
             assert_eq!(
@@ -695,7 +687,6 @@ fn flange_4_bore_lifts_to_exact_analytic_brep_step() {
     assert_eq!(stats.circles.len(), 10, "expected 10 CIRCLE bore rims");
     assert_eq!(stats.lines, 12, "expected 12 box LINE edges");
     assert_eq!(stats.bsplines, 0);
-    // Analytic STEP should be dramatically more compact than a 546-triangle faceted STEP (~120 KB).
     assert!(
         step.len() < 15_000,
         "expected compact analytic STEP (<15 KB), got {} bytes",
@@ -779,7 +770,6 @@ fn oblique_miter_cut_cylinder_emits_exact_ellipse() {
 
 #[test]
 fn cone_frustum_pipe_sphere_and_torus_all_lift_cleanly() {
-    // Pointed cone -> CONICAL_SURFACE + VERTEX_LOOP apex
     let cone = make_cone(5.0, 0.0, 10.0, 32, 1);
     let s_cone = String::from_utf8(write_step_bytes(&cone).unwrap()).unwrap();
     let st_cone = verify_step_brep(&s_cone, 1e-6);
@@ -787,7 +777,6 @@ fn cone_frustum_pipe_sphere_and_torus_all_lift_cleanly() {
     assert_eq!(st_cone.planes, 1);
     assert_eq!(st_cone.vertex_loops, 1, "pointed cone must emit VERTEX_LOOP apex");
 
-    // Frustum -> CONICAL_SURFACE + 2 CIRCLE caps
     let frustum = make_cone(6.0, 3.0, 10.0, 32, 2);
     let s_frust = String::from_utf8(write_step_bytes(&frustum).unwrap()).unwrap();
     let st_frust = verify_step_brep(&s_frust, 1e-6);
@@ -795,7 +784,6 @@ fn cone_frustum_pipe_sphere_and_torus_all_lift_cleanly() {
     assert_eq!(st_frust.planes, 2);
     assert_eq!(st_frust.circles.len(), 2);
 
-    // Pipe -> outer cylinder (.T.) + inner bore (.F.) + 2 annular planes
     let pipe = make_pipe(8.0, 5.0, 20.0, 32, 3).unwrap();
     let s_pipe = String::from_utf8(write_step_bytes(&pipe).unwrap()).unwrap();
     let st_pipe = verify_step_brep(&s_pipe, 1e-6);
@@ -804,14 +792,12 @@ fn cone_frustum_pipe_sphere_and_torus_all_lift_cleanly() {
     assert!(st_pipe.cylinders.iter().any(|&(r, ss)| (r - 8.0).abs() < 1e-9 && ss));
     assert!(st_pipe.cylinders.iter().any(|&(r, ss)| (r - 5.0).abs() < 1e-9 && !ss));
 
-    // Complete sphere -> 2-hemisphere SPHERICAL_SURFACE
     let sph = make_sphere(7.5, 24, 16, 4);
     let s_sph = String::from_utf8(write_step_bytes(&sph).unwrap()).unwrap();
     let st_sph = verify_step_brep(&s_sph, 1e-6);
     assert_eq!(st_sph.spheres.len(), 2);
     assert!((st_sph.spheres[0].0 - 7.5).abs() < 1e-9);
 
-    // Complete torus -> 4-patch TOROIDAL_SURFACE
     let tor = make_torus(10.0, 3.0, 32, 16, 5);
     let s_tor = String::from_utf8(write_step_bytes(&tor).unwrap()).unwrap();
     let st_tor = verify_step_brep(&s_tor, 1e-6);
@@ -856,7 +842,6 @@ fn mirror_scale_and_radial_pattern_preserve_analytic_surfaces() {
         "mirrored bore must keep same_sense = .F."
     );
 
-    // Non-uniform axial stretch of a cylinder preserves exact radius
     let mut stretched = make_cylinder(2.0, 4.0, 32, 5);
     stretched.scale(Vec3::new(1.0, 1.0, 3.0));
     let s_str = String::from_utf8(write_step_bytes(&stretched).unwrap()).unwrap();
@@ -864,7 +849,6 @@ fn mirror_scale_and_radial_pattern_preserve_analytic_surfaces() {
     assert_eq!(st_str.cylinders.len(), 1);
     assert!((st_str.cylinders[0].0 - 2.0).abs() < 1e-9);
 
-    // Radial pattern of 4 cylinders around Z
     let mut pin = make_cylinder(0.8, 4.0, 24, 6);
     pin.translate(Vec3::new(5.0, 0.0, 0.0));
     let pat = array_radial(&pin, 4, false, 7).unwrap();
@@ -875,7 +859,6 @@ fn mirror_scale_and_radial_pattern_preserve_analytic_surfaces() {
 
 #[test]
 fn mixed_analytic_and_faceted_solid_stitches_watertight() {
-    // Subdivided organic pillow (untagged facets) drilled through by an exact analytic cylinder!
     let organic = subsurf_catmull_clark(&make_box(4.0, 4.0, 2.0, 1), 1, 2);
     let bore = make_cylinder(0.6, 5.0, 32, 3);
     let hybrid = boolean_op(&organic, &bore, BoolOp::Difference, Some("bore"), 4).unwrap();
@@ -887,7 +870,6 @@ fn mixed_analytic_and_faceted_solid_stitches_watertight() {
     assert!((stats.cylinders[0].0 - 0.6).abs() < 1e-8 && !stats.cylinders[0].1);
     assert!(stats.planes > 20, "organic subsurf skin stays cleanly stitched planar facets");
 
-    // Also test analytic plate unioned with involute gear teeth
     let gear = make_gear(12, 0.5, 1.0, 20.0, 1.0, 5).unwrap();
     let boss = make_cylinder(2.0, 2.5, 24, 6);
     let combined = boolean_op(&gear, &boss, BoolOp::Union, Some("boss"), 7).unwrap();

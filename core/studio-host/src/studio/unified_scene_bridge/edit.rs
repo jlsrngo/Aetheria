@@ -1,4 +1,3 @@
-//! `POST /api/studio/unified/edit` handler (gizmo, materials, action tracks, brushes).
 use crate::engine::unified_scene::ClothBindingSpec;
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use serde_json::json;
@@ -28,8 +27,6 @@ fn parse_sculpt_falloff(name: Option<&str>) -> Result<geometry::core::deform::Sc
     }
 }
 
-/// `POST /api/studio/unified/edit` — Live Transform Gizmo (Forma mesh translate/rotate/scale),
-/// Material Core parameter inspection/re-baking, and editable `CharacterActionSequence` tracks.
 pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || -> Result<UnifiedEditResponse, String> {
         let mut reg = scene_registry()
@@ -56,7 +53,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             let mut poly = (*poly_arc).clone();
             let mut geom_changed = false;
 
-            // Compute centroid in Forma Z-up space
             let mut cx = 0.0f64;
             let mut cy = 0.0f64;
             let mut cz = 0.0f64;
@@ -74,7 +70,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             let center = glam::DVec3::new(cx, cy, cz);
 
             if let Some([sx, sy, sz]) = req.scale {
-                // Studio Y-up scale [sx, sy, sz] -> Forma Z-up [sx, sz, sy]
                 let sc = glam::DVec3::new(
                     (sx as f64).clamp(0.2, 5.0),
                     (sz as f64).clamp(0.2, 5.0),
@@ -90,7 +85,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                 geom_changed = true;
             }
             if let Some([rx, ry, rz]) = req.rotate_deg {
-                // Studio Y-up Euler deg -> Forma Z-up rotation
                 let rot = glam::DQuat::from_euler(
                     glam::EulerRot::XYZ,
                     (rx as f64).to_radians(),
@@ -107,7 +101,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                 geom_changed = true;
             }
             if let Some([dx, dy, dz]) = req.translate {
-                // Studio Y-up delta [dx, dy, dz] -> Forma Z-up [dx, -dz, dy]
                 let dt = geometry::core::math::Vec3::new(dx as f64, -(dz as f64), dy as f64);
                 poly.translate(dt);
                 geom_changed = true;
@@ -136,7 +129,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                         m.roughness = rgh.clamp(0.04, 1.0);
                     }
                 }
-                // Ensure UVs exist before baking Material Core textures (e.g. if scene was built with bakeMaterials=false)
                 let missing_uvs = poly.faces.is_empty()
                     || poly
                         .faces
@@ -145,7 +137,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                 if missing_uvs {
                     let _ = geometry::core::uv::unwrap_lscm(&mut poly, 45.0, 0.015);
                 }
-                // Update MaterialSystem live & propagate explicit roughness/metallic overrides into baked ORM channels
                 let new_color = poly
                     .materials
                     .first()
@@ -191,8 +182,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                         )
                     {
                         if req.rebake_material {
-                            // Remap linear ORM G (roughness) & B (metallic) around explicit slider overrides
-                            // while preserving procedural micro-variation and AO (R).
                             let px_count = maps.orm.pixels.len() / 4;
                             if px_count > 0
                                 && (mat_edit.roughness.is_some() || mat_edit.metallic.is_some())
@@ -232,7 +221,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
 
             if geom_changed {
                 let _ = scene.update_part_geometry(eid, poly)?;
-                // Resync XPBD soft-body & Studio ClothBindingSpec when a cloth entity's geometry changes!
                 let transform_edited =
                     req.translate.is_some() || req.rotate_deg.is_some() || req.scale.is_some();
                 if transform_edited {

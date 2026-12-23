@@ -1,9 +1,3 @@
-//! Boolean seams that must close:
-//! - Holes drilled one after another into one face of a board. The first cut leaves the face as a
-//!   fan with a long sliver from a corner to the hole's rim, thinner than the T-junction tolerance;
-//!   the second cut's seam vertices then lie within that tolerance of both its long edges.
-//! - Two round prisms of the same radius with different facets (near-parallel faces crossing at
-//!   small angles), intersected.
 
 use geometry::core::boolean::{boolean_op, BoolOp};
 use geometry::core::invariants::MeshInvariants;
@@ -11,14 +5,12 @@ use geometry::core::math::Vec3;
 use geometry::core::mesh::PolyMesh;
 use geometry::core::primitives::{make_box, make_cone};
 
-/// 564 x 560 x 18, from (18, 0, 100) to (582, 560, 118).
 fn board() -> PolyMesh {
     let mut b = make_box(564.0, 560.0, 18.0, 0);
     b.translate(Vec3::new(300.0, 280.0, 109.0));
     b
 }
 
-/// A 25-sided rod of radius 4, 9.5 long along `axis` (a column-major rotation) from `at`.
 fn rod(axis: [f64; 9], at: Vec3) -> PolyMesh {
     let mut c = make_cone(4.0, 4.0, 9.5, 25, 0);
     c.translate(Vec3::new(0.0, 0.0, 4.75));
@@ -30,8 +22,6 @@ fn rod(axis: [f64; 9], at: Vec3) -> PolyMesh {
     c
 }
 
-/// Up from the bottom face, turned a quarter about z; down from the top face; into the front
-/// face (y = 0); into the left face (x = 18).
 const UP: [f64; 9] = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 const DOWN: [f64; 9] = [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0];
 const ALONG_Y: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0];
@@ -46,9 +36,6 @@ fn two_holes_in_a_line_leave_a_closed_board() {
     assert!(inv.is_valid_solid(), "second hole: {inv:?}");
 }
 
-/// Drills `holes` 9 mm deep holes, one by one, at seeded positions into the board's `faces` (0
-/// bottom, 1 top, 2 front, 3 left), half of them on a 32 mm grid so rims line up; after each the
-/// board must be a closed solid with one more hole's volume gone.
 fn drill_seeded(seed: u64, holes: usize, faces: &[usize]) {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
@@ -65,7 +52,6 @@ fn drill_seeded(seed: u64, holes: usize, faces: &[usize]) {
     while k < holes {
         let face = faces[(next() * faces.len() as f64) as usize];
         let grid = next() < 0.5;
-        // (u, v) on the face: x then y, x then z, or y then z; clear of the board's edges.
         let (u_lo, u_hi, v_lo, v_hi) = match face {
             0 | 1 => (50.0, 550.0, 30.0, 530.0),
             2 => (30.0, 570.0, 109.0, 109.0),
@@ -73,7 +59,6 @@ fn drill_seeded(seed: u64, holes: usize, faces: &[usize]) {
         };
         let pick = |t: f64, lo: f64, hi: f64| if grid { lo + (t * (hi - lo) / 32.0).floor() * 32.0 } else { lo + t * (hi - lo) };
         let (u, v) = (pick(next(), u_lo, u_hi), pick(next(), v_lo, v_hi));
-        // Top and bottom holes meet at mid-thickness, so they keep clear of each other too.
         let near = |f: usize| f == face || f.max(face) == 1;
         if taken.iter().any(|&(f, tu, tv)| near(f) && (tu - u).hypot(tv - v) < 12.0) {
             continue;
@@ -128,7 +113,6 @@ fn round_prisms_with_different_facets_intersect_closed() {
                 let inv = MeshInvariants::compute(&both);
                 let va = MeshInvariants::compute(&a).volume;
                 assert!(inv.is_valid_solid(), "{na} and {nb} sides, turned {turn} deg: {inv:?}");
-                // Both are within their sagitta (~0.1 mm) of the same round.
                 assert!(inv.volume <= va * (1.0 + 1e-9) && inv.volume > va * (1.0 - 1e-3), "{na} and {nb} sides, turned {turn} deg: volume {} of {va}", inv.volume);
             }
         }

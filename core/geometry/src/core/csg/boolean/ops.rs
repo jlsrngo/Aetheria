@@ -1,13 +1,7 @@
-//! Public boolean entry points, normalization, and perturbation retries.
 use super::prelude::*;
 use super::*;
 
-/// Execute a scale-invariant, tolerance-guided BVH-localized CSG boolean operation
-/// between two closed solids, with post-assembly manifold repair and perturbation retries.
-/// Largest combined-extent / thinnest-operand-dimension ratio handled by normalizing to the
-/// combined extent. Past it the operands are normalized to the thin feature instead.
 pub(crate) const BOOL_FEATURE_RATIO: f64 = 32.0;
-/// Upper bound on normalized coordinates (keeps absolute tolerances far above f64 round-off).
 pub(crate) const BOOL_MAX_NORM_EXTENT: f64 = 1.0e6;
 
 pub(crate) fn is_clean_solid(m: &PolyMesh) -> bool {
@@ -22,25 +16,11 @@ pub(crate) fn is_clean_solid(m: &PolyMesh) -> bool {
         && inv.nan_verts == 0
 }
 
-/// Clean-solid acceptance including a budget-bounded self-intersection
-/// probe (audit B2: `is_clean_solid` alone misses self-intersecting
-/// results). Only a confirmed overlap rejects; an exhausted budget
-/// (`Unverified`) accepts to avoid spurious failures on huge meshes.
 fn clean_and_sound(m: &PolyMesh) -> bool {
     is_clean_solid(m)
         && check_self_intersections(m, SELF_INTERSECTION_BUDGET) != OverlapCheck::Overlap
 }
 
-/// Loose operand-volume bounds for a boolean result (audit B3 volume
-/// verification): Union in [max, sum], Difference in [0, |A|],
-/// Intersect in [0, min]. Skipped (accepts) unless both operands are
-/// clean solids with trustworthy volumes; slack absorbs the micro-
-/// perturbation drift (~1e-4 relative) this guards against accepting.
-/// True winding solid volume of a possibly multi-shell mesh
-/// (audit B12): algebraic signed volume double-counts same-winding
-/// nested shells (outer 64 + inner 8 = 72 for a solid of 64).
-/// Per shell: signed_vol * ([wn behind face != 0] - [wn ahead != 0]),
-/// sampled by winding number either side of a face.
 fn winding_solid_volume(mesh: &PolyMesh) -> f64 {
     let groups = connected_face_groups(mesh);
     if groups.len() <= 1 {
@@ -100,11 +80,6 @@ fn result_volume_sane(op: BoolOp, a: &PolyMesh, b: &PolyMesh, cand: &PolyMesh) -
     }
 }
 
-/// Volume-drift gate for perturbed candidates when operand volumes are
-/// not trustworthy (non-clean operands): algebraic volume must not move
-/// materially vs the unperturbed float base result. Slack mirrors
-/// `result_volume_sane` (micro-perturbation drift is ~1e-4 relative;
-/// 2e-3 of operand volume scale gives an order of magnitude headroom).
 fn perturbation_drift_sane(a: &PolyMesh, b: &PolyMesh, base: &PolyMesh, cand: &PolyMesh) -> bool {
     let vb = base.signed_volume().abs();
     let vc = cand.signed_volume().abs();
@@ -115,15 +90,6 @@ fn perturbation_drift_sane(a: &PolyMesh, b: &PolyMesh, base: &PolyMesh, cand: &P
     (vc - vb).abs() <= slack
 }
 
-/// Dissolve one vertex of each zero-area sliver face (near-coincident
-/// or collinear assembly-intersection vertices) using the kernel
-/// dissolve (Blender dissolve_verts join semantics), keeping the
-/// mesh watertight. Accepted only when the final mesh is strictly
-/// valid, clean-sounding, and volume-sane.
-/// Absorb a collinear degenerate triangle `fi` (`a -> mid -> c -> a` with
-/// longest edge `c -> a`) into the adjacent face `fj` sharing `a -> c` by
-/// inserting `mid` into `fj`'s loop (`a -> c` becomes `a -> mid -> c`) and
-/// deleting `fi`. Preserves manifold topology and exact geometry.
 fn absorb_collinear_sliver(cand: &mut PolyMesh, fi: usize) -> bool {
     if fi >= cand.faces.len() || cand.faces[fi].verts.len() != 3 {
         return false;
@@ -303,14 +269,7 @@ fn try_dissolve_slivers(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh) ->
     }
 }
 
-/// Try to remove zero-area sliver faces left by assembly welding
-/// tolerance (near-coincident intersection vertices): targeted
-/// vertex dissolve first, then escalating weld-and-clean as fallback,
-/// accepting only degenerate-free, clean, volume-sane results.
 fn try_weld_degenerate(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh, scale: f64) -> Option<PolyMesh> {
-    // Targeted dissolve first: global weld at these tolerances is too
-    // destructive on legitimately quantized meshes (grid spacing
-    // ~1e-5), collapsing hundreds of valid faces.
     if let Some(cand) = try_dissolve_slivers(m, op, a, b) {
         return Some(cand);
     }
@@ -327,8 +286,6 @@ fn try_weld_degenerate(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh, sca
     }
     for mult in [1e-8, 1e-6, 1e-5, 3e-5, 1e-4, 3e-4] {
         let tol = (mult * scale).max(1e-9);
-        // Never weld with a tolerance comparable to an operand's smallest
-        // dimension, which would collapse an entire small cutter/feature.
         if tol >= 0.1 * min_feat {
             continue;
         }
@@ -344,8 +301,6 @@ fn try_weld_degenerate(m: &PolyMesh, op: BoolOp, a: &PolyMesh, b: &PolyMesh, sca
     None
 }
 
-/// Run the exact arrangement and return its result only when it is a
-/// clean, non-self-intersecting solid (audit B3 preferred reference).
 fn validated_exact(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -413,8 +368,6 @@ pub(crate) fn boolean_op_base_with_tol(
     Ok(res)
 }
 
-/// Float boolean pass with configurable inner perturbation and threshold tracking
-/// (`allow_inner_perturb = false` runs unperturbed float only, audit B3).
 #[expect(
     clippy::too_many_arguments,
     reason = "internal float boolean helper threading perturbation and threshold flags"
@@ -473,14 +426,6 @@ fn submesh_faces(mesh: &PolyMesh, face_ids: &[usize]) -> PolyMesh {
     sub
 }
 
-/// Self-union of a multi-shell mesh (Blender Boolean `use_self`, scoped):
-/// split the mesh into connected shells and union them pairwise with
-/// [`boolean_op`]. A single connected self-intersecting shell is first
-/// attempted through the two-operand pipeline against itself, then
-/// through the arrangement-lite splitter (`arrange::arrange_self_union`);
-/// results are accepted only when verified clean solids without
-/// self-intersections, otherwise an explicit error is returned (exact
-/// IMesh arrangement remains future work). Isolated vertices are dropped.
 pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() {
         return Err("[CHECK] boolean self-union: empty mesh".into());
@@ -488,18 +433,11 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
     let groups = connected_face_groups(mesh);
     if groups.len() <= 1 {
         if has_self_intersections(mesh) {
-            // Attempt the full two-operand pipeline against itself and
-            // accept only a verified-clean result (mild crossings often
-            // resolve through subdivision + perturbation retries);
-            // otherwise reject explicitly instead of returning garbage.
             if let Ok(res) = boolean_op(mesh, mesh, BoolOp::Union, None, op_id) {
                 if is_clean_solid(&res) && !has_self_intersections(&res) {
                     return Ok(res);
                 }
             }
-            // Audit BD-N5: the exact self-union fallback obeys the same
-            // face cap as Auto's exact attempts (explicit Exact opt-in
-            // via boolean_op_with_solver remains uncapped by design).
             if mesh.faces.len() <= EARLY_EXACT_MAX_FACES {
                 if let Ok(res) = super::imesh::imesh_self_union(mesh, op_id) {
                     return Ok(res);
@@ -529,27 +467,15 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
     Ok(acc.unwrap_or_else(|| mesh.clone()))
 }
 
-/// Solver selection for [`boolean_op_with_solver`] / [`boolean_op_opts`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoolSolver {
-    /// Float kernel first; exact arrangement before micro-perturbations for
-    /// coplanar contacts; perturbation/repair fallbacks after.
     #[default]
     Auto,
-    /// Exact rational arrangement only (Blender "Exact" analogue): preserves
-    /// input geometry by construction; errors instead of falling back when
-    /// the arrangement fails validation.
     Exact,
-    /// Float kernel with perturbation/repair fallbacks, never exact.
     Float,
-    /// Closed oriented 2-manifold solver (Blender 4.5+/5.x "Manifold" analogue):
-    /// requires PWN closed manifold inputs, uses exact manifold topology without
-    /// perturbation fallbacks, and errors deterministically on invalid operands.
     Manifold,
 }
 
-/// Full option bundle for [`boolean_op_opts`] (Blender Boolean modifier parity:
-/// solver, material_mode, hole_tolerant, double_threshold).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoolOptions {
     pub solver: BoolSolver,
@@ -569,10 +495,6 @@ impl Default for BoolOptions {
     }
 }
 
-/// Face-count cap for exact attempts in [`boolean_op`] (early coplanar and
-/// late fallback). The exact rational arrangement is orders of magnitude
-/// slower than the float kernel on generic coordinates, so Auto bounds
-/// both attempts to operand pairs whose arrangement cost stays small.
 pub(crate) const EARLY_EXACT_MAX_FACES: usize = 4000;
 
 fn face_plane(m: &PolyMesh, verts: &[usize]) -> Option<(Vec3, f64, Vec3, f64)> {
@@ -604,20 +526,10 @@ fn face_plane(m: &PolyMesh, verts: &[usize]) -> Option<(Vec3, f64, Vec3, f64)> {
     Some((n, n.dot(centroid), centroid, radius))
 }
 
-/// True when some face pair of the operands is coplanar with overlapping
-/// support — the configuration where micro-perturbing operand B shifts the
-/// result volume and the exact arrangement preserves the input geometry.
 fn has_coplanar_contact(a: &PolyMesh, b: &PolyMesh, scale: f64) -> bool {
     coplanar_overlap_pair_count(a, b, scale) > 0
 }
 
-/// Number of operand face pairs that are coplanar with overlapping
-/// support. Extensive coincident overlap (e.g. coincident rotated
-/// cylinders) makes the exact arrangement explode combinatorially
-/// (measured 28 s for one 36-face union vs 13 ms float), so the Auto
-/// chain only prefers exact for perturbed results when this count is
-/// small (audit B3 follow-up: exact-first-everywhere hung
-/// `test_strict_patterns_zero_vol_and_scale_invariant_csg`).
 fn coplanar_overlap_pair_count(a: &PolyMesh, b: &PolyMesh, scale: f64) -> usize {
     let tol = 1e-7 * scale.max(1.0);
     let planes_b: Vec<(Vec3, f64, Vec3, f64)> =
@@ -643,19 +555,6 @@ fn coplanar_overlap_pair_count(a: &PolyMesh, b: &PolyMesh, scale: f64) -> usize 
     count
 }
 
-/// Runs the float boolean with verified fallbacks (audit B2/B3):
-/// a pure (unperturbed) clean float result is accepted directly; a
-/// dirty coplanar base tries the exact arrangement before the outer
-/// perturbation fallbacks (GEO-01 culprit class); a perturbed-clean
-/// result is volume-verified and defers to exact only for sparse
-/// coplanar overlap (extensive coincidence makes exact explode —
-/// measured 28 s vs 13 ms float on coincident rotated cylinders);
-/// acceptance requires a clean solid without confirmed
-/// self-intersections (B2); when every path fails validation the
-/// operation errors explicitly instead of returning a dirty mesh as
-/// `Ok` (B2, matching Blender's manifold error).
-/// Split any pinched (non-manifold) vertices into one vertex per edge-connected
-/// triangle fan so manifold topology is restored without altering geometry.
 fn split_non_manifold_verts(m: &mut PolyMesh) {
     let nv = m.verts.len();
     if nv == 0 || m.faces.is_empty() {
@@ -793,8 +692,6 @@ fn boolean_op_impl(
             "[CHECK] boolean: double_threshold must be finite and >= 0 (got {double_threshold})"
         ));
     }
-    // Audit B2: non-finite operand geometry can only produce garbage
-    // (often a plausible-looking empty result); fail explicitly.
     if a.verts.iter().chain(b.verts.iter()).any(|v| !v.is_finite()) {
         return Err("[CHECK] boolean failed validation: operand contains non-finite vertices".into());
     }
@@ -808,7 +705,6 @@ fn boolean_op_impl(
     let within_cap = a.faces.len() + b.faces.len() <= EARLY_EXACT_MAX_FACES;
     let mut exact_tried = false;
 
-    // Step 1 (B3): Pure unperturbed Float first (no inner perturbations yet).
     let base = boolean_op_base_tracked(
         a,
         b,
@@ -826,7 +722,6 @@ fn boolean_op_impl(
         }
     }
 
-    // Step 2 (B3): Coplanar contact tries Exact BEFORE any inner or outer perturbation!
     if allow_exact && aabbs_valid && within_cap && has_coplanar_contact(a, b, scale) {
         let coplanar_pairs = coplanar_overlap_pair_count(a, b, scale);
         if coplanar_pairs <= 16 {
@@ -849,7 +744,6 @@ fn boolean_op_impl(
 
     let operands_clean = is_clean_solid(a) && is_clean_solid(b);
 
-    // Step 3: Inner perturbations on unperturbed failure / grazing curves (only after exact had its turn).
     if let Ok((inner_cand, true)) = boolean_op_base_tracked(
         a,
         b,
@@ -872,7 +766,6 @@ fn boolean_op_impl(
         }
     }
 
-    // Step 4: Deterministic outer micro-perturbations (~2e-6 .. 2e-4 of scene scale).
     const PERTURBS: [([f64; 3], f64); 5] = [
         ([1.7320508e-6, -2.2360679e-6, 1.4142135e-6], 1.0 + 1.1e-6),
         ([-2.6457513e-6, 1.7320508e-6, -1.9129311e-6], 1.0 - 1.3e-6),
@@ -920,7 +813,6 @@ fn boolean_op_impl(
         }
     }
 
-    // Audit B11: late exact attempt bounded by EARLY_EXACT_MAX_FACES.
     if allow_exact && !exact_tried && within_cap {
         if let Some(exact) = validated_exact(a, b, op, op_id, index_materials, hole_tolerant) {
             return Ok(exact);
@@ -961,7 +853,6 @@ fn validate_manifold_operand(m: &PolyMesh, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Boolean with automatic solver selection (see [`BoolSolver::Auto`]).
 pub fn boolean_op(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -972,7 +863,6 @@ pub fn boolean_op(
     boolean_op_opts(a, b, op, b_name, op_id, BoolOptions::default())
 }
 
-/// Boolean with explicit hole-tolerance flag (audit B6).
 #[allow(dead_code)]
 pub fn boolean_op_ex(
     a: &PolyMesh,
@@ -995,7 +885,6 @@ pub fn boolean_op_ex(
     )
 }
 
-/// Boolean with explicit solver, material indexing, and hole-tolerance.
 pub fn boolean_op_with_solver(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -1021,8 +910,6 @@ pub fn boolean_op_with_solver(
     )
 }
 
-/// Full Blender-parity boolean entry point with [`BoolOptions`] (`solver`,
-/// `index_materials`, `hole_tolerant`, `double_threshold`).
 pub fn boolean_op_opts(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -1121,9 +1008,6 @@ pub fn boolean_op_opts(
     }
 }
 
-/// Safety net against a boolean that silently returns operand A untouched (or nothing) although
-/// the geometry contradicts it. Only runs when the result looks unchanged or empty, so it is
-/// free otherwise.
 pub(crate) fn silent_noop_reason(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -1135,7 +1019,6 @@ pub(crate) fn silent_noop_reason(
     }
     if res.faces.is_empty() {
         return match op {
-            // Everything removed: wrong if some of A lies measurably outside B.
             BoolOp::Difference => surface_sample_decisive(b, a, false).map(|_| {
                 "cut: removed the whole part although it extends outside the cutter (boolean failed; rescale or split the operation)".to_string()
             }),
@@ -1155,7 +1038,6 @@ pub(crate) fn silent_noop_reason(
     if !unchanged {
         return None;
     }
-    // For cut the evidence is a point of B well inside A; for union, well outside A.
     let want_inside = matches!(op, BoolOp::Difference);
     let ratio = surface_sample_decisive(a, b, want_inside)?;
     let (name, what) = if want_inside {
@@ -1177,7 +1059,6 @@ pub(crate) fn silent_noop_reason(
     ))
 }
 
-/// Unchecked core float CSG boolean with tolerance and inner-perturbation control.
 #[expect(
     clippy::too_many_arguments,
     reason = "internal CSG entry point taking normalization, material, perturbation, and tolerance config"
@@ -1227,10 +1108,6 @@ pub(crate) fn boolean_op_unchecked_ex(
         }, false));
     }
 
-    // The kernel's weld/coplanarity tolerances are absolute in normalized space, so they must
-    // be small against the smallest operand feature, not against the combined extent: a 2 mm
-    // cutter in a 10 m part normalized to the part would fall below them and be dropped whole.
-    // When the extents are far apart, normalize to the thinnest operand dimension instead.
     let feature = {
         let floor = scale * 1e-12;
         let mut f = scale;
@@ -1250,8 +1127,6 @@ pub(crate) fn boolean_op_unchecked_ex(
     } else {
         scale
     };
-    // Normalize both operands around their combined AABB center whenever the geometry is far
-    // from unit scale, far from the origin, or has an extreme part/tool feature ratio.
     let needs_norm = !(0.25..=8.0).contains(&scale) || center.len() > 1e3 || extreme_ratio;
     let (an_buf, bn_buf);
     let (a_ref, b_ref): (&PolyMesh, &PolyMesh) = if needs_norm {
@@ -1292,9 +1167,6 @@ pub(crate) fn boolean_op_unchecked_ex(
     if bad0 == 0 && !res.faces.is_empty() {
         return Ok((unnormalize(res), false));
     }
-    // A clean empty result is a real answer for cut/intersect (the tool swallows the part, or the
-    // operands only touch). Perturbing the tool here would leave a zero-thickness skin behind.
-    // `silent_noop_reason` separately rejects an empty result that the geometry contradicts.
     if bad0 == 0 && res.faces.is_empty() && !matches!(op, BoolOp::Union) {
         return Ok((res, false));
     }
@@ -1302,7 +1174,6 @@ pub(crate) fn boolean_op_unchecked_ex(
         return Ok((unnormalize(res), false));
     }
 
-    // Deterministic perturbation retry on grazing curved seams (only reached when exact pass has bad/unoriented edges)
     let perturbations = [
         (
             Vec3::new(1.37e-5, -2.11e-5, 1.73e-5),
@@ -1358,10 +1229,6 @@ pub(crate) fn boolean_op_unchecked_ex(
         }
         let (cand, bad) = prep_a.run_with_tol(&bp, op, tag_str.as_deref(), op_id, tol);
         if bad == 0 && !cand.faces.is_empty() {
-            // Audit B4: removed thickness heuristic (2V/area < 5e-4*b_ext + 1e-4) that
-            // discarded valid thin results (thin plates, webs) as perturbation artifacts.
-            // Clean perturbed candidates are accepted; touching/coincident operands that
-            // yield empty results are handled by silent_noop_reason upstream.
             return Ok((unnormalize(cand), true));
         }
         if bad < best_bad {
@@ -1374,8 +1241,6 @@ pub(crate) fn boolean_op_unchecked_ex(
     Ok((unnormalize(best), best_perturbed))
 }
 
-/// Apply a pairwise-disjoint group of tools in one batch, automatically falling back to
-/// binary-split sub-batches (down to sequential cuts) if the combined batch yields any bad edges.
 pub(crate) fn apply_disjoint_group(
     a: &PolyMesh,
     group: &[&PolyMesh],
@@ -1401,15 +1266,11 @@ pub(crate) fn apply_disjoint_group(
             return Ok(cand);
         }
     }
-    // Automatic binary-split fallback so multi-hole batches never fail when sequential cuts pass!
     let mid = group.len() / 2;
     let left = apply_disjoint_group(a, &group[..mid], op, b_name, op_id)?;
     apply_disjoint_group(&left, &group[mid..], op, b_name, op_id)
 }
 
-/// Batch boolean of `a` with multiple tool meshes.
-/// Pairwise-disjoint tools are chunked (up to 4 tools / 256 faces per pass) into fast BVH boolean
-/// passes with automatic binary-split fallback on any grazing seam, while overlapping tools run sequentially.
 pub fn boolean_batch(
     a: &PolyMesh,
     tools: &[PolyMesh],
@@ -1430,8 +1291,6 @@ pub fn boolean_batch(
         }
         return Ok(acc);
     }
-    // Partition tools into bounded pairwise-disjoint batches (keeps 4-hole flanges in 1 pass
-    // while preventing 8-20+ hole rows from shattering 2 giant plate triangles with 500+ planes).
     const MAX_BATCH_TOOLS: usize = 4;
     const MAX_BATCH_FACES: usize = 256;
     let target_scale = a.aabb().size().len().max(1e-6);
@@ -1461,7 +1320,6 @@ pub fn boolean_batch(
                 next_bb.include(bbs[j].min);
                 next_bb.include(bbs[j].max);
                 let next_min = min_tool_dim.min(bbs[j].size().len());
-                // Avoid merging tiny tools across a huge span that would defeat extreme_ratio normalization.
                 if next_min < 0.04 * next_bb.size().len() {
                     continue;
                 }
@@ -1485,12 +1343,9 @@ mod tests {
 
     #[test]
     fn perturbation_drift_rejects_material_volume_change() {
-        // Audit residual: with dirty operands result_volume_sane cannot
-        // bound-check perturbed candidates (operand volumes untrustworthy),
-        // so acceptance must fall back to drift vs the unperturbed base.
         let a = make_box(2.0, 2.0, 2.0, 1);
         let b = make_box(2.0, 2.0, 2.0, 1);
-        let base = make_box(2.0, 2.0, 2.0, 1); // volume 8
+        let base = make_box(2.0, 2.0, 2.0, 1);
         let near = {
             let mut m = base.clone();
             m.scale(Vec3::new(1.0001, 1.0001, 1.0001));

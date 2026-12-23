@@ -1,4 +1,3 @@
-//! Planar convex-hull, polyline, and 2D segment distance helpers.
 use super::prelude::*;
 
 pub(crate) fn cross2(o: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -67,7 +66,6 @@ pub(crate) fn min_hull_caliper_width(hull: &[(f64, f64)]) -> f64 {
         if elen < 1e-12 {
             continue;
         }
-        // Inward/perpendicular unit normal (-ey, ex) / elen
         let nx = -ey / elen;
         let ny = ex / elen;
         let mut max_proj = 0.0f64;
@@ -101,7 +99,6 @@ pub(crate) fn point_in_convex_hull_2d(q: (f64, f64), hull: &[(f64, f64)], tol: f
         if elen < 1e-12 {
             continue;
         }
-        // CCW hull: interior is on the left, signed distance = cross / elen >= -tol
         let dist = ((b.0 - a.0) * (q.1 - a.1) - (b.1 - a.1) * (q.0 - a.0)) / elen;
         if dist < -tol {
             return false;
@@ -180,7 +177,6 @@ pub(crate) fn chain_gap_2d(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return f64::INFINITY;
     }
-    // Symmetric minimum distance between polylines A and B
     let mut min_d = f64::INFINITY;
     for &p in a {
         min_d = min_d.min(min_pt_to_polyline_2d(p, b));

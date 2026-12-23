@@ -1,4 +1,3 @@
-//! Renderer lookdev settings (`NprV3Settings`) and color-parsing helpers for `aetheria-render`.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,13 +6,10 @@ use serde::{Deserialize, Serialize};
 pub enum GpuLightKind {
     Point,
     Spot,
-    /// Rectangular area light (`size` = [width, height] meters; K-REN12).
     AreaRect,
-    /// Circular area light (`size[0]` = radius meters; K-REN12).
     AreaDisk,
 }
 
-/// Dynamic Point or Spot light evaluated in the GPU multi-light cel/MToon pass (`NprV3`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuExtraLight {
@@ -31,14 +27,10 @@ pub struct GpuExtraLight {
     pub spot_outer_cos: f32,
     #[serde(default)]
     pub cast_shadow: bool,
-    /// K-REN12 area-light size: `[width, height]` for rect, `[radius, _]` for disk (meters).
     #[serde(default = "default_light_size")]
     pub size: [f32; 2],
-    /// K-REN12 area-light up vector (rect orientation hint; default +Y).
     #[serde(default = "default_light_up")]
     pub up: [f32; 3],
-    /// K-REN12 correlated colour temperature in Kelvin (`0` = off; gains are
-    /// relative to 6500 K so untinted colours are unchanged at neutral).
     #[serde(default)]
     pub temperature_kelvin: f32,
 }
@@ -50,7 +42,6 @@ fn default_light_up() -> [f32; 3] {
     [0.0, 1.0, 0.0]
 }
 
-/// Tanner Helland correlated-colour-temperature → linear RGB (0..1 scaled).
 pub fn kelvin_to_rgb(temp_k: f32) -> [f32; 3] {
     let t = (temp_k.max(1000.0) / 100.0).max(1.0);
     let r = if t <= 66.0 {
@@ -73,7 +64,6 @@ pub fn kelvin_to_rgb(temp_k: f32) -> [f32; 3] {
     [r, g, b]
 }
 
-/// White-balance gains of `kelvin` relative to 6500 K (identity at 6500 K).
 pub fn kelvin_gains(kelvin: f32) -> [f32; 3] {
     if kelvin <= 0.0 {
         return [1.0, 1.0, 1.0];
@@ -154,23 +144,16 @@ pub struct NprV3Settings {
     pub dof_focus_z: f32,
     #[serde(alias = "dofAperture", default = "default_dof_aperture")]
     pub dof_aperture: f32,
-    /// K-REN18 physical DoF: f-stop (`0` = legacy normalized aperture path).
     #[serde(alias = "dofFstop", default)]
     pub dof_fstop: f32,
-    /// K-REN18 physical DoF: focal length in mm (default 50).
     #[serde(alias = "dofFocalMm", default = "default_dof_focal_mm")]
     pub dof_focal_mm: f32,
-    /// K-REN18 physical DoF: absolute focus distance in meters
-    /// (`0` = derive from normalized `dof_focus_z * scene_rad`).
     #[serde(alias = "dofFocusDistanceM", default)]
     pub dof_focus_distance_m: f32,
-    /// K-REN18 aperture blades (`0` = circular bokeh, `>=3` polygonal).
     #[serde(alias = "dofBlades", default)]
     pub dof_blades: u32,
-    /// K-REN18 aperture rotation in radians.
     #[serde(alias = "dofRotation", default)]
     pub dof_rotation: f32,
-    /// K-REN18 anamorphic ratio (x-axis CoC stretch; 1.0 = spherical).
     #[serde(alias = "dofRatio", default = "default_dof_ratio")]
     pub dof_ratio: f32,
     #[serde(alias = "pcssSoftness", default)]
@@ -185,35 +168,26 @@ pub struct NprV3Settings {
     pub ssgi_strength: f32,
     #[serde(alias = "ssrStrength", default)]
     pub ssr_strength: f32,
-    /// K-REN13 SSR raymarch thickness in meters (`0` = legacy 0.28/scene_rad).
     #[serde(alias = "ssrThicknessM", default)]
     pub ssr_thickness_m: f32,
-    /// K-REN13 SSR max raymarch distance in meters (`0` = legacy 4.5).
     #[serde(alias = "ssrMaxDistanceM", default)]
     pub ssr_max_distance_m: f32,
-    /// K-REN13 Fast-GI horizon rings (1..=4; `0` = legacy 2-ring SSGI).
     #[serde(alias = "fastGiRings", default)]
     pub fast_gi_rings: u32,
     #[serde(alias = "motionBlurStrength", default)]
     pub motion_blur_strength: f32,
-    /// K-REN12 per-light direct contribution luminance clamp (`0` = off).
     #[serde(alias = "directLightClamp", default)]
     pub direct_light_clamp: f32,
-    /// K-REN16 separable screen-space SSS strength (`0` = off).
     #[serde(alias = "sssStrength", default)]
     pub sss_strength: f32,
-    /// K-REN16 SSS blur radius in pixels at scene focal plane (default 6).
     #[serde(alias = "sssRadius", default = "default_sss_radius")]
     pub sss_radius: f32,
-    /// K-REN17 temporal anti-aliasing (Halton jitter + history blend).
     #[serde(alias = "taaEnabled", default)]
     pub taa_enabled: bool,
-    /// K-REN17 history weight (`0.9` default; clamped `0..=0.98` at packing).
     #[serde(alias = "taaBlend", default = "default_taa_blend")]
     pub taa_blend: f32,
     #[serde(alias = "irradianceProbe", default, skip_serializing_if = "Option::is_none")]
     pub irradiance_probe: Option<crate::pipeline::light_probes::IrradianceProbeSh>,
-    /// K-REN14 multiple sphere probes (max 4; empty = single-probe path).
     #[serde(alias = "sphereProbes", default, skip_serializing_if = "Vec::is_empty")]
     pub sphere_probes: Vec<crate::pipeline::light_probes::SphereProbeDesc>,
     #[serde(alias = "planarReflection", default, skip_serializing_if = "Option::is_none")]
@@ -415,7 +389,6 @@ impl NprV3Settings {
     }
 }
 
-/// Parses `#RRGGBB` or `#RRGGBBAA` hex colors into linear-friendly normalized `[r, g, b, a]` (0..=1).
 pub fn parse_hex_rgba(hex: &str, fallback: [f32; 4]) -> [f32; 4] {
     let s = hex.trim().trim_start_matches('#');
     let parse_byte = |range: std::ops::Range<usize>| -> Option<f32> {
@@ -441,7 +414,6 @@ pub fn parse_hex_rgba(hex: &str, fallback: [f32; 4]) -> [f32; 4] {
     }
 }
 
-/// Computes a harmonious cool-tinted cel shadow color from a base color.
 pub fn derive_cel_shadow(base: [f32; 4]) -> [f32; 4] {
     [
         (base[0] * 0.68).clamp(0.0, 1.0),

@@ -21,20 +21,12 @@ export interface VsePanelProps {
   playheadFrame?: number;
   fps?: number;
   channelHeaders?: ChannelHeaderLike[];
-  /** Waveform min/max peaks for the audio overview strip. */
   audioPeaks?: { min: number; max: number }[];
-  /** RGB parade histograms `[channel][bin]` counts (K-CMP15 data). */
   parade?: number[][];
   onSeek?: (frame: number) => void;
   onSelectStrip?: (id: string) => void;
 }
 
-/**
- * VSE panel (K-CMP20): channel-lane timeline with playhead, ruler
- * timecodes, waveform overview, and RGB-parade scope canvas.
- * Presentational — the parent owns the `StripStack` state and the
- * preview frame; edits flow back through the seek/select callbacks.
- */
 export const VsePanel = memo(function VsePanel({
   width = "100%",
   isFloating = false,

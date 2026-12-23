@@ -1,9 +1,7 @@
-//! Split-cut candidates and offline split-oracle sample types.
 use crate::uv_policy::{score_split_cut, SPLIT_FRACS, UV_SPLIT_FEATURE_DIM};
 
 use super::types::Chart;
 
-/// A single candidate 2D chart split cut (`4 axes × 7 fractions = 28` candidates) with cheap O(F) features.
 pub(crate) struct CutCandidate {
     pub(crate) axis: usize,
     pub(crate) cut_val: f64,
@@ -11,11 +9,9 @@ pub(crate) struct CutCandidate {
     pub(crate) score: i32,
 }
 
-/// Offline oracle sample for training the tiny `int4` chart split-cut pre-ranker (`UvSplitNet`).
 #[derive(Debug, Clone)]
 pub struct SplitOracleCandidate {
     pub feats: [f32; UV_SPLIT_FEATURE_DIM],
-    /// Exact post-LSCM relative bbox reduction `(parent_bb - sum_child_bb) / parent_bb` (or -1.0 if bad).
     pub exact_gain: f64,
 }
 
@@ -41,8 +37,6 @@ const CUT_AXES: [(f64, f64, f64, f64); 4] = [
     ),
 ];
 
-/// Extract cheap O(F_chart) 2D features for up to 28 candidate cuts (`U / V / +45° / -45° × 7 fracs`)
-/// on a concave chart, and score each candidate with `score_split_cut`.
 pub(crate) fn generate_cut_candidates(
     ch: &Chart,
     face_a: &[f64],
@@ -56,7 +50,6 @@ pub(crate) fn generate_cut_candidates(
     let max_wh = ch.w.max(ch.h).max(1e-9);
     let area3_safe = area3.max(1e-12);
 
-    // Precompute per-face UV centroid and 3D area once
     let mut f_uv_c: Vec<[f64; 2]> = Vec::with_capacity(nf);
     let mut f_area: Vec<f64> = Vec::with_capacity(nf);
     for (lfi, &fi) in ch.faces.iter().enumerate() {

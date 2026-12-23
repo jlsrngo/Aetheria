@@ -1,11 +1,7 @@
-// Pure track/clip helpers for the Clip Editor panel (roadmap M13).
-// Kept free of React/DOM so the marker math is unit-testable like the other
-// studio math modules (motionCurveMath, viewportToolMath).
 
 export interface ClipFrameImage {
   width: number;
   height: number;
-  /** Row-major grayscale values in [0, 1] (length = width * height). */
   data: ArrayLike<number>;
 }
 
@@ -17,14 +13,11 @@ export interface ClipTrackPoint {
 
 export interface ClipTrack {
   id: number;
-  /** Per-frame observations; `null` means not tracked (pending before start / lost). */
   positions: Array<ClipTrackPoint | null>;
 }
 
 export type TrackStatus = "active" | "lost" | "pending" | "unknown";
 
-/** Status of a track at `frameIndex`: pending before its first point, active while
- *  observations exist, lost after tracking stopped. */
 export function trackStatusAt(track: ClipTrack, frameIndex: number): TrackStatus {
   if (frameIndex < 0 || frameIndex >= track.positions.length) {
     return "unknown";
@@ -37,7 +30,6 @@ export function trackStatusAt(track: ClipTrack, frameIndex: number): TrackStatus
   return seenBefore ? "lost" : "pending";
 }
 
-/** Track polyline points from the first observation up to (and including) `frameIndex`. */
 export function trackPathUpTo(track: ClipTrack, frameIndex: number): Array<{ x: number; y: number }> {
   const points: Array<{ x: number; y: number }> = [];
   const end = Math.min(frameIndex, track.positions.length - 1);
@@ -50,7 +42,6 @@ export function trackPathUpTo(track: ClipTrack, frameIndex: number): Array<{ x: 
   return points;
 }
 
-/** Last known point at or before `frameIndex`, if any. */
 export function lastKnownPoint(
   track: ClipTrack,
   frameIndex: number,
@@ -63,7 +54,6 @@ export function lastKnownPoint(
   return null;
 }
 
-/** Number of frames with an accepted observation. */
 export function trackedFrameCount(track: ClipTrack): number {
   return track.positions.reduce((n, p) => (p ? n + 1 : n), 0);
 }
@@ -79,7 +69,6 @@ const MARKER_PALETTE = [
   "#FFD23E",
 ];
 
-/** Deterministic marker color per track id. */
 export function markerColor(trackId: number): string {
   const idx = ((trackId % MARKER_PALETTE.length) + MARKER_PALETTE.length) % MARKER_PALETTE.length;
   return MARKER_PALETTE[idx];

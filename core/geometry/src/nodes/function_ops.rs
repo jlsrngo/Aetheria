@@ -1,10 +1,3 @@
-//! Function nodes (kernel K-SIM19): 4x4 matrix ops, string suite, and
-//! list/bundle/closure remainder ops. Dispatch stays in `graph.rs`.
-//!
-//! Matrix convention: row-major `[f64; 16]`, column-vector application
-//! `p' = M * p`; `CombineMatrix` builds `T * R * S` (scale first).
-//! String values ride in `GeoValue::Str`; numbers stringify with
-//! integer-valued floats printed without decimals (Blender-style).
 
 use super::graph::GeometryNodeGraph;
 use super::rotation_field::{quat_from_euler_xyz, quat_normalize};
@@ -264,7 +257,6 @@ fn mat_apply(m: &Mat4, p: Vec3) -> Vec3 {
 }
 
 fn mat_det(m: &Mat4) -> f64 {
-    // Gaussian elimination with partial pivoting on a copy.
     let mut a = *m;
     let mut det = 1.0f64;
     for col in 0..4 {
@@ -298,7 +290,6 @@ fn mat_det(m: &Mat4) -> f64 {
 }
 
 fn mat_invert(m: &Mat4) -> Option<Mat4> {
-    // Gauss-Jordan with partial pivoting on augmented [M | I].
     let mut a = [[0.0f64; 8]; 4];
     for i in 0..4 {
         for j in 0..4 {
@@ -358,7 +349,6 @@ fn mat_transpose(m: &Mat4) -> Mat4 {
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {
-    // Classic iterative wildcard match ('*', '?').
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
@@ -589,8 +579,6 @@ pub(super) fn eval_function_op(
                 let mut total_w = 0.0f64;
                 for ch in line.chars() {
                     let (raw_adv, mut polys) = glyph_closed_outline(ch);
-                    // Blender's default Bfont uses ~0.691 cap height per 1.0 em Size
-                    // (vs 1.0 normalized height in `glyph_closed_outline`).
                     for lp in &mut polys {
                         for p in lp {
                             p[0] *= 0.90;

@@ -1,27 +1,14 @@
-//! Pure-Rust Shrinkage-Compensated Loop Subdivision (Loop 1987 + Deng & Ma 2012 weighted
-//! progressive interpolation, as used in Kiln Sec. 3.1).
-//!
-//! Solves `L(P*) = V` for corrected control points `P*` whose Loop limit surface interpolates
-//! the original vertices `V` (counteracting Loop contraction and preserving silhouettes/volume),
-//! then performs `levels` rounds of 1-to-4 Loop subdivision while preserving watertightness,
-//! open boundaries, optional sharp creases, UVs, vertex colors, materials, and named parts.
 
 use crate::math::{Vec2, Vec3};
 use crate::mesh::Mesh;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-/// Configuration for `subdivide_loop`.
 #[derive(Debug, Clone, Copy)]
 pub struct SubdivOptions {
-    /// Number of 1-to-4 Loop subdivision rounds (`1..=4`, default `1`).
     pub levels: usize,
-    /// Invert Loop limit weights via weighted progressive interpolation before subdividing (default `true`).
     pub compensate: bool,
-    /// Optional dihedral crease angle threshold in degrees (e.g. `Some(45.0)` preserves hard CAD edges;
-    /// `None` treats all interior edges as smooth, matching Kiln Sec. 3.1 proxy generation).
     pub crease_angle_deg: Option<f64>,
-    /// Progressive interpolation iterations for shrinkage compensation (default `12`).
     pub wpi_iters: usize,
 }
 
@@ -36,7 +23,6 @@ impl Default for SubdivOptions {
     }
 }
 
-/// Telemetry from `subdivide_loop`.
 #[derive(Debug, Clone, Copy)]
 pub struct SubdivReport {
     pub levels: usize,
@@ -45,9 +31,7 @@ pub struct SubdivReport {
     pub output_tris: usize,
     pub volume_before: f64,
     pub volume_after: f64,
-    /// Max residual `||L(P*) - V||` after progressive interpolation (`0.0` when `compensated == false`).
     pub limit_residual: f64,
-    /// Mean displacement of original vertices `||V_out[i] - V_in[i]||` after subdivision.
     pub mean_orig_disp: f64,
 }
 
@@ -60,7 +44,6 @@ fn edge_key(a: usize, b: usize) -> (usize, usize) {
     }
 }
 
-/// Exact Loop (1987) subdivision weight `beta(n)` for interior vertex of valence `n`.
 #[inline]
 fn loop_beta(n: usize) -> f64 {
     if n <= 3 {
@@ -72,7 +55,6 @@ fn loop_beta(n: usize) -> f64 {
     }
 }
 
-/// Exact Loop limit-surface neighbor weight `chi(n) = 1 / (3 / (8 * beta(n)) + n)`.
 #[inline]
 fn loop_limit_chi(n: usize) -> f64 {
     if n < 2 {
@@ -85,14 +67,13 @@ fn loop_limit_chi(n: usize) -> f64 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VertKind {
     SmoothInterior,
-    SmoothCrease(usize, usize), // exactly 2 crease/boundary neighbors
-    Corner,                     // >= 3 crease/boundary edges or non-manifold
+    SmoothCrease(usize, usize),
+    Corner,
 }
 
 struct SubdivTopo {
     nbrs: Vec<Vec<usize>>,
     vert_kind: Vec<VertKind>,
-    /// Undirected edge `(lo, hi)` -> `(is_crease_or_boundary, opposite_verts)`
     edges: HashMap<(usize, usize), (bool, Vec<usize>)>,
 }
 
@@ -165,7 +146,6 @@ fn analyze_topology(mesh: &Mesh, crease_cos: Option<f64>) -> SubdivTopo {
     }
 }
 
-/// Evaluate exact Loop limit surface position `L(p)` at vertex `vi`.
 #[inline]
 fn eval_limit_pos(p: &[Vec3], topo: &SubdivTopo, vi: usize) -> Vec3 {
     match topo.vert_kind[vi] {
@@ -187,8 +167,6 @@ fn eval_limit_pos(p: &[Vec3], topo: &SubdivTopo, vi: usize) -> Vec3 {
     }
 }
 
-/// Solve `L(P*) = V` via Gauss-Seidel Weighted Progressive Interpolation (Deng & Ma 2012)
-/// so the Loop limit surface interpolates original vertices `V` without shrinkage.
 fn solve_compensated_control_points(
     orig: &[Vec3],
     topo: &SubdivTopo,
@@ -197,7 +175,6 @@ fn solve_compensated_control_points(
     let n_v = orig.len();
     let mut ctrl = orig.to_vec();
 
-    // Compute per-vertex local average edge length for a generous stability guard on pathological vertices.
     let mut max_disp = vec![0.0_f64; n_v];
     for vi in 0..n_v {
         let ns = &topo.nbrs[vi];
@@ -212,7 +189,6 @@ fn solve_compensated_control_points(
         max_disp[vi] = (avg_l * 2.5).max(1e-6);
     }
 
-    // Gauss-Seidel relaxation with omega = 1.15 converges rapidly because eigenvalues of L lie in [0.2, 1.0].
     let omega = 1.15;
     let iters = iters.clamp(1, 32);
     for _ in 0..iters {
@@ -234,7 +210,6 @@ fn solve_compensated_control_points(
         }
     }
 
-    // Measure final max residual ||L(P*) - V||
     let mut max_res = 0.0_f64;
     for vi in 0..n_v {
         let res = (orig[vi] - eval_limit_pos(&ctrl, topo, vi)).len();
@@ -245,7 +220,6 @@ fn solve_compensated_control_points(
     (ctrl, max_res)
 }
 
-/// Apply one 1-to-4 Loop subdivision round to `mesh` while preserving UVs, colors, materials & parts.
 fn loop_subdivide_once(mesh: &mut Mesh, crease_cos: Option<f64>) {
     let topo = analyze_topology(mesh, crease_cos);
     let old_v_cnt = mesh.verts.len();
@@ -254,7 +228,6 @@ fn loop_subdivide_once(mesh: &mut Mesh, crease_cos: Option<f64>) {
     let keep_mats = mesh.has_materials();
     let keep_parts = mesh.has_parts();
 
-    // 1. Update even (existing) vertices via Loop masks.
     let mut new_verts: Vec<Vec3> = Vec::with_capacity(old_v_cnt + topo.edges.len());
     for vi in 0..old_v_cnt {
         let p = match topo.vert_kind[vi] {
@@ -288,7 +261,6 @@ fn loop_subdivide_once(mesh: &mut Mesh, crease_cos: Option<f64>) {
         Vec::new()
     };
 
-    // 2. Create odd (edge-midpoint) vertices in deterministic face-traversal order.
     let mut edge_mid: HashMap<(usize, usize), usize> = HashMap::with_capacity(topo.edges.len());
     for &t in &mesh.tris {
         if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
@@ -323,8 +295,6 @@ fn loop_subdivide_once(mesh: &mut Mesh, crease_cos: Option<f64>) {
         }
     }
 
-    // 3. Split each triangle `[a, b, c]` into 4 CCW child triangles:
-    //    `[a, mab, mca]`, `[mab, b, mbc]`, `[mca, mbc, c]`, `[mab, mbc, mca]`
     let old_f_cnt = mesh.tris.len();
     let mut new_tris: Vec<[usize; 3]> = Vec::with_capacity(old_f_cnt * 4);
     let mut new_uvs: Vec<[Vec2; 3]> = if keep_uvs {
@@ -393,9 +363,6 @@ fn loop_subdivide_once(mesh: &mut Mesh, crease_cos: Option<f64>) {
     }
 }
 
-/// Apply Shrinkage-Compensated (or standard) Loop subdivision to `mesh`.
-///
-/// Caps subdivision rounds automatically if triangle count would exceed `2_000_000`.
 pub fn subdivide_loop(mesh: &mut Mesh, opts: SubdivOptions) -> SubdivReport {
     let source_tris = mesh.tris.len();
     let volume_before = mesh.signed_volume().abs();
@@ -418,7 +385,6 @@ pub fn subdivide_loop(mesh: &mut Mesh, opts: SubdivOptions) -> SubdivReport {
         .crease_angle_deg
         .map(|deg| deg.clamp(1.0, 179.0).to_radians().cos());
 
-    // Step 1: Shrinkage compensation (invert Loop limit weights before subdivision, Kiln Sec. 3.1).
     let limit_residual = if opts.compensate {
         let topo = analyze_topology(mesh, crease_cos);
         let (ctrl, res) = solve_compensated_control_points(&orig_verts, &topo, opts.wpi_iters);
@@ -428,7 +394,6 @@ pub fn subdivide_loop(mesh: &mut Mesh, opts: SubdivOptions) -> SubdivReport {
         0.0
     };
 
-    // Step 2: Run `levels` rounds of 1-to-4 Loop subdivision with safe memory guard.
     let mut done_levels = 0usize;
     let max_levels = opts.levels.clamp(1, 4);
     for _ in 0..max_levels {

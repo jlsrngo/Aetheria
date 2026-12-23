@@ -33,17 +33,14 @@ describe("tree-utils", () => {
 
       const tree = buildTree(files);
 
-      // aetheria.json must be excluded
       expect(tree.find((n) => n.name === "aetheria.json")).toBeUndefined();
 
-      // Directories sorted before files
       expect(tree[0].name).toBe("src");
       expect(tree[0].isDir).toBe(true);
 
       expect(tree[1].name).toBe("README.md");
       expect(tree[1].isDir).toBe(false);
 
-      // Subtree checks
       const srcNode = tree[0];
       expect(srcNode.children.length).toBe(2);
       expect(srcNode.children[0].name).toBe("utils");

@@ -1,4 +1,3 @@
-//! Deterministic meters-to-millimeters unit detection and scaling bridge.
 
 use crate::print::PrintError;
 use crate::core::math::{Aabb, Vec3};
@@ -268,14 +267,13 @@ mod tests {
 
         let alpha = make_box(0.04, 0.04, 0.02, 1);
         let mut open_zeta = make_box(0.02, 0.02, 0.02, 2);
-        open_zeta.faces.pop(); // make non-manifold
+        open_zeta.faces.pop();
         let mut mid = PolyMesh::new();
         let v0 = mid.add_vert(Vec3::new(0.0, 0.0, 0.0));
         let v1 = mid.add_vert(Vec3::new(0.01, 0.0, 0.0));
         let v2 = mid.add_vert(Vec3::new(0.0, 0.01, 0.0));
         mid.add_face(vec![v0, v1, v2], 3, None);
 
-        // Insert in non-alphabetical order so last_part_name() is "alpha", not "zeta"
         scene.set_part("zeta", open_zeta).unwrap();
         scene.set_part("mid", mid).unwrap();
         scene.set_part("alpha", alpha).unwrap();

@@ -1,4 +1,3 @@
-//! OpenUSD ZIP bundle (.usdz) exporter.
 use super::usda::export_usda;
 use crate::io::prelude::*;
 
@@ -14,9 +13,6 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Package entries into a Pixar/Apple USDZ-compliant uncompressed ZIP (`STORE`, method 0) where
-/// every entry's payload byte offset is strictly aligned to a 64-byte boundary using the `0x1986`
-/// extra-field alignment header.
 fn pack_usdz_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let total_payload: usize = entries.iter().map(|(_, d)| d.len()).sum();
     let mut out = Vec::with_capacity(total_payload + entries.len() * 256 + 64);
@@ -44,21 +40,20 @@ fn pack_usdz_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let crc = crc32_ieee(data);
         let size = data.len() as u32;
 
-        // Local File Header (30 bytes + name + extra)
-        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes()); // signature
-        out.extend_from_slice(&20u16.to_le_bytes()); // version needed (2.0)
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&0u16.to_le_bytes()); // compression method: STORE (0)
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes()); // compressed size
-        out.extend_from_slice(&size.to_le_bytes()); // uncompressed size
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
         out.extend_from_slice(&(extra_len as u16).to_le_bytes());
         out.extend_from_slice(name_bytes);
         if extra_len >= 4 {
-            out.extend_from_slice(&0x1986u16.to_le_bytes()); // USDZ 64-byte alignment extra tag
+            out.extend_from_slice(&0x1986u16.to_le_bytes());
             out.extend_from_slice(&((extra_len - 4) as u16).to_le_bytes());
             out.resize(out.len() + (extra_len - 4), 0);
         }
@@ -76,43 +71,38 @@ fn pack_usdz_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let cd_start = out.len();
     for e in &cd_entries {
         let nb = e.name.as_bytes();
-        out.extend_from_slice(&0x0201_4B50u32.to_le_bytes()); // Central Directory Header
-        out.extend_from_slice(&20u16.to_le_bytes()); // version made by
-        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&0u16.to_le_bytes()); // STORE
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&e.crc.to_le_bytes());
         out.extend_from_slice(&e.size.to_le_bytes());
         out.extend_from_slice(&e.size.to_le_bytes());
         out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
-        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
-        out.extend_from_slice(&0u16.to_le_bytes()); // disk start
-        out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-        out.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&e.local_offset.to_le_bytes());
         out.extend_from_slice(nb);
     }
     let cd_size = out.len() - cd_start;
 
-    // End of Central Directory Record (22 bytes)
     out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // disk num
-    out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&(cd_entries.len() as u16).to_le_bytes());
     out.extend_from_slice(&(cd_entries.len() as u16).to_le_bytes());
     out.extend_from_slice(&(cd_size as u32).to_le_bytes());
     out.extend_from_slice(&(cd_start as u32).to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out.extend_from_slice(&0u16.to_le_bytes());
     out
 }
 
-/// Export a pure-Rust zero-dependency `.usdz` bundle (64-byte-aligned uncompressed ZIP)
-/// containing `asset.usda` (`UsdPreviewSurface` + `PhysicsMassAPI` + `PhysicsCollisionAPI` hulls)
-/// and embedded baked Normal / ORM / AO / Albedo PNG textures for Apple Quick Look, RealityKit,
-/// VisionOS, and NVIDIA Omniverse / Isaac Sim.
 pub fn export_usdz(asset: &AssetState, meters_per_unit: f64) -> Vec<u8> {
     let mut usda = export_usda(asset, meters_per_unit);
     let mut tex_entries: Vec<(&str, &[u8])> = Vec::new();

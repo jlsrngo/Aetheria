@@ -1,22 +1,3 @@
-//! Pure-Rust FBX (`.fbx` binary v7100–v7700 and ASCII v7400) mesh & rig importer/exporter.
-//!
-//! Imports `Geometry` `"Mesh"` nodes (`Vertices`, `PolygonVertexIndex`, named
-//! `LayerElementUV` layers, `LayerElementNormal` (`ByPolygonVertex`, `ByVertice`,
-//! `ByPolygon`, `AllSame`), `LayerElementColor`, `LayerElementTangent`),
-//! `Material` slots (`OO` Material->Model connections), full `Model` parent
-//! hierarchies with pivots/PreRotation/PostRotation/Geometric offsets, and
-//! `GlobalSettings` `UpAxis` + `UnitScaleFactor` normalization into Z-up
-//! meter-scale [`PolyMesh`] geometry.
-//!
-//! [`read_fbx_rigged_bytes_with_limits`] additionally returns the rig
-//! side-channel (GEO-03): `LimbNode` bones transformed into engine space,
-//! bind-pose (`TransformLink` preferred, `BindPose` fallback), Skin/Cluster
-//! weights remapped onto welded vertices, and `AnimationCurve` keyframes
-//! filtered by active `AnimationStack`/`Takes.Current`.
-//!
-//! [`write_fbx_ascii_bytes`] / [`write_fbx_ascii_bytes_with_unit`] export
-//! Z-up FBX 7.4 ASCII with `UnitScaleFactor`, `ByPolygonVertex` split normals,
-//! named UV layers, vertex colors, and material slots.
 
 use crate::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
 use crate::math::{Aabb, Vec3};
@@ -71,7 +52,6 @@ fn read_u64_le(b: &[u8], pos: &mut usize) -> Result<u64, String> {
     Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }
 
-/// Hard cap for one decompressed FBX array payload (audit F29).
 const MAX_FBX_ARRAY_BYTES: usize = 256 * 1024 * 1024;
 
 fn read_array_raw(b: &[u8], pos: &mut usize, elem_size: usize) -> Result<(usize, Vec<u8>), String> {
@@ -80,8 +60,6 @@ fn read_array_raw(b: &[u8], pos: &mut usize, elem_size: usize) -> Result<(usize,
     let comp_len = read_u32_le(b, pos)? as usize;
     let slice = b.get(*pos..*pos + comp_len).ok_or("FBX array EOF")?;
     *pos += comp_len;
-    // Audit F29: bound decompression by the declared element payload
-    // (and an absolute cap) instead of inflating unboundedly first.
     let expected = count.checked_mul(elem_size).ok_or("FBX array overflow")?;
     if expected > MAX_FBX_ARRAY_BYTES {
         return Err("FBX array payload exceeds 256MB safety cap".into());
@@ -96,8 +74,6 @@ fn read_array_raw(b: &[u8], pos: &mut usize, elem_size: usize) -> Result<(usize,
     if raw.len() < expected {
         return Err("FBX array payload smaller than expected element count".into());
     }
-    // Audit EF-N6: uncompressed payloads must match the declared size
-    // exactly; trailing garbage indicates a corrupt length field.
     if encoding == 0 && raw.len() != expected {
         return Err("FBX array payload length does not match declared element count".into());
     }
@@ -160,7 +136,6 @@ fn read_fbx_prop(b: &[u8], pos: &mut usize) -> Result<FbxProp, String> {
     }
 }
 
-/// Maximum FBX node nesting depth (audit F29: recursive parser guard).
 const MAX_FBX_NODE_DEPTH: usize = 128;
 
 fn read_fbx_node(b: &[u8], pos: &mut usize, v7500: bool, depth: usize) -> Result<Option<FbxNode>, String> {
@@ -287,46 +262,33 @@ struct ParsedFbxGeom {
     mat_mapping: FbxElemMap,
 }
 
-/// One `LimbNode` bone from an FBX rig (GEO-03).
 #[derive(Debug, Clone)]
 pub struct FbxBone {
     pub id: i64,
     pub name: String,
-    /// Parent bone id via the model hierarchy; `None` for roots whose
-    /// FBX parent is not itself a bone.
     pub parent_id: Option<i64>,
     pub translation: [f64; 3],
     pub rotation_deg: [f64; 3],
     pub scale: [f64; 3],
-    /// Bind-pose world matrix (row-major 4x4, FBX space) from the
-    /// `BindPose` object, falling back to the cluster `TransformLink`.
     pub bind_world: Option<[f64; 16]>,
 }
 
-/// One skin weight after remapping onto the welded import mesh.
 #[derive(Debug, Clone, Copy)]
 pub struct FbxSkinWeight {
-    /// Index into `FbxRiggedMesh::mesh.verts`.
     pub vertex: usize,
     pub bone_id: i64,
     pub weight: f64,
 }
 
-/// One FBX `AnimationCurve` resolved to a model property channel.
 #[derive(Debug, Clone)]
 pub struct FbxAnimCurve {
-    /// FBX `Model` id the curve drives.
     pub target_id: i64,
-    /// `Lcl Translation` / `Lcl Rotation` / `Lcl Scaling` (or other
-    /// property named by the `OP` connection).
     pub property: String,
-    /// `d|X` / `d|Y` / `d|Z`.
     pub channel: String,
     pub times_sec: Vec<f64>,
     pub values: Vec<f64>,
 }
 
-/// Mesh plus rig side-channel from [`read_fbx_rigged_bytes_with_limits`].
 #[derive(Debug, Clone)]
 pub struct FbxRiggedMesh {
     pub mesh: PolyMesh,
@@ -394,8 +356,6 @@ impl ParsedFbxModel {
     }
 
     fn local_matrix(&self) -> [f64; 16] {
-        // FBX SDK standard node local matrix:
-        // M = T * Roff * Rp * Rpre * R * Rpost^-1 * Rp^-1 * Soff * Sp * S * Sp^-1
         let t = fbx_m4_translate(self.lcl_t);
         let roff = fbx_m4_translate(self.rot_off);
         let rp = fbx_m4_translate(self.rot_piv);
@@ -456,7 +416,6 @@ fn fbx_m4_scale(s: [f64; 3]) -> [f64; 16] {
 }
 
 fn fbx_m4_rot_xyz(deg: [f64; 3]) -> [f64; 16] {
-    // Column-major R = Rz * Ry * Rx
     let (rx, ry, rz) = (deg[0].to_radians(), deg[1].to_radians(), deg[2].to_radians());
     let (sx, cx) = (rx.sin(), rx.cos());
     let (sy, cy) = (ry.sin(), ry.cos());
@@ -511,7 +470,6 @@ fn fbx_m4_transform_point(m: &[f64; 16], v: Vec3) -> Vec3 {
 }
 
 fn fbx_m4_normal_mat3(m: &[f64; 16]) -> [f64; 9] {
-    // Cofactor transpose (inverse transpose up to positive determinant scale).
     let (a00, a01, a02) = (m[0], m[4], m[8]);
     let (a10, a11, a12) = (m[1], m[5], m[9]);
     let (a20, a21, a22) = (m[2], m[6], m[10]);
@@ -555,9 +513,6 @@ struct ParsedFbxConn {
     property: Option<String>,
 }
 
-/// Declared FBX axis system (GlobalSettings): which file axis is
-/// Coord/Front/Up (0=X, 1=Y, 2=Z) with signs. Converts file space to
-/// engine Z-up (audit F1). Absent declaration = identity (legacy files).
 #[derive(Clone, Copy)]
 struct FbxAxisDecl {
     coord: i32,
@@ -621,7 +576,6 @@ impl FbxAxisDecl {
     }
 
     fn convert_bind_mat(&self, m: [f64; 16], unit_scale: f64) -> [f64; 16] {
-        // Conjugate 3x3 basis B * M3 * B^T and convert row-vector translation [12..14].
         let bx = |v: [f64; 3]| self.convert_vec3_arr(v);
         let b_inv = |v: [f64; 3]| -> [f64; 3] {
             let mut out = [0.0f64; 3];
@@ -667,7 +621,6 @@ impl FbxAxisDecl {
 struct ParsedFbxScene {
     geoms: Vec<(ParsedFbxGeom, [f64; 16], Vec<ParsedFbxMaterial>)>,
     bones: Vec<FbxBone>,
-    /// Skin clusters keyed by index into `geoms`.
     clusters_by_geom: HashMap<usize, Vec<ParsedFbxCluster>>,
     curves: Vec<FbxAnimCurve>,
     axis: Option<FbxAxisDecl>,
@@ -685,8 +638,6 @@ fn fbx_mat16(values: &[f64]) -> Option<[f64; 16]> {
     Some(m)
 }
 
-/// Resolve full world transform + geometric offset matrix for each geometry object
-/// across parent `Model -> Model` `OO` chains (audit F7).
 fn resolve_model_world_matrix(
     model_id: i64,
     model_by_id: &HashMap<i64, &ParsedFbxModel>,
@@ -710,18 +661,13 @@ fn resolve_model_world_matrix(
     world
 }
 
-/// Resolve bones / skin clusters / animation curves from the raw FBX
-/// object and connection tables shared by the binary and ASCII paths.
-/// `geom_index_by_id` maps a geometry object id to its position in
-/// `ParsedFbxScene::geoms`. Unresolvable rig fragments are skipped so a
-/// plain mesh import never regresses on rig-only oddities.
 #[allow(clippy::too_many_arguments)]
 fn resolve_fbx_rig(
     models: &[ParsedFbxModel],
-    deformers: &HashMap<i64, (String, String)>, // id -> (name, subtype)
+    deformers: &HashMap<i64, (String, String)>,
     clusters_raw: &HashMap<i64, ParsedFbxCluster>,
     bind_matrices: &HashMap<i64, [f64; 16]>,
-    curve_data: &HashMap<i64, (Vec<f64>, Vec<f64>)>, // id -> (times_sec, values)
+    curve_data: &HashMap<i64, (Vec<f64>, Vec<f64>)>,
     anim_stacks: &[(i64, String)],
     anim_layers: &HashSet<i64>,
     takes_current: Option<&str>,
@@ -739,7 +685,6 @@ fn resolve_fbx_rig(
             .unwrap_or(false)
     };
 
-    // Skin deformer id -> geometry index, via OO skin -> geometry.
     let mut skin_geom: HashMap<i64, usize> = HashMap::new();
     for c in conns.iter().filter(|c| c.kind == "OO") {
         if let Some((_, subtype)) = deformers.get(&c.child) {
@@ -754,8 +699,6 @@ fn resolve_fbx_rig(
     let mut clusters_by_geom: HashMap<usize, Vec<ParsedFbxCluster>> = HashMap::new();
     let mut cluster_bone: HashMap<i64, i64> = HashMap::new();
     for (cluster_id, raw) in clusters_raw {
-        // Bone link: OO connection between the cluster and a LimbNode
-        // model, in either direction (exporters differ).
         let bone_id = conns.iter().find_map(|c| {
             if c.kind != "OO" {
                 return None;
@@ -768,7 +711,6 @@ fn resolve_fbx_rig(
                 None
             }
         });
-        // Skin link: OO connection between the cluster and a Skin deformer.
         let geom_idx = conns.iter().find_map(|c| {
             if c.kind != "OO" {
                 return None;
@@ -804,8 +746,6 @@ fn resolve_fbx_rig(
             }
         });
         bone_is_root.insert(m.id, parent_id.is_none());
-        // Audit F17: prefer skin Cluster TransformLink over Pose BindPose
-        // (TransformLink reflects the weighted skeleton bind state; BindPose is fallback).
         let mut bind_world: Option<[f64; 16]> = None;
         for (cid, bid) in &cluster_bone {
             if *bid == m.id {
@@ -818,7 +758,6 @@ fn resolve_fbx_rig(
         if bind_world.is_none() {
             bind_world = bind_matrices.get(&m.id).copied();
         }
-        // Audit F18 + F25: scale translations to meters and convert root/world bind space to Z-up.
         let mut tr = [
             m.lcl_t[0] * unit_scale,
             m.lcl_t[1] * unit_scale,
@@ -852,8 +791,6 @@ fn resolve_fbx_rig(
         });
     }
 
-    // Audit F17: select active AnimationStack (from Takes.Current, else first stack)
-    // and collect active AnimationLayer ids to filter multi-take curve sets cleanly.
     let active_stack_id: Option<i64> = if anim_stacks.is_empty() {
         None
     } else if let Some(cur_name) = takes_current.filter(|s| !s.is_empty()) {
@@ -882,8 +819,6 @@ fn resolve_fbx_rig(
         }
     }
 
-    // Animation curves: OP curve -> curve-node ("d|X"…) and
-    // OP curve-node -> model ("Lcl Translation"…).
     let mut node_target: HashMap<i64, (i64, String)> = HashMap::new();
     let mut curve_channel: HashMap<i64, (i64, String)> = HashMap::new();
     for c in conns.iter().filter(|c| c.kind == "OP") {
@@ -983,8 +918,6 @@ fn prop_id(p: &FbxProp) -> Option<i64> {
     }
 }
 
-/// FBX object names are stored as `"<name>\0\x01<Class>"`; the display
-/// name is the part before the NUL separator.
 fn fbx_display_name(raw: &str) -> String {
     raw.split('\0').next().unwrap_or(raw).trim().to_string()
 }
@@ -1022,7 +955,6 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
     let mut anim_layers: HashSet<i64> = HashSet::new();
     let mut takes_current: Option<String> = None;
     let mut conns: Vec<ParsedFbxConn> = Vec::new();
-    // Declared axis system & unit scale pieces (audit F1, F25); signs default +1.
     let (mut ax_coord, mut ax_front, mut ax_up): (Option<i32>, Option<i32>, Option<i32>) =
         (None, None, None);
     let (mut ax_cs, mut ax_fs, mut ax_us) = (1.0f64, 1.0f64, 1.0f64);
@@ -1129,9 +1061,6 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                                     }
                                     "Normals" => {
                                         if let Some(FbxProp::F64Arr(arr)) = sub.props.first() {
-                                            // Audit EF-N1: a non-finite normal must error —
-                                            // dropping it would shift every NormalsIndex
-                                            // mapping after it (verts already Err above).
                                             for c in arr.chunks_exact(3) {
                                                 if !c.iter().all(|v| v.is_finite()) {
                                                     return Err("FBX contains non-finite normal".into());
@@ -1677,7 +1606,6 @@ fn ascii_prop_str(block: &str, name: &str) -> Option<String> {
     }
     None
 }
-/// ASCII axis parsing): `P: "UpAxis", "int", "Integer", "", 1`.
 fn ascii_prop_int(block: &str, name: &str) -> Option<i32> {
     let needle = format!("\"{name}\"");
     for line in block.lines() {
@@ -1732,8 +1660,6 @@ fn ascii_brace_end(text: &str, brace: usize) -> usize {
     text.len()
 }
 
-/// Scan top-level-ish `Keyword: <header> { <body> }` blocks, returning
-/// (header, body-including-braces) pairs in file order.
 fn ascii_scan_blocks<'a>(text: &'a str, keyword: &str) -> Vec<(String, &'a str)> {
     let mut out = Vec::new();
     let mut search = 0usize;
@@ -1898,8 +1824,6 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
             };
             if let Some(n_pay) = find_block_payload(n_blk, "Normals:") {
                 let nums: Vec<f64> = parse_ascii_numbers(n_pay);
-                // Audit EF-N1: same rule as the binary path — a non-finite
-                // normal errors instead of shifting NormalsIndex mapping.
                 for c in nums.chunks_exact(3) {
                     if !c.iter().all(|v| v.is_finite()) {
                         return Err("FBX ASCII contains non-finite normal".into());
@@ -2024,7 +1948,6 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
             });
         }
     }
-    // --- Rig side-channel (GEO-03): deformers, bind pose, stacks, curves, conns ---
     let mut anim_stacks: Vec<(i64, String)> = Vec::new();
     for (header, _body) in ascii_scan_blocks(text, "AnimationStack:") {
         if let Some(id) = ascii_header_id(&header, "AnimationStack:") {
@@ -2203,7 +2126,6 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
         .map(|(i, (g, _, _))| (g.id, i))
         .collect();
     let gs_block = ascii_scan_blocks(text, "GlobalSettings:");
-    // Audit F1 + F25: declared axis system & UnitScaleFactor from GlobalSettings.
     let axis = gs_block
         .first()
         .and_then(|(_h, body)| {
@@ -2249,15 +2171,10 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
     })
 }
 
-/// Writes an ASCII FBX 7.4 scene in meters (`Unit::Meter`).
 pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     write_fbx_ascii_bytes_with_unit(mesh, Unit::Meter)
 }
 
-/// Writes an ASCII FBX 7.4 scene (single Mesh geometry + identity Model)
-/// readable by this crate's ASCII importer and standard FBX parsers.
-/// Emits declared `UnitScaleFactor`, `ByPolygonVertex` split/corner normals,
-/// all named UV layers, vertex colors, and PBR material slots.
 pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Err("[CHECK] FBX export: empty mesh".into());
@@ -2272,7 +2189,6 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
     s.push_str("; FBX 7.4.0 project file\n");
     s.push_str("FBXHeaderExtension:  {\n    FBXHeaderVersion: 1003\n    FBXVersion: 7400\n}\n");
     s.push_str("GlobalSettings:  {\n    Version: 1000\n    Properties70:  {\n");
-    // Audit F1: declare the Z-up frame we actually write raw coordinates in.
     s.push_str("        P: \"UpAxis\", \"int\", \"Integer\", \"\", 2\n");
     s.push_str("        P: \"UpAxisSign\", \"int\", \"Integer\", \"\", 1\n");
     s.push_str("        P: \"FrontAxis\", \"int\", \"Integer\", \"\", 1\n");
@@ -2288,7 +2204,6 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
     s.push_str("References:  {\n}\n");
     s.push_str("Objects:  {\n");
 
-    // Geometry
     s.push_str("    Geometry: 3900100, \"Geometry::Mesh\", \"Mesh\" {\n");
     let vert_nums: Vec<String> = mesh
         .verts
@@ -2316,7 +2231,6 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
         poly_vals.len(),
         poly_vals.join(",")
     ));
-    // Audit F6: always emit ByPolygonVertex normals so split corner normals roundtrip.
     s.push_str("        LayerElementNormal: 0 {\n");
     s.push_str("            Version: 101\n            Name: \"\"\n");
     s.push_str("            MappingInformationType: \"ByPolygonVertex\"\n");
@@ -2347,7 +2261,6 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
     ));
     s.push_str("        }\n");
 
-    // Audit F20: collect named UV layers (active first) or fallback primary Face::uvs.
     let mut uv_sets: Vec<(String, Vec<&[[f32; 2]]>)> = Vec::new();
     if !mesh.uv_layers.is_empty() {
         let mut names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
@@ -2400,7 +2313,6 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
         s.push_str("        }\n");
     }
 
-    // Audit F22: export color layers or primary Face::colors.
     let mut color_sets: Vec<(String, Vec<&[[f32; 4]]>)> = Vec::new();
     if !mesh.color_layers.is_empty() {
         for (nm, per_face) in &mesh.color_layers {
@@ -2461,7 +2373,6 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
     }
     s.push_str("    }\n");
 
-    // Model (identity local TRS)
     s.push_str("    Model: 3900200, \"Model::Mesh\", \"Mesh\" {\n");
     s.push_str("        Version: 232\n");
     s.push_str("        Properties70:  {\n");
@@ -2473,7 +2384,6 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
     s.push_str("        Culling: \"CullingOff\"\n");
     s.push_str("    }\n");
 
-    // Material nodes (only when material slots are used)
     let mut used_mats: Vec<u16> = Vec::new();
     if any_mat {
         for mid in 0..mesh.materials.len() {
@@ -2506,7 +2416,6 @@ pub fn write_fbx_ascii_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Ve
     }
     s.push_str("}\n");
 
-    // Connections
     s.push_str("Connections:  {\n");
     s.push_str("    C: \"OO\", 3900100, 3900200\n");
     s.push_str("    C: \"OO\", 3900200, 0\n");
@@ -2621,12 +2530,10 @@ fn fbx_prop70_f64(buf: &mut Vec<u8>, name: &str, ptype: &str, label: &str, v: f6
     );
 }
 
-/// Writes a Binary FBX 7.4 scene in meters (`Unit::Meter`).
 pub fn write_fbx_binary_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     write_fbx_binary_bytes_with_unit(mesh, Unit::Meter)
 }
 
-/// Writes a Binary FBX 7.4 scene readable by Blender, Unreal, Unity, and Aetheria.
 pub fn write_fbx_binary_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Err("[CHECK] FBX export: empty mesh".into());
@@ -2979,7 +2886,6 @@ pub fn write_fbx_binary_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<V
     bin_fbx_node(&mut bin, "Takes", &[], Some(|b: &mut Vec<u8>| {
         bin_fbx_node(b, "Current", &[fbx_p_str("")], no_c);
     }));
-    // Root null sentinel.
     bin.extend_from_slice(&[0u8; 13]);
     Ok(bin)
 }
@@ -2996,8 +2902,6 @@ fn extract_fbx_scene(bytes: &[u8], max_bytes: usize) -> Result<ParsedFbxScene, S
     }
 }
 
-/// Build the welded mesh from parsed geometries, also returning the
-/// original-vertex -> welded-vertex map per geometry (for skin weights).
 fn build_fbx_mesh(
     geoms: Vec<(ParsedFbxGeom, [f64; 16], Vec<ParsedFbxMaterial>)>,
     max_faces: usize,
@@ -3027,7 +2931,6 @@ fn build_fbx_mesh(
     let mut tangent_acc: Vec<[f64; 4]> = Vec::new();
     let mut tangent_cnt: Vec<u32> = Vec::new();
     let mut vert_maps: Vec<Vec<Option<usize>>> = Vec::with_capacity(geoms.len());
-    // Accumulate named UV & Color layers across all faces before assigning.
     let mut face_uv_maps: BTreeMap<String, Vec<Vec<[f32; 2]>>> = BTreeMap::new();
     let mut uv_layer_order: Vec<String> = Vec::new();
     let mut face_col_maps: BTreeMap<String, Vec<Vec<[f32; 4]>>> = BTreeMap::new();
@@ -3052,7 +2955,6 @@ fn build_fbx_mesh(
             .iter()
             .map(|&v| {
                 let p = fbx_m4_transform_point(&mat4, v);
-                // Audit F1 + F25: declared file axes -> engine Z-up, scaled to meters.
                 let p = axis.map(|a| a.convert(p)).unwrap_or(p) * unit_scale;
                 bb.include(p);
                 p
@@ -3209,7 +3111,6 @@ fn build_fbx_mesh(
                             .and_then(|(ci, _)| (cur_cols[ci].len() == ncorners).then(|| cur_cols[ci].clone()));
                         rows.push(matched.unwrap_or_else(|| vec![[1.0, 1.0, 1.0, 1.0]; ncorners]));
                     }
-                    // Audit F6: per-corner split normals verbatim.
                     if cur_cns.len() == ncorners {
                         f.corner_normals = std::mem::take(&mut cur_cns);
                     }
@@ -3276,8 +3177,6 @@ fn build_fbx_mesh(
     if mesh.faces.is_empty() {
         return Err("FBX contained no valid polygon faces".into());
     }
-    // Audit F1: a negative-determinant axis declaration reflects the
-    // geometry; restore winding orientation before the volume check.
     if axis.is_some_and(|a| a.det_sign() < 0.0) {
         mesh.flip_winding();
     }
@@ -3288,7 +3187,6 @@ fn build_fbx_mesh(
     Ok((mesh, vert_maps))
 }
 
-/// Import a binary (v7100–v7700) or ASCII `.fbx` mesh with size and face budgets.
 pub fn read_fbx_bytes_with_limits(
     bytes: &[u8],
     max_bytes: usize,
@@ -3298,10 +3196,6 @@ pub fn read_fbx_bytes_with_limits(
     Ok(build_fbx_mesh(scene.geoms, max_faces, scene.axis, scene.unit_scale)?.0)
 }
 
-/// Import a binary or ASCII `.fbx` with its rig side-channel (GEO-03):
-/// the welded mesh plus `LimbNode` bones, skin weights remapped onto the
-/// welded vertices, and animation curves resolved through `OP`
-/// connections. Files without deformers yield empty rig vectors.
 pub fn read_fbx_rigged_bytes_with_limits(
     bytes: &[u8],
     max_bytes: usize,
@@ -3318,7 +3212,6 @@ pub fn read_fbx_rigged_bytes_with_limits(
     } = scene;
     let (mesh, vert_maps) = build_fbx_mesh(geoms, max_faces, axis, unit_scale)?;
     let mut skin_weights: Vec<FbxSkinWeight> = Vec::new();
-    // Deterministic order: geometry index, then cluster, then index list.
     let mut geom_keys: Vec<usize> = clusters_by_geom.keys().copied().collect();
     geom_keys.sort_unstable();
     for gi in geom_keys {
@@ -3407,7 +3300,6 @@ Objects:  {
         assert_eq!(m_ascii.faces.len(), 1);
         assert_eq!(m_ascii.faces[0].uvs, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
 
-        // Minimal v7400 binary FBX quad written with absolute file offsets
         let mut verts_raw = Vec::new();
         for f in [0.0f64, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0] {
             verts_raw.extend_from_slice(&f.to_le_bytes());
@@ -3447,8 +3339,6 @@ Objects:  {
 
     #[test]
     fn fbx_ascii_nonfinite_normal_errors() {
-        // Audit EF-N1 regression: a NaN normal component must error
-        // instead of dropping the triple and shifting NormalsIndex mapping.
         let ascii = br#"; FBX 7.4.0 project file
 Objects:  {
     Geometry: 1001, "Geometry::Quad", "Mesh" {
@@ -3487,8 +3377,6 @@ Objects:  {
 
     #[test]
     fn fbx_binary_model_trs_transforms_geometry() {
-        // Quad (0,0,0)(1,0,0)(1,1,0)(0,1,0) with Model TRS
-        // T=(10,20,30) R=(0,0,90) S=(2,1,1): p' = T + Rz90 * (S ∘ p).
         let expected = [
             [10.0, 20.0, 30.0],
             [10.0, 22.0, 30.0],
@@ -3604,9 +3492,6 @@ Objects:  {
 
     #[test]
     fn fbx_ascii_declared_yup_axes_convert_to_zup() {
-        // Audit F1 regression: GlobalSettings declares Y-up (UpAxis=1,
-        // FrontAxis=2 sign -1, CoordAxis=0); the file-space XZ quad at
-        // y=2 must land in the engine XY... Z-up vertical plane z=2.
         let ascii = br#"; FBX 7.4.0 project file
 GlobalSettings:  {
     Properties70:  {
@@ -3728,7 +3613,6 @@ Objects:  {
             "stored unit +z normals expected: {:?}",
             m.vertex_normals
         );
-        // Audit F6: the same normals persist per corner on the face.
         assert_eq!(m.faces.len(), 1);
         assert!(
             m.faces[0]
@@ -3758,10 +3642,6 @@ Objects:  {
 
     #[test]
     fn fbx_blender_rigged_fixture_recovers_bones_weights_and_curves() {
-        // GEO-03: real binary FBX exported by Blender 5.3.1: a quad with
-        // vertex groups bound to a 2-bone armature (plus the exporter's
-        // Tip_end leaf bone), one BindPose, and baked TRS animation
-        // curves (Tip Lcl Rotation d|Z goes 0 -> 45 degrees over frames).
         let bytes = include_bytes!("test_fixtures/blender_rigged.fbx");
         let rig = read_fbx_rigged_bytes_with_limits(bytes, 1024 * 1024, 10_000).unwrap();
         assert_eq!(rig.mesh.faces.len(), 1);
@@ -3786,8 +3666,6 @@ Objects:  {
                 .find(|w| w.vertex == vertex && w.bone_id == bone_id)
                 .map(|w| w.weight)
         };
-        // Polygon order 0,1,2,3 welds in that order; Blender groups:
-        // Root = verts {0,3}, Tip = verts {1,2}, all weights 1.0.
         assert_eq!(weight_of(0, root.id), Some(1.0));
         assert_eq!(weight_of(3, root.id), Some(1.0));
         assert_eq!(weight_of(1, tip.id), Some(1.0));
@@ -3808,16 +3686,12 @@ Objects:  {
         assert!(curve.values[0].abs() < 1e-6);
         assert!((curve.values[9] - 45.0).abs() < 1e-4, "values: {:?}", curve.values);
 
-        // The mesh-only entry point must keep working on the same file.
         let mesh = read_fbx_bytes_with_limits(bytes, 1024 * 1024, 10_000).unwrap();
         assert_eq!(mesh.faces.len(), 1);
     }
 
     #[test]
     fn fbx_ascii_rigged_scene_recovers_bones_weights_and_curves() {
-        // GEO-03 ASCII path: hand-written ASCII FBX in the standard node
-        // layout (Models with LimbNode subtype, Skin+Cluster deformers,
-        // BindPose, AnimationCurve/Node, OO/OP connections).
         let ascii = br#"; FBX 7.4.0 project file
 Objects:  {
     Geometry: 1001, "Geometry::Quad", "Mesh" {
@@ -3910,10 +3784,7 @@ Connections:  {
 
     #[test]
     fn fbx_deeply_nested_nodes_error_instead_of_stack_overflow() {
-        // Audit F29 regression: 300-deep node nesting must produce Err
-        // via the depth cap, never a stack overflow abort.
         fn nested_bytes(depth: usize) -> Vec<u8> {
-            // Each level: 13-byte header + 1-byte name; leaf span 27.
             let mut sizes = vec![27usize; depth];
             for i in (0..depth - 1).rev() {
                 sizes[i] = 14 + sizes[i + 1] + 13;
@@ -3949,8 +3820,6 @@ Connections:  {
 
     #[test]
     fn zlib_limited_rejects_expansion_beyond_cap() {
-        // Audit F29 regression: a zlib stored-block stream expanding far
-        // past the cap must Err; the same stream under a higher cap works.
         fn zlib_stored(payload: &[u8]) -> Vec<u8> {
             let mut out = vec![0x78u8, 0x01];
             let mut chunks = payload.chunks(65_535).peekable();
@@ -3991,7 +3860,6 @@ Connections:  {
         });
         m.faces[0].mat_id = 0;
         m.faces[1].mat_id = 1;
-        // Distinct per-corner split normals on face 0 (tilted inward corner)
         let n0 = Vec3::new(0.0, 0.0, -1.0);
         let n_tilted = Vec3::new(0.6, 0.0, -0.8).normalized();
         m.faces[0].corner_normals = vec![n0, n_tilted, n0, n0];
@@ -4022,22 +3890,17 @@ Connections:  {
         let bytes = write_fbx_ascii_bytes_with_unit(&m, Unit::Centimeter).unwrap();
         let back = read_fbx_bytes_with_limits(&bytes, 2 * 1024 * 1024, 10_000).unwrap();
 
-        // UnitScaleFactor = 1.0 (cm) -> scaled to meters (0.01 * extent 2.0 = 0.02m)
         let bb = back.aabb();
         let sz = bb.size();
         assert!((sz.x - 0.02).abs() < 1e-6, "expected 0.02m size, got {sz:?}");
-        // Multi-UV layer names preserved
         assert!(back.uv_layers.contains_key("UVMap"), "missing UVMap: {:?}", back.uv_layers.keys());
         assert!(back.uv_layers.contains_key("LightMap"), "missing LightMap: {:?}", back.uv_layers.keys());
         assert!((back.uv_layers["LightMap"][0][0][0] - 0.25).abs() < 1e-5);
-        // Color layer preserved
         assert!(back.color_layers.contains_key("Col"));
         assert!((back.color_layers["Col"][0][0][0] - 0.8).abs() < 1e-5);
-        // Materials parsed
         assert_eq!(back.materials.len(), 2);
         assert_eq!(back.materials[0].name, "Gold");
         assert!((back.materials[0].metallic - 0.9).abs() < 1e-5);
-        // Split corner normals preserved per corner (distinct corner 1 vs corner 0)
         assert_eq!(back.faces[0].corner_normals.len(), 4);
         assert!(
             (back.faces[0].corner_normals[0] - back.faces[0].corner_normals[1]).len() > 0.2,
@@ -4132,18 +3995,14 @@ Takes:  {
 }
 "#;
         let rig = read_fbx_rigged_bytes_with_limits(ascii, 1024 * 1024, 1000).unwrap();
-        // Hierarchy + GeometricTranslation: X = 10 + 1 = 11, Y-up y=5 -> Z-up z=5
         assert!(rig.mesh.verts.iter().any(|v| (v.x - 11.0).abs() < 1e-6 && (v.z - 5.0).abs() < 1e-6));
         assert!(rig.mesh.named_attributes.get("tangent").is_some(), "expected FBX tangent attribute");
 
-        // F17: TransformLink wins over BindPose (converted to Z-up z=7)
         let root = &rig.bones[0];
         let bw = root.bind_world.expect("bind_world");
         assert!((bw[14] - 7.0).abs() < 1e-6, "TransformLink Z-up translation expected 7.0, got {:?}", bw);
-        // F18: RootBone Lcl Translation Y-up (0,3,0) -> Z-up (0,0,3)
         assert!((root.translation[2] - 3.0).abs() < 1e-6, "got {:?}", root.translation);
 
-        // F17 active AnimStack + F18 Y-up curve d|Y -> d|Z
         assert_eq!(rig.animations.len(), 1);
         assert_eq!(rig.animations[0].channel, "d|Z");
         assert_eq!(rig.animations[0].values, vec![0.0, 4.0]);

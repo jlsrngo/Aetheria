@@ -1,4 +1,3 @@
-//! Per-mesh DFM audit pipeline and severity helpers.
 use super::prelude::*;
 use super::*;
 
@@ -115,9 +114,6 @@ pub fn audit_mesh(
     stats.bbox_max_mm = inv.bbox_max;
     stats.size_mm = inv.size;
 
-    // -------------------------------------------------------------------------
-    // Check 1: Watertight & Manifold
-    // -------------------------------------------------------------------------
     let is_watertight_ok = inv.watertight
         && inv.consistent_winding
         && inv.non_manifold_edges == 0
@@ -182,9 +178,6 @@ pub fn audit_mesh(
         });
     }
 
-    // -------------------------------------------------------------------------
-    // Check 2: Build Volume & Exclusion Zones
-    // -------------------------------------------------------------------------
     let usable_ox = printer.usable_origin_offset_mm[0];
     let usable_oy = printer.usable_origin_offset_mm[1];
     let usable_cx = usable_ox + 0.5 * printer.build_volume_mm[0];
@@ -354,9 +347,6 @@ pub fn audit_mesh(
         },
     );
 
-    // -------------------------------------------------------------------------
-    // Check 7 (early pass for bed faces): Bed Adhesion & Tipping Stability
-    // -------------------------------------------------------------------------
     let bed_eval = evaluate_part_bed_adhesion(
         mesh,
         &inv,
@@ -470,9 +460,6 @@ pub fn audit_mesh(
     }
     checks.insert("bed_adhesion".into(), bed_status);
 
-    // -------------------------------------------------------------------------
-    // Check 5: Bridge Spans vs Unsupported Ceilings
-    // -------------------------------------------------------------------------
     let max_bridge_mm = options
         .max_bridge_mm
         .unwrap_or_else(|| printer.max_bridge_mm.min(material.max_bridge_mm));
@@ -494,7 +481,6 @@ pub fn audit_mesh(
         if !is_ceiling_face[start_fi] || visited_ceiling[start_fi] {
             continue;
         }
-        // BFS connected coplanar ceiling faces
         let mut cluster = Vec::new();
         let mut queue = vec![start_fi];
         visited_ceiling[start_fi] = true;
@@ -533,7 +519,6 @@ pub fn audit_mesh(
             .sum::<f64>()
             / (cluster.len() as f64);
 
-        // Classify boundary edges of cluster
         let mut support_edges: Vec<(usize, usize)> = Vec::new();
         let mut unsupported_edges: Vec<(usize, usize)> = Vec::new();
         let mut all_boundary_verts: BTreeSet<usize> = BTreeSet::new();
@@ -588,7 +573,6 @@ pub fn audit_mesh(
 
         let chains = build_edge_chains(&support_edges);
 
-        // Determine whether this is an unsupported ceiling/cantilever or a bridge with a span
         let mut is_unsupported = false;
         let mut span_mm = 0.0f64;
 
@@ -610,7 +594,6 @@ pub fn audit_mesh(
             } else if is_closed {
                 is_unsupported = true;
             } else {
-                // Single open chain: check if support vertices are collinear or if any free corner lies outside support hull
                 let c_pts: Vec<(f64, f64)> = chain_verts
                     .iter()
                     .filter_map(|&vi| mesh.verts.get(vi).map(|p| (p.x, p.y)))
@@ -626,7 +609,6 @@ pub fn audit_mesh(
                 if is_nearly_collinear_2d(&c_pts, 0.5) || free_corner_outside_hull {
                     is_unsupported = true;
                 } else {
-                    // Multi-sided open U-shaped alcove: measure max excursion and open chord gap
                     let max_d = unsupported_verts
                         .iter()
                         .filter_map(|&vi| mesh.verts.get(vi))
@@ -640,7 +622,6 @@ pub fn audit_mesh(
                 }
             }
         } else {
-            // 2+ support chains: compute combined support hull, worst gap between chains, and worst unsupported ceiling excursion
             let chain_pts: Vec<Vec<(f64, f64)>> = chains
                 .iter()
                 .map(|c| {
@@ -792,9 +773,6 @@ pub fn audit_mesh(
     stats.unsupported_ceiling_count = unsupported_ceiling_count;
     checks.insert("bridges".into(), bridge_status);
 
-    // -------------------------------------------------------------------------
-    // Check 3: Overhang Angles
-    // -------------------------------------------------------------------------
     let limit_deg = options
         .overhang_deg
         .unwrap_or_else(|| printer.default_overhang_deg.min(material.max_overhang_deg));
@@ -875,9 +853,6 @@ pub fn audit_mesh(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Check 4: Floating Islands (Prong A Vertex-Plateau DSU + Prong B 2D Slice Contours)
-    // -------------------------------------------------------------------------
     if printer.tech == Tech::Sls {
         checks.insert("floating_islands".into(), DfmCheckStatus::Pass);
     } else {
@@ -885,7 +860,6 @@ pub fn audit_mesh(
         let mut island_locations: Vec<[f64; 3]> = Vec::new();
         let mut plateau_z_levels: Vec<f64> = Vec::new();
 
-        // Prong A: Vertex-Plateau Local Z-Minima
         let n_verts = mesh.verts.len();
         let mut dsu: Vec<usize> = (0..n_verts).collect();
         for &(u, v) in adj.edge_faces.keys() {
@@ -899,7 +873,6 @@ pub fn audit_mesh(
             plateau_verts.entry(root).or_default().push(vi);
         }
 
-        // Build vertex->neighbors adjacency from edge keys
         let mut vert_neighbors: Vec<Vec<usize>> = vec![Vec::new(); n_verts];
         for &(u, v) in adj.edge_faces.keys() {
             if u < n_verts && v < n_verts {
@@ -965,7 +938,6 @@ pub fn audit_mesh(
             }
         }
 
-        // Prong B: Custom 2D Slice-Contour Extractor & Winding-Number XY Overlap
         let z_max = inv.bbox_max[2];
         if sz > layer_h * 0.5 {
             let mut z_sched = Vec::new();
@@ -1070,9 +1042,6 @@ pub fn audit_mesh(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Check 6: Minimum Wall Thickness (5-Ray Cone BVH)
-    // -------------------------------------------------------------------------
     let min_wall = options
         .min_wall_mm
         .unwrap_or_else(|| printer.min_wall_mm.max(material.min_wall_mm));
@@ -1135,7 +1104,6 @@ pub fn audit_mesh(
 
             sample_pts.clear();
 
-            // Tier A: Primary interior sample + interior grid samples (respecting edge_margin)
             let primary_sample =
                 if patch.faces.len() == 1 && mesh.faces[patch.faces[0]].verts.len() <= 4 {
                     let fi = patch.faces[0];
@@ -1178,7 +1146,6 @@ pub fn audit_mesh(
                 extra_sample_budget = extra_sample_budget.saturating_sub(added);
             }
 
-            // Tier B: Narrow-region or <= 20 deg convex edge per-face centroid fallback
             for &fi in &patch.faces {
                 if face_areas[fi] < 1e-6 {
                     continue;
@@ -1204,7 +1171,6 @@ pub fn audit_mesh(
                 }
             }
 
-            // Tier C: Explicit < 20 deg convex razor-edge & narrow-cap blunt-razor inward probe
             for be in &patch.boundary_edges {
                 let Some(af) = be.adj_face else {
                     continue;
@@ -1242,7 +1208,6 @@ pub fn audit_mesh(
                 }
             }
 
-            // Tier D: Acute/opposing-face boundary vertex tip probes (catches < 20 deg pointed cones, pyramids & wide/chisel spearheads)
             collect_patch_vertex_tip_samples(
                 mesh,
                 patch_idx,
@@ -1369,14 +1334,8 @@ pub fn audit_mesh(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Check 8: Clearance (single mesh -> Pass)
-    // -------------------------------------------------------------------------
     checks.insert("clearance".into(), DfmCheckStatus::Pass);
 
-    // -------------------------------------------------------------------------
-    // Check 9: Material Compatibility & AMS/MMU Swaps / Purge / Mass / Time
-    // -------------------------------------------------------------------------
     let mut mat_status = DfmCheckStatus::Pass;
     let mut used_mats = BTreeSet::new();
     for f in &mesh.faces {
@@ -1462,7 +1421,6 @@ pub fn audit_mesh(
         });
     }
 
-    // Z-layer band swap count
     let num_layers = ((sz / layer_h).ceil() as usize).clamp(1, 50_000);
     let eff_layer_h = if num_layers == 50_000 && sz > 0.0 {
         sz / 50_000.0
@@ -1500,7 +1458,6 @@ pub fn audit_mesh(
                 if lm.contains(&cur) {
                     if k > 1 {
                         swaps += k - 1;
-                        // Prefer ending on another material in this layer
                         active_mat = lm.iter().copied().find(|&m| m != cur).or(Some(cur));
                     }
                 } else {
@@ -1520,7 +1477,6 @@ pub fn audit_mesh(
             printer.purge.swap_time_s,
         )
     } else if printer.toolheads > 1 {
-        // Multi-nozzle machine forced to use AMS for >toolheads colors
         (450.0, 55.0)
     } else {
         (

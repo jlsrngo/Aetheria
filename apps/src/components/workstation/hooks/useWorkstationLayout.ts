@@ -75,7 +75,6 @@ export function useWorkstationLayout({
   const onOpenCanvasRef = useRef(onOpenCanvas);
   onOpenCanvasRef.current = onOpenCanvas;
 
-  // Listen for top menubar global events
   useEffect(() => {
     const handleNewChatEvent = () => onNewChatRef.current();
     const handleSaveFileEvent = () => onSaveActiveTabRef.current();

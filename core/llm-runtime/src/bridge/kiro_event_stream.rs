@@ -1,4 +1,3 @@
-//! AWS CodeWhisperer Binary EventStream Frame Decoder for Kiro Bridge.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -6,7 +5,7 @@ use std::collections::HashMap;
 pub(crate) fn parse_kiro_event_stream(buf: &[u8]) -> (String, Vec<Value>) {
     let mut full_text = String::new();
     let mut tool_order: Vec<String> = Vec::new();
-    let mut tool_map: HashMap<String, (String, String)> = HashMap::new(); // id -> (name, input_acc)
+    let mut tool_map: HashMap<String, (String, String)> = HashMap::new();
 
     let mut offset = 0usize;
     while offset + 16 <= buf.len() {

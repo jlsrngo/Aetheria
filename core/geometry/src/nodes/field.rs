@@ -1,6 +1,3 @@
-//! Scalar field expressions and their per-element context
-//! (`geometry::nodes::field`, parity G38 split): `FieldContext`, scalar
-//! `FieldExpr`, and the shared scalar helpers they evaluate with.
 
 use super::color_field::ColorFieldExpr;
 use super::curve::{curve_handle_type_code, CurveSplineType, CurveTopology};
@@ -10,7 +7,6 @@ use super::vector_field::VectorFieldExpr;
 use crate::core::math::Vec3;
 use serde::{Deserialize, Serialize};
 
-/// Context passed into [`FieldExpr::eval`] for every sample point / vertex.
 #[derive(Debug, Clone)]
 pub struct FieldContext {
     pub index: usize,
@@ -18,96 +14,43 @@ pub struct FieldContext {
     pub pos: Vec3,
     pub normal: Vec3,
     pub seed: u64,
-    /// Face area for face/corner-domain evaluation (0 outside face domains).
     pub face_area: f64,
-    /// Dihedral edge angle in degrees for edge-domain evaluation.
     pub edge_angle_deg: f64,
-    /// Whether the current face is planar (face/corner domains).
     pub is_planar: bool,
-    /// Material index of the current face (face/corner domains).
     pub material_index: i64,
-    /// Stable per-element id (defaults to the element index at evaluation sites).
     pub id: i64,
-    /// Connected-component (island) index of the current element.
     pub island_id: i64,
-    /// UV coordinate of the current corner/face sample (face domains; `[0,0]` elsewhere).
     pub uv: [f64; 2],
-    /// Adjacent element count (neighbors by domain at the evaluation site).
     pub neighbor_count: f64,
-    /// Whether the current element touches a boundary edge/vertex.
     pub is_boundary: bool,
-    /// Shared mesh topology maps for topology fields (Blender mesh-topology
-    /// nodes); `None` outside mesh evaluation sites, where topology fields
-    /// yield `0.0`.
     pub topology: Option<std::sync::Arc<MeshTopology>>,
-    /// Global corner index when evaluating in the corner domain, else `-1`.
     pub corner_index: i64,
-    /// Shared curve topology maps for curve fields (Blender curve-topology
-    /// nodes); `None` outside curve evaluation sites.
     pub curve_topology: Option<std::sync::Arc<CurveTopology>>,
-    /// Spline (curve) index in curve domains, else `-1`.
     pub spline_index: i64,
-    /// Point index within its spline in the curve point domain, else `-1`.
     pub point_in_spline: i64,
-    /// Points in the current spline (0 outside curve domains).
     pub spline_point_count: usize,
-    /// Spline type code of the current spline in curve domains
-    /// (0=Poly, 1=Bezier, 2=Nurbs; see [`CurveSplineType`]).
     pub spline_type_code: i64,
-    /// Scene time in seconds for `FieldExpr::SceneTime` (K-SIM15);
-    /// 0 falls back to the thread-local scope set by graph evaluation.
     pub scene_time_s: f64,
-    /// NURBS order of the current spline (curve domains; 0 = unset,
-    /// `FieldExpr::NurbsOrder` falls back to the Blender default 4).
     pub nurbs_order: f64,
-    /// NURBS weight of the current point (curve point domain).
     pub nurbs_weight: f64,
-    /// Spline cyclic flag of the current spline (curve domains).
     pub spline_cyclic: f64,
-    /// Point radius of the current curve point (curve point domain;
-    /// Blender default 1.0 when no radius attribute is stored).
     pub curve_radius: f64,
-    /// Point tilt of the current curve point (curve point domain).
     pub curve_tilt: f64,
-    /// Spline resolution_per_segment (curve domains; 0 = unset, the
-    /// `SplineResolution` field falls back to Blender spline defaults).
     pub spline_resolution: f64,
-    /// Bezier handle positions of the current curve point (zero
-    /// outside evaluation sites that carry handles, e.g.
-    /// SetCurveHandles; see `VectorFieldExpr::CurveHandleLeft`).
     pub curve_handle_left: Vec3,
     pub curve_handle_right: Vec3,
-    /// Float-coerced named attributes of the input geometry (curve &
-    /// mesh evaluation sites), shared across elements; `None` outside
-    /// those sites, where `NamedFloatAttribute` yields its fallback.
     pub named_float_attributes: Option<std::sync::Arc<std::collections::BTreeMap<String, Vec<f64>>>>,
-    /// Vector-coerced named attributes (Float3 / Color RGB) across
-    /// mesh & curve evaluation sites (`VectorFieldExpr::NamedVectorAttribute`).
     pub named_vec_attributes: Option<std::sync::Arc<std::collections::BTreeMap<String, Vec<Vec3>>>>,
-    /// Color-coerced named attributes (Color / Float3+alpha=1) across
-    /// mesh & curve evaluation sites (`ColorFieldExpr::NamedColorAttribute`).
     pub named_color_attributes: Option<std::sync::Arc<std::collections::BTreeMap<String, Vec<[f64; 4]>>>>,
-    /// Unit tangent vector at the current element (curve spline tangent
-    /// or mesh UV/surface tangent; Blender Curve Tangent / Input Tangent).
     pub tangent: Vec3,
-    /// Grease Pencil stroke point color of the current GP point
-    /// (white outside GP evaluation sites).
     pub gp_color: [f64; 4],
-    /// Grease Pencil fill color of the current GP stroke.
     pub gp_fill_color: [f64; 4],
-    /// Grease Pencil stroke opacity (stroke domain).
     pub gp_opacity: f64,
-    /// Grease Pencil fill opacity (stroke domain).
     pub gp_fill_opacity: f64,
-    /// Grease Pencil point softness of the current GP point.
     pub gp_softness: f64,
-    /// Grease Pencil draw time of the current GP point (kernel D6).
     pub gp_draw_time: f64,
-    /// Grease Pencil fill id of the current GP stroke (kernel D6).
     pub gp_fill_id: f64,
-    /// Grease Pencil stroke visibility 0/1 (kernel D6).
     pub gp_visible: f64,
-    /// Grease Pencil material index of the current GP stroke (D6).
     pub gp_material_index: f64,
 }
 
@@ -115,8 +58,6 @@ thread_local! {
     static SCENE_TIME_S: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
-/// Sets the thread-local scene-time scope used by `FieldExpr::SceneTime`
-/// during graph evaluation; returns the previous value.
 pub fn set_scene_time_scope(t: f64) -> f64 {
     SCENE_TIME_S.with(|c| {
         let prev = c.get();
@@ -201,7 +142,6 @@ fn topology_current_corner(ctx: &FieldContext) -> i64 {
     }
 }
 
-/// Composable scalar field expression evaluated per element.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum FieldExpr {
@@ -213,56 +153,30 @@ pub enum FieldExpr {
     PosY,
     PosZ,
     DistanceFromOrigin,
-    /// Scene time in seconds (Blender Scene Time node, K-SIM15).
     SceneTime,
-    /// NURBS order of the current spline (Blender NURBS Order field).
     NurbsOrder,
-    /// Weight of the current control point (Blender NURBS Weight field).
     NurbsWeight,
-    /// Whether the current spline is cyclic (Blender Input Spline Cyclic).
     SplineCyclic,
-    /// Radius of the current curve point (Blender Input Radius field).
     CurveRadius,
-    /// Tilt of the current curve point (Blender Input Tilt field).
     CurveTilt,
-    /// Opacity of the current Grease Pencil stroke (Blender Grease
-    /// Pencil Opacity input field).
     GreasePencilOpacity,
-    /// Fill opacity of the current Grease Pencil stroke.
     GreasePencilFillOpacity,
-    /// Softness of the current Grease Pencil point (Blender Grease
-    /// Pencil Softness input field).
     GreasePencilSoftness,
-    /// Draw time of the current Grease Pencil point (kernel D6).
     GreasePencilDrawTime,
-    /// Fill id of the current Grease Pencil stroke (kernel D6).
     GreasePencilFillId,
-    /// Stroke visibility 0/1 of the current GP stroke (kernel D6).
     GreasePencilStrokeVisibility,
-    /// Material index of the current GP stroke (kernel D6).
     GreasePencilMaterialIndex,
-    /// Resolution per segment of the current spline (Blender Input
-    /// Spline Resolution field).
     SplineResolution,
-    /// Named float attribute by name with fallback (Blender Named
-    /// Attribute field across curve & mesh domains).
     NamedFloatAttribute {
         name: String,
         fallback: Box<FieldExpr>,
     },
-    /// Whether a named attribute exists on the current geometry
-    /// (`1.0` if present in float/vector/color maps, else `0.0`;
-    /// Blender Named Attribute `Exists` output socket).
     NamedAttributeExists {
         name: String,
     },
-    /// Length of the current edge in edge-domain evaluation (`0.0` outside edge domain).
     EdgeLength,
-    /// Whether the current edge is smooth-shaded (`1.0` / `0.0`; Blender Input Edge Smooth).
     EdgeSmooth,
-    /// Whether the current face is smooth-shaded (`1.0` / `0.0`; Blender Input Face Smooth).
     FaceSmooth,
-    /// Components of the current element's unit tangent (`ctx.tangent`).
     TangentX,
     TangentY,
     TangentZ,
@@ -296,13 +210,10 @@ pub enum FieldExpr {
         min: f64,
         max: f64,
     },
-    /// Raw element index as float.
     Index,
-    /// Per-element normal components.
     NormalX,
     NormalY,
     NormalZ,
-    /// Deterministic random value in `[0, 1]` keyed by element index (Blender Random Value by ID).
     RandomById {
         #[serde(default)]
         seed_offset: u64,
@@ -311,7 +222,6 @@ pub enum FieldExpr {
         a: Box<FieldExpr>,
         b: Box<FieldExpr>,
     },
-    /// Division; zero divisor yields `0.0` (documented, deterministic).
     Div {
         a: Box<FieldExpr>,
         b: Box<FieldExpr>,
@@ -334,45 +244,26 @@ pub enum FieldExpr {
     Sqrt {
         inner: Box<FieldExpr>,
     },
-    /// Euclidean modulo; zero divisor yields `0.0` (documented, deterministic).
     Mod {
         a: Box<FieldExpr>,
         b: Box<FieldExpr>,
     },
-    /// Stable element id (falls back to the element index when no explicit id is set).
     Id,
-    /// Face area (face/corner domains; 0 elsewhere).
     FaceArea,
-    /// Dihedral angle in degrees (edge domain; 0 elsewhere/boundary).
     EdgeAngle,
-    /// Whether the current face is planar, as 1.0/0.0 (face/corner domains).
     IsPlanar,
-    /// Material index of the current face (face/corner domains).
     MaterialIndex,
-    /// Material Selection (Blender material_selection field; audit F40):
-    /// 1.0 when the current element's material slot equals the index field.
     MaterialSelection {
         index: Box<FieldExpr>,
     },
-    /// Connected-component (island) index of the current element.
     IslandIndex,
-    /// Whether the current element is a spline endpoint (index 0 or last).
     IsEndpoint,
-    /// Normalized position along the current spline (curve point domains; equals IndexNorm).
     SplineParameter,
-    /// U coordinate of the current UV sample.
     UvX,
-    /// V coordinate of the current UV sample.
     UvY,
-    /// Adjacent-element count at the current element (Blender topology neighbor inputs).
     NeighborCount,
-    /// Whether the current element touches a boundary (Blender boundary selections).
     IsBoundary,
-    /// Global index of the current corner (corner domain; the element index elsewhere).
     CornerIndex,
-    /// Blender *Corners of Face*: a corner of a face chosen by sort index.
-    /// `face_index` defaults to the context index; negative sort indices wrap;
-    /// `sort_weight` (evaluated in the corner domain) stable-sorts candidates.
     CornersOfFace {
         #[serde(default)]
         face_index: Option<Box<FieldExpr>>,
@@ -381,7 +272,6 @@ pub enum FieldExpr {
         #[serde(default)]
         sort_weight: Option<Box<FieldExpr>>,
     },
-    /// Blender *Corners of Edge*: a corner attached to an edge, chosen by sort index.
     CornersOfEdge {
         #[serde(default)]
         edge_index: Option<Box<FieldExpr>>,
@@ -390,7 +280,6 @@ pub enum FieldExpr {
         #[serde(default)]
         sort_weight: Option<Box<FieldExpr>>,
     },
-    /// Blender *Corners of Vertex*: a corner attached to a vertex, chosen by sort index.
     CornersOfVertex {
         #[serde(default)]
         vertex_index: Option<Box<FieldExpr>>,
@@ -399,8 +288,6 @@ pub enum FieldExpr {
         #[serde(default)]
         sort_weight: Option<Box<FieldExpr>>,
     },
-    /// Blender *Edges of Vertex*: an edge attached to a vertex, chosen by sort index.
-    /// `sort_weight` is evaluated in the edge domain.
     EdgesOfVertex {
         #[serde(default)]
         vertex_index: Option<Box<FieldExpr>>,
@@ -409,138 +296,98 @@ pub enum FieldExpr {
         #[serde(default)]
         sort_weight: Option<Box<FieldExpr>>,
     },
-    /// Blender *Corners of Face* `Total` output: corners per face (0 if invalid).
     CornersOfFaceTotal {
         #[serde(default)]
         face_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Corners of Edge* `Total` output: corners per edge (0 if invalid).
     CornersOfEdgeTotal {
         #[serde(default)]
         edge_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Corners of Vertex* `Total` output: corners per vertex (0 if invalid).
     CornersOfVertexTotal {
         #[serde(default)]
         vertex_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Edges of Vertex* `Total` output: edges per vertex (0 if invalid).
     EdgesOfVertexTotal {
         #[serde(default)]
         vertex_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Face Neighbors* `Face Count`: neighbor faces of a face
-    /// (faces sharing an edge with it, excluding itself).
     FaceNeighborCount {
         #[serde(default)]
         face_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Edge Neighbors* `Face Count`: faces using an edge.
     EdgeNeighborFaceCount {
         #[serde(default)]
         edge_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Edge Vertices* `Vertex Index 1` (lower endpoint in this
-    /// kernel's sorted edge list).
     EdgeVertexIndex1 {
         #[serde(default)]
         edge_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Edge Vertices* `Vertex Index 2` (higher endpoint here).
     EdgeVertexIndex2 {
         #[serde(default)]
         edge_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Edges to Face Groups* `Face Group ID` (face domain;
-    /// `boundary_edges` field per edge, default all-boundary).
     FaceGroupId {
         #[serde(default)]
         boundary_edges: Option<Box<FieldExpr>>,
     },
-    /// Blender *Face of Corner*: face index of a corner (current corner by default).
     FaceOfCorner {
         #[serde(default)]
         corner_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Face of Corner* `Index in Face` output.
     IndexInFace {
         #[serde(default)]
         corner_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Vertex of Corner*: vertex index of a corner.
     VertexOfCorner {
         #[serde(default)]
         corner_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Edges of Corner* `Next Edge Index` output.
     NextEdgeOfCorner {
         #[serde(default)]
         corner_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Edges of Corner* `Previous Edge Index` output.
     PrevEdgeOfCorner {
         #[serde(default)]
         corner_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Offset Corner in Face*: corner moved by `offset` around its face.
     OffsetCornerInFace {
         #[serde(default)]
         corner_index: Option<Box<FieldExpr>>,
         #[serde(default)]
         offset: Option<Box<FieldExpr>>,
     },
-    /// X component of a vector field (Blender Separate Vector / Combine XYZ inverse).
     VecX { inner: Box<VectorFieldExpr> },
-    /// Y component of a vector field.
     VecY { inner: Box<VectorFieldExpr> },
-    /// Z component of a vector field.
     VecZ { inner: Box<VectorFieldExpr> },
-    /// Component of a vector field by index 0..2 (Blender Get Vector Component);
-    /// other indices yield `0.0`.
     VecComponent {
         inner: Box<VectorFieldExpr>,
         index: Box<FieldExpr>,
     },
-    /// Euclidean length of a vector field.
     VecLength { inner: Box<VectorFieldExpr> },
-    /// Dot product of two vector fields.
     VecDot {
         a: Box<VectorFieldExpr>,
         b: Box<VectorFieldExpr>,
     },
-    /// Red channel of a color field (Blender Separate Color, RGB mode).
     ColorRed { inner: Box<ColorFieldExpr> },
-    /// Green channel of a color field.
     ColorGreen { inner: Box<ColorFieldExpr> },
-    /// Blue channel of a color field.
     ColorBlue { inner: Box<ColorFieldExpr> },
-    /// Alpha channel of a color field.
     ColorAlpha { inner: Box<ColorFieldExpr> },
-    /// X Euler angle (radians) of a rotation field (Blender Separate Rotation).
     RotationEulerX { inner: Box<RotationFieldExpr> },
-    /// Y Euler angle (radians) of a rotation field.
     RotationEulerY { inner: Box<RotationFieldExpr> },
-    /// Z Euler angle (radians) of a rotation field.
     RotationEulerZ { inner: Box<RotationFieldExpr> },
-    /// Spline (curve) index of the current element in curve domains (else -1).
     SplineIndex,
-    /// Index of the current point within its spline in the curve point domain.
     PointIndexInSpline,
-    /// Spline type code of the current spline in curve domains
-    /// (0=Poly, 1=Bezier, 2=Nurbs; 0 outside curve domains).
     SplineType,
-    /// Blender *Curve of Point*: spline index of a point (current point by default).
     CurveOfPoint {
         #[serde(default)]
         point_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Curve of Point* `Index in Curve` output.
     IndexInCurve {
         #[serde(default)]
         point_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Points of Curve*: a point of a spline chosen by sort index
-    /// (negative wraps; `sort_weight` evaluated in the point domain).
     PointsOfCurve {
         #[serde(default)]
         curve_index: Option<Box<FieldExpr>>,
@@ -549,38 +396,26 @@ pub enum FieldExpr {
         #[serde(default)]
         sort_weight: Option<Box<FieldExpr>>,
     },
-    /// Blender *Points of Curve* `Total` output (0 if invalid).
     PointsOfCurveTotal {
         #[serde(default)]
         curve_index: Option<Box<FieldExpr>>,
     },
-    /// Blender *Spline Parameter* `Length` output: distance along the spline
-    /// for points; accumulated length before the spline in the curve domain.
     SplineLength,
-    /// Blender *Endpoint Selection*: 1.0 for the first `start_size` and last
-    /// `end_size` points of each spline (sizes are fields evaluated on the
-    /// current spline).
     EndpointSelection {
         start_size: Box<FieldExpr>,
         end_size: Box<FieldExpr>,
     },
-    /// Blender *Handle Type Selection*: 1.0 when the current Bezier point's
-    /// handle type (`mode`: "left"/"right"/"both") equals `handle_type`
-    /// ("free"/"auto"/"vector"/"align"); non-Bezier splines never match.
     HandleTypeSelection {
         handle_type: String,
         #[serde(default = "default_handle_mode_both")]
         mode: String,
     },
-    // --- K-SIM19 function nodes (scalar) ---
-    /// Blender Boolean Math node as a field (threshold > 0.5).
     BooleanMath {
         a: Box<FieldExpr>,
         #[serde(default)]
         b: Option<Box<FieldExpr>>,
         operation: String,
     },
-    /// Blender Compare node as a field.
     Compare {
         a: Box<FieldExpr>,
         b: Box<FieldExpr>,
@@ -588,33 +423,28 @@ pub enum FieldExpr {
         #[serde(default)]
         epsilon: f64,
     },
-    /// Blender Integer Math node as a field.
     IntegerMath {
         a: Box<FieldExpr>,
         #[serde(default)]
         b: Option<Box<FieldExpr>>,
         operation: String,
     },
-    /// Blender Bit Math node as a field.
     BitMath {
         a: Box<FieldExpr>,
         #[serde(default)]
         b: Option<Box<FieldExpr>>,
         operation: String,
     },
-    /// Blender Float to Integer node as a field (`mode`: round/floor/ceil/trunc).
     FloatToInteger {
         inner: Box<FieldExpr>,
         #[serde(default = "default_round_mode")]
         mode: String,
     },
-    /// Blender Hash Value node: deterministic hash of a scalar input.
     HashValue {
         value: Box<FieldExpr>,
         #[serde(default)]
         seed_offset: u64,
     },
-    /// Blender Map Range node as a field (linear mode).
     MapRange {
         value: Box<FieldExpr>,
         from_min: f64,
@@ -624,7 +454,6 @@ pub enum FieldExpr {
         #[serde(default = "default_true_bool_field")]
         clamp_result: bool,
     },
-    /// Blender Map Range node with full interpolation modes (`linear`, `stepped`, `smoothstep`, `smootherstep`).
     MapRangeMode {
         value: Box<FieldExpr>,
         from_min: f64,
@@ -638,7 +467,6 @@ pub enum FieldExpr {
         #[serde(default = "default_true_bool_field")]
         clamp_result: bool,
     },
-    /// Blender Noise Texture node (3D/4D FBM value noise with octaves, roughness, lacunarity).
     NoiseTexture {
         #[serde(default = "default_one_f64")]
         scale: f64,
@@ -653,8 +481,6 @@ pub enum FieldExpr {
         #[serde(default)]
         seed_offset: u64,
     },
-    /// Voronoi F1 distance field (Blender Voronoi Texture Distance output,
-    /// feature points jittered per unit cell by hash).
     VoronoiF1 {
         #[serde(default = "default_one_f64")]
         scale: f64,
@@ -813,9 +639,6 @@ impl FieldExpr {
                 }
             }
             Self::SplineParameter => {
-                // Blender Spline Parameter Factor: arc-length portion along the
-                // spline (points) or accumulated-length portion (curve domain).
-                // Falls back to IndexNorm outside curve contexts (legacy behavior).
                 match &ctx.curve_topology {
                     Some(topo) if ctx.point_in_spline >= 0 && ctx.spline_index >= 0 => {
                         let s = ctx.spline_index as usize;
@@ -914,9 +737,9 @@ impl FieldExpr {
                 if ctx.spline_resolution > 0.0 {
                     ctx.spline_resolution
                 } else if ctx.spline_type_code == 1 || ctx.spline_type_code == 2 {
-                    12.0 // Blender default resolution_u for bezier/nurbs splines
+                    12.0
                 } else {
-                    1.0 // poly splines are not subdivided
+                    1.0
                 }
             }
             Self::BooleanMath { a, b, operation } => {
@@ -1129,8 +952,6 @@ impl FieldExpr {
             }
             Self::IslandIndex => ctx.island_id as f64,
             Self::IsEndpoint => {
-                // Spline-local endpoint test when curve contexts are present
-                // (multi-spline correct); legacy element-index test otherwise.
                 let endpoint = if ctx.curve_topology.is_some()
                     && ctx.point_in_spline >= 0
                     && ctx.spline_point_count > 0
@@ -1551,7 +1372,6 @@ impl FieldExpr {
                     ctx.spline_point_count,
                 ) else {
                     return if start_size.eval(ctx) >= 1.0 || end_size.eval(ctx) >= 1.0 {
-                        // No curve context: fall back to element endpoints when sizes cover them.
                         if ctx.count > 0 && (ctx.index == 0 || ctx.index + 1 >= ctx.count) {
                             1.0
                         } else {

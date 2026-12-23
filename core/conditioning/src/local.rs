@@ -1,9 +1,3 @@
-//! Pure-Rust Region-Locked Local Repair & Remesh (`K / R / U` masking), inspired by Kiln's
-//! protected context (`K`), boundary transition band (`R`), and editable interior (`U \ R`).
-//!
-//! Guarantees strict preservation of all faces, vertices, UVs, and vertex colors inside `K`,
-//! locks every interface seam edge on `∂(K, U)` (`IC% = 100%`), applies damped smoothing in `R`,
-//! and performs crease/UV-preserving Botsch–Kobbelt remeshing + BVH projection strictly inside `U`.
 
 use crate::bvh::TriBvh;
 use crate::math::{Vec2, Vec3};
@@ -11,51 +5,31 @@ use crate::mesh::Mesh;
 use crate::repair::fill_holes;
 use std::collections::{HashMap, HashSet};
 
-/// Cos(35°) threshold for sharp crease feature preservation during local remeshing.
 const CREASE_COS: f64 = 0.819152;
-const SQRT3_4: f64 = 6.928203230275509; // 4 * sqrt(3)
+const SQRT3_4: f64 = 6.928203230275509;
 
-/// How initial seed faces `S` are chosen before expanding to editable region `U`.
 #[derive(Debug, Clone)]
 pub enum LocalSelection {
-    /// Automatic defect detection: open holes (filled first when `fill_open_holes` is true),
-    /// BVH self-intersections, sliver triangles (`quality < sliver_thresh`), and extreme valence.
     AutoDefects,
-    /// Only BVH self-intersecting triangle clusters.
     SelfIntersections,
-    /// Only low-quality sliver/needle triangles (`quality < sliver_thresh`).
     Slivers,
-    /// Boundary / hole regions (fills open holes when `fill_open_holes` is true and seeds caps).
     Holes,
-    /// Explicit 3D sphere selection: faces with centroid or any vertex within `radius` of `center`.
     Sphere { center: Vec3, radius: f64 },
-    /// Explicit 3D AABB box selection (open bounds use `NEG_INFINITY` / `INFINITY`).
     Box { min: Vec3, max: Vec3 },
-    /// Named multi-part sub-mesh selection (`mesh.part_names`).
     Part(String),
 }
 
-/// Configuration for region-locked local repair & remeshing.
 #[derive(Debug, Clone)]
 pub struct LocalRemeshOptions {
     pub selection: LocalSelection,
-    /// Number of vertex-adjacency rings to expand seed faces `S` into editable region `U` (default `1`).
     pub rings: usize,
-    /// Botsch–Kobbelt remesh iterations inside `U` (default `3`).
     pub iters: usize,
-    /// Optional explicit target edge length inside `U` (`None` = match seam median edge length).
     pub target_edge_len: Option<f64>,
-    /// Density multiplier relative to seam edge length (`> 1.0` refines denser, `< 1.0` coarsens; default `1.0`).
     pub density: f64,
-    /// Sliver triangle quality threshold in `(0, 1)` (`4*sqrt(3)*A / sum(l^2)`, default `0.30`).
     pub sliver_thresh: f64,
-    /// Tangential smoothing factor in `U \ R` (`R` uses `0.5 * smooth`; default `0.35`).
     pub smooth: f64,
-    /// Project smoothed vertices back onto the clean reference BVH (default `true`).
     pub project: bool,
-    /// Fill open boundary holes before seeding when using `AutoDefects` or `Holes` (default `true`).
     pub fill_open_holes: bool,
-    /// Max hole loop edge count when `fill_open_holes` is enabled (default `128`).
     pub max_hole_edges: usize,
 }
 
@@ -76,31 +50,19 @@ impl Default for LocalRemeshOptions {
     }
 }
 
-/// Telemetry & strict interface-integrity report for `local_remesh`.
 #[derive(Debug, Clone)]
 pub struct LocalRemeshReport {
-    /// Untouched protected faces in `K`.
     pub protected_faces: usize,
-    /// Untouched protected vertices in `K` (including locked interface seam vertices).
     pub protected_verts: usize,
-    /// Boundary transition band faces in `R` (faces in `U` incident to seam `∂(K, U)`).
     pub band_faces: usize,
-    /// Editable interior faces in `U \ R` prior to refinement.
     pub interior_faces_before: usize,
-    /// Total faces in `U` after refinement.
     pub edited_faces_after: usize,
-    /// Number of expected manifold interface seam edges between `K` and `U`.
     pub interface_edges: usize,
-    /// Kiln `IC%` (`0..100`): fraction of interface seam edges shared by exactly 1 untouched `K` face
-    /// and 1 valid opposite-winding `U` face (100.0% on manifold boundaries).
     pub interface_completeness_pct: f64,
-    /// Defect face count (slivers + self-intersections) before vs after.
     pub defects_before: usize,
     pub defects_after: usize,
-    /// Minimum triangle quality in `U` before vs after (`0..1`).
     pub min_quality_before: f64,
     pub min_quality_after: f64,
-    /// Number of open holes capped prior to local refinement.
     pub holes_filled: usize,
 }
 
@@ -134,12 +96,6 @@ pub fn tri_quality(verts: &[Vec3], t: [usize; 3]) -> f64 {
     }
 }
 
-/// Perform region-locked local repair & remeshing (`K / R / U` masking) on `mesh`.
-///
-/// - Protected region `K`: every face, vertex position, UV, and color is strictly preserved.
-/// - Seam `∂(K, U)`: every vertex and edge on the interface is strictly locked (`IC% = 100%`).
-/// - Transition band `R ⊂ U`: damped smoothing (`0.5 * smooth`) for seamless blending with `K`.
-/// - Editable interior `U \ R`: full isotropic remeshing (split, collapse, valence flip, smooth + BVH project).
 pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshReport {
     if mesh.tris.len() < 4 {
         return LocalRemeshReport {
@@ -162,7 +118,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     let mut holes_filled = 0usize;
     let pre_fill_tris = mesh.tris.len();
 
-    // Optional hole capping before seeding when targeting holes or auto-defects.
     if opts.fill_open_holes
         && matches!(
             opts.selection,
@@ -171,7 +126,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     {
         let filled = fill_holes(mesh, opts.max_hole_edges.max(3));
         holes_filled = filled;
-        // If mesh had UVs before fill_holes, fill_holes cleared or didn't extend them — keep consistent.
         if mesh.uvs.len() != mesh.tris.len() {
             mesh.uvs.clear();
         }
@@ -180,7 +134,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     let f_cnt = mesh.tris.len();
     let v_cnt = mesh.verts.len();
 
-    // Build reference BVH and measure initial defects.
     let full_bvh = TriBvh::build(mesh);
     let si_tris_vec = full_bvh.self_intersecting_tris(mesh);
     let mut is_si = vec![false; f_cnt];
@@ -198,21 +151,17 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     }
     let defects_before = (0..f_cnt).filter(|&ti| is_si[ti] || is_sliver[ti]).count();
 
-    // Step 1: Identify seed faces S according to `opts.selection`.
     let mut seed_face = vec![false; f_cnt];
     match &opts.selection {
         LocalSelection::AutoDefects => {
-            // Newly filled hole caps
             for ti in pre_fill_tris..f_cnt {
                 seed_face[ti] = true;
             }
-            // Self-intersections and slivers
             for ti in 0..f_cnt {
                 if is_si[ti] || is_sliver[ti] {
                     seed_face[ti] = true;
                 }
             }
-            // Boundary-adjacent and non-manifold-adjacent faces
             mark_boundary_and_nm_faces(mesh, &mut seed_face);
         }
         LocalSelection::SelfIntersections => {
@@ -288,7 +237,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         }
     }
 
-    // If no seed faces matched, return cleanly without mutating the mesh!
     let seed_cnt = seed_face.iter().filter(|&&b| b).count();
     if seed_cnt == 0 {
         let min_q = mesh
@@ -312,7 +260,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         };
     }
 
-    // Step 2: Expand seed faces S by `opts.rings` vertex-adjacency rings to form editable region U.
     let mut in_u = seed_face.clone();
     let rings = opts.rings.min(8);
     if rings > 0 {
@@ -338,8 +285,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         }
     }
 
-    // Step 3: Partition vertices and faces into K (protected), ∂(K, U) (locked seam),
-    // R (boundary transition band inside U), and U \ R (editable interior).
     let mut in_k_vert = vec![false; v_cnt];
     let mut in_u_vert = vec![false; v_cnt];
     let mut protected_faces = 0usize;
@@ -356,15 +301,11 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         }
     }
 
-    // Locked vertices = every vertex belonging to any face in K (includes strictly-K and seam ∂(K, U)).
     let locked_vert: Vec<bool> = in_k_vert.clone();
     let protected_verts = locked_vert.iter().filter(|&&b| b).count();
 
-    // Seam vertices ∂(K, U) = vertices shared by at least one K face and one U face.
     let seam_vert: Vec<bool> = (0..v_cnt).map(|v| in_k_vert[v] && in_u_vert[v]).collect();
 
-    // Record exact expected interface seam edges `(min, max) -> (k_tri_idx, k_directed_edge_u_lt_v)`
-    // so we can lock them and verify exact Kiln `IC%` after local remeshing!
     let mut seam_edges: HashMap<(usize, usize), (usize, bool)> = HashMap::new();
     let mut edge_inc: HashMap<(usize, usize), Vec<(usize, bool)>> =
         HashMap::with_capacity(f_cnt * 2);
@@ -387,7 +328,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         }
     }
 
-    // Classify faces in U into boundary band R (touching any seam vertex) vs interior U \ R.
     let mut band_faces = 0usize;
     let mut interior_faces_before = 0usize;
     let mut min_quality_before = 1.0_f64;
@@ -414,7 +354,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         }
     }
 
-    // Compute target edge length inside U: prefer seam median edge length so U seamlessly matches K!
     let base_l = if let Some(el) = opts.target_edge_len.filter(|&x| x.is_finite() && x > 1e-6) {
         el
     } else if !seam_edge_lens.is_empty() {
@@ -429,8 +368,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     let hi_len = target_l * (4.0 / 3.0);
     let lo_len = target_l * (4.0 / 5.0);
 
-    // Build projection reference BVH: if U contains self-intersections, build clean BVH from
-    // non-intersecting triangles so fairing untangles folds instead of re-projecting onto them!
     let clean_bvh_opt = if opts.project {
         if u_has_si {
             let mut clean_mesh = Mesh::new("clean_ref");
@@ -452,12 +389,9 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         None
     };
 
-    // Track per-vertex locked status dynamically as new interior vertices are created in U!
     let mut v_locked = locked_vert;
     let mut v_is_seam = seam_vert;
-    // Track per-face editable flag dynamically as faces in U are split/collapsed!
     let mut f_in_u = in_u;
-    // Track which vertices started as self-intersecting (fair freely without re-pinning to bad surface)
     let mut v_untangle = vec![false; v_cnt];
     for (ti, &t) in mesh.tris.iter().enumerate() {
         if is_si[ti] && f_in_u[ti] {
@@ -469,7 +403,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         }
     }
 
-    // Step 4: Region-locked Botsch–Kobbelt iterations strictly inside U!
     let iters = opts.iters.clamp(1, 10);
     let smooth_lambda = opts.smooth.clamp(0.0, 0.85);
     let tri_cap = (mesh.tris.len() + (f_in_u.iter().filter(|&&b| b).count() * 6).max(64))
@@ -498,7 +431,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         );
     }
 
-    // Step 5: Verify strict Interface Completeness (`IC%`) and post-refinement defect reduction!
     let interface_edges = seam_edges.len();
     let interface_completeness_pct = if interface_edges == 0 {
         100.0
@@ -538,9 +470,6 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         100.0 * complete as f64 / interface_edges as f64
     };
 
-    // Compact any unused vertices ONLY if they are strictly unlocked (never reindex K vertices!).
-    // Keeping vertex indices untouched guarantees 100% index stability for K; instead we only
-    // report exact counts and verify post-refinement defects.
     let edited_faces_after = f_in_u.iter().filter(|&&b| b).count();
     let min_quality_after = mesh
         .tris
@@ -603,8 +532,6 @@ fn median(vals: &mut [f64]) -> f64 {
     vals[vals.len() / 2]
 }
 
-/// Split long edges strictly INSIDE `U` (both incident faces must be in `U`; seam edges on `∂(K, U)`
-/// have one face in `K` so they are NEVER split!). Preserves UVs, vertex colors, materials, and parts.
 fn local_split_long_edges(
     mesh: &mut Mesh,
     f_in_u: &mut Vec<bool>,
@@ -625,7 +552,6 @@ fn local_split_long_edges(
             edge_faces.entry(edge_key(u, v)).or_default().push(fi);
         }
     }
-    // Also count any K faces sharing these edges so seam edges NEVER appear as interior edges of U!
     for (fi, &t) in mesh.tris.iter().enumerate() {
         if f_in_u[fi] {
             continue;
@@ -640,7 +566,6 @@ fn local_split_long_edges(
     let mut long_edges: Vec<((usize, usize), f64)> = edge_faces
         .iter()
         .filter_map(|(&(u, v), fs)| {
-            // Must be manifold interior edge strictly inside U (both faces in U!).
             if fs.len() != 2 || !f_in_u[fs[0]] || !f_in_u[fs[1]] {
                 return None;
             }
@@ -766,7 +691,6 @@ fn local_split_long_edges(
     }
 }
 
-/// Collapse short edges strictly inside `U` without ever moving or deleting any locked `K`/seam vertex!
 fn local_collapse_short_edges(
     mesh: &mut Mesh,
     f_in_u: &mut Vec<bool>,
@@ -798,7 +722,6 @@ fn local_collapse_short_edges(
         }
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let k = edge_key(a, b);
-            // At least one endpoint must be unlocked! If both are locked (e.g., seam edge), skip.
             if v_locked[k.0] && v_locked[k.1] {
                 continue;
             }
@@ -813,7 +736,6 @@ fn local_collapse_short_edges(
     candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
     for (_, raw_u, raw_v) in candidates {
-        // Ensure `u` is the surviving vertex (if one is locked, it MUST be `u` and stay pinned!).
         let (u, v, pin_u) = if v_locked[raw_u] {
             (raw_u, raw_v, true)
         } else if v_locked[raw_v] {
@@ -830,7 +752,6 @@ fn local_collapse_short_edges(
 
         let fu: Vec<usize> = v_faces[u].iter().copied().filter(|&f| f_alive[f]).collect();
         let fv: Vec<usize> = v_faces[v].iter().copied().filter(|&f| f_alive[f]).collect();
-        // Every face incident to removed vertex `v` MUST be in U (guaranteed since v is unlocked, double-checked).
         if !fv.iter().all(|&f| f_in_u[f]) {
             continue;
         }
@@ -843,12 +764,10 @@ fn local_collapse_short_edges(
         {
             continue;
         }
-        // Protect UV seams from collapsing when preserving UVs.
         if keep_uvs && (is_uv_seam_vertex(mesh, u, &fu) || is_uv_seam_vertex(mesh, v, &fv)) {
             continue;
         }
 
-        // Link condition: |N(u) ∩ N(v)| == 2
         let mut nu: HashSet<usize> = HashSet::new();
         for &fi in &fu {
             for &x in &mesh.tris[fi] {
@@ -869,7 +788,6 @@ fn local_collapse_short_edges(
         if common.len() != 2 {
             continue;
         }
-        // Keep degree >= 4 on both opposite vertices
         let deg_ok = common.iter().all(|&w| {
             let mut nbrs: HashSet<usize> = HashSet::new();
             for &fi in &v_faces[w] {
@@ -887,15 +805,12 @@ fn local_collapse_short_edges(
             continue;
         }
 
-        // Target position: pinned to `verts[u]` if `u` is a locked seam vertex, else midpoint!
         let target_pos = if pin_u {
             mesh.verts[u]
         } else {
             (mesh.verts[u] + mesh.verts[v]) * 0.5
         };
 
-        // Check normal continuity on all surviving incident faces (including K faces if `u` is seam —
-        // note if `pin_u`, K faces don't move at all!).
         let mut fold = false;
         for &fi in fu.iter().chain(fv.iter()) {
             if shared.contains(&fi) {
@@ -931,7 +846,6 @@ fn local_collapse_short_edges(
             continue;
         }
 
-        // Compute surviving UV / color before mutating
         let new_uv = if keep_uvs {
             let uv_u = first_vert_uv(mesh, u, &fu);
             let uv_v = first_vert_uv(mesh, v, &fv);
@@ -988,7 +902,6 @@ fn local_collapse_short_edges(
         v_faces[v].clear();
     }
 
-    // Compact dead faces while preserving exact order of all K faces!
     let mut new_tris = Vec::with_capacity(mesh.tris.len());
     let mut new_in_u = Vec::with_capacity(mesh.tris.len());
     let mut new_uvs = if keep_uvs {
@@ -1067,7 +980,6 @@ fn is_uv_seam_vertex(mesh: &Mesh, v: usize, faces: &[usize]) -> bool {
     false
 }
 
-/// Flip interior edges strictly inside `U` for valence-6 regularity (never touches K or seam edges!).
 fn local_flip_for_valence(mesh: &mut Mesh, f_in_u: &[bool]) {
     let keep_uvs = mesh.has_uvs();
     let keep_mats = mesh.has_materials();
@@ -1145,7 +1057,6 @@ fn local_flip_for_valence(mesh: &mut Mesh, f_in_u: &[bool]) {
         if edge_faces.contains_key(&diag) || added_edges.contains(&diag) {
             continue;
         }
-        // Protect UV seams across the flipped diagonal!
         if keep_uvs {
             if uv_dist_sq(mesh.uvs[f0][ka0], mesh.uvs[f1][kb1]) > 1e-8
                 || uv_dist_sq(mesh.uvs[f0][kb0], mesh.uvs[f1][ka1]) > 1e-8
@@ -1197,11 +1108,6 @@ fn local_flip_for_valence(mesh: &mut Mesh, f_in_u: &[bool]) {
     }
 }
 
-/// Region-aware tangential smoothing & BVH re-projection:
-/// - `v_locked[vi]`: 100% frozen (K + seam ∂(K, U))
-/// - Transition band `R` (adjacent to a seam vertex): damped `0.5 * lambda`
-/// - Editable interior `U \ R`: full `lambda`
-/// - Self-intersection untangle vertices: smooth fairing without re-pinning onto folded surface!
 fn local_smooth_and_project(
     mesh: &mut Mesh,
     f_in_u: &[bool],
@@ -1260,7 +1166,6 @@ fn local_smooth_and_project(
         if v_locked[vi] || nbrs[vi].is_empty() || is_boundary[vi] {
             continue;
         }
-        // Damped transition schedule in band R (`0.5 * lambda`) vs full `lambda` in U \ R.
         let eff_lambda = if v_in_band[vi] { lambda * 0.5 } else { lambda };
 
         let c_cnt = crease_nbrs[vi].len();
@@ -1296,7 +1201,6 @@ fn local_smooth_and_project(
             let disp = avg - mesh.verts[vi];
 
             if v_untangle[vi] {
-                // Full 3D Laplacian fairing for self-intersection untangling (do not re-pin to bad fold!).
                 mesh.verts[vi] + disp * eff_lambda
             } else {
                 let n = if v_norms[vi].len_sq() > 1e-18 {
@@ -1314,9 +1218,6 @@ fn local_smooth_and_project(
             }
         };
 
-        // Fold/degeneracy guard:
-        // - For normal vertices: reject moves that fold or degenerate any incident triangle.
-        // - For untangle vertices: allow un-flipping inverted faces, but NEVER create zero-area degenerate triangles!
         let mut reject = false;
         for &fi in &v_tris[vi] {
             let t = mesh.tris[fi];

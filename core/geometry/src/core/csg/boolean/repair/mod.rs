@@ -1,4 +1,3 @@
-//! Deterministic post-boolean topology repair pipeline.
 mod coplanar;
 mod dedup;
 mod holes;

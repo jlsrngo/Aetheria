@@ -1,4 +1,3 @@
-//! Automatic post-operation topological & geometric invariant checker.
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
@@ -7,7 +6,6 @@ use smallvec::SmallVec;
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Smallest `volume / surface_area^1.5` a solid may have; see [`MeshInvariants::compactness`].
 pub(crate) const MIN_COMPACTNESS: f64 = 1e-9;
 
 #[inline]
@@ -62,21 +60,14 @@ pub struct MeshInvariants {
     pub non_manifold_verts: usize,
     pub boundary_edges: usize,
     pub degenerate_faces: usize,
-    /// Faces whose sorted vertex set duplicates an earlier face
-    /// (audit E19; opposite-winding coincident pairs included).
     #[serde(default)]
     pub duplicate_faces: usize,
-    /// Vertices not referenced by any valid face (audit E20).
     #[serde(default)]
     pub loose_verts: usize,
-    /// Faces containing a repeated vertex index (audit E21).
     #[serde(default)]
     pub duplicate_verts_in_face: usize,
-    /// Faces whose mat_id falls outside the material palette (audit E21).
     #[serde(default)]
     pub mat_id_out_of_bounds: usize,
-    /// Faces with non-finite uv/color/corner-normal components plus
-    /// non-finite vertex_normal entries (audit E21).
     #[serde(default)]
     pub non_finite_attrs: usize,
     pub nan_verts: usize,
@@ -92,7 +83,6 @@ pub struct MeshInvariants {
 }
 
 impl MeshInvariants {
-    /// Sort-based, zero-HashMap invariant computation with Union-Find component counting.
     pub fn compute(mesh: &PolyMesh) -> Self {
         let verts = mesh.verts.len();
         let faces = mesh.faces.len();
@@ -111,7 +101,6 @@ impl MeshInvariants {
             Vec3::ZERO
         };
 
-        // Single-pass half-edge collection, face area/tri count, and signed volume!
         let mut half_edges: Vec<(u32, u32, u32, i8)> = Vec::with_capacity(faces * 4);
         let mut corner_count: Vec<u32> = vec![0; verts];
         let mut degenerate_faces = 0usize;
@@ -135,7 +124,6 @@ impl MeshInvariants {
                 consistent_winding = false;
                 continue;
             }
-            // Audit E19/E21 checks (valid-index faces only).
             if n >= 3 {
                 let mut sorted_verts: Vec<usize> = fv.to_vec();
                 sorted_verts.sort_unstable();
@@ -267,8 +255,6 @@ impl MeshInvariants {
             i = j;
         }
 
-        // O(V + F) flat-array vertex-star (link) manifoldness check:
-        // every vertex used by >= 2 faces must have all incident corners in one edge-connected fan.
         let mut offsets: Vec<u32> = Vec::with_capacity(verts + 1);
         let mut acc = 0u32;
         offsets.push(0);
@@ -367,7 +353,6 @@ impl MeshInvariants {
             }
         }
 
-        // Audit E20: loose verts do not count toward the characteristic.
         let loose_verts = corner_count.iter().filter(|&&c| c == 0).count();
         non_finite_attrs += mesh
             .vertex_normals
@@ -424,17 +409,10 @@ impl MeshInvariants {
         }
     }
 
-    /// `volume / surface_area^1.5`, a number with no unit: 0.068 for a cube, 0.094 for a sphere and
-    /// about `thickness / (2.8 * width)` for a sheet. It does not change when the part is scaled, until a
-    /// face area stops fitting in an f64 at sizes around 1e77.
     pub(crate) fn compactness(&self) -> f64 {
         self.signed_volume / self.surface_area.powf(1.5)
     }
 
-    /// True for a part with negligible solid volume: empty, inverted, or a sheet thinner than
-    /// `MIN_COMPACTNESS` (`signed_volume / surface_area^1.5`). Using dimensionless compactness
-    /// makes the check scale-invariant across model sizes (from sub-millimetre parts to multi-metre
-    /// assemblies and thin beams).
     pub fn has_negligible_volume(&self) -> bool {
         let c = self.compactness();
         !(self.signed_volume.is_finite()
@@ -496,7 +474,6 @@ impl MeshInvariants {
     }
 }
 
-/// Severity of a deterministic Layer A craftsmanship lint finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LintSeverity {
@@ -513,16 +490,12 @@ impl LintSeverity {
     }
 }
 
-/// Domain-specific threshold presets for deterministic craftsmanship lint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LintProfile {
-    /// Balanced general-purpose CAD preset (0%-FPR on plates, PCBs, beams, gears, and text3d).
     #[default]
     General,
-    /// Tighter tolerances for precision mechanical assemblies (narrow clearances & slenderness).
     Mechanical,
-    /// Stricter wall/aspect guardrails aligned with 3D-printable solid guidelines.
     Print,
 }
 
@@ -551,37 +524,22 @@ fn default_sheet_aspect_max() -> f64 {
     200.0
 }
 
-/// Configuration for deterministic Layer A craftsmanship lint (`sculta lint` / `--critique`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct LintOptions {
-    /// Minimum `(2 * vol / area) / bbox_diag` ratio before flagging paper-thin walls (default `0.005`).
     pub wall_proxy_min: f64,
-    /// Maximum `max_dim / min_dim` ratio for 1D rods/needles (`mid_dim < 3 * min_dim`, default `45.0`).
     pub aspect_max: f64,
-    /// Maximum `max_dim / min_dim` ratio for 2D flat sheets/panels/PCBs (`mid_dim >= 3 * min_dim`, default `200.0`).
     #[serde(default = "default_sheet_aspect_max")]
     pub sheet_aspect_max: f64,
-    /// Maximum `degenerate_faces / faces` ratio before flagging sliver faces (default `0.005`).
     pub degen_ratio_max: f64,
-    /// Scale-relative grazing gap ceiling `0 < clearance < grazing_ratio * pair_diag` (default `3e-4`).
     pub grazing_ratio: f64,
-    /// Absolute `NEAR_GAP` window in model units, overriding `grazing_ratio * pair_diag` when set
-    /// (default `None`). Useful on `mm`/`in` parts where the physical clearance of interest is a
-    /// fixed fraction of a millimetre.
     pub contact_tolerance: Option<f64>,
-    /// Emit `DISJOINT` pairs in the contact graph (default `false`: only mating/interfering pairs
-    /// are listed).
     pub report_disjoint: bool,
-    /// Opt-in advisory lint for raw un-beveled single 6-face boxes (default `false` in `--critique`, `true` when requested).
     pub include_raw_box: bool,
-    /// When `false` (default), intermediate parts consumed as boolean or in-place refinement operands
-    /// are excluded from craftsmanship lint and pairwise contact checks so helper bindings do not cause false positives.
     #[serde(default)]
     pub include_consumed_helpers: bool,
 }
 
 impl LintOptions {
-    /// Construct calibrated lint thresholds for a named domain profile.
     pub fn for_profile(profile: LintProfile) -> Self {
         match profile {
             LintProfile::General => Self::default(),
@@ -627,7 +585,6 @@ impl Default for LintOptions {
     }
 }
 
-/// A single deterministic craftsmanship lint finding.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LintFinding {
     pub severity: LintSeverity,
@@ -636,7 +593,6 @@ pub struct LintFinding {
     pub message: String,
 }
 
-/// Deterministic Layer A geometric critique & pairwise assembly contact report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LintReport {
     pub clean: bool,
@@ -645,12 +601,10 @@ pub struct LintReport {
 }
 
 impl LintReport {
-    /// True if any finding has `Warn` severity (excludes advisory `Info` notices).
     pub fn has_warnings(&self) -> bool {
         self.findings.iter().any(|f| f.severity == LintSeverity::Warn)
     }
 
-    /// Compact critique string for `--critique` / `eval` output: returns `None` (0 tokens!) when clean.
     pub fn critique_text(&self) -> Option<String> {
         if self.findings.is_empty() {
             return None;
@@ -668,7 +622,6 @@ impl LintReport {
         Some(lines.join("\n"))
     }
 
-    /// Full formatted report for explicit `sculta lint` / MCP `inspect(lint=true)` calls.
     pub fn full_text(&self) -> String {
         let mut lines = Vec::new();
         if self.findings.is_empty() {
@@ -703,7 +656,6 @@ impl LintReport {
     }
 }
 
-/// Evaluate per-part deterministic craftsmanship checks (zero ML weights, <1 ms).
 pub fn lint_part_invariants(
     name: &str,
     inv: &MeshInvariants,
@@ -805,8 +757,6 @@ mod gap_tests {
 
     #[test]
     fn duplicate_opposite_face_detected() {
-        // Audit E19: a coincident opposite-winding duplicate face kept
-        // edge counts looking watertight; duplicates must be counted.
         let mut m = make_box(2.0, 2.0, 2.0, 1);
         let mut dup = m.faces[0].clone();
         dup.verts.reverse();
@@ -818,8 +768,6 @@ mod gap_tests {
 
     #[test]
     fn loose_vert_excluded_from_euler_and_validity() {
-        // Audit E20: loose verts polluted the Euler characteristic and
-        // passed the solid verdict.
         let mut m = make_box(2.0, 2.0, 2.0, 1);
         m.add_vert(Vec3::new(9.0, 9.0, 9.0));
         let inv = MeshInvariants::compute(&m);
@@ -830,7 +778,6 @@ mod gap_tests {
 
     #[test]
     fn degenerate_face_fails_valid_solid() {
-        // Audit E20: zero-area faces were counted but never gated the verdict.
         let mut m = make_box(2.0, 2.0, 2.0, 1);
         let anchor = m.verts[m.faces[0].verts[0]];
         let v1 = m.faces[0].verts[1];
@@ -844,8 +791,6 @@ mod gap_tests {
 
     #[test]
     fn mat_id_oob_dup_vert_and_nonfinite_attrs_detected() {
-        // Audit E21: mat_id range, intra-face duplicate verts and
-        // non-finite attribute components were unchecked.
         let mut m = make_box(2.0, 2.0, 2.0, 1);
         m.faces[0].mat_id = 5;
         m.faces[1].verts[1] = m.faces[1].verts[0];

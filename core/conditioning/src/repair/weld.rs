@@ -1,19 +1,12 @@
-//! Spatial-hash vertex welding and unused-vertex compaction.
 use crate::math::Vec3;
 use crate::mesh::Mesh;
 use std::collections::{HashMap, HashSet};
 
-/// Spatial-hash vertex welding (27-neighbor exact-radius check) + duplicate & degenerate
-/// triangle removal + compaction. Preserves per-triangle UVs, colors, materials, and named sub-parts.
-/// Automatically isolates welding per sub-part when the mesh carries multiple named assembly parts.
 pub fn weld(mesh: &mut Mesh, eps: f64) {
     let keep_parts = mesh.used_part_count() > 1;
     weld_ex(mesh, eps, keep_parts);
 }
 
-/// Spatial-hash vertex welding with explicit `preserve_parts` control:
-/// when `preserve_parts` is `true` on a multi-part assembly, coincident vertices belonging to
-/// different named parts are never fused together (preserving articulated sub-bodies).
 pub fn weld_ex(mesh: &mut Mesh, eps: f64, preserve_parts: bool) {
     let eps = eps.max(1e-8);
     let eps2 = eps * eps;
@@ -82,7 +75,6 @@ pub fn weld_ex(mesh: &mut Mesh, eps: f64, preserve_parts: bool) {
     let mut new_parts = Vec::new();
 
     if isolate_parts {
-        // First pass: weld vertices strictly within their own part bucket (so touching parts never fuse!)
         let mut part_v_remap: HashMap<(u16, usize), usize> =
             HashMap::with_capacity(mesh.verts.len());
         let mut remapped_tris: Vec<([usize; 3], usize, u16)> = Vec::with_capacity(mesh.tris.len());
@@ -168,7 +160,6 @@ pub fn weld_ex(mesh: &mut Mesh, eps: f64, preserve_parts: bool) {
     mesh.uvs = new_uvs;
     mesh.tri_mat = new_mats;
     if !preserve_parts && keep_parts {
-        // Explicit `preserve_parts=false` intentionally merges the assembly into a single mesh
         mesh.part_names.clear();
         mesh.tri_part.clear();
     } else {

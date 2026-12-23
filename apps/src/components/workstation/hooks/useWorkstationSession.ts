@@ -18,7 +18,6 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
   const [searchParams, setSearchParams] = useSearchParams();
   const urlChatId = searchParams.get("chatId") || "";
 
-  // 1. Active folder management (agent-per-folder architecture)
   const [activeFolder, setActiveFolder] = useState<string>(() => {
     return (
       searchParams.get("folder") ||
@@ -47,14 +46,12 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
     if (initialFolder) {
       const folderChat = localStorage.getItem(`aetheria_active_chat_id_${initialFolder}`) || "";
       if (folderChat.startsWith("ses_")) return folderChat;
-      // CRITICAL ISOLATION: Never fall back to another folder's global chat when a specific folder is open!
       return "";
     }
     const globalChat = localStorage.getItem("aetheria_active_chat_id") || "";
     return globalChat.startsWith("ses_") ? globalChat : "";
   });
 
-  // Auto-connect to the active / most recent session if none is currently selected
   useEffect(() => {
     let isCancelled = false;
     listSessions({ directory: activeFolder || undefined, limit: 1 })
@@ -81,7 +78,6 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
     };
   }, [activeFolder, activeChatId]);
 
-  // Folder-Session Isolation Guard: verify that active session belongs to activeFolder
   useEffect(() => {
     if (!activeChatId || !activeFolder) return;
     let isCancelled = false;
@@ -119,7 +115,6 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
 
   const isUpdatingUrlFromStateRef = useRef(false);
 
-  // 1. Open / Switch Active Folder with complete workspace isolation (Antigravity Parity)
   const openFolder = useCallback(
     (folderPath: string, preferredChatId?: string) => {
       const cleanPath = (folderPath || "").trim();
@@ -129,7 +124,6 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
       setActiveFolder(cleanPath);
       localStorage.setItem("aetheria_active_folder", cleanPath);
 
-      // Workspace folder isolation: check if preferredChatId exists or if folder has existing session
       const savedFolderSession =
         localStorage.getItem(`aetheria_active_chat_id_${cleanPath}`) || "";
       const nextChatId =
@@ -172,7 +166,6 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
     [setSearchParams]
   );
 
-  // 2. Unidirectional Sync: State (activeFolder, activeChatId) -> URL & localStorage
   useEffect(() => {
     if (!isWorkstationRoute) return;
 
@@ -195,8 +188,6 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
     const currentUrlFolder = searchParams.get("folder") || searchParams.get("openFolder") || "";
     const currentUrlChatId = searchParams.get("chatId") || "";
 
-    // CRITICAL GUARD: If incoming URL carries a folder that hasn't synced into activeFolder state yet,
-    // DO NOT wipe it out! Let Effect 3 (URL -> State) process it into state first.
     if (currentUrlFolder && currentUrlFolder !== activeFolder) {
       return;
     }
@@ -227,7 +218,6 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
     );
   }, [isWorkstationRoute, activeFolder, activeChatId, searchParams, setSearchParams]);
 
-  // 3. Unidirectional Sync: URL -> State (for browser history navigation or deep linking)
   useEffect(() => {
     if (!isWorkstationRoute) return;
     if (isUpdatingUrlFromStateRef.current) {
@@ -248,11 +238,9 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
     }
   }, [isWorkstationRoute, searchParams, openFolder]);
 
-  // 4. External window event listeners for folder and session changes
   useEffect(() => {
     function handleFolderChange() {
       const saved = localStorage.getItem("aetheria_active_folder") || "";
-      // CRITICAL: Compare with activeFolderRef.current to prevent synchronous recursion storm!
       if (saved && saved !== activeFolderRef.current) {
         const savedSession = localStorage.getItem("aetheria_active_chat_id") || "";
         openFolder(saved, savedSession);

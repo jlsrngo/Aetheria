@@ -1,22 +1,7 @@
-//! Surface path guiding field (kernel K-REN3, OpenPGL-style): a spatial grid
-//! of directional distributions learned from indirect-bounce radiance, sampled
-//! for guided bounce directions with a consistent pdf.
-//!
-//! Storage is a uniform spatial grid (default 4×4×4 over the scene AABB) of
-//! octahedral direction bins (default 8×16). Radiance samples are merged with
-//! cosine weighting exactly like OpenPGL's `add_sample` (weight = radiance ×
-//! cosine at the shading point). Sampling picks a bin by weight then a uniform
-//! direction inside that bin; the pdf mixes the guiding pdf with the uniform
-//! sphere pdf by `guiding_weight` (1 = pure guiding), matching Cycles' mixture
-//! with BSDF sampling at the integrator level.
-//!
-//! Integrator sampling is wired in `path_cycles::{render, trace}.rs`
-//! (pre-pass training + mixture sampling in `trace_path_band`).
 
 use crate::ir::Vec3;
 use std::collections::HashMap;
 
-/// Octahedral encoding of a unit direction into `(u, v)` in `[0, 1]^2`.
 pub fn octahedral_encode(d: Vec3) -> (f32, f32) {
     let d = d.normalize();
     let denom = d.x.abs() + d.y.abs() + d.z.abs();
@@ -29,7 +14,6 @@ pub fn octahedral_encode(d: Vec3) -> (f32, f32) {
     (u * 0.5 + 0.5, v * 0.5 + 0.5)
 }
 
-/// Inverse octahedral encoding ((0,0) corner = -Z pole direction).
 pub fn octahedral_decode(u: f32, v: f32) -> Vec3 {
     let mut x = 2.0 * u - 1.0;
     let mut y = 2.0 * v - 1.0;
@@ -42,20 +26,15 @@ pub fn octahedral_decode(u: f32, v: f32) -> Vec3 {
     Vec3::new(x, y, if z < 0.0 { z } else { z }).normalize()
 }
 
-/// Learned directional distribution over one spatial cell.
 #[derive(Debug, Clone)]
 pub struct DirectionalDistribution {
     pub bins_u: usize,
     pub bins_v: usize,
-    /// Accumulated cosine-weighted radiance per bin.
     pub weights: Vec<f64>,
     pub total: f64,
-    /// True solid angle (sr) of each bin.
     pub bin_areas: Vec<f64>,
 }
 
-/// Solid angle of each octahedral bin via numeric Jacobian integration
-/// (octahedral bins are not equal-area; pdf must use true bin areas).
 fn compute_bin_areas(bins_u: usize, bins_v: usize) -> Vec<f64> {
     let sub = 4usize;
     let mut areas = vec![0.0f64; bins_u * bins_v];
@@ -77,7 +56,6 @@ fn compute_bin_areas(bins_u: usize, bins_v: usize) -> Vec<f64> {
                     area += jac;
                 }
             }
-            // Cell uv area = (1/bins_u)(1/bins_v); subcells average the Jacobian.
             areas[iv * bins_u + iu] = area / (sub * sub) as f64 / (bins_u * bins_v) as f64;
         }
     }
@@ -103,7 +81,6 @@ impl DirectionalDistribution {
         iv * self.bins_u + iu
     }
 
-    /// Adds a sample: `weight = radiance_luminance * max(cos, 0)` at `normal`.
     pub fn add_sample(&mut self, dir: Vec3, radiance_lum: f64, normal: Vec3) {
         if !radiance_lum.is_finite() || radiance_lum <= 0.0 {
             return;
@@ -118,7 +95,6 @@ impl DirectionalDistribution {
         self.total += w;
     }
 
-    /// Merges another distribution of the same binning (parallel tiles).
     pub fn merge(&mut self, other: &DirectionalDistribution) {
         if other.bins_u != self.bins_u || other.bins_v != self.bins_v {
             return;
@@ -133,7 +109,6 @@ impl DirectionalDistribution {
         self.total <= 1e-12
     }
 
-    /// Guiding pdf (per steradian) of `dir` under pure guidance (uniform when empty).
     pub fn pdf(&self, dir: Vec3) -> f64 {
         let uniform = 1.0 / (4.0 * std::f64::consts::PI);
         if self.is_empty() {
@@ -147,11 +122,8 @@ impl DirectionalDistribution {
         self.weights[idx] / self.total / bin_area
     }
 
-    /// Samples a direction: pick a bin by weight, uniform inside the bin.
-    /// Returns `(direction, pdf)` with pdf from [`Self::pdf`].
     pub fn sample(&self, u_bin: f32, u_in_bin: (f32, f32)) -> (Vec3, f64) {
         if self.is_empty() {
-            // Uniform sphere via z/phi (u_in_bin.0 = cos theta uniform).
             let z = 1.0 - 2.0 * (u_in_bin.0.clamp(0.0, 1.0));
             let phi = 2.0 * std::f32::consts::PI * u_in_bin.1;
             let r = (1.0 - z * z).max(0.0).sqrt();
@@ -176,7 +148,6 @@ impl DirectionalDistribution {
     }
 }
 
-/// Spatial guiding field: uniform grid of directional distributions.
 #[derive(Debug, Clone)]
 pub struct GuidingField {
     pub resolution: usize,
@@ -220,7 +191,6 @@ impl GuidingField {
         self.cells.get(&self.cell_of(pos))
     }
 
-    /// Mixture pdf: `(1 - w) * uniform + w * guiding_pdf` (w clamped 0..=1).
     pub fn mixture_pdf(&self, pos: Vec3, dir: Vec3, guiding_weight: f32) -> f64 {
         let uniform = 1.0 / (4.0 * std::f64::consts::PI);
         let w = guiding_weight.clamp(0.0, 1.0) as f64;
@@ -236,7 +206,6 @@ mod tests {
     use super::*;
 
     fn integrate_pdf<F: Fn(Vec3) -> f64>(f: F) -> f64 {
-        // Numeric sphere integral via lat/long grid (midpoint rule).
         let (n_lat, n_lon) = (180usize, 360usize);
         let d_theta = std::f64::consts::PI / n_lat as f64;
         let d_phi = 2.0 * std::f64::consts::PI / n_lon as f64;
@@ -258,7 +227,6 @@ mod tests {
 
     #[test]
     fn kmot_ren3_guiding_pdf_normalizes_and_learns_dominant_direction() {
-        // Octahedral round-trip.
         for d in [
             Vec3::Z,
             -Vec3::Z,
@@ -275,7 +243,6 @@ mod tests {
         assert!(dist.is_empty());
         assert!((dist.pdf(Vec3::X) - 1.0 / (4.0 * std::f64::consts::PI)).abs() < 1e-12);
 
-        // Train strongly toward +Z-up hemisphere around dir (0.2, 0.3, 0.93).
         let dominant = Vec3::new(0.2, 0.3, 0.93).normalize();
         for i in 0..200 {
             let a = i as f32 / 200.0 * std::f32::consts::TAU;
@@ -285,21 +252,17 @@ mod tests {
         }
         assert!(!dist.is_empty());
 
-        // Pdf integrates to ~1 over the sphere (bin-constant approximation).
         let total = integrate_pdf(|d| dist.pdf(d));
         assert!((total - 1.0).abs() < 0.05, "guiding pdf integral={total}");
 
-        // Pdf at the dominant direction far exceeds the opposite.
         let p_dom = dist.pdf(dominant);
         let p_opp = dist.pdf(-dominant);
         assert!(p_dom > 5.0 * p_opp.max(1e-9), "p_dom={p_dom} p_opp={p_opp}");
 
-        // Samples concentrate near the dominant direction; pdf consistent.
         let (dir, pdf) = dist.sample(0.5, (0.5, 0.5));
         assert!(dir.dot(dominant) > 0.7, "sample={dir:?}");
         assert!((pdf - dist.pdf(dir)).abs() < 1e-9);
 
-        // Field: spatial cells are independent; mixture pdf falls back uniform.
         let mut field = GuidingField::new(4, Vec3::splat(-1.0), Vec3::splat(1.0));
         field.add_sample(Vec3::new(-0.5, 0.0, 0.0), Vec3::Z, 5.0, Vec3::Z);
         let mix = field.mixture_pdf(Vec3::new(-0.5, 0.0, 0.0), Vec3::Z, 1.0);

@@ -1,11 +1,3 @@
-//! Specular-to-Diffuse Caustic Photon Tracing & Spatial Density Estimator
-//! (`render-cpu`, roadmap M40 — refractive/reflective caustic light transport).
-//!
-//! Forward-traces targeted photon rays from scene lights into transmissive dielectric
-//! and low-roughness mirror objects, stepping Snell refraction / mirror reflection
-//! through the `SceneBvh` until landing on a diffuse receiver surface, then accumulates
-//! focused caustic irradiance into a compact 3D spatial hash map queried in `O(1)` per
-//! path-tracer diffuse hit.
 
 use crate::bvh::SceneBvh;
 use crate::cpu::bsdf::{fresnel_dielectric, intersect_closest_alpha, SurfacePoint};
@@ -22,7 +14,6 @@ struct CausticPhoton {
     flux: Vec3,
 }
 
-/// Spatial-hash Caustic Photon Cache focused around refractive/mirror objects.
 pub struct CausticMap {
     cell_size: f32,
     radius: f32,
@@ -52,13 +43,10 @@ fn refract_dir(wi: Vec3, n: Vec3, eta: f32) -> Option<Vec3> {
 }
 
 impl CausticMap {
-    /// Traces forward caustic photon paths from lights toward transmissive/mirror objects.
-    /// Returns `None` when the scene has no lights or no specular caustic-casting surfaces.
     pub fn build(scene: &Scene, bvh: &SceneBvh, has_alpha_mask: bool, seed: u32) -> Option<Self> {
         if scene.lights.is_empty() {
             return None;
         }
-        // Collect bounding spheres (center, radius) of refractive/mirror caustic casters
         let mut casters: Vec<(Vec3, f32)> = Vec::new();
         for obj in &scene.objects {
             if !obj.visible || obj.is_collision_hull {
@@ -232,7 +220,6 @@ impl CausticMap {
                             continue;
                         }
 
-                        // Diffuse receiver surface reached after >=1 specular caustic bounce!
                         if saw_specular {
                             photons.push(CausticPhoton {
                                 pos,
@@ -267,7 +254,6 @@ impl CausticMap {
         })
     }
 
-    /// Evaluates Epanechnikov-filtered diffuse caustic irradiance * diffuse BRDF at `pos`.
     pub fn estimate_radiance(&self, pos: Vec3, normal: Vec3, sp: &SurfacePoint) -> Vec3 {
         if sp.transmission_weight > 0.5 || sp.metalness > 0.85 {
             return Vec3::ZERO;
@@ -289,7 +275,6 @@ impl CausticMap {
                             }
                             let d2 = (ph.pos - pos).len_sq();
                             if d2 < r2 {
-                                // Smooth 2D cone/Epanechnikov kernel: (1 - d2/r2), integral = pi*r^2/2
                                 let w = 1.0 - d2 / r2;
                                 accum_flux += ph.flux * w;
                             }

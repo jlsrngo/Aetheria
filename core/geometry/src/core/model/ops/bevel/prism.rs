@@ -1,4 +1,3 @@
-//! Z-prism footprint extraction and exact vertical/rim bevel strategies.
 use super::super::*;
 
 use super::poly2d::{
@@ -13,8 +12,6 @@ pub(crate) struct ZPrismFootprint {
     pub(crate) holes: Vec<Vec<(f64, f64)>>,
 }
 
-/// Extract the 2D footprint if `mesh` is a watertight axis-aligned Z-prism
-/// (possibly with triangulated caps and up to 32 inner through-holes).
 pub(crate) fn extract_z_prism_footprint(mesh: &PolyMesh) -> Option<ZPrismFootprint> {
     let bb = mesh.aabb();
     if !bb.is_valid() {
@@ -77,7 +74,7 @@ pub(crate) fn extract_z_prism_footprint(mesh: &PolyMesh) -> Option<ZPrismFootpri
     let mut next_v: HashMap<usize, usize> = HashMap::new();
     for &(u, v) in &top_dir {
         if !top_dir.contains(&(v, u)) && next_v.insert(u, v).is_some() {
-            return None; // non-manifold boundary pinch on top cap
+            return None;
         }
     }
     if next_v.is_empty() {
@@ -112,7 +109,7 @@ pub(crate) fn extract_z_prism_footprint(mesh: &PolyMesh) -> Option<ZPrismFootpri
         let area = poly_area_2d(&simp);
         if area > 1e-12 {
             if outer_ccw.is_some() {
-                return None; // multiple disconnected islands
+                return None;
             }
             outer_ccw = Some(simp);
         } else if area < -1e-12 {
@@ -134,10 +131,6 @@ pub(crate) fn extract_z_prism_footprint(mesh: &PolyMesh) -> Option<ZPrismFootpri
     })
 }
 
-/// Exact 2D corner-fillet + Z-extrusion for vertical edges of an axis-aligned Z-prism/box
-/// (including triangulated prisms and prisms with inner through-holes).
-/// Match faces of `dst` against candidate curved analytic surfaces (exact vertex distance +
-/// normal agreement) and assign one deduplicated `SurfaceRef` per matching candidate.
 pub(crate) fn tag_matching_curved_surfaces(
     dst: &mut PolyMesh,
     candidates: &[(AnalyticSurface, bool)],
@@ -185,7 +178,6 @@ pub(crate) fn tag_matching_curved_surfaces(
     }
 }
 
-/// Tag all remaining untagged planar faces of `dst` with exact [`AnalyticSurface::Plane`] entries.
 pub(crate) fn tag_untagged_planar_faces(dst: &mut PolyMesh) {
     for fi in 0..dst.faces.len() {
         if dst.faces[fi].surface.is_some() {
@@ -208,7 +200,6 @@ pub(crate) fn tag_untagged_planar_faces(dst: &mut PolyMesh) {
     }
 }
 
-/// Collect unique `(Cylinder, same_sense)` pairs present on `mesh`'s faces for Z-aligned cylinders.
 pub(crate) fn collect_z_cylinder_surfaces(mesh: &PolyMesh) -> Vec<(AnalyticSurface, bool)> {
     let mut out: Vec<(AnalyticSurface, bool)> = Vec::new();
     let mut seen: Vec<(u32, bool)> = Vec::new();
@@ -263,7 +254,6 @@ pub(crate) fn try_bevel_vertical_prism(
         }
         let u1 = (e1.0 / l1, e1.1 / l1);
         let u2 = (e2.0 / l2, e2.1 / l2);
-        // Skip nearly straight / smooth-curve vertices (turning angle < 20 deg)
         let cos_turn = -(u1.0 * u2.0 + u1.1 * u2.1);
         if cos_turn > cos_sharp_thresh {
             rounded.push(curr);
@@ -282,12 +272,10 @@ pub(crate) fn try_bevel_vertical_prism(
             rounded.push(p_start);
             rounded.push(p_end);
         } else {
-            // Circular fillet tangent to both edges at p_start and p_end
             let dot = (u1.0 * u2.0 + u1.1 * u2.1).clamp(-0.999, 0.999);
             let half_angle = dot.acos() * 0.5;
             let tan_half = half_angle.tan();
             let arc_r = d * tan_half;
-            // Bisector direction pointing inward
             let bis = (u1.0 + u2.0, u1.1 + u2.1);
             let bl = bis.0.hypot(bis.1);
             if bl < 1e-6 {
@@ -301,7 +289,6 @@ pub(crate) fn try_bevel_vertical_prism(
                 curr.1 + (bis.1 / bl) * dist_c,
             );
             if segments >= 3 && arc_r > 1e-7 {
-                // CCW outer loop: convex corner turns left (`u2 × u1 > 0`), concave turns right.
                 let cross_z = u2.0 * u1.1 - u2.1 * u1.0;
                 let same_sense = cross_z >= 0.0;
                 fillet_cyls.push((
@@ -343,8 +330,6 @@ pub(crate) fn try_bevel_vertical_prism(
     } else {
         make_extrude_2d_with_holes(&rounded, &holes, z0, z1, op_id).ok()?
     };
-    // Preserve exact analytic cylinders on both newly filleted corners (segs >= 3) and inherited
-    // vertical cylindrical walls/bores from the source mesh.
     fillet_cyls.extend(collect_z_cylinder_surfaces(mesh));
     tag_matching_curved_surfaces(&mut res, &fillet_cyls);
     res.tag_all_faces("bevel");
@@ -358,8 +343,6 @@ pub(crate) fn try_bevel_vertical_prism(
     Some((res, min_clamped_d))
 }
 
-/// Give every face of `dst` (rebuilt from `src`, e.g. a re-extruded prism) the material of the
-/// closest `src` face facing the same way (#173: vertical bevel dropped per-face materials).
 pub(crate) fn transfer_face_materials(src: &PolyMesh, dst: &mut PolyMesh) {
     dst.materials = src.materials.clone();
     let info = |m: &PolyMesh, fi: usize| -> (Vec3, Vec3) {
@@ -380,7 +363,6 @@ pub(crate) fn transfer_face_materials(src: &PolyMesh, dst: &mut PolyMesh) {
         let (c, n) = info(dst, fi);
         let mut best: Option<(f64, u16)> = None;
         for &(sc, sn, mid) in &src_info {
-            // Prefer faces facing the same way; break ties by distance.
             let facing = n.dot(sn);
             if facing < 0.5 {
                 continue;
@@ -399,8 +381,6 @@ pub(crate) fn transfer_face_materials(src: &PolyMesh, dst: &mut PolyMesh) {
 type ZPrismRing = (Vec<(f64, f64)>, f64);
 type TaggedZPrismRing<'a> = (Vec<(f64, f64)>, f64, &'a str);
 
-/// Extract ordered horizontal rings `(poly_xy, z)` from bottom face to top face on a Z-prism
-/// (including prisms that already have a top or bottom bevel!). Returns `None` if mesh is not a layered Z-prism.
 pub(crate) fn extract_z_prism_rings(
     mesh: &PolyMesh,
     bot_fi: usize,
@@ -413,13 +393,11 @@ pub(crate) fn extract_z_prism_rings(
     if n < 3 || top_raw.len() != n {
         return None;
     }
-    // Bottom face normal points -Z, so reversing gives CCW order looking from +Z
     let mut cur_ring: Vec<usize> = bot_raw.iter().rev().copied().collect();
     let mut visited_faces = vec![false; mesh.faces.len()];
     visited_faces[bot_fi] = true;
     visited_faces[top_fi] = true;
 
-    // Build fast edge -> incident faces lookup
     let adj = mesh.build_adjacency();
     let mut rings: Vec<(Vec<(f64, f64)>, f64)> = Vec::new();
     let ring_to_xy_z = |ring: &[usize]| -> Option<(Vec<(f64, f64)>, f64)> {
@@ -451,7 +429,6 @@ pub(crate) fn extract_z_prism_rings(
             if qv.len() != 4 {
                 return None;
             }
-            // Find the edge opposite to (u, v) in quad `qv`
             let pos_u = qv.iter().position(|&x| x == u)?;
             let pos_v = qv.iter().position(|&x| x == v)?;
             let (u_up, v_up) = if (pos_u + 1) % 4 == pos_v {
@@ -474,7 +451,6 @@ pub(crate) fn extract_z_prism_rings(
         if next_ring.contains(&usize::MAX) {
             return None;
         }
-        // Mark strip quads visited
         for j in 0..n {
             let u = cur_ring[j];
             let v = cur_ring[(j + 1) % n];
@@ -493,9 +469,6 @@ pub(crate) fn extract_z_prism_rings(
     Some(rings)
 }
 
-/// Exact top and/or bottom perimeter bevel on a Z-prism (box, hex prism, cylinder, etc.).
-/// Preserves any existing bevel on the opposite rim so chained `bevel(top_rim) | bevel(bottom_rim)`
-/// produces exact, non-shrinking geometry identical to `bevel(outer_rim)`.
 pub(crate) fn try_bevel_z_rims(
     mesh: &PolyMesh,
     width: f64,
@@ -533,17 +506,14 @@ pub(crate) fn try_bevel_z_rims(
     let n = existing[0].0.len();
     let k = existing.len();
 
-    // Helper: check if two consecutive rings have identical XY (i.e. a vertical side wall)
     let is_same_xy = |a: &[(f64, f64)], b: &[(f64, f64)]| -> bool {
         a.iter()
             .zip(b.iter())
             .all(|(p, q)| (p.0 - q.0).hypot(p.1 - q.1) < xy_tol)
     };
 
-    // Build final ring stack `(poly_xy, z, tag_from_prev)` preserving untouched ends!
     let mut final_rings: Vec<TaggedZPrismRing<'_>> = Vec::new();
 
-    // Determine vertical span available at bottom & top, AND clamp against 2D cap XY inradius!
     let bot_avail = existing[1].1 - existing[0].1;
     let top_avail = existing[k - 1].1 - existing[k - 2].1;
     let bot_is_vert = is_same_xy(&existing[0].0, &existing[1].0);
@@ -551,7 +521,6 @@ pub(crate) fn try_bevel_z_rims(
     let bot_xy_max = max_safe_poly_inset(&existing[0].0);
     let top_xy_max = max_safe_poly_inset(&existing[k - 1].0);
 
-    // If k == 2 and both ends requested, share available height symmetrically
     let (w_bot, w_top) = if k == 2 && do_top && do_bot {
         let w = width.min(h * 0.45).min(bot_xy_max).min(top_xy_max);
         (w, w)
@@ -569,11 +538,10 @@ pub(crate) fn try_bevel_z_rims(
         clamped_w = Some(clamped_w.map_or(w_top, |m| m.min(w_top)));
     }
 
-    // Bottom end
     if do_bot && bot_is_vert && w_bot > 1e-7 {
         let base_poly = &existing[0].0;
         for s in 0..=segments {
-            let t = (s as f64) / (segments as f64); // 0 = bottom cap inner, 1 = side start
+            let t = (s as f64) / (segments as f64);
             let (ins, dz) = if segments == 1 {
                 (w_bot * (1.0 - t), w_bot * t)
             } else {
@@ -586,7 +554,6 @@ pub(crate) fn try_bevel_z_rims(
         final_rings.push((existing[0].0.clone(), existing[0].1, "side"));
     }
 
-    // Middle untouched rings (preserving any existing bevel on top or bottom!)
     for idx in 1..(k - 1) {
         let tag = if is_same_xy(&existing[idx - 1].0, &existing[idx].0) {
             "side"
@@ -596,11 +563,10 @@ pub(crate) fn try_bevel_z_rims(
         final_rings.push((existing[idx].0.clone(), existing[idx].1, tag));
     }
 
-    // Top end
     if do_top && top_is_vert && w_top > 1e-7 {
         let top_poly = &existing[k - 1].0;
         for s in 0..=segments {
-            let t = (s as f64) / (segments as f64); // 0 = side end, 1 = top cap inner
+            let t = (s as f64) / (segments as f64);
             let (ins, dz) = if segments == 1 {
                 (w_top * t, w_top * (1.0 - t))
             } else {
@@ -619,7 +585,6 @@ pub(crate) fn try_bevel_z_rims(
         final_rings.push((existing[k - 1].0.clone(), existing[k - 1].1, tag));
     }
 
-    // Deduplicate consecutive rings at virtually identical Z & XY
     let mut clean_rings: Vec<TaggedZPrismRing<'_>> = Vec::with_capacity(final_rings.len());
     for r in final_rings {
         if let Some(prev) = clean_rings.last() {
@@ -643,10 +608,8 @@ pub(crate) fn try_bevel_z_rims(
         rings.push(ring);
     }
 
-    // Bottom cap
     let bot_rev: SmallVec<[usize; 4]> = rings[0].iter().rev().copied().collect();
     m.add_face(bot_rev, op_id, Some("bottom"));
-    // Side & bevel quad strips
     for i in 0..(rings.len() - 1) {
         let tag = clean_rings[i + 1].2;
         for j in 0..n {
@@ -658,7 +621,6 @@ pub(crate) fn try_bevel_z_rims(
             );
         }
     }
-    // Top cap
     let top_f: SmallVec<[usize; 4]> = rings
         .last()
         .expect("prism bevel produces at least two rings")
@@ -700,7 +662,6 @@ pub(crate) fn try_bevel_z_rims(
                 }
             }
         }
-        // Snap miter-drifted circular chamfer rings (`r_miter = R - w*sec(pi/N)`) to exact `R - w`.
         for (origin, z_cap, r_target) in cones_to_snap {
             for v in &mut m.verts {
                 if (v.z - z_cap).abs() < 1e-6 {
@@ -720,8 +681,6 @@ pub(crate) fn try_bevel_z_rims(
     Some((m, clamped_w))
 }
 
-/// Exact top and/or bottom outer-rim bevel on an axis-aligned Z-prism with triangulated caps
-/// and/or inner through-holes (e.g. a holed disc or plate after `cut()`).
 pub(crate) fn try_bevel_z_rims_footprint(
     mesh: &PolyMesh,
     width: f64,
@@ -754,7 +713,6 @@ pub(crate) fn try_bevel_z_rims_footprint(
         return None;
     }
 
-    // Ensure the inset outer loop stays simple and strictly encloses every through-hole.
     let mut inset_ok = false;
     for _ in 0..6 {
         let inset_outer = inset_ccw_poly(&outer, w);
@@ -843,7 +801,6 @@ pub(crate) fn try_bevel_z_rims_footprint(
         rings.push(ring);
     }
 
-    // Outer side & bevel quad strips
     for i in 0..(rings.len() - 1) {
         let tag = clean_rings[i + 1].2;
         for j in 0..n {
@@ -856,7 +813,6 @@ pub(crate) fn try_bevel_z_rims_footprint(
         }
     }
 
-    // Inner through-hole vertical walls
     let mut bot_holes = Vec::with_capacity(holes.len());
     let mut top_holes = Vec::with_capacity(holes.len());
     for hole in &holes {
@@ -881,7 +837,6 @@ pub(crate) fn try_bevel_z_rims_footprint(
         top_holes.push((hole.clone(), h_top));
     }
 
-    // Bottom & top caps (supporting both solid and holed footprints cleanly)
     let top_ring = rings.last()?;
     if holes.is_empty() {
         let bot_rev: SmallVec<[usize; 4]> = rings[0].iter().rev().copied().collect();

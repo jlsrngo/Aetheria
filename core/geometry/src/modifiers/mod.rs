@@ -1,9 +1,3 @@
-//! Non-Destructive Procedural Modifier Stack (`geometry::modifiers`).
-//!
-//! Mirrors Blender's modifier stack architecture on top of [`crate::core::PolyMesh`]:
-//! - Stores an ordered list of toggleable modifier descriptors (`Mirror`, `Subsurf`, `Bevel`,
-//!   `Solidify`, `DeformSimple`, `Repair`).
-//! - Evaluates deterministically over a base rest mesh without losing topological lineage
 mod deform_apply;
 pub(crate) mod helpers;
 mod stack;

@@ -1,4 +1,3 @@
-//! 3D perspective & orthographic camera for `aetheria-render` (`wgpu`) and `jolteon_bridge`.
 
 use glam::{Mat4, Vec3};
 
@@ -11,7 +10,6 @@ pub struct Camera3D {
     pub roll_deg: f32,
     pub near: f32,
     pub far: f32,
-    /// When `Some(h)` (> 0.0), renders using orthographic projection with world vertical span `h` meters.
     pub ortho_height: Option<f32>,
 }
 
@@ -47,8 +45,6 @@ impl Camera3D {
         }
     }
 
-    /// Projection matrix `[1][1]` element (Blender `winmat[1][1]`), used
-    /// by the GP stroke thickness modulation.
     pub fn proj_11(&self, aspect: f32) -> f32 {
         self.projection(aspect).y_axis.y
     }

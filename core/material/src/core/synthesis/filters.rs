@@ -1,9 +1,3 @@
-//! Pure-CPU spatial compositor filters (`filters.rs`): fixed-point blur, sharpen, slope-blur,
-//! warp / directional warp, Euclidean/chessboard bevel, histogram scan, and HSL adjustment.
-//!
-//! Adapted from TextureCraft `crates/compose/src/{eval.rs, shape_distance.rs, slope_texel.rs, warp_texel.rs, histogram_scan.rs}`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0).
-//! Pure CPU, deterministic, `#![forbid(unsafe_code)]`, Edition 2021 / MSRV 1.82, WASM-safe.
 
 use crate::color_math::{perceptive_hsl_adjust, shift_unit};
 use serde::{Deserialize, Serialize};
@@ -82,7 +76,6 @@ fn three_pass_box_fix(buf: &mut [i64], w: usize, h: usize, radius: usize) {
     }
 }
 
-/// Three-pass fixed-point separable box blur with optional `covered` coverage weighting.
 pub fn blur_f32(src: &[f32], covered: Option<&[bool]>, w: u32, h: u32, radius: usize) -> Vec<f32> {
     let wi = w.max(1) as usize;
     let hi = h.max(1) as usize;
@@ -121,7 +114,6 @@ pub fn blur_f32(src: &[f32], covered: Option<&[bool]>, w: u32, h: u32, radius: u
         .collect()
 }
 
-/// Resolution-scaled unsharp-mask sharpen filter.
 pub fn sharpen_f32(src: &[f32], w: u32, h: u32, amount: f32) -> Vec<f32> {
     let wi = w.max(1) as usize;
     let hi = h.max(1) as usize;
@@ -165,7 +157,6 @@ pub enum SlopeBlurMode {
     Min,
 }
 
-/// Slope-driven directional erosion/dilation along the downhill gradient of `slope_src`.
 pub fn slope_blur_f32(
     src: &[f32],
     slope_src: &[f32],
@@ -249,7 +240,6 @@ pub enum WarpMode {
     },
 }
 
-/// Slope warp, single-direction warp, and 2/4-direction multi-directional warp.
 pub fn warp_f32(
     src: &[f32],
     guide: &[f32],
@@ -524,8 +514,6 @@ fn chessboard_distance_to_mask(mask: &[bool], target_val: bool, w: usize, h: usi
     dist.into_iter().map(|d| d as f32).collect()
 }
 
-/// Mask bevel supporting `FastBlur`, exact Euclidean `Round`, and Chebyshev `Angular`,
-/// plus optional uniform / non-uniform post-smoothing.
 pub fn bevel_f32(
     src: &[f32],
     w: u32,
@@ -612,7 +600,6 @@ pub fn bevel_f32(
     sharp
 }
 
-/// Histogram Scan mask contrast/position remapping matching TextureCraft `histogram_scan.rs`.
 pub fn histogram_scan_f32(input: &[f32], position: f32, contrast: f32) -> Vec<f32> {
     if position <= 0.0 {
         return vec![0.0; input.len()];
@@ -638,7 +625,6 @@ pub fn histogram_scan_f32(input: &[f32], position: f32, contrast: f32) -> Vec<f3
         .collect()
 }
 
-/// Standard HSL conversion helpers + OKLCh perceptual adjustment on linear RGB `[r, g, b, a]` slices.
 pub fn hsl_adjust_rgba(
     rgba: &mut [[f32; 4]],
     hue: f32,

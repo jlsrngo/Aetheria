@@ -140,7 +140,6 @@ function isInternalToolPart(p: RawEnginePart | null | undefined): boolean {
 function cleanReasoningTags(text: string): { cleanText: string; extractedThoughts: string[] } {
   if (!text) return { cleanText: "", extractedThoughts: [] };
   const thoughts: string[] = [];
-  // 1. Extract complete <think>...</think> blocks
   const pairedRegex = /<think>([\s\S]*?)<\/think>/gi;
   let match;
   while ((match = pairedRegex.exec(text)) !== null) {
@@ -149,7 +148,6 @@ function cleanReasoningTags(text: string): { cleanText: string; extractedThought
   }
   let clean = text.replace(pairedRegex, "");
 
-  // 2. Extract unclosed <think>... until end if present
   const unclosedRegex = /<think>([\s\S]*)$/i;
   const unclosedMatch = clean.match(unclosedRegex);
   if (unclosedMatch) {
@@ -158,7 +156,6 @@ function cleanReasoningTags(text: string): { cleanText: string; extractedThought
     clean = clean.replace(unclosedRegex, "");
   }
 
-  // 3. Strip any stray / orphan </think>, </think?, <think>
   clean = clean.replace(/<\/?think\??>/gi, "").trim();
 
   return { cleanText: clean, extractedThoughts: thoughts };
@@ -230,7 +227,6 @@ export function mapEngineMessages(raw: RawEngineMessage[]): Message[] {
     let thoughtMs: number | undefined = undefined;
     const parts: MessagePart[] = [];
 
-    // 1. Text & reasoning from msg.content / msg.text
     if (typeof msg.content === "string") {
       content = msg.content;
     } else if (typeof msg.text === "string") {
@@ -291,7 +287,6 @@ export function mapEngineMessages(raw: RawEngineMessage[]): Message[] {
       }
     }
 
-    // 2. Text & reasoning from msg.parts
     if (Array.isArray(msg.parts)) {
       const reasoningParts = msg.parts.filter((p) => p && p.type === "reasoning");
       if (reasoningParts.length > 0) {
@@ -344,11 +339,6 @@ export function mapEngineMessages(raw: RawEngineMessage[]): Message[] {
     }
 
     if (msg.error?.message) {
-      // Shown even when the turn produced text first. The error is suppressed whenever content
-      // exists, which is exactly the case that hides it here: the text arrives as streamed deltas
-      // before the failure is known, so a retired model replying "Gemini 3.5 Flash is no longer
-      // available" reads as a normal answer. Appended rather than substituted, so nothing already
-      // on screen is taken away.
       content = content ? `${content}\n\n⚠️ ${msg.error.message}` : `⚠️ ${msg.error.message}`;
     }
 
@@ -364,14 +354,12 @@ export function mapEngineMessages(raw: RawEngineMessage[]): Message[] {
       }
     }
 
-    // Extract <think>...</think> tags and strip any stray/orphan thinking tags
     const { cleanText: cleanedContent, extractedThoughts } = cleanReasoningTags(content);
     if (extractedThoughts.length > 0) {
       reasoning = (reasoning ? reasoning + "\n\n" : "") + extractedThoughts.join("\n\n");
     }
     content = cleanedContent;
 
-    // 3. Build chronological parts
     const sourceArray: RawEnginePart[] = Array.isArray(msg.parts)
       ? msg.parts
       : Array.isArray(msg.content)
@@ -534,7 +522,6 @@ export function mapEngineMessages(raw: RawEngineMessage[]): Message[] {
     };
   });
 
-  // Group consecutive assistant messages belonging to the same turn
   const mergedMessages: Message[] = [];
   for (const m of individualMessages) {
     const last = mergedMessages[mergedMessages.length - 1];

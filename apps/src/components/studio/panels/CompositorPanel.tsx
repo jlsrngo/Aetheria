@@ -16,21 +16,13 @@ export interface CompositorPanelProps {
   width?: number | string;
   isFloating?: boolean;
   onClose?: () => void;
-  /** Current DAG nodes (backend `DagNodeKind` snake_case tags, K-CMP19). */
   nodes?: DagNodeLike[];
   links?: DagLinkLike[];
-  /** First mask spline control points (p0, h1, h2, p3) shown as overlay. */
   maskPoints?: Pt[];
   onAddNode?: (kind: string) => void;
   onSelectNode?: (id: string) => void;
 }
 
-/**
- * Compositor Node Editor (K-CMP19): node palette, layered graph
- * canvas with link validation, and a mask spline overlay. Purely
- * presentational — the parent owns the DAG state and persists it
- * through the Studio bridge / `compositor_director` contract.
- */
 export const CompositorPanel = memo(function CompositorPanel({
   width = "100%",
   isFloating = false,

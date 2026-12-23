@@ -1,19 +1,3 @@
-//! Cross-pipeline interchange I/O (`scene_core::interchange`, K-WF16).
-//!
-//! - OTIO (OpenTimelineIO) subset: timeline/track/clip JSON with
-//!   source ranges in seconds, exported from a VSE `StripStack`
-//!   and imported back (frame-exact within float rounding).
-//! - Scene-level glTF 2.0 JSON skeleton: entity hierarchy nodes
-//!   (mesh-level glTF lives in the geometry owner; see
-//!   `core/geometry` glb export + `bridges::glb_reader`).
-//! - Full scene round-trip bundle (collections + entity parents +
-//!   strip stack) as one JSON document.
-//!
-//! USD/Hydra and FBX are documented deferred (no USD/FBX runtime
-//! dependency exists in this workspace; geometry interchange for
-//! Alembic/PLY/SPZ/OBJ/STL already lives in `core/geometry`).
-//! Grease Pencil datablocks ride the generic JSON payload path of
-//! `linked_datablocks` (K-WF3).
 
 use crate::collection::CollectionTree;
 use crate::sequencer::strips::{Strip, StripKind, StripStack};
@@ -21,9 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// Exports a `StripStack` to an OTIO timeline document (K-WF16
-/// subset): one track per channel (ascending), clips from strips
-/// with source ranges in seconds at `fps`.
 pub fn export_strip_stack_to_otio(stack: &StripStack, fps: f32, name: &str) -> Result<Value, String> {
     if !fps.is_finite() || fps <= 0.0 {
         return Err(format!("[CHECK] OTIO fps must be finite and > 0 (got {fps})"));
@@ -80,11 +61,6 @@ pub fn export_strip_stack_to_otio(stack: &StripStack, fps: f32, name: &str) -> R
     }))
 }
 
-/// Imports an OTIO timeline document (K-WF16 subset) back into a
-/// `StripStack`: tracks become channels in document order,
-/// clips become strips with frame ranges from seconds × fps
-/// (fps from `metadata.aetheria.fps` when present, else argument).
-/// Nested `Stack`/`Track` wrappers are unwrapped tolerantly.
 pub fn import_otio_to_strip_stack(value: &Value, fps: f32, channel_base: i32) -> Result<StripStack, String> {
     if !fps.is_finite() || fps <= 0.0 {
         return Err(format!("[CHECK] OTIO fps must be finite and > 0 (got {fps})"));
@@ -148,8 +124,6 @@ pub fn import_otio_to_strip_stack(value: &Value, fps: f32, channel_base: i32) ->
     Ok(stack)
 }
 
-/// Scene-level glTF 2.0 index skeleton (K-WF16): one node per
-/// entity with parent children lists and bounds-center translation.
 pub fn export_scene_gltf_json(
     entities: &[(String, Option<String>, [f32; 3])],
 ) -> Value {
@@ -187,8 +161,6 @@ pub fn export_scene_gltf_json(
     })
 }
 
-/// Validates/parses a scene-level glTF skeleton (K-WF16): asset
-/// version must be 2.0; returns `(name, children-indices)` nodes.
 pub fn parse_scene_gltf_json(value: &Value) -> Result<Vec<(String, Vec<usize>)>, String> {
     let version = value
         .get("asset")
@@ -219,8 +191,6 @@ pub fn parse_scene_gltf_json(value: &Value) -> Result<Vec<(String, Vec<usize>)>,
     Ok(out)
 }
 
-/// Full-scene interchange bundle (K-WF16 round-trip): collections,
-/// entity parents, and the VSE strip stack as one JSON document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneInterchange {
@@ -269,7 +239,6 @@ mod tests {
         assert_eq!(hero.channel, 2, "second track (channels ascending in export)");
         let vo = back.strips.iter().find(|s| s.id == "vo").unwrap();
         assert_eq!((vo.start_frame, vo.end_frame), (12, 36));
-        // Validation.
         assert!(export_strip_stack_to_otio(&stack, 0.0, "x").is_err());
         assert!(import_otio_to_strip_stack(&json!({"nope": true}), 25.0, 1).is_err());
     }
@@ -292,7 +261,6 @@ mod tests {
             .unwrap_err()
             .contains("2.0"));
 
-        // Scene round-trip bundle.
         let mut tree = CollectionTree::new_root("Scene");
         let chars = tree.add_collection("root", "Characters").unwrap();
         tree.link_object(&chars, "hero").unwrap();

@@ -1,5 +1,3 @@
-//! Content & Automation Tools module & Supervised Tool Dispatcher for Nexus.
-//! All tool execution is strictly isolated to the active workspace folder.
 
 pub mod apply_patch;
 pub mod bash;
@@ -112,10 +110,6 @@ fn check_session_tool_permission(session_id: &str, canonical_tool: &str) -> Opti
     None
 }
 
-/// Supervised tool execution harness — mirrors OpenCode's `SessionStep.attempt` fiber supervision:
-/// 1. Checks cooperative session interruption before launching.
-/// 2. Catches any internal Rust panic (`catch_unwind`) so a defective tool never crashes the engine.
-/// 3. Enforces per-tool timeout supervision so a hung tool never stalls the turn indefinitely.
 pub async fn execute_tool_call(
     session_id: &str,
     assistant_msg_id: &str,

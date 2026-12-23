@@ -1,7 +1,3 @@
-//! Deterministic closed-form 3D stylized particle kinematics (`aetheria.emitter/v1`).
-//!
-//! Owned by `motion-core` so ballistic gravity + exponential drag particle physics never execute
-//! inside `aetheria-render` (single-authority Motion & Physics Kernel contract).
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -27,13 +23,8 @@ pub enum EmitterSourceShape {
         #[serde(rename = "lengthM")]
         length_m: f32,
     },
-    /// K-SIM10 mesh vertex emission (points from `mesh_points`).
     MeshVertices,
-    /// K-SIM10 mesh surface emission (area-weighted triangles).
     MeshSurface,
-    /// K-SIM10 mesh volume emission (surface point pushed along the normal
-    /// by up to `volume_thickness_m` — documented approximation of
-    /// Blender's tetrahedra volume emission).
     MeshVolume,
 }
 
@@ -61,23 +52,16 @@ pub struct EmitterSpecV1 {
     pub sprite_kind: String,
     #[serde(default)]
     pub default_seed: u64,
-    /// K-SIM10 mesh emission support points (world/object space).
     #[serde(default)]
     pub mesh_points: Vec<[f32; 3]>,
-    /// K-SIM10 mesh emission triangles (indices into `mesh_points`).
     #[serde(default)]
     pub mesh_triangles: Vec<[u32; 3]>,
-    /// K-SIM10 volume emission thickness in metres.
     #[serde(default, rename = "volumeThicknessM")]
     pub volume_thickness_m: f32,
-    /// K-SIM10 particle texture slot multipliers (time/lifetime/density/
-    /// size/velocity/force/gravity sampled-value equivalents).
     #[serde(default)]
     pub texture_slots: ParticleTextureSlots,
 }
 
-/// Scalar texture-slot multipliers (Blender Particle Texture slots,
-/// bake-evaluator form: sampled texel values become plain multipliers).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ParticleTextureSlots {
@@ -99,7 +83,6 @@ pub struct Particle3dSample {
     pub age_norm: f32,
 }
 
-/// GPU-ready column-major instance record linking `motion::particles` to `render-gpu` instancing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParticleRenderInstance {
@@ -109,7 +92,6 @@ pub struct ParticleRenderInstance {
     pub age_norm: f32,
 }
 
-/// Lightweight bounding capsule for multi-character crowd separation in Y-up meters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterCapsule {
@@ -120,7 +102,6 @@ pub struct CharacterCapsule {
     pub radius: f32,
 }
 
-/// Resolves pairwise horizontal overlaps between character bounding capsules with overlapping Y ranges.
 pub fn resolve_multi_character_capsule_separation(characters: &mut [CharacterCapsule]) {
     let n = characters.len();
     for _iter in 0..3 {
@@ -314,7 +295,6 @@ fn mesh_surface_offset(spec: &EmitterSpecV1, seed: u64, i: usize, volume: bool) 
     if spec.mesh_points.is_empty() || spec.mesh_triangles.is_empty() {
         return Vec3::ZERO;
     }
-    // Area-weighted triangle pick (deterministic per particle index).
     let mut total = 0.0f32;
     let mut areas: Vec<f32> = Vec::with_capacity(spec.mesh_triangles.len());
     for t in &spec.mesh_triangles {
@@ -367,8 +347,6 @@ fn slot_mult(v: f32) -> f32 {
     }
 }
 
-/// Evaluates all alive particles at relative time `t_rel` using closed-form ballistic kinematics
-/// (gravity + exponential drag) deterministically for any timestamp.
 pub fn evaluate_emitter_particles(
     spec: &EmitterSpecV1,
     origin: Vec3,
@@ -494,7 +472,6 @@ pub fn evaluate_emitter_particles(
     Ok(out)
 }
 
-/// Converts evaluated emitter particles into GPU-ready column-major 4x4 transform instances.
 pub fn extract_particle_render_instances(
     spec: &EmitterSpecV1,
     origin: Vec3,

@@ -120,10 +120,6 @@ export function inferMimeType(ext: string): string {
   }
 }
 
-/**
- * Classifies a center tab into its visual previewer or code editor mode.
- * Never renders binary or base64-encoded media payloads in the plain text editor.
- */
 export function classifyTabPreview(params: {
   title?: string;
   path?: string;
@@ -145,10 +141,6 @@ export function classifyTabPreview(params: {
   return "text";
 }
 
-/**
- * Converts a workspace file path (relative or absolute) to a normalized forward-slash
- * relative path when inside `activeFolder`, or null if outside `activeFolder`.
- */
 export function toWorkspaceRelativePath(
   filePath: string,
   activeFolder?: string | null
@@ -171,9 +163,6 @@ export function toWorkspaceRelativePath(
   return null;
 }
 
-/**
- * Resolves a playable/displayable URL for a media or binary workspace tab.
- */
 export function resolveTabMediaUrl(params: {
   path?: string;
   title?: string;

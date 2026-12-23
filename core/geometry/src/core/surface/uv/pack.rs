@@ -1,4 +1,3 @@
-//! MaxRects atlas packing heuristics (rotating calipers orientation).
 use crate::uv_policy::UvPolicy;
 
 #[derive(Clone, Copy)]
@@ -11,14 +10,13 @@ pub(crate) struct Rect {
 
 #[derive(Clone, Copy)]
 pub(crate) enum PackHeuristic {
-    Bssf, // Best Short Side Fit
-    Blsf, // Best Long Side Fit
-    Baf,  // Best Area Fit
-    Bl,   // Bottom-Left
-    Cp,   // Contact Point (maximizes touching perimeter!)
+    Bssf,
+    Blsf,
+    Baf,
+    Bl,
+    Cp,
 }
 
-/// Try packing rectangles into `[0, bin] x [0, bin]` using a specific sort order + MaxRects heuristic.
 fn try_pack_single(
     sizes: &[(f64, f64)],
     order: &[usize],
@@ -184,8 +182,6 @@ fn try_pack_single(
     Some(placed)
 }
 
-/// Multi-strategy MaxRects packer: tries the policy's predicted `(sort, heuristic)` first,
-/// then falls back across 6 sort orders × 4 fast heuristics + ContactPoint + 2-opt swaps.
 pub(crate) fn try_pack_maxrects(
     sizes: &[(f64, f64)],
     bin: f64,
@@ -251,7 +247,6 @@ pub(crate) fn try_pack_maxrects(
         }
     }
 
-    // Fast heuristics first, then deeper ContactPoint & extra sort orders
     for (oi, &ord) in all_ords.iter().enumerate() {
         for (hi, heur) in [
             PackHeuristic::Bssf,
@@ -284,7 +279,6 @@ pub(crate) fn try_pack_maxrects(
             }
         }
     }
-    // Deterministic local 2-opt order swap search for compact chart sets (boosts 5-28 chart meshes!)
     let perm_trials: usize = policy.perm_trials;
     if (4..=28).contains(&n) && perm_trials > 0 {
         let mut ord = ord_area.clone();
@@ -314,16 +308,11 @@ pub(crate) fn try_pack_maxrects(
     None
 }
 
-/// Options for Blender-compatible UV island packing (`E13`).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UvPackOptions {
-    /// Fractional padding margin between packed islands (clamped to `[0.0, 0.25]`).
     pub margin: f32,
-    /// Discrete candidate rotation step in degrees (`90.0` default; `0.0` disables rotation; e.g. `15.0` tests fine orientations).
     pub rotation_step_deg: f64,
-    /// Keep any island containing at least one pinned vertex fixed in place.
     pub lock_pinned: bool,
-    /// Number of UDIM tiles (`1` = single `[0, 1]^2` tile; `N > 1` distributes across tiles `1001..`).
     pub udim_tiles: usize,
 }
 
@@ -461,8 +450,6 @@ fn subtract_locked_rect(free: Vec<Rect>, lx: f64, ly: f64, lw: f64, lh: f64) -> 
         .collect()
 }
 
-/// Pack UV islands of `mesh` into `[0, 1]^2` (or UDIM tiles when `udim_tiles > 1`)
-/// with discrete rotation search, pinned-island locking, and unified `[0.0, 0.25]` margin (`E13`).
 pub fn pack_uvs_with_options(
     mesh: &mut crate::mesh::PolyMesh,
     opts: &UvPackOptions,
@@ -491,7 +478,6 @@ pub fn pack_uvs_with_options(
     let margin = super::types::UnwrapOptions::clamp_margin(opts.margin);
     let allow_rot90 = opts.rotation_step_deg > 0.0;
 
-    // Optional fine pre-rotation sweep for unlocked islands when 0 < rotation_step_deg < 89.9.
     let mut is_locked = vec![false; n];
     if opts.lock_pinned {
         if let Some(pins) = pinned_verts {
@@ -549,7 +535,6 @@ pub fn pack_uvs_with_options(
         }
     }
 
-    // Measure current island bboxes.
     let mut boxes: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(n);
     for island in &islands {
         let (mut mn, mut mx) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -595,8 +580,6 @@ pub fn pack_uvs_with_options(
             buckets[t].push(ii);
             bucket_area[t] += a;
         }
-        // Pack each tile independently to find its minimum square bin, then normalize all
-        // tiles by the global max_bin so texel density remains uniform across UDIM tiles.
         let policy = UvPolicy::baseline();
         let mut tile_plans: Vec<(Vec<usize>, Vec<(f64, f64, bool)>, f64)> = Vec::with_capacity(k_tiles);
         let mut global_bin = 1e-6f64;
@@ -664,7 +647,6 @@ pub fn pack_uvs_with_options(
         return Ok(super::charts::recompute_uv_stats(mesh, n));
     }
 
-    // Standard single-tile pack (optionally respecting locked pinned islands in [0, 1]^2).
     if is_locked.iter().any(|&l| l) {
         let mut free_unit = vec![Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }];
         for (ii, &(mn, mx)) in boxes.iter().enumerate() {
@@ -685,7 +667,6 @@ pub fn pack_uvs_with_options(
                 )
             })
             .collect();
-        // Find largest scale factor `s <= inv_max` fitting unlocked islands cleanly into `free_unit`.
         let mut free_area: f64 = free_unit.iter().map(|r| r.w * r.h).sum();
         if free_area <= 1e-6 {
             free_area = 0.25;

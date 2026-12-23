@@ -1,9 +1,7 @@
-//! Mesh operator: subsurf (`geometry::core::model::ops::subsurf`, parity G41 split).
 
 use super::*;
 use super::bevel::*;
 
-/// Subdivision algorithm variant matching Blender Subsurf modifier (`CatmullClark` / `Simple`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubsurfType {
@@ -12,7 +10,6 @@ pub enum SubsurfType {
     Simple,
 }
 
-/// Boundary smoothing rule matching Blender Subsurf modifier (`All` / `KeepCorners`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubsurfBoundarySmooth {
@@ -21,7 +18,6 @@ pub enum SubsurfBoundarySmooth {
     KeepCorners,
 }
 
-/// UV corner/boundary smoothing policy matching Blender Subsurf `uv_smooth`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubsurfUvSmooth {
@@ -32,7 +28,6 @@ pub enum SubsurfUvSmooth {
     All,
 }
 
-/// Full Blender-parity option bundle for [`try_subsurf_with_options`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubsurfOptions {
     pub subdivision_type: SubsurfType,
@@ -63,13 +58,10 @@ impl Default for SubsurfOptions {
 const SUBSURF_MAX_LEVEL: usize = 10;
 const SUBSURF_MAX_FACES_BUDGET: usize = 8_000_000;
 
-/// Exact Catmull-Clark subdivision (`levels` iterations) on closed manifold polyhedral meshes.
 pub fn subsurf_catmull_clark(mesh: &PolyMesh, levels: usize, op_id: u32) -> PolyMesh {
     subsurf_catmull_clark_ex(mesh, levels, None, false, op_id)
 }
 
-/// Simple / linear midpoint subdivision (`levels` iterations): splits faces/edges while
-/// keeping original vertices unsmoothed (matches Blender `Subdivide Mesh` / Simple subsurf).
 pub fn subdivide_mesh_linear(mesh: &PolyMesh, levels: usize, op_id: u32) -> PolyMesh {
     let opts = SubsurfOptions {
         subdivision_type: SubsurfType::Simple,
@@ -81,10 +73,6 @@ pub fn subdivide_mesh_linear(mesh: &PolyMesh, levels: usize, op_id: u32) -> Poly
     subsurf_core_bounded(mesh, &opts, op_id)
 }
 
-/// Crease-aware Catmull-Clark subdivision: when `crease_deg` is `Some(deg)` (e.g. `Some(55.0)`),
-/// edges with dihedral angle >= `deg` act as sharp Hoppe/DeRose semi-sharp creases (preventing
-/// rim/dimension shrinkage on bowls, housings, and mechanical solids). Per-edge weights stored
-/// in `PolyMesh::edge_creases` (`0.0..=1.0`) are also respected and propagated cleanly.
 pub fn subsurf_catmull_clark_creased(
     mesh: &PolyMesh,
     levels: usize,
@@ -94,9 +82,6 @@ pub fn subsurf_catmull_clark_creased(
     subsurf_catmull_clark_ex(mesh, levels, crease_deg, false, op_id)
 }
 
-/// Drop faces that would panic the step kernel (out-of-range vertex
-/// indices or fewer than 3 corners), keeping named-layer rows aligned
-/// when present (audit C11). Valid meshes are returned unchanged.
 fn sanitize_subsurf_input(mesh: &PolyMesh) -> PolyMesh {
     let keep: Vec<bool> = mesh
         .faces
@@ -152,7 +137,6 @@ fn sanitize_subsurf_input(mesh: &PolyMesh) -> PolyMesh {
     for (name, rows) in color_rows {
         clean.color_layers.insert(name, rows);
     }
-    // Reindex Face & FaceCorner NamedAttributes when invalid faces were dropped.
     let mut reindexed = Vec::new();
     for (_, attr) in clean.named_attributes.iter() {
         match attr.domain {
@@ -198,8 +182,6 @@ fn sharpness_to_crease_weight(s: f64) -> f32 {
     }
 }
 
-/// Fallible Blender-parity subdivision entry point (`C3–C10`):
-/// enforces explicit `[CHECK]` validation instead of silently truncating levels or dropping layers.
 pub fn try_subsurf_with_options(
     mesh: &PolyMesh,
     opts: &SubsurfOptions,
@@ -272,8 +254,6 @@ fn subsurf_core_sanitized(clean: &PolyMesh, opts: &SubsurfOptions, op_id: u32) -
         if curr.faces.len().saturating_mul(4) > SUBSURF_MAX_FACES_BUDGET {
             break;
         }
-        // Only apply dihedral auto-crease on step 0 when opted in, and record it into
-        // `edge_sharpness` so sharp seams propagate cleanly into subsequent levels (audit C10).
         let step_cos = if step_idx == 0 { cos_thresh } else { None };
         curr = catmull_clark_step(
             &curr,
@@ -293,8 +273,6 @@ fn subsurf_core_sanitized(clean: &PolyMesh, opts: &SubsurfOptions, op_id: u32) -
     }
 }
 
-/// Catmull-Clark subdivision with explicit control over OpenSubdiv limit-surface evaluation
-/// (`use_limit_surface = true` matches Blender UI default; `false` returns the discrete control cage).
 pub fn subsurf_catmull_clark_ex(
     mesh: &PolyMesh,
     levels: usize,
@@ -312,7 +290,6 @@ pub fn subsurf_catmull_clark_ex(
     subsurf_core_bounded(mesh, &opts, op_id)
 }
 
-/// Zero-HashMap, sort-based Catmull-Clark (or linear simple) subdivision step.
 fn catmull_clark_step(
     mesh: &PolyMesh,
     crease_cos: Option<f64>,
@@ -331,7 +308,6 @@ fn catmull_clark_step(
         Vec::new()
     };
 
-    // 1. Face points & vertex-face accumulation in a single pass
     let mut face_pts: Vec<Vec3> = Vec::with_capacity(n_faces);
     let mut v_face_sum = vec![Vec3::ZERO; n_verts];
     let mut v_face_cnt = vec![0u32; n_verts];
@@ -357,7 +333,6 @@ fn catmull_clark_step(
         }
     }
 
-    // 2. Sort half-edges to find unique edges, edge points, and vertex-edge averages (zero HashMaps!)
     half_edges.sort_unstable_by_key(|&(k, _)| k);
 
     let mut v_edge_sum = vec![Vec3::ZERO; n_verts];
@@ -395,8 +370,6 @@ fn catmull_clark_step(
             true
         };
         let explicit_s = sharpness.get(&(u, v)).copied().unwrap_or(0.0);
-        // Audit C10: when opt-in auto-crease flags a sharp dihedral edge on step 0,
-        // store its sharpness so it propagates cleanly into finer levels too.
         let effective_s = if run == 2 && dihedral_sharp {
             explicit_s.max(100.0)
         } else {
@@ -452,7 +425,6 @@ fn catmull_clark_step(
     out.verts.reserve(n_verts + n_faces + n_edges);
     out.faces.reserve(n_faces * 4);
 
-    // 3. Updated original vertices at indices 0..n_verts (DeRose smooth/semi-sharp/sharp/dart + vertex crease rules)
     for vi in 0..n_verts {
         let p = mesh.verts[vi];
         let smooth_np = if v_face_cnt[vi] > 0 && v_edge_cnt[vi] == v_face_cnt[vi] {
@@ -469,10 +441,8 @@ fn catmull_clark_step(
             && v_open_bnd_cnt[vi] > 0
             && v_face_cnt[vi] <= 1
         {
-            // Keep topological corners on open boundaries pinned (C3).
             p
         } else if v_bnd_cnt[vi] <= 1 {
-            // 0 or 1 sharp edge = smooth or dart vertex (C6: never freeze 1-crease dart!).
             smooth_np
         } else {
             let crease_np = if v_bnd_cnt[vi] >= 3 {
@@ -492,15 +462,12 @@ fn catmull_clark_step(
         out.verts.push(np);
     }
 
-    // 4. Face points at n_verts..n_verts+n_faces
     let face_pt_base = out.verts.len();
     out.verts.extend_from_slice(&face_pts);
 
-    // 5. Edge points at edge_pt_base..edge_pt_base+n_edges (already sorted by edge_key!)
     let edge_pt_base = out.verts.len();
     out.verts.extend_from_slice(&edge_pts);
 
-    // Audit C7: per-vertex layers ride through subdivision cleanly.
     if mesh.vertex_normals.len() == n_verts {
         let mut normals: Vec<Vec3> = Vec::with_capacity(out.verts.len());
         normals.extend_from_slice(&mesh.vertex_normals);
@@ -568,7 +535,6 @@ fn catmull_clark_step(
         out.skin_vertices = skins;
     }
 
-    // Propagate edge marks & decremented sharpness into child edges.
     let mut next_sharpness: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     for (ei, (&key, &s)) in edge_keys.iter().zip(&edge_sharpness).enumerate() {
         let u = (key >> 32) as usize;
@@ -611,9 +577,6 @@ fn catmull_clark_step(
         vert_sharpness.clear();
     }
 
-    // UV subdivision (audit C7): face point = corner-UV average, edge
-    // point = face-local UV midpoint (seam-safe), vertex point = source
-    // corner UV. Named uv_layers interpolate identically per layer.
     let face_uv_avg: Vec<[f32; 2]> = mesh
         .faces
         .iter()
@@ -668,7 +631,6 @@ fn catmull_clark_step(
             }
         })
         .collect();
-    // Audit C7: keep ALL named UV & color layers (including partially populated / unaligned ones).
     let uv_layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
     let mut out_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = uv_layer_names
         .iter()
@@ -737,7 +699,6 @@ fn catmull_clark_step(
         })
         .collect();
 
-    // Track source face/corner provenance per emitted quad for attribute propagation & sharp_faces.
     let mut emitted_src_faces: Vec<usize> = Vec::with_capacity(n_faces * 4);
     let mut emitted_src_corners: Vec<(usize, usize)> = Vec::with_capacity(n_faces * 4);
     let mut face_corner_bases = Vec::with_capacity(n_faces);
@@ -748,7 +709,6 @@ fn catmull_clark_step(
     }
     let mut corner_global_cursor = 0usize;
 
-    // 6. Emit one quad per face corner using O(log E) binary search in sorted `edge_keys`
     for (fi, f) in mesh.faces.iter().enumerate() {
         let fp_idx = face_pt_base + fi;
         let k = f.verts.len();
@@ -820,7 +780,6 @@ fn catmull_clark_step(
         }
     }
     let _ = &face_uv_avg;
-    // Propagate loose (non-face) edges by inserting midpoints into `out`.
     let mut loose_mid_sources: Vec<(usize, usize)> = Vec::new();
     for &(la, lb) in &mesh.loose_edges {
         if la >= n_verts || lb >= n_verts || la == lb {
@@ -860,7 +819,6 @@ fn catmull_clark_step(
     out.active_color_layer = mesh.active_color_layer.clone();
     out.pivot = mesh.pivot;
 
-    // Subdivide Point, Edge, Face & FaceCorner NamedAttributes.
     if !mesh.named_attributes.is_empty() {
         use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
         let mut pending = Vec::new();
@@ -1262,13 +1220,6 @@ fn limit_smooth_uv_channel<'a>(
         .collect()
 }
 
-/// Project vertices of a subdivided quad cage onto their exact OpenSubdiv/Halstead
-/// Catmull-Clark Limit Surface positions:
-/// - Smooth interior vertex (`valence = n`): `(n^2 * v + 4 * sum(edge_nbrs) + sum(opp_diags)) / (n*(n+5))`
-/// - General manifold non-quad faces (audit C5): face centroid approximates diagonal term
-/// - Boundary / crease curve (`2` sharp edges): `(n0 + 4*v + n1) / 6` (gated by `boundary_smooth`)
-/// - Dart (`1` sharp edge, audit C6): smooth rule (never frozen)
-/// - Sharp corner (`>= 3` sharp edges or vertex crease): pinned exact vertex.
 fn apply_catmull_clark_limit_surface(
     mesh: &PolyMesh,
     sharpness: &BTreeMap<(usize, usize), f64>,
@@ -1305,7 +1256,6 @@ fn apply_catmull_clark_limit_surface(
                 v_diag_sum[vi] += mesh.verts[d_opp];
                 v_diag_cnt[vi] += 1;
             } else if k > 0 {
-                // Audit C5: allow smooth limit on general manifold polygons via face centroid.
                 v_diag_sum[vi] += fc;
                 v_diag_cnt[vi] += 1;
             }
@@ -1379,7 +1329,6 @@ fn apply_catmull_clark_limit_surface(
             let alpha = (v_sharp_alpha[vi] / 2.0).clamp(0.0, 1.0);
             smooth_lim * (1.0 - alpha) + crease_lim * alpha
         } else {
-            // 0 or 1 sharp edge (dart vertex, audit C6) uses smooth limit rule!
             smooth_lim
         };
         if let Some(&vs) = vert_sharpness.get(&vi) {
@@ -1421,8 +1370,6 @@ fn apply_catmull_clark_limit_surface(
     out
 }
 
-/// Hollow a closed solid with wall thickness `t`, optionally opening the top face
-/// (ideal for enclosures, cups, housings).
 pub fn shell_solid(
     mesh: &PolyMesh,
     thickness: f64,
@@ -1485,10 +1432,6 @@ pub fn shell_solid(
         } else {
             make_extrude_2d_with_holes(&inner_outer, &inner_holes, z_floor, z_top_ext, op_id)?
         };
-        // Offset vertical analytic cylinders (outer curved walls, vertical corner fillets, and
-        // through-hole bosses) inward by `thickness`. Snap polygon-mitered arc vertices onto the
-        // exact analytic offset radius `R ± thickness` (eliminating `t * (sec(theta/2) - 1)` chord
-        // miter drift) so shelled enclosures and cups export as 100% exact analytic B-Reps.
         let offset_cyls: Vec<(AnalyticSurface, bool, f64)> = collect_z_cylinder_surfaces(mesh)
             .into_iter()
             .filter_map(|(surf, ss)| {
@@ -1501,7 +1444,6 @@ pub fn shell_solid(
             })
             .collect();
         if !offset_cyls.is_empty() {
-            // Collect per-vertex incident vertical side-face normals on `cavity`.
             let nv = cavity.verts.len();
             let mut v_side_normals: Vec<SmallVec<[Vec3; 2]>> = vec![SmallVec::new(); nv];
             for fi in 0..cavity.faces.len() {
@@ -1527,10 +1469,6 @@ pub fn shell_solid(
                     if r < 1e-9 {
                         continue;
                     }
-                    // Polygon-edge mitering shifts inscribed arc vertices strictly inward (`r < r_off`
-                    // for convex `ss=true`, `r > r_off` for concave `ss=false`). At a flat-wall
-                    // tangent point (`r > r_off` for convex), project along the flat wall to the exact
-                    // tangent point (`r == r_off`) instead of pulling it off the flat wall!
                     let max_miter = (0.12 * thickness).min(0.25 * r_orig).max(1e-4);
                     if (r - r_off).abs() > max_miter || (r - r_off).abs() < 1e-12 {
                         continue;
@@ -1543,9 +1481,6 @@ pub fn shell_solid(
                         cavity.verts[vi].y = origin.y + radial.y * r_off;
                         break;
                     } else if !inward_sag && side_normals.len() == 2 {
-                        // Tangent transition between a flat wall (normal `n_flat` exact at distance
-                        // `r_off` from `origin`) and the first fillet chord: snap strictly along
-                        // the flat wall so the flat wall stays planar AND the fillet touches at `r_off`.
                         let mut snapped = false;
                         for &n_flat in side_normals {
                             let d_flat = (p - origin).dot(n_flat);

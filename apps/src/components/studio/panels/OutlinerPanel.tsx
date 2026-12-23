@@ -15,13 +15,9 @@ export interface OutlinerPanelProps {
   width?: number | string;
   isFloating?: boolean;
   onClose?: () => void;
-  /** Current mode id (see OUTLINER_MODES). */
   mode?: string;
-  /** Forest for the active mode (from the Rust outliner model). */
   nodes?: OutlinerNodeLike[];
-  /** Collection ids (rows of the light-linking matrix). */
   matrixCollections?: { id: string; label: string }[];
-  /** Light ids (columns of the light-linking matrix). */
   matrixLights?: { id: string; label: string }[];
   receivers?: LightLinkEntryLike[];
   blockers?: LightLinkEntryLike[];
@@ -29,12 +25,6 @@ export interface OutlinerPanelProps {
   onSelect?: (id: string) => void;
 }
 
-/**
- * Scene Outliner (K-WF20): mode tabs, search, collapsible tree,
- * and the collection × light linking matrix. Presentational —
- * trees come from the Rust `scene_core::outliner` model via the
- * Studio bridge; this panel owns only view state (query/collapse).
- */
 export const OutlinerPanel = memo(function OutlinerPanel({
   width = "100%",
   isFloating = false,

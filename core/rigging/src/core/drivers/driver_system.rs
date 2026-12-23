@@ -1,10 +1,3 @@
-//! Full driver system (kernel parity K-RIG16): typed variables
-//! (transform channel, distance, rotation difference, location
-//! difference, single property, bone custom property), combination
-//! shapes, and RBF / pose-space-deformation (PSD) corrective systems,
-//! following Blender's driver model (`drivers` in `constraint.cc` /
-//! `BKE_driver`). The legacy single-channel `RigConstraint::Driver`
-//! variant remains unchanged for old stacks.
 
 use crate::core::graph::skeleton::{BoneCustomProp, RigSkeleton};
 use crate::shapekeys::ShapeKeyBank;
@@ -12,8 +5,6 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Bone channel read/written by drivers (superset of legacy `DriverChannel`
-/// with scale channels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DrvChannel {
@@ -29,7 +20,6 @@ pub enum DrvChannel {
 }
 
 impl DrvChannel {
-    /// Parses lang-style channel names (`rot_x`, `pos_y`, `scale_z`, …).
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "rot_x" | "rx" => Some(DrvChannel::RotX),
@@ -60,18 +50,14 @@ impl DrvChannel {
     }
 }
 
-/// Space for transform-channel variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DriverSpace {
-    /// Local pose channels on the bone.
     #[default]
     Pose,
-    /// World-space transform components.
     World,
 }
 
-/// Typed driver variable source (Blender driver variable types subset).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DriverVariable {
@@ -81,24 +67,17 @@ pub enum DriverVariable {
         #[serde(default)]
         space: DriverSpace,
     },
-    /// Euclidean distance between two bone heads (world).
     Distance { bone_a: String, bone_b: String },
-    /// Rotation-difference magnitude in degrees between two bones.
     RotDiff { bone_a: String, bone_b: String },
-    /// Signed location difference component (world) between two bone heads.
     LocDiff {
         bone_a: String,
         bone_b: String,
         axis: usize,
     },
-    /// Named scalar control (legacy `source_ctrl` semantics).
     SingleProp { control: String },
-    /// Typed custom property on a bone.
     CustomProp { bone: String, prop: String },
 }
 
-/// How multiple variables combine into one driver value
-/// (Blender combination shapes subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DriverCombination {
@@ -110,19 +89,14 @@ pub enum DriverCombination {
     Max,
 }
 
-/// Driver output destination.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DriverTarget {
-    /// Shape-key weight in the named part's bank.
     ShapeKey { part: String, key: String },
-    /// Bone local channel (rotations in degrees).
     BoneChannel { bone: String, channel: DrvChannel },
-    /// Bone custom property (float; int rounds, bool thresholds at 0.5).
     CustomProp { bone: String, prop: String },
 }
 
-/// One driver: combine variables (or evaluate optional `expression`), scale + offset, write to target.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriverInstance {
@@ -245,9 +219,6 @@ fn variable_value(
     }
 }
 
-/// Evaluates a Blender-style scripted driver expression (`+ - * / ^ ** %`,
-/// parentheses, `var` / `x` / `var_0..var_N`, `pi` / `tau`, and standard
-/// trig/math helpers) over the driver's evaluated variables and controls.
 pub fn eval_driver_expression(
     expr: &str,
     values: &[f32],
@@ -452,9 +423,6 @@ pub fn eval_driver_expression(
     Ok(v)
 }
 
-/// Evaluates all drivers with multi-pass convergence (up to 3 passes when
-/// bone channels or custom props are mutated so chained drivers read live
-/// updated poses, RIG-04). Returns the number of applied drivers on the final pass.
 pub fn evaluate_driver_system(
     skel: &mut RigSkeleton,
     controls: &BTreeMap<String, f32>,
@@ -577,8 +545,6 @@ pub fn evaluate_driver_system(
     Ok(applied)
 }
 
-/// Pose descriptor for RBF/PSD inputs: per-bone local Euler XYZ degrees
-/// flattened in `bone_names` order.
 pub fn pose_descriptor(
     skel: &RigSkeleton,
     bone_names: &[String],
@@ -597,7 +563,6 @@ pub fn pose_descriptor(
     Ok(out)
 }
 
-/// One RBF/PSD center: input pose descriptor + shape-key outputs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RbfCenter {
@@ -607,9 +572,6 @@ pub struct RbfCenter {
     pub shape_weights: BTreeMap<String, f32>,
 }
 
-/// Radial-basis corrective system (Blender PSD/RBF subset): Gaussian
-/// kernels around authored pose centers, normalized to a partition when
-/// `normalize` is set, blended into shape-key weights.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RbfSystem {
@@ -625,8 +587,6 @@ fn default_true_drv() -> bool {
     true
 }
 
-/// Evaluates an RBF system for `input`, writing blended weights into
-/// `bank` via `set_weight`. Returns applied `(key, weight)` pairs.
 pub fn evaluate_rbf_system(
     system: &RbfSystem,
     input: &[f32],
@@ -658,7 +618,6 @@ pub fn evaluate_rbf_system(
             *w /= total;
         }
     } else if total <= 1e-12 {
-        // Hard nearest-center fallback keeps the partition usable.
         let mut best = (0usize, f32::INFINITY);
         for (i, c) in system.centers.iter().enumerate() {
             if c.input.len() != input.len() {
@@ -752,7 +711,6 @@ mod tests {
         );
         let mut banks = bank_with("k");
         let drivers = vec![
-            // TransformChannel RotZ in degrees (45) scaled 0.01 -> 0.45.
             DriverInstance {
                 name: "rot".into(),
                 variables: vec![DriverVariable::TransformChannel {
@@ -769,7 +727,6 @@ mod tests {
                     key: "k".into(),
                 },
             },
-            // Distance a->b heads = 1.0 (world), Sum with prop 0.75 -> 1.75.
             DriverInstance {
                 name: "dist".into(),
                 variables: vec![
@@ -791,7 +748,6 @@ mod tests {
                     key: "k".into(),
                 },
             },
-            // RotDiff a->b = 45deg (b rotated, a identity), Max with SingleProp 10 -> 45; scale 0.01.
             DriverInstance {
                 name: "rotdiff".into(),
                 variables: vec![
@@ -814,7 +770,6 @@ mod tests {
             },
         ];
         let controls: BTreeMap<String, f32> = [("ctl".to_string(), 10.0)].into_iter().collect();
-        // Evaluate one at a time to observe each stage's write.
         evaluate_driver_system(&mut skel, &controls, &drivers[0..1], &mut banks).unwrap();
         let w = banks["face"].targets["k"].weight;
         assert!((w - 0.45).abs() < 1e-4, "rot channel driver {w}");
@@ -824,7 +779,6 @@ mod tests {
         evaluate_driver_system(&mut skel, &controls, &drivers[2..3], &mut banks).unwrap();
         let w = banks["face"].targets["k"].weight;
         assert!((w - 0.45).abs() < 1e-4, "rotdiff max {w}");
-        // Empty variables error.
         let bad = vec![DriverInstance {
             name: "bad".into(),
             variables: vec![],
@@ -922,7 +876,6 @@ mod tests {
         evaluate_rbf_system(&system, &[5.0], &mut bank).unwrap();
         assert!((bank.targets["bulge"].weight - 0.5).abs() < 0.01, "mid blend {}", bank.targets["bulge"].weight);
 
-        // PSD descriptor: joint angles in degrees flattened per bone.
         let mut skel = two_bone();
         skel.bones.get_mut("b").unwrap().local_rot =
             glam::Quat::from_axis_angle(Vec3::Z, 30f32.to_radians());
@@ -936,8 +889,6 @@ mod tests {
         let mut skel = two_bone();
         let mut banks = bank_with("k");
         let controls: BTreeMap<String, f32> = [("c".to_string(), 0.5)].into_iter().collect();
-        // Driver 1 sets bone "a" PosX = smoothstep(0, 1, var) * 2.0 -> 1.0
-        // Driver 2 (chained!) reads "a" World PosX and writes ShapeKey "k" = var_0 * 0.5 -> 0.5
         let drivers = vec![
             DriverInstance {
                 name: "d1".into(),

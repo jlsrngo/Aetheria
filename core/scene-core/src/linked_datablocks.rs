@@ -1,34 +1,21 @@
-//! Linked datablocks (`scene-core`, roadmap M18) — references to datablocks living in
-//! external files (Blender linked libraries / append semantics): a linked block points
-//! at `(source_file, block_name)` and resolves through a caller-supplied loader;
-//! optional local overrides shallow-merge over the source payload. Appending copies
-//! the resolved payload into a local owned store disconnected from the source — the
-//! distinction Blender makes between linking (live reference) and appending (copy).
-//!
-//! Payloads are generic JSON values so any datablock kind (actions, rigs, materials,
-//! masks, GP datablocks) can be linked without this module knowing its schema.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// A live reference to a datablock in an external source file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkedBlock {
     pub id: String,
     pub source_file: String,
     pub block_name: String,
-    /// Local override object shallow-merged over the resolved source payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_override: Option<serde_json::Value>,
 }
 
-/// Store of linked blocks plus appended (copied) local blocks.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LinkedBlockStore {
     linked: BTreeMap<String, LinkedBlock>,
-    /// Appended copies owned locally, keyed by local id.
     local: BTreeMap<String, serde_json::Value>,
 }
 
@@ -49,7 +36,6 @@ impl LinkedBlockStore {
         Self::default()
     }
 
-    /// Registers a linked block reference.
     pub fn link(&mut self, block: LinkedBlock) -> Result<(), String> {
         if block.id.trim().is_empty() {
             return Err("[CHECK] Linked block id must not be empty".into());
@@ -76,7 +62,6 @@ impl LinkedBlockStore {
         self.linked.contains_key(id)
     }
 
-    /// Ids of blocks linked from one source file, sorted.
     pub fn list_by_source(&self, source_file: &str) -> Vec<String> {
         self.linked
             .values()
@@ -85,8 +70,6 @@ impl LinkedBlockStore {
             .collect()
     }
 
-    /// Resolves a linked block through `loader(source_file, block_name)`, applying the
-    /// local override (shallow merge) when present.
     pub fn resolve<F>(&self, id: &str, loader: &F) -> Result<serde_json::Value, String>
     where
         F: Fn(&str, &str) -> Result<serde_json::Value, String>,
@@ -121,9 +104,6 @@ impl LinkedBlockStore {
         Ok(())
     }
 
-    /// Appends (copies) a linked block into the local store under `local_id`,
-    /// disconnecting it from future source changes. Existing local ids are
-    /// `[CHECK]` errors (K-WF3: no silent overwrite).
     pub fn append<F>(&mut self, id: &str, local_id: impl Into<String>, loader: &F) -> Result<(), String>
     where
         F: Fn(&str, &str) -> Result<serde_json::Value, String>,
@@ -136,13 +116,6 @@ impl LinkedBlockStore {
         self.insert_local(&local_id, resolved, false)
     }
 
-    /// Appends a block plus its transitive `dependencies` (K-WF3
-    /// subtree): payloads may declare `"dependencies": ["Name", …]`
-    /// naming sibling blocks in the same source file. Dependency
-    /// cycles are `[CHECK]` errors. The root lands at `local_id`;
-    /// dependencies at `"{local_id}:{name}"`. With
-    /// `reuse_existing`, already-present local ids are kept as-is
-    /// (Append Reuse dedup).
     pub fn append_subtree<F>(
         &mut self,
         id: &str,
@@ -231,8 +204,6 @@ impl LinkedBlockStore {
         Ok(())
     }
 
-    /// Relocates every linked block whose source starts with
-    /// `old_prefix` to `new_prefix` (K-WF3); returns the count moved.
     pub fn relocate_source(&mut self, old_prefix: &str, new_prefix: &str) -> usize {
         let mut moved = 0;
         for block in self.linked.values_mut() {
@@ -244,7 +215,6 @@ impl LinkedBlockStore {
         moved
     }
 
-    /// Remaps one linked block to a new source file/block name.
     pub fn remap_block(
         &mut self,
         id: &str,
@@ -263,9 +233,6 @@ impl LinkedBlockStore {
         Ok(())
     }
 
-    /// Registers a block with a Blender-style relative source path
-    /// (`//…` relative to the referencing file; resolved by
-    /// `resolve_with_base`) (K-WF3).
     pub fn link_relative(&mut self, block: LinkedBlock) -> Result<(), String> {
         if !block.source_file.starts_with("//") {
             return Err(format!(
@@ -276,9 +243,6 @@ impl LinkedBlockStore {
         self.link(block)
     }
 
-    /// Resolves a block whose stored source is `//relative/path`
-    /// against `base_dir` (K-WF3 `USER_RELPATHS` semantics). Plain
-    /// paths pass through unchanged.
     pub fn resolve_with_base<F>(
         &self,
         id: &str,
@@ -300,8 +264,6 @@ impl LinkedBlockStore {
         })
     }
 
-    /// Make Local (K-WF3): appends the resolved block locally and
-    /// unlinks the live reference. Returns the local id.
     pub fn make_local<F>(&mut self, id: &str, loader: &F) -> Result<String, String>
     where
         F: Fn(&str, &str) -> Result<serde_json::Value, String>,
@@ -312,7 +274,6 @@ impl LinkedBlockStore {
         Ok(id.to_string())
     }
 
-    /// Make Local for every linked block (K-WF3); returns local ids.
     pub fn make_local_all<F>(&mut self, loader: &F) -> Result<Vec<String>, String>
     where
         F: Fn(&str, &str) -> Result<serde_json::Value, String>,
@@ -333,7 +294,6 @@ impl LinkedBlockStore {
         self.local.keys().map(|s| s.as_str()).collect()
     }
 
-    /// All registered linked blocks, sorted by id (K-WF18 outliner).
     pub fn blocks(&self) -> Vec<&LinkedBlock> {
         self.linked.values().collect()
     }
@@ -343,9 +303,6 @@ impl LinkedBlockStore {
     }
 }
 
-/// Resolves a stored source path against a base directory
-/// (K-WF3): `//rel/path` joins under `base_dir`; anything else
-/// (absolute or plain relative) is returned unchanged.
 pub fn resolve_relative_path(source_file: &str, base_dir: &str) -> String {
     match source_file.strip_prefix("//") {
         Some(rel) => {
@@ -356,7 +313,6 @@ pub fn resolve_relative_path(source_file: &str, base_dir: &str) -> String {
     }
 }
 
-/// FNV-1a 64-bit hash (K-WF3 bundle integrity).
 pub fn fnv1a64(data: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in data {
@@ -366,9 +322,6 @@ pub fn fnv1a64(data: &[u8]) -> u64 {
     hash
 }
 
-/// Packs files into one portable bundle (K-WF3 `PackedFile`):
-/// magic `AETHPAK1`, LE count, then per file: LE u16 path len,
-/// path bytes, LE u64 size, LE u64 FNV-1a hash, raw data.
 pub fn pack_files(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     let mut out: Vec<u8> = Vec::new();
     out.extend_from_slice(b"AETHPAK1");
@@ -386,8 +339,6 @@ pub fn pack_files(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Unpacks a bundle from `pack_files`, verifying magic, bounds and
-/// per-file hashes (`[CHECK]` on any mismatch) (K-WF3).
 pub fn unpack_files(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     fn take<'a>(bytes: &'a [u8], pos: &mut usize, n: usize, what: &str) -> Result<&'a [u8], String> {
         if *pos + n > bytes.len() {
@@ -417,8 +368,6 @@ pub fn unpack_files(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
-/// Packs every distinct linked source file of the store through
-/// `read_file` into one portable bundle (K-WF3).
 pub fn pack_linked_sources<F>(store: &LinkedBlockStore, read_file: &F) -> Result<Vec<u8>, String>
 where
     F: Fn(&str) -> Result<Vec<u8>, String>,
@@ -463,16 +412,13 @@ mod tests {
         assert!(store.is_linked("walk"));
         assert_eq!(store.list_by_source("lib.blend"), vec!["walk".to_string()]);
 
-        // Override shallow-merges: fps replaced, keys/loop preserved.
         let resolved = store.resolve("walk", &loader).unwrap();
         assert_eq!(resolved["fps"], 60);
         assert_eq!(resolved["loop"], true);
 
-        // Append copies the resolved value locally, disconnected from the source.
         store.append("walk", "walk_local", &loader).unwrap();
         assert_eq!(store.local("walk_local"), Some(&resolved));
 
-        // Unlinking does not affect the appended copy.
         assert!(store.unlink("walk").is_some());
         assert!(store.local("walk_local").is_some());
         assert!(store.resolve("walk", &loader).is_err());
@@ -527,7 +473,6 @@ mod tests {
         }
     }
 
-    /// K-WF3: subtree append with reuse dedup, relocate, make-local.
     #[test]
     fn subtree_append_reuse_relocate_make_local() {
         let mut store = LinkedBlockStore::new();
@@ -540,19 +485,15 @@ mod tests {
             })
             .unwrap();
         let plain = |file: &str, name: &str| subtree_loader(file, name);
-        // Source file must match loader keys: relink under lib.blend via remap.
         store.remap_block("walk", "lib.blend", "Walk").unwrap();
         let ids = store.append_subtree("walk", "walk_local", false, &plain).unwrap();
         assert_eq!(ids.len(), 3, "root Walk + Base + Run (Base deduped): {ids:?}");
         assert!(store.local("walk_local").is_some());
         assert!(store.local("walk_local:Base").is_some());
         assert!(store.local("walk_local:Run").is_some());
-        // Reuse: second subtree append with reuse keeps existing.
         let ids2 = store.append_subtree("walk", "walk_local", true, &plain).unwrap();
         assert_eq!(ids2.len(), 3);
-        // Conflicting append without reuse errors.
         assert!(store.append_subtree("walk", "walk_local", false, &plain).is_err());
-        // Cycle detection.
         store
             .link(LinkedBlock {
                 id: "loop".into(),
@@ -564,25 +505,21 @@ mod tests {
         let err = store.append_subtree("loop", "loop_local", false, &plain).unwrap_err();
         assert!(err.contains("cycle"), "{err}");
 
-        // Relocate + remap.
         assert_eq!(store.relocate_source("lib.blend", "libB"), 2);
         assert_eq!(store.list_by_source("libB").len(), 2);
         store.remap_block("walk", "libC/Walk.blend", "Walk").unwrap();
         assert_eq!(store.linked("walk").unwrap().source_file, "libC/Walk.blend");
 
-        // Make local: linked gone, local kept under same id.
         let by_name = |_file: &str, name: &str| subtree_loader("lib.blend", name);
         store.remap_block("walk", "lib.blend", "Walk").unwrap();
         store.make_local("walk", &by_name).unwrap();
         assert!(!store.is_linked("walk"));
         assert!(store.local("walk").is_some());
-        // make_local_all empties the linked store.
         store.make_local_all(&by_name).unwrap();
         assert!(!store.is_linked("loop"));
         assert!(store.local("loop").is_some());
     }
 
-    /// K-WF3: `//` relative paths + PackedFile bundle round-trip/hash.
     #[test]
     fn relative_paths_and_packed_bundle() {
         assert_eq!(resolve_relative_path("//lib/a.blend", "/proj"), "/proj/lib/a.blend");
@@ -590,7 +527,6 @@ mod tests {
         assert_eq!(resolve_relative_path("/abs/a.blend", "/proj"), "/abs/a.blend");
 
         let mut store = LinkedBlockStore::new();
-        // Non-// rejected by link_relative.
         assert!(store
             .link_relative(LinkedBlock {
                 id: "bad".into(),
@@ -617,7 +553,6 @@ mod tests {
         assert_eq!(seen.into_inner(), "/proj/lib/a.blend:Walk");
         assert_eq!(resolved["ok"], true);
 
-        // Packed bundle round-trip + hash corruption detection.
         let files = vec![
             ("a.txt".to_string(), b"hello".to_vec()),
             ("dir/b.bin".to_string(), vec![0u8, 1, 2, 255]),
@@ -631,7 +566,6 @@ mod tests {
         assert!(unpack_files(b"junk").is_err());
         assert_eq!(fnv1a64(b""), 0xcbf29ce484222325);
 
-        // pack_linked_sources dedups source files.
         let reader = |path: &str| -> Result<Vec<u8>, String> { Ok(format!("data:{path}").into_bytes()) };
         let bundle = pack_linked_sources(&store, &reader).unwrap();
         let entries = unpack_files(&bundle).unwrap();

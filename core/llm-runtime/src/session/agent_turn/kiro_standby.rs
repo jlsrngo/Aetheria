@@ -1,7 +1,3 @@
-/// Per-lane concurrent subagent limit & standby queue across connected providers/models.
-/// Cloud APIs & Antigravity allow parallel slots (`DEFAULT_CLOUD_SUBAGENT_CONCURRENCY = 4`)
-/// while `local-cli` (Kiro bridge) remains strictly serialized (`1`) to respect strict upstream limits,
-/// keeping the main agent responsive in background mode.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -48,15 +44,12 @@ fn session_notify(parent_session_id: &str) -> Arc<Notify> {
         .clone()
 }
 
-/// RAII tracker counting spawned subagents for a parent session so background completion
-/// only wakes an idle parent once queued sibling subagents settle cleanly.
 pub struct SubagentPendingGuard {
     parent_session_id: String,
     active: bool,
 }
 
 impl SubagentPendingGuard {
-    /// Explicitly decrements the pending counter early and returns remaining subagents.
     pub fn release_now(mut self) -> usize {
         self.decrement()
     }
@@ -93,7 +86,6 @@ impl Drop for SubagentPendingGuard {
     }
 }
 
-/// Registers any subagent as pending/active for `parent_session_id` regardless of connected model/provider.
 pub fn register_subagent_pending(parent_session_id: &str) -> SubagentPendingGuard {
     let mut map = pending_map().lock().unwrap_or_else(|e| e.into_inner());
     let count = map.entry(parent_session_id.to_string()).or_insert(0);
@@ -104,14 +96,11 @@ pub fn register_subagent_pending(parent_session_id: &str) -> SubagentPendingGuar
     }
 }
 
-/// Returns how many subagents are currently running or queued in standby for `parent_session_id`.
 pub fn pending_subagent_count(parent_session_id: &str) -> usize {
     let map = pending_map().lock().unwrap_or_else(|e| e.into_inner());
     map.get(parent_session_id).copied().unwrap_or(0)
 }
 
-/// Acquires a concurrency slot for `lane` (`1` for `local-cli`, `4` for cloud/antigravity lanes).
-/// Siblings beyond lane capacity enter standby cleanly without hitting upstream until a slot frees up.
 pub async fn acquire_subagent_turn_standby(
     parent_session_id: &str,
     child_session_id: &str,
@@ -120,7 +109,6 @@ pub async fn acquire_subagent_turn_standby(
     _model_id: &str,
     child_depth: usize,
 ) -> Result<Option<OwnedSemaphorePermit>, String> {
-    // Only top-level subagents (depth == 1) hold the queue lock so nested depth == 2 calls can never self-deadlock.
     if child_depth > 1 {
         return Ok(None);
     }
@@ -243,7 +231,6 @@ mod tests {
 
     #[tokio::test]
     async fn enforces_parallel_cloud_slots_and_serial_local_cli_lane() {
-        // Cloud lane allows up to 4 concurrent sibling subagents on the exact same model/provider
         let mut permits = Vec::new();
         for idx in 1..=DEFAULT_CLOUD_SUBAGENT_CONCURRENCY {
             let p = acquire_subagent_turn_standby(
@@ -260,12 +247,10 @@ mod tests {
             permits.push(p);
         }
 
-        // 5th concurrent subagent on the same cloud lane enters standby until one completes
         assert!(turn_semaphore_for_lane("kenari::gpt-5.4")
             .try_acquire_owned()
             .is_err());
 
-        // Antigravity gets its own 4-slot lane independent from local-cli
         let agy_p1 = acquire_subagent_turn_standby(
             "p_agy_1",
             "c_agy_1",
@@ -289,7 +274,6 @@ mod tests {
         .expect("acquire antigravity slot 2")
         .expect("antigravity permit 2");
 
-        // Local-CLI (Kiro bridge) remains strictly 1-at-a-time
         let local_p1 =
             acquire_subagent_turn_standby("p_local_1", "c_local_1", ".", "explore", "local-cli", 1)
                 .await
@@ -299,7 +283,6 @@ mod tests {
             .try_acquire_owned()
             .is_err());
 
-        // Depth 2 nested call bypasses lock so child wait cannot deadlock parent subagent
         let nested =
             acquire_subagent_turn_standby("c_local_1", "gc_lock_2", ".", "explore", "local-cli", 2)
                 .await

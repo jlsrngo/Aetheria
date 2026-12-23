@@ -105,8 +105,6 @@ impl TriMesh {
         bb
     }
 
-    /// Check edge-manifold watertightness: every directed half-edge (u, v) has an exact twin (v, u)
-    /// and occurs once.
     pub fn is_watertight(&self) -> bool {
         if self.indices.is_empty() {
             return false;
@@ -148,46 +146,37 @@ impl TriMesh {
         }
     }
 
-    /// Watertight box centered at origin with dimensions `(sx, sy, sz)`.
     pub fn make_box(name: impl Into<String>, sx: f64, sy: f64, sz: f64) -> Self {
         let hx = 0.5 * sx;
         let hy = 0.5 * sy;
         let hz = 0.5 * sz;
         let positions = vec![
-            Vec3::new(-hx, -hy, -hz), // 0
-            Vec3::new(hx, -hy, -hz),  // 1
-            Vec3::new(hx, hy, -hz),   // 2
-            Vec3::new(-hx, hy, -hz),  // 3
-            Vec3::new(-hx, -hy, hz),  // 4
-            Vec3::new(hx, -hy, hz),   // 5
-            Vec3::new(hx, hy, hz),    // 6
-            Vec3::new(-hx, hy, hz),   // 7
+            Vec3::new(-hx, -hy, -hz),
+            Vec3::new(hx, -hy, -hz),
+            Vec3::new(hx, hy, -hz),
+            Vec3::new(-hx, hy, -hz),
+            Vec3::new(-hx, -hy, hz),
+            Vec3::new(hx, -hy, hz),
+            Vec3::new(hx, hy, hz),
+            Vec3::new(-hx, hy, hz),
         ];
-        // Outward CCW winding
         let indices = vec![
-            // -Z bottom
             [0, 3, 2],
             [0, 2, 1],
-            // +Z top
             [4, 5, 6],
             [4, 6, 7],
-            // -Y front
             [0, 1, 5],
             [0, 5, 4],
-            // +Y back
             [2, 3, 7],
             [2, 7, 6],
-            // -X left
             [3, 0, 4],
             [3, 4, 7],
-            // +X right
             [1, 2, 6],
             [1, 6, 5],
         ];
         Self::new(name, positions, indices)
     }
 
-    /// Watertight cylinder centered at origin along `axis`.
     pub fn make_cylinder(
         name: impl Into<String>,
         radius: f64,
@@ -228,18 +217,14 @@ impl TriMesh {
             let b1 = bot_start + next as u32;
             let t0 = top_start + i as u32;
             let t1 = top_start + next as u32;
-            // bottom cap (-Z)
             indices.push([bot_center, b1, b0]);
-            // top cap (+Z)
             indices.push([top_center, t0, t1]);
-            // side quad
             indices.push([b0, b1, t1]);
             indices.push([b0, t1, t0]);
         }
         Self::new(name, positions, indices)
     }
 
-    /// Watertight extruded spur gear centered at origin with spin axis along +Z.
     pub fn make_gear(name: impl Into<String>, teeth: usize, module: f64, thickness: f64) -> Self {
         let teeth = teeth.max(6);
         let pitch_r = 0.5 * (teeth as f64) * module;
@@ -247,7 +232,6 @@ impl TriMesh {
         let root_r = (pitch_r - 1.25 * module).max(0.2 * pitch_r);
         let hh = 0.5 * thickness;
 
-        // 4 profile vertices per tooth: root_start, tip_start, tip_end, root_end
         let n_prof = teeth * 4;
         let mut ring = Vec::with_capacity(n_prof);
         for t in 0..teeth {
@@ -294,8 +278,6 @@ impl TriMesh {
         Self::new(name, positions, indices)
     }
 
-    /// Watertight capsule (hemisphere caps + cylinder body) centered at origin along `axis`.
-    /// `length` is the cylindrical mid-section length (total height = `length + 2 * radius`).
     pub fn make_capsule(
         name: impl Into<String>,
         radius: f64,
@@ -314,13 +296,10 @@ impl TriMesh {
         };
 
         let mut positions = Vec::new();
-        // Bottom pole
         let bot_pole = 0u32;
         positions.push(map_pt(0.0, 0.0, -(half_len + radius)));
 
-        // Ring latitudes from bottom hemisphere -> top hemisphere
         let mut ring_starts = Vec::new();
-        // Bottom hemisphere rings: k = 1..=hemi_rings (k == hemi_rings is bottom equator)
         for k in 1..=hemi_rings {
             let phi = -0.5 * PI + 0.5 * PI * (k as f64) / (hemi_rings as f64);
             let r_ring = radius * phi.cos();
@@ -331,7 +310,6 @@ impl TriMesh {
                 positions.push(map_pt(r_ring * th.cos(), r_ring * th.sin(), z));
             }
         }
-        // Extra intermediate cylinder rings for smooth skinning deformation along the limb
         let body_rings = 4usize;
         for b in 1..body_rings {
             let frac = (b as f64) / (body_rings as f64);
@@ -342,7 +320,6 @@ impl TriMesh {
                 positions.push(map_pt(radius * th.cos(), radius * th.sin(), z));
             }
         }
-        // Top hemisphere rings: k = 0..hemi_rings (k == 0 is top equator)
         for k in 0..hemi_rings {
             let phi = 0.5 * PI * (k as f64) / (hemi_rings as f64);
             let r_ring = radius * phi.cos();
@@ -357,13 +334,11 @@ impl TriMesh {
         positions.push(map_pt(0.0, 0.0, half_len + radius));
 
         let mut indices = Vec::new();
-        // Bottom pole fan
         let first_ring = ring_starts[0];
         for s in 0..segs {
             let next = (s + 1) % segs;
             indices.push([bot_pole, first_ring + next as u32, first_ring + s as u32]);
         }
-        // Ring-to-ring quads
         for r in 0..(ring_starts.len() - 1) {
             let a0 = ring_starts[r];
             let b0 = ring_starts[r + 1];
@@ -377,7 +352,6 @@ impl TriMesh {
                 indices.push([i00, i11, i10]);
             }
         }
-        // Top pole fan
         let last_ring = *ring_starts.last().unwrap();
         for s in 0..segs {
             let next = (s + 1) % segs;
@@ -386,8 +360,6 @@ impl TriMesh {
         Self::new(name, positions, indices)
     }
 
-    /// Merge multiple meshes into a single combined multi-shell mesh (ideal for testing GVB's
-    /// robustness on multi-component / overlapping character shells!).
     pub fn merge_all(name: impl Into<String>, meshes: &[TriMesh]) -> Self {
         let mut positions = Vec::new();
         let mut indices = Vec::new();
@@ -407,8 +379,6 @@ impl TriMesh {
         out
     }
 
-    /// Build a clean articulated biped proxy mesh (~1.72 m tall, standing on Z=0, facing +X)
-    /// composed of overlapping anatomical capsules for standalone organic rigging & locomotion demos.
     pub fn make_biped_proxy(name: impl Into<String>) -> Self {
         let mut parts = Vec::new();
         let add_seg = |parts: &mut Vec<TriMesh>, p0: Vec3, p1: Vec3, r: f64| {
@@ -421,17 +391,14 @@ impl TriMesh {
             parts.push(cap);
         };
 
-        // Pelvis, torso, chest, head (Z-up, facing +X, Y is left/right)
         add_seg(&mut parts, Vec3::new(0.0, 0.0, 0.88), Vec3::new(0.0, 0.0, 1.12), 0.13);
         add_seg(&mut parts, Vec3::new(0.0, 0.0, 1.12), Vec3::new(0.0, 0.0, 1.44), 0.15);
         add_seg(&mut parts, Vec3::new(0.0, 0.0, 1.50), Vec3::new(0.0, 0.0, 1.66), 0.10);
-        // Left & Right legs (Y = +0.11 left, -0.11 right)
         for &sy in &[0.11, -0.11] {
             add_seg(&mut parts, Vec3::new(0.0, sy, 0.88), Vec3::new(0.0, sy, 0.46), 0.075);
             add_seg(&mut parts, Vec3::new(0.0, sy, 0.46), Vec3::new(0.0, sy, 0.05), 0.055);
             add_seg(&mut parts, Vec3::new(-0.02, sy, 0.04), Vec3::new(0.11, sy, 0.04), 0.042);
         }
-        // Left & Right arms in clean A-pose (~35 deg outward) for crisp voxel separation at bind time
         for &s_sign in &[1.0f64, -1.0f64] {
             let sh = Vec3::new(0.0, s_sign * 0.21, 1.38);
             let el = Vec3::new(0.0, s_sign * 0.36, 1.13);
@@ -439,7 +406,6 @@ impl TriMesh {
             add_seg(&mut parts, sh, el, 0.048);
             add_seg(&mut parts, el, wr, 0.038);
         }
-        // Expressive tail behind pelvis (-X) for Rain World secondary chain demo
         add_seg(&mut parts, Vec3::new(-0.10, 0.0, 0.90), Vec3::new(-0.32, 0.0, 0.84), 0.036);
         add_seg(&mut parts, Vec3::new(-0.32, 0.0, 0.84), Vec3::new(-0.54, 0.0, 0.78), 0.026);
 

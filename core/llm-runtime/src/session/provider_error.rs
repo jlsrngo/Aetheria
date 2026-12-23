@@ -1,9 +1,3 @@
-//! Provider Error Classification — mirrors OpenCode `packages/ai/src/provider-error.ts`
-//! and `OVERFLOW_EXCLUSIONS`.
-//!
-//! Classifies provider HTTP and stream failures in exact OpenCode priority order:
-//! context-overflow -> payload-too-large -> content-policy -> quota -> auth ->
-//! rate-limit -> provider-internal -> invalid-request -> unknown.
 
 use serde_json::Value;
 
@@ -83,7 +77,6 @@ const CONTENT_POLICY_CODES: &[&str] = &[
     "content_blocked",
 ];
 
-/// Extracts human-readable error message from common JSON error response layouts.
 pub fn extract_provider_error_message(raw_body: &str) -> String {
     let trimmed = raw_body.trim();
     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
@@ -134,8 +127,6 @@ fn collect_codes(raw_body: &str, message: &str) -> Vec<String> {
     codes
 }
 
-/// Detects whether an error message from an AI provider represents a rate-limit / quota throttle
-/// that must NOT be misclassified as a context window overflow (mirrors OpenCode exclusions).
 pub fn is_rate_limit_exclusion(error_text: &str) -> bool {
     let lower = error_text.to_lowercase();
     lower.starts_with("throttling error:")
@@ -206,8 +197,6 @@ fn has_context_window_overflow_phrase(lower: &str) -> bool {
                 || lower.contains("token")))
 }
 
-/// Detects whether an error message from an AI provider represents a context length or token overflow.
-/// Mirrors the patterns from OpenCode `packages/ai/src/provider-error.ts`.
 pub fn is_context_overflow_error(error_text: &str) -> bool {
     if is_rate_limit_exclusion(error_text) {
         return false;
@@ -275,9 +264,6 @@ fn is_server_error_text(lower: &str) -> bool {
         || lower.contains("upstream request")
 }
 
-/// Detects hard monthly/balance/credit exhaustion where retrying the same key cannot succeed.
-/// Mirrors OpenCode `provider-error.ts`: throttling phrases like `rate limit exhausted` or
-/// `token_quota_exceeded` remain retryable `RateLimit` bursts instead of false hard quota failover.
 pub fn is_hard_quota_exhausted(status_code: u16, error_text: &str) -> bool {
     let lower = error_text.to_lowercase();
     let is_rate_throttle_phrase = lower.contains("token_quota_exceeded")
@@ -302,8 +288,6 @@ pub fn is_hard_quota_exhausted(status_code: u16, error_text: &str) -> bool {
         || lower.contains("billing")
 }
 
-/// Detects temporary per-second/per-minute burst throttling (HTTP 429 / AWS ThrottlingException)
-/// that should be retried with backoff before ever failing over to another provider.
 pub fn is_rate_limit_throttle(status_code: u16, error_text: &str) -> bool {
     if is_hard_quota_exhausted(status_code, error_text) {
         return false;
@@ -320,13 +304,11 @@ pub fn is_rate_limit_throttle(status_code: u16, error_text: &str) -> bool {
         || lower.contains("requests per minute")
 }
 
-/// Detects whether an HTTP status and error body indicate a quota exhaustion or rate-limit error.
 pub fn is_quota_or_rate_limit_error(status_code: u16, error_text: &str) -> bool {
     is_hard_quota_exhausted(status_code, error_text)
         || is_rate_limit_throttle(status_code, error_text)
 }
 
-/// Ordered 9-category failure classifier mirroring OpenCode `classifyProviderFailure`.
 pub fn classify_provider_failure(status: Option<u16>, raw_body: &str) -> ClassifiedProviderError {
     let message = extract_provider_error_message(raw_body);
     let combined = if message.is_empty() || raw_body.trim() == message {
@@ -509,7 +491,6 @@ mod tests {
         assert!(is_context_overflow_error(
             "Please reduce the length of the messages or completion"
         ));
-        // Rate limit exclusion must NOT trigger context compaction
         assert!(!is_context_overflow_error(
             "Too many tokens, please wait 60 seconds before retrying"
         ));
@@ -524,7 +505,6 @@ mod tests {
 
     #[test]
     fn test_quota_vs_rate_limit_classification() {
-        // Hard monthly/billing quota exhaustion
         assert!(is_hard_quota_exhausted(402, ""));
         assert!(is_hard_quota_exhausted(
             429,
@@ -536,7 +516,6 @@ mod tests {
             "MONTHLY_REQUEST_COUNT exceeded"
         ));
 
-        // Temporary RPM/RPS burst throttling must be classified as retryable rate limit, not hard quota
         assert!(!is_hard_quota_exhausted(
             429,
             "ThrottlingException: Too many requests"
@@ -566,7 +545,6 @@ mod tests {
             "Rate limit exceeded, please retry"
         ));
 
-        // Generic HTTP 403 without quota text must NOT trigger quota failover
         assert!(!is_hard_quota_exhausted(403, "Forbidden"));
         assert!(!is_quota_or_rate_limit_error(403, "Forbidden"));
     }

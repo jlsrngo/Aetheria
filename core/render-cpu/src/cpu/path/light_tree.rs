@@ -1,26 +1,13 @@
-//! Light tree (`render-cpu`, roadmap M38) — hierarchical energy-proportional light
-//! selection for direct-light sampling (Blender Cycles light-tree equivalent).
-//!
-//! Lights are organized into a binary tree by recursive median splits on the axis of
-//! greatest position spread; each node stores total energy. Sampling descends choosing
-//! children with probability proportional to their energy, so a leaf's selection pdf is
-//! exactly `energy_i / total_energy` regardless of tree shape. This is the data
-//! structure a many-light path tracer uses to pick lights in O(log n); path-direction
-//! guiding (PDF on the path side) builds on the same energy bookkeeping.
 
 use crate::ir::{Light, Vec3};
 
-/// Energy record consumed by the light tree (decoupled from the full `Light` IR type).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LightEnergy {
     pub position: Vec3,
-    /// Radiant power proxy (>= 0). Zero-energy lights are selectable only at pdf 0.
     pub energy: f64,
-    /// Sphere radius for solid-angle estimates (`0` = point light).
     pub radius: f64,
 }
 
-/// Derives tree energies from scene lights: `power * mean(color)`, radius 0 (points).
 pub fn energies_from_lights(lights: &[Light]) -> Vec<LightEnergy> {
     lights
         .iter()
@@ -45,7 +32,6 @@ enum Node {
     },
 }
 
-/// Energy-proportional binary light tree.
 #[derive(Debug, Clone)]
 pub struct LightTree {
     root: Option<Box<Node>>,
@@ -54,7 +40,6 @@ pub struct LightTree {
 }
 
 impl LightTree {
-    /// Builds a tree over `energies` (indices refer to the input slice order).
     pub fn build(energies: &[LightEnergy]) -> Result<Self, String> {
         if energies.is_empty() {
             return Err("[CHECK] Light tree needs at least one light".into());
@@ -84,7 +69,6 @@ impl LightTree {
         self.root.is_none()
     }
 
-    /// Picks a light with a uniform `u` in `[0, 1)`; returns `(index, selection_pdf)`.
     pub fn pick(&self, u: f64) -> Option<(usize, f64)> {
         if !u.is_finite() {
             return None;
@@ -116,7 +100,6 @@ impl LightTree {
         }
     }
 
-    /// Selection pdf of one light (0 when the index is not in the tree).
     pub fn pdf_of(&self, index: usize) -> f64 {
         match self.root.as_ref() {
             None => 0.0,
@@ -161,7 +144,6 @@ fn build_node(indices: &mut [usize], energies: &[LightEnergy]) -> Node {
     if indices.len() == 1 {
         return Node::Leaf(indices[0], energies[indices[0]].energy);
     }
-    // Axis of greatest position spread.
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for &i in indices.iter() {
@@ -192,7 +174,6 @@ fn build_node(indices: &mut [usize], energies: &[LightEnergy]) -> Node {
     let left = build_node(left_slice, energies);
     let right = build_node(right_slice, energies);
     let energy: f64 = indices.iter().map(|&i| energies[i].energy).sum();
-    // Note: `indices` here still holds all indices of this subtree.
     Node::Branch {
         energy,
         left: Box::new(left),
@@ -200,7 +181,6 @@ fn build_node(indices: &mut [usize], energies: &[LightEnergy]) -> Node {
     }
 }
 
-/// Solid angle subtended by a sphere of `radius` at `distance` (`2π(1 - cosθ)` form).
 pub fn solid_angle(radius: f64, distance: f64) -> f64 {
     if !(radius > 0.0) || !(distance > 0.0) {
         return 0.0;

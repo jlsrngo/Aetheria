@@ -25,7 +25,6 @@ fn remesh_and_high_to_low_bake_embeds_pbr_textures_in_glb() {
     normalize(&mut m, Some(1.8), true, true);
     let high = m.clone();
 
-    // Isotropic remesh preserves watertightness
     remesh_isotropic(&mut m, 500, 2);
     let rm = m.stats();
     assert!(
@@ -34,7 +33,6 @@ fn remesh_and_high_to_low_bake_embeds_pbr_textures_in_glb() {
         rm.boundary_edges, rm.non_manifold_edges, rm.winding_conflicts
     );
 
-    // Decimate + ARAP + OBB MaxRects UV pack
     decimate_qem(&mut m, 300);
     let uv = unwrap_and_pack_uvs(&mut m, 45.0, 0.01);
     assert!(
@@ -44,7 +42,6 @@ fn remesh_and_high_to_low_bake_embeds_pbr_textures_in_glb() {
     );
     assert_eq!(uv.overlapping_charts, 0);
 
-    // Bake tangent-space normal + Fast-SDF-AO from high -> low
     let br = bake_pbr_maps(&m, &high, 128, 8).unwrap();
     assert!(
         br.baked_texels > 4000,
@@ -97,7 +94,6 @@ fn multi_material_pbr_preservation_and_packed_orm_bake_roundtrip() {
     fix_normals(&mut high);
     normalize(&mut high, Some(1.6), true, true);
 
-    // Assign two distinct Forma-style PBR materials by Z height: anodized_teal (metal) + rubber_grip (matte)
     high.materials = vec![
         PbrMaterial {
             name: "anodized_teal".into(),
@@ -130,7 +126,6 @@ fn multi_material_pbr_preservation_and_packed_orm_bake_roundtrip() {
         .collect();
     assert_eq!(high.used_material_count(), 2);
 
-    // 1) Unbaked multi-material GLB round-trip preserves names, baseColorFactor, metallic, roughness, tri_mat!
     let unbaked_asset = AssetState {
         mesh: high.clone(),
         high_mesh: None,
@@ -166,7 +161,6 @@ fn multi_material_pbr_preservation_and_packed_orm_bake_roundtrip() {
     assert!((teal.base_color[1] - 0.56).abs() < 1e-3);
     assert!((rubber.metallic - 0.05).abs() < 1e-3 && (rubber.roughness - 0.90).abs() < 1e-3);
 
-    // 2) Geometry ops (remesh + QEM decimate + UV pack) preserve both materials and watertightness!
     let mut low = reloaded.clone();
     weld(&mut low, 1e-4);
     remesh_isotropic(&mut low, 420, 2);
@@ -185,7 +179,6 @@ fn multi_material_pbr_preservation_and_packed_orm_bake_roundtrip() {
     );
     let uv = unwrap_and_pack_uvs(&mut low, 45.0, 0.01);
 
-    // 3) Unbaked OBJ & USDA exports emit usemtl & UsdPreviewSurface + GeomSubset bindings
     let unbaked_low = AssetState {
         mesh: low.clone(),
         high_mesh: Some(Arc::new(reloaded.clone())),
@@ -206,7 +199,6 @@ fn multi_material_pbr_preservation_and_packed_orm_bake_roundtrip() {
     assert!(usda.contains("UsdPreviewSurface") && usda.contains("GeomSubset"));
     assert!(usda.contains("anodized_teal") && usda.contains("rubber_grip"));
 
-    // 4) Single-draw-call Packed ORM (`R=AO, G=Roughness, B=Metallic`) + multi-material Albedo bake
     let br = bake_pbr_maps(&low, &reloaded, 64, 8).unwrap();
     assert!(
         br.albedo_png.is_some(),
@@ -230,7 +222,6 @@ fn multi_material_pbr_preservation_and_packed_orm_bake_roundtrip() {
     };
     let orm_bytes = export_orm_png(&baked_asset).unwrap();
     let orm_img = decode_png(&orm_bytes).unwrap();
-    // Verify ORM pixels actually encode BOTH metallic/smooth teal (B>180, G<90) and matte rubber (B<40, G>200)
     let mut saw_metal = false;
     let mut saw_matte = false;
     for px in orm_img.rgba.chunks_exact(4) {
@@ -261,18 +252,13 @@ fn multi_material_pbr_preservation_and_packed_orm_bake_roundtrip() {
 
 #[test]
 fn exact_polyhedral_inertia_matches_analytical_box_and_tipping_stability() {
-    // 1) Watertight rectangular solid: sx=2.0, sy=1.0, sz=0.5, density=2700 kg/m^3 (aluminum)
-    // Analytical volume = 1.0 m^3, mass = 2700.0 kg
-    // Ixx = m*(sy^2 + sz^2)/12 = 2700 * 1.25 / 12 = 281.25
-    // Iyy = m*(sx^2 + sz^2)/12 = 2700 * 4.25 / 12 = 956.25
-    // Izz = m*(sx^2 + sy^2)/12 = 2700 * 5.00 / 12 = 1125.00
     let mut bx = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut bx, 1e-5);
     fix_normals(&mut bx);
     let bb = bx.aabb();
     let sz = bb.size();
     for v in &mut bx.verts {
-        v.x = (v.x - bb.min.x) / sz.x * 2.0 + 3.0; // offset center to (4.0, -1.5, 0.25) to test parallel-axis shift!
+        v.x = (v.x - bb.min.x) / sz.x * 2.0 + 3.0;
         v.y = (v.y - bb.min.y) / sz.y * 1.0 - 2.0;
         v.z = (v.z - bb.min.z) / sz.z * 0.5;
     }
@@ -307,22 +293,21 @@ fn exact_polyhedral_inertia_matches_analytical_box_and_tipping_stability() {
         phys.support_margin
     );
 
-    // 2) Severe cantilever overhang: small grounded foot + massive heavy cantilevered arm -> unstable!
     let mut foot = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut foot, 1e-5);
     fix_normals(&mut foot);
     for v in &mut foot.verts {
         v.x = v.x * 0.10;
         v.y = v.y * 0.10;
-        v.z = (v.z + 1.0) * 0.10; // z in [0, 0.20]
+        v.z = (v.z + 1.0) * 0.10;
     }
     let mut arm = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut arm, 1e-5);
     fix_normals(&mut arm);
     for v in &mut arm.verts {
-        v.x = v.x * 0.50 + 0.80; // overhanging +X in [0.30, 1.30]
+        v.x = v.x * 0.50 + 0.80;
         v.y = v.y * 0.20;
-        v.z = (v.z + 1.0) * 0.20 + 0.20; // z in [0.20, 0.60], off the ground!
+        v.z = (v.z + 1.0) * 0.20 + 0.20;
     }
     let mut cant = Mesh::new("cantilever");
     cant.verts.extend_from_slice(&foot.verts);
@@ -348,7 +333,6 @@ fn exact_polyhedral_inertia_matches_analytical_box_and_tipping_stability() {
 
 #[test]
 fn multipart_robotics_mjcf_urdf_and_usd_physics_export() {
-    // Two-part multi-material assembly: aluminum base + brushed_steel top block
     let mut base_part = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut base_part, 1e-5);
     fix_normals(&mut base_part);
@@ -357,7 +341,7 @@ fn multipart_robotics_mjcf_urdf_and_usd_physics_export() {
     for v in &mut base_part.verts {
         v.x = ((v.x - bbb.min.x) / bsz.x - 0.5) * 0.4;
         v.y = ((v.y - bbb.min.y) / bsz.y - 0.5) * 0.4;
-        v.z = (v.z - bbb.min.z) / bsz.z * 0.2; // 0.4 x 0.4 x 0.2 -> vol = 0.032 m^3
+        v.z = (v.z - bbb.min.z) / bsz.z * 0.2;
     }
     let mut top_part = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut top_part, 1e-5);
@@ -367,7 +351,7 @@ fn multipart_robotics_mjcf_urdf_and_usd_physics_export() {
     for v in &mut top_part.verts {
         v.x = ((v.x - tbb.min.x) / tsz.x - 0.5) * 0.2;
         v.y = ((v.y - tbb.min.y) / tsz.y - 0.5) * 0.2;
-        v.z = (v.z - tbb.min.z) / tsz.z * 0.2 + 0.2; // 0.2 x 0.2 x 0.2 -> vol = 0.008 m^3
+        v.z = (v.z - tbb.min.z) / tsz.z * 0.2 + 0.2;
     }
 
     let mut asm = Mesh::new("robot_base");
@@ -398,7 +382,6 @@ fn multipart_robotics_mjcf_urdf_and_usd_physics_export() {
         }
     }
 
-    // Auto-infer density from material names: chassis=2700 * 0.032 = 86.4 kg, turret=7850 * 0.008 = 62.8 kg -> total = 149.2 kg
     let phys = compute_physics_report(&asm, None, None);
     assert_eq!(phys.parts.len(), 2);
     assert!(

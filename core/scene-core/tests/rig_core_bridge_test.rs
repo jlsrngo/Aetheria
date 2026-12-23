@@ -1,5 +1,3 @@
-//! End-to-End 3-Kernel Integration Test:
-//! Forma (`forma-core`) -> Rig (`rig-core` + `rig-lang`) -> Motion (`motion-core`) -> Render (`aetheria-render::rig_core_bridge`).
 
 use scene_core::bridges::glb_reader::LoadedGltfModel;
 use scene_core::bridges::rig_core_bridge::{
@@ -14,7 +12,6 @@ use std::collections::BTreeMap;
 
 #[test]
 fn three_kernel_dragon_wing_forma_rig_motion_to_render_mesh() {
-    // 1. Forma Geometry Kernel: generate UV-unwrapped dragon wing & head PolyMeshes with material
     let mut wing_mesh = make_cylinder(0.15, 2.0, 12, 8);
     unwrap_lscm(&mut wing_mesh, 45.0, 0.02).expect("wing unwrap_lscm");
     wing_mesh.assign_material(
@@ -34,7 +31,6 @@ fn three_kernel_dragon_wing_forma_rig_motion_to_render_mesh() {
     meshes.insert("wing_l".to_string(), wing_mesh.clone());
     meshes.insert("head".to_string(), head_mesh.clone());
 
-    // 2. Rig Kernel (Rig-Pipe): arbitrary non-humanoid dragon rig + control driver + bind_auto/bind_rigid
     let mut rig = RigSystem::new();
     let rig_script = r#"
         bone("chest", parent=none, head=(0, 0, -1.0), tail=(0, 0, -0.5))
@@ -62,7 +58,6 @@ fn three_kernel_dragon_wing_forma_rig_motion_to_render_mesh() {
         .vertices
         .iter()
         .all(|v| v.pos.iter().all(|c| c.is_finite()) && v.normal.iter().all(|c| c.is_finite())));
-    // Verify UVs and non-static tangents are preserved from Forma PolyMesh
     assert!(
         wing_t0.vertices.iter().any(|v| v.uv != [0.0, 0.0]),
         "UVs must be preserved instead of hardcoded [0.0, 0.0]"
@@ -72,12 +67,10 @@ fn three_kernel_dragon_wing_forma_rig_motion_to_render_mesh() {
         "Tangents must be computed from deformed mesh + UVs"
     );
 
-    // 3. Motion Kernel: evaluate smooth easing at t = 0.75 to drive wing_flap control
     let flap_val = eval_penner_ease(Some("easeInOutCubic"), 0.75);
     assert!(flap_val > 0.5);
     rig.set_control("wing_flap", flap_val);
 
-    // 4. Render Bridge: repeated evaluation must be idempotent (zero driver accumulation!)
     let wing_t1 = build_skinned_mesh_data(&wing_mesh, &mut rig, "wing_l", true)
         .expect("DQS render mesh at t=0.75");
     let wing_t1_repeat = build_skinned_mesh_data(&wing_mesh, &mut rig, "wing_l", true)
@@ -89,7 +82,6 @@ fn three_kernel_dragon_wing_forma_rig_motion_to_render_mesh() {
         assert!(d < 1e-5, "repeated evaluate must not accumulate driver transforms (diff={d})");
     }
 
-    // Confirm wing vertices actually moved under DQS driven by Motion Kernel
     let max_disp = wing_t0
         .vertices
         .iter()
@@ -106,7 +98,6 @@ fn three_kernel_dragon_wing_forma_rig_motion_to_render_mesh() {
         "Wing mesh should deform visibly under Motion->Rig DQS; max_disp={max_disp:.4}"
     );
 
-    // 5. Verify arbitrary rigged GLB export preserves UVs, tangents, and materials
     let glb = export_arbitrary_rig_glb_bytes(&meshes, &rig).expect("arbitrary rig glb");
     let reloaded = LoadedGltfModel::load_from_bytes(&glb, "dragon_wing_glb").expect("reload glb");
     let prim = &reloaded.meshes[0].primitives[0];
@@ -137,7 +128,6 @@ fn rig_part_deform_mode_and_auto_dqs_scaled() {
         .expect("auto DqsScaled under bone scale");
     let auto_verts = &auto_scaled.vertices;
 
-    // Explicit unscaled Dqs must differ from auto-selected DqsScaled under bone scale_x=2.5.
     rig.part_deform_modes.insert("arm".into(), DeformStackKind::Dqs);
     let plain_dqs = build_skinned_mesh_data_for_rig_part(&arm, &rig, &poses, "arm")
         .expect("explicit plain Dqs");
@@ -151,7 +141,6 @@ fn rig_part_deform_mode_and_auto_dqs_scaled() {
         "Auto DqsScaled must apply non-unit bone scale unlike plain Dqs (diff={max_scale_diff:.4})"
     );
 
-    // Explicit part_deform_modes=Lbs must match legacy build_skinned_mesh_data(..., false).
     rig.part_deform_modes.insert("arm".into(), DeformStackKind::Lbs);
     let lbs_dispatch = build_skinned_mesh_data_for_rig_part(&arm, &rig, &poses, "arm")
         .expect("Lbs override");
@@ -162,7 +151,6 @@ fn rig_part_deform_mode_and_auto_dqs_scaled() {
         assert!(d < 1e-5, "part_deform_modes=Lbs mismatch diff={d}");
     }
 
-    // Per-part multi-layer DeformStackEntry evaluates cleanly without error.
     let nverts = arm.verts.len();
     rig.part_deform_stacks.insert(
         "arm".into(),

@@ -1,12 +1,3 @@
-//! Simulation rendering kernels (kernel K-SIM21):
-//! - GPU TextureDimension::D3 volumetric upload & raymarching pass
-//!   (`Rgba16Float` density+temperature + `Rgba8Unorm` RGB color) wired into
-//!   `GbufferPipeline::draw_sim_volumes` via `shaders/sim_volume.wgsl`.
-//! - Pure-CPU verifiable reference raymarch (`march_sim_volume`,
-//!   `blackbody_fire_emission`) plus hair ribbon & particle instance helpers.
-//!
-//! Both CPU and GPU paths share identical Beer-Lambert extinction,
-//! Henyey-Greenstein phase, and blackbody fire emission math.
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -28,8 +19,6 @@ pub(crate) struct SimVolUniform {
     pub dims_flags: [f32; 4],
 }
 
-/// GPU-side 3D voxel volume textures (`field_tex: Rgba16Float`, `color_tex: Rgba8Unorm`)
-/// backing `GbufferPipeline::draw_sim_volumes`.
 pub(crate) struct GpuSimVolume {
     #[expect(dead_code, reason = "Owns 3D wgpu::Texture allocation for field_view")]
     pub field_tex: wgpu::Texture,
@@ -46,7 +35,6 @@ pub(crate) struct GpuSimVolume {
     pub has_color_tex: bool,
 }
 
-/// Encodes `f32` to IEEE-754 binary16 bit representation for `Rgba16Float` 3D upload.
 #[inline]
 pub fn f32_to_f16_bits(val: f32) -> u16 {
     if !val.is_finite() {
@@ -61,7 +49,7 @@ pub fn f32_to_f16_bits(val: f32) -> u16 {
     }
     let new_exp = exp - 127 + 15;
     if new_exp >= 31 {
-        return sign | 0x7BFF; // Clamp to max finite f16 (65504.0)
+        return sign | 0x7BFF;
     }
     if new_exp <= 0 {
         if new_exp < -10 {
@@ -90,7 +78,6 @@ fn pad_3d_rows(raw: &[u8], nx: usize, ny: usize, nz: usize, bpp: usize) -> (Vec<
 }
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
-    /// Uploads or updates one 3D simulation volume grid (`Rgba16Float` field + `Rgba8Unorm` color).
     pub(crate) fn upload_sim_volume(
         &mut self,
         device: &wgpu::Device,
@@ -251,8 +238,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.sim_volumes.clear();
     }
 
-    /// Raymarches all uploaded 3D sim volumes over the resolved frame (`targets.final_view`),
-    /// testing scene surface occlusion via `targets.normal_view.w * scene_rad`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_sim_volumes(
         &self,
@@ -355,8 +340,6 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
     }
 }
 
-/// Dense heterogeneous sim volume grid (layout mirrors
-/// `motion::VolumeGrid3D::export_voxel_data`: index `(z*ny + y)*nx + x`).
 #[derive(Debug, Clone)]
 pub struct SimVolumeGrid {
     pub dims: [usize; 3],
@@ -364,7 +347,6 @@ pub struct SimVolumeGrid {
     pub bounds_max: Vec3,
     pub density: Vec<f32>,
     pub temperature: Vec<f32>,
-    /// Per-voxel RGB smoke color; empty = uniform `albedo`.
     pub color: Vec<[f32; 3]>,
     pub albedo: [f32; 3],
     pub sigma_scale: f32,
@@ -377,7 +359,6 @@ impl SimVolumeGrid {
         (z * self.dims[1] + y) * self.dims[0] + x
     }
 
-    /// Slab intersection; returns `(t0, t1)` within `[0, max_t]`.
     pub fn intersect_ray(&self, o: Vec3, d: Vec3, max_t: f32) -> Option<(f32, f32)> {
         let mut t0 = 0.0f32;
         let mut t1 = max_t;
@@ -409,7 +390,6 @@ impl SimVolumeGrid {
         (t1 > t0 && t1 > 1e-5).then_some((t0.max(0.0), t1))
     }
 
-    /// Trilinear `(density, temperature, rgb)` sample at world `p`.
     pub fn sample_trilinear(&self, p: Vec3) -> (f32, f32, [f32; 3]) {
         let [nx, ny, nz] = self.dims;
         let n = nx * ny * nz;
@@ -451,9 +431,6 @@ impl SimVolumeGrid {
     }
 }
 
-/// Blackbody fire emission — formula-identical to the `render-cpu`
-/// path tracer (`cpu::path::volume::blackbody_fire_emission`) so GPU
-/// and CPU fire agree by construction.
 pub fn blackbody_fire_emission(temp: f32) -> [f32; 3] {
     let t = (temp - 0.35).max(0.0);
     if t <= 1e-4 {
@@ -464,10 +441,6 @@ pub fn blackbody_fire_emission(temp: f32) -> [f32; 3] {
     [intensity, (0.18 + 0.72 * heat) * intensity, (0.02 + 0.45 * heat * heat) * intensity]
 }
 
-/// Reference raymarch over sim grids: Beer-Lambert extinction +
-/// Henyey-Greenstein in-scattering from one directional light +
-/// blackbody emission. Returns `(transmittance, radiance_rgb)`.
-/// Mirrors `render-cpu` `raymarch_volume_grids` step math.
 pub fn march_sim_volume(
     grids: &[SimVolumeGrid],
     ray_origin: Vec3,
@@ -531,9 +504,6 @@ pub fn march_sim_volume(
     (tr_total, rad)
 }
 
-/// Camera-facing hair ribbon quad for one strand segment.
-/// Vertices: `[p0-left, p0-right, p1-right, p1-left]`; the side vector
-/// is perpendicular to both the segment direction and the view ray.
 pub fn hair_ribbon_segment(p0: Vec3, p1: Vec3, width: f32, camera_pos: Vec3) -> [Vec3; 4] {
     let dir = (p1 - p0).normalize_or_zero();
     let mid = (p0 + p1) * 0.5;
@@ -547,13 +517,10 @@ pub fn hair_ribbon_segment(p0: Vec3, p1: Vec3, width: f32, camera_pos: Vec3) -> 
     [p0 - side * h, p0 + side * h, p1 + side * h, p1 - side * h]
 }
 
-/// Motion-blur shutter center for an instanced particle:
-/// `pos + vel * shutter * 0.5` for a shutter interval starting at `pos`.
 pub fn particle_motion_center(pos: Vec3, vel: Vec3, shutter: f32) -> Vec3 {
     pos + vel * (shutter.max(0.0) * 0.5)
 }
 
-/// Camera-facing billboard corners `[BL, BR, TR, TL]`.
 pub fn billboard_corners(center: Vec3, right: Vec3, up: Vec3, half_size: f32) -> [Vec3; 4] {
     let r = right.normalize_or_zero() * half_size;
     let u = up.normalize_or_zero() * half_size;
@@ -589,24 +556,19 @@ mod tests {
     fn kmot_sim21_sim_volume_attenuates_and_emits() {
         let origin = Vec3::new(-3.0, 0.0, 0.0);
         let dir = Vec3::X;
-        // Empty grid: full transmittance, no radiance (no lights/env).
         let empty = solid_grid(0.0, 0.0, vec![]);
         let (tr, rad) = march_sim_volume(&[empty], origin, dir, Vec3::NEG_Z, [0.0; 3], [0.0; 3], 100.0);
         assert!((tr - 1.0).abs() < 1e-6);
         assert_eq!(rad, [0.0; 3]);
-        // Dense cold grid attenuates strongly.
         let dense = solid_grid(2.0, 0.0, vec![]);
         let (tr2, _) = march_sim_volume(&[dense.clone()], origin, dir, Vec3::NEG_Z, [0.0; 3], [0.0; 3], 100.0);
         assert!(tr2 < 0.2, "dense grid must attenuate: tr={tr2}");
-        // Hot grid emits warm (red-dominant) radiance.
         let hot = solid_grid(1.0, 3.5, vec![]);
         let (_, rad3) = march_sim_volume(&[hot], origin, dir, Vec3::NEG_Z, [0.0; 3], [0.0; 3], 100.0);
         assert!(rad3[0] > 0.05 && rad3[0] > rad3[2], "hot grid emits warm: {rad3:?}");
-        // Blackbody formula spot values (mirror of render-cpu).
         assert_eq!(blackbody_fire_emission(0.35), [0.0; 3]);
         let bb = blackbody_fire_emission(3.55);
         assert!(bb[0] > bb[1] && bb[1] > bb[2] && bb[0] > 5.0, "blackbody ramp {bb:?}");
-        // Red smoke color via color field: scattered radiance reddens.
         let n = 8 * 8 * 8;
         let red = solid_grid(1.0, 0.0, vec![[1.0, 0.05, 0.02]; n]);
         let (_, rad4) = march_sim_volume(&[red], origin, dir, Vec3::NEG_Z, [0.0; 3], [1.0, 1.0, 1.0], 100.0);
@@ -615,7 +577,6 @@ mod tests {
 
     #[test]
     fn kmot_sim21_hair_ribbon_and_particle_instances() {
-        // Ribbon along +Z, camera at +X: side must be ±Y (perpendicular to view).
         let cam = Vec3::new(2.0, 0.0, 1.0);
         let quad = hair_ribbon_segment(Vec3::ZERO, Vec3::Z, 0.1, cam);
         let side = quad[1] - quad[0];
@@ -623,11 +584,9 @@ mod tests {
         assert!(side.dot(view).abs() < 1e-5, "ribbon side perpendicular to view: {side:?}");
         assert!((side.length() - 0.1).abs() < 1e-6, "ribbon width preserved: {}", side.length());
         assert!((quad[2] - quad[3]).length() > 0.09);
-        // Motion-blur center at shutter midpoint.
         let c = particle_motion_center(Vec3::new(1.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0), 0.02);
         assert!((c.x - 1.04).abs() < 1e-6, "shutter center {c:?}");
         assert_eq!(particle_motion_center(Vec3::ONE, Vec3::new(9.0, 0.0, 0.0), 0.0), Vec3::ONE);
-        // Billboard corners.
         let corners = billboard_corners(Vec3::new(1.0, 2.0, 3.0), Vec3::X, Vec3::Y, 0.5);
         assert_eq!(corners[0], Vec3::new(0.5, 1.5, 3.0));
         assert_eq!(corners[2], Vec3::new(1.5, 2.5, 3.0));
@@ -635,7 +594,6 @@ mod tests {
 
     #[test]
     fn kmot_sim21_gpu_texture3d_volume_raymarch_renders_smoke_and_fire() {
-        // Verify WGSL parses with naga and half-float packing preserves range accurately.
         let module = naga::front::wgsl::parse_str(SIM_VOLUME_WGSL);
         assert!(module.is_ok(), "sim_volume.wgsl failed naga parse: {:?}", module.err());
         for v in [0.0f32, 0.25, 1.0, 3.5, 12.25] {
@@ -643,7 +601,6 @@ mod tests {
             assert!(bits != 0 || v == 0.0);
         }
 
-        // Headless GPU integration: upload TextureDimension::D3 smoke+fire cube and render via NprV3.
         let mut renderer = crate::RigRenderer::new().expect("renderer");
         renderer.set_render_profile(crate::RenderProfile::NprV3);
         let n = 8usize;
@@ -681,12 +638,10 @@ mod tests {
             .render_frame_rgba(64, 64, [0.05, 0.05, 0.08, 1.0], Vec3::new(0.4, 0.8, 0.6), &cam, &[])
             .expect("NprV3 frame with GPU 3D volume must render");
         assert_eq!(rgba.len(), 64 * 64 * 4);
-        // Center pixel sees bright warm fire/smoke core relative to dark background corner.
         let c = (32 * 64 + 32) * 4;
         let corner = 0usize;
         assert!(rgba[c] > rgba[corner] + 60, "center red {} must exceed bg {}", rgba[c], rgba[corner]);
         assert!(rgba[c] > rgba[c + 2], "fire core must be warm (R={} > B={})", rgba[c], rgba[c + 2]);
-        // CPU oracle comparison along center view ray agrees on warm red > blue emission + attenuation.
         let (cpu_tr, cpu_rad) = march_sim_volume(
             &[grid],
             cam.eye,

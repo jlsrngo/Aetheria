@@ -14,9 +14,6 @@ function extractCleanWorkspaceRelPath(rawUrl: string): string {
   }
 }
 
-/**
- * Resolves a relative workspace asset path against the active project folder endpoint.
- */
 export function resolveWorkspaceAssetUrl(
   rawUrl: string | null | undefined,
   dirOverride?: string | null
@@ -41,9 +38,6 @@ export function resolveWorkspaceAssetUrl(
   return appendEngineAuthToken(withDir);
 }
 
-/**
- * Fetches a workspace image via authenticated `/api/file/content` IPC/HTTP and returns a `data:image/...` URL.
- */
 export async function fetchWorkspaceImageDataUrl(
   rawPathOrUrl: string | null | undefined,
   dirOverride?: string | null
@@ -71,7 +65,6 @@ export async function fetchWorkspaceImageDataUrl(
       return `data:${mime};base64,${payload.content}`;
     }
   } catch {
-    // Best-effort fallback
   }
   return null;
 }

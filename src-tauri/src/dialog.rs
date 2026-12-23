@@ -1,12 +1,7 @@
-//! Aetheria Native Desktop Dialog Module (Pure Rust)
-//!
-//! Provides native Windows dialogs for folder picking, file selection,
-//! and Windows Explorer reveals without relying on Electron or browser APIs.
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-/// Opens the native Windows folder picker dialog (Modern Windows File Explorer).
 #[tauri::command]
 pub async fn pick_folder() -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(|| {
@@ -23,7 +18,6 @@ pub async fn pick_folder() -> Result<Option<String>, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Opens the native Windows file picker dialog (Modern Windows File Explorer).
 #[tauri::command]
 pub async fn pick_file(filter: Option<String>) -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(move || {
@@ -66,7 +60,6 @@ fn validate_safe_desktop_target(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// Reveals a file or folder in Windows Explorer with selection.
 #[tauri::command]
 pub fn show_in_explorer(path: String) -> Result<(), String> {
     let safe_path = validate_safe_desktop_target(&path)?;
@@ -80,7 +73,6 @@ pub fn show_in_explorer(path: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a file or URL with the default system application.
 #[tauri::command]
 pub fn open_path(path: String) -> Result<(), String> {
     let safe_path = validate_safe_desktop_target(&path)?;

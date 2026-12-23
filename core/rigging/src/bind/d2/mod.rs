@@ -1,5 +1,3 @@
-//! 2D binding: exact Green's theorem inertia, convex decomposition, 2D geodesic/harmonic skinning,
-//! and semantic-tagged 2D procedural rig presets.
 
 pub mod decomp;
 pub mod inertia;

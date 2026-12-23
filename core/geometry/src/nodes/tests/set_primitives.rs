@@ -37,7 +37,6 @@
             - out.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
         assert!(z_span > 1.4, "extrude +Z by 0.5 grows span: {z_span}");
 
-        // Cylinder primitive: verts on radius 2, centered z in [-1.5, 1.5] (audit F33).
         let mut cyl_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         cyl_nodes.insert(
             "cyl".into(),
@@ -53,7 +52,6 @@
             assert!(r < 2.01 && v.z >= -1.5 - 1e-9 && v.z <= 1.5 + 1e-9, "v={v:?}");
         }
 
-        // DeletePoints removes half the verts (selection by X>0 keeps x<=0 side... use Const via PosX field inverted).
         let mut del_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         del_nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
         del_nodes.insert(
@@ -71,7 +69,6 @@
         let kept = del_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
         assert!(kept.verts.iter().all(|v| v.x <= 0.0 + 1e-9), "only x<=0 verts survive PosX>0.5 selection delete");
 
-        // PointsToVertices via MeshToPoints chain.
         let mut chain: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         chain.insert("cube".into(), GeoNodeKind::Cube { sx: 1.0, sy: 1.0, sz: 1.0 });
         chain.insert("pts".into(), GeoNodeKind::MeshToPoints { mesh: "cube".into() });
@@ -86,8 +83,6 @@
 
     #[test]
     fn mesh_circle_fill_types_and_line_count() {
-        // Audit F34 residual: Mesh Circle always triangle-fanned
-        // (Blender defaults to no fill); Mesh Line ignored count.
         let eval_mesh = |kind: GeoNodeKind| -> crate::mesh::PolyMesh {
             let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
             nodes.insert("n".into(), kind);
@@ -129,7 +124,6 @@
         assert_eq!(line5.verts.len(), 5);
         assert_eq!(line5.loose_edges.len(), 4, "F34: 5-point line has 4 loose edges");
 
-        // F35: Subdivided MeshPrimitiveCube + high-res Grid beyond 128 cap
         let scube = eval_mesh(GeoNodeKind::MeshPrimitiveCube {
             sx: 2.0,
             sy: 2.0,
@@ -158,7 +152,6 @@
             "line last point is end: {:?}",
             line5.verts[4]
         );
-        // Legacy JSON without the new fields keeps Blender defaults.
         let legacy_circle: GeoNodeKind = serde_json::from_str(
             r#"{"kind":"mesh_primitive_circle","radius":1.5,"vertices":8}"#,
         )
@@ -185,9 +178,6 @@
 
     #[test]
     fn mesh_cone_cylinder_centered_with_fill_types() {
-        // Audit F33 residual: cone/cylinder were tube sweeps anchored
-        // at z=0 with always-on caps. Blender centers them at the
-        // origin with a fill-type choice (default Ngon).
         let eval_mesh = |kind: GeoNodeKind| -> crate::mesh::PolyMesh {
             let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
             nodes.insert("n".into(), kind);
@@ -259,8 +249,6 @@
 
     #[test]
     fn mesh_grid_flat_with_uvs_and_primitive_uvs() {
-        // Audit F32/F35 residual: Grid was a thick sheet without UVs;
-        // Cube/UV Sphere/Ico Sphere primitives emitted no UV map.
         let eval_mesh = |kind: GeoNodeKind| -> crate::mesh::PolyMesh {
             let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
             nodes.insert("n".into(), kind);
@@ -322,7 +310,6 @@
         );
         assert!(ico.verts.iter().all(|v| (v.len() - 2.0).abs() < 1e-9));
 
-        // Legacy grid JSON (with old thickness field) still parses.
         let legacy: GeoNodeKind = serde_json::from_str(
             r#"{"kind":"grid","size_x":2.0,"size_y":2.0,"verts_x":3,"verts_y":3,"thickness":0.5}"#,
         )
@@ -397,12 +384,10 @@
         assert_eq!(line.verts.len(), 2);
         assert!(line.faces.is_empty());
 
-        // Grid distribution inside the 2x2x2 cube keeps interior points only.
         let grid_graph = GeometryNodeGraph {
             nodes: nodes.clone(),
             output_node: "grid_pts".into(),
         };
-        // Points output cannot coerce to mesh; use PointsToCurves wrapper to observe.
         let mut wrap_nodes = nodes.clone();
         wrap_nodes.insert(
             "grid_curve".into(),
@@ -427,7 +412,6 @@
         let realized = eval("realized");
         assert!(!realized.verts.is_empty() && !realized.faces.is_empty());
 
-        // MeshToCurve on an open disc (fan mesh has a boundary ring).
         let mut sheet_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         sheet_nodes.insert(
             "disc".into(),

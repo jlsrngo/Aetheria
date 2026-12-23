@@ -1,5 +1,3 @@
-//! Geometry node evaluation: eval_points nodes (`geometry::nodes::eval_points`, parity G38 split).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::GeometryNodeGraph;
 use super::*;

@@ -1,10 +1,6 @@
-//! Shared modifier helpers (axes, laplacian smoothing, vertex normals, closest point).
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 
-/// Blender `cotangent_tri_weight_v3`: cotangent of the angle at `p`
-/// (0 when the triangle is degenerate). Shared by the implicit Laplacian
-/// smoothing (K8) and anchored Laplacian deform (K12) kernels.
 pub(crate) fn cotangent_weight(p: Vec3, q: Vec3, r: Vec3) -> f64 {
     let u = q - p;
     let v = r - p;
@@ -16,9 +12,6 @@ pub(crate) fn cotangent_weight(p: Vec3, q: Vec3, r: Vec3) -> f64 {
     }
 }
 
-/// Dense Gaussian elimination with partial pivoting for three right-hand
-/// sides; `None` when the system is (near-)singular. Shared linear solver
-/// for the K8/K12 Laplacian kernels (substrate-size meshes only).
 pub(crate) fn solve_dense_system(
     mut a: Vec<Vec<f64>>,
     mut rhs: Vec<[f64; 3]>,
@@ -145,7 +138,6 @@ pub(crate) fn local_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
 }
 
 pub(crate) fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
-    // Ericson's ClosestPtPointTriangle.
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;

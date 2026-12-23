@@ -1,7 +1,5 @@
-//! Conformal distortion metrics and fold-safe ARAP relaxation.
 use crate::mesh::PolyMesh;
 
-/// Compute `(mean_conformal_stretch, texel_cv)` for a chart's 2D parameterization.
 pub(crate) fn chart_uv_distortion(
     mesh: &PolyMesh,
     local_to_global: &[usize],
@@ -54,9 +52,6 @@ pub(crate) fn chart_uv_distortion(
     (mean_str, cv)
 }
 
-/// Fold-safe local-global 2D ARAP (As-Rigid-As-Possible) isometric relaxation for curved charts.
-/// Pre-normalizes UVs to 3D metric scale, fits optimal 2D rigid rotations `R(theta)` per triangle,
-/// applies damped vertex averaging, and rejects any step that flips a triangle's signed area.
 pub(crate) fn relax_chart_arap(
     mesh: &PolyMesh,
     local_to_global: &[usize],
@@ -81,7 +76,6 @@ pub(crate) fn relax_chart_arap(
         return false;
     }
     let flip_iso = init_area2 < 0.0;
-    // Scale initial UVs to match 3D metric area so ARAP targets start in the right scale
     let init_scale = (area_3d / (0.5 * init_area2.abs())).sqrt();
     if !init_scale.is_finite() || init_scale <= 0.0 {
         return false;
@@ -163,7 +157,7 @@ pub(crate) fn relax_chart_arap(
         let mut cand = u_pos.to_vec();
         for v in 0..nv {
             if pinned.get(v).copied().unwrap_or(false) {
-                continue; // K-MAT1: pinned verts never move.
+                continue;
             }
             if acc_w[v] > 1e-14 {
                 let nx = acc_x[v] / acc_w[v];

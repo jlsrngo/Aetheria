@@ -7,8 +7,6 @@ pub struct ChainDof {
     pub range: Option<(f64, f64)>,
 }
 
-/// Evaluate exact Forward Kinematics along the spanning tree of `rig` given joint values
-/// (indexed by `JointId.0`, angles in radians for hinges or displacements in meters for sliders).
 pub fn evaluate_fk_chain(rig: &RigGraph, joint_values: &[f64]) -> Vec<Transform> {
     let mut world: Vec<Option<Transform>> = vec![None; rig.links.len()];
     if rig.links.is_empty() {
@@ -17,7 +15,6 @@ pub fn evaluate_fk_chain(rig: &RigGraph, joint_values: &[f64]) -> Vec<Transform>
     world[rig.root.0] = Some(rig.links[rig.root.0].rest_world);
 
     let (tree_joints, _) = rig.partition_spanning_tree();
-    // Iterate until all reachable links are resolved (handles arbitrary joint ordering).
     let mut changed = true;
     while changed {
         changed = false;
@@ -44,7 +41,6 @@ pub fn evaluate_fk_chain(rig: &RigGraph, joint_values: &[f64]) -> Vec<Transform>
                 JointKind::Slider { .. } => (base_child_rot, axis_world * q_val),
                 JointKind::Ball { .. } => (base_child_rot, Vec3::ZERO),
             };
-            // anchor_world + disp_world = child_pos + child_rot * anchor_child
             let child_pos = anchor_world + disp_world - child_rot.rotate_vec3(j.anchor_child);
             world[j.child.0] = Some(Transform {
                 pos: child_pos,

@@ -118,7 +118,6 @@
             }
         };
 
-        // Corner-domain topology stores (24 corners of the box).
         let fof = eval_attr("fof", "fof");
         assert_eq!(fof.len(), 24);
         assert_eq!(&fof[0..4], &[0.0, 0.0, 0.0, 0.0]);
@@ -132,16 +131,13 @@
             .collect();
         assert_eq!(voc, expected_voc);
 
-        // Point-domain totals.
         let covt = eval_attr("covt", "covt");
         assert_eq!(covt, vec![3.0; cube_mesh.verts.len()]);
 
-        // Cross-geometry SampleIndex by source PosX.
         assert_eq!(eval_attr("sampled", "sx"), vec![10.0, 20.0, 10.0, 20.0, 10.0, 20.0, 10.0, 20.0]);
         assert!(eval_attr("sampled_oob", "sx").iter().all(|&v| v == 0.0));
         assert!(eval_attr("sampled_clamp", "sx").iter().all(|&v| v == 20.0));
 
-        // Same-mesh EvaluateAtIndex (reversed point PosX, face-domain area gather).
         let expected_rev: Vec<f64> = cube_mesh.verts.iter().rev().map(|v| v.x).collect();
         assert_eq!(eval_attr("reversed", "rev"), expected_rev);
         assert_eq!(eval_attr("facearea", "fa"), vec![4.0; 6]);

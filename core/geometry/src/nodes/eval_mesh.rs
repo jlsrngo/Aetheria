@@ -1,5 +1,3 @@
-//! Geometry node evaluation: eval_mesh nodes (`geometry::nodes::eval_mesh`, parity G38 split).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::GeometryNodeGraph;
 use super::*;
@@ -186,9 +184,6 @@ pub(super) fn eval_separate_components(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::SeparateComponents { input } = kind else { unreachable!() };
     let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
-    // Loose-parts split (Blender Separate Components): flood-fill faces
-    // over shared edges; one identity-transform instance per component.
-    // Vertices not referenced by any face are dropped.
     let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
         for k in 0..f.verts.len() {
@@ -225,7 +220,6 @@ pub(super) fn eval_separate_components(
             }
         }
         comp.sort_unstable();
-        // Compact sub-mesh over the component's referenced vertices.
         let mut used: Vec<usize> = Vec::new();
         for &fi in &comp {
             for &vi in &mesh.faces[fi].verts {
@@ -330,9 +324,6 @@ pub(super) fn eval_edge_paths_to_curves(
             None => -1,
         }
     };
-    // Blender walk: from each start vertex follow next pointers,
-    // stopping at invalid/self-revisiting vertices; the visited set
-    // resets per curve so overlapping paths are allowed.
     let mut curves: Vec<GeoValue> = Vec::new();
     for start in 0..nv {
         if !is_start(start) {
@@ -591,8 +582,6 @@ pub(super) fn eval_boolean(
                     "difference" | "diff" | "sub" => BoolOp::Difference,
                     "intersect" => BoolOp::Intersect,
                     "union" => BoolOp::Union,
-                    // Audit B9: unknown op strings must error instead of
-                    // silently evaluating as Union.
                     other => {
                         return Err(format!(
                             "[CHECK] boolean node: unknown op '{other}' (expected difference/intersect/union)"
@@ -635,8 +624,6 @@ pub(super) fn eval_join_geometry(
         vals.push(graph.eval_node(inp, external, visiting, cache)?);
     }
 
-    // F38: Preserve homogeneous Points, Instances, and Curve domains (+ attributes/offsets);
-    // otherwise merge meshes via `PolyMesh::append_mesh` preserving ALL domains/layers/loose_edges.
     if vals.iter().all(|v| matches!(v, GeoValue::Points(_))) {
         let mut all_pts = Vec::new();
         for v in vals {
@@ -832,7 +819,6 @@ pub(super) fn eval_set_material_color(
             })
 }
 
-// ---- Audit F37: 2D CDT helpers (holes, self-intersections, Delaunay flips) ----
 
 fn cdt_signed_area_2d(pts: &[[f64; 2]]) -> f64 {
     let n = pts.len();
@@ -897,7 +883,6 @@ fn cdt_point_in_tri(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool 
     c1 >= -1e-10 && c2 >= -1e-10 && c3 >= -1e-10
 }
 
-/// Eberly visible-vertex bridge merging hole (CW) into outer (CCW) ring.
 fn cdt_bridge_hole(
     outer: Vec<(usize, [f64; 2])>,
     hole: Vec<(usize, [f64; 2])>,
@@ -905,14 +890,12 @@ fn cdt_bridge_hole(
     if hole.is_empty() || outer.is_empty() {
         return outer;
     }
-    // Find rightmost vertex M on hole.
     let (m_hi, &(_, m_pt)) = hole
         .iter()
         .enumerate()
         .max_by(|(_, (_, a)), (_, (_, b))| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
         .unwrap();
 
-    // Intersect horizontal +X ray from M against all outer edges [p0, p1]
     let n = outer.len();
     let mut best_x = f64::INFINITY;
     let mut best_edge = 0usize;
@@ -937,11 +920,7 @@ fn cdt_bridge_hole(
     let e1 = (best_edge + 1) % n;
     let mut v_idx = if outer[e0].1[0] >= outer[e1].1[0] { e0 } else { e1 };
     let v_cand = outer[v_idx].1;
-    // If the +X ray hit an existing vertex directly (`best_ix == v_cand`), it is
-    // strictly visible along the ray and forms a degenerate line — no reflex search needed.
     if (best_ix[0] - v_cand[0]).hypot(best_ix[1] - v_cand[1]) > 1e-12 {
-        // Check if any vertex of outer falls inside non-degenerate triangle (M, best_ix, v_cand),
-        // picking minimum angle from +X (tie-broken by nearest distance, per Eberly).
         let tri_ccw = cdt_cross2(m_pt, best_ix, v_cand) >= 0.0;
         let (ta, tb, tc) = if tri_ccw {
             (m_pt, best_ix, v_cand)
@@ -1077,7 +1056,6 @@ fn cdt_lawson_relax(
                             continue;
                         }
                         let (pa, pb, pc, pd) = (pts2d[u], pts2d[v], pts2d[opp_i], pts2d[opp_j]);
-                        // Check quad (opp_i, u, opp_j, v) is strictly convex and violates Delaunay circle.
                         if cdt_cross2(pa, pc, pd) > 1e-12
                             && cdt_cross2(pd, pb, pc) > 1e-12
                             && cdt_in_circumcircle(pa, pb, pc, pd)
@@ -1097,7 +1075,6 @@ fn cdt_lawson_relax(
     }
 }
 
-/// Splits intersecting 2D closed loops into disjoint simple even-odd bounded regions.
 fn cdt_resolve_self_intersections(loops: &[Vec<[f64; 2]>]) -> Vec<Vec<[f64; 2]>> {
     let mut segs: Vec<([f64; 2], [f64; 2])> = Vec::new();
     for lp in loops {
@@ -1120,7 +1097,6 @@ fn cdt_resolve_self_intersections(loops: &[Vec<[f64; 2]>]) -> Vec<Vec<[f64; 2]>>
         return loops.to_vec();
     }
 
-    // Deduplicate all subsegment vertices & build planar graph to trace simple cycles.
     let mut pts: Vec<[f64; 2]> = Vec::new();
     let mut snap = |p: [f64; 2]| -> usize {
         if let Some(pos) = pts.iter().position(|&q| (q[0] - p[0]).hypot(q[1] - p[1]) < 1e-8) {
@@ -1183,7 +1159,6 @@ fn cdt_resolve_self_intersections(loops: &[Vec<[f64; 2]>]) -> Vec<Vec<[f64; 2]>>
                 }
                 let nbrs = &adj[cur];
                 let Some(pos) = nbrs.iter().position(|x| x.0 == prev) else { break };
-                // Next turn clockwise in CCW-sorted star traces bounded CCW region.
                 let next = nbrs[(pos + nbrs.len() - 1) % nbrs.len()].0;
                 used.insert((cur, next));
                 prev = cur;
@@ -1193,7 +1168,6 @@ fn cdt_resolve_self_intersections(loops: &[Vec<[f64; 2]>]) -> Vec<Vec<[f64; 2]>>
                 cyc.pop();
                 let poly: Vec<[f64; 2]> = cyc.into_iter().map(|i| pts[i]).collect();
                 if cdt_signed_area_2d(&poly) > 1e-10 {
-                    // Pick an interior point via triangle ear / centroid check and apply even-odd parity.
                     let cent = [
                         poly.iter().map(|p| p[0]).sum::<f64>() / poly.len() as f64,
                         poly.iter().map(|p| p[1]).sum::<f64>() / poly.len() as f64,
@@ -1271,7 +1245,6 @@ pub(super) fn eval_fill_curve(
         return Err("[CHECK] FillCurve needs at least 3 points".into());
     }
 
-    // Determine projection basis: keep exact XY if planar in Z, else Newell plane basis.
     let z0 = clean_3d[0][0].z;
     let is_xy = clean_3d
         .iter()
@@ -1307,7 +1280,6 @@ pub(super) fn eval_fill_curve(
         })
         .collect();
 
-    // Audit F37: split self-intersections / cross-intersections before nesting & CDT bridging.
     let regions_2d = cdt_resolve_self_intersections(&loops_2d_raw);
     let mut ccw_loops: Vec<Vec<[f64; 2]>> = Vec::with_capacity(regions_2d.len());
     for mut lp in regions_2d {
@@ -1324,7 +1296,6 @@ pub(super) fn eval_fill_curve(
         return Err("[CHECK] FillCurve contour has zero area".into());
     }
 
-    // Nesting parity classification: depth even = outer contour, depth odd = inner hole.
     let mut depths: Vec<usize> = vec![0; ccw_loops.len()];
     let mut parent_of: Vec<Option<usize>> = vec![None; ccw_loops.len()];
     for i in 0..ccw_loops.len() {
@@ -1362,7 +1333,6 @@ pub(super) fn eval_fill_curve(
     for (li, lp) in ccw_loops.iter().enumerate() {
         let mut ordered = lp.clone();
         if depths[li] % 2 == 1 {
-            // Holes must wind CW for Eberly bridging.
             ordered.reverse();
         }
         let ring: Vec<(usize, [f64; 2])> = ordered.iter().map(|&p| (vert_of(p), p)).collect();
@@ -1384,7 +1354,6 @@ pub(super) fn eval_fill_curve(
             .filter(|(hi, _)| depths[*hi] % 2 == 1 && parent_of[*hi] == Some(i))
             .map(|(_, h)| h.clone())
             .collect();
-        // Sort holes by max X descending so successive bridges never cross prior holes.
         holes.sort_by(|a, b| {
             let max_x = |h: &[(usize, [f64; 2])]| h.iter().map(|(_, p)| p[0]).fold(f64::NEG_INFINITY, f64::max);
             max_x(b).total_cmp(&max_x(a))
@@ -1524,7 +1493,6 @@ pub(super) fn eval_extrude_mesh(
     Ok(    {
                 let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
                 let off = Vec3::new(offset[0], offset[1], offset[2]);
-                // Boundary edges: exactly one adjacent face.
                 let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
                 for (fi, face) in mesh.faces.iter().enumerate() {
                     let m = face.verts.len();
@@ -1641,7 +1609,6 @@ pub(super) fn eval_extrude_mesh_mode(
         return Ok(GeoValue::Mesh(out));
     }
 
-    // Default: "faces" mode (supports `individual` per-face vs connected region extrusion).
     let face_sel: Vec<bool> = (0..mesh.faces.len())
         .map(|fi| {
             let f = &mesh.faces[fi];
@@ -1717,7 +1684,6 @@ pub(super) fn eval_extrude_mesh_mode(
                 dir_edge_faces.entry(key).or_default().push((a, b, fi));
             }
         }
-        // Boundary of selected region (edges touched by exactly one selected face).
         for (_, entries) in dir_edge_faces {
             if entries.len() == 1 {
                 let (a, b, sfi) = entries[0];
@@ -1742,7 +1708,6 @@ pub(super) fn eval_mesh_to_curve(
     let GeoNodeKind::MeshToCurve { mesh } = kind else { unreachable!() };
     Ok(    {
                 let m = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(mesh, external, visiting, cache)?)?;
-                // Boundary edges (single adjacent face) walked into the longest loop.
                 let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
                 for (fi, face) in m.faces.iter().enumerate() {
                     let n = face.verts.len();

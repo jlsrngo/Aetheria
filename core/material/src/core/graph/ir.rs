@@ -1,15 +1,9 @@
-//! Declarative Material Intermediate Representation (`ir.rs`).
-//!
-//! Domain-agnostic composable node DAG validated into a topological evaluation plan.
-//! All object semantics and presets live in external JSON data rather than Rust enums.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// Supported IR schema version.
 pub const MATERIAL_IR_VERSION: u32 = 1;
 
-/// Polymorphic value used for parameters and node constants (`Scalar` or linear RGB / XYZ `Vec3`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ParamValue {
@@ -40,7 +34,6 @@ impl ParamValue {
     }
 }
 
-/// Input reference inside a node: literal scalar, literal vec3, or upstream node id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum NodeInput {
@@ -116,15 +109,11 @@ pub enum CellMode {
     F1,
     F2MinusF1,
     CellId,
-    /// K-MAT13 Blender Voronoi Smooth F1 (polynomial smooth-min, Cycles formula).
     SmoothF1,
-    /// K-MAT13 Blender Voronoi Distance to Edge (exact Cycles algorithm).
     DistanceToEdge,
-    /// K-MAT13 Blender Voronoi N-Sphere Radius.
     NSphereRadius,
 }
 
-/// Blender Gradient Texture types (`SHD_BLEND_*`, K-MAT13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GradientTextureKind {
@@ -138,7 +127,6 @@ pub enum GradientTextureKind {
     Spherical,
 }
 
-/// Layer Weight output selector (K-MAT12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LayerWeightOutput {
@@ -147,7 +135,6 @@ pub enum LayerWeightOutput {
     Fresnel,
 }
 
-/// Geometry node output selector (K-MAT12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GeometryOutput {
@@ -161,7 +148,6 @@ pub enum GeometryOutput {
     Pointiness,
 }
 
-/// Light Path node output selector (K-MAT12; bake context = camera ray).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LightPathOutput {
@@ -177,7 +163,6 @@ pub enum LightPathOutput {
     RayDepth,
 }
 
-/// Object Info node output selector (K-MAT12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectInfoOutput {
@@ -189,7 +174,6 @@ pub enum ObjectInfoOutput {
     Random,
 }
 
-/// Camera Data node output selector (K-MAT12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CameraOutput {
@@ -199,7 +183,6 @@ pub enum CameraOutput {
     ViewDistance,
 }
 
-/// Texture Coordinate node output selector (K-MAT12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TexCoordOutput {
@@ -213,7 +196,6 @@ pub enum TexCoordOutput {
     Reflection,
 }
 
-/// Tangent node axis (K-MAT12 radial modes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TangentAxis {
@@ -223,7 +205,6 @@ pub enum TangentAxis {
     Z,
 }
 
-/// Normal Map node space (K-MAT14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NormalMapSpace {
@@ -233,7 +214,6 @@ pub enum NormalMapSpace {
     World,
 }
 
-/// Vector Transform node space (Blender ShaderNodeVectorTransform).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransformSpace {
@@ -243,7 +223,6 @@ pub enum TransformSpace {
     Camera,
 }
 
-/// Vector Transform node vector kind (Blender ShaderNodeVectorTransform).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VectorTransformKind {
@@ -253,7 +232,6 @@ pub enum VectorTransformKind {
     Normal,
 }
 
-/// Hair Info node output selector (K-MAT12; bake context = no strands).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HairInfoOutput {
@@ -266,7 +244,6 @@ pub enum HairInfoOutput {
     Random,
 }
 
-/// Particle Info node output (`MAT-08`, Blender `ShaderNodeParticleInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParticleInfoOutput {
@@ -281,7 +258,6 @@ pub enum ParticleInfoOutput {
     AngularVelocity,
 }
 
-/// Point Info node output (`MAT-08`, Blender `ShaderNodePointInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PointInfoOutput {
@@ -291,7 +267,6 @@ pub enum PointInfoOutput {
     Random,
 }
 
-/// Image Texture projection modes (K-MAT13; Blender `image_projection`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageProjection {
@@ -302,7 +277,6 @@ pub enum ImageProjection {
     Tube,
 }
 
-/// Image Texture extension modes (K-MAT13; Blender `image_extension`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageExtension {
@@ -313,7 +287,6 @@ pub enum ImageExtension {
     Mirror,
 }
 
-/// Environment Texture projection modes (`MAT-03`, Blender `ShaderNodeTexEnvironment`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EnvProjection {
@@ -322,8 +295,6 @@ pub enum EnvProjection {
     MirrorBall,
 }
 
-/// Image Texture interpolation modes (K-MAT13; Smart falls back to Linear
-/// without a mipmap pyramid — documented deviation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageInterp {
@@ -334,7 +305,6 @@ pub enum ImageInterp {
     Smart,
 }
 
-/// One UDIM tile image buffer (`MAT-06`, tile keys `1001 + u + v * 10`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageUdimTile {
     pub width: u32,
@@ -344,22 +314,17 @@ pub struct ImageUdimTile {
     pub alpha: Vec<f32>,
 }
 
-/// Embedded raster for the Image Texture node (linear/sRGB RGB + optional alpha/path/UDIM, `MAT-06`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageTextureData {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<[f32; 3]>,
-    /// Optional per-texel alpha (`len == width * height`, empty = opaque 1.0).
     #[serde(default)]
     pub alpha: Vec<f32>,
-    /// Optional source file path or datablock name.
     #[serde(default)]
     pub source_path: Option<String>,
-    /// Explicit OCIO color space tag (e.g. `"sRGB"`, `"Non-Color"`, `"Linear"`).
     #[serde(default)]
     pub colorspace: Option<String>,
-    /// Optional Blender UDIM tiles (`1001..`).
     #[serde(default)]
     pub udim_tiles: BTreeMap<u32, ImageUdimTile>,
     #[serde(default)]
@@ -368,16 +333,13 @@ pub struct ImageTextureData {
     pub extension: ImageExtension,
     #[serde(default)]
     pub interpolation: ImageInterp,
-    /// Decode texels from sRGB (Blender default color space for color maps).
     #[serde(default = "default_true_img")]
     pub srgb: bool,
-    /// Box projection blend factor (0 = hard triplanar seams).
     #[serde(default)]
     pub blend: f32,
 }
 
 impl ImageTextureData {
-    /// Resolves `$F` / `$F4` / `####` frame tokens in `source_path` (`MAT-06`).
     pub fn resolve_source_path(&self, frame: Option<u32>) -> Option<String> {
         let raw = self.source_path.as_deref()?;
         let f = frame.unwrap_or(1);
@@ -389,8 +351,6 @@ impl ImageTextureData {
         Some(out)
     }
 
-    /// Loads `pixels` and `alpha` from `source_path` when `pixels` is empty (`MAT-06`).
-    /// Supports PNG/standard formats via `image` crate, Radiance `.hdr` (RGBE), and OpenEXR `.exr` natively.
     pub fn load_from_source_path(&mut self, frame: Option<u32>) -> Result<(), String> {
         let path = self
             .resolve_source_path(frame)
@@ -451,7 +411,6 @@ impl ImageTextureData {
         Ok(())
     }
 
-    /// Builds a box-filtered mipmap pyramid down to 1x1 for `Smart` filtering (`MAT-06`).
     pub fn generate_mip_pyramid(&self) -> Vec<(u32, u32, Vec<[f32; 3]>)> {
         if self.width == 0 || self.height == 0 || self.pixels.is_empty() {
             return Vec::new();
@@ -713,7 +672,6 @@ fn default_anchored_scale() -> [f32; 2] {
     [0.18, 0.18]
 }
 
-/// Procedural checkerboard texture output (`MAT-03`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextureColorOrFac {
@@ -722,7 +680,6 @@ pub enum TextureColorOrFac {
     Fac,
 }
 
-/// Wave Texture wave geometry (`MAT-03`, Blender `SHD_WAVE_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaveType {
@@ -731,7 +688,6 @@ pub enum WaveType {
     Rings,
 }
 
-/// Wave Texture directional profile axis (`MAT-03`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaveDirection {
@@ -743,7 +699,6 @@ pub enum WaveDirection {
     Spherical,
 }
 
-/// Wave Texture periodic waveform profile (`MAT-03`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaveProfile {
@@ -753,7 +708,6 @@ pub enum WaveProfile {
     Tri,
 }
 
-/// Gabor Texture dimensionality (`MAT-03`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GaborType {
@@ -884,7 +838,6 @@ pub struct GradientStop {
     pub color: ParamValue,
 }
 
-/// Blender Math node operations (`NODE_MATH_*`, K-MAT14; full 42-op set).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MathOp {
@@ -932,7 +885,6 @@ pub enum MathOp {
     FlooredModulo,
 }
 
-/// Blender Vector Math node operations (`NODE_VECTOR_MATH_*`, K-MAT14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VectorMathOp {
@@ -969,7 +921,6 @@ pub enum VectorMathOp {
     Round,
 }
 
-/// Blender Map Range interpolation types (`NODE_MAP_RANGE_*`, K-MAT14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MapRangeInterp {
@@ -980,7 +931,6 @@ pub enum MapRangeInterp {
     Smootherstep,
 }
 
-/// ColorRamp interpolation (`ColorBand` interp types, K-MAT14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RampInterp {
@@ -992,7 +942,6 @@ pub enum RampInterp {
     Cardinal,
 }
 
-/// Blender Vector Rotate modes (K-MAT14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VectorRotateMode {
@@ -1002,7 +951,6 @@ pub enum VectorRotateMode {
     Quaternion,
 }
 
-/// Mapping node vector transform type (`MAT-08`, Blender `ShaderNodeMapping`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MappingType {
@@ -1013,7 +961,6 @@ pub enum MappingType {
     Normal,
 }
 
-/// Separate/Combine color space (K-MAT14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorMode {
@@ -1023,11 +970,9 @@ pub enum ColorMode {
     Hsl,
 }
 
-/// Closed v1 composable operator set for surface graphs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum NodeOp {
-    // --- Sources ---
     Const {
         value: ParamValue,
     },
@@ -1040,7 +985,6 @@ pub enum NodeOp {
         tag: Option<String>,
     },
 
-    // --- Fields ---
     Noise {
         #[serde(default)]
         kind: NoiseKind,
@@ -1065,7 +1009,6 @@ pub enum NodeOp {
     Gradient {
         input: NodeInput,
         stops: Vec<GradientStop>,
-        /// K-MAT14 ColorRamp interpolation between stops (default linear).
         #[serde(default)]
         interp: RampInterp,
     },
@@ -1079,7 +1022,6 @@ pub enum NodeOp {
         space: CoordSpace,
     },
 
-    // --- Patterns ---
     Stripes {
         #[serde(default)]
         coord: Option<NodeInput>,
@@ -1115,8 +1057,6 @@ pub enum NodeOp {
         seed: u32,
         #[serde(default)]
         mode: CellMode,
-        /// K-MAT13 Smooth F1 smoothness (Blender default 1.0; kernel uses
-        /// `clamp(smoothness/2, 0, 0.5)` exactly as upstream CPU path).
         #[serde(default = "default_out_max")]
         smoothness: f32,
         #[serde(default)]
@@ -1143,7 +1083,6 @@ pub enum NodeOp {
         space: CoordSpace,
     },
 
-    // --- Math ---
     Add {
         a: NodeInput,
         b: NodeInput,
@@ -1192,7 +1131,6 @@ pub enum NodeOp {
         softness: f32,
     },
 
-    // --- Blend ---
     Over {
         bottom: NodeInput,
         top: NodeInput,
@@ -1244,9 +1182,6 @@ pub enum NodeOp {
         #[serde(default = "default_out_max")]
         out_high: f32,
     },
-    // --- K-MAT14 full Blender math/vector/color node catalog ---
-    /// Blender Math node: `a` (Value), `b` (Value_001), `c` (Value_002,
-    /// used by wrap/compare/multiply_add/smooth_min/max).
     Math {
         #[serde(rename = "operation")]
         op: MathOp,
@@ -1258,9 +1193,6 @@ pub enum NodeOp {
         #[serde(default)]
         clamp: bool,
     },
-    /// Blender Vector Math node; `scale` is the Scale socket (also IOR for
-    /// refract), `c` is the third vector (multiply_add / wrap max / refract
-    /// unused / faceforward reference).
     VectorMath {
         #[serde(rename = "operation")]
         op: VectorMathOp,
@@ -1281,8 +1213,6 @@ pub enum NodeOp {
         #[serde(default)]
         mode: VectorRotateMode,
     },
-    /// 2-operand math on a single component of a vector (Separate XYZ/Color
-    /// read port: component 0/1/2 of the input's vec3 interpretation).
     SeparateXyz {
         input: NodeInput,
         #[serde(default)]
@@ -1307,7 +1237,6 @@ pub enum NodeOp {
         #[serde(default)]
         mode: ColorMode,
     },
-    /// Blender Hue/Saturation/Value node (hue input 0.5 = neutral shift).
     HsvAdjust {
         input: NodeInput,
         hue: NodeInput,
@@ -1341,30 +1270,23 @@ pub enum NodeOp {
         #[serde(default = "default_true_map_range")]
         clamp: bool,
     },
-    /// Blender Blackbody node (temperature in Kelvin, clamped 800..12000
-    /// by the upstream table design; values outside use endpoint rows).
     Blackbody {
         temperature: NodeInput,
     },
-    /// Blender Wavelength node (380..780 nm, linear RGB output).
     Wavelength {
         wavelength: NodeInput,
     },
-    /// K-MAT15 Node Group instance: feeds `inputs` into the named group
-    /// definition's interface params; value = group output node.
     Group {
         name: String,
         #[serde(default)]
         inputs: BTreeMap<String, NodeInput>,
     },
-    /// Blender Mix node in Rotation mode: quaternion slerp of Euler XYZ.
     MixRotation {
         a: NodeInput,
         b: NodeInput,
         t: NodeInput,
     },
 
-    // --- K-MAT12 runtime input/context nodes ---
     Fresnel {
         #[serde(default)]
         normal: Option<NodeInput>,
@@ -1403,15 +1325,10 @@ pub enum NodeOp {
         #[serde(default)]
         uv_map_tangent: bool,
     },
-    /// Blender Attribute node by name (mapped onto the closed AttrKind set;
-    /// unknown names are [CHECK] errors at validation).
     Attribute {
         name: String,
     },
-    /// Blender Ambient Occlusion node (bake-time: surface AO attribute).
     AmbientOcclusion,
-    /// Blender Wireframe node (bake-time approximation: 0 without
-    /// barycentric coordinates in the sample — documented deviation).
     Wireframe {
         #[serde(default = "default_out_max")]
         size_in_pixels: f32,
@@ -1421,22 +1338,18 @@ pub enum NodeOp {
         #[serde(default)]
         output: HairInfoOutput,
     },
-    /// Particle Info (`MAT-08`, Blender `ShaderNodeParticleInfo`).
     ParticleInfo {
         #[serde(default)]
         output: ParticleInfoOutput,
     },
-    /// Point Info (`MAT-08`, Blender `ShaderNodePointInfo`).
     PointInfo {
         #[serde(default)]
         output: PointInfoOutput,
     },
-    /// UV Along Stroke (`MAT-08`, Blender `ShaderNodeUVAlongStroke`).
     UvAlongStroke {
         #[serde(default)]
         use_tips: bool,
     },
-    /// Squeeze Value (`MAT-08`, Blender `ShaderNodeSqueeze`).
     Squeeze {
         value: NodeInput,
         #[serde(default)]
@@ -1444,7 +1357,6 @@ pub enum NodeOp {
         #[serde(default)]
         center: Option<NodeInput>,
     },
-    /// Radial Tiling (`MAT-08`, Blender `ShaderNodeRadialTiling`).
     RadialTiling {
         #[serde(default)]
         coord: Option<NodeInput>,
@@ -1458,7 +1370,6 @@ pub enum NodeOp {
         space: CoordSpace,
     },
 
-    // --- K-MAT13 texture nodes ---
     GradientTexture {
         #[serde(default)]
         coord: Option<NodeInput>,
@@ -1475,7 +1386,6 @@ pub enum NodeOp {
         #[serde(default)]
         space: CoordSpace,
     },
-    /// Blender Magic texture (sin/cos turbulence nest, depth 0..7).
     MagicTexture {
         #[serde(default)]
         coord: Option<NodeInput>,
@@ -1488,7 +1398,6 @@ pub enum NodeOp {
         #[serde(default)]
         space: CoordSpace,
     },
-    /// 4D noise (Blender Noise node with W). Kinds: Value / Perlin.
     Noise4d {
         #[serde(default = "default_noise4_perlin")]
         perlin: bool,
@@ -1510,7 +1419,6 @@ pub enum NodeOp {
         #[serde(default)]
         space: CoordSpace,
     },
-    /// Environment Texture (`MAT-03`, Blender `ShaderNodeTexEnvironment`).
     EnvironmentTexture {
         image: ImageTextureData,
         #[serde(default)]
@@ -1521,22 +1429,18 @@ pub enum NodeOp {
         space: CoordSpace,
     },
 
-    // --- K-MAT14 curves + perturbation ---
     FloatCurve {
         input: NodeInput,
         points: Vec<[f32; 2]>,
     },
     RgbCurves {
         input: NodeInput,
-        /// Per-channel `[x, y]` control points (R, G, B).
         curves: [Vec<[f32; 2]>; 3],
     },
     VectorCurves {
         input: NodeInput,
         curves: [Vec<[f32; 2]>; 3],
     },
-    /// Blender Bump node (finite-difference height taps in the bake
-    /// evaluator; see `evaluator.rs` tap closure documentation).
     Bump {
         height: NodeInput,
         strength: NodeInput,
@@ -1552,13 +1456,11 @@ pub enum NodeOp {
         #[serde(default)]
         space: NormalMapSpace,
     },
-    /// Scalar displacement amount `(height - mid_level) * scale`.
     Displacement {
         height: NodeInput,
         mid_level: NodeInput,
         scale: NodeInput,
     },
-    /// Vector displacement offset `dir * (height - mid_level) * scale`.
     VectorDisplacement {
         height: NodeInput,
         #[serde(default)]
@@ -1566,10 +1468,6 @@ pub enum NodeOp {
         mid_level: NodeInput,
         scale: NodeInput,
     },
-    // --- K-MAT9/K-MAT10/K-MAT11/K-MAT16/K-MAT20 closure, volume, world/light nodes ---
-    /// Principled BSDF (`MAT-01`: full Blender Principled BSDF socket surface;
-    /// evaluator propagates connected metallic/roughness/ior/alpha/emission/normal
-    /// and surface lobe weights into `EvalResult`).
     Principled {
         base_color: NodeInput,
         #[serde(default)]
@@ -1643,7 +1541,6 @@ pub enum NodeOp {
         #[serde(default)]
         weight: Option<NodeInput>,
     },
-    /// OpenPBR Surface (subset of lobes carried as named inputs).
     OpenPbr {
         base_color: NodeInput,
         #[serde(default)]
@@ -1695,7 +1592,6 @@ pub enum NodeOp {
         #[serde(default)]
         ior: Option<NodeInput>,
     },
-    /// Toon BSDF (K-MAT11): Size/Smooth stepped response.
     Toon {
         color: NodeInput,
         #[serde(default)]
@@ -1727,7 +1623,6 @@ pub enum NodeOp {
         #[serde(default)]
         roughness: Option<NodeInput>,
     },
-    /// EEVEE Specular BSDF (`MAT-08`, Blender `ShaderNodeEeveeSpecular`).
     EeveeSpecular {
         base_color: NodeInput,
         #[serde(default)]
@@ -1739,7 +1634,6 @@ pub enum NodeOp {
         #[serde(default)]
         transparency: Option<NodeInput>,
     },
-    /// Standalone Subsurface Scattering BSDF (`MAT-08`, Blender `ShaderNodeSubsurfaceScattering`).
     SubsurfaceScattering {
         color: NodeInput,
         #[serde(default)]
@@ -1749,7 +1643,6 @@ pub enum NodeOp {
         #[serde(default)]
         ior: Option<NodeInput>,
     },
-    /// Metallic BSDF (`MAT-08`, Blender `ShaderNodeBsdfMetallic` F82 conductor).
     BsdfMetallic {
         base_color: NodeInput,
         #[serde(default)]
@@ -1825,8 +1718,6 @@ pub enum NodeOp {
         #[serde(default)]
         density: Option<NodeInput>,
     },
-    /// Shader To RGB bridge (K-MAT11): bake passthrough of closure color;
-    /// runtime NPR conversion happens in render-gpu (documented).
     ShaderToRgb {
         input: NodeInput,
     },
@@ -1842,8 +1733,6 @@ pub enum NodeOp {
         a: NodeInput,
         b: NodeInput,
     },
-    /// Sky Texture (K-MAT20): supports `Preetham`; `Nishita` and
-    /// `HosekWilkie` are explicitly rejected with `[CHECK]` during validation.
     SkyTexture {
         #[serde(default)]
         model: SkyModel,
@@ -1862,30 +1751,25 @@ pub enum NodeOp {
         strength: NodeInput,
         distance: NodeInput,
     },
-    /// IES light profile (uniform-azimuth candela table over 0..180 deg).
     IesLight {
         profile: Vec<f32>,
         #[serde(default)]
         direction: Option<NodeInput>,
     },
-    /// World Background (color * strength).
     Background {
         color: NodeInput,
         strength: NodeInput,
     },
-    /// Custom AOV passthrough (K-MAT20): value also registered in outputs.aovs.
     OutputAov {
         input: NodeInput,
         name: String,
     },
-    /// Light Output (`MAT-08`, Blender `ShaderNodeOutputLight`).
     OutputLight {
         #[serde(default)]
         surface: Option<NodeInput>,
         #[serde(default)]
         volume: Option<NodeInput>,
     },
-    /// Line Style Output (`MAT-08`, Blender `ShaderNodeOutputLineStyle`).
     OutputLineStyle {
         color: NodeInput,
         #[serde(default)]
@@ -1893,11 +1777,8 @@ pub enum NodeOp {
         #[serde(default)]
         thickness: Option<NodeInput>,
     },
-    /// EEVEE Light Accumulation (`MAT-08`, Blender `ShaderNodeLightAccumulation`).
     LightAccumulation,
-    /// EEVEE Light Evaluation (`MAT-08`, Blender `ShaderNodeLightEvaluation`).
     LightEvaluation,
-    /// EEVEE Shadow Raycast (`MAT-08`, Blender `ShaderNodeShadowRaycast`).
     ShadowRaycast {
         #[serde(default)]
         direction: Option<NodeInput>,
@@ -1921,9 +1802,6 @@ pub enum NodeOp {
         #[serde(default)]
         invert: bool,
     },
-    /// Blender ShaderNodeBevel: rounds surface normal along sharp edges/corners.
-    /// CPU bake evaluation uses an `edge_wear`/`curvature` + `bent_normal` geometric
-    /// proxy (ignoring multi-ray `samples`); GPU WGSL rejects `bevel` with `[CHECK]`.
     Bevel {
         radius: NodeInput,
         #[serde(default)]
@@ -1931,7 +1809,6 @@ pub enum NodeOp {
         #[serde(default = "default_bevel_samples")]
         samples: u32,
     },
-    /// Blender ShaderNodeVectorTransform: converts point/vector/normal between World/Object/Camera.
     VectorTransform {
         vector: NodeInput,
         #[serde(default)]
@@ -1941,8 +1818,6 @@ pub enum NodeOp {
         #[serde(default)]
         convert_to: TransformSpace,
     },
-    /// Blender `ShaderNodeMapping` (`MAT-08`): transform coordinate vectors by
-    /// Euler XYZ rotation, scale, and translation in Point/Texture/Vector/Normal mode.
     Mapping {
         #[serde(default)]
         vector: Option<NodeInput>,
@@ -1957,17 +1832,14 @@ pub enum NodeOp {
         #[serde(default)]
         space: CoordSpace,
     },
-    /// Blender `ShaderNodeUVMap` (`MAT-08`): UV coordinate source (falls back to active UVs).
     UvMap {
         #[serde(default)]
         uv_map: String,
     },
-    /// Blender `ShaderNodeVertexColor` / Color Attribute (`MAT-08`).
     ColorAttribute {
         #[serde(default)]
         layer_name: String,
     },
-    /// Blender `ShaderNodeTexBrick` (`MAT-03`): staggered brick masonry with mortar, bias, squash & frequency.
     BrickTexture {
         #[serde(default)]
         coord: Option<NodeInput>,
@@ -2004,7 +1876,6 @@ pub enum NodeOp {
         #[serde(default = "default_seed")]
         seed: u32,
     },
-    /// Blender `ShaderNodeTexChecker` (`MAT-03`): 2D/3D procedural checkerboard.
     CheckerTexture {
         #[serde(default)]
         coord: Option<NodeInput>,
@@ -2019,7 +1890,6 @@ pub enum NodeOp {
         #[serde(default)]
         space: CoordSpace,
     },
-    /// Blender `ShaderNodeTexWave` (`MAT-03`): bands/rings wave profiles with distortion & detail.
     WaveTexture {
         #[serde(default)]
         coord: Option<NodeInput>,
@@ -2046,7 +1916,6 @@ pub enum NodeOp {
         #[serde(default = "default_seed")]
         seed: u32,
     },
-    /// Blender `ShaderNodeTexGabor` (`MAT-03`): 2D/3D oriented harmonic Gabor filter noise.
     GaborTexture {
         #[serde(default)]
         coord: Option<NodeInput>,
@@ -2567,7 +2436,6 @@ impl NodeOp {
     }
 }
 
-/// Optional stylized shader override serialized inside a material graph (single source of lookdev).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceShaderMode {
@@ -2596,7 +2464,6 @@ pub struct ToonOverride {
     pub surface_mode: Option<SurfaceShaderMode>,
 }
 
-/// Output channels emitted by evaluating a [`MaterialGraph`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct OutputSlots {
@@ -2609,15 +2476,12 @@ pub struct OutputSlots {
     pub emissive: Option<NodeInput>,
     #[serde(default)]
     pub opacity: Option<NodeInput>,
-    /// World/shading normal output slot (`MAT-08`, drives tangent normal map bake / WGSL `GraphOut.normal`).
     #[serde(default)]
     pub normal: Option<NodeInput>,
-    /// K-MAT20 custom AOV outputs by name (from `OutputAov` nodes).
     #[serde(default)]
     pub aovs: std::collections::BTreeMap<String, NodeInput>,
 }
 
-/// K-MAT20 shader editor context (Object | World | Light graph).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShaderContext {
@@ -2627,7 +2491,6 @@ pub enum ShaderContext {
     Light,
 }
 
-/// Glossy/Glass distribution modes (Blender `SHD_GLOSSY_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GlossyDistribution {
@@ -2638,7 +2501,6 @@ pub enum GlossyDistribution {
     MultiGgx,
 }
 
-/// Toon BSDF component type (K-MAT11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToonKind {
@@ -2647,8 +2509,6 @@ pub enum ToonKind {
     Glossy,
 }
 
-/// Sky texture model (K-MAT20). Only `Preetham` is currently implemented;
-/// `Nishita` and `HosekWilkie` are rejected with `[CHECK]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkyModel {
@@ -2658,7 +2518,6 @@ pub enum SkyModel {
     HosekWilkie,
 }
 
-/// Light falloff curve (K-MAT20, Blender Light Falloff node).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LightFalloffKind {
@@ -2668,7 +2527,6 @@ pub enum LightFalloffKind {
     Constant,
 }
 
-/// Raycast node output selector (K-MAT11; bake context has no raycaster).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RaycastOutput {
@@ -2680,7 +2538,6 @@ pub enum RaycastOutput {
     HitNormal,
 }
 
-/// Light Info node output selector (K-MAT11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LightInfoOutput {
@@ -2695,7 +2552,6 @@ pub enum LightInfoOutput {
     Distance,
 }
 
-/// Volume Info node output selector (K-MAT16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VolumeInfoOutput {
@@ -2706,7 +2562,6 @@ pub enum VolumeInfoOutput {
     Temperature,
 }
 
-/// Complete serializable surface synthesis graph.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialGraph {
     #[serde(default = "default_version")]
@@ -2719,22 +2574,16 @@ pub struct MaterialGraph {
     pub toon: Option<ToonOverride>,
     #[serde(default)]
     pub bake_lighting_into_albedo: bool,
-    /// K-MAT20 shader context this graph belongs to (Object/World/Light).
     #[serde(default)]
     pub context: ShaderContext,
-    /// K-MAT15 reusable node-group definitions by name (expanded at compile).
     #[serde(default)]
     pub groups: BTreeMap<String, NodeGroupDef>,
 }
 
-/// K-MAT15 reusable node group: a named subgraph with interface inputs
-/// (referenced by `Param` nodes inside) and one designated output node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeGroupDef {
-    /// Interface input names (matched by `Param` nodes inside the group).
     pub inputs: Vec<String>,
     pub graph: Box<MaterialGraph>,
-    /// Node id inside `graph` whose value is the group output.
     pub output: String,
 }
 
@@ -2743,9 +2592,6 @@ fn default_version() -> u32 {
 }
 
 impl MaterialGraph {
-    /// K-MAT15: expands all `NodeOp::Group` instances into flat nodes
-    /// (subgraph inlining with prefixed ids; interface `Param` nodes are
-    /// substituted by the caller's inputs). Returns a group-free graph.
     pub fn expand_groups(&self) -> Result<MaterialGraph, String> {
         let mut registry: BTreeMap<String, NodeGroupDef> = self.groups.clone();
         self.expand_with_registry(&registry, &mut Vec::new())
@@ -2770,8 +2616,6 @@ impl MaterialGraph {
         let mut out = self.clone();
         out.groups.clear();
         out.nodes.clear();
-        // alias: node id (in the ORIGINAL outer namespace or prefixed def
-        // namespace) -> replacement input.
         let mut alias: BTreeMap<String, NodeInput> = BTreeMap::new();
         for (nid, op) in &self.nodes {
             match op {
@@ -2795,7 +2639,6 @@ impl MaterialGraph {
                             def.output
                         ));
                     }
-                    // Merge registries: def's own groups shadow outer ones.
                     let mut merged = registry.clone();
                     for (k2, v2) in &def.graph.groups {
                         merged.insert(k2.clone(), v2.clone());
@@ -2807,8 +2650,6 @@ impl MaterialGraph {
                         .map_err(|e| format!("[CHECK] expand_groups group '{name}': {e}"))?;
                     stack.pop();
                     let prefix = format!("{nid}__");
-                    // Interface params: alias Param nodes to caller inputs
-                    // (or to a Const node holding the def-graph default).
                     let mut local_alias: BTreeMap<String, NodeInput> = BTreeMap::new();
                     for (dnid, dop) in &expanded_def.nodes {
                         let new_id = format!("{prefix}{dnid}");
@@ -2836,9 +2677,6 @@ impl MaterialGraph {
                                 );
                             }
                             other => {
-                                // Rewrite def-internal refs: nested-expansion
-                                // aliases key on def-local ids; remaining
-                                // def-local refs get the group prefix.
                                 let mut rewritten = other.clone();
                                 map_inputs_mut(&mut rewritten, &mut |inp| {
                                     if let NodeInput::Node(id) = inp.clone() {
@@ -2861,8 +2699,6 @@ impl MaterialGraph {
                     for (k, v) in local_alias {
                         alias.insert(k, v);
                     }
-                    // Group output may itself be a nested Group node: resolve
-                    // through the def's alias map before prefixing.
                     let out_inp = match def_alias.get(&def.output) {
                         Some(NodeInput::Node(inner_id)) => {
                             NodeInput::Node(format!("{prefix}{inner_id}"))
@@ -2877,8 +2713,6 @@ impl MaterialGraph {
                 }
             }
         }
-        // Final rewrite pass over all nodes + outputs through the alias map
-        // (group outputs and interface substitutions chain to outer inputs).
         let rewritten_nodes: BTreeMap<String, NodeOp> = out
             .nodes
             .iter()
@@ -2905,9 +2739,6 @@ impl MaterialGraph {
     }
 }
 
-/// Rewrites `Node(id)` inputs through an alias map (one step; callers chain
-/// by re-applying on the rewritten graph where needed — the expansion pass
-/// applies aliasing at every nesting level, so one step per level suffices).
 fn rewrite_input(inp: &NodeInput, alias: &BTreeMap<String, NodeInput>) -> NodeInput {
     match inp {
         NodeInput::Node(id) => alias.get(id).cloned().unwrap_or_else(|| inp.clone()),
@@ -2921,7 +2752,6 @@ fn rewrite_op_inputs(op: &NodeOp, alias: &BTreeMap<String, NodeInput>) -> NodeOp
     op
 }
 
-/// Applies `f` to every `NodeInput` slot of an op (mirror of `collect_inputs`).
 fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
     fn opt(slot: &mut Option<NodeInput>, f: &mut dyn FnMut(&mut NodeInput)) {
         if let Some(i) = slot {
@@ -3326,7 +3156,6 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
     }
 }
 
-/// Material reference in a document or preset composition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 #[allow(clippy::large_enum_variant)]
@@ -3339,7 +3168,6 @@ pub enum MaterialRef {
     Inline(MaterialGraph),
 }
 
-/// Maps a Blender Attribute node name onto the closed bake-time AttrKind set.
 pub fn attr_kind_from_name(name: &str) -> Option<AttrKind> {
     Some(match name {
         "position" => AttrKind::Position,
@@ -3358,8 +3186,6 @@ pub fn attr_kind_from_name(name: &str) -> Option<AttrKind> {
     })
 }
 
-/// Validates schema version, parameter finiteness, references, and acyclicity,
-/// returning topological node ID evaluation order.
 pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, String> {
     if graph.version != MATERIAL_IR_VERSION {
         return Err(format!(
@@ -3431,7 +3257,6 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
             }
         }
 
-        // Validate operator-specific invariants
         match op {
             NodeOp::Param { name } => {
                 if !graph.params.contains_key(name) {
@@ -3690,9 +3515,9 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                 }
             }
             NodeOp::SkyTexture { model, turbidity, sun_elevation, sun_rotation, .. } => {
-                if *model != SkyModel::Preetham {
+                if !matches!(model, SkyModel::Preetham | SkyModel::Nishita) {
                     return Err(format!(
-                        "[CHECK] {path}.nodes.{nid}: unsupported sky_texture model '{model:?}' (only 'preetham' is supported; nishita and hosek_wilkie are not implemented)"
+                        "[CHECK] {path}.nodes.{nid}: unsupported sky_texture model '{model:?}' (only 'preetham' and 'nishita' are supported; hosek_wilkie is not implemented)"
                     ));
                 }
                 if !turbidity.is_finite() || *turbidity <= 0.0 || !sun_elevation.is_finite() || !sun_rotation.is_finite() {
@@ -3719,7 +3544,6 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
         }
     }
 
-    // Deterministic Kahn topological sort
     let mut ready = VecDeque::new();
     for (&nid, &deg) in &in_deg {
         if deg == 0 {

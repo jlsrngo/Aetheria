@@ -1,12 +1,3 @@
-//! BoneDry Internal Library Bridge behind `rig-core` (`bridge.rs`).
-//!
-//! Connects vendored internal pure-Rust libraries `core/{core,bind,solve,lint}`
-//! (`MIT License`, Copyright (c) 2026 wrong-nebula, commit `a2cc208`) directly behind
-//! `rig-core` while preserving `rig-core` + `rig-lang` as Aetheria's sole rigging API & DSL:
-//! - Lossless `geometry::core::PolyMesh -> crate::core::TriMesh` conversion
-//! - Blow & Binstock (2004) exact single-pass O(F) polyhedral mass, CoM & 3×3 inertia tensor
-//! - Aristidou & Lasenby cone-limited FABRIK chain solver (`solve_cone_limited_fabrik_chain`)
-//! - Closed-form analytic 2-bone IK (`solve_two_bone_analytic_ik`)
 
 use crate::bind::compute_polyhedral_inertia;
 use crate::core::{Clip, LinkTrack, MassProperties, Quat as BQuat, TriMesh, Vec3 as BVec3};
@@ -17,7 +8,6 @@ use geometry::core::PolyMesh;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-/// Deterministic hygiene report produced by `lint` over a `RigSystem` + optional sampled bone poses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RigHygieneReport {
@@ -40,7 +30,6 @@ fn from_bvec3(v: BVec3) -> Vec3 {
     Vec3::new(v.x as f32, v.y as f32, v.z as f32)
 }
 
-/// Convert a Forma `PolyMesh` into a BoneDry `TriMesh` (preserving exact `f64` coordinates).
 pub fn forma_poly_to_rig_mesh(mesh: &PolyMesh, name: &str) -> TriMesh {
     let positions: Vec<BVec3> = mesh
         .verts
@@ -56,14 +45,11 @@ pub fn forma_poly_to_rig_mesh(mesh: &PolyMesh, name: &str) -> TriMesh {
     TriMesh::new(name, positions, indices)
 }
 
-/// Blow & Binstock (2004) exact single-pass O(F) mass, CoM, 3×3 inertia tensor & principal axes
-/// for any watertight `geometry::core::PolyMesh`.
 pub fn compute_forma_polyhedral_inertia(mesh: &PolyMesh, density: f64) -> MassProperties {
     let tri = forma_poly_to_rig_mesh(mesh, "forma_inertia");
     compute_polyhedral_inertia(&tri, density)
 }
 
-/// Solve an arbitrary-length IK chain using BoneDry's cone-limited FABRIK solver.
 pub fn solve_cone_limited_fabrik_chain(
     positions: &[Vec3],
     target: Vec3,
@@ -88,7 +74,6 @@ pub fn solve_cone_limited_fabrik_chain(
     )
 }
 
-/// Closed-form Law-of-Cosines analytic 2-bone IK via `solve`.
 pub fn solve_two_bone_analytic_ik(
     root: Vec3,
     l1: f64,
@@ -99,8 +84,6 @@ pub fn solve_two_bone_analytic_ik(
     solve_two_bone_ik(to_bvec3(root), l1, l2, to_bvec3(target), to_bvec3(pole))
 }
 
-/// Audits a [`RigSystem`] (hierarchy finiteness, evaluated bone poses, normalized skin weights,
-/// and track hygiene via `crate::lint::hygiene::check_track_hygiene`).
 pub fn lint_rig_hygiene(rig: &RigSystem) -> RigHygieneReport {
     let mut issues = Vec::new();
     let mut error_count = 0usize;
@@ -123,7 +106,6 @@ pub fn lint_rig_hygiene(rig: &RigSystem) -> RigHygieneReport {
         }
     };
 
-    // Build a 2-keyframe synthetic rest->current Clip and run lint track hygiene checks.
     let mut link_tracks = Vec::with_capacity(rig.skeleton.bones.len());
     for (idx, (name, bone)) in rig.skeleton.bones.iter().enumerate() {
         let wp = poses.get(name);
@@ -153,7 +135,6 @@ pub fn lint_rig_hygiene(rig: &RigSystem) -> RigHygieneReport {
         issues.push(format!("{}: {}", iss.code, iss.message));
     }
 
-    // Verify normalized skin binding weights across all bound parts
     let mut non_unit_weight_vertices = 0usize;
     for (part, binding) in &rig.bindings {
         let mut reported_part = false;

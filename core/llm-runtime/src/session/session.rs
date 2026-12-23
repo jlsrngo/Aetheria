@@ -1,4 +1,3 @@
-//! Session data model, persistent store & run lifecycle.
 #[cfg(not(test))]
 use crate::paths::aetheria_data_dir;
 use serde::{Deserialize, Serialize};
@@ -60,7 +59,6 @@ pub fn load_store() -> SessionStoreData {
 
     #[cfg(not(test))]
     {
-        // Auto-migrate from SQLite Aetheria-local.db if available
         let db_path = aetheria_data_dir().join("Aetheria-local.db");
         if db_path.exists() {
             let mut migrate_cmd = std::process::Command::new("bun");

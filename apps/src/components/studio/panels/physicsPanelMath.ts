@@ -1,12 +1,7 @@
-// Physics panel math (K-SIM23): pure data/helpers for the Physics
-// Properties & Bake panel. All simulation stays in Rust
-// (`core/motion` + `UnifiedScene`); this module only carries the
-// tab/preset vocabulary and small display calculations.
 
 export interface PhysicsTab {
   id: string;
   label: string;
-  /** Rust kernel that owns this tab's configuration. */
   kernel: string;
 }
 
@@ -25,7 +20,6 @@ export const PHYSICS_TABS: PhysicsTab[] = [
   { id: "collision", label: "Collision", kernel: "K-SIM8 collections" },
 ];
 
-/** The 13 force-field kinds from K-SIM12 (`force_fields.rs`). */
 export const FORCE_FIELD_KINDS = [
   "force",
   "wind",
@@ -47,11 +41,9 @@ export type ForceFieldKind = (typeof FORCE_FIELD_KINDS)[number];
 export interface PhysicsPreset {
   id: string;
   label: string;
-  /** Displayed default parameters (consumed by Rust on apply). */
   params: Record<string, number>;
 }
 
-/** Blender-style physics presets promised by the K-SIM23 panel. */
 export const PHYSICS_PRESETS: PhysicsPreset[] = [
   { id: "silk", label: "Silk", params: { stiffness: 0.35, damping: 0.08, stretch: 0.15 } },
   { id: "cotton", label: "Cotton", params: { stiffness: 0.55, damping: 0.12, stretch: 0.3 } },
@@ -64,13 +56,11 @@ export const PHYSICS_PRESETS: PhysicsPreset[] = [
 
 export type BakeMode = "bake" | "bake_all" | "free_bake" | "bake_to_keyframes";
 
-/** Bake progress fraction in [0, 1]; degenerate ranges report complete. */
 export function bakeProgress(currentFrame: number, totalFrames: number): number {
   if (!Number.isFinite(currentFrame) || !Number.isFinite(totalFrames) || totalFrames <= 0) return 1;
   return Math.min(1, Math.max(0, currentFrame / totalFrames));
 }
 
-/** Human-readable cache frame label for the timeline scrubber. */
 export function cacheFrameLabel(frame: number, fps: number): string {
   const safeFps = fps > 0 && Number.isFinite(fps) ? fps : 30;
   const t = Math.max(0, frame) / safeFps;

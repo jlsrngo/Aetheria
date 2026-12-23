@@ -1,10 +1,3 @@
-//! Model length units.
-//!
-//! Sculta geometry is unitless internally: a coordinate of `1.0` means "one model unit".
-//! The model unit defaults to the metre and can be set to anything
-//! the export formats can describe (e.g. millimetres for a 3D-printed case). Exporters that
-//! carry a unit (3MF, STEP) declare it; glTF (always metres by spec) is scaled from it;
-//! OBJ/STL have no unit field and are written in model units.
 
 use std::fmt;
 
@@ -20,7 +13,6 @@ pub enum Unit {
 }
 
 impl Unit {
-    /// Parse a unit name (`m`, `mm`, `cm`, `um`, `in`, `ft` and common long forms), case-insensitive.
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.trim().to_lowercase().as_str() {
             "m" | "meter" | "meters" | "metre" | "metres" => Ok(Self::Meter),
@@ -37,7 +29,6 @@ impl Unit {
         }
     }
 
-    /// Length of one model unit in metres.
     pub fn meters_per_unit(self) -> f64 {
         match self {
             Self::Micrometer => 1e-6,
@@ -49,7 +40,6 @@ impl Unit {
         }
     }
 
-    /// Short symbol (`mm`, `m`, ...).
     pub fn symbol(self) -> &'static str {
         match self {
             Self::Micrometer => "um",
@@ -61,7 +51,6 @@ impl Unit {
         }
     }
 
-    /// Value of the 3MF core-spec `model/@unit` attribute.
     pub fn threemf_name(self) -> &'static str {
         match self {
             Self::Micrometer => "micron",

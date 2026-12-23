@@ -1,14 +1,3 @@
-//! Local CLI Credential Harvesting, Storage, and OAuth Token Refresh engine.
-//!
-//! Submodules:
-//! - `types`: CredentialEntry, CredentialStore, and OauthResult data structures.
-//! - `store`: Disk persistence and in-memory caching for harvested credentials.
-//! - `vault_helpers`: Token expiry, JWT decoding, ISO timestamps, Windows Credential Manager.
-//! - `cli_config_sync`: Syncs harvested local CLI models into `aetheria.json`.
-//! - `harvest`: Automatic credential harvesting from local developer CLIs.
-//! - `refresh`: Automatic token refreshing via OAuth refresh tokens.
-//! - `oauth`: Interactive browser and device-code OAuth authorization sessions.
-//! - `quota`: Live provider quota checking and usage reporting.
 
 pub mod cli_config_sync;
 pub mod harvest;

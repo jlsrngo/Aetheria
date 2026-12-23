@@ -1,4 +1,3 @@
-//! Binary and ASCII (.stl) export (`F23`).
 use crate::mesh::PolyMesh;
 use std::fs::File;
 use std::io::{BufWriter, Write};

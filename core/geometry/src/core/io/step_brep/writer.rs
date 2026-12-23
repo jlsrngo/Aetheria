@@ -1,4 +1,3 @@
-//! STEP entity writer (ids, points, directions, surfaces, curves, topology).
 use crate::analytic::{ortho_ref_dir, AnalyticSurface};
 use crate::math::Vec3;
 use std::fmt::Write as _;

@@ -1,7 +1,3 @@
-//! Grease Pencil IO (kernel K-GP26 / D10): SVG export/import, PDF
-//! storyboard export, and GLB line export of a datablock frame.
-//! Coordinates: SVG/PDF use the datablock XY plane with Y flipped
-//! (screen space); GLB uses glTF Y-up `(x, z, -y)`.
 
 use super::{GpPoint, GpStroke, GreasePencilDatablock};
 use std::collections::BTreeMap;
@@ -11,7 +7,6 @@ fn frame_strokes<'a>(
     frame: i32,
     preserve_bezier: bool,
 ) -> Vec<(usize, f32, GpStroke)> {
-    // (layer_index, layer_opacity, evaluated stroke) for visible layers at `frame`.
     let params = geometry::grease_pencil::GpInterpolateParams::default();
     let mut out = Vec::new();
     for (li, layer) in datablock.layers.iter().enumerate() {
@@ -252,7 +247,6 @@ fn project_stroke_to_2d(
         }
     }
 
-    // Evaluate Bezier spans crossing the near plane cleanly before clip-space clipping.
     let poly_3d: Vec<[f32; 3]> = if stroke.curve_type == super::GpCurveType::Bezier {
         stroke.evaluated_points(8).into_iter().map(|p| p.co).collect()
     } else {
@@ -377,8 +371,6 @@ fn format_svg_subpaths(subpaths: &[(Vec<ProjectedSeg>, bool)]) -> String {
     d
 }
 
-/// Exports one frame to SVG (per-stroke paths + fill paths), optionally
-/// projecting 3D coordinates through `camera` into `(width, height)` space.
 pub fn gp_export_svg_with_camera(
     datablock: &GreasePencilDatablock,
     frame: i32,
@@ -439,13 +431,11 @@ pub fn gp_export_svg_with_camera(
     svg
 }
 
-/// Exports one frame to SVG (per-stroke paths + fill paths).
 pub fn gp_export_svg(datablock: &GreasePencilDatablock, frame: i32) -> String {
     gp_export_svg_with_camera(datablock, frame, None)
 }
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    // Require a whitespace boundary so `d` does not match inside `id` or `stroke-width`.
     let bytes = tag.as_bytes();
     let nbytes = name.as_bytes();
     let mut i = 0;
@@ -602,7 +592,6 @@ fn svg_arc_to_cubics(
 }
 
 fn parse_path_d_ex(d: &str) -> Vec<ParsedSvgPath> {
-    // Tokenize commands and numbers; supports M/L/H/V/C/S/Q/T/A/Z abs+rel.
     let mut toks: Vec<(char, f64)> = Vec::new();
     let mut cur_num = String::new();
     let flush = |num: &mut String, toks: &mut Vec<(char, f64)>| {
@@ -941,10 +930,6 @@ fn ellipse_bezier_points(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<GpPoint> {
     ]
 }
 
-/// Imports SVG paths, polylines/polygons, and primitives (`<rect>`,
-/// `<circle>`, `<ellipse>`, `<line>`) into datablock strokes (XY plane,
-/// z=0; SVG Y is flipped back). Preserves cubic/quadratic/arc curves as
-/// `GpCurveType::Bezier` handles and distinguishes fill-only styling.
 pub fn gp_import_svg(svg: &str, template: &GpStroke) -> Vec<GpStroke> {
     let mut out: Vec<GpStroke> = Vec::new();
     let mut rest = svg;
@@ -1211,9 +1196,6 @@ fn render_pdf_page(
     (page_w, page_h, content, gs_dict)
 }
 
-/// Exports multiple frames into a multipage PDF storyboard document
-/// (1 `/Page` object per frame under `/Pages`) with `/ExtGState` alpha
-/// opacity dictionaries (`/ca` and `/CA`) for stroke & fill transparency.
 pub fn gp_export_pdf_multipage(
     datablock: &GreasePencilDatablock,
     frames: &[i32],
@@ -1264,8 +1246,6 @@ pub fn gp_export_pdf_multipage(
     pdf
 }
 
-/// Exports one frame to a minimal PDF storyboard page (vector paths),
-/// optionally projecting 3D coordinates through `camera`.
 pub fn gp_export_pdf_with_camera(
     datablock: &GreasePencilDatablock,
     frame: i32,
@@ -1274,14 +1254,10 @@ pub fn gp_export_pdf_with_camera(
     gp_export_pdf_multipage(datablock, &[frame], camera)
 }
 
-/// Exports one frame to a minimal PDF storyboard page (vector paths).
 pub fn gp_export_pdf(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
     gp_export_pdf_with_camera(datablock, frame, None)
 }
 
-/// Exports one frame as a glTF 2.0 binary (GLB) with `LINES` (`mode: 1`)
-/// primitives per stroke, `TRIANGLES` (`mode: 4`) primitives for cyclic
-/// fills, required `min`/`max` `POSITION` accessor bounds, and `materials`.
 pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
     let strokes = frame_strokes(datablock, frame, false);
     let mut bin: Vec<u8> = Vec::new();
@@ -1330,7 +1306,6 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         }
     };
 
-    // 1. Stroke LINES (mode: 1) primitives
     for (_, layer_op, stroke) in &strokes {
         if stroke.hide_stroke || stroke.is_fill_guide || stroke.points.len() < 2 {
             continue;
@@ -1347,7 +1322,6 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
             let p0 = stroke.points[i];
             let p1 = stroke.points[(i + 1) % n_pts];
             for p in [p0, p1] {
-                // Datablock Z-up -> glTF Y-up (x, z, -y).
                 let gp = [p.co[0], p.co[2], -p.co[1]];
                 update_bounds(&mut bmin, &mut bmax, gp);
                 pos_bytes.extend_from_slice(&gp[0].to_le_bytes());
@@ -1397,7 +1371,6 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         nodes.push(serde_json::json!({"mesh": mesh_idx}));
     }
 
-    // 2. Cyclic fill TRIANGLES (mode: 4) primitives via triangulate_fill_groups
     let mut fill_inputs: Vec<geometry::grease_pencil::GpFillCurveInput> = Vec::new();
     let mut first_by_fill_id: BTreeMap<i32, usize> = BTreeMap::new();
     let mut singleton_indices: Vec<usize> = Vec::new();
@@ -1448,7 +1421,6 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
             let mut bmin = [f32::INFINITY; 3];
             let mut bmax = [f32::NEG_INFINITY; 3];
             for v in &fmesh.vertices {
-                // Datablock Z-up -> glTF Y-up (x, z, -y).
                 let gp = [v.x as f32, v.z as f32, -(v.y as f32)];
                 update_bounds(&mut bmin, &mut bmax, gp);
                 pos_bytes.extend_from_slice(&gp[0].to_le_bytes());
@@ -1595,7 +1567,6 @@ mod tests {
         cam.near = 0.5;
         cam.far = 50.0;
 
-        // 1. Stroke completely behind camera (Y-up z > 3.0 => Z-up y < -3.0) is rejected cleanly.
         let mut db_behind = GreasePencilDatablock::new("behind");
         let mut l1 = GpLayer::new("ink");
         l1.add_stroke(
@@ -1612,7 +1583,6 @@ mod tests {
             "behind-camera stroke must produce no <path>: {svg_behind}"
         );
 
-        // 2. Stroke straddling near plane (in front at z=0.0 to behind at z=5.0) clips cleanly without extreme coords.
         let mut db_straddle = GreasePencilDatablock::new("straddle");
         let mut l2 = GpLayer::new("ink");
         l2.add_stroke(
@@ -1666,29 +1636,24 @@ mod tests {
         let strokes = gp_import_svg(svg, &template);
         assert_eq!(strokes.len(), 7, "expected 7 imported strokes (linearGradient ignored)");
 
-        // 1. Cubic + smooth cubic (C + S) -> Bezier with preserved handles
         let cs = &strokes[0];
         assert_eq!(cs.curve_type, super::super::GpCurveType::Bezier);
         assert_eq!(cs.points.len(), 3);
         assert_eq!(cs.points[0].handle_right, Some([1.0, -2.0, 0.0]));
         assert_eq!(cs.points[1].handle_left, Some([3.0, -2.0, 0.0]));
-        // Reflected cp1 for S: 2*(4,0) - (3,2) = (5,-2) -> GP (5, 2, 0)
         assert_eq!(cs.points[1].handle_right, Some([5.0, 2.0, 0.0]));
         assert_eq!(cs.fill_opacity, 0.0);
 
-        // 2. Quadratic + smooth quadratic (Q + T) -> Bezier
         let qt = &strokes[1];
         assert_eq!(qt.curve_type, super::super::GpCurveType::Bezier);
         assert_eq!(qt.points.len(), 3);
         assert!(qt.points[0].handle_right.is_some());
         assert!(qt.points[1].handle_left.is_some());
 
-        // 3. Elliptical arc (A) -> Bezier
         let arc = &strokes[2];
         assert_eq!(arc.curve_type, super::super::GpCurveType::Bezier);
         assert!(arc.points.len() >= 2);
 
-        // 4. Fill-only <rect> -> cyclic=true, fill_opacity=0.6, stroke alpha preserved at 1.0
         let rect = &strokes[3];
         assert_eq!(rect.curve_type, super::super::GpCurveType::Poly);
         assert_eq!(rect.points.len(), 4);
@@ -1697,19 +1662,16 @@ mod tests {
         assert!((rect.fill_color[0] - 1.0).abs() < 1e-5 && (rect.fill_color[2] - 1.0).abs() < 1e-5);
         assert_eq!(rect.points[0].color[3], 1.0);
 
-        // 5. Fill-only <circle> -> 4-point cyclic Bezier
         let circle = &strokes[4];
         assert_eq!(circle.curve_type, super::super::GpCurveType::Bezier);
         assert_eq!(circle.points.len(), 4);
         assert!(circle.cyclic);
         assert!(circle.fill_opacity > 0.0);
 
-        // 6. <ellipse> -> 4-point cyclic Bezier
         assert_eq!(strokes[5].curve_type, super::super::GpCurveType::Bezier);
         assert_eq!(strokes[5].points.len(), 4);
         assert!(strokes[5].cyclic);
 
-        // 7. <line> -> 2-point open Poly
         assert_eq!(strokes[6].curve_type, super::super::GpCurveType::Poly);
         assert_eq!(strokes[6].points.len(), 2);
         assert!(!strokes[6].cyclic);

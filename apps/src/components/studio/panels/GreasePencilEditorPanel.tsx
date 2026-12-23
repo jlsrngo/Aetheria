@@ -16,9 +16,7 @@ export interface GreasePencilEditorPanelProps {
   width?: number | string;
   isFloating?: boolean;
   onClose?: () => void;
-  /** Initial datablock (defaults to one empty "ink" layer). */
   datablock?: GpDatablockLike;
-  /** Notified with the updated datablock after each committed stroke/edit. */
   onDatablockChange?: (datablock: GpDatablockLike) => void;
 }
 
@@ -26,12 +24,6 @@ const CANVAS_W = 640;
 const CANVAS_H = 400;
 const LAYER_COLORS = ["#FFB020", "#3EC6FF", "#3DD68C", "#FF7AC6", "#B78CFF"];
 
-/**
- * Grease Pencil editor (roadmap M16): draw 2D strokes on the current frame with the
- * pointer, scrub the timeline (hold evaluation), and manage layer visibility.
- * Stroke editing operations (simplify/smooth/resample/fill) live in
- * `core/geometry/src/grease_pencil` (M15); this panel owns datablock authoring only.
- */
 export const GreasePencilEditorPanel = memo(function GreasePencilEditorPanel({
   width = "100%",
   isFloating = false,

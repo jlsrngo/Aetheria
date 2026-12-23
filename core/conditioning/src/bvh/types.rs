@@ -1,9 +1,7 @@
-//! Build-time and SoA node/triangle-packet layouts for BVH4.
 use crate::math::{Aabb, Vec3};
 
 use super::codec::{EMPTY_CHILD, LEAF_BIT};
 
-/// Temporary triangle descriptor used during parallel SAH binary BVH construction.
 #[derive(Clone, Copy)]
 pub(crate) struct BuildTri {
     pub(crate) v0: Vec3,
@@ -14,8 +12,6 @@ pub(crate) struct BuildTri {
     pub(crate) tri_idx: u32,
 }
 
-/// Compact hot triangle geometry for exact `f64` closest-point & self-intersection leaf tests.
-/// Kept separate from vertex normals (`TriAux`) to minimize L1 cache footprint during traversal.
 #[derive(Clone, Copy)]
 pub(crate) struct TriHot {
     pub(crate) v0: Vec3,
@@ -26,7 +22,6 @@ pub(crate) struct TriHot {
     pub(crate) tri_idx: u32,
 }
 
-/// Cold per-triangle payload (vertex normals), loaded only when a hit improves `best`.
 #[derive(Clone, Copy)]
 pub(crate) struct TriAux {
     pub(crate) n0: Vec3,
@@ -35,8 +30,6 @@ pub(crate) struct TriAux {
     pub(crate) tri_idx: usize,
 }
 
-/// 64-byte aligned Structure-of-Arrays 4-triangle leaf packet for 4-wide SIMD Möller–Trumbore.
-/// Vertices are shifted by `TriBvh::origin_shift` for full 24-bit `f32` precision anywhere in space.
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 pub(crate) struct TriPacket4 {
@@ -53,13 +46,12 @@ pub(crate) struct TriPacket4 {
     pub(crate) lane_count: u8,
 }
 
-/// Temporary binary SAH node used during parallel construction before collapse into `Bvh4Node`.
 #[derive(Clone, Copy)]
 pub(crate) struct BinNode {
     pub(crate) min: [f32; 3],
     pub(crate) max: [f32; 3],
-    pub(crate) a: u32, // leaf: start; internal: left child
-    pub(crate) b: u32, // leaf: count | LEAF_BIT; internal: right child
+    pub(crate) a: u32,
+    pub(crate) b: u32,
 }
 
 impl BinNode {
@@ -126,8 +118,6 @@ impl BinNode {
     }
 }
 
-/// 128-byte (2 cache lines) 4-wide SIMD BVH4 (`QBVH`) internal node in SoA layout.
-/// Every traversal step tests all 4 child AABBs simultaneously via NEON / SSE2.
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 pub(crate) struct Bvh4Node {
@@ -137,12 +127,7 @@ pub(crate) struct Bvh4Node {
     pub(crate) max_y: [f32; 4],
     pub(crate) min_z: [f32; 4],
     pub(crate) max_z: [f32; 4],
-    /// Single-`u32` child slots:
-    /// - Internal: child `Bvh4Node` index.
-    /// - Leaf: `LEAF_BIT | (pkt_count << 26) | pkt_start`.
-    /// - Empty: `EMPTY_CHILD`.
     pub(crate) children: [u32; 4],
-    /// 4-bit active lane bitmask (`bit i == 1` iff `children[i] != EMPTY_CHILD`).
     pub(crate) valid_mask: u32,
 }
 

@@ -1,4 +1,3 @@
-//! Workspace recursive file traversal, path lookup, and content text search.
 
 use crate::file_changes::is_ignored_change_path;
 use crate::file_text_extract::extract_diffable_text;

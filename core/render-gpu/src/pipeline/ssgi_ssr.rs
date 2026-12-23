@@ -1,22 +1,14 @@
-//! Screen-Space Global Illumination (SSGI), Screen-Space Reflections (SSR),
-//! and Multi-Horizon GTAO configuration + math helpers (`render-gpu`, roadmap M33).
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-/// Quality & raymarch settings for GPU screen-space effects (`SSR`, `SSGI`, `GTAO`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SsgiSsrSettings {
-    /// Screen-space reflection blend strength (`0.0..=2.0`; `0.0` = disabled).
     pub ssr_strength: f32,
-    /// Depth crossing thickness in meters for linear screen-space SSR hits.
     pub ssr_thickness_m: f32,
-    /// Maximum raymarch world distance for SSR in meters.
     pub ssr_max_distance_m: f32,
-    /// Screen-space GI indirect bounce strength (`0.0..=2.0`).
     pub ssgi_strength: f32,
-    /// Screen-space GTAO horizon ambient occlusion strength (`0.0..=2.0`).
     pub ao_strength: f32,
 }
 
@@ -33,7 +25,6 @@ impl Default for SsgiSsrSettings {
 }
 
 impl SsgiSsrSettings {
-    /// Validates finite bounds and clamping expectations.
     pub fn validate(&self) -> Result<(), String> {
         for (name, val) in [
             ("ssr_strength", self.ssr_strength),
@@ -52,14 +43,12 @@ impl SsgiSsrSettings {
     }
 }
 
-/// Schlick Fresnel approximation (`F0 = 0.04` dielectric base) matching WGSL SSR weighting.
 #[inline]
 pub fn schlick_fresnel_dielectric(cos_theta: f32, f0: f32) -> f32 {
     let m = (1.0 - cos_theta.clamp(0.0, 1.0)).powi(5);
     (f0 + (1.0 - f0) * m).clamp(0.0, 1.0)
 }
 
-/// Projects a world-space point through `view_proj` into `[0..1] x [0..1]` texture UV and NDC z.
 pub fn project_world_to_uv(view_proj: Mat4, world_p: Vec3) -> Option<(Vec2, f32)> {
     let clip: Vec4 = view_proj * world_p.extend(1.0);
     if clip.w <= 1e-5 {

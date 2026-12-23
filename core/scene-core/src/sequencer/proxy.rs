@@ -1,19 +1,7 @@
-//! VSE proxies & timecodes (`scene_core::sequencer::proxy`, K-CMP14.1).
-//!
-//! Proxy playback scales: Blender renders preview proxies at
-//! 25 %/50 %/75 %/100 % of the strip resolution. Generation here is a
-//! box-average downscale of the decoded source image; preview
-//! evaluation upscales back to the accumulator canvas when one
-//! exists (documented v1 — no on-disk proxy files yet).
-//!
-//! Timecodes: Record Run counts from the sequence start frame,
-//! Free Run from frame zero. Non-drop-frame counting only in v1
-//! (NTSC drop-frame is deferred; the `:` separator signals non-drop).
 
 use crate::compositor::FloatImage;
 use serde::{Deserialize, Serialize};
 
-/// Proxy resolution scale (K-CMP14.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyScale {
@@ -25,7 +13,6 @@ pub enum ProxyScale {
 }
 
 impl ProxyScale {
-    /// Linear fraction of the source dimensions.
     pub fn fraction(&self) -> f32 {
         match self {
             ProxyScale::P25 => 0.25,
@@ -35,7 +22,6 @@ impl ProxyScale {
         }
     }
 
-    /// Blender-style percentage label.
     pub fn label(&self) -> &'static str {
         match self {
             ProxyScale::P25 => "25%",
@@ -46,14 +32,10 @@ impl ProxyScale {
     }
 }
 
-/// Target dimension for a proxy axis: `round(dim * fraction)`, min 1.
 fn proxy_dim(dim: u32, scale: ProxyScale) -> u32 {
     ((dim as f32 * scale.fraction()).round() as u32).max(1)
 }
 
-/// Box-average downscale to the proxy size (K-CMP14.1). Each output
-/// pixel averages its source box (edge boxes are clamped). `Full`
-/// returns a clone.
 pub fn downscale_box(img: &FloatImage, scale: ProxyScale) -> FloatImage {
     if scale == ProxyScale::Full || img.width == 0 || img.height == 0 {
         return img.clone();
@@ -93,8 +75,6 @@ pub fn downscale_box(img: &FloatImage, scale: ProxyScale) -> FloatImage {
     }
 }
 
-/// Bilinear upscale to an exact target size (K-CMP14.1 preview
-/// restore): pixel-center mapping with edge clamping.
 pub fn upscale_bilinear(img: &FloatImage, width: u32, height: u32) -> FloatImage {
     if img.width == width && img.height == height {
         return img.clone();
@@ -142,18 +122,14 @@ pub fn upscale_bilinear(img: &FloatImage, width: u32, height: u32) -> FloatImage
     }
 }
 
-/// Timecode counting mode (K-CMP14.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimecodeMode {
-    /// Counts from the sequence start frame (reference passed in).
     RecordRun,
-    /// Counts from timeline frame zero (absolute).
     #[default]
     FreeRun,
 }
 
-/// Broken-down non-drop-frame timecode (K-CMP14.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Timecode {
@@ -164,7 +140,6 @@ pub struct Timecode {
 }
 
 impl Timecode {
-    /// `HH:MM:SS:FF` (colon before frames = non-drop, v1).
     pub fn to_display(&self) -> String {
         format!(
             "{:02}:{:02}:{:02}:{:02}",
@@ -173,10 +148,6 @@ impl Timecode {
     }
 }
 
-/// Converts a timeline frame to a timecode (K-CMP14.1). `fps` is
-/// rounded to the nearest integer frame rate and must be in
-/// `1..=1000`. Record Run subtracts `reference_start_frame` first;
-/// results before zero are `[CHECK]`.
 pub fn frame_to_timecode(
     frame: i64,
     fps: f32,
@@ -238,9 +209,7 @@ mod tests {
         assert!((out.data[0] - 0.125).abs() < 1e-6, "pair mean 0: {}", out.data[0]);
         assert!((out.data[4] - 0.625).abs() < 1e-6, "pair mean 1: {}", out.data[4]);
         assert!((out.data[3] - 1.0).abs() < 1e-6, "alpha preserved");
-        // Full returns a clone.
         assert_eq!(downscale_box(&src, ProxyScale::Full), src);
-        // 4x4 constant stays constant at 25%.
         let c = FloatImage {
             width: 4,
             height: 4,
@@ -269,15 +238,12 @@ mod tests {
         let tc = frame_to_timecode(3723, 25.0, TimecodeMode::FreeRun, 0).unwrap();
         assert_eq!(tc.to_display(), "00:02:28:23");
         assert_eq!((tc.hours, tc.minutes, tc.seconds, tc.frames), (0, 2, 28, 23));
-        // Record run counts relative to the sequence start.
         let rec = frame_to_timecode(1125, 25.0, TimecodeMode::RecordRun, 100).unwrap();
         assert_eq!(rec.to_display(), "00:00:41:00");
         let free = frame_to_timecode(1125, 25.0, TimecodeMode::FreeRun, 100).unwrap();
         assert_eq!(free.to_display(), "00:00:45:00");
-        // Hours roll over.
         let h = frame_to_timecode(90_000, 25.0, TimecodeMode::FreeRun, 0).unwrap();
         assert_eq!(h.to_display(), "01:00:00:00");
-        // Validation.
         assert!(frame_to_timecode(-1, 25.0, TimecodeMode::FreeRun, 0).is_err());
         assert!(frame_to_timecode(10, 25.0, TimecodeMode::RecordRun, 100).is_err());
         assert!(frame_to_timecode(10, 0.0, TimecodeMode::FreeRun, 0).is_err());

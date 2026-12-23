@@ -1,23 +1,11 @@
 import type { VideoLayerSpec } from "../../../types/video";
 
-/**
- * K-MOT14: curve/NLA/driver *evaluation* no longer lives in TypeScript.
- * The sole authority is Rust `core/motion`, reached through
- * `POST /api/studio/motion/sample` (see `motionSampleClient.ts`). This module
- * keeps only the shared editor types, the drag-time handle-linking helper
- * (`recomputeKeyframeHandles`, a pure editor interaction helper), and the
- * default channel builder.
- */
 
 export type KeyframeHandleType = "auto" | "aligned" | "free";
 export type KeyframeInterpolation = "bezier" | "linear" | "constant";
 export type FcurveExtrapolation = "constant" | "linear" | "cyclic" | "cycleWithOffset" | "bounce";
 export type StudioTimelineEditorMode = "tracks" | "dope" | "graph" | "nla" | "drivers";
 
-/**
- * Blender-style F-Curve modifier (roadmap M20 headless parity with Rust `core/motion`
- * `FcurveModifier`): applied in stack order after base curve evaluation.
- */
 export type FcurveModifierSpec =
   | { type: "generator"; coefficients: [number, number, number, number]; additive: boolean }
   | {
@@ -41,9 +29,7 @@ export interface AnimationKeyframe {
   value: number;
   interpolation: KeyframeInterpolation;
   handleType: KeyframeHandleType;
-  /** Offset `[dx_frames, dy_value]` from keyframe to incoming left Bézier handle. */
   handleLeft: [number, number];
-  /** Offset `[dx_frames, dy_value]` from keyframe to outgoing right Bézier handle. */
   handleRight: [number, number];
 }
 
@@ -54,7 +40,6 @@ export interface FcurveChannel {
   property: string;
   extrapolation: FcurveExtrapolation;
   keyframes: AnimationKeyframe[];
-  /** Optional F-Curve modifier stack (M01 parity with Rust `FcurveSpec`). */
   modifiers?: FcurveModifierSpec[];
 }
 
@@ -87,10 +72,6 @@ function sortKeyframes(kfs: AnimationKeyframe[]): AnimationKeyframe[] {
   return [...kfs].sort((a, b) => a.frame - b.frame);
 }
 
-/**
- * Recomputes smooth Catmull-Rom / clamped handles on keyframes whose `handleType` is `"auto"`,
- * and enforces collinearity on `"aligned"` handles. `"free"` handles remain untouched.
- */
 export function recomputeKeyframeHandles(keyframes: AnimationKeyframe[]): AnimationKeyframe[] {
   const sorted = sortKeyframes(keyframes);
   const n = sorted.length;
@@ -105,7 +86,6 @@ export function recomputeKeyframeHandles(keyframes: AnimationKeyframe[]): Animat
       if (prev && next) {
         const dt = Math.max(1, next.frame - prev.frame);
         slope = (next.value - prev.value) / dt;
-        // Clamp overshoot at local extrema (Blender Auto-Clamped behavior)
         if ((next.value - kf.value) * (kf.value - prev.value) <= 0) {
           slope = 0;
         }

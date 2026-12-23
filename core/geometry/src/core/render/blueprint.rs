@@ -1,4 +1,3 @@
-//! SVG blueprint (orthographic + isometric technical sheet) export.
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use std::fs::File;
@@ -7,14 +6,10 @@ use std::path::Path;
 
 use super::ortho::{project_view_bounds, OrthoCam};
 
-/// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String
-/// (using metres for dimension labels).
 pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<String, String> {
     render_blueprint_svg_string_with_unit(mesh, title, crate::units::Unit::Meter)
 }
 
-/// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String,
-/// labeling dimensions and volume with `unit`.
 pub fn render_blueprint_svg_string_with_unit(
     mesh: &PolyMesh,
     title: &str,
@@ -28,7 +23,6 @@ pub fn render_blueprint_svg_string_with_unit(
     let bb = mesh.aabb();
     let sz = bb.size();
 
-    // Collect crisp feature edges in deterministic lexicographic order (dihedral > 22 deg or boundary)
     let face_normals: Vec<Vec3> = (0..mesh.faces.len())
         .map(|fi| mesh.face_normal(fi))
         .collect();
@@ -51,8 +45,6 @@ pub fn render_blueprint_svg_string_with_unit(
     edge_runs.sort_unstable_by_key(|&(k, _)| k);
     let cos_thresh = 22.0f64.to_radians().cos();
     let mut feature_edges: Vec<(Vec3, Vec3)> = Vec::new();
-    // Smooth manifold edges with their two face normals: drawn per view where they form the
-    // outline (one face toward the viewer, one away), so spheres and cylinder sides show (#188).
     let mut smooth_edges: Vec<(Vec3, Vec3, Vec3, Vec3)> = Vec::new();
     let mut ei = 0usize;
     while ei < edge_runs.len() {
@@ -148,7 +140,6 @@ pub fn render_blueprint_svg_string_with_unit(
         ));
         svg.push('\n');
 
-        // Dimensions span the whole projected model, not only the lines drawn (#188).
         let min_x = cx + (u_min - u_mid) * scale;
         let max_x = cx + (u_max - u_mid) * scale;
         let min_y = cy - (v_max - v_mid) * scale;
@@ -179,7 +170,6 @@ pub fn render_blueprint_svg_string_with_unit(
         }
         svg.push_str("</g>\n");
 
-        // Automatic engineering dimension callouts on orthographic views
         if let Some((dim_h, dim_v)) = dims {
             if min_x.is_finite() {
                 let dy = max_y + 24.0;
@@ -206,7 +196,6 @@ pub fn render_blueprint_svg_string_with_unit(
         }
     }
 
-    // ISO Engineering Title Block
     let wt_str = if inv.watertight && inv.non_manifold_edges == 0 {
         "WATERTIGHT (NM=0)"
     } else {
@@ -233,13 +222,10 @@ pub fn render_blueprint_svg_string_with_unit(
     Ok(svg)
 }
 
-/// Export a crisp vector 1200x900 orthographic + isometric SVG technical blueprint to disk (in metres).
 pub fn write_blueprint_svg(mesh: &PolyMesh, title: &str, path: &Path) -> Result<(), String> {
     write_blueprint_svg_with_unit(mesh, title, path, crate::units::Unit::Meter)
 }
 
-/// Export a crisp vector 1200x900 orthographic + isometric SVG technical blueprint to disk,
-/// labeling dimensions and volume with `unit`.
 pub fn write_blueprint_svg_with_unit(
     mesh: &PolyMesh,
     title: &str,

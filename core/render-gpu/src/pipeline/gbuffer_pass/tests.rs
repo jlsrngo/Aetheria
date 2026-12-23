@@ -45,7 +45,6 @@
         m
     }
 
-    /// Minimal flat quad on the XZ plane for renderer shadow/G-Buffer unit tests only.
     fn ground_quad(width: f32, depth: f32) -> MeshData {
         let hw = width * 0.5;
         let hd = depth * 0.5;
@@ -73,7 +72,7 @@
         let m2 = uv_sphere(0.15, 6, 8);
         let off = m1.vertices.len() as u32;
         for mut v in m2.vertices {
-            v.pos[1] += 0.9; // disconnected from sphere 1
+            v.pos[1] += 0.9;
             m1.vertices.push(v);
         }
         for idx in m2.indices {
@@ -104,7 +103,6 @@
         };
         let skin = [0.96, 0.80, 0.68, 1.0];
         let items = vec![
-            // Torso in back
             DrawItem {
                 mesh_key: 1,
                 object_id: 2,
@@ -114,7 +112,6 @@
                 kind: DrawKind::Toon,
                 ..Default::default()
             },
-            // Overlapping arm sphere in front
             DrawItem {
                 mesh_key: 1,
                 object_id: 3,
@@ -142,7 +139,6 @@
             .expect("render nprv3");
         assert_eq!(rgba.len(), 256 * 256 * 4);
 
-        // Verify darkened outline pixels appear cleanly (min luma < 140 while skin fill > 160)
         let mut dark_outline_px = 0usize;
         for px in rgba.chunks_exact(4) {
             let luma = (px[0] as u32 + px[1] as u32 + px[2] as u32) / 3;
@@ -349,7 +345,6 @@
             .render_frame_rgba(w, h, bg, Vec3::new(0.4, 0.8, 0.6), &cam, &[item.clone()])
             .expect("render storybook_soft sphere");
 
-        // Identify object bounding box and outline pixels (darkest pixels on silhouette)
         let target_ink = crate::oklab::srgb_u8_to_oklab([0x2b, 0x19, 0x10]);
         let mut min_y = h;
         let mut max_y = 0u32;
@@ -363,7 +358,6 @@
                 let r = rgba[idx];
                 let g = rgba[idx + 1];
                 let b = rgba[idx + 2];
-                // Background is near white (> 235)
                 if r < 230 || g < 230 || b < 230 {
                     min_y = min_y.min(y);
                     max_y = max_y.max(y);
@@ -397,7 +391,6 @@
             mean_de
         );
 
-        // On middle rows of a sphere, the outline crosses twice (left + right edge)
         let mid_y_start = min_y + (obj_height * 0.25) as u32;
         let mid_y_end = max_y - (obj_height * 0.25) as u32;
         let mut edge_widths = Vec::new();
@@ -425,7 +418,6 @@
             "expected thin outline width frac in [0.001, 0.004] (median_w={median_w:.2}, obj_h={obj_height:.1}), got {width_frac:.5}"
         );
 
-        // Verify 1-band flat shading produces uniform interior fill vs 2-band shading
         let mut flat_npr = npr.clone();
         flat_npr.shade_steps = 1;
         flat_npr.rim_strength = Some(0.0);
@@ -445,7 +437,6 @@
             .render_frame_rgba(w, h, bg, side_light, &cam, &[item])
             .expect("render flat 1-band sphere");
 
-        // Compare lit (+X) vs shadow (-X) interior points inside the sphere
         let lit_idx = (((h / 2 - 20) * w + (w / 2 + 85)) * 4) as usize;
         let shd_idx = (((h / 2 + 20) * w + (w / 2 - 105)) * 4) as usize;
         let luma_at = |buf: &[u8], i: usize| -> i32 {
@@ -575,7 +566,6 @@
         let sun = Vec3::new(0.3, 0.8, 0.4);
         let base = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()]).unwrap();
 
-        // One bright red splat centred on the sphere, sigma 12cm.
         let splat = SplatData::new([0.0, 0.0, 0.55], [0.12, 0.12, 0.12], [1.0, 0.05, 0.05, 1.0]);
         renderer.upload_splats(7, &[splat]).unwrap();
         assert_eq!(renderer.splat_count(7), 1);
@@ -590,7 +580,6 @@
             r1 - b1
         );
 
-        // Removal restores the exact baseline frame (deterministic renderer).
         renderer.remove_splats(7);
         assert_eq!(renderer.splat_count(7), 0);
         let restored = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item]).unwrap();
@@ -622,7 +611,6 @@
         let sun = Vec3::new(0.3, 0.8, 0.4);
         let base = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()]).unwrap();
 
-        // A fat green curve strand crossing the sphere centre horizontally.
         let strands = vec![vec![[-0.45, 0.0, 0.62], [0.0, 0.0, 0.62], [0.45, 0.0, 0.62]]];
         let radii = vec![vec![0.045, 0.045, 0.045]];
         let segs = polyline_segments(&strands, &radii, [0.1, 1.0, 0.2, 1.0]);
@@ -631,13 +619,11 @@
         assert_eq!(renderer.curve_count(11), 2);
         let with_curve = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()]).unwrap();
         assert_ne!(with_curve, base, "curve pass must alter the frame");
-        // Centre pixel (on the strand) must be greener than baseline.
         let centre = (64 * 128 + 64) * 4;
         let green_gain = (with_curve[centre + 1] as i32 - with_curve[centre] as i32)
             - (base[centre + 1] as i32 - base[centre] as i32);
         assert!(green_gain > 15, "curve must green the centre (gain={green_gain})");
 
-        // Point cloud via splats at a corner.
         renderer.remove_curves(11);
         renderer
             .upload_point_cloud(12, &[[0.55, 0.45, 0.4], [0.62, 0.5, 0.4]], 0.05, [0.2, 0.3, 1.0, 1.0])
@@ -674,8 +660,6 @@
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
             .unwrap();
 
-        // Fat green GP stroke crossing the sphere centre horizontally.
-        // Hardness packed raw 255 -> hardfac 1 (hard edge).
         let packed_hard = (255i32) << 18;
         let mk = |x: f32| {
             let mut p = GpPointInput::new([x, 0.0, 0.62], 0.09, [0.1, 1.0, 0.2, 1.0]);
@@ -742,7 +726,6 @@
                 - (base[idx + 1] as i32 - base[idx] as i32)
         };
 
-        // Round dot: centre painted, diagonal (outside the circle) untouched.
         let dots = gp_dot_segments(&[p], false, GP_STROKE_ALIGNMENT_FIXED, false);
         renderer.upload_gp_strokes(22, &dots).unwrap();
         let with_dot = renderer
@@ -756,7 +739,6 @@
             "dot circle must not reach the far diagonal"
         );
 
-        // Square: diagonal inside the quad is painted too.
         let squares = gp_dot_segments(&[p], false, GP_STROKE_ALIGNMENT_FIXED, true);
         renderer.upload_gp_strokes(22, &squares).unwrap();
         let with_square = renderer
@@ -815,7 +797,6 @@
             p.packed = (255 << 18) | (255 << 9) | 255;
             p
         };
-        // Normal green horizontal stroke across the centre.
         let normal = gp_stroke_segments(
             &[mk(-0.45, 0.0, 0.09), mk(0.0, 0.0, 0.09), mk(0.45, 0.0, 0.09)],
             false,
@@ -827,8 +808,6 @@
             .unwrap();
         assert!(green_gain(&with_gp) > 15, "normal stroke paints centre");
 
-        // Fat vertical holdout stroke over the centre: GP behind is erased,
-        // so the centre returns to the exact scene baseline.
         let holdout = gp_stroke_segments(
             &[mk(0.0, -0.45, 0.3), mk(0.0, 0.45, 0.3)],
             false,
@@ -846,7 +825,6 @@
         );
         assert_ne!(held, with_gp, "holdout must change the GP-painted frame");
 
-        // Holdout alone (no normal GP) leaves the scene untouched.
         renderer.remove_gp_strokes(31);
         let holdout_only = renderer
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
@@ -900,14 +878,12 @@
             gp_stroke_segments(&[a, b], false, flags)
         };
 
-        // Behind the sphere (z=-0.62) in 2D mode: draws over everything.
         renderer.upload_gp_strokes(41, &horizontal(-0.62, 0)).unwrap();
         let over = renderer
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
             .unwrap();
         assert!(green_gain(&over) > 15, "2D mode paints over the sphere");
 
-        // Behind the sphere in 3D mode: scene depth occludes it.
         renderer
             .upload_gp_strokes(41, &horizontal(-0.62, GP_STROKE_ORDER3D))
             .unwrap();
@@ -920,7 +896,6 @@
             "3D mode behind the sphere must be occluded to baseline"
         );
 
-        // In front of the sphere (z=+0.62) in 3D mode: still paints.
         renderer
             .upload_gp_strokes(41, &horizontal(0.62, GP_STROKE_ORDER3D))
             .unwrap();
@@ -969,7 +944,6 @@
         };
         let pts = vec![mk(-0.45), mk(0.45)];
 
-        // Unlit stroke: identical with and without a light pool.
         renderer
             .upload_gp_strokes(51, &gp_stroke_segments(&pts, false, 0))
             .unwrap();
@@ -982,8 +956,6 @@
             .unwrap();
         assert_eq!(unlit_with_pool, unlit_no_pool, "unlit strokes ignore the pool");
 
-        // Lit stroke: ambient 0.25 + front point light (bright) vs back
-        // point light behind the stroke normal (ambient only, dimmer).
         renderer
             .upload_gp_strokes(51, &gp_stroke_segments(&pts, false, GP_STROKE_USE_LIGHTS))
             .unwrap();
@@ -1037,7 +1009,6 @@
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
             .unwrap();
 
-        // Annulus in plane z=0.62: outer +-0.3, hole +-0.15, 8 triangles.
         let o = 0.3f32;
         let i = 0.15f32;
         let z = 0.62f32;
@@ -1064,7 +1035,6 @@
             base[centre..centre + 4],
             "hole centre must stay at baseline"
         );
-        // Ring pixel at x=+0.22 (between hole 0.15 and outer 0.3).
         let ring = (64 * 128 + 85) * 4;
         let red_gain = (filled[ring] as i32 - filled[ring + 2] as i32)
             - (base[ring] as i32 - base[ring + 2] as i32);
@@ -1104,9 +1074,6 @@
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
             .unwrap();
 
-        // ~2px diameter diagonal stroke: 2x accumulation must still
-        // cover most sample points along the screen diagonal through
-        // the projected centre (~(64, 66) for this camera).
         let mk = |x: f32, y: f32| {
             let mut p = GpPointInput::new([x, y, 0.62], 0.01, [0.1, 1.0, 0.2, 1.0]);
             p.packed = (255 << 18) | (255 << 9) | 255;
@@ -1174,7 +1141,6 @@
             0,
         );
 
-        // Normal: green overdraws (red stays, green jumps).
         renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Normal).unwrap();
         let normal = renderer
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
@@ -1182,7 +1148,6 @@
         let normal_gain = normal[centre + 1] as i32 - base[centre + 1] as i32;
         assert!(normal_gain > 20, "normal blend paints green (gain={normal_gain})");
 
-        // Multiply by (0.1, 1, 0.2): red channel collapses toward 0.
         renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Multiply).unwrap();
         let multiplied = renderer
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
@@ -1194,7 +1159,6 @@
             base[centre]
         );
 
-        // Subtract premultiplied green: green channel drops below base.
         renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Subtract).unwrap();
         let subtracted = renderer
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
@@ -1206,7 +1170,6 @@
             base[centre + 1]
         );
 
-        // Divide by (0.1, 1, 0.2): red channel blows out toward 255.
         renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Divide).unwrap();
         let divided = renderer
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
@@ -1253,7 +1216,6 @@
             p.packed = (255 << 18) | (255 << 9) | 255;
             p
         };
-        // Green vertical stroke (the masked layer content).
         let green = gp_stroke_segments(
             &[
                 mk(0.0, -0.45, 0.12, [0.1, 1.0, 0.2, 1.0]),
@@ -1262,7 +1224,6 @@
             false,
             0,
         );
-        // Mask source: fat horizontal band across the centre (y +-0.1).
         let mask_src = gp_stroke_segments(
             &[
                 mk(-0.45, 0.0, 0.2, [1.0; 4]),
@@ -1330,7 +1291,6 @@
             .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
             .unwrap();
 
-        // CW-wound quad at z=0.62 whose geometric normal points -Z (away from camera).
         let verts = [
             [-0.3, -0.3, 0.62],
             [0.3, -0.3, 0.62],
@@ -1341,7 +1301,6 @@
         let soup = gp_fill_vertex_soup(&verts, &cw_tris, [0.2, 0.9, 0.3, 1.0], GP_FILL_USE_LIGHTS);
         renderer.upload_gp_fills(110, &soup).unwrap();
 
-        // Place 20 zero-intensity lights first so the active front light sits at index 20 (>16).
         let mut lights = vec![GpLight::point([100.0, 0.0, 0.0], [1.0; 3], 0.0); 20];
         lights.push(GpLight::point([0.0, 0.0, 2.0], [1.0; 3], 400.0));
         renderer.set_gp_lights(&lights);
@@ -1392,7 +1351,6 @@
             p.packed = (255 << 18) | (255 << 9) | 255;
             p
         };
-        // Layer 10 (bottom): green horizontal stroke across centre (y=0.0).
         let lower = gp_stroke_segments(
             &[
                 mk(-0.45, 0.0, 0.12, [0.1, 1.0, 0.2, 1.0]),
@@ -1401,7 +1359,6 @@
             false,
             0,
         );
-        // Layer 20 (middle): fat vertical holdout at x=0.0 covering y=-0.45..+0.45.
         let holdout = gp_stroke_segments(
             &[
                 mk(0.0, -0.45, 0.25, [1.0; 4]),
@@ -1410,7 +1367,6 @@
             false,
             GP_STROKE_HOLDOUT,
         );
-        // Layer 30 (top): red horizontal stroke at y=0.25 crossing the holdout band.
         let upper = gp_stroke_segments(
             &[
                 mk(-0.45, 0.25, 0.10, [1.0, 0.1, 0.1, 1.0]),
@@ -1487,9 +1443,7 @@
             p.packed = (255 << 18) | (255 << 9) | 255;
             p
         };
-        // Mask A (86): wide horizontal band across y=0.
         let mask_a = gp_stroke_segments(&[mk(-0.45, 0.0, 0.25), mk(0.45, 0.0, 0.25)], false, 0);
-        // Mask B (87): narrow vertical band at x=0 (will be inverted -> punches hole at centre).
         let mask_b = gp_stroke_segments(&[mk(0.0, -0.45, 0.14), mk(0.0, 0.45, 0.14)], false, 0);
 
         renderer.upload_gp_mask_source(86, &mask_a, &[]).unwrap();
@@ -1579,12 +1533,11 @@
             unrotated, rotated,
             "OBJECT-aligned square must rotate when layer model rotates"
         );
-        // Rotated diamond extends further along +X (half-width ~11.3px vs tip ~15.9px).
         let green_gain = |buf: &[u8], row: usize, col: usize| -> i32 {
             let i = (row * 128 + col) * 4;
             (buf[i + 1] as i32 - buf[i] as i32) - (base[i + 1] as i32 - base[i] as i32)
         };
-        let tip_col = 78; // +14px right of centre: outside 0-deg square (11.3px), inside 45-deg diamond (15.9px)
+        let tip_col = 78;
         let tip_unrot = (60usize..72usize).map(|r| green_gain(&unrotated, r, tip_col)).max().unwrap_or(0);
         let tip_rot = (60usize..72usize).map(|r| green_gain(&rotated, r, tip_col)).max().unwrap_or(0);
         assert!(
@@ -1592,7 +1545,6 @@
             "45-deg rotated diamond tip must extend further along +X (rot={tip_rot} unrot={tip_unrot})"
         );
 
-        // Subpixel square (tiny thickness) must attenuate smoothly rather than full opacity.
         let mut p_sub = GpPointInput::new([0.0, 0.0, 0.62], 0.001, [0.1, 1.0, 0.2, 1.0]);
         p_sub.packed = (255 << 18) | (255 << 9) | 255;
         let sq_sub = gp_dot_segments(&[p_sub], false, GP_STROKE_ALIGNMENT_OBJECT, true);
@@ -1662,7 +1614,6 @@
             .render_frame_rgba(128, 128, [0.08, 0.09, 0.12, 1.0], Vec3::new(0.3, 0.8, 0.4), &cam, &[item])
             .unwrap();
         assert_eq!(out.len(), 128 * 128 * 4);
-        // Diagonal edge should have anti-aliased intermediate green values (not strictly binary).
         let intermediate = out
             .chunks_exact(4)
             .filter(|px| px[1] > 140 && px[1] < 245 && px[1] > px[0] + 20)
@@ -1728,7 +1679,6 @@
             (p[1] as i32 - p[0] as i32) - (b[1] as i32 - b[0] as i32)
         };
 
-        // 1. Flip: left vertical stroke moves to right side.
         let left_segs = gp_stroke_segments(&[mk(-0.35, -0.25, 0.12), mk(-0.35, 0.25, 0.12)], false, 0);
         renderer
             .upload_gp_layer(100, &left_segs, &[], GpBlendMode::Normal)
@@ -1752,7 +1702,6 @@
         assert_eq!(px_at(&flipped, 64, 31), px_at(&base, 64, 31), "Flip clears original left col");
         assert!(green_gain(&flipped, 64, 96) > 30, "Flip moves stroke to right col 96");
 
-        // 2. Blur: sharp horizontal stroke spreads outward and softens peak.
         let horiz_segs = gp_stroke_segments(&[mk(-0.35, 0.0, 0.06), mk(0.35, 0.0, 0.06)], false, 0);
         renderer
             .upload_gp_layer(100, &horiz_segs, &[], GpBlendMode::Normal)
@@ -1784,7 +1733,6 @@
             "Blur must attenuate peak intensity at stroke center"
         );
 
-        // 3. Shadow: green center stroke stays on top; red shadow appears +14px to the right.
         let center_vert = gp_stroke_segments(&[mk(0.0, -0.25, 0.08), mk(0.0, 0.25, 0.08)], false, 0);
         renderer
             .upload_gp_layer(100, &center_vert, &[], GpBlendMode::Normal)
@@ -1813,7 +1761,6 @@
             "red shadow must appear +14px right behind src (px={sh_px:?})"
         );
 
-        // 4. Pixelize: 8x8 output block has uniform color across all texels inside the block.
         renderer.set_gp_layer_shader_fx(
             100,
             vec![GpuGpShaderFx::Pixelize {
@@ -1835,7 +1782,6 @@
             }
         }
 
-        // 5. Remaining FX modes + multi-pass ping-pong chain + removal restores clean frame.
         for fx in [
             GpuGpShaderFx::Colorize {
                 mode: 4,
@@ -1873,7 +1819,6 @@
             assert_eq!(out.len(), 128 * 128 * 4);
         }
 
-        // Multi-pass ping-pong chain (even + odd pass counts) + clean removal.
         renderer
             .upload_gp_layer(100, &horiz_segs, &[], GpBlendMode::Normal)
             .unwrap();
@@ -1939,7 +1884,6 @@
             SphereProbeDesc::from_irradiance_probe([1.3, 0.2, 0.3], 3.5, &cool),
         ];
         assert!(s.validate().is_ok());
-        // More than 4 probes is a [CHECK] error.
         let mut bad = NprV3Settings::default();
         bad.sphere_probes = (0..5)
             .map(|_| SphereProbeDesc::from_irradiance_probe([0.0; 3], 1.0, &warm))
@@ -2029,7 +1973,6 @@
     #[test]
     fn kmot_ren12_kelvin_gains_and_area_light_rendering() {
         use crate::schema::{kelvin_gains, GpuExtraLight, GpuLightKind, NprV3Settings};
-        // 6500 K is neutral; 3200 K is warm (R gain > B gain).
         let neutral = kelvin_gains(6500.0);
         assert!(neutral.iter().all(|&v| (v - 1.0).abs() < 1e-5), "neutral={neutral:?}");
         let warm = kelvin_gains(3200.0);
@@ -2125,21 +2068,18 @@
             fov_deg: 45.0,
             ..Default::default()
         };
-        // Floor quad with +Y normal (winding chosen accordingly).
         let floor = WavefrontTriangle::from_positions(
             &[[-2.0, -0.5, -2.0], [2.0, -0.5, -2.0], [2.0, -0.5, 2.0], [-2.0, -0.5, 2.0]],
             &[0, 2, 1, 0, 3, 2],
             [0.7, 0.7, 0.7],
             0.0,
         );
-        // Back wall facing camera (+Z normal), emissive red.
         let wall = WavefrontTriangle::from_positions(
             &[[-2.0, -0.5, -2.0], [2.0, -0.5, -2.0], [2.0, 2.0, -2.0], [-2.0, 2.0, -2.0]],
             &[0, 1, 2, 0, 2, 3],
             [1.0, 0.15, 0.1],
             3.0,
         );
-        // Horizontal occluder card above the left floor.
         let card = WavefrontTriangle::from_positions(
             &[[-1.3, 1.1, -0.8], [-0.1, 1.1, -0.8], [-0.1, 1.1, 0.8], [-1.3, 1.1, 0.8]],
             &[0, 2, 1, 0, 3, 2],
@@ -2163,13 +2103,11 @@
             let i = (y * 128 + x) * 4;
             rgba[i..i + 4].try_into().unwrap()
         };
-        // Emissive wall: top-centre pixels are red-dominant and bright.
         let wall_px = px(64, 18);
         assert!(
             wall_px[0] > wall_px[2] + 30 && wall_px[0] > 80,
             "emissive wall pixel must be bright red: {wall_px:?}"
         );
-        // Floor right (lit) brighter than floor left under the occluder card.
         let mean_luma = |x0: usize, x1: usize, y0: usize, y1: usize| -> f64 {
             let mut sum = 0.0f64;
             let mut cnt = 0u64;
@@ -2182,15 +2120,12 @@
             }
             sum / cnt as f64
         };
-        // Mid-floor rows: the card's sun shadow lands centre-left here
-        // (sun slant shifts it right/down from the card footprint).
         let lit = mean_luma(88, 112, 72, 92);
         let shadowed = mean_luma(24, 44, 72, 92);
         assert!(
             lit > shadowed + 8.0,
             "sun shadow from occluder card must darken left floor (lit={lit:.1} shadowed={shadowed:.1})"
         );
-        // Determinism: same seed -> identical frame.
         let again = renderer
             .render_wavefront_rgba(&tris, &cam, 128, 128, 16, 42, &params)
             .expect("wavefront rerender");
@@ -2218,7 +2153,6 @@
             kind: DrawKind::Toon,
             ..Default::default()
         };
-        // Key light from +X: the left limb is the shadow terminator.
         let sun = Vec3::new(0.85, 0.25, 0.45);
 
         let mut off = NprV3Settings::default();
@@ -2226,7 +2160,6 @@
         renderer.set_npr_v3_settings(Some(off));
         let plain = renderer.render_frame_rgba(128, 128, [0.10, 0.12, 0.16, 1.0], sun, &cam, &[item.clone()]).unwrap();
 
-        // Locate the terminator: strongest red drop along the centre row.
         let row = 64usize;
         let mut edge_x = 64usize;
         let mut best = 0i32;
@@ -2239,7 +2172,6 @@
                 edge_x = x;
             }
         }
-        // Mean red just left (dark side) of the terminator: SSS bleed raises it.
         let dark_side_mean = |rgba: &[u8]| -> f64 {
             let (w, _h) = (128usize, 128usize);
             let mut sum = 0.0f64;
@@ -2272,7 +2204,6 @@
     #[test]
     fn kmot_ren17_halton_jitter_sequence_values() {
         use super::render::{halton, halton_jitter};
-        // Radical inverses: base2: 1/2, 1/4, 3/4, 1/8... base3: 1/3, 2/3, 1/9...
         assert!((halton(2, 1) - 0.5).abs() < 1e-6);
         assert!((halton(2, 2) - 0.25).abs() < 1e-6);
         assert!((halton(2, 3) - 0.75).abs() < 1e-6);
@@ -2313,8 +2244,6 @@
                 / a.len() as f64
         };
 
-        // Static scene, TAA on: frame 2 must (nearly) reproduce frame 1 even
-        // though each frame samples a different Halton sub-pixel position.
         let mut s = NprV3Settings::default();
         s.outline_ink_hex = Some("#2b1910".to_string());
         s.taa_enabled = true;
@@ -2325,7 +2254,6 @@
         let static_diff = mean_diff(&f1, &f2);
         assert!(static_diff < 3.0, "static TAA frames must stabilize (diff={static_diff:.3})");
 
-        // Moving sphere: TAA frame 2 must differ from the un-blended frame.
         let f2_taa = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item_at(0.10)]).unwrap();
         s.taa_enabled = false;
         renderer.set_npr_v3_settings(Some(s));
@@ -2386,7 +2314,6 @@
             "centre albedo must be populated: {:?}",
             passes.albedo[centre]
         );
-        // Corner pixel is background.
         assert_eq!(passes.object_id[0], 0);
     }
 
@@ -2420,7 +2347,7 @@
             s.dof_strength = 1.0;
             s.dof_fstop = fstop;
             s.dof_focal_mm = 50.0;
-            s.dof_focus_distance_m = 1.2; // sphere at ~2.4m is well out of focus
+            s.dof_focus_distance_m = 1.2;
             renderer.set_npr_v3_settings(Some(s));
             renderer
                 .render_frame_rgba(256, 256, bg, sun, &cam, &[item.clone()])
@@ -2429,8 +2356,6 @@
         let wide = render_with(&mut renderer, 1.4);
         let stopped = render_with(&mut renderer, 16.0);
 
-        // Mean horizontal gradient magnitude over the frame: stronger blur
-        // (f/1.4) must soften edges vs f/16.
         let gradient = |rgba: &[u8]| -> f64 {
             let (w, h) = (256usize, 256usize);
             let mut sum = 0.0f64;
@@ -2455,7 +2380,6 @@
             "f/1.4 must blur more than f/16 (grad wide={g_wide:.3} stopped={g_stopped:.3})"
         );
 
-        // Settings validation rejects nonsense f-stops/blades.
         let mut bad = NprV3Settings::default();
         bad.dof_blades = 2;
         assert!(bad.validate().is_err());
@@ -2592,7 +2516,6 @@
             .render_frame_rgba(160, 160, bg, sun, &cam, &items)
             .expect("baseline");
 
-        // M33 SSR + M34 Irradiance Probe + Planar Reflection
         let mut refl_cfg = NprV3Settings::default();
         refl_cfg.ssr_strength = 0.85;
         refl_cfg.ssgi_strength = 0.65;
@@ -2624,7 +2547,6 @@
             "SSR + LightProbe + PlanarReflection must materially change output (diff={diff_refl:.3})"
         );
 
-        // M35 GPU Volumetrics (warm scattering halo)
         let mut vol_cfg = NprV3Settings::default();
         vol_cfg.volumetric = Some(GpuVolumeSettings {
             enabled: true,

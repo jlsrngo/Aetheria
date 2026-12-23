@@ -1,4 +1,3 @@
-//! `rig_studio` tool schema definition.
 use serde_json::{json, Value};
 
 pub fn rig_studio_tool_definition() -> Value {

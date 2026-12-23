@@ -16,20 +16,14 @@ export function SleekRobotIcon({ className }: { className?: string }) {
       strokeLinejoin="round"
       className={className}
     >
-      {/* Curved antenna */}
       <path d="M12 2v3" />
       <circle cx="12" cy="2" r="1.2" fill="currentColor" stroke="none" />
-      {/* Rounded dome visor head filling standard 24x24 icon bounds */}
       <path d="M4.5 12C4.5 7.5 7.8 4.8 12 4.8s7.5 2.7 7.5 7.2c0 3.8-3 6.2-7.5 6.2S4.5 15.8 4.5 12Z" />
-      {/* Curved side audio pods */}
       <path d="M2.5 10.8a1.6 1.6 0 0 1 2-1.5v4.4a1.6 1.6 0 0 1-2-1.5v-1.4Z" />
       <path d="M21.5 10.8a1.6 1.6 0 0 0-2-1.5v4.4a1.6 1.6 0 0 0 2-1.5v-1.4Z" />
-      {/* Expressive glowing eyes */}
       <circle cx="9.5" cy="11.5" r="1.25" fill="currentColor" stroke="none" />
       <circle cx="14.5" cy="11.5" r="1.25" fill="currentColor" stroke="none" />
-      {/* Gentle curved smile */}
       <path d="M9.8 14.5c.7.55 1.4.8 2.2.8s1.5-.25 2.2-.8" />
-      {/* Sleek curved collar base */}
       <path d="M6.8 21c1.4-1.5 3.1-2.2 5.2-2.2s3.8.7 5.2 2.2" />
     </svg>
   );

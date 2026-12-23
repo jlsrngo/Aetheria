@@ -1,12 +1,9 @@
-//! T-junction elimination, seam micro-edge repair, and folded-flap pruning.
 use super::super::prelude::*;
 
 use super::coplanar::unfold_coplanar_slivers;
 use super::dedup::{cancel_opposing_and_dup_tris, collect_bad_edges_and_verts, count_bad_edges};
 use super::point_bvh::PointBvh;
 
-/// 3D point-BVH incremental T-junction resolver: splits boundary/unmatched triangle edges passing
-/// through seam vertices, with an automatic full-edge fallback if a pinch sits on an interior edge.
 pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
     let seg_tol_sq = seg_tol * seg_tol;
     let end_tol_sq = (seg_tol * 0.25).max(1e-6).powi(2);
@@ -25,9 +22,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
         if bverts.is_empty() {
             return;
         }
-        // Build sorted list of saturated undirected edges (`count >= 2`) so we never split an
-        // edge at an acute-fan vertex whose sub-edges or interior spokes are already manifold
-        // (while still allowing legitimate splits that close/cancel `count == 1` boundary slivers).
         let mut all_undir: Vec<u64> = Vec::with_capacity(mesh.faces.len() * 3);
         for f in &mesh.faces {
             let n = f.verts.len();
@@ -93,9 +87,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
         let mut next_is_new: Vec<bool> = Vec::with_capacity(mesh.faces.len() + 64);
         let mut did_split = false;
 
-        // When scanning interior (`count == 2`) edges in the `!bad_edges_only` fallback, collect
-        // proposals first and only split a non-bad edge if BOTH incident triangles split it at the
-        // exact same vertex list. Half-splitting a manifold edge always breaks topology.
         type DeferredSplit = (usize, SmallVec<[usize; 4]>, bool);
         let mut deferred_splits: Vec<Option<DeferredSplit>> = if !bad_edges_only {
             vec![None; mesh.faces.len()]
@@ -131,7 +122,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
             let mut edge_bad_flags = [true; 3];
             let mut bad_edge_cnt = 3usize;
             if bad_edges_only {
-                // O(1) reject: ~95% of faces have zero boundary vertices and cannot own a T-junction edge!
                 if !bad_mask[tri[0]] && !bad_mask[tri[1]] && !bad_mask[tri[2]] {
                     new_faces.push(std::mem::replace(
                         &mut old_faces[fi_old],
@@ -172,7 +162,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
             let p0 = mesh.verts[tri[0]];
             let p1 = mesh.verts[tri[1]];
             let p2 = mesh.verts[tri[2]];
-            // Use tight edge AABB when only 1 edge is bad (avoids pulling unrelated verts on long slivers!)
             let query_bb = if bad_edge_cnt == 1 {
                 let ei = if edge_bad_flags[0] {
                     0
@@ -246,8 +235,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                 }
                 let e_min = a.min(b) - Vec3::splat(pad);
                 let e_max = a.max(b) + Vec3::splat(pad);
-                // Endpoint exclusion as a fraction of the edge, capped to an absolute length so a
-                // very long edge (large part, small cutter) still accepts seam vertices near its ends.
                 let t_eps = (1e-5_f64).min(1e-5 / ab_len_sq.sqrt());
                 let mut hits: SmallVec<[(f64, usize); 4]> = SmallVec::new();
                 let a_id = tri[ei];
@@ -257,8 +244,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                     if bv == tri[0] || bv == tri[1] || bv == tri[2] {
                         continue;
                     }
-                    // Never split `[a, b, c]` at `bv` if interior diagonal `(bv, c)` is already
-                    // saturated (`count >= 2`): emitting two more faces on `(bv, c)` guarantees NM.
                     if is_sat(bv, c_id) {
                         continue;
                     }
@@ -272,7 +257,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                     {
                         continue;
                     }
-                    // Reject vertices already within snap distance of edge endpoints (prevents sliver cascades!)
                     if (q - a).len_sq() <= end_tol_sq || (q - b).len_sq() <= end_tol_sq {
                         continue;
                     }
@@ -286,7 +270,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                 }
                 if !hits.is_empty() {
                     hits.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
-                    // Deduplicate hits that are too close together along the edge
                     let mut filtered: SmallVec<[(f64, usize); 4]> = SmallVec::new();
                     for &(t, bv) in &hits {
                         if filtered.last().is_none_or(|&(_, prev_bv)| {
@@ -295,8 +278,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                             filtered.push((t, bv));
                         }
                     }
-                    // Strip leading/trailing hits that would collide with an already-saturated
-                    // (`count >= 2`) edge (classic acute-fan false positive on curved seams).
                     while let Some(&(_, first_bv)) = filtered.first() {
                         let dk = ((a_id as u64) << 32) | (first_bv as u64);
                         if is_sat(a_id, first_bv) || pass_new_dir.contains(&dk) {
@@ -313,8 +294,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                             break;
                         }
                     }
-                    // Topology + orientation guard: reject any split whose sub-edges collide with
-                    // a saturated edge or invert/collapse a sub-triangle.
                     if !filtered.is_empty() {
                         let mut valid_orient = true;
                         let mut prev_id = a_id;
@@ -391,8 +370,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
         }
 
         if !bad_edges_only {
-            // Pair-match proposed splits on interior (`!is_bad`) edges: only commit if BOTH
-            // incident faces propose splitting the same edge at the exact same vertices.
             let mut interior_props: Vec<(u64, usize, SmallVec<[usize; 4]>)> = Vec::new();
             for (fi, prop) in deferred_splits.iter().enumerate() {
                 if let Some((ei, hit_ids, false)) = prop {
@@ -458,7 +435,6 @@ pub(crate) fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
         prev_bverts = bverts;
         if !did_split {
             if bad_edges_only {
-                // Rare fallback: check interior edges in case a seam vertex sits on a count==2 edge.
                 bad_edges_only = false;
                 face_is_new.fill(true);
                 continue;
@@ -474,7 +450,6 @@ pub(crate) fn repair_seam_micro_edges(mesh: &mut PolyMesh) {
         if blist.is_empty() {
             return;
         }
-        // Sort by X for O(B log B) spatial sweep instead of O(B^2) pairwise checks
         blist.sort_unstable_by(|&a, &b| {
             mesh.verts[a]
                 .x
@@ -532,7 +507,6 @@ pub(crate) fn prune_folded_flaps(mesh: &mut PolyMesh) {
         if count_bad_edges(mesh) == 0 {
             return;
         }
-        // Build edge -> incident faces lookup (zero HashMap via sort)
         let nf = mesh.faces.len();
         let mut edge_inc: Vec<(u64, usize)> = Vec::with_capacity(nf * 3);
         for (fi, f) in mesh.faces.iter().enumerate() {
@@ -600,11 +574,9 @@ pub(crate) fn prune_folded_flaps(mesh: &mut PolyMesh) {
                 edge_key_u64(f.verts[2], f.verts[0]),
             ];
             let cs = [lookup(es[0]).0, lookup(es[1]).0, lookup(es[2]).0];
-            // Seed must touch at least one boundary (1) edge
             if !cs.contains(&1) {
                 continue;
             }
-            // Fast path: classic single-triangle [1, >=3, >=3] flap
             let mut cs_sorted = cs;
             cs_sorted.sort_unstable();
             if cs_sorted[0] == 1 && cs_sorted[1] >= 3 && cs_sorted[2] >= 3 {
@@ -612,9 +584,6 @@ pub(crate) fn prune_folded_flaps(mesh: &mut PolyMesh) {
                 to_remove.insert(seed);
                 continue;
             }
-            // Generalized path: flood-fill small connected sliver-flap component (up to 16 tris)
-            // across internal count==2 edges. Valid to remove iff EVERY outer perimeter edge of
-            // the component has mesh count == 1 or >= 3 (leaves zero new host boundary edges!).
             let mut comp: SmallVec<[usize; 16]> = SmallVec::new();
             let mut queue: SmallVec<[usize; 16]> = SmallVec::new();
             visited[seed] = true;
@@ -645,7 +614,6 @@ pub(crate) fn prune_folded_flaps(mesh: &mut PolyMesh) {
                             }
                         }
                         if !found_sliver_nbr {
-                            // Would expose a non-sliver host manifold edge!
                             valid_comp = false;
                             break;
                         }
@@ -658,8 +626,6 @@ pub(crate) fn prune_folded_flaps(mesh: &mut PolyMesh) {
             if !valid_comp || comp.is_empty() {
                 continue;
             }
-            // Verify external boundary of `comp`: must touch at least one count==1 and one count>=3 edge,
-            // and ZERO count==2 edges leaving `comp`.
             let mut comp_edges: SmallVec<[u64; 32]> = SmallVec::new();
             for &fi in &comp {
                 let cf = &mesh.faces[fi];

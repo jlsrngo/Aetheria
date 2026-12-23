@@ -1,6 +1,3 @@
-//! Unified, Versioned Project Context Snapshot, Task-Scoped Retrieval & Freshness (`Pilar 9`).
-//! Aggregates facts from `project_registry`, `scene.json` / `film.json`, `.aetheria/rig*`,
-//! `.aetheria/reference-library.json`, and workspace diagnostics without duplicating persistence.
 
 use crate::film::project_registry::{list_studio_projects, resolve_active_film_root};
 use crate::paths::{contains_path, now_ms};
@@ -242,8 +239,6 @@ fn hash_file_metadata(hasher: &mut Sha256, root: &Path, path: &Path) {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         hasher.update(modified_nanos.to_le_bytes());
-        // Include SHA of small project manifests/scripts (text) so same-second writes always advance revision,
-        // without hashing large binary files or images repeatedly on every turn.
         let lower_name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -318,7 +313,6 @@ fn collect_revision_targets(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
-/// Computes deterministic non-zero workspace state revision from relevant project artifacts.
 pub fn compute_workspace_revision(workspace_dir: &str) -> u64 {
     let trimmed = workspace_dir.trim();
     if trimmed.is_empty() {
@@ -558,7 +552,6 @@ fn read_references_summary(ws_root: &Path) -> ReferenceContextSummary {
     }
 }
 
-/// Builds a verified `ProjectContextSnapshot` from the active workspace without guessing missing fields.
 pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
     let trimmed = workspace_dir.trim();
     let captured_at_ms = now_ms();
@@ -850,7 +843,6 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
     }
 }
 
-/// Infers relevant domains from prompt/keywords when `domains` is left empty.
 pub fn infer_domains_for_query(query: &ContextQuery) -> BTreeSet<ContextDomain> {
     let mut set: BTreeSet<ContextDomain> = query.domains.iter().copied().collect();
     if set.is_empty() {
@@ -906,7 +898,6 @@ pub fn infer_domains_for_query(query: &ContextQuery) -> BTreeSet<ContextDomain> 
     set
 }
 
-/// Returns a task-scoped slice of `ProjectContextSnapshot`, bounded by requested domains & `max_tokens`.
 pub fn retrieve_context(
     snapshot: &ProjectContextSnapshot,
     query: &ContextQuery,
@@ -1006,7 +997,6 @@ pub fn retrieve_context(
     slice
 }
 
-/// Verifies snapshot freshness against live workspace revision and required entity references.
 pub fn validate_freshness(
     snapshot: &ProjectContextSnapshot,
     workspace_dir: &str,
@@ -1034,7 +1024,6 @@ pub fn validate_freshness(
     ContextFreshness::Fresh
 }
 
-/// Renders a compact summary block for system prompt injection (never embeds full raw file JSON).
 pub fn render_prompt_summary(snapshot: &ProjectContextSnapshot) -> String {
     if !snapshot.project.open {
         return format!(
@@ -1190,7 +1179,7 @@ mod tests {
         );
         assert!(slice.camera.is_some());
         assert!(slice.assets.is_none());
-        assert!(!slice.diagnostics.is_empty()); // Diagnostics always included when present!
+        assert!(!slice.diagnostics.is_empty());
         let slice_len = serde_json::to_string(&slice).unwrap().len();
         let full_len = serde_json::to_string(&snap).unwrap().len();
         assert!(slice_len < full_len);

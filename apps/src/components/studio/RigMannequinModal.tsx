@@ -56,7 +56,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
   const primaryActor = spec.actors[0];
   const duration = computeRigDuration(spec);
 
-  // Load workspace rig-film.json when modal opens
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
@@ -78,7 +77,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
           );
         }
       } catch {
-        // Fallback silently to default mannequin spec
       }
     })();
     return () => {
@@ -86,7 +84,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
     };
   }, [isOpen]);
 
-  // Escape key closes modal
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -96,7 +93,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, onClose]);
 
-  // Render preview PNG + fetch projected 2D joint/pointer coordinates whenever spec or timeSec changes
   useEffect(() => {
     if (!isOpen) return;
     const ctrl = new AbortController();
@@ -272,7 +268,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
     >
       <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-[var(--radius-panel)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl overflow-hidden">
-        {/* Header */}
         <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Crosshair className="w-4 h-4 text-[#cf6613]" />
@@ -304,7 +299,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
           </div>
         </div>
 
-        {/* Main 2-column body */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
           <MannequinViewport
             stageRef={stageRef}
@@ -341,7 +335,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
           />
         </div>
 
-        {/* Footer */}
         <div className="px-4 py-2.5 border-t border-[var(--border-color)] flex items-center justify-between gap-2 bg-[var(--bg-panel)]">
           <span className="text-[11px] text-[var(--text-secondary)]">
             Disimpan ke <code className="font-mono">rig-film.json</code> — LLM dapat langsung membaca, menempel gambar desain karakter, &amp; menambah pointer sendiri.

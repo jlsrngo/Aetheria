@@ -1,9 +1,3 @@
-//! Surface-Space UV Texture Baker (`bake.rs`).
-//!
-//! Rasterizes mesh triangles in UV space, interpolates geometry signals from `forma-core`,
-//! evaluates `CompiledGraph` per covered texel, derives tangent-space normals via 4-tap
-//! 3D tangent-plane finite differences (OpenGL Y+ glTF convention), and applies post-raster
-//! gutter dilation before mipmap generation.
 
 use crate::evaluator::{CompiledGraph, SurfaceSample};
 use crate::image_buf::{clamp_u8, DilationMap, TextureGray, TextureRgba};
@@ -35,8 +29,6 @@ impl Default for BakeParams {
     }
 }
 
-/// Mean physical OpenPBR/Principled surface lobes sampled across baked texels
-/// (`K-MAT18` forwarding to CPU/GPU integrators).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceLobeSummary {
     pub ior: f32,
@@ -88,7 +80,6 @@ impl SurfaceLobeSummary {
     }
 }
 
-/// Cycles-style bake pass kind (`MAT-04`, Blender `eBakePassType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BakePassType {
     #[default]
@@ -102,7 +93,6 @@ pub enum BakePassType {
     Normal,
 }
 
-/// Cycles-style pass filter flags (`MAT-04`, Blender `R_BAKE_PASS_FILTER_{DIRECT,INDIRECT,COLOR}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BakePassFilter {
     pub direct: bool,
@@ -120,37 +110,23 @@ impl Default for BakePassFilter {
     }
 }
 
-/// Complete glTF-compliant baked map set produced by [`bake_material`].
 #[derive(Debug, Clone)]
 pub struct BakedMaterialMaps {
-    /// Display sRGB RGBA base color texture.
     pub albedo: TextureRgba,
-    /// Linear OpenGL Y+ tangent-space normal map.
     pub normal: TextureRgba,
-    /// Linear ORM map (`R = AO`, `G = roughness`, `B = metallic`, `A = 255`).
     pub orm: TextureRgba,
-    /// Optional sRGB emissive texture.
     pub emissive: Option<TextureRgba>,
-    /// Optional 8-bit linear height/displacement map.
     pub height_map: Option<TextureGray>,
-    /// Optional 8-bit ambient occlusion map.
     pub ao_map: Option<TextureGray>,
-    /// Optional 8-bit opacity mask (`alpha`).
     pub opacity_map: Option<TextureGray>,
-    /// Optional 8-bit thickness map.
     pub thickness_map: Option<TextureGray>,
-    /// Optional world-space bent normal map (`[0..1]` encoded).
     pub bent_normal: Option<TextureRgba>,
-    /// Optional bounding-box normalized position map.
     pub position_map: Option<TextureRgba>,
-    /// Optional material ID color map.
     pub id_map: Option<TextureRgba>,
     pub width: u32,
     pub height: u32,
     pub target_texels_per_meter: f32,
-    /// Per-face-corner tangents `[tx, ty, tz, handedness]` matching `PolyMesh::faces[fi].verts`.
     pub corner_tangents: Vec<Vec<[f32; 4]>>,
-    /// Average Principled/OpenPBR lobe weights evaluated across covered texels (`K-MAT18`).
     pub surface_lobes: Option<SurfaceLobeSummary>,
 }
 
@@ -208,8 +184,6 @@ fn mul_f3(a: [f32; 3], s: f32) -> [f32; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
 }
 
-/// Verifies `PolyMesh` carries valid UV coordinates on every face and computes per-face-corner
-/// glTF tangents `[tx, ty, tz, w]` (`w = handedness` for `B = w * cross(N, T)` along `+v`).
 pub fn compute_mesh_tangents(
     part_name: &str,
     mesh: &PolyMesh,
@@ -227,7 +201,6 @@ pub fn compute_mesh_tangents(
     compute_corner_tangents(mesh)
 }
 
-/// Computes automatic power-of-two texture resolution proportional to world surface area and UV utilization.
 pub fn choose_bake_resolution(mesh: &PolyMesh, params: &BakeParams) -> u32 {
     let mut world_area = 0.0f64;
     let mut uv_area = 0.0f64;
@@ -254,22 +227,12 @@ pub fn choose_bake_resolution(mesh: &PolyMesh, params: &BakeParams) -> u32 {
     let pow2 = 1u32
         .checked_shl(log_val.clamp(4, 12) as u32)
         .unwrap_or(params.max_res);
-    // `clamp` panics when min > max, so normalize inverted bounds first: the
-    // (already clamped) maximum is the hard ceiling and the minimum is pulled
-    // down to it. For sane configs (min_res <= max_res) this is the identity.
     let lo = params.min_res.max(16);
     let hi = params.max_res.clamp(64, 2048);
     let lo = lo.min(hi);
     pow2.clamp(lo, hi)
 }
 
-/// Validates that every per-vertex `VertexSurfaceSignals` attribute has exactly one value
-/// per mesh vertex. Attributes sampled by direct indexing during rasterization (`ao`,
-/// `axis_height`, `boundary_dist`, `curvature`, `edge_wear`) would otherwise panic
-/// mid-bake — inside the parallel Pass-2 thread scope — on incomplete input;
-/// `thickness`/`bent_normals` are read tolerantly via `.get()`, but a
-/// non-empty-but-truncated array is still a contract violation and is rejected here
-/// instead of silently degrading to defaults.
 fn validate_surface_signals(
     signals: &VertexSurfaceSignals,
     vert_count: usize,
@@ -294,8 +257,6 @@ fn validate_surface_signals(
     Ok(())
 }
 
-/// Bakes all channels (`albedo`, `normal`, `orm`, optional `emissive`) on `mesh` using its Forma UVs
-/// and `VertexSurfaceSignals`.
 pub fn bake_material(
     part_name: &str,
     mesh: &PolyMesh,
@@ -310,8 +271,6 @@ pub fn bake_material(
     bake_material_with_threads(part_name, mesh, signals, compiled, params, n_threads)
 }
 
-/// [`bake_material`] with an explicit Pass-2 thread count (clamped to `1..=8`).
-/// Exists so tests can prove serial (`1`) and parallel (`8`) baking are byte-identical.
 fn bake_material_with_threads(
     part_name: &str,
     mesh: &PolyMesh,
@@ -334,7 +293,6 @@ fn bake_material_with_threads(
     let h = res as usize;
     let corner_normals = mesh.compute_corner_normals();
 
-    // Initialize with alpha = 0 so `DilationMap` fills ONLY uncovered gutter pixels
     let mut albedo = TextureRgba::filled(res, res, [0, 0, 0, 0]);
     let mut normal = TextureRgba::filled(res, res, [128, 128, 255, 0]);
     let mut orm = TextureRgba::filled(res, res, [255, 200, 0, 0]);
@@ -374,7 +332,6 @@ fn bake_material_with_threads(
     let mut tri_setups: Vec<TriSetup> = Vec::with_capacity(mesh.faces.len() * 2);
     let mut winners: Vec<Option<RasterHit>> = vec![None; w * h];
 
-    // Pass 1: Fast deterministic UV rasterization collecting only the winning triangle per texel (zero overdraw shading)
     for (fi, f) in mesh.faces.iter().enumerate() {
         let mut tags = BTreeSet::new();
         for t in &f.tags {
@@ -506,7 +463,6 @@ fn bake_material_with_threads(
         }
     }
 
-    // Pass 2: Parallel row-partitioned shader evaluation + optional 4-tap normal finite differences
     let tex_step_m = (1.0 / params.texels_per_meter.max(16.0)).clamp(1e-4, 0.01);
     let const_height = compiled.has_constant_height();
     let n_threads = n_threads.clamp(1, 8);
@@ -708,7 +664,6 @@ fn bake_material_with_threads(
                     }
 
                     let mut n_ts = if let Some(n_ws) = ev.normal {
-                        // Project world-space surface normal override into tangent space (MAT-08).
                         normalize_f3([
                             dot_f3(n_ws, t_ortho),
                             dot_f3(n_ws, b_vec),
@@ -791,7 +746,6 @@ fn bake_material_with_threads(
         dmap.apply_rgba_rgb_only(&mut emissive_buf.pixels);
     }
 
-    // Re-normalize every normal map texel (including dilated gutter & default pixels) and seal alphas
     for (i, &a) in opacity_map.pixels.iter().enumerate() {
         albedo.pixels[i * 4 + 3] = a;
         let n_i = i * 4;
@@ -860,8 +814,6 @@ fn bake_material_with_threads(
     })
 }
 
-/// Bakes a single Cycles-style pass (`Emit`, `Diffuse`, `Glossy`, `Transmission`,
-/// `Subsurface`, `Combined`, `Ao`, `Normal`) filtered by `Direct`/`Indirect`/`Color` (`MAT-04`).
 pub fn bake_material_pass(
     part_name: &str,
     mesh: &PolyMesh,
@@ -1005,8 +957,6 @@ pub fn bake_material_pass(
     Ok(out)
 }
 
-/// Traces 1-bounce cosine-weighted hemisphere rays against `MeshBvh` to gather
-/// indirect color bleeding from facing surfaces (`MAT-04`).
 fn compute_indirect_irradiance_map(
     mesh: &PolyMesh,
     base: &BakedMaterialMaps,
@@ -1098,7 +1048,6 @@ fn compute_indirect_irradiance_map(
         let origin = pos + n * 1e-4;
         let mut acc = [0.0f32; 3];
         for s in 0..SAMPLES {
-            // R2 low-discrepancy sequence on [0, 1)^2 -> cosine-weighted hemisphere
             let u1 = ((s as f64 + 0.5) / SAMPLES as f64).clamp(0.001, 0.999);
             let u2 = (((s as f64) * 0.61803398875).fract()) * std::f64::consts::TAU;
             let r = u1.sqrt();
@@ -1155,7 +1104,6 @@ mod tests {
     }
 
     fn test_compiled() -> CompiledGraph {
-        // Height-varying graph so the parallel 4-tap normal path is exercised too.
         let graph_json = r#"{
       "version": 1,
       "params": {},
@@ -1191,9 +1139,6 @@ mod tests {
         compute_surface_signals(mesh, Vec3::Z, &SurfaceSignalBudget::default())
     }
 
-    /// Regression: every per-vertex signal attribute must be length-validated up front.
-    /// Truncating any one of them must produce a clear error naming the attribute,
-    /// never a panic from index-based sampling during rasterization.
     #[test]
     fn bake_material_rejects_truncated_surface_signals() {
         let quad = test_quad();
@@ -1240,7 +1185,6 @@ mod tests {
             );
         }
 
-        // Over-long arrays are equally invalid (the contract is exact-length).
         let mut signals = full_signals(&quad);
         signals.curvature.push(0.0);
         let err = bake_material("overlong", &quad, &signals, &compiled, &params)
@@ -1248,9 +1192,6 @@ mod tests {
         assert!(err.contains("curvature"), "got: {err}");
     }
 
-    /// Regression: parallel Pass-2 chunking must not change the baked result.
-    /// The same inputs baked with 1 thread (serial) and 8 threads (parallel)
-    /// must produce byte-identical maps.
     #[test]
     fn bake_material_serial_and_parallel_outputs_are_identical() {
         let quad = test_quad();
@@ -1299,9 +1240,6 @@ mod tests {
         );
     }
 
-    /// Regression: inverted resolution bounds must never panic `clamp`.
-    /// `choose_bake_resolution` normalizes (max is the hard ceiling), so the
-    /// result stays within the clamped maximum.
     #[test]
     fn choose_bake_resolution_tolerates_inverted_min_max() {
         let quad = test_quad();
@@ -1314,7 +1252,6 @@ mod tests {
         };
         assert_eq!(choose_bake_resolution(&quad, &inverted), 128);
 
-        // Zero-ish bounds are clamped to the sane floor instead of panicking.
         let degenerate = BakeParams {
             min_res: 0,
             max_res: 0,
@@ -1323,19 +1260,13 @@ mod tests {
         assert_eq!(choose_bake_resolution(&quad, &degenerate), 64);
     }
 
-    /// Regression: normal config resolution is unchanged by the bounds hardening.
     #[test]
     fn choose_bake_resolution_normal_config_unchanged() {
         let quad = test_quad();
-        // 1x1 m quad with full UV coverage at 512 texels/m -> ideal 512 (pow2),
-        // inside the default [128, 2048] window.
         assert_eq!(choose_bake_resolution(&quad, &BakeParams::default()), 512);
-        // Fixed min == max config pins the resolution exactly.
         assert_eq!(choose_bake_resolution(&quad, &test_params()), 128);
     }
 
-    /// Regression: `bake_material` rejects inverted params with a clear error
-    /// instead of panicking inside `choose_bake_resolution`.
     #[test]
     fn bake_material_rejects_inverted_resolution_params() {
         let quad = test_quad();
@@ -1502,7 +1433,6 @@ mod tests {
         assert!((lobes.coat_roughness - 0.08).abs() < 1e-3);
         assert!((lobes.sheen_weight - 0.15).abs() < 1e-3);
 
-        // WGSL codegen also covers CheckerTexture + BrickTexture.
         let mut wgsl_nodes = BTreeMap::new();
         wgsl_nodes.insert(
             "chk".to_string(),
@@ -1763,7 +1693,6 @@ mod tests {
 
     #[test]
     fn mat04_indirect_pass_captures_color_bleeding_from_facing_emissive_wall() {
-        // L-corner: white floor (u in [0, 0.45]) + red emissive wall (u in [0.55, 1.0]).
         let mut corner = PolyMesh::new();
         let f0 = corner.add_vert(Vec3::new(0.0, 0.0, 0.0));
         let f1 = corner.add_vert(Vec3::new(1.0, 0.0, 0.0));
@@ -1858,7 +1787,6 @@ mod tests {
             &params,
         )
         .unwrap();
-        // Sample white floor texel close to the red wall (u ~ 0.1, v ~ 0.5).
         let sx = (0.10 * indirect.width as f32) as usize;
         let sy = (0.50 * indirect.height as f32) as usize;
         let idx = (sy * indirect.width as usize + sx) * 4;

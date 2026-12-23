@@ -1,10 +1,3 @@
-//! Pure-Rust Polygon File Format (`.ply`) importer and binary/ASCII exporter.
-//!
-//! Supports `ascii`, `binary_little_endian`, and `binary_big_endian` PLY v1.0
-//! headers with vertex properties (`x/y/z`, `nx/ny/nz`, `s/t` or `u/v` or
-//! `texture_u/texture_v`, `red/green/blue/alpha`, and custom scalar attributes
-//! stored on [`PolyMesh::named_attributes`]) and polygon/triangle face lists
-//! (`vertex_indices` / `vertex_index` + per-face `texcoord`).
 
 use crate::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
 use crate::math::{Aabb, Vec3};
@@ -178,8 +171,6 @@ fn find_header_end(bytes: &[u8]) -> Result<(usize, String), String> {
     Err("PLY missing 'end_header' within header".into())
 }
 
-/// Import a `.ply` mesh (`ascii`, `binary_little_endian`, or `binary_big_endian`)
-/// with vertex/corner UV and RGBA vertex color support.
 pub fn read_ply_bytes_with_limits(
     bytes: &[u8],
     max_bytes: usize,
@@ -622,7 +613,6 @@ pub fn read_ply_bytes_with_limits(
     Ok(mesh)
 }
 
-/// Export a [`PolyMesh`] to compact binary little-endian `.ply` bytes (positions, normals, optional UVs).
 pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     if mesh.faces.is_empty() {
         return Err("cannot export empty mesh to PLY".into());
@@ -636,10 +626,6 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         .iter()
         .all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len());
 
-    // Audit F16 residual: the header declares uchar list counts.
-    // Faces past 255 verts were silently truncated to 255 indices,
-    // and texcoord counts (2 floats per vert) saturated at 255
-    // while write_ply_bytes emitted up to 510 floats. Error instead.
     for f in &mesh.faces {
         if f.verts.len() > 255 {
             return Err(format!(
@@ -690,8 +676,6 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
         })
         .collect();
 
-    // Blender 5.3.1 PLY importer reads UVs strictly from per-vertex `property float s`/`t`
-    // and deduplicates vertices by (pos, normal, color, uv) across UV/color/normal seams.
     #[derive(Clone, Copy)]
     struct PlyVert {
         src_vi: usize,
@@ -839,7 +823,6 @@ mod tests {
         assert!((back.signed_volume() - 8.0).abs() < 1e-4);
         assert!(back.faces.iter().all(|f| f.uvs.len() == 4 && f.colors.len() == 4));
 
-        // ASCII PLY with polygon faces + vertex UVs
         let ascii = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty float s\nproperty float t\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 0.0 0.0\n2 0 0 1.0 0.0\n2 2 0 1.0 1.0\n0 2 0 0.0 1.0\n4 0 1 2 3\n";
         let m2 = read_ply_bytes_with_limits(ascii, 1024 * 1024, 1000).unwrap();
         assert_eq!(m2.faces.len(), 1);
@@ -848,10 +831,6 @@ mod tests {
 
     #[test]
     fn ply_export_rejects_faces_beyond_uchar_list_counts() {
-        // Audit F16 residual: binary PLY declares uchar list counts;
-        // faces over 255 verts were silently truncated, and texcoord
-        // counts (2 per vert) saturated at 255 while writing more
-        // floats. Both must error explicitly.
         fn ngon(n: usize, with_uv: bool) -> PolyMesh {
             let mut mesh = PolyMesh::new();
             for i in 0..n {
@@ -870,7 +849,6 @@ mod tests {
         assert!(err.contains("255"), "got: {err}");
         let err_uv = write_ply_bytes(&ngon(300, true)).unwrap_err();
         assert!(err_uv.contains("255"), "got: {err_uv}");
-        // In-range exports still work up to 255 verts even with UVs (per-vertex s/t).
         assert!(write_ply_bytes(&ngon(255, false)).is_ok());
         assert!(write_ply_bytes(&ngon(255, true)).is_ok());
     }
@@ -887,7 +865,6 @@ mod tests {
             quad.add_vert(p);
         }
         quad.add_face(vec![0, 1, 2, 3], 0, None);
-        // Stored custom normals intentionally tilted away from geometric +Z
         let tilted = Vec3::new(0.6, 0.0, 0.8).normalized();
         quad.vertex_normals = vec![tilted; 4];
         quad.named_attributes.attributes.insert(

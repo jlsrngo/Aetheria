@@ -1,9 +1,3 @@
-//! Material Core — deterministic MaterialGraph IR, procedural generators, noise, blending,
-//! smart masks, map baking, texture packing, facial surfaces, paint, and invariants.
-//!
-//! Grouped by concern: [`graph`] (IR & evaluation), [`synthesis`] (noise & generators),
-//! [`image`] (buffers, color, packing), and [`baking`] (geometry-aware baking & paint).
-//! Every module is also re-exported at `core::<module>` so existing public paths stay stable.
 
 pub mod baking;
 pub mod graph;

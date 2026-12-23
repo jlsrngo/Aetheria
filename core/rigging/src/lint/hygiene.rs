@@ -1,11 +1,8 @@
 use crate::core::{Clip, LintIssue, LintReport, LintSeverity};
 
-/// `animsmith`-grade deterministic track hygiene checks:
-/// `NAN_OR_INF`, `NON_MONOTONIC_TIME`, `UNNORMALIZED_QUAT`, `QUAT_HEMISPHERE_FLIP`, `NON_UNIFORM_SCALE`.
 pub fn check_track_hygiene(clip: &Clip) -> LintReport {
     let mut report = LintReport::default();
 
-    // 1. Time monotonic & finite check
     for (i, &t) in clip.times.iter().enumerate() {
         if !t.is_finite() {
             report.push(LintIssue {
@@ -32,7 +29,6 @@ pub fn check_track_hygiene(clip: &Clip) -> LintReport {
         }
     }
 
-    // 2. Per-link transform hygiene
     for tr in &clip.link_tracks {
         for (i, &p) in tr.positions.iter().enumerate() {
             if !p.is_finite() {
@@ -131,7 +127,6 @@ pub fn check_track_hygiene(clip: &Clip) -> LintReport {
     report
 }
 
-/// Deterministic surgical repair enforcing `q[k-1] . q[k] >= 0` across all rotation tracks.
 pub fn repair_quat_hemisphere(clip: &mut Clip) -> usize {
     let mut fixed = 0;
     for tr in &mut clip.link_tracks {

@@ -1,28 +1,3 @@
-//! Voxel remeshing (`voxel_remesh`) — GEO-04 delegation adapter.
-//!
-//! Owner decision (GEO-04): the canonical voxel-remesh algorithm lives in
-//! `core/geometry` (`remesh_voxel_ext`: scanline non-zero-winding
-//! voxelization + dual contouring / QEF refinement + Taubin smoothing).
-//! This crate's former vendored SDF/Freudenthal implementation was
-//! retired; `voxel_remesh` here is now a thin adapter that
-//! 1. pre-seals a working copy (`weld_ex` + `fill_holes`, conditioning's
-//!    own repair utilities) so open/broken soups voxelize cleanly,
-//! 2. converts `Mesh` <-> `geometry::core::PolyMesh` and delegates to
-//!    `geometry::core::remesh::remesh_voxel_ext`,
-//! 3. prunes internal shells (components fully contained inside another
-//!    component), preserving the former exterior-solid guarantee that
-//!    trapped cavities are erased while disjoint solids survive, and
-//! 4. transfers multi-material / named-part labels from the nearest
-//!    source triangle via this crate's BVH (UVs/colors are cleared, as
-//!    before — remeshed output carries no UVs).
-//!
-//! Deviations from the retired implementation, deliberately accepted by
-//! the GEO-04 choice: `project` no longer toggles a separate projection
-//! pass (the QEF refinement in `remesh_voxel_ext` always runs);
-//! `smooth_iters` maps to the geometry Taubin smoothing; requested
-//! resolutions above the geometry grid cap (128/axis) are clamped by
-//! geometry internally; and if the delegated remesh fails, the input
-//! mesh is left unchanged instead of being replaced.
 
 use crate::bvh::TriBvh;
 use crate::math::{Vec2, Vec3};
@@ -33,16 +8,10 @@ use std::collections::HashMap;
 
 type GVec3 = geometry::core::math::Vec3;
 
-/// Voxel-remesh `mesh` in place by delegating to the canonical geometry
-/// remesher. `res` is voxels along the longest axis (clamped `16..=512`),
-/// `smooth_iters` maps to geometry's Taubin smoothing passes, and `project`
-/// toggles QEF sharp-feature snapping + closest-surface projection.
 pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: bool) {
     voxel_remesh_with_options(mesh, res, smooth_iters, project, false);
 }
 
-/// Voxel-remesh `mesh` in place with explicit `preserve_cavities` parity (`E3`,
-/// Blender voxel remesh preserves enclosed cavity shells when `true`).
 pub fn voxel_remesh_with_options(
     mesh: &mut Mesh,
     res: usize,
@@ -65,13 +34,10 @@ pub fn voxel_remesh_with_options(
     let res = res.clamp(16, 512);
     let h = max_ext / (res as f64);
 
-    // Pre-seal a working copy so exterior voxelization never leaks
-    // through open boundaries (same treatment as the retired path).
     let mut work = mesh.clone();
     weld_ex(&mut work, (h * 0.05).max(1e-6), false);
     fill_holes(&mut work, 1024);
 
-    // Convert the sealed soup to a PolyMesh and delegate.
     let mut poly = geometry::core::mesh::PolyMesh::new();
     for v in &work.verts {
         poly.add_vert(GVec3::new(v.x, v.y, v.z));
@@ -100,10 +66,9 @@ pub fn voxel_remesh_with_options(
     };
     let out_poly = match geometry::core::remesh::remesh_with_mode(&poly, &opts, 0) {
         Ok(out) => out,
-        Err(_) => return, // leave input untouched (see module docs)
+        Err(_) => return,
     };
 
-    // Convert back, fan-triangulating output faces.
     let mut out_verts: Vec<Vec3> = out_poly
         .verts
         .iter()
@@ -131,7 +96,6 @@ pub fn voxel_remesh_with_options(
         }
     }
 
-    // Transfer material/part labels, UVs, and vertex colors via source BVH.
     let keep_mats = mesh.has_materials();
     let keep_parts = mesh.has_parts();
     let keep_uvs = mesh.uvs.len() == mesh.tris.len() && !mesh.tris.is_empty();
@@ -215,14 +179,10 @@ pub fn voxel_remesh_with_options(
     mesh.tri_part = new_parts;
 }
 
-/// Drop every connected component whose centroid lies strictly inside
-/// another component (trapped internal cavity shells), keeping disjoint
-/// exterior solids. Vertices are compacted afterwards.
 fn prune_internal_shells(verts: &mut Vec<Vec3>, tris: &mut Vec<[usize; 3]>) {
     if tris.is_empty() {
         return;
     }
-    // Union-find over triangles sharing a vertex.
     let mut parent: Vec<usize> = (0..tris.len()).collect();
     fn find(parent: &mut [usize], mut x: usize) -> usize {
         while parent[x] != x {
@@ -255,13 +215,6 @@ fn prune_internal_shells(verts: &mut Vec<Vec3>, tris: &mut Vec<[usize; 3]>) {
     let comp_list: Vec<Vec<usize>> = comps.into_values().collect();
     let mut keep_tri = vec![true; tris.len()];
     let mut pruned_any = false;
-    // Audit E2: a component is an internal shell only if it is contained
-    // in ONE other component's solid. Testing a single surface-centroid
-    // against all other components combined misclassifies legit shells
-    // (e.g. a torus around a ball in its hole: the torus centroid sits
-    // inside the ball) and breaks parity on triple nesting. Instead,
-    // sample several vertices of the component and require every sample
-    // to be inside the same other component (ray parity per component).
     let point_in_comp = |p: Vec3, comp: &[usize]| -> bool {
         let mut crossings = 0u32;
         for &ti in comp.iter() {
@@ -272,15 +225,12 @@ fn prune_internal_shells(verts: &mut Vec<Vec3>, tris: &mut Vec<[usize; 3]>) {
         crossings % 2 == 1
     };
     for (ci, comp) in comp_list.iter().enumerate() {
-        // Up to 16 evenly spaced unique sample vertices of this component.
         let mut sample_verts: Vec<usize> = Vec::new();
         for &ti in comp.iter() {
             sample_verts.extend_from_slice(&tris[ti]);
         }
         sample_verts.sort_unstable();
         sample_verts.dedup();
-        // 16 evenly spaced samples including the last index (audit
-        // EF-N4: plain stride indexing never sampled the tail).
         let samples: Vec<Vec3> = if sample_verts.len() <= 16 {
             sample_verts.iter().map(|&vi| verts[vi]).collect()
         } else {
@@ -323,10 +273,7 @@ fn prune_internal_shells(verts: &mut Vec<Vec3>, tris: &mut Vec<[usize; 3]>) {
     *tris = new_tris;
 }
 
-/// Möller–Trumbore ray/triangle test for a fixed oblique ray direction;
-/// used only for parity counting in `prune_internal_shells`.
 fn ray_hits_tri(p: Vec3, t: [usize; 3], verts: &[Vec3]) -> bool {
-    // Direction chosen non-axis-aligned to avoid degenerate edge grazes.
     let dir = Vec3::new(1.0, 0.371, 0.529);
     let (a, b, c) = (verts[t[0]], verts[t[1]], verts[t[2]]);
     let e1 = b - a;
@@ -432,9 +379,6 @@ mod tests {
 
     #[test]
     fn torus_with_ball_in_hole_both_survive_prune() {
-        // Audit E2 regression: the torus must not be pruned as an
-        // "internal shell" just because its surface centroid lies inside
-        // the ball sitting in its hole.
         let mut mesh = Mesh::new("torus_ball");
         add_torus(&mut mesh, 2.0, 0.6, 24, 12);
         add_sphere(&mut mesh, 0.4, 16, 12);
@@ -444,8 +388,6 @@ mod tests {
 
     #[test]
     fn triple_nested_shells_collapse_to_outer_only() {
-        // Audit E2 regression: outer solid + inverted cavity + inner solid
-        // must collapse to the single exterior solid, not keep the inner.
         let mut mesh = Mesh::new("nested");
         add_cube(&mut mesh, 1.0, false);
         add_cube(&mut mesh, 0.6, true);

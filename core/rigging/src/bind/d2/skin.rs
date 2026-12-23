@@ -1,5 +1,3 @@
-//! 2D skeletal skinning: Geodesic 2D Grid Binding (2D GVB), Harmonic Laplace Binding,
-//! and 2D LBS / Dual-Complex / Le & Hodgins (2016) Optimal Center-of-Rotation deformation.
 
 use crate::core::d2::point_segment_distance;
 use crate::core::{DeformMode2D, LinkId, Mesh2D, Rig2D, Rot2, SkinnedMesh2D, Transform2D, Vec2};
@@ -7,7 +5,6 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
-/// 2D automatic skinning algorithm selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Skin2DMethod {
     #[default]
@@ -15,12 +12,9 @@ pub enum Skin2DMethod {
     Harmonic,
 }
 
-/// Configuration for automatic 2D skeletal mesh binding.
 #[derive(Debug, Clone)]
 pub struct Skin2DConfig {
-    /// Grid resolution along the longest mesh bounding-box axis for geodesic flood-fill.
     pub resolution: usize,
-    /// Weight falloff sharpness in `[0.0, 1.0]`.
     pub stiffness: f64,
     pub method: Skin2DMethod,
     pub compute_cor: bool,
@@ -93,7 +87,6 @@ fn prune_top4_weights(raw: &[f64]) -> ([u16; 4], [f32; 4]) {
         joints[k] = ji as u16;
         weights[k] = (w / sum) as f32;
     }
-    // Re-normalize f32 weights to sum strictly to 1.0
     let fsum: f32 = weights.iter().sum();
     if fsum > 0.0 {
         for w in &mut weights {
@@ -103,10 +96,6 @@ fn prune_top4_weights(raw: &[f64]) -> ([u16; 4], [f32; 4]) {
     (joints, weights)
 }
 
-/// Bind a 2D mesh to `joint_links` in `rig` via 2D Geodesic Grid Binding or Harmonic Laplace weights.
-///
-/// # Errors
-/// Returns an error if `mesh` has no vertices or `joint_links` is empty.
 pub fn bind_skin_2d(
     rig: &Rig2D,
     mesh: Arc<Mesh2D>,
@@ -191,7 +180,6 @@ fn bind_geodesic_weights(
     let ny = ((ext.y / pitch).ceil() as usize + 5).clamp(5, res + 6);
     let n_cells = nx * ny;
 
-    // 1. Rasterize interior mesh triangles into occupancy grid
     let mut inside = vec![false; n_cells];
     for &[i0, i1, i2] in indices {
         let a = world_verts[i0 as usize];
@@ -213,7 +201,6 @@ fn bind_geodesic_weights(
             }
         }
     }
-    // Ensure vertex cells themselves are marked interior so boundary vertices always connect
     for &p in world_verts {
         let gx = (((p.x - origin.x) / pitch).floor() as isize).clamp(0, nx as isize - 1) as usize;
         let gy = (((p.y - origin.y) / pitch).floor() as isize).clamp(0, ny as isize - 1) as usize;
@@ -242,7 +229,6 @@ fn bind_geodesic_weights(
         dist_grid.fill(f64::INFINITY);
         heap.clear();
 
-        // Seed cells near bone segment
         let seg_len = h.distance(t);
         let steps = ((seg_len / (0.4 * pitch)).ceil() as usize).max(2);
         for s in 0..=steps {
@@ -269,7 +255,6 @@ fn bind_geodesic_weights(
             }
         }
 
-        // 8-connected Dijkstra heavily penalizing exterior traversal so arms don't bleed across gaps
         while let Some(HeapNode { dist, cell }) = heap.pop() {
             let ci = cell as usize;
             if dist > dist_grid[ci] + 1e-12 {
@@ -303,7 +288,6 @@ fn bind_geodesic_weights(
         }
     }
 
-    // Dionne & de Lasa falloff formula modulated by stiffness
     let alpha = stiffness.clamp(0.0, 1.0);
     let sharp = 2.0 + 6.0 * alpha;
     let mut joints = Vec::with_capacity(n_verts);
@@ -330,7 +314,6 @@ fn bind_harmonic_weights(
     let n_verts = world_verts.len();
     let n_bones = segments.len();
 
-    // Build vertex adjacency
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_verts];
     for &[a, b, c] in indices {
         let (a, b, c) = (a as usize, b as usize, c as usize);
@@ -344,7 +327,6 @@ fn bind_harmonic_weights(
         }
     }
 
-    // Nearest-bone initialization + Dirichlet pins on vertices very close to bone segments
     let mut wmat = vec![vec![0.0f64; n_bones]; n_verts];
     let mut pinned = vec![false; n_verts];
     let mut min_bone_len = f64::INFINITY;
@@ -369,7 +351,6 @@ fn bind_harmonic_weights(
         }
     }
 
-    // Iterative SOR harmonic smoothing (higher stiffness = fewer smoothing passes)
     let iters = ((1.0 - stiffness.clamp(0.0, 0.95)) * 45.0).round() as usize + 6;
     let omega = 1.35;
     for _ in 0..iters {
@@ -396,7 +377,6 @@ fn bind_harmonic_weights(
     (joints, weights)
 }
 
-/// 2D Le & Hodgins (2016) optimal Centers of Rotation in mesh-local space.
 #[must_use]
 pub fn compute_cor_centers_2d(
     mesh: &Mesh2D,
@@ -406,7 +386,6 @@ pub fn compute_cor_centers_2d(
     let n_verts = mesh.positions.len();
     let sigma2 = 0.1 * 0.1;
 
-    // Precompute triangle centroids, areas, and average weights
     let mut tri_info: Vec<(Vec2, f64, [u16; 4], [f32; 4])> = Vec::with_capacity(mesh.indices.len());
     for &[i0, i1, i2] in &mesh.indices {
         let a = mesh.positions[i0 as usize];
@@ -461,7 +440,6 @@ pub fn compute_cor_centers_2d(
     cors
 }
 
-/// Evaluate deformed world-space vertex positions of a [`SkinnedMesh2D`] given current world bone poses.
 #[must_use]
 pub fn deform_skinned_mesh_2d(sm: &SkinnedMesh2D, bone_world_poses: &[Transform2D]) -> Vec<Vec2> {
     let n_bones = sm.joint_links.len();
@@ -510,7 +488,6 @@ pub fn deform_lbs_2d(
     out
 }
 
-/// 2D rigid-rotation blending (2D analog of Dual-Quaternion Skinning using unit complex numbers).
 #[must_use]
 pub fn deform_dual_complex_2d(
     rest_positions: &[Vec2],
@@ -550,7 +527,6 @@ pub fn deform_dual_complex_2d(
     out
 }
 
-/// 2D Le & Hodgins (2016) optimal Center-of-Rotation skinning: preserves local area & bends cleanly.
 #[must_use]
 pub fn deform_cor_2d(
     rest_positions: &[Vec2],

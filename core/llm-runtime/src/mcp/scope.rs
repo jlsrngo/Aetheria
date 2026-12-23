@@ -1,7 +1,3 @@
-//! Scope policy for `/mcp` and `aetheria-engine --mcp` (Pilar 7B).
-//!
-//! Server-level enforcement guarantees `bash`, `codemode`, `task`, and `webfetch`
-//! are never exposed in `tools/list` and never executable in `tools/call`.
 
 use crate::tool::profiles::{
     check_tool_allowed_runtime, filter_tools_for_profile, McpScope, ToolProfile,

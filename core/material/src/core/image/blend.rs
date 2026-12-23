@@ -1,11 +1,6 @@
-//! Per-channel, W3C non-separable, and tangent-space normal blend modes (`blend.rs`).
-//!
-//! Adapted from TextureCraft (`crates/core/src/blend.rs`), MIT OR Apache-2.0,
-//! Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors.
 
 use serde::{Deserialize, Serialize};
 
-/// Complete 32-mode CPU compositing blend set operating on straight linear `0..1` values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendMode {
@@ -46,7 +41,6 @@ pub enum BlendMode {
 }
 
 impl BlendMode {
-    /// Every mode in UI/menu grouping order; `None` indicates group separators.
     pub const MENU: [Option<BlendMode>; 39] = [
         Some(BlendMode::Normal),
         Some(BlendMode::Passthrough),
@@ -89,7 +83,6 @@ impl BlendMode {
         None,
     ];
 
-    /// Iterates all 32 supported blend modes once.
     pub fn all() -> impl Iterator<Item = BlendMode> {
         BlendMode::MENU.into_iter().flatten()
     }
@@ -170,7 +163,6 @@ impl BlendMode {
         }
     }
 
-    /// Parses a label, short code, snake_case name, or PascalCase variant name.
     pub fn parse(s: &str) -> Option<BlendMode> {
         let norm = |x: &str| {
             x.to_ascii_lowercase()
@@ -182,7 +174,6 @@ impl BlendMode {
         })
     }
 
-    /// Returns `true` if the mode operates across all 3 RGB/XYZ channels jointly.
     pub fn is_non_separable(self) -> bool {
         matches!(
             self,
@@ -242,7 +233,6 @@ fn overlay(a: f32, b: f32) -> f32 {
     }
 }
 
-/// Evaluates one component of a separable blend mode (`a` base, `b` top layer).
 pub fn blend1(mode: BlendMode, a: f32, b: f32) -> f32 {
     match mode {
         BlendMode::Normal | BlendMode::Passthrough | BlendMode::Replace => b,
@@ -290,7 +280,6 @@ pub fn blend1(mode: BlendMode, a: f32, b: f32) -> f32 {
     }
 }
 
-/// W3C luminance weight (`0.3 R + 0.59 G + 0.11 B`) for non-separable blend modes.
 #[inline]
 pub fn lum(c: [f32; 3]) -> f32 {
     0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
@@ -343,7 +332,6 @@ fn pack_n(n: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Reoriented normal mapping (Barré-Brisebois & Hill): re-orients `detail` onto `base` (`0..1`).
 pub fn rnm(base: [f32; 3], detail: [f32; 3]) -> [f32; 3] {
     let t = unpack_n(base);
     let t = [t[0], t[1], t[2] + 1.0];
@@ -357,13 +345,10 @@ pub fn rnm(base: [f32; 3], detail: [f32; 3]) -> [f32; 3] {
     ])
 }
 
-/// Evaluates a 3-component blend, supporting both separable and non-separable modes.
 pub fn blend3(mode: BlendMode, a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     match mode {
         BlendMode::Color => set_lum(b, lum(a)),
         BlendMode::Saturation => set_lum(set_sat(a, sat(b)), lum(a)),
-        // K-MAT14/Blender Mix "Hue": hue of top (b), saturation and
-        // luminance of base (a) — completes the 16 Photoshop blend modes.
         BlendMode::Hue => set_lum(set_sat(b, sat(a)), lum(a)),
         BlendMode::Value => {
             let va = a[0].max(a[1]).max(a[2]);
@@ -392,7 +377,6 @@ pub fn blend3(mode: BlendMode, a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// Linearly mixes `blended` over base `a` by factor `w` (e.g. `opacity * mask`).
 #[inline]
 pub fn mix3(a: [f32; 3], blended: [f32; 3], w: f32) -> [f32; 3] {
     [

@@ -1,4 +1,3 @@
-//! Path tracing kernels (camera rays, integrator bands, SSS random walk).
 use crate::bvh::SceneBvh;
 use crate::cpu::bsdf::{
     eval_bsdf, eval_bsdf_pdf, fresnel_dielectric, intersect_closest_alpha, sample_bsdf,
@@ -18,7 +17,6 @@ use super::sampling::{
     LightSample, LightSampler, MisMode,
 };
 
-/// Generate camera ray with sub-pixel jitter and optional Shirley-Chiu thin-lens DoF.
 pub(crate) fn generate_camera_ray(
     cam: &Camera,
     px: u32,
@@ -41,7 +39,6 @@ pub(crate) fn generate_camera_ray(
 
     match cam.projection {
         CameraProjection::Panoramic(_) => {
-            // K-REN8: spherical/fisheye directions are central (no thin-lens DoF).
             let dir = cam
                 .panorama_direction(Vec2::new(ndc_x, ndc_y))
                 .unwrap_or(f);
@@ -59,7 +56,6 @@ pub(crate) fn generate_camera_ray(
             let aperture_r = cam.aperture_radius();
             if aperture_r > 0.0 {
                 let mut disk = if cam.aperture_blades >= 3 {
-                    // Choose an equal-area triangle, then sample its interior uniformly.
                     let blades = cam.aperture_blades as f32;
                     let sector = u_lens.x * blades;
                     let step = std::f32::consts::TAU / blades;
@@ -206,7 +202,7 @@ pub(crate) fn trace_path_band(
     let mut guide_bounce0: Option<(Vec3, Vec3, Vec3, f32)> = None;
     let mut last_bsdf_pdf = 1.0f32;
     let mut last_was_delta = true;
-    let mut min_rough_clamp = 0.0f32; // Filter Glossy to prevent specular-on-diffuse fireflies
+    let mut min_rough_clamp = 0.0f32;
     let m_cand: usize = if scene.lights.len() > 8 { 4 } else { 1 };
     let clamp_indirect = |c: Vec3, bounce: u32| -> Vec3 {
         if let Some(settings) = scene.cycles_sampling {
@@ -221,8 +217,6 @@ pub(crate) fn trace_path_band(
     let max_bounces = scene
         .cycles_sampling
         .map_or(cfg.max_bounces, |s| s.max_bounces);
-    // K-REN4 per-ray-type bounce counters (only consulted when a
-    // CyclesSampling spec is present; otherwise behaviour is unchanged).
     let mut bounce_counts = [0u32; 5];
     let vol_active = scene.volume.is_active();
     let vol_max_d = scene.volume.effective_max_distance();
@@ -231,7 +225,6 @@ pub(crate) fn trace_path_band(
         let mesh_hit = intersect_closest_alpha(scene, bvh, &ray, has_alpha_mask);
         let max_t = mesh_hit.as_ref().map(|h| h.t).unwrap_or(ray.t_max);
 
-        // Intersect analytical AreaRect/AreaDisk lights on secondary BSDF rays so MIS is exact & lossless.
         let area_hit = if !scene.lights.is_empty() {
             intersect_area_lights(scene, &ray, max_t, bounce == 0)
         } else {
@@ -256,9 +249,6 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Physically based world participating media:
-        // - Bounce 0: variance-reduced transmittance split (deterministic T on surface + truncated single-scatter NEE)
-        // - Bounce >= 1: full free-flight volumetric multi-scattering with Henyey-Greenstein phase sampling
         if vol_active {
             let t_seg = best_t.min(vol_max_d);
             if bounce == 0 {
@@ -360,7 +350,6 @@ pub(crate) fn trace_path_band(
                 }
                 throughput *= vol_albedo;
 
-                // Volumetric NEE: analytical lights
                 if mis_mode != MisMode::BsdfOnly
                     && !scene.lights.is_empty()
                     && light_sampler.total_power > 0.0
@@ -405,7 +394,6 @@ pub(crate) fn trace_path_band(
                     }
                 }
 
-                // Volumetric NEE: environment 2D CDF
                 if mis_mode != MisMode::BsdfOnly && env.total_weight > 0.0 {
                     let (wi_e, env_rad, env_pdf) = env.sample(sampler.next_2d());
                     let phase = scene.volume.eval_phase(ray.dir.dot(wi_e));
@@ -537,7 +525,6 @@ pub(crate) fn trace_path_band(
         let mut sp =
             SurfacePoint::resolve(mat, &scene.textures, pos, geom_n, interp_n, tan, uv, front);
 
-        // Apply Beer-Lambert absorption when exiting a volumetric transmissive solid
         if !front && sp.transmission_depth > 1e-4 && sp.transmission_weight > 0.01 {
             let t_col = sp.transmission_color.clamp(0.01, 1.0);
             let sigma_a =
@@ -552,8 +539,6 @@ pub(crate) fn trace_path_band(
                 .max(1.0);
         }
 
-        // Optional Filter Glossy on secondary bounces (K-REN4: an explicit
-        // CyclesSampling threshold raises the clamp floor).
         let glossy_floor = min_rough_clamp.max(
             scene
                 .cycles_sampling
@@ -589,12 +574,10 @@ pub(crate) fn trace_path_band(
                 spec_alb,
             ));
 
-            // K-REN7 holdout: primary rays punch out (alpha 0, no shading).
             if scene.objects[tri.obj_idx as usize].holdout {
                 return (Vec3::ZERO, 0.0, primary_info);
             }
 
-            // Cycles X Shadow Catcher ratio estimator on primary hit
             if tri.is_shadow_catcher(scene) {
                 let mut l_unocc = Vec3::ZERO;
                 let mut l_occ = Vec3::ZERO;
@@ -646,7 +629,6 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Surface emission (with MIS when emissive triangle NEE sampled this bounce, `REN-03`)
         if sp.emission.max_elem() > 0.0 {
             let w_mis = match mis_mode {
                 MisMode::NeeOnly => {
@@ -683,7 +665,6 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Focused specular-to-diffuse Caustic photon query (M40) + MNEE (REN-01)
         if sp.roughness > 0.12 && sp.transmission_weight < 0.5 && sp.metalness < 0.85 {
             if let Some(cm) = caustic_map {
                 let c_irrad = cm.estimate_radiance(pos, sp.shading_n, &sp);
@@ -711,7 +692,6 @@ pub(crate) fn trace_path_band(
             break;
         }
 
-        // K-REN4: per-ray-type bounce limits from the surface just shaded.
         if let Some(settings) = scene.cycles_sampling {
             let class = if sp.transmission_weight > 0.5 {
                 crate::ir::BounceClass::Transmission
@@ -726,7 +706,6 @@ pub(crate) fn trace_path_band(
             if !settings.allows(class, bounce_counts[class.index()]) {
                 break;
             }
-            // K-REN4 Fast-GI ambient occlusion bounce approximation.
             if settings.ao_bounces > 0
                 && bounce >= settings.ao_bounces
                 && class == crate::ir::BounceClass::Diffuse
@@ -762,7 +741,6 @@ pub(crate) fn trace_path_band(
 
         let shadow_origin = pos + sp.geom_n * 2e-4;
 
-        // Next Event Estimation (NEE): Direct Analytical Lights (with Local RIS M=4 for many lights)
         if mis_mode != MisMode::BsdfOnly
             && !scene.lights.is_empty()
             && light_sampler.total_power > 0.0
@@ -773,7 +751,6 @@ pub(crate) fn trace_path_band(
 
             for _ in 0..m_cand {
                 let (li, l_prob) = light_sampler.pick(sampler.next_1d());
-                // K-REN7 receiver light linking: unlinked lights never enter RIS.
                 if !scene.objects[tri.obj_idx as usize].accepts_light(&scene.lights[li].name) {
                     continue;
                 }
@@ -831,8 +808,6 @@ pub(crate) fn trace_path_band(
                         let w_mis = if ls.is_delta || mis_mode == MisMode::NeeOnly {
                             1.0
                         } else {
-                            // Deterministic MIS weight matching secondary BSDF area-light hit
-                            // (provably unbiased for both m_cand=1 and M-candidate RIS!).
                             power_heuristic(p_src * (m_cand as f32), eval_bsdf_pdf(&sp, wo, ls.wi))
                         };
                         let c = unocc * tr * (v_tr * w_mis);
@@ -848,7 +823,6 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Next Event Estimation (NEE): Emissive Mesh Triangles (`REN-03`)
         if mis_mode != MisMode::BsdfOnly
             && !light_sampler.emissive_tris.is_empty()
             && light_sampler.total_emissive_power > 0.0
@@ -903,7 +877,6 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Next Event Estimation (NEE): Environment HDRI / Physical Sky (MIS with BSDF)
         if mis_mode != MisMode::BsdfOnly && env.total_weight > 0.0 {
             let (wi_e, env_rad, env_pdf) = env.sample(sampler.next_2d());
             let ndl = sp.shading_n.dot(wi_e);
@@ -947,7 +920,6 @@ pub(crate) fn trace_path_band(
             break;
         }
 
-        // Subsurface Scattering random-walk branch (`LOBE_SSS`)
         let sss_prob = if front
             && (sp.flags & LOBE_SSS) != 0
             && (sp.flags & LOBE_HAIR) == 0
@@ -980,7 +952,6 @@ pub(crate) fn trace_path_band(
                     throughput *= sp.baked_ao;
                 }
                 let exit_shadow_origin = exit_pos + exit_n * 2e-4;
-                // Evaluate Direct NEE at the SSS exit vertex so backlit/delta lights scatter cleanly.
                 if mis_mode != MisMode::BsdfOnly
                     && !scene.lights.is_empty()
                     && light_sampler.total_power > 0.0
@@ -1075,7 +1046,6 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Sample next BSDF direction (optionally mixture-guided via `GuidingField`, REN-02 / K-REN3)
         let u_lobe = sampler.next_1d();
         let u_bsdf = sampler.next_2d();
         let guide_dist = guiding
@@ -1119,7 +1089,6 @@ pub(crate) fn trace_path_band(
             throughput *= 1.0 / (1.0 - sss_prob);
         }
 
-        // Apply baked Hullyeah AO softly on primary diffuse bounce
         if bounce == 0 && !next_delta {
             throughput *= sp.baked_ao;
         }
@@ -1134,7 +1103,6 @@ pub(crate) fn trace_path_band(
             min_rough_clamp = min_rough_clamp.max(sp.roughness.min(0.35));
         }
 
-        // Unbiased Russian Roulette after min_bounces = 2 (matches Cycles default)
         if bounce >= 2 {
             let p_survive = throughput.max_elem().clamp(0.05, 0.95);
             if sampler.next_1d() > p_survive {
@@ -1179,7 +1147,6 @@ pub(crate) fn clamp_luminance(c: Vec3, max_lum: f32) -> Vec3 {
     }
 }
 
-/// Cycles-style spectral random-walk subsurface scattering inside a single closed mesh (`obj_idx`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trace_sss_random_walk(
     bvh: &SceneBvh,
@@ -1191,7 +1158,6 @@ pub(crate) fn trace_sss_random_walk(
     anisotropy: f32,
     sampler: &mut ZSobolSampler,
 ) -> Option<(Vec3, Vec3, Vec3)> {
-    // Pick one RGB wavelength channel proportionally so red penetrates deepest on skin/ears.
     let rad = sss_radius.clamp(0.0002, 1.5);
     let ch_u = sampler.next_1d();
     let ch = if ch_u < 1.0 / 3.0 {
@@ -1207,7 +1173,6 @@ pub(crate) fn trace_sss_random_walk(
         _ => rad.z,
     };
     let albedo = base_color.clamp(0.01, 0.99);
-    // Approximate multi-scatter single-scattering albedo conversion (Christensen/Kulla)
     let ss_albedo = Vec3::new(
         (1.0 - (-2.0 * albedo.x).exp()).clamp(0.05, 0.98),
         (1.0 - (-2.0 * albedo.y).exp()).clamp(0.05, 0.98),
@@ -1251,7 +1216,6 @@ pub(crate) fn trace_sss_random_walk(
             }
         }
         pos = pos + dir * free_dist;
-        // PDF (1/mfp)*exp(-t/mfp) cancels medium transmittance exactly; only single-scattering albedo applies.
         ch_weight *= ss_c;
         if step >= 4 {
             let p_rr = ch_weight.clamp(0.05, 0.95);

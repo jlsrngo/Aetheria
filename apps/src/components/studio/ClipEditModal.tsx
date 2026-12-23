@@ -52,19 +52,13 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
   const [fromDraft, setFromDraft] = useState(0);
   const [durationDraft, setDurationDraft] = useState(30);
 
-  // Color Pickers:
-  // Accent / Border color
   const [colorDraft, setColorDraft] = useState("#F97316");
-  // Text Font color
   const [textColorDraft, setTextColorDraft] = useState("#FFFFFF");
-  // Card Background Style & Color
   const [cardBgDraft, setCardBgDraft] = useState("glass");
   const [customCardBgHex, setCustomCardBgHex] = useState("#0A0A0C");
 
-  // Video Background Style (for bg-base)
   const [bgStyleDraft, setBgStyleDraft] = useState<"radial" | "linear" | "vignette" | "solid" | "cyberpunk" | "blueprint">("radial");
 
-  // Visual effect parameters
   const [orbSizeDraft, setOrbSizeDraft] = useState<number>(600);
   const [orbBlurDraft, setOrbBlurDraft] = useState<number>(140);
   const [gridSizeDraft, setGridSizeDraft] = useState<number>(40);
@@ -197,7 +191,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-[var(--text-primary)] outline-none"
       >
-        {/* Header */}
         <div className="h-11 px-4 border-b border-[var(--border-color)] bg-[var(--bg-card)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <span
@@ -229,11 +222,8 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
           </button>
         </div>
 
-        {/* Form Body */}
         <div className="p-4 space-y-3.5 text-xs overflow-y-auto max-h-[75vh]">
-          {/* Section 1: Type-Specific Content or Visual Controls */}
           {isVisualEffectLayer ? (
-            /* Visual Effect Layer Banner & Parameters */
             <div className="space-y-3">
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start gap-2.5">
                 <Sparkles className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -254,7 +244,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
                 </div>
               </div>
 
-              {/* Background Video Style Options (for bg-base) */}
               {isBaseLayer && (
                 <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2">
                   <div className="flex items-center justify-between">
@@ -295,7 +284,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
                 </div>
               )}
 
-              {/* Orb Specific Visual Parameters */}
               {isOrbLayer && (
                 <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2.5">
                   <span className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
@@ -363,7 +351,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
                 </div>
               )}
 
-              {/* Grid Specific Visual Parameters */}
               {isGridLayer && (
                 <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2.5">
                   <span className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
@@ -433,7 +420,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
                 </div>
               )}
 
-              {/* Compact Timeline Track Label (Optional rename) */}
               <div className="space-y-1">
                 <label className="text-[10px] text-[var(--text-muted)] block">
                   Timeline Track Label Name (Optional)
@@ -448,7 +434,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
               </div>
             </div>
           ) : isIconLayer ? (
-            /* Icon Box Symbol & Character Editing */
             <div className="space-y-3">
               <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/25 flex items-start gap-2.5">
                 <Award className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
@@ -505,7 +490,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
               </div>
             </div>
           ) : (
-            /* Text Content Layer (Hook headline, bullet points, category, subcategory, author, tag) */
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
@@ -530,9 +514,7 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
             </div>
           )}
 
-          {/* Section 2: Clean Color Pickers (NO PRESET BUTTON GRID - CLEAN COLOR PICKER ONLY) */}
           <div className="space-y-3">
-            {/* Color Picker 1: Text Font Color (for text layers) */}
             {!isVisualEffectLayer && !isIconLayer && (
               <ColorPickerField
                 label="Text Color"
@@ -542,7 +524,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
               />
             )}
 
-            {/* Color Picker 2: Accent / Border / Orb / Base Color */}
             <ColorPickerField
               label={
                 isVisualEffectLayer
@@ -560,7 +541,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
               onChange={setColorDraft}
             />
 
-            {/* Card Background Style & Color Selector (for Bullet Points & Badges) */}
             {hasCardBg && (
               <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2.5">
                 <div className="flex items-center justify-between">
@@ -597,7 +577,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
                   ))}
                 </div>
 
-                {/* If Custom Color is selected, show background color picker */}
                 {cardBgDraft === "custom" && (
                   <div className="pt-1">
                     <ColorPickerField
@@ -612,7 +591,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
             )}
           </div>
 
-          {/* Section 3: Timing Section */}
           <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
@@ -677,7 +655,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
             </div>
           </div>
 
-          {/* Section 4: Visibility Toggle */}
           <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Eye className="w-4 h-4 text-sky-400" />
@@ -718,7 +695,6 @@ export const ClipEditModal: React.FC<ClipEditModalProps> = ({
           </div>
         </div>
 
-        {/* Footer */}
         <div className="p-3 border-t border-[var(--border-color)] bg-[var(--bg-card)] flex items-center justify-between gap-2 shrink-0">
           <div>
             {layer.isCustom && onDeleteCustom && (

@@ -1,17 +1,7 @@
-//! Grease Pencil inbetweening (kernel parity K-GP8, section II.1): stroke
-//! interpolation between keyframes with auto-flip correction, padded
-//! resampling to a common point count, per-attribute interpolation
-//! (position, Bezier handles, radius, color) under the Blender easing
-//! families (`BLI_easing` at the pinned revision, operator defaults
-//! back=1.702, amplitude=0.15, period=0.15), and full sequence generation.
-//! Stroke data is plain slices/records so `geometry` stays independent of
-//! the `scene-core` datablock; callers convert at the bridge boundary.
 
 use super::smooth_stroke;
 use crate::core::math::Vec3;
 
-/// One GP stroke in geometry-space interop form: points with Bezier
-/// handles, per-point radius and RGBA color, and a cyclic flag.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpStrokeData {
     pub points: Vec<Vec3>,
@@ -23,7 +13,6 @@ pub struct GpStrokeData {
 }
 
 impl GpStrokeData {
-    /// Stroke from points only: handles on the points, radius 1, opaque black.
     pub fn new(points: Vec<Vec3>) -> Self {
         let n = points.len();
         Self {
@@ -79,8 +68,6 @@ impl GpStrokeData {
         }
     }
 
-    /// Stroke drawn in the opposite direction (points reversed, left/right
-    /// handles swapped accordingly).
     pub fn reversed(&self) -> Self {
         let n = self.points.len();
         let points: Vec<Vec3> = self.points.iter().rev().copied().collect();
@@ -101,7 +88,6 @@ impl GpStrokeData {
     }
 }
 
-/// Easing families of the GP interpolate operator (`InterpolationType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpEaseKind {
     Linear,
@@ -118,8 +104,6 @@ pub enum GpEaseKind {
     CustomCurve,
 }
 
-/// Easing direction (`eBezTriple_Easing` subset; Auto resolves to Out,
-/// matching the operator switch defaults at the pin).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpEaseDir {
     In,
@@ -128,7 +112,6 @@ pub enum GpEaseDir {
     InOut,
 }
 
-/// Numeric easing parameters (operator defaults at the pin).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GpEasingParams {
     pub back: f64,
@@ -198,7 +181,6 @@ fn bounce_out_unit(t: f64) -> f64 {
 }
 
 fn elastic_blend(time: f64, amplitude: f64, s: f64, mut f: f64) -> f64 {
-    // BLI_easing elastic_blend with change=duration=1.
     let t = s.abs();
     if amplitude != 0.0 {
         f *= amplitude;
@@ -278,8 +260,6 @@ fn expo_out_unit(t: f64) -> f64 {
     1.0 - ((2f64).powf(-10.0 * t) - POW_MIN) / (1.0 - POW_MIN)
 }
 
-/// Evaluates an easing family at `t` (clamped to `[0, 1]`), begin=0,
-/// change=1, duration=1 — the normalized form the GP operator uses.
 pub fn gp_ease(kind: GpEaseKind, dir: GpEaseDir, t: f64, params: &GpEasingParams) -> f64 {
     let t = t.clamp(0.0, 1.0);
     match kind {
@@ -447,7 +427,6 @@ pub fn gp_ease(kind: GpEaseKind, dir: GpEaseDir, t: f64, params: &GpEasingParams
     }
 }
 
-/// Stroke direction flip correction mode (`InterpolateFlipMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpFlipMode {
     None,
@@ -456,7 +435,6 @@ pub enum GpFlipMode {
     Auto,
 }
 
-/// Parameters for stroke interpolation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpInterpolateParams {
     pub ease_kind: GpEaseKind,
@@ -497,9 +475,6 @@ fn segments_cross_xy(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> bool {
     d1 * d2 < 0 && d3 * d4 < 0
 }
 
-/// Auto-flip detection (`compute_auto_flip` at the pin): true when the `to`
-/// stroke was drawn in the opposite direction and should be reversed before
-/// interpolating. Segment intersection is tested on XY projections.
 pub fn compute_auto_flip(from_points: &[Vec3], to_points: &[Vec3]) -> bool {
     if from_points.len() < 2 || to_points.len() < 2 {
         return false;
@@ -527,12 +502,6 @@ pub fn compute_auto_flip(from_points: &[Vec3], to_points: &[Vec3]) -> bool {
     (from_last - from_first).dot(to_last - to_first) < 0.0
 }
 
-/// Sample-index/factor pairs placing `dst_count` samples on a polyline
-/// (Blender `sample_curve_padded` semantics): with at least as many
-/// destination as source points, samples distribute over segments
-/// proportionally to length (each source point keeps a sample at factor 0);
-/// with fewer, samples are arc-length equidistant (last sample pinned to
-/// the final point for open curves).
 fn padded_samples(positions: &[Vec3], dst_count: usize, cyclic: bool) -> Vec<(usize, f64)> {
     let src = positions.len();
     if dst_count == 0 || src == 0 {
@@ -557,7 +526,6 @@ fn padded_samples(positions: &[Vec3], dst_count: usize, cyclic: bool) -> Vec<(us
     let mut out: Vec<(usize, f64)> = Vec::with_capacity(dst_count);
     if dst_count >= src {
         let free = dst_count - src;
-        // Point-to-sample map (arc lengths scaled into free-sample space).
         let mut map = Vec::with_capacity(src + 1);
         let mut acc = 0.0f64;
         map.push(0.0);
@@ -567,8 +535,6 @@ fn padded_samples(positions: &[Vec3], dst_count: usize, cyclic: bool) -> Vec<(us
         }
         map.push(if cyclic { total } else { acc });
         if total <= 1e-4 {
-            // Zero-length fallback: uniform by index (Blender fills the map
-            // with the index range before scaling).
             for (i, m) in map.iter_mut().enumerate() {
                 *m = i as f64;
             }
@@ -599,7 +565,6 @@ fn padded_samples(positions: &[Vec3], dst_count: usize, cyclic: bool) -> Vec<(us
         out.truncate(dst_count);
         out
     } else {
-        // Arc-length equidistant placement.
         let denom = if cyclic { dst_count as f64 } else { (dst_count - 1) as f64 };
         let mut cum = vec![0.0f64; src];
         for i in 1..src {
@@ -623,8 +588,6 @@ fn padded_samples(positions: &[Vec3], dst_count: usize, cyclic: bool) -> Vec<(us
     }
 }
 
-/// Resamples a stroke to exactly `dst_count` points (all fields sampled
-/// with the same indices/factors, `sample_curve_padded` semantics).
 pub fn sample_stroke_padded(stroke: &GpStrokeData, dst_count: usize) -> GpStrokeData {
     let samples = padded_samples(&stroke.points, dst_count, stroke.cyclic);
     let src = stroke.points.len();
@@ -647,7 +610,6 @@ pub fn sample_stroke_padded(stroke: &GpStrokeData, dst_count: usize) -> GpStroke
         colors: Vec::with_capacity(samples.len()),
         cyclic: stroke.cyclic,
     };
-    // Handles sample their own polylines with the same indices/factors.
     let hl: Vec<Vec3> = (0..src).map(|k| stroke.handle_left_at(k)).collect();
     let hr: Vec<Vec3> = (0..src).map(|k| stroke.handle_right_at(k)).collect();
     for &(i, f) in &samples {
@@ -698,10 +660,6 @@ fn lerp_stroke(a: &GpStrokeData, b: &GpStrokeData, u: f64) -> GpStrokeData {
     }
 }
 
-/// Interpolates between two keyframe stroke sets at mix factor `t`
-/// (0 = `from`, 1 = `to`), pairing strokes by index. Direction flips are
-/// corrected per `params.flip_mode`; both sides are padded to the larger
-/// point count before lerping all attributes.
 pub fn interpolate_strokes_between_frames(
     from: &[GpStrokeData],
     to: &[GpStrokeData],
@@ -755,8 +713,6 @@ pub fn interpolate_strokes_between_frames(
     Ok(out)
 }
 
-/// Generates the full interpolate sequence between two keyframe stroke
-/// sets: `steps + 1` frames at `t = i / steps` (both keyframes included).
 pub fn interpolate_sequence(
     from: &[GpStrokeData],
     to: &[GpStrokeData],
@@ -793,11 +749,9 @@ mod tests {
                 .abs()
                 < 1e-12
         );
-        // Bounce out at t=0.5: second branch, 7.5625*(0.5-1.5/2.75)^2+0.75.
         let t = 0.5 - 1.5 / 2.75;
         let expect = 7.5625 * t * t + 0.75;
         assert!((gp_ease(GpEaseKind::Bounce, GpEaseDir::Out, 0.5, &p) - expect).abs() < 1e-12);
-        // Back/elastic/expo endpoints are exact.
         for kind in [
             GpEaseKind::Back,
             GpEaseKind::Bounce,
@@ -811,7 +765,6 @@ mod tests {
                 assert!((gp_ease(kind, dir, 1.0, &p) - 1.0).abs() < 1e-9, "{kind:?} {dir:?} at 1");
             }
         }
-        // Back overshoots past 1 before settling (Out).
         assert!(gp_ease(GpEaseKind::Back, GpEaseDir::Out, 0.8, &p) > 1.0);
     }
 
@@ -822,7 +775,6 @@ mod tests {
         assert!(!compute_auto_flip(&from, &same_dir));
         let reversed = vec![v(2.0, 1.0), v(1.0, 1.0), v(0.0, 1.0)];
         assert!(compute_auto_flip(&from, &reversed));
-        // Crossing endpoint segments (the two diagonals) at a wide angle -> flip.
         let from2 = vec![v(0.0, 0.0), v(3.0, 0.0)];
         let to2 = vec![v(3.0, 3.0), v(0.0, 3.0)];
         assert!(compute_auto_flip(&from2, &to2));
@@ -837,16 +789,13 @@ mod tests {
             padded.points,
             vec![v(0.0, 0.0), v(0.5, 0.0), v(1.0, 0.0), v(2.0, 0.0), v(3.0, 0.0)]
         );
-        // Equal counts: identity (Blender's dst>=src branch, free=0).
         let same = sample_stroke_padded(&stroke, 3);
         assert_eq!(same.points, stroke.points);
-        // One extra sample lands in the longer segment (length-proportional).
         let four = sample_stroke_padded(&stroke, 4);
         assert_eq!(
             four.points,
             vec![v(0.0, 0.0), v(1.0, 0.0), v(2.0, 0.0), v(3.0, 0.0)]
         );
-        // Fewer destination points: arc-equidistant with pinned endpoints.
         let shrunk = sample_stroke_padded(&stroke, 2);
         assert_eq!(shrunk.points, vec![v(0.0, 0.0), v(3.0, 0.0)]);
     }
@@ -859,7 +808,6 @@ mod tests {
             vec![[1.0, 0.0, 0.0, 1.0]; 3],
             false,
         )];
-        // Drawn right-to-left one unit up: must not twist through itself.
         let to = vec![GpStrokeData::with_radii_colors_cyclic(
             vec![v(2.0, 1.0), v(1.0, 1.0), v(0.0, 1.0)],
             vec![0.2, 0.2, 0.2],
@@ -873,7 +821,6 @@ mod tests {
         assert!((mid[0].colors[0][0] - 0.5).abs() < 1e-12);
         assert!((mid[0].colors[0][2] - 0.5).abs() < 1e-12);
 
-        // QuadIn at t=0.5 eases to u=0.25.
         let eased = interpolate_strokes_between_frames(
             &from,
             &to,
@@ -887,7 +834,6 @@ mod tests {
         .unwrap();
         assert!((eased[0].points[0].y - 0.25).abs() < 1e-12, "y={}", eased[0].points[0].y);
 
-        // Count mismatch is a [CHECK] error.
         let err =
             interpolate_strokes_between_frames(&from, &[], 0.5, &params).unwrap_err();
         assert!(err.contains("[CHECK]"), "{err}");
@@ -918,7 +864,6 @@ mod tests {
         let empty = GpEasingParams::default();
         assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::Out, 0.37, &empty) - 0.37).abs() < 1e-12);
 
-        // Unsorted control points should be sorted by x and evaluated smoothly.
         let custom = GpEasingParams {
             custom_curve: vec![(1.0, 1.0), (0.5, 0.8), (0.0, 0.0)],
             ..Default::default()
@@ -926,11 +871,9 @@ mod tests {
         assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::In, 0.0, &custom) - 0.0).abs() < 1e-12);
         assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::Out, 0.5, &custom) - 0.8).abs() < 1e-12);
         assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::InOut, 1.0, &custom) - 1.0).abs() < 1e-12);
-        // Midpoint of [0, 0.5] hits 0.4; smoothstep at u=0.25 gives 0.8 * 0.15625 = 0.125.
         assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::Out, 0.25, &custom) - 0.4).abs() < 1e-12);
         assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::Out, 0.125, &custom) - 0.125).abs() < 1e-12);
 
-        // Deserializing without `custom_curve` defaults to empty vec.
         let de: GpEasingParams = serde_json::from_str(r#"{"back":1.7,"amplitude":0.15,"period":0.15}"#).unwrap();
         assert!(de.custom_curve.is_empty());
     }

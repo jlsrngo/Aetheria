@@ -1,14 +1,3 @@
-//! Aetheria Render — Pure GPU (`wgpu`) Renderer (`docs/RENDER.md`).
-//!
-//! Strictly consumes prepared GPU-ready data (`MeshData`, RGBA textures, `Camera3D`, `DrawItem`,
-//! `NprV3Settings`) and outputs rendered RGBA8/PNG frames.
-//!
-//! Zero domain-kernel dependencies: does NOT depend on Sculta, Hullyeah, Rigging,
-//! Motion Core, Material Core, or glTF/VRM loaders.
-//!
-//! Grouped by concern: [`pipeline`] (renderers & settings), [`scene`] (camera/mesh data),
-//! and [`color`] (Oklab math); WGSL sources live in `src/shaders/`. Every module is also
-//! re-exported at the crate root so existing `render_gpu::<module>` paths stay stable.
 
 pub mod color;
 pub mod pipeline;
@@ -47,7 +36,6 @@ pub use renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorS
 pub use ssgi_ssr::SsgiSsrSettings;
 pub use volumetric::GpuVolumeSettings;
 
-/// Encodes an RGBA8 pixel buffer (`width * height * 4`) to PNG bytes.
 pub fn encode_rgba_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut png_bytes: Vec<u8> = Vec::with_capacity((width * height) as usize);
     let mut cursor = std::io::Cursor::new(&mut png_bytes);
@@ -58,7 +46,6 @@ pub fn encode_rgba_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>
     Ok(png_bytes)
 }
 
-/// Decodes any supported raster image (PNG, JPEG, WebP, etc.) into `(width, height, rgba8)`.
 pub fn decode_rgba_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::load_from_memory(bytes)
         .map_err(|e| format!("Image decode failed: {}", e))?

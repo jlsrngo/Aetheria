@@ -1,8 +1,3 @@
-//! Geometry set (`geometry::core::geometry_set`, geometry-parity G2) — the multi-component
-//! geometry container mirroring Blender's `BKE_geometry_set.hh`: an owned/read-only bundle
-//! of Mesh, Curve, PointCloud, Volume, and Instance components, each with its own named
-//! attribute storage. Grease Pencil components live in `scene-core` datablocks (M14) and
-//! are intentionally not duplicated here (geometry must not depend on scene-core).
 
 use std::collections::BTreeMap;
 
@@ -13,8 +8,6 @@ use crate::core::mesh::PolyMesh;
 use crate::core::model::attributes::{AttributeDomain, GeometryAttributes, NamedAttribute};
 use crate::core::model::pointcloud::PointCloud;
 
-/// Ownership semantics (Blender `GeometryOwnershipType` equivalent, simplified):
-/// `Owned`/`Editable` components may be mutated through the set; `ReadOnly` cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GeometryOwnership {
@@ -23,14 +16,11 @@ pub enum GeometryOwnership {
     ReadOnly,
 }
 
-/// One instanced reference: a transform applied to a referenced component by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeometryInstance {
-    /// Name of the referenced component (e.g. `"mesh"` for the set's mesh component).
     pub reference: String,
     pub translation: Vec3,
-    /// Row-major 3×3 rotation.
     pub rotation: [[f64; 3]; 3],
     pub scale: Vec3,
 }
@@ -56,15 +46,12 @@ impl GeometryInstance {
     }
 }
 
-/// Regular voxel density volume (component payload; file IO is roadmap M39).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeGrid {
     pub origin: Vec3,
     pub voxel_size: f64,
-    /// Grid dimensions `(nx, ny, nz)` in cells.
     pub dims: [usize; 3],
-    /// Density per cell, row-major `x + nx * (y + ny * z)`.
     pub density: Vec<f32>,
 }
 
@@ -92,7 +79,6 @@ impl VolumeGrid {
         })
     }
 
-    /// Trilinear density sample, clamped to the grid extent.
     pub fn sample(&self, p: Vec3) -> f32 {
         let to_grid = |v: f64, lo: f64, max: usize| -> (usize, f64) {
             let g = ((v - lo) / self.voxel_size - 0.5).clamp(0.0, (max - 1) as f64);
@@ -126,18 +112,12 @@ impl VolumeGrid {
     }
 }
 
-/// Sparse OpenVDB-style bricked voxel grid (`8×8×8` leaf bricks over a
-/// `BTreeMap<(i32, i32, i32), Vec<f32>>`, §1C sparse volume substrate).
-/// Allocates memory strictly per active brick (`O(active bricks)`), supports
-/// arbitrary unbounded voxel coordinates, trilinear sampling, background
-/// pruning, and bidirectional conversion with dense [`VolumeGrid`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SparseVolumeGrid {
     pub origin: Vec3,
     pub voxel_size: f64,
     pub background: f32,
-    /// Map from brick index `(bx, by, bz)` (voxel `ix.div_euclid(8)`) to 512-cell brick.
     pub bricks: BTreeMap<(i32, i32, i32), Vec<f32>>,
 }
 
@@ -206,7 +186,6 @@ impl SparseVolumeGrid {
             .count()
     }
 
-    /// Drops inactive bricks whose cells stay within `tolerance` of `background`.
     pub fn prune(&mut self, tolerance: f32) {
         let tol = tolerance.abs().max(1e-12);
         let bg = self.background;
@@ -214,7 +193,6 @@ impl SparseVolumeGrid {
             .retain(|_, b| b.iter().any(|&v| (v - bg).abs() > tol));
     }
 
-    /// Trilinearly interpolates at world point `p` in sparse voxel space.
     pub fn sample(&self, p: Vec3) -> f32 {
         let gx = (p.x - self.origin.x) / self.voxel_size - 0.5;
         let gy = (p.y - self.origin.y) / self.voxel_size - 0.5;
@@ -294,14 +272,12 @@ impl SparseVolumeGrid {
     }
 }
 
-/// Multi-component geometry bundle (Blender `GeometrySet` equivalent).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeometrySet {
     pub ownership: GeometryOwnership,
     pub mesh: Option<PolyMesh>,
     pub mesh_attributes: GeometryAttributes,
-    /// Each spline is a polyline of points (evaluated curve geometry).
     pub curves: Vec<Vec<Vec3>>,
     pub curve_attributes: GeometryAttributes,
     pub pointcloud: Option<PointCloud>,
@@ -382,7 +358,6 @@ impl GeometrySet {
             ("pointcloud", AttributeDomain::Point) => Some(self.point_count()),
             ("curve", AttributeDomain::Curve) => Some(self.curve_count()),
             ("curve", AttributeDomain::Point) => {
-                // Point-domain curve attributes are per evaluated point.
                 Some(self.curves.iter().map(|c| c.len()).sum())
             }
             ("instance", AttributeDomain::Instance) => Some(self.instances.len()),
@@ -444,16 +419,12 @@ impl GeometrySet {
         Ok(())
     }
 
-    /// Merges `other` into this set: meshes append, points/curves/instances concatenate,
-    /// volume keeps the existing grid when both define one (documented v1 semantics).
     pub fn join(&mut self, mut other: GeometrySet) {
         match (&mut self.mesh, &other.mesh) {
             (Some(dst), Some(src)) => dst.append_mesh(src),
             (None, Some(src)) => self.mesh = Some(src.clone()),
             _ => {}
         }
-        // Re-key merged attributes by name (other wins on conflicts per mesh validation skipped:
-        // counts changed after append, so merged attributes are dropped rather than kept stale).
         self.mesh_attributes = GeometryAttributes::new();
         if let Some(pc) = other.pointcloud.take() {
             match &mut self.pointcloud {
@@ -473,7 +444,6 @@ impl GeometrySet {
         }
     }
 
-    /// Realizes instances referencing the `"mesh"` component into one merged mesh.
     pub fn realize_mesh_instances(&self) -> Result<PolyMesh, String> {
         let Some(source) = &self.mesh else {
             return Err("[CHECK] Geometry set has no mesh component to instance".into());
@@ -492,8 +462,6 @@ impl GeometrySet {
         Ok(out)
     }
 
-    /// Component bounds union over mesh vertices, points, curve points, and volume extent.
-    /// Instances are not expanded in v1 (use `realize_mesh_instances` first).
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -614,7 +582,6 @@ mod tests {
             vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
         )
         .unwrap();
-        // Center of the grid interpolates all corners -> mean 3.5.
         let center = volume.sample(Vec3::ZERO);
         assert!((center - 3.5).abs() < 0.75, "center sample {center}");
         let mut set = GeometrySet::new();

@@ -1,4 +1,3 @@
-//! History conversion & formatting for OpenAI/OpenCode compatible LLM turns.
 
 mod chat_messages;
 mod failures;

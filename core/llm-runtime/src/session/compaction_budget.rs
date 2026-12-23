@@ -1,8 +1,3 @@
-//! Token-Budget & Ceiling Calculation for Context Compaction (`W6`).
-//! Mirrors OpenCode `packages/core/src/session/compaction.ts` budget math:
-//! - Reserve margin (`max(16_000, floor(0.15 * window))` when `window >= 32_000`, else `floor(0.15 * window)`)
-//! - Measured prompt anchor + unmeasured tail token estimation
-//! - Background precompute lead threshold (`PRECOMPUTE_LEAD = 60_000`)
 
 use serde_json::Value;
 
@@ -30,9 +25,6 @@ impl Default for ModelContextLimit {
     }
 }
 
-/// Resolves `(context_window, output_limit)` for a configured model.
-/// Falls back to `context = 0` (unknown window — never triggers premature auto-compaction,
-/// matching OpenCode) and `output = 32_000` (`1_000_000 / 65_536` for recognized Gemini 2.x/3.x).
 pub fn resolve_model_context_limit(
     cfg: &Value,
     provider_id: &str,
@@ -77,7 +69,6 @@ pub fn resolve_model_context_limit(
     ModelContextLimit { context, output }
 }
 
-/// Largest prompt token total allowed before synchronous pre-step compaction triggers.
 pub fn calculate_ceiling(context_window: usize) -> usize {
     if context_window == 0 {
         return usize::MAX;
@@ -92,9 +83,6 @@ pub fn calculate_ceiling(context_window: usize) -> usize {
     context_window.saturating_sub(reserve)
 }
 
-/// Computes a context-fitted `max_tokens` output cap (mirrors OpenCode `outputLimit()`).
-/// Prevents providers from rejecting requests when `input_tokens + max_tokens > context_window`,
-/// while letting high-output models (e.g. Gemini 65k) use their full output capacity when headroom allows.
 pub fn compute_output_limit(model_limit: ModelContextLimit, estimated_input_tokens: usize) -> u64 {
     const MAX_CAP: usize = 128_000;
     const MIN_FLOOR: usize = 1_024;
@@ -108,8 +96,6 @@ pub fn compute_output_limit(model_limit: ModelContextLimit, estimated_input_toke
     headroom.min(model_out).max(MIN_FLOOR) as u64
 }
 
-/// Extracts total measured tokens (`input + cache.read + cache.write + output + reasoning`)
-/// from a persisted or recorded usage block, returning `None` when zero/missing.
 pub fn total_tokens_from_usage_json(tokens: &Value) -> Option<usize> {
     let input = tokens.get("input").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let output = tokens.get("output").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -141,8 +127,6 @@ pub fn total_tokens_from_recorded(usage: &RecordedUsage) -> Option<usize> {
     Some(prompt_side as usize + usage.tokens.output as usize + usage.tokens.reasoning as usize)
 }
 
-/// Computes `(cycle_start_tokens, current_total_tokens)` for pre-turn inspection of stored
-/// session history (skipping any history before the latest compacted checkpoint).
 pub fn measure_stored_history_tokens(history: &[Value]) -> (usize, usize) {
     let start_idx = history
         .iter()
@@ -194,7 +178,6 @@ pub fn measure_stored_history_tokens(history: &[Value]) -> (usize, usize) {
     (cycle_start, last_measured_total + tail_est)
 }
 
-/// Computes total prompt+tail tokens mid-turn after at least one LLM response in the active run.
 pub fn measure_in_turn_tokens(
     last_step_usage: Option<&RecordedUsage>,
     chat_messages: &[Value],
@@ -218,8 +201,6 @@ pub fn measure_in_turn_tokens(
     measured + tail_est
 }
 
-/// Matches OpenCode `PRECOMPUTE_LEAD` rule: fires when below ceiling yet within
-/// `min(60_000, floor((ceiling - cycle_start) / 2))` of ceiling.
 pub fn should_trigger_background_precompute(
     total_tokens: usize,
     cycle_start: usize,

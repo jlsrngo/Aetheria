@@ -1,4 +1,3 @@
-//! Credential store persistence and in-memory cache (`local-cli-credentials.json`).
 
 pub use super::cli_config_sync::register_local_cli_to_config;
 pub use super::vault_helpers::{

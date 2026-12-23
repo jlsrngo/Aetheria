@@ -1,7 +1,3 @@
-// Geometry Nodes editor panel (K-SIM23, minimal mount): node palette
-// grouped by family (zones framed), node-group list, Viewer toggles
-// and the attribute Spreadsheet. Graph evaluation stays in Rust
-// (`GeometryNodeGraph`); this panel emits typed requests only.
 import { useState } from "react";
 import { GEO_NODE_GROUPS, type SpreadsheetRow } from "./geoNodesPanelMath";
 
@@ -12,9 +8,7 @@ export type GeoNodeAction =
 
 interface Props {
   onAction: (action: GeoNodeAction) => void;
-  /** Attribute rows for the spreadsheet (from the evaluated mesh). */
   spreadsheet?: SpreadsheetRow[];
-  /** Registered node-group names (K-SIM15 nested groups). */
   nodeGroups?: string[];
 }
 

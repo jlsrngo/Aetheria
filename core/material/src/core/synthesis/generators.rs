@@ -1,16 +1,9 @@
-//! Procedural wear/weathering generators, 5 projection modes, 3-pass separable box blur,
-//! and Felzenszwalb-Huttenlocher Euclidean UV border distance transform (`generators.rs`).
-//!
-//! Adapted from TextureCraft `crates/compose/src/{wear.rs, sections.rs, uv_border_distance.rs, dripping_rust.rs}`
-//! (MIT OR Apache-2.0, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors).
-//! Pure CPU, deterministic, WASM-safe, domain-agnostic.
 
 use crate::image_buf::smoothstep;
 use crate::noise3d::{fbm_3d, worley_3d};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// 17 domain-agnostic procedural & geometry-driven mask generators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GeneratorKind {
@@ -55,7 +48,6 @@ impl GeneratorKind {
     ];
 }
 
-/// 5 spatial coordinate projection modes for procedural generators and fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectionKind {
@@ -77,7 +69,6 @@ impl ProjectionKind {
     ];
 }
 
-/// Evaluates a scalar 2D/3D procedural `sampler(x, y, z)` through any of the 5 projection modes.
 pub fn sample_projection(
     kind: ProjectionKind,
     pos: [f32; 3],
@@ -119,7 +110,6 @@ pub fn sample_projection(
     }
 }
 
-/// Configurable parameters for procedural wear and mask generators.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WearParams {
     #[serde(default = "def_half")]
@@ -195,7 +185,6 @@ impl Default for WearParams {
     }
 }
 
-/// Per-texel geometry inputs passed to [`evaluate_generator`].
 #[derive(Debug, Clone, Copy)]
 pub struct WearInputs {
     pub curvature: f32,
@@ -245,7 +234,6 @@ fn open_area(occlusion: f32, occlude_weight: f32, (offset, gain, width): (f32, f
     ((occlusion - cut_off) / width + 0.5).clamp(0.0, 1.0)
 }
 
-/// Evaluates one of the 16 procedural generators into `[0.0, 1.0]`.
 pub fn evaluate_generator(kind: GeneratorKind, params: &WearParams, inputs: &WearInputs) -> f32 {
     let dir_len = (params.direction[0] * params.direction[0]
         + params.direction[1] * params.direction[1]
@@ -465,8 +453,6 @@ pub fn evaluate_generator(kind: GeneratorKind, params: &WearParams, inputs: &Wea
     }
 }
 
-/// 1D squared Euclidean distance transform in-place (Felzenszwalb & Huttenlocher lower parabola envelope).
-/// `line` must start with `0.0` at covered/background border seeds and `f32::INFINITY` elsewhere.
 pub fn squared_distance_line(line: &mut [f32]) {
     let length = line.len();
     let input = line.to_vec();
@@ -509,8 +495,6 @@ pub fn squared_distance_line(line: &mut [f32]) {
     }
 }
 
-/// Computes normalized `[0..1]` Euclidean distance inward from UV island borders using
-/// Felzenszwalb-Huttenlocher exact EDT (`O(W * H)`). Returns `1.0` on island borders and `0.0` beyond `reach_uv`.
 pub fn compute_uv_border_distance(
     covered: &[bool],
     width: u32,
@@ -560,7 +544,6 @@ pub fn compute_uv_border_distance(
     out
 }
 
-/// Separable `O(W * H)` 3-pass sliding-window box blur approximating a Gaussian filter of radius `radius`.
 pub fn box_blur_scalar_3pass(values: &mut [f32], width: usize, height: usize, radius: usize) {
     if width == 0 || height == 0 || radius == 0 || values.len() < width * height {
         return;
@@ -569,7 +552,6 @@ pub fn box_blur_scalar_3pass(values: &mut [f32], width: usize, height: usize, ra
     let mut row_pref = vec![0.0f64; width + 1];
     let mut col_pref = vec![0.0f64; height + 1];
     for _ in 0..3 {
-        // Horizontal O(W) pass via row prefix sum
         for y in 0..height {
             let row = y * width;
             row_pref[0] = 0.0;
@@ -584,7 +566,6 @@ pub fn box_blur_scalar_3pass(values: &mut [f32], width: usize, height: usize, ra
                 tmp[row + x] = (sum / cnt) as f32;
             }
         }
-        // Vertical O(H) pass via column prefix sum
         for x in 0..width {
             col_pref[0] = 0.0;
             for y in 0..height {
@@ -601,7 +582,6 @@ pub fn box_blur_scalar_3pass(values: &mut [f32], width: usize, height: usize, ra
     }
 }
 
-/// Synthesizes a downward gravitational drip/streak field seeded from occluded/high texels along UV V+.
 pub fn compute_dripping_field(
     ao: &[f32],
     covered: &[bool],

@@ -1,8 +1,3 @@
-//! High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness queries.
-//!
-//! Portions adapted from TextureCraft `crates/bake/src/{cage/fitted_cage.rs, tracing/hemisphere.rs, map/transfer.rs}`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0)
-//! ported onto `geometry::bvh::MeshBvh` (`f64`, pure CPU, deterministic, WASM-safe).
 
 use crate::bvh::MeshBvh;
 use crate::math::Vec3;
@@ -11,7 +6,6 @@ use crate::uv_gbuffer::{SurfacePoint, NO_TRI};
 use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::TAU;
 
-/// Result of projecting a low-poly surface point onto a high-poly [`PolyMesh`].
 #[derive(Debug, Clone, Copy)]
 pub struct TransferHit {
     pub surface: SurfacePoint,
@@ -20,14 +14,12 @@ pub struct TransferHit {
     pub signed_height: f64,
 }
 
-/// Output of a cosine-weighted hemisphere visibility pass.
 #[derive(Debug, Clone, Copy)]
 pub struct HemisphereSampleResult {
     pub ao: f32,
     pub bent_normal: Vec3,
 }
 
-/// Deterministic 64-bit mixing hash (SplitMix64) used for Cranley-Patterson hemisphere rotation.
 #[inline]
 pub fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -49,7 +41,6 @@ fn orthonormal_basis(n: Vec3) -> (Vec3, Vec3) {
     (t, b)
 }
 
-/// Computes welded area-weighted vertex normals for `mesh`.
 fn welded_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
     let nv = mesh.verts.len();
     let mut raw = vec![Vec3::ZERO; nv];
@@ -99,8 +90,6 @@ fn welded_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
         .collect()
 }
 
-/// Computes automatic per-vertex cage reach (`Vec<f64>` aligned with `low.verts`)
-/// by fitting bi-directionally against `high`/`high_bvh` and BFS-propagating to uncovered neighbors.
 pub fn cage_reach(low: &PolyMesh, high: &PolyMesh, high_bvh: &MeshBvh) -> Vec<f64> {
     let nv = low.verts.len();
     if nv == 0 || high_bvh.tri_count() == 0 {
@@ -144,7 +133,6 @@ pub fn cage_reach(low: &PolyMesh, high: &PolyMesh, high_bvh: &MeshBvh) -> Vec<f6
         }
     }
 
-    // Project high-poly vertices back onto low vertices to catch outward high-poly peaks.
     let low_bvh = MeshBvh::build(low);
     for &hp in &high.verts {
         if let Some(cp) = low_bvh.nearest_point(hp, max_probe * max_probe) {
@@ -162,7 +150,6 @@ pub fn cage_reach(low: &PolyMesh, high: &PolyMesh, high_bvh: &MeshBvh) -> Vec<f6
         }
     }
 
-    // Spread reach across vertices with 0 probe hit via deterministic BFS.
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
     for f in &low.faces {
         let k = f.verts.len();
@@ -198,7 +185,6 @@ pub fn cage_reach(low: &PolyMesh, high: &PolyMesh, high_bvh: &MeshBvh) -> Vec<f6
     reach
 }
 
-/// Finds the nearest surface point on `high`/`high_bvh` within `max_dist` metres of `point`.
 pub fn nearest_surface(
     high: &PolyMesh,
     high_bvh: &MeshBvh,
@@ -229,8 +215,6 @@ pub fn nearest_surface(
     })
 }
 
-/// Transfers high-poly geometry onto a low-poly texel sample by casting a ray inward from
-/// `low_pt.pos + low_pt.shading_normal * max_frontal` over `ray_length = max_frontal + max_rear`.
 pub fn transfer_surface(
     high: &PolyMesh,
     high_bvh: &MeshBvh,
@@ -276,7 +260,6 @@ pub fn transfer_surface(
     })
 }
 
-/// Cosine-weighted Hammersley hemisphere occlusion + bent-normal accumulation (single ray pass).
 pub fn hemisphere_occlusion_and_bent_normal(
     bvh: &MeshBvh,
     origin: Vec3,
@@ -317,7 +300,6 @@ pub fn hemisphere_occlusion_and_bent_normal(
         let occ = match bvh.intersect_closest(start, dir, 1e-9, d_max) {
             Some(h) => {
                 let f = (h.t / d_max).clamp(0.0, 1.0);
-                // Smooth Hermite distance attenuation (`1 - 3f^2 + 2f^3`)
                 1.0 - f * f * (3.0 - 2.0 * f)
             }
             None => 0.0,
@@ -339,8 +321,6 @@ pub fn hemisphere_occlusion_and_bent_normal(
     HemisphereSampleResult { ao, bent_normal }
 }
 
-/// Estimates local object thickness `[0.0, 1.0]` normalized against `d_max` by casting rays
-/// over the inward hemisphere (`-normal`).
 pub fn thickness_at(
     bvh: &MeshBvh,
     origin: Vec3,

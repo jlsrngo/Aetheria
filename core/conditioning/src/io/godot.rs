@@ -1,9 +1,5 @@
-//! Godot 4 .tscn exporter.
 use crate::io::prelude::*;
 
-/// Export pure-Rust Godot 4 `.tscn` (`StaticBody3D` + `ConvexPolygonShape3D` collision hulls, Y-up meters).
-/// For multi-part articulated assemblies (`decompose(per_part=true)`), creates a root `Node3D`
-/// with one `StaticBody3D` child per named sub-part and parents each part's collision shapes under it.
 pub fn export_godot_tscn(asset: &AssetState) -> String {
     let to_yup = |p: Vec3| -> (f64, f64, f64) { (p.x, p.z, -p.y) };
     let mut sub_res = String::new();

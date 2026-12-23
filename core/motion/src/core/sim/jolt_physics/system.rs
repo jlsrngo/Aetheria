@@ -1,4 +1,3 @@
-//! Authoritative `JoltPhysicsSystem` state, body accessors, and adapter contract.
 use super::backend::RapierBackend;
 use super::body::{BodyCreationSettings, JoltBody};
 use super::contact::JoltContactManifold;
@@ -8,7 +7,6 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// K-SIM9 record of a breakable constraint that exceeded its threshold.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrokenConstraintEvent {
     pub body_a: JoltBodyId,
@@ -16,7 +14,6 @@ pub struct BrokenConstraintEvent {
     pub impulse: f32,
 }
 
-/// Per-body state snapshot for deterministic timeline scrubbing & caching (`MOT-03`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoltBodySnapshot {
     pub position: Vec3,
@@ -27,7 +24,6 @@ pub struct JoltBodySnapshot {
     pub sleep_time: f32,
 }
 
-/// Complete world snapshot at one simulation frame/time (`MOT-03`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoltWorldSnapshot {
     pub frame: i32,
@@ -35,7 +31,6 @@ pub struct JoltWorldSnapshot {
     pub bodies: BTreeMap<JoltBodyId, JoltBodySnapshot>,
 }
 
-/// Complete deterministic pure-Rust `JoltPhysicsSystem`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoltPhysicsSystem {
     pub gravity: Vec3,
@@ -43,22 +38,17 @@ pub struct JoltPhysicsSystem {
     pub position_steps: usize,
     pub baumgarte: f32,
     pub slop: f32,
-    /// Substeps per `update(dt)` call (Blender `rigidbody.cc` default = 10).
     #[serde(default = "default_jolt_substeps")]
     pub substeps: u32,
-    /// Accumulated simulation time in seconds advanced via `update(dt)`.
     #[serde(default)]
     pub sim_time_s: f32,
     pub bodies: BTreeMap<JoltBodyId, JoltBody>,
     pub constraints: Vec<JoltConstraint>,
     pub last_contacts: Vec<JoltContactManifold>,
-    /// K-SIM8 allow sleeping (deactivation) globally.
     #[serde(default = "default_true_sleep")]
     pub allow_sleeping: bool,
-    /// K-SIM9 breakable-constraint break events accumulated this session.
     #[serde(default)]
     pub broken_constraints: Vec<BrokenConstraintEvent>,
-    /// Cached rigid-body snapshots keyed by frame index for backward/forward scrubbing.
     #[serde(default)]
     pub snapshots: BTreeMap<i32, JoltWorldSnapshot>,
     next_id: u32,
@@ -101,9 +91,6 @@ impl JoltPhysicsSystem {
         Self::default()
     }
 
-    /// Executes one deterministic `Update(dt)` backed by `rapier3d`,
-    /// splitting `dt` into at least `self.substeps` equal substeps so slow-FPS
-    /// frames never suffer silent `dt` clamping (`MOT-03`).
     pub fn update(&mut self, dt: f32) -> &[JoltContactManifold] {
         if !dt.is_finite() || dt <= 0.0 {
             return &self.last_contacts;
@@ -153,6 +140,7 @@ impl JoltPhysicsSystem {
             collision_collections: settings.collision_collections,
             sleep_linear_threshold: settings.sleep_linear_threshold,
             sleep_angular_threshold: settings.sleep_angular_threshold,
+            ccd_enabled: settings.ccd_enabled,
         };
         self.bodies.insert(id, body);
         id
@@ -162,9 +150,6 @@ impl JoltPhysicsSystem {
         self.constraints.push(c);
     }
 
-    /// K-SIM9 Connect: chains consecutive bodies with Point constraints
-    /// (anchors at the midpoint between current centers, in local space).
-    /// Returns the number of constraints created.
     pub fn connect_chain(&mut self, ids: &[JoltBodyId]) -> Result<usize, String> {
         if ids.len() < 2 {
             return Err("[CHECK] connect_chain needs at least 2 bodies".into());
@@ -231,7 +216,6 @@ impl JoltPhysicsSystem {
         }
     }
 
-    /// K-SIM8 wake helper (also used internally by contact wakes).
     pub fn wake_body(&mut self, id: JoltBodyId) {
         if let Some(b) = self.bodies.get_mut(&id) {
             b.sleeping = false;
@@ -239,7 +223,6 @@ impl JoltPhysicsSystem {
         }
     }
 
-    /// Captures all body transforms and velocities at `(frame, time_s)`.
     pub fn record_snapshot(&mut self, frame: i32, time_s: f32) {
         let mut snap_bodies = BTreeMap::new();
         for (&id, b) in &self.bodies {
@@ -265,7 +248,6 @@ impl JoltPhysicsSystem {
         );
     }
 
-    /// Restores rigid body transforms/velocities from cached `frame` (`false` if missing).
     pub fn restore_snapshot(&mut self, frame: i32) -> bool {
         let Some(snap) = self.snapshots.get(&frame).cloned() else {
             return false;
@@ -284,7 +266,6 @@ impl JoltPhysicsSystem {
         true
     }
 
-    /// Looks up the latest snapshot at or near `time_s` for non-destructive timeline scrubbing.
     pub fn snapshot_at_time(&self, time_s: f32) -> Option<&JoltWorldSnapshot> {
         let mut best: Option<&JoltWorldSnapshot> = None;
         let mut best_diff = f32::INFINITY;
@@ -301,8 +282,6 @@ impl JoltPhysicsSystem {
     }
 }
 
-/// Explicit physics adapter contract owned by Motion Core so backends (Jolt pure-Rust, native Motion
-/// `PhysicsWorld`, or future external solvers) plug in without duplicating motion intent.
 pub trait PhysicsAdapter {
     fn step_fixed(&mut self, dt: f32);
     fn body_transform(&self, label: &str) -> Option<(Vec3, Quat)>;

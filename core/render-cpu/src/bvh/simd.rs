@@ -1,5 +1,3 @@
-//! Portable 4-wide SIMD (`F32x4`) with explicit `aarch64` NEON, `x86_64` SSE2, `wasm32` simd128,
-//! and scalar fallback — zero external dependencies.
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod imp {

@@ -1,4 +1,3 @@
-//! SFX/BGM synthesis, WAV RMS analysis, and default SFX cues.
 use serde_json::{json, Value};
 use std::path::Path;
 use tokio::process::Command;
@@ -141,8 +140,6 @@ sfx_engine.generate_showreel_bgm_track(
     Ok(())
 }
 
-/// Computes per-frame normalized RMS levels (`levels.json`) and optional energy-aligned `words.json`
-/// from a WAV file using `sfx_engine.py`.
 pub(crate) async fn analyze_wav_rms_and_words(
     wav_path: &Path,
     levels_json_path: &Path,
@@ -194,7 +191,6 @@ if words_s:
     Ok(())
 }
 
-/// Generates deterministic default SFX cues (transition + beat accents) when `sfxCues` is omitted.
 pub fn default_sfx_cues_for_scene(
     scene_idx: usize,
     total_scenes: usize,

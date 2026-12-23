@@ -1,4 +1,3 @@
-//! Sculta-DSL: Compact EBNF-specified positional line-oriented modeling dialect.
 
 use crate::core::boolean::BoolOp;
 use crate::core::math::Vec3;
@@ -6,7 +5,6 @@ use crate::core::selector::{EdgeSelector, FaceSelector};
 use crate::core::{PolyMesh, Scene};
 
 fn parse_f(s: &str, line: usize) -> Result<f64, String> {
-    // `inf`, `nan` and `1e999` parse as f64 too: a non-finite operand or result is an error, not a value.
     let finite = |v: f64| {
         if v.is_finite() {
             Ok(v)
@@ -14,7 +12,6 @@ fn parse_f(s: &str, line: usize) -> Result<f64, String> {
             Err(format!("line {line}: non-finite number '{s}'"))
         }
     };
-    // Support simple literal ratios and products like `2.0/3` or `0.5*2`.
     if let Ok(v) = s.parse::<f64>() {
         return finite(v);
     }
@@ -70,7 +67,6 @@ fn is_axis_tok(tok: &str) -> bool {
     parse_axis_tok(tok).is_some()
 }
 
-/// Parse a primitive expression starting at `tokens[idx]`, returning `(mesh, next_idx, multi_at)`.
 fn parse_prim(
     scene: &mut Scene,
     tokens: &[&str],
@@ -244,7 +240,6 @@ fn parse_prim(
         _ => return Err(format!("line {line}: unknown primitive '{kind}'")),
     };
 
-    // Parse trailing opts: ax, rot, z0, @ x y z [, x y z ...]
     let mut placements: Vec<Vec3> = Vec::new();
     let mut z0_opt: Option<f64> = None;
     let mut rot_opt: Option<Vec3> = None;
@@ -286,7 +281,6 @@ fn parse_prim(
             }
             "@" => {
                 idx += 1;
-                // Collect comma-separated triples: either `x y z , x2 y2 z2` or `x,y,z`
                 let rest = tokens[idx..].join(" ");
                 idx = tokens.len();
                 for group in rest.split(',') {
@@ -344,14 +338,12 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
         if scene.max_statements > 0 && stmts > scene.max_statements {
             return Err(format!("script exceeds maximum statement limit ({})", scene.max_statements));
         }
-        // Normalize commas around '@' while keeping `r,z` pairs intact
         let normalized = stripped.replace(" ,", ",").replace(", ", " , ");
         let tokens: Vec<&str> = normalized.split_whitespace().collect();
         if tokens.is_empty() {
             continue;
         }
         let cmd = tokens[0];
-        // Enforce exact arity on fixed-argument commands so stray trailing tokens error explicitly.
         let fixed_arity: Option<(usize, &str)> = match cmd {
             "bev" => Some((5, "bev ID edge_sel w [segs]")),
             "shl" => Some((4, "shl ID t [open|closed]")),
@@ -537,7 +529,6 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
                 }
                 scene.unit = crate::core::Unit::parse(tokens[1]).map_err(|e| format!("line {line}: {e}"))?;
             }
-            // Allow omitting 'new' shorthand: `box ID sx sy sz`
             other if is_prim_kw(other) => {
                 if tokens.len() < 2 {
                     return Err(format!("line {line}: {other} requires ID ..."));

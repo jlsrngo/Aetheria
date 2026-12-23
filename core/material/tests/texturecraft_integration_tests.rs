@@ -54,7 +54,6 @@ fn ten_mesh_maps_and_high_to_low_transfer_meet_g4_g9_g11_g12() {
         assert_eq!(img.height, 64);
     }
 
-    // G9 determinism check across key outputs
     assert_eq!(
         baked_a.normal.as_ref().unwrap().pixels,
         baked_b.normal.as_ref().unwrap().pixels
@@ -64,7 +63,6 @@ fn ten_mesh_maps_and_high_to_low_transfer_meet_g4_g9_g11_g12() {
         baked_b.bent_normal.as_ref().unwrap().pixels
     );
 
-    // G12 bent normal unit length check + height variation check
     let bn = baked_a.bent_normal.as_ref().unwrap();
     let mut unit_ok = 0usize;
     for y in 0..bn.height {
@@ -191,7 +189,6 @@ fn sixteen_generators_edt_and_five_projections_evaluate_validly() {
         assert!(s.is_finite() && (0.0..=1.0).contains(&s));
     }
 
-    // Also verify RNM identity
     let flat = [0.5, 0.5, 1.0];
     let tilted = [0.7, 0.4, 0.9];
     let res = rnm(tilted, flat);
@@ -240,7 +237,6 @@ fn smart_masks_24_smart_materials_21_and_new_ir_ops_work_end_to_end() {
         );
     }
 
-    // Verify new MaterialGraph IR ops (`blend`, `levels`, `wear_mask`) and new AttrKinds
     let ir_json = r#"{
       "version": 1,
       "nodes": {
@@ -267,7 +263,6 @@ fn smart_masks_24_smart_materials_21_and_new_ir_ops_work_end_to_end() {
 
 #[test]
 fn painting_crosses_uv_seams_via_bvh_and_commits_cleanly() {
-    // Two triangles sharing the 3D edge (0,0,0)-(0,1,0) but placed on opposite UV islands!
     let mut m = PolyMesh::new();
     let v0 = m.add_vert(Vec3::new(-0.5, 0.0, 0.0));
     let v1 = m.add_vert(Vec3::new(0.0, 0.0, 0.0));
@@ -310,7 +305,6 @@ fn painting_crosses_uv_seams_via_bvh_and_commits_cleanly() {
         blend: BlendMode::Normal,
     };
 
-    // Stamp at the shared 3D seam midpoint (0, 0.5, 0)
     rasterize_3d_stamp(
         &mut canvas,
         &m,
@@ -330,14 +324,12 @@ fn painting_crosses_uv_seams_via_bvh_and_commits_cleanly() {
     );
     commit_paint_onto_maps(&canvas, &mut baked);
 
-    // Check green channel increased on BOTH UV islands near the shared seam
     let px_left = baked.albedo.get((0.22 * 64.0) as u32, (0.30 * 64.0) as u32);
     let px_right = baked.albedo.get((0.78 * 64.0) as u32, (0.68 * 64.0) as u32);
     assert!(
         px_left[1] > 0.70 && px_right[1] > 0.70,
         "3D brush dab must paint across both split UV islands: left={px_left:?}, right={px_right:?}"
     );
-    // Painting height=0.9 onto 0.5 baseline must also perturb normals from flat [0.5, 0.5, 1.0]
     let n_edge = baked.normal.get((0.20 * 64.0) as u32, (0.25 * 64.0) as u32);
     assert!(n_edge[2] > 0.5, "committed normal must stay outward +Z");
 }
@@ -347,7 +339,6 @@ fn audit_batch1_fixes_dilation_z_up_position_thin_ir_and_g7_ids_hold() {
     use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
     use material::bake::{bake_material, BakeParams};
 
-    // 1. Pull-push must preserve BFS-dilated gutter texel color without overwriting with coarse background.
     let mut quad = PolyMesh::new();
     let v0 = quad.add_vert(Vec3::new(0.0, 0.0, 0.0));
     let v1 = quad.add_vert(Vec3::new(1.0, 0.0, 0.0));
@@ -371,7 +362,6 @@ fn audit_batch1_fixes_dilation_z_up_position_thin_ir_and_g7_ids_hold() {
     )
     .expect("bake quad maps");
     let id_map = bmaps.id.as_ref().unwrap();
-    // 1px outside UV square (x=7, y=16) was filled by BFS dilation with same ID color as interior (x=16, y=16).
     let inner = id_map.get(16, 16);
     let gutter = id_map.get(7, 16);
     assert!(
@@ -381,7 +371,6 @@ fn audit_batch1_fixes_dilation_z_up_position_thin_ir_and_g7_ids_hold() {
         "pull-push must preserve BFS-dilated gutter color: inner={inner:?}, gutter={gutter:?}"
     );
 
-    // 2. Z-up Position & ThinAreas generators work as intended (`ground_dirt` peaks at z=0, `dust_top` at z=1).
     let reg = PresetRegistry::builtin();
     let ground_mask = evaluate_smart_mask(reg.get_smart_mask("ground_dirt").unwrap(), &bmaps, &quad);
     let g_pos_bot = evaluate_generator(
@@ -443,7 +432,6 @@ fn audit_batch1_fixes_dilation_z_up_position_thin_ir_and_g7_ids_hold() {
     );
     assert!(thin_val > 0.8 && thick_val < 0.1, "thin={thin_val}, thick={thick_val}");
 
-    // 3. bake_material propagates Thickness & MatId into IR graphs.
     let ir_attr_json = r#"{
       "version": 1,
       "nodes": {
@@ -477,7 +465,6 @@ fn audit_batch1_fixes_dilation_z_up_position_thin_ir_and_g7_ids_hold() {
     .unwrap();
     assert!(baked_ir.orm.pixels.chunks_exact(4).any(|px| px[1] < 240));
 
-    // 4. validate_graph rejects NaN on Blend/Levels/WearMask.
     let bad_blend: MaterialGraph = serde_json::from_value(serde_json::json!({
         "version": 1,
         "nodes": { "b": { "op": "blend", "mode": "overlay", "a": 0.5, "b": 0.5, "factor": 0.5 } },
@@ -490,7 +477,6 @@ fn audit_batch1_fixes_dilation_z_up_position_thin_ir_and_g7_ids_hold() {
     }
     assert!(CompiledGraph::compile(&bad_nan, "nan_blend").is_err());
 
-    // 5. G7 check: no domain/anatomy object-noun IDs in built-in presets.
     for forbidden in ["military_paint", "bronze_statue", "brick_mossy", "fingerprints"] {
         assert!(reg.get_smart_material(forbidden).is_none());
         assert!(reg.get_smart_mask(forbidden).is_none());

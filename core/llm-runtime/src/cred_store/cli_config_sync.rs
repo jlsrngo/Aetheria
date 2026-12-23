@@ -1,4 +1,3 @@
-//! Registers harvested Local CLI credentials and model lists into `aetheria.json` under `local-cli`.
 
 use super::store::get_all_credentials;
 use crate::paths::aetheria_config_dir;

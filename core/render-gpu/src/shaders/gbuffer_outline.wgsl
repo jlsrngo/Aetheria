@@ -1,18 +1,7 @@
-// Pilar 2 Pass 2: 5-Tier Priority Cascade G-Buffer Stylized Outline (`NprV3`).
-//   Tier 1: Outer Silhouette (4-connected Manhattan dilation 1..3 px)
-//   Tier 2: Inner Overlap (slope-predicted DepthEdge: prevents self-outlining on curved skin/torso)
-//   Tier 3: Object Boundary (connected-component object_id difference at joint/bangs/collar seams)
-//   (Barrier: suppresses Tier 4/5 across depth overlaps)
-//   Tier 4: Normal Crease (dot(n_i, n_j) < cos(crease_angle))
-//   Tier 5: Pre-Lit Albedo OKLab Edge (immune to cel lighting shadow borders)
-// Edge tint uses perceptual OKLab lightness darkening (`shift_lightness`).
 
 struct OutlineUniform {
-    // x = ssaa_w, y = ssaa_h, z = vertical_fov_radians, w = scene_distance
     dims: vec4<f32>,
-    // x = outline_darken (0.50), y = normal_crease_cos (cos 50°), z = albedo_thresh_sq, w = dilate_radius (0 or 1..3)
     params: vec4<f32>,
-    // rgb = explicit sRGB ink color when w > 0.5; otherwise falls back to oklab_darken_srgb
     ink_color: vec4<f32>,
 };
 
@@ -125,39 +114,32 @@ fn pair_has_edge(
     let nz_j = textureLoad(normal_tex, ccj, 0);
     let alb_j = textureLoad(albedo_tex, ccj, 0);
 
-    // Order near / far along view Z (normalized 0..1)
     let i_is_far = nz_i.w >= nz_j.w;
     let d_near = min(nz_i.w, nz_j.w);
     let d_far = max(nz_i.w, nz_j.w);
     let scene_rad = max(u.dims.w, 0.1);
     let n_far = select(nz_j.xyz, nz_i.xyz, i_is_far);
-    // Direction from far toward near
     let step_fn = select(-step_dir, step_dir, i_is_far);
 
-    // Normalized linear depth is d / far; restore normalized pixel footprint in [0..1] depth units.
     let ps = ((2.0 * tan(u.dims.z * 0.5) * max(d_far * scene_rad, 1e-4)) / max(u.dims.y, 1.0)) / scene_rad;
     let slope_num = n_far.x * step_fn.x - n_far.y * step_fn.y;
     let z_pred = d_far + (slope_num / max(n_far.z, 0.05)) * ps;
     let overlap = d_near < (z_pred - (0.05 / scene_rad + 1.5 * ps));
 
-    // Tier 2: Inner Overlap (draw cleanly on far pixel)
     if (overlap) {
         return i_is_far;
     }
 
-    // Tier 3: Connected-Component / Object Boundary (bangs-forehead, collar-neck)
     if (id_i != id_j) {
         return i_is_far || (abs(nz_i.w - nz_j.w) < 1e-4 && id_i < id_j);
     }
 
-    // Tier 4: Normal Crease (when NOT an overlap edge)
     let ni = normalize(nz_i.xyz);
     let nj = normalize(nz_j.xyz);
     if (dot(ni, nj) < u.params.y && nz_i.z <= nz_j.z) {
         return true;
     }
 
-    // Tier 5: Pre-Lit Albedo OKLab Edge (immune to lighting shadow boundaries)
     if (oklab_dist_sq_srgb(alb_i.rgb, alb_j.rgb) > u.params.z) {
         let li = dot(alb_i.rgb, vec3<f32>(0.299, 0.587, 0.114));
         let lj = dot(alb_j.rgb, vec3<f32>(0.299, 0.587, 0.114));
@@ -176,7 +158,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let id_i = textureLoad(object_id_tex, clamp_coord(ci), 0).r;
     let darken = u.params.x;
 
-    // Tier 1: Outer Silhouette (1..3 px Manhattan dilation around foreground object_id > 0u)
     if (id_i == 0u) {
         if (u.params.w <= 0.001) {
             return shaded;
@@ -209,7 +190,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let alb_i = textureLoad(albedo_tex, clamp_coord(ci), 0);
 
     var draw_edge = false;
-    // Check 4-connected neighbors: Right, Down, Left, Up so edge ownership ("far" pixel) catches every pair symmetrically
     if (pair_has_edge(ci, ci + vec2<i32>(1, 0), id_i, nz_i, alb_i, vec2<f32>(1.0, 0.0))) { draw_edge = true; }
     if (!draw_edge && pair_has_edge(ci, ci + vec2<i32>(0, 1), id_i, nz_i, alb_i, vec2<f32>(0.0, 1.0))) { draw_edge = true; }
     if (!draw_edge && pair_has_edge(ci, ci + vec2<i32>(-1, 0), id_i, nz_i, alb_i, vec2<f32>(-1.0, 0.0))) { draw_edge = true; }

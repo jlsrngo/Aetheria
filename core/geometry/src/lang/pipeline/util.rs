@@ -1,11 +1,9 @@
-//! Numeric, string, warning, and deterministic-random pipeline helpers.
 use super::prelude::*;
 use super::*;
 
 pub(crate) const MAX_PARSE_DEPTH: usize = 128;
 pub(crate) const MAX_BATCH_POINTS: usize = 512;
 
-/// Every item of a non-empty list as a mesh (a list piped or passed where a mesh is expected).
 pub(crate) fn mesh_list(items: Vec<Val>, ctx: &str) -> Result<Vec<PolyMesh>, String> {
     if items.is_empty() {
         return Err(format!("{ctx}: expected mesh, got an empty list"));
@@ -32,7 +30,6 @@ pub(crate) const MAX_TOTAL_COMP_STEPS: usize = 8192;
 pub(crate) const MAX_MACRO_DEPTH: usize = 16;
 pub(crate) const MAX_MACRO_CALLS: usize = 2048;
 
-/// Count-like arguments (segs, levels, n, degree) must be whole non-negative integers.
 pub(crate) fn whole_count(v: f64, ctx: &str) -> Result<usize, String> {
     if v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v <= 1.0e9 {
         Ok(v as usize)
@@ -43,7 +40,6 @@ pub(crate) fn whole_count(v: f64, ctx: &str) -> Result<usize, String> {
     }
 }
 
-/// Whole signed integer helper for `range(start, stop, step)` bounds.
 pub(crate) fn whole_int(v: f64, ctx: &str) -> Result<i64, String> {
     if v.is_finite() && v.fract() == 0.0 && v.abs() <= 1.0e9 {
         Ok(v as i64)
@@ -54,8 +50,6 @@ pub(crate) fn whole_int(v: f64, ctx: &str) -> Result<i64, String> {
     }
 }
 
-/// Orients a z-axis primitive (cyl/cone/pipe) along `axis=` x, y or z in any case (default z).
-/// Any other value is an error, never a silent z.
 pub(crate) fn orient_along_axis(
     m: &mut PolyMesh,
     axis: Option<&Val>,
@@ -69,7 +63,6 @@ pub(crate) fn orient_along_axis(
             "z" => {}
             _ => return Err(format!("{ctx}: invalid axis '{s}' (use x, y, z)")),
         },
-        // A bare x, y or z that names a variable or part arrives here as that value.
         Some(v) => {
             let got = match v {
                 Val::Num(n) => n.to_string(),
@@ -91,9 +84,6 @@ pub(crate) fn check_finite(v: f64, ctx: &str) -> Result<f64, String> {
     }
 }
 
-/// The axis of radial and deform, given by keyword or position: z when absent, else the first
-/// letter of a string, as mirror and align read it; the kernel refuses a letter other than x, y or
-/// z. Any other value used to mean z.
 pub(crate) fn axis_letter(v: Option<&Val>, ctx: &str) -> Result<char, String> {
     let got = match v {
         None => return Ok('z'),
@@ -103,7 +93,6 @@ pub(crate) fn axis_letter(v: Option<&Val>, ctx: &str) -> Result<char, String> {
                 .next()
                 .ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)"))
         }
-        // A bare x, y or z that names a variable or part arrives here as that value.
         Some(Val::Num(n)) => n.to_string(),
         Some(Val::Bool(b)) => b.to_string(),
         Some(Val::List(_)) => "a list".to_string(),
@@ -112,7 +101,6 @@ pub(crate) fn axis_letter(v: Option<&Val>, ctx: &str) -> Result<char, String> {
     Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"))
 }
 
-/// A result of `-0.0` becomes `0.0`, so it never prints or exports as `-0`.
 pub(crate) fn no_negative_zero(v: f64) -> f64 {
     if v == 0.0 {
         0.0
@@ -121,12 +109,10 @@ pub(crate) fn no_negative_zero(v: f64) -> f64 {
     }
 }
 
-/// Result of a new maths function: an error if not finite (as `sqrt`), and `0.0` for `-0.0`.
 pub(crate) fn finite_result(v: f64, ctx: &str) -> Result<Val, String> {
     Ok(Val::Num(no_negative_zero(check_finite(v, ctx)?)))
 }
 
-/// `a % b` as in Python: the remainder takes the sign of `b`, so `-1 % 3` is 2. `None` when `b` is 0.
 pub(crate) fn floored_rem(a: f64, b: f64) -> Option<f64> {
     if b == 0.0 {
         return None;
@@ -140,7 +126,6 @@ pub(crate) fn floored_rem(a: f64, b: f64) -> Option<f64> {
     Some(no_negative_zero(r))
 }
 
-/// SplitMix64 finaliser: every input bit affects every output bit.
 pub(crate) fn mix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -148,11 +133,6 @@ pub(crate) fn mix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// A `rand` argument must be a whole number within 2^32. Platform maths (`sin`, `cos`, `atan2`, `pow`)
-/// can differ in the last bit between native and WASM; below 2^32 that cannot turn one whole number into
-/// another, so such a value passed straight in fails on at least one target (from 2^52 up every double is
-/// whole). A whole number computed from it (`round`, a subtraction) can still differ between targets.
-/// The message leaves the value out: the targets print it with different digits.
 pub(crate) fn rand_arg(v: f64, arg: &str, ctx: &str) -> Result<f64, String> {
     if v.fract() == 0.0 && v.abs() <= 4_294_967_296.0 {
         Ok(v)
@@ -161,8 +141,6 @@ pub(crate) fn rand_arg(v: f64, arg: &str, ctx: &str) -> Result<f64, String> {
     }
 }
 
-/// `rand(i, seed)`: a number in `[0, 1)` fixed by its two arguments. There is no generator state,
-/// so the same arguments give the same number on every run and platform, whatever the call order.
 pub(crate) fn seeded_rand(i: f64, seed: f64) -> f64 {
     let h = mix64(no_negative_zero(i).to_bits() ^ mix64(no_negative_zero(seed).to_bits()));
     (h >> 11) as f64 / (1u64 << 53) as f64

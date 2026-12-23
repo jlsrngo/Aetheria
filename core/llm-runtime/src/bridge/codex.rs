@@ -9,9 +9,6 @@ use super::extract_content_text;
 use super::schema::normalize_openai_schema;
 use crate::cred_store::{decode_jwt_payload, ensure_fresh_credential, refresh_credential_source};
 
-// ============================================================================
-// 4. CODEX (ChatGPT Backend Responses API)
-// ============================================================================
 fn normalize_codex_model(model: &str) -> &str {
     model.strip_prefix("codex/").unwrap_or(model)
 }

@@ -1,4 +1,3 @@
-//! Message/event emitter & pending question delegation.
 use crate::paths::{gen_id, now_ms};
 use serde_json::{json, Value};
 use std::sync::OnceLock;

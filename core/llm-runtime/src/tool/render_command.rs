@@ -1,4 +1,3 @@
-//! Render Options and Pure-Rust Output Path Helpers (Zero Node.js / Zero `render.mjs`).
 
 use std::path::{Path, PathBuf};
 
@@ -11,14 +10,12 @@ pub struct RenderOptions {
     pub concurrency: Option<usize>,
 }
 
-/// Detects optimal multi-core thread count in Rust (`available_parallelism`).
 pub fn optimal_render_concurrency() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get().clamp(4, 16))
         .unwrap_or(6)
 }
 
-/// Resolves the output MP4 destination path strictly inside `workspace`.
 pub fn resolve_render_output_path(
     workspace: &Path,
     raw_output: Option<&str>,

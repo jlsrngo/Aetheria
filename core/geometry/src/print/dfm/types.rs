@@ -1,4 +1,3 @@
-//! Public DFM report, issue, option, and summary data model.
 use super::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -137,7 +136,6 @@ pub struct DfmReport {
     pub face_severities: Vec<FaceSeverity>,
 }
 
-/// Bounded issue view for CLI/MCP JSON serialization (omits unbounded per-face index lists).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactDfmIssue {
     pub check: String,
@@ -163,7 +161,6 @@ impl From<&DfmIssue> for CompactDfmIssue {
     }
 }
 
-/// Bounded report view for CLI/MCP JSON serialization (omits `face_severities` and `affected_faces`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactDfmReport {
     pub printable: bool,
@@ -187,7 +184,6 @@ impl From<&DfmReport> for CompactDfmReport {
     }
 }
 
-/// Minimal summary view for `--detail summary` CI/agent pass-fail gates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SummaryDfmReport {
     pub printable: bool,

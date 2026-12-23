@@ -1,5 +1,3 @@
-//! Stale Session & Tool State Settlement — mirrors `settleStaleToolCalls` in `packages/core/src/session/runner/llm.ts`.
-//! Cleans up any orphaned `running`, `streaming`, or `pending` tool parts from interrupted prior runs.
 
 use serde_json::{json, Value};
 

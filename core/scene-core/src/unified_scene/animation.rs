@@ -1,15 +1,11 @@
-//! Action sequences, conditioning, modifiers, stroke FX, lip-sync, and keyframes.
 use super::prelude::*;
 use super::*;
 
 impl UnifiedScene {
-    /// Deterministic action-verb parser delegated directly to `motion-core`.
     pub fn parse_action_sequence_from_prompt(prompt: &str, actor: &str) -> CharacterActionSequence {
         motion::parse_action_sequence_from_prompt(prompt, actor)
     }
 
-    /// Compiles a semantic [`CharacterActionSequence`] inside `motion-core` and binds the
-    /// resulting `aetheria.universal-motion/v1` timeline to this scene's `SimulationWorld`.
     pub fn apply_character_action_sequence(
         &mut self,
         seq: &CharacterActionSequence,
@@ -19,8 +15,6 @@ impl UnifiedScene {
         self.set_motion_doc(&compiled.motion_doc_json, compiled.duration_s)
     }
 
-    /// Runs Hullyeah mesh conditioning on a single entity while preserving Forma ownership,
-    /// UVs, normals, material slots, face tags, rig bindings, and recording provenance on [`SceneEntity`].
     pub fn condition_part_with_hullyeah(
         &mut self,
         entity_id: &str,
@@ -36,7 +30,6 @@ impl UnifiedScene {
         let (conditioned, prov) =
             hullyeah_condition_forma_mesh(&poly, entity_id, src_rev, op, (src_rev as u32) + 100);
         let new_bounds = poly_bbox(&conditioned);
-        // Re-bind skinning weights on this part if vertex topology changed and a rig binding exists.
         if let Some(ref mut rig) = self.rig {
             if let Some(existing) = rig.bindings.get(&forma_part).cloned() {
                 if existing.vertex_weights.len() != conditioned.verts.len() {
@@ -84,8 +77,6 @@ impl UnifiedScene {
         Ok(prov)
     }
 
-    /// Updates the Forma geometry of a single entity and invalidates ONLY that entity's
-    /// downstream UV/Rig/Material/Pose dependency nodes and datablocks (leaving sibling parts clean).
     pub fn update_part_geometry(
         &mut self,
         entity_id: &str,
@@ -115,12 +106,10 @@ impl UnifiedScene {
         Ok(changed)
     }
 
-    /// Evaluates an entity's rest `PolyMesh` with any active non-destructive [`geometry::modifiers::ModifierStack`].
     pub fn effective_poly_part(&self, entity_id: &str) -> Result<Arc<PolyMesh>, String> {
         self.effective_poly_part_at(entity_id, 0.0)
     }
 
-    /// Time-aware modifier-stack evaluation applying any animated `modifier_fcurves` per frame.
     pub fn effective_poly_part_at(
         &self,
         entity_id: &str,
@@ -195,7 +184,6 @@ impl UnifiedScene {
         Ok(base)
     }
 
-    /// Registers or updates an F-Curve driving one scalar modifier-stack parameter.
     pub fn set_modifier_fcurve(
         &mut self,
         entity_id: &str,
@@ -212,9 +200,6 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
-    /// Attaches or replaces a non-destructive procedural [`geometry::modifiers::ModifierStack`] on an entity,
-    /// keeping the base Forma mesh intact while updating bounds, rig bindings (if vertex count changed),
-    /// and incremental depsgraph/datablocks.
     pub fn set_entity_modifier_stack(
         &mut self,
         entity_id: &str,
@@ -277,7 +262,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Generates and registers an anime 2D-in-3D tubular vector stroke FX part via `geometry::stroke_fx`.
     pub fn add_stroke_fx_part(
         &mut self,
         entity_id: &str,
@@ -288,7 +272,6 @@ impl UnifiedScene {
         self.insert_fx_poly_part(entity_id, "stroke_fx", mesh)
     }
 
-    /// Generates and registers an anime sword-slash crescent arc FX part via `geometry::stroke_fx`.
     pub fn add_slash_arc_fx_part(
         &mut self,
         entity_id: &str,
@@ -340,7 +323,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Sets an audio RMS envelope `(time_s, rms)` track driving facial `ShapeKeyBank` lip-sync.
     pub fn set_lipsync_rms_track(&mut self, mut samples: Vec<(f32, f32)>, smile_bias: f32) {
         samples.retain(|(t, r)| t.is_finite() && r.is_finite());
         samples.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -350,7 +332,6 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
-    /// Linearly samples the active lip-sync RMS envelope at `time_s`, if configured.
     pub fn sample_lipsync_rms(&self, time_s: f32) -> Option<f32> {
         if self.lipsync_rms_track.is_empty() {
             return None;
@@ -374,7 +355,6 @@ impl UnifiedScene {
         Some((r0 + (r1 - r0) * u).clamp(0.0, 1.0))
     }
 
-    /// Sets sorted phoneme viseme track entries `(time_s, phoneme, intensity)` driving `ShapeKeyBank`.
     pub fn set_viseme_track(&mut self, mut track: Vec<(f32, String, f32)>) {
         track.retain(|(t, _, w)| t.is_finite() && w.is_finite());
         track.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -383,7 +363,6 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
-    /// Samples active `(phoneme, intensity)` at `time_s`, if a viseme track is configured.
     pub fn sample_viseme_at(&self, time_s: f32) -> Option<(&str, f32)> {
         if self.viseme_track.is_empty() {
             return None;
@@ -397,7 +376,6 @@ impl UnifiedScene {
         Some((ph.as_str(), w.clamp(0.0, 1.0)))
     }
 
-    /// Attaches a procedural `motion::EmitterSpecV1` particle system rendered natively into `NprV3`.
     pub fn add_particle_emitter(
         &mut self,
         id: &str,
@@ -411,7 +389,6 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
-    /// Adds an animated material parameter keyframe (`metallic`, `roughness`, `emissive`, `base_r/g/b`).
     pub fn add_material_keyframe(&mut self, entity_id: &str, param: &str, time_s: f32, value: f32) {
         if !time_s.is_finite() || !value.is_finite() {
             return;
@@ -426,7 +403,6 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
-    /// Registers (or replaces) a reusable slotted action datablock (K-MOT1).
     pub fn register_action(&mut self, clip: motion::ActionClip) -> Result<(), String> {
         clip.validate()?;
         self.action_registry.insert(clip.id.clone(), clip);
@@ -435,8 +411,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Attaches per-entity AnimData (K-MOT2): active action/NLA/tweak/
-    /// overrides/drivers evaluated in `evaluate_at` through `core/motion`.
     pub fn set_entity_anim_data(
         &mut self,
         entity_id: &str,
@@ -452,10 +426,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// K-MOT11: animated material parameter through a full `FcurveSpec`
-    /// (extrapolation/modifiers/easing), replacing the legacy linear lerp for
-    /// this `(entity, param)`. Legacy `add_material_keyframe` remains sugar
-    /// for plain linear tracks.
     pub fn add_material_fcurve(
         &mut self,
         entity_id: &str,
@@ -472,7 +442,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// K-MOT10: camera parameter F-Curve (`fov`, `focus_distance`, `f_stop`).
     pub fn add_camera_fcurve(
         &mut self,
         camera_id: &str,
@@ -489,7 +458,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Samples a camera parameter at `time_s` (F-Curve path when registered).
     pub fn sample_camera_param(&self, camera_id: &str, param: &str, time_s: f32) -> Option<f32> {
         let key = format!("{camera_id}/{}", param.trim().to_ascii_lowercase());
         self.camera_fcurves
@@ -497,13 +465,11 @@ impl UnifiedScene {
             .map(|(keys, spec)| motion::interpolate_keyframes_scalar_ex(keys, time_s.max(0.0), 0.0, spec))
     }
 
-    /// Replaces the scene timeline markers (K-MOT6/K-MOT10).
     pub fn set_timeline_markers(&mut self, markers: Vec<motion::TimelineMarker>) {
         self.timeline_markers = markers;
         self.datablocks.invalidate_frames();
     }
 
-    /// K-REN22: replaces view layers (validates names/duplicates/entity refs).
     pub fn set_view_layers(&mut self, layers: Vec<ViewLayerSpec>) -> Result<(), String> {
         let mut names = std::collections::HashSet::new();
         for layer in &layers {
@@ -531,7 +497,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// K-REN22: selects the active view layer (`None` clears to all entities).
     pub fn set_active_view_layer(&mut self, name: Option<&str>) -> Result<(), String> {
         match name {
             None => {
@@ -549,19 +514,15 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// K-REN22: the active layer spec, if any.
     pub fn active_view_layer_spec(&self) -> Option<&ViewLayerSpec> {
         let name = self.active_view_layer.as_ref()?;
         self.view_layers.iter().find(|l| &l.name == name)
     }
 
-    /// Active camera id at `time_s` from `CameraCut` markers (K-MOT10).
     pub fn active_camera_id_at(&self, time_s: f32, fallback: &str) -> String {
         motion::active_camera_at(&self.timeline_markers, time_s, fallback)
     }
 
-    /// K-MOT12 kinematic↔ragdoll blend channel (`0` = Action/NLA pose,
-    /// `1` = full Jolt ragdoll) sampled from the entity's AnimData at `time_s`.
     pub fn sample_physics_kinematic_blend(&self, entity_id: &str, time_s: f32) -> f32 {
         let Some(anim) = self.anim_data.get(entity_id) else {
             return 0.0;
@@ -581,8 +542,6 @@ impl UnifiedScene {
         }
     }
 
-    /// K-MAT17: every animatable shader param name bound to this entity via
-    /// material F-Curves, legacy keyframes, or `mat:{entity}/{param}` drivers.
     pub fn shader_param_names(&self, entity_id: &str) -> Vec<String> {
         let mut names = std::collections::BTreeSet::new();
         for (ent, param) in self.material_fcurves.keys() {
@@ -609,8 +568,6 @@ impl UnifiedScene {
         names.into_iter().collect()
     }
 
-    /// K-MAT17: animated shader params at `time_s` from F-Curves + legacy
-    /// keyframes (drivers are frame-scoped and merged in `evaluate_at`).
     pub fn sample_shader_params(
         &self,
         entity_id: &str,
@@ -625,10 +582,6 @@ impl UnifiedScene {
         out
     }
 
-    /// K-MAT17: writes animated values into the entity's live material
-    /// graph params (scalar params directly; `name_r/g/b` or `name_x/y/z`
-    /// component tracks compose Vec3 params) and recompiles the compiled
-    /// graph for inline materials. Returns the number of params applied.
     pub fn apply_shader_params_at(
         &mut self,
         entity_id: &str,
@@ -674,7 +627,6 @@ impl UnifiedScene {
                 let keys: Vec<String> = graph.params.keys().cloned().collect();
                 for key in keys {
                     let cur = graph.params.get(&key).copied();
-                    // Scalar params store Scalar; vec3 params store Vec3.
                     let store = match cur {
                         Some(material::ParamValue::Scalar(_)) => {
                             lower.get(&key.to_ascii_lowercase()).copied().map(material::ParamValue::Scalar)

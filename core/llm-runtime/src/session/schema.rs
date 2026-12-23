@@ -1,6 +1,3 @@
-//! Strict Session, Message, Tool & Subagent Schema Contracts — mirrors `packages/schema/src/`.
-//! Provides strongly-typed Rust structs and validation helpers for session state, tool payloads,
-//! subagent envelopes, and provider protocols.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +22,6 @@ pub enum ProviderProtocol {
 }
 
 impl ProviderProtocol {
-    /// Detects the native wire protocol from a base URL or provider identifier.
     pub fn detect(base_url: &str, provider_id: &str) -> Self {
         let lower_url = base_url.to_lowercase();
         let lower_id = provider_id.to_lowercase();

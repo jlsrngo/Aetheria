@@ -1,4 +1,3 @@
-//! Workspace document change tracking and baseline review lifecycle.
 
 use crate::file_text_extract::is_binary_doc_ext;
 use std::collections::HashMap;
@@ -39,11 +38,9 @@ pub(crate) fn is_ignored_change_path(rel_path: &str) -> bool {
 }
 
 pub fn ensure_workspace_baseline(_base_dir: &Path) {
-    // Baseline auto-spawning removed
 }
 
 pub fn capture_baseline_before_write(_workspace_dir: &str, _file: &str) {
-    // Baseline auto-spawning removed
 }
 
 pub fn remove_baseline_for_path(workspace_dir: &str, file: &str) {

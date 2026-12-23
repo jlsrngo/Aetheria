@@ -1,8 +1,6 @@
-//! Blender BMesh `region_extend` and explicit `delete` modes (audit A28).
 
 use super::*;
 
-/// Region selection expansion across mesh connectivity (Blender `bmesh.ops.region_extend`).
 pub fn region_extend_faces(mesh: &PolyMesh, seed_faces: &[usize], steps: usize) -> Vec<usize> {
     let mut current: BTreeSet<usize> = seed_faces.iter().copied().filter(|&f| f < mesh.faces.len()).collect();
     let map = edge_face_map(mesh);
@@ -30,7 +28,6 @@ pub fn region_extend_faces(mesh: &PolyMesh, seed_faces: &[usize], steps: usize) 
     current.into_iter().collect()
 }
 
-/// Expands a vertex selection across connected edges `steps` rings outward.
 pub fn region_extend_verts(mesh: &PolyMesh, seed_verts: &[usize], steps: usize) -> Vec<usize> {
     let adj = op_adjacency(mesh);
     let mut current: BTreeSet<usize> = seed_verts.iter().copied().filter(|&v| v < mesh.verts.len()).collect();
@@ -51,7 +48,6 @@ pub fn region_extend_verts(mesh: &PolyMesh, seed_verts: &[usize], steps: usize) 
     current.into_iter().collect()
 }
 
-/// Deletion mode matching Blender `bmesh.ops.delete` (`DEL_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteMode {
     Verts,
@@ -61,8 +57,6 @@ pub enum DeleteMode {
     EdgesAndFaces,
 }
 
-/// Deletes geometry elements matching `mode` and indices (`vert_or_face_indices`, or `edges`),
-/// keeping aligned mesh attributes consistent (Blender `bmesh.ops.delete`, audit A28).
 pub fn delete_selected(
     mesh: &PolyMesh,
     mode: DeleteMode,

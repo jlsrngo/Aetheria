@@ -1,5 +1,3 @@
-//! Microsecond-precision kernel benchmark & manifold invariant check.
-//! Run with: cargo run --release -p sculta-core --example perf_bench
 
 #![expect(
     clippy::unwrap_used,
@@ -18,7 +16,6 @@ use std::hint::black_box;
 use std::time::Instant;
 
 fn bench_us<F: FnMut()>(iters: usize, mut f: F) -> f64 {
-    // 1 warmup
     f();
     let mut times = Vec::with_capacity(iters);
     for _ in 0..iters {
@@ -156,7 +153,6 @@ fn bench_welding() {
 fn main() {
     let mut total_suite_ms = 0.0;
 
-    // --- Microbenchmarks of individual primitives & ops ---
     let us_box = bench_us(200, || { let _ = make_box(2.0, 2.0, 2.0, 1); });
     let us_cyl = bench_us(200, || { let _ = make_cylinder(0.6, 2.0, 32, 1); });
     let us_sph = bench_us(100, || { let _ = make_sphere(1.0, 32, 16, 1); });
@@ -203,7 +199,6 @@ fn main() {
     println!("  write_glb:    {:8.1} us", us_glb);
     println!("  render_512px: {:8.1} us", us_png);
 
-    // --- Full end-to-end macro benchmarks (8 canonical modeling tasks + invariant assertions) ---
     println!("\n=== FULL MODELING PIPELINE LATENCY (ms, median of 3, strict WT=true NM=0) ===");
     let run_case = |name: &str, exp_vol: f64, f: &dyn Fn() -> Scene| -> f64 {
         let mut times = Vec::new();
@@ -319,7 +314,6 @@ fn main() {
     println!("--------------------------------------------------------");
     println!("TOTAL SUITE SCORE (lower is better): {:.2} ms", total_suite_ms);
 
-    // Also benchmark batch CSG on flange_plate (5 disjoint holes in 1 BVH pass!)
     let batch_flange = run_case("flange_batch_5h", 2.5773, &|| {
         let mut s = Scene::new();
         let base = make_box(4.0, 2.0, 0.4, 1);

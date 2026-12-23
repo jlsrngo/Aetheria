@@ -1,4 +1,3 @@
-//! Per-scene DFM audit, bed adhesion, and volume/center-of-mass helpers.
 use super::prelude::*;
 use super::*;
 
@@ -197,7 +196,6 @@ pub fn audit_scene(
     };
     report.checks.insert("clearance".into(), clearance_status);
 
-    // Per-part FDM bed adhesion & CoM stability check so one wide part cannot mask another tipping part
     if printer.tech == Tech::Fdm {
         let layer_h = options
             .layer_height_mm
@@ -371,9 +369,6 @@ pub(crate) fn collect_overlapping_faces(
     }
 }
 
-// -----------------------------------------------------------------------------
-// Geometry Helpers
-// -----------------------------------------------------------------------------
 
 pub(crate) struct PartBedEval {
     pub(crate) is_bed_face: Vec<bool>,
@@ -471,7 +466,6 @@ pub(crate) fn tri_overlaps_aabb(v0: Vec3, v1: Vec3, v2: Vec3, bb: &Aabb) -> bool
 
     let edges = [p1 - p0, p2 - p1, p0 - p2];
     for e in edges {
-        // axis_X x e = (0, -e.z, e.y)
         let a0 = -p0.y * e.z + p0.z * e.y;
         let a1 = -p1.y * e.z + p1.z * e.y;
         let a2 = -p2.y * e.z + p2.z * e.y;
@@ -480,7 +474,6 @@ pub(crate) fn tri_overlaps_aabb(v0: Vec3, v1: Vec3, v2: Vec3, bb: &Aabb) -> bool
             return false;
         }
 
-        // axis_Y x e = (e.z, 0, -e.x)
         let b0 = p0.x * e.z - p0.z * e.x;
         let b1 = p1.x * e.z - p1.z * e.x;
         let b2 = p2.x * e.z - p2.z * e.x;
@@ -489,7 +482,6 @@ pub(crate) fn tri_overlaps_aabb(v0: Vec3, v1: Vec3, v2: Vec3, bb: &Aabb) -> bool
             return false;
         }
 
-        // axis_Z x e = (-e.y, e.x, 0)
         let c0 = -p0.x * e.y + p0.y * e.x;
         let c1 = -p1.x * e.y + p1.y * e.x;
         let c2 = -p2.x * e.y + p2.y * e.x;

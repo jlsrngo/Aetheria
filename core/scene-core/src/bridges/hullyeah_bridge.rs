@@ -1,14 +1,3 @@
-//! Hullyeah Mesh Conditioning Bridge behind Forma (`hullyeah_bridge.rs`).
-//!
-//! Connects vendored internal library `core/hullyeah-core` (`MIT OR Apache-2.0`,
-//! `wrong-nebula/hullyeah @ 5813da5`) directly to `geometry::core::PolyMesh` while keeping
-//! Forma as the sole geometry construction kernel & DSL:
-//! - Lossless `geometry::core::PolyMesh <-> conditioning::mesh::Mesh` conversion
-//! - Full scan/boolean repair (`weld` + `repair_non_manifold` + `prune_components` + `fix_normals` + `fill_holes`)
-//! - Botsch-Kobbelt isotropic surface remeshing (`hullyeah_isotropic_remesh_forma`)
-//! - Voxel remeshing (`hullyeah_voxel_remesh_forma`) delegating via conditioning to geometry's canonical Surface-Nets remesher (GEO-04)
-//! - Dual-graph augmenting-path triangle-to-quad retopology (`hullyeah_quadrify_forma`)
-//! - Exact coplanar CAD facet simplification (`hullyeah_simplify_planar_forma`)
 
 use geometry::core::math::Vec3 as FVec3;
 use geometry::core::mesh::PolyMesh;
@@ -25,7 +14,6 @@ use conditioning::uv::unwrap_and_pack_uvs;
 use conditioning::voxel::voxel_remesh;
 use serde::{Deserialize, Serialize};
 
-/// Explicit mesh-conditioning operations executed via Hullyeah while Forma remains sole geometry owner.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConditioningOp {
@@ -49,13 +37,11 @@ pub enum ConditioningOp {
         max_angle_deg: f64,
         max_dev_ratio: f64,
     },
-    /// Silhouette-preserving cotangent-Laplacian fairing after topological cleanup (ideal for organic surfaces).
     Fair {
         lambda: f64,
         crease_angle_deg: f64,
         preserve_boundary: bool,
     },
-    /// Topological repair + Catmull-Clark subdivision (when watertight & manifold) + cotangent fairing.
     SmoothSubsurf {
         levels: usize,
         fair_lambda: f64,
@@ -63,7 +49,6 @@ pub enum ConditioningOp {
     },
 }
 
-/// Provenance record proving what conditioning ran and which Forma attributes survived.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConditioningProvenance {
@@ -81,7 +66,6 @@ pub struct ConditioningProvenance {
     pub watertight: bool,
 }
 
-/// Convert a Forma `PolyMesh` into a Hullyeah triangle `Mesh`.
 pub fn forma_poly_to_hullyeah(mesh: &PolyMesh, name: &str) -> HMesh {
     let mut out = HMesh::new(name);
     out.verts = mesh
@@ -97,7 +81,6 @@ pub fn forma_poly_to_hullyeah(mesh: &PolyMesh, name: &str) -> HMesh {
     out
 }
 
-/// Convert a Hullyeah triangle `Mesh` back into a Forma `PolyMesh`.
 pub fn hullyeah_to_forma_poly(mesh: &HMesh, op_id: u32) -> PolyMesh {
     let mut out = PolyMesh::new();
     for &v in &mesh.verts {
@@ -110,9 +93,6 @@ pub fn hullyeah_to_forma_poly(mesh: &HMesh, op_id: u32) -> PolyMesh {
     out
 }
 
-/// Unwraps and packs face-corner UVs onto a Forma `PolyMesh` via `conditioning::uv::unwrap_and_pack_uvs`,
-/// which delegates to geometry's canonical unwrap/pack pipeline (GEO-04), without altering polygon topology, vertex order,
-/// materials, or face tags.
 pub fn hullyeah_unwrap_and_pack_forma_mesh(
     mesh: &mut PolyMesh,
     max_angle_deg: f64,
@@ -158,7 +138,6 @@ pub fn hullyeah_unwrap_and_pack_forma_mesh(
     Ok(rep)
 }
 
-/// Full topological repair of a damaged Forma `PolyMesh` via `hullyeah-core`.
 pub fn hullyeah_repair_forma_mesh(
     mesh: &PolyMesh,
     weld_eps: f64,
@@ -177,7 +156,6 @@ pub fn hullyeah_repair_forma_mesh(
     hullyeah_to_forma_poly(&hm, op_id)
 }
 
-/// Botsch-Kobbelt surface-preserving isotropic remeshing on a Forma `PolyMesh`.
 pub fn hullyeah_isotropic_remesh_forma(
     mesh: &PolyMesh,
     target_tris: usize,
@@ -189,8 +167,6 @@ pub fn hullyeah_isotropic_remesh_forma(
     hullyeah_to_forma_poly(&hm, op_id)
 }
 
-/// Voxel remeshing via `conditioning::voxel::voxel_remesh`, which delegates
-/// to geometry's canonical remesher after pre-sealing (safe on open/broken soups).
 pub fn hullyeah_voxel_remesh_forma(
     mesh: &PolyMesh,
     resolution: usize,
@@ -224,7 +200,6 @@ fn quad_report_to_poly_mesh(hm: &HMesh, report: &QuadReport, op_id: u32) -> Poly
     out
 }
 
-/// Dual-graph augmenting-path triangle-to-quad retopology returning a true quad-dominant Forma `PolyMesh`.
 pub fn hullyeah_quadrify_forma(
     mesh: &PolyMesh,
     max_angle_deg: f64,
@@ -239,9 +214,6 @@ pub fn hullyeah_quadrify_forma(
     (quad_report_to_poly_mesh(&hm, &report, op_id), report)
 }
 
-/// Landmark-constrained quad retopology (§6 face parity): polyline landmarks
-/// (eyelids, lips, jaw) snap to mesh edges that neither pairing nor retopo
-/// flips are allowed to cross or remove.
 pub fn hullyeah_quadrify_with_landmarks_forma(
     mesh: &PolyMesh,
     landmark_curves: &[Vec<FVec3>],
@@ -266,7 +238,6 @@ pub fn hullyeah_quadrify_with_landmarks_forma(
     Ok((quad_report_to_poly_mesh(&hm, &report, op_id), report))
 }
 
-/// Exact coplanar & collinear-ridge CAD facet simplification locking 3-plane corners.
 pub fn hullyeah_simplify_planar_forma(
     mesh: &PolyMesh,
     max_angle_deg: f64,
@@ -278,8 +249,6 @@ pub fn hullyeah_simplify_planar_forma(
     hullyeah_to_forma_poly(&hm, op_id)
 }
 
-/// Transfers `materials`, face `mat_id`, face `tags`, and corner `uvs` from `src` onto a conditioned `dst`
-/// using nearest-face centroid matching (and fallback LSCM UV unwrap if `src` had UVs and topology changed).
 pub fn transfer_forma_attributes(src: &PolyMesh, dst: &mut PolyMesh) -> (bool, bool, bool) {
     let src_has_mats = !src.materials.is_empty();
     let src_has_tags = src.faces.iter().any(|f| !f.tags.is_empty());
@@ -300,7 +269,6 @@ pub fn transfer_forma_attributes(src: &PolyMesh, dst: &mut PolyMesh) -> (bool, b
         dst.pivot = src.pivot;
     }
 
-    // Precompute source face centroids and vertex UV averages for fast deterministic correspondence.
     let src_centroids: Vec<FVec3> = (0..src.faces.len())
         .map(|fi| src.face_centroid(fi))
         .collect();
@@ -385,8 +353,6 @@ pub fn transfer_forma_attributes(src: &PolyMesh, dst: &mut PolyMesh) -> (bool, b
     (preserved_uvs, preserved_materials, preserved_tags)
 }
 
-/// Runs Hullyeah mesh conditioning on a Forma `PolyMesh`, preserving UVs, normals/winding,
-/// material slots, face tags, and returning an explicit [`ConditioningProvenance`] record.
 pub fn hullyeah_condition_forma_mesh(
     mesh: &PolyMesh,
     entity_id: &str,
@@ -499,7 +465,6 @@ mod tests {
 
     #[test]
     fn hullyeah_bridge_repairs_remeshes_quadrifies_and_decomposes_forma_meshes() {
-        // 1. Repair open box hole back to watertight solid
         let mut open_box = make_box(1.0, 1.0, 1.0, 1);
         open_box.faces.pop();
         let repaired = hullyeah_repair_forma_mesh(&open_box, 1e-5, 32, 2);
@@ -507,23 +472,19 @@ mod tests {
         assert!(inv.watertight, "repaired box must be watertight: {inv:?}");
         assert_eq!(inv.non_manifold_edges, 0);
 
-        // 2. Isotropic Botsch-Kobbelt remesh on Forma sphere
         let sp = make_sphere(0.5, 16, 12, 3);
         let iso = hullyeah_isotropic_remesh_forma(&sp, 320, 3, 4);
         let iso_inv = MeshInvariants::compute(&iso);
         assert!(iso_inv.watertight && iso_inv.non_manifold_edges == 0);
 
-        // 3. Quadrify subdivided box back to clean quads
         let sub_box = subsurf_catmull_clark(&make_box(1.0, 1.0, 1.0, 5), 1, 6);
         let (quad_mesh, qrep) = hullyeah_quadrify_forma(&sub_box, 35.0, 7);
         assert!(qrep.quads.len() >= 12);
         assert!(MeshInvariants::compute(&quad_mesh).watertight);
 
-        // 4. CAD simplify_planar reduces subdivided box facets cleanly
         let simplified = hullyeah_simplify_planar_forma(&make_box(1.0, 1.0, 1.0, 9), 1.0, 1e-4, 10);
         assert!(MeshInvariants::compute(&simplified).watertight);
 
-        // 6. Attribute-preserving conditioning preserves UVs, materials, tags, and provenance
         let mut tagged_box = make_box(1.0, 1.0, 1.0, 11);
         geometry::core::uv::unwrap_lscm(&mut tagged_box, 45.0, 0.015).expect("unwrap");
         tagged_box.materials.push(geometry::core::mesh::Material {
@@ -555,7 +516,6 @@ mod tests {
         assert_eq!(prov.output_revision, 2);
         assert!(cond.faces.iter().all(|f| f.mat_id == mat_idx && f.has_tag("armor_shell")));
 
-        // 7. Hullyeah adaptive UV unwrap & near-linear pack preserves topology, materials, and tags
         let mut uv_box = make_box(1.0, 1.0, 1.0, 13);
         uv_box.materials = tagged_box.materials.clone();
         for f in &mut uv_box.faces {

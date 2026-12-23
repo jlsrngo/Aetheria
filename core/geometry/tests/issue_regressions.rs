@@ -1,5 +1,3 @@
-//! Kernel invariant tests for multi-shell overlap checks, extreme-ratio CSG,
-//! self-intersection guards, exact inset geometry, text3d glyph validation, and revolve bounds.
 use geometry::core::boolean::{check_overlapping_components, has_overlapping_components, OverlapCheck};
 use geometry::core::invariants::MeshInvariants;
 use geometry::core::math::Vec3;
@@ -12,7 +10,6 @@ fn add_tet(m: &mut PolyMesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3) {
     for p in [a, b, c, d] {
         m.add_vert(p);
     }
-    // Outward winding when (b-a) x (c-a) points away from d.
     let flip = (b - a).cross(c - a).dot(d - a) > 0.0;
     let tris = [[0, 1, 2], [0, 3, 1], [1, 3, 2], [2, 3, 0]];
     for t in tris {
@@ -21,8 +18,6 @@ fn add_tet(m: &mut PolyMesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3) {
     }
 }
 
-/// N long thin parallel tetrahedra along (1,1,0): no two intersect, though every pair of
-/// axis-aligned shell bounding boxes overlaps.
 fn sliver_mesh(n: usize) -> PolyMesh {
     let mut m = PolyMesh::new();
     let l = 10.0;
@@ -40,7 +35,6 @@ fn sliver_mesh(n: usize) -> PolyMesh {
     m
 }
 
-/// Thousands of small loose shells, as in an import made of many separate pieces: a jittered grid of tets.
 fn loose_shell_mesh(n: usize) -> PolyMesh {
     let mut m = PolyMesh::new();
     let side = (n as f64).cbrt().ceil() as usize;
@@ -67,7 +61,6 @@ fn loose_shell_mesh(n: usize) -> PolyMesh {
 
 #[test]
 fn overlap_check_is_near_linear_on_thousands_of_shells() {
-    // Parallel diagonal slivers (overlapping AABBs) and jittered loose shells must both clear rapidly.
     let slivers = sliver_mesh(8000);
     let t0 = Instant::now();
     let r = check_overlapping_components(&slivers);
@@ -103,36 +96,30 @@ fn strict_eval_path_on_slivers_is_fast_and_ok() {
 
 #[test]
 fn overlap_check_detects_crossing_contained_and_coplanar_shells() {
-    // Crossing shells among thousands of clean ones.
     let mut m = loose_shell_mesh(3000);
     let o = Vec3::new(0.05, 0.05, 0.05);
     add_tet(&mut m, o, o + Vec3::new(0.5, 0.05, 0.0), o + Vec3::new(0.1, 0.5, 0.05), o + Vec3::new(0.2, 0.2, 0.6));
     assert!(has_overlapping_components(&m), "a shell crossing another must be reported");
 
-    // A small solid fully inside a large one (no triangle crossings at all).
     let mut big = PolyMesh::new();
     add_tet(&mut big, Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0), Vec3::new(0.0, 0.0, 10.0));
     add_tet(&mut big, Vec3::new(1.0, 1.0, 1.0), Vec3::new(2.0, 1.0, 1.0), Vec3::new(1.0, 2.0, 1.0), Vec3::new(1.0, 1.0, 2.0));
     assert_eq!(check_overlapping_components(&big), OverlapCheck::Overlap, "contained solid must be reported");
 
-    // Same two shells far apart: clear.
     let mut apart = PolyMesh::new();
     add_tet(&mut apart, Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0), Vec3::new(0.0, 0.0, 10.0));
     add_tet(&mut apart, Vec3::new(21.0, 1.0, 1.0), Vec3::new(22.0, 1.0, 1.0), Vec3::new(21.0, 2.0, 1.0), Vec3::new(21.0, 1.0, 2.0));
     assert_eq!(check_overlapping_components(&apart), OverlapCheck::Clear);
 
-    // Slivers with one crossing sliver: the dominant-frame retry must still see it.
     let mut sl = sliver_mesh(8000);
     add_tet(&mut sl, Vec3::new(4.0, 6.0, -1.0), Vec3::new(4.2, 6.0, -1.0), Vec3::new(9.0, 2.0, 1.0), Vec3::new(4.0, 6.2, -1.0));
     assert_eq!(check_overlapping_components(&sl), OverlapCheck::Overlap, "crossing sliver must be reported");
 
-    // Two shells with overlapping coplanar faces (identical Z=0 base plane, overlapping interiors).
     let mut coplanar = PolyMesh::new();
     add_tet(&mut coplanar, Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 0.0, 2.0));
     add_tet(&mut coplanar, Vec3::new(0.2, 0.2, 0.0), Vec3::new(1.5, 0.2, 0.0), Vec3::new(0.2, 1.5, 0.0), Vec3::new(0.2, 0.2, -1.5));
     assert_eq!(check_overlapping_components(&coplanar), OverlapCheck::Overlap, "coplanar overlapping faces must be reported");
 
-    // A valid closed shell (negative-volume inner cavity) stays clear.
     let mut s = Scene::new();
     s.strict_manifold = true;
     s.add_box("b", 2.0, 2.0, 2.0, Vec3::ZERO).unwrap();
@@ -141,14 +128,10 @@ fn overlap_check_detects_crossing_contained_and_coplanar_shells() {
     assert_eq!(check_overlapping_components(s.get_part("b").unwrap()), OverlapCheck::Clear);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Extreme part-to-cutter size ratios in boolean difference
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn cut_resolves_small_cutter_in_large_part() {
     use geometry::core::boolean::BoolOp;
-    // 32-gon prism area for r = 1.
     let ngon_area = 0.5 * 32.0 * (2.0 * std::f64::consts::PI / 32.0).sin();
     for size in [1.0e3, 1.0e4, 1.0e5, 1.0e6] {
         let mut s = Scene::new();
@@ -185,13 +168,9 @@ fn millimetre_plate_small_hole_is_clean() {
 #[test]
 fn unresolvable_ratio_fails_loudly_never_silently() {
     use geometry::core::boolean::BoolOp;
-    // Far past f64-resolvable ratios the cut must either work or say why: never return the box.
     for size in [1.0e9, 1.0e12, 1.0e15] {
         let mut s = Scene::new();
         s.add_box("p", size, size, size, Vec3::ZERO).unwrap();
-        // The tool is a needle a billion times longer than wide, which strict mode refuses as a
-        // part of its own (negligible volume). The cut is what is under test, so strict goes on
-        // once the tool exists.
         s.add_cyl("c", 1.0, 2.0 * size, 32, Vec3::ZERO, 'z').unwrap();
         s.strict_manifold = true;
         match s.boolean_parts("p", "c", BoolOp::Difference, false) {
@@ -204,14 +183,10 @@ fn unresolvable_ratio_fails_loudly_never_silently() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Single-shell self-intersection guards (deformed meshes, negative extrude, tube paths, empty CSG)
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn strict_rejects_single_shell_self_intersection() {
     use geometry::core::boolean::has_self_intersections;
-    // One closed, consistently wound shell whose corner is dragged through the opposite faces.
     let mut m = geometry::core::primitives::make_box(2.0, 2.0, 2.0, 1);
     let corner = m
         .verts
@@ -228,7 +203,6 @@ fn strict_rejects_single_shell_self_intersection() {
     let err = s.set_part("p", m.clone()).expect_err("strict must reject a self-intersecting shell").to_string();
     assert!(err.contains("self-intersecting"), "{err}");
 
-    // Non-strict keeps the part but must warn.
     let mut loose = Scene::new();
     loose.strict_manifold = false;
     loose.set_part("p", m).unwrap();
@@ -249,14 +223,12 @@ fn negative_extrude_cuts_a_pocket_instead_of_folding_walls() {
     assert!((inv.bbox_min[2] + 0.5).abs() < 1e-9);
     assert!(!has_self_intersections(s.get_part("p").unwrap()));
 
-    // Past the opposite face nothing would remain: a named error, never a folded solid.
     let mut s2 = Scene::new();
     s2.strict_manifold = true;
     s2.add_box("p", 2.0, 2.0, 1.0, Vec3::ZERO).unwrap();
     let err = s2.extrude("p", &FaceSelector::Top, -2.0, None).expect_err("extrude through the part").to_string();
     assert!(err.contains("extrude") && err.contains("-2"), "{err}");
 
-    // Same rule without strict: the kernel op itself refuses.
     let b = geometry::core::primitives::make_box(2.0, 2.0, 1.0, 1);
     assert!(geometry::core::ops::extrude_faces(&b, &FaceSelector::Top, -2.0, None, 2).is_err());
     let pocket = geometry::core::ops::extrude_faces(&b, &FaceSelector::Top, -0.25, None, 2).unwrap();
@@ -269,22 +241,17 @@ fn tube_repeated_closing_and_foldback_paths() {
     use geometry::core::boolean::has_self_intersections;
     use geometry::core::primitives::make_tube;
     let p = |x: f64, y: f64| Vec3::new(x, y, 0.0);
-    // Repeated point: same solid as the path without it.
     let dup = make_tube(&[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)], 0.1, 12, false, 1).unwrap();
     let plain = make_tube(&[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)], 0.1, 12, false, 1).unwrap();
     assert_eq!(dup.verts.len(), plain.verts.len());
     assert!(!has_self_intersections(&dup));
-    // End == start: a closed loop without caps (genus 1), not two overlapping end caps.
     let ring = make_tube(&[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 0.0)], 0.1, 12, false, 1).unwrap();
     let inv = MeshInvariants::compute(&ring);
     assert!(inv.watertight && inv.genus == 1, "closed loop must be a torus-like shell: {inv:?}");
     assert!(!has_self_intersections(&ring));
-    // Fold-back tighter than the radius: named error.
     let err = make_tube(&[p(0.0, 0.0), p(1.0, 0.0), p(0.0, 0.05)], 0.2, 12, false, 1).unwrap_err();
     assert!(err.starts_with("tube:") && err.contains("self-intersects"), "{err}");
-    // All points identical.
     assert!(make_tube(&[p(1.0, 1.0), p(1.0, 1.0), p(1.0, 1.0)], 0.1, 12, false, 1).is_err());
-    // Controls stay valid.
     for path in [
         vec![p(0.0, 0.0), p(1.0, 0.0), p(2.0, 1.0)],
         vec![p(0.0, 0.0), p(2.0, 0.0)],
@@ -295,10 +262,6 @@ fn tube_repeated_closing_and_foldback_paths() {
     }
 }
 
-// Issues #42 and #71: every corner of a tube or sweep is a miter joint. The expected values are
-// worked out by hand: a mitred band of half-width r along a centreline of length L covers 2rL in
-// the path plane, and a profile centred on the path sweeps (profile area) x L. A 12-gon ring of
-// radius r has area 3r^2 and its in-plane extremes are vertices.
 
 const SQUARE_R02: [(f64, f64); 4] = [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)];
 
@@ -314,7 +277,6 @@ fn has_vertex(m: &PolyMesh, p: Vec3) -> bool {
     m.verts.iter().any(|v| (*v - p).len() < 1e-9)
 }
 
-/// `make_sweep` and `make_sweep_advanced` without taper or twist, which must build the same rings.
 fn both_sweeps(profile: &[(f64, f64)], path: &[Vec3], closed: bool) -> [PolyMesh; 2] {
     let plain = geometry::core::primitives::make_sweep(profile, path, closed, 1)
         .expect("make_sweep succeeds");
@@ -333,13 +295,12 @@ fn tube_and_sweep_keep_their_full_width_through_a_right_angle() {
     use geometry::core::spatial::section_z;
     let l_path = [xyz(0.0, 0.0, 0.0), xyz(2.0, 0.0, 0.0), xyz(2.0, 2.0, 0.0)];
     let tube = make_tube(&l_path, 0.2, 12, false, 1).unwrap();
-    assert_near(section_z(&tube, 0.0).area, 1.6, "tube L section"); // 0.4 wide, 4 long
-    assert_near(tube.signed_volume(), 0.48, "tube L volume"); // 3 * 0.2^2 * 4
-    // Miter corners: outer at (2 + r, -r), inner at (2 - r, r).
+    assert_near(section_z(&tube, 0.0).area, 1.6, "tube L section");
+    assert_near(tube.signed_volume(), 0.48, "tube L volume");
     assert!(has_vertex(&tube, xyz(2.2, -0.2, 0.0)) && has_vertex(&tube, xyz(1.8, 0.2, 0.0)));
     for sweep in both_sweeps(&SQUARE_R02, &l_path, false) {
         assert_near(section_z(&sweep, 0.0).area, 1.6, "sweep L section");
-        assert_near(sweep.signed_volume(), 0.64, "sweep L volume"); // 0.4^2 * 4
+        assert_near(sweep.signed_volume(), 0.64, "sweep L volume");
     }
 }
 
@@ -351,7 +312,6 @@ fn closed_square_tube_and_sweep_reach_full_radius_at_every_corner() {
     back_to_start.push(square[0]);
     let tube = make_tube(&back_to_start, 0.2, 12, false, 1).unwrap();
     let [plain, adv] = both_sweeps(&SQUARE_R02, &square, true);
-    // Perimeter 8: tube 3 * 0.2^2 * 8, sweep 0.4^2 * 8.
     for (m, volume) in [(&tube, 0.96), (&plain, 1.28), (&adv, 1.28)] {
         let bb = m.aabb();
         assert_near(bb.min.x, -0.2, "min x");
@@ -366,19 +326,16 @@ fn closed_square_tube_and_sweep_reach_full_radius_at_every_corner() {
 fn corners_sit_on_the_true_bisector_for_unequal_legs_and_sharp_turns() {
     use geometry::core::primitives::make_tube;
     use geometry::core::spatial::section_z;
-    // Legs of 2 and 0.6: the inner corner is r in from both walls, not tilted toward the long leg.
     let t = make_tube(&[xyz(0.0, 0.0, 0.0), xyz(2.0, 0.0, 0.0), xyz(2.0, 0.6, 0.0)], 0.1, 12, false, 1).unwrap();
-    assert_near(section_z(&t, 0.0).area, 0.52, "unequal legs section"); // 0.2 * 2.6
+    assert_near(section_z(&t, 0.0).area, 0.52, "unequal legs section");
     assert!(has_vertex(&t, xyz(1.9, 0.1, 0.0)) && has_vertex(&t, xyz(2.1, -0.1, 0.0)));
-    // A 120-degree turn stretches the miter 1 / cos(60) = 2 times in the bend plane.
     let sharp = [xyz(0.0, 0.0, 0.0), xyz(1.0, 0.0, 0.0), xyz(0.5, 0.75f64.sqrt(), 0.0)];
     let t = make_tube(&sharp, 0.1, 12, false, 1).unwrap();
-    assert_near(section_z(&t, 0.0).area, 0.4, "120-degree turn section"); // 0.2 * 2
-    // Issue #71: a 50 x 200 mm moulding swept inside a 6 x 4 m room.
+    assert_near(section_z(&t, 0.0).area, 0.4, "120-degree turn section");
     let room = [xyz(0.0, 0.0, 0.0), xyz(0.0, 4.0, 0.0), xyz(6.0, 4.0, 0.0), xyz(6.0, 0.0, 0.0)];
     let moulding = [(0.0, 0.0), (0.05, 0.0), (0.05, -0.2), (0.0, -0.2)];
     for sweep in both_sweeps(&moulding, &room, true) {
-        assert_near(sweep.signed_volume(), 0.198, "moulding volume"); // (24 - 5.9 * 3.9) * 0.2
+        assert_near(sweep.signed_volume(), 0.198, "moulding volume");
         for (x, y) in [(0.05, 0.05), (0.05, 3.95), (5.95, 3.95), (5.95, 0.05)] {
             for z in [0.0, 0.2] {
                 assert!(has_vertex(&sweep, xyz(x, y, z)), "inner corner ({x}, {y}, {z}) is not 0.05 from both walls");
@@ -387,8 +344,6 @@ fn corners_sit_on_the_true_bisector_for_unequal_legs_and_sharp_turns() {
     }
 }
 
-/// Pins the frame convention: on a straight path every ring is the plain cross-section, tube rings
-/// start at +Z and turn toward -Y, and sweep profiles map x to -Y and y to -Z.
 #[test]
 fn straight_paths_keep_their_rings_and_frame_orientation() {
     use geometry::core::primitives::make_tube;
@@ -410,8 +365,6 @@ fn straight_paths_keep_their_rings_and_frame_orientation() {
     }
 }
 
-/// Pins the first frame of a closed path: it is built for the direction at point 0
-/// (`p[1] - p[n-1]`), so on a vertical loop the bar's wide side faces out of the loop's plane.
 #[test]
 fn closed_vertical_loops_keep_their_profile_roll() {
     let bar = [(-0.3, -0.1), (0.3, -0.1), (0.3, 0.1), (-0.3, 0.1)];
@@ -435,7 +388,6 @@ fn a_finely_segmented_arc_keeps_its_section() {
     use geometry::core::primitives::make_tube;
     use geometry::core::spatial::section_z;
     use std::f64::consts::PI;
-    // 16 chords of a quarter circle of radius 2; every joint turns 5.625 degrees.
     let arc: Vec<Vec3> = (0..=16)
         .map(|i| {
             let a = PI / 2.0 * i as f64 / 16.0;
@@ -443,20 +395,18 @@ fn a_finely_segmented_arc_keeps_its_section() {
         })
         .collect();
     let tube = make_tube(&arc, 0.1, 12, false, 1).unwrap();
-    let chords = 16.0 * 4.0 * (PI / 64.0).sin(); // 16 chords of length 2 * 2 * sin(pi / 64)
+    let chords = 16.0 * 4.0 * (PI / 64.0).sin();
     let area = section_z(&tube, 0.0).area;
-    assert_near(area, 0.2 * chords, "arc section"); // 0.628066
+    assert_near(area, 0.2 * chords, "arc section");
     assert!((area / (0.2 * PI) - 1.0).abs() < 5e-4, "arc section {area} drifts from the true 0.2 * pi");
 }
 
 #[test]
 fn a_non_planar_sweep_keeps_the_exact_profile_along_every_run() {
-    // A 0.6 x 0.2 bar along +X, then +Y, then +Z. Each run must be a plain prism of the profile:
-    // every edge parallel to its run, so the profile neither twists nor shrinks between corners.
     let bar = [(-0.3, -0.1), (0.3, -0.1), (0.3, 0.1), (-0.3, 0.1)];
     let path = [xyz(0.0, 0.0, 0.0), xyz(2.0, 0.0, 0.0), xyz(2.0, 2.0, 0.0), xyz(2.0, 2.0, 2.0)];
     for sweep in both_sweeps(&bar, &path, false) {
-        assert_near(sweep.signed_volume(), 0.72, "bar volume"); // 0.12 * 6
+        assert_near(sweep.signed_volume(), 0.72, "bar volume");
         for k in 0..3 {
             let run = (path[k + 1] - path[k]).normalized();
             for j in 0..4 {
@@ -464,8 +414,6 @@ fn a_non_planar_sweep_keeps_the_exact_profile_along_every_run() {
                 assert!(edge.cross(run).len() < 1e-12, "run {k}, profile point {j} is not parallel to its run: {edge:?}");
             }
         }
-        // The frame starts as x -> -Y, y -> -Z; turning +X to +Y rolls it about Z and +Y to +Z
-        // about X, so the last ring carries profile x along +X and y along +Y.
         for (j, &(px, py)) in bar.iter().enumerate() {
             let v = sweep.verts[3 * 4 + j];
             assert!((v - xyz(2.0 + px, 2.0 + py, 2.0)).len() < 1e-12, "end ring vertex {j}: {v:?}");
@@ -477,7 +425,6 @@ fn a_non_planar_sweep_keeps_the_exact_profile_along_every_run() {
 fn a_path_that_turns_straight_back_is_a_named_error() {
     use geometry::core::curves::make_sweep_advanced;
     use geometry::core::primitives::{make_sweep, make_tube};
-    // A 180-degree turn has no miter plane; it must not become a spike or a self-intersection.
     let back = [xyz(0.0, 0.0, 0.0), xyz(2.0, 0.0, 0.0), xyz(1.0, 0.0, 0.0)];
     let err = make_tube(&back, 0.1, 12, false, 1).unwrap_err();
     assert!(err.starts_with("tube:") && err.contains("turns back") && err.contains("(2, 0, 0)"), "{err}");
@@ -485,7 +432,6 @@ fn a_path_that_turns_straight_back_is_a_named_error() {
     assert!(err.starts_with("sweep:") && err.contains("turns back") && err.contains("(2, 0, 0)"), "{err}");
     let err = make_sweep_advanced(&SQUARE_R02, &back, 0.5, 30.0, false, 1).unwrap_err();
     assert!(err.starts_with("sweep:") && err.contains("turns back") && err.contains("(2, 0, 0)"), "{err}");
-    // The joint where a closed path wraps around counts too.
     let line = [xyz(0.0, 0.0, 0.0), xyz(1.0, 0.0, 0.0), xyz(2.0, 0.0, 0.0)];
     let err = make_sweep(&SQUARE_R02, &line, true, 1).unwrap_err();
     assert!(err.starts_with("sweep:") && err.contains("turns back"), "{err}");
@@ -497,26 +443,19 @@ fn a_path_that_turns_straight_back_is_a_named_error() {
 fn a_segment_too_short_for_its_miter_is_a_named_error() {
     use geometry::core::curves::make_sweep_advanced;
     use geometry::core::primitives::{make_sweep, make_tube};
-    // After a 120-degree turn the miter's inner corner sits r * tan(60) = 0.346 along the next
-    // segment, which is only 0.3 long: that edge would run backwards and fold the solid over
-    // itself, a fold the triangle-pair self-intersection test can miss.
     let short_leg = [xyz(0.0, 0.0, 0.0), xyz(1.0, 0.0, 0.0), xyz(0.85, 0.75f64.sqrt() * 0.3, 0.0)];
     let err = make_tube(&short_leg, 0.2, 12, false, 1).unwrap_err();
     assert!(err.starts_with("tube:") && err.contains("self-intersects") && err.contains("from (1, 0, 0)"), "{err}");
     let err = make_sweep(&SQUARE_R02, &short_leg, false, 1).unwrap_err();
     assert!(err.starts_with("sweep:") && err.contains("self-intersects") && err.contains("from (1, 0, 0)"), "{err}");
-    // A hairpin whose middle segment is shorter than the two 90-degree miters need (2r).
     let hairpin = [xyz(0.0, 0.0, 0.0), xyz(2.0, 0.0, 0.0), xyz(2.0, 0.15, 0.0), xyz(0.0, 0.15, 0.0)];
     let err = make_sweep_advanced(&SQUARE_R02.map(|(x, y)| (x / 2.0, y / 2.0)), &hairpin, 1.0, 0.0, false, 1).unwrap_err();
     assert!(err.starts_with("sweep:") && err.contains("from (2, 0, 0) to (2, 0.15, 0)"), "{err}");
-    // Just long enough: the same turns with room for the miters stay valid.
     assert!(make_tube(&[xyz(0.0, 0.0, 0.0), xyz(1.0, 0.0, 0.0), xyz(0.8, 0.75f64.sqrt() * 0.4, 0.0)], 0.2, 12, false, 1).is_ok());
     let roomy = [xyz(0.0, 0.0, 0.0), xyz(2.0, 0.0, 0.0), xyz(2.0, 0.25, 0.0), xyz(0.0, 0.25, 0.0)];
     assert!(make_sweep(&SQUARE_R02.map(|(x, y)| (x / 2.0, y / 2.0)), &roomy, false, 1).is_ok());
 }
 
-/// A cut or intersect whose true result is empty must return an empty mesh rather than a
-/// zero-thickness perturbation skin.
 #[test]
 fn cut_or_intersect_with_empty_result_never_returns_a_skin() {
     use geometry::core::boolean::{boolean_op, BoolOp};
@@ -538,15 +477,10 @@ fn cut_or_intersect_with_empty_result_never_returns_a_skin() {
     assert!(err.contains("empty result"), "{err}");
 }
 
-// ---------------------------------------------------------------------------------------------
-// Exact edge-offset inset geometry and bounds validation
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn inset_border_is_exactly_amount_wide_on_every_side() {
     use geometry::core::selector::FaceSelector;
-    // 4 x 1 top face, border 0.3, floor 0.5 down: the floor is exactly 3.4 x 0.4 and the rim
-    // slopes from the face outline to it, so the pocket is a prismatoid.
     let mut s = Scene::new();
     s.strict_manifold = true;
     s.add_box("p", 4.0, 1.0, 1.0, Vec3::new(0.0, 0.0, 0.5)).unwrap();
@@ -554,10 +488,8 @@ fn inset_border_is_exactly_amount_wide_on_every_side() {
     let expect_vol = 4.0 - 0.5 / 6.0 * (4.0 * 1.0 + 4.0 * (3.7 * 0.7) + 3.4 * 0.4);
     assert!((inv.volume - expect_vol).abs() < 1e-9, "vol {} expected {expect_vol}", inv.volume);
     let sec = s.section_z("p", 0.75).unwrap();
-    // Halfway down the opening is 3.7 x 0.7 (wall area = 1.41).
     assert!((sec.area - (4.0 - 3.7 * 0.7)).abs() < 1e-6, "wall area {} expected {}", sec.area, 4.0 - 3.7 * 0.7);
 
-    // The inner face corners sit exactly 0.3 from both adjacent edges.
     let m = s.get_part("p").unwrap();
     let inner: Vec<Vec3> = m
         .faces
@@ -570,7 +502,6 @@ fn inset_border_is_exactly_amount_wide_on_every_side() {
         assert!((p.x.abs() - 1.7).abs() < 1e-12 && (p.y.abs() - 0.2).abs() < 1e-12, "{p:?}");
     }
 
-    // Small positive inset amounts are preserved verbatim without silent clamping.
     let b = geometry::core::primitives::make_box(2.0, 2.0, 2.0, 1);
     let tiny = geometry::core::ops::inset_faces(&b, &FaceSelector::Top, 1e-4, 0.0, 2).unwrap();
     let max_x = tiny.faces.iter().filter(|f| f.has_tag("inner")).flat_map(|f| f.verts.iter().map(|&v| tiny.verts[v].x)).fold(0.0, f64::max);
@@ -581,7 +512,6 @@ fn inset_border_is_exactly_amount_wide_on_every_side() {
 fn inset_that_cannot_fit_or_is_not_positive_is_an_error() {
     use geometry::core::selector::FaceSelector;
     let b = geometry::core::primitives::make_box(4.0, 1.0, 1.0, 1);
-    // 0.5 collapses the 1-wide face completely and must return an error.
     let err = geometry::core::ops::inset_faces(&b, &FaceSelector::Top, 0.5, 0.0, 2).unwrap_err();
     assert!(err.starts_with("inset:") && err.contains("does not fit") && err.contains("0.5"), "{err}");
     assert!(geometry::core::ops::inset_faces(&b, &FaceSelector::Top, 0.49, 0.0, 2).is_ok());
@@ -592,9 +522,6 @@ fn inset_that_cannot_fit_or_is_not_positive_is_an_error() {
     assert!(geometry::core::ops::inset_faces(&b, &FaceSelector::Top, 0.1, f64::NAN, 2).is_err());
 }
 
-// ---------------------------------------------------------------------------------------------
-// Input validation for text3d glyphs and revolve radii
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn text3d_names_unsupported_characters() {
@@ -647,7 +574,6 @@ fn remesh_bisect_direct_watertight_across_offsets_and_hollow_shells() {
     let combined = boolean_op(&b, &sp, BoolOp::Union, Some("sp"), 3).unwrap();
     let rem = remesh_voxel(&combined, 0.14, 4).unwrap();
 
-    // Previously failed strict manifold checks with NM=5..9 at offset=0.4 and NM=1/B=3 at offset=0.35.
     for (offset, clear_inner) in [(0.4, false), (0.35, false), (0.4, true), (0.0, false), (-0.4, true)] {
         let cut = bisect_mesh(&rem, Vec3::Z, offset, clear_inner, 5).unwrap();
         let inv = MeshInvariants::compute(&cut);
@@ -662,7 +588,6 @@ fn remesh_bisect_direct_watertight_across_offsets_and_hollow_shells() {
         assert!(inv.volume > 0.5, "unexpected tiny volume {}", inv.volume);
     }
 
-    // Hollow shell bisect (multi-hole planar cap) and dual orthogonal bisect (quarter cutaway)
     let hollow = shell_solid(&make_sphere(1.4, 24, 16, 1), 0.18, false, 2).unwrap();
     let half_dome = bisect_mesh(&hollow, Vec3::Z, 0.0, false, 3).unwrap();
     let hd_inv = MeshInvariants::compute(&half_dome);
@@ -699,11 +624,9 @@ fn issue_188_blueprint_draws_outlines_of_smooth_surfaces() {
     assert!(per_view.iter().all(|&n| n >= 16), "every view outlines the sphere: {per_view:?}");
     let cyl_old_style = render_blueprint_svg_string(&make_cylinder(0.5, 2.0, 32, 1), "a").unwrap();
     let front = geometry_lines(&cyl_old_style)[0];
-    // Front view: two cap edges (seen edge-on) plus the two side outlines.
     assert!(front >= 4, "cylinder front view has side outlines: {front}");
 }
 
-/// Signed area of a 2D loop (shoelace).
 fn loop_area(p: &[(f64, f64)]) -> f64 {
     let n = p.len();
     (0..n).map(|i| p[i].0 * p[(i + 1) % n].1 - p[(i + 1) % n].0 * p[i].1).sum::<f64>() * 0.5
@@ -721,8 +644,6 @@ fn assert_plate(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>], label: &str) {
 
 #[test]
 fn issue_184_hole_bridge_never_runs_through_its_own_hole() {
-    // The closest outer vertex (-1, 5) is straight left of the diamond, so a bridge to it would
-    // cross the hole itself.
     assert_plate(
         &[(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0), (-1.0, 5.0)],
         &[vec![(0.5, 5.0), (1.5, 4.0), (2.5, 5.0), (1.5, 6.0)]],
@@ -732,7 +653,6 @@ fn issue_184_hole_bridge_never_runs_through_its_own_hole() {
 
 #[test]
 fn second_hole_bridges_into_the_correct_copy_of_a_shared_vertex() {
-    // Both holes bridge to the same outer vertex; the second must enter the copy that faces it.
     assert_plate(
         &[(4.618, 5.779), (-0.224, 7.113), (-4.054, 6.747), (-6.022, -2.691), (-4.696, -4.525), (-0.833, -6.961), (1.295, -6.661), (5.167, -7.62)],
         &[
@@ -745,15 +665,12 @@ fn second_hole_bridges_into_the_correct_copy_of_a_shared_vertex() {
 
 #[test]
 fn seeded_plates_with_many_holes_stay_watertight() {
-    // Deterministic LCG so the cases are identical on every run.
     let mut state: u64 = 0x5EED_F0F0;
     let mut rnd = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((state >> 11) as f64) / ((1u64 << 53) as f64)
     };
     for case in 0..300 {
-        // Evenly spaced outer vertices with radius in [8, 10] keep every chord farther than 6.9
-        // from the centre, so holes within radius 5.5 are always inside.
         let m = 6 + (rnd() * 7.0) as usize;
         let outer: Vec<(f64, f64)> = (0..m)
             .map(|i| {
@@ -789,7 +706,6 @@ fn seeded_plates_with_many_holes_stay_watertight() {
 }
 
 
-/// Two unit cubes as two GLB primitives: the first has no material, the second is red.
 fn mixed_material_glb() -> Vec<u8> {
     let faces: [[u16; 3]; 12] = [[0,2,1],[1,2,3],[4,5,6],[5,7,6],[0,1,4],[1,5,4],[2,6,3],[3,6,7],[0,4,2],[2,4,6],[1,3,5],[3,7,5]];
     let mut bin: Vec<u8> = Vec::new();
@@ -833,7 +749,6 @@ fn issue_187_glb_primitive_without_material_keeps_the_default() {
     let plain = m.faces.iter().filter(|f| f.mat_id == 0).count();
     assert_eq!((plain, red), (12, 12));
 
-    // The per-part reader (scene import) keeps the default slot too.
     let parts = geometry::core::import::read_glb_parts(&mixed_material_glb(), None).unwrap();
     assert_eq!(parts.len(), 1);
     let p = &parts[0].1;
@@ -903,8 +818,6 @@ fn test_issue_183_concave_quad_triangulation_and_glb() {
         0.5 * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
     };
 
-    // Outside diagonal (length 4) is shorter than the interior diagonal (length 5).
-    // Test both cyclic rotations so both (true, false) and (false, true) branches run.
     let base = [(0.0, 5.0), (-2.0, -1.0), (0.0, 0.0), (2.0, -1.0)];
     let rotated = [(-2.0, -1.0), (0.0, 0.0), (2.0, -1.0), (0.0, 5.0)];
 

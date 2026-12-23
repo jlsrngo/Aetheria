@@ -1,17 +1,9 @@
-//! sculta-lang: Parsers and transactional evaluators for Sculta's modeling languages.
-//!
-//! - `pipeline` (`Sculta-Pipe`, default): Declarative pipe notation
-//!   (`name = prim(...) | op(...)`) with named keyword arguments and semantic selectors.
-//! - `compact` (`Sculta-DSL`): Positional line-oriented notation
-//!   (`new f box 4 2 .4` / `sub f cyl .5 1 @ ...`).
 
 pub mod compact;
 pub mod pipeline;
 pub mod session;
 pub mod workflow;
 
-/// K-SIM22: declarative GeoNodes graphs are constructible from
-/// `lang` (LLM/Forma-Lang authoring surface) — re-exported graph types.
 pub use crate::nodes::{FieldExpr, GeoNodeKind, GeometryNodeGraph};
 
 use crate::core::{Observation, Scene, SceneError};
@@ -19,7 +11,6 @@ use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
-/// Typed error returned by `eval_script_typed`, eliminating string-sniffing at CLI/server boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LangError {
     InvariantViolation {
@@ -88,14 +79,10 @@ impl Dialect {
     }
 }
 
-/// Evaluate a script in the chosen dialect against a Scene, returning a compact Observation.
-/// On any error, the Scene is automatically rolled back to its pre-eval state (transactional!).
 pub fn eval_script(scene: &mut Scene, dialect: Dialect, src: &str) -> Result<Observation, String> {
     eval_script_typed(scene, dialect, src).map_err(|e| e.to_string())
 }
 
-/// Typed variant of [`eval_script`] returning [`LangError`] so callers can distinguish
-/// strict invariant violations without substring sniffing.
 pub fn eval_script_typed(
     scene: &mut Scene,
     dialect: Dialect,
@@ -104,7 +91,6 @@ pub fn eval_script_typed(
     eval_script_with_unit_typed(scene, dialect, src, None)
 }
 
-/// Apply an optional starting unit inside the same undo/rollback boundary as the script.
 pub fn eval_script_with_unit(
     scene: &mut Scene,
     dialect: Dialect,
@@ -114,7 +100,6 @@ pub fn eval_script_with_unit(
     eval_script_with_unit_typed(scene, dialect, src, unit).map_err(|e| e.to_string())
 }
 
-/// Typed variant of [`eval_script_with_unit`] using `Scene::with_transaction`.
 pub fn eval_script_with_unit_typed(
     scene: &mut Scene,
     dialect: Dialect,
@@ -152,17 +137,12 @@ pub fn eval_script_with_unit_typed(
     Ok(scene.observe(ms, Some(&prev)))
 }
 
-/// Returns true when an `eval_script` error string originated from a strict manifold/invariant
-/// violation (`SceneError::InvariantViolation`), so CLIs can exit with the documented code `3`.
 pub fn is_invariant_violation_err(err: &str) -> bool {
     err.contains("invariant violation on '")
 }
 
-/// Formal GBNF grammar for zero-syntax-error constrained decoding (llama.cpp / XGrammar / vLLM).
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../../grammar/forma_pipe.gbnf");
 
-/// Concise reference for Sculta-Pipe (~485 o200k tokens).
-/// Keeps core MCP tool schemas strictly under 800 tokens; advanced topics load on demand via `spec_topic`.
 pub const SPEC_PIPE: &str = r#"Sculta-Pipe (Z-up, watertight, default m; scalars persist):
 name = expr | op (multi-line |; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)] (a mesh list pipes as its union; add/cut/union([..])); math +-*/ sqrt sin cos tan asin acos atan atan2 abs pi; last exports; pass --scene (CLI) or scene=true (MCP) to export/render ALL parts).
 Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)):
@@ -176,7 +156,6 @@ move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(bas
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
 Topics (inspect): modeling(bridge,knife,sculpt,join_triangles,dissolve_limited,subdivide_edgering,subdivide_fractal,extract_face_set,laplacian_deform) deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,decimate,vcolor) remesh(remesh,bisect,repair,load) scene(group,inst)"#;
 
-/// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     match name {
         "solidify" => Some("solidify(t, offset=-1.0, open_top=false)"),
@@ -208,7 +187,6 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Progressive on-demand domain specs (loaded only when requested).
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
     match topic.trim().to_lowercase().as_str() {
         "modeling" => Ok(
@@ -265,7 +243,6 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
     }
 }
 
-/// Concise reference and EBNF for Sculta-DSL (compact positional notation).
 pub const SPEC_COMPACT: &str = r#"Sculta-DSL (Z-up, default meters, watertight 3D line DSL; last modified part exports):
 EBNF:
   stmt := 'new' ID prim | ('add'|'sub'|'int') ID (ID|prim) ['@' x y z (',' x y z)*] | mod | tx
@@ -287,18 +264,15 @@ mod tests {
     fn test_unknown_kwargs_and_clamp_warnings() {
         let mut s = Scene::new();
         s.strict_manifold = true;
-        // Unknown kwarg rejected
         let err = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1, foo=3)").unwrap_err();
         assert!(err.contains("unknown keyword argument 'foo'"), "err={err}");
 
-        // Typo triggers "did you mean" suggestion
         let err2 = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1, widht=2)").unwrap_err();
         assert!(err2.contains("did you mean 'width'"), "err2={err2}");
 
         let err3 = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1) | bevel(vertical, 0.1, wdth=0.2)").unwrap_err();
         assert!(err3.contains("did you mean 'width'"), "err3={err3}");
 
-        // Clamped segs emits WARN without failing valid geometry
         let obs = eval_script(
             &mut s,
             Dialect::Pipe,
@@ -346,15 +320,12 @@ mod tests {
         assert!(eval_script(&mut s, Dialect::Pipe, "units()").is_err());
         assert!(eval_script(&mut s, Dialect::Compact, "units").is_err());
 
-        // A later failure in the same script undoes the unit change too.
         assert!(eval_script(&mut s, Dialect::Pipe, "units(\"in\")\nq = box(1, 1, nope=2)").is_err());
         assert_eq!(s.unit, crate::core::Unit::Meter);
     }
 
     #[test]
     fn test_bevel_segs_general_path_no_fallback_warning() {
-        // Kernel parity K2: segs > 1 on the general path now builds real
-        // multi-segment profile rings instead of falling back to a chamfer.
         let mut s = Scene::new();
         s.strict_manifold = true;
         let obs = eval_script(&mut s, Dialect::Pipe, "a = box(2, 2, 2) | bevel(all, 0.3, segs=4)").unwrap();
@@ -370,8 +341,6 @@ mod tests {
 
     #[test]
     fn test_bevel_pipe_default_profile_matches_kernel_default() {
-        // Audit B7: omitting `profile` in Pipe must equal the kernel's
-        // BevelOptions::default().super_r (2.0), not a hardcoded 0.5.
         let mut s1 = Scene::new();
         s1.strict_manifold = true;
         eval_script(&mut s1, Dialect::Pipe, "a = box(2, 2, 2) | bevel(all, 0.3, segs=3)").unwrap();
@@ -395,8 +364,6 @@ mod tests {
     fn test_deform_curve_positional_axis() {
         let mut s = Scene::new();
         s.strict_manifold = true;
-        // Audit C22: curve deform is OnlyDeform (no auto-subdivision), so
-        // interior vertices along X come from an explicit subsurf step.
         let obs = eval_script(
             &mut s,
             Dialect::Pipe,
@@ -484,7 +451,6 @@ k = box(1, 1, 1) | laplacian_deform(anchors=[0, 1, 2, 3], offsets=[(0,0,0), (0,0
         assert!(doc.contains("laplacian_deform"), "{doc}");
         assert!(SPEC_PIPE.contains("modeling("), "{SPEC_PIPE}");
 
-        // Open sheet gap bridged via ordered vertex loops `verts_a` / `verts_b`
         let script = r#"
 s1 = box(1, 1, 0.2, at=(0, 0, 0))
 s2 = box(1, 1, 0.2, at=(2, 0, 0))
@@ -495,7 +461,6 @@ b_edge = s1 | add(s2) | bridge(edges_a="top", edges_b="bottom", segs=2)
         eval_script(&mut s, Dialect::Pipe, script).expect("bridge edge/vert loops");
         let combined = s.get_part("combined").expect("combined");
         let b_edge = s.get_part("b_edge").expect("b_edge");
-        // Two 6-face boxes (12 faces) bridged by a 4-edge loop with segs=2 adds 4 * 2 = 8 quads -> 20 faces.
         assert_eq!(combined.faces.len(), 20, "bridged mesh must add 8 connecting quads (12 + 8)");
         assert_eq!(b_edge.faces.len(), 20, "edge selector bridge must add 8 quads (12 + 8)");
         for (label, m) in [("combined", &combined), ("b_edge", &b_edge)] {

@@ -1,36 +1,14 @@
-//! Ultra-Optimized Self-Collision & Penetration Prevention Engine (`solve::collision`).
-//!
-//! Pure-Rust, zero-dependency, allocation-free hot-path contact engine designed for both
-//! real-time XPBD unilateral contact projection and swept joint-space collision avoidance:
-//!
-//! 1. **Compiled Convex Hull Proxies (`ColliderSet`)**:
-//!    - Prefers Hullyeah/Forma `UCX_*` convex hulls when present on a `Link`; otherwise builds a
-//!      compact extreme-vertex convex proxy (≤64 verts via 26-axis extremal + farthest-point
-//!      pruning) so GJK support queries stay hot in L1 cache (~80–150 ns/pair).
-//! 2. **3-Stage Broadphase → Warm-Started GJK → Bounded EPA**:
-//!    - Stage 1: Bounding-sphere distance cull (~5 ns) + inflated world-AABB cull.
-//!    - Stage 2: Exact GJK distance with **per-pair warm-started separating axis** (exploiting
-//!      temporal coherence across 60 Hz substeps) returning exact closest points even within the
-//!      positive safety buffer `0 < dist < margin`.
-//!    - Stage 3: Allocation-free bounded EPA (Expanding Polytope Algorithm) computing exact
-//!      penetration depth, contact normal, and witness points on overlapping hulls.
-//! 3. **Swept Joint-Space Collision Prevention (`resolve_clip_collisions`)**:
-//!    - Resolves penetrating or grazing poses along any BoneDry `Clip` using spanning-tree FK
-//!      Jacobian projection + Rotational Conservative Advancement (RCA) swept interval bisection
-//!      so fast motion cannot tunnel through thin geometry.
 
 use crate::solve::fk::evaluate_fk_chain;
 use crate::core::{Aabb, Clip, JointKind, LinkId, LinkTrack, RigGraph, Transform, TriMesh, Vec3};
 use std::f64::consts::PI;
 
-/// Maximum vertices retained per compiled convex hull proxy (keeps GJK support in L1 cache).
 const MAX_HULL_VERTS: usize = 64;
 const MAX_GJK_ITERS: usize = 32;
 const MAX_EPA_ITERS: usize = 28;
 const MAX_EPA_VERTS: usize = 64;
 const MAX_EPA_FACES: usize = 128;
 
-/// Compact convex hull in link-local space for ultra-fast GJK/EPA queries.
 #[derive(Debug, Clone)]
 pub struct ConvexProxy {
     pub verts: Vec<Vec3>,
@@ -40,8 +18,6 @@ pub struct ConvexProxy {
 }
 
 impl ConvexProxy {
-    /// Compile a `TriMesh` (either a `UCX_*` convex hull or a link mesh) into a tight,
-    /// deduplicated extreme-vertex convex proxy (≤64 vertices) with precomputed bounding sphere.
     pub fn from_mesh(mesh: &TriMesh) -> Self {
         if mesh.positions.is_empty() {
             return Self {
@@ -54,7 +30,6 @@ impl ConvexProxy {
         let local_aabb = mesh.aabb();
         let center_local = local_aabb.center();
 
-        // Spatial quantization deduplication (0.1 mm)
         let mut unique: Vec<Vec3> = Vec::with_capacity(mesh.positions.len().min(256));
         for &p in &mesh.positions {
             if !unique.iter().any(|&q| (p - q).length_sq() < 1e-8) {
@@ -65,8 +40,6 @@ impl ConvexProxy {
         let verts = if unique.len() <= MAX_HULL_VERTS {
             unique
         } else {
-            // Select extremal vertices along 26 cardinal/diagonal/corner directions + farthest-point fill
-            // so the resulting hull preserves exact outer geometry while fitting in L1 cache.
             let mut chosen_idx: Vec<usize> = Vec::with_capacity(MAX_HULL_VERTS);
             let add_best = |unique: &[Vec3], chosen: &mut Vec<usize>, dir: Vec3| {
                 let mut best_i = 0usize;
@@ -96,7 +69,6 @@ impl ConvexProxy {
                     }
                 }
             }
-            // Golden-spiral hemisphere fill to reach MAX_HULL_VERTS extreme boundary points
             let golden = PI * (3.0 - 5.0_f64.sqrt());
             let extra = MAX_HULL_VERTS.saturating_sub(chosen_idx.len());
             for k in 0..extra {
@@ -127,7 +99,6 @@ impl ConvexProxy {
         }
     }
 
-    /// Support point in link-local space for local direction `dir_local`.
     #[inline(always)]
     pub fn support_local(&self, dir_local: Vec3) -> Vec3 {
         let mut best = self.verts[0];
@@ -142,7 +113,6 @@ impl ConvexProxy {
         best
     }
 
-    /// Support point in world space given rigid transform `tf` (rotates direction once into local space!).
     #[inline(always)]
     pub fn support_world(&self, tf: &Transform, dir_world: Vec3) -> Vec3 {
         let dir_local = tf.rot.conjugate().rotate_vec3(dir_world);
@@ -160,30 +130,22 @@ pub struct LinkCollider {
     pub local_aabb: Aabb,
 }
 
-/// Active contact or proximity barrier between two non-excluded links.
 #[derive(Debug, Clone, Copy)]
 pub struct ContactPair {
     pub link_a: LinkId,
     pub link_b: LinkId,
-    /// Closest / deepest point on A in world space.
     pub point_a: Vec3,
-    /// Closest / deepest point on B in world space.
     pub point_b: Vec3,
-    /// Unit separating normal pointing from A toward B (`push A along -n, push B along +n`).
     pub normal: Vec3,
-    /// Signed distance: `> 0` means separated by `signed_dist`, `< 0` means penetrating by `-signed_dist`.
     pub signed_dist: f64,
 }
 
-/// Reusable zero-allocation scratch workspace for GJK, EPA, and broadphase culling.
 #[derive(Debug, Clone)]
 pub struct CollisionScratch {
     pub world_centers: Vec<Vec3>,
     pub world_aabbs: Vec<Aabb>,
-    /// Warm-started separating axes per active hull-pair slot (temporal coherence!).
     pub warm_axes: Vec<Vec3>,
     pub contacts: Vec<ContactPair>,
-    // Preallocated EPA buffers (zero heap allocations inside narrowphase)
     epa_verts: Vec<MinkowskiVert>,
     epa_faces: Vec<EpaFace>,
     epa_edges: Vec<(usize, usize)>,
@@ -203,13 +165,10 @@ impl CollisionScratch {
     }
 }
 
-/// Precompiled per-rig collision structure + flat active pair list.
 #[derive(Debug, Clone)]
 pub struct ColliderSet {
     pub links: Vec<LinkCollider>,
-    /// Flat list of `(link_a, hull_a, link_b, hull_b)` for all non-excluded, non-static-static pairs.
     pub hull_pairs: Vec<(usize, usize, usize, usize)>,
-    /// Unique non-excluded link pairs `(link_a, link_b)`.
     pub link_pairs: Vec<(usize, usize)>,
 }
 
@@ -252,7 +211,6 @@ impl ColliderSet {
             });
         }
 
-        // Identify links rigidly fixed to static root so we skip static-static pairs.
         let mut eff_static: Vec<bool> = rig.links.iter().map(|l| l.is_static).collect();
         let mut changed = true;
         while changed {
@@ -305,8 +263,6 @@ impl ColliderSet {
         CollisionScratch::new(self.links.len(), self.hull_pairs.len())
     }
 
-    /// Ultra-fast zero-allocation contact & proximity detection across all active pairs.
-    /// Emits every hull pair whose signed distance `< margin` into `scratch.contacts`.
     pub fn detect_contacts_into(
         &self,
         poses: &[Transform],
@@ -340,13 +296,11 @@ impl ColliderSet {
         }
 
         for (pair_idx, &(li, ha, lj, hb)) in self.hull_pairs.iter().enumerate() {
-            // Stage 1a: Link-level bounding sphere cull (~5 ns)
             let r_sum = self.links[li].radius + self.links[lj].radius + margin;
             let dc = scratch.world_centers[lj] - scratch.world_centers[li];
             if dc.length_sq() > r_sum * r_sum {
                 continue;
             }
-            // Stage 1b: Inflated world AABB cull
             if !scratch.world_aabbs[li].intersects(&scratch.world_aabbs[lj]) {
                 continue;
             }
@@ -356,7 +310,6 @@ impl ColliderSet {
             let tf_a = &poses[li];
             let tf_b = &poses[lj];
 
-            // Hull-level bounding sphere cull (important for multi-UCX parts!)
             let ca = tf_a.pos + tf_a.rot.rotate_vec3(hull_a.center_local);
             let cb = tf_b.pos + tf_b.rot.rotate_vec3(hull_b.center_local);
             let hr_sum = hull_a.radius + hull_b.radius + margin;
@@ -364,7 +317,6 @@ impl ColliderSet {
                 continue;
             }
 
-            // Stage 2 + 3: Warm-started GJK distance + bounded EPA penetration depth
             let init_axis = scratch.warm_axes[pair_idx];
             if let Some((contact, next_axis)) = gjk_epa_pair(
                 hull_a,
@@ -387,7 +339,6 @@ impl ColliderSet {
         }
     }
 
-    /// Compute the global minimum signed distance across all non-excluded pairs at `poses`.
     pub fn min_signed_distance(&self, poses: &[Transform], scratch: &mut CollisionScratch) -> f64 {
         self.detect_contacts_into(poses, 1e6, scratch);
         scratch
@@ -398,13 +349,10 @@ impl ColliderSet {
     }
 }
 
-// =============================================================================
-// GJK Distance + Bounded Zero-Allocation EPA
-// =============================================================================
 
 #[derive(Debug, Clone, Copy, Default)]
 struct MinkowskiVert {
-    p: Vec3, // a - b
+    p: Vec3,
     a: Vec3,
     b: Vec3,
 }
@@ -430,7 +378,6 @@ fn support_minkowski(
     MinkowskiVert { p: a - b, a, b }
 }
 
-/// Returns `(ContactPair, warm_axis)` where `signed_dist < 0` on overlap, `>= 0` when separated.
 #[allow(clippy::too_many_arguments)]
 fn gjk_epa_pair(
     hull_a: &ConvexProxy,
@@ -458,9 +405,6 @@ fn gjk_epa_pair(
         }
     };
 
-    // Fast warm-start separating-axis rejection when hulls are clearly separated beyond `margin`!
-    // For any unit vector `dir`, every point m in M = (A - B) satisfies `m · dir <= support(M, dir) · dir`.
-    // Therefore if `-support(M, dir) · dir > margin`, `dist(0, M) > margin` in 1 support query!
     let s0 = support_minkowski(hull_a, tf_a, hull_b, tf_b, dir);
     let sep0 = -s0.p.dot(dir);
     if sep0 > margin + 1e-6 {
@@ -472,37 +416,28 @@ fn gjk_epa_pair(
     let mut n_simp = 1usize;
     dir = -s0.p;
     if dir.length_sq() < 1e-16 {
-        // Origin coincides with first support point -> run EPA
         dir = Vec3::X;
     }
 
     for _iter in 0..MAX_GJK_ITERS {
         let dir_norm = dir.length();
         if dir_norm < 1e-12 {
-            // Origin is on the simplex -> overlapping!
             break;
         }
         let u = dir / dir_norm;
         let w = support_minkowski(hull_a, tf_a, hull_b, tf_b, u);
 
-        // Separating-plane early exit beyond `margin`
         let plane_dist = -w.p.dot(u);
         if plane_dist > margin + 1e-6 {
             return None;
         }
 
-        // Convergence check for positive distance GJK:
-        // closest point on simplex `v = -dir` satisfies `v·(-u) = dir_norm`; if `w` makes no
-        // meaningful progress toward the origin along `u`, `v` is the exact closest point!
         let progress = w.p.dot(u) - simplex[0].p.dot(u);
-        // Check against current closest point `v = -dir`
         let v_len = dir_norm;
         if (v_len + w.p.dot(u)) <= 1e-7 * v_len.max(1.0) && n_simp >= 1 {
-            // Recompute exact closest points on current simplex
             let (closest, pa, pb, _) = closest_point_on_simplex(&simplex, n_simp);
             let dist = closest.length();
             if dist > 1e-9 {
-                // `closest = pa - pb`, so normal from A -> B is `-closest / dist` = `(pb - pa) / dist`
                 let n_ab = -closest / dist;
                 return Some((
                     ContactPair {
@@ -520,7 +455,6 @@ fn gjk_epa_pair(
         }
         let _ = progress;
 
-        // Avoid duplicate vertex in simplex
         let mut dup = false;
         for sv in &simplex[..n_simp] {
             if (sv.p - w.p).length_sq() < 1e-14 {
@@ -555,7 +489,6 @@ fn gjk_epa_pair(
         n_simp = reduced_n;
         let dist2 = closest.length_sq();
         if n_simp == 4 || dist2 < 1e-14 {
-            // Origin is inside tetrahedron (or on boundary) -> run EPA for exact penetration depth!
             return run_epa(
                 hull_a,
                 tf_a,
@@ -574,7 +507,6 @@ fn gjk_epa_pair(
         let _ = (pa, pb);
     }
 
-    // Check whether final simplex is separated or overlapping
     let (closest, pa, pb, _) = closest_point_on_simplex(&simplex, n_simp);
     let dist = closest.length();
     if dist > 1e-8 && n_simp < 4 {
@@ -607,7 +539,6 @@ fn gjk_epa_pair(
     }
 }
 
-/// Closest point to origin on a 1..=3 vertex simplex, returning `(p, a, b, weights)`.
 fn closest_point_on_simplex(s: &[MinkowskiVert; 4], n: usize) -> (Vec3, Vec3, Vec3, [f64; 4]) {
     match n {
         0 => (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, [0.0; 4]),
@@ -641,9 +572,6 @@ fn closest_point_on_simplex(s: &[MinkowskiVert; 4], n: usize) -> (Vec3, Vec3, Ve
     }
 }
 
-/// Reduce a 1..=4 vertex simplex to the minimal feature closest to the origin.
-/// Returns `(closest_p, closest_a, closest_b, new_len)`. If origin is inside a tetrahedron,
-/// returns `(Vec3::ZERO, ..., 4)`.
 fn reduce_simplex_closest(s: &mut [MinkowskiVert; 4], n: usize) -> (Vec3, Vec3, Vec3, usize) {
     match n {
         1 => (s[0].p, s[0].a, s[0].b, 1),
@@ -689,15 +617,12 @@ fn reduce_simplex_closest(s: &mut [MinkowskiVert; 4], n: usize) -> (Vec3, Vec3, 
             (p, a, b, out_n)
         }
         _ => {
-            // Tetrahedron: check if origin is inside all 4 faces; otherwise pick closest face!
             let a = s[0].p;
             let b = s[1].p;
             let c = s[2].p;
             let d = s[3].p;
-            // Orient so `(b-a) x (c-a) . (d-a) < 0` => outward normals point away from interior
             let det = (b - a).cross(c - a).dot(d - a);
             if det.abs() < 1e-14 {
-                // Degenerate tetrahedron -> drop oldest vertex
                 s[0] = s[1];
                 s[1] = s[2];
                 s[2] = s[3];
@@ -716,7 +641,6 @@ fn reduce_simplex_closest(s: &mut [MinkowskiVert; 4], n: usize) -> (Vec3, Vec3, 
                 let p1 = s[f[1]].p;
                 let p2 = s[f[2]].p;
                 let nrm = (p1 - p0).cross(p2 - p0);
-                // Outward normal check: if `nrm · (-p0) > 0`, origin is outside this face!
                 if nrm.dot(-p0) > 1e-12 {
                     outside_any = true;
                     let (w0, w1, w2) = closest_barycentric_triangle(p0, p1, p2);
@@ -757,7 +681,6 @@ fn reduce_simplex_closest(s: &mut [MinkowskiVert; 4], n: usize) -> (Vec3, Vec3, 
     }
 }
 
-/// Exact Ericson (Real-Time Collision Detection) barycentric closest point on triangle `(a,b,c)` to origin.
 fn closest_barycentric_triangle(a: Vec3, b: Vec3, c: Vec3) -> (f64, f64, f64) {
     let ab = b - a;
     let ac = c - a;
@@ -825,7 +748,6 @@ fn make_epa_face(verts: &[MinkowskiVert], i0: usize, i1: usize, i2: usize) -> Op
     })
 }
 
-/// Allocation-free bounded EPA for exact penetration depth & contact normal on overlapping hulls.
 #[allow(clippy::too_many_arguments)]
 fn run_epa(
     hull_a: &ConvexProxy,
@@ -846,7 +768,6 @@ fn run_epa(
         verts.push(*sv);
     }
 
-    // Inflate degenerate 1..3 vertex simplex into a valid 4-vertex tetrahedron enclosing origin
     let basis = [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z];
     let mut b_i = 0usize;
     while verts.len() < 4 && b_i < basis.len() {
@@ -883,7 +804,6 @@ fn run_epa(
     }
 
     if verts.len() < 4 {
-        // Fallback: center-to-center normal
         let ca = tf_a.pos + tf_a.rot.rotate_vec3(hull_a.center_local);
         let cb = tf_b.pos + tf_b.rot.rotate_vec3(hull_b.center_local);
         let n = (cb - ca).normalize_or_zero();
@@ -901,7 +821,6 @@ fn run_epa(
         ));
     }
 
-    // Build initial tetrahedron faces with outward normals away from centroid
     let centroid = (verts[0].p + verts[1].p + verts[2].p + verts[3].p) * 0.25;
     for tri in [[0, 1, 2], [0, 3, 1], [1, 3, 2], [2, 3, 0]] {
         let a = verts[tri[0]].p;
@@ -997,9 +916,6 @@ fn run_epa(
     let pa = verts[f.idx[0]].a * w0 + verts[f.idx[1]].a * w1 + verts[f.idx[2]].a * w2;
     let pb = verts[f.idx[0]].b * w0 + verts[f.idx[1]].b * w1 + verts[f.idx[2]].b * w2;
 
-    // `f.normal` points outward on `M = A - B` at the closest boundary face `dist = +depth`.
-    // Separating `0` from `M` shifts `A - B` by `-depth * f.normal`, i.e. moves `A` along `-f.normal`
-    // and `B` along `+f.normal`. This matches our convention `normal` = A -> B (`push A along -n, B along +n`)!
     let n_ab = f.normal;
     let depth = f.dist.max(1e-6);
     Some((
@@ -1015,19 +931,12 @@ fn run_epa(
     ))
 }
 
-// =============================================================================
-// Ultra-Fast Swept Joint-Space Collision Prevention (`resolve_clip_collisions`)
-// =============================================================================
 
 #[derive(Debug, Clone)]
 pub struct CollisionResolveConfig {
-    /// Minimum required surface clearance in meters (default `0.004` = 4 mm).
     pub margin: f64,
-    /// Maximum projected gradient iterations per colliding frame.
     pub max_iters_per_frame: usize,
-    /// Enable Rotational Conservative Advancement swept checks between consecutive frames.
     pub swept_guard: bool,
-    /// Number of temporal smoothing passes on joint angles after projection (preserves feasibility!).
     pub smooth_passes: usize,
 }
 
@@ -1051,10 +960,6 @@ pub struct CollisionResolveReport {
     pub min_clearance_after_m: f64,
 }
 
-/// Actively eliminate self-collisions and geometry penetrations along **any** BoneDry `Clip`
-/// by extracting spanning-tree joint coordinates `q(t)`, projecting colliding frames out of
-/// penetration via exact analytical FK Jacobian + GJK/EPA contact normals, and running
-/// swept-interval bisection so fast frames cannot tunnel through thin obstacles.
 pub fn resolve_clip_collisions(
     rig: &RigGraph,
     clip: &Clip,
@@ -1089,7 +994,6 @@ pub fn resolve_clip_collisions(
         return (clip.clone(), report);
     }
 
-    // Build ancestor bitmask/list for each link so we know which DOFs move link `l`.
     let mut link_parent_joint: Vec<Option<usize>> = vec![None; rig.links.len()];
     for &jid in &tree_joints {
         let j = &rig.joints[jid.0];
@@ -1109,12 +1013,10 @@ pub fn resolve_clip_collisions(
         }
     }
 
-    // Extract per-frame joint vector `q_frames[fi][joint_idx]`
     let mut q_frames: Vec<Vec<f64>> = Vec::with_capacity(n_frames);
     let mut prev_q = vec![0.0f64; rig.joints.len()];
     for fi in 0..n_frames {
         let poses = clip.sample_all_links(rig, clip.times[fi]);
-        // Measure pre-resolution clearance
         colliders.detect_contacts_into(&poses, cfg.margin + 0.05, &mut scratch);
         for c in &scratch.contacts {
             if c.signed_dist < report.min_clearance_before_m {
@@ -1136,7 +1038,6 @@ pub fn resolve_clip_collisions(
                 let base_rot = p_tf.rot.mul(j.rest_rel_rot).normalize();
                 let dq = c_tf.rot.mul(base_rot.conjugate()).normalize();
                 let wrapped = dq.log_so3().dot(axis_w);
-                // Unwrap smoothly relative to previous frame
                 let mut ang = wrapped;
                 while ang - prev_q[jid] > PI {
                     ang -= 2.0 * PI;
@@ -1156,7 +1057,6 @@ pub fn resolve_clip_collisions(
         q_frames.push(q);
     }
 
-    // Helper: compute exact analytical Jacobian d(p_b - p_a)·n / dq_d for contact `c`
     let project_pose_collision_free = |q: &mut [f64],
                                        q_safe_fallback: Option<&[f64]>,
                                        scratch: &mut CollisionScratch,
@@ -1171,7 +1071,6 @@ pub fn resolve_clip_collisions(
             }
             modified = true;
 
-            // Accumulate weighted minimum-norm joint step Δq = J^T (J J^T + λI)^-1 Δd
             let mut dq_acc = vec![0.0f64; rig.joints.len()];
             let mut any_viol = false;
 
@@ -1183,7 +1082,6 @@ pub fn resolve_clip_collisions(
                 any_viol = true;
                 *contacts_resolved += 1;
 
-                // Build gradient g[jid] = ∂((p_b - p_a) · n) / ∂q[jid]
                 let mut g = vec![0.0f64; rig.joints.len()];
                 let mut g_norm2 = 0.0f64;
 
@@ -1191,7 +1089,7 @@ pub fn resolve_clip_collisions(
                     let moves_a = link_ancestors[c.link_a.0].contains(&jid);
                     let moves_b = link_ancestors[c.link_b.0].contains(&jid);
                     if moves_a == moves_b {
-                        continue; // Joint moves both or neither rigidly -> zero relative velocity
+                        continue;
                     }
                     let j = &rig.joints[jid];
                     let p_tf = poses[j.parent.0];
@@ -1215,7 +1113,6 @@ pub fn resolve_clip_collisions(
                 }
 
                 if g_norm2 > 1e-12 {
-                    // Minimum-norm Newton step with slight damping to guarantee stability
                     let step = (viol * 1.12) / (g_norm2 + 1e-4);
                     for &(jid, _, _) in &dof_joints {
                         dq_acc[jid] += step * g[jid];
@@ -1241,8 +1138,6 @@ pub fn resolve_clip_collisions(
             }
         }
 
-        // If gradient projection stalled (e.g. trapped against joint limit or dead-center head-on),
-        // bisect safely back toward `q_safe_fallback` (previous collision-free frame!).
         if let Some(q_prev) = q_safe_fallback {
             let poses_cur = evaluate_fk_chain(rig, q);
             colliders.detect_contacts_into(&poses_cur, cfg.margin * 0.85, scratch);
@@ -1273,7 +1168,6 @@ pub fn resolve_clip_collisions(
         modified
     };
 
-    // Pass 1: Per-frame exact penetration & proximity resolution
     for fi in 0..n_frames {
         let prev_safe = if fi > 0 { Some(q_frames[fi - 1].clone()) } else { None };
         let mod_f = project_pose_collision_free(
@@ -1287,14 +1181,11 @@ pub fn resolve_clip_collisions(
         }
     }
 
-    // Pass 2: Swept continuous-interval guard (checks intermediate samples along `[q_{fi}, q_{fi+1}]`
-    // so rapid swings cannot tunnel across a thin obstacle between discrete frames!)
     if cfg.swept_guard && n_frames >= 2 {
         let mut q_mid = vec![0.0f64; rig.joints.len()];
         for fi in 0..(n_frames - 1) {
             let q0 = q_frames[fi].clone();
             let q1 = q_frames[fi + 1].clone();
-            // Estimate max angular displacement across interval to pick adaptive sub-checks
             let mut max_dq = 0.0f64;
             for &(jid, is_slider, _) in &dof_joints {
                 let d = (q1[jid] - q0[jid]).abs();
@@ -1315,7 +1206,6 @@ pub fn resolve_clip_collisions(
                 }
             }
             if interval_hit {
-                // Binary search largest collision-free fraction `alpha` of `[q0, q1]` across all substeps
                 let mut lo = 0.0f64;
                 let mut hi = 1.0f64;
                 for _ in 0..12 {
@@ -1348,7 +1238,6 @@ pub fn resolve_clip_collisions(
         }
     }
 
-    // Pass 3: Safe feasibility-preserving temporal smoothing (only accepts smoothed sample if collision-free!)
     for _pass in 0..cfg.smooth_passes {
         if n_frames < 3 {
             break;
@@ -1374,7 +1263,6 @@ pub fn resolve_clip_collisions(
         }
     }
 
-    // Reconstruct exact FK Clip + measure final clearance
     let mut out = Clip::new(clip.name.clone(), clip.duration, clip.fps, clip.looped);
     out.times = clip.times.clone();
     let mut tracks: Vec<LinkTrack> = rig

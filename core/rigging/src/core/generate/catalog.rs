@@ -1,12 +1,7 @@
-//! Metarig catalog + feature sets (kernel parity K-RIG19, minimal per
-//! owner decision): composable feature builders (spine+head, arm, leg)
-//! and four presets (human, quadruped, bird, fish) whose output feeds
-//! `generate_rigify`. Layouts are Z-up with forward +Y unless noted.
 
 use crate::core::graph::skeleton::{RigBone, RigSkeleton};
 use glam::Vec3;
 
-/// Tags bones into a `rigify_<kind>` collection (generator stage-1 input).
 pub fn tag_metarig_bones(skel: &mut RigSkeleton, kind: &str, ids: &[&str]) -> Result<(), String> {
     let coll_name = format!("rigify_{kind}");
     let idx = match skel.collections.iter().position(|c| c.name == coll_name) {
@@ -26,8 +21,6 @@ fn bone(id: &str, parent: Option<&str>, head: Vec3, tail: Vec3) -> RigBone {
     RigBone::new(id, parent.map(|p| p.to_string()), head, tail)
 }
 
-/// Feature set: vertical spine chain + head bone (tagged spine/head).
-/// `base` is the pelvis position; segments rise along +Z.
 pub fn add_spine_head_feature(
     skel: &mut RigSkeleton,
     base: Vec3,
@@ -48,8 +41,6 @@ pub fn add_spine_head_feature(
     Ok(names.iter().map(|s| s.to_string()).collect())
 }
 
-/// Feature set: one limb (upper/lower/end) from `root` descending along
-/// `dir` (unit-ish, scaled per segment to `seg_lens`), tagged arm/leg.
 pub fn add_limb_feature(
     skel: &mut RigSkeleton,
     kind: &str,
@@ -75,12 +66,10 @@ pub fn add_limb_feature(
     Ok(names.iter().map(|s| s.to_string()).collect())
 }
 
-/// Catalog preset names.
 pub fn metarig_catalog() -> Vec<&'static str> {
     vec!["human", "quadruped", "bird", "fish"]
 }
 
-/// Builds a preset metarig skeleton by name.
 pub fn build_metarig(name: &str) -> Result<RigSkeleton, String> {
     match name {
         "human" => build_human(),
@@ -133,7 +122,6 @@ fn build_human() -> Result<RigSkeleton, String> {
 
 fn build_quadruped() -> Result<RigSkeleton, String> {
     let mut skel = RigSkeleton::new();
-    // Horizontal spine along +Y at z=0.6, head forward.
     skel.add_bone(bone("root", None, Vec3::new(0.0, -0.55, 0.6), Vec3::new(0.0, -0.1, 0.62)))?;
     skel.add_bone(bone("spine", Some("root"), Vec3::new(0.0, -0.1, 0.62), Vec3::new(0.0, 0.35, 0.68)))?;
     skel.add_bone(bone("neck", Some("spine"), Vec3::new(0.0, 0.35, 0.68), Vec3::new(0.0, 0.55, 0.72)))?;
@@ -235,17 +223,14 @@ mod tests {
             assert!(out.skeleton.bones.contains_key("DEF-spine") || out.skeleton.bones.keys().any(|k| k.starts_with("DEF-")), "{name} DEF layer");
             assert!(out.constraints.iter().any(|e| e.name.starts_with("ik:")), "{name} ik entry");
             assert!(out.report.iter().any(|l| l.starts_with("stage8")), "{name} report");
-            // Output skeleton evaluates cleanly.
             out.skeleton.evaluate_world_poses().unwrap();
         }
-        // Human has face + symmetric limbs.
         let human = build_metarig("human").unwrap();
         assert!(human.bones.contains_key("upper_arm.L"));
         assert!(human.bones.contains_key("upper_arm.R"));
         assert!(human.bones.contains_key("foot.R"));
         let out = generate_rigify(&human).unwrap();
         assert!(out.skeleton.bones.contains_key("super_face"), "human face built");
-        // Unknown preset errors with catalog hint.
         let err = build_metarig("dragon").unwrap_err();
         assert!(err.contains("[CHECK]") && err.contains("human"), "{err}");
     }
@@ -268,7 +253,6 @@ mod tests {
         assert_eq!(ids, vec!["a1", "a2", "a3"]);
         assert_eq!(skel.bones["a2"].parent.as_deref(), Some("a1"));
         assert_eq!(skel.bones["a1"].tail, Vec3::new(0.5, 0.0, 0.6));
-        // Generator accepts the composed features.
         let out = generate_rigify(&skel).unwrap();
         assert!(out.skeleton.bones.contains_key("DEF-a1"));
         assert!(out.skeleton.bones.contains_key("a3_ik"));

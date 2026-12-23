@@ -1,4 +1,3 @@
-//! Intent Representation, Deterministic Task Plan Decomposition & DAG Validator (`Pilar 11` — Fase 3).
 
 use crate::paths::gen_id;
 use crate::session::agent_turn::project_context::ProjectContextSlice;
@@ -264,8 +263,6 @@ fn is_workspace_relative_artifact_path(raw: &str) -> bool {
         .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
 }
 
-/// Validates node uniqueness, dependency existence, acyclicity, and eval->render dependency,
-/// returning execution waves (nodes in same wave may run concurrently only when non-mutating).
 pub fn validate_task_plan(plan: &TaskPlan) -> Result<Vec<Vec<String>>, PlanValidationError> {
     if plan.nodes.is_empty() {
         return Err(PlanValidationError::EmptyPlan);
@@ -388,7 +385,6 @@ pub fn is_node_write_tool(tool: Option<&str>) -> bool {
     )
 }
 
-/// Builds a deterministic baseline plan from `Intent` (inspect -> author -> capture).
 pub fn build_deterministic_plan(intent: Intent, need_visual_capture: bool) -> TaskPlan {
     let mut nodes = vec![TaskNode {
         id: "inspect_context".to_string(),

@@ -37,7 +37,6 @@ export function useExternalChatEvents({
 }: UseExternalChatEventsOptions) {
   const queryClient = useQueryClient();
 
-  // 1. Persistent background SSE event listener for the active session (captures external prompts)
   useEffect(() => {
     if (!activeChatId) return;
 
@@ -56,7 +55,6 @@ export function useExternalChatEvents({
           typeof event.data === "object" && event.data !== null ? event.data : undefined;
         const strData = typeof event.data === "string" ? event.data : "";
 
-        // Session title/metadata updates must ALWAYS be processed, even during local streaming!
         if (event.type === "session_updated" || event.type === "session.updated") {
           const sTitle = evData?.title;
           const sId = evData?.sessionID || evData?.sessionId || activeChatId;
@@ -236,8 +234,6 @@ export function useExternalChatEvents({
             },
           ]);
         } else if (event.type === "done" || event.type === "error") {
-          // Trailing done events (step.ended -> session.status idle -> session.idle) that arrive
-          // after a local turn already finalized must be ignored entirely (prevents notification loops).
           if (extStartTime === 0 && !isStreamingRef.current) return;
           if (
             event.type === "done" &&
@@ -304,7 +300,6 @@ export function useExternalChatEvents({
     setOptimisticMessages,
   ]);
 
-  // 2. External stream watchdog & fallback poller
   useEffect(() => {
     if (!isStreaming || isLocalSendingRef.current || !activeChatId) return;
 
@@ -336,7 +331,6 @@ export function useExternalChatEvents({
     setOptimisticMessages,
   ]);
 
-  // 3. Auto-detect in-flight prompt if last message is a recent user message without assistant reply
   useEffect(() => {
     if (
       isStreaming ||

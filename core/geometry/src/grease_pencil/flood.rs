@@ -1,6 +1,3 @@
-//! Boundary flood-fill and image tracing (kernel K-GP5/K-GP18 / C8):
-//! raster-region flood fill with leak closing, and marching-squares
-//! contour tracing of a scalar image, both returning 2D loops.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -73,7 +70,6 @@ fn rdp_open_2d(points: &[(f64, f64)], tolerance: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Ramer–Douglas–Peucker 2D polyline/loop simplification.
 pub fn gp_simplify_polyline_2d(
     points: &[(f64, f64)],
     tolerance: f64,
@@ -125,8 +121,6 @@ fn cw_turn_angle_grid(in_dir: (i64, i64), out_dir: (i64, i64)) -> f64 {
 }
 
 fn stitch_directed(edges: &[(i64, i64, i64, i64)]) -> Vec<Vec<(f64, f64)>> {
-    // Edges over integer grid; stitch by endpoints using sharpest left turn
-    // so 4-way diagonal corner touches do not twist into figure-8s.
     let mut by_start: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     for (i, e) in edges.iter().enumerate() {
         by_start.entry((e.0, e.1)).or_default().push(i);
@@ -271,7 +265,6 @@ fn flood_fill_loops_inner(
             queue.push_back(n);
         }
     }
-    // Directed boundary edges on the integer corner grid.
     let mut edges: Vec<(i64, i64, i64, i64)> = Vec::new();
     for &(cx, cy) in &filled {
         let free = |x: i64, y: i64| !filled.contains(&(x, y));
@@ -300,10 +293,6 @@ fn flood_fill_loops_inner(
     Some(loops)
 }
 
-/// Flood-fills the free region containing `seed` among stroke
-/// polylines thickened by `leak_size`, returning the region's outer
-/// boundary loop (grid-aligned, simplified to corner points).
-/// `cell` is the raster cell size in the same units as the input.
 pub fn gp_flood_fill_loop(
     strokes_2d: &[&[(f64, f64)]],
     seed: (f64, f64),
@@ -315,8 +304,6 @@ pub fn gp_flood_fill_loop(
         .next()
 }
 
-/// Extended flood-fill returning `(outer_simplified, holes_simplified)`.
-/// Aborts and returns `None` if the flood leaks to the bounding-box exterior.
 pub fn gp_flood_fill_loop_ex(
     strokes: &[&[(f64, f64)]],
     seed: (f64, f64),
@@ -349,9 +336,6 @@ pub fn gp_flood_fill_loop_ex(
     Some((outer, holes))
 }
 
-/// Marching-squares contours of a scalar image at `threshold`.
-/// `pixels[row][col]`, row 0 at y=0. Loops smaller than
-/// `min_area_cells` (in cell-area units) are dropped.
 pub fn gp_trace_image_loops(
     pixels: &[Vec<f32>],
     threshold: f32,
@@ -367,8 +351,6 @@ pub fn gp_trace_image_loops(
     }
     let val = |x: usize, y: usize| pixels[y].get(x).copied().unwrap_or(0.0) as f64;
     let t = threshold as f64;
-    // Edge point cache: key ('h',x,y) horizontal edge (x,y)-(x+1,y),
-    // ('v',x,y) vertical edge (x,y)-(x,y+1). Values are point ids.
     let mut edge_points: HashMap<(u8, usize, usize), usize> = HashMap::new();
     let mut next_id = 0usize;
     let mut point_of: HashMap<usize, (f64, f64)> = HashMap::new();
@@ -470,7 +452,6 @@ pub fn gp_trace_image_loops(
             }
         }
     }
-    // Stitch segments into loops by shared point ids.
     let mut by_point: HashMap<usize, Vec<usize>> = HashMap::new();
     for (i, &(a, b)) in segments.iter().enumerate() {
         by_point.entry(a).or_default().push(i);
@@ -517,7 +498,6 @@ pub fn gp_trace_image_loops(
     loops
 }
 
-/// 2D cubic Bezier span emitted by Potrace contour smoothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpCubicBezierSpan {
     pub p0: (f64, f64),
@@ -526,10 +506,6 @@ pub struct GpCubicBezierSpan {
     pub p1: (f64, f64),
 }
 
-/// Potrace-style corner-preserving contour smoothing to cubic Bezier spans.
-/// Vertices whose turning angle is `>= corner_threshold_rad` are kept as sharp
-/// corners; smoother vertices are fitted with C1 cubic Bezier spans between
-/// edge midpoints.
 pub fn gp_trace_image_potrace(
     pixels: &[Vec<f32>],
     threshold: f32,
@@ -591,9 +567,6 @@ pub fn gp_trace_image_potrace(
     out
 }
 
-/// Skeleton thinning centerline tracer (Zhang–Suen thinning + polyline graph
-/// extraction). Drops skeleton branches with fewer than `min_length_cells`
-/// pixels (clamped to `>= 2`).
 pub fn gp_trace_centerline(
     pixels: &[Vec<f32>],
     threshold: f32,
@@ -675,7 +648,6 @@ pub fn gp_trace_centerline(
         }
     }
 
-    // Build undirected adjacency over remaining skeleton pixels.
     let mut adj: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
     for y in 0..h {
         for x in 0..w {
@@ -712,7 +684,6 @@ pub fn gp_trace_centerline(
     let mut nodes: Vec<(usize, usize)> = adj.keys().copied().collect();
     nodes.sort_unstable();
 
-    // Pass 1: trace open chains starting at endpoints/junctions (deg != 2).
     for &start in &nodes {
         if adj[&start].len() == 2 {
             continue;
@@ -748,7 +719,6 @@ pub fn gp_trace_centerline(
         }
     }
 
-    // Pass 2: trace remaining closed degree-2 skeleton cycles.
     for &start in &nodes {
         for &next in &adj[&start] {
             let ek = edge_key(start, next);
@@ -790,20 +760,17 @@ mod tests {
 
     #[test]
     fn flood_fill_square_boundary_area() {
-        // Closed square ring from (0,0) to (2,2); seed inside.
         let ring = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0), (0.0, 0.0)];
         let loop_pts =
             gp_flood_fill_loop(&[&ring], (1.0, 1.0), 0.05, 0.05).expect("flood region");
         let area = signed_area(&loop_pts).abs();
         assert!((area - 4.0).abs() < 0.6, "boundary area={area} (rasterized, barrier thickens inward)");
-        // Seed outside the ring floods the exterior (bigger region).
         let outer = gp_flood_fill_loop(&[&ring], (3.0, 3.0), 0.05, 0.05).expect("outer");
         assert!(signed_area(&outer).abs() > 4.0);
     }
 
     #[test]
     fn trace_image_finds_blob_contour() {
-        // 9x9 image with a bright 3x3 block at rows/cols 3..6.
         let mut px = vec![vec![0.0f32; 9]; 9];
         for y in 3..6 {
             for x in 3..6 {
@@ -814,7 +781,6 @@ mod tests {
         assert_eq!(loops.len(), 1, "one blob loop: {}", loops.len());
         let area = signed_area(&loops[0]).abs();
         assert!((area - 9.0).abs() < 1.5, "blob area={area}");
-        // Empty image -> no loops.
         let empty = vec![vec![0.0f32; 4]; 4];
         assert!(gp_trace_image_loops(&empty, 0.5, 1.0).is_empty());
     }
@@ -823,7 +789,6 @@ mod tests {
     fn flood_fill_ex_returns_holes_and_aborts_on_leak() {
         let outer_ring = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0), (0.0, 0.0)];
         let inner_ring = [(1.5, 1.5), (2.5, 1.5), (2.5, 2.5), (1.5, 2.5), (1.5, 1.5)];
-        // Seed in the annulus between outer and inner rings.
         let (outer, holes) =
             gp_flood_fill_loop_ex(&[&outer_ring, &inner_ring], (0.5, 0.5), 0.1, 0.1)
                 .expect("annulus flood");
@@ -831,14 +796,12 @@ mod tests {
         assert_eq!(holes.len(), 1, "one island hole inside annulus");
         assert!(signed_area(&holes[0]) < -0.2, "hole CW area: {}", signed_area(&holes[0]));
 
-        // Open stroke with leak reaches bounding-box exterior -> None.
         let open_c = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)];
         assert!(gp_flood_fill_loop_ex(&[&open_c], (1.0, 1.0), 0.1, 0.05).is_none());
     }
 
     #[test]
     fn trace_potrace_and_centerline() {
-        // 9x9 square block -> Potrace preserves 4 sharp 90-degree corners.
         let mut sq = vec![vec![0.0f32; 9]; 9];
         for y in 3..6 {
             for x in 3..6 {
@@ -849,7 +812,6 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert!(spans[0].len() >= 4, "potrace spans: {}", spans[0].len());
 
-        // 9x9 horizontal thick stroke (3 rows tall) -> Zhang-Suen centerline at y=4.
         let mut bar = vec![vec![0.0f32; 11]; 9];
         for y in 3..=5 {
             for x in 1..=9 {

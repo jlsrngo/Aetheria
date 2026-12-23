@@ -1,8 +1,3 @@
-//! Smart mask evaluation & multi-layer smart material compositing (`layers.rs`).
-//!
-//! Adapted from TextureCraft `crates/engine/src/{smart_masks.rs, materials.rs}`
-//! (MIT OR Apache-2.0, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors).
-//! Pure CPU, deterministic, data-driven via `presets/smart_masks.json` and `presets/smart_materials.json`.
 
 use crate::bake::{linear_to_srgb, BakedMaterialMaps};
 use crate::blend::{blend1, blend3, mix3, rnm, BlendMode};
@@ -25,7 +20,6 @@ use geometry::core::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-/// Intermediate named mask/scalar field snapshots emitted by anchored layers and read via [`MaskEffectDef::AnchorRead`].
 #[derive(Debug, Clone, Default)]
 pub struct AnchorStageMap {
     pub stages: BTreeMap<String, Vec<f32>>,
@@ -41,7 +35,6 @@ impl AnchorStageMap {
     }
 }
 
-/// Cached accumulated stack state below a hot layer index (single-threaded WASM-safe LRU).
 #[derive(Debug, Clone)]
 pub struct BelowCacheEntry {
     pub base_color: Vec<[f32; 3]>,
@@ -57,7 +50,6 @@ impl BelowCacheEntry {
     }
 }
 
-/// Deterministic byte-budgeted LRU cache storing composited stack state below layers.
 #[derive(Debug, Clone)]
 pub struct BelowCache {
     max_bytes: usize,
@@ -136,7 +128,6 @@ impl BelowCache {
     }
 }
 
-/// Single effect step inside a [`SmartMaskDef`] stack.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum MaskEffectDef {
@@ -256,7 +247,6 @@ fn def_seed() -> u32 {
     9
 }
 
-/// Ordered effect step plus blend mode inside a [`SmartMaskDef`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaskStepDef {
     #[serde(flatten)]
@@ -265,7 +255,6 @@ pub struct MaskStepDef {
     pub blend: BlendMode,
 }
 
-/// Declarative procedural smart mask definition (evaluated bottom-to-top).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SmartMaskDef {
     pub id: String,
@@ -275,7 +264,6 @@ pub struct SmartMaskDef {
     pub effects: Vec<MaskStepDef>,
 }
 
-/// Single fill layer inside a multi-layer [`SmartMaterialDef`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SmartMaterialLayer {
     pub name: String,
@@ -320,7 +308,6 @@ fn def_norm_detail() -> BlendMode {
     BlendMode::NormalMapDetail
 }
 
-/// Complete multi-layer smart material stack loaded from JSON presets or custom inputs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SmartMaterialDef {
     pub id: String,
@@ -329,12 +316,10 @@ pub struct SmartMaterialDef {
     pub layers: Vec<SmartMaterialLayer>,
 }
 
-/// Evaluates a [`SmartMaskDef`] across all texels of `maps` (`0.0..1.0` scalar mask).
 pub fn evaluate_smart_mask(def: &SmartMaskDef, maps: &BakedMeshMaps, mesh: &PolyMesh) -> Vec<f32> {
     evaluate_smart_mask_with_anchors(def, maps, mesh, None, None)
 }
 
-/// Evaluates a [`SmartMaskDef`] with optional [`AnchorStageMap`] snapshots and prebuilt [`CurvatureSizes`].
 pub fn evaluate_smart_mask_with_anchors(
     def: &SmartMaskDef,
     maps: &BakedMeshMaps,
@@ -674,8 +659,6 @@ fn pos_and_wn_at(maps: &BakedMeshMaps, i: usize) -> ([f32; 3], [f32; 3]) {
     (pos, wn)
 }
 
-/// Evaluates and composites all layers of `def` onto `maps`, returning a complete [`BakedMaterialMaps`]
-/// ready for glTF/renderer consumption.
 pub fn bake_smart_material(
     def: &SmartMaterialDef,
     registry: &PresetRegistry,
@@ -704,7 +687,6 @@ fn hash_layer_signature(layer: &SmartMaterialLayer, prev_hash: u64, w: usize, h:
     hash
 }
 
-/// Evaluates and composites all layers of `def` with optional [`BelowCache`] reuse and [`AnchorStageMap`] snapshots.
 pub fn bake_smart_material_with_cache(
     def: &SmartMaterialDef,
     registry: &PresetRegistry,

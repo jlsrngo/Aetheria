@@ -12,7 +12,6 @@ export function useWorkstationFiles({ activeFolder }: UseWorkstationFilesOptions
     queryKey: ["folder-files", activeFolder],
     queryFn: async () => {
       if (!activeFolder) return [];
-      // "path" is relative to the instance directory, and "." is the folder root.
       const res = await engineFetch(
         `/file?directory=${encodeURIComponent(activeFolder)}&path=${encodeURIComponent(".")}`
       );

@@ -1,5 +1,3 @@
-//! Pure-Rust Design for Manufacturing (DFM) audit covering 9 physical printability
-//! checks with per-face severity classification (`FaceSeverity`).
 
 mod audit;
 mod geom2d;

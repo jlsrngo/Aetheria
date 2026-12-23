@@ -1,10 +1,6 @@
-//! ROS / Gazebo URDF exporter.
 use super::strings::{sanitize_ident, xml_escape};
 use crate::io::prelude::*;
 
-/// Export pure-Rust ROS / Gazebo / Isaac Lab URDF `.urdf` with exact closed-form polyhedral
-/// `<inertial>` tensors, preserved PBR `<material>` colors, per-hull `<collision>` entries,
-/// and multi-link fixed-joint hierarchy for named assembly parts.
 pub fn export_urdf(asset: &AssetState, mesh_prefix: &str) -> String {
     let m = &asset.mesh;
     let phys = asset

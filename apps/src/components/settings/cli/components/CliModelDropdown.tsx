@@ -110,7 +110,6 @@ export const CliModelDropdown = memo(function CliModelDropdown({
             })}
           </div>
 
-          {/* Custom Model Input */}
           <div className="pt-2 border-t border-[var(--border-color)] space-y-1.5">
             <div className="text-[10px] text-[var(--text-muted)] font-medium px-1">Custom / Manual Model:</div>
             <div className="flex items-center gap-1.5">

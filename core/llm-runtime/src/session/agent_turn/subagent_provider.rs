@@ -1,17 +1,11 @@
-//! Resolves the active LLM provider endpoint, API key, and model ID for subagents.
-//! Inherits the parent session's active provider/model so subagents run on the exact model chosen by the user.
 
 use crate::provider::read_aetheria_config;
 use crate::session::model::default_model_ref;
 use crate::session::session::with_store;
 use serde_json::Value;
 
-/// Baseline default max_tokens for lightweight non-coding subagent roles (`explore`, `audio-director`, `qa-verifier`).
 pub(crate) const DEFAULT_SUBAGENT_MAX_TOKENS: u64 = 4096;
 
-/// Default output budget for `motion-designer`: high-craft multi-phase procedural Canvas scenes
-/// run 150-330 lines (~5-12 KB) each; 24,576 tokens prevents agents from compressing scenes into
-/// thin 40-line stubs when writing 2-3 rich scenes per turn. Capped to `model.limit.output` when lower.
 pub(crate) const DEFAULT_MOTION_DESIGNER_MAX_TOKENS: u64 = 24_576;
 
 pub(crate) fn resolve_subagent_max_tokens(
@@ -56,8 +50,6 @@ fn parse_reasoning_setting(raw: &Value) -> Option<String> {
     }
 }
 
-/// Resolves per-role `agent.<id>.reasoning` when configured and supported by the active model.
-/// Returns `None` when unset so global provider/model defaults stay completely untouched.
 pub(crate) fn resolve_subagent_reasoning_effort(
     cfg: &Value,
     subagent_type: &str,
@@ -97,8 +89,6 @@ pub(crate) fn resolve_subagent_reasoning_effort(
     Some(effort)
 }
 
-/// Resolves per-role reasoning effort, falling back to an inherited parent session variant
-/// when the subagent uses the same provider/model and per-role reasoning is unset.
 pub(crate) fn resolve_subagent_reasoning_effort_with_fallback(
     cfg: &Value,
     subagent_type: &str,
@@ -397,7 +387,6 @@ mod tests {
             DEFAULT_SUBAGENT_MAX_TOKENS
         );
 
-        // Unconfigured motion-designer uses measured 12288 on high-output models and clamps safely to model.limit.output.
         let bare_cfg = json!({
             "provider": cfg["provider"].clone()
         });
@@ -415,7 +404,6 @@ mod tests {
             8192
         );
 
-        // Unconfigured role leaves global defaults completely untouched.
         assert_eq!(
             resolve_subagent_reasoning_effort(
                 &cfg,
@@ -425,7 +413,6 @@ mod tests {
             ),
             None
         );
-        // Supported Gemini bridge model & custom reasoning model apply per-role setting.
         assert_eq!(
             resolve_subagent_reasoning_effort(
                 &cfg,
@@ -441,7 +428,6 @@ mod tests {
                 .as_deref(),
             Some("none")
         );
-        // Unsupported model/provider ignores setting cleanly.
         assert_eq!(
             resolve_subagent_reasoning_effort(
                 &cfg,

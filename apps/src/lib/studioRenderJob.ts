@@ -33,9 +33,6 @@ export type MediaRenderJobResult =
   | { ok: true; renderId: string; outputPath: string }
   | { ok: false; error: string };
 
-/**
- * Shared media render dispatcher used by RenderQueuePanel and Timeline quick export.
- */
 export async function executeMediaRenderJob({
   composition,
   canvas,

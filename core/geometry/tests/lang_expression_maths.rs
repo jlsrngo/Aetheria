@@ -1,4 +1,3 @@
-//! Expression maths in Sculta-Pipe: the `%` operator, rounding and range functions, and seeded `rand`.
 use geometry::core::Scene;
 use geometry::lang::{eval_script, Dialect, SPEC_PIPE_GBNF};
 
@@ -8,19 +7,16 @@ fn run(src: &str) -> Result<Scene, String> {
     Ok(s)
 }
 
-/// Value of one expression, read back as the scalar `v`.
 fn num(expr: &str) -> f64 {
     let s = run(&format!("v = {expr}")).unwrap_or_else(|e| panic!("{expr}: {e}"));
     s.get_scalar("v").unwrap_or_else(|| panic!("{expr}: no scalar"))
 }
 
-/// Compares bit patterns, so `-0.0` never passes for `0.0`.
 fn assert_num(expr: &str, want: f64) {
     let got = num(expr);
     assert_eq!(got.to_bits(), want.to_bits(), "{expr} = {got:?}, want {want:?}");
 }
 
-/// Runs a whole script and checks the scalar `v`, bit for bit.
 fn assert_num_in(src: &str, want: f64) {
     let got = run(src).unwrap_or_else(|e| panic!("{src}: {e}")).get_scalar("v");
     assert_eq!(got.map(f64::to_bits), Some(want.to_bits()), "{src}: v = {got:?}, want {want:?}");
@@ -73,7 +69,6 @@ fn a_stray_percent_is_a_clear_syntax_error() {
 
 #[test]
 fn percent_by_tiny_or_huge_numbers_is_an_exact_value() {
-    // The same values as Python's `%`.
     assert_num("1 % 1e-300", 8.963186528039712e-301);
     assert_num("-1 % 1e-300", 1.0368134719602886e-301);
     assert_num("1e300 % 7", 1.0);
@@ -220,9 +215,7 @@ fn a_3_by_4_grid_from_one_comprehension() {
 #[test]
 fn new_function_names_stay_usable_as_variables_and_parts_like_sqrt() {
     for name in ["sqrt", "floor", "ceil", "round", "min", "max", "clamp", "pow"] {
-        // A macro cannot take a built-in name, as on main for sqrt...
         assert_eq!(err(&format!("def {name}(x) = x")), format!("line 1: cannot redefine built-in '{name}'"));
-        // ...but a variable or a part can, and a call still reaches the built-in.
         let s = run(&format!("{name} = 4\nv = {name}\n{name}_part = box(1, 1, 1)\n{name} = box(1, 1, 1)")).unwrap();
         assert_eq!(s.get_scalar("v"), Some(4.0), "{name}");
         assert!(s.get_part(name).is_ok(), "{name}");
@@ -265,7 +258,6 @@ fn argument_errors_read_like_sqrt() {
     assert_eq!(err("v = clamp(1, 0)"), "line 1: clamp(): missing argument 'hi' (pos 2)");
 }
 
-/// Reference values for `rand(i, seed)`, computed outside Sculta from the algorithm in the plan.
 const RAND_REFERENCE: [(&str, f64); 14] = [
     ("rand(0, 0)", 0.6524484863740322),
     ("rand(1, 0)", 0.013996059553765816),
@@ -292,12 +284,6 @@ fn rand_matches_the_reference_values_exactly() {
 
 #[test]
 fn rand_takes_whole_numbers_from_minus_to_plus_2_pow_32_only() {
-    // rand promises the same number for the same arguments. Platform maths (sin, cos, atan2, pow) can
-    // differ in the last bit between native and WASM; below 2^32 that cannot turn one whole number into
-    // another, so such a value passed straight in fails on at least one target instead of moving a part
-    // (a whole number computed from it, say with round, can still differ). From 2^52 up every
-    // double is whole: pow(3, 33.2) is 6925093742954803 on native and 6925093742954804 on WASM.
-    // The message leaves the value out, so it reads the same on every target even when the value does not.
     let rejected = |arg: &str| {
         format!("line 1: rand(): {arg} must be a whole number from -2^32 to 2^32, such as a loop index or a literal seed")
     };
@@ -311,7 +297,6 @@ fn rand_takes_whole_numbers_from_minus_to_plus_2_pow_32_only() {
     assert_eq!(err("v = rand(1, -4294967297)"), rejected("seed"));
     assert_eq!(err("v = rand(1e308)"), rejected("i"));
     assert_eq!(err("v = rand(1e309)"), "line 1: non-finite number '1e309' (out of range)");
-    // The endpoints themselves are accepted (the reference table pins 2^32 and -2^32 as i and 2^32 as seed).
     assert!((0.0..1.0).contains(&num("rand(-4294967296, -4294967296)")));
     assert_num("rand(-0.0)", num("rand(0)"));
 }
@@ -369,7 +354,6 @@ fn rand_is_reserved_and_checks_its_arguments_like_its_neighbours() {
 
 #[test]
 fn the_grammar_accepts_percent_and_the_new_calls() {
-    // `%` sits with `*` and `/`; the new functions are ordinary calls through the generic `call` rule.
     assert!(SPEC_PIPE_GBNF.contains(r#"mul-expr   ::= unary-expr (ws ("*" | "/" | "%") ws unary-expr)*"#));
     assert!(SPEC_PIPE_GBNF.contains(r#"call       ::= ident "(" ws-nl arg-list? ws-nl ")""#));
 }

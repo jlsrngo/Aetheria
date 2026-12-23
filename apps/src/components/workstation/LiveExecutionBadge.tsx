@@ -48,10 +48,6 @@ export interface StepItem {
   error?: string;
 }
 
-/**
- * Clean, transparent action step label formatter.
- * Produces user-friendly Antigravity-style labels instead of raw tool internals.
- */
 export function formatToolStepLabel(
   toolName: string,
   argsOrTarget?: string | {
@@ -130,7 +126,6 @@ export function formatToolStepLabel(
     if (typeof argsOrTarget.item_code === "string") itemCode = argsOrTarget.item_code.trim();
   }
 
-  // Clean filename if it's a path, suppressing internal dotfiles and AETHERIA.md
   const rawFileName = target ? target.replace(/\\/g, "/").split("/").filter(Boolean).pop() || target : "";
   const isInternalOrHidden =
     rawFileName.startsWith(".") ||
@@ -139,9 +134,7 @@ export function formatToolStepLabel(
     target.includes(".git");
   const fileName = isInternalOrHidden ? "" : rawFileName;
 
-  // 1. AetheriaZen Retail & Transaction Tools (High Priority Specific Matching)
   if (t.includes("aetheriazen") || t.includes("pos")) {
-    // A. Catalog Search
     if (t.includes("search") || t.includes("product") || t.includes("barang") || t.includes("katalog") || t.includes("catalog")) {
       if (batchCount > 1) {
         return isFinished ? `Searched catalog (${batchCount} items)` : `Searching catalog (${batchCount} items)`;
@@ -152,7 +145,6 @@ export function formatToolStepLabel(
       return isFinished ? `Searched product catalog` : `Searching product catalog`;
     }
 
-    // B. Void / Cancel Sales Order
     if (t.includes('void') || t.includes('cancel') || t.includes('batal')) {
       if (invoiceNo) {
         return isFinished ? `Voided sales order: ${invoiceNo}` : `Voiding sales order: ${invoiceNo}`;
@@ -160,7 +152,6 @@ export function formatToolStepLabel(
       return isFinished ? `Voided sales order` : `Voiding sales order`;
     }
 
-    // C. Edit / Revise Sales Order
     if (
       (t.includes("order") || t.includes("sale") || t.includes("penjualan") || t.includes("transaksi")) &&
       (t.includes("edit") || t.includes("ubah") || t.includes("revisi"))
@@ -171,7 +162,6 @@ export function formatToolStepLabel(
       return isFinished ? `Edited sales order` : `Editing sales order`;
     }
 
-    // D. Sales Order Creation
     if (t.includes("order") || t.includes("sale") || t.includes("penjualan") || t.includes("transaksi")) {
       if (batchCount > 0) {
         return isFinished ? `Created sales order (${batchCount} items)` : `Creating sales order (${batchCount} items)`;
@@ -179,7 +169,6 @@ export function formatToolStepLabel(
       return isFinished ? `Created sales order` : `Creating sales order`;
     }
 
-    // C. Print Receipt & Drawer Kick
     if (t.includes("print") || t.includes("receipt") || t.includes("struk") || t.includes("nota")) {
       if (invoiceNo) {
         return isFinished ? `Printed receipt: ${invoiceNo}` : `Printing receipt: ${invoiceNo}`;
@@ -187,17 +176,14 @@ export function formatToolStepLabel(
       return isFinished ? `Printed customer receipt` : `Printing customer receipt`;
     }
 
-    // D. Standalone Cash Drawer
     if (t.includes("drawer") || t.includes("laci")) {
       return isFinished ? `Opened cash drawer` : `Opening cash drawer`;
     }
 
-    // E. Shift Summary
     if (t.includes("shift") || t.includes("summary") || t.includes("kasir")) {
       return isFinished ? `Retrieved shift summary` : `Retrieving shift summary`;
     }
 
-    // F. Stock Adjustment
     if (t.includes("stock") || t.includes("stok")) {
       if (itemCode) {
         return isFinished ? `Adjusted stock: ${itemCode}` : `Adjusting stock: ${itemCode}`;
@@ -206,7 +192,6 @@ export function formatToolStepLabel(
     }
   }
 
-  // 2. ArtCraft Document Applications Launch
   if (t === "open_document_app" || t === "open_app" || t === "launch_app") {
     const rawApp =
       (argsOrTarget && typeof argsOrTarget === "object" ? argsOrTarget.app || argsOrTarget.name : undefined) ||
@@ -221,12 +206,10 @@ export function formatToolStepLabel(
     return isFinished ? `Opened ${appName}` : `Opening ${appName}`;
   }
 
-  // 3. Interactive Clarification Question
   if (t === "question" || t.includes("ask_question")) {
     return isFinished ? `Asked clarification question` : `Asking clarification question`;
   }
 
-  // 3. Read / View / Explore
   if (t === "read" || t === "read_file" || t === "view_file") {
     if (fileName) return isFinished ? `Explored ${fileName}` : `Reading ${fileName}`;
     return isFinished ? `Explored workspace` : `Exploring workspace`;
@@ -236,7 +219,6 @@ export function formatToolStepLabel(
     return isFinished ? `Explored workspace` : `Exploring workspace`;
   }
 
-  // 4. Edit / Write / Replace
   if (t === "replace_file_content" || t === "multi_replace_file_content" || t === "edit" || t === "edit_file") {
     return isFinished ? `Edited ${fileName || "file"}` : `Editing ${fileName || "file"}`;
   }
@@ -244,7 +226,6 @@ export function formatToolStepLabel(
     return isFinished ? `Created ${fileName || "file"}` : `Writing ${fileName || "file"}`;
   }
 
-  // 5. Excel tools
   if (t.includes("excel")) {
     if (t.includes("batch")) {
       return isFinished ? `Batch updated Excel ${fileName || ""}`.trim() : `Batch updating Excel ${fileName || ""}`.trim();
@@ -258,7 +239,6 @@ export function formatToolStepLabel(
     return isFinished ? `Updated Excel ${fileName || ""}`.trim() : `Updating Excel ${fileName || ""}`.trim();
   }
 
-  // 6. Word tools
   if (t.includes("word") || t.includes("docx")) {
     if (t.includes("read") || t.includes("view")) {
       return isFinished ? `Read Word ${fileName || ""}`.trim() : `Reading Word ${fileName || ""}`.trim();
@@ -266,13 +246,11 @@ export function formatToolStepLabel(
     return isFinished ? `Updated Word ${fileName || ""}`.trim() : `Updating Word ${fileName || ""}`.trim();
   }
 
-  // 7. Command / Bash / Script
   if (t === "run_command" || t === "bash" || t === "powershell") {
     const cmdPreview = target ? target.slice(0, 30) : "";
     return isFinished ? `Ran ${cmdPreview || "command"}` : `Running ${cmdPreview || "command"}`;
   }
 
-  // 8. Studio Video Render, Voicebox TTS & Todo Checklist
   if (t.includes("render_video") || t.includes("export_video")) {
     const compName =
       (argsOrTarget && typeof argsOrTarget === "object"
@@ -308,7 +286,6 @@ export function formatToolStepLabel(
     return isFinished ? `Delegated to ${roleLabel}${descSuffix}` : `Delegating to ${roleLabel}${descSuffix}`;
   }
 
-  // 9. Search / Knowledge
   if (t.includes("knowledge") || t.includes("memory")) {
     if (queryText) return isFinished ? `Searched knowledge: ${queryText}` : `Searching knowledge: ${queryText}`;
     return isFinished ? `Searched knowledge base` : `Searching knowledge base`;
@@ -320,7 +297,6 @@ export function formatToolStepLabel(
     return isFinished ? `Searched workspace` : `Searching workspace`;
   }
 
-  // Fallback
   const displayTool = toolName || "action";
   if (fileName) {
     return isFinished ? `${displayTool}: ${fileName}` : `Running ${displayTool}: ${fileName}`;
@@ -328,17 +304,12 @@ export function formatToolStepLabel(
   return isFinished ? `Executed ${displayTool}` : `Executing ${displayTool}`;
 }
 
-/**
- * Returns dynamic contextual action verb for active live indicator.
- * Active verbs instead of generic passive text.
- */
 export function getActiveActionText(
   steps?: StepItem[],
   status?: LiveStatusData | null,
   isReasoning?: boolean,
   hasVisibleContent?: boolean
 ): string {
-  // 1. If there is an active running tool
   const runningStep = steps?.find((s) => s.status === "running");
   if (runningStep) {
     const t = (runningStep.toolName || runningStep.label || "").toLowerCase();
@@ -364,23 +335,19 @@ export function getActiveActionText(
     return runningStep.toolName ? `Running ${runningStep.toolName}` : "Executing studio action";
   }
 
-  // 2. If status preview provides active tool action
   if (status?.preview && status.type && status.type !== "text_delta") {
     return status.preview.replace(/\.\.\.$/, "");
   }
 
-  // 3. If tools have finished and now preparing / synthesizing response
   const hasCompletedTools = steps && steps.some((s) => s.iconType === "tool");
   if (hasCompletedTools && !hasVisibleContent) {
     return "Planning next studio step";
   }
 
-  // 4. If active reasoning / thinking
   if (isReasoning) {
     return "Thinking & designing scenes";
   }
 
-  // 5. If response is already streaming text
   if (hasVisibleContent) {
     return "Generating response";
   }
@@ -388,10 +355,6 @@ export function getActiveActionText(
   return "Analyzing prompt & planning video";
 }
 
-/**
- * Dynamic active indicator with CSS-driven pulse ellipsis (zero React interval re-renders).
- * Ensures the UI is alive, transparent, and never passive.
- */
 export function LiveActionIndicator({
   action,
   elapsedSec,
@@ -436,7 +399,6 @@ function renderStepIcon(step: StepItem) {
     return <ListChecks size={12} className="text-amber-400 shrink-0 mt-0.5" />;
   }
 
-  // AetheriaZen Retail Specific Icons
   if (
     t.includes("aetheriazen") ||
     t.includes("catalog") ||
@@ -471,12 +433,10 @@ function renderStepIcon(step: StepItem) {
     }
   }
 
-  // Interactive Question
   if (t.includes("question") || t.includes("clarification")) {
     return <HelpCircle size={12} className="text-[#e59344] shrink-0 mt-0.5" />;
   }
 
-  // Office & Documents
   const l = (step.label || "").toLowerCase();
   if (t.includes("excel") || t.includes("csv") || t.includes("xlsx") || t.includes("xls") || t.includes("grid") || l.includes("gridcraft")) {
     return <FileSpreadsheet size={12} className="text-[var(--text-primary)] shrink-0 mt-0.5" />;
@@ -587,13 +547,6 @@ export function LiveExecutionBadge({ status, active = true }: LiveExecutionBadge
   );
 }
 
-/**
- * Unified Agentic Thought & Execution Card.
- * Matches Antigravity / Cursor / Opencode standards:
- * 1. Compact document tasks checklist with running spinner & completed checkmarks
- * 2. Monospace collapsible thought stream with duration
- * 3. Transparent and active
- */
 export function MessageThoughtBadge({
   steps = [],
   thoughtSec,
@@ -663,16 +616,11 @@ export function MessageThoughtBadge({
     return null;
   }
 
-  // Antigravity / Cursor parity:
-  // Tool card is expanded while actively running; snaps collapsed when finished.
-  // Thought is expanded while actively streaming; snaps collapsed when finished.
-  // Clicking manually overrides the default state.
   const isToolCardOpen = toolCardExpanded !== null ? toolCardExpanded : hasRunningTool;
   const isThoughtOpen = showThinking && (thoughtExpanded !== null ? thoughtExpanded : isStreaming);
 
   return (
     <div className="w-full min-w-0 mb-1 font-sans select-none animate-in fade-in duration-150">
-      {/* 1. Live / Completed Function Calling Card */}
       {hasToolExecution && (
         <div
           className={cn(
@@ -751,7 +699,6 @@ export function MessageThoughtBadge({
         </div>
       )}
 
-      {/* 2. Opencode / Antigravity Parity: Thought Block only rendered if LLM generated genuine reasoning */}
       {showThinking && hasReasoning && (
         <div className="w-full min-w-0 text-[11px] font-mono leading-relaxed select-text py-0.5 mb-1 whitespace-pre-wrap">
           <button

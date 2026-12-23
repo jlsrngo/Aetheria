@@ -1,27 +1,14 @@
-//! Lattice object (`geometry::core::lattice`, roadmap M26) — a control-point lattice
-//! volume whose trilinear / cubic B-spline interpolation deforms points/meshes
-//! (Blender lattice object equivalent). NOTE: the `Lattice` *modifier* in the
-//! modifier stack does NOT delegate here yet — it uses the older 8-corner
-//! trilinear bbox deform (`deform_lattice`); wiring this module into the stack
-//! is the open C23 gap.
-//!
-//! Control points sit on a regular grid over `[min, max]`; deforming a point means
-//! evaluating the trilinear interpolation of the (possibly displaced) control points at
-//! the point's normalized lattice coordinates (clamped to the lattice volume).
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::math::Vec3;
 use crate::core::mesh::PolyMesh;
 
-/// Interpolation mode along lattice axes (matches Blender `Lattice::typeu/v/w`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LatticeInterpolation {
-    /// Trilinear piecewise linear interpolation (legacy default).
     #[default]
     Linear,
-    /// Uniform cubic B-spline interpolation (`KEY_BSPLINE`, Blender 5.x default).
     BSpline,
 }
 
@@ -53,23 +40,19 @@ fn axis_bspline_indices_weights(coord: f64, grid_count: usize, res: usize) -> ([
     (idx, cubic_bspline_weights(t))
 }
 
-/// A deformable lattice volume with a regular control-point grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LatticeObject {
     pub name: String,
-    /// Segment counts per axis (grid points = segments + 1 per axis).
     pub resolution: [usize; 3],
     pub min_corner: Vec3,
     pub max_corner: Vec3,
-    /// Control points displaced from the identity grid, index = `x + gx * (y + gy * z)`.
     pub points: Vec<Vec3>,
     #[serde(default)]
     pub interpolation: LatticeInterpolation,
 }
 
 impl LatticeObject {
-    /// Creates an identity lattice (control points on the regular grid).
     pub fn new(
         name: impl Into<String>,
         resolution: [usize; 3],
@@ -124,7 +107,6 @@ impl LatticeObject {
         ix + gu * (iy + gv * iz)
     }
 
-    /// Moves one control point (validated indices).
     pub fn set_control_point(
         &mut self,
         ix: usize,
@@ -141,7 +123,6 @@ impl LatticeObject {
         Ok(())
     }
 
-    /// Deforms one point through the lattice (uses `self.interpolation`, coordinates clamped to volume).
     pub fn deform_point(&self, p: Vec3) -> Vec3 {
         let (gu, gv, gw) = self.grid_dims();
         let span = self.max_corner - self.min_corner;
@@ -205,7 +186,6 @@ impl LatticeObject {
         lerp(bottom, top, fw)
     }
 
-    /// Deforms every vertex of a mesh in place.
     pub fn deform_mesh(&self, mesh: &mut PolyMesh) {
         for v in mesh.verts.iter_mut() {
             *v = self.deform_point(*v);
@@ -242,7 +222,6 @@ mod tests {
             Vec3::new(1.0, 1.0, 1.0),
         )
         .unwrap();
-        // Center control point (1,1,1) pushed +1 in X.
         lattice
             .set_control_point(1, 1, 1, Vec3::new(1.0, 0.0, 0.0))
             .unwrap();
@@ -252,7 +231,7 @@ mod tests {
         assert!((corner.x + 1.0).abs() < 1e-9, "far corner unchanged: {corner:?}");
 
         let mut mesh = make_box(2.0, 2.0, 2.0, 7);
-        mesh.verts.push(Vec3::ZERO); // interior probe vertex at the displaced control point
+        mesh.verts.push(Vec3::ZERO);
         let before: Vec<Vec3> = mesh.verts.clone();
         lattice.deform_mesh(&mut mesh);
         assert!(mesh.verts.iter().zip(before.iter()).any(|(a, b)| (a.x - b.x).abs() > 1e-6));
