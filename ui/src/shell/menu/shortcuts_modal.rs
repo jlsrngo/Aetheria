@@ -1,4 +1,5 @@
 use super::shortcuts::ShortcutEntry;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::{IntoElement, ParentElement as _, Styled as _, div};
 
 pub fn render_shortcuts_modal(entries: &[ShortcutEntry]) -> impl IntoElement {
