@@ -3,6 +3,7 @@ pub mod cli;
 pub mod cli_connections_tab;
 pub mod constants;
 pub mod mcp_tab;
+pub mod model;
 pub mod model_provider_settings;
 pub mod provider_card;
 pub mod provider_form;
