@@ -142,7 +142,7 @@ fn workstation_shell_renders_and_toggles_panels_and_theme(cx: &mut TestAppContex
         assert!(s.shell.layout.right_open);
         assert!(!s.shell.layout.bottom_open);
         assert!(!s.settings_open);
-        assert_eq!(s.shell.active_route, AppRoute::Workstation);
+        assert_eq!(s.shell.active_route, AppRoute::Studio);
         assert_eq!(s.ui.theme_mode, ThemeMode::Dark);
     });
 
@@ -155,13 +155,27 @@ fn workstation_shell_renders_and_toggles_panels_and_theme(cx: &mut TestAppContex
     });
 
     cx.update(|window, cx| {
-        window.click("nav-Workstation", cx);
+        window.click("nav-Studio", cx);
         window.click("tb-theme", cx);
     });
     shell.read_with(cx, |s, _| {
         assert!(!s.settings_open);
-        assert_eq!(s.shell.active_route, AppRoute::Workstation);
+        assert_eq!(s.shell.active_route, AppRoute::Studio);
         assert_eq!(s.ui.theme_mode, ThemeMode::Light);
+    });
+
+    cx.update(|window, cx| {
+        window.click("chat-close-panel", cx);
+    });
+    shell.read_with(cx, |s, _| {
+        assert!(!s.shell.layout.right_open);
+    });
+
+    cx.update(|window, cx| {
+        window.click("studio-open-chat", cx);
+    });
+    shell.read_with(cx, |s, _| {
+        assert!(s.shell.layout.right_open);
     });
 
     cx.update(|window, cx| {

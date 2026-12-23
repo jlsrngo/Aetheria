@@ -9,8 +9,8 @@ use gpui_kit::{
 
 fn route_icon(route: AppRoute) -> AssetIcon {
     match route {
-        AppRoute::Workstation => AssetIcon::MessageSquare,
         AppRoute::Studio => AssetIcon::Layers,
+        AppRoute::Assets => AssetIcon::LayoutGrid,
         AppRoute::Render => AssetIcon::Film,
         AppRoute::History => AssetIcon::Clock,
         AppRoute::Settings => AssetIcon::Settings,
@@ -66,7 +66,7 @@ where
         .v_flex()
         .w_full()
         .flex_shrink_0()
-        .when(active_route == AppRoute::Workstation, |this| {
+        .when(active_route == AppRoute::Studio, |this| {
             this.child(
                 div()
                     .h_flex()

@@ -28,4 +28,4 @@ pub use subagent_bar::{SubagentBarState, SubagentEntry, SubagentStatus};
 pub use thinking_block::ThinkingBlockState;
 pub use tool_card::{ToolCardState, render_tool_card};
 pub use types::{ChatMessage, ChatPanelState, ChatRole};
-pub use view::ChatPanel;
+pub use view::{ChatPanel, ChatPanelEvent};

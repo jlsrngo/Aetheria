@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AppRoute {
     #[default]
-    Workstation,
     Studio,
+    Assets,
     Render,
     History,
     Settings,
@@ -12,8 +12,8 @@ pub enum AppRoute {
 
 impl AppRoute {
     pub const ALL: [AppRoute; 5] = [
-        AppRoute::Workstation,
         AppRoute::Studio,
+        AppRoute::Assets,
         AppRoute::Render,
         AppRoute::History,
         AppRoute::Settings,
@@ -21,8 +21,8 @@ impl AppRoute {
 
     pub fn id_key(self) -> &'static str {
         match self {
-            AppRoute::Workstation => "Workstation",
             AppRoute::Studio => "Studio",
+            AppRoute::Assets => "Assets",
             AppRoute::Render => "Render",
             AppRoute::History => "History",
             AppRoute::Settings => "Settings",
@@ -83,11 +83,11 @@ pub struct DockLayoutState {
 impl Default for DockLayoutState {
     fn default() -> Self {
         Self {
-            left_width_px: 260.0,
-            right_width_px: 380.0,
+            left_width_px: 240.0,
+            right_width_px: 360.0,
             left_open: true,
             right_open: true,
-            bottom_height_px: 220.0,
+            bottom_height_px: 44.0,
             bottom_open: false,
             active_tab: DockTab::Studio,
         }

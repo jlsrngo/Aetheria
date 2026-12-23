@@ -17,12 +17,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
+    Anchor, App, AppContext as _, Context, ElementId, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone)]
+pub enum ChatPanelEvent {
+    RequestClosePanel,
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -316,6 +321,8 @@ impl Default for ChatPanel {
     }
 }
 
+impl EventEmitter<ChatPanelEvent> for ChatPanel {}
+
 impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -446,14 +453,13 @@ impl Render for ChatPanel {
                                     })),
                             )
                             .child(
-                                Button::new("chat-clear")
+                                Button::new("chat-close-panel")
                                     .icon(Icon::new(AssetIcon::PanelRightClose).size(px(14.)))
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Clear Messages")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.clear_messages();
-                                        cx.notify();
+                                    .tooltip("Hide Chat Panel")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ChatPanelEvent::RequestClosePanel);
                                     })),
                             ),
                     ),

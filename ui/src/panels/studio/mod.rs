@@ -40,4 +40,4 @@ pub use shader_editor::{ShaderEditorState, ShaderNodeItem};
 pub use studio_preview::StudioPreviewState;
 pub use texture_paint::TexturePaintState;
 pub use timeline::TimelineState;
-pub use view::StudioPanel;
+pub use view::{StudioPanel, StudioPanelEvent};

@@ -4,9 +4,9 @@ use crate::components::{
 };
 use crate::engine_bridge::EngineClient;
 use crate::engine_stub::EngineStub;
-use crate::panels::chat::ChatPanel;
+use crate::panels::chat::{ChatPanel, ChatPanelEvent};
 use crate::panels::settings::SettingsPanel;
-use crate::panels::studio::{StudioPanel, StudioPanelKind};
+use crate::panels::studio::{StudioPanel, StudioPanelEvent, StudioPanelKind};
 use crate::panels::workspace::WorkspaceExplorerPanel;
 use crate::shell::menu::{ShortcutEntry, default_shortcuts};
 use crate::shell::{
@@ -22,7 +22,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Styled
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, Styled as _, Window, actions, div, px,
+    MouseButton, ParentElement as _, Render, Styled as _, Subscription, Window, actions, div, px,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +53,7 @@ pub struct WorkstationShell {
     pub notice_message: Option<String>,
     pub shortcuts: Vec<ShortcutEntry>,
     pub focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl WorkstationShell {
@@ -69,8 +70,21 @@ impl WorkstationShell {
         let chat_engine = engine.clone();
         let set_engine = engine.clone();
         let rx = engine.subscribe_events();
+        let studio = cx.new(|_| StudioPanel::new());
         let chat = cx.new(|cx| ChatPanel::with_composer(chat_engine.clone(), window, cx));
         let chat_weak = chat.downgrade();
+
+        let sub_chat = cx.subscribe(&chat, |this, _, event: &ChatPanelEvent, cx| match event {
+            ChatPanelEvent::RequestClosePanel => {
+                this.set_chat_open(false, cx);
+            }
+        });
+        let sub_studio =
+            cx.subscribe(&studio, |this, _, event: &StudioPanelEvent, cx| match event {
+                StudioPanelEvent::RequestOpenChat => {
+                    this.set_chat_open(true, cx);
+                }
+            });
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -106,14 +120,29 @@ impl WorkstationShell {
             engine,
             explorer: cx
                 .new(|cx| WorkspaceExplorerPanel::with_inputs(exp_engine.clone(), window, cx)),
-            studio: cx.new(|_| StudioPanel::new()),
+            studio,
             chat,
             settings: cx.new(|cx| SettingsPanel::with_inputs(set_engine.clone(), window, cx)),
             settings_open: false,
             notice_message: None,
             shortcuts: default_shortcuts(),
             focus_handle: cx.focus_handle(),
+            _subscriptions: vec![sub_chat, sub_studio],
         }
+    }
+
+    pub fn set_chat_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.shell.layout.right_open = open;
+        self.studio.update(cx, |s, cx| {
+            s.set_chat_open(open);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_chat(&mut self, cx: &mut Context<Self>) {
+        let next = !self.shell.layout.right_open;
+        self.set_chat_open(next, cx);
     }
 
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
@@ -128,7 +157,7 @@ impl WorkstationShell {
         self.shell.active_route = if self.settings_open {
             AppRoute::Settings
         } else {
-            AppRoute::Workstation
+            AppRoute::Studio
         };
         self.shell.menu_bar.dismiss();
         cx.notify();
@@ -137,19 +166,13 @@ impl WorkstationShell {
     pub fn select_route(&mut self, route: AppRoute, cx: &mut Context<Self>) {
         self.shell.active_route = route;
         self.settings_open = route == AppRoute::Settings;
-        if route == AppRoute::Render {
-            self.studio.update(cx, |s, cx| {
-                s.set_active_panel(StudioPanelKind::RenderQueue);
-                cx.notify();
-            });
-        }
         self.shell.menu_bar.dismiss();
         cx.notify();
     }
 
     pub fn open_studio_panel(&mut self, kind: StudioPanelKind, cx: &mut Context<Self>) {
         self.settings_open = false;
-        self.shell.active_route = AppRoute::Workstation;
+        self.shell.active_route = AppRoute::Studio;
         self.studio.update(cx, |panel, cx| {
             panel.set_active_panel(kind);
             cx.notify();
@@ -290,8 +313,7 @@ impl WorkstationShell {
                                                         .checked(right_open)
                                                         .on_click(move |_, _, cx| {
                                                             e2.update(cx, |s, cx| {
-                                                                s.shell.toggle_chat();
-                                                                cx.notify();
+                                                                s.toggle_chat(cx);
                                                             });
                                                         }),
                                                 )
@@ -382,8 +404,8 @@ impl WorkstationShell {
                                                     PopupMenuItem::new("Render Queue").on_click(
                                                         move |_, _, cx| {
                                                             e5.update(cx, |s, cx| {
-                                                                s.open_studio_panel(
-                                                                    StudioPanelKind::RenderQueue,
+                                                                s.select_route(
+                                                                    AppRoute::Render,
                                                                     cx,
                                                                 )
                                                             });
@@ -529,19 +551,18 @@ impl Render for WorkstationShell {
         let main_body = match active_route {
             AppRoute::Settings => self.settings.clone().into_any_element(),
             AppRoute::History => self.render_history_page(cx).into_any_element(),
-            AppRoute::Workstation | AppRoute::Studio | AppRoute::Render => {
+            AppRoute::Assets => self.studio.read(cx).render_assets_only(cx).into_any_element(),
+            AppRoute::Render => self
+                .studio
+                .update(cx, |s, cx| s.render_render_queue_only(cx).into_any_element()),
+            AppRoute::Studio => {
                 let mut split = h_resizable("workstation-split");
                 if left_open {
                     split = split.child(
                         resizable_panel()
                             .size(px(self.shell.layout.left_width_px))
                             .size_range(px(190.)..px(480.))
-                            .child(match active_activity {
-                                ActivityView::Explorer => self.explorer.clone().into_any_element(),
-                                ActivityView::Outliner | ActivityView::Assets => {
-                                    self.explorer.clone().into_any_element()
-                                }
-                            }),
+                            .child(self.explorer.clone()),
                     );
                 }
                 split = split.child(
@@ -558,7 +579,7 @@ impl Render for WorkstationShell {
                             .child(self.studio.clone()),
                     ),
                 );
-                if right_open && active_route != AppRoute::Studio {
+                if right_open {
                     split = split.child(
                         resizable_panel()
                             .size(px(self.shell.layout.right_width_px))
@@ -619,8 +640,7 @@ impl Render for WorkstationShell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleChat, _, cx| {
-                this.shell.toggle_chat();
-                cx.notify();
+                this.toggle_chat(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleTimeline, _, cx| {
                 this.shell.toggle_timeline();
@@ -661,7 +681,7 @@ impl Render for WorkstationShell {
                     .overflow_hidden()
                     .child(main_body),
             )
-            .when(bottom_open && active_route == AppRoute::Workstation, |el| {
+            .when(bottom_open && active_route == AppRoute::Studio, |el| {
                 el.child(
                     div()
                         .h(px(44.))
