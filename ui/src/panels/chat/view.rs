@@ -20,10 +20,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, canvas, div, px, relative,
+    Anchor, Animation, AnimationExt as _, App, AppContext as _, Bounds, ClipboardItem, Context,
+    ElementId, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Pixels, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div, point, px,
+    relative, size,
 };
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
@@ -90,6 +91,92 @@ fn format_duration_label(ms: u64) -> String {
         format!("{ms}ms")
     } else {
         format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+const DOT_RING_ARMS: usize = 2;
+const DOT_RING_DOTS_PER_ARM: usize = 9;
+const DOT_RING_SWEEP: f32 = 4.2;
+
+fn dot_ring_dots(delta: f32) -> Vec<(f32, f32, f32)> {
+    let spin = delta.clamp(0.0, 1.0) * TAU;
+    let mut dots = Vec::with_capacity(DOT_RING_ARMS * DOT_RING_DOTS_PER_ARM);
+    for arm in 0..DOT_RING_ARMS {
+        let base = spin + arm as f32 * std::f32::consts::PI;
+        for i in 0..DOT_RING_DOTS_PER_ARM {
+            let t = i as f32 / (DOT_RING_DOTS_PER_ARM - 1) as f32;
+            let angle = base + t * DOT_RING_SWEEP;
+            let orbit = 0.46 + t * 0.22;
+            let radius = 0.055 + t.powf(1.45) * 0.165;
+            dots.push((angle.cos() * orbit, angle.sin() * orbit, radius));
+        }
+    }
+    dots
+}
+
+#[derive(IntoElement)]
+struct DotRingLoader {
+    id: ElementId,
+    color: Hsla,
+    box_size: f32,
+}
+
+impl DotRingLoader {
+    fn new(id: impl Into<ElementId>, color: Hsla, box_size: f32) -> Self {
+        Self {
+            id: id.into(),
+            color,
+            box_size,
+        }
+    }
+}
+
+impl RenderOnce for DotRingLoader {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let color = self.color;
+        let box_size = self.box_size;
+        div()
+            .w(px(box_size))
+            .h(px(box_size))
+            .flex_shrink_0()
+            .with_animation(
+                self.id,
+                Animation::new(std::time::Duration::from_millis(1500)).repeat(),
+                move |this, delta| {
+                    let dots = dot_ring_dots(delta);
+                    this.child(
+                        canvas(
+                            move |bounds: Bounds<Pixels>, _, _| bounds,
+                            move |_, bounds, window, _| {
+                                let half = bounds.size.width.min(bounds.size.height).as_f32() * 0.5;
+                                let center_x =
+                                    bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5;
+                                let center_y =
+                                    bounds.origin.y.as_f32() + bounds.size.height.as_f32() * 0.5;
+                                for (dx, dy, dr) in dots.iter().copied() {
+                                    let radius = (dr * half).max(0.35);
+                                    let cx = center_x + dx * half;
+                                    let cy = center_y + dy * half;
+                                    let dot_bounds = Bounds::new(
+                                        point(px(cx - radius), px(cy - radius)),
+                                        size(px(radius * 2.0), px(radius * 2.0)),
+                                    );
+                                    RingArc::new()
+                                        .inner_radius(0.0)
+                                        .outer_radius(radius)
+                                        .paint(
+                                            &ArcData::new(&(), 0, 100., 0., TAU),
+                                            color,
+                                            &dot_bounds,
+                                            window,
+                                        );
+                                }
+                            },
+                        )
+                        .size_full(),
+                    )
+                },
+            )
     }
 }
 
@@ -460,6 +547,27 @@ impl ChatPanel {
         self.attachments.clear();
         self.state.streaming = true;
         self.stream_started_ms = Some(now_ms());
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let keep_going = this
+                    .update(cx, |panel, cx| {
+                        if panel.state.streaming {
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         let existing_sid = self
             .state
@@ -1682,17 +1790,34 @@ impl Render for ChatPanel {
                                 }
                             }))
                             .when(streaming, |el| {
+                                let elapsed_secs = self
+                                    .stream_started_ms
+                                    .map(|start| now_ms().saturating_sub(start) / 1000)
+                                    .unwrap_or(0);
                                 el.child(
                                     div()
                                         .h_flex()
                                         .items_center()
                                         .gap_2()
                                         .py_2()
-                                        .child(status_badge(
-                                            "Thinking...",
-                                            BadgeVariant::Secondary,
-                                            cx,
-                                        )),
+                                        .font_features(tabular_nums())
+                                        .child(DotRingLoader::new(
+                                            "chat-thinking-spinner",
+                                            theme.foreground,
+                                            16.,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.info)
+                                                .child("Thinking..."),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("({elapsed_secs}s)")),
+                                        ),
                                 )
                             })
                     }),
