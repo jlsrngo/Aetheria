@@ -94,11 +94,11 @@ fn format_duration_label(ms: u64) -> String {
     }
 }
 
-const DOT_RING_ARMS: usize = 2;
-const DOT_RING_DOTS_PER_ARM: usize = 9;
-const DOT_RING_SWEEP: f32 = 4.2;
+const DOT_RING_ARMS: usize = 1;
+const DOT_RING_DOTS_PER_ARM: usize = 14;
+const DOT_RING_SWEEP: f32 = 5.45;
 
-fn dot_ring_dots(delta: f32) -> Vec<(f32, f32, f32)> {
+fn dot_ring_dots(delta: f32) -> Vec<(f32, f32, f32, f32)> {
     let spin = delta.clamp(0.0, 1.0) * TAU;
     let mut dots = Vec::with_capacity(DOT_RING_ARMS * DOT_RING_DOTS_PER_ARM);
     for arm in 0..DOT_RING_ARMS {
@@ -106,9 +106,10 @@ fn dot_ring_dots(delta: f32) -> Vec<(f32, f32, f32)> {
         for i in 0..DOT_RING_DOTS_PER_ARM {
             let t = i as f32 / (DOT_RING_DOTS_PER_ARM - 1) as f32;
             let angle = base + t * DOT_RING_SWEEP;
-            let orbit = 0.46 + t * 0.22;
-            let radius = 0.055 + t.powf(1.45) * 0.165;
-            dots.push((angle.cos() * orbit, angle.sin() * orbit, radius));
+            let orbit = 0.72;
+            let radius = 0.04 + t.powf(1.8) * 0.19;
+            let alpha = 0.15 + t.powf(1.3) * 0.85;
+            dots.push((angle.cos() * orbit, angle.sin() * orbit, radius, alpha));
         }
     }
     dots
@@ -153,7 +154,7 @@ impl RenderOnce for DotRingLoader {
                                     bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5;
                                 let center_y =
                                     bounds.origin.y.as_f32() + bounds.size.height.as_f32() * 0.5;
-                                for (dx, dy, dr) in dots.iter().copied() {
+                                for (dx, dy, dr, alpha) in dots.iter().copied() {
                                     let radius = (dr * half).max(0.35);
                                     let cx = center_x + dx * half;
                                     let cy = center_y + dy * half;
@@ -166,7 +167,7 @@ impl RenderOnce for DotRingLoader {
                                         .outer_radius(radius)
                                         .paint(
                                             &ArcData::new(&(), 0, 100., 0., TAU),
-                                            color,
+                                            color.opacity(alpha),
                                             &dot_bounds,
                                             window,
                                         );
@@ -1794,6 +1795,7 @@ impl Render for ChatPanel {
                                     .stream_started_ms
                                     .map(|start| now_ms().saturating_sub(start) / 1000)
                                     .unwrap_or(0);
+                                let shimmer_fg = theme.foreground;
                                 el.child(
                                     div()
                                         .h_flex()
@@ -1803,14 +1805,38 @@ impl Render for ChatPanel {
                                         .font_features(tabular_nums())
                                         .child(DotRingLoader::new(
                                             "chat-thinking-spinner",
-                                            theme.foreground,
+                                            shimmer_fg,
                                             16.,
                                         ))
                                         .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.info)
-                                                .child("Thinking..."),
+                                            div().h_flex().items_center().with_animation(
+                                                "chat-thinking-shimmer",
+                                                Animation::new(std::time::Duration::from_millis(
+                                                    1600,
+                                                ))
+                                                .repeat(),
+                                                move |this, delta| {
+                                                    let label = "Thinking...";
+                                                    let len = label.len() as f32;
+                                                    let wave = delta * (len + 6.0) - 3.0;
+                                                    this.children(label.chars().enumerate().map(
+                                                        |(i, ch)| {
+                                                            let dist = (i as f32 - wave).abs();
+                                                            let alpha = if dist < 2.5 {
+                                                                1.0 - (dist / 2.5) * 0.55
+                                                            } else {
+                                                                0.42
+                                                            };
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(
+                                                                    shimmer_fg.opacity(alpha),
+                                                                )
+                                                                .child(ch.to_string())
+                                                        },
+                                                    ))
+                                                },
+                                            ),
                                         )
                                         .child(
                                             div()
