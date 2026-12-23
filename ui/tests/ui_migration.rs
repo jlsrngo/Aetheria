@@ -165,9 +165,9 @@ fn workstation_shell_renders_and_toggles_panels_and_theme(cx: &mut TestAppContex
     });
 
     cx.update(|window, cx| {
-        window.click("tb-explorer", cx);
-        window.click("tb-chat", cx);
-        window.click("tb-timeline", cx);
+        window.click("activity-Explorer", cx);
+        window.dispatch_action(Box::new(aetheria_ui::shell::workstation::ToggleChat), cx);
+        window.dispatch_action(Box::new(aetheria_ui::shell::workstation::ToggleTimeline), cx);
     });
     shell.read_with(cx, |s, _| {
         assert!(!s.shell.layout.left_open);

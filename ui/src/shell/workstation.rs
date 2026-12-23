@@ -433,39 +433,6 @@ impl WorkstationShell {
                             .gap_1()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                Button::new("tb-explorer")
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(Icon::new(AssetIcon::Folder).size(px(14.)))
-                                    .tooltip("Toggle Explorer (Ctrl+B)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shell.toggle_explorer();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("tb-timeline")
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(Icon::new(AssetIcon::Film).size(px(14.)))
-                                    .tooltip("Toggle Timeline (Ctrl+T)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shell.toggle_timeline();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("tb-chat")
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(Icon::new(AssetIcon::MessageSquare).size(px(14.)))
-                                    .tooltip("Toggle Chat (Ctrl+J)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shell.toggle_chat();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
                                 Button::new("tb-theme")
                                     .xsmall()
                                     .ghost()
@@ -602,7 +569,9 @@ impl Render for WorkstationShell {
                 let entity_activity = cx.entity();
                 let entity_act_set = cx.entity();
                 div()
-                    .h_flex()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
                     .size_full()
                     .min_w_0()
                     .min_h_0()
@@ -634,7 +603,7 @@ impl Render for WorkstationShell {
                         },
                         cx,
                     ))
-                    .child(div().flex_1().min_w_0().min_h_0().child(split))
+                    .child(div().flex_1().h_full().min_w_0().min_h_0().child(split))
                     .into_any_element()
             }
         };
