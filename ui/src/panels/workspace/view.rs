@@ -352,7 +352,22 @@ impl Render for WorkspaceExplorerPanel {
                         )
                         .child(div().flex_1().min_w_0().child(
                             if let Some(input) = &self.create_input {
-                                Input::new(input).xsmall().into_any_element()
+                                div()
+                                    .h_flex()
+                                    .w_full()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .rounded(px(8.))
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        Input::new(input)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .xsmall(),
+                                    )
+                                    .into_any_element()
                             } else {
                                 div().text_xs().child(kind_label).into_any_element()
                             },

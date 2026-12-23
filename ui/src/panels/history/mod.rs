@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px, relative,
+    Window, div, px,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -194,96 +194,41 @@ impl Render for HistoryPanel {
             (HistoryFilter::Empty, format!("Empty Stubs ({empty_count})"), false),
         ];
 
-        div()
-            .id("history-page-scroll")
-            .size_full()
-            .bg(theme.background)
-            .overflow_y_scrollbar()
+        let header = div()
+            .flex_shrink_0()
+            .w_full()
+            .px_6()
+            .pt_6()
+            .pb_4()
             .child(
                 div()
                     .v_flex()
                     .w_full()
-                    .items_center()
-                    .px_6()
-                    .py_6()
+                    .max_w(px(1020.))
+                    .mx_auto()
+                    .gap_4()
                     .child(
                         div()
-                            .v_flex()
-                            .w(relative(0.75))
-                            .max_w(px(1100.))
-                            .min_w(px(560.))
-                            .gap_4()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
                             .child(
                                 div()
-                                    .h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
+                                    .v_flex()
+                                    .gap_1()
                                     .child(
                                         div()
-                                            .v_flex()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_xl()
-                                                    .font_semibold()
-                                                    .text_color(theme.foreground)
-                                                    .child("Chat History"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child("View, resume, or clean up previous conversations and sessions"),
-                                            ),
+                                            .text_xl()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child("Chat History"),
                                     )
                                     .child(
                                         div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                Button::new("history-refresh")
-                                                    .icon(Icon::new(AssetIcon::RefreshCw).size(px(14.)))
-                                                    .secondary()
-                                                    .w(px(34.))
-                                                    .h(px(34.))
-                                                    .rounded(ButtonRounded::Size(px(999.)))
-                                                    .tooltip("Refresh sessions")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.refresh();
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("history-delete-all")
-                                                    .h_flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .h(px(34.))
-                                                    .px_3p5()
-                                                    .rounded_full()
-                                                    .cursor_pointer()
-                                                    .bg(theme.background)
-                                                    .border_1()
-                                                    .border_color(theme.danger)
-                                                    .text_xs()
-                                                    .font_medium()
-                                                    .font_features(tabular_nums())
-                                                    .text_color(theme.danger)
-                                                    .hover(|s| s.bg(theme.secondary))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.delete_all();
-                                                        cx.notify();
-                                                    }))
-                                                    .child(
-                                                        Icon::new(AssetIcon::Trash)
-                                                            .size(px(13.))
-                                                            .text_color(theme.danger),
-                                                    )
-                                                    .child(format!("Delete All ({total})")),
-                                            ),
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("View, resume, or clean up previous conversations and sessions"),
                                     ),
                             )
                             .child(
@@ -291,84 +236,140 @@ impl Render for HistoryPanel {
                                     .h_flex()
                                     .items_center()
                                     .gap_2()
-                                    .h(px(40.))
-                                    .px_4()
-                                    .rounded_full()
-                                    .bg(theme.sidebar)
-                                    .border_1()
-                                    .border_color(theme.border)
                                     .child(
-                                        Icon::new(AssetIcon::Search)
-                                            .size(px(14.))
-                                            .text_color(theme.muted_foreground),
+                                        Button::new("history-refresh")
+                                            .icon(Icon::new(AssetIcon::RefreshCw).size(px(14.)))
+                                            .secondary()
+                                            .w(px(34.))
+                                            .h(px(34.))
+                                            .rounded(ButtonRounded::Size(px(999.)))
+                                            .tooltip("Refresh sessions")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.refresh();
+                                                cx.notify();
+                                            })),
                                     )
-                                    .child(div().flex_1().min_w_0().child(
-                                        if let Some(input) = &self.search_input {
-                                            Input::new(input)
-                                                .appearance(false)
-                                                .bordered(false)
-                                                .small()
-                                                .cleanable(true)
-                                                .into_any_element()
-                                        } else {
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Search by title or project folder...")
-                                                .into_any_element()
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div().h_flex().child(
-                                    pill_group(cx).font_features(tabular_nums()).children(
-                                        filter_pills.into_iter().enumerate().map(
-                                            |(idx, (kind, label, show_icon))| {
-                                                let active = current_filter == kind;
-                                                div()
-                                                    .id(("history-filter", idx))
-                                                    .h_flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .h(px(30.))
-                                                    .px_3()
-                                                    .rounded_full()
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .bg(if active {
-                                                        theme.secondary
-                                                    } else {
-                                                        theme.tab_bar
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if active {
-                                                        theme.input
-                                                    } else {
-                                                        theme.tab_bar
-                                                    })
-                                                    .text_color(if active {
-                                                        theme.foreground
-                                                    } else {
-                                                        theme.secondary_foreground
-                                                    })
-                                                    .when(active, |el| el.font_semibold())
-                                                    .hover(|s| s.bg(theme.list_hover))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.filter = kind;
-                                                        cx.notify();
-                                                    }))
-                                                    .when(show_icon, |el| {
-                                                        el.child(
-                                                            Icon::new(AssetIcon::MessageSquare)
-                                                                .size(px(13.)),
-                                                        )
-                                                    })
-                                                    .child(label)
-                                            },
-                                        ),
+                                    .child(
+                                        Button::new("history-delete-all")
+                                            .icon(Icon::new(AssetIcon::Trash).xsmall())
+                                            .label(format!("Delete All ({total})"))
+                                            .danger()
+                                            .h(px(34.))
+                                            .px_3p5()
+                                            .rounded(ButtonRounded::Size(px(999.)))
+                                            .font_features(tabular_nums())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.delete_all();
+                                                cx.notify();
+                                            })),
                                     ),
-                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(40.))
+                            .px_4()
+                            .rounded_full()
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                Icon::new(AssetIcon::Search)
+                                    .size(px(14.))
+                                    .text_color(theme.muted_foreground),
                             )
+                            .child(div().flex_1().min_w_0().child(
+                                if let Some(input) = &self.search_input {
+                                    Input::new(input)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .small()
+                                        .cleanable(true)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Search by title or project folder...")
+                                        .into_any_element()
+                                },
+                            )),
+                    )
+                    .child(
+                        div().h_flex().child(
+                            pill_group(cx).font_features(tabular_nums()).children(
+                                filter_pills.into_iter().enumerate().map(
+                                    |(idx, (kind, label, show_icon))| {
+                                        let active = current_filter == kind;
+                                        div()
+                                            .id(("history-filter", idx))
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .h(px(30.))
+                                            .px_3()
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .bg(if active {
+                                                theme.secondary
+                                            } else {
+                                                theme.tab_bar
+                                            })
+                                            .border_1()
+                                            .border_color(if active {
+                                                theme.input
+                                            } else {
+                                                theme.tab_bar
+                                            })
+                                            .text_color(if active {
+                                                theme.foreground
+                                            } else {
+                                                theme.secondary_foreground
+                                            })
+                                            .when(active, |el| el.font_semibold())
+                                            .hover(|s| s.bg(theme.list_hover))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.filter = kind;
+                                                cx.notify();
+                                            }))
+                                            .when(show_icon, |el| {
+                                                el.child(
+                                                    Icon::new(AssetIcon::MessageSquare)
+                                                        .size(px(13.)),
+                                                )
+                                            })
+                                            .child(label)
+                                    },
+                                ),
+                            ),
+                        ),
+                    ),
+            );
+
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("history-page-scroll")
+                    .v_flex()
+                    .size_full()
+                    .px_6()
+                    .pb_6()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .v_flex()
+                            .w_full()
+                            .max_w(px(1020.))
+                            .mx_auto()
+                            .gap_4()
                             .when(grouped.is_empty(), |el| {
                                 el.child(
                                     div()
@@ -601,6 +602,18 @@ impl Render for HistoryPanel {
                                 },
                             )),
                     ),
-            )
+            );
+
+        div()
+            .relative()
+            .v_flex()
+            .flex_1()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(theme.background)
+            .child(header)
+            .child(body)
     }
 }

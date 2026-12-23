@@ -1,5 +1,5 @@
 use crate::components::{
-    BadgeVariant, card_box, centered_page_shell, empty_state, kv_row, panel_header, status_badge,
+    BadgeVariant, card_box, empty_state, kv_row, panel_header, primary_pill_button, status_badge,
 };
 use crate::panels::studio::{
     AssetBrowserState, ClipEditorState, ClipItem, CompositorNodeItem, CompositorState,
@@ -146,195 +146,292 @@ impl StudioPanel {
 
     pub fn render_assets_only(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
-        let body = div()
-            .v_flex()
-            .gap_4()
-            .p_5()
-            .rounded(px(12.))
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
+        let header = div()
+            .flex_shrink_0()
+            .w_full()
+            .px_6()
+            .pt_6()
+            .pb_4()
             .child(
                 div()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
+                    .v_flex()
+                    .w_full()
+                    .max_w(px(1020.))
+                    .mx_auto()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child("Asset Browser"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Browse and manage 3D meshes, textures, shaders, and audio in your workspace."),
+                    ),
+            );
+
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("assets-page-scroll")
+                    .v_flex()
+                    .size_full()
+                    .min_h_full()
+                    .px_6()
+                    .pb_6()
+                    .overflow_y_scrollbar()
                     .child(
                         div()
                             .v_flex()
-                            .gap_0p5()
+                            .flex_1()
+                            .w_full()
+                            .max_w(px(1020.))
+                            .mx_auto()
+                            .min_h(px(540.))
+                            .gap_4()
+                            .p_6()
+                            .rounded_xl()
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
                             .child(
                                 div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(Icon::new(AssetIcon::LayoutGrid).size(px(15.)))
+                                    .v_flex()
+                                    .gap_0p5()
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .child("Workspace Asset Catalog"),
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(Icon::new(AssetIcon::LayoutGrid).size(px(15.)))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .text_color(theme.foreground)
+                                                    .child("Workspace Asset Catalog"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "{} indexed asset(s)",
+                                                self.asset_browser.assets.len()
+                                            )),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{} indexed asset(s)", self.asset_browser.assets.len())),
+                                    .p_4()
+                                    .rounded(px(10.))
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(if self.asset_browser.assets.is_empty() {
+                                        empty_state(
+                                            "Asset Browser",
+                                            "Workspace assets (3D meshes, audio, textures) appear here.",
+                                            cx,
+                                        )
+                                        .into_any_element()
+                                    } else {
+                                        div()
+                                            .v_flex()
+                                            .gap_2()
+                                            .children(
+                                                self.asset_browser
+                                                    .assets
+                                                    .iter()
+                                                    .map(|a| kv_row(a.name.clone(), a.category.clone(), cx)),
+                                            )
+                                            .into_any_element()
+                                    }),
                             ),
                     ),
-            )
-            .child(
-                div()
-                    .p_4()
-                    .rounded(px(10.))
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(if self.asset_browser.assets.is_empty() {
-                        empty_state(
-                            "Asset Browser",
-                            "Workspace assets (3D meshes, audio, textures) appear here.",
-                            cx,
-                        )
-                        .into_any_element()
-                    } else {
-                        div()
-                            .v_flex()
-                            .gap_2()
-                            .children(
-                                self.asset_browser
-                                    .assets
-                                    .iter()
-                                    .map(|a| kv_row(a.name.clone(), a.category.clone(), cx)),
-                            )
-                            .into_any_element()
-                    }),
             );
 
         div()
-            .id("assets-page-scroll")
+            .relative()
+            .v_flex()
+            .flex_1()
             .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
             .bg(theme.background)
-            .overflow_y_scrollbar()
-            .child(centered_page_shell(
-                "Asset Browser",
-                "Browse and manage 3D meshes, textures, shaders, and audio in your workspace.",
-                body.into_any_element(),
-                cx,
-            ))
+            .child(header)
+            .child(body)
     }
 
     pub fn render_render_queue_only(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let body = div()
-            .v_flex()
-            .gap_4()
-            .p_5()
-            .rounded(px(12.))
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
+        let header = div()
+            .flex_shrink_0()
+            .w_full()
+            .px_6()
+            .pt_6()
+            .pb_4()
             .child(
                 div()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
+                    .v_flex()
+                    .w_full()
+                    .max_w(px(1020.))
+                    .mx_auto()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child("Render Queue"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Manage background wgpu and FFmpeg MP4/AAC export jobs."),
+                    ),
+            );
+
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("render-page-scroll")
+                    .v_flex()
+                    .size_full()
+                    .min_h_full()
+                    .px_6()
+                    .pb_6()
+                    .overflow_y_scrollbar()
                     .child(
                         div()
                             .v_flex()
-                            .gap_0p5()
+                            .flex_1()
+                            .w_full()
+                            .max_w(px(1020.))
+                            .mx_auto()
+                            .min_h(px(540.))
+                            .gap_4()
+                            .p_6()
+                            .rounded_xl()
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
                             .child(
                                 div()
                                     .h_flex()
                                     .items_center()
-                                    .gap_2()
-                                    .child(Icon::new(AssetIcon::Film).size(px(15.)))
+                                    .justify_between()
+                                    .gap_3()
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .child("Native Render Queue"),
+                                            .v_flex()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(Icon::new(AssetIcon::Film).size(px(15.)))
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .font_semibold()
+                                                            .text_color(theme.foreground)
+                                                            .child("Native Render Queue"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!(
+                                                        "{} queued job(s)",
+                                                        self.render_queue.jobs.len()
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        primary_pill_button("rq-page-add", "Queue Render")
+                                            .icon(Icon::new(AssetIcon::Plus).xsmall())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let n = this.render_queue.jobs.len() + 1;
+                                                this.render_queue.jobs.push(RenderJob {
+                                                    id: format!("job-{n}"),
+                                                    label: format!("Shot {n} (1920x1080)"),
+                                                    status: RenderJobStatus::Queued,
+                                                    progress: 0.0,
+                                                });
+                                                cx.notify();
+                                            })),
                                     ),
                             )
-                            .child(
+                            .when(self.render_queue.jobs.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .p_4()
+                                        .rounded(px(10.))
+                                        .bg(theme.background)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(empty_state(
+                                            "Render Queue",
+                                            "Queue shots for native FFmpeg/wgpu render.",
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .children(self.render_queue.jobs.iter().map(|job| {
+                                let (lbl, variant) = match job.status {
+                                    RenderJobStatus::Queued => ("Queued", BadgeVariant::Secondary),
+                                    RenderJobStatus::Rendering => ("Rendering", BadgeVariant::Default),
+                                    RenderJobStatus::Done => ("Done", BadgeVariant::Success),
+                                    RenderJobStatus::Failed => ("Failed", BadgeVariant::Danger),
+                                };
                                 div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{} queued job(s)", self.render_queue.jobs.len())),
-                            ),
-                    )
-                    .child(
-                        Button::new("rq-page-add")
-                            .small()
-                            .primary()
-                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
-                            .label("Queue Render")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let n = this.render_queue.jobs.len() + 1;
-                                this.render_queue.jobs.push(RenderJob {
-                                    id: format!("job-{n}"),
-                                    label: format!("Shot {n} (1920x1080)"),
-                                    status: RenderJobStatus::Queued,
-                                    progress: 0.0,
-                                });
-                                cx.notify();
+                                    .h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .p_4()
+                                    .rounded(px(10.))
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(div().text_sm().child(job.label.clone()))
+                                    .child(status_badge(
+                                        format!("{lbl} {:.0}%", job.progress * 100.0),
+                                        variant,
+                                        cx,
+                                    ))
                             })),
                     ),
-            )
-            .when(self.render_queue.jobs.is_empty(), |el| {
-                el.child(
-                    div()
-                        .p_4()
-                        .rounded(px(10.))
-                        .bg(theme.background)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(empty_state(
-                            "Render Queue",
-                            "Queue shots for native FFmpeg/wgpu render.",
-                            cx,
-                        )),
-                )
-            })
-            .children(self.render_queue.jobs.iter().map(|job| {
-                let (lbl, variant) = match job.status {
-                    RenderJobStatus::Queued => ("Queued", BadgeVariant::Secondary),
-                    RenderJobStatus::Rendering => ("Rendering", BadgeVariant::Default),
-                    RenderJobStatus::Done => ("Done", BadgeVariant::Success),
-                    RenderJobStatus::Failed => ("Failed", BadgeVariant::Danger),
-                };
-                div()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .p_4()
-                    .rounded(px(10.))
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(div().text_sm().child(job.label.clone()))
-                    .child(status_badge(
-                        format!("{lbl} {:.0}%", job.progress * 100.0),
-                        variant,
-                        cx,
-                    ))
-            }));
+            );
 
         div()
-            .id("render-page-scroll")
+            .relative()
+            .v_flex()
+            .flex_1()
             .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
             .bg(theme.background)
-            .overflow_y_scrollbar()
-            .child(centered_page_shell(
-                "Render Queue",
-                "Manage background wgpu and FFmpeg MP4/AAC export jobs.",
-                body.into_any_element(),
-                cx,
-            ))
+            .child(header)
+            .child(body)
     }
 
     fn render_panel_body(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {

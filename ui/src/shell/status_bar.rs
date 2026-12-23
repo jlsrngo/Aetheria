@@ -147,7 +147,7 @@ where
                         .h_flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap_1p5()
+                        .gap_2()
                         .p_1p5()
                         .rounded_full()
                         .bg(cx.theme().sidebar)
@@ -218,6 +218,7 @@ where
                                 .border_color(cx.theme().border)
                                 .text_xs()
                                 .text_color(cx.theme().secondary_foreground)
+                                .font_features(tabular_nums())
                                 .child(
                                     Icon::new(AssetIcon::Wifi)
                                         .size(px(14.))
