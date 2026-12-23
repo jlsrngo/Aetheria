@@ -15,14 +15,15 @@ use crate::shell::{
 use crate::theme::{ThemeMode, apply_aetheria_theme, tabular_nums};
 use crate::ui_state::UiState;
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, Styled as _, Subscription, Window, actions, div, px,
+    MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, WindowControlArea, actions, div, px,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -181,13 +182,19 @@ impl WorkstationShell {
         cx.notify();
     }
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let is_dark = self.ui.theme_mode == ThemeMode::Dark;
         let theme_icon = if is_dark {
             AssetIcon::Sun
         } else {
             AssetIcon::Moon
+        };
+        let is_fullscreen = window.is_fullscreen();
+        let max_icon = if is_fullscreen || window.is_maximized() {
+            IconName::WindowRestore
+        } else {
+            IconName::WindowMaximize
         };
         let left_open = self.shell.layout.left_open;
         let right_open = self.shell.layout.right_open;
@@ -198,254 +205,35 @@ impl WorkstationShell {
         let entity_comp = cx.entity();
         let entity_help = cx.entity();
 
-        TitleBar::new()
+        div()
+            .id("aetheria-title-bar")
+            .h_flex()
+            .w_full()
+            .h(px(40.))
+            .pl_3()
+            .flex_shrink_0()
+            .items_center()
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.title_bar_border)
             .child(
                 div()
                     .h_flex()
-                    .w_full()
+                    .flex_shrink_0()
                     .items_center()
-                    .justify_between()
-                    .pr_2()
+                    .gap_3()
                     .child(
                         div()
                             .h_flex()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
+                            .child(aetheria_emblem(22., cx))
                             .child(
                                 div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(aetheria_emblem(20., cx))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .child("Aetheria"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .child(
-                                        Button::new("menu-file")
-                                            .label("File")
-                                            .ghost()
-                                            .small()
-                                            .dropdown_menu(move |menu, _, _| {
-                                                let e1 = entity_file.clone();
-                                                let e2 = entity_file.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new("Settings...")
-                                                        .icon(Icon::new(IconName::Settings))
-                                                        .on_click(move |_, _, cx| {
-                                                            e1.update(cx, |s, cx| {
-                                                                s.select_route(
-                                                                    AppRoute::Settings,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        }),
-                                                )
-                                                .separator()
-                                                .item(
-                                                    PopupMenuItem::new("Toggle Explorer")
-                                                        .icon(Icon::new(AssetIcon::Folder))
-                                                        .on_click(move |_, _, cx| {
-                                                            e2.update(cx, |s, cx| {
-                                                                s.shell.toggle_explorer();
-                                                                cx.notify();
-                                                            });
-                                                        }),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("menu-edit")
-                                            .label("Edit")
-                                            .ghost()
-                                            .small()
-                                            .dropdown_menu(move |menu, _, _| {
-                                                let e1 = entity_edit.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new("Dismiss Overlays")
-                                                        .on_click(move |_, _, cx| {
-                                                            e1.update(cx, |s, cx| {
-                                                                s.shell.dismiss_overlays();
-                                                                s.notice_message = None;
-                                                                cx.notify();
-                                                            });
-                                                        }),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("menu-view")
-                                            .label("View")
-                                            .ghost()
-                                            .small()
-                                            .dropdown_menu(move |menu, _, _| {
-                                                let e1 = entity_view.clone();
-                                                let e2 = entity_view.clone();
-                                                let e3 = entity_view.clone();
-                                                let e4 = entity_view.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new("Explorer Panel")
-                                                        .checked(left_open)
-                                                        .on_click(move |_, _, cx| {
-                                                            e1.update(cx, |s, cx| {
-                                                                s.shell.toggle_explorer();
-                                                                cx.notify();
-                                                            });
-                                                        }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("Chat Panel")
-                                                        .checked(right_open)
-                                                        .on_click(move |_, _, cx| {
-                                                            e2.update(cx, |s, cx| {
-                                                                s.toggle_chat(cx);
-                                                            });
-                                                        }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("Timeline Drawer")
-                                                        .checked(bottom_open)
-                                                        .on_click(move |_, _, cx| {
-                                                            e3.update(cx, |s, cx| {
-                                                                s.shell.toggle_timeline();
-                                                                cx.notify();
-                                                            });
-                                                        }),
-                                                )
-                                                .separator()
-                                                .item(
-                                                    PopupMenuItem::new(if is_dark {
-                                                        "Switch to Light Theme"
-                                                    } else {
-                                                        "Switch to Dark Theme"
-                                                    })
-                                                    .icon(Icon::new(theme_icon))
-                                                    .on_click(move |_, _, cx| {
-                                                        e4.update(cx, |s, cx| s.toggle_theme(cx));
-                                                    }),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("menu-composition")
-                                            .label("Composition")
-                                            .ghost()
-                                            .small()
-                                            .dropdown_menu(move |menu, _, _| {
-                                                let e1 = entity_comp.clone();
-                                                let e2 = entity_comp.clone();
-                                                let e3 = entity_comp.clone();
-                                                let e4 = entity_comp.clone();
-                                                let e5 = entity_comp.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new("Outliner").on_click(
-                                                        move |_, _, cx| {
-                                                            e1.update(cx, |s, cx| {
-                                                                s.open_studio_panel(
-                                                                    StudioPanelKind::Outliner,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        },
-                                                    ),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("Shader Editor").on_click(
-                                                        move |_, _, cx| {
-                                                            e2.update(cx, |s, cx| {
-                                                                s.open_studio_panel(
-                                                                    StudioPanelKind::ShaderEditor,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        },
-                                                    ),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("Geometry Nodes").on_click(
-                                                        move |_, _, cx| {
-                                                            e3.update(cx, |s, cx| {
-                                                                s.open_studio_panel(
-                                                                    StudioPanelKind::GeoNodes,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        },
-                                                    ),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("Physics").on_click(
-                                                        move |_, _, cx| {
-                                                            e4.update(cx, |s, cx| {
-                                                                s.open_studio_panel(
-                                                                    StudioPanelKind::Physics,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        },
-                                                    ),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("Render Queue").on_click(
-                                                        move |_, _, cx| {
-                                                            e5.update(cx, |s, cx| {
-                                                                s.select_route(
-                                                                    AppRoute::Render,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        },
-                                                    ),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("menu-help")
-                                            .label("Help")
-                                            .ghost()
-                                            .small()
-                                            .dropdown_menu(move |menu, _, _| {
-                                                let e1 = entity_help.clone();
-                                                let e2 = entity_help.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new("Keyboard Shortcuts")
-                                                        .icon(Icon::new(AssetIcon::Keyboard))
-                                                        .on_click(move |_, _, cx| {
-                                                            e1.update(cx, |s, cx| {
-                                                                s.shell.dismiss_overlays();
-                                                                s.shell.shortcuts_open = true;
-                                                                cx.notify();
-                                                            });
-                                                        }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("About Aetheria")
-                                                        .icon(Icon::new(AssetIcon::Info))
-                                                        .on_click(move |_, _, cx| {
-                                                            e2.update(cx, |s, cx| {
-                                                                s.shell.dismiss_overlays();
-                                                                s.shell.about_open = true;
-                                                                cx.notify();
-                                                            });
-                                                        }),
-                                                )
-                                            }),
-                                    ),
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child("Aetheria"),
                             ),
                     )
                     .child(
@@ -455,26 +243,328 @@ impl WorkstationShell {
                             .gap_1()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                Button::new("tb-theme")
-                                    .xsmall()
+                                Button::new("menu-file")
+                                    .label("File")
                                     .ghost()
-                                    .icon(Icon::new(theme_icon).size(px(14.)))
-                                    .tooltip("Toggle Light / Dark Theme")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_theme(cx);
-                                    })),
+                                    .small()
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let e1 = entity_file.clone();
+                                        let e2 = entity_file.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("Settings...")
+                                                .icon(Icon::new(IconName::Settings))
+                                                .on_click(move |_, _, cx| {
+                                                    e1.update(cx, |s, cx| {
+                                                        s.select_route(AppRoute::Settings, cx)
+                                                    });
+                                                }),
+                                        )
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new("Toggle Explorer")
+                                                .icon(Icon::new(AssetIcon::Folder))
+                                                .on_click(move |_, _, cx| {
+                                                    e2.update(cx, |s, cx| {
+                                                        s.shell.toggle_explorer();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    }),
                             )
                             .child(
-                                Button::new("tb-settings")
-                                    .xsmall()
-                                    .when(self.settings_open, |b| b.secondary())
-                                    .when(!self.settings_open, |b| b.ghost())
-                                    .icon(Icon::new(IconName::Settings).size(px(14.)))
-                                    .tooltip("Settings (Ctrl+,)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_settings(cx);
-                                    })),
+                                Button::new("menu-edit")
+                                    .label("Edit")
+                                    .ghost()
+                                    .small()
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let e1 = entity_edit.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("Dismiss Overlays").on_click(
+                                                move |_, _, cx| {
+                                                    e1.update(cx, |s, cx| {
+                                                        s.shell.dismiss_overlays();
+                                                        s.notice_message = None;
+                                                        cx.notify();
+                                                    });
+                                                },
+                                            ),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new("menu-view")
+                                    .label("View")
+                                    .ghost()
+                                    .small()
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let e1 = entity_view.clone();
+                                        let e2 = entity_view.clone();
+                                        let e3 = entity_view.clone();
+                                        let e4 = entity_view.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("Explorer Panel")
+                                                .checked(left_open)
+                                                .on_click(move |_, _, cx| {
+                                                    e1.update(cx, |s, cx| {
+                                                        s.shell.toggle_explorer();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Chat Panel")
+                                                .checked(right_open)
+                                                .on_click(move |_, _, cx| {
+                                                    e2.update(cx, |s, cx| {
+                                                        s.toggle_chat(cx);
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Timeline Drawer")
+                                                .checked(bottom_open)
+                                                .on_click(move |_, _, cx| {
+                                                    e3.update(cx, |s, cx| {
+                                                        s.shell.toggle_timeline();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new(if is_dark {
+                                                "Switch to Light Theme"
+                                            } else {
+                                                "Switch to Dark Theme"
+                                            })
+                                            .icon(Icon::new(theme_icon))
+                                            .on_click(move |_, _, cx| {
+                                                e4.update(cx, |s, cx| s.toggle_theme(cx));
+                                            }),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new("menu-composition")
+                                    .label("Composition")
+                                    .ghost()
+                                    .small()
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let e1 = entity_comp.clone();
+                                        let e2 = entity_comp.clone();
+                                        let e3 = entity_comp.clone();
+                                        let e4 = entity_comp.clone();
+                                        let e5 = entity_comp.clone();
+                                        menu.item(PopupMenuItem::new("Outliner").on_click(
+                                            move |_, _, cx| {
+                                                e1.update(cx, |s, cx| {
+                                                    s.open_studio_panel(
+                                                        StudioPanelKind::Outliner,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("Shader Editor").on_click(
+                                            move |_, _, cx| {
+                                                e2.update(cx, |s, cx| {
+                                                    s.open_studio_panel(
+                                                        StudioPanelKind::ShaderEditor,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("Geometry Nodes").on_click(
+                                            move |_, _, cx| {
+                                                e3.update(cx, |s, cx| {
+                                                    s.open_studio_panel(
+                                                        StudioPanelKind::GeoNodes,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("Physics").on_click(
+                                            move |_, _, cx| {
+                                                e4.update(cx, |s, cx| {
+                                                    s.open_studio_panel(
+                                                        StudioPanelKind::Physics,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("Render Queue").on_click(
+                                            move |_, _, cx| {
+                                                e5.update(cx, |s, cx| {
+                                                    s.select_route(AppRoute::Render, cx)
+                                                });
+                                            },
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                Button::new("menu-help")
+                                    .label("Help")
+                                    .ghost()
+                                    .small()
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let e1 = entity_help.clone();
+                                        let e2 = entity_help.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("Keyboard Shortcuts")
+                                                .icon(Icon::new(AssetIcon::Keyboard))
+                                                .on_click(move |_, _, cx| {
+                                                    e1.update(cx, |s, cx| {
+                                                        s.shell.dismiss_overlays();
+                                                        s.shell.shortcuts_open = true;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("About Aetheria")
+                                                .icon(Icon::new(AssetIcon::Info))
+                                                .on_click(move |_, _, cx| {
+                                                    e2.update(cx, |s, cx| {
+                                                        s.shell.dismiss_overlays();
+                                                        s.shell.about_open = true;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    }),
                             ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("title-drag-region")
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(24.))
+                    .when(!is_fullscreen, |d| {
+                        d.window_control_area(WindowControlArea::Drag)
+                    }),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .pr_2()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("tb-theme")
+                            .icon(Icon::new(theme_icon).size(px(14.)))
+                            .secondary()
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded(ButtonRounded::Size(px(999.)))
+                            .tooltip("Toggle Light / Dark Theme")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_theme(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tb-settings")
+                            .icon(Icon::new(IconName::Settings).size(px(14.)))
+                            .when(self.settings_open, |b| b.primary())
+                            .when(!self.settings_open, |b| b.secondary())
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded(ButtonRounded::Size(px(999.)))
+                            .tooltip("Settings (Ctrl+,)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_settings(cx);
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(16.)).ml_1().bg(theme.border)),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .flex_shrink_0()
+                    .h_full()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("win-ctrl-min")
+                            .w(px(40.))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(theme.secondary_foreground)
+                            .hover(|s| {
+                                s.bg(theme.secondary_hover).text_color(theme.foreground)
+                            })
+                            .active(|s| s.bg(theme.secondary_active))
+                            .when(!is_fullscreen, |d| {
+                                d.window_control_area(WindowControlArea::Min)
+                            })
+                            .on_click(|_, window, _| {
+                                if window.is_fullscreen() {
+                                    window.toggle_fullscreen();
+                                }
+                                window.minimize_window();
+                            })
+                            .child(Icon::new(IconName::WindowMinimize).small()),
+                    )
+                    .child(
+                        div()
+                            .id("win-ctrl-max")
+                            .w(px(40.))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(theme.secondary_foreground)
+                            .hover(|s| {
+                                s.bg(theme.secondary_hover).text_color(theme.foreground)
+                            })
+                            .active(|s| s.bg(theme.secondary_active))
+                            .when(!is_fullscreen, |d| {
+                                d.window_control_area(WindowControlArea::Max)
+                            })
+                            .on_click(|_, window, _| {
+                                if window.is_fullscreen() {
+                                    window.toggle_fullscreen();
+                                } else {
+                                    window.zoom_window();
+                                }
+                            })
+                            .child(Icon::new(max_icon).small()),
+                    )
+                    .child(
+                        div()
+                            .id("win-ctrl-close")
+                            .w(px(40.))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(theme.secondary_foreground)
+                            .hover(|s| {
+                                s.bg(theme.danger).text_color(theme.danger_foreground)
+                            })
+                            .active(|s| {
+                                s.bg(theme.danger_active)
+                                    .text_color(theme.danger_foreground)
+                            })
+                            .when(!is_fullscreen, |d| {
+                                d.window_control_area(WindowControlArea::Close)
+                            })
+                            .on_click(|_, window, _| {
+                                window.remove_window();
+                            })
+                            .child(Icon::new(IconName::WindowClose).small()),
                     ),
             )
     }
@@ -505,7 +595,7 @@ impl WorkstationShell {
 }
 
 impl Render for WorkstationShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let health = self.engine.health();
         let active_route = self.shell.active_route;
@@ -672,7 +762,7 @@ impl Render for WorkstationShell {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex_1()
