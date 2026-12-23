@@ -6,7 +6,7 @@ function extractCleanWorkspaceRelPath(rawUrl: string): string {
     .replace(/^https?:\/\/[^/]+/i, "")
     .replace(/^(\.\/|\/)+/, "")
     .replace(/\\/g, "/")
-    .replace(/^(api\/)?(studio\/ws-asset|files\/raw)\
+    .replace(/^(api\/)?(studio\/ws-asset|files\/raw)\//i, "");
   try {
     return decodeURIComponent(stripped);
   } catch {
@@ -26,7 +26,7 @@ export function resolveWorkspaceAssetUrl(
   }
   if (
     (trimmed.startsWith("http://") || trimmed.startsWith("https://")) &&
-    !/\/(api\/)?(studio\/ws-asset|files\/raw)\
+    !/\/(api\/)?(studio\/ws-asset|files\/raw)\//i.test(trimmed)
   ) {
     return trimmed;
   }

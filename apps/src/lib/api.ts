@@ -134,7 +134,7 @@ if (isTauriEnvironment()) {
 
 function toQuerySafeAuthToken(token: string): string {
   if (/^[A-Za-z0-9+/=]+$/.test(token)) {
-    return token.replace(/\+/g, "-").replace(/\
+    return token.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
   return encodeURIComponent(token);
 }

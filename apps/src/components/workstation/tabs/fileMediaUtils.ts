@@ -148,9 +148,9 @@ export function toWorkspaceRelativePath(
   const cleanFile = filePath.trim().replace(/\\/g, "/");
   if (!cleanFile) return null;
 
-  const isAbs = /^[a-zA-Z]:\
+  const isAbs = /^[a-zA-Z]:\//.test(cleanFile) || cleanFile.startsWith("/");
   if (!isAbs) {
-    return cleanFile.replace(/^\.?\
+    return cleanFile.replace(/^\.?\//, "");
   }
 
   if (!activeFolder) return null;

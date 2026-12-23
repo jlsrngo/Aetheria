@@ -30,10 +30,10 @@ export const ACRONYMS: Record<string, string> = {
 };
 
 export const VENDOR_BADGES: [RegExp, string][] = [
-  [/^groq\
-  [/^(9router|oc|kr|vx|cx)\
-  [/^opencode\
-  [/^kiro\
+  [/^groq\//, "Groq LPU"],
+  [/^(9router|oc|kr|vx|cx)\//, "9Router"],
+  [/^opencode\//, "Zen Built-in"],
+  [/^kiro\//, "Kiro"],
 ];
 
 const capitalize = (s: string) => s[0].toUpperCase() + s.slice(1);

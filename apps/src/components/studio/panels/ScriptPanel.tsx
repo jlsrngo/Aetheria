@@ -106,13 +106,13 @@ function toDisplayRelativePath(fullPath: string, activeFolder?: string): string 
     const idx = norm.toLowerCase().lastIndexOf("/workspace/");
     norm = norm.slice(idx + 1);
   }
-  norm = norm.replace(/^workspace\
+  norm = norm.replace(/^workspace\//i, "");
   return norm;
 }
 
 function toScriptKey(rawPath: string, activeFolder?: string): string {
   return toDisplayRelativePath(rawPath, activeFolder)
-    .replace(/^\.\
+    .replace(/^\.\//, "")
     .replace(/\/+/g, "/")
     .toLowerCase();
 }
