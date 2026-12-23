@@ -66,6 +66,8 @@ pub struct ViewportRenderRequest {
     pub profile: Option<String>,
     #[serde(default = "default_true")]
     pub show_floor: bool,
+    #[serde(default)]
+    pub hidden_parts: Vec<usize>,
 }
 
 fn default_width() -> u32 {
@@ -285,12 +287,18 @@ fn build_floor_mesh(size: f32, y: f32) -> MeshData {
 fn collect_node_transforms(
     node: &gltf::Node<'_>,
     parent: Mat4,
-    out: &mut Vec<(usize, Mat4)>,
+    out: &mut Vec<(usize, String, Mat4)>,
 ) {
     let local = Mat4::from_cols_array_2d(&node.transform().matrix());
     let world = parent * local;
     if let Some(mesh) = node.mesh() {
-        out.push((mesh.index(), world));
+        let label = node
+            .name()
+            .filter(|s| !s.is_empty())
+            .or_else(|| mesh.name().filter(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string();
+        out.push((mesh.index(), label, world));
     }
     for child in node.children() {
         collect_node_transforms(&child, world, out);
@@ -348,14 +356,15 @@ fn load_and_cache_glb(path: &Path) -> Result<CachedGlbScene, String> {
         })
         .collect();
 
-    let mut mesh_instances: Vec<(usize, Mat4)> = Vec::new();
+    let mut mesh_instances: Vec<(usize, String, Mat4)> = Vec::new();
     if let Some(scene) = doc.default_scene().or_else(|| doc.scenes().next()) {
         for node in scene.nodes() {
             collect_node_transforms(&node, Mat4::IDENTITY, &mut mesh_instances);
         }
     } else {
         for mesh in doc.meshes() {
-            mesh_instances.push((mesh.index(), Mat4::IDENTITY));
+            let label = mesh.name().unwrap_or("").to_string();
+            mesh_instances.push((mesh.index(), label, Mat4::IDENTITY));
         }
     }
 
@@ -367,15 +376,18 @@ fn load_and_cache_glb(path: &Path) -> Result<CachedGlbScene, String> {
     let mut bounds_min = Vec3::splat(f32::INFINITY);
     let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
 
-    for (inst_idx, (mesh_idx, world)) in mesh_instances.into_iter().enumerate() {
+    for (inst_idx, (mesh_idx, node_label, world)) in mesh_instances.into_iter().enumerate() {
         let Some(mesh) = meshes.get(mesh_idx) else {
             continue;
         };
-        let mesh_name = mesh
-            .name()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("Part {}", inst_idx + 1));
+        let mesh_name = if !node_label.is_empty() {
+            node_label
+        } else {
+            mesh.name()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Part {}", inst_idx + 1))
+        };
 
         for (prim_idx, prim) in mesh.primitives().enumerate() {
             let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
@@ -553,7 +565,7 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
     let width = req.width.clamp(128, 1280);
     let height = req.height.clamp(128, 1280);
     let profile = parse_profile(req.profile.as_deref());
-    let clear_color = [0.095, 0.098, 0.108, 1.0];
+    let clear_color = [0.22, 0.24, 0.28, 1.0];
     let light_dir = Vec3::new(0.45, 0.78, 0.52).normalize();
 
     if let Some(ref model_path) = req.model_path {
@@ -592,23 +604,33 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                 draw_items.push(DrawItem {
                     mesh_key: FLOOR_MESH_KEY,
                     model: Mat4::IDENTITY,
-                    base_color: [0.16, 0.17, 0.19, 1.0],
-                    shadow_color: [0.09, 0.095, 0.11, 1.0],
+                    base_color: [0.34, 0.36, 0.40, 1.0],
+                    shadow_color: [0.20, 0.22, 0.26, 1.0],
                     outline_color: [0.0, 0.0, 0.0, 1.0],
                     outline_width: 0.0,
                     rim_strength: 0.0,
-                    fog_strength: 0.45,
+                    fog_strength: 0.35,
                     kind: DrawKind::ToonNoOutline,
                     double_sided: true,
                     ..DrawItem::default()
                 });
             }
 
+            let hidden_set: HashSet<usize> = req.hidden_parts.iter().copied().collect();
             for (idx, prim) in scene.prims.iter().enumerate() {
+                if hidden_set.contains(&idx) {
+                    continue;
+                }
                 if !renderer.has_mesh(prim.mesh_key) {
                     renderer.upload_mesh(prim.mesh_key, &prim.mesh);
                 }
                 let shadow = derive_cel_shadow(prim.base_color);
+                let shadow = [
+                    (shadow[0] * 1.18).min(1.0),
+                    (shadow[1] * 1.18).min(1.0),
+                    (shadow[2] * 1.18).min(1.0),
+                    1.0,
+                ];
                 let kind = if prim.texture_key.is_some() {
                     DrawKind::MToon
                 } else {

@@ -71,8 +71,8 @@ impl Default for StudioViewportState {
             pan: [0.0, 0.0],
             profile: "npr_v2".to_string(),
             show_floor: true,
-            width: 720,
-            height: 480,
+            width: 800,
+            height: 600,
             rendering: false,
             pending_rerender: false,
             frame_image: None,
@@ -255,6 +255,7 @@ pub fn render_model_sync(
     pan: [f32; 2],
     profile: String,
     show_floor: bool,
+    hidden_parts: Vec<usize>,
 ) -> Result<ViewportFrameResult, String> {
     let req = studio_host::studio::viewport::ViewportRenderRequest {
         model_path: Some(model_path),
@@ -267,6 +268,7 @@ pub fn render_model_sync(
         pan,
         profile: Some(profile),
         show_floor,
+        hidden_parts,
     };
     let out = studio_host::studio::viewport::render_viewport_frame(&req)?;
     Ok(ViewportFrameResult {
@@ -301,6 +303,7 @@ pub fn render_model_sync(
     _pan: [f32; 2],
     _profile: String,
     _show_floor: bool,
+    _hidden_parts: Vec<usize>,
 ) -> Result<ViewportFrameResult, String> {
     Err("3D viewport requires --features engine".to_string())
 }

@@ -212,6 +212,13 @@ impl StudioPanel {
         let pan = self.viewport.pan;
         let profile = self.viewport.profile.clone();
         let show_floor = self.viewport.show_floor;
+        let hidden_parts: Vec<usize> = self
+            .outliner
+            .nodes
+            .iter()
+            .filter(|n| !n.visible)
+            .filter_map(|n| n.id.strip_prefix("glb-part-")?.parse::<usize>().ok())
+            .collect();
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -219,8 +226,16 @@ impl StudioPanel {
                 .background_executor()
                 .spawn(async move {
                     super::viewport::render_model_sync(
-                        model_path, width, height, orbit_deg, pitch_deg, distance, pan, profile,
+                        model_path,
+                        width,
+                        height,
+                        orbit_deg,
+                        pitch_deg,
+                        distance,
+                        pan,
+                        profile,
                         show_floor,
+                        hidden_parts,
                     )
                 })
                 .await;
@@ -242,7 +257,22 @@ impl StudioPanel {
                         panel.viewport.parts = out.parts;
                         panel.viewport.last_error = None;
                         panel.viewport.set_frame_png(out.png_bytes, cx);
-                        panel.outliner.nodes = panel.viewport.build_outliner_nodes();
+                        let prev_hidden: std::collections::HashSet<String> = panel
+                            .outliner
+                            .nodes
+                            .iter()
+                            .filter(|n| !n.visible)
+                            .map(|n| n.id.clone())
+                            .collect();
+                        let mut next_nodes = panel.viewport.build_outliner_nodes();
+                        if !first_for_model {
+                            for n in &mut next_nodes {
+                                if prev_hidden.contains(&n.id) {
+                                    n.visible = false;
+                                }
+                            }
+                        }
+                        panel.outliner.nodes = next_nodes;
                     }
                     Err(err) => {
                         panel.viewport.last_error = Some(err);
@@ -717,7 +747,7 @@ impl StudioPanel {
                                                             {
                                                                 n.visible = !n.visible;
                                                             }
-                                                            cx.notify();
+                                                            this.request_viewport_render_async(cx);
                                                         })),
                                                 ),
                                         )
