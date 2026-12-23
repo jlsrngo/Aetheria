@@ -6,6 +6,7 @@ mod args;
 mod definition;
 mod dispatch;
 mod forma;
+pub mod reference_analyzer;
 mod unified_character;
 mod unified_motion;
 mod unified_render_video;
