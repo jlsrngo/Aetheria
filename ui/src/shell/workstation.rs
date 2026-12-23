@@ -332,26 +332,138 @@ impl WorkstationShell {
                                     .ghost()
                                     .small()
                                     .dropdown_menu(move |menu, _, _| {
-                                        let e1 = entity_file.clone();
-                                        let e2 = entity_file.clone();
+                                        let e_new = entity_file.clone();
+                                        let e_open = entity_file.clone();
+                                        let e_quick = entity_file.clone();
+                                        let e_close = entity_file.clone();
+                                        let e_pref = entity_file.clone();
                                         menu.item(
-                                            PopupMenuItem::new("Settings...")
-                                                .icon(Icon::new(IconName::Settings))
+                                            PopupMenuItem::new("New Session")
+                                                .icon(Icon::new(AssetIcon::MessageSquarePlus))
                                                 .on_click(move |_, _, cx| {
-                                                    e1.update(cx, |s, cx| {
-                                                        s.select_route(AppRoute::Settings, cx)
+                                                    e_new.update(cx, |s, cx| {
+                                                        s.chat.update(cx, |c, cx| {
+                                                            c.clear_messages();
+                                                            cx.notify();
+                                                        });
+                                                        s.select_route(AppRoute::Studio, cx);
+                                                        s.set_chat_open(true, cx);
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Open Folder...")
+                                                .icon(Icon::new(IconName::FolderOpen))
+                                                .on_click(move |_, _, cx| {
+                                                    let rx = cx.prompt_for_paths(
+                                                        gpui_kit::PathPromptOptions {
+                                                            files: false,
+                                                            directories: true,
+                                                            multiple: false,
+                                                            prompt: Some(
+                                                                "Open Workspace Folder".into(),
+                                                            ),
+                                                        },
+                                                    );
+                                                    let target = e_open.clone();
+                                                    cx.spawn(async move |cx| {
+                                                        if let Ok(Ok(Some(paths))) = rx.await {
+                                                            if let Some(p) =
+                                                                paths.into_iter().next()
+                                                            {
+                                                                let folder = p
+                                                                    .to_string_lossy()
+                                                                    .to_string();
+                                                                let _ = target.update(cx, |s, cx| {
+                                                                    let _ = s.explorer.update(
+                                                                        cx,
+                                                                        |exp, cx| {
+                                                                            let res = exp
+                                                                                .open_folder(
+                                                                                    &folder,
+                                                                                );
+                                                                            cx.notify();
+                                                                            res
+                                                                        },
+                                                                    );
+                                                                    s.studio.update(cx, |st, cx| {
+                                                                        st.set_workspace_root(
+                                                                            Some(folder.clone()),
+                                                                            cx,
+                                                                        );
+                                                                    });
+                                                                    s.select_route(
+                                                                        AppRoute::Studio,
+                                                                        cx,
+                                                                    );
+                                                                    s.shell.layout.left_open = true;
+                                                                    cx.notify();
+                                                                });
+                                                            }
+                                                        }
+                                                    })
+                                                    .detach();
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Quick Open File...")
+                                                .icon(Icon::new(AssetIcon::FileSearch))
+                                                .on_click(move |_, _, cx| {
+                                                    e_quick.update(cx, |s, cx| {
+                                                        s.quick_search_tab = QuickSearchTab::Files;
+                                                        s.quick_search_open = true;
+                                                        cx.notify();
                                                     });
                                                 }),
                                         )
                                         .separator()
                                         .item(
-                                            PopupMenuItem::new("Toggle Explorer")
-                                                .icon(Icon::new(AssetIcon::Folder))
+                                            PopupMenuItem::new("Close Folder")
+                                                .icon(Icon::new(AssetIcon::FolderX))
                                                 .on_click(move |_, _, cx| {
-                                                    e2.update(cx, |s, cx| {
-                                                        s.shell.toggle_explorer();
+                                                    e_close.update(cx, |s, cx| {
+                                                        s.explorer.update(cx, |exp, cx| {
+                                                            exp.state.root_path = None;
+                                                            exp.state.tree.clear();
+                                                            exp.selected_path = None;
+                                                            exp.status_message = None;
+                                                            cx.notify();
+                                                        });
+                                                        s.studio.update(cx, |st, cx| {
+                                                            st.viewport.workspace_root = None;
+                                                            st.viewport.models.clear();
+                                                            st.viewport.selected_model_path = None;
+                                                            st.viewport.parts.clear();
+                                                            st.viewport.last_model_name = None;
+                                                            st.viewport.triangle_count = 0;
+                                                            st.viewport.vertex_count = 0;
+                                                            if let Some(prev) =
+                                                                st.viewport.frame_image.take()
+                                                            {
+                                                                prev.remove_asset(cx);
+                                                            }
+                                                            st.outliner.nodes.clear();
+                                                            cx.notify();
+                                                        });
                                                         cx.notify();
                                                     });
+                                                }),
+                                        )
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new("Preferences / Settings")
+                                                .icon(Icon::new(IconName::Settings))
+                                                .on_click(move |_, _, cx| {
+                                                    e_pref.update(cx, |s, cx| {
+                                                        s.select_route(AppRoute::Settings, cx)
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Exit Window")
+                                                .icon(Icon::new(AssetIcon::LogOut))
+                                                .on_click(move |_, _, cx| {
+                                                    cx.quit();
                                                 }),
                                         )
                                     }),
