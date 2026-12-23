@@ -6,6 +6,7 @@ use crate::theme::tabular_nums;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -423,6 +424,8 @@ impl Render for WorkspaceExplorerPanel {
                                         } else {
                                             AssetIcon::File
                                         };
+                                        let entity_ctx = entity.clone();
+                                        let path_ctx = path.clone();
                                         div()
                                             .id(("exp-row", idx))
                                             .h_flex()
@@ -476,6 +479,47 @@ impl Render for WorkspaceExplorerPanel {
                                                     }),
                                             )
                                             .child(div().truncate().child(name))
+                                            .context_menu(move |menu, _, _| {
+                                                let e_nf = entity_ctx.clone();
+                                                let e_nd = entity_ctx.clone();
+                                                let e_rf = entity_ctx.clone();
+                                                let e_dl = entity_ctx.clone();
+                                                let p_dl = path_ctx.clone();
+                                                menu.item(PopupMenuItem::new("New File").on_click(
+                                                    move |_, _, cx| {
+                                                        e_nf.update(cx, |this, cx| {
+                                                            this.create_mode_dir = Some(false);
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                ))
+                                                .item(PopupMenuItem::new("New Folder").on_click(
+                                                    move |_, _, cx| {
+                                                        e_nd.update(cx, |this, cx| {
+                                                            this.create_mode_dir = Some(true);
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                ))
+                                                .separator()
+                                                .item(PopupMenuItem::new("Refresh").on_click(
+                                                    move |_, _, cx| {
+                                                        e_rf.update(cx, |this, cx| {
+                                                            this.refresh_tree();
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                ))
+                                                .item(PopupMenuItem::new("Delete").on_click(
+                                                    move |_, _, cx| {
+                                                        e_dl.update(cx, |this, cx| {
+                                                            this.selected_path = Some(p_dl.clone());
+                                                            this.delete_selected();
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                ))
+                                            })
                                     })
                                     .collect()
                             })

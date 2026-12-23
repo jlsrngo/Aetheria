@@ -32,3 +32,6 @@ load-path = "locales"
 
 [dev-dependencies]
 gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets", "test-support"] }
+
+[lints]
+workspace = true
