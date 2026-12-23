@@ -443,20 +443,98 @@ fn smooth_closed_contour(pts: &[[f32; 2]], passes: usize) -> Vec<[f32; 2]> {
     }
     let mut cur = pts.to_vec();
     let n = cur.len();
-    for _ in 0..passes {
-        let mut next = Vec::with_capacity(n);
+    let sharp_cos = 55.0f32.to_radians().cos();
+    let mut is_corner = vec![false; n];
+    for i in 0..n {
+        let prev = cur[(i + n - 1) % n];
+        let p = cur[i];
+        let nxt = cur[(i + 1) % n];
+        let v1 = [p[0] - prev[0], p[1] - prev[1]];
+        let v2 = [nxt[0] - p[0], nxt[1] - p[1]];
+        let l1 = (v1[0] * v1[0] + v1[1] * v1[1]).sqrt();
+        let l2 = (v2[0] * v2[0] + v2[1] * v2[1]).sqrt();
+        if l1 > 1e-6 && l2 > 1e-6 {
+            let cos_a = (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2);
+            if cos_a < sharp_cos {
+                is_corner[i] = true;
+            }
+        }
+    }
+    let step_taubin = |src: &[[f32; 2]], factor: f32| -> Vec<[f32; 2]> {
+        let mut out = Vec::with_capacity(n);
         for i in 0..n {
-            let prev = cur[(i + n - 1) % n];
-            let p = cur[i];
-            let nxt = cur[(i + 1) % n];
-            next.push([
-                0.25 * prev[0] + 0.50 * p[0] + 0.25 * nxt[0],
-                0.25 * prev[1] + 0.50 * p[1] + 0.25 * nxt[1],
+            if is_corner[i] {
+                out.push(src[i]);
+                continue;
+            }
+            let prev = src[(i + n - 1) % n];
+            let p = src[i];
+            let nxt = src[(i + 1) % n];
+            let avg_x = 0.5 * (prev[0] + nxt[0]);
+            let avg_y = 0.5 * (prev[1] + nxt[1]);
+            out.push([
+                p[0] + factor * (avg_x - p[0]),
+                p[1] + factor * (avg_y - p[1]),
             ]);
         }
-        cur = next;
+        out
+    };
+    for _ in 0..passes {
+        cur = step_taubin(&cur, 0.50);
+        cur = step_taubin(&cur, -0.53);
     }
     cur
+}
+
+fn chaikin_subdivide_curved(pts: &[[f32; 2]], passes: usize) -> Vec<[f32; 2]> {
+    if pts.len() < 4 {
+        return pts.to_vec();
+    }
+    let sharp_cos = 60.0f32.to_radians().cos();
+    let mut cur = pts.to_vec();
+    for _ in 0..passes {
+        let n = cur.len();
+        let mut out = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let p = cur[i];
+            let nxt = cur[(i + 1) % n];
+            let prev = cur[(i + n - 1) % n];
+            let v1 = [p[0] - prev[0], p[1] - prev[1]];
+            let v2 = [nxt[0] - p[0], nxt[1] - p[1]];
+            let l1 = (v1[0] * v1[0] + v1[1] * v1[1]).sqrt();
+            let l2 = (v2[0] * v2[0] + v2[1] * v2[1]).sqrt();
+            let is_sharp = l1 > 1e-6 && l2 > 1e-6 && ((v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)) < sharp_cos;
+            if is_sharp {
+                out.push(p);
+            } else {
+                out.push([0.75 * p[0] + 0.25 * nxt[0], 0.75 * p[1] + 0.25 * nxt[1]]);
+                out.push([0.25 * p[0] + 0.75 * nxt[0], 0.25 * p[1] + 0.75 * nxt[1]]);
+            }
+        }
+        cur = out;
+    }
+    cur
+}
+
+fn refine_contour_points(norm_pts: Vec<[f32; 2]>, eps: f32) -> Vec<[f32; 2]> {
+    let smoothed = smooth_closed_contour(&norm_pts, 6);
+    let mut simplified = rdp(&smoothed, eps);
+    if simplified.len() > 64 {
+        simplified = rdp(&smoothed, eps * 1.4);
+    }
+    if simplified.len() < 42 {
+        let subdiv = chaikin_subdivide_curved(&simplified, 1);
+        if subdiv.len() <= 72 {
+            simplified = subdiv;
+        }
+    }
+    if simplified.len() > 72 {
+        simplified = rdp(&simplified, eps * 1.8);
+    }
+    simplified
+        .into_iter()
+        .map(|[x, y]| [(x * 1000.0).round() / 1000.0, (y * 1000.0).round() / 1000.0])
+        .collect()
 }
 
 pub fn trace_outer_contour(fm: &ReferenceMask, eps: f32) -> Vec<[f32; 2]> {
@@ -547,21 +625,7 @@ pub fn trace_outer_contour(fm: &ReferenceMask, eps: f32) -> Vec<[f32; 2]> {
         .into_iter()
         .map(|(x, y)| [(x as f32 - mid_x) / span, (mid_y - y as f32) / span])
         .collect();
-    let smoothed = smooth_closed_contour(&norm_pts, 4);
-
-    let mut simplified = rdp(&smoothed, eps);
-    if simplified.len() > 72 {
-        simplified = rdp(&smoothed, eps * 1.6);
-    }
-    if simplified.len() > 80 {
-        let step = (simplified.len() as f32 / 64.0).ceil() as usize;
-        simplified = simplified.into_iter().step_by(step.max(1)).collect();
-    }
-    // Round cleanly for compact LLM JSON consumption
-    simplified
-        .into_iter()
-        .map(|[x, y]| [(x * 1000.0).round() / 1000.0, (y * 1000.0).round() / 1000.0])
-        .collect()
+    refine_contour_points(norm_pts, eps)
 }
 
 fn resample_mask_to_bbox(fm: &ReferenceMask, size: usize) -> Vec<bool> {
@@ -673,7 +737,7 @@ pub fn analyze_dynamic_image(dyn_img: &DynamicImage, label: &str) -> Value {
     let (rgba, fm) = build_foreground_mask(dyn_img, WORK_DIM);
     let m = compute_metrics(&rgba, &fm);
     let palette = extract_dominant_palette(&rgba, &fm, 5);
-    let contour = trace_outer_contour(&fm, 0.0032);
+    let contour = trace_outer_contour(&fm, 0.0018);
     let forma_poly = contour
         .iter()
         .map(|[x, y]| format!("({x:.3},{y:.3})"))
