@@ -175,6 +175,108 @@ pub fn fbm_3d(kind: u8, x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 
     }
 }
 
+/// Blender Cycles `lookup3` `hash_uint3` finalizer used by `ShaderNodeTexNoise`.
+fn hash_uint3_lookup3(kx: i32, ky: i32, kz: i32) -> u32 {
+    let mut a = 0xdead_beefu32.wrapping_add(12 + 13).wrapping_add(kx as u32);
+    let mut b = 0xdead_beefu32.wrapping_add(12 + 13).wrapping_add(ky as u32);
+    let mut c = 0xdead_beefu32.wrapping_add(12 + 13).wrapping_add(kz as u32);
+    c ^= b;
+    c = c.wrapping_sub(b.rotate_left(14));
+    a ^= c;
+    a = a.wrapping_sub(c.rotate_left(11));
+    b ^= a;
+    b = b.wrapping_sub(a.rotate_left(25));
+    c ^= b;
+    c = c.wrapping_sub(b.rotate_left(16));
+    a ^= c;
+    a = a.wrapping_sub(c.rotate_left(4));
+    b ^= a;
+    b = b.wrapping_sub(a.rotate_left(14));
+    c ^= b;
+    c = c.wrapping_sub(b.rotate_left(24));
+    c
+}
+
+#[inline]
+fn blender_grad3(hash: u32, x: f32, y: f32, z: f32) -> f32 {
+    let h = hash & 15;
+    let u = if h < 8 { x } else { y };
+    let vt = if h == 12 || h == 14 { x } else { z };
+    let v = if h < 4 { y } else { vt };
+    (if (h & 1) != 0 { -u } else { u }) + (if (h & 2) != 0 { -v } else { v })
+}
+
+#[inline]
+fn blender_fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn blender_snoise_3d(x: f32, y: f32, z: f32) -> f32 {
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let iz = z.floor() as i32;
+    let fx = x - ix as f32;
+    let fy = y - iy as f32;
+    let fz = z - iz as f32;
+    let u = blender_fade(fx);
+    let v = blender_fade(fy);
+    let w = blender_fade(fz);
+    let lerp = |a: f32, b: f32, t: f32| a + t * (b - a);
+    let n000 = blender_grad3(hash_uint3_lookup3(ix, iy, iz), fx, fy, fz);
+    let n100 = blender_grad3(hash_uint3_lookup3(ix + 1, iy, iz), fx - 1.0, fy, fz);
+    let n010 = blender_grad3(hash_uint3_lookup3(ix, iy + 1, iz), fx, fy - 1.0, fz);
+    let n110 = blender_grad3(hash_uint3_lookup3(ix + 1, iy + 1, iz), fx - 1.0, fy - 1.0, fz);
+    let n001 = blender_grad3(hash_uint3_lookup3(ix, iy, iz + 1), fx, fy, fz - 1.0);
+    let n101 = blender_grad3(hash_uint3_lookup3(ix + 1, iy, iz + 1), fx - 1.0, fy, fz - 1.0);
+    let n011 = blender_grad3(hash_uint3_lookup3(ix, iy + 1, iz + 1), fx, fy - 1.0, fz - 1.0);
+    let n111 = blender_grad3(hash_uint3_lookup3(ix + 1, iy + 1, iz + 1), fx - 1.0, fy - 1.0, fz - 1.0);
+    let nx00 = lerp(n000, n100, u);
+    let nx10 = lerp(n010, n110, u);
+    let nx01 = lerp(n001, n101, u);
+    let nx11 = lerp(n011, n111, u);
+    let nxy0 = lerp(nx00, nx10, v);
+    let nxy1 = lerp(nx01, nx11, v);
+    0.5 * (0.9820 * lerp(nxy0, nxy1, w)) + 0.5
+}
+
+/// Blender 5.3.1 Cycles `ShaderNodeTexNoise` 3D fBM (`normalize = true`).
+pub fn blender_noise_fbm_3d(x: f32, y: f32, z: f32, detail: f32, roughness: f32, lacunarity: f32) -> f32 {
+    let mut fscale = 1.0f32;
+    let mut amp = 1.0f32;
+    let mut maxamp = 0.0f32;
+    let mut total = 0.0f32;
+    let octaves = detail.max(0.0) as u32;
+    for _ in 0..=octaves {
+        total += blender_snoise_3d(x * fscale, y * fscale, z * fscale) * amp;
+        maxamp += amp;
+        amp *= roughness;
+        fscale *= lacunarity;
+    }
+    if maxamp > 0.0 { total / maxamp } else { 0.5 }
+}
+
+/// Blender 5.0+ Cycles/OSL Voronoi cell hash (`hash_pcg3d_i`).
+fn hash_int3_to_float3(ix: i32, iy: i32, iz: i32) -> [f32; 3] {
+    let mut vx = ix.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    let mut vy = iy.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    let mut vz = iz.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    vx = vx.wrapping_add(vy.wrapping_mul(vz));
+    vy = vy.wrapping_add(vz.wrapping_mul(vx));
+    vz = vz.wrapping_add(vx.wrapping_mul(vy));
+    vx ^= vx >> 16;
+    vy ^= vy >> 16;
+    vz ^= vz >> 16;
+    vx = vx.wrapping_add(vy.wrapping_mul(vz));
+    vy = vy.wrapping_add(vz.wrapping_mul(vx));
+    vz = vz.wrapping_add(vx.wrapping_mul(vy));
+    let inv = 1.0f32 / (0x7fff_ffffu32 as f32);
+    [
+        (vx & 0x7fff_ffff) as f32 * inv,
+        (vy & 0x7fff_ffff) as f32 * inv,
+        (vz & 0x7fff_ffff) as f32 * inv,
+    ]
+}
+
 /// Deterministic 3D Worley/Voronoi cellular field returning `(f1, f2_minus_f1, cell_id)` in `[0, ~1]`.
 pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f32) {
     let ix = x.floor() as i32;
@@ -191,9 +293,10 @@ pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f
                 let cx = ix + dx;
                 let cy = iy + dy;
                 let cz = iz + dz;
-                let jx = 0.5 + (hash3_f32(cx, cy, cz, seed) - 0.5) * jit;
-                let jy = 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(3571)) - 0.5) * jit;
-                let jz = 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(7919)) - 0.5) * jit;
+                let h = hash_int3_to_float3(cx, cy, cz);
+                let jx = 0.5 + (h[0] - 0.5) * jit;
+                let jy = 0.5 + (h[1] - 0.5) * jit;
+                let jz = 0.5 + (h[2] - 0.5) * jit;
                 let px = cx as f32 + jx - x;
                 let py = cy as f32 + jy - y;
                 let pz = cz as f32 + jz - z;
@@ -214,12 +317,13 @@ pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f
 }
 
 /// Voronoi feature point for a cell, identical distribution to `worley_3d`.
-fn voronoi_point(cx: i32, cy: i32, cz: i32, jitter: f32, seed: u32) -> [f32; 3] {
+fn voronoi_point(cx: i32, cy: i32, cz: i32, jitter: f32, _seed: u32) -> [f32; 3] {
     let jit = jitter.clamp(0.0, 1.0);
+    let h = hash_int3_to_float3(cx, cy, cz);
     [
-        cx as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed) - 0.5) * jit,
-        cy as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(3571)) - 0.5) * jit,
-        cz as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(7919)) - 0.5) * jit,
+        cx as f32 + 0.5 + (h[0] - 0.5) * jit,
+        cy as f32 + 0.5 + (h[1] - 0.5) * jit,
+        cz as f32 + 0.5 + (h[2] - 0.5) * jit,
     ]
 }
 

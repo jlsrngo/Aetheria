@@ -502,7 +502,7 @@ impl RapierBackend {
             .linear_damping(b.linear_damping)
             .angular_damping(b.angular_damping)
             .gravity_scale(b.gravity_factor)
-            .ccd_enabled(b.motion_type == MotionType::Dynamic)
+            .ccd_enabled(b.motion_type == MotionType::Dynamic && b.ccd_enabled)
             .sleeping(b.sleeping);
         if b.motion_type == MotionType::Dynamic && b.inv_mass > 0.0 {
             let mass = 1.0 / b.inv_mass;

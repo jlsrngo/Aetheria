@@ -153,6 +153,7 @@ impl JoltPhysicsSystem {
             collision_collections: settings.collision_collections,
             sleep_linear_threshold: settings.sleep_linear_threshold,
             sleep_angular_threshold: settings.sleep_angular_threshold,
+            ccd_enabled: settings.ccd_enabled,
         };
         self.bodies.insert(id, body);
         id

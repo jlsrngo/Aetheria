@@ -18,12 +18,12 @@ use material::core::graph::ir::{
 };
 use material::core::graph::shader_math::{
     eval_blackbody, eval_bright_contrast, eval_gamma, eval_gradient_texture, eval_map_range,
-    eval_math, eval_rgb_to_bw, eval_vector_math, eval_wavelength,
+    eval_map_range_stepped, eval_math, eval_rgb_to_bw, eval_vector_math, eval_wavelength,
 };
 use material::core::graph::wgsl::compile_graph_wgsl;
 use material::core::image::blend::{blend3, mix3, BlendMode};
 use material::core::synthesis::noise3d::{
-    fbm_3d, voronoi_distance_to_edge_3d, worley_3d,
+    blender_noise_fbm_3d, voronoi_distance_to_edge_3d, worley_3d,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -273,13 +273,17 @@ fn blender_shading_golden_math_and_color_nodes() {
         let bl = f32_vec(&res["map_range"][name]);
         let ours: Vec<f32> = sa
             .iter()
-            .map(|&x| eval_map_range(x, 0.0, 1.0, 0.2, 0.9, interp, true))
+            .map(|&x| {
+                if matches!(interp, MapRangeInterp::Stepped) {
+                    eval_map_range_stepped(x, 0.0, 1.0, 0.2, 0.9, 4.0, true)
+                } else {
+                    eval_map_range(x, 0.0, 1.0, 0.2, 0.9, interp, true)
+                }
+            })
             .collect();
         let err = max_err_f32(&ours, &bl);
         println!("[map_range:{name}] max_err={err:.6e}");
-        // Note: shader_math::eval_map_range(Stepped) takes no `steps` parameter (always floors integer t).
-        let tol = if name == "STEPPED" { 0.8 } else { 1e-4 };
-        assert!(err < tol, "map_range:{name} max_err={err}");
+        assert!(err < 1e-4, "map_range:{name} max_err={err}");
     }
 
     // 4. ColorRamp (linear 3-stop)
@@ -318,8 +322,7 @@ fn blender_shading_golden_math_and_color_nodes() {
     let wl_err = max_err_v3(&waves.iter().map(|&w| eval_wavelength(w)).collect::<Vec<_>>(), &v3_vec(&res["wavelength"]));
     println!("[util] rgb_to_bw={bw_err:.6e} bright_contrast={bc_err:.6e} gamma={gm_err:.6e} blackbody={bb_err:.6e} wavelength={wl_err:.6e}");
     assert!(bw_err < 1e-4 && bc_err < 1e-4 && gm_err < 1e-4 && bb_err < 1e-4);
-    // Documented scale delta: eval_wavelength outputs raw CIE_MATCH -> sRGB (no Cycles ~0.397x spectral normalization).
-    assert!(wl_err < 1.6, "wavelength raw delta={wl_err}");
+    assert!(wl_err < 1e-4, "wavelength raw delta={wl_err}");
 
     // 7. GradientTexture
     let grad_cases = [
@@ -343,7 +346,7 @@ fn blender_shading_golden_math_and_color_nodes() {
     let bl_noise = f32_vec(&res["noise_3d"]);
     let ours_noise: Vec<f32> = coords
         .iter()
-        .map(|&p| 0.5 + 0.5 * fbm_3d(1, p[0] * 4.0, p[1] * 4.0, p[2] * 4.0, 2, 0))
+        .map(|&p| blender_noise_fbm_3d(p[0] * 4.0, p[1] * 4.0, p[2] * 4.0, 2.0, 0.5, 2.0))
         .collect();
     let n_err = max_err_f32(&ours_noise, &bl_noise);
     let n_mean_a = ours_noise.iter().sum::<f32>() / ours_noise.len() as f32;
@@ -370,7 +373,10 @@ fn blender_shading_golden_math_and_color_nodes() {
     let vd2e_mean_b = bl_vd2e.iter().sum::<f32>() / bl_vd2e.len() as f32;
     println!("[voronoi_d2e] max_err={vd2e_err:.5} mean ours={vd2e_mean_a:.4} blender={vd2e_mean_b:.4} (distinct cell hash)");
 
-    assert!(n_err < 0.7 && vf1_err < 0.9 && vd2e_err < 0.7);
+    assert!(
+        n_err < 1e-4 && vf1_err < 1e-4 && vd2e_err < 1e-4,
+        "procedural parity mismatch vs Blender: noise_3d={n_err} voronoi_f1={vf1_err} voronoi_d2e={vd2e_err}"
+    );
     let total = GOLDEN_COMPARISONS.load(Ordering::Relaxed);
     println!("[shading_golden] total_comparisons_in_this_process={total}");
     assert!(total >= 600, "expected >=600 Blender shader comparisons, got {total}");
