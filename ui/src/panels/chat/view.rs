@@ -451,6 +451,7 @@ impl ChatPanel {
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 let mut list: Vec<String> = Vec::new();
+                let mut active_provider_ids: Vec<String> = Vec::new();
                 if let Ok(pv) = prov_res {
                     let arr = pv
                         .get("data")
@@ -462,12 +463,22 @@ impl ChatPanel {
                             if !active {
                                 continue;
                             }
+                            if let Some(pid) = item.get("id").and_then(|v| v.as_str()) {
+                                active_provider_ids.push(pid.to_string());
+                            }
                             if let Some(models) = item.get("models").and_then(|v| v.as_array()) {
                                 for m in models {
                                     if let Some(s) = m.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                                         if !list.contains(&s.to_string()) {
                                             list.push(s.to_string());
                                         }
+                                    }
+                                }
+                            } else if let Some(obj) = item.get("models").and_then(|v| v.as_object()) {
+                                for k in obj.keys() {
+                                    let s = k.trim();
+                                    if !s.is_empty() && !list.contains(&s.to_string()) {
+                                        list.push(s.to_string());
                                     }
                                 }
                             } else if let Some(s) = item
@@ -484,23 +495,29 @@ impl ChatPanel {
                         }
                     }
                 }
-                if list.is_empty() {
-                    if let Ok(mv) = model_res {
-                        let arr = mv
-                            .get("data")
-                            .and_then(|v| v.as_array())
-                            .or_else(|| mv.as_array());
-                        if let Some(items) = arr {
-                            for item in items {
-                                if let Some(s) = item
-                                    .get("id")
+                if let Ok(mv) = model_res {
+                    let arr = mv
+                        .get("data")
+                        .and_then(|v| v.as_array())
+                        .or_else(|| mv.as_array());
+                    if let Some(items) = arr {
+                        for item in items {
+                            let pid_ok = active_provider_ids.is_empty()
+                                || item
+                                    .get("providerID")
                                     .and_then(|v| v.as_str())
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    if !list.contains(&s.to_string()) {
-                                        list.push(s.to_string());
-                                    }
+                                    .is_some_and(|pid| active_provider_ids.iter().any(|a| a == pid));
+                            if !pid_ok {
+                                continue;
+                            }
+                            if let Some(s) = item
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                if !list.contains(&s.to_string()) {
+                                    list.push(s.to_string());
                                 }
                             }
                         }
@@ -1270,7 +1287,14 @@ impl Render for ChatPanel {
                                                             .active_model
                                                             .clone()
                                                             .unwrap_or_else(|| "auto".to_string());
-                                                        div().v_flex().w(px(200.)).gap_0p5().children(
+                                                        div()
+                                                            .id("chat-model-list-scroll")
+                                                            .v_flex()
+                                                            .w(px(240.))
+                                                            .max_h(px(260.))
+                                                            .gap_0p5()
+                                                            .overflow_y_scrollbar()
+                                                            .children(
                                                             list.into_iter().enumerate().map(
                                                                 |(idx, name)| {
                                                                     let is_active = name == active;
