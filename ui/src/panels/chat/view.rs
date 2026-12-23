@@ -25,6 +25,7 @@ use gpui_kit::{
     Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, canvas, div, px, relative,
 };
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -75,6 +76,14 @@ fn format_hhmm(ms: u64) -> String {
     let h = total_mins / 60;
     let m = total_mins % 60;
     format!("{h:02}.{m:02}")
+}
+
+fn format_duration_label(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
 }
 
 #[derive(IntoElement)]
@@ -294,6 +303,10 @@ pub struct ChatPanel {
     pub context_conversation_tokens: u64,
     pub active_title: String,
     pub available_models: Vec<String>,
+    pub msg_reasoning: HashMap<String, String>,
+    pub msg_durations: HashMap<String, u64>,
+    pub expanded_work_groups: HashSet<String>,
+    stream_started_ms: Option<u64>,
     pub engine: Arc<dyn EngineClient>,
     composer_input: Option<Entity<TextareaState>>,
     _subscriptions: Vec<Subscription>,
@@ -323,6 +336,10 @@ impl ChatPanel {
             context_conversation_tokens: 0,
             active_title: "New Chat".to_string(),
             available_models: DEFAULT_MODELS.iter().map(|s| s.to_string()).collect(),
+            msg_reasoning: HashMap::new(),
+            msg_durations: HashMap::new(),
+            expanded_work_groups: HashSet::new(),
+            stream_started_ms: None,
             engine,
             composer_input: None,
             _subscriptions: Vec::new(),
@@ -409,6 +426,7 @@ impl ChatPanel {
         self.state.draft.clear();
         self.attachments.clear();
         self.state.streaming = true;
+        self.stream_started_ms = Some(now_ms());
 
         let existing_sid = self
             .state
@@ -500,6 +518,10 @@ impl ChatPanel {
         self.last_error = None;
         self.active_title = "New Chat".to_string();
         self.context_conversation_tokens = 0;
+        self.msg_reasoning.clear();
+        self.msg_durations.clear();
+        self.expanded_work_groups.clear();
+        self.stream_started_ms = None;
     }
 
     pub fn select_model(&mut self, model: String) {
@@ -731,6 +753,34 @@ impl ChatPanel {
 
     pub fn apply_engine_event(&mut self, event: &EngineEvent) {
         let kind = event.kind.as_str();
+        if kind == "session.next.reasoning.delta" || kind == "reasoning_delta" {
+            let delta = event
+                .payload
+                .get("delta")
+                .or_else(|| event.payload.get("text"))
+                .or_else(|| event.payload.get("data"))
+                .and_then(|v| v.as_str());
+            if let Some(d) = delta {
+                if !d.is_empty() {
+                    let msg_id = if let Some(last) =
+                        self.state.messages.last().filter(|m| m.role == ChatRole::Assistant)
+                    {
+                        last.id.clone()
+                    } else {
+                        let id = format!("msg-{}", self.state.messages.len() + 1);
+                        self.state.messages.push(ChatMessage {
+                            id: id.clone(),
+                            role: ChatRole::Assistant,
+                            content: String::new(),
+                            timestamp_ms: now_ms(),
+                        });
+                        id
+                    };
+                    self.msg_reasoning.entry(msg_id).or_default().push_str(d);
+                }
+            }
+            return;
+        }
         if kind == "session.delta"
             || kind == "message.part.updated"
             || kind == "session.next.text.delta"
@@ -796,6 +846,15 @@ impl ChatPanel {
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if finish != "tool-calls" {
+                if let (Some(start), Some(last)) = (
+                    self.stream_started_ms.take(),
+                    self.state.messages.last().filter(|m| m.role == ChatRole::Assistant),
+                ) {
+                    let elapsed = now_ms().saturating_sub(start);
+                    if elapsed > 0 {
+                        self.msg_durations.insert(last.id.clone(), elapsed);
+                    }
+                }
                 self.state.streaming = false;
             }
         } else if kind == "session.idle"
@@ -1175,19 +1234,28 @@ impl Render for ChatPanel {
                         )
                     })
                     .when(has_messages || streaming, |el| {
-                        el.gap_4()
+                        el.gap_0()
                             .px_4()
-                            .py_3()
+                            .py_2()
                             .children(self.state.messages.iter().enumerate().map(|(idx, msg)| {
                                 let is_user = msg.role == ChatRole::User;
                                 let time_str = format_hhmm(msg.timestamp_ms);
                                 let copy_text = msg.content.clone();
+                                let duration_str =
+                                    self.msg_durations.get(&msg.id).copied().map(format_duration_label);
+                                let reasoning_opt = self.msg_reasoning.get(&msg.id).cloned();
+                                let msg_id_toggle = msg.id.clone();
+                                let is_expanded = self.expanded_work_groups.contains(&msg.id);
+
                                 if is_user {
                                     div()
                                         .v_flex()
                                         .w_full()
-                                        .items_end()
+                                        .py_2p5()
                                         .gap_1()
+                                        .border_b_1()
+                                        .border_color(theme.border)
+                                        .items_end()
                                         .child(
                                             div()
                                                 .max_w(relative(0.92))
@@ -1232,15 +1300,109 @@ impl Render for ChatPanel {
                                         )
                                         .into_any_element()
                                 } else {
+                                    let trace_header = if let Some(dur) = &duration_str {
+                                        Some(format!("Worked for {dur}"))
+                                    } else if reasoning_opt.is_some() {
+                                        Some("Reasoning".to_string())
+                                    } else {
+                                        None
+                                    };
                                     div()
                                         .v_flex()
                                         .w_full()
+                                        .py_2p5()
                                         .gap_1p5()
+                                        .border_b_1()
+                                        .border_color(theme.border)
+                                        .items_start()
+                                        .when(show_thinking, |d| {
+                                            d.when_some(trace_header, |d2, label| {
+                                                let r_text = reasoning_opt.clone();
+                                                let tog = msg_id_toggle.clone();
+                                                d2.child(
+                                                    div()
+                                                        .v_flex()
+                                                        .w_full()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .id(("work-group", idx))
+                                                                .h_flex()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .cursor_pointer()
+                                                                .text_size(px(12.))
+                                                                .text_color(theme.muted_foreground)
+                                                                .font_features(tabular_nums())
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        if !this
+                                                                            .expanded_work_groups
+                                                                            .remove(&tog)
+                                                                        {
+                                                                            this.expanded_work_groups
+                                                                                .insert(tog.clone());
+                                                                        }
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(label)
+                                                                .child(
+                                                                    Icon::new(if is_expanded {
+                                                                        IconName::ChevronDown
+                                                                    } else {
+                                                                        IconName::ChevronRight
+                                                                    })
+                                                                    .size(px(12.))
+                                                                    .text_color(
+                                                                        theme.muted_foreground,
+                                                                    ),
+                                                                ),
+                                                        )
+                                                        .when(is_expanded, |g| {
+                                                            g.when_some(r_text, |g2, r| {
+                                                                g2.child(
+                                                                    div()
+                                                                        .pl_2p5()
+                                                                        .border_l_2()
+                                                                        .border_color(theme.border)
+                                                                        .font_family(
+                                                                            theme
+                                                                                .mono_font_family
+                                                                                .clone(),
+                                                                        )
+                                                                        .text_size(px(12.))
+                                                                        .text_color(
+                                                                            theme.muted_foreground,
+                                                                        )
+                                                                        .child(r),
+                                                                )
+                                                            })
+                                                        }),
+                                                )
+                                            })
+                                        })
+                                        .when(!msg.content.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .text_size(px(13.))
+                                                    .text_color(theme.foreground)
+                                                    .child(
+                                                        TextView::markdown(
+                                                            ("chat-md", idx),
+                                                            msg.content.clone(),
+                                                        )
+                                                        .selectable(true),
+                                                    ),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .h_flex()
                                                 .items_center()
-                                                .gap_1p5()
+                                                .gap_2()
                                                 .font_features(tabular_nums())
                                                 .when(!time_str.is_empty(), |d| {
                                                     d.child(
@@ -1250,32 +1412,35 @@ impl Render for ChatPanel {
                                                             .child(time_str),
                                                     )
                                                 })
-                                                .child(
-                                                    Button::new(("chat-copy-a", idx))
-                                                        .icon(
-                                                            Icon::new(AssetIcon::Copy)
-                                                                .size(px(12.)),
-                                                        )
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .tooltip("Copy response")
-                                                        .on_click(cx.listener(
-                                                            move |_, _, _, cx| {
-                                                                cx.write_to_clipboard(
-                                                                    ClipboardItem::new_string(
-                                                                        copy_text.clone(),
-                                                                    ),
-                                                                );
-                                                            },
-                                                        )),
-                                                ),
-                                        )
-                                        .child(
-                                            TextView::markdown(
-                                                ("chat-md", idx),
-                                                msg.content.clone(),
-                                            )
-                                            .selectable(true),
+                                                .when_some(duration_str, |d, dur| {
+                                                    d.child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(theme.muted_foreground)
+                                                            .child(dur),
+                                                    )
+                                                })
+                                                .when(!copy_text.is_empty(), |d| {
+                                                    d.child(
+                                                        Button::new(("chat-copy-a", idx))
+                                                            .icon(
+                                                                Icon::new(AssetIcon::Copy)
+                                                                    .size(px(12.)),
+                                                            )
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .tooltip("Copy response")
+                                                            .on_click(cx.listener(
+                                                                move |_, _, _, cx| {
+                                                                    cx.write_to_clipboard(
+                                                                        ClipboardItem::new_string(
+                                                                            copy_text.clone(),
+                                                                        ),
+                                                                    );
+                                                                },
+                                                            )),
+                                                    )
+                                                }),
                                         )
                                         .into_any_element()
                                 }
@@ -1286,10 +1451,10 @@ impl Render for ChatPanel {
                                         .h_flex()
                                         .items_center()
                                         .gap_2()
-                                        .py_1()
+                                        .py_2()
                                         .child(status_badge(
-                                            "Streaming...",
-                                            BadgeVariant::Default,
+                                            "Thinking...",
+                                            BadgeVariant::Secondary,
                                             cx,
                                         )),
                                 )
