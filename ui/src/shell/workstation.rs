@@ -1,4 +1,7 @@
-use crate::components::{BadgeVariant, kv_row, section_card, status_badge};
+use crate::components::{
+    aetheria_emblem, card_box, empty_state, kv_row, modal_backdrop, popup_card, popup_header,
+    primary_pill_button,
+};
 use crate::engine_bridge::EngineClient;
 use crate::engine_stub::EngineStub;
 use crate::panels::chat::ChatPanel;
@@ -6,18 +9,20 @@ use crate::panels::settings::SettingsPanel;
 use crate::panels::studio::{StudioPanel, StudioPanelKind};
 use crate::panels::workspace::WorkspaceExplorerPanel;
 use crate::shell::menu::{ShortcutEntry, default_shortcuts};
-use crate::shell::{AppShell, TopMenuKind};
-use crate::theme::{ThemeMode, apply_aetheria_theme};
+use crate::shell::{
+    ActivityView, AppRoute, AppShell, ShellStatusState, render_activity_bar, render_status_bar,
+};
+use crate::theme::{ThemeMode, apply_aetheria_theme, tabular_nums};
 use crate::ui_state::UiState;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
-    actions, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, Styled as _, Window, actions, div, px,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,12 +125,31 @@ impl WorkstationShell {
 
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        self.shell.active_route = if self.settings_open {
+            AppRoute::Settings
+        } else {
+            AppRoute::Workstation
+        };
+        self.shell.menu_bar.dismiss();
+        cx.notify();
+    }
+
+    pub fn select_route(&mut self, route: AppRoute, cx: &mut Context<Self>) {
+        self.shell.active_route = route;
+        self.settings_open = route == AppRoute::Settings;
+        if route == AppRoute::Render {
+            self.studio.update(cx, |s, cx| {
+                s.set_active_panel(StudioPanelKind::RenderQueue);
+                cx.notify();
+            });
+        }
         self.shell.menu_bar.dismiss();
         cx.notify();
     }
 
     pub fn open_studio_panel(&mut self, kind: StudioPanelKind, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.shell.active_route = AppRoute::Workstation;
         self.studio.update(cx, |panel, cx| {
             panel.set_active_panel(kind);
             cx.notify();
@@ -134,81 +158,360 @@ impl WorkstationShell {
         cx.notify();
     }
 
-    fn menu_items(kind: TopMenuKind) -> Vec<(&'static str, &'static str, &'static str)> {
-        match kind {
-            TopMenuKind::File => vec![
-                ("settings", "Settings...", "Ctrl+,"),
-                ("toggle_explorer", "Toggle Explorer", "Ctrl+B"),
-            ],
-            TopMenuKind::Edit => vec![("dismiss", "Dismiss Overlays", "Esc")],
-            TopMenuKind::View => vec![
-                ("toggle_explorer", "Toggle Explorer", "Ctrl+B"),
-                ("toggle_chat", "Toggle Chat", "Ctrl+J"),
-                ("toggle_timeline", "Toggle Timeline", "Ctrl+T"),
-                ("toggle_theme", "Toggle Light / Dark", ""),
-            ],
-            TopMenuKind::Composition => vec![
-                ("studio_outliner", "Outliner", ""),
-                ("studio_assets", "Asset Browser", ""),
-                ("studio_shader", "Shader Editor", ""),
-                ("studio_geo", "Geometry Nodes", ""),
-                ("studio_physics", "Physics", ""),
-                ("studio_render", "Render Queue", ""),
-                ("studio_script", "Script Editor", ""),
-            ],
-            TopMenuKind::Help => vec![
-                ("shortcuts", "Keyboard Shortcuts", ""),
-                ("about", "About Aetheria", ""),
-            ],
-        }
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let is_dark = self.ui.theme_mode == ThemeMode::Dark;
+        let theme_icon = if is_dark {
+            AssetIcon::Sun
+        } else {
+            AssetIcon::Moon
+        };
+        let left_open = self.shell.layout.left_open;
+        let right_open = self.shell.layout.right_open;
+        let bottom_open = self.shell.layout.bottom_open;
+        let entity_file = cx.entity();
+        let entity_edit = cx.entity();
+        let entity_view = cx.entity();
+        let entity_comp = cx.entity();
+        let entity_help = cx.entity();
+
+        TitleBar::new()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.title_bar_border)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .pr_2()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(aetheria_emblem(20., cx))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child("Aetheria"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(
+                                        Button::new("menu-file")
+                                            .label("File")
+                                            .ghost()
+                                            .small()
+                                            .dropdown_menu(move |menu, _, _| {
+                                                let e1 = entity_file.clone();
+                                                let e2 = entity_file.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new("Settings...")
+                                                        .icon(Icon::new(IconName::Settings))
+                                                        .on_click(move |_, _, cx| {
+                                                            e1.update(cx, |s, cx| {
+                                                                s.select_route(
+                                                                    AppRoute::Settings,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        }),
+                                                )
+                                                .separator()
+                                                .item(
+                                                    PopupMenuItem::new("Toggle Explorer")
+                                                        .icon(Icon::new(AssetIcon::Folder))
+                                                        .on_click(move |_, _, cx| {
+                                                            e2.update(cx, |s, cx| {
+                                                                s.shell.toggle_explorer();
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("menu-edit")
+                                            .label("Edit")
+                                            .ghost()
+                                            .small()
+                                            .dropdown_menu(move |menu, _, _| {
+                                                let e1 = entity_edit.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new("Dismiss Overlays")
+                                                        .on_click(move |_, _, cx| {
+                                                            e1.update(cx, |s, cx| {
+                                                                s.shell.dismiss_overlays();
+                                                                s.notice_message = None;
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("menu-view")
+                                            .label("View")
+                                            .ghost()
+                                            .small()
+                                            .dropdown_menu(move |menu, _, _| {
+                                                let e1 = entity_view.clone();
+                                                let e2 = entity_view.clone();
+                                                let e3 = entity_view.clone();
+                                                let e4 = entity_view.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new("Explorer Panel")
+                                                        .checked(left_open)
+                                                        .on_click(move |_, _, cx| {
+                                                            e1.update(cx, |s, cx| {
+                                                                s.shell.toggle_explorer();
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Chat Panel")
+                                                        .checked(right_open)
+                                                        .on_click(move |_, _, cx| {
+                                                            e2.update(cx, |s, cx| {
+                                                                s.shell.toggle_chat();
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Timeline Drawer")
+                                                        .checked(bottom_open)
+                                                        .on_click(move |_, _, cx| {
+                                                            e3.update(cx, |s, cx| {
+                                                                s.shell.toggle_timeline();
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                                .separator()
+                                                .item(
+                                                    PopupMenuItem::new(if is_dark {
+                                                        "Switch to Light Theme"
+                                                    } else {
+                                                        "Switch to Dark Theme"
+                                                    })
+                                                    .icon(Icon::new(theme_icon))
+                                                    .on_click(move |_, _, cx| {
+                                                        e4.update(cx, |s, cx| s.toggle_theme(cx));
+                                                    }),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("menu-composition")
+                                            .label("Composition")
+                                            .ghost()
+                                            .small()
+                                            .dropdown_menu(move |menu, _, _| {
+                                                let e1 = entity_comp.clone();
+                                                let e2 = entity_comp.clone();
+                                                let e3 = entity_comp.clone();
+                                                let e4 = entity_comp.clone();
+                                                let e5 = entity_comp.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new("Outliner").on_click(
+                                                        move |_, _, cx| {
+                                                            e1.update(cx, |s, cx| {
+                                                                s.open_studio_panel(
+                                                                    StudioPanelKind::Outliner,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        },
+                                                    ),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Shader Editor").on_click(
+                                                        move |_, _, cx| {
+                                                            e2.update(cx, |s, cx| {
+                                                                s.open_studio_panel(
+                                                                    StudioPanelKind::ShaderEditor,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        },
+                                                    ),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Geometry Nodes").on_click(
+                                                        move |_, _, cx| {
+                                                            e3.update(cx, |s, cx| {
+                                                                s.open_studio_panel(
+                                                                    StudioPanelKind::GeoNodes,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        },
+                                                    ),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Physics").on_click(
+                                                        move |_, _, cx| {
+                                                            e4.update(cx, |s, cx| {
+                                                                s.open_studio_panel(
+                                                                    StudioPanelKind::Physics,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        },
+                                                    ),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Render Queue").on_click(
+                                                        move |_, _, cx| {
+                                                            e5.update(cx, |s, cx| {
+                                                                s.open_studio_panel(
+                                                                    StudioPanelKind::RenderQueue,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        },
+                                                    ),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("menu-help")
+                                            .label("Help")
+                                            .ghost()
+                                            .small()
+                                            .dropdown_menu(move |menu, _, _| {
+                                                let e1 = entity_help.clone();
+                                                let e2 = entity_help.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new("Keyboard Shortcuts")
+                                                        .icon(Icon::new(AssetIcon::Keyboard))
+                                                        .on_click(move |_, _, cx| {
+                                                            e1.update(cx, |s, cx| {
+                                                                s.shell.dismiss_overlays();
+                                                                s.shell.shortcuts_open = true;
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("About Aetheria")
+                                                        .icon(Icon::new(AssetIcon::Info))
+                                                        .on_click(move |_, _, cx| {
+                                                            e2.update(cx, |s, cx| {
+                                                                s.shell.dismiss_overlays();
+                                                                s.shell.about_open = true;
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Button::new("tb-explorer")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(AssetIcon::Folder).size(px(14.)))
+                                    .tooltip("Toggle Explorer (Ctrl+B)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shell.toggle_explorer();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("tb-timeline")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(AssetIcon::Film).size(px(14.)))
+                                    .tooltip("Toggle Timeline (Ctrl+T)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shell.toggle_timeline();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("tb-chat")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(AssetIcon::MessageSquare).size(px(14.)))
+                                    .tooltip("Toggle Chat (Ctrl+J)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shell.toggle_chat();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("tb-theme")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(theme_icon).size(px(14.)))
+                                    .tooltip("Toggle Light / Dark Theme")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_theme(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("tb-settings")
+                                    .xsmall()
+                                    .when(self.settings_open, |b| b.secondary())
+                                    .when(!self.settings_open, |b| b.ghost())
+                                    .icon(Icon::new(IconName::Settings).size(px(14.)))
+                                    .tooltip("Settings (Ctrl+,)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_settings(cx);
+                                    })),
+                            ),
+                    ),
+            )
     }
 
-    fn trigger_menu_action(&mut self, action_id: &str, cx: &mut Context<Self>) {
-        match action_id {
-            "settings" => self.toggle_settings(cx),
-            "toggle_explorer" => {
-                self.shell.toggle_explorer();
-                self.shell.menu_bar.dismiss();
-                cx.notify();
-            }
-            "toggle_chat" => {
-                self.shell.toggle_chat();
-                self.shell.menu_bar.dismiss();
-                cx.notify();
-            }
-            "toggle_timeline" => {
-                self.shell.toggle_timeline();
-                self.shell.menu_bar.dismiss();
-                cx.notify();
-            }
-            "toggle_theme" => {
-                self.shell.menu_bar.dismiss();
-                self.toggle_theme(cx);
-            }
-            "dismiss" => {
-                self.shell.dismiss_overlays();
-                self.notice_message = None;
-                cx.notify();
-            }
-            "shortcuts" => {
-                self.shell.dismiss_overlays();
-                self.shell.shortcuts_open = true;
-                cx.notify();
-            }
-            "about" => {
-                self.shell.dismiss_overlays();
-                self.shell.about_open = true;
-                cx.notify();
-            }
-            "studio_outliner" => self.open_studio_panel(StudioPanelKind::Outliner, cx),
-            "studio_assets" => self.open_studio_panel(StudioPanelKind::AssetBrowser, cx),
-            "studio_shader" => self.open_studio_panel(StudioPanelKind::ShaderEditor, cx),
-            "studio_geo" => self.open_studio_panel(StudioPanelKind::GeoNodes, cx),
-            "studio_physics" => self.open_studio_panel(StudioPanelKind::Physics, cx),
-            "studio_render" => self.open_studio_panel(StudioPanelKind::RenderQueue, cx),
-            "studio_script" => self.open_studio_panel(StudioPanelKind::Script, cx),
-            _ => {}
-        }
+    fn render_history_page(&self, cx: &App) -> impl IntoElement {
+        div()
+            .v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div().w_full().max_w(px(672.)).child(
+                    card_box(cx)
+                        .child(popup_header(
+                            "Session & Render History",
+                            "Recent agent sessions and render exports appear here.",
+                            cx,
+                        ))
+                        .child(empty_state(
+                            "No history yet",
+                            "Start a conversation or queue a render to populate history.",
+                            cx,
+                        )),
+                ),
+            )
     }
 }
 
@@ -216,70 +519,127 @@ impl Render for WorkstationShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let health = self.engine.health();
-        let active_menu = self.shell.menu_bar.active_menu();
-        let theme_label = match self.ui.theme_mode {
-            ThemeMode::Dark => "Light",
-            ThemeMode::Light => "Dark",
-        };
-        let active_studio_label = self.studio.read(cx).state.active_panel.label();
-        let timeline_frame = self.studio.read(cx).timeline.current_frame;
-        let timeline_end = self.studio.read(cx).timeline.end_frame;
-        let timeline_fps = self.studio.read(cx).timeline.fps;
-        let engine_badge = if health.connected {
-            status_badge(
-                format!("{} {}", health.mode, health.version),
-                BadgeVariant::Success,
-                cx,
-            )
-            .into_any_element()
-        } else {
-            status_badge("disconnected", BadgeVariant::Danger, cx).into_any_element()
-        };
-
+        let active_route = self.shell.active_route;
+        let active_activity = self.shell.activity_view;
         let left_open = self.shell.layout.left_open;
         let right_open = self.shell.layout.right_open;
         let bottom_open = self.shell.layout.bottom_open;
         let about_open = self.shell.about_open;
         let shortcuts_open = self.shell.shortcuts_open;
-        let notice = self.notice_message.clone();
 
-        let center_content = if self.settings_open {
-            self.settings.clone().into_any_element()
-        } else {
-            self.studio.clone().into_any_element()
+        let studio_read = self.studio.read(cx);
+        let active_studio_label = studio_read.state.active_panel.label();
+        let timeline_frame = studio_read.timeline.current_frame;
+        let timeline_end = studio_read.timeline.end_frame;
+        let timeline_fps = studio_read.timeline.fps;
+        let scene_count = studio_read.outliner.nodes.len();
+
+        let ws_label = self
+            .explorer
+            .read(cx)
+            .state
+            .root_path
+            .as_deref()
+            .and_then(|p| p.rsplit(['/', '\\']).next())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("No Folder")
+            .to_string();
+
+        let status_state = ShellStatusState {
+            workspace_label: ws_label.into(),
+            engine_connected: health.connected,
+            engine_status_label: if health.connected {
+                "Online".into()
+            } else {
+                "Offline".into()
+            },
+            timeline_frame,
+            timeline_end,
+            timeline_fps,
+            active_panel_label: active_studio_label.into(),
         };
 
-        let mut split = h_resizable("workstation-split");
-        if left_open {
-            split = split.child(
-                resizable_panel()
-                    .size(px(self.shell.layout.left_width_px))
-                    .size_range(px(180.)..px(520.))
-                    .child(self.explorer.clone()),
-            );
-        }
-        split = split.child(
-            resizable_panel().child(
+        let main_body = match active_route {
+            AppRoute::Settings => self.settings.clone().into_any_element(),
+            AppRoute::History => self.render_history_page(cx).into_any_element(),
+            AppRoute::Workstation | AppRoute::Studio | AppRoute::Render => {
+                let mut split = h_resizable("workstation-split");
+                if left_open {
+                    split = split.child(
+                        resizable_panel()
+                            .size(px(self.shell.layout.left_width_px))
+                            .size_range(px(190.)..px(480.))
+                            .child(match active_activity {
+                                ActivityView::Explorer => self.explorer.clone().into_any_element(),
+                                ActivityView::Outliner | ActivityView::Assets => {
+                                    self.explorer.clone().into_any_element()
+                                }
+                            }),
+                    );
+                }
+                split = split.child(
+                    resizable_panel().child(
+                        div()
+                            .v_flex()
+                            .size_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .bg(theme.background)
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(theme.border)
+                            .child(self.studio.clone()),
+                    ),
+                );
+                if right_open && active_route != AppRoute::Studio {
+                    split = split.child(
+                        resizable_panel()
+                            .size(px(self.shell.layout.right_width_px))
+                            .size_range(px(280.)..px(640.))
+                            .child(self.chat.clone()),
+                    );
+                }
+                let entity_activity = cx.entity();
+                let entity_act_set = cx.entity();
                 div()
-                    .flex()
-                    .flex_col()
+                    .h_flex()
                     .size_full()
                     .min_w_0()
+                    .min_h_0()
                     .overflow_hidden()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(theme.border)
-                    .child(center_content),
-            ),
-        );
-        if right_open {
-            split = split.child(
-                resizable_panel()
-                    .size(px(self.shell.layout.right_width_px))
-                    .size_range(px(260.)..px(640.))
-                    .child(self.chat.clone()),
-            );
-        }
+                    .child(render_activity_bar(
+                        active_activity,
+                        left_open,
+                        scene_count,
+                        move |view, _, cx| {
+                            entity_activity.update(cx, |s, cx| {
+                                if s.shell.layout.left_open && s.shell.activity_view == view {
+                                    s.shell.layout.left_open = false;
+                                } else {
+                                    s.shell.layout.left_open = true;
+                                    s.shell.activity_view = view;
+                                    if view == ActivityView::Outliner {
+                                        s.open_studio_panel(StudioPanelKind::Outliner, cx);
+                                    } else if view == ActivityView::Assets {
+                                        s.open_studio_panel(StudioPanelKind::AssetBrowser, cx);
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        },
+                        move |_, cx| {
+                            entity_act_set.update(cx, |s, cx| {
+                                s.select_route(AppRoute::Settings, cx);
+                            });
+                        },
+                        cx,
+                    ))
+                    .child(div().flex_1().min_w_0().min_h_0().child(split))
+                    .into_any_element()
+            }
+        };
+
+        let entity_route = cx.entity();
 
         div()
             .id("workstation-root")
@@ -319,324 +679,137 @@ impl Render for WorkstationShell {
                 cx.notify();
             }))
             .relative()
-            .flex()
-            .flex_col()
+            .v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(
-                TitleBar::new().child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .w_full()
-                        .pr_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .text_xs()
-                                        .font_semibold()
-                                        .text_color(theme.foreground)
-                                        .child("Aetheria"),
-                                )
-                                .children(TopMenuKind::ALL.into_iter().map(|kind| {
-                                    let is_open = active_menu == Some(kind);
-                                    div()
-                                        .id(("top-menu", kind.index()))
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .bg(if is_open {
-                                            theme.accent
-                                        } else {
-                                            theme.title_bar
-                                        })
-                                        .hover(|s| s.bg(theme.accent))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, window, cx| {
-                                                window.prevent_default();
-                                                cx.stop_propagation();
-                                                this.shell.menu_bar.toggle(kind);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .on_hover(cx.listener(move |this, hovered, _, cx| {
-                                            if *hovered {
-                                                this.shell.menu_bar.hover_switch(kind);
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(kind.label())
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(
-                                    Button::new("tb-explorer")
-                                        .xsmall()
-                                        .ghost()
-                                        .label("Explorer")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.shell.toggle_explorer();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("tb-chat")
-                                        .xsmall()
-                                        .ghost()
-                                        .label("Chat")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.shell.toggle_chat();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("tb-timeline")
-                                        .xsmall()
-                                        .ghost()
-                                        .label("Timeline")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.shell.toggle_timeline();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("tb-theme")
-                                        .xsmall()
-                                        .ghost()
-                                        .label(theme_label)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_theme(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("tb-settings")
-                                        .xsmall()
-                                        .outline()
-                                        .label(if self.settings_open { "Studio" } else { "Settings" })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_settings(cx);
-                                        })),
-                                ),
-                        ),
-                ),
-            )
-            .when_some(active_menu, |el, kind| {
-                let offset_left = px(72.0 + kind.index() as f32 * 56.0);
-                let items = Self::menu_items(kind);
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(34.))
-                        .left(offset_left)
-                        .w(px(220.))
-                        .p_1()
-                        .rounded(px(6.))
-                        .bg(theme.popover)
-                        .border_1()
-                        .border_color(theme.border)
-                        .children(items.into_iter().enumerate().map(|(idx, (id, label, keys))| {
-                            div()
-                                .id(("menu-item", idx))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .px_2()
-                                .py_1()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_xs()
-                                .hover(|s| s.bg(theme.accent))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.trigger_menu_action(id, cx);
-                                }))
-                                .child(label)
-                                .child(div().text_color(theme.muted_foreground).child(keys))
-                        })),
-                )
-            })
+            .child(self.render_title_bar(cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(split),
+                    .child(main_body),
             )
-            .when(bottom_open, |el| {
+            .when(bottom_open && active_route == AppRoute::Workstation, |el| {
                 el.child(
                     div()
-                        .h(px(self.shell.layout.bottom_height_px.min(180.0)))
-                        .flex()
-                        .flex_col()
+                        .h(px(44.))
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .px_4()
                         .border_t_1()
                         .border_color(theme.border)
                         .bg(theme.sidebar)
-                        .p_2()
-                        .gap_2()
+                        .font_features(tabular_nums())
                         .child(
                             div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
+                                .text_xs()
+                                .font_semibold()
+                                .child(format!(
+                                    "Timeline  {timeline_frame} / {timeline_end}  ({timeline_fps} fps)"
+                                )),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .gap_1()
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .font_semibold()
-                                        .child(format!(
-                                            "Timeline  {timeline_frame} / {timeline_end}  ({timeline_fps} fps)"
-                                        )),
+                                    Button::new("tl-prev")
+                                        .xsmall()
+                                        .outline()
+                                        .icon(Icon::new(AssetIcon::SkipBack).size(px(12.)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.studio.update(cx, |s, cx| {
+                                                s.step_timeline(-1);
+                                                cx.notify();
+                                            });
+                                        })),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap_1()
-                                        .child(
-                                            Button::new("tl-prev")
-                                                .xsmall()
-                                                .outline()
-                                                .label("-1")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.studio.update(cx, |s, cx| {
-                                                        s.step_timeline(-1);
-                                                        cx.notify();
-                                                    });
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("tl-next")
-                                                .xsmall()
-                                                .outline()
-                                                .label("+1")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.studio.update(cx, |s, cx| {
-                                                        s.step_timeline(1);
-                                                        cx.notify();
-                                                    });
-                                                })),
-                                        ),
+                                    Button::new("tl-next")
+                                        .xsmall()
+                                        .outline()
+                                        .icon(Icon::new(AssetIcon::SkipForward).size(px(12.)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.studio.update(cx, |s, cx| {
+                                                s.step_timeline(1);
+                                                cx.notify();
+                                            });
+                                        })),
                                 ),
                         ),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .h(px(26.))
-                    .px_3()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .bg(theme.sidebar)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(engine_badge)
-                            .child(if self.settings_open {
-                                "Settings".to_string()
-                            } else {
-                                active_studio_label.to_string()
-                            })
-                            .when_some(notice, |el, msg| el.child(format!("|  {msg}"))),
-                    )
-                    .child(format!("Theme: {}", self.ui.theme_mode.label())),
-            )
+            .child(render_status_bar(
+                active_route,
+                &status_state,
+                move |route, _, cx| {
+                    entity_route.update(cx, |s, cx| {
+                        s.select_route(route, cx);
+                    });
+                },
+                cx,
+            ))
             .when(about_open, |el| {
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(kv_row("App", "Aetheria Studio (GPUI)", cx))
-                    .child(kv_row("Version", health.version.clone(), cx))
-                    .child(kv_row("Engine Mode", health.mode.clone(), cx))
-                    .child(
-                        Button::new("about-close")
-                            .small()
-                            .primary()
-                            .label("Close")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.shell.about_open = false;
-                                cx.notify();
-                            })),
-                    );
                 el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(theme.overlay)
-                        .child(
-                            div()
-                                .w(px(360.))
-                                .child(section_card("About Aetheria", body.into_any_element(), cx)),
-                        ),
+                    modal_backdrop(cx).child(
+                        popup_card(420., cx)
+                            .child(popup_header(
+                                "About Aetheria",
+                                "Native Rust 3D Animation Production Engine & GPUI Studio",
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .gap_1()
+                                    .child(kv_row("App", "Aetheria Studio (GPUI)", cx))
+                                    .child(kv_row("Version", health.version.clone(), cx))
+                                    .child(kv_row("Engine Mode", health.mode.clone(), cx)),
+                            )
+                            .child(
+                                div().h_flex().justify_end().child(
+                                    primary_pill_button("about-close", "Close").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.shell.about_open = false;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                            ),
+                    ),
                 )
             })
             .when(shortcuts_open, |el| {
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(
-                        self.shortcuts
-                            .iter()
-                            .map(|s| kv_row(s.label.clone(), s.keys.clone(), cx)),
-                    )
-                    .child(
-                        Button::new("shortcuts-close")
-                            .small()
-                            .primary()
-                            .label("Close")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.shell.shortcuts_open = false;
-                                cx.notify();
-                            })),
-                    );
                 el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(theme.overlay)
-                        .child(
-                            div().w(px(360.)).child(section_card(
+                    modal_backdrop(cx).child(
+                        popup_card(420., cx)
+                            .child(popup_header(
                                 "Keyboard Shortcuts",
-                                body.into_any_element(),
+                                "Global workstation shortcuts",
                                 cx,
-                            )),
-                        ),
+                            ))
+                            .child(
+                                div().v_flex().gap_1().children(
+                                    self.shortcuts
+                                        .iter()
+                                        .map(|s| kv_row(s.label.clone(), s.keys.clone(), cx)),
+                                ),
+                            )
+                            .child(
+                                div().h_flex().justify_end().child(
+                                    primary_pill_button("shortcuts-close", "Close").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.shell.shortcuts_open = false;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                            ),
+                    ),
                 )
             })
     }

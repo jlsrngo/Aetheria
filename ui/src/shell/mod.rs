@@ -1,12 +1,16 @@
+pub mod activity_bar;
 pub mod dock_layout;
 pub mod menu;
 pub mod menu_bar;
 pub mod settings_page;
+pub mod status_bar;
 pub mod workstation;
 
-pub use dock_layout::{DockLayoutState, DockTab};
+pub use activity_bar::render_activity_bar;
+pub use dock_layout::{ActivityView, AppRoute, DockLayoutState, DockTab};
 pub use menu_bar::{TopMenuBar, TopMenuBarState, TopMenuKind};
 pub use settings_page::SettingsPage;
+pub use status_bar::{ShellStatusState, render_status_bar};
 pub use workstation::WorkstationShell;
 
 #[derive(Debug, Clone, Default)]
@@ -15,6 +19,8 @@ pub struct AppShell {
     pub menu_bar: TopMenuBar,
     pub about_open: bool,
     pub shortcuts_open: bool,
+    pub active_route: AppRoute,
+    pub activity_view: ActivityView,
 }
 
 impl AppShell {
