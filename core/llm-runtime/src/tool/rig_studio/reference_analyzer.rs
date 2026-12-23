@@ -11,7 +11,7 @@ use image::{DynamicImage, GenericImageView, Rgba};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const WORK_DIM: usize = 192;
+const WORK_DIM: usize = 320;
 const COMPARE_DIM: usize = 128;
 
 #[derive(Debug, Clone)]
@@ -437,6 +437,28 @@ fn rdp(pts: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
     }
 }
 
+fn smooth_closed_contour(pts: &[[f32; 2]], passes: usize) -> Vec<[f32; 2]> {
+    if pts.len() < 4 {
+        return pts.to_vec();
+    }
+    let mut cur = pts.to_vec();
+    let n = cur.len();
+    for _ in 0..passes {
+        let mut next = Vec::with_capacity(n);
+        for i in 0..n {
+            let prev = cur[(i + n - 1) % n];
+            let p = cur[i];
+            let nxt = cur[(i + 1) % n];
+            next.push([
+                0.25 * prev[0] + 0.50 * p[0] + 0.25 * nxt[0],
+                0.25 * prev[1] + 0.50 * p[1] + 0.25 * nxt[1],
+            ]);
+        }
+        cur = next;
+    }
+    cur
+}
+
 pub fn trace_outer_contour(fm: &ReferenceMask, eps: f32) -> Vec<[f32; 2]> {
     let w = fm.width;
     let h = fm.height;
@@ -525,13 +547,14 @@ pub fn trace_outer_contour(fm: &ReferenceMask, eps: f32) -> Vec<[f32; 2]> {
         .into_iter()
         .map(|(x, y)| [(x as f32 - mid_x) / span, (mid_y - y as f32) / span])
         .collect();
+    let smoothed = smooth_closed_contour(&norm_pts, 4);
 
-    let mut simplified = rdp(&norm_pts, eps);
-    if simplified.len() > 48 {
-        simplified = rdp(&norm_pts, eps * 2.0);
+    let mut simplified = rdp(&smoothed, eps);
+    if simplified.len() > 72 {
+        simplified = rdp(&smoothed, eps * 1.6);
     }
-    if simplified.len() > 64 {
-        let step = (simplified.len() as f32 / 48.0).ceil() as usize;
+    if simplified.len() > 80 {
+        let step = (simplified.len() as f32 / 64.0).ceil() as usize;
         simplified = simplified.into_iter().step_by(step.max(1)).collect();
     }
     // Round cleanly for compact LLM JSON consumption
@@ -650,7 +673,7 @@ pub fn analyze_dynamic_image(dyn_img: &DynamicImage, label: &str) -> Value {
     let (rgba, fm) = build_foreground_mask(dyn_img, WORK_DIM);
     let m = compute_metrics(&rgba, &fm);
     let palette = extract_dominant_palette(&rgba, &fm, 5);
-    let contour = trace_outer_contour(&fm, 0.015);
+    let contour = trace_outer_contour(&fm, 0.0032);
     let forma_poly = contour
         .iter()
         .map(|[x, y]| format!("({x:.3},{y:.3})"))
