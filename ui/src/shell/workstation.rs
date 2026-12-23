@@ -666,7 +666,143 @@ impl Render for WorkstationShell {
                             .border_l_1()
                             .border_r_1()
                             .border_color(theme.border)
-                            .child(self.studio.clone()),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(self.studio.clone()),
+                            )
+                            .when(bottom_open, |el| {
+                                el.child(
+                                    div()
+                                        .v_flex()
+                                        .h(px(140.))
+                                        .flex_shrink_0()
+                                        .border_t_1()
+                                        .border_color(theme.border)
+                                        .bg(theme.sidebar)
+                                        .font_features(tabular_nums())
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .h(px(32.))
+                                                .px_3()
+                                                .items_center()
+                                                .justify_between()
+                                                .border_b_1()
+                                                .border_color(theme.border)
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .child(format!(
+                                                            "Timeline  {timeline_frame} / {timeline_end}  ({timeline_fps} fps)"
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .h_flex()
+                                                        .gap_1()
+                                                        .child(
+                                                            Button::new("tl-prev")
+                                                                .xsmall()
+                                                                .outline()
+                                                                .icon(Icon::new(AssetIcon::SkipBack).size(px(12.)))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.studio.update(cx, |s, cx| {
+                                                                        s.step_timeline(-1);
+                                                                        cx.notify();
+                                                                    });
+                                                                })),
+                                                        )
+                                                        .child(
+                                                            Button::new("tl-next")
+                                                                .xsmall()
+                                                                .outline()
+                                                                .icon(Icon::new(AssetIcon::SkipForward).size(px(12.)))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.studio.update(cx, |s, cx| {
+                                                                        s.step_timeline(1);
+                                                                        cx.notify();
+                                                                    });
+                                                                })),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_h_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child("No keyframes on timeline"),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .w_full()
+                                    .h(px(26.))
+                                    .flex_shrink_0()
+                                    .px_3()
+                                    .items_center()
+                                    .justify_between()
+                                    .bg(theme.tab_bar)
+                                    .border_t_1()
+                                    .border_color(theme.border)
+                                    .text_size(px(11.))
+                                    .text_color(theme.secondary_foreground)
+                                    .font_features(tabular_nums())
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(Icon::new(AssetIcon::Layers).size(px(12.)))
+                                            .child(active_studio_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(format!(
+                                                "Frame {timeline_frame} / {timeline_end}"
+                                            ))
+                                            .child(format!("{timeline_fps} fps"))
+                                            .child(
+                                                gpui_kit::base::Button::new("status-toggle-timeline")
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .h(px(20.))
+                                                    .px_2()
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(theme.list_hover))
+                                                    .text_color(theme.foreground)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.shell.toggle_timeline();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        Icon::new(if bottom_open {
+                                                            AssetIcon::ChevronDown
+                                                        } else {
+                                                            AssetIcon::ChevronUp
+                                                        })
+                                                        .size(px(12.)),
+                                                    )
+                                                    .child("Timeline"),
+                                            ),
+                                    ),
+                            ),
                     ),
                 );
                 if right_open {
@@ -720,7 +856,6 @@ impl Render for WorkstationShell {
         };
 
         let entity_route = cx.entity();
-        let entity_timeline = cx.entity();
 
         div()
             .id("workstation-root")
@@ -772,69 +907,12 @@ impl Render for WorkstationShell {
                     .overflow_hidden()
                     .child(main_body),
             )
-            .when(bottom_open && active_route == AppRoute::Studio, |el| {
-                el.child(
-                    div()
-                        .h(px(44.))
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .px_4()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .bg(theme.sidebar)
-                        .font_features(tabular_nums())
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .child(format!(
-                                    "Timeline  {timeline_frame} / {timeline_end}  ({timeline_fps} fps)"
-                                )),
-                        )
-                        .child(
-                            div()
-                                .h_flex()
-                                .gap_1()
-                                .child(
-                                    Button::new("tl-prev")
-                                        .xsmall()
-                                        .outline()
-                                        .icon(Icon::new(AssetIcon::SkipBack).size(px(12.)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.studio.update(cx, |s, cx| {
-                                                s.step_timeline(-1);
-                                                cx.notify();
-                                            });
-                                        })),
-                                )
-                                .child(
-                                    Button::new("tl-next")
-                                        .xsmall()
-                                        .outline()
-                                        .icon(Icon::new(AssetIcon::SkipForward).size(px(12.)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.studio.update(cx, |s, cx| {
-                                                s.step_timeline(1);
-                                                cx.notify();
-                                            });
-                                        })),
-                                ),
-                        ),
-                )
-            })
             .child(render_status_bar(
                 active_route,
                 &status_state,
                 move |route, _, cx| {
                     entity_route.update(cx, |s, cx| {
                         s.select_route(route, cx);
-                    });
-                },
-                move |_, cx| {
-                    entity_timeline.update(cx, |s, cx| {
-                        s.shell.toggle_timeline();
-                        cx.notify();
                     });
                 },
                 cx,

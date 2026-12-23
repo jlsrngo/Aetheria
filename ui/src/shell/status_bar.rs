@@ -44,16 +44,14 @@ impl Default for ShellStatusState {
     }
 }
 
-pub fn render_status_bar<R, T>(
+pub fn render_status_bar<R>(
     active_route: AppRoute,
     status: &ShellStatusState,
     on_select_route: R,
-    on_toggle_timeline: T,
     cx: &App,
 ) -> impl IntoElement
 where
     R: Fn(AppRoute, &mut Window, &mut App) + Clone + 'static,
-    T: Fn(&mut Window, &mut App) + 'static,
 {
     let ws_label: SharedString = if status.workspace_label.is_empty() {
         "No Folder".into()
@@ -70,64 +68,6 @@ where
         .v_flex()
         .w_full()
         .flex_shrink_0()
-        .when(active_route == AppRoute::Studio, |this| {
-            this.child(
-                div()
-                    .h_flex()
-                    .w_full()
-                    .h(px(24.))
-                    .px_4()
-                    .items_center()
-                    .justify_between()
-                    .bg(cx.theme().tab_bar)
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .text_size(px(11.))
-                    .text_color(cx.theme().secondary_foreground)
-                    .font_features(tabular_nums())
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Icon::new(AssetIcon::Layers).size(px(12.)))
-                            .child(status.active_panel_label.clone()),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_3p5()
-                            .child(format!(
-                                "Frame {} / {}",
-                                status.timeline_frame, status.timeline_end
-                            ))
-                            .child(format!("{} fps", status.timeline_fps))
-                            .child(
-                                gpui_kit::base::Button::new("status-toggle-timeline")
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .h(px(20.))
-                                    .px_2()
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(cx.theme().list_hover))
-                                    .text_color(cx.theme().foreground)
-                                    .on_click(move |_, window, cx| on_toggle_timeline(window, cx))
-                                    .child(
-                                        Icon::new(if status.timeline_open {
-                                            AssetIcon::ChevronDown
-                                        } else {
-                                            AssetIcon::ChevronUp
-                                        })
-                                        .size(px(12.)),
-                                    )
-                                    .child("Timeline"),
-                            ),
-                    ),
-            )
-        })
         .child(
             div()
                 .h_flex()
