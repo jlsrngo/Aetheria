@@ -94,9 +94,9 @@ fn format_duration_label(ms: u64) -> String {
     }
 }
 
-const DOT_RING_ARMS: usize = 1;
-const DOT_RING_DOTS_PER_ARM: usize = 14;
-const DOT_RING_SWEEP: f32 = 5.45;
+const DOT_RING_ARMS: usize = 2;
+const DOT_RING_DOTS_PER_ARM: usize = 12;
+const DOT_RING_SWEEP: f32 = 2.65;
 
 fn dot_ring_dots(delta: f32) -> Vec<(f32, f32, f32, f32)> {
     let spin = delta.clamp(0.0, 1.0) * TAU;
@@ -107,8 +107,8 @@ fn dot_ring_dots(delta: f32) -> Vec<(f32, f32, f32, f32)> {
             let t = i as f32 / (DOT_RING_DOTS_PER_ARM - 1) as f32;
             let angle = base + t * DOT_RING_SWEEP;
             let orbit = 0.72;
-            let radius = 0.04 + t.powf(1.8) * 0.19;
-            let alpha = 0.15 + t.powf(1.3) * 0.85;
+            let radius = 0.038 + t.powf(1.85) * 0.175;
+            let alpha = 0.12 + t.powf(1.4) * 0.88;
             dots.push((angle.cos() * orbit, angle.sin() * orbit, radius, alpha));
         }
     }
