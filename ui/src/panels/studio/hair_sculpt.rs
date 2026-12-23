@@ -1,3 +1,4 @@
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::{IntoElement, ParentElement as _, Styled as _, div};
 use serde::{Deserialize, Serialize};
 
