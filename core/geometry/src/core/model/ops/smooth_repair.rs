@@ -1,9 +1,6 @@
-//! Mesh operator: smooth_repair (`geometry::core::model::ops::smooth_repair`, parity G41 split).
 
 use super::*;
 
-/// Volume-preserving Taubin (lambda/mu) surface smoothing in place.
-/// Pins boundary vertices on open shells so rims and holes never shrink.
 pub fn taubin_smooth_in_place(mesh: &mut PolyMesh, iters: usize, lambda: f64, mu: f64) {
     if iters == 0 || mesh.verts.is_empty() || mesh.faces.is_empty() {
         return;
@@ -58,9 +55,6 @@ pub fn taubin_smooth_in_place(mesh: &mut PolyMesh, iters: usize, lambda: f64, mu
     }
 }
 
-/// Repairs mesh topology via [`crate::repair::repair_topology`] (welding, duplicate/degenerate
-/// removal, non-manifold fin pruning, pinch-vertex splitting, BFS winding harmonization, open-hole
-/// capping, and outward winding) plus optional cotangent-Laplacian fairing (`smooth_iters`).
 pub fn repair_mesh(
     mesh: &PolyMesh,
     weld_tol: f64,
@@ -86,8 +80,6 @@ pub fn repair_mesh(
     Ok(repaired)
 }
 
-/// Options controlling bridge loop alignment, segments, and direct merge mode
-/// (Blender `bmo_bridge.cc`, §1A sub-kernel).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BridgeOptions {
     pub segs: usize,
@@ -109,8 +101,6 @@ impl Default for BridgeOptions {
     }
 }
 
-/// Evaluates both forward and reversed orientations across all cyclic shifts of `loop_b`
-/// to find the minimum squared chord-distance pairing to `loop_a`, then applies `twist_offset`.
 fn best_loop_alignment(mesh: &PolyMesh, loop_a: &[usize], loop_b: &[usize], twist_offset: isize) -> Vec<usize> {
     let n = loop_a.len();
     let mut best_cost = f64::INFINITY;
@@ -239,8 +229,6 @@ fn merge_loop_pair(
     out
 }
 
-/// Bridges two vertex loops directly with optimal rotation/direction matching
-/// (`bm_bridge_best_rotation`) and optional direct loop merge (`use_merge`).
 pub fn bridge_edge_loops(
     mesh: &PolyMesh,
     loop_a: &[usize],
@@ -282,7 +270,6 @@ pub fn bridge_edge_loops(
     Ok(out)
 }
 
-/// Bridges two disjoint selected faces/regions with full [`BridgeOptions`].
 pub fn bridge_face_loops_ex(
     mesh: &PolyMesh,
     sel_a: &FaceSelector,
@@ -382,8 +369,6 @@ pub fn bridge_face_loops_ex(
     Ok(out)
 }
 
-/// Bridges two disjoint selected faces/regions with a smooth multi-segment watertight tube,
-/// removing the interior cap faces and stitching intermediate rings with optional radial bulge (`profile`).
 pub fn bridge_face_loops(
     mesh: &PolyMesh,
     sel_a: &FaceSelector,
@@ -411,10 +396,7 @@ mod tests {
 
     #[test]
     fn bridge_edge_loops_aligns_best_rotation_and_supports_merge() {
-        // Two separated cubes: extract bottom-facing +Z loops? Better: two open square tubes
-        // or two boxes bridged face-to-face and direct-loop merged.
         let mut m = PolyMesh::new();
-        // Tube A: bottom z=0, top z=1 (4 verts at z=0, 4 at z=1)
         let sq = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
         for &(x, y) in &sq {
             m.add_vert(Vec3::new(x, y, 0.0));
@@ -426,7 +408,6 @@ mod tests {
             let j = (i + 1) % 4;
             m.add_face(smallvec![i, j, 4 + j, 4 + i], 1, None);
         }
-        // Bottom cap on A, top cap on B (tube B at z=3..4)
         m.add_face(smallvec![0, 3, 2, 1], 1, None);
         for &(x, y) in &sq {
             m.add_vert(Vec3::new(x, y, 3.0));
@@ -440,7 +421,6 @@ mod tests {
         }
         m.add_face(smallvec![12, 13, 14, 15], 1, None);
 
-        // Pass loop_b intentionally rotated by 2 and reversed to test bm_bridge_best_rotation!
         let loop_a = [4, 5, 6, 7];
         let loop_b_scrambled = [9, 8, 11, 10];
         let bridged = bridge_edge_loops(
@@ -458,15 +438,12 @@ mod tests {
         .unwrap();
         let inv = crate::invariants::MeshInvariants::compute(&bridged);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
-        // Untwisted bridge matches X/Y coordinates straight along Z -> total XY chord span = 0.
         let bridge_area: f64 = (0..bridged.faces.len())
             .filter(|&fi| bridged.faces[fi].has_tag("bridge"))
             .map(|fi| bridged.face_area(fi))
             .sum();
-        // Each of the 4 sides is width=2, height=2 => total area = 16.0 (twisted would be > 18).
         assert!((bridge_area - 16.0).abs() < 1e-6, "untwisted bridge area {bridge_area}");
 
-        // Direct merge mode collapses loop_b into loop_a cleanly.
         let merged = bridge_edge_loops(
             &m,
             &loop_a,

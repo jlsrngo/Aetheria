@@ -1,6 +1,5 @@
 use crate::core::d2::math::Vec2;
 
-/// Signed area of a simple 2D polygon (`> 0` for counter-clockwise winding).
 #[must_use]
 pub fn polygon_signed_area(pts: &[Vec2]) -> f64 {
     let n = pts.len();
@@ -16,7 +15,6 @@ pub fn polygon_signed_area(pts: &[Vec2]) -> f64 {
     0.5 * sum
 }
 
-/// Ensure a simple polygon has counter-clockwise winding and no adjacent duplicate vertices.
 #[must_use]
 pub fn clean_polygon_ccw(pts: &[Vec2]) -> Vec<Vec2> {
     let mut out: Vec<Vec2> = Vec::with_capacity(pts.len());
@@ -34,7 +32,6 @@ pub fn clean_polygon_ccw(pts: &[Vec2]) -> Vec<Vec2> {
     out
 }
 
-/// Ray-casting point-in-polygon test.
 #[must_use]
 pub fn point_in_polygon(p: Vec2, poly: &[Vec2]) -> bool {
     let n = poly.len();
@@ -56,7 +53,6 @@ pub fn point_in_polygon(p: Vec2, poly: &[Vec2]) -> bool {
     inside
 }
 
-/// Distance from point `p` to segment `(a, b)`.
 #[must_use]
 pub fn point_segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f64 {
     let ab = b - a;
@@ -75,7 +71,6 @@ fn point_in_triangle_strict(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12
 }
 
-/// Pure-Rust ear-clipping triangulation for any simple CCW 2D polygon.
 #[must_use]
 pub fn triangulate_ear_clip(ccw_pts: &[Vec2]) -> Vec<[u32; 3]> {
     let n = ccw_pts.len();
@@ -103,7 +98,6 @@ pub fn triangulate_ear_clip(ccw_pts: &[Vec2]) -> Vec<[u32; 3]> {
             let b = ccw_pts[i_curr];
             let c = ccw_pts[i_next];
 
-            // Must be a strictly convex ear
             if (b - a).cross(c - a) <= 1e-12 {
                 continue;
             }
@@ -127,7 +121,6 @@ pub fn triangulate_ear_clip(ccw_pts: &[Vec2]) -> Vec<[u32; 3]> {
         }
 
         if !clipped {
-            // Degenerate/collinear fallback: remove flattest vertex
             let mut best_k = 0usize;
             let mut best_area = f64::INFINITY;
             for k in 0..m {
@@ -165,7 +158,6 @@ pub fn triangulate_ear_clip(ccw_pts: &[Vec2]) -> Vec<[u32; 3]> {
     tris
 }
 
-/// Check if point `p` lies strictly inside the circumcircle of CCW triangle `(a, b, c)`.
 fn in_circumcircle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     let ax = a.x - p.x;
     let ay = a.y - p.y;
@@ -179,9 +171,6 @@ fn in_circumcircle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     det > 1e-12
 }
 
-/// Bowyer–Watson Delaunay triangulation of a 2D point set, filtered to triangles whose
-/// centroids lie inside `boundary_ccw` and whose edges respect the boundary.
-/// Falls back cleanly to ear-clipping if the polygon is very thin or degenerate.
 #[must_use]
 pub fn triangulate_polygon_refined(outline: &[Vec2], max_edge: f64) -> (Vec<Vec2>, Vec<[u32; 3]>) {
     let boundary = clean_polygon_ccw(outline);
@@ -190,7 +179,6 @@ pub fn triangulate_polygon_refined(outline: &[Vec2], max_edge: f64) -> (Vec<Vec2
     }
     let max_edge = max_edge.max(1e-4);
 
-    // 1. Subdivide boundary edges longer than `max_edge`
     let mut poly: Vec<Vec2> = Vec::with_capacity(boundary.len() * 2);
     for i in 0..boundary.len() {
         let a = boundary[i];
@@ -203,7 +191,6 @@ pub fn triangulate_polygon_refined(outline: &[Vec2], max_edge: f64) -> (Vec<Vec2
         }
     }
 
-    // 2. Sample interior Steiner grid points with clearance from boundary edges
     let mut min_p = Vec2::splat(f64::INFINITY);
     let mut max_p = Vec2::splat(f64::NEG_INFINITY);
     for &p in &poly {
@@ -239,13 +226,11 @@ pub fn triangulate_polygon_refined(outline: &[Vec2], max_edge: f64) -> (Vec<Vec2
         row += 1;
     }
 
-    // If no interior Steiner points were added, exact ear-clipping on the subdivided boundary is ideal.
     if verts.len() == poly.len() {
         let tris = triangulate_ear_clip(&poly);
         return (poly, tris);
     }
 
-    // 3. Bowyer-Watson Delaunay triangulation with super-triangle
     let ext = (max_p - min_p).max(Vec2::splat(1e-3));
     let span = ext.x.max(ext.y) * 10.0;
     let center = (min_p + max_p) * 0.5;
@@ -291,7 +276,6 @@ pub fn triangulate_polygon_refined(outline: &[Vec2], max_edge: f64) -> (Vec<Vec2
         }
     }
 
-    // 4. Filter out super-triangle vertices and triangles outside the polygon
     let mut kept: Vec<[u32; 3]> = Vec::with_capacity(tris.len());
     for [a, b, c] in tris {
         if a >= st_base || b >= st_base || c >= st_base {
@@ -307,7 +291,6 @@ pub fn triangulate_polygon_refined(outline: &[Vec2], max_edge: f64) -> (Vec<Vec2
         let m0 = (pa + pb) * 0.5;
         let m1 = (pb + pc) * 0.5;
         let m2 = (pc + pa) * 0.5;
-        // Keep triangle if centroid is inside and edge midpoints aren't outside across concavities
         let mid_ok = |m: Vec2| {
             point_in_polygon(m, &poly)
                 || (0..poly.len())
@@ -318,7 +301,6 @@ pub fn triangulate_polygon_refined(outline: &[Vec2], max_edge: f64) -> (Vec<Vec2
         }
     }
 
-    // Verify coverage against polygon area; fall back to exact ear-clipping if Delaunay dropped corners
     let target_area = polygon_signed_area(&poly).abs();
     let mesh_area: f64 = kept
         .iter()

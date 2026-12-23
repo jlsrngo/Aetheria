@@ -1,10 +1,3 @@
-//! UV island editing operations (kernel K-MAT5): stitch/weld/rip, align,
-//! arrange, merge-by-distance, mirrored + graph-isomorphic copy/paste,
-//! UV sculpt brushes, advanced selections, layout export (SVG/PNG), and
-//! stretch heatmap/checker utilities.
-//!
-//! All operations work on the per-corner `Face::uvs` storage. Island =
-//! face-edge-connected faces whose shared-edge corner UVs agree.
 
 use crate::mesh::PolyMesh;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -29,7 +22,6 @@ fn uv_at(mesh: &PolyMesh, fi: usize, gv: usize) -> Option<[f64; 2]> {
         .map(|ci| f.uvs[ci].map(|x| x as f64))
 }
 
-/// Face islands connected across edges with coincident UVs.
 pub fn uv_islands(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let ef = edge_faces_map(mesh);
     let mut seen = vec![false; mesh.faces.len()];
@@ -80,15 +72,12 @@ fn check_faces(mesh: &PolyMesh, faces: &[usize]) -> Result<(), String> {
     Ok(())
 }
 
-/// K-MAT5 Weld (Blender `UV_OT_weld`): corners sharing a mesh vertex whose
-/// UVs lie within `tolerance` are averaged together. Returns pairs merged.
 pub fn uv_weld(mesh: &mut PolyMesh, faces: &[usize], tolerance: f64) -> Result<usize, String> {
     check_faces(mesh, faces)?;
     if !tolerance.is_finite() || tolerance < 0.0 {
         return Err(format!("[CHECK] uv_weld tolerance {tolerance} invalid"));
     }
     let face_set: BTreeSet<usize> = faces.iter().copied().collect();
-    // Group corner positions by mesh vertex.
     let mut by_vert: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
     for &fi in faces {
         for (ci, &gv) in mesh.faces[fi].verts.iter().enumerate() {
@@ -100,7 +89,6 @@ pub fn uv_weld(mesh: &mut PolyMesh, faces: &[usize], tolerance: f64) -> Result<u
         if corners.len() < 2 {
             continue;
         }
-        // Greedy clustering within tolerance.
         let mut clusters: Vec<Vec<(usize, usize)>> = Vec::new();
         for &c in corners {
             let p = mesh.faces[c.0].uvs[c.1].map(|x| x as f64);
@@ -132,7 +120,6 @@ pub fn uv_weld(mesh: &mut PolyMesh, faces: &[usize], tolerance: f64) -> Result<u
             for &(fi, ci) in &cl {
                 mesh.faces[fi].uvs[ci] = [avg[0] as f32, avg[1] as f32];
             }
-            // Only count clusters inside the selection that changed values.
             if cl.iter().any(|&(fi, _)| face_set.contains(&fi)) {
                 merged += cl.len() - 1;
             }
@@ -141,8 +128,6 @@ pub fn uv_weld(mesh: &mut PolyMesh, faces: &[usize], tolerance: f64) -> Result<u
     Ok(merged)
 }
 
-/// K-MAT5 Stitch (Blender smart stitch essence): vertices shared between
-/// two islands are pulled to their average UV. Returns stitch points.
 pub fn uv_stitch_islands(mesh: &mut PolyMesh, island_a: &[usize], island_b: &[usize]) -> Result<usize, String> {
     check_faces(mesh, island_a)?;
     check_faces(mesh, island_b)?;
@@ -176,18 +161,6 @@ pub fn uv_stitch_islands(mesh: &mut PolyMesh, island_a: &[usize], island_b: &[us
     Ok(stitched)
 }
 
-/// K-MAT5 Rip (Blender `UV_OT_rip`): **mutative** tear of the selected
-/// faces' UVs away from their neighbors by `delta_of_the_rip_move`.
-///
-/// In per-corner UV storage a torn island is physically separate once its
-/// corner UVs stop coinciding with the neighbor across the boundary edge,
-/// so rip = validate + translate the selected faces' corner UVs by
-/// `delta` (the torn piece starts moving with the rip grab, as in
-/// Blender). Edits the active-layer `Face::uvs` storage, like
-/// weld/stitch/align. Returns the boundary stitch count: corners on
-/// selected↔unselected edges count (×2 per edge), i.e. how many corner
-/// coincidences the rip separated (for `delta = 0` nothing moves but the
-/// count still reports what *would* separate when the piece is grabbed).
 pub fn uv_rip_island(
     mesh: &mut PolyMesh,
     faces: &[usize],
@@ -222,7 +195,6 @@ pub fn uv_rip_island(
     Ok(boundary)
 }
 
-/// Align mode (Blender `UV_ALIGN_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UvAlignMode {
     Auto,
@@ -230,7 +202,6 @@ pub enum UvAlignMode {
     Y,
 }
 
-/// Align position anchor (Blender `UV_ALIGN_POSITION_*` subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UvAlignPosition {
     #[default]
@@ -238,9 +209,6 @@ pub enum UvAlignPosition {
     Center,
 }
 
-/// K-MAT5 Align: moves selected corners/islands so coords match the first
-/// selected corner (Corner) or centers coincide (Center). Auto picks the
-/// axis from the selection bbox aspect like Blender.
 pub fn uv_align(
     mesh: &mut PolyMesh,
     faces: &[usize],
@@ -273,14 +241,11 @@ pub fn uv_align(
         UvAlignPosition::Corner => {
             for &fi in faces {
                 for uv in mesh.faces[fi].uvs.iter_mut() {
-                    // Skip the anchor corner itself (already equal).
                     uv[axis] = first[axis] as f32;
                 }
             }
         }
         UvAlignPosition::Center => {
-            // Move each island (within selection) so bbox centers coincide
-            // with the first face's bbox center along the aligned axis.
             let fc = first_face;
             let mut fmn = [f64::INFINITY; 2];
             let mut fmx = [f64::NEG_INFINITY; 2];
@@ -315,8 +280,6 @@ pub fn uv_align(
     Ok(())
 }
 
-/// K-MAT5 Arrange Islands: grid-arranges island bboxes into the unit
-/// square (row packing with `margin`), preserving island shapes.
 pub fn uv_arrange_islands(mesh: &mut PolyMesh, margin: f64) -> Result<usize, String> {
     if !margin.is_finite() || margin < 0.0 {
         return Err(format!("[CHECK] uv_arrange_islands margin {margin} invalid"));
@@ -343,13 +306,10 @@ pub fn uv_arrange_islands(mesh: &mut PolyMesh, margin: f64) -> Result<usize, Str
         .iter()
         .map(|(mn, mx)| ((mx[0] - mn[0]).max(1e-6), (mx[1] - mn[1]).max(1e-6)))
         .collect();
-    // Multi-heuristic MaxRects packer with 90-degree island rotation (UV Addendum P1.1),
-    // binary-searched to the tightest non-overlapping square bin.
     let total: f64 = sizes.iter().map(|(w, h)| w * h).sum();
     let max_dim = sizes.iter().map(|(w, h)| w.max(*h)).fold(1e-6f64, f64::max);
     let policy = crate::uv_policy::UvPolicy::baseline();
     let try_bin = |bin: f64| -> Option<Vec<(f64, f64, bool)>> {
-        // Match Blender `PACK_MARGIN_SCALED` (and `shelf_pack` in `projections.rs`).
         let pad = margin * 0.4 * bin;
         super::pack::try_pack_maxrects(&sizes, bin, pad, &policy)
     };
@@ -392,9 +352,6 @@ pub fn uv_arrange_islands(mesh: &mut PolyMesh, margin: f64) -> Result<usize, Str
     Ok(islands.len())
 }
 
-/// K-MAT5 Copy Mirrored UVs: copies UVs from source faces to destination
-/// faces matched by mirrored vertex positions (axis 0=X, 1=Y, 2=Z plane
-/// through the mesh bbox center). Mirrored axis coordinate flips in UV.
 pub fn copy_mirrored_uvs(
     mesh: &mut PolyMesh,
     src_faces: &[usize],
@@ -406,7 +363,6 @@ pub fn copy_mirrored_uvs(
     if axis > 2 {
         return Err(format!("[CHECK] copy_mirrored_uvs axis {axis} invalid"));
     }
-    // Mirror plane center from all verts bbox.
     let mut mn = [f64::INFINITY; 3];
     let mut mx = [f64::NEG_INFINITY; 3];
     for v in &mesh.verts {
@@ -422,7 +378,6 @@ pub fn copy_mirrored_uvs(
         q[axis] = 2.0 * center[axis] - p[axis];
         q
     };
-    // Destination vertex lookup by rounded position.
     let key = |p: [f64; 3]| -> (i64, i64, i64) {
         (
             (p[0] * 1e4).round() as i64,
@@ -434,7 +389,6 @@ pub fn copy_mirrored_uvs(
     for (vi, v) in mesh.verts.iter().enumerate() {
         vert_by_pos.insert(key(v.to_array()), vi);
     }
-    // src corner uv by mesh vertex (first occurrence).
     let mut src_uv: HashMap<usize, [f32; 2]> = HashMap::new();
     for &fi in src_faces {
         for (ci, &gv) in mesh.faces[fi].verts.iter().enumerate() {
@@ -460,14 +414,11 @@ pub fn copy_mirrored_uvs(
     Ok(written)
 }
 
-/// Clipboard payload for graph-isomorphic UV copy/paste.
 #[derive(Debug, Clone)]
 pub struct UvClipboard {
-    /// Per-face (verts, uvs) in copy order.
     pub faces: Vec<(Vec<usize>, Vec<[f32; 2]>)>,
 }
 
-/// K-MAT5 Copy UVs (graph-isomorphic clipboard from `src_faces`).
 pub fn copy_uvs_isomorphic(mesh: &PolyMesh, src_faces: &[usize]) -> Result<UvClipboard, String> {
     check_faces(mesh, src_faces)?;
     Ok(UvClipboard {
@@ -478,12 +429,6 @@ pub fn copy_uvs_isomorphic(mesh: &PolyMesh, src_faces: &[usize]) -> Result<UvCli
     })
 }
 
-/// K-MAT5 Paste UVs isomorphic: BFS-matches clipboard faces onto destination
-/// faces by corner count + shared-edge topology; writes matched UVs.
-/// K-MAT5 Paste UVs isomorphic: BFS-matches clipboard faces onto destination
-/// faces by corner count + shared-edge topology (rotation offsets searched;
-/// mirrored winding is not matched — documented). Returns corners written;
-/// `[CHECK]` when no isomorphism covers all clipboard faces.
 pub fn paste_uvs_isomorphic(
     mesh: &mut PolyMesh,
     dst_faces: &[usize],
@@ -500,7 +445,6 @@ pub fn paste_uvs_isomorphic(
     if dst_faces.is_empty() {
         return Ok(0);
     }
-    // Mesh-edge -> dst faces (within selection) and clipboard edge -> clip faces.
     let dst_edge: HashMap<(usize, usize), Vec<usize>> = {
         let mut map: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
         for &fi in dst_faces {
@@ -522,7 +466,6 @@ pub fn paste_uvs_isomorphic(
         }
         map
     };
-    // Corner index of mesh vertex `gv` in clip face `cfi` / dst face `dfi`.
     let clip_corner = |cfi: usize, gv: usize| clip.faces[cfi].0.iter().position(|&v| v == gv);
     let dst_corner = |dfi: usize, gv: usize| mesh.faces[dfi].verts.iter().position(|&v| v == gv);
 
@@ -534,7 +477,6 @@ pub fn paste_uvs_isomorphic(
             continue;
         }
         for off in 0..nc0.max(1) {
-            // map: clip face -> (dst face, offset) with dst_corner = (clip_corner + offset) % n
             let mut map: HashMap<usize, (usize, usize)> = HashMap::new();
             let mut q: VecDeque<usize> = VecDeque::new();
             map.insert(root_clip, (root_dst, off));
@@ -548,7 +490,6 @@ pub fn paste_uvs_isomorphic(
                     ok = false;
                     break;
                 }
-                // For each clip edge with a neighboring clip face:
                 for cci in 0..ncl {
                     let ccj = (cci + 1) % ncl;
                     let (ga, gb) = (clip.faces[cfi].0[cci], clip.faces[cfi].0[ccj]);
@@ -558,7 +499,6 @@ pub fn paste_uvs_isomorphic(
                         if cnb == cfi {
                             continue;
                         }
-                        // Destination neighbor sharing mesh edge {ga, gb}.
                         let Some(dnbrs) = dst_edge.get(&key) else {
                             ok = false;
                             break;
@@ -571,8 +511,6 @@ pub fn paste_uvs_isomorphic(
                             ok = false;
                             break;
                         }
-                        // Offset for cnb: clip corner of ga in cnb maps to
-                        // the dst corner holding mesh vertex ga in dnb.
                         let Some(corner_clip_ga) = clip_corner(cnb, ga) else {
                             ok = false;
                             break;
@@ -626,8 +564,6 @@ pub fn paste_uvs_isomorphic(
 }
 
 
-/// K-MAT5 UV Sculpt Grab: moves corners within `radius_uv` of `center` by
-/// `delta` with smooth falloff.
 pub fn uv_sculpt_grab(
     mesh: &mut PolyMesh,
     faces: &[usize],
@@ -657,7 +593,6 @@ pub fn uv_sculpt_grab(
     Ok(moved)
 }
 
-/// K-MAT5 UV Sculpt Pinch: pulls corners toward `center` by `strength`.
 pub fn uv_sculpt_pinch(
     mesh: &mut PolyMesh,
     faces: &[usize],
@@ -687,10 +622,6 @@ pub fn uv_sculpt_pinch(
     Ok(moved)
 }
 
-/// K-MAT5 UV Sculpt Relax: island-isolated 1-ring Laplacian smoothing of
-/// interior UV vertices within `radius_uv` (UV Addendum P1.4). Seam and
-/// island-boundary vertices are locked so separate islands sharing a 3D mesh
-/// vertex are never pulled toward each other across a UV seam.
 pub fn uv_sculpt_relax(
     mesh: &mut PolyMesh,
     faces: &[usize],
@@ -702,7 +633,6 @@ pub fn uv_sculpt_relax(
     if !radius_uv.is_finite() || radius_uv <= 0.0 || !strength.is_finite() {
         return Err("[CHECK] uv_sculpt_relax params invalid".into());
     }
-    // Map each face to its UV island so vertices across a seam never interact.
     let all_islands = uv_islands(mesh);
     let mut face_island = vec![usize::MAX; mesh.faces.len()];
     for (iid, isl) in all_islands.iter().enumerate() {
@@ -710,8 +640,6 @@ pub fn uv_sculpt_relax(
             face_island[fi] = iid;
         }
     }
-    // Group coincident UV corners within the same island into welded UV nodes:
-    // key = (island_id, mesh_vertex, quantized_u, quantized_v).
     let qkey = |iid: usize, gv: usize, uv: [f32; 2]| -> (usize, usize, i64, i64) {
         (
             iid,
@@ -743,8 +671,6 @@ pub fn uv_sculpt_relax(
         }
         face_nodes.push(fnodes);
     }
-    // Build directed UV edge counts within the selected faces to detect
-    // boundary/seam edges (any undirected UV edge with count == 1 is boundary).
     let mut edge_count: HashMap<(usize, usize), usize> = HashMap::new();
     let mut nbrs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); node_pos.len()];
     for fnodes in &face_nodes {
@@ -802,8 +728,6 @@ pub fn uv_sculpt_relax(
     Ok(moved)
 }
 
-/// K-MAT5 Select by Winding: faces whose UV signed area has the same sign
-/// as the seed face (Blender `UV_OT_select_winding` subset).
 pub fn select_by_winding(mesh: &PolyMesh, seed: usize) -> Result<Vec<usize>, String> {
     check_faces(mesh, &[seed])?;
     let sign = |fi: usize| -> i32 {
@@ -820,8 +744,6 @@ pub fn select_by_winding(mesh: &PolyMesh, seed: usize) -> Result<Vec<usize>, Str
     Ok((0..mesh.faces.len()).filter(|&fi| sign(fi) == s0).collect())
 }
 
-/// K-MAT5 Select Similar (area): faces whose 3D area is within `ratio`
-/// of the seed faces' mean area, like Blender's Similar by Area.
 pub fn select_similar_area(mesh: &PolyMesh, seeds: &[usize], ratio: f64) -> Result<Vec<usize>, String> {
     check_faces(mesh, seeds)?;
     if seeds.is_empty() || !ratio.is_finite() || ratio < 1.0 {
@@ -839,8 +761,6 @@ pub fn select_similar_area(mesh: &PolyMesh, seeds: &[usize], ratio: f64) -> Resu
         .collect())
 }
 
-/// K-MAT5 Select Shortest Path: faces along the shortest mesh-edge path
-/// between two vertices (Dijkstra over the vertex graph).
 pub fn select_shortest_path(mesh: &PolyMesh, from_vert: usize, to_vert: usize) -> Result<Vec<usize>, String> {
     if from_vert >= mesh.verts.len() || to_vert >= mesh.verts.len() {
         return Err("[CHECK] select_shortest_path vertex out of range".into());
@@ -848,7 +768,6 @@ pub fn select_shortest_path(mesh: &PolyMesh, from_vert: usize, to_vert: usize) -
     if from_vert == to_vert {
         return Ok(Vec::new());
     }
-    // Vertex adjacency with edge lengths + incident faces.
     let mut adj: HashMap<usize, Vec<(usize, f64)>> = HashMap::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
         let _ = fi;
@@ -860,7 +779,6 @@ pub fn select_shortest_path(mesh: &PolyMesh, from_vert: usize, to_vert: usize) -
     }
     let mut dist: HashMap<usize, f64> = HashMap::from([(from_vert, 0.0)]);
     let mut prev: HashMap<usize, usize> = HashMap::new();
-    // Simple O(V^2) Dijkstra (deterministic tie-break by vertex id).
     let mut done: BTreeSet<usize> = BTreeSet::new();
     loop {
         let mut best: Option<(f64, usize)> = None;
@@ -909,8 +827,6 @@ pub fn select_shortest_path(mesh: &PolyMesh, from_vert: usize, to_vert: usize) -
     Ok(faces)
 }
 
-/// K-MAT5 Select Overlap: faces whose UV triangles overlap any other
-/// face's UV triangles (bbox + triangle intersection test).
 pub fn select_overlap(mesh: &PolyMesh) -> Vec<usize> {
     let tris: Vec<([f64; 2], [f64; 2], [f64; 2])> = (0..mesh.faces.len())
         .flat_map(|fi| {
@@ -933,7 +849,6 @@ pub fn select_overlap(mesh: &PolyMesh) -> Vec<usize> {
         )
     }
     fn tri_overlap(a: &([f64; 2], [f64; 2], [f64; 2]), b: &([f64; 2], [f64; 2], [f64; 2])) -> bool {
-        // Separating-axis test for 2D triangles (edges of both).
         let axes = [
             [a.1[1] - a.0[1], a.0[0] - a.1[0]],
             [a.2[1] - a.1[1], a.1[0] - a.2[0]],
@@ -988,9 +903,6 @@ pub fn select_overlap(mesh: &PolyMesh) -> Vec<usize> {
     flagged.into_iter().collect()
 }
 
-/// Per-face UV stretch heatmap colors (Blender overlay: blue = low
-/// distortion -> green -> red = high). Metric: singular-value ratio of the
-/// per-triangle Jacobian (1.0 = conformal).
 pub fn uv_stretch_heatmap(mesh: &PolyMesh) -> Vec<[f32; 3]> {
     let mut out = vec![[0.0f32; 3]; mesh.faces.len()];
     for fi in 0..mesh.faces.len() {
@@ -1033,7 +945,6 @@ pub fn uv_stretch_heatmap(mesh: &PolyMesh) -> Vec<[f32; 3]> {
             let ratio = (q2 / q3.max(1e-12)).max(q3 / q2.max(1e-12));
             worst = worst.max(ratio);
         }
-        // Map stretch ratio [1..~4+] to blue->green->red.
         let t = ((worst - 1.0) / 2.0).clamp(0.0, 1.0) as f32;
         out[fi] = if t < 0.5 {
             let a = t * 2.0;
@@ -1046,8 +957,6 @@ pub fn uv_stretch_heatmap(mesh: &PolyMesh) -> Vec<[f32; 3]> {
     out
 }
 
-/// Checker texture generator (Blender checker display texture equivalent):
-/// `cells x cells` checkerboard of linear RGB texels.
 pub fn checker_texture(size: u32, cells: u32, color_a: [f32; 3], color_b: [f32; 3]) -> Vec<[f32; 3]> {
     let cells = cells.max(1);
     let cell = (size / cells).max(1);
@@ -1061,7 +970,6 @@ pub fn checker_texture(size: u32, cells: u32, color_a: [f32; 3], color_b: [f32; 
     out
 }
 
-/// K-MAT5 Export UV Layout as SVG (island outlines on a size x size canvas).
 pub fn export_uv_layout_svg(mesh: &PolyMesh, size: u32) -> String {
     let mut s = String::new();
     s.push_str(&format!(
@@ -1106,7 +1014,6 @@ fn crc32(data: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
-/// K-MAT5 Export UV Layout as PNG (stored-deflate, no external crates).
 pub fn export_uv_layout_png(mesh: &PolyMesh, size: u32) -> Vec<u8> {
     let size = size.max(1) as usize;
     let mut px = vec![255u8; size * size * 4];
@@ -1158,7 +1065,6 @@ pub fn export_uv_layout_png(mesh: &PolyMesh, size: u32) -> Vec<u8> {
             }
         }
     }
-    // Build raw scanlines (filter byte 0 per row) and stored-deflate zlib.
     let mut raw = Vec::with_capacity(size * (1 + size * 4));
     for y in 0..size {
         raw.push(0u8);
@@ -1214,9 +1120,6 @@ mod tests {
 
     #[test]
     fn uv_rip_island_actually_tears_and_moves_selection() {
-        // Addendum UV P0: rip must be mutative. Two quads sharing an edge
-        // with continuous UVs form one island; ripping one quad by delta
-        // moves only its UVs and splits the island in two.
         let mut mesh = PolyMesh::new();
         for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
             mesh.add_vert(crate::core::math::Vec3::new(x, y, 0.0));
@@ -1234,12 +1137,10 @@ mod tests {
         assert_eq!(mesh.faces[1].uvs, other_before, "unselected face UVs untouched");
         assert!((mesh.faces[0].uvs[1][0] - 0.75).abs() < 1e-6, "ripped corner moved by delta: {:?}", mesh.faces[0].uvs);
         assert_eq!(uv_islands(&mesh).len(), 2, "rip must actually separate the island");
-        // Zero delta still counts the boundary but moves nothing.
         let before = mesh.faces[0].uvs.clone();
         let counted = uv_rip_island(&mut mesh, &[0], [0.0, 0.0]).unwrap();
         assert_eq!(counted, 2);
         assert_eq!(mesh.faces[0].uvs, before);
-        // Non-finite delta is rejected.
         assert!(uv_rip_island(&mut mesh, &[0], [f64::NAN, 0.0]).is_err());
     }
 
@@ -1248,8 +1149,6 @@ mod tests {
         let mut mesh = test_box();
         let islands = uv_islands(&mesh);
         assert!(islands.len() >= 2, "box unwrap islands: {}", islands.len());
-        // Stitch two islands that share a mesh vertex (box corners): any
-        // pair sharing a vertex stitches >= 1 point or errors cleanly.
         let mut stitched = 0usize;
         'outer: for a in 0..islands.len() {
             for b in (a + 1)..islands.len() {
@@ -1262,25 +1161,19 @@ mod tests {
             }
         }
         assert!(stitched >= 1, "adjacent box islands must stitch");
-        // Weld with 0 tolerance merges only already-equal corners.
         let all_faces: Vec<usize> = (0..mesh.faces.len()).collect();
         let welded = uv_weld(&mut mesh, &all_faces, 0.0).unwrap();
         assert!(welded < mesh.faces.len() * 4);
-        // Align X collapses all selected u to the first corner's u.
         let first_u = mesh.faces[0].uvs[0][0];
         uv_align(&mut mesh, &[0], UvAlignMode::X, UvAlignPosition::Corner).unwrap();
         assert!(mesh.faces[0].uvs.iter().all(|uv| uv[0] == first_u));
-        // Rip boundary count > 0 for a partial selection (delta 0 = count only).
         let rip = uv_rip_island(&mut mesh, &[0], [0.0, 0.0]).unwrap();
         assert!(rip >= 2, "single face rip boundary: {rip}");
-        // Arrange keeps UVs finite.
         uv_arrange_islands(&mut mesh, 0.001).unwrap();
         assert!(mesh.faces.iter().flat_map(|f| f.uvs.iter()).all(|uv| uv.iter().all(|c| c.is_finite())));
-        // Sculpt grab moves corners near center.
         let before = mesh.faces[0].uvs[0];
         uv_sculpt_grab(&mut mesh, &[0], [before[0] as f64, before[1] as f64], 0.5, [0.1, 0.0]).unwrap();
         assert!(mesh.faces[0].uvs[0][0] > before[0], "grab must move the corner");
-        // Heatmap + checker + exports produce sane payloads.
         let heat = uv_stretch_heatmap(&mesh);
         assert_eq!(heat.len(), mesh.faces.len());
         let checker = checker_texture(8, 2, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
@@ -1299,16 +1192,13 @@ mod tests {
         let mut mesh = test_box();
         let all: Vec<usize> = (0..mesh.faces.len()).collect();
         let clip = copy_uvs_isomorphic(&mesh, &all).unwrap();
-        // Scramble one face, paste back isomorphically (identity topology).
         let orig = mesh.faces[0].uvs.clone();
         for uv in mesh.faces[0].uvs.iter_mut() {
             *uv = [0.13, 0.87];
         }
         let written = paste_uvs_isomorphic(&mut mesh, &all, &clip).unwrap();
         assert_eq!(written, mesh.faces.iter().map(|f| f.verts.len()).sum::<usize>());
-        // Corner 0 restored to a value from the original set (rotation may differ).
         assert!(orig.contains(&mesh.faces[0].uvs[0]), "paste must restore original UVs");
-        // Selections.
         let winding = select_by_winding(&mesh, 0).unwrap();
         assert!(winding.contains(&0) && !winding.is_empty());
         let similar = select_similar_area(&mesh, &[0], 1.5).unwrap();
@@ -1321,9 +1211,6 @@ mod tests {
 
     #[test]
     fn uv_arrange_islands_maxrects_packs_in_unit_square_without_overlap() {
-        // UV Addendum P1.2: 4 elongated rectangular islands (aspect 4:1)
-        // overlapping initially; MaxRects + 90-deg rotation must pack them into
-        // [0, 1]^2 with zero overlap.
         let mut mesh = PolyMesh::new();
         for k in 0..4 {
             let b = k * 4;
@@ -1349,9 +1236,6 @@ mod tests {
 
     #[test]
     fn uv_weld_respects_seam_distance_and_stitch_handles_mismatched_islands() {
-        // UV Addendum P1.3: two quads sharing a 3D edge [1, 4], placed on
-        // separate UV islands 0.4 apart. Weld with tolerance 0.05 must NOT
-        // collapse the seam; stitch must join them into 1 island.
         let mut mesh = PolyMesh::new();
         for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
             mesh.add_vert(crate::core::math::Vec3::new(x, y, 0.0));
@@ -1373,24 +1257,18 @@ mod tests {
 
     #[test]
     fn uv_sculpt_relax_relaxes_interior_without_pulling_across_seams() {
-        // UV Addendum P1.4: a 2x2 quad grid island (9 verts, center v4 perturbed
-        // to [0.32, 0.32] instead of [0.25, 0.25]) PLUS a separate second island
-        // sharing 3D boundary vertex v2 on a far-away UV region [0.7..0.9].
-        // Relax must move interior v4 toward [0.25, 0.25] while leaving seam
-        // corners on both islands untouched.
         let mut mesh = PolyMesh::new();
         for iy in 0..3 {
             for ix in 0..3 {
                 mesh.add_vert(crate::core::math::Vec3::new(ix as f64, iy as f64, 0.0));
             }
         }
-        // 3 extra verts for a second island sharing 3D vertex 2.
-        mesh.add_vert(crate::core::math::Vec3::new(3.0, 0.0, 0.0)); // 9
-        mesh.add_vert(crate::core::math::Vec3::new(3.0, 1.0, 0.0)); // 10
-        mesh.add_vert(crate::core::math::Vec3::new(2.0, 1.0, 0.0)); // 11
+        mesh.add_vert(crate::core::math::Vec3::new(3.0, 0.0, 0.0));
+        mesh.add_vert(crate::core::math::Vec3::new(3.0, 1.0, 0.0));
+        mesh.add_vert(crate::core::math::Vec3::new(2.0, 1.0, 0.0));
         let uv_for = |vi: usize| -> [f32; 2] {
             if vi == 4 {
-                [0.32, 0.32] // perturbed interior UV vertex
+                [0.32, 0.32]
             } else {
                 [(vi % 3) as f32 * 0.25, (vi / 3) as f32 * 0.25]
             }
@@ -1400,7 +1278,6 @@ mod tests {
             f.uvs = vec![uv_for(a), uv_for(b), uv_for(c), uv_for(d)];
             mesh.faces.push(f);
         }
-        // Second island sharing 3D vertex 2 at distant UV [0.75, 0.0].
         let mut f_sep = crate::mesh::Face::new(smallvec::smallvec![2, 9, 10, 11], 1, 1);
         f_sep.uvs = vec![[0.75, 0.0], [0.95, 0.0], [0.95, 0.20], [0.75, 0.20]];
         mesh.faces.push(f_sep);

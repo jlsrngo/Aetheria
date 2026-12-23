@@ -1,4 +1,3 @@
-//! Software framebuffer (rasterization, Gouraud/blend triangles, labels) + render pool.
 use std::cell::RefCell;
 
 thread_local! {
@@ -28,7 +27,6 @@ impl Framebuffer {
             self.rgb.resize(rgb_len, 0);
         }
         let inv_h = 1.0f32 / (h.max(1) as f32);
-        // Subtle studio vertical gradient — fill 8 pixels (24 bytes) at a time for SIMD stores
         for (y, row) in self.rgb.chunks_exact_mut(w * 3).enumerate() {
             let t = y as f32 * inv_h;
             let r = (246.0 - 12.0 * t) as u8;
@@ -51,7 +49,6 @@ impl Framebuffer {
         if self.zbuf.len() != z_len {
             self.zbuf.resize(z_len, 2.0);
         }
-        // Valid projected depth is strictly in [0.0, 1.0]; 2.0 is finite sentinel for fast branchless SSAO.
         self.zbuf.fill(2.0);
     }
 
@@ -72,7 +69,7 @@ impl Framebuffer {
         p1: [f32; 3],
         p2: [f32; 3],
         color: [u8; 3],
-        vp: (i32, i32, i32, i32), // (x0, y0, x1, y1)
+        vp: (i32, i32, i32, i32),
     ) {
         let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
         let abs_area = area.abs();
@@ -96,9 +93,6 @@ impl Framebuffer {
         let sign = area.signum();
         let inv_area_s = 1.0 / abs_area;
 
-        // Precompute exact partial derivatives of w0, w1, w2 wrt px and py (Pineda half-space rasterizer)
-        // w0(px,py) = ((p1.x - px)*(p2.y - py) - (p2.x - px)*(p1.y - py)) * sign
-        //   dw0/dpx = (p1.y - p2.y) * sign,  dw0/dpy = (p2.x - p1.x) * sign
         let e0_dx = (p1[1] - p2[1]) * sign;
         let e0_dy = (p2[0] - p1[0]) * sign;
         let e1_dx = (p2[1] - p0[1]) * sign;
@@ -144,7 +138,6 @@ impl Framebuffer {
                         rgb_slice[ci + 2] = c2;
                     }
                 } else if entered {
-                    // Triangle is convex: once we exit on this scanline we cannot re-enter!
                     break;
                 }
                 w0 += e0_dx;
@@ -277,7 +270,6 @@ impl Framebuffer {
         }
     }
 
-    /// Alpha-blended Gouraud triangle rasterizer tested against opaque `zbuf` without writing depth.
     #[expect(
         clippy::too_many_arguments,
         reason = "hot alpha-blended software triangle rasterizer taking per-vertex positions, colors, alpha, and viewport"
@@ -433,7 +425,6 @@ impl Framebuffer {
             let pi = y as usize * self.w + x as usize;
             if z <= self.zbuf[pi] + 0.001 {
                 let ci = pi * 3;
-                // Crisp dark blend
                 self.rgb[ci] = ((self.rgb[ci] as u16 * 3 + color[0] as u16 * 5) / 8) as u8;
                 self.rgb[ci + 1] = ((self.rgb[ci + 1] as u16 * 3 + color[1] as u16 * 5) / 8) as u8;
                 self.rgb[ci + 2] = ((self.rgb[ci + 2] as u16 * 3 + color[2] as u16 * 5) / 8) as u8;

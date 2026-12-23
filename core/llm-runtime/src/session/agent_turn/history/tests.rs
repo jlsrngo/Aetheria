@@ -64,7 +64,6 @@ fn replays_multi_step_boundaries_extra_content_and_bounds_images_with_hysteresis
         }),
     ];
 
-    // Non-vision model strips historical image_url
     let msgs_txt = build_chat_messages_with_options(&hist, "sys", false);
     assert!(msgs_txt[1]["content"].is_string());
     assert!(msgs_txt[1]["content"]
@@ -72,7 +71,6 @@ fn replays_multi_step_boundaries_extra_content_and_bounds_images_with_hysteresis
         .unwrap()
         .contains("omitted for text-only"));
 
-    // Multi-step boundaries preserved (2 separate tool_calls assistant msgs, NOT collapsed into 1)
     let tool_call_msgs: Vec<&Value> = msgs_txt
         .iter()
         .filter(|m| m.get("tool_calls").is_some())
@@ -83,7 +81,6 @@ fn replays_multi_step_boundaries_extra_content_and_bounds_images_with_hysteresis
         Some(&json!("sig_1"))
     );
 
-    // Hysteresis image bounding replaces oldest image first
     let mut img_msgs = vec![
         json!({ "role": "user", "content": [{ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{}", "A".repeat(400)) } }] }),
         json!({ "role": "user", "content": [{ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{}", "B".repeat(400)) } }] }),
@@ -178,7 +175,6 @@ fn skips_syntax_error_pollution_and_clears_apply_patch_and_cross_turn_recovery()
         }),
     ];
 
-    // Syntax error part is never reported as an unresolved edit failure.
     let turn0_parts = hist[0]["content"].as_array().unwrap();
     let unresolved0 = collect_unresolved_mutating_or_verify_failures(turn0_parts);
     assert_eq!(unresolved0.len(), 2);
@@ -187,7 +183,6 @@ fn skips_syntax_error_pollution_and_clears_apply_patch_and_cross_turn_recovery()
         .iter()
         .any(|s| s.contains("task(subagent:motion-designer:fix scene1)")));
 
-    // Cross-turn resolution suppresses resolved script/scene1.js on turn 0, while leaving unresolved task warning.
     let msgs = build_chat_messages(&hist, "sys");
     let assistant_texts: Vec<&str> = msgs
         .iter()
@@ -308,7 +303,6 @@ fn fifo_replay_image_hysteresis_keeps_cut_boundary_stable_on_append() {
     let rem3 = bound_inline_images_with_limits(&mut step3, 500, 450);
     assert_eq!(rem3, 1);
 
-    // Appending a small image stays below trigger (500), so the cut boundary stays identical.
     let mut step4 = vec![img("A", 400), img("B", 400), img("C", 10)];
     let rem4 = bound_inline_images_with_limits(&mut step4, 500, 450);
     assert_eq!(rem4, 1);
@@ -355,9 +349,6 @@ fn prunes_superseded_preview_batches_and_enforces_max_image_count_cap() {
         .and_then(Value::as_str)
         .is_some_and(|s| s.contains("Superseded preview image removed")));
 
-    // Count-based FIFO hysteresis: 18 tiny images (well below 25 MiB):
-    // At image #17 (> 16), prunes oldest 3 down to target (14); image #18 brings count to 15
-    // (<= 16) without shifting the cut boundary (prompt-cache stable).
     let mut many: Vec<Value> = (0..18)
         .map(|i| {
             json!({
@@ -376,7 +367,6 @@ fn prunes_superseded_preview_batches_and_enforces_max_image_count_cap() {
         IMAGE_BUDGET_TARGET_COUNT + 1
     );
 
-    // Appending 2 more images crosses 16 again (17 > 16) and prunes cleanly down to 14.
     for i in 18..20 {
         many.push(json!({
             "role": "user",
@@ -390,8 +380,6 @@ fn prunes_superseded_preview_batches_and_enforces_max_image_count_cap() {
     assert_eq!(count_removed2, 3);
     assert_eq!(count_active_inline_images(&many), IMAGE_BUDGET_TARGET_COUNT);
 
-    // Sliding-window pruning: old `[FILMSTRIP_BATCH ...]` messages are replaced when a newer
-    // filmstrip batch arrives, while keeping initial overview keyframes intact.
     let mut fs_msgs = vec![
         ref_msg,
         json!({

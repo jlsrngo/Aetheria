@@ -3,9 +3,6 @@ use crate::math::{pca_axes, Aabb, Vec3};
 use crate::mesh::{ConvexHull, HullReport, Mesh};
 use crate::parallel::{fx_map, fx_set, par_ranges};
 
-/// Exact 3D incremental Quickhull (zero external crates).
-/// Computes a strictly convex, outward-oriented watertight triangle mesh enclosing `points`,
-/// capped at `max_verts` (PhysX/Godot/Unreal `UCX_` compatibility, e.g. `32` vertices/hull).
 pub fn compute_convex_hull(
     points: &[Vec3],
     max_verts: usize,
@@ -16,7 +13,6 @@ pub fn compute_convex_hull(
         return None;
     }
 
-    // Deduplicate near-identical points (FxHash for 3x faster dedup)
     let mut pts: Vec<Vec3> = Vec::with_capacity(points.len());
     let mut seen = fx_set::<(i64, i64, i64)>(points.len());
     for &p in points {
@@ -33,7 +29,6 @@ pub fn compute_convex_hull(
         return None;
     }
 
-    // Step 1: Pick 4 maximally non-coplanar seed points for the initial tetrahedron
     let mut i0 = 0usize;
     let mut i1 = 0usize;
     for (i, p) in pts.iter().enumerate() {
@@ -56,7 +51,6 @@ pub fn compute_convex_hull(
         return None;
     }
 
-    // Farthest point from line (i0, i1)
     let mut i2 = i0;
     let mut best_d2 = -1.0;
     for (i, &p) in pts.iter().enumerate() {
@@ -73,7 +67,6 @@ pub fn compute_convex_hull(
         return None;
     }
 
-    // Farthest point from plane (i0, i1, i2)
     let n012 = (pts[i1] - pts[i0]).cross(pts[i2] - pts[i0]).norm();
     let mut i3 = i0;
     let mut best_h = -1.0;
@@ -91,7 +84,6 @@ pub fn compute_convex_hull(
         return None;
     }
 
-    // Orient tetrahedron so all 4 faces point strictly outward from interior centroid `inner_c`
     let inner_c = (pts[i0] + pts[i1] + pts[i2] + pts[i3]) * 0.25;
     let mut faces: Vec<[usize; 3]> = if (pts[i3] - pts[i0]).dot(n012) > 0.0 {
         vec![[i0, i2, i1], [i0, i1, i3], [i1, i2, i3], [i2, i0, i3]]
@@ -107,8 +99,6 @@ pub fn compute_convex_hull(
     if best_h < diag * 5e-4 {
         return None;
     }
-    // Scale-relative tolerances: keep every dihedral strictly convex by > 1e-5*diag so f32
-    // GLB quantization (~1.2e-7*diag) can NEVER flip a convex hull edge into a micro-concavity!
     let insert_eps = (diag * 4e-4).max(1e-4);
     let strict_margin = (diag * 1e-5).max(1e-6);
     let vis_eps = (diag * 1e-9).max(1e-11);
@@ -125,12 +115,9 @@ pub fn compute_convex_hull(
         .filter(|&i| i != i0 && i != i1 && i != i2 && i != i3)
         .collect();
 
-    // Step 2: Incrementally insert the farthest exterior point (up to `max_verts` hull vertices),
-    // enforcing simple-cycle horizon topology and f32-safe strict outward convexity at every step.
     while used_count < max_verts && !active.is_empty() && rejects < 16 {
         let planes: Vec<(Vec3, f64)> = faces.iter().map(|&f| face_plane(f)).collect();
 
-        // Find globally farthest point outside any face while pruning interior points
         let mut best_pt: Option<usize> = None;
         let mut best_dist = insert_eps;
         let mut next_active = Vec::with_capacity(active.len());
@@ -157,7 +144,6 @@ pub fn compute_convex_hull(
         active.retain(|&i| i != p_idx);
         let p = pts[p_idx];
 
-        // Collect all faces visible from `p` (strictly positive distance)
         let mut visible = vec![false; faces.len()];
         let mut vis_cnt = 0usize;
         for (fi, &(n, d)) in planes.iter().enumerate() {
@@ -170,8 +156,6 @@ pub fn compute_convex_hull(
             continue;
         }
 
-        // Expand visible set to absorb any nearly-coplanar face touching the horizon so the
-        // horizon is a single simple closed cycle with strictly convex dihedral margins!
         let mut horizon = extract_horizon(&faces, &visible);
         for _expand in 0..8 {
             if is_simple_cycle(&horizon)
@@ -212,7 +196,6 @@ pub fn compute_convex_hull(
             horizon = extract_horizon(&faces, &visible);
         }
 
-        // Strict topological & geometric safety gate
         if vis_cnt >= faces.len()
             || !is_simple_cycle(&horizon)
             || !new_faces_valid(
@@ -230,7 +213,6 @@ pub fn compute_convex_hull(
             continue;
         }
 
-        // Keep non-visible faces and stitch horizon edges to `p_idx`
         let mut next_faces = Vec::with_capacity(faces.len() - vis_cnt + horizon.len());
         for (fi, &f) in faces.iter().enumerate() {
             if !visible[fi] {
@@ -244,7 +226,6 @@ pub fn compute_convex_hull(
         used_count += 1;
     }
 
-    // Compact hull vertices to only those referenced by surviving faces
     let mut remap = fx_map::<usize, usize>(faces.len());
     let mut h_verts: Vec<Vec3> = Vec::new();
     let mut h_tris: Vec<[usize; 3]> = Vec::with_capacity(faces.len());
@@ -264,7 +245,6 @@ pub fn compute_convex_hull(
         h_tris.push(nf);
     }
 
-    // Verify positive outward volume
     let mut vol6 = 0.0;
     for &t in &h_tris {
         vol6 += h_verts[t[0]].dot(h_verts[t[1]].cross(h_verts[t[2]]));
@@ -292,8 +272,6 @@ pub fn compute_convex_hull(
 }
 
 fn extract_horizon(faces: &[[usize; 3]], visible: &[bool]) -> Vec<(usize, usize)> {
-    // Since convex hulls are capped at <=256 verts (typically <=32 verts / <=60 faces),
-    // flat linear scans stay completely in L1 cache and avoid HashMap/HashSet allocation churn.
     let mut vis_edges: Vec<(usize, usize)> = Vec::with_capacity(faces.len() * 3);
     for (fi, &f) in faces.iter().enumerate() {
         if visible[fi] {
@@ -311,8 +289,6 @@ fn extract_horizon(faces: &[[usize; 3]], visible: &[bool]) -> Vec<(usize, usize)
     horizon
 }
 
-/// Verify that directed `horizon` edges form a single simple closed cycle (every vertex has
-/// out-degree 1, in-degree 1, and one connected component of length >= 3).
 fn is_simple_cycle(horizon: &[(usize, usize)]) -> bool {
     let n = horizon.len();
     if n < 3 {
@@ -345,9 +321,6 @@ fn is_simple_cycle(horizon: &[(usize, usize)]) -> bool {
     false
 }
 
-/// Verify that every stitched horizon triangle `[u, v, p_idx]` is non-degenerate, faces outward
-/// from `inner_c`, and forms a strictly convex dihedral (with `strict_margin`) with every
-/// surviving adjacent face AND all surviving hull vertices.
 fn new_faces_valid(
     pts: &[Vec3],
     horizon: &[(usize, usize)],
@@ -379,7 +352,6 @@ fn new_faces_valid(
             .max((p - a).len())
             .max((p - b).len())
             .max(1e-9);
-        // Reject razor-thin sliver triangles whose normal could tilt under f32 GLB quantization
         if len < 1e-9 || (len / max_e) < strict_margin * 25.0 {
             return false;
         }
@@ -388,7 +360,6 @@ fn new_faces_valid(
         if d - n.dot(inner_c) <= strict_margin {
             return false;
         }
-        // Find adjacent non-visible face containing directed edge (v, u)
         let mut adj_opt = None;
         for (fi, &f) in faces.iter().enumerate() {
             if visible[fi] {
@@ -408,7 +379,6 @@ fn new_faces_valid(
         let Some((adj_fi, w)) = adj_opt else {
             return false;
         };
-        // Both sides of the horizon edge must form a strictly convex dihedral (immune to f32 rounding)
         if n.dot(pts[w]) - d > -strict_margin {
             return false;
         }
@@ -416,8 +386,6 @@ fn new_faces_valid(
         if n_adj.dot(p) - d_adj > -strict_margin {
             return false;
         }
-        // Global convexity check: no surviving hull vertex (including adjacent horizon vertices!)
-        // may lie outside the new plane, guaranteeing convex cone-to-cone dihedrals around `p_idx`.
         for &hv in &hull_verts {
             if hv != u && hv != v && n.dot(pts[hv]) - d > 1e-9 {
                 return false;
@@ -427,7 +395,6 @@ fn new_faces_valid(
     true
 }
 
-/// Build candidate split normals for a partition: world X/Y/Z plus deduplicated PCA principal axes.
 pub fn candidate_axes(pts: &[Vec3]) -> Vec<(Vec3, bool)> {
     let mut axes: Vec<(Vec3, bool)> = vec![
         (Vec3::new(1.0, 0.0, 0.0), false),
@@ -442,9 +409,6 @@ pub fn candidate_axes(pts: &[Vec3]) -> Vec<(Vec3, bool)> {
     axes
 }
 
-/// Exact Sutherland-Hodgman clipping of a 3D triangle against an arbitrary plane `p.dot(normal) = cut`.
-/// Appends exact clipped sub-triangles to `left_tris` (`<= 0`) and `right_tris` (`>= 0`) and
-/// collects all clipped vertices for tight child hulls with zero bleed-back across parent splits!
 pub fn split_tris_by_plane(
     tris: &[[Vec3; 3]],
     normal: Vec3,
@@ -516,9 +480,6 @@ pub fn split_tris_by_plane(
     (l_tris, r_tris, l_pts, r_pts)
 }
 
-/// CoACD / V-HACD-style recursive concavity-guided convex collision hull decomposition.
-/// Probes both world axes and PCA principal axes on exact clipped child geometry so arbitrarily
-/// rotated concave meshes split tightly with zero vertex bleed-back across parent cut planes.
 pub fn decompose_convex_hulls(
     mesh: &Mesh,
     max_hulls: usize,
@@ -564,16 +525,9 @@ pub fn decompose_convex_hulls(
         hull: root_hull,
     }];
 
-    // Track lowest-volume hull set seen so speculative multi-step cavity splits can NEVER worsen concavity
     let mut best_vol: f64 = parts.iter().map(|p| p.hull.volume).sum();
     let mut best_hulls: Vec<ConvexHull> = parts.iter().map(|p| p.hull.clone()).collect();
 
-    // Non-myopic MCTS-distilled `int8` policy-guided splitting loop:
-    // 1) Score all candidate (part, axis, frac) planes in microseconds using the 1.2KB `int8` MLP.
-    // 2) Run exact Sutherland-Hodgman clip + Quickhull ONLY on the Top-K policy-ranked planes!
-    // 3) If greedy 1-step gain stalls on a hollow cavity (e.g. open-top enclosure/mug), allow
-    //    the policy's highest-ranked wall-peeling split so subsequent steps unlock the cavity,
-    //    keeping `best_hulls` as an atomic safety rollback if no downstream volume drop occurs.
     while parts.len() < max_hulls {
         let total_hv: f64 = parts.iter().map(|p| p.hull.volume).sum();
         let cur_concavity = if total_hv > 1e-9 && mesh_vol > 1e-9 {
@@ -655,7 +609,6 @@ pub fn decompose_convex_hulls(
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        // Evaluate exact clip + Quickhull on top-K policy-ranked planes in parallel (strict deterministic order!)
         let eval_k = if parts.len() == 1 { 8 } else { 6 };
         let top_cands: Vec<ScoredCand> = cands.into_iter().take(eval_k).collect();
         let total_part_tris: usize = parts.iter().map(|p| p.clipped_tris.len()).sum();
@@ -777,7 +730,6 @@ pub fn decompose_convex_hulls(
         }
     }
 
-    // Sort best hulls deterministically by centroid and name `UCX_<name>_01..`
     best_hulls.sort_by(|a, b| {
         let ca = a.aabb.center();
         let cb = b.aabb.center();
@@ -811,9 +763,6 @@ pub fn decompose_convex_hulls(
     }
 }
 
-/// Multi-part / articulated convex hull decomposition: decomposes each named sub-part in `mesh`
-/// independently so moving parts (lids, doors, linkages, bolts) never get fused into shared hulls.
-/// Names hulls `UCX_<part_name>_01..` and populates `ConvexHull::part_name`.
 pub fn decompose_convex_hulls_per_part(
     mesh: &Mesh,
     max_hulls_total: usize,
@@ -828,7 +777,6 @@ pub fn decompose_convex_hulls_per_part(
     let n_parts = part_ids.len();
     let total_budget = max_hulls_total.max(n_parts);
 
-    // Extract each sub-part and estimate its single-hull concavity gap to allocate extra hulls smartly
     let mut sub_meshes: Vec<(String, Mesh, f64)> = Vec::with_capacity(n_parts);
     let mut total_gap = 0.0_f64;
     let mut total_mesh_vol = 0.0_f64;
@@ -851,7 +799,6 @@ pub fn decompose_convex_hulls_per_part(
         return decompose_convex_hulls(mesh, max_hulls_total, max_concavity, max_verts_per_hull);
     }
 
-    // Allocate 1 base hull per part + distribute remaining budget proportionally to concavity gap
     let extra = total_budget.saturating_sub(sub_meshes.len());
     let mut budgets: Vec<usize> = vec![1; sub_meshes.len()];
     if extra > 0 && total_gap > 1e-9 {

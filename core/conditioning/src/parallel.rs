@@ -1,5 +1,3 @@
-//! Zero-dependency multi-core parallelism (`std::thread::scope` on native, sequential fallback on
-//! `wasm32`) and fast non-cryptographic `FxHasher` for integer-keyed hot-loop tables.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -9,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 static INNER_DISABLED: AtomicBool = AtomicBool::new(false);
 
-/// Disable nested inner parallelism while an outer batch pool already saturates all CPU cores.
 #[inline]
 pub fn set_inner_parallel_disabled(disabled: bool) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -18,8 +15,6 @@ pub fn set_inner_parallel_disabled(disabled: bool) {
     let _ = disabled;
 }
 
-/// Fast FxHash (multiply-xor-rotate) for integer / tuple keys in geometry hot paths.
-/// Replaces SipHash-1-3 with 3x-5x faster lookups while keeping zero external dependencies.
 #[derive(Default)]
 pub struct FxHasher {
     hash: u64,
@@ -98,7 +93,6 @@ pub fn fx_set<K>(cap: usize) -> FxHashSet<K> {
     HashSet::with_capacity_and_hasher(cap, BuildHasherDefault::default())
 }
 
-/// Number of worker threads to use on native targets (`1` on `wasm32`).
 #[inline]
 pub fn worker_count() -> usize {
     #[cfg(target_arch = "wasm32")]
@@ -120,8 +114,6 @@ pub fn worker_count() -> usize {
     }
 }
 
-/// Execute `f(start, end)` over contiguous non-overlapping chunks of `0..total` in parallel
-/// (native) or sequentially (`wasm32` / small workloads), returning results in strict chunk order.
 pub fn par_ranges<R, F>(total: usize, min_per_worker: usize, f: F) -> Vec<R>
 where
     R: Send,
@@ -159,8 +151,6 @@ where
     }
 }
 
-/// Execute `f(chunk_idx, start_elem, slice)` over disjoint mutable chunks of `buf` in parallel
-/// (native) or sequentially (`wasm32`), guaranteeing lock-free zero-copy writes.
 pub fn par_chunks_mut<T, R, F>(
     buf: &mut [T],
     chunk_unit: usize,

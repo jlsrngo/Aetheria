@@ -1,5 +1,3 @@
-//! Cycles-lite path tracing — path tracer, OpenPBR BSDF, sampling, environment/sky,
-//! heterogeneous volume raymarching, and the strict render oracle.
 
 pub mod bsdf;
 pub mod caustics;

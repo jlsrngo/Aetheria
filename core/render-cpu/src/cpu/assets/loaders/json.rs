@@ -1,9 +1,5 @@
-//! Minimal zero-dependency JSON parser for glTF 2.0 assets.
 use std::collections::BTreeMap;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Minimal Zero-Dep JSON Parser (for glTF 2.0 `.glb`)
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
 pub enum JVal {
@@ -201,6 +197,3 @@ fn j_val(b: &[u8], i: &mut usize) -> Result<JVal, String> {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// glTF 2.0 `.glb` Loader (Forma + Hullyeah + Standard glTF 2.0 KHR)
-// ─────────────────────────────────────────────────────────────────────────────

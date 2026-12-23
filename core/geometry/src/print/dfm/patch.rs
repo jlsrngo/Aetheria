@@ -1,4 +1,3 @@
-//! Planar patch segmentation and thin-wall/razor/needle probes.
 use super::prelude::*;
 use super::*;
 

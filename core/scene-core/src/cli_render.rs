@@ -1,19 +1,6 @@
-//! Headless render CLI plan (`scene_core::cli_render`, K-WF15).
-//!
-//! Blender-style argument semantics (`-b`, `-S`, `-s/-e/-j`,
-//! `-f`, `-a`, `-o`, `-E`, `-F`, `-x`, `-t`, `--no-overwrite`,
-//! `--placeholders`, `--disable-liboverride-auto-resync`) parsed
-//! into a validated `RenderCliPlan` with stepped frame lists,
-//! `######` output-pattern expansion, and JSONL progress lines
-//! (structured logs + exit codes for render-farm drivers).
-//! Frame execution itself is provider-injected
-//! (`execute_plan_with_provider`); the `aetheria-engine` binary
-//! uses the plan for its `-b` background mode and then serves the
-//! HTTP render APIs.
 
 use serde::{Deserialize, Serialize};
 
-/// Validated headless render plan (K-WF15).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderCliPlan {
@@ -94,14 +81,11 @@ fn parse_i32(v: &str, flag: &str) -> Result<i32, String> {
         .map_err(|_| format!("[CHECK] flag {flag} expects an integer (got '{v}')"))
 }
 
-/// Parses Blender-style render CLI arguments (K-WF15). Unknown
-/// flags are `[CHECK]` errors (no silent ignores).
 pub fn parse_render_cli(args: &[String]) -> Result<RenderCliPlan, String> {
     let mut plan = RenderCliPlan::default();
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
-        // Support --flag=value form.
         let (flag, inline_val): (&str, Option<String>) = match arg.split_once('=') {
             Some((f, v)) if f.starts_with('-') => (f, Some(v.to_string())),
             _ => (arg, None),
@@ -172,9 +156,6 @@ impl RenderCliPlan {
         Ok(())
     }
 
-    /// Stepped frames to render: `-f` single, else start..=end by
-    /// jump (defaults 1..=250 like Blender when unspecified —
-    /// documented v1 default only when anim/range requested).
     pub fn frame_list(&self) -> Vec<i32> {
         if let Some(f) = self.render_frame {
             return vec![f];
@@ -190,9 +171,6 @@ impl RenderCliPlan {
         out
     }
 
-    /// Expands the output pattern for a frame: any run of `#`
-    /// becomes the zero-padded frame number; with `use_extension`
-    /// and a format, the extension is appended when missing.
     pub fn output_path_for(&self, frame: i32) -> Option<String> {
         let pattern = self.output_pattern.as_ref()?;
         let mut out = String::new();
@@ -225,7 +203,6 @@ impl RenderCliPlan {
         Some(out)
     }
 
-    /// One JSONL plan line (K-WF15 structured output).
     pub fn to_jsonl_plan(&self) -> String {
         serde_json::json!({
             "event": "plan",
@@ -240,7 +217,6 @@ impl RenderCliPlan {
     }
 }
 
-/// One JSONL progress line for a finished/failed frame (K-WF15).
 pub fn progress_line(frame: i32, status: &str, done: usize, total: usize) -> String {
     let percent = if total == 0 {
         100.0
@@ -258,7 +234,6 @@ pub fn progress_line(frame: i32, status: &str, done: usize, total: usize) -> Str
     .to_string()
 }
 
-/// Process exit code (K-WF15): 0 clean, 1 frame failures, 2 usage.
 pub fn exit_code(failed_frames: usize) -> i32 {
     if failed_frames == 0 {
         0
@@ -267,9 +242,6 @@ pub fn exit_code(failed_frames: usize) -> i32 {
     }
 }
 
-/// Executes a plan through a caller provider (K-WF15), returning
-/// JSONL lines + the failed frame list. Provider errors do not
-/// stop later frames.
 pub fn execute_plan_with_provider<F>(
     plan: &RenderCliPlan,
     mut provider: F,
@@ -336,14 +308,11 @@ mod tests {
         assert_eq!(plan.engine, "CYCLES");
         assert_eq!(plan.threads, Some(8));
         assert!(plan.no_overwrite && plan.placeholders && plan.disable_liboverride_auto_resync);
-        // Output expansion: ###### -> 6 digits + format extension.
         assert_eq!(plan.output_path_for(7).as_deref(), Some("/out/frame_000007.png16"));
         assert_eq!(plan.output_path_for(12345).as_deref(), Some("/out/frame_012345.png16"));
-        // --flag=value form + -f single frame.
         let plan2 = parse_render_cli(&args(&["--background", "--render-frame=42", "-o=out_##"])).unwrap();
         assert_eq!(plan2.frame_list(), vec![42]);
         assert_eq!(plan2.output_path_for(7).as_deref(), Some("out_07"));
-        // Defaults: range 1..=250 step 1.
         let plan3 = parse_render_cli(&args(&["-a"])).unwrap();
         assert_eq!(plan3.frame_list().len(), 250);
         assert!(plan3.use_extension);

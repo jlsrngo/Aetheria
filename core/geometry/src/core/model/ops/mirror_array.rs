@@ -1,8 +1,6 @@
-//! Mesh operator: mirror_array (`geometry::core::model::ops::mirror_array`, parity G41 split).
 
 use super::*;
 
-/// Mirror a mesh across the X=0, Y=0, or Z=0 plane, optionally unioning with the original.
 pub fn mirror_mesh(mesh: &PolyMesh, axis: char, union_with_orig: bool, op_id: u32) -> Result<PolyMesh, String> {
     let mut m = mesh.clone();
     match axis.to_ascii_lowercase() {
@@ -18,9 +16,6 @@ pub fn mirror_mesh(mesh: &PolyMesh, axis: char, union_with_orig: bool, op_id: u3
     }
 }
 
-/// Repeat a mesh linearly (defaulting to union for overlapping instances; pairwise-disjoint
-/// instances use an O(1) AABB fast-path with zero CSG overhead).
-/// Allows up to 256 total instances while bounding overlapping CSG unions at 64.
 pub fn array_linear(
     mesh: &PolyMesh,
     count: usize,
@@ -83,8 +78,6 @@ pub fn array_linear_bounded(
     Ok(acc)
 }
 
-/// Arc length of a polyline path (Blender `BKE_anim_path_get_length` evaluated
-/// path length, kernel parity K15); `closed` adds the closing segment.
 pub fn curve_path_length(points: &[Vec3], closed: bool) -> f64 {
     if points.len() < 2 {
         return 0.0;
@@ -99,10 +92,6 @@ pub fn curve_path_length(points: &[Vec3], closed: bool) -> f64 {
     total
 }
 
-/// Blender array fit count (kernel parity K15): `count = (length + 1e-6)/dist + 1`
-/// (truncated), where `dist` is the offset translation length. A zero-length
-/// offset, or a count beyond the substrate instance cap, is an error (Blender
-/// falls back to one copy with a modifier error; Aetheria surfaces it).
 fn array_fit_count(length: f64, step: Vec3) -> Result<usize, String> {
     if !length.is_finite() || length < 0.0 {
         return Err(format!(
@@ -123,8 +112,6 @@ fn array_fit_count(length: f64, step: Vec3) -> Result<usize, String> {
     Ok(count.max(1))
 }
 
-/// Linear array fitting `fit_length` (Blender `MOD_ARR_FITLENGTH`, kernel
-/// parity K15): instance count derives from the fit length and step size.
 pub fn array_fit_length(
     mesh: &PolyMesh,
     fit_length: f64,
@@ -136,11 +123,6 @@ pub fn array_fit_length(
     array_linear_bounded(mesh, count, step, union_all, 0, op_id)
 }
 
-/// Linear array fitting an evaluated curve path (Blender `MOD_ARR_FITCURVE`,
-/// kernel parity K15): the fit length is the arc length of `curve_points`
-/// (the already-evaluated path, like Blender's accumulated path length);
-/// instances are placed along `step`, exactly as Blender does (the curve
-/// shape itself is not followed). `closed` includes the closing segment.
 pub fn array_fit_curve(
     mesh: &PolyMesh,
     curve_points: &[Vec3],
@@ -159,10 +141,6 @@ pub fn array_fit_curve(
     array_fit_length(mesh, length, step, union_all, op_id)
 }
 
-/// Repeat a mesh radially around the specified axis (`'x'`, `'y'`, or `'z'`), optionally
-/// offset radially by `radius` before rotating.
-/// Pairwise-disjoint instances use an O(1) AABB fast-path with zero CSG overhead (up to 256
-/// total instances; overlapping CSG unions bounded at 64).
 pub fn array_radial_ex(
     mesh: &PolyMesh,
     count: usize,
@@ -248,7 +226,6 @@ pub fn array_radial_ex_bounded(
     Ok(acc)
 }
 
-/// Repeat a mesh radially around the Z axis, optionally offset radially by `radius` along +X before rotating.
 pub fn array_radial_with_radius(
     mesh: &PolyMesh,
     count: usize,
@@ -259,7 +236,6 @@ pub fn array_radial_with_radius(
     array_radial_ex(mesh, count, radius, 'z', union_all, op_id)
 }
 
-/// Repeat a mesh radially around the Z axis (zero radial offset).
 pub fn array_radial(
     mesh: &PolyMesh,
     count: usize,
@@ -279,12 +255,10 @@ mod tests {
 
     #[test]
     fn array_fit_count_matches_blender_formula() {
-        // count = (length + 1e-6)/dist + 1, truncated.
         assert_eq!(array_fit_count(10.0, Vec3::new(3.0, 0.0, 0.0)).unwrap(), 4);
         assert_eq!(array_fit_count(9.0, Vec3::new(3.0, 0.0, 0.0)).unwrap(), 4);
         assert_eq!(array_fit_count(8.9, Vec3::new(3.0, 0.0, 0.0)).unwrap(), 3);
         assert_eq!(array_fit_count(0.0, Vec3::new(3.0, 0.0, 0.0)).unwrap(), 1);
-        // Diagonal step: dist is the Euclidean length.
         assert_eq!(array_fit_count(10.0, Vec3::new(3.0, 4.0, 0.0)).unwrap(), 3);
         assert!(array_fit_count(10.0, Vec3::ZERO).is_err());
         assert!(array_fit_count(-1.0, Vec3::X).is_err());
@@ -294,14 +268,11 @@ mod tests {
     #[test]
     fn array_fit_length_and_curve_place_expected_instances() {
         let mesh = unit_box();
-        // Box spans x in [-1,1]; step 3 in x. Fit length 10 -> 4 instances.
         let out = array_fit_length(&mesh, 10.0, Vec3::new(3.0, 0.0, 0.0), false, 1).unwrap();
         assert_eq!(out.verts.len(), mesh.verts.len() * 4);
         let max_x = out.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
         assert!((max_x - 10.0).abs() < 1e-12, "last instance ends at 1+3*3=10, got {max_x}");
 
-        // Curve: right-angle path (0,0,0)->(3,0,0)->(3,4,0) has length 7;
-        // step 2 -> count = (7+eps)/2 + 1 = 4 (truncated 4.5->4).
         let pts = [
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(3.0, 0.0, 0.0),
@@ -311,7 +282,6 @@ mod tests {
         assert!((curve_path_length(&pts, true) - 12.0).abs() < 1e-12);
         let out = array_fit_curve(&mesh, &pts, false, Vec3::new(2.0, 0.0, 0.0), false, 1).unwrap();
         assert_eq!(out.verts.len(), mesh.verts.len() * 4);
-        // Instances follow the step direction, not the curve shape (Blender semantics).
         let max_x = out.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
         assert!((max_x - 7.0).abs() < 1e-12, "1+2*3=7, got {max_x}");
         assert!(array_fit_curve(&mesh, &[Vec3::ZERO], false, Vec3::X, false, 1).is_err());

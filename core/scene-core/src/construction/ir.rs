@@ -1,14 +1,7 @@
-//! Universal Construction Intermediate Representation (`ConstructionIr`).
-//!
-//! Domain-agnostic, structured representation produced by AI / object-understanding layers.
-//! Never contains raw vertex buffers or hardcoded per-object templates — describes object
-//! hierarchy, dimensions, profiles, curves, surfaces, volumes, modifiers, spatial relationships,
-//! semantic constraints, materials, and optional reference-image hints compiled into Forma-Pipe.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Top-level universal construction specification for any 3D object or assembly.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConstructionIr {
@@ -32,7 +25,6 @@ fn default_unit() -> String {
     "m".to_string()
 }
 
-/// Optional structured hints extracted from a reference image for Image-to-3D decomposition.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageReferenceHints {
@@ -48,7 +40,6 @@ pub struct ImageReferenceHints {
     pub notes: Option<String>,
 }
 
-/// Physically-based / cel-compatible material parameters mapped to Forma `mat(...)`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaterialSpec {
@@ -73,7 +64,6 @@ fn default_alpha() -> f64 {
     1.0
 }
 
-/// A single component or subcomponent in the object's compositional DAG.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentNode {
@@ -118,7 +108,6 @@ pub enum PrimitiveKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LoftSectionSpec {
-    /// Elliptical / circular cross-section `(z, rx, ry)` with optional XY offset.
     Ellipse {
         z: f64,
         rx: f64,
@@ -128,7 +117,6 @@ pub enum LoftSectionSpec {
         #[serde(default)]
         cy: f64,
     },
-    /// Arbitrary 2D polygon cross-section placed at height `z`.
     Polygon { z: f64, points: Vec<[f64; 2]> },
 }
 
@@ -140,7 +128,6 @@ pub enum BooleanOpKind {
     Intersect,
 }
 
-/// Domain-agnostic geometric intent mapped by `ConstructionGrammar` to Forma kernel operations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GeometryIntent {
@@ -195,7 +182,6 @@ pub enum GeometryIntent {
         #[serde(default)]
         tool_offset: [f64; 3],
     },
-    /// Loverocks smooth SDF boolean blend (`sdf_boolean_blend` via Forma-Pipe `blend=` / `voxel_size=`).
     SdfBlend {
         op: BooleanOpKind,
         base: Box<GeometryIntent>,
@@ -206,7 +192,6 @@ pub enum GeometryIntent {
         #[serde(default)]
         voxel_size: Option<f64>,
     },
-    /// Loverocks analytic smooth half-space polyhedron extracted via Surface Nets (`extract_sdf_field`).
     SdfHalfspace {
         planes: Vec<([f64; 3], f64)>,
         blend_k: f64,
@@ -216,12 +201,9 @@ pub enum GeometryIntent {
         #[serde(default)]
         smooth_iters: Option<usize>,
     },
-    /// Sculta batch boolean union (`union([...])`).
     UnionAll {
         items: Vec<GeometryIntent>,
     },
-    /// Forma enhanced closed dynamic ribbon along a 3D node chain (`make_ribbon_from_chain`).
-    /// Generic for straps, collars, cloth ribbons, layered hair strands, cables, or trims.
     DynamicRibbon {
         nodes: Vec<[f64; 3]>,
         widths: Vec<f64>,
@@ -229,8 +211,6 @@ pub enum GeometryIntent {
         #[serde(default)]
         ref_normal: Option<[f64; 3]>,
     },
-    /// Forma enhanced conformal spherical surface patch (`make_conformal_spherical_patch`) + optional solidify.
-    /// Generic for badges, armor plates, curved visors, decals, or surface ornaments.
     ConformalPatch {
         radius: f64,
         yaw_half_deg: f64,
@@ -244,7 +224,6 @@ pub enum GeometryIntent {
         #[serde(default)]
         thickness: Option<f64>,
     },
-    /// Forma enhanced watertight tapered capsule (`make_tapered_capsule`) with analytical UVs.
     TaperedCapsule {
         r_bottom: f64,
         r_top: f64,
@@ -254,7 +233,6 @@ pub enum GeometryIntent {
         #[serde(default)]
         hemi_rings: Option<usize>,
     },
-    /// Forma enhanced open surface sheet (`make_open_sheet`) with optional solidify thickness.
     OpenSheet {
         grid_rows: Vec<Vec<[f64; 3]>>,
         #[serde(default)]
@@ -262,7 +240,6 @@ pub enum GeometryIntent {
         #[serde(default)]
         thickness: Option<f64>,
     },
-    /// Stylized anime 2D-in-3D tubular vector stroke FX (`geometry::stroke_fx::stroke_to_polymesh`).
     AnimeStroke {
         points: Vec<geometry::stroke_fx::StrokePoint>,
         #[serde(default)]
@@ -272,7 +249,6 @@ pub enum GeometryIntent {
         #[serde(default)]
         emissive: Option<[f32; 3]>,
     },
-    /// Stylized anime sword-slash crescent arc FX (`geometry::stroke_fx::generate_slash_arc_mesh`).
     SlashArc {
         origin: [f64; 3],
         radius: f64,
@@ -318,7 +294,6 @@ impl DeformKind {
     }
 }
 
-/// Loverocks localized sculpting brush modes exposed via Forma `deform(...)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SculptBrushKind {
@@ -343,7 +318,6 @@ impl SculptBrushKind {
     }
 }
 
-/// Declarative Hullyeah / Forma post-construction conditioning stage inside `ConstructionIr`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "camelCase")]
 pub enum ConditioningStage {
@@ -476,7 +450,6 @@ fn default_simplify_dev() -> f64 {
     0.002
 }
 
-/// Composable topological, shaping, sculpting, vertex-color, conditioning, and symmetry modifiers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum ModifierOp {
@@ -509,7 +482,6 @@ pub enum ModifierOp {
         #[serde(default = "default_axis_z")]
         axis: String,
     },
-    /// Loverocks localized sculpting brush (`inflate`, `grab`, `pinch`, `flatten`, `crease`, `smooth`).
     Sculpt {
         mode: SculptBrushKind,
         center: [f64; 3],
@@ -520,7 +492,6 @@ pub enum ModifierOp {
         #[serde(default)]
         subdivs: Option<usize>,
     },
-    /// Loverocks 3D FBM Perlin noise normal displacement (`deform("noise", ...)`).
     NoiseDisplace {
         scale: f64,
         amp: f64,
@@ -531,7 +502,6 @@ pub enum ModifierOp {
         #[serde(default)]
         subdivs: Option<usize>,
     },
-    /// Loverocks 3D Worley/Voronoi cellular normal displacement (`deform("worley", ...)`).
     WorleyDisplace {
         scale: f64,
         amp: f64,
@@ -542,7 +512,6 @@ pub enum ModifierOp {
         #[serde(default)]
         subdivs: Option<usize>,
     },
-    /// Sculta vertex color / gradient / directional AO color bake (`vcolor(...)`, `COLOR_0`).
     VertexColor {
         #[serde(default)]
         color: Option<[f64; 3]>,
@@ -559,22 +528,18 @@ pub enum ModifierOp {
         #[serde(default)]
         faces: Option<String>,
     },
-    /// Sculta explicit export pivot (`pivot("origin"|"center"|"base")` or `pivot(at=(x,y,z))`).
     Pivot {
         #[serde(default)]
         mode: Option<String>,
         #[serde(default)]
         at: Option<[f64; 3]>,
     },
-    /// Sculta crease-angle smooth normals (`smooth(angle=..., weighted=...)`).
     SmoothNormals {
         angle_deg: f64,
         #[serde(default)]
         weighted: bool,
     },
-    /// Sculta flat hard-edge normals (`flat()`).
     FlatNormals,
-    /// Declarative Hullyeah / Forma conditioning stage executed with provenance tracking.
     Condition {
         #[serde(flatten)]
         stage: ConditioningStage,
@@ -603,7 +568,6 @@ pub enum ModifierOp {
     Rotate {
         euler_deg: [f64; 3],
     },
-    /// Non-destructive procedural modifier stack (`geometry::modifiers::ModifierStack`) evaluated by `UnifiedScene`.
     Stack {
         modifiers: Vec<geometry::modifiers::ModifierEntry>,
     },
@@ -622,7 +586,6 @@ fn default_true() -> bool {
     true
 }
 
-/// Declarative spatial relationship between a component and the scene or another component.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub enum SpatialRelation {
@@ -666,7 +629,6 @@ impl Default for SpatialRelation {
     }
 }
 
-/// Semantic geometric constraints verified post-build against actual Forma `PolyMesh` geometry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SemanticConstraint {

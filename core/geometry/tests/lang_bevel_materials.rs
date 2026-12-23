@@ -1,4 +1,3 @@
-//! #173: bevel(vertical) rebuilds a prism; per-face materials must survive.
 
 use geometry::core::Scene;
 use geometry::lang::{eval_script, Dialect};

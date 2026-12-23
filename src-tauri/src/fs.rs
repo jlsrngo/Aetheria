@@ -1,7 +1,3 @@
-//! Aetheria Project File System Module (Pure Rust)
-//!
-//! Provides isolated, safe filesystem access strictly bound to the active project folder.
-//! Agent CANNOT read or write files outside the designated workspace directory.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,7 +38,6 @@ fn resolve_safe_path(base_dir: &str, relative_path: &str) -> Result<PathBuf, Str
         return Ok(canonical);
     }
 
-    // Walk up to the deepest existing ancestor to guard against symlink escapes on new subdirs
     let mut probe = target.clone();
     while let Some(parent) = probe.parent() {
         if parent.exists() {
@@ -84,7 +79,6 @@ pub fn list_project_files(directory: String) -> Result<Vec<ProjectFileEntry>, St
         let path = item.path();
         let name = item.file_name().to_string_lossy().to_string();
 
-        // Skip hidden dotfiles and node_modules / target directories for efficiency
         if name.starts_with('.') || name == "node_modules" || name == "target" {
             continue;
         }
@@ -155,7 +149,6 @@ mod tests {
         let files = list_project_files(current_dir.clone()).unwrap();
         assert!(!files.is_empty());
 
-        // Test traversal protection (existing and nonexistent multi-level parent)
         assert!(read_project_file(current_dir.clone(), "../../escaped.txt".to_string()).is_err());
         assert!(write_project_file(
             current_dir,

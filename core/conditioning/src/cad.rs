@@ -4,7 +4,6 @@ use crate::repair::{fill_holes, fix_normals, weld_ex};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-/// Diagnostic report returned by `align_principal`.
 #[derive(Debug, Clone)]
 pub struct CadAlignReport {
     pub method: &'static str,
@@ -12,14 +11,6 @@ pub struct CadAlignReport {
     pub axis_aligned_area_ratio: f64,
 }
 
-/// Align a mesh's canonical principal axes to world `(X, Y, Z)` for CAD/Forma ingestion.
-///
-/// - `mode`: `"auto"` (default: snaps orthogonal dominant planar face clusters when they cover
-///   >=25% of surface area, falling back to area-weighted PCA on organic/noisy scans),
-///   `"faces"` (force dominant planar face frame), or `"pca"` (force area-weighted PCA).
-/// - `prefer_up`: `"z"` / `"current"` (default: keep whichever principal axis is closest to `+Z`
-///   pointing upward so tilted scans snap upright without flipping), `"tallest"` (longest extent
-///   to `+Z`), or `"shortest"` (shortest extent to `+Z`).
 pub fn align_principal(mesh: &mut Mesh, prefer_up: &str, mode: &str) -> CadAlignReport {
     if mesh.verts.is_empty() || mesh.tris.is_empty() {
         return CadAlignReport {
@@ -47,7 +38,6 @@ pub fn align_principal(mesh: &mut Mesh, prefer_up: &str, mode: &str) -> CadAlign
         }
     };
 
-    // Measure span along each orthonormal frame axis
     let mut extents = [0.0_f64; 3];
     for k in 0..3 {
         let ax = frame[k];
@@ -65,7 +55,6 @@ pub fn align_principal(mesh: &mut Mesh, prefer_up: &str, mode: &str) -> CadAlign
         extents[k] = (hi - lo).max(0.0);
     }
 
-    // Choose which axis becomes +Z
     let z_idx = match prefer_up.to_ascii_lowercase().as_str() {
         "tallest" | "longest" | "max" => {
             let mut best = 0;
@@ -86,7 +75,6 @@ pub fn align_principal(mesh: &mut Mesh, prefer_up: &str, mode: &str) -> CadAlign
             best
         }
         _ => {
-            // Default "z" / "current": axis closest to current world +Z
             let mut best = 0;
             let mut best_dot = frame[0].z.abs();
             for k in 1..3 {
@@ -109,7 +97,6 @@ pub fn align_principal(mesh: &mut Mesh, prefer_up: &str, mode: &str) -> CadAlign
     let (i0, i1) = (rem[0], rem[1]);
     let max_h = extents[i0].max(extents[i1]).max(1e-9);
     let x_idx = if (extents[i0] - extents[i1]).abs() <= 1e-3 * max_h {
-        // Nearly equal horizontal extents (square cross-section): pick axis closest to +X
         if frame[i0].x.abs() >= frame[i1].x.abs() {
             i0
         } else {
@@ -126,10 +113,8 @@ pub fn align_principal(mesh: &mut Mesh, prefer_up: &str, mode: &str) -> CadAlign
         x_axis = -x_axis;
     }
     let y_axis = z_axis.cross(x_axis).norm();
-    // Re-orthonormalize x_axis = y × z to guarantee exact right-handed frame (det = +1)
     let x_axis = y_axis.cross(z_axis).norm();
 
-    // Rotation angle from identity: R has rows (x_axis, y_axis, z_axis), trace = x.x + y.y + z.z
     let trace = (x_axis.x + y_axis.y + z_axis.z).clamp(-1.0, 3.0);
     let rotation_deg = ((trace - 1.0) * 0.5).clamp(-1.0, 1.0).acos().to_degrees();
 
@@ -147,7 +132,6 @@ pub fn align_principal(mesh: &mut Mesh, prefer_up: &str, mode: &str) -> CadAlign
     }
 }
 
-/// Fraction of total surface area whose face normals lie within `tol_deg` of `±X, ±Y, ±Z`.
 fn compute_axis_alignment_ratio(mesh: &Mesh, tol_deg: f64) -> f64 {
     let cos_t = tol_deg.to_radians().cos();
     let mut total = 0.0;
@@ -172,8 +156,6 @@ fn compute_axis_alignment_ratio(mesh: &Mesh, tol_deg: f64) -> f64 {
     }
 }
 
-/// Find dominant orthogonal planar face-normal frame using unsigned-axis Gauss-sphere clustering.
-/// Opposite parallel faces (`+n` and `-n`, e.g. top+bottom of a box) reinforce the same axis.
 fn dominant_face_normal_frame(mesh: &Mesh, min_coverage: f64) -> Option<[Vec3; 3]> {
     let mut faces: Vec<(Vec3, f64)> = Vec::with_capacity(mesh.tris.len());
     let mut total_area = 0.0;
@@ -191,7 +173,6 @@ fn dominant_face_normal_frame(mesh: &Mesh, min_coverage: f64) -> Option<[Vec3; 3
         return None;
     }
 
-    // Sort largest faces first so dominant planes seed the clusters cleanly
     faces.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
 
     let cos_cluster = 10.0_f64.to_radians().cos();
@@ -237,7 +218,6 @@ fn dominant_face_normal_frame(mesh: &Mesh, min_coverage: f64) -> Option<[Vec3; 3
         return None;
     }
 
-    // Search top pairs for highest-coverage nearly orthogonal pair (|a · b| < 0.20)
     let top_k = clusters.len().min(16);
     let mut best_pair: Option<(usize, usize, f64)> = None;
     for i in 0..top_k {
@@ -268,7 +248,6 @@ fn dominant_face_normal_frame(mesh: &Mesh, min_coverage: f64) -> Option<[Vec3; 3
     let mut e1 = (clusters[j].axis - e0 * clusters[j].axis.dot(e0)).norm();
     let mut e2 = e0.cross(e1).norm();
 
-    // Two orthogonalized weighted refinement iterations against all near-aligned faces
     let refine_cos = 12.0_f64.to_radians().cos();
     for _ in 0..2 {
         let axes = [e0, e1, e2];
@@ -290,7 +269,6 @@ fn dominant_face_normal_frame(mesh: &Mesh, min_coverage: f64) -> Option<[Vec3; 3
                 weights[k] += area;
             }
         }
-        // Order by refined weight descending before Gram-Schmidt so the strongest planes anchor the frame
         let mut ord = [0usize, 1, 2];
         ord.sort_by(|&a, &b| {
             weights[b]
@@ -318,7 +296,6 @@ fn dominant_face_normal_frame(mesh: &Mesh, min_coverage: f64) -> Option<[Vec3; 3
     Some([e0, e1, e2])
 }
 
-/// Area-weighted surface covariance PCA frame via exact 3x3 symmetric Jacobi eigensolver.
 fn area_weighted_pca_frame(mesh: &Mesh) -> [Vec3; 3] {
     let default = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -343,7 +320,6 @@ fn area_weighted_pca_frame(mesh: &Mesh) -> [Vec3; 3] {
     }
     mean = mean / total_area;
 
-    // Exact area-weighted triangle covariance: A/12 * (9*m*m^T + a*a^T + b*b^T + c*c^T)
     let mut cov = [[0.0_f64; 3]; 3];
     for &t in &mesh.tris {
         let a = mesh.verts[t[0]] - mean;
@@ -429,12 +405,6 @@ fn area_weighted_pca_frame(mesh: &Mesh) -> [Vec3; 3] {
     }
 }
 
-/// Trim lumpy/rounded/noisy mesh bottoms against an exact horizontal plane `z = min.z + cut_depth`,
-/// cap all resulting cross-section loops with planar ear-clipped triangles, and translate to `z = 0.0`.
-///
-/// Guarantees a dead-flat, grounded (`min.z == 0.0`), watertight CAD datum base suitable for
-/// Forma booleans/workplanes and stable rigid-body simulation.
-/// Returns the number of flat base-cap triangles created.
 pub fn flatten_base(mesh: &mut Mesh, tol_ratio: f64, depth: Option<f64>) -> usize {
     let bb = mesh.aabb();
     if !bb.is_valid() || mesh.tris.is_empty() {
@@ -450,7 +420,6 @@ pub fn flatten_base(mesh: &mut Mesh, tol_ratio: f64, depth: Option<f64>) -> usiz
         .clamp(1e-6, h * 0.49);
     let mut z_cut = bb.min.z + cut_depth;
 
-    // Symbolic perturbation: avoid slicing directly through an existing vertex height
     for _ in 0..8 {
         if mesh.verts.iter().any(|v| (v.z - z_cut).abs() <= 1e-9 * h) {
             z_cut += 1.37e-7 * h;
@@ -487,7 +456,6 @@ pub fn flatten_base(mesh: &mut Mesh, tol_ratio: f64, depth: Option<f64>) -> usiz
         Vec::new()
     };
 
-    // Shared edge intersection cache (scoped per part so multi-part touching seams stay separate!)
     let mut edge_cache: HashMap<(u16, usize, usize), usize> = HashMap::new();
 
     let get_cut_vert = |part_id: u16,
@@ -565,7 +533,6 @@ pub fn flatten_base(mesh: &mut Mesh, tol_ratio: f64, depth: Option<f64>) -> usiz
                 }
             }
             1 => {
-                // Rotate so index 0 is the single above vertex
                 let rot = if above[0] {
                     0
                 } else if above[1] {
@@ -595,7 +562,6 @@ pub fn flatten_base(mesh: &mut Mesh, tol_ratio: f64, depth: Option<f64>) -> usiz
                 }
             }
             2 => {
-                // Rotate so index 2 is the single below vertex (0 & 1 are above)
                 let rot = if !above[2] {
                     0
                 } else if !above[0] {
@@ -645,7 +611,6 @@ pub fn flatten_base(mesh: &mut Mesh, tol_ratio: f64, depth: Option<f64>) -> usiz
     mesh.tri_mat = new_mats;
     mesh.tri_part = new_parts;
 
-    // Weld degenerate micro-edges while preserving separate parts, then cap all flat cut loops!
     let isolate_parts = mesh.used_part_count() > 1;
     weld_ex(mesh, (h * 1e-7).max(1e-8), isolate_parts);
     let tris_before_cap = mesh.tris.len();
@@ -653,7 +618,6 @@ pub fn flatten_base(mesh: &mut Mesh, tol_ratio: f64, depth: Option<f64>) -> usiz
     fill_holes(mesh, max_loop);
     fix_normals(mesh);
 
-    // Shift flattened cut plane cleanly to exact z = 0.0
     for v in &mut mesh.verts {
         v.z -= z_cut;
         if v.z.abs() < 1e-10 {
@@ -686,7 +650,6 @@ impl PartialOrd for PlanarCand {
 }
 impl Ord for PlanarCand {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap by cost
         other
             .cost
             .partial_cmp(&self.cost)
@@ -696,14 +659,6 @@ impl Ord for PlanarCand {
     }
 }
 
-/// Coplanar & collinear-crease CAD facet simplification via exact half-edge collapse (`u -> v`).
-///
-/// - Collapses redundant interior flat-face vertices (1 plane) and straight-ridge collinear
-///   vertices (2 planes whose intersection line passes through `v`), while strictly locking
-///   3-plane CAD corners, curved surfaces exceeding `max_angle_deg`, material seams, and part boundaries.
-/// - Preserves watertightness (`WT=ok`), exact CAD corners/dimensions, and never introduces drift
-///   against original triangle normals.
-/// - Returns the number of triangles removed.
 pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) -> usize {
     let initial_tris = mesh.tris.len();
     if initial_tris <= 4 || mesh.verts.is_empty() {
@@ -759,14 +714,12 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
             return None;
         }
 
-        // Gather alive triangles around u and check shared edge (u, v)
         let mut shared_tris = 0usize;
         let mut u_neighbors: HashSet<usize> = HashSet::with_capacity(tu_list.len() + 2);
         let mut u_part: Option<u16> = None;
         let mut shared_mats: [Option<u16>; 2] = [None, None];
         let mut other_mats_at_u: HashSet<u16> = HashSet::new();
 
-        // Cluster normals of triangles incident to u (max 2 clusters allowed!)
         let mut clusters: Vec<Vec3> = Vec::with_capacity(3);
         let mut max_plane_err = 0.0_f64;
         let pv = verts[v];
@@ -792,7 +745,7 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
                 let p = mesh.tri_part[ti];
                 if let Some(prev_p) = u_part {
                     if prev_p != p {
-                        return None; // Never collapse across part boundary
+                        return None;
                     }
                 } else {
                     u_part = Some(p);
@@ -802,7 +755,6 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
                 other_mats_at_u.insert(mesh.tri_mat[ti]);
             }
 
-            // Distance of target vertex `v` to the original plane of every triangle around `u`
             let n = orig_n[ti];
             if n.len_sq() < 0.5 {
                 return None;
@@ -815,7 +767,6 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
                 max_plane_err = dist;
             }
 
-            // Cluster plane normals around u: >2 distinct planes means u is a 3-plane CAD corner -> LOCK!
             let mut matched = false;
             for &cn in &clusters {
                 if n.dot(cn) >= cos_thresh {
@@ -835,7 +786,6 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
             return None;
         }
 
-        // Preserve material seams strictly: if u touches >1 material, only allow collapse along a 2-material seam edge
         if keep_mats && other_mats_at_u.len() > 1 {
             if other_mats_at_u.len() > 2 || shared_tris != 2 {
                 return None;
@@ -844,11 +794,10 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
                 return None;
             };
             if m0 == m1 {
-                return None; // Moving a seam vertex into the interior of one material would distort the seam!
+                return None;
             }
         }
 
-        // Boundary check: count boundary edges at u and verify link condition |N(u) ∩ N(v)| == shared_tris
         let mut v_neighbors: HashSet<usize> = HashSet::with_capacity(tv_list.len() + 2);
         let mut v_tri_sets: HashSet<[usize; 3]> = HashSet::with_capacity(tv_list.len());
         for &ti in tv_list {
@@ -871,10 +820,9 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
             .filter(|w| **w != v && v_neighbors.contains(w))
             .count();
         if common_neighbors != shared_tris {
-            return None; // Violates manifold link condition!
+            return None;
         }
 
-        // Check if u is on an open boundary edge (any edge (u, w) with only 1 incident alive tri)
         let mut edge_cnt: HashMap<usize, usize> = HashMap::with_capacity(u_neighbors.len());
         for &ti in tu_list {
             if !alive[ti] {
@@ -888,18 +836,16 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
         }
         let u_on_boundary = edge_cnt.values().any(|&c| c == 1);
         if u_on_boundary && shared_tris != 1 {
-            return None; // Only allow boundary vertices to collapse along the boundary edge itself!
+            return None;
         }
 
-        // Verify every surviving triangle incident to u remains non-degenerate, non-flipped,
-        // consistent with its original plane normal, and doesn't duplicate an existing triangle at v.
         for &ti in tu_list {
             if !alive[ti] {
                 continue;
             }
             let t = tris[ti];
             if t[0] == v || t[1] == v || t[2] == v {
-                continue; // This triangle will be removed
+                continue;
             }
             let nt_v = [
                 if t[0] == u { v } else { t[0] },
@@ -909,7 +855,7 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
             let mut key = nt_v;
             key.sort_unstable();
             if v_tri_sets.contains(&key) {
-                return None; // Would create duplicate/non-manifold face!
+                return None;
             }
             let p0 = verts[nt_v[0]];
             let p1 = verts[nt_v[1]];
@@ -920,7 +866,6 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
                 return None;
             }
             let new_n = cr / area2;
-            // Check against BOTH current normal and original uncollapsed normal (zero cumulative drift!)
             let old_cr = (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]);
             let old_len = old_cr.len();
             if old_len < 1e-14 || new_n.dot(old_cr / old_len) < cos_thresh {
@@ -932,11 +877,9 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
         }
 
         let edge_len = (pv - verts[u]).len();
-        // Prioritize zero-deviation collapses and shorter edges (clean triangulations!)
         Some(max_plane_err * 1000.0 + edge_len * 1e-3)
     };
 
-    // Seed heap with all valid directed half-edges
     let mut heap: BinaryHeap<PlanarCand> = BinaryHeap::with_capacity(nt * 2);
     let mut seeded: HashSet<(usize, usize)> = HashSet::with_capacity(nt * 3);
     for &t in &tris {
@@ -975,7 +918,6 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
         if vert_gen[cand.u] != cand.gen_u || vert_gen[cand.v] != cand.gen_v {
             continue;
         }
-        // Re-validate under current live topology
         if evaluate_half_edge(
             cand.u,
             cand.v,
@@ -994,7 +936,6 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
         let u = cand.u;
         let v = cand.v;
 
-        // Collect affected neighbors before mutating
         let mut affected_verts: HashSet<usize> = HashSet::new();
         affected_verts.insert(v);
         let u_tris_snapshot: Vec<usize> = vert_tris[u]
@@ -1026,13 +967,11 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
         vert_tris[u].clear();
         vert_gen[u] = vert_gen[u].wrapping_add(1);
 
-        // Clean dead entries on affected vertices and bump their generations
         for &w in &affected_verts {
             vert_tris[w].retain(|&ti| alive[ti]);
             vert_gen[w] = vert_gen[w].wrapping_add(1);
         }
 
-        // Re-evaluate all half-edges touching affected vertices
         let mut recheck: HashSet<(usize, usize)> = HashSet::new();
         for &w in &affected_verts {
             for &ti in &vert_tris[w] {
@@ -1069,7 +1008,6 @@ pub fn simplify_planar(mesh: &mut Mesh, max_angle_deg: f64, max_dev_ratio: f64) 
         return 0;
     }
 
-    // Compact surviving triangles and vertices cleanly
     let mut new_tris = Vec::with_capacity(live_tris);
     let mut new_uvs = if keep_uvs {
         Vec::with_capacity(live_tris)

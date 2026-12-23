@@ -1,12 +1,8 @@
-//! 4-RoSy cross-field computation (crease-locked, parallel-transport diffusion).
 use crate::math::Vec3;
 use crate::mesh::Mesh;
 
 use super::types::uv_dist_sq;
 
-// ============================================================================
-// Field-Aligned Quad Retopology (`retopo=true`, `all_quads=true`)
-// ============================================================================
 
 #[inline]
 pub(crate) fn edge_key_u64(u: usize, v: usize) -> u64 {
@@ -18,17 +14,12 @@ pub(crate) fn edge_key_u64(u: usize, v: usize) -> u64 {
     (lo << 32) | hi
 }
 
-/// Compute per-vertex orthonormal 4-RoSy cross-field `(u, v)` in each vertex's tangent plane.
-/// Sharp creases (`dihedral > crease_deg`), boundary edges, material/part seams, and UV seams
-/// act as hard tangent constraints; unconstrained vertices are seeded via Taubin's discrete
-/// curvature tensor and smoothed with 8 iterations of parallel-transport 4-RoSy diffusion.
 pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bool) -> Vec<(Vec3, Vec3)> {
     let nv = mesh.verts.len();
     if nv == 0 {
         return Vec::new();
     }
 
-    // 1) Smooth area-weighted vertex normals & face normals
     let mut v_norms = vec![Vec3::ZERO; nv];
     let mut f_norms = Vec::with_capacity(mesh.tris.len());
     for &t in &mesh.tris {
@@ -50,7 +41,6 @@ pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bo
         };
     }
 
-    // 2) Build undirected edge adjacency & detect hard feature/seam/boundary constraints
     let has_uvs = preserve_uvs && mesh.has_uvs();
     let has_mats = mesh.has_materials();
     let has_parts = mesh.has_parts();
@@ -68,7 +58,6 @@ pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bo
     let mut locked_cnt: Vec<u32> = vec![0; nv];
     let mut v_nbrs: Vec<Vec<usize>> = vec![Vec::new(); nv];
 
-    // Curvature tensor accumulation in local tangent basis (t1, t2): [m00, m01, m11]
     let mut basis_t1 = Vec::with_capacity(nv);
     let mut basis_t2 = Vec::with_capacity(nv);
     for &n in &v_norms {
@@ -102,7 +91,6 @@ pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bo
             let e_len = e_len2.sqrt();
             let e_dir = e_vec / e_len;
 
-            // Check if boundary, crease, material/part seam, or UV seam
             let is_feature = if j - idx != 2 {
                 true
             } else {
@@ -125,7 +113,6 @@ pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bo
                     let proj = e_dir - n * n.dot(e_dir);
                     if proj.len_sq() > 1e-12 {
                         let d = proj.norm();
-                        // Align sign with existing accumulated feature tangent (4-RoSy mod 90°)
                         let acc = if locked_cnt[vi] == 0 {
                             d
                         } else {
@@ -139,7 +126,6 @@ pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bo
                 }
             }
 
-            // Taubin directional curvature estimate at endpoints
             for &(vi, vj) in &[(u, v), (v, u)] {
                 let n = v_norms[vi];
                 let ev = mesh.verts[vj] - mesh.verts[vi];
@@ -159,7 +145,6 @@ pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bo
         idx = j;
     }
 
-    // 3) Initialize cross-field direction `u_dir[v]` in tangent plane
     let mut u_dir = Vec::with_capacity(nv);
     let mut is_locked = vec![false; nv];
     for vi in 0..nv {
@@ -172,7 +157,6 @@ pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bo
                 continue;
             }
         }
-        // Principal eigenvector of 2x2 symmetric curvature tensor [a, b; b, c]
         let [a, b, c] = curv_m[vi];
         let diff = a - c;
         let disc = (diff * diff + 4.0 * b * b).sqrt();
@@ -185,7 +169,6 @@ pub(crate) fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bo
         u_dir.push(dir);
     }
 
-    // 4) 8 iterations of parallel-transport 4-RoSy field smoothing (Instant Meshes style)
     let mut next_u = u_dir.clone();
     for _ in 0..8 {
         for vi in 0..nv {
@@ -233,7 +216,6 @@ pub(crate) fn best_rosy4_rep(d: Vec3, ref_u: Vec3, ref_v: Vec3) -> Vec3 {
             d * -1.0
         }
     } else {
-        // Rotate d by ±90° in tangent plane around `ref_u x ref_v` so it aligns with `ref_u`
         let n = ref_u.cross(ref_v);
         let rot90 = n.cross(d);
         if rot90.dot(ref_u) >= 0.0 {

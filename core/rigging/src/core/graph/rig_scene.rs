@@ -1,4 +1,3 @@
-//! Complete Compositional Rig System (`rig_scene.rs`): Skeleton + Controls + Constraints + Skin Bindings.
 
 use crate::core::clip::Clip;
 use crate::core::constraints::{
@@ -11,7 +10,6 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Self-contained arbitrary Rig System (analogous to `geometry::core::Scene` and `motion_core::SimulationWorld`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RigSystem {
     pub skeleton: RigSkeleton,
@@ -20,31 +18,22 @@ pub struct RigSystem {
     pub bindings: BTreeMap<String, SkinBinding>,
     #[serde(default)]
     pub shape_keys: BTreeMap<String, crate::shapekeys::ShapeKeyBank>,
-    /// Full driver system instances (kernel parity K-RIG16).
     #[serde(default)]
     pub drivers: Vec<crate::core::drivers::driver_system::DriverInstance>,
-    /// RBF/PSD corrective systems (kernel parity K-RIG16).
     #[serde(default)]
     pub rbf_systems: Vec<crate::core::drivers::driver_system::RbfSystem>,
-    /// Explicit per-part skinning mode (`Lbs`, `Dqs`, `DqsScaled`, `Cor`, kernel K-RIG9).
     #[serde(default)]
     pub part_deform_modes: BTreeMap<String, crate::core::skinning::DeformStackKind>,
-    /// Multi-modifier sequential deform stacks per bound mesh part.
     #[serde(default)]
     pub part_deform_stacks: BTreeMap<String, Vec<crate::core::skinning::DeformStackEntry>>,
-    /// Per-part vertex-group mask weights (`part -> group_name -> per-vertex 0..1`).
     #[serde(default)]
     pub part_vertex_masks: BTreeMap<String, BTreeMap<String, Vec<f32>>>,
-    /// Full metadata-preserving constraint stack entries (`RIG-03`: enabled/influence/space/constinv).
     #[serde(default)]
     pub constraint_entries: Vec<crate::core::drivers::constraints_stack::RigConstraintEntry>,
-    /// Authored pose library attached to this rig (`RIG-08`).
     #[serde(default)]
     pub pose_library: crate::core::graph::pose_library::PoseLibrary,
 }
 
-/// Whether a constraint kind is evaluated by the sequential stack pass
-/// (everything except the legacy phased kinds).
 fn is_stack_evaluated_kind(c: &crate::core::drivers::constraints::RigConstraint) -> bool {
     use crate::core::drivers::constraints::RigConstraint as C;
     matches!(
@@ -111,8 +100,6 @@ impl RigSystem {
         self.controls.insert(name.into(), value);
     }
 
-    /// Applies local `(pos, rot)` pose overrides onto matching bones (e.g. from `Motion` evaluation).
-    /// Returns the sorted list of bone IDs that matched and were updated.
     pub fn apply_bone_poses(&mut self, poses: &BTreeMap<String, (Vec3, Quat)>) -> Vec<String> {
         let mut applied = Vec::new();
         for (id, (pos, rot)) in poses {
@@ -125,7 +112,6 @@ impl RigSystem {
         applied
     }
 
-    /// Resets all bone pose offsets back to rest (`Vec3::ZERO`, `Quat::IDENTITY`).
     pub fn reset_pose(&mut self) {
         for bone in self.skeleton.bones.values_mut() {
             bone.local_pos = Vec3::ZERO;
@@ -133,14 +119,10 @@ impl RigSystem {
         }
     }
 
-    /// Evaluates drivers, constraints (AimAt, CopyRot, FABRIK IK, stack entries), and joint limits
-    /// non-destructively on a transient skeleton copy, returning world-space poses.
     pub fn evaluate(&self) -> Result<BTreeMap<String, BoneWorldPose>, String> {
         self.evaluate_with_shape_keys().map(|(poses, _)| poses)
     }
 
-    /// Evaluates constraints, driver system, and RBF correctives, returning BOTH world-space poses
-    /// AND the resulting shape-key banks (`RIG-03` & `RIG-04` wiring for `UnifiedScene`).
     pub fn evaluate_with_shape_keys(
         &self,
     ) -> Result<
@@ -153,8 +135,6 @@ impl RigSystem {
         let mut eval_skel = self.skeleton.clone();
         let _ = eval_skel.topo_order()?;
         evaluate_rig_constraints(&mut eval_skel, &self.controls, &self.constraints)?;
-        // Stack-evaluated constraint kinds (K-RIG4+) apply after the legacy
-        // phased pass, preserving order and explicit `constraint_entries` metadata (RIG-03).
         {
             let mut new_entries: Vec<crate::core::drivers::constraints_stack::RigConstraintEntry> =
                 self.constraints
@@ -210,10 +190,6 @@ impl RigSystem {
         Ok(())
     }
 
-    /// Evaluates the full driver system in place: bone-channel and
-    /// custom-prop targets mutate the skeleton; shape-key targets write
-    /// into `shape_keys` banks; RBF/PSD correctives blend afterwards.
-    /// Returns the number of applied drivers.
     pub fn evaluate_drivers_in_place(&mut self) -> Result<usize, String> {
         let applied = crate::core::drivers::driver_system::evaluate_driver_system(
             &mut self.skeleton,
@@ -226,13 +202,10 @@ impl RigSystem {
         Ok(applied)
     }
 
-    /// Runs `lint` track hygiene & skin weight validation over this rig system.
     pub fn lint_hygiene(&self) -> crate::core::bridge::RigHygieneReport {
         crate::core::bridge::lint_rig_hygiene(self)
     }
 
-    /// Evaluates pose-driven corrective shape keys on every attached `ShapeKeyBank`
-    /// using the live bone local rotations.
     pub fn evaluate_shape_key_drivers(&mut self) {
         let rots: BTreeMap<String, Quat> = self
             .skeleton
@@ -245,12 +218,10 @@ impl RigSystem {
         }
     }
 
-    /// Seamless IK->FK Visual Keying Snap directly on `self.skeleton`.
     pub fn snap_fk_to_ik_in_place(&mut self) -> Result<Vec<String>, String> {
         snap_fk_to_ik(&mut self.skeleton, &self.constraints)
     }
 
-    /// Seamless FK->IK target & pole query for switching a chain onto an IK constraint without pop.
     pub fn snap_ik_from_fk(
         &self,
         tip_bone: &str,
@@ -259,7 +230,6 @@ impl RigSystem {
         snap_ik_target_from_fk(&self.skeleton, tip_bone, chain_len)
     }
 
-    /// Full FK->IK snap setup (recovered pole + per-bone stretch ratios).
     pub fn snap_ik_setup_from_fk(
         &self,
         tip_bone: &str,
@@ -272,12 +242,10 @@ impl RigSystem {
         )
     }
 
-    /// Bakes the evaluated constraint stack into bone channels (visual keying).
     pub fn bake_visual_keying(&mut self) -> Result<Vec<String>, String> {
         crate::core::drivers::constraints::bake_visual_keying(&mut self.skeleton, &self.constraints)
     }
 
-    /// Captures a keep-transform dynamic parent switch for `bone`.
     pub fn compute_parent_switch(
         &self,
         bone: &str,
@@ -286,7 +254,6 @@ impl RigSystem {
         crate::core::drivers::constraints::compute_parent_switch(&self.skeleton, bone, targets)
     }
 
-    /// Applies a captured parent switch at the given influence.
     pub fn apply_parent_switch(
         &mut self,
         switch: &crate::core::drivers::constraints::ParentSwitch,
@@ -295,8 +262,6 @@ impl RigSystem {
         crate::core::drivers::constraints::apply_parent_switch(&mut self.skeleton, switch, influence)
     }
 
-    /// Inserts twist bones along `bone` and redistributes `part_name`
-    /// binding weights by projection bin (kernel parity K-RIG14).
     pub fn bake_twist_bones(
         &mut self,
         bone: &str,
@@ -318,8 +283,6 @@ impl RigSystem {
         )
     }
 
-    /// Distributes the limb bone's current twist across its twist bones
-    /// (swing stays on the limb bone; see `distribute_twist_pose`).
     pub fn distribute_twist_pose(
         &mut self,
         bone: &str,
@@ -328,8 +291,6 @@ impl RigSystem {
         crate::core::deform::skinning::distribute_twist_pose(&mut self.skeleton, bone, twist_ids)
     }
 
-    /// Rest-frame invariant runtime pose retargeting from `src` onto `self.skeleton` via `bone_map`
-    /// (`src_bone -> dst_bone`), scaling local translation deltas by matching bone length ratio.
     pub fn retarget_pose_from(
         &mut self,
         src: &RigSkeleton,
@@ -358,7 +319,6 @@ impl RigSystem {
             else {
                 continue;
             };
-            // World rotation delta applied to target rest orientation
             let q_delta_world = (sw.world_rot * sr.world_rot.inverse()).normalize();
             let dst_parent_world_rot = self.skeleton.bones[&dst_id]
                 .parent
@@ -385,13 +345,6 @@ impl RigSystem {
         Ok(updated)
     }
 
-    /// Proportion-aware retarget (kernel parity K-RIG22): like
-    /// `retarget_pose_from` but transfers rotation through freshly
-    /// evaluated parent world rotations (correct propagation along the
-    /// destination chain), scales local translations by per-bone length
-    /// ratios, and optionally transfers bone scale channels. Root
-    /// translation additionally scales by the mapped root pairs' length
-    /// ratio when `scale_root_translation` is set.
     pub fn retarget_pose_full(
         &mut self,
         src: &RigSkeleton,
@@ -410,7 +363,6 @@ impl RigSystem {
         let src_rest = src.evaluate_world_poses()?;
         let src_world = src_eval.evaluate_world_poses()?;
         let dst_rest = self.skeleton.evaluate_world_poses()?;
-        // Root-pair length ratio for whole-body translation scaling.
         let root_ratio = {
             let mut ratio = 1.0f32;
             for (s, d) in bone_map.iter() {
@@ -443,7 +395,6 @@ impl RigSystem {
             ) else {
                 continue;
             };
-            // Fresh destination poses reflect already-retargeted parents.
             let dst_now = self.skeleton.evaluate_world_poses()?;
             let q_delta_world = (sw.world_rot * sr.world_rot.inverse()).normalize();
             let parent_wr = self.skeleton.bones[&dst_id]
@@ -477,11 +428,6 @@ impl RigSystem {
         Ok(updated)
     }
 
-    /// Foot locking (kernel parity K-RIG22): pins `foot_bone`'s head and
-    /// orientation to the target plant pose by solving the leg chain
-    /// (from `chain_root` to the foot) with the IK solver, then aligning
-    /// the foot bone's world rotation about its own head. Returns the
-    /// final foot-head error vector (target − actual).
     pub fn lock_foot(
         &mut self,
         foot_bone: &str,
@@ -489,7 +435,6 @@ impl RigSystem {
         target_head: Vec3,
         target_rot: Quat,
     ) -> Result<Vec3, String> {
-        // Walk foot -> chain_root to count the chain.
         let mut chain_len = 0usize;
         let mut cur = Some(foot_bone.to_string());
         let mut found_root = false;
@@ -524,7 +469,6 @@ impl RigSystem {
                 target_bone: None,
             },
         )?;
-        // Align foot orientation about its own head (position-invariant).
         let poses = self.skeleton.evaluate_world_poses()?;
         let parent_wr = self.skeleton.bones[foot_bone]
             .parent
@@ -540,13 +484,6 @@ impl RigSystem {
         Ok(target_head - after[foot_bone].world_head)
     }
 
-    /// Roadmap M08: retargets a whole `Clip` frame-by-frame from `src` onto this skeleton.
-    ///
-    /// Per clip time, link tracks (matched by link name) become source bone local poses and
-    /// are retargeted with the same rest-frame semantics as [`Self::retarget_pose_from`]
-    /// (world-space rotation deltas, translation scaled by bone-length ratio). Returns
-    /// destination bone local poses per frame, aligned with `clip.times`. This system is
-    /// not mutated.
     pub fn retarget_clip_from(
         &self,
         src: &RigSkeleton,
@@ -601,7 +538,6 @@ impl RigSystem {
         Ok(frames)
     }
 
-    /// Runs automatic post-bind skin quality evaluation + corrective weight smoothing on `part_name`.
     pub fn auto_tune_skin(
         &mut self,
         part_name: &str,
@@ -701,7 +637,6 @@ mod tests {
             .add_bone(RigBone::new("prop", None, Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 1.5, 0.0)))
             .unwrap();
 
-        // ChildOf space switching + LimitRotation constraint
         rig.constraints.push(RigConstraint::ChildOf {
             name: "grab".into(),
             bone: "prop".into(),
@@ -735,7 +670,6 @@ mod tests {
             crate::shapekeys::VISEME_PHONEME_KEYS.len(),
         );
 
-        // Retarget onto taller skeleton
         let mut tall = RigSystem::new();
         tall.skeleton
             .add_bone(RigBone::new("torso", None, Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0)))
@@ -754,7 +688,6 @@ mod tests {
 
     #[test]
     fn retarget_full_transfers_rotation_scale_and_proportions() {
-        // Source: hips->spine unit bones; destination twice as tall.
         let mut src = RigSystem::new();
         src.skeleton
             .add_bone(RigBone::new("hips", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)))
@@ -791,14 +724,10 @@ mod tests {
             .retarget_pose_full(&src.skeleton, &src_poses, &map, true, true)
             .unwrap();
         assert_eq!(updated.len(), 2);
-        // Root translation scaled by height ratio (2x): 0.1 -> 0.2.
         assert!((dst.skeleton.bones["pelvis"].local_pos.y - 0.2).abs() < 1e-5);
-        // Spine local translation scaled by bone ratio (2x): 0.2 -> 0.4.
         assert!((dst.skeleton.bones["chest"].local_pos.x - 0.4).abs() < 1e-5);
-        // Rotation transferred (world delta over dest rest = RotZ90 local here).
         let (ex, ey, ez) = dst.skeleton.bones["chest"].local_rotation().to_euler(glam::EulerRot::XYZ);
         assert!((ez.to_degrees() - 90.0).abs() < 1e-3, "chest rz {ez} ex={ex} ey={ey}");
-        // Scale transferred.
         assert_eq!(dst.skeleton.bones["chest"].scale, Vec3::new(1.5, 1.0, 1.0));
     }
 
@@ -818,7 +747,6 @@ mod tests {
             .add_bone(RigBone::new("foot", Some("shin".into()), Vec3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.15, 0.05)))
             .unwrap();
         let plant = Vec3::new(0.0, 0.0, 0.1);
-        // Body shifts sideways; foot follows (unlocked).
         rig.skeleton.bones.get_mut("pelvis").unwrap().local_pos.x = 0.3;
         let err = rig.lock_foot("foot", "pelvis", plant, Quat::IDENTITY).unwrap();
         assert!(err.length() < 0.06, "foot planted, err {err:?}");
@@ -826,7 +754,6 @@ mod tests {
         assert!((poses["foot"].world_head - plant).length() < 0.06, "foot head {:?}", poses["foot"].world_head);
         let ang = 2.0 * poses["foot"].world_rot.w.clamp(-1.0, 1.0).acos();
         assert!(ang < 0.1, "foot orientation restored: {ang}");
-        // Ancestor validation.
         assert!(rig.lock_foot("foot", "thigh", plant, Quat::IDENTITY).is_ok());
         assert!(rig.lock_foot("pelvis", "foot", plant, Quat::IDENTITY).is_err());
     }
@@ -853,7 +780,6 @@ mod tests {
         assert_eq!(pts.len(), 3);
         assert_eq!(pts[2], Vec3::new(2.0, 2.0, 0.0));
         let tangents = motion_path_tangents(&pts);
-        // Middle tangent = direction (2,0)->(0,2) normalized: (2,2)/|..|.
         let expect = Vec3::new(2.0, 2.0, 0.0).normalize();
         assert!((tangents[1] - expect).length() < 1e-5, "tangent {:?}", tangents[1]);
         let resampled = resample_path_uniform(&pts, 1.0);
@@ -868,14 +794,12 @@ mod tests {
         use crate::core::math::{Quat as MathQuat, Vec3 as MathVec3};
         use crate::core::{Clip, LinkId, LinkTrack};
 
-        // Source rig: root bone length 1 (head (0,0,0) -> tail (0,1,0) via RigBone::new semantics).
         let mut src_rig = RigSystem::new();
         src_rig
             .skeleton
             .add_bone(RigBone::new("root", None, Vec3::ZERO, Vec3::Y))
             .unwrap();
 
-        // Clip with 3 frames; root local pos y grows 0.1 -> 0.2 -> 0.3.
         let mut clip = Clip::new("wave", 1.0, 2.0, false);
         assert_eq!(clip.times.len(), 3);
         clip.link_tracks.push(LinkTrack {
@@ -890,7 +814,6 @@ mod tests {
             scales: vec![MathVec3::ONE; 3],
         });
 
-        // Destination rig: torso bone length 2 (twice the source).
         let mut tall = RigSystem::new();
         tall.skeleton
             .add_bone(RigBone::new("torso", None, Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0)))
@@ -912,7 +835,6 @@ mod tests {
             assert!(rot.angle_between(Quat::IDENTITY) < 1e-4);
         }
 
-        // Empty clip and unmapped tracks are hard errors.
         let empty = Clip::new("empty", 1.0, 2.0, false);
         assert!(tall.retarget_clip_from(&src_rig.skeleton, &empty, &bmap).is_err());
     }

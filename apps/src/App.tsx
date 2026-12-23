@@ -20,8 +20,6 @@ const queryClient = new QueryClient({
 const isFileProtocol = typeof window !== 'undefined' && window.location.protocol === 'file:';
 const RouterComponent = isFileProtocol ? HashRouter : BrowserRouter;
 
-// Auto-refresh model catalog from API on app launch (fire-and-forget, non-blocking).
-// Dead/discontinued models automatically disappear, while preserving the user's curated active routing pool (never bloated with all 80+ models).
 async function refreshModelCatalog() {
   try {
     const res = await apiFetch(`${API_BASE}/providers${directoryQuery()}`);
@@ -55,7 +53,7 @@ async function refreshModelCatalog() {
           const updated = valid.length > 0 ? valid : fallbackDefaults;
           localStorage.setItem(poolKey, updated.join(", "));
         }
-      } catch { /* single provider fail — skip, don't break loop */ }
+      } catch {  }
     }
 
     const activeProvider = localStorage.getItem("aetheria_active_provider") || "kenari";
@@ -67,7 +65,7 @@ async function refreshModelCatalog() {
         if (poolList[0]) localStorage.setItem("aetheria_active_model", poolList[0]);
       }
     }
-  } catch { /* offline or API unavailable — keep cached localStorage values */ }
+  } catch {  }
 }
 
 if (typeof window !== "undefined") {

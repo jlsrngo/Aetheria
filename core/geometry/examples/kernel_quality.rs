@@ -1,9 +1,3 @@
-//! Forma Kernel Quality & Baseline Measurement Probe (`kernel_quality.rs`).
-//!
-//! Measures §1.2 Boolean Fuzz (generic / aligned-coplanar / touching-grazing),
-//! E1 Loft (sphere K=5/9/17 + vase K=6), E2 Sheet (5x5/7x7 sin-cos, folded cloth, wrap_u),
-//! E3 Remesh (box, thin plate, cylinder, sphere), and E5 conditional ops
-//! (deform bend, solidify, decimate, sweep), writing JSON to `--out <path>`.
 
 use geometry::core::boolean::{boolean_op, BoolOp};
 use geometry::core::deform::{deform_simple, solidify_mesh};
@@ -101,7 +95,6 @@ fn max_adjacent_dihedral_deg(m: &PolyMesh) -> f64 {
             if n0.len() > 1e-12 && n1.len() > 1e-12 {
                 let deg = n0.dot(n1).clamp(-1.0, 1.0).acos().to_degrees();
                 if deg < 85.0 {
-                    // ignore sharp cap boundaries (90 deg) when measuring smooth side curvature
                     max_deg = max_deg.max(deg);
                 }
             }
@@ -259,7 +252,6 @@ fn loft_probe() -> Value {
         }));
     }
 
-    // Vase r(z) = 0.5 + 0.3 * sin(2.5 * z), K=6 on z in [0, 2]
     let k = 6usize;
     let vase_secs: Vec<(f64, Vec<(f64, f64)>)> = (0..k)
         .map(|s| {
@@ -323,7 +315,6 @@ fn sheet_probe() -> Value {
         for fi in 0..m.faces.len() {
             let c = m.face_centroid(fi);
             let z_true = 0.15 * (2.0 * c.x).sin() * (2.0 * c.y).cos();
-            // top surface offset is +0.02, bottom -0.02
             let err = ((c.z - z_true).abs() - 0.02).abs();
             max_err = max_err.max(err);
         }
@@ -410,20 +401,17 @@ fn remesh_probe() -> Value {
 
 fn e5_conditional_probe() -> Value {
     println!("\n== E5 OP BERSYARAT (deform bend, solidify, decimate, sweep) ==");
-    // 1. deform("bend") 90 deg on 1 x 0.2 x 0.2 box along x, subdivs=0
     let bar = make_box(1.0, 0.2, 0.2, 1);
     let bent = deform_simple(&bar, "bend", 'x', 90.0, 0.0, 0, 2).expect("deform bend");
     let bend_dih = max_adjacent_dihedral_deg(&bent);
     let bend_wt = ok_topo(&bent);
     println!("deform_bend 90deg (subdivs=0): faces={} max_dih={:.1} deg wt={}", bent.faces.len(), bend_dih, bend_wt);
 
-    // 2. solidify(0.05) on sphere
     let sph = make_sphere(0.6, 24, 12, 1);
     let sol = solidify_mesh(&sph, 0.05, 0.0, false, 2).expect("solidify");
     let sol_wt = ok_topo(&sol);
     println!("solidify(0.05) sphere        : faces={} vol={:.4} wt={}", sol.faces.len(), vol(&sol), sol_wt);
 
-    // 3. decimate(0.25) on subdivided sphere
     let sub_sph = subsurf_catmull_clark(&sph, 1, 2);
     let tags_before: BTreeSet<String> = sub_sph.faces.iter().flat_map(|f| f.tags.iter().cloned()).collect();
     let dec = decimate_mesh(&sub_sph, 0.25, None, 3).expect("decimate");
@@ -439,7 +427,6 @@ fn e5_conditional_probe() -> Value {
         tags_before.len()
     );
 
-    // 4. sweep square profile along 3D helix curve
     let prof = vec![(-0.08, -0.08), (0.08, -0.08), (0.08, 0.08), (-0.08, 0.08)];
     let path: Vec<Vec3> = (0..25)
         .map(|i| {

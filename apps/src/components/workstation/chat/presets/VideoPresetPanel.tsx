@@ -71,7 +71,6 @@ export function VideoPresetPanel({
   const [extractedStyleSummary, setExtractedStyleSummary] = useState("");
   const [isExtracting, setIsExtracting] = useState(false);
 
-  // Manual Visual & Motion Tuning Knobs
   const [styleDna, setStyleDna] = useState<string>("auto-reference");
   const [pacing, setPacing] = useState<"fast" | "balanced" | "cinematic">("fast");
   const [aspectRatio, setAspectRatio] = useState<"9:16" | "16:9" | "1:1">("9:16");
@@ -170,7 +169,6 @@ ${customNote}`;
 
   return (
     <div className="flex flex-col gap-3.5 max-h-[78vh] overflow-y-auto pr-1">
-      {/* Header */}
       <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2.5">
         <div className="flex items-center gap-2">
           <button
@@ -193,7 +191,6 @@ ${customNote}`;
         </span>
       </div>
 
-      {/* 1. Upload Video File or Paste Link */}
       <div className="p-3 rounded-xl bg-[var(--bg-panel)] border border-[var(--border-color)] space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-medium text-[var(--text-primary)]">
@@ -281,7 +278,6 @@ ${customNote}`;
         )}
       </div>
 
-      {/* 2. Visual DNA & Pacing Knobs */}
       <div className="p-3 rounded-xl bg-[var(--bg-panel)] border border-[var(--border-color)] space-y-2.5">
         <div className="flex items-center gap-1.5">
           <Palette className="w-3.5 h-3.5 text-rose-400" />
@@ -367,7 +363,6 @@ ${customNote}`;
         </div>
       </div>
 
-      {/* 3. Ask LLM to Build / Tune Video Template */}
       <div className="p-3 rounded-xl bg-[var(--bg-panel)] border border-[var(--border-color)] space-y-2">
         <label className="text-[11px] font-medium text-[var(--text-primary)]">
           3. Instruksi Tuning Visual & Animasi untuk AI Agent

@@ -1,10 +1,6 @@
-//! BMesh-style operators: transform_verts (`geometry::core::model::ops::transform_verts`, parity G39 split).
 
 use super::*;
 
-/// Moves vertices onto a circle of `radius` around `center` in the plane
-/// perpendicular to `axis`, preserving their axial coordinate
-/// (Blender BMesh `circularize`).
 pub fn circularize_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -16,9 +12,6 @@ pub fn circularize_verts(
     circularize_verts_ex(mesh, vert_indices, center, axis, radius, 1.0, op_id)
 }
 
-/// Circularize with blend factor (audit A19 residual): factor 0 keeps
-/// vertices in place, 1 projects fully onto the circle. Duplicate
-/// indices move once. Invalid factors error instead of clamping.
 pub fn circularize_verts_ex(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -58,8 +51,6 @@ pub fn circularize_verts_ex(
     let _ = op_id;
     Ok(out)
 }
-/// Projects vertices onto the plane `normal · x = offset`
-/// (Blender BMesh `flatten` along an axis).
 pub fn flatten_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -70,9 +61,6 @@ pub fn flatten_verts(
     flatten_verts_ex(mesh, vert_indices, normal, offset, 1.0, op_id)
 }
 
-/// Flatten with blend factor (audit A19 residual): factor 0 keeps
-/// vertices in place, 1 projects fully onto the plane. Duplicate
-/// indices move once. Invalid factors error instead of clamping.
 pub fn flatten_verts_ex(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -105,8 +93,6 @@ pub fn flatten_verts_ex(
     let _ = op_id;
     Ok(out)
 }
-/// Makes selected faces planar by projecting their vertices onto the face's
-/// best-fit (centroid + Newell normal) plane (Blender BMesh `planar_faces`).
 pub fn planar_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -115,12 +101,6 @@ pub fn planar_faces(
     planar_faces_ex(mesh, sel, 1.0, 1, op_id)
 }
 
-/// Planar faces with blend factor and iterations (audit A19 residual;
-/// Blender bmo_planar_faces factor + iterations): each iteration
-/// accumulates the per-face plane projections of every selected
-/// vertex and applies their average, so a vertex shared by several
-/// selected faces is not overwritten sequentially by the last face.
-/// Factor 0 is a no-op; invalid factor/iterations error explicitly.
 pub fn planar_faces_ex(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -177,8 +157,6 @@ pub fn planar_faces_ex(
     let _ = op_id;
     Ok(out)
 }
-/// Offsets edge loops outward in their face planes by `dist` from the loop
-/// centroid (Blender BMesh `offset_edgeloops`; delegates to [`offset_edgeloops_ex`]).
 pub fn offset_edgeloops(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
@@ -188,7 +166,6 @@ pub fn offset_edgeloops(
     offset_edgeloops_ex(mesh, loops, dist, 1.0, op_id)
 }
 
-/// Checked `offset_edgeloops` with blend factor (`0..=1`, audit A19).
 pub fn offset_edgeloops_ex(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
@@ -241,8 +218,6 @@ pub fn offset_edgeloops_ex(
     let _ = op_id;
     Ok(out)
 }
-/// Laplacian-relaxes loop vertices toward their loop-edge midpoints
-/// (Blender BMesh `relax_edge_loops`; delegates to [`relax_edge_loops_ex`]).
 pub fn relax_edge_loops(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
@@ -252,8 +227,6 @@ pub fn relax_edge_loops(
     relax_edge_loops_ex(mesh, loops, iterations, 1.0, true, op_id)
 }
 
-/// Checked `relax_edge_loops` with blend factor and `closed` flag (audit A19):
-/// open chains pin endpoints so boundary ends stay anchored like Blender LoopTools.
 pub fn relax_edge_loops_ex(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
@@ -300,8 +273,6 @@ pub fn relax_edge_loops_ex(
     let _ = op_id;
     Ok(out)
 }
-/// Redistributes loop vertices evenly along a loop polyline by arc length
-/// (Blender BMesh `space_edge_loops_evenly`; delegates to [`space_edge_loops_evenly_ex`]).
 pub fn space_edge_loops_evenly(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
@@ -310,7 +281,6 @@ pub fn space_edge_loops_evenly(
     space_edge_loops_evenly_ex(mesh, loops, 1.0, true, op_id)
 }
 
-/// Checked `space_edge_loops_evenly` with blend factor and `closed` flag (audit A19).
 pub fn space_edge_loops_evenly_ex(
     mesh: &PolyMesh,
     loops: &[Vec<usize>],
@@ -369,10 +339,6 @@ pub fn space_edge_loops_evenly_ex(
     let _ = op_id;
     Ok(out)
 }
-/// Snaps ordered vertices onto the nearest points of an annotation polyline
-/// (Blender BMesh `fit_edge_loops_to_annotation`; annotation strokes are
-/// passed as plain points in this headless model — there is no annotation
-/// datablock).
 pub fn fit_edge_loops_to_annotation(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -432,7 +398,6 @@ mod tests {
     }
 
     fn plane_distances(mesh: &PolyMesh) -> Vec<f64> {
-        // Best-fit plane of the ORIGINAL quad (centroid + Newell normal).
         let orig = nonplanar_quad();
         let face = &orig.faces[0];
         let centroid = face
@@ -446,8 +411,6 @@ mod tests {
 
     #[test]
     fn planar_faces_ex_factor_and_iterations() {
-        // Audit A19 residual: planar_faces had no factor/iterations and
-        // overwrote shared verts sequentially per face.
         let mesh = nonplanar_quad();
         let before = plane_distances(&mesh);
         assert!(before.iter().any(|d| d.abs() > 0.1), "fixture is non-planar: {before:?}");
@@ -478,8 +441,6 @@ mod tests {
 
     #[test]
     fn flatten_and_circularize_ex_factor() {
-        // Audit A19 residual: flatten/circularize projected fully in
-        // one shot with no blend factor.
         let mesh = nonplanar_quad();
         let half_flat = flatten_verts_ex(&mesh, &[3], Vec3::Z, 0.0, 0.5, 7).unwrap();
         assert!((half_flat.verts[3].z - 0.5).abs() < 1e-12, "flatten factor 0.5 halves z: {}", half_flat.verts[3].z);

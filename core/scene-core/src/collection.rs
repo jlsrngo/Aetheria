@@ -1,19 +1,7 @@
-//! Hierarchical collections (`scene_core::collection`, K-WF1).
-//!
-//! Blender `Collection` trees: nested `CollectionChild` links,
-//! `CollectionObject` membership (an entity may live in several
-//! collections), per-collection hide flags (`hide_viewport` /
-//! `hide_select` / `hide_render` inherited down the tree),
-//! collection instancing (`instance_of` + `instance_offset`,
-//! zero-duplication expansion at resolve time), a passive
-//! `background_set` collection, and JSON import/export of subtrees.
-//! Resolution is datablock-level: entity ids are carried verbatim
-//! (existence in a scene is the caller's check).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-/// One collection datablock (K-WF1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Collection {
@@ -31,15 +19,10 @@ pub struct Collection {
     pub hide_select: bool,
     #[serde(default)]
     pub hide_render: bool,
-    /// Offset applied when this collection instances another (and
-    /// accumulated down instance chains at resolve time).
     #[serde(default)]
     pub instance_offset: [f32; 3],
-    /// Collection this one instances (zero-duplication expansion).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_of: Option<String>,
-    /// Previs proxy stand-in marker (K-WF7): hero asset this
-    /// collection stands in for during blocking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_for_asset_id: Option<String>,
 }
@@ -62,7 +45,6 @@ impl Collection {
     }
 }
 
-/// Visibility mode for resolution (K-WF1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibilityMode {
     Viewport,
@@ -70,13 +52,10 @@ pub enum VisibilityMode {
     Select,
 }
 
-/// One object resolved through the tree (K-WF1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedObject {
     pub entity_id: String,
-    /// Leaf collection that directly holds the object.
     pub collection_id: String,
-    /// Accumulated instance offset (sum along instancing edges).
     pub offset: [f32; 3],
 }
 
@@ -84,7 +63,6 @@ fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-/// The collection forest owned by a scene (K-WF1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionTree {
@@ -103,7 +81,6 @@ impl Default for CollectionTree {
 }
 
 impl CollectionTree {
-    /// Fresh tree with a single root collection (`"root"`).
     pub fn new_root(name: &str) -> Self {
         let root = Collection::new("root", name, None);
         let mut collections = BTreeMap::new();
@@ -130,7 +107,6 @@ impl CollectionTree {
         self.collections.get_mut(id)
     }
 
-    /// Adds a child collection under `parent_id`; returns its id.
     pub fn add_collection(&mut self, parent_id: &str, name: &str) -> Result<String, String> {
         if !self.collections.contains_key(parent_id) {
             return Err(format!("[CHECK] parent collection '{parent_id}' not found"));
@@ -146,8 +122,6 @@ impl CollectionTree {
         Ok(id)
     }
 
-    /// Links an entity object into a collection (duplicates within
-    /// the same collection are `[CHECK]`; across collections allowed).
     pub fn link_object(&mut self, collection_id: &str, entity_id: &str) -> Result<(), String> {
         let col = self
             .collections
@@ -188,8 +162,6 @@ impl CollectionTree {
         self.get_mut(id).map(|c| c.hide_render = v).ok_or_else(|| format!("[CHECK] collection '{id}' not found"))
     }
 
-    /// Makes `collection_id` instance `target_id` at `offset`
-    /// (`None` clears instancing).
     pub fn set_instance(
         &mut self,
         collection_id: &str,
@@ -209,7 +181,6 @@ impl CollectionTree {
         Ok(())
     }
 
-    /// Sets the passive background-set collection (K-WF1).
     pub fn set_background_set(&mut self, collection_id: Option<&str>) -> Result<(), String> {
         if let Some(id) = collection_id {
             if !self.collections.contains_key(id) {
@@ -220,8 +191,6 @@ impl CollectionTree {
         Ok(())
     }
 
-    /// Validates referential integrity + acyclicity (parent chains
-    /// and instance links); cycles are `[CHECK]` errors.
     pub fn validate(&self) -> Result<(), String> {
         if !self.collections.is_empty() && !self.collections.contains_key(&self.root_id) {
             return Err(format!("[CHECK] root collection '{}' missing", self.root_id));
@@ -247,7 +216,6 @@ impl CollectionTree {
                     return Err(format!("[CHECK] collection '{}' instance target '{t}' missing", col.id));
                 }
             }
-            // Parent-chain cycle check.
             let mut seen: HashSet<&str> = HashSet::new();
             let mut cur: Option<&Collection> = Some(col);
             while let Some(c) = cur {
@@ -256,7 +224,6 @@ impl CollectionTree {
                 }
                 cur = c.parent_id.as_ref().and_then(|p| self.collections.get(p));
             }
-            // Instance cycle check.
             let mut seen2: HashSet<&str> = HashSet::new();
             let mut inst = col.instance_of.as_ref().map(|s| s.as_str());
             while let Some(t) = inst {
@@ -280,9 +247,6 @@ impl CollectionTree {
         }
     }
 
-    /// Resolves visible objects from the root (K-WF1): ancestor
-    /// hide flags inherit; instance targets expand with cumulative
-    /// offsets. Validates first (`[CHECK]` on dangling links).
     pub fn resolve_objects(&self, mode: VisibilityMode) -> Result<Vec<ResolvedObject>, String> {
         self.validate()?;
         let mut out = Vec::new();
@@ -328,23 +292,16 @@ impl CollectionTree {
         Ok(())
     }
 
-    /// Objects of the passive background set (K-WF1): subtree
-    /// collection with descendant `hide_render` honored, but the
-    /// set root's own hide flag ignored (it is meant to render as
-    /// background). Empty when no background set is configured.
     pub fn background_objects(&self) -> Result<Vec<ResolvedObject>, String> {
         self.validate()?;
         let Some(bg) = &self.background_set_id else {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        // The set root's own hide_render is ignored (passive set);
-        // descendants still honor theirs.
         self.collect(bg, VisibilityMode::Render, false, false, [0.0; 3], &mut Vec::new(), &mut out)?;
         Ok(out)
     }
 
-    /// Exports a collection subtree as JSON (K-WF1 CollectionExport).
     pub fn export_collection(&self, id: &str) -> Result<serde_json::Value, String> {
         self.validate()?;
         let col = self
@@ -366,8 +323,6 @@ impl CollectionTree {
         }))
     }
 
-    /// Imports an exported subtree under `parent_id` with fresh
-    /// ids (K-WF1 CollectionImport); returns the new root id.
     pub fn import_collection(
         &mut self,
         json: &serde_json::Value,
@@ -452,11 +407,9 @@ mod tests {
             rendered_all.iter().map(|o| o.entity_id.as_str()).collect();
         assert!(!rendered.contains(&"hero_body"), "hide_render inherits: {rendered:?}");
         assert!(rendered.contains(&"ground"));
-        // Viewport still sees it.
         let viewed_all = tree.resolve_objects(VisibilityMode::Viewport).unwrap();
         let viewed: Vec<&str> = viewed_all.iter().map(|o| o.entity_id.as_str()).collect();
         assert!(viewed.contains(&"hero_body"));
-        // hide_select only affects Select mode.
         tree.set_hide_select(&chars, true).unwrap();
         let selected_all = tree.resolve_objects(VisibilityMode::Select).unwrap();
         let selected: Vec<&str> =
@@ -481,10 +434,8 @@ mod tests {
             .iter()
             .filter(|o| o.entity_id == "crate_1")
             .collect();
-        // Once via Environment/Props (offset 0), once via Crowd instance (offset 10).
         assert_eq!(instanced.len(), 2, "expanded instances: {resolved:?}");
         assert!(instanced.iter().any(|o| o.offset == [10.0, 0.0, 0.0]));
-        // Background set resolves its subtree passively.
         let env = tree
             .collections
             .values()
@@ -502,7 +453,6 @@ mod tests {
     #[test]
     fn validation_cycles_and_links() {
         let mut tree = sample_tree();
-        // Duplicate link in same collection.
         let hero = tree
             .collections
             .values()
@@ -511,14 +461,12 @@ mod tests {
             .id
             .clone();
         assert!(tree.link_object(&hero, "hero_body").unwrap_err().contains("already"));
-        // Parent cycle constructed directly.
         tree.collections.insert(
             "loop".to_string(),
             Collection::new("loop", "Loop", Some("loop".to_string())),
         );
         assert!(tree.validate().unwrap_err().contains("cycle"));
         tree.collections.remove("loop");
-        // Instance cycle.
         let a = tree.add_collection("root", "A").unwrap();
         let b = tree.add_collection("root", "B").unwrap();
         tree.set_instance(&a, Some(&b), [0.0; 3]).unwrap();
@@ -536,7 +484,6 @@ mod tests {
         let names_all = target.resolve_objects(VisibilityMode::Render).unwrap();
         let names: Vec<&str> = names_all.iter().map(|o| o.entity_id.as_str()).collect();
         assert!(names.contains(&"hero_body") && names.contains(&"ground"), "{names:?}");
-        // Serde round-trip of the whole tree.
         let json = serde_json::to_string(&tree).unwrap();
         let back: CollectionTree = serde_json::from_str(&json).unwrap();
         assert_eq!(back, tree);

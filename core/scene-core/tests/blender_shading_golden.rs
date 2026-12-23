@@ -1,5 +1,3 @@
-//! 1:1 E2E Shading Golden Oracle comparing `core/material` (CPU bake & WGSL) +
-//! `core/render-gpu` (`wgpu` compute execution) against live Blender 5.3.1 Cycles bakes.
 
 use geometry::core::math::Vec3;
 use geometry::core::mesh::{Face, PolyMesh};
@@ -135,7 +133,6 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
 
     let renderer = RigRenderer::new().expect("headless RigRenderer");
 
-    // 1. Checker
     let mut n1 = BTreeMap::new();
     n1.insert("uv".into(), NodeOp::TextureCoordinate { output: TexCoordOutput::Uv });
     n1.insert("ck".into(), NodeOp::CheckerTexture {
@@ -159,7 +156,6 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
     let mut failures = Vec::new();
     if d_cpu_ck >= 0.05 || d_gpu_ck >= 0.05 { failures.push(format!("checker cpu={d_cpu_ck:.4} gpu={d_gpu_ck:.4}")); }
 
-    // 2. Wave Bands
     let g_wave: MaterialGraph = serde_json::from_str(r#"{
       "version": 1,
       "params": {},
@@ -177,7 +173,6 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
     eprintln!("wave_bands_color: cpu_diff={d_cpu_wv:.4} gpu_diff={d_gpu_wv:.4}");
     if d_cpu_wv >= 0.08 || d_gpu_wv >= 0.08 { failures.push(format!("wave cpu={d_cpu_wv:.4} gpu={d_gpu_wv:.4}")); }
 
-    // 3. Brick
     let g_brick: MaterialGraph = serde_json::from_str(r#"{
       "version": 1,
       "params": {},
@@ -210,7 +205,6 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
     eprintln!("brick_mortar_color: cpu_diff={d_cpu_br:.4} gpu_diff={d_gpu_br:.4}");
     if d_cpu_br >= 0.08 || d_gpu_br >= 0.08 { failures.push(format!("brick cpu={d_cpu_br:.4} gpu={d_gpu_br:.4}")); }
 
-    // 4. ColorRamp + HSV
     let mut n4 = BTreeMap::new();
     n4.insert("uv".into(), NodeOp::TextureCoordinate { output: TexCoordOutput::Uv });
     n4.insert("u".into(), NodeOp::SeparateXyz { input: NodeInput::Node("uv".into()), component: 0 });
@@ -238,7 +232,6 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
     eprintln!("colorramp_hsv_mix: cpu_diff={d_cpu_rmp:.4} gpu_diff={d_gpu_rmp:.4}");
     if d_cpu_rmp >= 0.05 || d_gpu_rmp >= 0.05 { failures.push(format!("ramp_hsv cpu={d_cpu_rmp:.4} gpu={d_gpu_rmp:.4}")); }
 
-    // 5. ImageTexture 2x2
     let img2 = ImageTextureData {
         width: 2,
         height: 2,
@@ -257,7 +250,6 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
     eprintln!("image_texture_sample: cpu_diff={d_cpu_img:.4} gpu_diff={d_gpu_img:.4}");
     if d_cpu_img >= 0.08 || d_gpu_img >= 0.08 { failures.push(format!("image_texture cpu={d_cpu_img:.4} gpu={d_gpu_img:.4}")); }
 
-    // 6. Principled Emission
     let mut n6 = BTreeMap::new();
     n6.insert("c".into(), NodeOp::Const { value: material::core::graph::ir::ParamValue::Vec3([0.2, 0.6, 0.9]) });
     let mut g_emit = base_graph(n6, NodeInput::Vec3([0.0, 0.0, 0.0]));
@@ -270,7 +262,6 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
     eprintln!("principled_emit_hdr: cpu_diff={d_cpu_em:.4} gpu_diff={d_gpu_em:.4}");
     if d_cpu_em >= 0.02 || d_gpu_em >= 0.02 { failures.push(format!("emit cpu={d_cpu_em:.4} gpu={d_gpu_em:.4}")); }
 
-    // 7. Bump + Wave -> Normal
     let g_bump: MaterialGraph = serde_json::from_str(r#"{
       "version": 1,
       "params": {},
@@ -284,12 +275,10 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
     let (_, _, b_nrm) = blender_srgb_pixels(&golden, "bump_wave_normal", true);
     let cpu_nrm = bake_material("bmp", &quad, &signals, &CompiledGraph::compile(&g_bump, "bmp").unwrap(), &params).unwrap();
     let d_cpu_nrm = best_mean_diff(&cpu_nrm.normal.pixels, &b_nrm, w, h);
-    // Also verify WGSL Bump shader compiles and runs on GPU without error
     let _gpu_nrm = eval_gpu_graph(&renderer, &g_bump, w, h);
     eprintln!("bump_wave_normal: cpu_diff={d_cpu_nrm:.4}");
     if d_cpu_nrm >= 0.12 { failures.push(format!("bump cpu={d_cpu_nrm:.4}")); }
 
-    // 8. Indirect Color Bleeding (L-corner)
     let mut corner = PolyMesh::new();
     let f0 = corner.add_vert(Vec3::new(0.0, 0.0, 0.0));
     let f1 = corner.add_vert(Vec3::new(1.0, 0.0, 0.0));
@@ -326,7 +315,6 @@ fn blender_shading_golden_1to1_cpu_and_gpu_parity() {
     )
     .unwrap();
     let (_, _, b_ind) = blender_srgb_pixels(&golden, "indirect_color_bleeding", false);
-    // Check floor texel near wall (x=6, y=32): both Blender and Aetheria show red dominance (R > G, R > B)
     let b_i = (32 * w + 6) as usize;
     let a_i = ((32 * w + 6) * 4) as usize;
     eprintln!(

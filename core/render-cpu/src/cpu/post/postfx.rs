@@ -1,16 +1,9 @@
-//! Zero-ML Denoising, Color Management & Physical Post-FX:
-//! - Firefly 3×3 cross-bilateral luminance median clamp
-//! - Still-Frame Welford-Variance Edge-Avoiding À-Trous (`SVGF-Still`) + albedo demod + part-ID guard
-//! - Dual Kawase Bloom with Karis firefly-free Mip 0→1 average
-//! - Exact LUT-free EaryChow Blender AgX (+ Punchy / High Contrast), Khronos PBR Neutral, ACESFitted
-//! - 256-bin log2 Auto-Exposure + 1-LSB triangular blue-noise dithering
 
 use crate::cpu::post::ocio::{apply_display_transform, OcioSettings};
 use crate::cpu::sampler::{interleaved_gradient_noise, parallel_for_chunks};
 use crate::ir::{linear_to_srgb, DenoiseMode, ToneMapper, Vec3};
 use std::sync::OnceLock;
 
-/// 4096-entry runtime-computed `linear [0,1] -> sRGB f32` LUT (0 KB binary, eliminates 3 `powf` per pixel).
 #[inline(always)]
 pub(crate) fn fast_linear_to_srgb(c: f32) -> f32 {
     static LUT: OnceLock<[f32; 4097]> = OnceLock::new();
@@ -25,41 +18,26 @@ pub(crate) fn fast_linear_to_srgb(c: f32) -> f32 {
     tbl[idx.min(4096)]
 }
 
-/// Full framebuffer AOV payload produced by both Fast (EEVEE-Lite) and Path (Cycles-Lite) modes.
 #[derive(Clone, Debug)]
 pub struct RenderBuffers {
     pub width: u32,
     pub height: u32,
-    /// Scene-referred linear Rec.709 RGB beauty radiance.
     pub beauty: Vec<Vec3>,
-    /// Optional alpha channel (`1.0` opaque, `<1.0` transparent bg / shadow catcher).
     pub alpha: Vec<f32>,
-    /// First-hit surface albedo (for À-Trous demodulation & AOV export).
     pub albedo: Vec<Vec3>,
-    /// First-hit specular F0 albedo (`REN-04` denoising_specular_albedo).
     pub specular_albedo: Vec<Vec3>,
-    /// First-hit world normal.
     pub normal: Vec<Vec3>,
-    /// First-hit linear camera depth (`f32::INFINITY` for background).
     pub depth: Vec<f32>,
-    /// Per-pixel luminance sample variance (Welford `M2 / (N*(N-1))`).
     pub variance: Vec<f32>,
-    /// First-hit object ID (`0` = background, `obj.id` = mesh object).
     pub obj_id: Vec<u32>,
-    /// First-hit roughness (used for À-Trous delta-lobe bypass & SSR).
     pub roughness: Vec<f32>,
-    /// Delta-bounce bypass mask (`true` = pure mirror/glass/emissive).
     pub bypass_denoise: Vec<bool>,
-    /// K-REN9 data passes (filled by the Path engine; zero in preview engines):
-    /// mist factor from depth, first-hit world position, first-hit UV, material index.
     pub mist: Vec<f32>,
     pub position: Vec<Vec3>,
     pub uv: Vec<crate::ir::Vec2>,
     pub material_id: Vec<u32>,
-    /// Adaptive sampling convergence stats.
     pub noise_p95: f32,
     pub converged_pct: f32,
-    /// Per-light direct energy contribution (for ~95-token `inspect()` summary).
     pub light_energy: Vec<f32>,
     pub env_energy: f32,
     pub shadow_hits: u64,
@@ -95,7 +73,6 @@ impl RenderBuffers {
         }
     }
 
-    /// Lean framebuffer allocation for Real-Time mode (skips unused path-tracer `variance` & `bypass_denoise`).
     pub fn new_realtime(width: u32, height: u32, num_lights: usize) -> Self {
         let n = (width * height) as usize;
         Self {
@@ -124,7 +101,6 @@ impl RenderBuffers {
         }
     }
 
-    /// Reuse existing allocations across real-time frames with zero heap alloc/page-fault overhead.
     pub fn reset_for_realtime(&mut self, width: u32, height: u32, num_lights: usize) {
         let n = (width * height) as usize;
         if self.width != width || self.height != height || self.beauty.len() != n {
@@ -141,7 +117,6 @@ impl RenderBuffers {
     }
 }
 
-/// Apply pre-denoise firefly suppression + Still-Frame Welford À-Trous wavelet denoiser.
 pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
     if mode == DenoiseMode::Off { return; }
     if mode == DenoiseMode::OidnQuality {
@@ -153,7 +128,6 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
     let n = w * h;
     if n == 0 { return; }
 
-    // 1. Pre-denoise 3×3 cross-bilateral firefly luminance clamp (also catches dark/glossy speckles)
     let mut clamped = buf.beauty.clone();
     for y in 0..h {
         for x in 0..w {
@@ -184,7 +158,6 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
         }
     }
 
-    // 2. Albedo demodulation (preserves razor-sharp textures & materials)
     let mut ping = vec![Vec3::ZERO; n];
     let mut pong = vec![Vec3::ZERO; n];
     let mut var_ping = buf.variance.clone();
@@ -228,7 +201,6 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
                 let ap = buf.albedo[idx];
                 let rp = buf.roughness[idx];
 
-                // 3×3 Gaussian pre-filtered variance estimate
                 let mut v_est = 0.0f32;
                 let mut v_w = 0.0f32;
                 for dy in -1i32..=1 {
@@ -244,7 +216,6 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
                     }
                 }
                 let sigma_lum = (SIGMA_L * (v_est / v_w.max(1e-6)).max(1e-4).sqrt() + 0.06).max(0.08);
-                // Plane-aware screen-space depth gradient so grazing floors denoise smoothly while keeping silhouettes crisp
                 let dz_dx = if x + 1 < w && buf.obj_id[idx + 1] == id_p { (buf.depth[idx + 1] - zp).abs() } else { 0.0 };
                 let dz_dy = if y + 1 < h && buf.obj_id[idx + w] == id_p { (buf.depth[idx + w] - zp).abs() } else { 0.0 };
                 let z_grad = dz_dx.max(dz_dy).max(zp * 0.015).max(1e-3);
@@ -262,7 +233,6 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
                         let nx = x as i32 + kx * step;
                         if nx < 0 || nx >= w as i32 { continue; }
                         let ni = ny as usize * w + nx as usize;
-                        // CAD/Forma part-ID guard: zero color bleed across parts!
                         if buf.obj_id[ni] != id_p || buf.bypass_denoise[ni] { continue; }
 
                         let hx = if is_3x3 { H3[(kx + 1) as usize] } else { H5[(kx + 2) as usize] };
@@ -272,7 +242,6 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
                         let dist = ((kx * kx + ky * ky) as f32).sqrt() * step as f32;
                         let w_z = (-(zp - buf.depth[ni]).abs() / (SIGMA_Z * z_grad * dist + 1e-4)).exp();
                         let w_l = (-(lp - cq.luminance()).abs() / sigma_lum).exp();
-                        // Feature-guided albedo + roughness stopping (preserves painted anime face/eye lines)
                         let da = ap - buf.albedo[ni];
                         let w_a = (-da.dot(da) / 0.08).exp();
                         let w_r = (-(rp - buf.roughness[ni]).abs() / 0.18).exp();
@@ -297,7 +266,6 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
         core::mem::swap(&mut var_ping, &mut var_pong);
     }
 
-    // 3. Albedo remodulation
     for i in 0..n {
         if buf.bypass_denoise[i] || buf.obj_id[i] == 0 {
             buf.beauty[i] = ping[i];
@@ -308,10 +276,6 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
     }
 }
 
-/// K-REN5 production denoise entry: honours `start_sample` (no denoising at
-/// or below the engagement sample), the quality-tier mode mapping, the
-/// prefilter pass count (OIDN-quality path), and an optional denoise-time
-/// downscale/upscale round-trip. Invalid settings fall back to `mode`.
 pub fn denoise_atrous_with_settings(
     buf: &mut RenderBuffers,
     mode: DenoiseMode,
@@ -362,7 +326,6 @@ fn downscale_buffers_for_denoise(buf: &RenderBuffers, factor: f32) -> RenderBuff
         for x in 0..dw as usize {
             let sx = (((x as f32 + 0.5) * factor) as i32).clamp(0, sw as i32 - 1) as usize;
             let sy = (((y as f32 + 0.5) * factor) as i32).clamp(0, sh as i32 - 1) as usize;
-            // 2x2 box average around the source centre for continuous planes.
             let mut b = Vec3::ZERO;
             let mut a = Vec3::ZERO;
             let mut nrm = Vec3::ZERO;
@@ -435,12 +398,10 @@ fn upscale_beauty_into(buf: &mut RenderBuffers, small_beauty: &[Vec3], factor: f
     }
 }
 
-/// Dual Kawase physical bloom with Karis firefly-free average on Mip 0→1.
 pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength: f32) {
     if strength <= 1e-4 || w < 16 || h < 16 { return; }
 
     let mut mips: Vec<(usize, usize, Vec<Vec3>)> = Vec::with_capacity(5);
-    // Mip 0->1: Karis-weighted 2×2 downsample (kills specular fireflies!)
     let (mut cw, mut ch) = (w / 2, h / 2);
     let mut mip1 = vec![Vec3::ZERO; cw * ch];
     for y in 0..ch {
@@ -450,7 +411,6 @@ pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength
             for dy in 0..2 {
                 for dx in 0..2 {
                     let c = beauty[(y * 2 + dy) * w + (x * 2 + dx)].max(Vec3::ZERO);
-                    // Soft knee above 0.85 so bloom glows naturally without washing out midtones
                     let lum = c.luminance();
                     let knee = ((lum - 0.85).max(0.0) / (lum + 1e-5)).min(1.0);
                     let cb = c * knee;
@@ -464,7 +424,6 @@ pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength
     }
     mips.push((cw, ch, mip1));
 
-    // Downsample 5-tap Kawase chain
     for _ in 0..3 {
         let nw = (cw / 2).max(2);
         let nh = (ch / 2).max(2);
@@ -490,7 +449,6 @@ pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength
         ch = nh;
     }
 
-    // Upsample 8-tap Kawase chain back to Mip 1
     for level in (1..mips.len()).rev() {
         let (sw, sh, src) = mips[level].clone();
         let (dw, dh, ref mut dst) = mips[level - 1];
@@ -509,7 +467,6 @@ pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength
         }
     }
 
-    // Blend Mip 1 back into full-res beauty
     let (bw, bh, ref bloom) = mips[0];
     let s = strength.clamp(0.0, 0.5);
     for y in 0..h {
@@ -522,7 +479,6 @@ pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength
     }
 }
 
-/// 256-bin log2 luminance histogram auto-exposure (trims bottom 10% and top 5%).
 pub fn compute_auto_exposure_scale(beauty: &[Vec3]) -> f32 {
     let mut hist = [0u32; 256];
     let mut count = 0u32;
@@ -560,7 +516,6 @@ pub fn compute_auto_exposure_scale(beauty: &[Vec3]) -> f32 {
     (0.18 / avg_l.max(1e-4)).clamp(0.05, 32.0)
 }
 
-/// Khronos PBR Neutral (2024 Spec) — exact 1:1 base color reproduction in `[0.08, 0.8]`.
 #[inline]
 pub fn tonemap_pbr_neutral(c: Vec3) -> Vec3 {
     const START: f32 = 0.76;
@@ -578,7 +533,6 @@ pub fn tonemap_pbr_neutral(c: Vec3) -> Vec3 {
     (c * (scale * (1.0 - g)) + Vec3::splat(new_peak * g)).clamp(0.0, 1.0)
 }
 
-/// 257-entry runtime-built LUT for the EaryChow AgX sigmoid curve (0 KB binary, eliminates 6× powf/px!).
 #[inline(always)]
 fn agx_sigmoid_lut(x: f32) -> f32 {
     static LUT: std::sync::OnceLock<[f32; 257]> = std::sync::OnceLock::new();
@@ -597,7 +551,6 @@ fn agx_sigmoid_lut(x: f32) -> f32 {
             };
             let denom = (1.0 + ca * (t - XP) * (cb + cc * t).abs().sqrt()).abs().max(1e-6).powf(1.0 / 1.5);
             let y = (YP + (D + E * t) / denom).clamp(0.0, 1.0);
-            // Quantize to 1/65536 so arm64/x86_64/wasm32 produce bit-identical AgX output
             a[i] = (y.powf(2.4) * 65536.0).round() * (1.0 / 65536.0);
         }
         a
@@ -608,7 +561,6 @@ fn agx_sigmoid_lut(x: f32) -> f32 {
     tbl[i0] + (tbl[i0 + 1] - tbl[i0]) * frac
 }
 
-/// EaryChow Blender-Exact Analytical AgX (2025, 0 KB LUT) + optional Punchy / High Contrast look.
 #[inline]
 pub fn tonemap_agx(c: Vec3, look: ToneMapper) -> Vec3 {
     const M_IN: [[f32; 3]; 3] = [
@@ -638,7 +590,6 @@ pub fn tonemap_agx(c: Vec3, look: ToneMapper) -> Vec3 {
         M_OUT[2][0] * s[0] + M_OUT[2][1] * s[1] + M_OUT[2][2] * s[2],
     ).clamp(0.0, 1.0);
 
-    // Optional Blender AgX CDL looks
     match look {
         ToneMapper::AgxPunchy => {
             let l = out.luminance();
@@ -657,7 +608,6 @@ pub fn tonemap_agx(c: Vec3, look: ToneMapper) -> Vec3 {
     out
 }
 
-/// Stephen Hill's `ACESFitted` analytical tone mapper (~25 FLOPs/px, 0 KB LUT).
 #[inline]
 pub fn tonemap_aces_fitted(c: Vec3) -> Vec3 {
     let c = c.max(Vec3::ZERO);
@@ -688,9 +638,6 @@ pub fn apply_tonemap(c: Vec3, tm: ToneMapper) -> Vec3 {
 
 include!("filmic_lut.rs");
 
-/// Neutral Filmic in Blender's log2 allocation. Its symmetric desaturation cube
-/// depends only on the channel and the brightest channel. The two triangles in
-/// each grid cell reproduce the cube's tetrahedral interpolation.
 fn tonemap_filmic(c: Vec3) -> Vec3 {
     let log = |v: f32| ((v.max(1e-10).log2() + 12.473_931) * (32.0 / 25.0)).clamp(0.0, 32.0);
     let peak = log(c.max_elem());
@@ -715,7 +662,6 @@ fn tonemap_filmic(c: Vec3) -> Vec3 {
     Vec3::new(channel(c.x), channel(c.y), channel(c.z))
 }
 
-/// Convert scene-referred linear HDR buffer to display-referred 8-bit sRGB RGBA with 1-LSB dithering (parallel rows).
 pub fn resolve_to_rgba8(
     buf: &RenderBuffers,
     tm: ToneMapper,
@@ -764,11 +710,6 @@ pub fn resolve_to_rgba8(
     out
 }
 
-/// K-REN21 resolve through the unified OCIO settings pipeline. Identical
-/// exposure/dither/alpha handling to [`resolve_to_rgba8`]; only the view
-/// transform stage differs (white balance, false colour, curves, gamma).
-/// Invalid settings yield the neutral tonemap result rather than failing the
-/// frame (validation already happened at config time in the caller).
 pub fn resolve_to_rgba8_with_ocio(
     buf: &RenderBuffers,
     settings: &OcioSettings,
@@ -784,7 +725,6 @@ pub fn resolve_to_rgba8_with_ocio(
     } else {
         2.0f32.powf(exposure_ev)
     };
-    // Exposure is applied here (once), so the settings pipeline runs at EV 0.
     let mut settings = settings.clone();
     settings.exposure_ev = 0.0;
     let mut out = vec![0u8; w * h * 4];

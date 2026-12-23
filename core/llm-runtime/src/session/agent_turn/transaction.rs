@@ -1,5 +1,3 @@
-//! AI Turn Transactions, Selective Checkpoints, Concurrency Checks, Cancel Recovery
-//! & Turn-Level Group Undo/Redo (`Pilar 14` — Fase 5).
 
 use crate::paths::{contains_path, gen_id, now_ms};
 use crate::session::agent_turn::project_context::compute_workspace_revision;
@@ -230,7 +228,6 @@ fn save_history_vec(ws_root: &Path, entries: &[UndoHistoryEntry]) {
 }
 
 impl AiTurnTransaction {
-    /// Starts a logical AI turn transaction after verifying no concurrent mutating turn holds the lock.
     pub fn begin(
         workspace_dir: &str,
         turn_id: &str,
@@ -274,7 +271,6 @@ impl AiTurnTransaction {
         }
     }
 
-    /// Checks whether the workspace revision stayed compatible with this transaction's progression.
     pub fn check_revision(&self, current_revision: u64) -> Result<(), TxConflict> {
         if current_revision == self.base_revision || current_revision == self.last_internal_revision
         {
@@ -287,7 +283,6 @@ impl AiTurnTransaction {
         }
     }
 
-    /// Creates a selective checkpoint backing up only `rel_paths` before mutating operations.
     pub fn checkpoint(
         &mut self,
         label: &str,
@@ -369,7 +364,6 @@ impl AiTurnTransaction {
         Ok(cp)
     }
 
-    /// Records a tool operation inside the open transaction and updates internal revision.
     pub fn record_operation(
         &mut self,
         tool: &str,
@@ -391,7 +385,6 @@ impl AiTurnTransaction {
         });
     }
 
-    /// Commits the transaction if operations succeeded and records a grouped turn undo entry.
     pub fn commit(&mut self) -> CommitReport {
         if self.state != TxState::Open {
             self.release_lock();
@@ -418,7 +411,6 @@ impl AiTurnTransaction {
         let final_rev = compute_workspace_revision(&self.workspace_dir);
         let ws_root = Path::new(&self.workspace_dir);
 
-        // Merge earliest pre-image per file and persist current post-image for redo!
         let mut by_path = HashMap::<String, FileCheckpoint>::new();
         for cp in &self.checkpoints {
             for f in &cp.files {
@@ -448,7 +440,6 @@ impl AiTurnTransaction {
 
         if !merged_files.is_empty() && ws_root.is_dir() {
             let mut hist = load_history_vec(ws_root);
-            // Any new committed edit invalidates previously undone redo branch (Chickxel UndoStack rule)
             hist.retain(|e| !e.undone);
             hist.push(UndoHistoryEntry {
                 tx_id: self.id.clone(),
@@ -480,7 +471,6 @@ impl AiTurnTransaction {
         }
     }
 
-    /// Rolls back file changes back to `to_checkpoint_id` (or full transaction start if `None`).
     pub fn rollback(&mut self, to_checkpoint_id: Option<&str>) -> CommitReport {
         self.state = TxState::RollingBack;
         let ws_root = Path::new(&self.workspace_dir);
@@ -563,7 +553,6 @@ impl AiTurnTransaction {
         }
     }
 
-    /// Cancels an active turn safely: keeps safe checkpoints and rolls back partial unsafe work.
     pub fn cancel(&mut self) -> CancelReport {
         let mut kept = Vec::new();
         let mut rollback_from = None;
@@ -605,7 +594,6 @@ impl AiTurnTransaction {
     }
 }
 
-/// Undoes the latest committed AI turn group (one turn = one undo step).
 pub fn undo_last_turn(workspace_dir: &str) -> Result<UndoHistoryEntry, TxError> {
     let ws_root = Path::new(workspace_dir);
     let mut hist = load_history_vec(ws_root);
@@ -646,7 +634,6 @@ pub fn undo_last_turn(workspace_dir: &str) -> Result<UndoHistoryEntry, TxError> 
     Ok(hist[idx].clone())
 }
 
-/// Redoes the earliest undone AI turn group.
 pub fn redo_last_turn(workspace_dir: &str) -> Result<UndoHistoryEntry, TxError> {
     let ws_root = Path::new(workspace_dir);
     let mut hist = load_history_vec(ws_root);
@@ -722,7 +709,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(ws.join("scene.js")).unwrap(), "v2");
         assert!(ws.join("new_extra.js").exists());
 
-        // One turn = one group undo step!
         let undone = undo_last_turn(&ws_str).unwrap();
         assert!(undone.undone);
         assert_eq!(std::fs::read_to_string(ws.join("scene.js")).unwrap(), "v1");
@@ -743,7 +729,6 @@ mod tests {
         std::fs::write(ws.join("film.json"), r#"{"title":"A"}"#).unwrap();
 
         let mut tx = AiTurnTransaction::begin(&ws_str, "t2", "Edit").unwrap();
-        // Concurrent second turn in same workspace rejected cleanly
         assert!(matches!(
             AiTurnTransaction::begin(&ws_str, "t3", "Overlap"),
             Err(TxConflict::ConcurrentTurnActive { .. })
@@ -751,7 +736,6 @@ mod tests {
 
         tx.checkpoint("before", &["film.json"], vec![], false)
             .unwrap();
-        // Simulate external modification outside tx
         std::fs::write(ws.join("film.json"), r#"{"title":"UserEdit"}"#).unwrap();
         let live_rev = compute_workspace_revision(&ws_str);
         assert!(matches!(
@@ -759,7 +743,6 @@ mod tests {
             Err(TxConflict::RevisionChanged { .. })
         ));
 
-        // Corrupt checkpoint lookup returns Failed cleanly
         let bad = tx.rollback(Some("cp_missing"));
         assert!(!bad.committed);
         assert!(!bad.warnings.is_empty());

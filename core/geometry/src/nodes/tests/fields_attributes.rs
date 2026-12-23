@@ -4,7 +4,6 @@
 
     #[test]
     fn extended_fields_set_position_delete_and_store_attribute_work() {
-        // Field math: sub/div/pow/min/max/abs/sqrt/mod/normal/random-by-id.
         let ctx = FieldContext {
             index: 3,
             count: 10,
@@ -36,7 +35,6 @@
         assert_eq!(r1, r2);
         assert!((0.0..=1.0).contains(&r1));
 
-        // Graph: Cube -> StoreNamedAttribute(px) -> SetPosition(+0.1 along normal) -> DeleteGeometry(none selected).
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
             "cube".into(),
@@ -73,7 +71,6 @@
         };
         let out = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
         assert!(!out.faces.is_empty());
-        // Box half-extent 1.0 grows by 0.1 along normals at corners -> max coord ~1.1 (diagonal corner < sqrt(3)*0.1 more).
         let max_coord = out
             .verts
             .iter()
@@ -81,7 +78,6 @@
             .fold(f64::NEG_INFINITY, f64::max);
         assert!(max_coord > 1.05 && max_coord < 1.25, "max_coord={max_coord}");
 
-        // Deleting everything (selection 1) yields an empty mesh, not an error.
         let mut nodes2 = nodes.clone();
         nodes2.insert(
             "gone".into(),
@@ -98,7 +94,6 @@
         let empty = gone.evaluate_mesh(&BTreeMap::new()).unwrap();
         assert!(empty.faces.is_empty());
 
-        // Curve chain: LineCurve -> ResampleCurve(5) -> CurveToPoints, then Switch picks counts.
         let mut cnodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         cnodes.insert(
             "line".into(),
@@ -129,7 +124,6 @@
             nodes: cnodes,
             output_node: "pick".into(),
         };
-        // Points output cannot coerce to Mesh: switching to points must error at the sink.
         assert!(cgraph.evaluate_mesh(&BTreeMap::new()).is_err());
         let mut cnodes2 = cgraph.nodes.clone();
         cnodes2.insert(
@@ -211,7 +205,6 @@
         let quad_mesh = quad_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
         assert!(!quad_mesh.faces.is_empty());
 
-        // TransferAttributeNode: copy wx from the "onface" branch into a fresh cube.
         let mut tnodes = nodes.clone();
         tnodes.insert(
             "tx".into(),
@@ -241,7 +234,6 @@
 
     #[test]
     fn volume_roundtrip_and_uv_fields_work() {
-        // UV fields via evaluate_on_domain on a set whose face carries UVs.
         let mut set = crate::core::model::geometry_set::GeometrySet::with_mesh(
             crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1),
         );
@@ -256,7 +248,6 @@
         .unwrap();
         assert!(uxs.iter().take(4).all(|v| (*v - 0.25).abs() < 1e-9), "face0 corner uvs: {uxs:?}");
 
-        // Cube -> MeshToVolume -> VolumeToMesh roundtrip produces a closed-ish mesh.
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
         nodes.insert(
@@ -285,7 +276,6 @@
             - roundtrip.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
         assert!(span > 1.0 && span < 3.6, "roundtrip x span {span}");
 
-        // PointsToVolume alone errors at the mesh sink (volume cannot coerce) but parses.
         let pvol_graph = GeometryNodeGraph {
             nodes: nodes.clone(),
             output_node: "pvol".into(),
@@ -349,7 +339,6 @@
         let const_vec = |x: f64, y: f64, z: f64| {
             Box::new(VectorFieldExpr::ConstVec { value: [x, y, z] })
         };
-        // Combine / separate roundtrip and basic vector math.
         let combined = VectorFieldExpr::CombineXYZ {
             x: Box::new(FieldExpr::PosX),
             y: Box::new(FieldExpr::PosY),
@@ -391,7 +380,6 @@
         let zero_norm = VectorFieldExpr::NormalizeVec { inner: const_vec(0.0, 0.0, 0.0) };
         assert_eq!(zero_norm.eval_vec(&ctx), Vec3::ZERO);
 
-        // Color combine/separate and vector<->color conversions.
         let color = ColorFieldExpr::CombineColor {
             r: Box::new(FieldExpr::Const { value: 0.25 }),
             g: Box::new(FieldExpr::Const { value: 0.5 }),
@@ -406,7 +394,6 @@
         let alpha_of_vec = ColorFieldExpr::FromVector { inner: Box::new(VectorFieldExpr::Position) };
         assert_eq!(FieldExpr::ColorAlpha { inner: Box::new(alpha_of_vec) }.eval(&ctx), 1.0);
 
-        // Rotation: Euler XYZ -> quaternion -> rotate vector -> back to Euler.
         let half_pi = std::f64::consts::FRAC_PI_2;
         let z90 = RotationFieldExpr::EulerToRotation {
             euler: Box::new(VectorFieldExpr::CombineXYZ {
@@ -432,7 +419,6 @@
             aa_q.iter().zip(z90_q.iter()).all(|(a, b)| (a - b).abs() < 1e-9),
             "axis-angle Z90 matches Euler Z90: {aa_q:?} vs {z90_q:?}"
         );
-        // General Euler roundtrip.
         let euler = VectorFieldExpr::CombineXYZ {
             x: Box::new(FieldExpr::Const { value: 0.3 }),
             y: Box::new(FieldExpr::Const { value: -0.5 }),
@@ -443,7 +429,6 @@
         };
         let bv = back.eval_vec(&ctx);
         assert!((bv.x - 0.3).abs() < 1e-9 && (bv.y + 0.5).abs() < 1e-9 && (bv.z - 1.0).abs() < 1e-9, "euler roundtrip: {bv:?}");
-        // Inverse rotation cancels: q ⊗ q^-1 = identity quaternion.
         let ident = RotationFieldExpr::MulRotation {
             a: Box::new(z90.clone()),
             b: Box::new(RotationFieldExpr::InvertRotation { inner: Box::new(z90) }),

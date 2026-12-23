@@ -1,8 +1,3 @@
-//! Unified deterministic geometry quality & assembly contact evaluation.
-//!
-//! Combines `MeshInvariants`, BVH self-intersection checking, degenerate triangle & aspect-ratio
-//! analysis, dihedral surface continuity metrics, and inter-part contact verification into one
-//! pure-CPU, WASM-safe report used by Aetheria's Universal Construction Engine.
 
 use crate::boolean::{check_self_intersections, OverlapCheck, SELF_INTERSECTION_BUDGET};
 use crate::invariants::MeshInvariants;
@@ -13,7 +8,6 @@ use crate::verify::mesh_deterministic_hash;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Comprehensive geometric & topological quality report for a single `PolyMesh`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeometryQualityReport {
@@ -30,7 +24,6 @@ pub struct GeometryQualityReport {
     pub issues: Vec<String>,
 }
 
-/// Spatial contact verification between two named parts in an assembly.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssemblyContactCheck {
@@ -42,12 +35,10 @@ pub struct AssemblyContactCheck {
     pub passed: bool,
 }
 
-/// Evaluate complete topological, surface, and geometric quality metrics for `mesh`.
 pub fn evaluate_geometry_quality(mesh: &PolyMesh) -> GeometryQualityReport {
     evaluate_geometry_quality_with_budget(mesh, SELF_INTERSECTION_BUDGET.min(2_000_000))
 }
 
-/// Same as [`evaluate_geometry_quality`] with a configurable self-intersection work budget.
 pub fn evaluate_geometry_quality_with_budget(
     mesh: &PolyMesh,
     self_intersection_budget: u64,
@@ -58,7 +49,6 @@ pub fn evaluate_geometry_quality_with_budget(
     let mut degenerate_triangles = 0usize;
     let mut max_aspect_ratio = 1.0f64;
 
-    // Collect triangle normals and undirected edge -> adjacent face normals for dihedral statistics.
     let mut edge_normals: BTreeMap<(usize, usize), Vec<Vec3>> = BTreeMap::new();
 
     for fi in 0..mesh.faces.len() {
@@ -190,7 +180,6 @@ pub fn evaluate_geometry_quality_with_budget(
     }
 }
 
-/// Verify spatial contact / clearance constraints across required component pairs.
 pub fn evaluate_assembly_contacts(
     parts: &BTreeMap<String, PolyMesh>,
     required_pairs: &[(&str, &str)],

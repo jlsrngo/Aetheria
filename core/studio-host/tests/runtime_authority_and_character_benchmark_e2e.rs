@@ -1,11 +1,3 @@
-//! Single Authoritative 3D Runtime, Cross-Kernel Causality & 12-Case Prompt Benchmark Suite.
-//!
-//! Covers all requirements of `AETHERIA-RUNTIME-FULL-GATE-CHARACTER-QUALITY-AUDIT.md`:
-//! 1. Single authoritative 3D scene runtime (`UnifiedScene`) & anti-bypass architecture check.
-//! 2. Cross-kernel causality proof (Construction IR -> Forma -> Rig Core -> Motion Orchestrator
-//!    -> Jolt Physics -> XPBD Cloth -> Material Core -> GLB Export roundtrip).
-//! 3. Deterministic 12-case Natural-Language Character Prompt Benchmark (EN + ID) with motion
-//!    stress poses and per-dimension quality metrics written to `benchmarks/character-quality/baseline_report.json`.
 
 use studio_host::engine::compositional_kernel::{
     evaluate_compositional_scene, CompositionalSceneRequest,
@@ -45,7 +37,6 @@ fn max_mesh_delta(
 
 #[test]
 fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
-    // 1. Architecture guard: compositional_kernel.rs must delegate to UnifiedScene, not run a duplicate skinning loop
     let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("core dir");
     let ck_src = std::fs::read_to_string(
         core_dir.join("scene-core/src/compositional_kernel.rs"),
@@ -60,7 +51,6 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         "compositional_kernel.rs must not maintain a duplicate skinning evaluation loop"
     );
 
-    // 1b. Single-authority guard across Rigging, Motion, Render-GPU, Material & Construction:
     assert!(
         !core_dir.join("studio-host/src/studio/universal_construction/character_spec.rs").exists()
             && !core_dir.join("scene-core/src/construction/character_spec.rs").exists(),
@@ -183,8 +173,6 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         unified_scene_src.contains("demo_fixtures::build_canonical_humanoid_fixture"),
         "unified_scene.rs must isolate the 17-part humanoid fixture in demo_fixtures.rs"
     );
-    // Pure leaf GPU renderer contract: `render-gpu` must hold ZERO domain-kernel dependencies
-    // and ZERO misplaced catalogs, VRM/glTF loaders, or engine bridges.
     let render_cargo =
         std::fs::read_to_string(core_dir.join("render-gpu/Cargo.toml"))
             .expect("read render-gpu/Cargo.toml");
@@ -227,7 +215,6 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         "legacy noun-based material fallbacks must not return in material_painter.rs"
     );
 
-    // 2. Compositional adapter delegates cleanly and produces causal skinned output
     let comp_resp = evaluate_compositional_scene(&CompositionalSceneRequest {
         forma_script: Some("limb = cyl(0.10, 1.0, 12) | unwrap()".into()),
         rig_script: Some(
@@ -259,12 +246,10 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
     assert!(comp_resp.motion_applied_bones.contains(&"tip".to_string()));
     assert_eq!(comp_resp.skinned_render_meshes.len(), 1);
 
-    // 3. Full cross-kernel causality on one authoritative UnifiedScene
     let mut scene = UnifiedScene::build_canonical_humanoid("causality_hero").expect("build scene");
     assert!(scene.entities.contains_key("cloak"));
     assert!(scene.entities.contains_key("torso"));
 
-    // 3a. Direct Motion Core Universal Motion JSON -> UnifiedScene::set_motion_doc
     let motion_json = serde_json::json!({
         "schema": "aetheria.universal-motion/v1",
         "schemaVersion": 1,
@@ -294,7 +279,6 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         .expect("set_motion_doc");
     assert!(orch_frames >= 60);
 
-    // Apply richer action sequence & verify Motion -> Rig -> Vertex causality + determinism + backward scrub
     let seq = CharacterActionSequence {
         actor: "causality_hero".into(),
         duration: 2.4,
@@ -337,7 +321,6 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         "Backward scrubbing must be deterministic"
     );
 
-    // 3b. XPBD Cloth causality: stepping cloth changes actual evaluated cloak mesh vertices
     let cloak_before = scene.evaluate_at(1.2).unwrap().parts["cloak"].mesh_data.clone();
     let max_disp = scene.step_cloth(1.2, 12, 1.0 / 60.0).expect("step cloth");
     assert!(max_disp > 1e-3, "cloth must displace under gravity/motion: {max_disp}");
@@ -347,7 +330,6 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         "XPBD cloth simulation must causally mutate evaluated cloak vertices"
     );
 
-    // 3c. Jolt Physics causality: stepping horizontal velocity moves Jolt character & evaluated root
     let root_before = scene.evaluate_at(0.0).unwrap().poses["root"].world_head;
     let (_gs, _fy, _contacts) = scene
         .step_jolt_physics(20, 1.0 / 60.0, Vec3::new(0.8, 0.0, 0.0))
@@ -358,7 +340,6 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         "Jolt physics must causally move authoritative evaluated rig pose"
     );
 
-    // 3d. Material Core -> GLB Export roundtrip causality
     let baked = scene.bake_materials().expect("bake materials");
     assert_eq!(baked, 17);
     let glb_bytes = scene.export_glb_bytes().expect("export glb");
@@ -368,7 +349,6 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
 
 #[test]
 fn universal_multi_topology_construction_ir_benchmark_suite() {
-    // 1. Verify no character_spec bypass exists in scene-core/src/construction/mod.rs
     let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("core dir");
     let uc_mod = std::fs::read_to_string(
         core_dir.join("scene-core/src/construction/mod.rs"),
@@ -379,8 +359,6 @@ fn universal_multi_topology_construction_ir_benchmark_suite() {
         "universal_construction/mod.rs must not expose a separate character_spec path"
     );
 
-    // 2. Verify diverse universal ConstructionIr topologies (humanoid, quadruped, mechanical)
-    //    all execute deterministically through the single UnifiedScene authority.
     let mut humanoid = UnifiedScene::build_canonical_humanoid("bench_humanoid")
         .expect("universal humanoid fixture");
     let stress_seq = CharacterActionSequence {
@@ -428,7 +406,6 @@ fn universal_multi_topology_construction_ir_benchmark_suite() {
     let glb = humanoid.export_glb_bytes().expect("glb export");
     assert!(LoadedGltfModel::load_from_bytes(&glb, "bench_humanoid.glb").is_ok());
 
-    // Arbitrary non-humanoid mechanical turret via pure ConstructionIr
     let mut mats = BTreeMap::new();
     mats.insert(
         "alloy".into(),
@@ -494,19 +471,6 @@ fn universal_multi_topology_construction_ir_benchmark_suite() {
     assert!(LoadedGltfModel::load_from_bytes(&t_glb, "bench_turret.glb").is_ok());
 }
 
-/// §4 Full Single-Authority End-to-End Integration Proof:
-///
-///   Construction IR (custom non-fixture 3-part assembly)
-///     -> Grammar & Planner (`validate_and_order_ir` + `plan_and_build_session`)
-///     -> Sculta/Forma geometry (`PolyMesh` with UVs & normals)
-///     -> Hullyeah conditioning (`ConditioningOp::Repair`, attribute-preserving provenance)
-///     -> Rig Core / BoneDry binding & hygiene (`RigSystem`, 0 non-unit weights)
-///     -> Motion Core evaluation (`aetheria.universal-motion/v1` causally driving Rig Core pose)
-///     -> Material Core baking (`BakedMaterialMaps` on exact scene entities)
-///     -> Aetheria Render (`wgpu RigRenderer` producing measurably distinct posed frames)
-///     -> GLB Export (`LoadedGltfModel` roundtrip verifying geometry, materials, hierarchy & posed deltas)
-///
-/// Fails immediately if any stage drops upstream output or silently falls back to hardcoded fixtures.
 #[test]
 fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
     let mut materials = BTreeMap::new();
@@ -541,7 +505,6 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
         },
     );
 
-    // 1. Custom non-fixture 3-part articulated studio lamp/automaton ConstructionIr
     let ir = ConstructionIr {
         object_id: "articulated_studio_lamp".into(),
         description: "Custom 3-part articulated lamp proving full single-authority pipeline".into(),
@@ -613,11 +576,9 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
         constraints: vec![],
     };
 
-    // Stage 1: Construction IR validation & topological ordering
     let order = validate_and_order_ir(&ir).expect("valid custom ConstructionIr");
     assert_eq!(order.len(), 3);
 
-    // Stage 2 & 3: Planner -> Sculta/Forma geometry + explicit Rig-Lang + Material Core
     let rig_script = r#"
         bone("root", head=(0, 0, 0.0), tail=(0, 0, 0.14))
         bone("arm_joint", parent="root", head=(0, 0, 0.14), tail=(0, 0, 0.74))
@@ -650,14 +611,12 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
     )
     .expect("from_universal_scene on custom ConstructionIr");
 
-    // Verify geometry is NOT hardcoded 17-part humanoid fixture
     assert_eq!(scene.entities.len(), 3, "must build exact 3 custom parts, never 17-part fixture");
     assert!(scene.entities.contains_key("base_pedestal"));
     assert!(scene.entities.contains_key("lower_arm"));
     assert!(scene.entities.contains_key("head_lamp"));
     assert!(!scene.entities.contains_key("torso"));
 
-    // Stage 4: Hullyeah conditioning on Sculta mesh preserving attributes & provenance
     let base_prov = scene.entities["base_pedestal"]
         .conditioning_provenance
         .as_ref()
@@ -677,7 +636,6 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
     assert!(arm_prov.output_verts > 0);
     assert!(arm_prov.preserved_materials);
 
-    // Stage 5: Rig Core / BoneDry binding & hygiene on the conditioned Forma meshes
     let hygiene = scene.lint_rig_hygiene().expect("BoneDry rig hygiene");
     assert!(
         hygiene.passed,
@@ -688,7 +646,6 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
     assert_eq!(hygiene.binding_count, 3);
     assert_eq!(hygiene.non_unit_weight_vertices, 0);
 
-    // Stage 6: Motion Core evaluation causally drives Rig Core pose & deforms the same meshes
     let motion_doc = serde_json::json!({
         "schema": "aetheria.universal-motion/v1",
         "schemaVersion": 1,
@@ -750,7 +707,6 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
         "anchored base_pedestal must remain stationary, got {base_delta:.5}m"
     );
 
-    // Stage 6b: Jolteon BVH4 spatial ray-picking on the exact Motion/Rig-evaluated custom meshes
     let pick_meshes_t0: Vec<(&str, &render_gpu::mesh::MeshData)> = scene
         .build_order
         .iter()
@@ -768,7 +724,6 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
     );
     assert!(picked_dist > 0.5 && picked_dist < 3.0);
 
-    // Stage 7: Material Core baked maps applied to the exact custom scene entities
     assert_eq!(scene.baked_materials.len(), 3);
     for id in ["base_pedestal", "lower_arm", "head_lamp"] {
         let (maps, _) = scene
@@ -779,7 +734,6 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
         assert!(maps.albedo.width > 0 && maps.albedo.height > 0);
     }
 
-    // Stage 8: Aetheria Render (wgpu) + Jolteon CPU OpenPBR render measurably distinct posed frames
     let mut renderer = RigRenderer::new().expect("headless wgpu RigRenderer");
     let cam = Camera3D {
         eye: Vec3::new(0.0, 0.55, 1.85),
@@ -826,7 +780,6 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
         "Aetheria Render must visually reflect Motion -> Rig pose change (>50 diff pixels), got {diff_pixels}"
     );
 
-    // Stage 8b: Jolteon CPU OpenPBR render consumes the exact evaluated scene GLB
     let (_, jolteon_rgba, jolteon_summary) = scene
         .render_frame_with_backend(
             RenderBackend::JolteonCpu {
@@ -848,7 +801,6 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
         "JolteonCpu render must produce non-empty oracle summary"
     );
 
-    // Stage 9: GLB Export preserves geometry, materials, hierarchy, and posed transforms
     let rigged_glb = scene.export_glb_bytes().expect("rigged GLB export");
     let loaded_rigged =
         LoadedGltfModel::load_from_bytes(&rigged_glb, "articulated_studio_lamp.glb")
@@ -906,8 +858,8 @@ fn write_test_sine_wav(path: &Path, duration_s: f32, sample_rate: u32) {
     buf.extend_from_slice(b"WAVE");
     buf.extend_from_slice(b"fmt ");
     buf.extend_from_slice(&16u32.to_le_bytes());
-    buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    buf.extend_from_slice(&1u16.to_le_bytes()); // mono
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
     buf.extend_from_slice(&sample_rate.to_le_bytes());
     buf.extend_from_slice(&(sample_rate * 2).to_le_bytes());
     buf.extend_from_slice(&2u16.to_le_bytes());
@@ -922,8 +874,6 @@ fn write_test_sine_wav(path: &Path, duration_s: f32, sample_rate: u32) {
     std::fs::write(path, &buf).expect("write test sine wav");
 }
 
-/// Proves native 3D -> FFmpeg MP4 + Audio/SFX rendering directly from `UnifiedScene`
-/// (`render-gpu` wgpu frame loop -> FFmpeg H.264/AAC) with ZERO HTML/JS or browser CDP.
 #[test]
 fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
     use studio_host::engine::video_export::{AudioTrackSpec, UnifiedVideoRenderRequest};
@@ -942,7 +892,6 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
 
-    // 1. Workspace isolation guard: path escape must be rejected with FORBIDDEN
     let escape_err = render_registered_scene_video_sync(UnifiedRenderVideoRequest {
         scene_id: "nonexistent".into(),
         output_path: "../outside.mp4".into(),
@@ -978,7 +927,6 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
     .expect_err("path traversal must be rejected");
     assert_eq!(escape_err.0, axum::http::StatusCode::FORBIDDEN);
 
-    // 2. Build a real ConstructionIr -> Sculta -> Rig -> Motion -> Material 3D scene
     let mut mats = BTreeMap::new();
     mats.insert(
         "chassis".into(),
@@ -1077,7 +1025,6 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
         )
         .expect("set beacon motion");
 
-    // 3. Create a real 1-second PCM WAV track and render 12 animated 3D frames directly to MP4
     let wav_path = tmp_dir.join("beacon_sfx.wav");
     write_test_sine_wav(&wav_path, 1.0, 24000);
     let mp4_path = tmp_dir.join("beacon_3d.mp4");
@@ -1140,7 +1087,6 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
         "rendered file must be a valid ISO BMFF MP4 container"
     );
 
-    // 4. Probe generated MP4 with FFmpeg and verify BOTH H.264 video + AAC audio streams exist
     let probe = std::process::Command::new(&ffmpeg_bin)
         .args(["-hide_banner", "-i"])
         .arg(&mp4_path)

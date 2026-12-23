@@ -1,7 +1,3 @@
-//! Prompt 31 M2 — E1 Loft Gate Verification (`enhanced_loft_tests.rs`).
-//! Tests E1a (sphere K=5/9/17), E1b (vase K=6), E1c (exact original rings),
-//! E1d (prismatic/collinear bit-identity), E1e (watertight/winding/non-manifold),
-//! E1f (no overshoot), and E1g (face budget & tags).
 
 use geometry::core::primitives::make_loft_ext;
 use geometry::core::verify::mesh_deterministic_hash;
@@ -111,21 +107,18 @@ fn e1b_vase_error_halved_and_dihedral_smooth() {
 #[test]
 fn e1c_e1d_exact_sections_and_prismatic_bit_identity() {
     let sq = |r: f64| vec![(-r, -r), (r, -r), (r, r), (-r, r)];
-    // K=2 frustum (no spurious intermediate rings)
     let k2 = vec![(0.0, sq(1.0)), (2.0, sq(0.5))];
     let m2a = make_loft_ext(&k2, 16, 0.0, true, 1).unwrap();
     let m2b = make_loft_ext(&k2, 16, 0.0, true, 1).unwrap();
     assert_eq!(m2a.faces.len(), 16 + 2);
     assert_eq!(mesh_deterministic_hash(&m2a), mesh_deterministic_hash(&m2b));
 
-    // K=3 collinear straight frustum (no spurious intermediate rings)
     let k3 = vec![(0.0, sq(1.0)), (1.0, sq(0.75)), (2.0, sq(0.5))];
     let m3a = make_loft_ext(&k3, 16, 0.0, true, 1).unwrap();
     let m3b = make_loft_ext(&k3, 16, 0.0, true, 1).unwrap();
     assert_eq!(m3a.faces.len(), 2 * 16 + 2);
     assert_eq!(mesh_deterministic_hash(&m3a), mesh_deterministic_hash(&m3b));
 
-    // E1e walled loft (thickness > 0) with 10x ratio
     let walled_secs = vec![
         (0.0, sq(0.1)),
         (0.5, sq(1.0)),

@@ -1,4 +1,3 @@
-//! Prompt 31 M5 — E4 Coplanar Boolean Classification & Verification (`enhanced_boolean_tests.rs`).
 
 use geometry::core::boolean::{boolean_op, BoolOp};
 use geometry::core::math::Vec3;

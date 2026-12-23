@@ -1,20 +1,10 @@
-//! Project persistence: schema versioning + migrator, autosave
-//! rotation with crash recovery, `//` relative paths, and a
-//! generic multi-step undo stack (`scene_core::persistence`,
-//! K-WF17; Blender `blenloader` versioning + `USER_AUTOSAVE` +
-//! `USER_RELPATHS` + undo system semantics at the data layer).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// Current on-disk schema version (K-WF17).
 pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
-/// Migrates a project document to `CURRENT_SCHEMA_VERSION`
-/// (K-WF17 versioning): missing version is treated as v1;
-/// v1→v2 adds `entityParents`, v2→v3 adds a default `stripStack`.
-/// Documents newer than current are `[CHECK]` errors.
 pub fn migrate_document(mut doc: Value) -> Result<Value, String> {
     let mut version = doc
         .get("schemaVersion")
@@ -31,13 +21,11 @@ pub fn migrate_document(mut doc: Value) -> Result<Value, String> {
     while version < CURRENT_SCHEMA_VERSION {
         match version {
             1 => {
-                // v1 -> v2: entityParents introduced.
                 if let Some(obj) = doc.as_object_mut() {
                     obj.entry("entityParents").or_insert_with(|| json!({}));
                 }
             }
             2 => {
-                // v2 -> v3: stripStack introduced with safe defaults.
                 if let Some(obj) = doc.as_object_mut() {
                     obj.entry("stripStack").or_insert_with(|| {
                         json!({"strips": [], "channels": [], "proxyScale": "full"})
@@ -54,7 +42,6 @@ pub fn migrate_document(mut doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
-/// Validates a project slug (no separators / traversal) (K-WF17).
 fn check_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty()
         || slug.contains(['/', '\\', '.'])
@@ -65,12 +52,10 @@ fn check_slug(slug: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Autosave directory for a workspace (`<ws>/autosave/`, K-WF17).
 pub fn autosave_dir(workspace: &Path) -> PathBuf {
     workspace.join("autosave")
 }
 
-/// Current autosave file for a project slug.
 pub fn autosave_path(workspace: &Path, slug: &str) -> Result<PathBuf, String> {
     check_slug(slug)?;
     Ok(autosave_dir(workspace).join(format!("{slug}.json")))
@@ -80,9 +65,6 @@ fn backup_path(workspace: &Path, slug: &str, n: usize) -> PathBuf {
     autosave_dir(workspace).join(format!("{slug}.bak{n}.json"))
 }
 
-/// Saves a document with rotation (K-WF17 autosave timer target):
-/// current → `.bak1` → `.bak2` … keeping `keep` backups, written
-/// atomically (tmp + rename). Returns the current path.
 pub fn save_autosave(
     workspace: &Path,
     slug: &str,
@@ -97,7 +79,6 @@ pub fn save_autosave(
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("[CHECK] autosave dir {} failed: {e}", dir.display()))?;
     let current = autosave_path(workspace, slug)?;
-    // Rotate backups oldest-first so nothing is clobbered early.
     for n in (1..keep).rev() {
         let src = backup_path(workspace, slug, n);
         if src.exists() {
@@ -123,9 +104,6 @@ pub fn save_autosave(
     Ok(current)
 }
 
-/// Crash recovery (K-WF17 `quit/recover`): loads the current
-/// autosave, falling back to `.bak1`, `.bak2`, …; the document is
-/// migrated to the current schema before returning.
 pub fn load_autosave(workspace: &Path, slug: &str) -> Result<Value, String> {
     check_slug(slug)?;
     let mut candidates = vec![autosave_path(workspace, slug)?];
@@ -144,8 +122,6 @@ pub fn load_autosave(workspace: &Path, slug: &str) -> Result<Value, String> {
     Err(format!("[CHECK] no autosave found for project '{slug}'"))
 }
 
-/// Converts an absolute in-workspace path to `//relative` form
-/// (K-WF17 `USER_RELPATHS`); escaping paths are `[CHECK]`.
 pub fn to_relative_path(abs: &Path, workspace: &Path) -> Result<String, String> {
     match abs.strip_prefix(workspace) {
         Ok(rel) => Ok(format!("//{}", rel.to_string_lossy().replace('\\', "/"))),
@@ -157,8 +133,6 @@ pub fn to_relative_path(abs: &Path, workspace: &Path) -> Result<String, String> 
     }
 }
 
-/// Resolves a `//relative` (or plain relative) path against the
-/// workspace; absolute paths pass through (K-WF17).
 pub fn from_relative_path(rel: &str, workspace: &Path) -> PathBuf {
     if let Some(rest) = rel.strip_prefix("//") {
         workspace.join(rest.replace('/', std::path::MAIN_SEPARATOR_STR))
@@ -172,9 +146,6 @@ pub fn from_relative_path(rel: &str, workspace: &Path) -> PathBuf {
     }
 }
 
-/// Generic multi-step undo stack (K-WF17 `UndoSystem` data layer):
-/// `push` records a state (clearing redo), `undo`/`redo` swap the
-/// current state with the stacks. Oldest states evict past capacity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UndoStack<T: Clone> {
@@ -229,15 +200,12 @@ impl<T: Clone> UndoStack<T> {
         self.undo_stack.is_empty()
     }
 
-    /// Steps back: pops the previous state, parking `current` on
-    /// the redo stack. Returns `None` at the bottom.
     pub fn undo(&mut self, current: T) -> Option<T> {
         let prev = self.undo_stack.pop()?;
         self.redo_stack.push(current);
         Some(prev)
     }
 
-    /// Steps forward symmetrically to `undo`.
     pub fn redo(&mut self, current: T) -> Option<T> {
         let next = self.redo_stack.pop()?;
         self.undo_stack.push(current);
@@ -257,14 +225,11 @@ mod tests {
         assert!(migrated.get("entityParents").is_some());
         assert_eq!(migrated["stripStack"]["proxyScale"], "full");
         assert!(migrated.get("collections").is_some());
-        // Missing version treated as v1.
         let unversioned = migrate_document(json!({"collections": {}})).unwrap();
         assert_eq!(unversioned["schemaVersion"], CURRENT_SCHEMA_VERSION);
-        // v3 passthrough keeps existing data.
         let v3 = json!({"schemaVersion": 3, "entityParents": {"a": null}, "stripStack": {"strips": [1]}});
         let kept = migrate_document(v3.clone()).unwrap();
         assert_eq!(kept, v3);
-        // Future + non-object rejected.
         assert!(migrate_document(json!({"schemaVersion": 99})).unwrap_err().contains("newer"));
         assert!(migrate_document(json!([1, 2, 3])).is_err());
     }
@@ -281,10 +246,8 @@ mod tests {
         assert_eq!(load_autosave(&ws, "proj").unwrap()["v"], 2);
         save_autosave(&ws, "proj", &json!({"schemaVersion": 3, "v": 3}), 2).unwrap();
         assert_eq!(load_autosave(&ws, "proj").unwrap()["v"], 3);
-        // Crash recovery: current lost -> newest backup wins.
         std::fs::remove_file(&cur).unwrap();
         assert_eq!(load_autosave(&ws, "proj").unwrap()["v"], 2);
-        // Old-schema autosave migrates on load.
         std::fs::write(&cur, r#"{"schemaVersion":1,"collections":{}}"#).unwrap();
         let loaded = load_autosave(&ws, "proj").unwrap();
         assert_eq!(loaded["schemaVersion"], CURRENT_SCHEMA_VERSION);
@@ -309,7 +272,7 @@ mod tests {
         assert!(!undo.can_undo());
         undo.push(1);
         undo.push(2);
-        undo.push(3); // evicts 1 (capacity 2)
+        undo.push(3);
         assert_eq!(undo.len(), 2);
         assert_eq!(undo.undo(99), Some(3));
         assert_eq!(undo.undo(3), Some(2));

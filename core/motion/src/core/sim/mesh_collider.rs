@@ -1,11 +1,9 @@
-//! `parry3d::shape::TriMesh` BVH collider for cloth & hair anti-penetration.
 use geometry::core::PolyMesh;
 use glam::Vec3;
 use rapier3d::math::Vector;
 use rapier3d::parry::query::PointQueryWithLocation;
 use rapier3d::parry::shape::{TriMesh, TriMeshFlags};
 
-/// BVH-accelerated triangle-mesh collider backed by `parry3d::shape::TriMesh` (`Qbvh`).
 #[derive(Debug, Clone)]
 pub struct MeshBvhCollider {
     trimesh: TriMesh,
@@ -13,8 +11,6 @@ pub struct MeshBvhCollider {
 }
 
 impl MeshBvhCollider {
-    /// Builds a BVH collider from raw world-space triangles (welds duplicate vertices and
-    /// computes orientation so closed meshes get interior pushout, falling back for open sheets).
     pub fn from_triangles(tris: &[[[f32; 3]; 3]]) -> Option<Self> {
         if tris.is_empty() {
             return None;
@@ -55,8 +51,6 @@ impl MeshBvhCollider {
         })
     }
 
-    /// Builds a BVH collider from indexed vertices and triangle faces (oriented & vertex-merged
-    /// when topology allows so inside/outside pseudo-normal queries also catch deep penetration).
     pub fn from_vertices_and_indices(verts: &[[f32; 3]], faces: &[[u32; 3]]) -> Option<Self> {
         if verts.is_empty() || faces.is_empty() {
             return None;
@@ -99,7 +93,6 @@ impl MeshBvhCollider {
         })
     }
 
-    /// Builds a BVH collider directly from a Forma `PolyMesh` (same coordinate space as `mesh.verts`).
     pub fn from_poly_mesh(poly: &PolyMesh) -> Option<Self> {
         if poly.verts.is_empty() || poly.faces.is_empty() {
             return None;
@@ -118,13 +111,10 @@ impl MeshBvhCollider {
         Self::from_vertices_and_indices(&verts, &faces)
     }
 
-    /// Number of triangles indexed in this BVH.
     pub fn triangle_count(&self) -> usize {
         self.trimesh.num_triangles()
     }
 
-    /// Queries the closest surface point via `Qbvh`; if `p` is within `thickness` (or inside a
-    /// closed surface), returns `Some((pushed_pos, contact_normal))`.
     pub fn project_point_pushout(&self, p: [f32; 3], thickness: f32) -> Option<([f32; 3], [f32; 3])> {
         let thickness = thickness.max(1e-5);
         let pv = Vec3::from_array(p);
@@ -185,13 +175,11 @@ mod tests {
         let sphere = make_sphere(1.0, 24, 16, 1);
         let bvh = MeshBvhCollider::from_poly_mesh(&sphere).expect("sphere bvh");
         assert!(bvh.triangle_count() > 200);
-        // Near-surface point inside thickness should be pushed to radius + thickness.
         let (pushed, n) = bvh
             .project_point_pushout([1.005, 0.0, 0.0], 0.05)
             .expect("near surface collision");
         assert!(pushed[0] >= 1.045, "pushed={pushed:?}");
         assert!(n[0] > 0.8, "normal={n:?}");
-        // Far exterior point should not trigger pushout.
         assert!(bvh.project_point_pushout([3.0, 0.0, 0.0], 0.05).is_none());
     }
 }

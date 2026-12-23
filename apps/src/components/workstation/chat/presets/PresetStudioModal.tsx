@@ -29,7 +29,6 @@ export function PresetStudioModal({
     }
   }, [open, step]);
 
-  // Left / Right keyboard navigation on the initial chooser screen
   useEffect(() => {
     if (!open || step !== "choose") return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -59,7 +58,6 @@ export function PresetStudioModal({
       >
         {step === "choose" && (
           <div className="flex flex-col gap-4">
-            {/* Title Header */}
             <div className="space-y-1 pr-6">
               <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--bg-panel)] border border-[var(--border-color)] text-[10px] font-mono text-[var(--text-secondary)]">
                 <span>/add</span>
@@ -76,9 +74,7 @@ export function PresetStudioModal({
               </p>
             </div>
 
-            {/* Left vs Right Selection Grid */}
             <div className="grid grid-cols-2 gap-3.5 pt-1">
-              {/* LEFT CARD: AUDIO / VOICE PRESET */}
               <button
                 type="button"
                 onMouseEnter={() => setFocusedSide("audio")}
@@ -119,7 +115,6 @@ export function PresetStudioModal({
                 </div>
               </button>
 
-              {/* RIGHT CARD: VIDEO TEMPLATE / REFERENCE */}
               <button
                 type="button"
                 onMouseEnter={() => setFocusedSide("video")}

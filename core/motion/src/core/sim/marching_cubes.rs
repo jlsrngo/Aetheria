@@ -1,12 +1,8 @@
-//! Canonical 256-case Lorensen-Cline Marching Cubes isosurface extractor with welded edge vertices
-//! and outward gradient-aligned winding into `geometry::core::PolyMesh` (replaces naive surface nets).
 use geometry::core::math::Vec3 as DVec3;
 use geometry::core::PolyMesh;
 use glam::Vec3;
 use std::collections::HashMap;
 
-/// Bitmask of the 12 cube edges intersected by the isosurface for each of the 256 corner sign configs.
-/// Corner layout: 0=(0,0,0), 1=(1,0,0), 2=(1,1,0), 3=(0,1,0), 4=(0,0,1), 5=(1,0,1), 6=(1,1,1), 7=(0,1,1).
 #[rustfmt::skip]
 const EDGE_TABLE: [u16; 256] = [
     0x000, 0x109, 0x203, 0x30a, 0x406, 0x50f, 0x605, 0x70c,
@@ -43,7 +39,6 @@ const EDGE_TABLE: [u16; 256] = [
     0x70c, 0x605, 0x50f, 0x406, 0x30a, 0x203, 0x109, 0x000,
 ];
 
-/// Canonical 256×16 triangle lookup table (Bourke / Lorensen-Cline, `-1` terminator).
 #[rustfmt::skip]
 const TRI_TABLE: [[i8; 16]; 256] = [
     [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1],
@@ -330,8 +325,6 @@ const EDGE_CORNERS: [(usize, usize); 12] = [
     (3, 7),
 ];
 
-/// Edge key mapping cube `(cx, cy, cz)` and local edge `0..11` to canonical `(vx, vy, vz, axis)`
-/// (`axis`: `0=+X`, `1=+Y`, `2=+Z`) so shared cube edges reuse a single vertex index.
 #[inline]
 fn canonical_edge_key(cx: usize, cy: usize, cz: usize, edge: usize) -> (usize, usize, usize, u8) {
     match edge {
@@ -350,15 +343,13 @@ fn canonical_edge_key(cx: usize, cy: usize, cz: usize, edge: usize) -> (usize, u
     }
 }
 
-/// Edge lookup table on the 6 cube faces in outward-facing CCW corner order `[a, b, c, d]`,
-/// with the canonical 0..11 edge index for `(a->b, b->c, c->d, d->a)`.
 const FACE_SPECS: [([usize; 4], [usize; 4]); 6] = [
-    ([0, 3, 2, 1], [3, 2, 1, 0]),   // -Z face (z = 0)
-    ([4, 5, 6, 7], [4, 5, 6, 7]),   // +Z face (z = 1)
-    ([0, 1, 5, 4], [0, 9, 4, 8]),   // -Y face (y = 0)
-    ([3, 7, 6, 2], [11, 6, 10, 2]), // +Y face (y = 1)
-    ([0, 4, 7, 3], [8, 7, 11, 3]),  // -X face (x = 0)
-    ([1, 2, 6, 5], [1, 10, 5, 9]),  // +X face (x = 1)
+    ([0, 3, 2, 1], [3, 2, 1, 0]),
+    ([4, 5, 6, 7], [4, 5, 6, 7]),
+    ([0, 1, 5, 4], [0, 9, 4, 8]),
+    ([3, 7, 6, 2], [11, 6, 10, 2]),
+    ([0, 4, 7, 3], [8, 7, 11, 3]),
+    ([1, 2, 6, 5], [1, 10, 5, 9]),
 ];
 
 #[inline]
@@ -375,14 +366,11 @@ fn corner_mask_has_ambiguous_face(cube_index: usize) -> bool {
     false
 }
 
-/// Nielson-Hamann Asymptotic Decider face-segment cycle extractor for cubes with ambiguous
-/// faces, guaranteeing identical face diagonals on adjacent cubes and zero open cracks.
 fn emit_asymptotic_decider_cube(
     phi_corners: &[f32; 8],
     local_edges: &[usize; 12],
     mesh: &mut PolyMesh,
 ) {
-    // Each crossed edge has 1 incoming and 1 outgoing face segment.
     let mut next_edge = [usize::MAX; 12];
     for &(corners, edges) in &FACE_SPECS {
         let f = [
@@ -409,21 +397,14 @@ fn emit_asymptotic_decider_cube(
         if n_enter == 1 && n_exit == 1 {
             next_edge[enters[0]] = exits[0];
         } else if n_enter == 2 && n_exit == 2 {
-            // Alternating + - + - face: compare product of `-` corners vs `+` corners (symmetric on both sides).
             let (prod_neg, prod_pos) = if s[0] {
                 (f[0] * f[2], f[1] * f[3])
             } else {
                 (f[1] * f[3], f[0] * f[2])
             };
-            // Find the segment indices matching isolated corner 0 (`enter=edges[3], exit=edges[0]`) vs corner 1.
-            // Walk canonical CCW: enters[0] followed by its adjacent exit in `edges` separates s[kn]==true,
-            // shifting by 1 swaps to the saddle-connected pairing.
             let pair_shifted = prod_neg > prod_pos;
             if !s[0] {
-                // corners 0,2 are `+`, corners 1,3 are `-`: enters at edges[0] (0->1), edges[2] (2->3)
                 if pair_shifted {
-                    // `-` connected (`+` isolated at corners 0, 2): edge3 -> edge2? Wait:
-                    // edge0 (0->1 enters), edge1 (1->2 exits), edge2 (2->3 enters), edge3 (3->0 exits).
                     next_edge[edges[0]] = edges[3];
                     next_edge[edges[2]] = edges[1];
                 } else {
@@ -431,9 +412,7 @@ fn emit_asymptotic_decider_cube(
                     next_edge[edges[2]] = edges[3];
                 }
             } else {
-                // corners 0,2 are `-`, corners 1,3 are `+`: enters at edges[3] (3->0), edges[1] (1->2).
                 if pair_shifted {
-                    // `-` connected (`+` isolated at corners 1, 3):
                     next_edge[edges[3]] = edges[2];
                     next_edge[edges[1]] = edges[0];
                 } else {
@@ -475,9 +454,6 @@ fn emit_asymptotic_decider_cube(
     }
 }
 
-/// Extracts the `phi = 0` isosurface (`phi < 0` inside liquid, `phi > 0` outside) over lattice
-/// `(ux, uy, uz)` using canonical 256-case Marching Cubes with Asymptotic Decider face
-/// disambiguation, welded vertices, and outward normals.
 pub(crate) fn extract_isosurface_marching_cubes(
     dims: [usize; 3],
     pos_s: &[Vec3],
@@ -489,7 +465,6 @@ pub(crate) fn extract_isosurface_marching_cubes(
         return mesh;
     }
     let sidx = |i: usize, j: usize, k: usize| (k * uy + j) * ux + i;
-    // Nudge exact zeros so zero-intercepts never collapse triangles to zero area / open edges.
     let phi_nz = |idx: usize| -> f32 {
         let p = phi_s[idx];
         if p.abs() < 1e-6 {
@@ -550,7 +525,6 @@ pub(crate) fn extract_isosurface_marching_cubes(
                     continue;
                 }
 
-                // Approximate cube phi gradient (+phi direction = outward from liquid) to orient tris.
                 let c0 = phi_corners[0];
                 let gx = phi_corners[1] - c0;
                 let gy = phi_corners[3] - c0;
@@ -574,7 +548,6 @@ pub(crate) fn extract_isosurface_marching_cubes(
                     let d1 = Vec3::new(p1.x as f32, p1.y as f32, p1.z as f32);
                     let d2 = Vec3::new(p2.x as f32, p2.y as f32, p2.z as f32);
                     let tri_n = (d1 - d0).cross(d2 - d0);
-                    // Preserve manifold topology for every non-ambiguous valid indexed triangle.
                     if grad.length_squared() > 1e-12 && tri_n.dot(grad) < 0.0 {
                         mesh.add_face([v0, v2, v1].as_slice(), 0, None);
                     } else {
@@ -608,7 +581,6 @@ mod tests {
             }
         }
 
-        // Extract a sphere radius 0.35 in [-0.5, 0.5]^3 at 16^3 resolution: must be welded closed manifold.
         let n = 16usize;
         let mut pos_s = vec![Vec3::ZERO; n * n * n];
         let mut phi_s = vec![0.0f32; n * n * n];
@@ -628,7 +600,6 @@ mod tests {
         }
         let mesh = extract_isosurface_marching_cubes([n, n, n], &pos_s, &phi_s);
         assert!(mesh.faces.len() > 100);
-        // Positive enclosed volume (outward normals) and zero unmatched boundary half-edges.
         let mut dir_edges: HashMap<(usize, usize), usize> = HashMap::new();
         let mut vol = 0.0f64;
         for f in &mesh.faces {

@@ -1,22 +1,13 @@
-//! 2D Müller / Macklin XPBD Cloth Physics Solver (`solve::d2::cloth2d`).
-//!
-//! Solves 2D stretch distance constraints, 2D bending constraints, 2D triangle signed-area
-//! preservation (preventing cloth fold-over/collapse in 2D), aerodynamic wind + travel slipstream
-//! + flutter, 2D character body collider projection, ground contact, and periodic loop warm-up.
 
 use crate::core::{Clip2D, ClothGarment2D, ClothTrack2D, Rig2D, Rot2, Shape2D, Transform2D, Vec2};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-/// Simulation parameters for 2D XPBD cloth.
 #[derive(Debug, Clone)]
 pub struct ClothSim2DConfig {
     pub gravity: Vec2,
-    /// Ambient 2D wind velocity in `m/s` (canonical Y-up).
     pub wind: Vec2,
-    /// Harmonic wind gust / billow amplitude in `m/s`.
     pub gust_amp: f64,
-    /// Gust frequency in Hz.
     pub gust_hz: f64,
     pub substeps: usize,
     pub iterations: usize,
@@ -191,7 +182,6 @@ fn solve_edge_xpbd_2d(pos: &mut [Vec2], inv_mass: &[f64], e: Edge2D, alpha_tilde
     }
 }
 
-/// Prevent 2D cloth triangles from collapsing or flipping inside-out during strong motion.
 fn solve_area_xpbd_2d(pos: &mut [Vec2], inv_mass: &[f64], tri: AreaTri2D, alpha_tilde: f64) {
     let (wa, wb, wc) = (inv_mass[tri.a], inv_mass[tri.b], inv_mass[tri.c]);
     if wa + wb + wc <= 1e-12 {
@@ -201,7 +191,6 @@ fn solve_area_xpbd_2d(pos: &mut [Vec2], inv_mass: &[f64], tri: AreaTri2D, alpha_
     let p1 = pos[tri.b];
     let p2 = pos[tri.c];
     let cur_area = 0.5 * (p1 - p0).cross(p2 - p0);
-    // Softly restore if area shrinks below 65% of rest area or inverts
     let target_min = tri.rest_area * 0.65;
     let need_fix = if tri.rest_area > 0.0 {
         cur_area < target_min
@@ -212,7 +201,6 @@ fn solve_area_xpbd_2d(pos: &mut [Vec2], inv_mass: &[f64], tri: AreaTri2D, alpha_
         return;
     }
     let c_val = cur_area - target_min;
-    // Gradients of 0.5 * ((p1 - p0) x (p2 - p0))
     let g0 = Vec2::new(p1.y - p2.y, p2.x - p1.x) * 0.5;
     let g1 = Vec2::new(p2.y - p0.y, p0.x - p2.x) * 0.5;
     let g2 = Vec2::new(p0.y - p1.y, p1.x - p0.x) * 0.5;
@@ -232,7 +220,6 @@ fn solve_area_xpbd_2d(pos: &mut [Vec2], inv_mass: &[f64], tri: AreaTri2D, alpha_
     }
 }
 
-/// Simulate all [`ClothGarment2D`]s attached to `rig` over `clip` and populate `clip.cloth_tracks`.
 pub fn simulate_cloth_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig) {
     if rig.cloths.is_empty() || clip.times.is_empty() {
         return;
@@ -243,7 +230,6 @@ pub fn simulate_cloth_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig)
     let dt_frame = (clip.duration / ((n_frames - 1).max(1) as f64)).max(1e-5);
     let h = dt_frame / (substeps as f64);
 
-    // Character travel slipstream (walking +X creates trailing wind along -X)
     let travel_wind = Vec2::new(-clip.declared_speed_mps.unwrap_or(0.0), 0.0);
 
     let frame_poses: Vec<Vec<Transform2D>> = (0..n_frames)

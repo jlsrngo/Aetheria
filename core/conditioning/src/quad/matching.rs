@@ -1,4 +1,3 @@
-//! Quad pairing: candidate evaluation and augmenting-path matching optimization.
 use crate::math::Vec3;
 use crate::mesh::Mesh;
 
@@ -32,7 +31,6 @@ pub(crate) fn match_pair(
     partner_edge[v] = ei;
 }
 
-/// Evaluate whether two opposite-winding triangles sharing edge `{u, v}` form a valid convex quad.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_candidate(
     mesh: &Mesh,
@@ -51,7 +49,6 @@ pub(crate) fn evaluate_candidate(
     let tri0 = mesh.tris[t0];
     let tri1 = mesh.tris[t1];
 
-    // Locate directed edge `a -> b` in tri0 and opposite edge `b -> a` in tri1.
     let (ka, kb, kc) = find_directed_edge(tri0, u, v)?;
     let a = tri0[ka];
     let b = tri0[kb];
@@ -60,12 +57,10 @@ pub(crate) fn evaluate_candidate(
     let (kb1, ka1, kd) = find_exact_directed_edge(tri1, b, a)?;
     let d = tri1[kd];
 
-    // Reject degenerate 2-gon (two triangles sharing 2 edges -> c == d) or duplicate vertices.
     if c == d || a == b || a == c || b == c || a == d || b == d {
         return None;
     }
 
-    // Preserve UV chart seams when UVs are present.
     if has_uvs {
         if uv_dist_sq(mesh.uvs[t0][ka], mesh.uvs[t1][ka1]) > 1e-8
             || uv_dist_sq(mesh.uvs[t0][kb], mesh.uvs[t1][kb1]) > 1e-8
@@ -79,7 +74,6 @@ pub(crate) fn evaluate_candidate(
     let pc = mesh.verts[c];
     let pd = mesh.verts[d];
 
-    // Triangle normals & areas
     let cr0 = (pb - pa).cross(pc - pa);
     let len0 = cr0.len();
     if len0 < 2e-12 {
@@ -93,7 +87,6 @@ pub(crate) fn evaluate_candidate(
     let n0 = cr0 / len0;
     let n1 = cr1 / len1;
 
-    // Dihedral gate (Kiln Appendix B.1: < 30° default)
     let cos_dih = n0.dot(n1).clamp(-1.0, 1.0);
     let dihedral_deg = cos_dih.acos().to_degrees();
     if dihedral_deg > max_angle_deg {
@@ -107,7 +100,6 @@ pub(crate) fn evaluate_candidate(
     }
     let nq = nq_raw / nq_len;
 
-    // CCW quad perimeter: [a, d, b, c]
     let pts = [pa, pd, pb, pc];
     let mut corner_angles_deg = [0.0_f64; 4];
     let mut edge_lens = [0.0_f64; 4];
@@ -124,7 +116,6 @@ pub(crate) fn evaluate_candidate(
             return None;
         }
         edge_lens[k] = lu;
-        // Strict 3D convexity wrt average quad normal
         if u_vec.cross(v_vec).dot(nq) <= 1e-12 {
             return None;
         }
@@ -136,15 +127,12 @@ pub(crate) fn evaluate_candidate(
         corner_angles_deg[k] = ang_deg;
     }
 
-    // Alternate diagonal (d, c) split must also remain consistently oriented (no foldover under any triangulation)
     let cr_alt0 = (pd - pa).cross(pc - pa);
     let cr_alt1 = (pc - pb).cross(pd - pb);
     if cr_alt0.dot(nq) <= 1e-12 || cr_alt1.dot(nq) <= 1e-12 {
         return None;
     }
 
-    // Distortion score in [0, ~4.0]: strongly prioritizes rectangularity & planarity while
-    // keeping weight = 10.0 - distortion strictly > 5.0 so cardinality dominates tie-breaks.
     let angle_dev = corner_angles_deg
         .iter()
         .map(|&a| (a - 90.0).abs())
@@ -173,7 +161,6 @@ pub(crate) fn evaluate_candidate(
             let e_dir = (pts[(k + 1) & 3] - pts[k]) / edge_lens[k];
             let (fu, fv) = cf[qv[k]];
             let align = e_dir.dot(fu).abs().max(e_dir.dot(fv).abs()).clamp(0.0, 1.0);
-            // 1.0 when perfectly aligned to cross-field (0°/90°), ~0.707 at 45° diagonal
             dev_sum += (1.0 - align) / (1.0 - std::f64::consts::FRAC_1_SQRT_2);
         }
         (dev_sum * 0.25).clamp(0.0, 1.0)
@@ -220,7 +207,6 @@ pub(crate) fn evaluate_candidate(
     })
 }
 
-/// Find the corner indices `(ka, kb, kc)` where `(tri[ka], tri[kb])` is either `(u, v)` or `(v, u)`.
 #[inline]
 pub(crate) fn find_directed_edge(
     tri: [usize; 3],
@@ -237,7 +223,6 @@ pub(crate) fn find_directed_edge(
     None
 }
 
-/// Find exact directed edge `a -> b` in `tri`, returning `(ka, kb, kc)`.
 #[inline]
 pub(crate) fn find_exact_directed_edge(
     tri: [usize; 3],
@@ -252,7 +237,6 @@ pub(crate) fn find_exact_directed_edge(
     None
 }
 
-/// Bounded-depth alternating-path and alternating-cycle weight optimizer on the degree-<=3 dual graph.
 pub(crate) fn optimize_matching(
     adj: &[[(usize, usize); 3]],
     deg: &[u8],
@@ -261,17 +245,13 @@ pub(crate) fn optimize_matching(
     partner_edge: &mut [usize],
 ) {
     let n = partner.len();
-    // Bounded alternating search depth (up to 9 edges -> 10 vertices).
-    const MAX_STEPS: usize = 5; // up to 5 added edges (path length 9)
+    const MAX_STEPS: usize = 5;
     const MAX_PASSES: usize = 6;
     const EPS: f64 = 1e-7;
 
     for _pass in 0..MAX_PASSES {
         let mut improved = false;
 
-        // 1. Alternating paths starting from every unmatched triangle:
-        //    - Odd-length path ending at another unmatched triangle: +1 cardinality!
-        //    - Even-length path shifting an unmatched slot: strictly higher total weight!
         for start in 0..n {
             if partner[start] != NONE || deg[start] == 0 {
                 continue;
@@ -308,7 +288,6 @@ pub(crate) fn optimize_matching(
                     if partner[u] == v {
                         continue;
                     }
-                    // Ensure simple path (all vertices distinct)
                     if cur_verts[..v_len].contains(&v) {
                         continue;
                     }
@@ -318,7 +297,6 @@ pub(crate) fn optimize_matching(
 
                     let pv = partner[v];
                     if pv == NONE {
-                        // Augmenting path! Cardinality +1.
                         let cand_delta = delta + add_w;
                         if cand_delta > *best_delta {
                             *best_delta = cand_delta;
@@ -331,7 +309,6 @@ pub(crate) fn optimize_matching(
                         let next_delta = delta + add_w - sub_w;
                         cur_verts[v_len + 1] = pv;
 
-                        // Even-length weight-improving shift (leaves `pv` unmatched instead of `start`).
                         if next_delta > *best_delta {
                             *best_delta = next_delta;
                             *best_len = step + 1;
@@ -378,7 +355,6 @@ pub(crate) fn optimize_matching(
             );
 
             if best_len > 0 {
-                // Check whether the winning path ended at an unmatched vertex or a matched vertex `pv`.
                 let last_added_v = best_verts[best_len * 2 - 1];
                 let tail_pv = partner[last_added_v];
                 if tail_pv != NONE {
@@ -394,7 +370,6 @@ pub(crate) fn optimize_matching(
             }
         }
 
-        // 2. Alternating 4-cycle flips (`a == b`, `c == d` -> `a == c`, `b == d`) for grid/strip quality.
         for a in 0..n {
             let b = partner[a];
             if b == NONE || a > b {
@@ -411,7 +386,6 @@ pub(crate) fn optimize_matching(
                 if d == NONE || d == a || d == b {
                     continue;
                 }
-                // Check if edge (b, d) exists
                 for kb in 0..deg[b] as usize {
                     let (nb, e_bd) = adj[b][kb];
                     if nb == d {
@@ -438,7 +412,6 @@ pub(crate) fn optimize_matching(
     }
 }
 
-/// Count non-manifold edges (undirected edges shared by > 2 faces) on the resulting mixed quad/tri mesh.
 pub(crate) fn count_polygon_non_manifold(
     quads: &[QuadFace],
     residual_tris: &[usize],

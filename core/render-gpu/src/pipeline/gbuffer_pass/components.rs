@@ -1,4 +1,3 @@
-//! Union-Find connected-component object-ID assignment.
 use super::prelude::*;
 
 struct DisjointSet {
@@ -29,9 +28,6 @@ impl DisjointSet {
     }
 }
 
-/// Computes per-vertex connected-component IDs (`1..=K`) via Union-Find with spatial vertex
-/// welding (`1e-5 * mesh_radius`) so UV-split seams stay merged while disconnected parts (e.g.
-/// visor & bangs vs head) receive distinct Tier 3 `object_id`s.
 pub fn compute_connected_component_ids(mesh: &MeshData) -> (Vec<u32>, u32) {
     let n = mesh.vertices.len();
     if n == 0 {

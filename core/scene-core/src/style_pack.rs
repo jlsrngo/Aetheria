@@ -1,7 +1,3 @@
-//! Data-driven Lookdev Style Packs (`aetheria.style/v1`) and Facial Lookdev (`FaceLook`).
-//!
-//! Owned by `aetheria-engine/src/engine/` (not `aetheria-render`), feeding Material Core baking
-//! and `UnifiedScene` visual style settings.
 
 use render_gpu::render_settings::{parse_strict_hex_rgb, NprV3Settings};
 use serde::{Deserialize, Serialize};
@@ -46,7 +42,6 @@ pub struct RigProportionsOverride {
     pub fore_arm_len: Option<f32>,
 }
 
-/// Continuous, data-driven facial styling parameters wired into Material Core baking.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FaceLook {

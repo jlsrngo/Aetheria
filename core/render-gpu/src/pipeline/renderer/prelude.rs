@@ -1,4 +1,3 @@
-//! Imports shared by the renderer submodules.
 pub(super) use crate::camera::Camera3D;
 pub(super) use crate::mesh::{MeshData, Vertex};
 pub(super) use bytemuck::{Pod, Zeroable};

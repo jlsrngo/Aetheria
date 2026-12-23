@@ -5,13 +5,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-// Resolve canonical realpath so Windows directory junctions (e.g. ArunakiNexus -> Aetheria)
-// do not cause Rollup to emit relative paths like "../../Aetheria/apps/index.html".
 const APP_ROOT = realpathSync(fileURLToPath(new URL('.', import.meta.url)))
 
-// No cwd: git searches upward itself, so this works whether vite is invoked from the repo
-// root or from apps/web. Shortcut: reading git at config load assumes a .git is reachable -
-// a source tarball build falls back to "unknown" rather than failing.
 const git = (cmd: string) => {
   try {
     return execSync(cmd, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || 'unknown'
@@ -39,8 +34,6 @@ export default defineConfig({
       'remark-gfm',
     ],
   },
-  // Injected so the About dialog reports the code it actually shipped with. It used to
-  // display three hand-typed literals that had been sitting there since 2026-09-26.
   define: {
     __AETHERIA_COMMIT__: JSON.stringify(git('git rev-parse HEAD')),
     __AETHERIA_BUILD_DATE__: JSON.stringify(new Date().toISOString()),

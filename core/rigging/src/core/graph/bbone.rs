@@ -1,16 +1,3 @@
-//! Bendy Bones (kernel parity K-RIG2): segmented cubic-Bezier spline
-//! evaluation following Blender `BKE_pchan_bbone_spline_params_get` /
-//! `BKE_pchan_bbone_handles_compute` / `BKE_pchan_bbone_spline_compute`
-//! (`armature.cc` at the pinned revision), adapted to this crate's pose
-//! model (`BoneWorldPose` skin matrices, identity rest frames). Segment
-//! matrices live in bone space (origin at the head, +Y along the bone,
-//! length `L`) exactly as in Blender; deformation of a rest point blends
-//! adjacent segment deform matrices (position/quaternion/scale lerp —
-//! Blender blends dual quaternions, documented deviation).
-//!
-//! Blender's separate non-uniform-scale correction (`scalemats` in
-//! `make_bbone_spline_matrix`) is omitted: scale travels consistently
-//! through the full pose matrix inverse used for bone-space conversion.
 
 use super::skeleton::{mat3_to_quat, vec_roll_to_mat3, BoneWorldPose, RigBone, RigSkeleton};
 use glam::{Mat3, Mat4, Quat, Vec3};
@@ -25,32 +12,23 @@ fn mat4_lin(m: Mat4) -> Mat3 {
     )
 }
 
-/// Maximum B-Bone segment count (Blender `MAX_BBONE_SUBDIV`).
 pub const MAX_BBONE_SUBDIV: usize = 32;
 
-/// How a B-Bone end handle is derived (Blender `BBONE_HANDLE_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BBoneHandleType {
-    /// Connected parent (prev) / connected child (next).
     #[default]
     Auto,
-    /// Absolute pose position of the neighbor bone's head/tail.
     Absolute,
-    /// Neighbor delta movement from rest, applied at this bone's head/tail.
     Relative,
-    /// Neighbor direction direction-offset so its end meets this bone.
     Tangent,
 }
 
-/// Segment mapping mode (Blender `bbone_mapping_mode` subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BBoneMappingMode {
-    /// Cubic spline through the resolved handles (Blender default).
     #[default]
     Curved,
-    /// Straight interpolation; curve offsets and neighbor handles ignored.
     Straight,
 }
 
@@ -62,14 +40,9 @@ fn default_one_arr() -> [f32; 3] {
     [1.0, 1.0, 1.0]
 }
 
-/// Bendy Bone shaping settings (Blender `Bone` bbone fields; pose-channel
-/// offsets are folded into these fields in this crate's single-struct bone
-/// model). Handle-scale flag bits: `BBONE_HANDLE_SCALE_X=1`, `_Y=2`,
-/// `_Z=4`, `_EASE=8` (values in `prev_flag`/`next_flag`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BBoneSettings {
-    /// Segment count, clamped to `1..=32` at evaluation.
     #[serde(default = "default_one_i64")]
     pub segments: i64,
     #[serde(default)]
@@ -102,16 +75,12 @@ pub struct BBoneSettings {
     pub prev_bone: Option<String>,
     #[serde(default)]
     pub next_bone: Option<String>,
-    /// `BBONE_ADD_PARENT_END_ROLL`: add prev bone's end roll to roll1.
     #[serde(default)]
     pub add_parent_end_roll: bool,
-    /// `BBONE_SCALE_EASING`: scale ease/curve offsets by end Y scales.
     #[serde(default)]
     pub scale_easing: bool,
-    /// Handle scale inheritance bitflags from the prev bone (X=1,Y=2,Z=4,EASE=8).
     #[serde(default)]
     pub prev_flag: u8,
-    /// Handle scale inheritance bitflags from the next bone.
     #[serde(default)]
     pub next_flag: u8,
 }
@@ -147,8 +116,6 @@ impl Default for BBoneSettings {
     }
 }
 
-/// Segment matrices (bone space) for rest and pose: `segments + 1`
-/// deform matrices at spline sample points (Blender `for_deform` layout).
 #[derive(Debug, Clone)]
 pub struct BBoneSegmentSet {
     pub segments: usize,
@@ -180,7 +147,6 @@ fn eval_cubic_bezier(ctrl: [Vec3; 4], t: f32) -> (Vec3, Vec3) {
     (l2[0] + tangent * t, tangent)
 }
 
-/// Port of Blender `equalize_cubic_bezier` (temp samples = 32).
 fn equalize_cubic_bezier(ctrl: [Vec3; 4], final_segments: usize, scales: &[f32]) -> Vec<f32> {
     const TEMP: usize = 32;
     let mut pdist = vec![0.0f32; TEMP + 1];
@@ -244,7 +210,6 @@ fn quat_twist_about(q: Quat, axis: Vec3) -> f32 {
     2.0 * (x * axis.x + y * axis.y + z * axis.z).atan2(w)
 }
 
-/// Roll of `mat` relative to direction `dir` (Blender `mat3_vec_to_roll`).
 fn mat_vec_to_roll(mat: Mat3, dir: Vec3) -> f32 {
     let vecmat = vec_roll_to_mat3(dir, 0.0);
     let rollmat = vecmat.inverse() * mat;
@@ -496,9 +461,6 @@ fn spline_params(
         }
     }
 
-    // Handle-scale inheritance from neighbor bone local scales (Blender
-    // applies pose-relative sizes; the bone-local scale is the available
-    // counterpart in this crate's model — documented approximation).
     let scale_of = |id: &Option<String>| -> Vec3 {
         id.as_ref()
             .and_then(|i| skel.bones.get(i))
@@ -662,9 +624,6 @@ fn spline_segment_matrices(params: &SplineParams, segments: usize) -> Vec<Mat4> 
     out
 }
 
-/// Computes rest and pose B-Bone segment matrices (bone space) for a bone
-/// with `BBoneSettings` (segments >= 2). `poses` comes from
-/// `RigSkeleton::evaluate_world_poses`.
 pub fn compute_bbone_segments(
     skeleton: &RigSkeleton,
     bone_id: &str,
@@ -694,10 +653,6 @@ pub fn compute_bbone_segments(
     })
 }
 
-/// Deforms a rest-space point by blended B-Bone segment deform matrices
-/// (adjacent segment matrices blended by bone-space Y fraction; Blender
-/// blends dual quaternions — here rotation/translation/scale are
-/// lerped/slerped, documented deviation).
 pub fn deform_point_bbone(
     bone: &RigBone,
     set: &BBoneSegmentSet,
@@ -718,7 +673,6 @@ pub fn deform_point_bbone(
         let (m0, m1) = (deform_at(i0), deform_at(i0 + 1));
         m0.transform_point3(local).lerp(m1.transform_point3(local), frac)
     };
-    // Bone-space posed point -> world through the bone's pose matrix.
     pose_bone_mat(bone, pose).transform_point3(bent)
 }
 
@@ -759,7 +713,6 @@ mod tests {
         for (i, m) in set.rest.iter().enumerate() {
             assert!((m.transform_point3(Vec3::ZERO) - Vec3::new(0.0, i as f32 * 0.25, 0.0)).length() < 1e-5);
         }
-        // Unposed chain: deform is identity on the bone axis.
         let p = deform_point_bbone(&bone, &set, &poses["c"], Vec3::new(0.0, 1.5, 0.0));
         assert!((p - Vec3::new(0.0, 1.5, 0.0)).length() < 1e-4, "identity deform {p:?}");
         let _ = InheritScaleMode::Full;
@@ -767,19 +720,14 @@ mod tests {
 
     #[test]
     fn bent_bbone_follows_parent_rotation() {
-        // Parent rotates +90° about Z; child counter-rotates -90° locally,
-        // so the joint bends relative in bone space (a rigid whole-chain
-        // rotation alone correctly produces no spline bend).
         let mut skel = chain();
         skel.bones.get_mut("c").unwrap().local_rot =
             Quat::from_axis_angle(Vec3::Z, -std::f32::consts::FRAC_PI_2);
         let poses = skel.evaluate_world_poses().unwrap();
         let bone = skel.bones["c"].clone();
         let set = compute_bbone_segments(&skel, "c", &poses).unwrap();
-        // Pose spline bends in bone space toward the previous bone's head.
         let mid = set.pose[2].transform_point3(Vec3::ZERO);
         assert!(mid.x < -0.05, "pose spline should bend in bone space, mid={mid:?}");
-        // World midpoint: head at (-1,0,0), bone pointing +Y again.
         let p = deform_point_bbone(&bone, &set, &poses["c"], Vec3::new(0.0, 1.5, 0.0));
         assert!(p.x < -0.7 && (p.y - 0.5).abs() < 0.35, "bent midpoint {p:?}");
     }
@@ -800,13 +748,10 @@ mod tests {
         skel.bones.get_mut("p").unwrap().local_rot = Quat::IDENTITY;
         let poses = skel.evaluate_world_poses().unwrap();
         let set = compute_bbone_segments(&skel, "c", &poses).unwrap();
-        // Rest spline bulges +X from the curve offset (in bone space).
         let mid_rest = set.rest[2].transform_point3(Vec3::ZERO);
         assert!(mid_rest.x > 0.05, "rest curve offset bulge {mid_rest:?}");
-        // Scale taper: first segment X column length ~2, last ~1.
         assert!((set.rest[0].col(0).truncate().length() - 2.0).abs() < 1e-4);
         assert!((set.rest[4].col(0).truncate().length() - 1.0).abs() < 1e-4);
-        // Roll interpolation: last segment twists X toward -Z (RotY 90°).
         let last_x = set.rest[4].col(0).normalize();
         assert!(last_x.z < -0.99, "roll2=90deg maps X to -Z, got {last_x:?}");
     }

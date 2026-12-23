@@ -1,5 +1,3 @@
-//! 2D Kinematics, Physics & IK Solvers: `SE(2)` FK, SAT/Manifold Collisions, Müller (2020)
-//! Rigid-Body XPBD, Analytic Soft/Stretchy 2-Bone IK, Planar FABRIK, SDLS Jacobian IK, and Path IK.
 
 pub mod cloth2d;
 pub mod collision;

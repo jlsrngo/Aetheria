@@ -1,5 +1,3 @@
-//! Web OAuth routes for Google and GitHub sign-in
-//! Parity with `packages/engine/engine/src/server/routes/instance/httpapi/handlers/oauth.ts`.
 
 use axum::{
     extract::{Path as AxumPath, Query},
@@ -103,7 +101,6 @@ pub async fn handle_oauth_start(AxumPath(provider): AxumPath<String>) -> Respons
 
     {
         let mut map = get_pending_map().lock().unwrap_or_else(|e| e.into_inner());
-        // Prune expired
         let now = now_ms();
         map.retain(|_, v| v.expires_at > now);
         map.insert(
@@ -332,7 +329,6 @@ pub async fn handle_oauth_callback(
                                 .to_string();
 
                             if email.is_empty() {
-                                // Fetch private emails
                                 if let Ok(emails_res) = client
                                     .get("https://api.github.com/user/emails")
                                     .header("User-Agent", "Aetheria-Engine")

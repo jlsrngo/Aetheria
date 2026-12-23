@@ -1,9 +1,7 @@
-//! Rig hygiene, UV unwrap, material baking, and frame evaluation.
 use super::prelude::*;
 use super::*;
 
 impl UnifiedScene {
-    /// Runs `lint` rig track hygiene & skin weight validation on the active `RigSystem`.
     pub fn lint_rig_hygiene(&self) -> Result<RigHygieneReport, String> {
         let rig = self
             .rig
@@ -12,8 +10,6 @@ impl UnifiedScene {
         Ok(rig.lint_hygiene())
     }
 
-    /// Evaluates per-part LBS skinning quality metrics via `rigging::bind::skin_quality`
-    /// (`fragility`, stretch/normal variance, ARAP membrane energy) across all bound parts.
     pub fn evaluate_skin_quality(&self) -> Result<BTreeMap<String, SkinQualityReport>, String> {
         let rig = self
             .rig
@@ -40,9 +36,6 @@ impl UnifiedScene {
         Ok(reports)
     }
 
-    /// Runs Hullyeah topological repair conditioning on primary structural entities (generalized by
-    /// `role`/`id` for arbitrary characters, creatures, vehicles, or props — or all entities when
-    /// `condition_all == true`) instead of hardcoding entity ID `"torso"`.
     pub fn condition_primary_parts_with_hullyeah(
         &mut self,
         condition_all: bool,
@@ -74,7 +67,6 @@ impl UnifiedScene {
                 .cloned()
                 .collect();
             if matched.is_empty() {
-                // Fallback for arbitrary props/creatures: condition the largest-volume part
                 if let Some(largest) = self.build_order.iter().max_by(|a, b| {
                     let vol = |id: &str| {
                         self.entities
@@ -111,7 +103,6 @@ impl UnifiedScene {
         Ok(provs)
     }
 
-    /// Collects clones of all effective Forma `PolyMesh` parts (including non-destructive modifiers).
     pub fn collect_poly_meshes(&self) -> Result<BTreeMap<String, PolyMesh>, String> {
         let mut meshes = BTreeMap::new();
         for id in &self.build_order {
@@ -121,10 +112,6 @@ impl UnifiedScene {
         Ok(meshes)
     }
 
-    /// Unwraps and packs missing face-corner UVs via Hullyeah (`conditioning::uv::unwrap_and_pack_uvs`
-    /// near-linear MaxRects/Skyline packer), falling back to `geometry::core::uv::unwrap_lscm` on tiny/degenerate meshes.
-    /// Consults [`SceneDepsgraph`] so clean entities are skipped incrementally.
-    /// Returns the number of parts unwrapped.
     pub fn unwrap_missing_uvs(&mut self) -> Result<usize, String> {
         let mut unwrapped = 0usize;
         let ids = self.build_order.clone();
@@ -156,7 +143,6 @@ impl UnifiedScene {
         Ok(unwrapped)
     }
 
-    /// Evaluates a Rig-Lang script against all current Forma meshes in this scene.
     pub fn set_rig_script(&mut self, rig_script: &str) -> Result<RigObservation, String> {
         let meshes = self.collect_poly_meshes()?;
         let mut rig = RigSystem::new();
@@ -168,7 +154,6 @@ impl UnifiedScene {
         Ok(obs)
     }
 
-    /// Compiles and bakes a `UniversalMotionDoc` JSON timeline into `motion::SimulationWorld`.
     pub fn set_motion_doc(
         &mut self,
         motion_json: &str,
@@ -179,8 +164,6 @@ impl UnifiedScene {
         let frames = world.bake(dur);
         self.motion = Some(world);
         self.motion_duration_s = dur;
-        // K-MOT13: carry v2 collections into the scene (action registry,
-        // per-entity AnimData for entities present in this scene, markers).
         if let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(motion_json) {
             if let Ok(doc) = motion::migrate_universal_motion_json(raw_val) {
                 for clip in &doc.actions {
@@ -208,8 +191,6 @@ impl UnifiedScene {
         Ok(frames)
     }
 
-    /// Evaluates a Material-Lang JSON document into `material::lang::MaterialSystem`
-    /// and invalidates ONLY Material Core baked datablocks (leaving Geometry, UV, Rig, and Pose clean).
     pub fn set_material_doc(&mut self, material_json: &str) -> Result<(), String> {
         let mut sys = MaterialSystem::new();
         let registry = PresetRegistry::builtin();
@@ -222,9 +203,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Unwraps missing UVs incrementally and bakes Material Core textures ONLY for dirty/uncached
-    /// entities via [`SceneDepsgraph`] + [`DatablockStore`], applying active `self.face_look`
-    /// overrides from `StylePack::face_style` when present.
     pub fn bake_materials(&mut self) -> Result<usize, String> {
         if self.material_system.is_none() {
             return Ok(0);
@@ -321,9 +299,6 @@ impl UnifiedScene {
         Ok(self.baked_materials.len())
     }
 
-    /// Evaluates Motion at `time_s`, applies bone transforms to a transient copy of `RigSystem`,
-    /// runs single-pass `rig.evaluate()`, and builds DQS-deformed `MeshData` for every bound part,
-    /// returning a shared `Arc<EvaluatedSceneFrame>` cached in [`DatablockStore`].
     pub fn evaluate_at_shared(&self, time_s: f32) -> Result<Arc<EvaluatedSceneFrame>, String> {
         let clamped_t = time_s.max(0.0);
         let frame_key = EvaluatedFrameKey {
@@ -342,15 +317,10 @@ impl UnifiedScene {
         Ok(shared)
     }
 
-    /// Evaluates Motion at `time_s`, returning an owned [`EvaluatedSceneFrame`] backed by the
-    /// incremental [`DatablockStore`] cache.
     pub fn evaluate_at(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
         self.evaluate_at_shared(time_s).map(|arc| (*arc).clone())
     }
 
-    /// K-GP-A3: registers (or replaces) a Grease Pencil datablock by
-    /// name and returns its registry key. Marks the pose revision dirty
-    /// so cached frames are not served stale.
     pub fn register_grease_pencil(
         &mut self,
         datablock: crate::grease_pencil::GreasePencilDatablock,
@@ -362,7 +332,6 @@ impl UnifiedScene {
         name
     }
 
-    /// K-GP-A3: looks up a registered Grease Pencil datablock by name.
     pub fn grease_pencil_datablock(
         &self,
         name: &str,
@@ -370,7 +339,6 @@ impl UnifiedScene {
         self.grease_pencil_datablocks.get(name)
     }
 
-    /// K-GP-A3: removes a registered Grease Pencil datablock.
     pub fn remove_grease_pencil(&mut self, name: &str) -> bool {
         let removed = self.grease_pencil_datablocks.remove(name).is_some();
         if removed {
@@ -379,11 +347,6 @@ impl UnifiedScene {
         removed
     }
 
-    /// K-GP-A3: evaluated Grease Pencil strokes at GP `frame` across
-    /// all registered datablocks (datablock name order, then layer
-    /// order): keyframe interpolation first, then curve-type sampling
-    /// at resolution 4 per segment. Hidden layers contribute only as
-    /// mask sources (K-GP6, flagged `layer_visible = false`).
     pub fn evaluate_grease_pencil_at_frame(
         &self,
         frame: i32,
@@ -394,10 +357,6 @@ impl UnifiedScene {
         )
     }
 
-    /// K-GP15: as `evaluate_grease_pencil_at_frame`, additionally
-    /// applying multi-bone armature deformation (when the datablock
-    /// binds an armature entity) and bone layer parenting from the
-    /// evaluated bone poses.
     pub fn evaluate_grease_pencil_at_frame_with_poses(
         &self,
         frame: i32,
@@ -462,7 +421,6 @@ impl UnifiedScene {
             return out;
         }
         let params = geometry::grease_pencil::GpInterpolateParams::default();
-        // K-GP15: skin matrices (glam pose -> rigging Transform) once.
         let bone_order: Vec<String> = poses.keys().cloned().collect();
         let skin_mats: BTreeMap<String, rigging::core::Transform> = poses
             .iter()
@@ -481,7 +439,6 @@ impl UnifiedScene {
             })
             .collect();
         for (name, datablock) in &self.grease_pencil_datablocks {
-            // D3: local bone-name table extended by weight-channel writes.
             let mut bone_names_local = datablock.bone_names.clone();
             let mut shrinkwrap_cache: std::collections::HashMap<
                 String,
@@ -490,8 +447,6 @@ impl UnifiedScene {
             let mod_override =
                 apply_gp_modifier_param_overrides(name, &datablock.modifier_stack, gp_parameters);
             let db_stack = mod_override.as_ref().unwrap_or(&datablock.modifier_stack);
-            // K-GP6: layers referenced as masks (and whether any mask
-            // hides its source layer from the final composite).
             let mut mask_referenced: std::collections::HashSet<&str> =
                 std::collections::HashSet::new();
             let mut hidden_by_mask: std::collections::HashSet<&str> =
@@ -515,7 +470,6 @@ impl UnifiedScene {
                     eff_vis && !hidden_by_mask.contains(layer.name.as_str());
                 let needs_drawing_resolve = !datablock.drawings.is_empty()
                     && layer.frames.values().any(|f| f.drawing_id.is_some());
-                // Bypass the hide check for mask-source evaluation (and resolve drawing_id if used).
                 let mut cloned_owner;
                 let layer_ref = if !eff_vis || needs_drawing_resolve {
                     cloned_owner = layer.clone();
@@ -536,17 +490,11 @@ impl UnifiedScene {
                 let pass_override =
                     filter_modifier_stack_for_layer_pass(db_stack, layer_ref.pass_index);
                 let active_stack = pass_override.as_ref().unwrap_or(db_stack);
-                // K-GP24: layer properties (translation/rotation/scale/
-                // opacity) evaluated at the fractional GP frame.
-                // D1: TimeOffset stack entries shift the sampling frame.
                 let sample_frame = active_stack.mapped_frame(frame);
                 let sample_frame_f64 = sample_frame as f64 + (frame_f64 - frame as f64);
                 let mut layer_props = layer_props_at_f64(layer_ref, sample_frame_f64);
                 layer_props.opacity *= group_opacity;
-                // K-GP24: layer material override wins over the
-                // stroke `material_index` lookup.
                 let layer_material = layer_ref.material.clone();
-                // K-GP6: first mask wins on legacy EvaluatedGpStroke fields.
                 let (mask_datablock, mask_layer, mask_invert) = match layer_ref.masks.first() {
                     Some(m) => (
                         Some(name.clone()),
@@ -563,7 +511,6 @@ impl UnifiedScene {
                         matches!(e.modifier, crate::grease_pencil::GpModifier::Armature { .. })
                             && e.influence.passes(&evaluated, &layer_ref.name, &bone_names_local)
                     });
-                    // D1/M2: modifier stack (inline Armature + layer.pass_index).
                     let mut pieces = active_stack.apply_with_poses(
                         &evaluated,
                         sample_frame,
@@ -572,7 +519,6 @@ impl UnifiedScene {
                         &skin_mats,
                         &bone_order,
                     );
-                    // G34/37: evaluate arbitrary Geometry Nodes modifier entries over GP strokes.
                     for entry in &active_stack.modifiers {
                         let crate::grease_pencil::GpModifier::GeometryNodes {
                             graph_name,
@@ -636,7 +582,6 @@ impl UnifiedScene {
                         gp_parameters,
                     );
                     let active_fx = fx_override.as_ref().unwrap_or(&datablock.shader_fx);
-                    // D7: shader FX (stroke-space fallback for CPU/export; skipped on GPU where image-space GP_FX_WGSL runs).
                     let pieces: Vec<_> = if apply_stroke_shader_fx {
                         pieces
                             .into_iter()
@@ -652,7 +597,6 @@ impl UnifiedScene {
                     };
                     for piece in pieces {
                     let mut evaluated = piece;
-                    // D3: shrinkwrap entries resolve against scene meshes.
                     for entry in &active_stack.modifiers {
                         let crate::grease_pencil::GpModifier::Shrinkwrap {
                             target_entity,
@@ -687,8 +631,6 @@ impl UnifiedScene {
                             );
                         }
                     }
-                    // K-GP15: multi-bone armature deform (when not handled inline by
-                    // `GpModifier::Armature`), then layer parenting.
                     if datablock.armature_entity.is_some()
                         && !poses.is_empty()
                         && !has_inline_armature
@@ -740,7 +682,6 @@ impl UnifiedScene {
                     });
                     }
                 }
-                // D1/M2: evaluate LineArt modifiers targeting this visible layer.
                 if visible {
                     let eye_zup = camera_eye_yup
                         .map(|e| [e.x, -e.z, e.y])
@@ -816,10 +757,6 @@ impl UnifiedScene {
         out
     }
 
-    /// K-GP17: onion ghost strokes around `frame` from datablocks with
-    /// onion skinning enabled. Respects per-layer `use_onion_skinning`,
-    /// evaluates each ghost frame using `sample_poses_at_time`, and
-    /// applies `keyframe_type_filter` across all `GpOnionMode` modes.
     pub fn evaluate_onion_skin_at_frame(
         &self,
         frame: i32,
@@ -898,7 +835,6 @@ impl UnifiedScene {
                         .collect()
                 }
             };
-            // Fade ranks by step within each side (nearest = rank 0).
             let mut before_rank = 0usize;
             let mut after_rank = 0usize;
             for (f, before) in frames {
@@ -962,8 +898,6 @@ impl UnifiedScene {
         out
     }
 
-    /// Samples rig bone poses at `time_s` (`SimulationWorld` + bone keyframe
-    /// overrides + `anim_data` bone rotation offsets) without evaluating meshes.
     pub(crate) fn sample_poses_at_time(&self, time_s: f32) -> BTreeMap<String, BoneWorldPose> {
         let Some(mut working_rig) = self.rig.clone() else {
             return BTreeMap::new();
@@ -1020,8 +954,6 @@ impl UnifiedScene {
         working_rig.evaluate().unwrap_or_default()
     }
 
-    /// K-GP24: registers a GP parameter override by path (e.g.
-    /// `modifier:...`, `fx:...`) with an F-Curve keyframe set.
     pub fn set_gp_parameter(
         &mut self,
         path: &str,
@@ -1031,8 +963,6 @@ impl UnifiedScene {
             .insert(path.to_string(), (keyframes, motion::FcurveSpec::default()));
     }
 
-    /// K-GP24: resolves all registered GP parameter overrides at
-    /// `time_s` via the Motion scalar keyframe evaluator.
     fn evaluate_gp_parameters(&self, time_s: f32) -> BTreeMap<String, f64> {
         let mut out = BTreeMap::new();
         for (path, (keys, spec)) in &self.gp_parameter_overrides {
@@ -1067,7 +997,6 @@ impl UnifiedScene {
             }
         }
 
-        // Apply editable per-bone keyframe overrides (`MVC §2.7`) smoothly on top of SimulationWorld.
         if let Some(ref mut rig) = working_rig {
             let kf_overrides = self.sample_bone_keyframe_overrides(time_s.max(0.0));
             for (bname, (pos_off, rot_q)) in kf_overrides {
@@ -1081,10 +1010,6 @@ impl UnifiedScene {
             }
         }
 
-        // K-MOT2/K-MOT9/K-MOT11/K-MOT12: per-entity AnimData (slotted action +
-        // NLA stack + tweak + overrides) evaluated through `core/motion` on top
-        // of the layers above; drivers write material params and shapekey
-        // weights; `physics_kinematic_blend` channels blend the ragdoll below.
         let mut driver_material: BTreeMap<(String, String), f64> = BTreeMap::new();
         let mut driver_shapekeys: BTreeMap<String, f64> = BTreeMap::new();
         let mut camera_params: BTreeMap<String, f64> = BTreeMap::new();
@@ -1147,13 +1072,10 @@ impl UnifiedScene {
             }
         }
 
-        // Consume authoritative JoltPhysics outputs (ragdoll + ground/character controller)
-        // directly into the transient working rig so evaluated poses & rendered meshes reflect physics.
         if let Some(ref mut rig) = working_rig {
             let ragdoll_active =
                 if let (Some(ref ragdoll), Some(ref jw)) = (&self.jolt_ragdoll, &self.jolt_world) {
                     let rag_poses = ragdoll.to_pose_map(jw);
-                    // Convert Y-up Jolt deltas -> Forma Z-up (`+X -> +X`, `+Y -> +Z`, `+Z -> -Y`)
                     let c_y2z = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
                     let c_inv = c_y2z.inverse();
                     let root_delta_yup = rag_poses
@@ -1177,9 +1099,6 @@ impl UnifiedScene {
                             rb.local_pos += root_delta_zup;
                         }
                     }
-                    // K-MOT12: capture the kinematic (Action/NLA) pose so the
-                    // `physics_kinematic_blend` channel can slerp between it
-                    // (0) and the full ragdoll pose (1) instead of popping.
                     let pre_ragdoll_rots: BTreeMap<String, glam::Quat> = rig
                         .skeleton
                         .bones
@@ -1213,7 +1132,6 @@ impl UnifiedScene {
             if !ragdoll_active {
                 if let Some(ref ch) = self.jolt_character {
                     let prelim_poses = rig.evaluate()?;
-                    // Lowest foot/bone point in Forma Z-up space
                     let mut lowest_z = f32::INFINITY;
                     for (bname, wp) in &prelim_poses {
                         if bname.starts_with("foot") || bname.starts_with("shin") {
@@ -1236,10 +1154,6 @@ impl UnifiedScene {
                     };
                     if let Some(rname) = root_name {
                         if let Some(root_bone) = rig.skeleton.bones.get_mut(&rname) {
-                            // Authoritative Jolt ground plane height & horizontal displacement -> Forma Z-up.
-                            // Always enforce anti-penetration / elevated floor lift (`dz > 0`); only pull
-                            // downward (`dz < 0`) when the Jolt floor itself is lowered below rest and landed,
-                            // so normal swing/jump foot lift above y=0 is never snapped down.
                             let target_foot_z = ch.foot_y();
                             let jolt_dx = ch.position.x - self.jolt_origin_xz[0];
                             let jolt_dy = -(ch.position.z - self.jolt_origin_xz[1]);
@@ -1285,7 +1199,6 @@ impl UnifiedScene {
                 } else if let Some(rms) = rms_opt {
                     bank.apply_lipsync_rms(rms, self.lipsync_smile_bias);
                 }
-                // K-MOT9: scene drivers targeting shapekeys write last.
                 for (name, v) in &driver_shapekeys {
                     bank.set_weight(name, *v as f32);
                 }
@@ -1308,8 +1221,6 @@ impl UnifiedScene {
         };
 
         let mut parts = BTreeMap::new();
-        // K-REN22: active view layer primary-visibility filtering (v1
-        // semantics: excluded entities produce no part this frame).
         let active_layer = self.active_view_layer_spec().cloned();
         if active_layer.as_ref().is_some_and(|l| !l.use_for_rendering) {
             let evaluated_speakers = self.evaluate_audio_speakers_at(time_s, &parts);
@@ -1320,7 +1231,6 @@ impl UnifiedScene {
                 parts,
                 camera_params,
                 light_params,
-                // K-GP-A3: non-rendered view layer suppresses GP too.
                 gp_strokes: Vec::new(),
                 gp_parameters: BTreeMap::new(),
                 soft_body_positions: BTreeMap::new(),
@@ -1365,7 +1275,6 @@ impl UnifiedScene {
                 }
                 cloned
             });
-            // K-SIM15: Geometry Nodes stack applied over the (morphed) base.
             let geonode_poly_opt: Option<PolyMesh> =
                 if self.geo_node_graphs.contains_key(&ent.id) {
                     Some(
@@ -1390,7 +1299,6 @@ impl UnifiedScene {
                 .or_else(|| eval_poly.materials.first())
                 .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
                 .unwrap_or(([0.78, 0.78, 0.80, 1.0], 0.05, 0.55, [0.0; 3]));
-            // K-WF2 / K-REN22: active ViewLayer `material_override` replaces per-part lookdev colors cleanly.
             if let Some(ov_mat) = active_layer
                 .as_ref()
                 .and_then(|l| l.material_override.as_deref())
@@ -1433,7 +1341,6 @@ impl UnifiedScene {
                     base_color[2] = b.clamp(0.0, 1.0);
                 }
             }
-            // K-MOT9: driver outputs (`mat:{entity}/{param}`) win over keyframes.
             if let Some(&v) = driver_material.get(&(ent.id.clone(), "metallic".into())) {
                 metallic = (v as f32).clamp(0.0, 1.0);
             }
@@ -1453,8 +1360,6 @@ impl UnifiedScene {
             if let Some(&v) = driver_material.get(&(ent.id.clone(), "base_b".into())) {
                 base_color[2] = (v as f32).clamp(0.0, 1.0);
             }
-            // K-MAT17: every bound shader param (any name) resolved this
-            // frame — F-Curves/keyframes first, `mat:` drivers win.
             let mut shader_params = self.sample_shader_params(&ent.id, time_s);
             for ((e, p), v) in driver_material.iter() {
                 if e == &ent.id {
@@ -1462,7 +1367,6 @@ impl UnifiedScene {
                 }
             }
 
-            // K-SIM2: apply active SoftBody deformation when not overridden by active cloth (`MOT-02`).
             let softbody_poly_opt: Option<PolyMesh> = if !self.active_cloths.contains_key(&ent.id) {
                 self.soft_bodies
                     .get(&ent.id)
@@ -1485,7 +1389,6 @@ impl UnifiedScene {
             let eval_poly_sim: &PolyMesh = softbody_poly_opt.as_ref().unwrap_or(eval_poly);
 
             let mut mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
-                // K-SIM20: baked point cache wins for deterministic scrubbing.
                 let cached = self.sample_cloth_cache(&ent.id, time_s).and_then(|positions| {
                     (positions.len() == sb.positions.len()).then_some({
                         let mut c = sb.clone();
@@ -1536,15 +1439,12 @@ impl UnifiedScene {
                 (*cached_mesh).clone()
             };
 
-            // PARBONE (kernel parity K-RIG1): rigid follower entities ride
-            // their bone's rest→pose skinning delta (keep-transform binding).
             if let Some(bone_id) = &ent.parent_bone {
                 if let Some(pose) = poses.get(bone_id) {
                     apply_parbone_transform(&mut mesh_data, pose);
                 }
             }
 
-            // K-SIM8: rigid-body delta transform (Active/Kinematic comps).
             if let Some(comp) = self.rigid_bodies.get(&ent.id).cloned() {
                 if matches!(
                     comp.kind,
@@ -1591,12 +1491,8 @@ impl UnifiedScene {
             );
         }
 
-        // K-GP24: resolved GP parameter overrides at this scene time
-        // (resolved before GP evaluation so `modifier/<idx>/<field>` applies inline).
         let gp_parameters = self.evaluate_gp_parameters(time_s);
 
-        // K-GP-A3: Grease Pencil strokes at this scene time
-        // using true sub-frame `f64` (`time_s * GP_DEFAULT_FPS`).
         let gp_frame_f64 =
             (time_s.max(0.0) as f64) * (crate::grease_pencil::GP_DEFAULT_FPS as f64);
         let gp_frame = gp_frame_f64.round() as i32;
@@ -1607,10 +1503,6 @@ impl UnifiedScene {
             apply_gp_stroke_shader_fx,
             camera_eye_yup,
         );
-        // K-GP25 render: GP motion blur by shutter accumulation. When
-        // any datablock enables it, the whole GP evaluation is sampled
-        // over the shutter window with sub-frame bone poses and
-        // alpha-weighted equally.
         let mb_active = self
             .grease_pencil_datablocks
             .values()
@@ -1653,7 +1545,6 @@ impl UnifiedScene {
                     }
                 }
             }
-            // Non-MB datablocks keep full weight.
             gp_strokes.retain(|s| {
                 !self
                     .grease_pencil_datablocks
@@ -1662,14 +1553,10 @@ impl UnifiedScene {
             });
             gp_strokes.extend(sampled);
         }
-        // K-GP17: onion ghosts only in preview mode (never in exports).
         if self.gp_onion_preview {
             gp_strokes.extend(self.evaluate_onion_skin_at_frame(gp_frame, &poses));
         }
 
-        // K-GP24: post-evaluation GP parameter overrides (`gp:<db>/...`,
-        // `gp:<db>/<layer>/...`, `gp:<db>/layer/<layer>/...`, and
-        // `gp:<db>/material/<mat>/<field>`).
         if !gp_parameters.is_empty() {
             let apply_scalar_field = |ev: &mut EvaluatedGpStroke, field: &str, v: f32| match field {
                 "opacity" => ev.props.opacity = v.clamp(0.0, 1.0),
@@ -1733,7 +1620,6 @@ impl UnifiedScene {
                 let layer_prefix = format!("gp:{}/{}/", ev.datablock, layer_name);
                 let explicit_layer_prefix = format!("gp:{}/layer/{}/", ev.datablock, layer_name);
                 let mat_prefix = format!("gp:{}/material/", ev.datablock);
-                // Pass 1: datablock-wide scalar fields (`gp:<db>/<field>`).
                 for (path, val) in &gp_parameters {
                     if let Some(key) = path.strip_prefix(&db_prefix) {
                         if !key.contains('/') {
@@ -1741,7 +1627,6 @@ impl UnifiedScene {
                         }
                     }
                 }
-                // Pass 2: layer-specific overrides (`gp:<db>/<layer>/<field>` and `gp:<db>/layer/<layer>/<field>`).
                 for (path, val) in &gp_parameters {
                     let key = path
                         .strip_prefix(&layer_prefix)
@@ -1752,7 +1637,6 @@ impl UnifiedScene {
                         }
                     }
                 }
-                // Pass 3: material overrides (`gp:<db>/material/<mat>/<field>`).
                 for (path, val) in &gp_parameters {
                     if let Some(rest) = path.strip_prefix(&mat_prefix) {
                         if let Some((mat_name, field)) = rest.split_once('/') {
@@ -1765,7 +1649,6 @@ impl UnifiedScene {
             }
         }
 
-        // K-SIM2/4/7/10: sample all active simulation subsystems into EvaluatedSceneFrame (`MOT-02`).
         let mut soft_body_positions: BTreeMap<String, Vec<[f32; 3]>> = BTreeMap::new();
         for (id, sb) in &self.soft_bodies {
             soft_body_positions.insert(id.clone(), sb.positions.iter().map(|p| p.to_array()).collect());
@@ -1875,7 +1758,6 @@ impl UnifiedScene {
     }
 }
 
-/// Linearly interpolates `GpLayerProps` at a fractional GP frame (`f64`).
 fn layer_props_at_f64(
     layer: &crate::grease_pencil::GpLayer,
     frame_f64: f64,
@@ -1926,7 +1808,6 @@ fn layer_props_at_f64(
     }
 }
 
-/// Applies `gp:<db>/modifier/<idx>/<field>` overrides to a transient modifier stack clone.
 fn apply_gp_modifier_param_overrides(
     db_name: &str,
     stack: &crate::grease_pencil::GpModifierStack,
@@ -1979,7 +1860,6 @@ fn apply_gp_modifier_param_overrides(
     cloned
 }
 
-/// Applies `gp:<db>/fx/<idx>/<field>` overrides to a transient shader FX stack clone (`K-GP24`).
 pub(super) fn apply_gp_shader_fx_param_overrides(
     db_name: &str,
     stack: &crate::grease_pencil::GpShaderFxStack,
@@ -2029,7 +1909,6 @@ pub(super) fn apply_gp_shader_fx_param_overrides(
     cloned
 }
 
-/// Filters modifier entries by `layer.pass_index` so `apply_with_poses` also honors `layer_pass`.
 fn filter_modifier_stack_for_layer_pass(
     stack: &crate::grease_pencil::GpModifierStack,
     layer_pass: i32,
@@ -2057,9 +1936,6 @@ fn filter_modifier_stack_for_layer_pass(
     Some(out)
 }
 
-/// Applies a bone's rest→pose skinning delta to a rigid follower mesh
-/// (PARBONE, kernel parity K-RIG1): positions ride the full skin matrix,
-/// normals ride its linear part (renormalized).
 fn apply_parbone_transform(mesh_data: &mut MeshData, pose: &BoneWorldPose) {
     let m = pose.skin_mat;
     let lin = glam::Mat3::from_cols(
@@ -2190,7 +2066,6 @@ mod tests {
         db.add_layer(ink);
         scene.register_grease_pencil(db);
 
-        // Fractional time t = 0.5 / 24 -> frame_f64 = 0.5 (quarter way between frame 0 and 2).
         let half = scene
             .evaluate_at(0.5 / GP_DEFAULT_FPS)
             .expect("fractional frame");
@@ -2206,7 +2081,6 @@ mod tests {
             ev.stroke.points[0].co
         );
 
-        // Motion blur across 3 shutter steps centered at frame 1 (shutter 2 -> frames 0, 1, 2).
         if let Some(d) = scene.grease_pencil_datablocks.get_mut("hero") {
             d.motion_blur = GpMotionBlurSettings {
                 enabled: true,
@@ -2416,7 +2290,6 @@ mod tests {
             scene.update_part_geometry("drape", p).expect("lift drape");
         }
 
-        // 1. Modifier F-Curve animation changes vertex displacement cleanly over time.
         scene
             .set_entity_modifier_stack(
                 "drape",
@@ -2462,7 +2335,6 @@ mod tests {
             "animated modifier strength must displace mesh height: t0={max_y_0}, t1={max_y_1}"
         );
 
-        // 2. VolumeGrid3D forwarded cleanly into JolteonCpu render (`K-SIM21`).
         scene
             .attach_volume_sim(
                 "flame",
@@ -2514,7 +2386,6 @@ mod tests {
             .expect("JolteonCpu with volume grid renders");
         assert!(vol_img.chunks_exact(4).any(|px| px[0] > 5 || px[1] > 5 || px[2] > 5));
 
-        // 3. K-SIM1 cloth passive rigid mesh collision inside `step_cloth` (~0.5s free fall stops at passive floor +0.10m Z).
         scene
             .attach_rigid_body_entity(
                 "floor_mesh",
@@ -2545,7 +2416,6 @@ mod tests {
             "cloth must rest above passive floor_mesh top (+0.10m Z) after 0.5s fall: min_cloth_z={min_cloth_z}"
         );
 
-        // 4. K-SIM21 VolumeGrid3D renders through AetheriaWgpu NprV3 TextureDimension::D3 pass.
         let mut gpu_scene = UnifiedScene::from_forma_script("gpu_vol_scene", None).expect("empty scene");
         gpu_scene.render_profile = Some(render_gpu::RenderProfile::NprV3);
         gpu_scene

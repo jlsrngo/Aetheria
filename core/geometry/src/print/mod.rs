@@ -1,5 +1,3 @@
-//! sculta-print: Pure-Rust 3D printing DFM audit, unit bridging, orientation,
-//! diagnostic heatmap, slicer-ready .3mf / .step export, CLI, and opt-in MCP.
 
 pub mod bvh;
 pub mod dfm;
@@ -46,8 +44,6 @@ use std::path::Path;
 
 pub const DEFAULT_PRINTER_ID: &str = "bambu_p1s";
 
-/// Canonical length unit written inside exported file coordinates for a given format extension.
-/// glTF 2.0 (`.glb`/`.gltf`) is metres by specification; slicer/CAD formats (`.3mf`/`.step`/`.stl`/`.obj`) are millimetres.
 pub fn export_format_output_unit(ext: &str) -> &'static str {
     match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
         "glb" | "gltf" => "m",
@@ -91,7 +87,6 @@ pub enum LoadedGeometry {
 pub struct LoadedInput {
     pub source_label: String,
     pub is_sculta_source: bool,
-    /// Physical coordinate unit for imported meshes, when supplied by the format.
     pub mesh_unit: Option<Unit>,
     pub geometry: LoadedGeometry,
 }
@@ -280,9 +275,6 @@ impl LoadedInput {
         }
     }
 
-    /// Auto-orient already-mm geometry, rigidly transforming all parts in a
-    /// multi-part `Scene` identically so inter-part clearances and `.3mf`
-    /// multi-part structure are preserved.
     pub fn auto_orient_mm(
         &self,
         printer: &PrinterProfile,
@@ -321,7 +313,6 @@ impl LoadedInput {
         }
     }
 
-    /// Export already-mm geometry to `.3mf`, `.step`/`.stp`, `.stl`, `.obj`, or `.glb`.
     pub fn export_to_format_bytes(
         &self,
         ext: &str,
@@ -898,7 +889,6 @@ mod tests {
     fn test_glb_overflow_prevalidator_rejects_crafted_offsets_and_counts() {
         let bin = vec![0u8; 36];
 
-        // 1. Overflowing POSITION accessor byteOffset (u64 near u64::MAX)
         let bad_offset_json = r#"{
             "asset":{"version":"2.0"},
             "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
@@ -911,7 +901,6 @@ mod tests {
             Err(PrintError::InvalidMesh(_))
         ));
 
-        // 2. Overflowing indices accessor count (1 << 62 with componentType=5125 -> 4 bytes)
         let bad_count_json = r#"{
             "asset":{"version":"2.0"},
             "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],

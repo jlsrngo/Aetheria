@@ -1,4 +1,3 @@
-//! Initial chat-history assembly and user-message construction.
 use crate::session::agent_turn::context::{
     resolve_mentioned_files, resolve_reference_report_for_prompt, resolve_voice_preset_command,
 };

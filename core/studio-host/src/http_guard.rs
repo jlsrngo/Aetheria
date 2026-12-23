@@ -6,9 +6,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-/// Browsers always send `Origin` on cross-site requests; the native webview (same-origin),
-/// CLI tools and other local processes do not. Only Aetheria's own UI and local dev servers
-/// are cross-site origins worth trusting, so everything else is refused.
 pub fn is_allowed_origin(origin: &str) -> bool {
     origin.starts_with("tauri://")
         || origin == "http://tauri.localhost"
@@ -22,8 +19,6 @@ pub fn is_allowed_origin(origin: &str) -> bool {
 }
 
 pub async fn cors_and_auth_middleware(req: Request, next: Next) -> Response {
-    // Any page the user opens in a browser can reach loopback:4096; only let Aetheria's
-    // own origins through so a random website cannot drive the local API.
     if let Some(origin) = req
         .headers()
         .get(header::ORIGIN)

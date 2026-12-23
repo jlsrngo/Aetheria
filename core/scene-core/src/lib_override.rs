@@ -1,24 +1,7 @@
-//! Hierarchical library overrides (`scene_core::lib_override`, K-WF4).
-//!
-//! Blender `IDOverrideLibrary`: a linked datablock stays live while
-//! local edits are recorded as property-path operations instead of
-//! a shallow payload merge. Paths are dot-separated
-//! (`rig.bones.spine.rotation`, array segments numeric or — with
-//! `idpointer_item_use_id` — matched against element `"id"` fields),
-//! which makes overrides naturally hierarchical (collection →
-//! armature → mesh → rig pose → material) over the JSON payloads
-//! used by `linked_datablocks`.
-//!
-//! Ops: Noop / Replace / Add / Subtract / Multiply / InsertAfter /
-//! InsertBefore / Custom (function-routed). Flags: Mandatory
-//! (missing path is `[CHECK]`), Locked (skipped by apply and
-//! preserved across resync), IdpointerMatchReference and
-//! IdpointerItemUseId (insert matching rules, documented v1).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Property override operation (K-WF4, 8 ops).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverrideOp {
@@ -32,7 +15,6 @@ pub enum OverrideOp {
     Custom,
 }
 
-/// Override property flags (K-WF4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverrideFlags {
@@ -46,7 +28,6 @@ pub struct OverrideFlags {
     pub idpointer_item_use_id: bool,
 }
 
-/// One property-path override (K-WF4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverrideProperty {
@@ -58,7 +39,6 @@ pub struct OverrideProperty {
     pub flags: OverrideFlags,
 }
 
-/// A library override attached to one linked datablock (K-WF4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryOverride {
@@ -82,7 +62,6 @@ impl LibraryOverride {
         }
     }
 
-    /// Reset / clear to reference (K-WF4): empty override again.
     pub fn reset(&mut self) {
         self.properties.clear();
     }
@@ -107,8 +86,6 @@ fn get_path<'a>(root: &'a Value, segs: &[String]) -> Option<&'a Value> {
     Some(cur)
 }
 
-/// Sets a path, creating intermediate objects; array indexes must
-/// exist (index == len appends).
 fn set_path(root: &mut Value, segs: &[String], value: Value, mandatory: bool, path: &str) -> Result<(), String> {
     if segs.is_empty() {
         *root = value;
@@ -185,7 +162,6 @@ fn apply_one(
         OverrideOp::Add | OverrideOp::Subtract | OverrideOp::Multiply => {
             match get_path(root, &segs).cloned() {
                 Some(existing) => {
-                    // Integer-preserving arithmetic when both sides are i64.
                     if let (Some(a), Some(b)) = (existing.as_i64(), prop.value.as_i64()) {
                         let r = match prop.op {
                             OverrideOp::Add => a.wrapping_add(b),
@@ -253,14 +229,10 @@ fn apply_one(
     }
 }
 
-/// Applies an override to a reference payload (K-WF4). Locked
-/// properties are skipped; `Custom` ops require the handler
-/// overload.
 pub fn apply_override(base: Value, ov: &LibraryOverride) -> Result<Value, String> {
     apply_override_with_custom(base, ov, None)
 }
 
-/// Applies an override, routing `Custom` ops through `custom`.
 pub fn apply_override_with_custom(
     base: Value,
     ov: &LibraryOverride,
@@ -273,9 +245,6 @@ pub fn apply_override_with_custom(
     Ok(root)
 }
 
-/// Auto-resync (K-WF4): replays the override over a freshly loaded
-/// reference. Locked properties keep their current local values
-/// (taken from `current_local`) instead of being recomputed.
 pub fn resync_override(
     current_local: &Value,
     ov: &LibraryOverride,
@@ -337,8 +306,6 @@ fn diff_into(base: &Value, local: &Value, path: &str, out: &mut Vec<OverrideProp
     }
 }
 
-/// Computes Replace overrides turning `base` into `local` (K-WF4
-/// auto-resync detection over leaf differences).
 pub fn diff_override(base: &Value, local: &Value, target_id: &str) -> LibraryOverride {
     let mut properties = Vec::new();
     diff_into(base, local, "", &mut properties);
@@ -392,7 +359,6 @@ mod tests {
         assert_eq!(out["hp"], 24, "((10+5)-3)*2");
         assert_eq!(out["items"], json!([0, 1, 2, 99, 3]));
         assert_eq!(out["name"], "ref");
-        // Custom without handler is [CHECK]; with handler it routes.
         let custom_ov = LibraryOverride {
             target_id: "walk".into(),
             properties: vec![prop("hp", OverrideOp::Custom, json!(100))],
@@ -405,7 +371,6 @@ mod tests {
 
     #[test]
     fn mandatory_locked_and_idpointer_rules() {
-        // Mandatory missing path errors; non-mandatory creates it.
         let ov = LibraryOverride {
             target_id: "t".into(),
             properties: vec![{
@@ -422,7 +387,6 @@ mod tests {
             auto_resync: true,
         };
         assert_eq!(apply_override(base(), &ov2).unwrap()["new"]["deep"], 7);
-        // Locked property skipped by apply.
         let ov3 = LibraryOverride {
             target_id: "t".into(),
             properties: vec![{
@@ -433,7 +397,6 @@ mod tests {
             auto_resync: true,
         };
         assert_eq!(apply_override(base(), &ov3).unwrap()["hp"], 10);
-        // Idpointer insert by element id.
         let base2 = json!({"items": [{"id": "a"}, {"id": "b"}]});
         let ov4 = LibraryOverride {
             target_id: "t".into(),
@@ -464,8 +427,6 @@ mod tests {
         };
         let local = apply_override(base(), &ov).unwrap();
         assert_eq!(local["hp"], 15);
-        // Locked name was skipped on apply, so local name == ref;
-        // emulate a manual local edit, then resync over a new ref.
         let mut local2 = local.clone();
         local2["name"] = json!("local");
         ov.properties[1].flags.locked = true;
@@ -474,7 +435,6 @@ mod tests {
         assert_eq!(synced["hp"], 25, "non-locked Add replays on new reference");
         assert_eq!(synced["name"], "local", "locked preserved from local");
 
-        // diff -> apply reproduces local leaf values.
         let local3 = json!({"hp": 42, "name": "ref", "items": [1, 9, 3], "rig": {"bones": {"spine": {"rotation": 0.5}}}});
         let diff = diff_override(&base(), &local3, "walk");
         let paths: Vec<&str> = diff.properties.iter().map(|p| p.path.as_str()).collect();
@@ -483,10 +443,8 @@ mod tests {
         assert_eq!(rebuilt["hp"], 42);
         assert_eq!(rebuilt["items"][1], 9);
 
-        // Reset clears properties.
         ov.reset();
         assert!(ov.properties.is_empty());
-        // auto_resync=false returns current local untouched.
         let off = LibraryOverride { auto_resync: false, ..ov.clone() };
         let kept = resync_override(&local2, &off, json!({"hp": 1})).unwrap();
         assert_eq!(kept, local2);

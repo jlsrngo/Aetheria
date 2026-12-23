@@ -1,7 +1,5 @@
-//! Wavefront OBJ import and export.
 use crate::io::prelude::*;
 
-/// Parse Wavefront `.obj` (supports `v`, `vt`, `o`/`g` named sub-parts, `f v`, `f v/vt`, `f v/vt/vn`, `f v//vn`, n-gon fan triangulation, negative indices).
 pub fn parse_obj(src: &str, name: impl Into<String>) -> Result<Mesh, String> {
     let mut mesh = Mesh::new(name);
     let mut vts: Vec<Vec2> = Vec::new();
@@ -129,8 +127,6 @@ pub fn parse_obj(src: &str, name: impl Into<String>) -> Result<Mesh, String> {
     Ok(mesh)
 }
 
-/// Export Wavefront `.obj` (with UVs, native quad+tri faces when `quadrify()` was run,
-/// `o <part>` multi-part groups, and `usemtl` material groups when present).
 pub fn export_obj(asset: &AssetState) -> String {
     let m = &asset.mesh;
     let mut s = String::with_capacity(m.verts.len() * 32 + m.tris.len() * 32);

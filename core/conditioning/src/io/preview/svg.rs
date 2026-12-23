@@ -1,7 +1,5 @@
-//! SVG telemetry and UV atlas inspection sheet.
 use crate::io::prelude::*;
 
-/// Export a clean dark-studio SVG telemetry + UV Atlas inspection sheet.
 pub fn export_svg_sheet(asset: &AssetState) -> String {
     let st = asset.mesh.stats();
     let mut s = String::with_capacity(16 * 1024);
@@ -24,7 +22,6 @@ pub fn export_svg_sheet(asset: &AssetState) -> String {
 <text x="40" y="92" fill="#8b949e" font-family="monospace" font-size="13" font-weight="bold">PACKED UV ATLAS [0, 1]²</text>"##
     );
 
-    // Draw UV triangles inside [48..512] x [112..576] (464x464)
     s.push_str(
         r##"<rect x="48" y="112" width="464" height="464" fill="#0b0f16" stroke="#30363d"/>"##,
     );
@@ -43,7 +40,6 @@ pub fn export_svg_sheet(asset: &AssetState) -> String {
         }
     }
 
-    // Telemetry panel
     s.push_str(r##"<text x="580" y="96" fill="#8b949e" font-family="monospace" font-size="13" font-weight="bold">TELEMETRY &amp; COLLISION HULLS</text>"##);
     let sz = st.bbox.size();
     let mut lines = vec![

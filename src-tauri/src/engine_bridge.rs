@@ -1,4 +1,3 @@
-//! In-process IPC bridge routing frontend API requests to the embedded Axum engine router.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -43,8 +42,6 @@ pub struct TauriEngineResponse {
     pub ok: bool,
 }
 
-/// Dispatches an engine API call inside this process through the engine's Axum router.
-/// No loopback socket is involved; the HTTP port stays available for third-party clients.
 #[tauri::command]
 pub async fn tauri_engine_fetch(req: TauriEngineRequest) -> Result<TauriEngineResponse, String> {
     let method_str = req
@@ -63,8 +60,6 @@ pub async fn tauri_engine_fetch(req: TauriEngineRequest) -> Result<TauriEngineRe
         .into_iter()
         .filter(|(k, _)| !k.eq_ignore_ascii_case("authorization"))
         .collect();
-    // Trusted in-process IPC bridge: always authenticate directly against the embedded engine's
-    // live credentials so stale WebView-cached tokens can never trigger persistent 401 failures.
     headers.push((
         "Authorization".to_string(),
         aetheria_engine::server_auth::server_auth_header(),
@@ -90,7 +85,6 @@ pub async fn tauri_engine_fetch(req: TauriEngineRequest) -> Result<TauriEngineRe
     })
 }
 
-/// Returns the active engine Basic token in memory for native WebView media tags (`<video>`, `<audio>`, `<img>`).
 #[tauri::command]
 pub async fn get_engine_auth_token() -> Option<String> {
     if ENGINE_AUTH_MODE.load(Ordering::Acquire) == AUTH_MODE_PENDING {

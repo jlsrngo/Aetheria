@@ -1,13 +1,3 @@
-//! Pure-Rust, WASM32-compatible engine workflows extracted from `forma-cli`, `forma-mcp`,
-//! and `forma-server` (zero terminal UI, zero stdio MCP, zero TCP/HTTP server deps).
-//!
-//! Includes:
-//! - Fused `eval_with_critique` (`eval_script` + auto-lint critique)
-//! - Unified `inspect_route` (`topic` | `lint` | `part` with `MeshFeatures` | overview + sync)
-//! - Unified `tx_dispatch` (`checkpoint` | `rollback` | `undo` | `reset`)
-//! - Multi-target `export_target_bytes` (PNG/SVG/GLB/OBJ/STL/STEP/3MF + freshness tracking)
-//! - Stateless `process_mesh_bytes` (import -> scale -> `center_z0` -> decimate -> invariants/features -> export)
-//! - `inspect_mesh_bytes` (`MeshInvariants` + `MeshFeatures::summary`)
 
 use crate::lang::{eval_script, spec_topic, Dialect};
 use crate::core::export::export_mesh_bytes_with_unit;
@@ -29,7 +19,6 @@ pub struct EvalCritiqueResult {
     pub revision: u64,
 }
 
-/// Fused transactional evaluation + automatic Layer-A critique (`forma-mcp` workflow).
 pub fn eval_with_critique(
     scene: &mut Scene,
     dialect: Dialect,
@@ -60,7 +49,6 @@ pub enum InspectQuery<'a> {
     Overview,
 }
 
-/// Unified inspection router (`topic` | `lint` | `part` features | scene overview).
 pub fn inspect_route(scene: &Scene, query: InspectQuery<'_>) -> Result<String, String> {
     match query {
         InspectQuery::Topic(topic) => spec_topic(topic).map(str::to_string),
@@ -94,7 +82,6 @@ pub enum TxAction<'a> {
     Reset,
 }
 
-/// Unified scene transaction dispatcher (`checkpoint` | `rollback` | `undo` | `reset`).
 pub fn tx_dispatch(scene: &mut Scene, action: TxAction<'_>) -> Result<String, String> {
     match action {
         TxAction::Checkpoint(tag) => {
@@ -129,7 +116,6 @@ pub struct ExportTarget<'a> {
     pub view: &'a str,
 }
 
-/// Multi-target in-memory render/export dispatcher that keeps `mark_rendered`/`mark_exported` coherent.
 pub fn export_target_bytes(
     scene: &mut Scene,
     target: ExportTarget<'_>,
@@ -266,11 +252,8 @@ pub struct MeshProcessResult {
     pub features: MeshFeatures,
 }
 
-/// Stateless mesh ingest -> transform/ground -> decimate -> analyze -> export pipeline (`forma-server::handle_process`).
 pub fn process_mesh_bytes(req: MeshProcessRequest<'_>) -> Result<MeshProcessResult, String> {
     let mut mesh = import_mesh_bytes_with_opts(req.bytes, req.input_format, req.yup)?;
-    // glTF positions are always in metres (and `.glb` export converts back to metres), so normalize
-    // `.glb` inputs into `req.output_unit` like `forma-server::handle_process`.
     let k = req.output_unit.meters_per_unit();
     if req.input_format.trim().trim_start_matches('.').eq_ignore_ascii_case("glb") && k != 1.0 {
         mesh.scale(Vec3::new(1.0 / k, 1.0 / k, 1.0 / k));
@@ -327,7 +310,6 @@ pub struct MeshInspectSummary {
     pub summary_text: String,
 }
 
-/// Imports external mesh bytes and extracts full geometric invariants + semantic features (`forma-cli::inspect`).
 pub fn inspect_mesh_bytes(
     bytes: &[u8],
     input_format: &str,

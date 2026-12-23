@@ -1,5 +1,3 @@
-//! 0-Token-When-Clean 2D Deterministic Lint & Exact 2D Rotational Conservative Advancement (RCA)
-//! Swept Collision Detection.
 
 use crate::lint::LintConfig;
 use crate::bind::deform_skinned_mesh_2d;
@@ -11,7 +9,6 @@ use crate::core::{
 use crate::solve::{link_pair_distance_2d, ColliderSet2D};
 use std::f64::consts::PI;
 
-/// Run full deterministic 0-token-when-clean 2D lint suite (plus addon rules).
 #[must_use]
 pub fn lint_rig_and_clip_2d(
     rig: &Rig2D,
@@ -72,7 +69,6 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
     }
     let dt = (clip.duration / ((n - 1) as f64)).max(1e-6);
 
-    // 1. Closed-loop XPBD residual
     if cfg.check_loops && clip.max_loop_residual_m > cfg.loop_residual_tol_m {
         rep.push(LintIssue {
             severity: LintSeverity::Error,
@@ -87,7 +83,6 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
         });
     }
 
-    // 2. Loop closure & seam continuity
     if cfg.check_loops && clip.looped {
         for tr in &clip.link_tracks {
             let p_err = tr.positions[0].distance(tr.positions[n - 1]);
@@ -110,7 +105,6 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
 
             let v0 = (tr.positions[1] - tr.positions[0]) / dt;
             let v1 = (tr.positions[n - 1] - tr.positions[n - 2]) / dt;
-            // Curvature-calibrated seam tolerance (check both sides of the seam)
             let acc_scale = if n >= 4 {
                 let a0 = (tr.positions[2] - tr.positions[1] * 2.0 + tr.positions[0]).length() / dt;
                 let a1 = (tr.positions[n - 1] - tr.positions[n - 2] * 2.0 + tr.positions[n - 3]).length() / dt;
@@ -159,7 +153,6 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
         }
     }
 
-    // 3. Peak jerk / LDLJ check (skip on forward-dynamics physics impacts or intentional stepped/hitstop holds)
     if cfg.check_ldlj && !clip.is_physics_sim && !clip.is_stylized_stepped && n >= 5 {
         let mut worst_ldlj: Option<f64> = None;
         for tr in &clip.link_tracks {
@@ -200,7 +193,6 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
         rep.max_ldlj = worst_ldlj;
     }
 
-    // 4. Joint limits
     if cfg.check_joint_limits {
         for jt in &clip.joint_tracks {
             let Some(j) = rig.joints.get(jt.joint_id.0) else { continue };
@@ -211,7 +203,6 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
                 _ => None,
             };
             if let Some((lo, hi)) = range_opt {
-                // Allow modest compliant impact flex in forward-dynamics physics sims while staying strict on kinematic clips
                 let tol = if clip.is_physics_sim { 0.35 } else { 0.03 };
                 let mut worst = 0.0f64;
                 for &v in &jt.values {
@@ -244,7 +235,6 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
     rep
 }
 
-/// Check 2D foot slide during ground stance & 2D skinned mesh triangle inversion (`SKIN_FOLD_2D`).
 fn check_organic_and_skinning_2d(
     rig: &Rig2D,
     clip: Option<&Clip2D>,
@@ -258,7 +248,6 @@ fn check_organic_and_skinning_2d(
     }
     let dt = (c.duration / ((n - 1) as f64)).max(1e-6);
 
-    // 1. Travel-cancelled 2D foot slide (locomotion clips only; skip on free-fall physics simulations)
     if cfg.check_foot_slide && !c.is_physics_sim {
         let travel_vx = c.declared_speed_mps.unwrap_or(0.0);
         let foot_links: Vec<LinkId> = rig
@@ -285,7 +274,6 @@ fn check_organic_and_skinning_2d(
             for i in 1..n {
                 if tr.positions[i - 1].y <= stance_y && tr.positions[i].y <= stance_y {
                     let vx = (tr.positions[i].x - tr.positions[i - 1].x) / dt;
-                    // On an in-place treadmill walk, foot moves at -travel_vx in rig frame
                     let slip = (vx + travel_vx).abs();
                     max_slip = max_slip.max(slip);
                 }
@@ -306,7 +294,6 @@ fn check_organic_and_skinning_2d(
         }
     }
 
-    // 2. 2D Skinned mesh foldover detection (negative signed area triangle)
     if cfg.check_skin_collapse && !rig.skinned_meshes.is_empty() {
         let sample_frames = [0, n / 4, n / 2, (3 * n) / 4, n - 1];
         for sm in &rig.skinned_meshes {
@@ -348,9 +335,6 @@ fn check_organic_and_skinning_2d(
     rep
 }
 
-/// Exact 2D Rotational Conservative Advancement (RCA) swept collision detection across every
-/// frame interval `[t_k, t_{k+1}]`. Catches fast-moving or rapidly rotating thin parts that
-/// tunnel completely through obstacles between discrete keyframes.
 #[must_use]
 pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> LintReport {
     let mut rep = LintReport::default();
@@ -391,10 +375,8 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
             let dpb = pb1 - pb0;
             let daa = (aa1 - aa0).abs();
             let dab = (ab1 - ab0).abs();
-            // Upper bound on relative point motion over s in [0, 1]
             let v_bound = (dpa - dpb).length() + daa * ra + dab * rb;
 
-            // Fast bounding-sphere swept cull
             let ca_mid = pa0.lerp(pa1, 0.5);
             let cb_mid = pb0.lerp(pb1, 0.5);
             let swept_r = ra + rb + 0.5 * v_bound + tol;
@@ -402,7 +384,6 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
                 continue;
             }
 
-            // Conservative Advancement along s in [0, 1]
             let mut s = 0.0f64;
             for _ in 0..40 {
                 let tfa = Transform2D {
@@ -452,7 +433,6 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
                 let ds = (dist_res.distance / v_bound).max(1e-3);
                 s += ds;
                 if s > 1.0 {
-                    // Check exact endpoint s = 1.0 once before exiting
                     let tfa1 = Transform2D {
                         pos: pa1,
                         rot: Rot2::from_angle(aa1),

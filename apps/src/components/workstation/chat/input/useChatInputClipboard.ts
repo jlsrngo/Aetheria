@@ -40,7 +40,6 @@ export function useChatInputClipboard({ textareaRef }: UseChatInputClipboardOpti
       const timestamp = Date.now();
       const fileId = `${resolvedName}-${timestamp}-${Math.random()}`;
 
-      // Calculate approximate byte size from base64 data URL
       const base64Str = dataUrl.split(",")[1] || "";
       const approxBytes = Math.round((base64Str.length * 3) / 4);
 
@@ -129,7 +128,6 @@ export function useChatInputClipboard({ textareaRef }: UseChatInputClipboardOpti
     if (!clipboardData) return [];
     const fileList: File[] = [];
 
-    // 1. Files from file list (e.g. copied from explorer or standard file drop)
     if (clipboardData.files && clipboardData.files.length > 0) {
       for (let i = 0; i < clipboardData.files.length; i++) {
         const f = clipboardData.files[i];
@@ -137,7 +135,6 @@ export function useChatInputClipboard({ textareaRef }: UseChatInputClipboardOpti
       }
     }
 
-    // 2. Items from clipboard data (e.g. pasted screenshots, image data)
     if (fileList.length === 0 && clipboardData.items && clipboardData.items.length > 0) {
       for (let i = 0; i < clipboardData.items.length; i++) {
         const item = clipboardData.items[i];
@@ -155,14 +152,12 @@ export function useChatInputClipboard({ textareaRef }: UseChatInputClipboardOpti
 
   const processPaste = useCallback(
     async (clipboardData?: DataTransfer | null): Promise<boolean> => {
-      // 1. Standard web clipboard files / items from the native ClipboardEvent
       const fileList = extractClipboardFiles(clipboardData);
       if (fileList.length > 0) {
         await handleAddFiles(fileList);
         return true;
       }
 
-      // 2. Fallback: Desktop native Win32 clipboard image when WebView2 omits image items
       if (shouldProbeDesktopClipboardImage(clipboardData, fileList.length)) {
         const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
         if (typeof desktop?.readClipboardImage === "function") {
@@ -199,7 +194,6 @@ export function useChatInputClipboard({ textareaRef }: UseChatInputClipboardOpti
     await processPaste(e.clipboardData);
   };
 
-  // Window-level paste listener so user can paste a screenshot right after capturing with Snipping Tool
   useEffect(() => {
     const onWindowPaste = async (e: globalThis.ClipboardEvent) => {
       if (!markPasteEventOnce(processedPasteEvents, e)) {

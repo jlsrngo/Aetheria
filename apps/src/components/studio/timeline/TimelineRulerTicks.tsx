@@ -39,7 +39,6 @@ export const TimelineRulerTicks: React.FC<TimelineRulerTicksProps> = ({
     const pxPerSec = (fps / lastFrame) * totalWidthPx;
     const pxPerFrame = totalWidthPx / lastFrame;
 
-    // 1. Extreme zoom: frame-based ticks
     if (pxPerFrame >= 25) {
       const frameStep =
         CANDIDATE_FRAME_STEPS.find((s) => s * pxPerFrame >= MIN_LABEL_GAP_PX) ??
@@ -68,7 +67,6 @@ export const TimelineRulerTicks: React.FC<TimelineRulerTicksProps> = ({
       return ticks;
     }
 
-    // 2. Standard time-based ticks
     const majorStepSec =
       CANDIDATE_SECONDS.find((s) => s * pxPerSec >= MIN_LABEL_GAP_PX) ??
       Math.ceil(MIN_LABEL_GAP_PX / Math.max(0.001, pxPerSec));

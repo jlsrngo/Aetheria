@@ -1,14 +1,3 @@
-//! Crash-safe image-sequence render job (`scene_core::sequence_job`,
-//! K-WF12, Blender `RE_RenderAnim` semantics).
-//!
-//! Frames render one by one through a caller provider. With
-//! `placeholders` (`R_TOUCH`) an empty lock file is touched at the
-//! target before rendering; the real frame is written to `.tmp`
-//! and atomically renamed into place. With `no_overwrite`
-//! (`R_NO_OVERWRITE`) frames whose target already exists *and*
-//! validates (size > 0 + format header) are skipped. A
-//! `render_job.json` manifest is rewritten atomically after every
-//! frame so a crash resumes from the last unfinished frame.
 
 use crate::compositor::FloatImage;
 use crate::video_export::{write_image_file, ImageSequenceFormat};
@@ -16,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Per-frame job status (K-WF12 manifest).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FrameStatus {
@@ -27,7 +15,6 @@ pub enum FrameStatus {
     Failed,
 }
 
-/// Render job manifest (`render_job.json`) (K-WF12).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderJobManifest {
@@ -87,7 +74,6 @@ impl RenderJobManifest {
         Ok(())
     }
 
-    /// Frames still `Pending` (never attempted), in order.
     pub fn pending_frames(&self) -> Vec<i32> {
         self.frames
             .iter()
@@ -96,7 +82,6 @@ impl RenderJobManifest {
             .collect()
     }
 
-    /// Frames to (re)run on resume: Pending + Failed + Placeholder.
     pub fn remaining_frames(&self) -> Vec<i32> {
         self.frames
             .iter()
@@ -121,7 +106,6 @@ impl RenderJobManifest {
     }
 }
 
-/// Job execution configuration (K-WF12).
 #[derive(Debug, Clone)]
 pub struct SequenceJobConfig {
     pub directory: PathBuf,
@@ -130,7 +114,6 @@ pub struct SequenceJobConfig {
     pub placeholders: bool,
 }
 
-/// Outcome of one `run_sequence_job` pass (K-WF12).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SequenceJobReport {
     pub rendered: Vec<i32>,
@@ -138,14 +121,11 @@ pub struct SequenceJobReport {
     pub failed: Vec<i32>,
 }
 
-/// Final frame path for a frame number: `{frame:06}.{ext}`.
 pub fn frame_file_path(directory: &Path, format: ImageSequenceFormat, frame: i32) -> PathBuf {
     directory.join(format!("{:06}.{}", frame, format.extension()))
 }
 
 fn tmp_path_for(final_path: &Path) -> PathBuf {
-    // Insert `.tmp` before the extension so format-sniffing writers
-    // (image crate `save`) still see the real format extension.
     let stem = final_path.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
     let ext = final_path.extension().and_then(|e| e.to_str()).unwrap_or("");
     match final_path.parent() {
@@ -154,8 +134,6 @@ fn tmp_path_for(final_path: &Path) -> PathBuf {
     }
 }
 
-/// Header validation for an existing frame file (K-WF12
-/// `R_NO_OVERWRITE`): size > 0 and format magic/signature present.
 pub fn is_valid_existing_file(path: &Path, format: ImageSequenceFormat) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -181,8 +159,6 @@ pub fn is_valid_existing_file(path: &Path, format: ImageSequenceFormat) -> bool 
     }
 }
 
-/// `BLI_file_touch` equivalent (K-WF12 `R_TOUCH`): creates an empty
-/// file when missing, never truncates an existing one.
 pub fn touch_placeholder(path: &Path) -> Result<(), String> {
     std::fs::OpenOptions::new()
         .create(true)
@@ -207,17 +183,12 @@ fn save_manifest_atomic(manifest: &RenderJobManifest, directory: &Path) -> Resul
     Ok(())
 }
 
-/// Loads a manifest written by a previous (crashed) run.
 pub fn load_manifest(path: &Path) -> Result<RenderJobManifest, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("[CHECK] manifest read {} failed: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("[CHECK] manifest parse failed: {e}"))
 }
 
-/// Runs one crash-safe pass over the manifest's unfinished frames
-/// (K-WF12): placeholder touch → provider render → `.tmp` write →
-/// atomic rename → manifest checkpoint after every frame. Provider
-/// failures mark the frame `Failed` and the pass continues.
 pub fn run_sequence_job<F>(
     manifest: &mut RenderJobManifest,
     config: &SequenceJobConfig,
@@ -261,8 +232,6 @@ where
                 report.rendered.push(frame);
             }
             Err(e) => {
-                // Remove our own empty placeholder so a later valid
-                // file is never mistaken for this frame.
                 if config.placeholders {
                     if let Ok(meta) = std::fs::metadata(&final_path) {
                         if meta.len() == 0 {
@@ -321,7 +290,6 @@ mod tests {
             no_overwrite: true,
             placeholders: true,
         };
-        // Pre-seed frame 1 with a valid PNG (must be skipped).
         std::fs::create_dir_all(&dir).unwrap();
         write_image_file(&frame_file_path(&dir, cfg.format, 1), cfg.format, &solid(0.25)).unwrap();
 
@@ -344,16 +312,13 @@ mod tests {
         assert_eq!(manifest.status(1), Some(FrameStatus::Done));
         assert_eq!(manifest.status(2), Some(FrameStatus::Failed));
         assert_eq!(manifest.status(3), Some(FrameStatus::Done));
-        // Failed placeholder removed; no .tmp leftovers.
         assert!(!frame_file_path(&dir, cfg.format, 2).exists());
         assert!(!tmp_path_for(&frame_file_path(&dir, cfg.format, 3)).exists());
         assert!(frame_file_path(&dir, cfg.format, 3).exists());
-        // Manifest persisted and reloadable; resume lists frame 2.
         let loaded = load_manifest(&manifest_path(&dir)).unwrap();
         assert_eq!(loaded.job_id, "job1");
         assert_eq!(loaded.remaining_frames(), vec![2]);
 
-        // Second pass with a healthy provider finishes frame 2.
         let report2 = run_sequence_job(&mut manifest, &cfg, |_f| Ok(solid(0.75))).unwrap();
         assert_eq!(report2.rendered, vec![2]);
         assert!(manifest.is_complete());
@@ -365,15 +330,12 @@ mod tests {
         let dir = tempdir("hdr");
         std::fs::create_dir_all(&dir).unwrap();
         let p = frame_file_path(&dir, ImageSequenceFormat::Png16, 7);
-        // Empty file is not valid -> re-render path.
         std::fs::write(&p, b"").unwrap();
         assert!(!is_valid_existing_file(&p, ImageSequenceFormat::Png16));
         write_image_file(&p, ImageSequenceFormat::Png16, &solid(0.5)).unwrap();
         assert!(is_valid_existing_file(&p, ImageSequenceFormat::Png16));
-        // Wrong format magic fails.
         assert!(!is_valid_existing_file(&p, ImageSequenceFormat::Exr));
         assert!(!is_valid_existing_file(&p, ImageSequenceFormat::Dpx));
-        // Touch never truncates.
         touch_placeholder(&p).unwrap();
         assert!(is_valid_existing_file(&p, ImageSequenceFormat::Png16));
         let _ = std::fs::remove_dir_all(&dir);

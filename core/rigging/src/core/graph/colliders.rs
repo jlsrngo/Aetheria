@@ -1,14 +1,9 @@
-//! Bone-derived body collision proxies (`BodySphereCollider`, `BodyCapsuleCollider`).
-//!
-//! Owned by `rig-core` (not `aetheria-engine`) so cloth/secondary-physics solvers derive
-//! collision spheres (Forma Z-up) and capsules (Studio Y-up) straight from evaluated skeleton poses.
 
 use crate::core::skeleton::BoneWorldPose;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Bone-aligned body collision sphere in Forma Z-up meters.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BodySphereCollider {
@@ -16,7 +11,6 @@ pub struct BodySphereCollider {
     pub radius: f32,
 }
 
-/// Bone-aligned body collision capsule in Y-up meters.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BodyCapsuleCollider {
@@ -35,7 +29,6 @@ const STANDARD_BONE_COLLIDER_RADII: &[(&str, f32)] = &[
     ("arm_r", 0.065),
 ];
 
-/// Derives Forma Z-up sphere colliders along active character bones so XPBD cloth cannot penetrate the body.
 pub fn compute_body_sphere_colliders_zup(
     poses: &BTreeMap<String, BoneWorldPose>,
 ) -> Vec<BodySphereCollider> {
@@ -64,7 +57,6 @@ fn z_up_vec3_to_y_up(v: Vec3) -> [f32; 3] {
     [v.x, v.z, -v.y]
 }
 
-/// Derives Y-up collision capsules along evaluated bones for secondary cloth/physics adapters.
 pub fn compute_body_capsules_yup(
     poses: &BTreeMap<String, BoneWorldPose>,
 ) -> Vec<BodyCapsuleCollider> {

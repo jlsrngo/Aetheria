@@ -1,8 +1,3 @@
-//! Fase 1B — Unified Data-Driven Channel Registry (`aetheria-motion`).
-//!
-//! Single source of truth for built-in + custom channels across domains (`rig`, `object`,
-//! `camera`, `html2d`, `svg`, `text`, `shape`, `effects`) with evaluator registration
-//! and cycle/bounds validation.
 
 use crate::core::contract::UniversalDomain;
 use serde::{Deserialize, Serialize};
@@ -144,7 +139,6 @@ impl ChannelRegistry {
         reg.register_evaluator("effect_param", effect_param_evaluator);
 
         let builtins = [
-            // Shared 2D / HTML / Text / SVG / Shape / Effects channels
             (
                 "opacity",
                 ChannelValueType::Normalized,
@@ -288,7 +282,6 @@ impl ChannelRegistry {
                 false,
                 "effect_param",
             ),
-            // Camera channels
             (
                 "camera.fov",
                 ChannelValueType::AngleDeg,
@@ -344,7 +337,6 @@ impl ChannelRegistry {
                 true,
                 "camera_lens",
             ),
-            // Object transform channels
             (
                 "object.posX",
                 ChannelValueType::DistanceM,
@@ -422,7 +414,6 @@ impl ChannelRegistry {
                 false,
                 "transform_scalar",
             ),
-            // Canonical 33 Rig channels (aligned 1:1 with core/aetheria-render/control_channels.json)
             (
                 "turnYawDeg",
                 ChannelValueType::AngleDeg,
@@ -854,7 +845,6 @@ impl ChannelRegistry {
         Ok(())
     }
 
-    /// Registers a custom bone channel for custom skeletons or extra Rig articulation.
     pub fn register_custom_bone_channel(
         &mut self,
         binding: CustomBoneBinding,
@@ -923,7 +913,6 @@ impl ChannelRegistry {
         Ok(f(raw, meta))
     }
 
-    /// Validates dependency references & cycles and returns topological evaluation order.
     pub fn validate_dependencies(&self) -> Result<Vec<String>, String> {
         let mut keys: Vec<String> = self.channels.keys().cloned().collect();
         keys.sort();
@@ -996,7 +985,6 @@ mod tests {
         assert!(reg.get("svg.drawProgress").is_some());
         assert!(reg.get("text.trackingPx").is_some());
 
-        // Custom bone channel registration & collision rejection
         reg.register_custom_bone_channel(CustomBoneBinding {
             id: "tail_wag".into(),
             bone: "Tail01".into(),
@@ -1020,7 +1008,6 @@ mod tests {
             })
             .is_err());
 
-        // Reject Scale min <= 0, invalid range, unknown evaluator, missing dep
         assert!(reg
             .register_channel(ChannelMeta {
                 id: "bad_scale".into(),
@@ -1036,7 +1023,6 @@ mod tests {
             })
             .is_err());
 
-        // Register custom dependent channel + verify cycle detection
         reg.register_channel(ChannelMeta {
             id: "a_ch".into(),
             value_type: ChannelValueType::Scalar,

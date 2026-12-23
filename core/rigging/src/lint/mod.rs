@@ -21,9 +21,7 @@ pub struct LintConfig {
     pub loop_vel_tol_mps: f64,
     pub loop_rot_vel_tol_radps: f64,
     pub loop_residual_tol_m: f64,
-    /// Alert when LDLJ drops below this negative threshold (more negative = jerkier).
     pub ldlj_min_threshold: f64,
-    /// Peak jerk threshold (m/s^3) for catching sharp single-frame spikes.
     pub max_peak_jerk_mps3: f64,
     pub ccd_tolerance_m: f64,
     pub max_foot_slide_mps: f64,
@@ -52,7 +50,6 @@ impl Default for LintConfig {
     }
 }
 
-/// Run full deterministic 0-token-when-clean lint suite (plus any registered addon lint rules).
 pub fn lint_rig_and_clip(
     rig: &RigGraph,
     clip: Option<&Clip>,

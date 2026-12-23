@@ -33,10 +33,6 @@ export function formatQueuedPromptLabel(item: QueuedPromptItem): string {
   return "Queued message";
 }
 
-/**
- * Inserts an optimistic mid-turn user message before the active trailing assistant bubble
- * so the conversation stays chronologically ordered while streaming continues.
- */
 export function insertBeforeStreamingAssistant(
   messages: Message[],
   injectedUserMsg: Message

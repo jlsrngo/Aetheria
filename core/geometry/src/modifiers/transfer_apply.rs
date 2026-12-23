@@ -1,4 +1,3 @@
-//! Data-transfer modifiers (UV project/warp, shape keys, mesh cache).
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 
@@ -49,7 +48,6 @@ pub(crate) fn apply_data_transfer(mesh: &PolyMesh, source: &PolyMesh) -> PolyMes
         .any(|f| f.colors.len() == f.verts.len() && !f.colors.is_empty());
     let has_src_mats = !source.materials.is_empty() || source.faces.iter().any(|f| f.mat_id != 0);
 
-    // Precompute source triangle boxes & vertices once for fast AABB-pruned lookup.
     struct SrcTri {
         sfi: usize,
         c: [usize; 3],
@@ -86,7 +84,6 @@ pub(crate) fn apply_data_transfer(mesh: &PolyMesh, source: &PolyMesh) -> PolyMes
         let mut best_d2 = f64::INFINITY;
         let mut best = (src_tris[0].sfi, src_tris[0].c, [1.0, 0.0, 0.0]);
         for st in &src_tris {
-            // Exact point-to-AABB lower bound pruning.
             let clamped = Vec3::new(
                 q.x.clamp(st.bmin.x, st.bmax.x),
                 q.y.clamp(st.bmin.y, st.bmax.y),
@@ -105,7 +102,6 @@ pub(crate) fn apply_data_transfer(mesh: &PolyMesh, source: &PolyMesh) -> PolyMes
         best
     };
 
-    // Prepare destination UV and color layers matching `source.uv_layers` / `source.color_layers`.
     fn transfer_named_layers<T: Copy>(
         out_mesh: &PolyMesh,
         source: &PolyMesh,
@@ -205,9 +201,6 @@ pub(crate) fn apply_data_transfer(mesh: &PolyMesh, source: &PolyMesh) -> PolyMes
     out
 }
 
-/// Transfers per-vertex scalar weights (`source_weights`, aligned with
-/// `source.verts`) onto `target_verts` via barycentric closest-triangle
-/// projection (Blender DataTransfer `VGROUP_WEIGHTS` semantics).
 #[cfg(test)]
 pub(crate) fn apply_data_transfer_weights(
     target_verts: &[Vec3],
@@ -327,7 +320,6 @@ pub(crate) fn apply_mesh_cache(
             .map_err(|e| format!("[CHECK] MeshCache read '{path}' UTF-8 decode failed: {e}"))?;
         let value: serde_json::Value = serde_json::from_str(text)
             .map_err(|e| format!("[CHECK] MeshCache parse '{path}' failed: {e}"))?;
-        // Accept either {"frames": [[[x,y,z],...], ...]} or a bare [[x,y,z],...] single frame.
         let frames: Vec<Vec<[f64; 3]>> =
             if let Some(arr) = value.get("frames").and_then(|f| f.as_array()) {
                 let mut out = Vec::with_capacity(arr.len());
@@ -508,7 +500,6 @@ fn parse_pc2_frame(bytes: &[u8], path: &str, frame: usize) -> Result<Vec<[f64; 3
 }
 
 pub(crate) fn apply_uv_warp(mesh: &PolyMesh, source: &PolyMesh) -> PolyMesh {
-    // Average UV per source vertex (from face corners), fallback [0,0].
     let mut src_uv: Vec<[f32; 2]> = vec![[0.0, 0.0]; source.verts.len()];
     let mut counts = vec![0usize; source.verts.len()];
     for face in &source.faces {

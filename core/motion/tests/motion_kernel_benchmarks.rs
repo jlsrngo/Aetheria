@@ -1,16 +1,3 @@
-//! Aetheria Motion — Kernel Architecture Evolution 10-Scenario Benchmark & Verification Suite (§12).
-//!
-//! Proves real mathematical computation across all 10 required scenarios:
-//! 1. Complex trajectory (arc-length FollowPath + LookAt + Orbit + Bounce)
-//! 2. Quaternion rotation & parent-child transform hierarchy (+ cycle detection)
-//! 3. Character Forward Kinematics (FK) & FABRIK Inverse Kinematics (IK) with joint limits
-//! 4. Rigid body free-fall under gravity (analytical kinematics accuracy + ground plane)
-//! 5. Two rigid bodies colliding (momentum transfer & restitution contact response)
-//! 6. Multi-body joints (BallJoint, HingeJoint with limits, FixedJoint)
-//! 7. Spring & Rope simulation (Hooke's law damped oscillation + rope tension limit)
-//! 8. PBD Cloth simulation (gravity drape, pinned corners, ground collision)
-//! 9. Multi-entity SimulationWorld compiled from UniversalMotionDoc JSON + deterministic bake/replay
-//! 10. Forma Core PolyMesh used directly as static TriangleMesh collider & dynamic rigid body
 
 use glam::{Quat, Vec3};
 use motion::{
@@ -55,7 +42,6 @@ fn bench_01_complex_trajectory_and_all_16_motion_ops() {
     assert!(smid.pos.x > 1.5 && smid.pos.x < 4.5);
     assert!((smid.rot.length() - 1.0).abs() < 1e-5);
 
-    // Ensure all 16 canonical MotionOpKind variants execute cleanly without NaN
     for &kind in MotionOpKind::ALL {
         let op = MotionOpIr {
             id: format!("op_{kind:?}"),
@@ -118,14 +104,12 @@ fn bench_02_quaternion_rotation_and_transform_hierarchy_with_cycle_rejection() {
 
     let order = vec!["root".into(), "arm".into(), "hand".into()];
     let world = compose_hierarchy(&order, &parents, &locals);
-    // Root rotated +90 deg around Y maps +Z (0,0,2) -> +X (2,0,0), so world hand pos = (3, 1, 0)
     let hand_pos = world["hand"].pos;
     assert!(
         (hand_pos - Vec3::new(3.0, 1.0, 0.0)).length() < 1e-4,
         "got {hand_pos:?}"
     );
 
-    // Verify cyclic parent-child hierarchy is rejected loudly by topo_sort_entities
     let mut cyclic = BTreeMap::new();
     cyclic.insert(
         "a".into(),
@@ -195,7 +179,6 @@ fn bench_03_character_fk_and_fabrik_ik_kinematics() {
     let solved = arm.solve_ik_fabrik(target, 24, 1e-4);
     let err = (solved[3] - target).length();
     assert!(err < 1e-3, "FABRIK end-effector error too large: {err}");
-    // Verify bone lengths are strictly preserved
     assert!(((solved[1] - solved[0]).length() - 0.35).abs() < 1e-4);
     assert!(((solved[2] - solved[1]).length() - 0.32).abs() < 1e-4);
     assert!(((solved[3] - solved[2]).length() - 0.12).abs() < 1e-4);
@@ -215,7 +198,6 @@ fn bench_04_rigid_body_gravity_free_fall_and_ground_landing() {
     ball.restitution = 0.5;
     let ball_id = pw.add_body(ball);
 
-    // Check analytical free-fall at t = 0.5s: y = 5.0 - 0.5 * 9.81 * 0.25 = 3.77375
     let dt = 1.0 / 120.0;
     for _ in 0..60 {
         pw.update(dt);
@@ -227,7 +209,6 @@ fn bench_04_rigid_body_gravity_free_fall_and_ground_landing() {
         "free-fall mismatch: sim={y_half} vs {analytical}"
     );
 
-    // Continue until ball lands & settles above ground plane (y >= radius - eps)
     for _ in 0..360 {
         pw.update(dt);
     }
@@ -274,7 +255,6 @@ fn bench_05_two_rigid_bodies_collision_response() {
         va_x < 0.8,
         "striker sphere A must lose momentum, got vx={va_x}"
     );
-    // Total linear momentum conservation (m_a = m_b = 1.0 -> va + vb == 3.0)
     assert!(
         ((va_x + vb_x) - 3.0).abs() < 0.15,
         "momentum not conserved: {}",
@@ -355,7 +335,6 @@ fn bench_06_articulated_joints_ball_hinge_and_fixed() {
     let l2 = pw.body(link2_id).unwrap();
     let tp = pw.body(tip_id).unwrap();
     assert!(l1.position.is_finite() && l2.position.is_finite() && tp.position.is_finite());
-    // Fixed joint keeps tip locked at anchor_a offset from link2
     let fixed_err = (tp.position - (l2.position + l2.rotation * Vec3::new(0.3, 0.0, 0.0))).length();
     assert!(fixed_err < 1e-3, "FixedJoint drifted: {fixed_err}");
     println!(
@@ -488,9 +467,8 @@ fn bench_09_simulation_world_universal_json_and_deterministic_replay() {
 #[test]
 fn bench_10_forma_core_mesh_as_collider_and_rigid_body() {
     let t0 = Instant::now();
-    // 1. Construct a 3D ramp/platform directly with Forma Core
     let mut ramp_mesh = geometry::core::primitives::make_box(4.0, 0.3, 4.0, 1);
-    ramp_mesh.rotate_deg(0.0, 0.0, 12.0); // tilted 12 deg so a ball rolls off!
+    ramp_mesh.rotate_deg(0.0, 0.0, 12.0);
     let ramp_body = rigid_body_from_forma_mesh(
         "forma_ramp",
         &ramp_mesh,
@@ -500,7 +478,6 @@ fn bench_10_forma_core_mesh_as_collider_and_rigid_body() {
     )
     .expect("build static TriangleMesh collider from Forma PolyMesh");
 
-    // 2. Construct a dynamic Forma box rigid body (mass derived from density * Forma volume)
     let crate_mesh = geometry::core::primitives::make_box(0.5, 0.5, 0.5, 2);
     let crate_body = rigid_body_from_forma_mesh(
         "forma_crate",

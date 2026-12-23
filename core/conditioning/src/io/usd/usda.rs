@@ -1,9 +1,6 @@
-//! OpenUSD ASCII (.usda) exporter.
 use super::mesh::extract_part_mesh_and_quads;
 use crate::io::prelude::*;
 
-/// Export pure-Rust OpenUSD `.usda` with visual `UsdGeomMesh` + `primvars:st` UVs
-/// and `UsdPhysics.CollisionAPI` (`convexHull`) prims for Unreal Engine 5 & Godot 4.
 pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
     let scale = 1.0 / meters_per_unit.max(1e-4);
     let m = &asset.mesh;
@@ -18,7 +15,6 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
         s.push_str("def Xform \"Asset\" (\n    prepend apiSchemas = [\"PhysicsRigidBodyAPI\", \"PhysicsMassAPI\"]\n)\n{\n");
     }
 
-    // Emit preserved UsdPreviewSurface materials when present (single-material binding or multi-material GeomSubsets)
     let mut usd_mat_map: BTreeMap<u16, String> = BTreeMap::new();
     if m.has_materials() {
         let mut used_ids: Vec<u16> = Vec::new();

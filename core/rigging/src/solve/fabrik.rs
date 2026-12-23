@@ -4,7 +4,6 @@ use crate::core::{Quat, Vec3};
 pub struct FabrikConfig {
     pub max_iterations: usize,
     pub tolerance_m: f64,
-    /// Optional per-joint maximum cone half-angle in radians (length `positions.len() - 1`).
     pub cone_limits_rad: Option<Vec<f64>>,
 }
 
@@ -22,7 +21,6 @@ pub struct FabrikResult {
     pub reachable: bool,
 }
 
-/// Clamp unit vector `dir` inside a circular cone of half-angle `max_angle` around `ref_dir`.
 fn clamp_to_cone(dir: Vec3, ref_dir: Vec3, max_angle: f64) -> Vec3 {
     let d = dir.normalize_or_zero();
     let r = ref_dir.normalize_or_zero();
@@ -41,7 +39,6 @@ fn clamp_to_cone(dir: Vec3, ref_dir: Vec3, max_angle: f64) -> Vec3 {
     Quat::from_axis_angle(axis, max_angle).rotate_vec3(r).normalize_or_zero()
 }
 
-/// Aristidou & Lasenby (2011, 2015) FABRIK inverse kinematics with optional rotational cone limits.
 pub fn solve_fabrik_chain(
     initial_positions: &[Vec3],
     target: Vec3,
@@ -70,7 +67,6 @@ pub fn solve_fabrik_chain(
     let root_to_target = target - root;
     let dist = root_to_target.length();
     if dist >= total_len && cfg.cone_limits_rad.is_none() {
-        // Target beyond reach: stretch cleanly along root -> target
         let dir = if dist > 1e-12 { root_to_target / dist } else { Vec3::X };
         for i in 0..(n - 1) {
             pos[i + 1] = pos[i] + dir * lengths[i];
@@ -92,7 +88,6 @@ pub fn solve_fabrik_chain(
             break;
         }
 
-        // 1. Backward reaching pass (end-effector -> root)
         pos[n - 1] = target;
         for i in (0..(n - 1)).rev() {
             let dir = (pos[i] - pos[i + 1]).normalize_or_zero();
@@ -100,7 +95,6 @@ pub fn solve_fabrik_chain(
             pos[i] = pos[i + 1] + dir * lengths[i];
         }
 
-        // 2. Forward reaching pass (root -> end-effector) with optional rotational cone limits
         pos[0] = root;
         for i in 0..(n - 1) {
             let mut dir = (pos[i + 1] - pos[i]).normalize_or_zero();
@@ -130,8 +124,6 @@ pub fn solve_fabrik_chain(
     }
 }
 
-/// Multi-effector branching FABRIK sharing a single sub-base (e.g., torso/pelvis with multiple limbs).
-/// Each branch starts at the shared sub-base position `branches[b][0]`.
 pub fn solve_fabrik_multi_branch(
     root_anchor: Vec3,
     branches: &[Vec<Vec3>],
@@ -163,8 +155,7 @@ pub fn solve_fabrik_multi_branch(
             break;
         }
 
-        // Backward sweep on each branch -> collect candidate sub-base positions
-        let mut base_sum = root_anchor; // include anchor pull so sub-base doesn't drift wildly
+        let mut base_sum = root_anchor;
         for (bi, branch) in cur.iter_mut().enumerate() {
             let m = branch.len();
             if m < 2 {
@@ -179,7 +170,6 @@ pub fn solve_fabrik_multi_branch(
         }
         sub_base = base_sum / ((cur.len() + 1) as f64);
 
-        // Forward sweep from unified sub-base out to every effector
         for (bi, branch) in cur.iter_mut().enumerate() {
             let m = branch.len();
             if m < 2 {

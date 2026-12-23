@@ -1,6 +1,3 @@
-//! End-to-End Integration Test for Non-Blocking Parallel Subagents (up to 4 concurrent on cloud
-//! providers + standby queue on overflow / local-cli), Per-Subagent Wakeup Doorbell, Synthetic
-//! History Persistence, and UI Notice Mapping.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,7 +37,6 @@ async fn handle_mock_chat_completions(
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    // Identify child subagents via their specialized system prompt
     let is_explore = system_text.contains("Explore Subagent");
     let is_audio = system_text.contains("Audio Director Subagent");
 
@@ -51,7 +47,6 @@ async fn handle_mock_chat_completions(
             .fetch_max(cur, Ordering::SeqCst);
         state.subagent_calls.fetch_add(1, Ordering::SeqCst);
 
-        // Hold request long enough so parallel siblings clearly overlap on the upstream server
         tokio::time::sleep(Duration::from_millis(220)).await;
         state.active_subagents.fetch_sub(1, Ordering::SeqCst);
 
@@ -68,7 +63,6 @@ async fn handle_mock_chat_completions(
         }));
     }
 
-    // Parent session flow
     let last_msg = messages.last().cloned().unwrap_or(Value::Null);
     let last_role = last_msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
     let last_content = last_msg
@@ -88,7 +82,6 @@ async fn handle_mock_chat_completions(
         .unwrap()
         .push(format!("role={};notifs={}", last_role, notif_count));
 
-    // Step 1 of Turn 1: after receiving tool outputs (`state: "running"`), go standby immediately
     if last_role == "tool" {
         return Json(json!({
             "choices": [{
@@ -101,7 +94,6 @@ async fn handle_mock_chat_completions(
         }));
     }
 
-    // Wakeup turns: woken per finished subagent
     if notif_count > 0 || last_content.contains("<subagent-notification ") {
         let wake_num = state.parent_wake_calls.fetch_add(1, Ordering::SeqCst) + 1;
         let msg = if notif_count <= 1 && last_content.contains("remaining_standby=\"1\"") {
@@ -120,7 +112,6 @@ async fn handle_mock_chat_completions(
         }));
     }
 
-    // Check burst trigger: launch 5 concurrent subagents to verify 4-slot cap + standby overflow
     if last_content.contains("5 subagent burst") {
         let tool_calls: Vec<Value> = (1..=5)
             .map(|idx| {
@@ -150,7 +141,6 @@ async fn handle_mock_chat_completions(
         }));
     }
 
-    // Turn 1 initial step: emit two parallel `task` calls WITHOUT `background` (proves default async)
     Json(json!({
         "choices": [{
             "finish_reason": "tool_calls",
@@ -242,14 +232,12 @@ async fn e2e_parallel_subagents_default_background_standby_wakeup_and_ui_notice(
     .await;
     let turn1_elapsed = t0.elapsed();
 
-    // Parent Turn 1 MUST return promptly in background/standby without blocking on subagent sleeps
     assert!(
         turn1_elapsed < Duration::from_secs(4),
         "Parent turn blocked instead of returning in standby: {:?}",
         turn1_elapsed
     );
 
-    // Wait for both background subagents + parent wakeup turn(s) to settle
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         let jobs = list_session_jobs(&parent_sid);
@@ -260,7 +248,6 @@ async fn e2e_parallel_subagents_default_background_standby_wakeup_and_ui_notice(
             && !is_active_run(&parent_sid)
             && crate::session::coordinator::list_inbox_items(&parent_sid).is_empty();
         if all_sub_done && wakes_done {
-            // Brief settle for persistence inside finalize_agent_turn
             tokio::time::sleep(Duration::from_millis(80)).await;
             if !is_active_run(&parent_sid) {
                 break;
@@ -273,7 +260,6 @@ async fn e2e_parallel_subagents_default_background_standby_wakeup_and_ui_notice(
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
 
-    // Drain captured SSE events belonging to parent_sid
     let mut events = Vec::new();
     while let Ok(evt) = rx.try_recv() {
         let psid = evt
@@ -317,7 +303,6 @@ async fn e2e_parallel_subagents_default_background_standby_wakeup_and_ui_notice(
         "Parent was never woken after background subagents completed"
     );
 
-    // Verify stored messages & UI mapper output (synthetic notices mapped cleanly without raw XML)
     let raw_msgs = with_store(|store| store.messages.get(&parent_sid).cloned().unwrap_or_default());
     let mapped = map_messages_for_ui(&raw_msgs);
 
@@ -355,7 +340,6 @@ async fn e2e_parallel_subagents_default_background_standby_wakeup_and_ui_notice(
         "UI mapper leaked raw <subagent-notification XML"
     );
 
-    // Cleanup test state from disk-backed singletons
     let jobs = list_session_jobs(&parent_sid);
     let child_ids: Vec<String> = jobs
         .iter()

@@ -1,28 +1,18 @@
-//! Emergency Context Overflow Recovery Compaction.
-//!
-//! Invoked when a live provider request fails with a 400/413 context-length overflow error.
-//! Preserves the root system prompt and the latest active user turn while summarizing prior steps.
 
 use serde_json::{json, Value};
 
-/// Performs aggressive emergency compaction on chat messages during a 400 overflow error.
-/// Preserves system instructions (msg 0), retains the LATEST active user prompt (`.rfind`),
-/// extracts exact files already written in the current turn, and keeps the most recent tool turns intact.
 pub fn emergency_compact_messages(messages: &[Value]) -> Vec<Value> {
     if messages.len() <= 2 {
         return messages.to_vec();
     }
 
     let mut compacted = Vec::new();
-    // 1. Preserve Root System Prompt
     compacted.push(messages[0].clone());
 
-    // 2. Find the LATEST (active) user prompt index — NEVER `.find()` which grabs old turn #1 ("halo")!
     let latest_user_idx = messages
         .iter()
         .rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"));
 
-    // Synthesize earlier turns if any exist before latest_user_idx
     let prior_slice = match latest_user_idx {
         Some(idx) if idx > 1 => &messages[1..idx],
         Some(_) => &[],
@@ -47,7 +37,6 @@ pub fn emergency_compact_messages(messages: &[Value]) -> Vec<Value> {
                 }
             }
 
-            // Catch file references from text content
             for word in content.split_whitespace() {
                 let clean = word.trim_matches(|c: char| {
                     !c.is_alphanumeric() && c != '.' && c != '_' && c != '-'

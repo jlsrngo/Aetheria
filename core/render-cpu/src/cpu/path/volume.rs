@@ -1,12 +1,6 @@
-//! Heterogeneous 3D Voxel Volume Raymarcher (`render-cpu::cpu::volume`).
-//!
-//! Renders bounded 3D density/temperature grids (smoke, fire, volumetric clouds) exported from
-//! `motion::VolumeGrid3D` with Beer-Lambert extinction, Henyey-Greenstein phase in-scattering,
-//! blackbody temperature emission, and volumetric shadow attenuation.
 
 use crate::ir::{Light, Vec3, WorldVolume};
 
-/// Bounded 3D voxel volume grid for heterogeneous smoke/fire/cloud raymarching.
 #[derive(Clone, Debug)]
 pub struct VolumeGridBox {
     pub dims: [usize; 3],
@@ -14,21 +8,16 @@ pub struct VolumeGridBox {
     pub bounds_max: Vec3,
     pub density: Vec<f32>,
     pub temperature: Vec<f32>,
-    /// Per-voxel RGB smoke color (K-SIM21/K-SIM7 colored smoke);
-    /// empty = use uniform `albedo`.
     pub color: Vec<Vec3>,
     pub albedo: Vec3,
     pub sigma_scale: f32,
     pub emission_scale: f32,
     pub anisotropy: f32,
-    /// Raymarch step-rate multiplier (K-REN6; `1.0` = default 24 steps).
     pub step_rate: f32,
-    /// Hard cap on march steps (`0` = uncapped beyond step-rate).
     pub max_steps: u32,
 }
 
 impl VolumeGridBox {
-    /// March step count for a segment of length `span` (K-REN6 step controls).
     pub fn march_steps(&self, span: f32) -> usize {
         let rate = if self.step_rate.is_finite() && self.step_rate > 0.0 {
             self.step_rate
@@ -115,7 +104,6 @@ impl VolumeGridBox {
         (interp(&self.density), interp(&self.temperature))
     }
 
-    /// Trilinear RGB color sample (K-SIM21); `albedo` when no color field.
     pub fn sample_color_trilinear(&self, p: Vec3) -> Vec3 {
         let [nx, ny, nz] = self.dims;
         let n = nx * ny * nz;
@@ -157,7 +145,6 @@ impl VolumeGridBox {
     }
 }
 
-/// Maps dimensionless normalized fire temperature `[0..10]` into linear HDR blackbody emission RGB.
 pub fn blackbody_fire_emission(temp: f32) -> Vec3 {
     let t = (temp - 0.35).max(0.0);
     if t <= 1e-4 {
@@ -171,8 +158,6 @@ pub fn blackbody_fire_emission(temp: f32) -> Vec3 {
     Vec3::new(r, g, b) * intensity
 }
 
-/// Marches heterogeneous [`VolumeGridBox`] list along `(ray_o, ray_d)` up to `max_t`,
-/// returning `(total_transmittance, accumulated_radiance)`.
 pub fn raymarch_volume_grids(
     grids: &[VolumeGridBox],
     lights: &[Light],
@@ -205,7 +190,6 @@ pub fn raymarch_volume_grids(
             }
             let step_tr = (-sigma_t * dt).exp();
             let emit = blackbody_fire_emission(temp) * grid.emission_scale.max(0.0);
-            // K-SIM21: per-voxel RGB smoke color modulates scattering.
             let albedo = grid.sample_color_trilinear(p);
             let mut scatter = env_sky * 0.25 * albedo;
             for lgt in lights.iter().take(4) {
@@ -228,7 +212,6 @@ pub fn raymarch_volume_grids(
     (tr_total, rad_total)
 }
 
-/// Computes optical transmittance along a shadow ray passing through heterogeneous volume grids.
 pub fn shadow_transmittance_volume_grids(
     grids: &[VolumeGridBox],
     origin: Vec3,

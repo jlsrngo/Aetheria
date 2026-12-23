@@ -1,4 +1,3 @@
-//! Part listing and invariant access.
 use crate::invariants::MeshInvariants;
 use crate::mesh::PolyMesh;
 use std::collections::BTreeMap;
@@ -26,13 +25,6 @@ impl Scene {
             .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))
     }
 
-    /// Audit B4: apply in-place vertex-position deltas to a stored part
-    /// without cloning the whole `PolyMesh`. Topology/materials are
-    /// untouched; invariants are recomputed and every derived cache
-    /// (BVH, surface signals, overlap/self-intersection, features) is
-    /// reset because vertex positions changed. Uses `Arc::make_mut`, so
-    /// the mesh storage is cloned only if another owner still holds the
-    /// same `Arc` (e.g. a caller-held snapshot from `get_part`).
     pub fn update_part_verts(
         &mut self,
         name: &str,
@@ -46,8 +38,6 @@ impl Scene {
                 )));
             }
         }
-        // CachedPart is not Clone (OnceLock caches), so detach the entry and
-        // unwrap it; the common case (map is sole owner) mutates in place.
         let owned = self
             .parts
             .remove(name)
@@ -55,8 +45,6 @@ impl Scene {
         let mut entry = match Arc::try_unwrap(owned) {
             Ok(entry) => entry,
             Err(arc) => {
-                // Another owner holds this CachedPart: fall back to a fresh
-                // entry over a cloned mesh (still correct, just not free).
                 let mut mesh = (*arc.mesh).clone();
                 for &(idx, pos) in deltas {
                     mesh.verts[idx] = pos;
@@ -90,7 +78,6 @@ impl Scene {
         Ok(inv)
     }
 
-    /// Return cached `MeshInvariants` for a named part without recomputing.
     pub fn get_invariants(&self, name: &str) -> Result<&MeshInvariants, SceneError> {
         self.parts
             .get(name)
@@ -98,7 +85,6 @@ impl Scene {
             .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))
     }
 
-    /// Snapshot cached `MeshInvariants` for all named parts without recomputing.
     pub fn invariants_map(&self) -> BTreeMap<String, MeshInvariants> {
         self.parts
             .iter()

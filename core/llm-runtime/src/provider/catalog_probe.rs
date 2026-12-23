@@ -1,4 +1,3 @@
-//! Live Provider Health, Model-Fetch & Connectivity Test HTTP Handlers.
 
 use super::config::read_aetheria_config;
 use axum::{

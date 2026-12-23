@@ -1,5 +1,3 @@
-//! Geometry Surface — surface signals, read-only surface views, corner tangents, high-to-low
-//! transfer, and UV unwrapping/G-buffer/policy.
 
 pub mod surface_signals;
 pub mod surface_view;

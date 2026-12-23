@@ -1,15 +1,11 @@
-//! Planar 2D FABRIK (Aristidou & Lasenby 2011) with asymmetric per-joint angular limits
-//! and multi-branch sub-base solving.
 
 use crate::core::d2::angle_diff;
 use crate::core::{Rot2, Vec2};
 
-/// Configuration for [`solve_fabrik_2d`].
 #[derive(Debug, Clone)]
 pub struct Fabrik2DConfig {
     pub max_iterations: usize,
     pub tolerance_m: f64,
-    /// Optional per-joint asymmetric relative angle limits `(min_rad, max_rad)` (length `n - 1`).
     pub angle_limits_rad: Option<Vec<(f64, f64)>>,
 }
 
@@ -23,7 +19,6 @@ impl Default for Fabrik2DConfig {
     }
 }
 
-/// Solution from [`solve_fabrik_2d`].
 #[derive(Debug, Clone)]
 pub struct Fabrik2DResult {
     pub positions: Vec<Vec2>,
@@ -42,7 +37,6 @@ fn clamp_dir_2d(dir: Vec2, ref_dir: Vec2, lo: f64, hi: f64) -> Vec2 {
     Rot2::from_angle(ref_a + clamped).rotate(Vec2::X)
 }
 
-/// Solve an N-bone 2D chain using FABRIK with optional asymmetric angular limits.
 #[must_use]
 pub fn solve_fabrik_2d(
     initial_positions: &[Vec2],
@@ -94,7 +88,6 @@ pub fn solve_fabrik_2d(
             break;
         }
 
-        // Backward pass (tip -> root)
         pos[n - 1] = target;
         for i in (0..(n - 1)).rev() {
             let d = (pos[i] - pos[i + 1]).normalize_or_zero();
@@ -102,7 +95,6 @@ pub fn solve_fabrik_2d(
             pos[i] = pos[i + 1] + d * lengths[i];
         }
 
-        // Forward pass (root -> tip) with optional angular limits
         pos[0] = root;
         for i in 0..(n - 1) {
             let mut d = (pos[i + 1] - pos[i]).normalize_or_zero();
@@ -132,7 +124,6 @@ pub fn solve_fabrik_2d(
     }
 }
 
-/// Multi-branch 2D FABRIK sharing a common sub-base (e.g., pelvis/torso with multiple 2D limbs).
 #[must_use]
 pub fn solve_fabrik_multi_branch_2d(
     root_anchor: Vec2,

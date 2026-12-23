@@ -1,14 +1,3 @@
-//! Unified force fields (kernel K-SIM12): Blender's 13 `PFIELD_*` effectors
-//! from `blenkernel/intern/effect.cc` @ `065ab41f…`, evaluated as
-//! accelerations for cloth/softbody/hair/particles/boids/fluid points.
-//!
-//! Shapes (Point/Plane/Line/Surface) and falloffs (Sphere/Tube/Cone) follow
-//! `effector_point_get` + `effector_falloff`/`falloff_func` upstream:
-//! `pow(1 + fac - mindist, -power)` with min/max cutoffs, z-direction side
-//! masking, and per-field force formulas copied behaviorally (wind noise
-//! uses a deterministic spatial hash instead of Blender's RNG stream, and
-//! Texture/CurveGuide fields sample procedural fields instead of image
-//! textures/curve objects — both documented deviations).
 
 use glam::Vec3;
 
@@ -35,7 +24,6 @@ pub enum FieldShape {
     Point,
     Plane,
     Line,
-    /// Closest-point shape: uses `surface_points` when provided, else Plane.
     Surface,
 }
 
@@ -70,17 +58,11 @@ pub struct ForceFieldSpec {
     pub falloff: FieldFalloff,
     pub strength: f32,
     pub damping: f32,
-    /// Noise amount added to strength (wind_func equivalent; harmonic/drag damping too).
     pub noise: f32,
-    /// Flow (velocity retention) factor applied after evaluation.
     pub flow: f32,
-    /// Effector world position (object center).
     pub position: Vec3,
-    /// Effector axis direction (Blender object Z axis, normalized on use).
     pub direction: Vec3,
-    /// Line shape end point (Line shape only).
     pub line_end: Option<Vec3>,
-    /// Surface shape support points (closest-point shape; empty = Plane).
     pub surface_points: Vec<Vec3>,
     pub use_min: bool,
     pub min_dist: f32,
@@ -93,19 +75,14 @@ pub struct ForceFieldSpec {
     pub max_rad: f32,
     pub power_rad: f32,
     pub zdir: ZDir,
-    /// Force: multiply by 1/distance² (gravitation option).
     pub gravitation: bool,
-    /// Harmonic rest-length size (`f_size`); 0 = spring to effector center.
     pub size: f32,
-    /// Turbulence/Texture spatial scale.
     pub texture_scale: f32,
     pub texture_nabla: f32,
     pub texture_mode: TextureMode,
-    /// Curve guide polyline (world space) + radius window.
     pub guide_curve: Vec<Vec3>,
     pub guide_min: f32,
     pub guide_max: f32,
-    /// Fluid flow velocity grid (dims, origin, cell size, velocities xyz).
     pub fluid_grid: Option<([usize; 3], Vec3, f32, Vec<Vec3>)>,
     pub seed: u32,
 }
@@ -157,7 +134,6 @@ pub struct EffectedPoint {
     pub charge: f32,
 }
 
-/// Blender `falloff_func`: min/max cutoffs + `pow(1 + fac - mindist, -power)`.
 pub fn falloff_func(fac: f32, use_min: bool, mindist: f32, use_max: bool, maxdist: f32, power: f32) -> f32 {
     if use_max && fac > maxdist {
         return 0.0;
@@ -205,8 +181,6 @@ fn fbm3(x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 {
 }
 
 fn wind_noise(spec: &ForceFieldSpec, point: &EffectedPoint, time_s: f32) -> f32 {
-    // Deterministic spatial hash replacing Blender's RNG-stream wind_func
-    // (scrub-stable; documented deviation).
     let cell = [
         (point.position.x * 3.0).floor() as i32,
         (point.position.y * 3.0).floor() as i32,
@@ -231,7 +205,6 @@ fn shape_geom(spec: &ForceFieldSpec, point: &EffectedPoint) -> Geom {
     let loc = match spec.shape {
         FieldShape::Point => spec.position,
         FieldShape::Plane => {
-            // Closest point on the effector plane.
             let rel = point.position - spec.position;
             point.position - nor * rel.dot(nor)
         }
@@ -256,9 +229,6 @@ fn shape_geom(spec: &ForceFieldSpec, point: &EffectedPoint) -> Geom {
             point.position - nor * rel.dot(nor)
         }
     };
-    // Plane shape: Blender loc is the closest plane point; for vortex/line
-    // the projected point on the axis is used instead (handled above: Line
-    // branch and Plane branch differ only for vortex below via nor2 path).
     let vec_to_point = point.position - loc;
     Geom {
         vec_to_point,
@@ -355,9 +325,6 @@ fn noise_at(spec: &ForceFieldSpec, p: Vec3) -> f32 {
     )
 }
 
-/// Evaluates one force field at a point, returning acceleration (the
-/// Blender `total_force` after the `/vel_to_sec` location integration).
-/// `dt` is the effected point's timestep (`vel_to_sec` upstream).
 pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, time_s: f32) -> Vec3 {
     let dt = if dt.is_finite() && dt > 0.0 { dt } else { 1.0 / 60.0 };
     let g = shape_geom(spec, point);
@@ -379,7 +346,6 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
         vec_to_point *= (g.distance - spec.size) / g.distance;
     }
     let force: Vec3 = match spec.kind {
-        // Blender BKE_effect_eval scales physical effector strength by ~2.4x (25fps->60fps vel_to_sec).
         ForceFieldKind::Wind => g.nor * (strength * 2.4 * falloff),
         ForceFieldKind::Force => {
             let mut s = strength * 2.4;
@@ -394,8 +360,6 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
         }
         ForceFieldKind::Vortex => {
             if spec.shape == FieldShape::Point {
-                // Blender Point Vortex (`effect.cc`, `flow=0`, verified against Blender 5.3.1
-                // `vortex_point_z_frames` at ts=1/60): pure tangential swirl `nor × r * strength * falloff`.
                 g.nor.cross(vec_to_point) * (strength * falloff)
             } else {
                 let temp = g.nor2.cross(g.vec_to_point2);
@@ -466,8 +430,6 @@ pub fn eval_force_field(spec: &ForceFieldSpec, point: &EffectedPoint, dt: f32, t
             let f = match spec.texture_mode {
                 TextureMode::Gradient => Vec3::new(grad(0), grad(1), grad(2)),
                 TextureMode::Curl => {
-                    // Axis-permuted gradient curl approximation (documented):
-                    // components cycle axes like Blender's turbulence force.
                     Vec3::new(grad(1) - grad(2), grad(2) - grad(0), grad(0) - grad(1))
                 }
                 TextureMode::Rgb => Vec3::new(
@@ -528,7 +490,6 @@ fn nearest_on_polyline(points: &[Vec3], p: Vec3) -> Option<(Vec3, Vec3)> {
     best.map(|(_, q, t)| (q, t))
 }
 
-/// Sums accelerations from a field stack (scene Force Field entities).
 pub fn eval_force_fields(fields: &[ForceFieldSpec], point: &EffectedPoint, dt: f32, time_s: f32) -> Vec3 {
     fields.iter().fold(Vec3::ZERO, |acc, f| acc + eval_force_field(f, point, dt, time_s))
 }
@@ -543,12 +504,10 @@ mod tests {
 
     #[test]
     fn kmot_sim12_field_formula_oracles() {
-        // Wind: direction * strength * 2.4 (Blender scale) * falloff(=0.25 at dist=3, power=1).
         let wind = ForceFieldSpec { kind: ForceFieldKind::Wind, strength: 10.0, ..Default::default() };
         let a = eval_force_field(&wind, &pt(Vec3::new(3.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
         assert!((a.z - 6.0).abs() < 1e-5, "wind accel z: {a}");
 
-        // Force with gravitation: 2.4 * strength / d^2 * falloff(1/(1+d)).
         let grav = ForceFieldSpec {
             kind: ForceFieldKind::Force,
             strength: 8.0,
@@ -558,13 +517,10 @@ mod tests {
         let a = eval_force_field(&grav, &pt(Vec3::new(2.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
         assert!((a.x - 1.6).abs() < 1e-5, "grav force: {a}");
 
-        // Vortex point: pure tangential swirl (+Y) at (1,0,0), matching Blender 5.3.1 `effect.cc` (`flow=0`).
         let vort = ForceFieldSpec { kind: ForceFieldKind::Vortex, strength: 2.0, ..Default::default() };
         let a = eval_force_field(&vort, &pt(Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
-        // falloff=0.5 (default power=2, dist=1): 2.0 * 0.5 * (Z x X) = (0, 1.0, 0)
         assert!((a.y - 1.0).abs() < 1e-5 && a.x.abs() < 1e-5, "vortex: {a}");
 
-        // Harmonic rest length: size=1 at dist 3 -> vec scaled (3-1)/3; force=-s*falloff*vec
         let harm = ForceFieldSpec {
             kind: ForceFieldKind::Harmonic,
             strength: 4.0,
@@ -572,10 +528,8 @@ mod tests {
             ..Default::default()
         };
         let a = eval_force_field(&harm, &pt(Vec3::new(3.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
-        // vec=(2,0,0) after rest scaling; falloff=1/4; f=-4*0.25*2=-2 along x (toward effector)
         assert!((a.x + 2.0).abs() < 1e-5, "harmonic: {a}");
 
-        // Drag opposes velocity and reduces speed over steps.
         let drag = ForceFieldSpec { kind: ForceFieldKind::Drag, strength: 0.5, damping: 0.5, ..Default::default() };
         let mut p = pt(Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0));
         for _ in 0..60 {
@@ -584,7 +538,6 @@ mod tests {
         }
         assert!(p.velocity.x < 1.9, "drag must slow the point: {}", p.velocity.x);
 
-        // Lennard-Jones at zero separation clamps fac to 2 (repulsive bounded).
         let lj = ForceFieldSpec {
             kind: ForceFieldKind::LennardJones,
             strength: 1.0,
@@ -596,7 +549,6 @@ mod tests {
         let a_close = eval_force_field(&lj, &pt(Vec3::new(0.5, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
         assert!(a_close.x > a.x, "LJ must repel harder when closer: {a_close} vs {a}");
 
-        // Falloff cutoffs: use_max beyond 5 -> zero.
         let capped = ForceFieldSpec {
             kind: ForceFieldKind::Wind,
             strength: 10.0,
@@ -607,7 +559,6 @@ mod tests {
         let a = eval_force_field(&capped, &pt(Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO), 1.0, 0.0);
         assert_eq!(a, Vec3::ZERO, "beyond maxdist must be zero");
 
-        // ZDir negative side masks positive side.
         let sided = ForceFieldSpec {
             kind: ForceFieldKind::Wind,
             strength: 10.0,

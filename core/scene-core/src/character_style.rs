@@ -1,4 +1,3 @@
-//! Data-driven character style table (`character_style.json`) for lookdev material shading.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;

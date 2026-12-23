@@ -1,24 +1,3 @@
-//! K-MAT9 runtime WGSL compiler (partial): lowers a validated
-//! `MaterialGraph` to a WGSL function `eval_graph` returning all outputs.
-//! Supported: Const/Param/Attr(scalars+vectors), Add/Mul/Mix/Over,
-//! Math + VectorMath subsets, Remap/Clamp/Smoothstep/Pow/Invert/Threshold/
-//! Levels, Multiply/Screen/Overlay/Blend (separable modes),
-//! MapRange, BrightContrast/Gamma/RgbToBw/HsvAdjust, Separate/Combine,
-//! Fresnel/LayerWeight, closure color nodes (Principled/OpenPbr/Diffuse/
-//! Glossy/Glass/Refraction/Toon/Translucent/Transparent/Sheen/Emission/
-//! Holdout/Specular/Hair/PrincipledHair/RayPortal/MixShader/AddShader —
-//! emitted with bake-evaluator color semantics; full runtime shading stays
-//! in render-gpu's PBR/NPR pipelines), ShaderToRgb passthrough,
-//! Gradient (ColorRamp), Bump/NormalMap (TBN), Displacement scalars,
-//! SkyTexture (Preetham), LightFalloff, Background, NormalDot.
-//! Unsupported ops (Noise/Cells/Warp/patterns/Sdf/WearMask/ImageTexture/
-//! Raycast/LightInfo/IesLight/WhiteNoise/Magic/Noise4d/VectorCurves/Bevel/
-//! Nishita+HosekWilkie sky models/tangent/geometry-info context nodes) return
-//! a `[CHECK]` error naming the node — those remain on the CPU bake path or
-//! unimplemented (documented partial).
-//!
-//! Scalar<->Vec3 coercion mirrors the CPU evaluator: vec3->scalar uses the
-//! Rec.709 luma weights of `ParamValue::as_scalar`.
 
 use super::ir::*;
 use std::collections::{BTreeMap, HashMap};
@@ -623,30 +602,25 @@ fn mix_rotation_op(a_euler: vec3<f32>, b_euler: vec3<f32>, t_in: f32) -> vec3<f3
 }
 "#;
 
-/// Single GPU texture binding emitted at `@group(1) @binding(N)` by [`compile_graph_wgsl_with_textures`].
 #[derive(Debug, Clone)]
 pub struct WgslTextureBinding {
     pub binding: u32,
     pub width: u32,
     pub height: u32,
-    /// Row-major linear RGBA f32 pixels (HDR values > 1.0 preserved).
     pub rgba_f32: Vec<[f32; 4]>,
     pub is_env: bool,
 }
 
-/// Compiled WGSL shader together with its `@group(1)` texture bindings (`MAT-02`/`MAT-03`).
 #[derive(Debug, Clone)]
 pub struct CompiledWgslMaterial {
     pub wgsl: String,
     pub textures: Vec<WgslTextureBinding>,
 }
 
-/// Compiles a MaterialGraph to WGSL (see module docs for support matrix).
 pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
     Ok(compile_graph_wgsl_with_textures(graph)?.wgsl)
 }
 
-/// Compiles a MaterialGraph to WGSL plus its `@group(1)` `ImageTexture`/`EnvironmentTexture` bindings.
 pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<CompiledWgslMaterial, String> {
     let expanded = graph.expand_groups()?;
     let order = validate_graph(&expanded, "wgsl")?;
@@ -661,7 +635,6 @@ pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<Compile
     let mut bump_prelude: Vec<String> = Vec::new();
     let mut textures: Vec<WgslTextureBinding> = Vec::new();
     let mut tex_decls = String::new();
-    // Params struct fields (declaration order = BTreeMap for determinism).
     let mut param_decls = String::new();
     for (name, val) in &expanded.params {
         let kind = match val {
@@ -1592,7 +1565,6 @@ pub fn compile_graph_wgsl_with_textures(graph: &MaterialGraph) -> Result<Compile
                 let s_expr = em.as_scalar(strength);
                 let d_expr = em.as_scalar(distance);
                 if let Some(hid) = height.referenced_node() {
-                    // Collect transitive dependencies of `hid` in topological order.
                     let mut needed: std::collections::HashSet<String> = std::collections::HashSet::new();
                     let mut stack = vec![hid.to_string()];
                     while let Some(cur) = stack.pop() {
@@ -1849,7 +1821,6 @@ fn curve_expr_values(x_expr: &str, points: &[[f32; 2]], nid: &str) -> Result<Str
     if points.len() < 2 {
         return Err(format!("[CHECK] wgsl: curve node '{nid}' needs >= 2 points"));
     }
-    // Piecewise-linear WGSL selection (Catmull-Rom tangents are CPU-bake only).
     let mut e = f32_lit(points[points.len() - 1][1]);
     for w in points.windows(2).rev() {
         let (x0, y0) = (f32_lit(w[0][0]), f32_lit(w[0][1]));
@@ -2046,7 +2017,6 @@ mod tests {
         assert!(wgsl.contains("fresnel_dielectric"), "fresnel helper missing");
         assert!(wgsl.contains("return GraphOut("), "return missing");
 
-        // Noise nodes stay on the CPU path -> [CHECK] naming the node.
         let bad = r#"{
           "version": 1, "params": {},
           "nodes": {
@@ -2062,8 +2032,6 @@ mod tests {
 
     #[test]
     fn bevel_and_vector_transform_eval_and_wgsl_compile() {
-        // Bevel is a documented CPU bake proxy (bent_normal/edge_wear) and must fail explicitly
-        // with `[CHECK]` in WGSL instead of silently dropping the bevel effect.
         let bevel_json = r#"{
           "version": 1,
           "params": {},
@@ -2092,7 +2060,6 @@ mod tests {
         let out = compiled.evaluate(&sample);
         assert!(out.base_color[0] > 0.3 && out.base_color[2] > 0.3, "CPU bevel proxy nrm={:?}", out.base_color);
 
-        // VectorTransform compiles cleanly in WGSL and evaluates Object->World on CPU.
         let vt_json = r#"{
           "version": 1,
           "params": {},
@@ -2115,7 +2082,6 @@ mod tests {
         let out_vt = compiled_vt.evaluate(&sample);
         assert!((out_vt.base_color[0] - 0.7).abs() < 1e-5, "vt={:?}", out_vt.base_color);
 
-        // Unsupported SkyTexture models (nishita / hosek_wilkie) must return explicit [CHECK] errors.
         for model in ["nishita", "hosek_wilkie"] {
             let sky_json = format!(
                 r#"{{
@@ -2387,7 +2353,7 @@ mod tests {
     fn mat06_mat08_hdr_rgbe_loader_and_remaining_5_nodes() {
         let tmp = std::env::temp_dir().join("aetheria_mat06_hdr_test.hdr");
         let mut hdr_bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
-        hdr_bytes.extend_from_slice(&[128, 64, 32, 129]); // raw 2-pixel scanline (w < 8)
+        hdr_bytes.extend_from_slice(&[128, 64, 32, 129]);
         hdr_bytes.extend_from_slice(&[64, 128, 32, 129]);
         std::fs::write(&tmp, &hdr_bytes).expect("write temp HDR");
         let mut img = ImageTextureData {

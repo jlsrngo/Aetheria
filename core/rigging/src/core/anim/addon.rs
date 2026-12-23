@@ -66,7 +66,6 @@ impl LintReport {
         }
     }
 
-    /// 0-token-when-clean formatter.
     pub fn format_compact(&self) -> String {
         if self.is_clean() {
             return String::new();
@@ -106,7 +105,6 @@ pub struct ExportContext<'a> {
     pub requested_path: PathBuf,
 }
 
-/// Export context for 2D rigs and clips.
 pub struct ExportContext2D<'a> {
     pub rig: &'a Rig2D,
     pub clip: Option<&'a Clip2D>,
@@ -116,16 +114,13 @@ pub struct ExportContext2D<'a> {
 
 pub trait ExporterAddon: Send + Sync {
     fn id(&self) -> &str;
-    /// File suffixes handled by this exporter for 3D rigs (e.g., `[".mjcf", ".xml"]` or `[".ue.glb"]`).
     fn extensions(&self) -> &[&str];
     fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String>;
 
-    /// File suffixes handled by this exporter for 2D rigs (e.g., `[".spine.json"]`, `[".godot2d.tscn"]`).
     fn extensions_2d(&self) -> &[&str] {
         &[]
     }
 
-    /// Export a 2D rig/clip. Default implementation returns an unsupported error.
     fn export_2d(&self, ctx: &ExportContext2D<'_>) -> Result<Vec<ExportArtifact>, String> {
         Err(format!(
             "exporter '{}' does not support 2D export for '{}'",
@@ -150,7 +145,6 @@ pub trait LintRuleAddon: Send + Sync {
     }
 }
 
-/// Top-level Forma-style addon trait implemented by external exporter addons, etc.
 pub trait BoneDryAddon: Send + Sync {
     fn manifest(&self) -> AddonManifest;
     fn exporters(&self) -> Vec<Box<dyn ExporterAddon>> {

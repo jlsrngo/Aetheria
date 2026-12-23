@@ -1,11 +1,6 @@
-//! Mesh operator: decimate (`geometry::core::model::ops::decimate`, parity G41 split).
 
 use super::*;
 
-/// Topology-preserving Quadric Error Metric (QEM) mesh decimation with Edelsbrunner Link-Condition.
-/// Reduces face count toward `target_ratio` (in `(0.0..=1.0]`, same floor as
-/// the modifier-stack decimate path) or `target_faces` while keeping
-/// watertight manifold solids watertight (`NM=0`) and preventing normal flips.
 pub fn decimate_mesh(
     mesh: &PolyMesh,
     target_ratio: f64,
@@ -22,8 +17,6 @@ pub fn decimate_mesh(
         return Err(format!("decimate: ratio must be finite and > 0 (got {target_ratio})"));
     }
     let ratio = target_ratio.clamp(0.0, 1.0);
-    // Corner-domain attributes per triangle (audit A15: preserve UV seam splits,
-    // corner colors, corner normals, and multi-UV layers without averaging across seams).
     let nv0 = mesh.verts.len();
     let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
     let color_names: Vec<String> = mesh.color_layers.keys().cloned().collect();
@@ -70,7 +63,6 @@ pub fn decimate_mesh(
         (0..nv0).map(|vi| mesh.vertex_crease(vi)).collect()
     };
 
-    // Triangulate into working mesh with exact per-triangle corner attributes
     let mut verts: Vec<Vec3> = mesh.verts.clone();
     let mut tris: Vec<([usize; 3], u16, SmallVec<[String; 2]>)> = Vec::new();
     let mut tri_uvs: Vec<Option<[[f32; 2]; 3]>> = Vec::new();
@@ -126,8 +118,6 @@ pub fn decimate_mesh(
     let goal = target_faces
         .map(|tf| tf.max(4))
         .unwrap_or_else(|| ((orig_tris as f64) * ratio).round().max(4.0) as usize);
-    // Audit A15 residual: Blender errors when asked to decimate a
-    // mesh below 4 triangles; previously this returned Ok(clone).
     let reduction_requested = target_faces.map_or(ratio < 1.0, |tf| tf < orig_tris);
     if orig_tris < 4 && reduction_requested {
         return Err(format!(
@@ -138,7 +128,6 @@ pub fn decimate_mesh(
         return Ok(mesh.clone());
     }
 
-    // Per-vertex 4x4 symmetric Quadric Error Matrix stored as 10 upper-triangular floats
     #[derive(Clone, Copy, Default)]
     struct Quadric([f64; 10]);
     impl Quadric {
@@ -177,8 +166,6 @@ pub fn decimate_mesh(
     let mut v_tris: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
     let mut alive_tri = vec![true; tris.len()];
     let mut alive_vert = vec![true; verts.len()];
-    // Survivor parent per original vert (v collapsed into u), for
-    // edge_creases remapping at output time (audit A15 residual).
     let mut collapse_parent: Vec<usize> = (0..verts.len()).collect();
 
     for (ti, (t, _, _)) in tris.iter().enumerate() {
@@ -240,7 +227,6 @@ pub fn decimate_mesh(
         let ev = q.eval(pv);
         if ev < best.0 { best = (ev, pv); }
 
-        // Exact Garland-Heckbert 3x3 symmetric QEM optimal point: A * x = -b
         let a00 = q.0[0]; let a01 = q.0[1]; let a02 = q.0[2]; let b0 = -q.0[3];
         let a11 = q.0[4]; let a12 = q.0[5]; let b1 = -q.0[6];
         let a22 = q.0[7]; let b2 = -q.0[8];
@@ -302,7 +288,6 @@ pub fn decimate_mesh(
             continue;
         }
 
-        // Gather neighbors of u and v across live incident triangles
         nbrs_u.clear();
         nbrs_v.clear();
         let mut shared_tris = 0usize;
@@ -316,11 +301,6 @@ pub fn decimate_mesh(
             }
         }
         if shared_tris != 1 && shared_tris != 2 {
-            // Non-manifold edge (>2 shared tris) or disjoint verts:
-            // never collapse. Boundary edges (1 shared tri) collapse
-            // under the boundary link condition below (audit A15
-            // residual: they were previously skipped permanently,
-            // stalling open-sheet decimation near the interior floor).
             continue;
         }
         for &ti in &v_tris[v] {
@@ -330,10 +310,6 @@ pub fn decimate_mesh(
             }
         }
 
-        // Full Edelsbrunner Link-Condition:
-        // 0-simplex: lk(u) ∩ lk(v) must equal the 2 opposite vertices (c0, c1) of the shared tris.
-        // 1-simplex: (c0, c1) cannot simultaneously form surviving triangles with both u and v
-        // (which collapses a 4-tri tetrahedron component into two zero-volume opposing triangles).
         let mut common_verts = [0usize; 2];
         let mut common = 0usize;
         for &w in &nbrs_u {
@@ -345,8 +321,6 @@ pub fn decimate_mesh(
             }
         }
         if shared_tris == 1 {
-            // Boundary link condition: exactly the single opposite
-            // vertex of the one shared triangle may be common.
             if common != 1 {
                 continue;
             }
@@ -372,7 +346,6 @@ pub fn decimate_mesh(
             }
         }
 
-        // Normal-flip & degeneracy check on all surviving incident triangles
         let new_p = item.best_pt;
         if !new_p.is_finite() {
             continue;
@@ -382,7 +355,7 @@ pub fn decimate_mesh(
             if !alive_tri[ti] { continue; }
             let t = tris[ti].0;
             if (t[0] == u || t[1] == u || t[2] == u) && (t[0] == v || t[1] == v || t[2] == v) {
-                continue; // collapsed triangle
+                continue;
             }
             let old_n = (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]);
             let old_l = old_n.len();
@@ -401,7 +374,6 @@ pub fn decimate_mesh(
             continue;
         }
 
-        // Interpolate per-vertex and seam-safe per-corner attributes along u->v (audit A15).
         {
             let (pu, pv) = (verts[u], verts[v]);
             let edge_len2 = (pv - pu).len_sq();
@@ -538,7 +510,6 @@ pub fn decimate_mesh(
             collapse_parent[v] = u;
             collapses_done += 1;
         }
-        // Perform collapse: merge v into u at new_p
         verts[u] = new_p;
         quadrics[u] = quadrics[u].add(&quadrics[v]);
         alive_vert[v] = false;
@@ -560,7 +531,6 @@ pub fn decimate_mesh(
         }
         v_tris[u].retain(|&ti| alive_tri[ti]);
 
-        // Re-score incident edges of u
         let mut uniq_n: Vec<usize> = Vec::with_capacity(16);
         for &ti in &v_tris[u] {
             for &w in &tris[ti].0 {
@@ -576,18 +546,12 @@ pub fn decimate_mesh(
         }
     }
 
-    // Audit A15 residual: zero-progress decimation (every edge
-    // rejected by link/flip guards) used to return an unchanged mesh
-    // as Ok. Partial progress still returns the best-effort result.
     if collapses_done == 0 && live_count > goal {
         return Err(format!(
             "[CHECK] decimate: no edge collapse possible without violating link/flip guards; {live_count} triangles remain (target {goal})"
         ));
     }
 
-    // Compact live vertices and triangles into output PolyMesh,
-    // carrying per-vertex attributes through the compaction remap
-    // (audit A15 residual: previously only materials/surfaces copied).
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
     out.surfaces = mesh.surfaces.clone();
@@ -720,7 +684,6 @@ pub fn decimate_mesh(
         }
     }
     if !mesh.named_attributes.is_empty() {
-        // Transfer Point/Face/FaceCorner named attributes keeping decimated UVs/seams intact.
         let saved_uvs: Vec<Vec<[f32; 2]>> = out.faces.iter().map(|f| f.uvs.clone()).collect();
         let saved_layers = out.uv_layers.clone();
         let saved_cols: Vec<Vec<[f32; 4]>> = out.faces.iter().map(|f| f.colors.clone()).collect();
@@ -791,8 +754,6 @@ mod tests {
 
     #[test]
     fn decimate_preserves_uv_colors_layers_and_vertex_data() {
-        // Audit A15 residual: decimate output dropped UVs/colors/
-        // named layers/vertex layers entirely (PolyMesh::new subset).
         let mesh = grid_with_attributes(4);
         let out = decimate_mesh(&mesh, 0.4, None, 7).unwrap();
         assert!(out.faces.len() < 18, "decimated: {} faces", out.faces.len());
@@ -815,9 +776,6 @@ mod tests {
 
     #[test]
     fn decimate_preserves_uv_seam_splits_across_collapse() {
-        // Audit A15: two adjacent UV islands on a 3x3 grid meeting along x=1 with
-        // disjoint corner UVs must keep split UVs intact instead of averaging
-        // across the seam to [0.5, *].
         let mut m = grid_with_attributes(3);
         m.mark_uv_seams(&[(1, 4), (4, 7)]);
         for f in &mut m.faces {
@@ -843,10 +801,6 @@ mod tests {
 
     #[test]
     fn decimate_open_grid_reduces_below_interior_only_floor() {
-        // Audit A15 residual: boundary edges were skipped permanently,
-        // so open sheets could barely decimate. Open grid at ratio
-        // 0.2 (goal 4 tris) should get well below the interior-only
-        // stall point.
         let mesh = grid_with_attributes(4);
         let out = decimate_mesh(&mesh, 0.2, None, 7).unwrap();
         assert!(
@@ -858,8 +812,6 @@ mod tests {
 
     #[test]
     fn decimate_rejects_meshes_below_four_triangles_when_reducing() {
-        // Audit A15 residual: Blender errors below 4 faces; a single
-        // triangle asked to reduce used to return Ok(clone) silently.
         let mut tri = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -871,7 +823,6 @@ mod tests {
         tri.add_face(smallvec::smallvec![0, 1, 2], 1, None);
         let err = decimate_mesh(&tri, 0.5, None, 7).unwrap_err();
         assert!(err.contains("at least 4"), "got: {err}");
-        // No reduction requested: identity clone stays Ok.
         assert!(decimate_mesh(&tri, 1.0, None, 7).is_ok());
     }
 }

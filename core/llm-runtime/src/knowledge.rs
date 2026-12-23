@@ -1,4 +1,3 @@
-//! Active workspace knowledge loader (`{workspace}/.aetheria/knowledge.json`).
 
 use crate::paths::{aetheria_dot_dir, normalize_workspace_path};
 use serde_json::{json, Value};
@@ -11,7 +10,6 @@ fn is_visible(n: &Value) -> bool {
         && n.get("type").and_then(|v| v.as_str()) != Some("rules")
 }
 
-/// Active (AI-visible) knowledge nodes for prompt context.
 pub fn get_active_knowledge_for_workspace(workspace_path: &str) -> Vec<Value> {
     let dir = if workspace_path.trim().is_empty() {
         let scratch = aetheria_dot_dir().join("scratch");

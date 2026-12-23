@@ -49,7 +49,6 @@
         );
 
         let eval_curve = |id: &str| -> Vec<Vec3> {
-            // Curve outputs cannot coerce to Mesh; verify via a FillCurve wrapper instead.
             let mut with_fill = nodes.clone();
             with_fill.insert(
                 "fill".into(),
@@ -81,7 +80,6 @@
         let spiral_pts = eval_curve("spiral");
         assert!(spiral_pts.len() >= 17);
 
-        // Fillet/trim/reverse/subdivide on a polyline graph.
         let mut cnodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         cnodes.insert(
             "corner".into(),
@@ -119,7 +117,6 @@
         };
         assert!(!cgraph.evaluate_mesh(&BTreeMap::new()).unwrap().faces.is_empty());
 
-        // Direct helper checks for trim/reverse/subdivide counts via Fillet output verts.
         let filleted = fillet_polyline(
             &[Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0)],
             0.3,
@@ -139,9 +136,6 @@
 
     #[test]
     fn curve_primitive_star_has_no_duplicate_closing_point() {
-        // Audit F36 residual: the star loop included i=total_steps,
-        // duplicating the angle-0 point. Blender cyclic splines have
-        // exactly spikes*2*resolution points (no duplicate closure).
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
             "star".into(),
@@ -170,10 +164,6 @@
 
     #[test]
     fn curve_primitive_quadratic_bezier_is_single_bezier_segment() {
-        // Audit F36 residual: quadratic bezier was sampled into
-        // polyline points still labeled Bezier (handles = samples).
-        // It now mirrors the cubic segment node: 2 bezier points,
-        // converted cubic handles, resolution attribute.
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
             "quad".into(),
@@ -203,7 +193,6 @@
                 assert_eq!(points.len(), 2, "single bezier segment endpoints");
                 let close = |a: Vec3, b: Vec3| (a - b).len() < 1e-12;
                 assert!(close(points[0], Vec3::ZERO) && close(points[1], Vec3::new(2.0, 0.0, 0.0)));
-                // c1 = s + 2/3 (h-s) = (2/3, 4/3, 0); c2 = e + 2/3 (h-e) = (4/3, 4/3, 0)
                 assert!(close(handles_right[0], Vec3::new(2.0 / 3.0, 4.0 / 3.0, 0.0)), "c1: {:?}", handles_right[0]);
                 assert!(close(handles_left[1], Vec3::new(4.0 / 3.0, 4.0 / 3.0, 0.0)), "c2: {:?}", handles_left[1]);
                 assert!(close(handles_left[0], points[0]) && close(handles_right[1], points[1]));
@@ -218,9 +207,6 @@
 
     #[test]
     fn fill_curve_triangulates_concave_polygon_without_centroid() {
-        // Audit F37 residual: FillCurve fanned from the vertex
-        // centroid, spilling outside concave curves and adding a
-        // center vertex. It now ear-clip triangulates the n-gon.
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
             "line".into(),
@@ -262,7 +248,6 @@
 
     #[test]
     fn f37_fill_curve_cdt_handles_holes_and_self_intersections() {
-        // Annulus: outer 4x4 square [0..4]^2, inner 2x2 hole [1..3]^2 -> area = 16 - 4 = 12.
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
             "outer".into(),
@@ -300,7 +285,6 @@
             .sum();
         assert!((area - 12.0).abs() < 1e-6, "annulus area expected 12.0, got {area}");
 
-        // Self-intersecting figure-8 bowtie: (0,0)-(2,2)-(2,0)-(0,2) -> 2 unit triangles (total area = 2.0).
         let mut bn: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         bn.insert(
             "bowtie".into(),
@@ -435,18 +419,15 @@
             }
         };
 
-        // SplineParameter by arc length over the 3-4-5 polyline.
         let sp = curve_attr("store_sp", "sp");
         assert!((sp[0]).abs() < 1e-12 && (sp[1] - 3.0 / 7.0).abs() < 1e-12 && (sp[2] - 1.0).abs() < 1e-12, "sp: {sp:?}");
         assert_eq!(curve_attr("store_idx", "idx"), vec![0.0, 1.0, 2.0]);
         assert_eq!(curve_attr("store_radius", "radius"), vec![0.25, 0.25, 0.25]);
-        // Spline type graph value: Bezier code 1 after SetCurveSplineType.
         match eval_value("typed") {
             GeoValue::AttributedCurve { spline_type, .. } => assert_eq!(spline_type, CurveSplineType::Bezier),
             other => panic!("expected AttributedCurve typed, got {:?}", std::mem::discriminant(&other)),
         }
         assert_eq!(curve_attr("store_st", "st"), vec![1.0, 1.0, 1.0]);
-        // Bezier primitive carries Bezier type; handle types set for all points.
         match eval_value("handle_types") {
             GeoValue::AttributedCurve { spline_type, attributes, points, .. } => {
                 assert_eq!(spline_type, CurveSplineType::Bezier);
@@ -462,7 +443,6 @@
             }
             other => panic!("expected AttributedCurve handle_types, got {:?}", std::mem::discriminant(&other)),
         }
-        // SetCurveHandles left moves every left handle to (9,9,9).
         match eval_value("handles_moved") {
             GeoValue::AttributedCurve { handles_left, handles_right, points, .. } => {
                 assert!(handles_left.iter().all(|h| *h == Vec3::new(9.0, 9.0, 9.0)), "left handles moved: {handles_left:?}");
@@ -474,7 +454,6 @@
             }
             other => panic!("expected AttributedCurve handles_moved, got {:?}", std::mem::discriminant(&other)),
         }
-        // AttributedCurve still sweeps to mesh via coerce (attributes drop at boundary).
         let tube = GeometryNodeGraph {
             nodes: graph.nodes.clone(),
             output_node: "tube".into(),
@@ -486,8 +465,6 @@
 
     #[test]
     fn bezier_curve_to_points_respects_auto_handles() {
-        // Kernel parity §7: CurveToPoints must sample through resolved
-        // handles, not return the raw control points.
         let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
         nodes.insert(
             "line".into(),
@@ -529,9 +506,6 @@
         assert_eq!(mesh.verts[0], Vec3::new(0.0, 0.0, 0.0));
         assert_eq!(mesh.verts[12], Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(mesh.verts[24], Vec3::new(1.0, 1.0, 0.0));
-        // Span-0 midpoint from Blender's Auto formulas (see curve.rs tests):
-        // straight-line midpoint would be (0.5, 0, 0); the handled curve
-        // bulges below the axis toward the auto right handle of P1.
         let len_mid = std::f64::consts::SQRT_2 * 2.5614;
         let hr0 = Vec3::new(2.0 / (2.0 * 2.5614), 0.0, 0.0);
         let hl1 = Vec3::new(1.0, 0.0, 0.0) - Vec3::new(1.0 / len_mid, 1.0 / len_mid, 0.0);
@@ -574,11 +548,9 @@
         }
         .evaluate_mesh(&BTreeMap::new())
         .unwrap();
-        // Degree 3 on 4 control points has 1 clamped span * 12 + 1 = 13 samples, smooth cubic arc.
         assert_eq!(mesh.verts.len(), 13);
         assert!((mesh.verts[0] - Vec3::ZERO).len() < 1e-9);
         assert!((*mesh.verts.last().unwrap() - Vec3::new(3.0, 0.0, 0.0)).len() < 1e-9);
-        // At t=0.5 (mid index 6), cubic Bernstein gives (1.5, 1.5, 0.0), smoothly inside control hull (< 2.0).
         assert!((mesh.verts[6].x - 1.5).abs() < 1e-6);
         assert!((mesh.verts[6].y - 1.5).abs() < 1e-6);
     }
@@ -612,7 +584,6 @@
             CurveSplineType::Bezier,
             &attrs,
         );
-        // 4 spans * 12 + 1 = 49 samples, and last point wraps exactly to pts[0].
         assert_eq!(sampled.len(), 49);
         assert!((*sampled.last().unwrap() - pts[0]).len() < 1e-12);
     }
@@ -676,7 +647,6 @@
         }
         let mesh = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
         assert!(!mesh.faces.is_empty());
-        // Base ring (z ~ 0) scaled by 2.0 * 0.5 = ~1.0 radius; tip ring (z ~ 4) scaled by 0.2 * 0.5 = ~0.1.
         let r_base = mesh
             .verts
             .iter()
@@ -757,7 +727,6 @@
             Vec3::new(3.0, 0.0, 0.0),
         ];
 
-        // Order 2 -> linear piecewise (midpoint between pts[1] and pts[2] lies on segment)
         let mut attrs_ord2 = GeometryAttributes::new();
         attrs_ord2.attributes.insert(
             "nurbs_order".to_string(),
@@ -768,11 +737,9 @@
             NamedAttribute::new("resolution", AttributeDomain::Curve, AttributeStorage::Int(vec![4])),
         );
         let lin = super::super::curve::sample_attributed_curve(&pts, &pts, &pts, CurveSplineType::Nurbs, &attrs_ord2);
-        // 3 spans * 4 + 1 = 13 samples, sample[4] is exact control point pts[1].
         assert_eq!(lin.len(), 13);
         assert!((lin[4] - pts[1]).len() < 1e-12);
 
-        // Order 4 with high weight on pts[1] pulls curve peak higher than unit weights.
         let mut attrs_unit = GeometryAttributes::new();
         attrs_unit.attributes.insert(
             "resolution".to_string(),
@@ -794,14 +761,12 @@
         let max_y_weighted = weighted.iter().map(|p| p.y).fold(0.0f64, f64::max);
         assert!(max_y_weighted > max_y_unit + 0.3, "weighted={max_y_weighted} unit={max_y_unit}");
 
-        // Catmull-Rom passes through every control point.
         let cr = super::super::curve::sample_attributed_curve(&pts, &pts, &pts, CurveSplineType::CatmullRom, &attrs_ord2);
         assert_eq!(cr.len(), 13);
         for (k, &ctrl) in pts.iter().enumerate() {
             assert!((cr[k * 4] - ctrl).len() < 1e-12, "CatmullRom sample {} != ctrl", k * 4);
         }
 
-        // NurbsKnotsMode::Normal produces non-clamped start/end (does not touch pts[0] at t_min).
         let mut attrs_normal = attrs_unit.clone();
         attrs_normal.attributes.insert(
             "nurbs_knots_mode".to_string(),
@@ -823,7 +788,6 @@
             "Normal knots should not clamp to endpoint pts[0]"
         );
 
-        // NurbsKnotsMode::EndpointBezier repeats inner knots (order - 1) and clamps endpoints.
         let k_bez = super::super::curve::calculate_nurbs_knots(
             7,
             super::super::curve::NurbsKnotsMode::EndpointBezier,
@@ -832,7 +796,6 @@
         );
         assert_eq!(k_bez, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]);
 
-        // Custom + cyclic with Blender-sized (n + order = 8) custom knots synthesizes the cyclic tail.
         let mut attrs_custom_cyc = GeometryAttributes::new();
         attrs_custom_cyc.attributes.insert(
             "cyclic".to_string(),

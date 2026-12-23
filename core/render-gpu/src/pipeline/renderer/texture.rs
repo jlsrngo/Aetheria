@@ -1,4 +1,3 @@
-//! RGBA texture upload, mip generation, and material bind-group construction.
 use super::*;
 
 impl RigRenderer {

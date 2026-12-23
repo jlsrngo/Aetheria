@@ -1,13 +1,8 @@
-//! Dope Sheet timing engine (kernel K-MOT6): batch retime/shift/snap,
-//! hierarchical stagger (overlap & follow-through), cycle-aware endpoint
-//! locking, keying sets, and timeline markers (events, beats, word-sync from
-//! `.words.json`, camera cuts, pose tags).
 
 use crate::core::interpolation::ScalarKeyframe;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Shifts every key by `delta_s` (may be negative; times stay finite-checked).
 pub fn shift_keys(keys: &[ScalarKeyframe], delta_s: f32) -> Result<Vec<ScalarKeyframe>, String> {
     if !delta_s.is_finite() {
         return Err("[CHECK] shift_keys delta must be finite".into());
@@ -28,8 +23,6 @@ pub fn shift_keys(keys: &[ScalarKeyframe], delta_s: f32) -> Result<Vec<ScalarKey
         .collect())
 }
 
-/// Scales key times inside `[window.0, window.1]` around `pivot_t` by `scale`
-/// (keys outside the window are untouched). Handles move with their keys.
 pub fn retime_range_keys(
     keys: &[ScalarKeyframe],
     window: (f32, f32),
@@ -65,7 +58,6 @@ pub fn retime_range_keys(
         .collect())
 }
 
-/// Snaps key (and handle) times to the frame grid at `fps`.
 pub fn snap_keys_to_frame(keys: &[ScalarKeyframe], fps: f32) -> Result<Vec<ScalarKeyframe>, String> {
     if !fps.is_finite() || fps <= 0.0 {
         return Err("[CHECK] snap_keys_to_frame fps must be finite and > 0".into());
@@ -87,9 +79,6 @@ pub fn snap_keys_to_frame(keys: &[ScalarKeyframe], fps: f32) -> Result<Vec<Scala
         .collect())
 }
 
-/// Staggers channel tracks along an ordered bone chain: channels whose target
-/// path contains the `i`-th chain name shift by `i * delay_per_level_s`, so a
-/// wave of motion travels base → tip (follow-through/overlap in one call).
 pub fn stagger_channels(
     channels: &BTreeMap<String, Vec<ScalarKeyframe>>,
     chain_ordered: &[String],
@@ -114,10 +103,6 @@ pub fn stagger_channels(
     Ok(out)
 }
 
-/// Cycle-aware endpoint locking: forces the last key's value onto the first
-/// key's value and mirrors the first key's right-handle offset onto the last
-/// key's left handle, so a looping segment closes without a value jump.
-/// (Blender `INSERTKEY_CYCLE_AWARE` endpoint intent, applied as a post-op.)
 pub fn cycle_aware_lock(keys: &[ScalarKeyframe]) -> Vec<ScalarKeyframe> {
     let mut out = keys.to_vec();
     if out.len() < 2 {
@@ -134,8 +119,6 @@ pub fn cycle_aware_lock(keys: &[ScalarKeyframe]) -> Vec<ScalarKeyframe> {
     out
 }
 
-/// A Blender-style Keying Set: which channels `includes` for auto-keying
-/// presets. Match by prefix (e.g. `"bone:"`) and/or path suffix fragments.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct KeyingSet {
@@ -170,7 +153,6 @@ impl KeyingSet {
         }
     }
 
-    /// Blender built-in keying sets.
     pub fn builtin(name: &str) -> Option<Self> {
         match name {
             "Loc" => Some(Self::frags("Loc", &["/loc.", "pos.", "/pos."])),
@@ -199,7 +181,6 @@ impl KeyingSet {
     }
 }
 
-/// Timeline marker flavour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MarkerKind {
@@ -211,7 +192,6 @@ pub enum MarkerKind {
     PoseTag,
 }
 
-/// A timeline marker (events, beats, word-sync points, camera cuts, poses).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineMarker {
@@ -219,7 +199,6 @@ pub struct TimelineMarker {
     pub name: String,
     #[serde(default)]
     pub kind: MarkerKind,
-    /// Camera id for `CameraCut` markers.
     #[serde(default)]
     pub camera_id: Option<String>,
 }
@@ -245,8 +224,6 @@ impl TimelineMarker {
     }
 }
 
-/// Builds `WordSync` markers from a `.words.json` document
-/// (`[{ "word": "...", "start": f32, "end": f32 }]` as produced by `core/audio`).
 pub fn markers_from_words_json(words_json: &str) -> Result<Vec<TimelineMarker>, String> {
     let value: serde_json::Value =
         serde_json::from_str(words_json).map_err(|e| format!("[CHECK] words.json parse error: {e}"))?;
@@ -271,8 +248,6 @@ pub fn markers_from_words_json(words_json: &str) -> Result<Vec<TimelineMarker>, 
     Ok(out)
 }
 
-/// Active camera id at `time_s` from `CameraCut` markers (last cut at or
-/// before `time_s`; falls back to `fallback` before the first cut).
 pub fn active_camera_at(markers: &[TimelineMarker], time_s: f32, fallback: &str) -> String {
     let mut active = fallback.to_string();
     for m in markers {
@@ -300,24 +275,20 @@ mod tests {
     fn kmot6_retime_shift_snap_stagger_cycleaware_keying_markers() {
         let keys = vec![lin(0.0, 0.0), lin(1.0, 5.0), lin(3.0, 9.0)];
 
-        // Shift + handles follow.
         let mut kh = lin(0.0, 0.0);
         kh.handle_right = Some([0.5, 2.0]);
         let shifted = shift_keys(&[kh], 2.0).unwrap();
         assert_eq!(shifted[0].t, 2.0);
         assert_eq!(shifted[0].handle_right, Some([2.5, 2.0]));
 
-        // Retime inside window [0,2] around pivot 0 by 2x: t=1 -> 2; t=3 untouched.
         let retimed = retime_range_keys(&keys, (0.0, 2.0), 0.0, 2.0).unwrap();
         assert_eq!(retimed[1].t, 2.0);
         assert_eq!(retimed[2].t, 3.0);
         assert!(retime_range_keys(&keys, (0.0, 1.0), 0.0, 0.0).is_err());
 
-        // Snap to 24fps grid.
         let snapped = snap_keys_to_frame(&[lin(0.051, 1.0)], 24.0).unwrap();
         assert!((snapped[0].t - (1.0f32 / 24.0)).abs() < 1e-6, "t={}", snapped[0].t);
 
-        // Stagger: tail chain level offsets grow base -> tip.
         let mut channels: BTreeMap<String, Vec<ScalarKeyframe>> = BTreeMap::new();
         channels.insert("bone:tail_0/loc.x".into(), vec![lin(0.0, 0.0)]);
         channels.insert("bone:tail_2/loc.x".into(), vec![lin(0.0, 0.0)]);
@@ -330,14 +301,12 @@ mod tests {
         assert!((staggered["bone:tail_4/loc.x"][0].t - 0.8).abs() < 1e-6);
         assert_eq!(staggered["bone:head/loc.x"][0].t, 0.0);
 
-        // Cycle-aware: endpoints share value, handle offset mirrored.
         let mut first = lin(0.0, 3.0);
         first.handle_right = Some([0.4, 5.0]);
         let looped = cycle_aware_lock(&[first, lin(1.0, 9.0), lin(2.0, -4.0)]);
         assert_eq!(looped[2].value, 3.0);
         assert_eq!(looped[2].handle_left, Some([1.6, 1.0]));
 
-        // Keying sets.
         let loc = KeyingSet::builtin("Loc").unwrap();
         assert!(loc.includes("bone:HandR/loc.x"));
         assert!(!loc.includes("bone:HandR/rot.z"));
@@ -348,7 +317,6 @@ mod tests {
         assert!(avail.includes("anything/at.all"));
         assert!(KeyingSet::builtin("Nope").is_none());
 
-        // Word-sync markers from .words.json + camera cuts.
         let words = r#"[{"word":"Halo","start":0.4,"end":0.65},{"word":"Dunia","start":1.85,"end":2.15}]"#;
         let markers = markers_from_words_json(words).unwrap();
         assert_eq!(markers.len(), 2);

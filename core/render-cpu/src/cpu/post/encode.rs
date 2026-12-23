@@ -1,16 +1,7 @@
-//! Zero-dependency Image Codecs:
-//! - Fast pure-Rust PNG encoder (Paeth filter + fixed-Huffman/RLE deflate + CRC32 + Adler-32)
-//! - Complete pure-Rust PNG decoder (stored / fixed & dynamic Huffman inflate, all 5 PNG filters,
-//!   RGB/RGBA/Grayscale/GrayAlpha/Palette — decodes Forma & Hullyeah `.glb` embedded textures!)
-//! - Pure-Rust OpenEXR 2.0 single-part scanline writer (`f16` RGBA/albedo/normal + `f32` Z + Cryptomatte)
-//! - Contact-sheet image composer (`turn6`, `4view`, `light_matrix`).
 
 use crate::cpu::postfx::RenderBuffers;
 use crate::ir::{cryptomatte_hash_f32, f32_to_f16, Scene};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// CRC-32 & Adler-32
-// ─────────────────────────────────────────────────────────────────────────────
 
 const CRC32_TABLE: [u32; 256] = {
     let mut t = [0u32; 256];
@@ -68,9 +59,6 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     if pa <= pb && pa <= pc { a as u8 } else if pb <= pc { b as u8 } else { c as u8 }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Fast Zero-Dep PNG Encoder (Paeth filter + Fixed-Huffman Zero-Run Deflate)
-// ─────────────────────────────────────────────────────────────────────────────
 
 const FIXED_LIT_TABLE: [(u16, u8); 256] = {
     let mut t = [(0u16, 0u8); 256];
@@ -133,7 +121,6 @@ fn emit_fixed_lit(bw: &mut BitWriter, sym: u32) {
 
 #[inline(always)]
 fn emit_fixed_len_dist1(bw: &mut BitWriter, run: usize) {
-    // Encode run (3..=258) at distance=1 (dist code 0 => 5 bits of 0)
     const LEN_BASE: [usize; 29] = [
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
         35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
@@ -156,7 +143,6 @@ fn emit_fixed_len_dist1(bw: &mut BitWriter, run: usize) {
     if ex > 0 {
         bw.write_bits((run - LEN_BASE[idx]) as u32, ex);
     }
-    // Distance = 1 => fixed 5-bit distance code 0
     bw.write_bits(0, 5);
 }
 
@@ -167,7 +153,6 @@ fn compress_fixed_rle_slice(bw: &mut BitWriter, data: &[u8]) {
         let b = data[i];
         emit_fixed_lit(bw, b as u32);
         i += 1;
-        // Count consecutive identical bytes (especially long Paeth zero-runs!)
         let mut run = 0usize;
         while i + run < data.len() && data[i + run] == b && run < 258 {
             run += 1;
@@ -179,17 +164,13 @@ fn compress_fixed_rle_slice(bw: &mut BitWriter, data: &[u8]) {
     }
 }
 
-/// Fast zero-dep fixed-Huffman + RLE zlib compressor (beats stored blocks by 3–10× at ~200+ MB/s).
 fn zlib_compress_fast(data: &[u8]) -> Vec<u8> {
     let mut bw = BitWriter::new(data.len() / 2 + 64);
-    // Zlib header: CMF=0x78, FLG=0x01
     bw.out.push(0x78);
     bw.out.push(0x01);
 
-    // Single final fixed-Huffman deflate block (BFINAL=1, BTYPE=01)
     bw.write_bits(0b011, 3);
     compress_fixed_rle_slice(&mut bw, data);
-    // End-of-block symbol 256 (7 bits of 0)
     bw.write_huff(0, 7);
     let mut out = bw.finish();
     out.extend_from_slice(&adler32(data).to_be_bytes());
@@ -205,9 +186,6 @@ fn write_png_chunk_io<W: std::io::Write>(w: &mut W, tag: &[u8; 4], payload: &[u8
     Ok(())
 }
 
-/// Constant-memory (`~100 KB`) streaming RGBA8 PNG encoder:
-/// encodes one scanline at a time with Paeth filtering, fixed-Huffman + RLE deflate,
-/// running Adler-32, and chunked 64 KB `IDAT` frames so 4K/8K exports never allocate a full-frame buffer.
 pub struct StreamPngEncoder<W: std::io::Write> {
     writer: W,
     stride: usize,
@@ -228,7 +206,6 @@ impl<W: std::io::Write> StreamPngEncoder<W> {
         Self::new_with_bpc(writer, width, height, 1)
     }
 
-    /// K-REN22: 16-bit-per-channel RGBA encoder (`bytes_per_channel = 2`).
     pub fn new_16(writer: W, width: u32, height: u32) -> std::io::Result<Self> {
         Self::new_with_bpc(writer, width, height, 2)
     }
@@ -239,15 +216,13 @@ impl<W: std::io::Write> StreamPngEncoder<W> {
         let mut ihdr = [0u8; 13];
         ihdr[0..4].copy_from_slice(&width.to_be_bytes());
         ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-        ihdr[8] = (8 * bytes_per_channel) as u8; // bit depth
-        ihdr[9] = 6; // RGBA
+        ihdr[8] = (8 * bytes_per_channel) as u8;
+        ihdr[9] = 6;
         write_png_chunk_io(&mut writer, b"IHDR", &ihdr)?;
 
         let mut bw = BitWriter::new(Self::IDAT_FLUSH_BYTES + 4096);
-        // Zlib header: CMF=0x78, FLG=0x01
         bw.out.push(0x78);
         bw.out.push(0x01);
-        // Single final fixed-Huffman deflate block (BFINAL=1, BTYPE=01)
         bw.write_bits(0b011, 3);
 
         let bpp = 4 * bytes_per_channel;
@@ -266,14 +241,11 @@ impl<W: std::io::Write> StreamPngEncoder<W> {
         })
     }
 
-    /// Encode a single RGBA8 scanline (`rgba_row.len() == width * 4`).
     pub fn write_row(&mut self, rgba_row: &[u8]) -> std::io::Result<()> {
         debug_assert_eq!(rgba_row.len(), self.stride);
         self.write_row_bytes(rgba_row)
     }
 
-    /// Encode a single RGBA16 scanline (big-endian u16 samples are produced
-    /// internally from native `u16` samples; row length = width * 4 samples).
     pub fn write_row_16(&mut self, rgba16_row: &[u16]) -> std::io::Result<()> {
         debug_assert_eq!(rgba16_row.len(), self.stride / 2);
         let mut bytes = Vec::with_capacity(rgba16_row.len() * 2);
@@ -284,7 +256,7 @@ impl<W: std::io::Write> StreamPngEncoder<W> {
     }
 
     fn write_row_bytes(&mut self, rgba_row: &[u8]) -> std::io::Result<()> {
-        self.filtered_row[0] = 4; // Paeth filter
+        self.filtered_row[0] = 4;
         for x in 0..self.stride {
             let a = if x >= self.bpp { rgba_row[x - self.bpp] } else { 0 };
             let b = self.prev_row[x];
@@ -307,10 +279,8 @@ impl<W: std::io::Write> StreamPngEncoder<W> {
         Ok(())
     }
 
-    /// Finish the deflate stream, write final `IDAT` + `IEND` chunks, and flush the writer.
     pub fn finish(mut self) -> std::io::Result<W> {
         debug_assert_eq!(self.rows_written, self.height);
-        // End-of-block symbol 256 (7 bits of 0)
         self.bw.write_huff(0, 7);
         self.bw.flush_bytes();
         if self.bw.bits > 0 {
@@ -339,7 +309,6 @@ fn write_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
     out.extend_from_slice(&c.to_be_bytes());
 }
 
-/// Encode RGBA8 image to PNG bytes (zero dependencies, Paeth filtered + fast fixed-Huffman deflate).
 pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
@@ -348,7 +317,7 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let mut prev_row = vec![0u8; stride];
     for y in 0..h {
         let row = &rgba[y * stride..(y + 1) * stride];
-        filtered.push(4); // Filter type 4: Paeth
+        filtered.push(4);
         for x in 0..stride {
             let a = if x >= 4 { row[x - 4] } else { 0 };
             let b = prev_row[x];
@@ -365,18 +334,17 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.push(8); // bit depth
-    ihdr.push(6); // RGBA
-    ihdr.push(0); // deflate
-    ihdr.push(0); // filter
-    ihdr.push(0); // non-interlaced
+    ihdr.push(8);
+    ihdr.push(6);
+    ihdr.push(0);
+    ihdr.push(0);
+    ihdr.push(0);
     write_png_chunk(&mut png, b"IHDR", &ihdr);
     write_png_chunk(&mut png, b"IDAT", &compressed);
     write_png_chunk(&mut png, b"IEND", &[]);
     png
 }
 
-/// K-REN22: encode RGBA16 (u16 samples) to PNG bytes via the streaming encoder.
 pub fn encode_png_rgba16(width: u32, height: u32, rgba16: &[u16]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut enc = StreamPngEncoder::new_16(&mut out, width, height).expect("png16 encoder");
@@ -389,8 +357,6 @@ pub fn encode_png_rgba16(width: u32, height: u32, rgba16: &[u16]) -> Vec<u8> {
     out
 }
 
-/// K-REN22: baseline little-endian TIFF writer (uncompressed, single strip,
-/// RGBA8 or RGBA16). Layout: header, IFD, external BitsPerSample, pixel data.
 pub fn encode_tiff_rgba(width: u32, height: u32, rgba: &[u8], bits_per_sample: u16) -> Result<Vec<u8>, String> {
     let bpc = (bits_per_sample / 8) as usize;
     if bits_per_sample != 8 && bits_per_sample != 16 {
@@ -400,12 +366,11 @@ pub fn encode_tiff_rgba(width: u32, height: u32, rgba: &[u8], bits_per_sample: u
     if rgba.len() < needed {
         return Err(format!("[CHECK] TIFF pixel buffer {} bytes < required {}", rgba.len(), needed));
     }
-    // Tags: 256, 257, 258, 259, 262, 273, 277, 278, 279, 284 (sorted ascending).
     const N_TAGS: u16 = 10;
     let header_len = 8usize;
     let ifd_len = 2 + (N_TAGS as usize) * 12 + 4;
     let bits_offset = header_len + ifd_len;
-    let strip_offset = bits_offset + 8; // 4 samples * u16 even at 8-bit (aligned)
+    let strip_offset = bits_offset + 8;
     let mut out = Vec::with_capacity(strip_offset + needed);
     out.extend_from_slice(b"II");
     out.extend_from_slice(&42u16.to_le_bytes());
@@ -422,17 +387,17 @@ pub fn encode_tiff_rgba(width: u32, height: u32, rgba: &[u8], bits_per_sample: u
         b[0..2].copy_from_slice(&v.to_le_bytes());
         b
     };
-    tag(&mut out, 256, 4, 1, width.to_le_bytes()); // ImageWidth LONG
-    tag(&mut out, 257, 4, 1, height.to_le_bytes()); // ImageLength
-    tag(&mut out, 258, 3, 4, (bits_offset as u32).to_le_bytes()); // BitsPerSample SHORT x4 (external)
-    tag(&mut out, 259, 3, 1, short(1)); // Compression = none
-    tag(&mut out, 262, 3, 1, short(2)); // Photometric = RGB
-    tag(&mut out, 273, 4, 1, (strip_offset as u32).to_le_bytes()); // StripOffsets
-    tag(&mut out, 277, 3, 1, short(4)); // SamplesPerPixel
-    tag(&mut out, 278, 4, 1, height.to_le_bytes()); // RowsPerStrip
-    tag(&mut out, 279, 4, 1, (needed as u32).to_le_bytes()); // StripByteCounts
-    tag(&mut out, 284, 3, 1, short(1)); // PlanarConfiguration = chunky
-    out.extend_from_slice(&0u32.to_le_bytes()); // next IFD = none
+    tag(&mut out, 256, 4, 1, width.to_le_bytes());
+    tag(&mut out, 257, 4, 1, height.to_le_bytes());
+    tag(&mut out, 258, 3, 4, (bits_offset as u32).to_le_bytes());
+    tag(&mut out, 259, 3, 1, short(1));
+    tag(&mut out, 262, 3, 1, short(2));
+    tag(&mut out, 273, 4, 1, (strip_offset as u32).to_le_bytes());
+    tag(&mut out, 277, 3, 1, short(4));
+    tag(&mut out, 278, 4, 1, height.to_le_bytes());
+    tag(&mut out, 279, 4, 1, (needed as u32).to_le_bytes());
+    tag(&mut out, 284, 3, 1, short(1));
+    out.extend_from_slice(&0u32.to_le_bytes());
     debug_assert_eq!(out.len(), bits_offset);
     for _ in 0..4 {
         out.extend_from_slice(&bits_per_sample.to_le_bytes());
@@ -441,9 +406,6 @@ pub fn encode_tiff_rgba(width: u32, height: u32, rgba: &[u8], bits_per_sample: u
     Ok(out)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Pure-Rust PNG Decoder + RFC 1951 Inflate (for Forma/Hullyeah .glb textures!)
-// ─────────────────────────────────────────────────────────────────────────────
 
 struct BitReader<'a> {
     data: &'a [u8],
@@ -514,7 +476,6 @@ impl HuffTable {
                 offsets[l as usize] += 1;
             }
         }
-        // Build 9-bit fast LSB-first lookup table for codes of length 1..=9 (~98% of all DEFLATE symbols)
         let mut fast = [0u32; 1 << HUFF_FAST_BITS];
         let mut code = 0u32;
         let mut idx = 0usize;
@@ -524,7 +485,6 @@ impl HuffTable {
             for _ in 0..cnt {
                 let sym = symbols[idx] as u32;
                 idx += 1;
-                // Bit-reverse `code` of width `len` for LSB-first DEFLATE bit stream
                 let mut rev = 0usize;
                 for b in 0..len {
                     if ((code >> (len - 1 - b)) & 1) != 0 {
@@ -575,18 +535,15 @@ impl HuffTable {
     }
 }
 
-/// Pure-Rust RFC 1950/1951 zlib inflate (also reused by gzip `.blend` reader!).
 pub fn zlib_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
     zlib_decompress_with_capacity(data, data.len().saturating_mul(4).max(1024))
 }
 
-/// Pure-Rust zlib inflate with exact pre-allocated output capacity (avoids 2× Vec doubling on large PNGs).
 pub fn zlib_decompress_with_capacity(data: &[u8], cap: usize) -> Result<Vec<u8>, String> {
     if data.len() < 6 { return Err("zlib: truncated stream".into()); }
     inflate_raw_with_capacity(&data[2..data.len() - 4], cap)
 }
 
-/// Pure-Rust RFC 1951 raw deflate inflate.
 pub fn inflate_raw(data: &[u8]) -> Result<Vec<u8>, String> {
     inflate_raw_with_capacity(data, data.len().saturating_mul(4).max(1024))
 }
@@ -691,7 +648,6 @@ fn inflate_raw_with_capacity(data: &[u8], cap: usize) -> Result<Vec<u8>, String>
     Ok(out)
 }
 
-/// Decode a PNG image (RGB, RGBA, Grayscale, GrayAlpha, Indexed) to `(width, height, rgba8)`.
 pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     if bytes.len() < 8 || &bytes[0..8] != &[137, 80, 78, 71, 13, 10, 26, 10] {
         return Err("png: invalid signature".into());
@@ -734,11 +690,11 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     }
     let bytes_per_sample: usize = (bit_depth / 8) as usize;
     let channels: usize = match color_type {
-        0 => 1, // Grayscale
-        2 => 3, // RGB
-        3 => 1, // Indexed
-        4 => 2, // GrayAlpha
-        6 => 4, // RGBA
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
         _ => return Err(format!("png: unsupported color type {color_type}")),
     };
     let bpp: usize = channels * bytes_per_sample;
@@ -751,7 +707,6 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     drop(idat);
     if raw.len() < expected { return Err("png: truncated scanlines".into()); }
 
-    // Unfilter scanlines streaming row-by-row directly into final RGBA8 (avoids a full H*stride `recon` copy!).
     let mut prev_row = vec![0u8; stride];
     let mut curr_row = vec![0u8; stride];
     let mut rgba = Vec::with_capacity(w * h * 4);
@@ -798,19 +753,11 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((width, height, rgba))
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Zero-Dep OpenEXR 2.0 Scanline Writer (Multi-AOV + Cryptomatte v1.2.0)
-// ─────────────────────────────────────────────────────────────────────────────
 
-/// Write a valid single-part uncompressed OpenEXR 2.0 file with linear `RGBA`, `albedo`, `normal` (`f16`),
-/// `Z` (`f32`), and `CryptoObject00` (`f32` MurmurHash3_x86_32 ID + coverage).
 pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
     let w = buf.width as usize;
     let h = buf.height as usize;
 
-    // Channels MUST be sorted alphabetically by name per OpenEXR 2.0 spec!
-    // type: 1 = HALF (f16), 2 = FLOAT (f32)
-    // EXR 2.0 channel list MUST be strictly ASCII-alphabetically sorted (`REN-07`: 24 AOV channels)
     let channels: [(&str, u32); 24] = [
         ("A", 1),
         ("B", 1),
@@ -839,7 +786,6 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
     ];
 
     let mut out = Vec::with_capacity(w * h * 40 + 4096);
-    // Magic + Version 2 (single-part scanline)
     out.extend_from_slice(&[0x76, 0x2f, 0x31, 0x01]);
     out.extend_from_slice(&2u32.to_le_bytes());
 
@@ -850,23 +796,20 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
         out.extend_from_slice(val);
     };
 
-    // channels attribute
     let mut ch_val = Vec::new();
     for &(cname, ptype) in &channels {
         ch_val.extend_from_slice(cname.as_bytes());
         ch_val.push(0);
         ch_val.extend_from_slice(&ptype.to_le_bytes());
-        ch_val.extend_from_slice(&[0u8, 0, 0, 0]); // pLinear + reserved
-        ch_val.extend_from_slice(&1i32.to_le_bytes()); // xSampling
-        ch_val.extend_from_slice(&1i32.to_le_bytes()); // ySampling
+        ch_val.extend_from_slice(&[0u8, 0, 0, 0]);
+        ch_val.extend_from_slice(&1i32.to_le_bytes());
+        ch_val.extend_from_slice(&1i32.to_le_bytes());
     }
     ch_val.push(0);
     write_attr(&mut out, "channels", "chlist", &ch_val);
 
-    // compression = 0 (NO_COMPRESSION)
     write_attr(&mut out, "compression", "compression", &[0u8]);
 
-    // dataWindow & displayWindow (box2i)
     let mut box2i = Vec::with_capacity(16);
     box2i.extend_from_slice(&0i32.to_le_bytes());
     box2i.extend_from_slice(&0i32.to_le_bytes());
@@ -874,7 +817,7 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
     box2i.extend_from_slice(&(h as i32 - 1).to_le_bytes());
     write_attr(&mut out, "dataWindow", "box2i", &box2i);
     write_attr(&mut out, "displayWindow", "box2i", &box2i);
-    write_attr(&mut out, "lineOrder", "lineOrder", &[0u8]); // INCREASING_Y
+    write_attr(&mut out, "lineOrder", "lineOrder", &[0u8]);
     write_attr(&mut out, "pixelAspectRatio", "float", &1.0f32.to_le_bytes());
     let mut swc = [0u8; 8];
     swc[0..4].copy_from_slice(&0.0f32.to_le_bytes());
@@ -882,7 +825,6 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
     write_attr(&mut out, "screenWindowCenter", "v2f", &swc);
     write_attr(&mut out, "screenWindowWidth", "float", &1.0f32.to_le_bytes());
 
-    // Cryptomatte v1.2.0 manifest metadata
     let mut manifest = String::from("{");
     let mut id_to_hash = vec![0.0f32; scene.objects.len() + 2];
     for (i, obj) in scene.objects.iter().enumerate() {
@@ -899,14 +841,11 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
     write_attr(&mut out, "cryptomatte/f834d0a/name", "string", b"CryptoObject");
     write_attr(&mut out, "cryptomatte/f834d0a/manifest", "string", manifest.as_bytes());
 
-    // End of header
     out.push(0);
 
-    // Line offset table placeholder
     let offset_table_pos = out.len();
     out.resize(offset_table_pos + h * 8, 0);
 
-    // Per-scanline byte size
     let bytes_per_pixel: usize = channels.iter().map(|&(_, t)| if t == 1 { 2 } else { 4 }).sum();
     let scan_bytes = (w * bytes_per_pixel) as u32;
 
@@ -917,51 +856,37 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
         out.extend_from_slice(&scan_bytes.to_le_bytes());
 
         let row = y * w;
-        // 1. A (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.alpha[row + x]).to_le_bytes()); }
-        // 2. B (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.beauty[row + x].z).to_le_bytes()); }
-        // 3..6. CryptoObject00.{A,B,G,R} (f32) — R=rank0_id, G=rank0_cov, B=0, A=0
-        for _ in 0..w { out.extend_from_slice(&0.0f32.to_le_bytes()); } // A
-        for _ in 0..w { out.extend_from_slice(&0.0f32.to_le_bytes()); } // B
+        for _ in 0..w { out.extend_from_slice(&0.0f32.to_le_bytes()); }
+        for _ in 0..w { out.extend_from_slice(&0.0f32.to_le_bytes()); }
         for x in 0..w {
             let cov = if buf.obj_id[row + x] != 0 { 1.0f32 } else { 0.0f32 };
             out.extend_from_slice(&cov.to_le_bytes());
-        } // G
+        }
         for x in 0..w {
             let oid = buf.obj_id[row + x] as usize;
             let hid = id_to_hash.get(oid).copied().unwrap_or(0.0);
             out.extend_from_slice(&hid.to_le_bytes());
-        } // R
-        // 7. G (f16)
+        }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.beauty[row + x].y).to_le_bytes()); }
-        // 8. MaterialID (f32, REN-07)
         for x in 0..w { out.extend_from_slice(&(buf.material_id[row + x] as f32).to_le_bytes()); }
-        // 9. Mist (f32, K-REN9)
         for x in 0..w { out.extend_from_slice(&buf.mist[row + x].to_le_bytes()); }
-        // 10..12. Position.X/Y/Z (f16, K-REN9)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].x).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].y).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].z).to_le_bytes()); }
-        // 13. R (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.beauty[row + x].x).to_le_bytes()); }
-        // 14. Roughness (f16, REN-07)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.roughness[row + x]).to_le_bytes()); }
-        // 15..16. UV.U/V (f16, K-REN9)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.uv[row + x].x).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.uv[row + x].y).to_le_bytes()); }
-        // 17. Variance (f32, REN-07)
         for x in 0..w { out.extend_from_slice(&buf.variance[row + x].to_le_bytes()); }
-        // 18. Z (f32)
         for x in 0..w {
             let z = if buf.depth[row + x].is_finite() { buf.depth[row + x] } else { 0.0 };
             out.extend_from_slice(&z.to_le_bytes());
         }
-        // 19..21. albedo.{B,G,R} (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.albedo[row + x].z).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.albedo[row + x].y).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.albedo[row + x].x).to_le_bytes()); }
-        // 22..24. normal.{X,Y,Z} (f16, REN-07)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.normal[row + x].x).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.normal[row + x].y).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.normal[row + x].z).to_le_bytes()); }
@@ -969,7 +894,6 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
     out
 }
 
-/// Stitch a grid of equal-sized RGBA8 tiles into a single contact sheet PNG (`cols × rows`).
 pub fn compose_contact_sheet(tiles: &[Vec<u8>], tile_w: u32, tile_h: u32, cols: u32, rows: u32) -> Vec<u8> {
     let out_w = tile_w * cols;
     let out_h = tile_h * rows;
@@ -1011,7 +935,6 @@ mod tests {
         for y in 0..h {
             for x in 0..w {
                 let i = ((y * w + x) * 4) as usize;
-                // Mix flat runs (exercises RLE) + noisy gradients (exercises multi-IDAT flush)
                 if y < 60 {
                     rgba[i] = 42;
                     rgba[i + 1] = 128;
@@ -1041,7 +964,6 @@ mod tests {
 
     #[test]
     fn kmot_ren22_png16_roundtrip_and_tiff_layout() {
-        // PNG16: encode -> decode (decoder returns big-endian u16 sample bytes).
         let (w, h) = (37u32, 23u32);
         let mut rgba16 = vec![0u16; (w * h * 4) as usize];
         for i in 0..rgba16.len() {
@@ -1057,7 +979,6 @@ mod tests {
         }
         assert_eq!(decoded, expected, "PNG16 must roundtrip bit-identically");
 
-        // TIFF8: parse header + IFD back manually.
         let (tw, th) = (5u32, 3u32);
         let rgba8: Vec<u8> = (0..(tw * th * 4) as usize).map(|i| (i % 251) as u8).collect();
         let tiff = encode_tiff_rgba(tw, th, &rgba8, 8).unwrap();
@@ -1082,12 +1003,10 @@ mod tests {
         let strip_bytes = tag_val(279).unwrap() as usize;
         assert_eq!(strip_bytes, rgba8.len());
         assert_eq!(&tiff[strip_off..strip_off + strip_bytes], &rgba8[..], "TIFF strip must contain the pixels verbatim");
-        // BitsPerSample external array holds four SHORTs.
         let bps_off = tag_val(258).unwrap() as usize;
         for c in 0..4 {
             assert_eq!(u16::from_le_bytes(tiff[bps_off + c * 2..bps_off + c * 2 + 2].try_into().unwrap()), 8);
         }
-        // TIFF16 + guards.
         let rgba16b: Vec<u8> = (0..(tw * th * 4 * 2) as usize).map(|i| (i % 251) as u8).collect();
         assert!(encode_tiff_rgba(tw, th, &rgba16b, 16).is_ok());
         assert!(encode_tiff_rgba(tw, th, &rgba8, 12).unwrap_err().contains("[CHECK]"));

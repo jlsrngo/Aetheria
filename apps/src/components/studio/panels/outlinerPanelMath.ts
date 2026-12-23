@@ -1,7 +1,3 @@
-// Pure outliner helpers for the Studio Outliner panel (K-WF20).
-// Mirrors the Rust `scene_core::outliner` model (7 modes) at the UI
-// layer: flatten/collapse, search filtering, and the light-linking
-// matrix projection. No React/DOM here so it stays unit-testable.
 
 export interface OutlinerNodeLike {
   id: string;
@@ -25,7 +21,6 @@ export interface OutlinerModeInfo {
   label: string;
 }
 
-/** The seven outliner display modes (K-WF18/K-WF20). */
 export const OUTLINER_MODES: OutlinerModeInfo[] = [
   { id: "view-layer", label: "View Layer" },
   { id: "scenes", label: "Scenes" },
@@ -36,7 +31,6 @@ export const OUTLINER_MODES: OutlinerModeInfo[] = [
   { id: "video-sequencer", label: "Video Sequencer" },
 ];
 
-/** Flattens a forest to visible rows (collapsed subtrees hidden). */
 export function flattenOutliner(
   nodes: OutlinerNodeLike[],
   collapsed: ReadonlySet<string>,
@@ -58,7 +52,6 @@ export function flattenOutliner(
   return out;
 }
 
-/** Toggles one node's collapsed state, returning a new set. */
 export function toggleCollapsed(collapsed: ReadonlySet<string>, id: string): Set<string> {
   const next = new Set(collapsed);
   if (next.has(id)) next.delete(id);
@@ -66,11 +59,6 @@ export function toggleCollapsed(collapsed: ReadonlySet<string>, id: string): Set
   return next;
 }
 
-/**
- * Search filter: keeps nodes matching the query (label/id/kind/
- * badges substring, case-insensitive) plus their ancestors.
- * Empty query returns the forest unchanged.
- */
 export function filterOutliner(
   nodes: OutlinerNodeLike[],
   query: string,
@@ -101,12 +89,6 @@ export interface LightLinkEntryLike {
   state: "include" | "exclude";
 }
 
-/**
- * Light-linking matrix cell for one (collection, light) pair —
- * mirrors the Rust `light_affects` rules per collection (K-WF20):
- * blocker-include shadows first; empty receivers light everyone
- * (`all`); otherwise receiver include/exclude decide.
- */
 export function lightLinkCell(
   collectionId: string,
   receivers: LightLinkEntryLike[],

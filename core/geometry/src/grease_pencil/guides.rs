@@ -1,24 +1,13 @@
-//! Drawing guides snapping (kernel K-GP27 / C10) in 2D plane
-//! coordinates: circular, grid, isometric, parallel, and radial
-//! guides constrain a point to the guide set through the origin
-//! (or the guide center where applicable).
 
-/// Guide kind for 2D point snapping.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GpGuideKind {
-    /// Snap angle around `center` to multiples of `step_rad`.
     Circular { center: (f64, f64), step_rad: f64 },
-    /// Snap each coordinate to a regular grid.
     Grid { spacing: f64 },
-    /// Project onto the nearest isometric axis (0/120/240 degrees).
     Iso,
-    /// Project onto the line through the origin at `angle_rad`.
     Parallel { angle_rad: f64 },
-    /// Snap angle around `center` to `spokes` radial lines.
     Radial { center: (f64, f64), spokes: usize },
 }
 
-/// Snaps `p` to the guide set (2D plane coordinates).
 pub fn gp_snap_to_guide(p: (f64, f64), kind: &GpGuideKind) -> (f64, f64) {
     match *kind {
         GpGuideKind::Grid { spacing } => {
@@ -49,7 +38,6 @@ pub fn gp_snap_to_guide(p: (f64, f64), kind: &GpGuideKind) -> (f64, f64) {
                 let proj = if t >= 0.0 {
                     (dir.0 * t, dir.1 * t)
                 } else {
-                    // Opposite ray of this axis counts as the same line.
                     (dir.0 * t, dir.1 * t)
                 };
                 let dist_sq = (p.0 - proj.0).powi(2) + (p.1 - proj.1).powi(2);

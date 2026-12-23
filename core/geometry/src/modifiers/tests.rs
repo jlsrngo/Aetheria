@@ -48,7 +48,6 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
     assert!(out.faces.len() > base.faces.len());
     assert_eq!(mesh_deterministic_hash(&base), base_hash);
 
-    // Toggling off subsurf evaluates cleanly back down to bevel-only topology.
     assert!(stack.set_enabled("subsurf1", false));
     let bevel_only = stack.evaluate(&base, 100).expect("bevel only eval");
     assert!(bevel_only.faces.len() < out.faces.len());
@@ -170,7 +169,6 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
 
-    // Screw around Z by 360deg advancing 2 in Z: height grows, verts multiply.
     let mut stack = ModifierStack::new();
     stack.push(
         "screw",
@@ -199,7 +197,6 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
         "screw advance should extend Z span to ~4, got {z_span}"
     );
 
-    // Cast factor 1 onto sphere radius 5: every vertex lands near radius 5 from centroid (origin).
     let mut cast_stack = ModifierStack::new();
     cast_stack.push(
         "cast",
@@ -220,7 +217,6 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
         );
     }
 
-    // Smooth reduces a spiked vertex height; CorrectiveSmooth keeps some original.
     let mut spiked = base.clone();
     spiked.verts[0].z += 1.0;
     let mut smooth_stack = ModifierStack::new();
@@ -250,14 +246,12 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
         "corrective keeps more original shape"
     );
 
-    // Triangulate: all faces have 3 verts.
     let mut tri_stack = ModifierStack::new();
     tri_stack.push("tri", ModifierKind::Triangulate);
     let tris = tri_stack.evaluate(&base, 10).unwrap();
     assert!(tris.faces.iter().all(|f| f.verts.len() == 3));
     assert!(tris.faces.len() > base.faces.len());
 
-    // Wave displaces Z by a sine of XY distance.
     let mut wave_stack = ModifierStack::new();
     wave_stack.push(
         "wave",
@@ -276,7 +270,6 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
         .zip(base.verts.iter())
         .any(|(a, b)| (a.z - b.z).abs() > 1e-3));
 
-    // Hook pulls center region toward +X.
     let mut hook_stack = ModifierStack::new();
     hook_stack.push(
         "hook",
@@ -301,7 +294,6 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
         .zip(base.verts.iter())
         .any(|(a, b)| a.x > b.x + 0.05));
 
-    // Displace along normals moves at least some vertices.
     let mut disp_stack = ModifierStack::new();
     disp_stack.push(
         "disp",
@@ -320,7 +312,6 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
             || (a.y - b.y).abs() > 1e-3
             || (a.z - b.z).abs() > 1e-3));
 
-    // EdgeSplit at 10 degrees splits box corners (90deg edges): more verts than base.
     let mut split_stack = ModifierStack::new();
     split_stack.push(
         "split",
@@ -335,8 +326,6 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
         split.verts.len(),
         base.verts.len()
     );
-    // At 120 degrees nothing splits (dihedral 90 <= 120 -> welded; verts may merge
-    // the box's per-face duplicates, so compare against the split result instead).
     let mut nosplit_stack = ModifierStack::new();
     nosplit_stack.push(
         "nosplit",
@@ -355,11 +344,6 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
 
 #[test]
 fn weighted_normal_mode_and_weight_change_corner_normals() {
-    // Audit E17 regression: two triangles share the origin vertex —
-    // a big XY triangle (normal +Z, area 2) and a small XZ triangle
-    // (normal +Y, area 0.5); both corner angles at the origin are 90°.
-    // FACE mode weights by area (z-dominant), ANGLE mode weights equally,
-    // and FACE with weight=10 exponentially downweights the small face.
     use crate::mesh::WeightedNormalMode;
     let mut mesh = crate::PolyMesh::new();
     for v in [
@@ -405,8 +389,6 @@ fn weighted_normal_mode_and_weight_change_corner_normals() {
 
 #[test]
 fn subsurf_preserves_uvs_and_layers() {
-    // Audit C7 regression: subdivision must interpolate per-corner UVs
-    // (and named uv_layers) instead of dropping them.
     use crate::core::model::primitives::make_box;
     let mut base = make_box(2.0, 2.0, 2.0, 1);
     let pat = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -444,7 +426,6 @@ fn subsurf_preserves_uvs_and_layers() {
     let layer = out.uv_layers.get("L0").expect("C7: named uv layer must survive subsurf");
     assert_eq!(layer.len(), out.faces.len(), "C7: uv layer must align with output faces");
     assert!(layer.iter().all(|uvs| uvs.len() == 4));
-    // Face-point UV of the checker pattern is the corner average (0.5, 0.5).
     assert!(out
         .faces
         .iter()
@@ -454,8 +435,6 @@ fn subsurf_preserves_uvs_and_layers() {
 
 #[test]
 fn subsurf_invalid_faces_do_not_panic() {
-    // Audit C11: catmull_clark_step indexed verts without validation —
-    // an out-of-range face index panicked the whole stack evaluation.
     use crate::core::model::primitives::make_box;
     let mut m = make_box(2.0, 2.0, 2.0, 1);
     let bogus = m.verts.len() + 5;
@@ -470,8 +449,6 @@ fn subsurf_invalid_faces_do_not_panic() {
 
 #[test]
 fn subsurf_digon_face_not_emitted_degenerate() {
-    // Audit C11: sub-3-vert faces emitted degenerate quads with repeated
-    // verts (and orphan face points). They must be dropped up front.
     use crate::core::model::primitives::make_box;
     let mut m = make_box(2.0, 2.0, 2.0, 1);
     m.faces.push(crate::mesh::Face::new(smallvec::smallvec![0, 1], 1, 1));
@@ -488,9 +465,6 @@ fn subsurf_digon_face_not_emitted_degenerate() {
 
 #[test]
 fn subsurf_preserves_colors_corner_normals_and_vertex_layers() {
-    // Audit C7 residual: the subsurf step carried UVs/uv_layers but
-    // dropped per-corner colors and corner_normals on emitted quads, and
-    // never built vertex_normals/skin rows for face/edge points.
     use crate::core::mesh::SkinVertex;
     use crate::core::model::primitives::make_box;
     let mut base = make_box(2.0, 2.0, 2.0, 1);
@@ -557,8 +531,6 @@ fn subsurf_preserves_colors_corner_normals_and_vertex_layers() {
 
 #[test]
 fn subsurf_crease_writeback_inverts_sqrt_mapping() {
-    // Audit REG-N8 regression: output edge_creases must invert the
-    // w^2*10 sharpness mapping (sqrt(s/10)), not the legacy linear /6.
     use crate::core::model::primitives::make_box;
     use std::collections::BTreeSet;
     let mut base = make_box(2.0, 2.0, 2.0, 1);
@@ -594,8 +566,6 @@ fn subsurf_crease_writeback_inverts_sqrt_mapping() {
     );
     let out = stack.evaluate(&base, 10).unwrap();
     assert!(!out.edge_creases.is_empty(), "child creases must be written back");
-    // Parent sharpness 0.5^2*10 = 2.5, decremented to 1.5;
-    // write-back weight = sqrt(1.5/10) ≈ 0.3873 (legacy /6 gave 0.25).
     let want = (1.5f64 / 10.0).sqrt() as f32;
     for &w in out.edge_creases.values() {
         assert!((w - want).abs() < 1e-6, "crease write-back {w} != {want}");
@@ -604,7 +574,6 @@ fn subsurf_crease_writeback_inverts_sqrt_mapping() {
 
 #[test]
 fn multires_level_zero_shows_base_mesh() {
-    // Audit REG-N14 regression: Multires levels=0 must not subdivide.
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mut stack = ModifierStack::new();
@@ -621,8 +590,6 @@ fn multires_level_zero_shows_base_mesh() {
 
 #[test]
 fn subsurf_level_zero_disables_in_stack() {
-    // Audit C1 regression: levels=0 (and render_levels=Some(0)) must leave
-    // the mesh unsubdivided, matching Blender's disabled-modifier semantics.
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mut stack = ModifierStack::new();
@@ -670,8 +637,6 @@ fn subsurf_level_zero_disables_in_stack() {
 
 #[test]
 fn screw_unique_edges_no_duplicate_walls() {
-    // Audit A5: walls were emitted per face-edge (shared edges got two
-    // coincident walls). Blender sweeps each unique edge once.
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mut stack = ModifierStack::new();
@@ -691,8 +656,6 @@ fn screw_unique_edges_no_duplicate_walls() {
 
 #[test]
 fn screw_full_turn_merge_seam_and_layers() {
-    // Audit A5: full-turn merge must splice the seam exactly (no
-    // tolerance repair) and per-vertex layers must ride along.
     use crate::core::model::primitives::make_box;
     let mut base = make_box(2.0, 2.0, 2.0, 1);
     base.vertex_normals = base
@@ -720,7 +683,6 @@ fn screw_full_turn_merge_seam_and_layers() {
 
 #[test]
 fn screw_steps_validated() {
-    // Audit A5/A29 class: steps silently clamped 1..256 — validate.
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
     for steps in [0usize, 257] {
@@ -741,8 +703,6 @@ fn screw_steps_validated() {
 
 #[test]
 fn screw_walls_carry_source_uvs_and_layers() {
-    // Audit AC-N3 regression: screw wall quads must carry endpoint UVs
-    // (length 4), and named uv_layers must stay face-aligned.
     use crate::core::model::primitives::make_box;
     let mut base = make_box(2.0, 2.0, 2.0, 1);
     let pat = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -777,15 +737,12 @@ fn screw_walls_carry_source_uvs_and_layers() {
 
 #[test]
 fn boolean_solver_and_collection_through_stack() {
-    // Audit B9 residual: solver selection and collection operand wired
-    // through the modifier stack.
     use crate::core::model::primitives::make_box;
     let a = make_box(2.0, 2.0, 2.0, 1);
     let mut b = make_box(2.0, 2.0, 2.0, 2);
     for v in b.verts.iter_mut() {
         v.x += 1.0;
     }
-    // Exact solver: volume identity for overlapping boxes (union = 12).
     let mut exact_stack = ModifierStack::new();
     exact_stack.push(
         "bool",
@@ -806,7 +763,6 @@ fn boolean_solver_and_collection_through_stack() {
         "exact union volume {}",
         exact.signed_volume()
     );
-    // Unknown solver errors explicitly (while manifold now succeeds on closed 2-manifold PWN solids).
     let mut manifold_stack = ModifierStack::new();
     manifold_stack.push(
         "bool",
@@ -843,7 +799,6 @@ fn boolean_solver_and_collection_through_stack() {
     );
     let err = bad_stack.evaluate(&a, 10).unwrap_err();
     assert!(err.contains("unknown solver"), "got: {err}");
-    // Self-union allows auto/exact and rejects float/manifold.
     for (solver_name, want_ok) in [("exact", true), ("float", false)] {
         let mut self_stack = ModifierStack::new();
         self_stack.push(
@@ -862,7 +817,6 @@ fn boolean_solver_and_collection_through_stack() {
         let res = self_stack.evaluate(&a, 10);
         assert_eq!(res.is_ok(), want_ok, "use_self with solver={solver_name}: {:?}", res.err());
     }
-    // Collection operand: disjoint union of two offset boxes as operand.
     let mut c2 = make_box(2.0, 2.0, 2.0, 3);
     for v in c2.verts.iter_mut() {
         v.x += 3.0;
@@ -893,8 +847,6 @@ fn boolean_solver_and_collection_through_stack() {
 
 #[test]
 fn boolean_material_mode_index_through_stack() {
-    // Audit B9 residual: material_mode=index keeps the base palette
-    // through the modifier stack (exact solver).
     use crate::core::model::primitives::make_box;
     use crate::mesh::Material;
     let mat = |name: &str| Material {
@@ -928,7 +880,6 @@ fn boolean_material_mode_index_through_stack() {
     let out = stack.evaluate(&a, 10).unwrap();
     assert_eq!(out.materials.len(), 1, "index mode keeps base palette only");
     assert!(out.faces.iter().all(|f| f.mat_id == 0));
-    // Unknown material_mode errors explicitly.
     let mut bad = ModifierStack::new();
     bad.push(
         "bool",
@@ -951,8 +902,6 @@ fn boolean_material_mode_index_through_stack() {
 
 #[test]
 fn bevel_stack_exposes_amount_type_and_harden() {
-    // Audit A10 residual: the stack hardcoded amount_type/harden_normals/
-    // loop_slide. They must be configurable through the modifier.
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mut stack = ModifierStack::new();
@@ -978,7 +927,6 @@ fn bevel_stack_exposes_amount_type_and_harden() {
         out.faces.iter().any(|f| f.has_tag("flat_shaded")),
         "harden_normals from the stack must reach the kernel"
     );
-    // Percent width 20 on a 2.0 box is a kernel clamp case, not a stack error.
     let mut bad = ModifierStack::new();
     bad.push(
         "bev",
@@ -1002,8 +950,6 @@ fn bevel_stack_exposes_amount_type_and_harden() {
 
 #[test]
 fn deform_simple_stretch_through_stack() {
-    // Audit C21: Stretch was implemented in the kernel but unreachable
-    // from the modifier stack (no enum variant).
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mut stack = ModifierStack::new();
@@ -1028,8 +974,6 @@ fn deform_simple_stretch_through_stack() {
 
 #[test]
 fn bevel_stack_rejects_zero_segments() {
-    // Audit A12: stack silently clamped segments to 1..=8; zero is
-    // invalid input and must error instead of beveling with 1 segment.
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mut stack = ModifierStack::new();
@@ -1055,10 +999,6 @@ fn bevel_stack_rejects_zero_segments() {
 
 #[test]
 fn bevel_stack_rejects_segments_above_kernel_max() {
-    // Audit A12 residual: the stack discarded the kernel clamp
-    // warning (bevel_edges_ex tuple .0), so segments > 8 silently
-    // beveled with 8. The stack has no warning channel, so
-    // out-of-range segments must error explicitly like segments=0.
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mk = |segments: usize, vertex_only: bool| {
@@ -1091,11 +1031,6 @@ fn bevel_stack_rejects_segments_above_kernel_max() {
 
 #[test]
 fn hook_falloff_types_match_documented_curves() {
-    // Audit C26 (partial): Hook falloff was cosine-only. Blender
-    // default is Smooth ((3f^2-2f^3) with f = 1-d/r); Linear and
-    // Constant are included, Cosine preserves the legacy curve.
-    // Sphere/Root/Sharp/Custom curves and object/bone matrix +
-    // vertex-group hooks remain deferred (see audit C26).
     let mut src = crate::core::PolyMesh::new();
     src.add_vert(Vec3::new(1.0, 0.0, 0.0));
     src.add_vert(Vec3::new(0.0, 0.0, 0.0));
@@ -1115,7 +1050,6 @@ fn hook_falloff_types_match_documented_curves() {
         );
         s.evaluate(&src, 1).unwrap()
     };
-    // d=1, r=4 gives f=0.75: Smooth 0.84375, Linear 0.75, Constant 1.
     assert!((run(HookFalloff::Smooth).verts[0].x - 1.84375).abs() < 1e-12);
     assert!((run(HookFalloff::InverseSquare).verts[0].x - 1.9375).abs() < 1e-12);
     assert!((run(HookFalloff::Sharp).verts[0].x - 1.5625).abs() < 1e-12);
@@ -1139,7 +1073,6 @@ fn hook_falloff_types_match_documented_curves() {
 
 #[test]
 fn boolean_hole_tolerant_through_stack() {
-    // Audit B6 residual: hole_tolerant wired through the stack.
     use crate::core::model::primitives::make_box;
     let mut a = make_box(2.0, 2.0, 2.0, 1);
     a.faces.remove(0);
@@ -1185,7 +1118,6 @@ fn boolean_hole_tolerant_through_stack() {
 fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     use crate::core::model::primitives::{make_box, make_sphere};
 
-    // Boolean union of two overlapping boxes.
     let a = make_box(2.0, 2.0, 2.0, 1);
     let mut b = make_box(2.0, 2.0, 2.0, 2);
     for v in b.verts.iter_mut() {
@@ -1208,8 +1140,6 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     let united = bool_stack.evaluate(&a, 10).unwrap();
     assert!(!united.faces.is_empty());
 
-    // Audit B9 regression: an unknown op string must error, not silently
-    // evaluate as Union.
     let mut typo_stack = ModifierStack::new();
     typo_stack.push(
         "bool_typo",
@@ -1236,7 +1166,6 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
         "union must extend to second box: max_x={max_x}"
     );
 
-    // Shrinkwrap: small box verts projected onto a big sphere surface (offset 0.1).
     let sphere = make_sphere(3.0, 24, 12, 5);
     let small = make_box(1.0, 1.0, 1.0, 1);
     let mut wrap_stack = ModifierStack::new();
@@ -1266,7 +1195,6 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
         );
     }
 
-    // Wireframe: beams replace the surface (more verts/faces than base box).
     let mut wire_stack = ModifierStack::new();
     wire_stack.push(
         "wire",
@@ -1279,7 +1207,6 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     assert!(wired.verts.len() > a.verts.len() * 4);
     assert!(wired.faces.len() > a.faces.len());
 
-    // Decimate ratio 0.25 reduces vertex count on a subdivided sphere-ish box.
     let dense = make_sphere(1.0, 24, 12, 1);
     let mut dec_stack = ModifierStack::new();
     dec_stack.push(
@@ -1298,7 +1225,6 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     );
     assert!(!decimated.faces.is_empty());
 
-    // Remesh voxel produces a watertight-ish finer mesh from a coarse box.
     let mut remesh_stack = ModifierStack::new();
     remesh_stack.push(
         "remesh",
@@ -1314,7 +1240,6 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     assert!(remeshed.verts.len() > a.verts.len());
     assert!(!remeshed.faces.is_empty());
 
-    // WeightedNormal sets the flag only when weight > 0.
     let mut wn_stack = ModifierStack::new();
     wn_stack.push(
         "wn",
@@ -1333,9 +1258,6 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
 
 #[test]
 fn weighted_normal_keep_sharp_and_vgroup_through_stack() {
-    // Audit E17 residual: keep_sharp + vertex-group gate wired through
-    // the modifier stack (weights resolved from the evaluated point
-    // Float attribute named by vgroup).
     use crate::core::model::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
     use crate::core::model::primitives::make_box;
     use crate::mesh::WeightedNormalMode;
@@ -1382,8 +1304,6 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
     use crate::core::model::primitives::{make_box, make_sphere};
     let base = make_box(2.0, 2.0, 2.0, 1);
 
-    // Build reveals faces by progress (GEO-07): factor 0.5 keeps 3 of 6
-    // cube faces; vertices remain the original cube corners (no scaling).
     let mut build_stack = ModifierStack::new();
     build_stack.push("build", ModifierKind::Build { factor: 0.5 });
     let built = build_stack.evaluate(&base, 10).unwrap();
@@ -1396,14 +1316,12 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
         "revealed verts stay on the original cube corners"
     );
 
-    // Explode duplicates verts per face and moves faces apart.
     let mut explode_stack = ModifierStack::new();
     explode_stack.push("explode", ModifierKind::Explode { factor: 1.0 });
     let exploded = explode_stack.evaluate(&base, 10).unwrap();
     assert!(exploded.verts.len() > base.verts.len());
     assert_eq!(exploded.faces.len(), base.faces.len());
 
-    // Warp rotates around Z through origin by 90deg: (1,0,0) -> (0,1,0) at center weight.
     let mut warp_stack = ModifierStack::new();
     warp_stack.push(
         "warp",
@@ -1416,7 +1334,6 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
     );
     let probe = make_box(2.0, 2.0, 2.0, 1);
     let warped = warp_stack.evaluate(&probe, 10).unwrap();
-    // A corner originally at +X extreme should now have its extreme on +Y instead.
     let max_x_warped = warped
         .verts
         .iter()
@@ -1438,7 +1355,6 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
         "warp must move corner verts substantially"
     );
 
-    // UVProject uses XY coordinates.
     let mut uv_stack = ModifierStack::new();
     uv_stack.push(
         "uv",
@@ -1452,7 +1368,6 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
     let first_uv = uvp.faces[0].uvs[0];
     assert!(first_uv[0].abs() <= 1.5 + 1e-6 && first_uv[1] >= 1.5);
 
-    // ShapeKey blends toward target (doubled box).
     let target = make_box(4.0, 4.0, 4.0, 1);
     assert_eq!(target.verts.len(), base.verts.len());
     let mut shape_stack = ModifierStack::new();
@@ -1488,7 +1403,6 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
     };
     assert!(bad_shape.evaluate(&base, 10).is_err());
 
-    // DataTransfer copies nearest source face colors.
     let mut source = make_box(4.0, 4.0, 4.0, 1);
     for f in &mut source.faces {
         f.colors = vec![[1.0, 0.0, 0.0, 1.0]; f.verts.len()];
@@ -1506,7 +1420,6 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
         .iter()
         .all(|f| f.colors.first() == Some(&[1.0, 0.0, 0.0, 1.0])));
 
-    // Skin grows beams + joint spheres beyond the base mesh.
     let mut skin_stack = ModifierStack::new();
     skin_stack.push("skin", ModifierKind::Skin { radius: 0.2 });
     let skinned = skin_stack.evaluate(&base, 10).unwrap();
@@ -1519,7 +1432,6 @@ fn meshcache_uvwarp_weightvg_mask_and_multires_work() {
     use crate::core::model::primitives::make_box;
     let base = make_box(2.0, 2.0, 2.0, 1);
 
-    // MeshCache JSON: two frames, frame 1 doubles X.
     let dir = std::env::temp_dir();
     let path = dir.join(format!(
         "aetheria_meshcache_test_{}.json",
@@ -1563,7 +1475,6 @@ fn meshcache_uvwarp_weightvg_mask_and_multires_work() {
     assert!(bad_cache.evaluate(&base, 10).is_err());
     std::fs::remove_file(&path).ok();
 
-    // UVWarp copies nearest source UVs (source box with constant UV 0.25/0.75).
     let mut source = make_box(2.0, 2.0, 2.0, 1);
     for f in &mut source.faces {
         f.uvs = vec![[0.25, 0.75]; f.verts.len()];
@@ -1581,7 +1492,6 @@ fn meshcache_uvwarp_weightvg_mask_and_multires_work() {
         .iter()
         .all(|f| f.uvs.iter().all(|uv| *uv == [0.25, 0.75])));
 
-    // WeightVGProximity: center weight 1 at origin, 0 far away.
     let mut vg_stack = ModifierStack::new();
     vg_stack.push(
         "vg",
@@ -1597,7 +1507,6 @@ fn meshcache_uvwarp_weightvg_mask_and_multires_work() {
         .find(|f| f.colors.iter().any(|c| c[0] > 0.9));
     assert!(near.is_some(), "corner at center must carry full weight");
 
-    // Mask drops faces whose centroid is inside the sphere (invert=false).
     let mut mask_stack = ModifierStack::new();
     mask_stack.push(
         "mask",
@@ -1615,7 +1524,6 @@ fn meshcache_uvwarp_weightvg_mask_and_multires_work() {
         base.faces.len()
     );
 
-    // Multires subdivides.
     let mut mr_stack = ModifierStack::new();
     mr_stack.push(
         "mr",
@@ -1633,7 +1541,6 @@ fn meshcache_uvwarp_weightvg_mask_and_multires_work() {
 fn multires_layers_surface_and_normal_edit_work() {
     let base = make_box(2.0, 2.0, 2.0, 1);
 
-    // Multires without layers = plain subdiv (legacy behavior preserved).
     let plain_stack = {
         let mut s = ModifierStack::new();
         s.push(
@@ -1648,8 +1555,6 @@ fn multires_layers_surface_and_normal_edit_work() {
     };
     let plain = plain_stack.evaluate(&base, 10).unwrap();
 
-    // With a level-1 layer displacing +Z by 0.5 (strength 1), every
-    // subdivided vertex moves exactly +0.5 in Z vs plain subdiv.
     let layer = vec![Vec3::new(0.0, 0.0, 0.5); plain.verts.len()];
     let mut evaluated = EvaluatedMesh::from_mesh(base.clone());
     evaluated.set_multires_layer(1, layer);
@@ -1667,7 +1572,6 @@ fn multires_layers_surface_and_normal_edit_work() {
         "layer survives its own Multires step"
     );
 
-    // Strength scales the displacement.
     let half_stack = {
         let mut s = ModifierStack::new();
         s.push(
@@ -1690,7 +1594,6 @@ fn multires_layers_surface_and_normal_edit_work() {
         );
     }
 
-    // Mismatched layer length is an explicit [CHECK] error.
     let mut bad = EvaluatedMesh::from_mesh(base.clone());
     bad.set_multires_layer(1, vec![Vec3::ZERO; 3]);
     assert!(plain_stack
@@ -1698,7 +1601,6 @@ fn multires_layers_surface_and_normal_edit_work() {
         .unwrap_err()
         .contains("[CHECK] Multires displacement layer"));
 
-    // apply_displacements=false ignores layers entirely.
     let off_stack = {
         let mut s = ModifierStack::new();
         s.push(
@@ -1716,7 +1618,6 @@ fn multires_layers_surface_and_normal_edit_work() {
     let ignored = off_stack.evaluate_evaluated(evaluated3, 10).unwrap();
     assert_eq!(ignored.mesh.verts, plain.verts);
 
-    // NormalEdit radial: corner normals point outward from center; positions unchanged.
     let radial_stack = {
         let mut s = ModifierStack::new();
         s.push(
@@ -1750,7 +1651,6 @@ fn multires_layers_surface_and_normal_edit_work() {
         }
     }
 
-    // NormalEdit flatten: every corner normal equals the axis.
     let flat_stack = {
         let mut s = ModifierStack::new();
         s.push(
@@ -1772,7 +1672,6 @@ fn multires_layers_surface_and_normal_edit_work() {
         .iter()
         .all(|n| (*n - Vec3::Z).len() < 1e-12));
 
-    // NormalEdit unknown mode errors explicitly.
     let bad_stack = {
         let mut s = ModifierStack::new();
         s.push(
@@ -1790,8 +1689,6 @@ fn multires_layers_surface_and_normal_edit_work() {
         .unwrap_err()
         .contains("[CHECK] NormalEdit"));
 
-    // Surface: base box (±1) onto target box (±2), factor 1 lands every
-    // vertex on the target surface; factor 0.5 lands halfway.
     let target = make_box(4.0, 4.0, 4.0, 1);
     let surface_stack = {
         let mut s = ModifierStack::new();
@@ -1833,7 +1730,6 @@ fn multires_layers_surface_and_normal_edit_work() {
 }
 
 fn shrinkwrap_plane_target() -> crate::core::PolyMesh {
-    // Single quad in z=0 spanning x,y in [-2,2], CCW seen from +Z.
     let mut mesh = crate::core::PolyMesh::new();
     for &(x, y) in &[(-2.0, -2.0), (2.0, -2.0), (2.0, 2.0), (-2.0, 2.0)] {
         mesh.add_vert(Vec3::new(x, y, 0.0));
@@ -1875,7 +1771,6 @@ fn shrinkwrap_snap_modes_match_blender_side_semantics() {
     let target = shrinkwrap_plane_target();
     let mut src = crate::core::PolyMesh::new();
     src.add_vert(Vec3::new(0.5, 0.5, 2.0));
-    // OnSurface: pulled to offset above the plane along the hit-to-point line.
     let on = shrinkwrap_stack(
         target.clone(),
         0.1,
@@ -1885,7 +1780,6 @@ fn shrinkwrap_snap_modes_match_blender_side_semantics() {
     .evaluate(&src, 1)
     .unwrap();
     assert!((on.verts[0] - Vec3::new(0.5, 0.5, 0.1)).len() < 1e-12, "{:?}", on.verts[0]);
-    // Inside: forced to the inner side at distance `offset` below the plane.
     let inside = shrinkwrap_stack(
         target.clone(),
         0.1,
@@ -1899,7 +1793,6 @@ fn shrinkwrap_snap_modes_match_blender_side_semantics() {
         "{:?}",
         inside.verts[0]
     );
-    // Outside: already 2.0 away on the outer side, beyond the goal -> unchanged.
     let outside = shrinkwrap_stack(
         target.clone(),
         0.1,
@@ -1909,8 +1802,6 @@ fn shrinkwrap_snap_modes_match_blender_side_semantics() {
     .evaluate(&src, 1)
     .unwrap();
     assert!((outside.verts[0] - Vec3::new(0.5, 0.5, 2.0)).len() < 1e-12);
-    // AboveSurface at a point whose nearest hit is the quad edge: offset runs
-    // along the smooth normal (+Z), not along the hit-to-point line.
     let mut edge_src = crate::core::PolyMesh::new();
     edge_src.add_vert(Vec3::new(3.0, 0.5, 2.0));
     let above = shrinkwrap_stack(
@@ -1943,8 +1834,6 @@ fn shrinkwrap_snap_modes_match_blender_side_semantics() {
 
 #[test]
 fn shrinkwrap_nearest_vertex_and_project_modes() {
-    // NearestVertex: result sits `offset` from the snapped vertex along the
-    // point-to-vertex line (Blender weight adjustment), snap mode ignored.
     let mut tri = crate::core::PolyMesh::new();
     for &(x, y) in &[(0.0, 0.0), (2.0, 0.0), (0.0, 2.0)] {
         tri.add_vert(Vec3::new(x, y, 0.0));
@@ -1969,9 +1858,6 @@ fn shrinkwrap_nearest_vertex_and_project_modes() {
         out.verts[0]
     );
 
-    // Project along +Z only: a point below the plane misses looking up... it
-    // hits looking up (+Z from below reaches the plane). Restrict to negative
-    // direction only and the same point misses entirely.
     let target = shrinkwrap_plane_target();
     let mut below = crate::core::PolyMesh::new();
     below.add_vert(Vec3::new(0.5, 0.5, -2.0));
@@ -2013,14 +1899,12 @@ fn shrinkwrap_nearest_vertex_and_project_modes() {
         "negative-only from below misses: {:?}",
         miss.verts[0]
     );
-    // Project limit: hit farther than the limit is rejected.
     let mut limited = pos_only.clone();
     if let ModifierKind::Shrinkwrap { project_limit, .. } = &mut limited.modifiers[0].kind {
         *project_limit = 1.0;
     }
     let rejected = limited.evaluate(&below, 1).unwrap();
     assert!((rejected.verts[0] - below.verts[0]).len() < 1e-12);
-    // Non-finite offset is a CHECK error at stack evaluation.
     let mut bad = shrinkwrap_stack(
         target,
         f64::NAN,
@@ -2033,8 +1917,6 @@ fn shrinkwrap_nearest_vertex_and_project_modes() {
 
 #[test]
 fn shrinkwrap_project_limit_applies_only_to_project_method() {
-    // Audit C28: Blender applies project_limit only in Project mode;
-    // TargetProject must ignore it (snap hits at any distance).
     let target = shrinkwrap_plane_target();
     let mut src = crate::core::PolyMesh::new();
     src.add_vert(Vec3::new(0.5, 0.5, -2.0));
@@ -2080,16 +1962,11 @@ fn shrinkwrap_project_limit_applies_only_to_project_method() {
 
 #[test]
 fn lattice_stack_bspline_and_linear_paths_and_validation() {
-    // Audit C23: stack Lattice wired to LatticeObject with
-    // resolution/points/interpolation/strength; legacy 8-corner
-    // path unchanged at resolution [1,1,1] (serde defaults).
     use crate::core::lattice::LatticeInterpolation;
     use crate::core::model::primitives::make_box;
     let mut base = make_box(2.0, 2.0, 2.0, 1);
     base.verts.push(Vec3::new(1.0, 1.0, 1.0));
     let probe = base.verts.len() - 1;
-    // Identity grid over [0,2]^3 at resolution [2,2,2] (index = x+3(y+3z)),
-    // center control point (1,1,1) displaced +1 in X.
     let mut points: Vec<[f64; 3]> = Vec::new();
     for iz in 0..3 {
         for iy in 0..3 {
@@ -2124,21 +2001,16 @@ fn lattice_stack_bspline_and_linear_paths_and_validation() {
         );
         s.evaluate(&base, 10)
     };
-    // Linear: probe sits exactly on the displaced center control point.
     let lin = run(LatticeInterpolation::Linear, 1.0).unwrap();
     assert!((lin.verts[probe].x - 2.0).abs() < 1e-9, "linear center: {:?}", lin.verts[probe]);
-    // BSpline: center weight (4/6)^3 of the +1 displacement.
     let bs = run(LatticeInterpolation::BSpline, 1.0).unwrap();
     assert!(
         (bs.verts[probe].x - (1.0 + 8.0 / 27.0)).abs() < 1e-9,
         "bspline center: {:?}",
         bs.verts[probe]
     );
-    // Strength blends the displacement.
     let half = run(LatticeInterpolation::Linear, 0.5).unwrap();
     assert!((half.verts[probe].x - 1.5).abs() < 1e-9, "strength .5: {:?}", half.verts[probe]);
-    // Validation: resolution > 1 requires matching control points;
-    // strength is range-checked.
     let mut no_points = ModifierStack::new();
     no_points.push(
         "lat",
@@ -2154,7 +2026,6 @@ fn lattice_stack_bspline_and_linear_paths_and_validation() {
     assert!(no_points.evaluate(&base, 10).is_err());
     assert!(run(LatticeInterpolation::Linear, 1.5).is_err());
 
-    // Legacy JSON (corners only) deserializes with legacy defaults.
     let legacy: ModifierKind = serde_json::from_str(
         r#"{"type":"lattice","corners":[[0,0,0],[2,0,0],[0,2,0],[2,2,0],[0,0,2],[2,0,2],[0,2,2],[2,2,2]]}"#,
     )
@@ -2176,7 +2047,6 @@ fn lattice_stack_bspline_and_linear_paths_and_validation() {
 #[test]
 fn array_fit_and_relative_offset_match_blender_kernels() {
     let base = make_box(2.0, 2.0, 2.0, 1);
-    // Fit length 10 with step 3 -> 4 instances (count formula).
     let mut stack = ModifierStack::new();
     stack.push(
         "arr",
@@ -2192,8 +2062,6 @@ fn array_fit_and_relative_offset_match_blender_kernels() {
     );
     let out = stack.evaluate(&base, 1).unwrap();
     assert_eq!(out.verts.len(), base.verts.len() * 4);
-    // Relative offset: step_x = 0 + 2.0 * bounds.x (bounds.x = 2) = 4; fixed
-    // count 3 -> instances at x offsets 0, 4, 8 (max x = 1+8 = 9).
     let mut rel_stack = ModifierStack::new();
     rel_stack.push(
         "arr",
@@ -2217,7 +2085,6 @@ fn laplacian_deform_identity_rigid_and_harmonic_bend() {
     let rest = corrective_grid();
     let rest_verts: Vec<Vec3> = rest.verts.clone();
 
-    // Identity: anchors at rest positions reproduce the rest shape exactly.
     let mut stack = ModifierStack::new();
     stack.push(
         "lap",
@@ -2232,10 +2099,6 @@ fn laplacian_deform_identity_rigid_and_harmonic_bend() {
         assert!((*a - *b).len() < 1e-9, "identity: {a:?} vs {b:?}");
     }
 
-    // Rigid: deformed input is the rest shape rotated 25 deg about X and
-    // translated; with corner anchors and rotation iterations the harmonic
-    // solution reproduces the rigid placement (Blender's iteration converges
-    // gradually for large global rotations, so this uses a moderate angle).
     let (sin25, cos25) = 25f64.to_radians().sin_cos();
     let mut rigid = rest.clone();
     rigid.verts = rest_verts
@@ -2266,9 +2129,6 @@ fn laplacian_deform_identity_rigid_and_harmonic_bend() {
         .fold(0.0f64, f64::max);
     assert!(max_err < 1e-3, "rigid reproduction max_err={max_err}");
 
-    // Harmonic bend: deformed input has the left column raised unevenly
-    // (0.3 / 0.5 / 0.3); pinned at those anchors, the rest (flat) shape bends
-    // smoothly — heights decay from the anchored edge to the free edge.
     let mut deformed = rest.clone();
     deformed.verts[0].z = 0.3;
     deformed.verts[3].z = 0.5;
@@ -2283,12 +2143,8 @@ fn laplacian_deform_identity_rigid_and_harmonic_bend() {
         },
     );
     let bout = bend.evaluate(&deformed, 1).unwrap();
-    // Anchors softly pinned near their targets.
     assert!((bout.verts[3].z - 0.5).abs() < 0.2, "anchor z={}", bout.verts[3].z);
     assert!((bout.verts[0].z - 0.3).abs() < 0.2, "anchor z={}", bout.verts[0].z);
-    // The bend spreads over the sheet (center lifted) while local edge
-    // lengths stay close to the rest shape (differential coordinates are
-    // preserved up to the frame rotation).
     assert!(bout.verts[4].z > 0.2, "center lifted: z={}", bout.verts[4].z);
     let mut checked_edges = 0usize;
     for face in &rest.faces {
@@ -2305,7 +2161,6 @@ fn laplacian_deform_identity_rigid_and_harmonic_bend() {
         }
     }
     assert!(checked_edges > 0);
-    // rest=None uses the stack-base mesh as the rest shape: identity here.
     let mut base_rest = ModifierStack::new();
     base_rest.push(
         "lap",
@@ -2320,7 +2175,6 @@ fn laplacian_deform_identity_rigid_and_harmonic_bend() {
         assert!((*a - *b).len() < 1e-9);
     }
 
-    // Errors: empty anchors, out-of-range anchor, rest mismatch.
     let mut empty = ModifierStack::new();
     empty.push(
         "lap",
@@ -2357,8 +2211,6 @@ fn laplacian_deform_identity_rigid_and_harmonic_bend() {
 
 #[test]
 fn laplacian_deform_over_1200_verts_uses_pcg_path() {
-    // Audit B3: 40x40 grid = 1600 vertices. The former dense cap made this a
-    // hard [CHECK] error; now the PCG normal-equations path must solve it.
     let n = 40usize;
     let mut rest = crate::core::PolyMesh::new();
     for row in 0..n {
@@ -2377,7 +2229,6 @@ fn laplacian_deform_over_1200_verts_uses_pcg_path() {
         }
     }
     let anchors: Vec<usize> = (0..n).map(|row| row * n).collect();
-    // Identity: rest input with column anchors reproduces the rest shape.
     let mut stack = ModifierStack::new();
     stack.push(
         "lap",
@@ -2395,7 +2246,6 @@ fn laplacian_deform_over_1200_verts_uses_pcg_path() {
         .map(|(a, b)| (*a - *b).len())
         .fold(0.0f64, f64::max);
     assert!(max_id < 1e-6, "PCG identity max_err={max_id}");
-    // Bend: raise the anchored column; the sheet must follow smoothly.
     let mut deformed = rest.clone();
     for &a in &anchors {
         deformed.verts[a].z = 1.0;
@@ -2417,7 +2267,6 @@ fn laplacian_deform_over_1200_verts_uses_pcg_path() {
 }
 
 fn corrective_grid() -> crate::core::PolyMesh {
-    // 3x3 grid in the XY plane; vertex index = row * 3 + col, coords in {-1, 0, 1}.
     let mut mesh = crate::core::PolyMesh::new();
     for row in 0..3 {
         for col in 0..3 {
@@ -2439,9 +2288,6 @@ fn corrective_grid() -> crate::core::PolyMesh {
 
 #[test]
 fn corrective_smooth_is_identity_when_rest_equals_input() {
-    // Blender delta-mush: with the rest shape equal to the deformed input and
-    // scale = 1, the cached delta exactly cancels the smoothing (both smooth
-    // types). The old approximated blend smoothed the spike instead.
     let mut mesh = corrective_grid();
     mesh.verts[4].z += 1.0;
     mesh.verts[0].z += 0.3;
@@ -2503,15 +2349,11 @@ fn corrective_smooth_scale_zero_matches_plain_smooth() {
 #[test]
 fn corrective_smooth_preserves_rigid_bend_and_removes_spike() {
     let rest = corrective_grid();
-    // Deformed = rest rotated 90 degrees about X ((x,y,z) -> (x,-z,y)).
     let mut rigid = rest.clone();
     for v in rigid.verts.iter_mut() {
         let (x, y, z) = (v.x, v.y, v.z);
         *v = Vec3::new(x, -z, y);
     }
-    // Pure rigid deformation is preserved exactly: smoothing is equivariant
-    // and the delta restore through the rotated tangent frames reconstructs
-    // the deformed positions (plain Smooth pulls corners inward by ~0.7).
     let mut rigid_stack = ModifierStack::new();
     rigid_stack.push(
         "corr",
@@ -2530,7 +2372,6 @@ fn corrective_smooth_preserves_rigid_bend_and_removes_spike() {
             "rigid deformation must be preserved exactly: {o:?} vs {d:?}"
         );
     }
-    // Add a spike at the center vertex along the deformed normal (+Y).
     let mut deformed = rigid;
     deformed.verts[4].y += 0.25;
     let mut stack = ModifierStack::new();
@@ -2545,16 +2386,12 @@ fn corrective_smooth_preserves_rigid_bend_and_removes_spike() {
         },
     );
     let out = stack.evaluate(&deformed, 10).unwrap();
-    // Spike removed: the center delta is zero (regular grid), so the smoothed
-    // deformed center (in the rotated plane) is the final position.
     assert!(
         out.verts[4].y.abs() < 1e-9,
         "spike removed, center y={}",
         out.verts[4].y
     );
     assert!(out.verts[4].x.abs() < 1e-9 && out.verts[4].z.abs() < 1e-9);
-    // Corners are outside the spike neighborhood: the rigid placement is
-    // restored far better than by plain Smooth (which pulls them inward).
     let mut smooth = ModifierStack::new();
     smooth.push(
         "s",
@@ -2649,7 +2486,6 @@ fn meshcache_mdd_and_pc2_binary_formats_work() {
     let np = base.verts.len();
     let dir = std::env::temp_dir();
 
-    // 1. Write binary .mdd (big-endian: frames=2, points=np, 2 timestamps, 2 frames).
     let mdd_path = dir.join(format!("aetheria_test_{}.mdd", std::process::id()));
     let mut mdd_bytes = Vec::new();
     mdd_bytes.extend_from_slice(&2i32.to_be_bytes());
@@ -2679,7 +2515,6 @@ fn meshcache_mdd_and_pc2_binary_formats_work() {
         - mdd_out.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
     assert!((span_mdd - 6.0).abs() < 1e-5, ".mdd frame 1 X span={span_mdd}");
 
-    // 2. Write binary .pc2 (POINTCACHE2\0 little-endian, 2 samples).
     let pc2_path = dir.join(format!("aetheria_test_{}.pc2", std::process::id()));
     let mut pc2_bytes = Vec::new();
     pc2_bytes.extend_from_slice(b"POINTCACHE2\0");
@@ -2733,7 +2568,6 @@ fn datatransfer_interpolates_uvs_colors_layers_and_weights() {
         vec![vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]],
     );
 
-    // Target midpoint quad sitting at z=0.25 over source interior.
     let mut target = PolyMesh::new();
     let t0 = target.add_vert(Vec3::new(0.5, 0.5, 0.25));
     let t1 = target.add_vert(Vec3::new(1.5, 0.5, 0.25));
@@ -2764,7 +2598,6 @@ fn skin_builds_stitched_manifold_limbs_and_branch_hubs() {
     let skinned = stack.evaluate(&base, 14).unwrap();
     assert!(skinned.faces.iter().any(|f| f.has_tag("skin_limb")));
     assert!(skinned.faces.iter().any(|f| f.has_tag("skin_joint")));
-    // Closed outward manifold hull around cube skeleton: positive signed volume.
     assert!(skinned.signed_volume() > 0.5, "vol={}", skinned.signed_volume());
     let adj = skinned.build_adjacency();
     let boundary_edges = adj.edge_faces.values().filter(|fs| fs.len() != 2).count();
@@ -2774,9 +2607,8 @@ fn skin_builds_stitched_manifold_limbs_and_branch_hubs() {
 #[test]
 fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
     let mut cube_sharp = make_box(2.0, 2.0, 2.0, 1);
-    // Crease top face edges to 1.0 -> top Z stays pinned near +1.0 while bottom rounds inward.
     let top_edges: Vec<(usize, usize)> = {
-        let f = &cube_sharp.faces[0]; // top face (+Z)
+        let f = &cube_sharp.faces[0];
         (0..4).map(|k| (f.verts[k], f.verts[(k + 1) % 4])).collect()
     };
     let mut cube_semi = cube_sharp.clone();
@@ -2792,7 +2624,6 @@ fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
     assert!(sharp_out.aabb().max.z >= semi_out.aabb().max.z && semi_out.aabb().max.z > smooth_out.aabb().max.z);
     assert!(sharp_out.aabb().min.z < -0.60 && sharp_out.aabb().min.z > -0.95);
 
-    // Stack supports up to level 5 cleanly (6 * 4^5 = 6144 faces on cube)
     let mut stack = ModifierStack::new();
     stack.push(
         "sub5",
@@ -2818,9 +2649,6 @@ fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
 
 #[test]
 fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
-    // GEO-02: per-edge authoring creases (all 12 cube edges at full weight)
-    // must retain the cube extent through the stack, unlike the smooth
-    // control whose corners shrink under Catmull-Clark.
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mut edges: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
     for f in &base.faces {
@@ -2887,7 +2715,6 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
     );
     assert!(aa.max.z > 0.97, "full-crease top extent retained, got {}", aa.max.z);
 
-    // Out-of-range authoring index is a hard [CHECK], not a silent clamp.
     let mut bad = ModifierStack::new();
     bad.push(
         "sub",
@@ -2913,8 +2740,6 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
 
 #[test]
 fn geo02_render_levels_only_apply_on_render_evaluation() {
-    // GEO-02: render_levels must not affect viewport evaluation, and must
-    // take effect through evaluate_render.
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mut stack = ModifierStack::new();
     stack.push(
@@ -2943,9 +2768,6 @@ fn geo02_render_levels_only_apply_on_render_evaluation() {
 
 #[test]
 fn geo02_adaptive_render_evaluation_adds_density_only_for_render() {
-    // GEO-02: adaptive=true retessellates toward the level-derived target
-    // edge length in render evaluation only; viewport evaluation and the
-    // non-adaptive render path keep the uniform Catmull-Clark result.
     let base = make_box(2.0, 2.0, 2.0, 1);
     let mk = |adaptive: bool| {
         let mut stack = ModifierStack::new();
@@ -2996,7 +2818,6 @@ fn slice_c_subsurf_blender_parity_c3_to_c10() {
     cube.sharp_edges.insert(edge_key(0, 1));
     cube.uv_seams.insert(edge_key(0, 1));
     cube.sculpt_mask = vec![0.5; cube.verts.len()];
-    // Unaligned uv_layer (C7: partial rows must stay aligned instead of dropped).
     cube.uv_layers.insert(
         "PartialUV".into(),
         vec![
@@ -3012,7 +2833,6 @@ fn slice_c_subsurf_blender_parity_c3_to_c10() {
     ))
     .unwrap();
 
-    // C3/C4: Limit surface (default) vs Cage vs Simple + Vertex crease pinning + use_creases=false
     let lim_out = try_subsurf_with_options(&cube, &SubsurfOptions::default(), 1).unwrap();
     assert!((cube.verts[0] - lim_out.verts[0]).len() < 1e-6, "vertex crease=1 must pin vertex 0");
     assert!(lim_out.verts[6].len() < cube.verts[6].len(), "smooth vertex 6 shrinks onto limit surface");
@@ -3047,7 +2867,6 @@ fn slice_c_subsurf_blender_parity_c3_to_c10() {
     .unwrap();
     assert!((simple.verts[6] - cube.verts[6]).len() < 1e-6, "C3: Simple preserves corner positions");
 
-    // C3: boundary_smooth KeepCorners vs All on a single quad
     let mut quad = crate::core::PolyMesh::new();
     for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
         quad.add_vert(crate::math::Vec3::new(x, y, 0.0));
@@ -3064,7 +2883,6 @@ fn slice_c_subsurf_blender_parity_c3_to_c10() {
     .unwrap();
     assert!((keep_c.verts[0] - quad.verts[0]).len() < 1e-6, "KeepCorners pins quad boundary corners");
 
-    // C6: 1-crease dart vertex must NOT freeze on step or limit!
     let mut dart_box = make_box(2.0, 2.0, 2.0, 1);
     dart_box.set_edge_crease(0, 1, 1.0);
     let dart_out = try_subsurf_with_options(&dart_box, &SubsurfOptions::default(), 1).unwrap();
@@ -3081,7 +2899,6 @@ fn slice_c_subsurf_blender_parity_c3_to_c10() {
         dart_out.verts[0]
     );
 
-    // C5: non-quad face + limit surface does not freeze vertices of non-quad corner
     let mut pent = crate::core::PolyMesh::new();
     for i in 0..5 {
         let a = (i as f64) * std::f64::consts::TAU / 5.0;
@@ -3100,7 +2917,6 @@ fn slice_c_subsurf_blender_parity_c3_to_c10() {
     .unwrap();
     assert_eq!(pent_lim.faces.len(), 5);
 
-    // C8: levels > 10 & quality=0 error explicitly instead of silent truncation
     let bad_lvl = try_subsurf_with_options(
         &cube,
         &SubsurfOptions {
@@ -3122,7 +2938,6 @@ fn slice_c_subsurf_blender_parity_c3_to_c10() {
     .unwrap_err();
     assert!(bad_q.contains("[CHECK] subsurf"), "got: {bad_q}");
 
-    // C10: opt-in auto_crease_deg propagates sharpness across multiple levels
     let creased_lvl2 = try_subsurf_with_options(
         &make_box(2.0, 2.0, 2.0, 1),
         &SubsurfOptions {
@@ -3145,7 +2960,6 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
         NurbsCurveOptions, NurbsKnotMode,
     };
 
-    // C12/C13/C14: Cyclic periodic & custom knot NURBS + reject zero/NaN weights
     let ring_ctrl = vec![
         Vec3::new(1.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
@@ -3187,7 +3001,6 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
     .unwrap();
     assert_eq!(custom.len(), 7);
 
-    // C15: Multi-segment BezTriple cubic spline
     let bts = [
         BezTriple {
             handle_left: Vec3::new(-0.5, 0.0, 0.0),
@@ -3209,7 +3022,6 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
     assert_eq!(bp.len(), 13);
     assert!((*bp.last().unwrap() - bts[2].co).len() < 1e-12);
 
-    // C16: NURBS patch emits UVs and deduplicates collapsed poles
     let pole_ctrl = vec![
         vec![Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.0)],
         vec![Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
@@ -3231,7 +3043,6 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
     assert!(patch.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "C16 UVs emitted");
     assert!(patch.uv_layers.contains_key("UVMap"), "C16 UVMap populated");
 
-    // C18: Arc-length sweep parameterization & strict scale check
     let sq = vec![(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)];
     let path = vec![
         Vec3::new(0.0, 0.0, 0.0),
@@ -3246,10 +3057,8 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
         .filter(|v| (v.x - 1.0).abs() < 1e-6)
         .map(|v| v.y.abs())
         .fold(0.0f64, f64::max);
-    // Arc-length u at x=1.0 is 0.1 (so scale = 1.1 -> half-width 0.11), NOT index u=0.5 (0.15)!
     assert!((mid_r - 0.11).abs() < 1e-6, "C18 arc-length scale expected ~0.11, got {mid_r}");
 
-    // C19/C20: SimpleDeform origin, limits, lock_axes, amount_is_radians, vgroup
     let mut off_box = make_box(2.0, 2.0, 2.0, 1);
     for v in &mut off_box.verts {
         v.x += 3.0;
@@ -3280,7 +3089,6 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
         assert!((a.x - b.x).abs() < 1e-12, "C19 lock_axes[0] must keep X unchanged");
     }
 
-    // C25: 180-deg curve kink does not collapse cross-section ring
     let kink_path = vec![
         Vec3::new(0.0, 0.0, 0.0),
         Vec3::new(2.0, 0.0, 0.0),
@@ -3291,7 +3099,6 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
     assert!(bent.verts.iter().all(|v| v.is_finite()), "C25 finite after 180 kink");
     assert!(bent.aabb().size().y > 0.1, "C25 ring did not collapse");
 
-    // C26: Hook 9 falloffs & matrix
     let mut pt = crate::core::PolyMesh::new();
     pt.add_vert(Vec3::new(1.0, 0.0, 0.0));
     let mut hk = ModifierStack::new();
@@ -3311,7 +3118,6 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
     let want_w = (2.0 * f - f * f).sqrt();
     assert!((hk_out.verts[0].x - (1.0 + want_w)).abs() < 1e-12, "C26 Sphere falloff");
 
-    // C27: Shrinkwrap cull_face & subsurf_levels
     let tgt = shrinkwrap_plane_target();
     let mut above = crate::core::PolyMesh::new();
     above.add_vert(Vec3::new(0.5, 0.5, 2.0));
@@ -3333,15 +3139,12 @@ fn slice_c_curves_patch_text_and_deformers_parity_c12_to_c27() {
             vgroup: None,
         },
     );
-    // Plane normal is +Z, ray dir is -Z => dir.dot(n) < 0 (front-facing), so Front cull misses!
     let culled = sw_cull.evaluate(&above, 1).unwrap();
     assert!((culled.verts[0].z - 2.0).abs() < 1e-12, "C27 Front cull ignores front hit");
 }
 
 #[test]
 fn geo06_decimate_dissolve_merges_coplanar_patches() {
-    // GEO-06: Decimate Dissolve mode (angle-limited edge dissolution)
-    // collapses a coplanar 3x3 quad grid to a single face through the stack.
     let pts: [[f64; 3]; 9] = [
         [-1.0, -1.0, 0.0],
         [0.0, -1.0, 0.0],
@@ -3377,8 +3180,6 @@ fn geo06_decimate_dissolve_merges_coplanar_patches() {
 
 #[test]
 fn geo06_decimate_unsubdivide_merges_triangulated_cube() {
-    // GEO-06: Decimate Unsubdivide mode merges a coplanar triangle pair
-    // (one triangulated quad) back into a single quad through the stack.
     let mut tris = crate::mesh::PolyMesh::new();
     for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]] {
         tris.add_vert(Vec3::new(p[0], p[1], p[2]));
@@ -3402,8 +3203,6 @@ fn geo06_decimate_unsubdivide_merges_triangulated_cube() {
 
 #[test]
 fn geo06_decimate_mesh_ratio_floor_is_unified() {
-    // GEO-06: decimate_mesh shares the stack path's 0.0 ratio floor (was
-    // clamped to 0.05, capping reduction at 5% here: goal 19 of 384 tris).
     let big = crate::core::ops::subsurf_catmull_clark(&make_box(2.0, 2.0, 2.0, 1), 2, 7);
     assert_eq!(big.faces.len(), 96);
     let out01 = crate::core::ops::decimate_mesh(&big, 0.01, None, 1).unwrap();
@@ -3418,9 +3217,6 @@ fn geo06_decimate_mesh_ratio_floor_is_unified() {
 
 #[test]
 fn geo06_stack_decimate_delegates_to_kernel_and_preserves_uvs() {
-    // Audit A15 residual: the modifier stack carried a second,
-    // divergent QEM implementation (different weights/guards, no UV
-    // carry). Stack decimate must delegate to the kernel decimate.
     use crate::core::uv::cube_project_ex;
     let mut base = crate::core::ops::subsurf_catmull_clark(&make_box(2.0, 2.0, 2.0, 1), 2, 7);
     cube_project_ex(&mut base, 1.0, None, 0.0, false).unwrap();
@@ -3467,8 +3263,6 @@ fn geo07_skin_uses_per_vertex_layer_radii() {
     legacy.push("skin", ModifierKind::Skin { radius: 0.2 });
     let legacy_out = legacy.evaluate(&base, 10).unwrap();
 
-    // Layer radii 0.05 everywhere: limbs must come out thinner than the
-    // uniform-radius legacy path despite the same modifier radius param.
     let mut layered = base.clone();
     layered.skin_vertices = vec![
         crate::mesh::SkinVertex {
@@ -3487,7 +3281,6 @@ fn geo07_skin_uses_per_vertex_layer_radii() {
         legacy_out.aabb().size().x
     );
 
-    // A zero-radius skin vertex excludes its incident edges from the skeleton.
     let mut holed = layered.clone();
     holed.skin_vertices[0] = crate::mesh::SkinVertex {
         radius: [0.0, 0.0],

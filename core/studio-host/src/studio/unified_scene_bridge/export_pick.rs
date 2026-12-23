@@ -1,4 +1,3 @@
-//! `POST /api/studio/unified/export` and `pick` handlers.
 use crate::engine::bridges::glb_reader::LoadedGltfModel;
 use crate::engine::bridges::jolteon_bridge::pick_meshes_with_jolteon_bvh;
 use crate::paths::{contains_path, resolve_workspace_root};
@@ -12,8 +11,6 @@ use super::types::{
 };
 use scene_core::scene_registry::{build_studio_camera, compute_frame_target_yup, scene_registry};
 
-/// `POST /api/studio/unified/export` — Exports glTF 2.0 `.glb` (rigged rest or posed frame),
-/// validates roundtrip via `LoadedGltfModel`, and optionally saves inside the isolated workspace.
 pub async fn handle_unified_export(Json(req): Json<UnifiedExportRequest>) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || -> Result<(StatusCode, serde_json::Value), String> {
         let format = req
@@ -122,8 +119,6 @@ pub async fn handle_unified_export(Json(req): Json<UnifiedExportRequest>) -> imp
     }
 }
 
-/// `POST /api/studio/unified/pick` — Performs exact perspective ray-triangle picking against
-/// evaluated character meshes at `timeS` so clicking inside the Studio viewport selects a 3D part.
 pub async fn handle_unified_pick(Json(req): Json<UnifiedPickRequest>) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || -> Result<UnifiedPickResponse, String> {
         let reg = scene_registry()

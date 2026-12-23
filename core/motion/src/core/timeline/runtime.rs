@@ -1,8 +1,3 @@
-//! Fase 3F — Cross-Domain `UniversalMotionRuntime` & `DomainEvaluator` trait.
-//!
-//! Orchestrates Parse -> Validate -> Sample Channels -> Resolve AttachmentGraph -> Schedule
-//! domain evaluators (`Object -> Camera -> Rig -> Html2d -> Svg -> Text -> Shape -> Effects`)
-//! so one Universal Motion JSON controls every animation domain in one synchronized timeline.
 
 use crate::core::contract::{
     migrate_universal_motion_json, validate_universal_motion_doc_with_registry, TransformSpec,
@@ -214,7 +209,6 @@ impl DomainEvaluator for RigDomainEvaluator {
                 }
             }
 
-            // Build prioritized, weighted channel layers honoring Override vs Additive & custom bone bindings
             for (ci, tr) in ctx.doc.channels.iter().enumerate() {
                 if tr.target_id != a.id {
                     continue;
@@ -274,7 +268,6 @@ impl DomainEvaluator for RigDomainEvaluator {
     }
 }
 
-/// Unified evaluator for 2D/HTML/SVG/Text/Shape/Effects emitting `window.AM`-compatible properties.
 pub struct Motion2dDomainEvaluator {
     dom: UniversalDomain,
 }
@@ -316,7 +309,6 @@ impl DomainEvaluator for Motion2dDomainEvaluator {
                     let u = ((ctx.t - item.t[0]) / span).clamp(0.0, 1.0);
                     let p = eval_ease(item.ease.as_deref(), None, u);
                     active_items.push(item.id.clone());
-                    // Explicit deterministic conflict resolution: higher weight wins, ties break to later timeline order
                     if item.weight >= active_weight {
                         active_weight = item.weight;
                         progress = p;
@@ -336,7 +328,6 @@ impl DomainEvaluator for Motion2dDomainEvaluator {
                 || o.domain == UniversalDomain::Svg
                 || o.domain == UniversalDomain::Shape
             {
-                // Allow AttachmentGraph world offsets to drive 2D entities when not overridden by x/y channels
                 if !ctx
                     .sampled_channels
                     .contains_key(&(o.id.clone(), "x".to_string()))
@@ -416,7 +407,6 @@ impl UniversalMotionRuntime {
         self.evaluators.insert(eval.domain(), eval);
     }
 
-    /// Evaluates one synchronized multi-domain frame at `t_sec`.
     pub fn evaluate_frame(
         &self,
         doc: &UniversalMotionDoc,
@@ -426,8 +416,6 @@ impl UniversalMotionRuntime {
         self.evaluate_frame_with_cache(doc, t_sec, &mut cache)
     }
 
-    /// Evaluates one synchronized multi-domain frame with 3-phase composable effects
-    /// (`MovePivot`, `HoldEnd`, `ClipToPrevious`, `Deferred`) and prefix-checkpointed LRU caching.
     pub fn evaluate_frame_with_cache(
         &self,
         doc: &UniversalMotionDoc,
@@ -451,7 +439,6 @@ impl UniversalMotionRuntime {
 
         let t = sample_time_clamped(t_sec, doc.duration);
 
-        // 1. Sample all channels deterministically through unified registry & interpolator
         let mut sampled_channels: HashMap<(String, String), f32> = HashMap::new();
         for tr in &doc.channels {
             let keys: Vec<ScalarKeyframe> = tr
@@ -490,7 +477,6 @@ impl UniversalMotionRuntime {
             sampled_channels.insert((tr.target_id.clone(), tr.channel.clone()), clamped);
         }
 
-        // 2. Build unified time-varying local transforms, attachment DAG, and semantic interaction events
         let mut entity_ids: Vec<String> =
             Vec::with_capacity(doc.actors.len() + doc.objects.len() + doc.cameras.len());
         let mut custom_anchors = HashMap::new();
@@ -574,7 +560,6 @@ impl UniversalMotionRuntime {
                 Transform3D::default()
             };
 
-            // Evaluate chronological timeline transform / pathPoints up to `tau`
             let mut items: Vec<_> = doc
                 .timeline
                 .iter()
@@ -693,7 +678,6 @@ impl UniversalMotionRuntime {
             t,
         )?;
 
-        // 3. Evaluate domains in deterministic dependency schedule order (Rig -> Object -> Camera -> 2D/Effects)
         let schedule_order = [
             UniversalDomain::Rig,
             UniversalDomain::Object,
@@ -718,7 +702,6 @@ impl UniversalMotionRuntime {
             }
         }
 
-        // 4. Evaluate composable effect stacks on objects + timeline items with real prefix-cache lookup & store
         let mut deferred_passes = Vec::new();
         let gen_id = cache.generation();
         for o in &doc.objects {
@@ -792,7 +775,6 @@ impl UniversalMotionRuntime {
     }
 }
 
-/// Summarizes active motion domains present in a `UniversalMotionDoc`.
 pub fn domain_summary(doc: &UniversalMotionDoc) -> Vec<String> {
     let mut out = Vec::new();
     if !doc.actors.is_empty() {
@@ -827,7 +809,6 @@ pub fn domain_summary(doc: &UniversalMotionDoc) -> Vec<String> {
     out
 }
 
-/// Validates (migrating v0 if needed) and evaluates one frame via `UniversalMotionRuntime`.
 pub fn evaluate_universal_motion_json(
     raw: Value,
     t: f32,

@@ -1,22 +1,3 @@
-//! Blender UV projection operators (kernel K-MAT2): Smart UV Project,
-//! Cube/Cylinder/Sphere Projection, Project from View, Follow Active Quads,
-//! Lightmap Pack and Reset.
-//!
-//! Formulas follow Blender @ `065ab41f…`:
-//! - cube: `axis_dominant_v3` per face, `uv = 0.5 + (co[axis]-loc)/cube_size`
-//!   (`uvedit_unwrap_cube_project`), then island packing;
-//! - cylinder/sphere: `map_to_tube` / `map_to_sphere` (`blenlib/math_geom.cc`)
-//!   with per-face branch continuity across the u seam, then bounds fit
-//!   (Blender's `uv_map_clip_correct` role);
-//! - smart: `smart_uv_project_calculate_project_normals` grouping
-//!   (half-angle cos threshold, area-weighted blends), faces assigned to the
-//!   best-dot group normal and projected via the axis-dominant basis, then
-//!   island packing with `island_margin`;
-//! - project-from-view: perspective/orthographic camera projection;
-//! - follow-active-quads: strip propagation from the active quad's UVs.
-//!   Deviation: the upstream operator file was not locatable at the pin via
-//!   raw paths, so propagation implements the documented Blender behavior
-//!   (LengthAverage / Length / Even spacing along quad strips).
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -32,14 +13,11 @@ fn signed_uv_tri_area(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
     0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
 }
 
-/// Wraps a coordinate into `[0, 1)` (Blender `snap_coordinate` role for the
-/// `atan2/(2π)` range `[-0.5, 0.5]`).
 fn wrap01(x: f64) -> f64 {
     let w = x - x.floor();
     if w >= 1.0 { 0.0 } else { w }
 }
 
-/// Blender `map_to_tube` (`math_geom.cc`): returns `(u, v, regular)`.
 pub(crate) fn map_to_tube(x: f64, y: f64, z: f64) -> (f64, f64, bool) {
     if x * x + y * y < 1e-12 {
         (0.5, (z + 1.0) * 0.5, false)
@@ -48,8 +26,6 @@ pub(crate) fn map_to_tube(x: f64, y: f64, z: f64) -> (f64, f64, bool) {
     }
 }
 
-/// Blender `map_to_sphere` (`math_geom.cc`): returns `(u, v, regular)`.
-/// Pole verts (`len_xy <= |z| * eps`, eps = quarter texel on 65536²) get u=0.5.
 pub(crate) fn map_to_sphere(x: f64, y: f64, z: f64) -> (f64, f64, bool) {
     let len_xy = (x * x + y * y).sqrt();
     let epsilon = 0.25 / 65536.0;
@@ -58,12 +34,10 @@ pub(crate) fn map_to_sphere(x: f64, y: f64, z: f64) -> (f64, f64, bool) {
     } else {
         wrap01(x.atan2(-y) / (2.0 * std::f64::consts::PI))
     };
-    // v = atan2(len_xy, -z)/π ∈ [0, 1] already (len_xy >= 0).
     let v = len_xy.atan2(-z) / std::f64::consts::PI;
     (u, v, len_xy > z.abs() * epsilon)
 }
 
-/// Face adjacency with shared vertex pairs: `adj[fi] = [(neighbor, (va, vb))]`.
 fn face_adjacency(mesh: &PolyMesh) -> Vec<Vec<(usize, (usize, usize))>> {
     let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
@@ -141,9 +115,6 @@ fn compute_stats(mesh: &PolyMesh, charts: usize) -> UvStats {
     }
 }
 
-/// Blender `uv_map_mirror` essence: if a face's UV winding ended up flipped
-/// relative to its 3D winding (dominant-axis choice on back-facing sides,
-/// pole fans), mirror its u about its own mean u so signed area >= 0.
 fn fix_face_winding(mesh: &mut PolyMesh) {
     for fi in 0..mesh.faces.len() {
         let f = &mesh.faces[fi];
@@ -184,8 +155,6 @@ fn set_face_uvs(mesh: &mut PolyMesh, fi: usize, uvs: &[[f64; 2]]) {
     mesh.faces[fi].uvs = uvs.iter().map(|&[u, v]| [u as f32, v as f32]).collect();
 }
 
-/// Islands of faces connected across edges whose endpoint UVs agree
-/// (Blender `use_seams` island notion for packing).
 fn uv_islands(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let adj = face_adjacency(mesh);
     let uv_of = |mesh: &PolyMesh, fi: usize, gv: usize| -> Option<[f64; 2]> {
@@ -225,8 +194,6 @@ fn uv_islands(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     islands
 }
 
-/// Packs UV islands into `[0, 1]^2` via multi-heuristic MaxRects with 90°
-/// rotation and binary-searched tightest square bin (UV Addendum §2.3).
 fn shelf_pack(mesh: &mut PolyMesh, margin: f32) -> UvStats {
     let islands = uv_islands(mesh);
     let n = islands.len();
@@ -260,7 +227,6 @@ fn shelf_pack(mesh: &mut PolyMesh, margin: f32) -> UvStats {
     let max_dim = sizes.iter().map(|(w, h)| w.max(*h)).fold(1e-6f64, f64::max);
     let policy = crate::uv_policy::UvPolicy::baseline();
     let try_bin = |side: f64| -> Option<Vec<(f64, f64, bool)>> {
-        // Match Blender `PACK_MARGIN_SCALED` (smart_project / pack_islands): margin scales by 0.4 of bin width.
         let pad = margin * 0.4 * side;
         super::pack::try_pack_maxrects(&sizes, side, pad, &policy)
     };
@@ -305,8 +271,6 @@ fn shelf_pack(mesh: &mut PolyMesh, margin: f32) -> UvStats {
     compute_stats(mesh, n)
 }
 
-/// Uniform-fit translate/scale of all UVs into `[0,1]^2` (Blender
-/// `uv_map_clip_correct` with scale-to-bounds, preserving aspect).
 fn fit_bounds(mesh: &mut PolyMesh) {
     let mut mn = [f64::INFINITY; 2];
     let mut mx = [f64::NEG_INFINITY; 2];
@@ -334,9 +298,6 @@ fn fit_bounds(mesh: &mut PolyMesh) {
     }
 }
 
-/// Signed right-handed tangent basis matching Blender's `axis_dominant_v3_to_m3`:
-/// selects the strongest cardinal normal direction and produces orthonormal `(tu, tv)`
-/// with `(tu x tv) . n > 0` so UVs are never mirrored or inside-out (`E14`).
 fn signed_projection_basis(n: Vec3) -> (Vec3, Vec3) {
     let a = n.to_array().map(|c| c.abs());
     if a[2] >= a[0] && a[2] >= a[1] {
@@ -368,9 +329,6 @@ fn mesh_center(mesh: &PolyMesh) -> Vec3 {
     (mn + mx) * 0.5
 }
 
-/// K-MAT2 Cube Projection (Blender `UV_OT_cube_project`): per-face
-/// axis-dominant planar projection `0.5 + (co-center)/cube_size`, matching
-/// Blender's unpacked default (`pack_islands = false`).
 pub fn cube_project(
     mesh: &mut PolyMesh,
     cube_size: f64,
@@ -380,9 +338,6 @@ pub fn cube_project(
     cube_project_ex(mesh, cube_size, center, margin, false)
 }
 
-/// [`cube_project`] with explicit island-packing toggle: `pack_islands = false`
-/// leaves each face in its canonical `[0, 1]^2` cube projection matching
-/// Blender `UV_OT_cube_project`'s default overlapping output (`uv_area = 6.0` on unit cube).
 pub fn cube_project_ex(
     mesh: &mut PolyMesh,
     cube_size: f64,
@@ -417,7 +372,6 @@ pub fn cube_project_ex(
     }
 }
 
-/// Orthonormal basis with `axis` normalized as the third vector.
 fn basis_from_axis(axis: Vec3) -> Result<(Vec3, Vec3, Vec3), String> {
     let len = axis.len();
     if !len.is_finite() || len < 1e-12 {
@@ -430,9 +384,6 @@ fn basis_from_axis(axis: Vec3) -> Result<(Vec3, Vec3, Vec3), String> {
     Ok((t1, t2, a3))
 }
 
-/// Shared cylinder/sphere core: per-vertex `map_to_*` in the axis basis,
-/// per-face u-branch continuity (Blender `ceil(branch - 0.5 - u)`), never
-/// crossing `seams`, then uniform bounds fit.
 #[allow(clippy::too_many_arguments)]
 fn tube_or_sphere_project(
     mesh: &mut PolyMesh,
@@ -444,7 +395,6 @@ fn tube_or_sphere_project(
     validate_mesh(mesh)?;
     let (t1, t2, a3) = basis_from_axis(axis)?;
     let center = center.unwrap_or_else(|| mesh_center(mesh));
-    // Tube v: `map_to_tube` assumes z in [-1, 1]; normalize by axis extent.
     let (z_min, z_span) = {
         let mut mn = f64::INFINITY;
         let mut mx = f64::NEG_INFINITY;
@@ -482,9 +432,6 @@ fn finish_branch_project(
     let nf = mesh.faces.len();
     let mut assigned: Vec<Option<Vec<[f64; 2]>>> = vec![None; nf];
     if seams.is_empty() {
-        // Blender `uv_sphere_project` / `uv_cylinder_project` with `seam=false`
-        // + `uv_map_mirror`: unwrap periodic U per face across the 0/1 wrap
-        // while holding pole vertices (`!regular`) at their canonical u = 0.5 column.
         for fi in 0..nf {
             let verts = &mesh.faces[fi].verts;
             let mut uvs: Vec<[f64; 2]> = verts.iter().map(|&gv| raw_uv[gv]).collect();
@@ -523,8 +470,6 @@ fn finish_branch_project(
             if assigned[start].is_some() {
                 continue;
             }
-            // BFS one seam-bounded component. Prefer a regular vertex to seed/carry
-            // `branch` so pole vertices (`u = 0.5`) never pull faces across turns.
             let mut queue: VecDeque<(usize, f64)> = VecDeque::new();
             let first_gv = mesh.faces[start]
                 .verts
@@ -578,7 +523,6 @@ fn finish_branch_project(
     Ok(compute_stats(mesh, nf))
 }
 
-/// K-MAT2 Cylinder Projection (Blender `UV_OT_cylinder_project`) along `axis`.
 pub fn cylinder_project(
     mesh: &mut PolyMesh,
     axis: Vec3,
@@ -588,7 +532,6 @@ pub fn cylinder_project(
     tube_or_sphere_project(mesh, axis, center, seams, false)
 }
 
-/// K-MAT2 Sphere Projection (Blender `UV_OT_sphere_project`) along polar `axis`.
 pub fn sphere_project(
     mesh: &mut PolyMesh,
     axis: Vec3,
@@ -598,9 +541,6 @@ pub fn sphere_project(
     tube_or_sphere_project(mesh, axis, center, seams, true)
 }
 
-/// K-MAT2 Smart UV Project (Blender `UV_OT_smart_project`): group faces by
-/// projection normals (half-angle threshold, area-weight blend), project each
-/// group onto its axis-dominant plane, pack with the island margin.
 pub fn smart_uv_project(
     mesh: &mut PolyMesh,
     angle_limit_deg: f64,
@@ -615,7 +555,6 @@ pub fn smart_uv_project(
     let nf = mesh.faces.len();
     let norms: Vec<Vec3> = (0..nf).map(|fi| mesh.face_normal(fi)).collect();
     let areas: Vec<f64> = (0..nf).map(|fi| face_area3(mesh, fi)).collect();
-    // Thick-face order: area descending (Blender qsort, zero areas ignored).
     let mut order: Vec<usize> = (0..nf).filter(|&fi| areas[fi] > 1e-12).collect();
     order.sort_by(|&a, &b| areas[b].total_cmp(&areas[a]).then_with(|| a.cmp(&b)));
     for &fi in &(0..nf).filter(|&fi| areas[fi] <= 1e-12).collect::<Vec<_>>() {
@@ -654,7 +593,6 @@ pub fn smart_uv_project(
         if avg.len_sq() > 1e-18 {
             project_normals.push(avg.normalized());
         }
-        // Most-unique remaining face (Blender: min over groups of max dot).
         let mut best: Option<(f64, usize)> = None;
         for &fi in order.iter().rev() {
             if tagged[fi] {
@@ -676,7 +614,6 @@ pub fn smart_uv_project(
             _ => break,
         }
     }
-    // Assign faces to best-dot group and project (axis-dominant basis).
     let mut group_of = vec![0usize; nf];
     for fi in 0..nf {
         if areas[fi] <= 1e-12 {
@@ -721,24 +658,16 @@ pub fn smart_uv_project(
     Ok(shelf_pack(mesh, island_margin))
 }
 
-/// Camera basis for `project_from_view` (K-MAT2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewBasis {
     pub eye: Vec3,
     pub right: Vec3,
     pub up: Vec3,
     pub forward: Vec3,
-    /// tan(half vertical fov); ignored for orthographic projection.
     pub tan_half_fov_y: f64,
     pub aspect: f64,
 }
 
-/// K-MAT2 Project from View (Blender `UV_OT_project_from_view`):
-/// perspective divide through the camera basis (orthographic when
-/// `tan_half_fov_y <= 0`, using `aspect` as the ortho half-width scale via
-/// `ortho_half_height` encoded in `tan_half_fov_y`'s companion — here the
-/// caller passes view-space units directly for ortho by setting
-/// `tan_half_fov_y = -ortho_half_height`).
 pub fn project_from_view(
     mesh: &mut PolyMesh,
     view: &ViewBasis,
@@ -781,8 +710,6 @@ pub fn project_from_view(
     Ok(compute_stats(mesh, nf))
 }
 
-/// K-MAT2 Lightmap Pack: LSCM unwrap + atlas pack (delegates to the full
-/// pipeline; Blender's lightmap pack is unwrap-then-pack with margin).
 pub fn lightmap_pack(
     mesh: &mut PolyMesh,
     angle_deg: f64,
@@ -799,7 +726,6 @@ pub fn lightmap_pack(
     super::api::unwrap_with_options(mesh, &opts)
 }
 
-/// K-MAT2 Reset (Blender `UV_OT_reset` / `ED_mesh_uv_loop_reset`): zero UVs.
 pub fn reset_uvs(mesh: &mut PolyMesh) -> Result<(), String> {
     for f in mesh.faces.iter_mut() {
         for uv in f.uvs.iter_mut() {
@@ -809,7 +735,6 @@ pub fn reset_uvs(mesh: &mut PolyMesh) -> Result<(), String> {
     Ok(())
 }
 
-/// Spacing mode for Follow Active Quads (Blender `length_average` enum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FollowMode {
     LengthAverage,
@@ -817,11 +742,6 @@ pub enum FollowMode {
     Even,
 }
 
-/// K-MAT2 Follow Active Quads: propagate the active face's UV rectangle
-/// across the quad strip graph. Neighbor quads get their opposite edge at
-/// the mode spacing (Even: active quad spacing; Length: true 3D side scaled
-/// by the active UV/3D ratio; LengthAverage: average of the neighbor's two
-/// side lengths, same scale), producing straight strips like Blender.
 pub fn follow_active_quads(
     mesh: &mut PolyMesh,
     active_face: usize,
@@ -835,7 +755,6 @@ pub fn follow_active_quads(
     if af.uvs.len() != af.verts.len() || af.verts.len() < 3 {
         return Err("[CHECK] follow_active_quads active face has no UVs".into());
     }
-    // Active scale: uv side length / 3d side length averaged over its edges.
     let mut uv_sum = 0.0f64;
     let mut d3_sum = 0.0f64;
     for (i, &gv) in af.verts.iter().enumerate() {
@@ -849,7 +768,6 @@ pub fn follow_active_quads(
         return Err("[CHECK] follow_active_quads active face is degenerate".into());
     }
     let active_scale = uv_sum / d3_sum;
-    // Active opposite-edge spacing (for Even): uv distance across the quad.
     let active_even = uv_sum / af.verts.len().max(1) as f64;
 
     let adj = face_adjacency(mesh);
@@ -878,7 +796,6 @@ pub fn follow_active_quads(
             let edge = [ub[0] - ua[0], ub[1] - ua[1]];
             let elen = edge[0].hypot(edge[1]).max(1e-12);
             let perp = [edge[1] / elen, -edge[0] / elen];
-            // Sign: away from the parent face's other corners.
             let mut cen = [0.0f64; 2];
             let mut cnt = 0.0f64;
             for (ci, &gv) in mesh.faces[fi].verts.iter().enumerate() {
@@ -895,11 +812,9 @@ pub fn follow_active_quads(
             } else {
                 1.0
             };
-            // Spacing length in UV units.
             let spacing = match mode {
                 FollowMode::Even => active_even,
                 FollowMode::Length | FollowMode::LengthAverage => {
-                    // Neighbor true adjacent edge lengths from ea/eb to opposite corners.
                     let others: Vec<usize> = nverts.iter().copied().filter(|&v| v != ea && v != eb).collect();
                     let sides: Vec<f64> = others
                         .iter()
@@ -932,8 +847,6 @@ pub fn follow_active_quads(
                 } else if gv == eb {
                     ub
                 } else {
-                    // Corner adjacent to ea sits above ua, adjacent to eb above ub;
-                    // apex corners equidistant use the midpoint projection.
                     let prev = nverts[(ci + nverts.len() - 1) % nverts.len()];
                     let next = nverts[(ci + 1) % nverts.len()];
                     let base = if prev == ea || next == ea {
@@ -967,26 +880,20 @@ mod tests {
 
     #[test]
     fn kmot_mat2_map_oracles_match_blender() {
-        // map_to_sphere: +x axis -> u = atan2(1,0)/2π = 0.25, v = atan2(1,0)/π = 0.5.
         let (u, v, reg) = map_to_sphere(1.0, 0.0, 0.0);
         assert!(reg && (u - 0.25).abs() < 1e-12 && (v - 0.5).abs() < 1e-12, "({u},{v},{reg})");
-        // North pole: len_xy = 0 -> u = 0.5 (pole rule), v = atan2(0,-1)/π = 1.
         let (u, v, reg) = map_to_sphere(0.0, 0.0, 1.0);
         assert!(!reg && (u - 0.5).abs() < 1e-12 && (v - 1.0).abs() < 1e-12, "({u},{v},{reg})");
-        // South pole: v = atan2(0, 1)/π = 0.
         let (u, v, reg) = map_to_sphere(0.0, 0.0, -1.0);
         assert!(!reg && (u - 0.5).abs() < 1e-12 && v.abs() < 1e-12, "({u},{v},{reg})");
-        // map_to_tube: -y direction -> u = atan2(0,1)/2π = 0; z=0.5 -> v=0.75.
         let (u, v, reg) = map_to_tube(0.0, -1.0, 0.5);
         assert!(reg && u.abs() < 1e-12 && (v - 0.75).abs() < 1e-12, "({u},{v},{reg})");
-        // On-axis: u = 0.5 pole rule.
         let (u, _, reg) = map_to_tube(0.0, 0.0, 0.25);
         assert!(!reg && (u - 0.5).abs() < 1e-12);
     }
 
     #[test]
     fn cube_project_signed_right_handed_basis_avoids_mirrored_faces() {
-        // E14: signed basis yields right-handed non-mirrored UVs for opposite faces too.
         let mut cube = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let st = cube_project_ex(&mut cube, 2.0, None, 0.0, false).expect("cube project");
         assert_eq!(st.inverted_tris, 0);

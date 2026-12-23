@@ -15,17 +15,10 @@ export interface ClipEditorPanelProps {
   width?: number | string;
   isFloating?: boolean;
   onClose?: () => void;
-  /** Grayscale frames to scrub through (e.g. from the M10 tracking pipeline). */
   frames?: ClipFrameImage[];
-  /** Tracked markers aligned with `frames` (e.g. libmv-style tracks from M10/M11). */
   tracks?: ClipTrack[];
 }
 
-/**
- * Clip Editor (roadmap M13): scrubs grayscale frames, overlays tracked markers and
- * their paths, and lists per-track status (active / lost / pending). Data is supplied
- * by the parent from the tracking pipeline; this panel is purely presentational.
- */
 export const ClipEditorPanel = memo(function ClipEditorPanel({
   width = "100%",
   isFloating = false,

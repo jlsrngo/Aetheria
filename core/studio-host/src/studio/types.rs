@@ -1,4 +1,3 @@
-//! Studio HTTP/IPC models, workspace file payloads, and GPU telemetry types.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +19,7 @@ pub struct NexusStaticFile {
     pub id: String,
     pub name: String,
     #[serde(rename = "type")]
-    pub file_type: String, // "video" | "audio" | "image" | "data"
+    pub file_type: String,
     pub size: String,
     pub bytes: u64,
     pub path: String,

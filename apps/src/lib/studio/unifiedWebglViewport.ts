@@ -1,13 +1,3 @@
-/**
- * Zero-dependency 60fps WebGL2 Interactive 3D Viewport for Aetheria Studio (`MVC §2.7`).
- *
- * - Camera math (`computeStudioCamera`) matches Rust `unified_scene_bridge::build_studio_camera` 1:1.
- * - Renders evaluated Forma/Rig meshes at 60fps with directional PBR-toon shading & ground grid.
- * - Streams live deformed cloth vertices directly from `TinyNedoClothAdapter` (WebGPU / CPU XPBD)
- *   into the 3D scene every frame with recomputed smooth normals.
- * - Draws an interactive 3D Transform Gizmo (Red X, Green Y, Blue Z axis arrows) with direct
- *   screen-space hit-testing and ray-axis drag projection.
- */
 
 import type { UnifiedMeshPartSnapshot } from "../unifiedSceneClient";
 
@@ -51,7 +41,6 @@ function norm3(a: Vec3Tuple): Vec3Tuple {
   return len > 1e-7 ? [a[0] / len, a[1] / len, a[2] / len] : [0, 0, 1];
 }
 
-/** Exact 1:1 parity with Rust `unified_scene_bridge::build_studio_camera`. */
 export function computeStudioCamera(state: StudioCameraState): StudioCameraVectors {
   const yaw = (state.orbitDeg * Math.PI) / 180;
   const pitch = (Math.max(-70, Math.min(75, state.pitchDeg)) * Math.PI) / 180;
@@ -68,7 +57,6 @@ export function computeStudioCamera(state: StudioCameraState): StudioCameraVecto
   return { eye, target, up: [0, 1, 0], fovDeg: 40.0, near: 0.05, far: 100.0 };
 }
 
-/** Column-major 4x4 matrix multiply `out = a * b`. */
 export function mulMat4(a: Float32Array, b: Float32Array): Float32Array {
   const out = new Float32Array(16);
   for (let col = 0; col < 4; col++) {
@@ -106,7 +94,6 @@ export function buildViewProjMatrix(cam: StudioCameraVectors, aspect: number): F
   return mulMat4(proj, view);
 }
 
-/** Projects a 3D world point into canvas pixel coordinates `[x, y, ndcZ]`. */
 export function projectWorldToScreen(
   pt: Vec3Tuple,
   viewProj: Float32Array,
@@ -144,7 +131,6 @@ function distPointToSegment2D(
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
-/** Hit-tests the 3D Transform Gizmo X/Y/Z axis arrows in canvas pixel space. */
 export function hitTestGizmoAxis(
   mouseX: number,
   mouseY: number,
@@ -176,7 +162,6 @@ export function hitTestGizmoAxis(
   return bestAxis;
 }
 
-/** Projects a 2D mouse drag `[dx, dy]` onto world-space meters along `axis` (X=0, Y=1, Z=2). */
 export function computeAxisDragDelta(
   axis: GizmoAxis,
   dxPx: number,
@@ -201,7 +186,6 @@ export function computeAxisDragDelta(
   return proj * unitLen;
 }
 
-/** Recomputes smooth per-vertex normals for a live deformed mesh (e.g. `TinyNedoClothAdapter`). */
 export function recomputeSmoothNormals(
   positions: Float32Array,
   indices: Uint32Array
@@ -273,7 +257,6 @@ void main() {
   vec3 L = normalize(vec3(0.45, 0.78, 0.42));
   vec3 H = normalize(L + V);
   float ndl = max(dot(N, L), 0.0);
-  // Stylized smooth anime-PBR shading matching Aetheria NprV2 aesthetic
   float toonRamp = smoothstep(0.08, 0.58, ndl);
   vec3 hemi = mix(vec3(0.24, 0.27, 0.34), vec3(0.95, 0.96, 1.0), N.y * 0.5 + 0.5);
   vec3 diffuse = u_baseColor.rgb * mix(hemi * 0.55, vec3(1.0), toonRamp);
@@ -375,7 +358,6 @@ export class UnifiedWebglViewport {
     this.meshProg = linkProgram(gl, MESH_VS, MESH_FS);
     this.lineProg = linkProgram(gl, LINE_VS, LINE_FS);
 
-    // Static y=0 studio floor grid
     const gridData: number[] = [];
     const extent = 2.0;
     const step = 0.25;
@@ -396,7 +378,6 @@ export class UnifiedWebglViewport {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
 
-    // Dynamic 3D gizmo line buffer
     this.gizmoVao = gl.createVertexArray()!;
     this.gizmoBuf = gl.createBuffer()!;
     gl.bindVertexArray(this.gizmoVao);
@@ -498,13 +479,11 @@ export class UnifiedWebglViewport {
     const cam = computeStudioCamera(opts.camera);
     const viewProj = buildViewProjMatrix(cam, width / height);
 
-    // 1. Draw y=0 studio grid
     gl.useProgram(this.lineProg);
     gl.uniformMatrix4fv(gl.getUniformLocation(this.lineProg, "u_viewProj"), false, viewProj);
     gl.bindVertexArray(this.gridVao);
     gl.drawArrays(gl.LINES, 0, this.gridVertCount);
 
-    // 2. Draw all character & cloth parts
     gl.useProgram(this.meshProg);
     const uVp = gl.getUniformLocation(this.meshProg, "u_viewProj");
     const uOff = gl.getUniformLocation(this.meshProg, "u_offset");
@@ -530,7 +509,6 @@ export class UnifiedWebglViewport {
       gl.drawElements(gl.TRIANGLES, gpu.indexCount, gl.UNSIGNED_INT, 0);
     }
 
-    // 3. Draw 3D Transform Gizmo (Red X, Green Y, Blue Z) on top of selected part
     const baseCentroid = this.getEntityCentroid(opts.selectedEntityId);
     if (baseCentroid) {
       const off = opts.dragOffset ?? [0, 0, 0];

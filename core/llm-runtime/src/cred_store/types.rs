@@ -1,4 +1,3 @@
-//! Credential store data structures and OAuth types.
 
 use crate::paths::now_iso;
 use serde::{Deserialize, Serialize};
@@ -54,7 +53,7 @@ pub struct CredentialStore {
 pub struct OauthResult {
     pub request_id: String,
     pub target: String,
-    pub status: String, // "pending" | "success" | "error"
+    pub status: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_url: Option<String>,

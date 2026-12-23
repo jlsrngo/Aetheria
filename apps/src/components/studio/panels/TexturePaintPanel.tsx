@@ -1,7 +1,3 @@
-// Texture Paint toolbar (K-MAT19): brush modes, layer stack, and UDIM
-// tile management UI. Painting itself stays in Rust (`core/material`
-// PaintCanvas); this panel only manages tool/layer state and emits
-// stroke requests.
 import { useState } from "react";
 
 export type PaintTool =

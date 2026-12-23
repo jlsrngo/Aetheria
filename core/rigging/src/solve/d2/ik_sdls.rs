@@ -1,11 +1,8 @@
-//! 2D Buss & Kim Selectively Damped Least Squares (SDLS) Jacobian IK with
-//! exact SVD orthogonal null-space posture stacking and active box joint limits.
 
 use crate::solve::d2::fk::{active_chain_dofs_2d, evaluate_fk_2d};
 use crate::core::{DMat, JointId, LinkId, Rig2D, Transform2D, Vec2};
 use std::collections::HashMap;
 
-/// Target point attached in link-local space for 2D SDLS IK.
 #[derive(Debug, Clone)]
 pub struct EffectorTarget2D {
     pub link: LinkId,
@@ -14,7 +11,6 @@ pub struct EffectorTarget2D {
     pub weight: f64,
 }
 
-/// Configuration for [`solve_sdls_ik_2d`].
 #[derive(Debug, Clone)]
 pub struct Sdls2DConfig {
     pub max_iterations: usize,
@@ -36,7 +32,6 @@ impl Default for Sdls2DConfig {
     }
 }
 
-/// Solution returned by [`solve_sdls_ik_2d`].
 #[derive(Debug, Clone)]
 pub struct Sdls2DResult {
     pub joint_values: HashMap<JointId, f64>,
@@ -45,8 +40,6 @@ pub struct Sdls2DResult {
     pub iterations: usize,
 }
 
-/// Solve multi-effector 2D IK for arbitrary Revolute + Prismatic chains via Buss & Kim SDLS
-/// with exact SVD null-space posture regularization and box joint limits.
 #[must_use]
 pub fn solve_sdls_ik_2d(
     rig: &Rig2D,
@@ -66,7 +59,6 @@ pub fn solve_sdls_ik_2d(
         };
     }
 
-    // Collect union of all active DOFs across target chains
     let mut dofs = Vec::new();
     let mut seen = Vec::new();
     for t in targets {
@@ -94,7 +86,6 @@ pub fn solve_sdls_ik_2d(
         };
     }
 
-    // Precompute ancestor membership per target so Jacobian entries are exact
     let target_ancestors: Vec<Vec<JointId>> = targets
         .iter()
         .map(|t| active_chain_dofs_2d(rig, t.link).into_iter().map(|d| d.joint_id).collect())
@@ -113,7 +104,6 @@ pub fn solve_sdls_ik_2d(
             let diff = t.target_world - cur;
             let dist = diff.length();
             iter_err = iter_err.max(dist);
-            // Clamp step vector per SDLS
             let max_e = 0.35;
             let clamped = if dist > max_e { diff * (max_e / dist) } else { diff };
             e[2 * ti] = clamped.x * t.weight;
@@ -123,7 +113,6 @@ pub fn solve_sdls_ik_2d(
             break;
         }
 
-        // Assemble 2D analytical Jacobian J (m_rows x n_dof)
         let mut jac = DMat::zeros(m_rows, n_dof);
         for (ti, t) in targets.iter().enumerate() {
             let tip_w = poses[t.link.0].transform_point(t.tip_local);
@@ -145,12 +134,10 @@ pub fn solve_sdls_ik_2d(
             }
         }
 
-        // Thin SVD of J = U * diag(s) * V^T
         let svd = jac.svd_thin();
         let rank = svd.s.len();
         let mut dq = vec![0.0f64; n_dof];
 
-        // Selectively damped contribution per singular mode
         for k in 0..rank {
             let sigma = svd.s[k];
             if sigma < 1e-9 {
@@ -178,7 +165,6 @@ pub fn solve_sdls_ik_2d(
             }
         }
 
-        // Orthogonal null-space posture pull toward rest angle 0 (`P_null = I - sum_{s>eps} v_k v_k^T`)
         if cfg.posture_weight > 0.0 {
             let mut z: Vec<f64> = dofs
                 .iter()
@@ -201,7 +187,6 @@ pub fn solve_sdls_ik_2d(
             }
         }
 
-        // Apply clamped joint update
         let max_dq = dq.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
         let step_scale = if max_dq > cfg.max_step_rad {
             cfg.max_step_rad / max_dq

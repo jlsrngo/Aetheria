@@ -1,5 +1,3 @@
-//! Verified FDM, MSLA, and SLS printer profiles, material/filament profiles,
-//! and CNC Kitchen / Voron M2–M5 heat-set insert specifications.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +25,6 @@ pub enum Kinematics {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ExclusionZone {
     pub name: &'static str,
-    /// Coordinates in physical bed space `[0..physical_bed_mm[0], 0..physical_bed_mm[1]]`
     pub x_min_mm: f64,
     pub y_min_mm: f64,
     pub x_max_mm: f64,
@@ -52,20 +49,13 @@ pub struct PrinterProfile {
     pub manufacturer: &'static str,
     pub tech: Tech,
     pub kinematics: Kinematics,
-    /// Usable build volume `[X, Y, Z]` in mm
     pub build_volume_mm: [f64; 3],
-    /// Physical bed footprint `[X, Y]` in mm
     pub physical_bed_mm: [f64; 2],
-    /// Origin offset of usable XY box inside physical bed `[X, Y]` in mm
     pub usable_origin_offset_mm: [f64; 2],
     pub exclusion_zones: &'static [ExclusionZone],
-    /// Supported nozzle diameters in mm (empty for MSLA/SLS)
     pub nozzle_diameters_mm: &'static [f64],
-    /// Default nozzle diameter (FDM) or effective beam/feature size in mm
     pub default_nozzle_mm: f64,
-    /// XY resolution `[x_mm, y_mm]`
     pub xy_resolution_mm: [f64; 2],
-    /// `[min_layer_mm, max_layer_mm]`
     pub layer_height_range_mm: [f64; 2],
     pub default_layer_height_mm: f64,
     pub enclosed: bool,
@@ -76,7 +66,6 @@ pub struct PrinterProfile {
     pub multi_material_slots: u16,
     pub toolheads: u16,
     pub purge: PurgeModel,
-    /// Max printable overhang angle from vertical in degrees (90.0 = no overhang limit / SLS)
     pub default_overhang_deg: f64,
     pub min_wall_mm: f64,
     pub min_clearance_mm: f64,
@@ -97,11 +86,9 @@ pub struct MaterialProfile {
     pub requires_hardened_nozzle: bool,
     pub shrinkage_pct: f64,
     pub max_bridge_mm: f64,
-    /// Max safe overhang angle from vertical in degrees
     pub max_overhang_deg: f64,
     pub min_wall_mm: f64,
     pub min_clearance_mm: f64,
-    /// Maximum volumetric flow in mm^3/s (0.0 for non-extrusion MSLA/SLS)
     pub max_volumetric_flow_mm3_s: f64,
 }
 

@@ -1,7 +1,3 @@
-//! Material-Pipe Grammar (GBNF), Selector Matcher, and Transactional Evaluator.
-//!
-//! Domain-agnostic surface binding language: maps selector predicates (`tag`,
-//! `group`, `mat_id`, `part`, `all`) onto compiled `material-core` graphs.
 
 use geometry::core::mesh::PolyMesh;
 use crate::{
@@ -13,10 +9,8 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// llama.cpp GBNF grammar constraining LLM output for `MaterialDocument`.
 pub const SPEC_MATERIAL_GBNF: &str = include_str!("../../../../grammar/aetheria_material.gbnf");
 
-/// Concise specification prompt (target <= 1500 tokens) describing Material-Pipe JSON.
 pub const SPEC_MATERIAL: &str = r#"# Material-Pipe IR Spec (JSON)
 Output a JSON object matching `aetheria_material.gbnf`:
 {
@@ -40,7 +34,6 @@ Node ops (default 3D object-space coords):
 - World/Light (K-MAT20): graph "context":"object"|"world"|"light"; sky_texture{model:preetham,sun_elevation,sun_rotation,turbidity?,coord?} (nishita/hosek_wilkie rejected with [CHECK]), light_falloff{kind:quadratic|linear|constant,strength,distance}, ies_light{profile:[candela..],direction?}, background{color,strength}, output_aov{input,name} (+ outputs.aovs map)
 Selectors: "all" | {"tag":"..."} | {"group":"..."} | {"mat_id":"..."} | {"part":"..."}. Exact match only; unbound parts retain solid Forma material."#;
 
-/// Exact predicate selecting target faces or parts without heuristic matching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingSelector {
     Tag { tag: String },
@@ -147,7 +140,6 @@ impl<'de> Deserialize<'de> for BindingSelector {
     }
 }
 
-/// Target material resolved by a [`BindingRule`]: either a named entry in `materials` or an inline [`MaterialRef`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 #[allow(clippy::large_enum_variant)]
@@ -156,7 +148,6 @@ pub enum BindingTarget {
     Inline(MaterialRef),
 }
 
-/// Maps a [`BindingSelector`] to a material ID or inline material definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BindingRule {
     #[serde(alias = "match")]
@@ -168,7 +159,6 @@ fn default_doc_version() -> u32 {
     0
 }
 
-/// Serializable Material-Pipe document (`version`, `materials`, `bindings`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialDocument {
     #[serde(default = "default_doc_version")]
@@ -179,7 +169,6 @@ pub struct MaterialDocument {
     pub bindings: Vec<BindingRule>,
 }
 
-/// Transactional runtime material system holding named graphs, compiled plans, and bindings.
 #[derive(Debug, Clone, Default)]
 pub struct MaterialSystem {
     pub materials: BTreeMap<String, MaterialRef>,
@@ -192,7 +181,6 @@ impl MaterialSystem {
         Self::default()
     }
 
-    /// Deterministic FNV-1a state hash for rollback and reproducibility verification.
     pub fn state_hash(&self) -> u64 {
         let canonical_mats = serde_json::to_vec(&self.materials).unwrap_or_default();
         let canonical_binds = serde_json::to_vec(&self.bindings).unwrap_or_default();
@@ -209,7 +197,6 @@ impl MaterialSystem {
     }
 }
 
-/// Summary observation emitted after a committed `eval_material_doc` transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialObservation {
     pub material_count: usize,
@@ -218,7 +205,6 @@ pub struct MaterialObservation {
     pub state_hash: u64,
 }
 
-/// Resolved binding ready for baking onto a mesh, including parameter override provenance.
 #[derive(Debug, Clone)]
 pub struct ResolvedBinding {
     pub material_id: String,
@@ -242,8 +228,6 @@ fn explicit_param_keys(mref: &MaterialRef) -> BTreeSet<String> {
     }
 }
 
-/// Parses, validates, compiles, and transactionally commits a JSON `MaterialDocument`.
-/// On any parse or semantic error, `sys` is rolled back untouched and returns `[CHECK] <path>: ...`.
 pub fn eval_material_doc(
     sys: &mut MaterialSystem,
     registry: &PresetRegistry,
@@ -277,7 +261,6 @@ pub fn eval_material_doc(
         let compiled = registry
             .compile_ref(mref, &path, &BTreeMap::new())
             .map_err(|e| ensure_check(&path, e))?;
-        // Dry-run one sample to ensure runtime ops and constant expressions evaluate cleanly
         let _probe = compiled.evaluate(&SurfaceSample::default());
         working.materials.insert(id.clone(), mref.clone());
         working.compiled.insert(id.clone(), compiled);
@@ -362,8 +345,6 @@ fn selector_matches(
     }
 }
 
-/// Resolves the highest-specificity matching binding (`Tag` > `Part` > `MatId` > `Group` > `All`)
-/// for `(mesh, part_name, group)` without heuristic substring inspection.
 pub fn resolve_binding(
     sys: &MaterialSystem,
     registry: &PresetRegistry,
@@ -424,7 +405,6 @@ pub fn resolve_binding(
     }))
 }
 
-/// One resolved per-face material region partitioned by face-level `Tag` / `MatId` / `Part` / `Group` / `All` selectors (F-24).
 #[derive(Debug, Clone)]
 pub struct FaceMaterialRegion {
     pub material_id: String,
@@ -459,8 +439,6 @@ fn selector_matches_face(
     }
 }
 
-/// Resolves per-face bindings across `mesh.faces` with specificity `Tag > Part > MatId > Group > All` (F-24).
-/// Returns deterministic regions grouped by matched binding rule, preserving rule order.
 pub fn resolve_face_bindings(
     sys: &MaterialSystem,
     registry: &PresetRegistry,
@@ -530,7 +508,6 @@ pub fn resolve_face_bindings(
     Ok(out)
 }
 
-/// Discovers and loads an optional `<fixture>.material.json` sidecar adjacent to a `.forma` path.
 pub fn load_sidecar_material_system(
     forma_path: &std::path::Path,
     registry: &PresetRegistry,

@@ -1,4 +1,3 @@
-//! Session module — module declarations, re-exports, and Axum router wiring.
 pub mod agent_turn;
 pub mod compaction;
 pub mod compaction_budget;

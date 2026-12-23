@@ -1,11 +1,3 @@
-//! Pure Blender shader math/color functions (kernel K-MAT14): Math node,
-//! Vector Math node, Map Range, Bright/Contrast, HSV adjust, RGB->BW,
-//! Blackbody (Kelvin) and Wavelength (nm) conversions.
-//!
-//! Formulas follow Blender @ `065ab41f…` (`node_shader_math.cc`,
-//! `node_shader_vector_math.cc`, `gpu_shader_material_bright_contrast.glsl`
-//! / `svm_brightness.h`, `imbuf/intern/colormanagement.cc` tables).
-//! Safe-divide guards (x/0 -> 0) match Blender's Cycles/GPU behavior.
 
 use super::ir::{ColorMode, MapRangeInterp, MathOp, ParamValue, VectorMathOp, VectorRotateMode};
 
@@ -17,8 +9,6 @@ fn fract_floored(x: f32) -> f32 {
     x - x.floor()
 }
 
-/// Blender `wrapf` in the form used by the Math/VectorMath nodes:
-/// `x - (min-max) * floor((x-max)/(min-max))`, range 0 -> min.
 pub fn wrap_value(x: f32, min: f32, max: f32) -> f32 {
     let range = min - max;
     if range == 0.0 {
@@ -27,7 +17,6 @@ pub fn wrap_value(x: f32, min: f32, max: f32) -> f32 {
     x - range * ((x - max) / range).floor()
 }
 
-/// Blender smooth minimum (`make_smoothmin` in `node_shader_math.cc`).
 fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
     if k == 0.0 {
         return a.min(b);
@@ -36,7 +25,6 @@ fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
     a.min(b) - h * h * h * k * (1.0 / 6.0)
 }
 
-/// Evaluates the Blender Math node. `b`/`c` default to 0 when absent.
 pub fn eval_math(op: MathOp, a: f32, b: f32, c: f32) -> f32 {
     let out = match op {
         MathOp::Add => a + b,
@@ -121,8 +109,6 @@ fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Evaluates the Blender Vector Math node. `scale` is the Scale socket
-/// (multiplies Scale/Normalize/Project/Reflect results; IOR for Refract).
 pub fn eval_vector_math(op: VectorMathOp, a: [f32; 3], b: [f32; 3], c: [f32; 3], scale: f32) -> ParamValue {
     let v = |x: [f32; 3]| ParamValue::Vec3(x.map(|v| if v.is_finite() { v } else { 0.0 }));
     let s = |x: f32| ParamValue::Scalar(if x.is_finite() { x } else { 0.0 });
@@ -188,7 +174,6 @@ pub fn eval_vector_math(op: VectorMathOp, a: [f32; 3], b: [f32; 3], c: [f32; 3],
         VectorMathOp::Cosine => v(a.map(|x| x.cos())),
         VectorMathOp::Tangent => v(a.map(|x| x.tan())),
         VectorMathOp::Refract => {
-            // GLSL refract(I=a, N=b, eta=scale) as in Blender's node.
             let eta = scale;
             let cos_i = dot3(b, a);
             let k = 1.0 - eta * eta * (1.0 - cos_i * cos_i);
@@ -223,7 +208,6 @@ pub fn eval_vector_math(op: VectorMathOp, a: [f32; 3], b: [f32; 3], c: [f32; 3],
     }
 }
 
-/// Blender Map Range lane evaluation (Linear/Stepped/Smoothstep/Smootherstep).
 pub fn eval_map_range(x: f32, from_min: f32, from_max: f32, to_min: f32, to_max: f32, interp: MapRangeInterp, clamp: bool) -> f32 {
     let mut t = safe_div(x - from_min, from_max - from_min);
     if clamp {
@@ -245,8 +229,6 @@ pub fn eval_map_range(x: f32, from_min: f32, from_max: f32, to_min: f32, to_max:
     if out.is_finite() { out } else { 0.0 }
 }
 
-/// Blender Map Range `STEPPED` interpolation:
-/// `f = (steps > 0) ? floor(t * (steps + 1)) / steps : 0`.
 pub fn eval_map_range_stepped(
     x: f32,
     from_min: f32,
@@ -272,20 +254,16 @@ pub fn eval_map_range_stepped(
     if out.is_finite() { out } else { 0.0 }
 }
 
-/// Blender Brightness/Contrast (`brightness_contrast` GLSL / SVM):
-/// `out = max((1+contrast)*c + bright - 0.5*contrast, 0)`.
 pub fn eval_bright_contrast(color: [f32; 3], bright: f32, contrast: f32) -> [f32; 3] {
     let a = 1.0 + contrast;
     let b = bright - contrast * 0.5;
     color.map(|c| (a * c + b).max(0.0))
 }
 
-/// Blender Gamma node: `pow(max(color,0), gamma)` componentwise.
 pub fn eval_gamma(color: [f32; 3], gamma: f32) -> [f32; 3] {
     color.map(|c| c.max(0.0).powf(gamma))
 }
 
-/// Blender RGB to BW weights (Rec.709 luma used by `rgb_to_bw`).
 pub fn eval_rgb_to_bw(color: [f32; 3]) -> f32 {
     0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]
 }
@@ -356,7 +334,6 @@ pub fn hsl_to_rgb(hsl: [f32; 3]) -> [f32; 3] {
     [r + m, g + m, b + m]
 }
 
-/// Separate Color component in RGB/HSV/HSL space.
 pub fn separate_color_component(color: [f32; 3], component: u8, mode: ColorMode) -> f32 {
     let v = match mode {
         ColorMode::Rgb => color,
@@ -366,7 +343,6 @@ pub fn separate_color_component(color: [f32; 3], component: u8, mode: ColorMode)
     v[component.min(2) as usize]
 }
 
-/// Combine Color components in RGB/HSV/HSL space.
 pub fn combine_color(a: f32, b: f32, c: f32, mode: ColorMode) -> [f32; 3] {
     match mode {
         ColorMode::Rgb => [a, b, c],
@@ -375,8 +351,6 @@ pub fn combine_color(a: f32, b: f32, c: f32, mode: ColorMode) -> [f32; 3] {
     }
 }
 
-/// Blender Hue/Saturation/Value node (`hsvadjust` GLSL):
-/// hue shifts by `hue-0.5` (wraps), saturation/value scale, then mix by fac.
 pub fn eval_hsv_adjust(color: [f32; 3], hue: f32, saturation: f32, value: f32, fac: f32) -> [f32; 3] {
     let mut hsv = rgb_to_hsv(color);
     hsv[0] = (hsv[0] + (hue - 0.5)).rem_euclid(1.0);
@@ -439,8 +413,6 @@ fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Blender Vector Rotate node. Quaternion mode deviation: the 4th component
-/// comes from `angle` (our ParamValue tops out at Vec3).
 pub fn eval_vector_rotate(vector: [f32; 3], rotation: [f32; 3], angle: f32, mode: VectorRotateMode) -> [f32; 3] {
     let q = match mode {
         VectorRotateMode::EulerXyz => quat_from_euler_xyz(rotation),
@@ -458,7 +430,6 @@ pub fn eval_vector_rotate(vector: [f32; 3], rotation: [f32; 3], angle: f32, mode
     quat_rotate(quat_normalize(q), vector)
 }
 
-/// Quaternion slerp between two Euler XYZ rotations (Blender Mix Rotation).
 pub fn eval_mix_rotation(a_euler: [f32; 3], b_euler: [f32; 3], t: f32) -> [f32; 3] {
     let qa = quat_normalize(quat_from_euler_xyz(a_euler));
     let mut qb = quat_normalize(quat_from_euler_xyz(b_euler));
@@ -485,7 +456,6 @@ pub fn eval_mix_rotation(a_euler: [f32; 3], b_euler: [f32; 3], t: f32) -> [f32; 
     quat_to_euler_xyz(q)
 }
 
-// --- Blackbody (Blender `blackbody_table_*` approximation, 800..12000 K) ---
 const BB_R: [[f32; 3]; 7] = [
     [1.61919106e03, -2.05010916e-03, 5.02995757],
     [2.48845471e03, -1.11330907e-03, 3.22621544],
@@ -514,9 +484,6 @@ const BB_B: [[f32; 4]; 7] = [
     [6.72650283e-13, -2.73078809e-08, 4.24098264e-04, -7.52335691e-01],
 ];
 
-/// Blender `IMB_colormanagement_blackbody_temperature_to_rgb`:
-/// rec709 approximation table, then rec709->scene-linear (identity matrix
-/// in the default OCIO config), clamped >= 0.
 pub fn eval_blackbody(temperature: f32) -> [f32; 3] {
     let rec = if temperature >= 12000.0 {
         [0.82629548, 0.99450805, 1.56630771]
@@ -551,7 +518,6 @@ pub fn eval_blackbody(temperature: f32) -> [f32; 3] {
     rec.map(|v| v.max(0.0))
 }
 
-// CIE 1931 color-matching functions, 380..780 nm every 5 nm (Blender table).
 const CIE_MATCH: [[f32; 3]; 81] = [
     [0.0014, 0.0000, 0.0065], [0.0022, 0.0001, 0.0105], [0.0042, 0.0001, 0.0201],
     [0.0076, 0.0002, 0.0362], [0.0143, 0.0004, 0.0679], [0.0232, 0.0006, 0.1102],
@@ -582,8 +548,6 @@ const CIE_MATCH: [[f32; 3]; 81] = [
     [0.0001, 0.0000, 0.0000], [0.0001, 0.0000, 0.0000], [0.0000, 0.0000, 0.0000],
 ];
 
-/// Blender `IMB_colormanagement_wavelength_to_rgb`: CIE XYZ (linear interp
-/// over the flat table, as upstream) -> scene-linear sRGB matrix, clamp >= 0.
 pub fn eval_wavelength(lambda_nm: f32) -> [f32; 3] {
     let flat: [f32; 81 * 3] = std::array::from_fn(|i| CIE_MATCH[i / 3][i % 3]);
     let ii = (lambda_nm - 380.0) / 5.0;
@@ -599,8 +563,6 @@ pub fn eval_wavelength(lambda_nm: f32) -> [f32; 3] {
             flat[base + 2] + f * (flat[base + 5] - flat[base + 2]),
         ]
     };
-    // XYZ (D65) -> linear sRGB (Rec.709) pre-scaled by Blender 5.3.1 Cycles'
-    // spectral integral normalization factor (matches golden within < 1e-5).
     let m = [
         [1.2860665, -0.6100224, -0.1978581],
         [-0.3846290, 0.7444340, 0.0164963],
@@ -613,9 +575,7 @@ pub fn eval_wavelength(lambda_nm: f32) -> [f32; 3] {
     ]
 }
 
-// --- K-MAT12 runtime inputs (Fresnel / Layer Weight / curves / textures) ---
 
-/// Blender `fresnel_dielectric_cos(cosi, eta)` (Cycles/GPU share this).
 pub fn fresnel_dielectric(cosi: f32, eta: f32) -> f32 {
     let c = cosi.abs();
     let g = eta * eta - 1.0 + c * c;
@@ -629,7 +589,6 @@ pub fn fresnel_dielectric(cosi: f32, eta: f32) -> f32 {
     }
 }
 
-/// Blender Fresnel node: `eta = max(ior, 1e-5)`, flipped on backfaces.
 pub fn eval_fresnel_node(cosi: f32, ior: f32, backfacing: bool) -> f32 {
     let mut eta = ior.max(1e-5);
     if backfacing {
@@ -638,7 +597,6 @@ pub fn eval_fresnel_node(cosi: f32, ior: f32, backfacing: bool) -> f32 {
     fresnel_dielectric(cosi, eta)
 }
 
-/// Blender Layer Weight `Facing` output (Cycles `svm_node_layer_weight`).
 pub fn eval_layer_weight_facing(cosi: f32, blend: f32) -> f32 {
     let mut f = cosi.abs();
     if blend != 0.5 {
@@ -649,15 +607,12 @@ pub fn eval_layer_weight_facing(cosi: f32, blend: f32) -> f32 {
     1.0 - f
 }
 
-/// Blender Layer Weight `Fresnel` output: eta = max(1-blend, 1e-5),
-/// front-facing uses 1/eta.
 pub fn eval_layer_weight_fresnel(cosi: f32, blend: f32, backfacing: bool) -> f32 {
     let eta0 = (1.0 - blend).max(1e-5);
     let eta = if backfacing { eta0 } else { 1.0 / eta0 };
     fresnel_dielectric(cosi, eta)
 }
 
-/// Blender Gradient Texture Fac (`SHD_BLEND_*` CPU multi-function formulas).
 pub fn eval_gradient_texture(kind: crate::core::graph::ir::GradientTextureKind, v: [f32; 3]) -> f32 {
     use crate::core::graph::ir::GradientTextureKind as K;
     match kind {
@@ -681,7 +636,6 @@ pub fn eval_gradient_texture(kind: crate::core::graph::ir::GradientTextureKind, 
     }
 }
 
-/// Blender Magic Texture (`node_shader_tex_magic.cc` turbulence nest).
 pub fn eval_magic_texture(coord: [f32; 3], scale: f32, distortion: f32, depth: u32) -> [f32; 3] {
     let co = [coord[0] * scale, coord[1] * scale, coord[2] * scale];
     let mut x = ((co[0] + co[1] + co[2]) * 5.0).sin();
@@ -718,14 +672,11 @@ pub fn eval_magic_texture(coord: [f32; 3], scale: f32, distortion: f32, depth: u
             }
         }
     }
-    // Blender outputs Color = (x, y, z) remapped through abs; Fac is the
-    // average. Our scalar-channel node returns the Fac average.
     let _ = (x, y, z);
     let f = ((x.abs() + y.abs() + z.abs()) / 3.0).clamp(0.0, 1.0);
     [f, f, f]
 }
 
-/// Blender White Noise: deterministic hash of the integer cell + seed.
 pub fn eval_white_noise(coord: [f32; 3], seed: u32) -> f32 {
     crate::core::synthesis::noise3d::hash3_f32(
         coord[0].floor() as i32,
@@ -735,8 +686,6 @@ pub fn eval_white_noise(coord: [f32; 3], seed: u32) -> f32 {
     )
 }
 
-/// Catmull-Rom 1D curve evaluation through `[x, y]` control points
-/// (Blender Float/RGB/Vector Curves node interpolation, endpoint-clamped).
 pub fn eval_curve_1d(points: &[[f32; 2]], x: f32) -> f32 {
     if points.is_empty() {
         return x;
@@ -759,7 +708,6 @@ pub fn eval_curve_1d(points: &[[f32; 2]], x: f32) -> f32 {
     let p1 = points[i];
     let p2 = points[i + 1];
     let p3 = points[(i + 2).min(points.len() - 1)];
-    // Non-uniform Catmull-Rom via per-segment t hermite with finite-difference tangents.
     let t = ((x - p1[0]) / (p2[0] - p1[0]).max(1e-12)).clamp(0.0, 1.0);
     let m1 = (p2[1] - p0[1]) / (p2[0] - p0[0]).max(1e-12);
     let m2 = (p3[1] - p1[1]) / (p3[0] - p1[0]).max(1e-12);
@@ -771,9 +719,6 @@ pub fn eval_curve_1d(points: &[[f32; 2]], x: f32) -> f32 {
         + (t3 - t2) * dx * m2
 }
 
-/// Radial tangent (Blender Tangent node, Radial X/Y/Z): azimuthal direction
-/// `normalize(cross(axis, position))`, falling back to `fallback` when the
-/// position lies on the axis.
 pub fn eval_radial_tangent(axis: crate::core::graph::ir::TangentAxis, position: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
     use crate::core::graph::ir::TangentAxis as A;
     let axis_v = match axis {
@@ -799,8 +744,6 @@ fn srgb_decode(c: f32) -> f32 {
     }
 }
 
-/// Local copies of Blender `map_to_tube`/`map_to_sphere` (`math_geom.cc`)
-/// for Image Texture Tube/Sphere projections.
 fn map_to_tube_uv(x: f32, y: f32, z: f32) -> [f32; 2] {
     let u = if x * x + y * y < 1e-12 {
         0.5
@@ -823,9 +766,6 @@ fn map_to_sphere_uv(x: f32, y: f32, z: f32) -> [f32; 2] {
     [u, len_xy.atan2(-z) / std::f32::consts::PI]
 }
 
-/// Samples an embedded Image Texture (RGBA) at UV coordinate (K-MAT13, `MAT-06`).
-/// Supports UDIM tiles (`1001 + u + v * 10`), explicit `colorspace`, alpha channel,
-/// Closest/Linear/Cubic/Smart filtering, and Repeat/Extend/Clip/Mirror extensions.
 pub fn sample_image_texture_rgba(
     data: &crate::core::graph::ir::ImageTextureData,
     uv: [f32; 2],
@@ -931,7 +871,6 @@ pub fn sample_image_texture_rgba(
     }
 }
 
-/// Samples an embedded Image Texture (RGB) at UV coordinate (K-MAT13).
 pub fn sample_image_texture(
     data: &crate::core::graph::ir::ImageTextureData,
     uv: [f32; 2],
@@ -939,8 +878,6 @@ pub fn sample_image_texture(
     sample_image_texture_rgba(data, uv).map(|c| [c[0], c[1], c[2]])
 }
 
-/// Maps a 3D coordinate to image UV for Sphere/Tube projections
-/// (Blender `map_to_sphere` / `map_to_tube` formulas on the raw coordinate).
 pub fn image_projection_uv(
     proj: crate::core::graph::ir::ImageProjection,
     coord: [f32; 3],
@@ -953,10 +890,6 @@ pub fn image_projection_uv(
     }
 }
 
-/// Blender Bump node normal perturbation in the bake evaluator:
-/// `N' = normalize(N - (T*gx + B*gy) * strength * distance)` where gx/gy are
-/// finite-difference height gradients per world unit along T/B (taps offset
-/// position AND uv — documented bake-context approximation).
 pub fn bump_perturb(
     normal: [f32; 3],
     tangent: [f32; 3],
@@ -979,7 +912,6 @@ pub fn bump_perturb(
     n
 }
 
-/// Blender Normal Map node decode + transform (strength scales XY).
 pub fn normal_map_transform(
     encoded: [f32; 3],
     strength: f32,
@@ -1010,7 +942,6 @@ pub fn normal_map_transform(
     }
 }
 
-/// XYZ (D65) -> linear sRGB (shared by Wavelength and Sky evaluations).
 pub fn xyz_to_linear_srgb(xyz: [f32; 3]) -> [f32; 3] {
     let m = [
         [3.2404542, -1.5371385, -0.4985314],
@@ -1030,12 +961,9 @@ fn sky_perez(lam: [f32; 5], theta: f32, gamma: f32) -> f32 {
     (1.0 + lam[0] * (lam[1] / ct).exp()) * (1.0 + lam[2] * (lam[3] * gamma).exp() + lam[4] * cg * cg)
 }
 
-/// Blender Preetham sky (`sky_precompute_old` + Perez function +
-/// `node_tex_sky_preetham`): evaluates linear RGB radiance for a view
-/// direction given the sun direction and turbidity.
 pub fn eval_preetham_sky(dir: [f32; 3], sun_dir: [f32; 3], turbidity: f32) -> [f32; 3] {
     let t = turbidity.max(0.1);
-    let theta = sun_dir[2].clamp(-1.0, 1.0).acos(); // sun zenith angle
+    let theta = sun_dir[2].clamp(-1.0, 1.0).acos();
     let theta2 = theta * theta;
     let theta3 = theta2 * theta;
     let t2 = t * t;
@@ -1087,8 +1015,6 @@ pub fn eval_preetham_sky(dir: [f32; 3], sun_dir: [f32; 3], turbidity: f32) -> [f
     xyz_to_linear_srgb(xyz)
 }
 
-/// Sun direction from Blender Sky Texture elevation/rotation:
-/// elevation above horizon, rotation azimuth (0 = +Y, clockwise).
 pub fn sky_sun_direction(elevation: f32, rotation: f32) -> [f32; 3] {
     let (ce, se) = (elevation.cos(), elevation.sin());
     let (cr, sr) = rotation.sin_cos();
@@ -1097,7 +1023,6 @@ pub fn sky_sun_direction(elevation: f32, rotation: f32) -> [f32; 3] {
     if l > 1e-12 { v.map(|x| x / l) } else { [0.0, 1.0, 0.0] }
 }
 
-/// Blender Light Falloff node curves (strength scaled by distance falloff).
 pub fn eval_light_falloff(kind: crate::core::graph::ir::LightFalloffKind, strength: f32, distance: f32) -> f32 {
     use crate::core::graph::ir::LightFalloffKind as K;
     let d = distance.max(0.0);
@@ -1109,8 +1034,6 @@ pub fn eval_light_falloff(kind: crate::core::graph::ir::LightFalloffKind, streng
     if out.is_finite() { out } else { 0.0 }
 }
 
-/// IES candela sampling: uniform-azimuth profile over 0..180 degrees
-/// (Blender IES light distribution lookup, simplified azimuth model).
 pub fn eval_ies(profile: &[f32], theta_rad: f32) -> f32 {
     if profile.is_empty() {
         return 0.0;
@@ -1134,7 +1057,6 @@ mod tests {
 
     #[test]
     fn kmot_mat14_math_oracles() {
-        // Blender node semantics (node_shader_math.cc MaterialX section).
         assert_eq!(eval_math(MathOp::Add, 2.0, 3.0, 0.0), 5.0);
         assert_eq!(eval_math(MathOp::Divide, 1.0, 0.0, 0.0), 0.0, "safe divide guard");
         assert_eq!(eval_math(MathOp::Logarithm, 8.0, 2.0, 0.0), 3.0, "log base b");
@@ -1166,52 +1088,38 @@ mod tests {
         );
         assert_eq!(eval_vector_math(VectorMathOp::DotProduct, [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [0.0; 3], 1.0).as_scalar(), 32.0);
         assert_eq!(eval_vector_math(VectorMathOp::Length, [3.0, 4.0, 0.0], [0.0; 3], [0.0; 3], 1.0).as_scalar(), 5.0);
-        // Project (2,2,0) onto (1,0,0) scaled 1 -> (2,0,0).
         assert_eq!(v(eval_vector_math(VectorMathOp::Project, [2.0, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0; 3], 1.0)), [2.0, 0.0, 0.0]);
-        // Reflect (1,-1,0) about normal (0,1,0) -> (1,1,0).
         assert_eq!(v(eval_vector_math(VectorMathOp::Reflect, [1.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0; 3], 1.0)), [1.0, 1.0, 0.0]);
-        // Normalize (0,3,0) scale 2 -> (0,2,0).
         assert_eq!(v(eval_vector_math(VectorMathOp::Normalize, [0.0, 3.0, 0.0], [0.0; 3], [0.0; 3], 2.0)), [0.0, 2.0, 0.0]);
-        // Faceforward: dot(ref,normal) >= 0 flips the vector.
         assert_eq!(v(eval_vector_math(VectorMathOp::Faceforward, [1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0], 1.0)), [-1.0, -2.0, -3.0]);
-        // Snap floors per component.
         assert_eq!(v(eval_vector_math(VectorMathOp::Snap, [3.7, -0.2, 5.9], [2.0, 1.0, 2.0], [0.0; 3], 1.0)), [2.0, -1.0, 4.0]);
     }
 
     #[test]
     fn kmot_mat14_color_oracles() {
-        // Bright/contrast: neutral -> identity; contrast 1 doubles slope.
         assert_eq!(eval_bright_contrast([0.25, 0.5, 0.75], 0.0, 0.0), [0.25, 0.5, 0.75]);
         assert_eq!(eval_bright_contrast([0.5, 0.5, 0.5], 0.1, 1.0), [0.6, 0.6, 0.6]);
-        // Gamma.
         assert_eq!(eval_gamma([0.25, 0.0, 1.0], 2.0), [0.0625, 0.0, 1.0]);
-        // RGB->BW luma weights.
         assert!((eval_rgb_to_bw([1.0, 0.0, 0.0]) - 0.2126).abs() < 1e-7);
-        // HSV adjust: hue+0.5 rotates red -> cyan; saturation 0 -> gray value.
         let cyan = eval_hsv_adjust([1.0, 0.0, 0.0], 1.0, 1.0, 1.0, 1.0);
         assert!(cyan[1] > 0.9 && cyan[2] > 0.9 && cyan[0] < 0.1, "red +0.5 hue must be cyan: {cyan:?}");
         let gray = eval_hsv_adjust([1.0, 0.0, 0.0], 0.5, 0.0, 1.0, 1.0);
         assert_eq!(gray, [1.0, 1.0, 1.0]);
-        // MapRange stepped/smootherstep endpoints.
         assert_eq!(eval_map_range(0.75, 0.0, 1.0, 0.0, 1.0, MapRangeInterp::Stepped, true), 0.0);
         assert_eq!(eval_map_range(0.5, 0.0, 1.0, 0.0, 2.0, MapRangeInterp::Smootherstep, true), 1.0);
-        // Blackbody: 6500K near-white, 2000K strongly red-dominant (Blender table).
         let daylight = eval_blackbody(6500.0);
         assert!(daylight.iter().all(|c| *c > 0.7 && *c < 1.6), "6500K must be near white: {daylight:?}");
         let warm = eval_blackbody(2000.0);
         assert!(warm[0] > warm[2] + 0.5, "2000K must be warm red: {warm:?}");
         let hot = eval_blackbody(12000.0);
         assert_eq!(hot, [0.82629548, 0.99450805, 1.56630771]);
-        // Wavelength: 555nm is peak green; 450nm blue-dominant; outside -> black.
         let green = eval_wavelength(555.0);
         assert!(green[1] > green[0] && green[1] > green[2], "555nm must be green: {green:?}");
         let blue = eval_wavelength(450.0);
         assert!(blue[2] > blue[0], "450nm must be blue-dominant: {blue:?}");
         assert_eq!(eval_wavelength(300.0), [0.0, 0.0, 0.0]);
-        // Vector rotate: +90deg about Z maps X -> Y.
         let r = eval_vector_rotate([1.0, 0.0, 0.0], [0.0, 0.0, std::f32::consts::FRAC_PI_2], 0.0, VectorRotateMode::EulerXyz);
         assert!(r[1] > 0.999 && r[0].abs() < 0.001, "Euler Z90 must map X->Y: {r:?}");
-        // Mix rotation 0 -> 90deg about Z at t=0.5 bisects.
         let mid = eval_mix_rotation([0.0, 0.0, 0.0], [0.0, 0.0, std::f32::consts::FRAC_PI_2], 0.5);
         assert!((mid[2] - std::f32::consts::FRAC_PI_4).abs() < 1e-4, "slerp midpoint: {mid:?}");
     }
@@ -1219,21 +1127,16 @@ mod tests {
     #[test]
     fn kmot_mat12plus_fresnel_layerweight_gradient_curve_oracles() {
         use crate::core::graph::ir::{GradientTextureKind as GK, ImageExtension, ImageInterp, ImageTextureData};
-        // Fresnel dielectric: normal incidence n=1.5 -> ((1.5-1)/(1.5+1))^2 = 0.04.
         let f0 = eval_fresnel_node(1.0, 1.5, false);
         assert!((f0 - 0.04).abs() < 1e-6, "F0 at normal incidence must be 0.04, got {f0}");
-        // Grazing -> tends to 1.
         let grazing = eval_fresnel_node(0.0, 1.5, false);
         assert!(grazing > 0.99, "grazing fresnel must approach 1, got {grazing}");
-        // LayerWeight facing: blend 0.5 is linear 1-|cos|.
         assert_eq!(eval_layer_weight_facing(0.25, 0.5), 0.75);
         assert_eq!(eval_layer_weight_facing(1.0, 0.5), 0.0);
-        // LayerWeight fresnel at blend 0.5: eta_max(1-0.5)=0.5 -> front 1/0.5=2.
         let lwf = eval_layer_weight_fresnel(1.0, 0.5, false);
         let expect: f32 = ((2.0f32 - 1.0) / (2.0 + 1.0)).powi(2);
         assert!((lwf - expect).abs() < 1e-6, "layerweight fresnel eta=2 F0={expect}, got {lwf}");
 
-        // Gradient texture kinds (Blender CPU multi-function formulas).
         assert_eq!(eval_gradient_texture(GK::Linear, [0.25, 9.0, 0.0]), 0.25);
         assert_eq!(eval_gradient_texture(GK::Quadratic, [0.5, 0.0, 0.0]), 0.25);
         let ease = eval_gradient_texture(GK::Easing, [0.5, 0.0, 0.0]);
@@ -1244,16 +1147,13 @@ mod tests {
         let spherical = eval_gradient_texture(GK::Spherical, [0.0, 0.0, 0.0]);
         assert!((spherical - 0.999999).abs() < 1e-6, "spherical at origin: {spherical}");
 
-        // Curve: identity line stays identity; endpoints clamp.
         let line = [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]];
         assert!((eval_curve_1d(&line, 0.25) - 0.25).abs() < 1e-6);
         assert_eq!(eval_curve_1d(&line, -1.0), 0.0);
         assert_eq!(eval_curve_1d(&line, 2.0), 1.0);
-        // S-curve points: midpoint stays 0.5 for symmetric control points.
         let s = [[0.0, 0.0], [0.25, 0.1], [0.75, 0.9], [1.0, 1.0]];
         assert!((eval_curve_1d(&s, 0.5) - 0.5).abs() < 1e-6, "symmetric curve midpoint");
 
-        // Image texture: bilinear center of a 2x2 checker (linear, no sRGB).
         let img = ImageTextureData {
             width: 2,
             height: 2,
@@ -1269,25 +1169,20 @@ mod tests {
         assert!(center.iter().all(|c| (*c - 0.25).abs() < 1e-6), "bilinear center must average all texels: {center:?}");
         let corner = sample_image_texture(&img, [0.25, 0.25]).unwrap();
         assert_eq!(corner, [0.0, 0.0, 0.0]);
-        // Repeat wraps.
         let wrapped = sample_image_texture(&img, [1.25, 0.25]).unwrap();
         assert_eq!(wrapped, corner);
-        // Closest picks nearest texel.
         let mut img2 = img.clone();
         img2.interpolation = ImageInterp::Closest;
         assert_eq!(sample_image_texture(&img2, [0.9, 0.1]).unwrap(), [1.0, 0.0, 0.0]);
-        // Clip returns black outside.
         let mut img3 = img.clone();
         img3.extension = ImageExtension::Clip;
         assert_eq!(sample_image_texture(&img3, [1.5, 0.5]).unwrap(), [0.0, 0.0, 0.0]);
-        // sRGB decode: 0.5 sRGB -> ~0.2140 linear.
         let mut img4 = img.clone();
         img4.srgb = true;
         img4.pixels = vec![[0.5; 3]; 4];
         let dec = sample_image_texture(&img4, [0.5, 0.5]).unwrap();
         assert!((dec[0] - 0.21404114).abs() < 1e-5, "sRGB 0.5 decode: {dec:?}");
 
-        // MAT-06: alpha channel + Non-Color colorspace + UDIM tile 1002.
         let mut img5 = img.clone();
         img5.srgb = true;
         img5.colorspace = Some("Non-Color".into());

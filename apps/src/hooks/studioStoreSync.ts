@@ -26,10 +26,6 @@ function normalizeProps(
   };
 }
 
-/**
- * Applies a composition update safely even when `compositions` was empty (`DEFAULT_WORKSPACE_COMPOSITION`
- * hadn't been materialized into state yet) so early user edits are never silently dropped.
- */
 export function applyCompositionMutation(
   compositions: StudioComposition[],
   activeCompositionId: string,
@@ -62,10 +58,6 @@ export interface MergeBackendCompositionsOptions {
   activeCompositionId: string;
 }
 
-/**
- * Reconciles backend-scanned compositions with local state without discarding non-first backend
- * items or overwriting dirty unsaved user edits on window focus/visibility sync.
- */
 export function mergeBackendCompositions(
   opts: MergeBackendCompositionsOptions,
 ): { compositions: StudioComposition[]; activeCompositionId: string } {
@@ -99,7 +91,6 @@ export function mergeBackendCompositions(
     merged.push(normalizedRemote);
   }
 
-  // Preserve unsaved dirty local compositions (and locally persisted compositions while backend scan is empty)
   for (const localItem of local) {
     if (!localItem?.id || seen.has(localItem.id)) continue;
     if (dirtyIds.has(localItem.id) || backend.length === 0) {

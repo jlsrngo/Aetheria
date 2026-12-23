@@ -1,16 +1,7 @@
-//! Stroke boolean operations (kernel K-GP21): Union / Intersection /
-//! Difference / Xor over closed loops projected onto their Newell
-//! plane. Implementation: split both rings at proper intersections,
-//! classify each sub-segment by midpoint containment, keep directed
-//! edges per the operation truth table, and stitch them back into
-//! loops. Deviasi v1: coplanar loops assumed; collinear overlapping
-//! edges and vertex-on-edge degeneracies are not split (classification
-//! by midpoint still applies).
 
 use crate::core::math::Vec3;
 use std::collections::HashMap;
 
-/// Boolean operation over two closed loops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpBooleanOp {
     Union,
@@ -47,9 +38,6 @@ fn point_in_polygon(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
     inside
 }
 
-/// Proper segment intersection; returns `(point, s, t)` with params on
-/// segments a->b and c->d. Endpoint touches kept only when the other
-/// parameter is strictly interior.
 fn seg_intersect(
     a: (f64, f64),
     b: (f64, f64),
@@ -118,8 +106,6 @@ fn split_ring(
                 let _ = self_idx;
                 cuts.entry(key).or_default().push((s, p));
             }
-            // Split at vertices of `other` lying strictly inside edge `a->b`
-            // (handles T-junctions and overlapping collinear segments).
             if ab_len2 > 1e-24 {
                 let s = ((c.0 - a.0) * ab.0 + (c.1 - a.1) * ab.1) / ab_len2;
                 if s > 1e-9 && s < 1.0 - 1e-9 {
@@ -174,9 +160,6 @@ fn qkey(p: (f64, f64)) -> (i64, i64) {
     ((p.0 * 1e9).round() as i64, (p.1 * 1e9).round() as i64)
 }
 
-/// Clockwise sweep angle in `(0, TAU]` from backward edge `-in_dir` to
-/// candidate outgoing edge `out_dir`: picks the sharpest left turn first so
-/// 4-way figure-8 crossings trace simple CCW/CW faces cleanly.
 fn cw_turn_angle(in_dir: (f64, f64), out_dir: (f64, f64)) -> f64 {
     let bx = -in_dir.0;
     let by = -in_dir.1;
@@ -245,8 +228,6 @@ fn stitch(edges: Vec<SubSeg>) -> Vec<Vec<(f64, f64)>> {
     loops
 }
 
-/// Boolean over two closed 3D loops (coplanar assumed). Returns
-/// result mother loops in 3D (holes appear as nested loops).
 pub fn gp_boolean_loops(
     a_in: &[Vec3],
     b_in: &[Vec3],
@@ -270,7 +251,6 @@ pub fn gp_boolean_loops(
     if a3.len() < 3 || b3.len() < 3 {
         return Vec::new();
     }
-    // Plane basis from A's Newell normal.
     let mut normal = Vec3::ZERO;
     for i in 0..a3.len() {
         normal = normal + a3[i].cross(a3[(i + 1) % a3.len()]);
@@ -389,7 +369,6 @@ pub fn gp_boolean_loops(
         .collect()
 }
 
-/// Carver: `stroke - cutter` (difference).
 pub fn gp_carver(stroke: &[Vec3], cutter: &[Vec3]) -> Vec<Vec<Vec3>> {
     gp_boolean_loops(stroke, cutter, GpBooleanOp::Difference)
 }
@@ -418,8 +397,8 @@ mod tests {
 
     #[test]
     fn boolean_overlapping_squares_areas() {
-        let a = sq(0.0, 0.0, 1.0); // area 4
-        let b = sq(1.0, 1.0, 1.0); // overlap 1x1 = 1
+        let a = sq(0.0, 0.0, 1.0);
+        let b = sq(1.0, 1.0, 1.0);
         let union = gp_boolean_loops(&a, &b, GpBooleanOp::Union);
         assert!((total_area(&union) - 7.0).abs() < 1e-6, "union={:?}", union.len());
         let inter = gp_boolean_loops(&a, &b, GpBooleanOp::Intersection);
@@ -441,7 +420,6 @@ mod tests {
         assert!((total_area(&union) - 8.0).abs() < 1e-6);
         let inter = gp_boolean_loops(&a, &far, GpBooleanOp::Intersection);
         assert!(inter.is_empty());
-        // B fully inside A: difference = outer + hole loop.
         let inner = sq(0.0, 0.0, 0.5);
         let diff = gp_boolean_loops(&a, &inner, GpBooleanOp::Difference);
         assert_eq!(diff.len(), 2, "outer + hole: {diff:?}");
@@ -450,7 +428,6 @@ mod tests {
 
     #[test]
     fn boolean_collinear_overlap_t_junction_and_xor_turning_angle() {
-        // Two rectangles sharing collinear top/bottom edges: [0,2]x[0,2] and [1,3]x[0,2].
         let a = vec![
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(2.0, 0.0, 0.0),
@@ -479,7 +456,6 @@ mod tests {
         assert_eq!(xor.len(), 2);
         assert!((total_area(&xor) - 4.0).abs() < 1e-6, "collinear xor area=4");
 
-        // T-junction: triangle with two vertices lying on A's edges.
         let tri = vec![
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(3.0, 1.0, 0.0),
@@ -489,7 +465,6 @@ mod tests {
         assert_eq!(tri_union.len(), 1);
         assert!((total_area(&tri_union) - 4.5).abs() < 1e-6, "T-junction union area=4.5");
 
-        // 4-way figure-8 crossing in XOR produces two simple non-crossing L-loops.
         let s1 = sq(0.0, 0.0, 1.0);
         let s2 = sq(1.0, 1.0, 1.0);
         let xor_fig8 = gp_boolean_loops(&s1, &s2, GpBooleanOp::Xor);

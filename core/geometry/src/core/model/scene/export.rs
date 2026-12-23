@@ -1,4 +1,3 @@
-//! Scene/part export (GLB/OBJ/STL/3MF/STEP/blend dispatch) and placed-node mapping.
 use crate::export_opts::{write_glb_bytes_opts_named, GlbOptions};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::invariants::MeshInvariants;
@@ -10,14 +9,10 @@ use std::sync::Arc;
 use super::types::{Scene, SceneError};
 
 impl Scene {
-    /// Export `mesh` (typically from [`Scene::merged_mesh`]) to in-memory bytes by extension,
-    /// using this scene's model unit.
     pub fn export_mesh_bytes(&self, mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
         crate::export_opts::export_mesh_bytes_opts(mesh, ext, &self.glb_options(true))
     }
 
-    /// Per-node glTF `extras`: the part's validity and size (in model units) and its export pivot, so a
-    /// downstream importer or QA step can trust the asset without re-checking it.
     fn node_extras(&self, mesh: &PolyMesh, inv: &MeshInvariants) -> serde_json::Value {
         serde_json::json!({
             "sculta": {
@@ -31,13 +26,10 @@ impl Scene {
         })
     }
 
-    /// glTF writer options for this scene: model unit plus the scene's export settings.
     pub fn glb_options(&self, yup: bool) -> GlbOptions {
         GlbOptions::new(yup, self.unit).with_settings(self.export_settings)
     }
 
-    /// Export the selected or last modified part as GLB, preserving its name.
-    /// A scene with only instances is exported as a merged mesh.
     pub fn export_part_glb_bytes(&self, part: Option<&str>) -> Result<Vec<u8>, SceneError> {
         if let Some(name) = part.or_else(|| self.last_part_name()) {
             let mesh = self.get_part(name)?;
@@ -49,8 +41,6 @@ impl Scene {
             .map_err(SceneError::OpFailed)
     }
 
-    /// Export ALL named scene parts and lightweight instances as a hierarchical glTF 2.0 `.glb`
-    /// with automatic O(V) structural/geometric deduplication.
     pub fn export_scene_glb_bytes(&self, yup: bool) -> Result<Vec<u8>, SceneError> {
         let opts = GlbSceneOptions {
             yup,
@@ -59,14 +49,10 @@ impl Scene {
         self.export_scene_glb_bytes_with_options(opts)
     }
 
-    /// Export ALL named scene parts and lightweight instances with explicit `GlbSceneOptions`
-    /// (including opt-in `EXT_mesh_gpu_instancing` via the quantized `int4` packaging policy).
     pub fn export_scene_glb_bytes_with_options(
         &self,
         opts: GlbSceneOptions,
     ) -> Result<Vec<u8>, SceneError> {
-        // Each part is written relative to its pivot (its own, else the scene default) and its node
-        // is moved there, so world placement is unchanged. Instances keep their prototype's origin.
         let prepared: Vec<(Arc<PolyMesh>, crate::math::Vec3)> = self
             .parts
             .values()
@@ -93,9 +79,6 @@ impl Scene {
                 });
             }
         }
-        // Deduplication re-derives each node's transform from a shared prototype, which would move
-        // the node origin off the pivot that was asked for, so a scene that uses pivots keeps one
-        // mesh per part. Explicit `inst(...)` instances still share their prototype.
         let mut opts = opts;
         if self.export_settings.pivot != crate::mesh::Pivot::Origin
             || self.parts.values().any(|e| e.mesh.pivot.is_some())
@@ -113,7 +96,6 @@ impl Scene {
             .map_err(SceneError::OpFailed)
     }
 
-    /// Iterate named parts followed by lightweight instances, including each world placement.
     pub fn placed_nodes(&self) -> impl Iterator<Item = SceneExportNode<'_>> {
         let parts = self.parts.iter().map(|(name, entry)| SceneExportNode {
             name,
@@ -134,11 +116,8 @@ impl Scene {
         parts.chain(instances)
     }
 
-    /// Build a new scene of named meshes by mapping every placed vertex in world space.
-    /// Instances become independent parts. Groups and the selected named part are preserved.
     pub fn map_world_vertices(&self, map: impl Fn(Vec3) -> Vec3) -> Self {
         let mut out = Self::new();
-        // Coordinate changes preserve face counts. Open meshes must remain available for diagnostics.
         out.strict_manifold = false;
         out.max_faces_per_part = 0;
         out.allow_fs_import = self.allow_fs_import;
@@ -155,7 +134,6 @@ impl Scene {
             for point in &mut mesh.verts {
                 *point = map(*point);
             }
-            // An instance's generated name can coincide with an existing named part.
             let mut name = node.name.to_owned();
             let mut suffix = 2;
             while out.parts.contains_key(&name) {
@@ -176,7 +154,6 @@ impl Scene {
         out
     }
 
-    /// Collect every named scene part and transformed lightweight instance for multi-object export.
     fn collect_scene_meshes(
         &self,
     ) -> Result<Vec<(String, std::borrow::Cow<'_, PolyMesh>)>, SceneError> {
@@ -189,8 +166,6 @@ impl Scene {
             .collect())
     }
 
-    /// Export ALL named scene parts and lightweight instances to in-memory bytes by extension
-    /// (`glb`, `obj`, `stl`, `3mf`, `step`, `stp`, `png`, `svg`).
     pub fn export_scene_bytes(&self, ext: &str) -> Result<Vec<u8>, SceneError> {
         match ext.trim_start_matches('.').to_lowercase().as_str() {
             "glb" => self.export_scene_glb_bytes(true),
@@ -234,8 +209,6 @@ impl Scene {
         }
     }
 
-    /// Export all named scene parts as a multi-part scene file
-    /// (`.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.stp`, `.png`, `.svg`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_scene_path(&self, path: &Path) -> Result<usize, SceneError> {
         let ext = path

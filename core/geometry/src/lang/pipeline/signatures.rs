@@ -1,8 +1,6 @@
-//! Positional/keyword arity tables and unknown-name hints.
 use super::prelude::*;
 use super::*;
 
-/// Maximum number of positional arguments each function accepts.
 pub(crate) fn max_call_positional(name: &str) -> Option<usize> {
     Some(match name {
         "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => 1,
@@ -41,7 +39,6 @@ pub(crate) fn max_call_positional(name: &str) -> Option<usize> {
     })
 }
 
-/// Most positional arguments each pipeline op reads (not counting the piped mesh).
 pub(crate) fn max_pipe_positional(op_name: &str) -> Option<usize> {
     Some(match op_name {
         "add" | "union" | "cut" | "sub" | "diff" | "intersect" => 1,
@@ -95,9 +92,6 @@ pub(crate) fn check_positional_count(
     ))
 }
 
-/// `slots` names the parameter each positional argument fills, in order. Fails when there are more
-/// positional arguments than slots, or when a filled slot's parameter is also given by keyword. Such
-/// an argument used to be ignored: deform("curve", path=p, "x") warped along z.
 pub(crate) fn check_positional_slots(
     n: usize,
     slots: &[&str],
@@ -241,7 +235,6 @@ pub(crate) const PIPE_OP_NAMES: &[&str] = &[
     "laplacian_deform",
 ];
 
-/// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
 pub(crate) fn unknown_name_hint(name: &str, known: &[&str]) -> String {
     let lower = name.to_lowercase();
     let best = known.iter().map(|k| (edit_distance(&lower, k), *k)).min();
@@ -252,7 +245,6 @@ pub(crate) fn unknown_name_hint(name: &str, known: &[&str]) -> String {
     format!("{suggestion}; accepted: {}", known.join(", "))
 }
 
-/// Append a compact 1-line usage signature when a progressive-topic op fails so agents can self-correct without an extra `inspect(topic=...)` turn.
 pub(crate) fn attach_topic_usage_hint(name: &str, err: String) -> String {
     if let Some(usage) = crate::lang::op_usage_hint(name) {
         if !err.contains("usage:") {

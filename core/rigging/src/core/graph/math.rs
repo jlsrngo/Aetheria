@@ -117,7 +117,6 @@ impl Vec3 {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
 
-    /// Return an arbitrary unit vector orthogonal to `self`.
     pub fn any_orthogonal(self) -> Self {
         let n = self.normalize_or_zero();
         if n.length_sq() < 0.5 {
@@ -204,7 +203,6 @@ impl Neg for Vec3 {
     }
 }
 
-/// Unit quaternion stored in (x, y, z, w) order.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Quat {
     pub x: f64,
@@ -365,7 +363,6 @@ impl Quat {
         v + t * self.w + qv.cross(t)
     }
 
-    /// Shortest-arc SLERP.
     pub fn slerp(self, mut rhs: Self, t: f64) -> Self {
         let mut d = self.dot(rhs);
         if d < 0.0 {
@@ -395,19 +392,16 @@ impl Quat {
         .normalize()
     }
 
-    /// Exact shortest-arc rotation angle between two unit quaternions in [0, pi].
     pub fn angle_between(self, rhs: Self) -> f64 {
         let d = self.dot(rhs).abs().clamp(0.0, 1.0);
         2.0 * d.acos()
     }
 
-    /// Map unit quaternion to so(3) rotation vector (axis * angle in [-pi, pi]).
     pub fn log_so3(self) -> Vec3 {
         let q = if self.w < 0.0 { self.neg_sign() } else { self };
         let v = q.vec();
         let v_len = v.length();
         if v_len < 1e-12 {
-            // Small-angle Taylor series: 2 * v / w
             if q.w.abs() > 1e-12 {
                 v * (2.0 / q.w)
             } else {
@@ -419,7 +413,6 @@ impl Quat {
         }
     }
 
-    /// Map so(3) rotation vector (axis * angle) to unit quaternion.
     pub fn exp_so3(v: Vec3) -> Self {
         let angle = v.length();
         if angle < 1e-12 {
@@ -431,7 +424,6 @@ impl Quat {
         }
     }
 
-    /// Decompose `self` into (swing, twist) around unit `axis` such that `self == swing * twist`.
     pub fn swing_twist(self, axis: Vec3) -> (Self, Self) {
         let u = axis.normalize_or_zero();
         let v = self.vec();
@@ -466,7 +458,6 @@ impl Quat {
         )
     }
 
-    /// Convert proper orthonormal rotation matrix (det = +1) to unit quaternion (Shepperd's method).
     pub fn from_mat3(m: &Mat3) -> Self {
         let m00 = m.get(0, 0);
         let m11 = m.get(1, 1);
@@ -510,7 +501,6 @@ impl Quat {
     }
 }
 
-/// Column-major 3x3 matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Mat3 {
     pub cols: [Vec3; 3],
@@ -622,8 +612,6 @@ impl Mat3 {
         Self::from_cols(a * b.x, a * b.y, a * b.z)
     }
 
-    /// 3x3 cyclic Jacobi eigendecomposition for symmetric matrices:
-    /// returns `(eigenvalues, R)` where `R * diag(eigenvalues) * R^T == self` and `det(R) == +1`.
     pub fn jacobi_eigen_symmetric(&self, sweeps: usize) -> (Vec3, Mat3) {
         let mut a = [[0.0f64; 3]; 3];
         for r in 0..3 {
@@ -744,7 +732,6 @@ impl Transform {
         }
     }
 
-    /// Rigid inverse (assuming uniform non-zero scale; exact for rigid scale = 1).
     pub fn inverse_rigid(&self) -> Self {
         let inv_rot = self.rot.conjugate();
         let inv_scale = Vec3::new(
@@ -883,7 +870,6 @@ impl Aabb {
     }
 }
 
-/// Row-major dense matrix for Jacobian IK, thin SVD, and null-space projections.
 #[derive(Debug, Clone)]
 pub struct DMat {
     pub rows: usize,
@@ -893,11 +879,8 @@ pub struct DMat {
 
 #[derive(Debug, Clone)]
 pub struct ThinSvd {
-    /// Left singular vectors: `m x r`
     pub u: DMat,
-    /// Singular values (non-negative, descending): length `r = min(m, n)`
     pub s: Vec<f64>,
-    /// Right singular vectors: `n x r`
     pub v: DMat,
 }
 
@@ -972,7 +955,6 @@ impl DMat {
         Self { rows: self.rows, cols: self.cols, data }
     }
 
-    /// Thin SVD via one-sided Jacobi rotations (handles both `m >= n` and `m < n`).
     pub fn svd_thin(&self) -> ThinSvd {
         if self.rows == 0 || self.cols == 0 {
             return ThinSvd {
@@ -994,8 +976,8 @@ impl DMat {
         let n = self.cols;
         assert!(m >= n);
 
-        let mut u = self.clone(); // m x n
-        let mut v = DMat::identity(n); // n x n
+        let mut u = self.clone();
+        let mut v = DMat::identity(n);
 
         let max_sweeps = 60;
         for _ in 0..max_sweeps {
@@ -1065,7 +1047,6 @@ impl DMat {
             }
         }
 
-        // Sort singular triplets descending by sigma.
         let mut order: Vec<usize> = (0..n).collect();
         order.sort_by(|&a, &b| s_vals[b].total_cmp(&s_vals[a]));
 
@@ -1085,7 +1066,6 @@ impl DMat {
         ThinSvd { u: u_sorted, s: s_sorted, v: v_sorted }
     }
 
-    /// Damped pseudoinverse `J^# = V * diag(s / (s^2 + lambda^2)) * U^T` (size `n x m`).
     pub fn damped_pseudoinverse(&self, lambda: f64) -> DMat {
         let svd = self.svd_thin();
         let r = svd.s.len();

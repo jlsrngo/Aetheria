@@ -1,4 +1,3 @@
-//! Tests for per-corner vertex colors (`Face::colors`), `op_vcolor`, and glTF 2.0 `COLOR_0` export/import.
 
 use geometry::core::export::write_glb_bytes;
 use geometry::core::import::read_glb_bytes_with_opts;
@@ -34,7 +33,6 @@ fn vcolor_height_gradient_and_glb_color0_roundtrip() {
     let inv = MeshInvariants::compute(&painted);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "inv={inv:?}");
 
-    // Verify top corners match `high` and bottom corners match `low`.
     let mut saw_low = false;
     let mut saw_high = false;
     for f in &painted.faces {
@@ -56,7 +54,6 @@ fn vcolor_height_gradient_and_glb_color0_roundtrip() {
     }
     assert!(saw_low && saw_high);
 
-    // Export single-part GLB and inspect COLOR_0 accessor.
     let glb = write_glb_bytes(&painted, true).expect("write_glb_bytes");
     let doc = parse_glb_json(&glb);
     let prim = &doc["meshes"][0]["primitives"][0];
@@ -66,17 +63,15 @@ fn vcolor_height_gradient_and_glb_color0_roundtrip() {
     let pos_acc_idx = prim["attributes"]["POSITION"].as_u64().expect("POSITION") as usize;
     let col_acc = &doc["accessors"][col_acc_idx];
     let pos_acc = &doc["accessors"][pos_acc_idx];
-    assert_eq!(col_acc["componentType"].as_u64(), Some(5123)); // UNSIGNED_SHORT
+    assert_eq!(col_acc["componentType"].as_u64(), Some(5123));
     assert_eq!(col_acc["normalized"].as_bool(), Some(true));
     assert_eq!(col_acc["type"].as_str(), Some("VEC4"));
     assert_eq!(col_acc["count"].as_u64(), pos_acc["count"].as_u64());
 
-    // Plain uncolored mesh must NOT emit COLOR_0.
     let plain_glb = write_glb_bytes(&cube, true).expect("plain glb");
     let plain_doc = parse_glb_json(&plain_glb);
     assert!(plain_doc["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"].is_null());
 
-    // Roundtrip through GLB importer preserves Face::colors accurately.
     let imported = read_glb_bytes_with_opts(&glb, Some(true)).expect("read_glb_bytes");
     assert!(imported.faces.iter().all(|f| f.colors.len() == f.verts.len()));
     let mut rt_low = false;

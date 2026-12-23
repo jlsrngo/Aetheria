@@ -3,8 +3,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 const COR_SIGMA_SQ: f64 = 0.1 * 0.1;
 
-/// Exact Le & Hodgins (SIGGRAPH 2016) pairwise weight similarity kernel `s(w_p, w_v)`
-/// evaluated over sparse up-to-4-influence skin weight vectors.
 #[inline]
 pub fn weight_similarity(
     jp: &[u16; 4],
@@ -12,7 +10,6 @@ pub fn weight_similarity(
     jv: &[u16; 4],
     wv: &[f32; 4],
 ) -> f64 {
-    // Collect shared non-zero bone weights between p and v (at most 4 shared bones!)
     let mut shared: [(f64, f64); 4] = [(0.0, 0.0); 4];
     let mut n_shared = 0usize;
     for a in 0..4 {
@@ -40,15 +37,12 @@ pub fn weight_similarity(
             let (wpk, wvk) = shared[k];
             let diff = wpj * wvk - wpk * wvj;
             let term = wpj * wpk * wvj * wvk * (-(diff * diff) / COR_SIGMA_SQ).exp();
-            // Symmetric sum over j != k counts both (j,k) and (k,j)
             sum += 2.0 * term;
         }
     }
     sum
 }
 
-/// Precompute Le & Hodgins (SIGGRAPH 2016) area-weighted optimal Centers of Rotation `p_i*`
-/// once at bind time, accelerated via weight-pair seeding + triangle-adjacency BFS.
 pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
     let mesh = &skinned.mesh;
     let n_verts = mesh.positions.len();
@@ -57,13 +51,11 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
         return Vec::new();
     }
 
-    // 1. Precompute per-triangle centroid, area, and averaged top-4 weight vector
     let mut tri_centroids = Vec::with_capacity(n_tris);
     let mut tri_areas = Vec::with_capacity(n_tris);
     let mut tri_joints: Vec<[u16; 4]> = Vec::with_capacity(n_tris);
     let mut tri_weights: Vec<[f32; 4]> = Vec::with_capacity(n_tris);
 
-    // Vertex -> incident triangles & triangle -> adjacent triangles for fast local BFS
     let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); n_verts];
 
     for (ti, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
@@ -76,7 +68,6 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
         vert_tris[i1 as usize].push(ti);
         vert_tris[i2 as usize].push(ti);
 
-        // Merge & average vertex weights over triangle corners
         let mut accum: Vec<(u16, f32)> = Vec::with_capacity(12);
         for &vi in &[i0 as usize, i1 as usize, i2 as usize] {
             for k in 0..4 {
@@ -110,7 +101,6 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
         tri_weights.push(tw);
     }
 
-    // Build triangle adjacency list via shared edges
     let mut edge_to_tris: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(n_tris * 3);
     for (ti, &[a, b, c]) in mesh.indices.iter().enumerate() {
         for (u, v) in [(a, b), (b, c), (c, a)] {
@@ -129,7 +119,6 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
         }
     }
 
-    // 2. Per-vertex area-weighted CoR center via similarity-pruned BFS
     let mut centers = Vec::with_capacity(n_verts);
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
@@ -137,7 +126,6 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
     for vi in 0..n_verts {
         let jp = &skinned.joints[vi];
         let wp = &skinned.weights[vi];
-        // Rigidly bound vertex (dominant weight >= 0.999) has zero blend ambiguity -> p* = v_i
         if wp[0] >= 0.999 || wp[1] <= 1e-4 {
             centers.push(mesh.positions[vi]);
             continue;
@@ -160,7 +148,6 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
                 let w_tri = sim * tri_areas[ti];
                 num += tri_centroids[ti] * w_tri;
                 den += w_tri;
-                // Expand neighbors while similarity remains significant (Le & Hodgins pruning)
                 if sim > 1e-4 && visited.len() < 256 {
                     for &nb in &tri_adj[ti] {
                         if visited.insert(nb) {
@@ -181,7 +168,6 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
     centers
 }
 
-/// Compute per-bone skinning transforms `M_j = bone_world_j * inverse_bind_j`.
 fn skin_matrices(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Transform> {
     skinned
         .joint_links
@@ -194,16 +180,11 @@ fn skin_matrices(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Tra
         .collect()
 }
 
-/// Standard Linear Blend Skinning (LBS) evaluator (matches glTF / GPU vertex shaders).
 pub fn deform_lbs(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Vec3> {
     let mats = skin_matrices(skinned, bone_world_tfs);
     deform_points_lbs(&skinned.mesh.positions, &skinned.joints, &skinned.weights, &mats)
 }
 
-/// LBS over arbitrary points with per-point top-4 joint indices and
-/// weights into `skin_mats` (shared by mesh and GP-stroke deform).
-/// Points whose weights are all zero (or whose joints are out of
-/// range) pass through unchanged.
 pub fn deform_points_lbs(
     points: &[Vec3],
     joints: &[[u16; 4]],
@@ -240,10 +221,8 @@ pub fn deform_points_lbs(
         .collect()
 }
 
-/// Dual Quaternion Skinning (DQS) evaluator with shortest-arc hemisphere alignment.
 pub fn deform_dqs(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Vec3> {
     let mats = skin_matrices(skinned, bone_world_tfs);
-    // Convert rigid transform (R, t) to unit dual quaternion (q_r, q_d = 0.5 * [t, 0] * q_r)
     let dqs: Vec<(Quat, Quat)> = mats
         .iter()
         .map(|tf| {
@@ -281,7 +260,6 @@ pub fn deform_dqs(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Ve
         let norm = br.norm().max(1e-12);
         let qr = Quat::from_xyzw(br.x / norm, br.y / norm, br.z / norm, br.w / norm);
         let qd = Quat::from_xyzw(bd.x / norm, bd.y / norm, bd.z / norm, bd.w / norm);
-        // Extract translation t = 2 * q_d * q_r^*
         let tq = qd.mul(qr.conjugate());
         let t = Vec3::new(2.0 * tq.x, 2.0 * tq.y, 2.0 * tq.z);
         out.push(qr.rotate_vec3(p) + t);
@@ -289,8 +267,6 @@ pub fn deform_dqs(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Ve
     out
 }
 
-/// Le & Hodgins (SIGGRAPH 2016) Optimized Centers of Rotation (CoR) skinning runtime evaluator.
-/// Eliminates BOTH LBS candy-wrapper twist collapse AND DQS joint bulging.
 pub fn deform_cor(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Vec3> {
     let mats = skin_matrices(skinned, bone_world_tfs);
     let n = skinned.mesh.positions.len();
@@ -301,7 +277,6 @@ pub fn deform_cor(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Ve
         let p = skinned.mesh.positions[vi];
         let p_star = centers.and_then(|c| c.get(vi).copied()).unwrap_or(p);
 
-        // 1. Hemisphere-aligned QLERP blended rotation q_p
         let ref_q = mats[skinned.joints[vi][0] as usize].rot.normalize();
         let mut q_acc = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
         let mut p_star_lbs = Vec3::ZERO;
@@ -319,18 +294,15 @@ pub fn deform_cor(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Ve
             q_acc.z += w * sign * qj.z;
             q_acc.w += w * sign * qj.w;
 
-            // LBS-displaced center of rotation
             p_star_lbs += m.transform_point(p_star) * w;
         }
         let q_p = q_acc.normalize();
-        // Rigid translation around p_star: t_i = p_star_lbs - R_p * p_star
         let t_i = p_star_lbs - q_p.rotate_vec3(p_star);
         out.push(q_p.rotate_vec3(p) + t_i);
     }
     out
 }
 
-/// Dispatch deformation using `skinned.deform_mode` (`Cor`, `Dqs`, or `Lbs`).
 pub fn deform_skinned_mesh(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Vec3> {
     match skinned.deform_mode {
         DeformMode::Cor => deform_cor(skinned, bone_world_tfs),

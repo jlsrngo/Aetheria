@@ -1,8 +1,3 @@
-//! Pure-Rust LSCM (Least Squares Conformal Maps) UV Unwrapping + Rotating-Calipers
-//! Orientation + MaxRects Best-Short-Side-Fit (BSSF) UV Atlas Packer.
-//!
-//! Zero external crates; populates `Face::uvs` directly for non-overlapping `[0, 1]^2`
-//! game-engine / baking-ready `TEXCOORD_0` export in glTF 2.0.
 pub mod abf;
 mod api;
 mod charts;

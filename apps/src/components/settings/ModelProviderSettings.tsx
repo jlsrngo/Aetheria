@@ -78,7 +78,6 @@ export function ModelProviderSettings({
 
   return (
     <div className="space-y-6 w-full">
-      {/* Top Description & Header */}
       <div className="flex items-center justify-between gap-4">
         <div>
           <h3 className="font-bold text-[var(--text-primary)] text-base flex items-center gap-2">
@@ -106,7 +105,6 @@ export function ModelProviderSettings({
         )}
       </div>
 
-      {/* Add / Edit Form Modal or Card */}
       {showAddForm && (
         <ProviderForm
           form={form}
@@ -132,7 +130,6 @@ export function ModelProviderSettings({
         />
       )}
 
-      {/* Provider List */}
       <div className="space-y-3">
         {loading ? (
           <div className="flex flex-col items-center justify-center p-12 text-neutral-400 gap-3 bg-neutral-900/90 rounded-none border border-neutral-800 font-mono">
@@ -184,7 +181,6 @@ export function ModelProviderSettings({
         )}
       </div>
 
-      {/* Cloud Routing Intelligence Notice */}
       <div className="p-3.5 bg-neutral-900/90 rounded-none border border-neutral-800 flex items-start gap-3 text-xs font-mono text-neutral-400">
         <Info className="w-4 h-4 shrink-0 mt-0.5 text-neutral-300" />
         <div className="space-y-1">
@@ -197,7 +193,6 @@ export function ModelProviderSettings({
         </div>
       </div>
 
-      {/* Delete Confirmation Dialog */}
       <Dialog
         open={Boolean(providerToDelete)}
         onOpenChange={(open) => !open && setProviderToDelete(null)}

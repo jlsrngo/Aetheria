@@ -1,11 +1,9 @@
-//! Woop, Benthin & Wald (2013) Watertight Ray-Triangle Intersection on 4-wide `Tri4SoA`.
 
 use crate::bvh::F32x4;
 use crate::ir::{Ray, Vec3};
 
 pub const INVALID_PRIM: u32 = u32::MAX;
 
-/// Precomputed per-ray shear & axis-permutation constants (computed once per ray, ~15 cycles).
 #[derive(Clone, Copy, Debug)]
 pub struct WoopRay {
     pub origin: Vec3,
@@ -58,7 +56,6 @@ impl WoopRay {
     }
 }
 
-/// SoA 4-Triangle Leaf (160 B aligned) for branchless 4-wide Woop (2013) watertight intersection.
 #[derive(Clone, Copy, Debug)]
 #[repr(C, align(16))]
 pub struct Tri4SoA {
@@ -105,7 +102,6 @@ impl Tri4SoA {
         F32x4::from_array(arr)
     }
 
-    /// Watertight 4-wide intersection updating `t_max` on closest hit (pbrt-r4 #29: uses actual ray `t_max`).
     #[inline(always)]
     pub fn intersect(&self, r: &WoopRay, t_max: &mut f32, out_hit: &mut Option<TriHit>) -> bool {
         let ox = F32x4::splat(r.origin.axis(r.kx));
@@ -131,12 +127,10 @@ impl Tri4SoA {
         let cx = c_x.sub(sx.mul(c_z));
         let cy = c_y.sub(sy.mul(c_z));
 
-        // Scaled barycentric edge functions (4-wide SIMD)
         let u_v = cx.mul(by).sub(cy.mul(bx));
         let v_v = ax.mul(cy).sub(ay.mul(cx));
         let w_v = bx.mul(ay).sub(by.mul(ax));
 
-        // 4-wide SIMD early-out: skip scalar unpack entirely when all 4 triangles miss (~90% of leaf visits!)
         let zero = F32x4::splat(0.0);
         let pos_mask = u_v.ge_mask(zero) & v_v.ge_mask(zero) & w_v.ge_mask(zero);
         let neg_mask = u_v.le_mask(zero) & v_v.le_mask(zero) & w_v.le_mask(zero);
@@ -163,7 +157,6 @@ impl Tri4SoA {
             let mut ui = u[i];
             let mut vi = v[i];
             let mut wi = w[i];
-            // Exact f64 watertight fallback when edge function hits 0.0
             if ui == 0.0 || vi == 0.0 || wi == 0.0 {
                 let ax_a = ax.to_array(); let ay_a = ay.to_array();
                 let bx_a = bx.to_array(); let by_a = by.to_array();
@@ -199,7 +192,6 @@ impl Tri4SoA {
         hit_any
     }
 
-    /// Fast 4-wide SIMD early-exit occlusion test for shadow rays (0 divisions, exits on first hitting lane).
     #[inline(always)]
     pub fn occluded(&self, r: &WoopRay, t_max: f32) -> bool {
         let ox = F32x4::splat(r.origin.axis(r.kx));

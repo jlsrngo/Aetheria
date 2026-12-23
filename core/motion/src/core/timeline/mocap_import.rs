@@ -1,16 +1,9 @@
-//! Mocap import (`aetheria-motion`, roadmap M05) — Biovision Hierarchy (BVH) parser that
-//! turns motion-capture text into deterministic scalar tracks and FK joint positions.
-//!
-//! BVH is the interchange format produced by common mocap tools (and Blender's importer
-//! under `io/fbx`/`io/usd`-adjacent motion paths). Parsing is strict: malformed hierarchy,
-//! wrong channel counts, or frame-count mismatches are hard `[CHECK]` errors.
 
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::core::timeline::interpolation::ScalarKeyframe;
 
-/// One joint of a BVH hierarchy (Blender `io` mocap importer equivalent data).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BvhJoint {
     pub name: String,
@@ -20,12 +13,10 @@ pub struct BvhJoint {
     pub end_site: Option<[f32; 3]>,
 }
 
-/// A parsed BVH clip: hierarchy + raw per-frame channel values in declaration order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BvhClip {
     pub root: BvhJoint,
     pub fps: f32,
-    /// `frames[i]` holds every channel value of frame `i`, in preorder declaration order.
     pub frames: Vec<Vec<f32>>,
 }
 
@@ -135,7 +126,6 @@ fn count_channels(joint: &BvhJoint) -> usize {
             .sum::<usize>()
 }
 
-/// Parses a complete BVH document (hierarchy + motion frames).
 pub fn parse_bvh(text: &str) -> Result<BvhClip, String> {
     let spaced = text.replace('{', " { ").replace('}', " } ");
     let owned_tokens: Vec<&str> = spaced.split_whitespace().collect();
@@ -191,7 +181,6 @@ fn collect_joint_names(joint: &BvhJoint, out: &mut Vec<String>) {
     }
 }
 
-/// Flat preorder joint names (matches channel declaration order).
 pub fn bvh_joint_names(clip: &BvhClip) -> Vec<String> {
     let mut out = Vec::new();
     collect_joint_names(&clip.root, &mut out);
@@ -226,7 +215,6 @@ fn collect_tracks(
     }
 }
 
-/// Converts every BVH channel into a `(joint.channel, keyframes)` scalar track.
 pub fn bvh_to_scalar_tracks(clip: &BvhClip) -> Vec<(String, Vec<ScalarKeyframe>)> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
@@ -295,7 +283,6 @@ fn fk_traverse(
     }
 }
 
-/// Forward-kinematics joint world positions for one frame (preorder, joint names included).
 pub fn bvh_frame_positions(clip: &BvhClip, frame_index: usize) -> Result<Vec<(String, Vec3)>, String> {
     let row = clip
         .frames
@@ -335,7 +322,6 @@ mod tests {
         assert_eq!(f0[0].1, Vec3::new(0.0, 100.0, 0.0));
         assert_eq!(f0[1].1, Vec3::new(0.0, 110.0, 0.0));
 
-        // Frame 1: hips Z-rotation 90 degrees -> spine offset (0,10,0) maps to (-10,0,0) direction.
         let f1 = bvh_frame_positions(&clip, 1).unwrap();
         let spine = f1[1].1;
         assert!((spine.x + 10.0).abs() < 1e-3 && (spine.y - 100.0).abs() < 1e-3, "spine={spine}");
@@ -346,10 +332,8 @@ mod tests {
     fn malformed_bvh_is_rejected() {
         assert!(parse_bvh("").is_err());
         assert!(parse_bvh("HIERARCHY ROOT Hips { OFFSET 0 0 0 CHANNELS 1 Xposition }").is_err());
-        // Declared 3 frames of 9 channels, but only 2 rows of data.
         let short = SAMPLE.replace("1 101 0 0 0 0 10 0 0", "");
         assert!(parse_bvh(&short).is_err());
-        // Trailing garbage after declared data.
         let long = format!("{SAMPLE}999 ");
         assert!(parse_bvh(&long).is_err());
     }

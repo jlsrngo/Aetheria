@@ -1,6 +1,5 @@
 use crate::ir::Vec3;
 
-/// Active lobe bitflags for branch-free fast-path skipping in BSDF evaluation.
 pub const LOBE_METAL: u32 = 1 << 0;
 pub const LOBE_TRANSMISSION: u32 = 1 << 1;
 pub const LOBE_THIN_WALLED: u32 = 1 << 2;
@@ -15,14 +14,11 @@ pub const LOBE_ALPHA_MASK: u32 = 1 << 10;
 pub const LOBE_ALPHA_BLEND: u32 = 1 << 11;
 pub const LOBE_DOUBLE_SIDED: u32 = 1 << 12;
 
-/// Legacy Blender Glossy reflects a constant RGB tint at every angle.
 pub const LOBE_GLOSSY_TINT: u32 = 1 << 13;
 pub const LOBE_ASHIKHMIN_VELVET: u32 = 1 << 14;
 pub const LOBE_MIXED_GLOSSY: u32 = 1 << 15;
 pub const LOBE_HAIR: u32 = 1 << 16;
 
-/// Exact 160-byte (10 × vec4) `#[repr(C)]` OpenPBR v1.1.2 GPU/CPU-shared material parameters.
-/// Matches ASWF OpenPBR Surface v1.1.2, Blender 4.x/5.x Principled BSDF v2, and glTF 2.0 KHR.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 pub struct OpenPbrParams {
@@ -116,15 +112,10 @@ impl Default for OpenPbrParams {
     }
 }
 
-/// Three-band approximation from KHR_materials_dispersion (channels ordered RGB).
 pub fn dispersed_ior(ior: f32, dispersion: f32, channel: usize) -> f32 {
     (ior + (channel as f32 - 1.0) * (ior - 1.0) * 0.025 * dispersion).max(1.0)
 }
 
-/// Cauchy IOR offset and signed linear-sRGB response integrated from CIE 1931 under D65.
-/// Boundaries in nm: 380, 435, 455, 475, 495, 515, 535, 555, 575, 595, 615, 640, 780.
-/// Each bin uses its response-weighted mean inverse-square wavelength. The first bin
-/// is nearest the Fraunhofer d line and doubles as the common camera/lighting sample.
 pub const PATH_SPECTRAL_BANDS: [(f32, Vec3); 12] = [
     (0.00080986, Vec3::new(0.32482715, 0.10616897, -0.01967028)),
     (-0.00411931, Vec3::new(0.41757726, 0.01288965, -0.01000691)),
@@ -156,9 +147,6 @@ impl OpenPbrParams {
         self.flags = f;
     }
 
-    /// Preset helper configuring Principled Hair BSDF (`LOBE_HAIR`) within the 192-byte OpenPBR ABI.
-    /// Encodes longitudinal roughness in `specular_roughness`, azimuthal roughness in `base_diffuse_roughness`,
-    /// cuticle scale tilt (`deg / 90`) in `coat_roughness`, and glint boost in `coat_weight`.
     pub fn hair(
         base_color: [f32; 3],
         longitudinal_roughness: f32,
@@ -179,7 +167,6 @@ impl OpenPbrParams {
     }
 }
 
-/// Cycles-style `[u32; 4]` Shader Virtual Machine instruction (shared by Rust and Metal).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct SvmOp {
@@ -210,7 +197,6 @@ pub mod svm_op {
     pub const GLASS_OUT: u32 = 15;
 }
 
-/// Optional UV transform (`KHR_texture_transform` / Blender `Mapping` node).
 #[derive(Clone, Copy, Debug)]
 pub struct UvTransform {
     pub offset: [f32; 2],
@@ -238,16 +224,12 @@ impl UvTransform {
     }
 }
 
-/// Texture bindings for a material (1:1 parity with Forma & Hullyeah `.glb` PBR outputs).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MaterialTextures {
     pub base_color: Option<u32>,
-    /// glTF metallicRoughnessTexture (G = roughness, B = metallic; R may carry AO in Hullyeah ORM).
     pub metallic_roughness: Option<u32>,
-    /// Tangent-space normal map (decoded using vertex `TANGENT` + bitangent sign, matching Hullyeah).
     pub normal: Option<u32>,
     pub normal_scale: f32,
-    /// Occlusion texture (R channel = baked AO, matching Hullyeah Multi-Cone SDF-AO).
     pub occlusion: Option<u32>,
     pub occlusion_strength: f32,
     pub emissive: Option<u32>,
@@ -264,7 +246,6 @@ impl MaterialTextures {
     }
 }
 
-/// Full named material in `Scene`.
 #[derive(Clone, Debug)]
 pub struct Material {
     pub name: String,

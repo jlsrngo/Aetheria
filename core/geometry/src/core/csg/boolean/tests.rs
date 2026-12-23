@@ -1,12 +1,8 @@
-//! CSG boolean regression tests.
 use super::prelude::*;
 use super::*;
 
 #[test]
 fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
-    // Blender Boolean `use_self` (scoped kernel analogue): a two-shell
-    // soup of overlapping cubes resolves to their clean union; a single
-    // self-crossing component is rejected explicitly (needs IMesh).
     fn two_cube_soup() -> PolyMesh {
         let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
         let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
@@ -29,9 +25,7 @@ fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
     let out = boolean_self_union(&soup, 1).unwrap();
     let inv = crate::invariants::MeshInvariants::compute(&out);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "self-union must be watertight: {inv:?}");
-    // Union volume: 8 + 8 - overlap (1 x 2 x 2) = 12.
     assert!((inv.volume.abs() - 12.0).abs() < 1e-4, "union volume 12: {}", inv.volume);
-    // Modifier wiring: use_self ignores the operand mesh.
     let mut stack = crate::modifiers::ModifierStack::new();
     stack.push(
         "selfbool",
@@ -49,7 +43,6 @@ fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
     let stacked = stack.evaluate(&soup, 1).unwrap();
     let sinv = crate::invariants::MeshInvariants::compute(&stacked);
     assert!(sinv.watertight && (sinv.volume.abs() - 12.0).abs() < 1e-4, "stack self-union: {sinv:?}");
-    // Single-component self-crossing (folded loft) is rejected explicitly.
     let sq = vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     let mut pinched = crate::primitives::make_loft(&[(0.0, sq.clone()), (1.0, sq.clone()), (2.0, sq)], 4, 2)
         .expect("loft builds 3-ring box");
@@ -58,8 +51,6 @@ fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
             v.z = -0.5;
         }
     }
-    // Arrangement-lite now resolves the folded loft to a clean solid
-    // (winding-rule pocket between the folded cap and the z=0 plane).
     let resolved = boolean_self_union(&pinched, 1).expect("arrangement should resolve the folded loft");
     let rinv = crate::invariants::MeshInvariants::compute(&resolved);
     assert!(rinv.watertight && rinv.non_manifold_edges == 0, "resolved solid must be watertight: {rinv:?}");
@@ -69,9 +60,6 @@ fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
 
 #[test]
 fn boolean_hole_tolerant_union_and_self_crossing_rejection() {
-    // IMesh-adjacent hole tolerance (verified against the pipeline): a
-    // closed box unioned with an open box (top face missing) still
-    // produces the exact watertight union via winding classification.
     let closed = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     let mut open = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     for v in &mut open.verts {
@@ -82,8 +70,6 @@ fn boolean_hole_tolerant_union_and_self_crossing_rejection() {
     let inv = crate::invariants::MeshInvariants::compute(&out);
     assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0, "hole-tolerant union must close: {inv:?}");
     assert!((inv.volume.abs() - 12.0).abs() < 1e-6, "union volume 12: {}", inv.volume);
-    // Single-component self-crossing (folded loft) resolves through the
-    // arrangement-lite path to a clean winding-rule solid.
     let sq = vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     let mut pinched = crate::primitives::make_loft(&[(0.0, sq.clone()), (1.0, sq.clone()), (2.0, sq)], 4, 2)
         .expect("loft builds 3-ring box");
@@ -99,11 +85,6 @@ fn boolean_hole_tolerant_union_and_self_crossing_rejection() {
 
 #[test]
 fn boolean_self_union_resolves_bowtie_prism_via_exact_imesh() {
-    // Bowtie cross-section prism: the winding-rule solid is two
-    // triangular prisms (cross-section area 1 each) touching at the
-    // center vertical edge (1,1,0)-(1,1,1) — exact volume 2.0, zero
-    // boundary edges, zero self-intersections, and the touching seam
-    // legitimately has 4 incident faces.
     let mut m = PolyMesh::new();
     for &(x, y, z) in &[(0.0,0.0,0.0),(2.0,2.0,0.0),(2.0,0.0,0.0),(0.0,2.0,0.0),(0.0,0.0,1.0),(2.0,2.0,1.0),(2.0,0.0,1.0),(0.0,2.0,1.0)] {
         m.add_vert(Vec3::new(x, y, z));
@@ -120,7 +101,6 @@ fn boolean_self_union_resolves_bowtie_prism_via_exact_imesh() {
         "bowtie resolved exact volume must be 2.0, got {}",
         inv.volume
     );
-    // Every edge must have degree 2 (manifold) or 4 (center touching seam).
     let mut counts: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
     for f in &resolved.faces {
         for k in 0..f.verts.len() {
@@ -135,7 +115,6 @@ fn boolean_self_union_resolves_bowtie_prism_via_exact_imesh() {
 
 #[test]
 fn imesh_exact_coplanar_two_operand_and_face_hole_boolean() {
-    // 1. Two coplanar boxes sharing z = [-1, 1] and y = [-1, 1], overlapping on x in [0, 1].
     let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     for v in &mut b.verts {
@@ -156,20 +135,16 @@ fn imesh_exact_coplanar_two_operand_and_face_hole_boolean() {
     assert!(iinv.watertight && iinv.non_manifold_edges == 0 && !has_self_intersections(&i), "intersect: {iinv:?}");
     assert!((iinv.volume - 4.0).abs() < 1e-9, "intersect volume 4, got {}", iinv.volume);
 
-    // 2. Square tube punched cleanly through the center of a coplanar plate
-    //    (exercises 2D planar hole-to-outer bridging on both z = ±1 caps).
     let plate = crate::primitives::make_box(4.0, 4.0, 2.0, 1);
     let punch = crate::primitives::make_box(1.0, 1.0, 2.0, 1);
     let holed = imesh_boolean_op(&plate, &punch, BoolOp::Difference, 1, false, false).expect("exact coplanar through-hole difference");
     let hinv = crate::invariants::MeshInvariants::compute(&holed);
     assert!(hinv.watertight && hinv.non_manifold_edges == 0 && !has_self_intersections(&holed), "holed: {hinv:?}");
-    // Volume = (4*4 - 1*1) * 2 = 30.0.
     assert!((hinv.volume - 30.0).abs() < 1e-9, "holed plate volume 30, got {}", hinv.volume);
 }
 
 #[test]
 fn point_in_tri_tolerance_is_a_distance_even_past_a_short_edge() {
-    // A long sliver whose short edge, 1e-4 long, closes it at x = 1.
     let t = Tri::from_verts(
         Vec3::new(0.0, 0.0, 0.0),
         Vec3::new(1.0, 0.0, 0.0),
@@ -181,11 +156,8 @@ fn point_in_tri_tolerance_is_a_distance_even_past_a_short_edge() {
     )
     .unwrap();
     assert!(point_in_tri_3d(Vec3::new(0.999, 0.5e-4, 0.0), &t));
-    // 1e-4 past the short edge, within the wedge of the long ones: outside.
     assert!(!point_in_tri_3d(Vec3::new(1.0001, 0.5e-4, 0.0), &t));
-    // 1e-3 past its sharp corner, within 1e-7 of both long edges' lines: outside.
     assert!(!point_in_tri_3d(Vec3::new(-1e-3, -0.5e-7, 0.0), &t));
-    // Within 1e-7 of an edge: in.
     assert!(
         point_in_tri_3d(Vec3::new(0.5, -0.5e-7, 0.0), &t)
             && point_in_tri_3d(Vec3::new(-0.5e-7, 0.0, 0.0), &t)
@@ -194,8 +166,6 @@ fn point_in_tri_tolerance_is_a_distance_even_past_a_short_edge() {
 
 #[test]
 fn point_in_tri_exact_signs_both_windings() {
-    // Kernel K7: projected orient2d signs must respect the triangle's own
-    // orientation for both windings (normal +z here, -z below).
     for t in [
         Tri::from_verts(
             Vec3::new(0.0, 0.0, 0.0),
@@ -213,8 +183,8 @@ fn point_in_tri_exact_signs_both_windings() {
         .unwrap(),
     ] {
         assert!(point_in_tri_3d(Vec3::new(0.25, 0.25, 0.0), &t));
-        assert!(point_in_tri_3d(Vec3::new(0.0, 0.5, 0.0), &t)); // on edge x=0
-        assert!(point_in_tri_3d(Vec3::new(0.5, 0.5, 0.0), &t)); // on hypotenuse x+y=1
+        assert!(point_in_tri_3d(Vec3::new(0.0, 0.5, 0.0), &t));
+        assert!(point_in_tri_3d(Vec3::new(0.5, 0.5, 0.0), &t));
         assert!(!point_in_tri_3d(Vec3::new(-0.25, 0.25, 0.0), &t));
         assert!(!point_in_tri_3d(Vec3::new(0.75, 0.75, 0.0), &t));
     }
@@ -222,7 +192,6 @@ fn point_in_tri_exact_signs_both_windings() {
 
 #[test]
 fn actionable_bad_edge_pair_and_self_intersection_diagnostics() {
-    // 1. Open box missing top face at z = +0.5 -> pinpoints centroid & coplanar plane
     let mut open_box = crate::primitives::make_box(2.0, 2.0, 1.0, 1);
     open_box
         .faces
@@ -235,14 +204,12 @@ fn actionable_bad_edge_pair_and_self_intersection_diagnostics() {
         "{bad_diag}"
     );
 
-    // Scene::set_part surfaces the diagnostic in InvariantViolation
     let mut scene = crate::scene::Scene::new();
     scene.strict_manifold = true;
     let err = scene.set_part("open", open_box).unwrap_err().to_string();
     assert!(err.contains("invariant violation on 'open'"), "{err}");
     assert!(err.contains("coplanar at z=0.500"), "{err}");
 
-    // 2. Coplanar boolean pair detection
     let plate = crate::primitives::make_box(4.0, 2.0, 0.4, 1);
     let cutter = crate::primitives::make_cylinder(0.5, 0.4, 24, 2);
     let pair_diag = diagnose_boolean_pair(&plate, &cutter, BoolOp::Difference)
@@ -256,7 +223,6 @@ fn actionable_bad_edge_pair_and_self_intersection_diagnostics() {
         "{pair_diag}"
     );
 
-    // 3. Self-intersecting mesh witness coordinates in Scene::set_part (folded 3-ring loft passes through bottom)
     let sq = vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     let mut pinched =
         crate::primitives::make_loft(&[(0.0, sq.clone()), (1.0, sq.clone()), (2.0, sq)], 4, 2)
@@ -282,9 +248,6 @@ fn actionable_bad_edge_pair_and_self_intersection_diagnostics() {
 
 #[test]
 fn imesh_boolean_op_handles_dense_meshes_beyond_2000_tris() {
-    // 180 disjoint 1x1x1 cubes (12 tris each = 2160 tris) unioned against an
-    // overlapping bar (12 tris) => 2172 combined tris (> old 2000-tri cap),
-    // exercising sweep-binning across separated spatial planes in <1s.
     let mut a = PolyMesh::new();
     for k in 0..180usize {
         let bx = crate::primitives::make_box(0.5, 0.5, 0.5, 1);
@@ -311,17 +274,11 @@ fn imesh_boolean_op_handles_dense_meshes_beyond_2000_tris() {
     let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).expect(">2000-tri union must succeed");
     let inv = crate::invariants::MeshInvariants::compute(&u);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
-    // Cubes 0 and 1 at x=0 and x=1 (each 0.5^3=0.125) are absorbed into [-0.5, 1.5]x0.5x0.5 (vol 0.5)
-    // plus remaining 178 disjoint cubes (178 * 0.125 = 22.25) => total volume 22.75.
     assert!((inv.volume - 22.75).abs() < 1e-6, "expected 22.75, got {}", inv.volume);
 }
 
 #[test]
 fn geo01_exact_solver_preserves_coplanar_volume_identities() {
-    // GEO-01 oracle: this quantized cyl/cyl pair is E4 corpus idx 4, where
-    // the Auto chain drifts (measured rel identity error 4.75e-5 from
-    // tolerance snapping / perturbation fallbacks). The opt-in Exact solver
-    // must preserve |U| + |I| = |A| + |B| and |D| = |A| - |I| to 1e-9.
     fn vol(m: &PolyMesh) -> f64 {
         if m.faces.is_empty() {
             0.0
@@ -360,14 +317,8 @@ fn geo01_exact_solver_preserves_coplanar_volume_identities() {
 
 #[test]
 fn exact_boolean_hole_tolerant_flag_controls_watertight_assumption() {
-    // Audit B6 residual: hole tolerance was implicit (auto-detected
-    // closed-cycle vs f64 winding fallback). Blender exposes it as
-    // watertight = !hole_tolerant: off forces the watertight solver
-    // (open operands error explicitly), on uses the tolerant fallback.
     let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
-    a.faces.remove(0); // open shell: no longer closed-cycle
-    // Operand B encloses A's missing top face, so the tolerant union
-    // closes up (B's outer surface) instead of inheriting the hole.
+    a.faces.remove(0);
     let mut b = crate::primitives::make_box(3.0, 3.0, 3.0, 1);
     for v in &mut b.verts {
         v.z += 0.5;
@@ -380,15 +331,12 @@ fn exact_boolean_hole_tolerant_flag_controls_watertight_assumption() {
     let tolerant = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, true)
         .expect("hole-tolerant exact union on open operand");
     assert!(!tolerant.faces.is_empty());
-    // Closed operands are unaffected by the flag.
     let closed_a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     assert!(imesh_boolean_op(&closed_a, &b, BoolOp::Union, 1, false, false).is_ok());
 }
 
 #[test]
 fn exact_boolean_nan_operand_errors_instead_of_panicking() {
-    // Audit B14 residual: exact arithmetic on non-finite coordinates
-    // panicked (BigRat::from_f64 assert) instead of returning Err.
     let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     a.verts[0] = Vec3::new(f64::NAN, 0.0, 0.0);
     let b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
@@ -398,9 +346,6 @@ fn exact_boolean_nan_operand_errors_instead_of_panicking() {
 
 #[test]
 fn exact_plate_three_punches_volume() {
-    // Audit B16 guard: holes in an exact arrangement cell must bridge
-    // (or the cell must fail visibly) — silently filling a hole changes
-    // the volume by a full punch (~0.78).
     let plate = crate::primitives::make_box(4.0, 4.0, 1.0, 1);
     let mut operand = crate::primitives::make_cylinder(0.5, 2.0, 24, 1);
     for v in &mut operand.verts {
@@ -417,7 +362,6 @@ fn exact_plate_three_punches_volume() {
     let out = imesh_boolean_op(&plate, &operand, BoolOp::Difference, 1, false, false).unwrap();
     let inv = crate::invariants::MeshInvariants::compute(&out);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
-    // 16 - 3 * (24-gon area 0.7765 * height 1) = 13.670
     assert!(
         (inv.volume.abs() - 13.67).abs() < 0.05,
         "three-punch plate volume must be ~13.67, got {} (a filled hole adds ~0.78)",
@@ -427,9 +371,6 @@ fn exact_plate_three_punches_volume() {
 
 #[test]
 fn boolean_material_index_mode_keeps_base_palette() {
-    // Audit B9 residual: Blender material_mode=Index keeps the base
-    // palette (operand slots remap by material match / slot index),
-    // while Transfer (default) appends operand palettes.
     use crate::Material;
     let mat = |name: &str| Material {
         name: name.to_string(),
@@ -463,7 +404,6 @@ fn boolean_material_index_mode_keeps_base_palette() {
         index.faces.iter().all(|f| f.mat_id == 0),
         "index mode collapses operand slots to base"
     );
-    // Float path agrees on palette policy.
     let index_f =
         boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Float, true, false).unwrap();
     assert_eq!(index_f.materials.len(), 1);
@@ -472,7 +412,6 @@ fn boolean_material_index_mode_keeps_base_palette() {
 
 #[test]
 fn geo01_exact_solver_coplanar_box_difference_is_exact() {
-    // Coplanar half-overlap difference of two 2x2x2 cubes: exact volume 4.
     let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     for v in &mut b.verts {
@@ -490,9 +429,6 @@ fn geo01_exact_solver_coplanar_box_difference_is_exact() {
 
 #[test]
 fn auto_coplanar_difference_prefers_exact_volume() {
-    // Audit B3 regression: Auto on a coplanar contact must defer to the
-    // exact arrangement first (capped), not accept a perturbed float
-    // result whose volume drifts by ~1e-4 relative.
     let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     for v in &mut b.verts {
@@ -510,10 +446,6 @@ fn auto_coplanar_difference_prefers_exact_volume() {
 
 #[test]
 fn auto_geo01_pair_volume_identities_within_1e6() {
-    // Audit B3 regression on the GEO-01 culprit pair (E4 corpus idx 4):
-    // the Auto chain previously accepted a perturbed/snapped float
-    // result with 4.75e-5 relative identity drift. Loose bound 1e-6
-    // (exact path yields 1e-9; pure float yields ~5e-5).
     fn vol(m: &PolyMesh) -> f64 {
         if m.faces.is_empty() {
             0.0
@@ -537,9 +469,6 @@ fn auto_geo01_pair_volume_identities_within_1e6() {
 
 #[test]
 fn auto_boolean_dirty_result_is_explicit_error_not_ok() {
-    // Audit B2 regression: a NaN-poisoned operand makes the float result
-    // dirty with no valid fallback; Auto must return Err (Blender-style
-    // explicit manifold failure), never Ok(dirty).
     let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     a.verts[0] = Vec3::new(f64::NAN, 0.0, 0.0);
     let b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
@@ -553,11 +482,6 @@ fn auto_boolean_dirty_result_is_explicit_error_not_ok() {
 
 #[test]
 fn exact_boolean_preserves_both_operand_materials() {
-    // Audit B5 regression: exact results must carry per-face mat_id from
-    // both operands (merged palette), not collapse everything to slot 0.
-    // Audit REG-N10: real palettes — A has 1 material, B has 2 with its
-    // faces on slot 1, so merged B faces must land on slot 2 of a
-    // 3-entry palette (offset really applied, not dangling indices).
     let named = |name: &str| {
         let mut m = crate::mesh::Material::default();
         m.name = name.to_string();
@@ -592,8 +516,6 @@ fn exact_boolean_preserves_both_operand_materials() {
 
 #[test]
 fn exact_boolean_interpolates_source_corner_uvs() {
-    // Audit B5 residual: exact arrangement must retain/interpolate source
-    // corner UVs instead of emitting every generated triangle without UVs.
     let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     for v in &mut b.verts {
@@ -628,16 +550,11 @@ fn exact_boolean_interpolates_source_corner_uvs() {
 
 #[test]
 fn exact_boolean_preserves_named_uv_layers() {
-    // Audit B5 residual: exact arrangement must carry named UV layers from both
-    // operands (Blender preserves multiple TEXCOORD_N; Rust currently drops all
-    // but active layer). Batch 40 oracle: Blender Exact union preserves 2 UV
-    // layers across 56 corners; Rust must match.
     let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
     for v in &mut b.verts {
         v.x += 1.0;
     }
-    // Setup: A has active UV + "Layer1"; B has active UV + "Layer2".
     for f in &mut a.faces {
         f.uvs = vec![[0.1, 0.1]; f.verts.len()];
     }
@@ -668,9 +585,6 @@ fn exact_boolean_preserves_named_uv_layers() {
 
 #[test]
 fn b4_thickness_heuristic_discards_valid_thin_intersect() {
-    // Audit B4: thickness < 5e-4*b_ext + 1e-4 discards result as artifact.
-    // Large cutter (10×10×10) intersect thin plate (2×2×0.1) fully inside
-    // → valid 0.4 volume but thickness 2V/A ≈ 0.1 triggers heuristic.
     let plate = crate::core::primitives::make_box(2.0, 2.0, 0.1, 1);
     let cutter = crate::core::primitives::make_box(10.0, 10.0, 10.0, 1);
     let res = boolean_op(&plate, &cutter, BoolOp::Intersect, None, 1).unwrap();
@@ -684,12 +598,8 @@ fn b4_thickness_heuristic_discards_valid_thin_intersect() {
 
 #[test]
 fn b6_hole_tolerant_flag_exposed() {
-    // Audit B6: hole_tolerant explicit API exposure. Verify parameter
-    // exists and is callable (actual winding vs parity semantics tested
-    // elsewhere; this confirms the flag reached public API).
     let a = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
     let b = crate::core::primitives::make_box(1.0, 1.0, 1.0, 1);
-    // Both flags must compile and run without panic
     let res_strict = super::ops::boolean_op_ex(&a, &b, BoolOp::Union, None, 1, false);
     let res_tolerant = super::ops::boolean_op_ex(&a, &b, BoolOp::Union, None, 1, true);
     assert!(res_strict.is_ok(), "B6: watertight case must succeed with hole_tolerant=false");
@@ -699,10 +609,6 @@ fn b6_hole_tolerant_flag_exposed() {
     #[test]
     fn b12_nested_operand_float_matches_exact_winding() {
         use crate::core::primitives::make_box;
-        // AUDIT PROBE (temporary): B = outer box + inner box (same
-        // winding) as one operand; A offset half-overlapping the inner
-        // shell. Winding semantics: inner region is solid (wn=2), so
-        // Union = outer box (64). Parity semantics leaves a cavity.
         let a = {
             let mut m = make_box(2.0, 2.0, 2.0, 1);
             for v in &mut m.verts { v.x += 1.0; }
@@ -715,8 +621,6 @@ fn b6_hole_tolerant_flag_exposed() {
         let exact_out = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 1, BoolSolver::Exact, false, false).unwrap();
         let vf = crate::invariants::MeshInvariants::compute(&float_out).volume.abs();
         let ve = crate::invariants::MeshInvariants::compute(&exact_out).volume.abs();
-        // Float result is clean-solid validated by the solver chain;
-        // volume equality with exact is the B12 regression assert.
         assert!((ve - 64.0).abs() < 1e-6, "exact winding union volume: {ve}");
         assert!(
             (vf - ve).abs() < 1e-2,
@@ -729,7 +633,6 @@ fn b6_hole_tolerant_flag_exposed() {
         use crate::core::primitives::make_box;
         use crate::invariants::MeshInvariants;
 
-        // B1 / B10: Manifold solver succeeds on clean closed 2-manifold boxes and rejects open shells.
         let mut a = make_box(2.0, 2.0, 2.0, 1);
         let mut b = make_box(2.0, 2.0, 2.0, 1);
         for v in &mut b.verts {
@@ -765,7 +668,6 @@ fn b6_hole_tolerant_flag_exposed() {
         .unwrap_err();
         assert!(err.contains("[CHECK] manifold boolean"), "got: {err}");
 
-        // B7: mesh_is_pwn rejects even-degree non-PWN (inconsistent face orientation on an edge).
         let mut flipped = make_box(2.0, 2.0, 2.0, 1);
         flipped.faces[0].verts.reverse();
         assert!(!super::imesh::mesh_is_pwn(&flipped));
@@ -773,7 +675,6 @@ fn b6_hole_tolerant_flag_exposed() {
             .unwrap_err();
         assert!(pwn_err.contains("PWN"), "got: {pwn_err}");
 
-        // B3: Auto on coplanar touching boxes returns exact volume without perturbation drift!
         let coplanar_b = make_box(2.0, 2.0, 2.0, 1);
         for f in &mut a.faces {
             f.mat_id = 0;
@@ -789,7 +690,6 @@ fn b6_hole_tolerant_flag_exposed() {
             "coplanar Auto diff must avoid perturbation drift: {auto_vol}"
         );
 
-        // B12: Nested hollow shell (`inner.flip_winding()`) subtracts inner cavity (64 - 8 = 56).
         let mut hollow = make_box(4.0, 4.0, 4.0, 1);
         let mut cavity = make_box(2.0, 2.0, 2.0, 1);
         cavity.flip_winding();
@@ -806,7 +706,6 @@ fn b6_hole_tolerant_flag_exposed() {
             assert!((vol - 56.0).abs() < 1e-2, "solver={solver:?} hollow vol={vol}");
         }
 
-        // B15: double_threshold validation & custom tolerance scaling.
         let bad_dt = boolean_op_opts(
             &a,
             &b,

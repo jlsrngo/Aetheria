@@ -1,4 +1,3 @@
-//! Headless render pipeline (framebuffer connect, views, SSAO/silhouettes, PNG entries).
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use std::fs::File;
@@ -19,8 +18,6 @@ fn render_views_to_png(
     render_framebuffer(mesh, size, size, views, draw_crosshairs, None)
 }
 
-/// Render one explicitly framed view. The camera's vertical span or field of
-/// view stays fixed when the aspect ratio changes.
 pub fn render_camera_png_bytes(mesh: &PolyMesh, camera: &Camera) -> Result<Vec<u8>, String> {
     let frame = Frame::new(camera, mesh)?;
     let clipped = frame.clip(mesh);
@@ -47,7 +44,6 @@ fn render_framebuffer(
         return Err("cannot render empty mesh".into());
     }
 
-    // Pre-extract indexed triangles with face + corner normals & base colors (avoids re-projecting shared verts per face)
     struct RenderTri {
         verts: [usize; 3],
         face_n: Vec3,
@@ -76,7 +72,6 @@ fn render_framebuffer(
             if let Some(mat) = mesh.materials.get(f.mat_id as usize) {
                 let raw_a = mat.color[3].clamp(0.0, 1.0);
                 let trans = mat.transmission.clamp(0.0, 1.0);
-                // Show transmissive glass/water as translucent in the software preview too.
                 let eff_a = if trans > 1e-4 && raw_a >= 0.995 {
                     (1.0 - 0.72 * trans).clamp(0.12, 0.95)
                 } else {
@@ -173,7 +168,6 @@ fn render_framebuffer(
     }
     let _ = &face_translucent;
 
-    // Collect crisp feature edges (respecting smooth_angle_deg so smooth curved surfaces stay clean)
     edge_runs.sort_unstable_by_key(|&(k, _)| k);
     let edge_angle_deg = mesh
         .smooth_angle_deg
@@ -201,7 +195,6 @@ fn render_framebuffer(
         ei = ej;
     }
 
-    // Reusable per-view projected vertex buffer (each vertex projected ONCE per view)
     let mut proj_verts: Vec<[f32; 3]> = vec![[0.0; 3]; mesh.verts.len()];
 
     RENDER_POOL.with(|pool| {
@@ -238,7 +231,6 @@ fn render_framebuffer(
                     *dst = [sx as f32, sy as f32, sz as f32];
                 }
 
-                // Tight screen bounds derived directly from projected extents (zero per-triangle overhead!)
                 let half_u = 0.5 * (u_max - u_min) * scale;
                 let half_v = 0.5 * (v_max - v_min) * scale;
                 (
@@ -253,7 +245,6 @@ fn render_framebuffer(
 
             let mut translucent_indices: Vec<(f32, usize, bool)> = Vec::new();
             for (ti, t) in tris.iter().enumerate() {
-                // Backface cull on outward-wound solids unless double_sided (cam.fwd points into scene)
                 let view_dir = match frame {
                     Some(f) if f.perspective => (mesh.verts[t.verts[0]] - f.eye).normalized(),
                     _ => cam.fwd,
@@ -308,15 +299,12 @@ fn render_framebuffer(
                 }
             }
 
-            // Crisp dark feature edges on opaque geometry
             for &(a, b) in &feature_edges {
                 fb.draw_line_z(proj_verts[a], proj_verts[b], [32, 42, 58], *vp);
             }
 
-            // Fast branchless 3x3 depth-discontinuity silhouette & screen-space cavity AO pass
             apply_ssao_and_silhouettes(&mut fb, ssao_vp);
 
-            // Back-to-front alpha-blended translucent pass (tested against opaque zbuf)
             if !translucent_indices.is_empty() {
                 translucent_indices.sort_unstable_by(|a, b| {
                     b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
@@ -369,8 +357,6 @@ fn render_framebuffer(
     })
 }
 
-/// Render a 2x2 multi-view orthographic + isometric contact sheet of `mesh` into a PNG file.
-/// `size` is the total square width & height in pixels (e.g. `512` -> four 256x256 views).
 pub fn render_quad_png(mesh: &PolyMesh, path: &Path, size: usize) -> Result<(), String> {
     let bytes = render_quad_png_bytes(mesh, size)?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
@@ -379,8 +365,6 @@ pub fn render_quad_png(mesh: &PolyMesh, path: &Path, size: usize) -> Result<(), 
     w.flush().map_err(|e| e.to_string())
 }
 
-/// Render a 2x2 studio contact sheet directly to PNG bytes in memory (<3 ms for 512x512).
-/// Each quadrant independently frames the mesh's exact 2D projected extents so elongated props stay readable.
 pub fn render_quad_png_bytes(mesh: &PolyMesh, size: usize) -> Result<Vec<u8>, String> {
     let size = size.clamp(128, 2048);
     let half = size / 2;
@@ -409,7 +393,6 @@ pub fn render_quad_png_bytes(mesh: &PolyMesh, size: usize) -> Result<Vec<u8>, St
     render_views_to_png(mesh, size, &views, true)
 }
 
-/// Render a named view (`quad`, `front`, `back`, `right`, `left`, `top`, `iso`) directly to PNG bytes.
 pub fn render_view_png_bytes(mesh: &PolyMesh, size: usize, view: &str) -> Result<Vec<u8>, String> {
     let size = size.clamp(128, 2048);
     let vp = (0, 0, size as i32, size as i32);
@@ -481,7 +464,6 @@ pub fn render_view_png_bytes(mesh: &PolyMesh, size: usize, view: &str) -> Result
     }
 }
 
-/// Render a named view (`quad`, `front`, `back`, `right`, `left`, `top`, `iso`) to a PNG file.
 pub fn render_view_png(
     mesh: &PolyMesh,
     path: &Path,
@@ -495,7 +477,6 @@ pub fn render_view_png(
     w.flush().map_err(|e| e.to_string())
 }
 
-/// Fast branchless screen-space ambient occlusion (cavity darkening) + outer/step depth silhouette pass.
 fn apply_ssao_and_silhouettes(fb: &mut Framebuffer, vp: (i32, i32, i32, i32)) {
     let x0 = (vp.0 + 1).max(1) as usize;
     let x1 = (vp.2 - 1).min(fb.w as i32 - 1) as usize;
@@ -524,7 +505,6 @@ fn apply_ssao_and_silhouettes(fb: &mut Framebuffer, vp: (i32, i32, i32, i32)) {
             let n5 = prev[x + 1];
             let n6 = next[x - 1];
             let n7 = next[x + 1];
-            // Branchless SIMD-friendly min/max across all 8 neighbors: skips ~85% of flat interior pixels!
             let max_n = n0.max(n1).max(n2.max(n3)).max(n4.max(n5).max(n6.max(n7)));
             let min_n = n0.min(n1).min(n2.min(n3)).min(n4.min(n5).min(n6.min(n7)));
             let max_dz = z - min_n;

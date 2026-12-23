@@ -37,9 +37,9 @@ fn contact_coplanar_and_positive_gap() {
 #[test]
 fn issue_142_flush_stacked_parts_report_contact_not_intersecting() {
     let mut a = make_box(10.0, 10.0, 2.0, 1);
-    a.translate(Vec3::new(0.0, 0.0, 1.0)); // z in [0, 2]
+    a.translate(Vec3::new(0.0, 0.0, 1.0));
     let mut b = make_box(10.0, 10.0, 2.0, 2);
-    b.translate(Vec3::new(0.0, 0.0, 3.0)); // z in [2, 4]
+    b.translate(Vec3::new(0.0, 0.0, 3.0));
 
     let rep = clearance(&a, &b);
     assert!(!rep.intersecting, "flush stacked boxes must not report intersecting");
@@ -48,7 +48,6 @@ fn issue_142_flush_stacked_parts_report_contact_not_intersecting() {
     let s = rep.summary("a", "b");
     assert!(s.contains("CONTACT") && !s.contains("INTERSECTING"), "summary={s}");
 
-    // Cylinder placed flush on top via place_on_mesh (same as `cyl(2, 5) | on(a)`).
     let mut cyl = geometry::core::primitives::make_cylinder(2.0, 5.0, 32, 3);
     geometry::core::spatial::place_on_mesh(&mut cyl, &a, 0.0);
     let crep = clearance(&a, &cyl);
@@ -58,9 +57,8 @@ fn issue_142_flush_stacked_parts_report_contact_not_intersecting() {
     let cs = crep.summary("a", "b");
     assert!(cs.contains("CONTACT") && !cs.contains("INTERSECTING"), "summary={cs}");
 
-    // Actual penetration still reports INTERSECTING.
     let mut pen = make_box(10.0, 10.0, 2.0, 4);
-    pen.translate(Vec3::new(0.0, 0.0, 2.5)); // z in [1.5, 3.5], overlaps [1.5, 2.0]
+    pen.translate(Vec3::new(0.0, 0.0, 2.5));
     let prep = clearance(&a, &pen);
     assert!(prep.intersecting, "overlapping boxes must report intersecting");
     assert!(!prep.flush_contact);
@@ -87,7 +85,6 @@ fn contact_band_scales_with_part_size() {
 
         let mut touching = make_box(size, size, size, 2);
         touching.translate(Vec3::new(size, 0.0, 0.0));
-        // Zero distance, not `intersecting`: flush contact may get its own contact kind.
         assert_eq!(
             clearance(&a, &touching).min_distance,
             0.0,

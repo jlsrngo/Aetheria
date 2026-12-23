@@ -54,7 +54,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
       expect(feats.features.cylinders.length).toBeGreaterThanOrEqual(1);
       expect(feats.features.planes.length).toBeGreaterThanOrEqual(2);
 
-      // Transactional checkpoint & rollback
       session.tx("checkpoint", "clean");
       expect(() => session.eval("broken = box(-1, 1, 1)")).toThrow();
       session.tx("rollback", "clean");
@@ -66,10 +65,9 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
       expect(step).toContain("ISO-10303-21");
 
       const mf = session.exportBytes("3mf");
-      expect(mf[0]).toBe(0x50); // ZIP 'P'
-      expect(mf[1]).toBe(0x4b); // ZIP 'K'
+      expect(mf[0]).toBe(0x50);
+      expect(mf[1]).toBe(0x4b);
 
-      // Cross-ISA Quality Audit (16-layer Z-sliceability + 128x128 UV overlap) & Self-Reference Verification
       const uvObs = session.eval("unwrapped = box(2.4, 1.6, 0.8, z0=0) | cut(cyl(0.35, 1.2)) | unwrap(45, 0.01)", {
         strict: true,
       });
@@ -96,7 +94,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
   it("handles worker eval, scene export (materials preserved), features, verifyQuality, and clean error propagation", async () => {
     const wasmBytes = fs.readFileSync(COMPILED_WASM_PATH!);
 
-    // 1. Character IR in worker
     const evalChar = await handleFormaWorkerRequest({
       id: 1,
       op: "eval",
@@ -121,7 +118,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
       expect(part.non_manifold_edges).toBe(0);
     }
 
-    // 2. Scene GLB export from worker preserves material chunk inside glTF JSON
     const glbRes = await handleFormaWorkerRequest({
       id: 2,
       op: "export",
@@ -138,7 +134,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     expect(Array.isArray(gltf.materials)).toBe(true);
     expect(gltf.materials.length).toBeGreaterThanOrEqual(3);
 
-    // 3. Vehicle IR features & quality check via worker
     const qualVeh = await handleFormaWorkerRequest({
       id: 3,
       op: "verifyQuality",
@@ -153,7 +148,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     expect(qualVeh.quality.invariants.bbox_min[2]).toBeCloseTo(0.0, 3);
     expect(qualVeh.quality.sliceability.passed).toBe(true);
 
-    // 4. Error propagation in worker
     const badRes = await handleFormaWorkerRequest({
       id: 4,
       op: "eval",
@@ -166,7 +160,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
       expect(badRes.error.length).toBeGreaterThan(0);
     }
 
-    // 5. Unified Single-Authority Core & Variable-Profile / Tapered Sweep parity
     const universalScript = [
       'duct = sweep(profiles=[[(-0.18,-0.18),(0.18,-0.18),(0.18,0.18),(-0.18,0.18)],[(0.10,0.0),(0.0,0.10),(-0.10,0.0),(0.0,-0.10)]], path=[(0,0,0),(0.08,0.10,0.4),(0.22,0.16,0.8)], twist=20)',
       'lock = sweep(profile=[(0.04,0.0),(0.0,0.025),(-0.04,0.0),(0.0,-0.02)], path=[(0.35,0,0.6),(0.40,0,0.4),(0.42,-0.02,0.15)], scales=[(0.0,0.8),(0.4,1.25),(1.0,0.15)])',
@@ -207,12 +200,10 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     try {
       expect(session.canMarkRendered()).toBe(true);
 
-      // Atomic unit override rolls back unit cleanly on error
       expect(() => session.eval("bad = box(-1, 1, 1)", { unit: "mm", strict: true })).toThrow();
       const afterErr = session.eval("ok_box = box(1, 1, 1)", { strict: true });
       expect(afterErr.text).not.toContain("unit=mm");
 
-      // Sculta badf9ba features: modulo %, vcolor (COLOR_0), pivot("base"), and markRendered
       const scultaScript = [
         "n = 5 % 3",
         'body = box(n, 1, 1, z0=0) | vcolor(low=(0.2, 0.3, 0.8), high=(0.9, 0.8, 0.4), axis="z") | pivot("base")',
@@ -246,7 +237,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
 
   it("supports Sculta afcc929 features (torus rings=, segs=3 floor, long thread>16 turns, hole bridges, noncanonical WASM content-type)", async () => {
     const prodBytes = fs.readFileSync(PRODUCTION_WASM_PATH);
-    // cb30e01: noncanonical content-type with charset must still load cleanly via arrayBuffer fallback
     const nonCanonicalRes = new Response(prodBytes, {
       status: 200,
       headers: { "content-type": "application/wasm; charset=utf-8" },
@@ -263,10 +253,9 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
       const obs = session.eval(script, { strict: true });
       expect(obs.ok).toBe(true);
       expect(obs.parts.ring?.watertight).toBe(true);
-      expect(obs.parts.ring?.faces).toBe(32); // 8 * 4 quads
+      expect(obs.parts.ring?.faces).toBe(32);
       expect(obs.parts.tri_pipe?.watertight).toBe(true);
       expect(obs.parts.long_bolt?.watertight).toBe(true);
-      // 20 turns * 8 rings/pitch = 160 rings (> old 128-ring cap!) => > 2500 faces
       expect(obs.parts.long_bolt?.faces).toBeGreaterThan(2500);
       expect(obs.parts.plate?.watertight).toBe(true);
     } finally {

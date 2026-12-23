@@ -1,7 +1,3 @@
-//! Decoupled assembly pipeline (`scene_core::assembly`, K-WF14):
-//! Image Sequence (Tahap 8) → Compositor (`R_DOCOMP`) → VSE
-//! (`R_SEQUENCER`) → final master video, without re-rendering 3D
-//! and without the pipe exporter's hard 120 s duration cap.
 
 use crate::compositor::{DagEvalBackend, DagEvalContext, FloatImage};
 use crate::sequencer::strips::{Strip, StripKind, StripStack};
@@ -15,9 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-/// Lists numbered sequence frames in `directory` for `format`,
-/// sorted by frame number (K-WF14). Non-matching files are ignored;
-/// an empty result is `[CHECK]`.
 pub fn list_sequence_frames(
     directory: &Path,
     format: ImageSequenceFormat,
@@ -50,8 +43,6 @@ pub fn list_sequence_frames(
     Ok(out)
 }
 
-/// Loads one sequence frame (PNG via image crate, EXR via the DAG
-/// image loader, DPX via image crate fallback) (K-WF14).
 pub fn load_sequence_frame(path: &Path, format: ImageSequenceFormat) -> Result<FloatImage, String> {
     match format {
         ImageSequenceFormat::Exr => {
@@ -71,9 +62,6 @@ pub fn load_sequence_frame(path: &Path, format: ImageSequenceFormat) -> Result<F
     }
 }
 
-/// Builds a VSE stack from sequence runs (K-WF14 `R_SEQUENCER`):
-/// consecutive frame numbers merge into one Image strip each;
-/// timeline frames normalize so the first frame lands at 0.
 pub fn build_vse_stack(
     frames: &[(i32, PathBuf)],
     channel: i32,
@@ -95,7 +83,6 @@ pub fn build_vse_stack(
             start - base,
             end - base,
         );
-        // Carry the run's file list in the strip text for traceability.
         strip.text = paths
             .iter()
             .map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
@@ -117,7 +104,6 @@ pub fn build_vse_stack(
     Ok(stack)
 }
 
-/// Assembly request (K-WF14).
 #[derive(Debug, Clone)]
 pub struct AssemblyRequest {
     pub sequence_dir: PathBuf,
@@ -136,10 +122,6 @@ fn float_to_rgba8(img: &FloatImage) -> Vec<u8> {
         .collect()
 }
 
-/// Assembles the master video from an on-disk image sequence
-/// (K-WF14): optional compositor DAG per frame, mastering codec/
-/// container from `MasteringSettings`, audio tracks muxed like the
-/// 3D exporter. No 120 s cap — frame count comes from the sequence.
 pub fn assemble_master_video(req: &AssemblyRequest) -> Result<UnifiedVideoRenderResult, String> {
     let t0 = Instant::now();
     req.mastering.validate()?;
@@ -357,7 +339,6 @@ mod tests {
         assert_eq!(res.frame_count, 3);
         assert_eq!(res.encoder, "libx264");
         assert!(res.file_bytes > 1000, "master too small: {}", res.file_bytes);
-        // Extension/container mismatch is [CHECK].
         let mut bad = req.clone();
         bad.output_path = dir.join("master.mkv");
         assert!(assemble_master_video(&bad).unwrap_err().contains("extension"));

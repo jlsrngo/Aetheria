@@ -1,16 +1,3 @@
-//! Dynamic-topology sculpt support (`geometry::core::dyntopo`, roadmap M28).
-//!
-//! Blender dyntopo retessellates continuously while sculpting so detail can be added
-//! anywhere. This module provides the deterministic core of that workflow on top of the
-//! existing sculpt deformers: after a stroke, topology is updated locally inside the
-//! brush region only — short edges collapse onto a kept endpoint (link-condition,
-//! flip and duplicate-face guards) and over-long edges are split at their midpoint
-//! (`bmesh_update_topology` in Blender's PBVH at the pinned revision, which runs
-//! collapse before subdivision with `min_edge = max_edge * 0.4`). Splitting inserts
-//! points exactly on existing edges and collapse keeps an existing endpoint, so
-//! geometry outside the region is preserved exactly. `dyntopo_retessellate` remains
-//! the explicit whole-mesh voxel-remesh entry point; the stroke path no longer
-//! falls back to it.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,13 +7,10 @@ use crate::core::mesh::PolyMesh;
 use crate::core::shaping::deform::{deform_sculpt, SculptMode};
 use crate::core::shaping::remesh::remesh_voxel;
 
-/// Retessellation target for dyntopo strokes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DyntopoSettings {
-    /// Retessellate when an edge inside the brush region exceeds this length.
     pub max_edge_length: f64,
-    /// Voxel size for the retessellation remesh (clamped to `max_edge_length`).
     pub voxel_size: f64,
 }
 
@@ -57,8 +41,6 @@ fn collect_edges(mesh: &PolyMesh) -> Vec<(usize, usize)> {
     edges.into_iter().collect()
 }
 
-/// Returns `true` when edges in the given mode may run dynamic topology
-/// retessellation (Blender `BKE_brush_supports_dyntopo`).
 pub fn brush_supports_dyntopo(mode: SculptMode) -> bool {
     !matches!(
         mode,
@@ -94,7 +76,6 @@ fn edge_in_region(va: Vec3, vb: Vec3, center: Vec3, radius: f64) -> bool {
     segment_center_distance(va, vb, center) <= radius
 }
 
-/// Longest edge intersecting `radius` of `center` (whole mesh when `radius` is infinite).
 pub fn longest_edge_in_region(mesh: &PolyMesh, center: Vec3, radius: f64) -> f64 {
     let mut longest = 0.0f64;
     for (a, b) in collect_edges(mesh) {
@@ -106,7 +87,6 @@ pub fn longest_edge_in_region(mesh: &PolyMesh, center: Vec3, radius: f64) -> f64
     longest
 }
 
-/// Distance from `center` to the closest point on segment `p`-`q`.
 fn segment_center_distance(p: Vec3, q: Vec3, center: Vec3) -> f64 {
     let ab = q - p;
     let len_sq = ab.len_sq();
@@ -117,12 +97,6 @@ fn segment_center_distance(p: Vec3, q: Vec3, center: Vec3) -> f64 {
     (p + ab * t - center).len()
 }
 
-/// Splits every edge longer than `max_edge_length` whose segment intersects the
-/// brush sphere (`center`, `radius`) by inserting its midpoint and triangulating
-/// every modified face into true triangles (no collinear n-gons; untouched
-/// faces outside the brush region keep their exact original loop).
-/// Push the aligned named-layer entries for an untouched (cloned) face
-/// during dyntopo split rebuilding.
 fn push_untouched_layer_entries<T: Clone>(
     dst_layers: &mut BTreeMap<String, Vec<Vec<T>>>,
     src_layers: &BTreeMap<String, Vec<Vec<T>>>,
@@ -151,8 +125,6 @@ pub fn split_long_edges(
 ) -> PolyMesh {
     let mut midpoints: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     let mut verts = mesh.verts.clone();
-    // Per-vertex layer rows for appended midpoint verts, in creation order
-    // (audit residual: split left vertex_normals/skin at pre-split length).
     let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
     let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
     let mask_aligned = mesh.sculpt_mask.len() == mesh.verts.len();
@@ -208,8 +180,6 @@ pub fn split_long_edges(
     out.verts = verts;
     out.faces.clear();
     out.sharp_faces.clear();
-    // Audit residual: named UV & color layers are rebuilt aligned with the rebuilt
-    // face list below (the clone kept the pre-split face count).
     let mut layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
     layer_names.sort();
     for name in &layer_names {
@@ -274,8 +244,6 @@ pub fn split_long_edges(
         } else {
             nf.colors.clear();
         }
-        // Audit residual: cloned template corner_normals kept the source
-        // face arity against the new triangle — rebuild from lookup.
         if !cn_lookup.is_empty() {
             nf.corner_normals = [a, b, c]
                 .into_iter()
@@ -481,7 +449,6 @@ pub fn split_long_edges(
             let (v0, v1, v2) = (face.verts[0], face.verts[1], face.verts[2]);
             match (edge_mids[0], edge_mids[1], edge_mids[2]) {
                 (Some(m0), Some(m1), Some(m2)) => {
-                    // 3 split edges -> 4 Loop sub-triangles
                     push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, v0, m0, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m2, m1, v2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
@@ -500,7 +467,6 @@ pub fn split_long_edges(
                     push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m2, v0, v1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                 }
                 (Some(m0), Some(m1), None) => {
-                    // Shared corner is v1; remaining quad is (m0, m1, v2, v0)
                     push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m0, v1, m1, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
                     let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
@@ -513,7 +479,6 @@ pub fn split_long_edges(
                     }
                 }
                 (None, Some(m1), Some(m2)) => {
-                    // Shared corner is v2; remaining quad is (v0, v1, m1, m2)
                     push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m1, v2, m2, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
                     let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
@@ -526,7 +491,6 @@ pub fn split_long_edges(
                     }
                 }
                 (Some(m0), None, Some(m2)) => {
-                    // Shared corner is v0; remaining quad is (m0, v1, v2, m2)
                     push_tri(&mut out, &mut emitted_src_faces, &mut emitted_corner_origins, fi, face, m2, v0, m0, &uv_lookup, &col_lookup, &cn_lookup, &named_lookups, &color_lookups, &fc_lookup);
                     let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
                     let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
@@ -541,9 +505,6 @@ pub fn split_long_edges(
                 (None, None, None) => unreachable!(),
             }
         } else {
-            // Quad / n-gon: ear-clip directly over the ordered perimeter loop
-            // (originals + edge midpoints) so concave faces never spawn centroids
-            // outside the polygon (`D10`, Blender `pbvh_bmesh.cc`).
             let mut loop_verts = Vec::with_capacity(m + split_count);
             for i in 0..m {
                 loop_verts.push(face.verts[i]);
@@ -556,7 +517,6 @@ pub fn split_long_edges(
             }
         }
     }
-    // Per-vertex layers: originals + midpoint rows in exact append order.
     if vn_aligned {
         out.vertex_normals = mesh.vertex_normals.clone();
         out.vertex_normals.extend(mid_normals);
@@ -766,11 +726,8 @@ fn ear_clip_loop_tris(verts: &[Vec3], loop_verts: &[usize]) -> Vec<[usize; 3]> {
     tris
 }
 
-/// Blender PBVH collapse threshold factor: `min_edge_len = max_edge_len * 0.4`
-/// (`EDGE_LENGTH_MIN_FACTOR` in `sculpt_dyntopo.hh` at the pinned revision).
 const EDGE_LENGTH_MIN_FACTOR: f64 = 0.4;
 
-/// Longest edge whose segment intersects the brush sphere (0 when none).
 fn longest_edge_intersecting_region(mesh: &PolyMesh, center: Vec3, radius: f64) -> f64 {
     let mut longest = 0.0f64;
     for (a, b) in collect_edges(mesh) {
@@ -782,8 +739,6 @@ fn longest_edge_intersecting_region(mesh: &PolyMesh, center: Vec3, radius: f64) 
     longest
 }
 
-/// A vertex is on the mesh boundary when any incident edge has exactly one
-/// incident face.
 fn boundary_verts(mesh: &PolyMesh) -> Vec<bool> {
     let mut edge_faces: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for face in &mesh.faces {
@@ -806,20 +761,12 @@ fn boundary_verts(mesh: &PolyMesh) -> Vec<bool> {
     boundary
 }
 
-/// Attempts one shortest-first local edge collapse. Returns `Some` with the
-/// kept/deleted endpoints when a candidate passes every guard:
-/// link condition, no face flip, and no duplicate faces after the merge.
-/// The kept vertex is the boundary endpoint when exactly one end is on the
-/// boundary (Blender PBVH keeps the boundary vertex); otherwise the lower
-/// index (Blender's mask preference has no counterpart in this API).
 fn try_collapse_one(
     mesh: &PolyMesh,
     center: Vec3,
     radius: f64,
     min_edge_length: f64,
 ) -> Option<(usize, usize)> {
-    // Topologies recomputed per attempt: strokes are small and correctness of
-    // the guards matters more than incremental bookkeeping here.
     let edges = collect_edges(mesh);
     let mut neighbors: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); mesh.verts.len()];
     let mut vert_faces: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
@@ -864,8 +811,6 @@ fn try_collapse_one(
         };
         let key = if a < b { (a, b) } else { (b, a) };
         let incident = &edge_faces[&key];
-        // Link condition: common neighbors may only be opposite verts of
-        // faces that already contain the edge.
         let allowed: BTreeSet<usize> = incident
             .iter()
             .flat_map(|&fi| mesh.faces[fi].verts.iter().copied())
@@ -876,7 +821,6 @@ fn try_collapse_one(
         if !common.is_subset(&allowed) {
             continue;
         }
-        // Faces touched by the merge: incident faces of either endpoint.
         let mut affected: BTreeSet<usize> = BTreeSet::new();
         affected.extend(vert_faces[a].iter().copied());
         affected.extend(vert_faces[b].iter().copied());
@@ -895,11 +839,10 @@ fn try_collapse_one(
                 .collect()
         };
         let mut ok = true;
-        // Flip guard: every surviving affected face keeps its old normal side.
         for &fi in &affected {
             let new_verts = remapped(fi);
             if new_verts.len() < 3 {
-                continue; // flap faces die in the collapse
+                continue;
             }
             let old_n = mesh.face_normal(fi);
             if old_n.len_sq() <= 1e-24 {
@@ -921,11 +864,6 @@ fn try_collapse_one(
         if !ok {
             continue;
         }
-        // Duplicate-face guard: no two surviving affected faces may coincide
-        // with each other or with an untouched face. Register untouched
-        // faces first so the guard is symmetric in face order (audit BD-N7:
-        // previously an affected face earlier in the list could hide a
-        // duplicate of a later untouched face).
         let mut seen: BTreeSet<Vec<usize>> = BTreeSet::new();
         for (fi, face) in mesh.faces.iter().enumerate() {
             if !affected.contains(&fi) {
@@ -956,11 +894,6 @@ fn try_collapse_one(
     None
 }
 
-/// Collapses every edge shorter than `min_edge_length` with both endpoints
-/// inside the brush sphere, shortest first, subject to the link/flip/
-/// duplicate guards of [`try_collapse_one`]. The kept endpoint retains its
-/// exact position; vertices outside the region are untouched. Returns the
-/// resulting mesh (a clone when nothing collapses).
 pub fn collapse_short_edges(
     mesh: &PolyMesh,
     center: Vec3,
@@ -969,9 +902,6 @@ pub fn collapse_short_edges(
     op_id: u32,
 ) -> PolyMesh {
     let mut work = mesh.clone();
-    // Audit residual: track per-face `(orig_fi, Vec<(orig_fi, orig_ci)>)` across collapses so all
-    // face/corner channels (`uv_layers`, `color_layers`, `sharp_faces`, `Face`/`FaceCorner` attrs)
-    // remap via canonical helpers after vertex compaction.
     let mut face_origins: Vec<(usize, Vec<(usize, usize)>)> = (0..work.faces.len())
         .map(|fi| (fi, (0..work.faces[fi].verts.len()).map(|c| (fi, c)).collect()))
         .collect();
@@ -1036,7 +966,6 @@ pub fn collapse_short_edges(
                 }
             }
         }
-        // Drop degenerate faces and their origin rows in lockstep.
         {
             let mut i = work.faces.len();
             while i > 0 {
@@ -1052,8 +981,6 @@ pub fn collapse_short_edges(
     if deleted.is_empty() {
         return work;
     }
-    // Compact away collapsed vertices, preserving the order (and positions)
-    // of every surviving vertex.
     let mut remap = vec![usize::MAX; work.verts.len()];
     let mut verts = Vec::with_capacity(work.verts.len() - deleted.len());
     for (i, &p) in work.verts.iter().enumerate() {
@@ -1080,12 +1007,6 @@ pub fn collapse_short_edges(
     work
 }
 
-/// True local dyntopo retessellation inside the brush sphere: collapse short
-/// edges (`< max_edge_length * 0.4`, Blender's `EDGE_LENGTH_MIN_FACTOR`), then
-/// split over-long edges, repeating until stable (bounded iterations). This is
-/// the stroke-path replacement for the former global voxel-remesh fallback:
-/// geometry outside the region is preserved exactly. Returns
-/// `(mesh, changed_topology)`.
 pub fn dyntopo_retessellate_local(
     mesh: &PolyMesh,
     center: Vec3,
@@ -1127,7 +1048,6 @@ pub fn dyntopo_retessellate_local(
     Ok((current, changed))
 }
 
-/// Whether any edge in the region exceeds `settings.max_edge_length`.
 pub fn needs_retessellation(
     mesh: &PolyMesh,
     center: Vec3,
@@ -1137,17 +1057,10 @@ pub fn needs_retessellation(
     longest_edge_in_region(mesh, center, radius) > settings.max_edge_length
 }
 
-/// Transfer per-corner UVs/colors and per-vertex skin data from `orig`
-/// to a remeshed `out` by
-/// nearest-source-vertex lookup (GEO-05). Seam-exact attribution is not
-/// possible through a voxel remesh; nearest-vertex transfer keeps the
-/// attributes present and approximately positioned. Skin/crease data is
-/// not transferred (topology changed).
 fn transfer_nearest_attributes(orig: &PolyMesh, out: &mut PolyMesh) {
     out.transfer_attributes_nearest_barycentric(orig);
 }
 
-/// Retessellates `mesh` when it has over-long edges anywhere; otherwise returns a clone.
 pub fn dyntopo_retessellate(
     mesh: &PolyMesh,
     settings: &DyntopoSettings,
@@ -1172,7 +1085,6 @@ pub fn dyntopo_retessellate(
     let voxel = settings.voxel_size.min(settings.max_edge_length);
     let mut out = remesh_voxel(mesh, voxel, op_id)?;
     transfer_nearest_attributes(mesh, &mut out);
-    // D22: verify convergence after voxel step and refine any residual over-long edges.
     if needs_retessellation(&out, center, f64::INFINITY, settings) {
         let (refined, _) = dyntopo_retessellate_local(&out, center, f64::INFINITY, settings, op_id)?;
         out = refined;
@@ -1180,8 +1092,6 @@ pub fn dyntopo_retessellate(
     Ok(out)
 }
 
-/// One dyntopo sculpt stroke: apply the sculpt deformer, then retessellate
-/// locally inside the brush sphere if `brush_supports_dyntopo(mode)` is true.
 pub fn sculpt_dyntopo(
     mesh: &PolyMesh,
     mode: SculptMode,
@@ -1247,11 +1157,9 @@ mod tests {
             coarse.verts.len()
         );
         let (mn, mx) = bounds(&sculpted);
-        // Draw pushes +Y along top normals; overall extent lifts at top.
         assert!(mx.y > 2.0, "Draw must lift the top: max y={}", mx.y);
         assert!(mn.y > -2.6 && mx.x < 2.6 && mn.x > -2.6);
 
-        // D20: Non-dyntopo brushes (e.g. Grab, Mask, Pose) do not retessellate.
         let (grab_out, grab_retess) = sculpt_dyntopo(
             &coarse,
             SculptMode::Grab,
@@ -1329,9 +1237,6 @@ mod tests {
 
     #[test]
     fn split_long_edges_dyntopo_layers_aligned() {
-        // Audit residual: split rebuilt faces from stale template clones —
-        // corner_normals kept original arity, uv_layers kept the original
-        // face count, and midpoint verts had no per-vertex layer rows.
         let mesh = with_layers(tri_mesh(
             &[
                 (0.0, 0.0, 0.0),
@@ -1363,9 +1268,6 @@ mod tests {
 
     #[test]
     fn collapse_short_edges_dyntopo_layers_aligned() {
-        // Audit residual: collapse remapped verts/uvs/colors only —
-        // corner_normals went stale, uv_layers kept entries for dropped
-        // faces, and per-vertex layers/creases kept pre-compaction indices.
         let mut verts = Vec::new();
         for y in 0..4 {
             for x in 0..4 {
@@ -1413,15 +1315,13 @@ mod tests {
 
     #[test]
     fn collapse_short_edge_keeps_endpoint_and_preserves_outside() {
-        // 4x4 triangulated grid, spacing 1, with vert (1,1) moved to
-        // (1.9, 1, 0): edge to (2,1) is 0.1 long (< 0.2 threshold).
         let mut verts = Vec::new();
         for y in 0..4 {
             for x in 0..4 {
                 verts.push((x as f64, y as f64, 0.0));
             }
         }
-        verts[5] = (1.9, 1.0, 0.0); // idx 5 == (1,1)
+        verts[5] = (1.9, 1.0, 0.0);
         let mut faces = Vec::new();
         for y in 0..3 {
             for x in 0..3 {
@@ -1433,14 +1333,10 @@ mod tests {
         }
         let mesh = tri_mesh(&verts, &faces);
         let out = collapse_short_edges(&mesh, Vec3::new(2.0, 1.0, 0.0), 0.5, 0.2, 7);
-        // Kept endpoint is the lower index (5, the moved vert) at its exact
-        // position; the (2,1) vert is gone; exactly one vertex removed.
         assert_eq!(out.verts.len(), 15);
         assert!(out.verts.iter().any(|p| *p == Vec3::new(1.9, 1.0, 0.0)));
         assert!(!out.verts.iter().any(|p| *p == Vec3::new(2.0, 1.0, 0.0)));
-        // Far corner (outside the region) preserved exactly.
         assert!(out.verts.iter().any(|p| *p == Vec3::ZERO));
-        // No face flipped: every normal still points +z.
         for fi in 0..out.faces.len() {
             assert!(out.face_normal(fi).z > 0.0, "face {fi} flipped");
         }
@@ -1448,8 +1344,6 @@ mod tests {
 
     #[test]
     fn collapse_rejected_when_it_would_flip_a_face() {
-        // Short edge 0-1; collapsing 1->0 flips face (1,2,3) because the
-        // line through verts 2,3 (x=0.05) separates 0 and 1.
         let mesh = tri_mesh(
             &[(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.05, 1.0, 0.0), (0.05, -1.0, 0.0)],
             &[[0, 1, 2], [1, 0, 3], [1, 2, 3]],
@@ -1461,7 +1355,6 @@ mod tests {
 
     #[test]
     fn collapse_rejected_on_tetrahedron_duplicate_guard() {
-        // Collapsing any tetrahedron edge duplicates the opposite face.
         let mesh = tri_mesh(
             &[(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)],
             &[[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
@@ -1474,19 +1367,16 @@ mod tests {
     #[test]
     fn local_retessellation_preserves_geometry_outside_region() {
         let mesh = make_box(4.0, 4.0, 4.0, 1);
-        let center = Vec3::new(2.0, 2.0, 0.0); // midpoint of one vertical edge
+        let center = Vec3::new(2.0, 2.0, 0.0);
         let settings = DyntopoSettings { max_edge_length: 0.5, voxel_size: 0.35 };
         let (out, changed) = dyntopo_retessellate_local(&mesh, center, 1.5, &settings, 3).unwrap();
         assert!(changed);
         assert!(out.verts.len() > mesh.verts.len(), "region edge must subdivide");
-        // Every edge intersecting the region is now within the detail size.
         assert!(
             longest_edge_intersecting_region(&out, center, 1.5) <= 0.5 + 1e-9,
             "longest intersecting edge {}",
             longest_edge_intersecting_region(&out, center, 1.5)
         );
-        // Gate: original corners outside the region keep exact positions, and
-        // the bottom face (z=-2, untouched by the sphere) is identical.
         for p in &mesh.verts {
             assert!(out.verts.contains(p), "lost original vert {p:?}");
         }
@@ -1503,14 +1393,12 @@ mod tests {
         );
         let inv = crate::invariants::MeshInvariants::compute(&out);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
-        // Validation errors carry [CHECK].
         let err = dyntopo_retessellate_local(&mesh, center, 0.0, &settings, 1).unwrap_err();
         assert!(err.contains("[CHECK]"), "{err}");
     }
 
     #[test]
     fn dyntopo_split_produces_triangles_not_ngons() {
-        // 1) Box mesh (quads) retessellated locally: every newly split face is strictly a triangle.
         let box_mesh = make_box(4.0, 4.0, 4.0, 1);
         let center = Vec3::new(2.0, 2.0, 0.0);
         let settings = DyntopoSettings { max_edge_length: 0.5, voxel_size: 0.35 };
@@ -1524,7 +1412,6 @@ mod tests {
         let inv_box = crate::invariants::MeshInvariants::compute(&out_box);
         assert!(inv_box.watertight && inv_box.non_manifold_edges == 0, "{inv_box:?}");
 
-        // 2) Triangulated plane (mixed 1, 2, 3 split edges across boundary): zero n-gons produced.
         let mut verts = Vec::new();
         for y in 0..4 {
             for x in 0..4 {
@@ -1566,8 +1453,6 @@ mod tests {
 
     #[test]
     fn geo05_global_voxel_retessellate_transfers_uvs_and_colors() {
-        // GEO-05: the legacy global voxel path now carries UVs/colors
-        // through by nearest-source-vertex transfer instead of dropping them.
         let mut cube = make_box(4.0, 4.0, 4.0, 1);
         crate::core::uv::cube_project_ex(&mut cube, 1.0, None, 0.0, false).unwrap();
         for f in &mut cube.faces {
@@ -1604,8 +1489,6 @@ mod tests {
 
     #[test]
     fn dyntopo_concave_ngon_earclip_and_degenerate_collapse() {
-        // D10: L-shaped concave hexagon must triangulate inside the concavity
-        // without creating a centroid vertex outside the polygon.
         let mut concave = PolyMesh::new();
         for p in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -1622,7 +1505,6 @@ mod tests {
         assert!(out.faces.iter().all(|f| f.verts.len() == 3));
         let total_area: f64 = (0..out.faces.len()).map(|fi| out.face_area(fi)).sum();
         assert!((total_area - 7.0).abs() < 1e-6, "concave L area must stay 7.0, got {total_area}");
-        // No vertex may lie strictly in the empty top-right quadrant (x>1.01 && y>1.01).
         assert!(out.verts.iter().all(|v| !(v.x > 1.01 && v.y > 1.01)));
     }
 }

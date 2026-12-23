@@ -1,13 +1,11 @@
-//! Flat binary AABB BVH, ray intersection, and generalized winding number.
 use super::prelude::*;
 use super::*;
 
-/// Flat array-backed binary AABB-BVH (64B node = 1 cache line) for O(log N) overlap & ray queries.
 pub(crate) struct BvhNode {
     pub(crate) aabb: Aabb,
-    pub(crate) left: u32, // if count > 0, start index into `indices`; else left child node index
-    pub(crate) right: u32, // right child node index (unused for leaf)
-    pub(crate) count: u32, // > 0 => leaf
+    pub(crate) left: u32,
+    pub(crate) right: u32,
+    pub(crate) count: u32,
 }
 
 pub(crate) struct TriBvh {
@@ -96,7 +94,6 @@ impl TriBvh {
         node_idx
     }
 
-    /// Collect all triangle indices whose AABB overlaps `query` (within `eps`).
     pub(crate) fn query_aabb(&self, query: &Aabb, eps: f64, out: &mut Vec<u32>) {
         out.clear();
         if self.nodes.is_empty() {
@@ -139,12 +136,6 @@ impl TriBvh {
         }
     }
 
-    /// Fast O(log N) signed-crossing winding test along a non-axis-aligned
-    /// golden-ratio ray (audit B12: crossing signs sum to the winding
-    /// number, so same-winding nested shells classify as inside like
-    /// the exact solver instead of parity-even outside).
-    /// If ray 1 grazes an edge/vertex, tries a second independent irrational ray in O(log N)
-    /// before falling back to exact Generalized Winding Number.
     pub(crate) fn point_inside(&self, tris: &[Tri], p: Vec3) -> bool {
         if self.nodes.is_empty() || !self.root_aabb.overlaps(&Aabb { min: p, max: p }, 1e-6) {
             return false;
@@ -178,7 +169,6 @@ impl TriBvh {
 
         let mut stack: SmallVec<[u32; 64]> = SmallVec::new();
         if self.uniform_ray_pad {
-            // Fast branchless uniform-pad path (99.9% of normalized CSG calls): pre-shift `p` once!
             let p_lo = p + Vec3::splat(1e-4);
             let p_hi = p - Vec3::splat(1e-4);
             for &(ray_dir, inv_dir) in &RAYS {
@@ -261,7 +251,6 @@ impl TriBvh {
                 }
             }
         }
-        // Exact Generalized Winding Number fallback + §2 Fase D exact rational SoS tiebreak
         let wn = winding_number(tris, p).abs();
         if (wn - 0.5).abs() < 0.25 {
             let mut count = 0u32;
@@ -306,7 +295,6 @@ pub(crate) fn ray_hits_aabb_preshifted(p_lo: Vec3, p_hi: Vec3, inv_d: Vec3, bb: 
 )]
 #[inline]
 pub(crate) fn ray_hits_aabb(p: Vec3, inv_d: Vec3, bb: &Aabb) -> bool {
-    // Since inv_d > 0 on all 3 axes, tmin/tmax are branchless!
     let tx0 = (bb.min.x - p.x) * inv_d.x;
     let tx1 = (bb.max.x - p.x) * inv_d.x;
     let ty0 = (bb.min.y - p.y) * inv_d.y;
@@ -318,8 +306,6 @@ pub(crate) fn ray_hits_aabb(p: Vec3, inv_d: Vec3, bb: &Aabb) -> bool {
     tmax >= tmin.max(0.0) - 1e-9
 }
 
-/// Exact equivalent of `1e-4_f64.max(1e-5 * bb.size().len())` without calling `sqrt()`
-/// when `len_sq <= 100.0` (the 99.9% case in normalized CSG space).
 #[inline]
 pub(crate) fn aabb_ray_pad(bb: &Aabb) -> f64 {
     let len_sq = bb.size().len_sq();
@@ -330,8 +316,6 @@ pub(crate) fn aabb_ray_pad(bb: &Aabb) -> f64 {
     }
 }
 
-/// Conservative padded slab test (pad >> all ray_tri_intersect tolerances) used as a
-/// pure Miss-prefilter: never rejects a triangle that could report Hit or Graze.
 #[inline]
 pub(crate) fn ray_hits_aabb_padded(p: Vec3, inv_d: Vec3, bb: &Aabb, pad: f64) -> bool {
     let tx0 = (bb.min.x - p.x - pad) * inv_d.x;
@@ -358,7 +342,6 @@ pub(crate) fn ray_tri_intersect(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: V
     let h = dir.cross(e2);
     let a = e1.dot(h);
     if a.abs() < 1e-11 {
-        // Ray parallel to triangle plane
         let dist = (orig - v0).dot(e1.cross(e2).normalized()).abs();
         return if dist < 1e-7 {
             RayHit::Graze
@@ -387,8 +370,6 @@ pub(crate) fn ray_tri_intersect(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: V
     RayHit::Hit
 }
 
-/// Half solid angle `atan2(det, denom)` subtended by triangle `t` at `p`
-/// (Van Oosterom & Strackee; sum over a closed mesh equals `2*PI * winding_number`).
 #[inline]
 pub(crate) fn tri_half_solid_angle(t: &Tri, p: Vec3) -> f64 {
     let a = t.v[0] - p;

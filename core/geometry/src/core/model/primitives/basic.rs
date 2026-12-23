@@ -1,23 +1,14 @@
-//! Primitive generators: basic (`geometry::core::model::primitives::basic`, parity G42 split).
 
 use super::*;
 
-/// Axis-aligned box centered at the origin with dimensions (sx, sy, sz).
-/// Invalid dimensions yield an empty mesh (legacy behavior preserved for
-/// direct callers; prefer the checked variant for new code).
 pub fn make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> PolyMesh {
     try_make_box(sx, sy, sz, op_id).unwrap_or_default()
 }
 
-/// Checked box constructor: invalid dimensions are an explicit error
-/// instead of a silently empty mesh (audit A27 residual).
 pub fn try_make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> Result<PolyMesh, String> {
     make_box_ex(sx, sy, sz, false, op_id)
 }
 
-/// Box variant with optional per-face unit UVs (Blender calc_uvs;
-/// audit A27 residual). Each face gets a unit-square UV island in
-/// corner order (orientation per face follows its vertex order).
 pub fn make_box_ex(
     sx: f64,
     sy: f64,
@@ -35,14 +26,14 @@ pub fn make_box_ex(
     let hz = sz * 0.5;
     let mut m = PolyMesh::new();
     let v = [
-        m.add_vert(Vec3::new(-hx, -hy, -hz)), // 0
-        m.add_vert(Vec3::new(hx, -hy, -hz)),  // 1
-        m.add_vert(Vec3::new(hx, hy, -hz)),   // 2
-        m.add_vert(Vec3::new(-hx, hy, -hz)),  // 3
-        m.add_vert(Vec3::new(-hx, -hy, hz)),  // 4
-        m.add_vert(Vec3::new(hx, -hy, hz)),   // 5
-        m.add_vert(Vec3::new(hx, hy, hz)),    // 6
-        m.add_vert(Vec3::new(-hx, hy, hz)),   // 7
+        m.add_vert(Vec3::new(-hx, -hy, -hz)),
+        m.add_vert(Vec3::new(hx, -hy, -hz)),
+        m.add_vert(Vec3::new(hx, hy, -hz)),
+        m.add_vert(Vec3::new(-hx, hy, -hz)),
+        m.add_vert(Vec3::new(-hx, -hy, hz)),
+        m.add_vert(Vec3::new(hx, -hy, hz)),
+        m.add_vert(Vec3::new(hx, hy, hz)),
+        m.add_vert(Vec3::new(-hx, hy, hz)),
     ];
     let s_top = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, hz), Vec3::Z));
     let s_bot = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, -hz), -Vec3::Z));
@@ -75,7 +66,6 @@ pub fn make_box_ex(
     Ok(m)
 }
 
-/// Checked cylinder constructor (audit A27): explicit `[CHECK]` error on invalid parameters.
 pub fn try_make_cylinder(
     radius: f64,
     height: f64,
@@ -85,7 +75,6 @@ pub fn try_make_cylinder(
     make_cone_ex(radius, radius, height, segs, true, false, false, op_id)
 }
 
-/// Cylinder variant with Blender `cap_ends`, `cap_tris`, and `calc_uvs` options (audit A27).
 pub fn make_cylinder_ex(
     radius: f64,
     height: f64,
@@ -98,7 +87,6 @@ pub fn make_cylinder_ex(
     make_cone_ex(radius, radius, height, segs, cap_ends, cap_tris, calc_uvs, op_id)
 }
 
-/// Checked cone constructor (audit A27).
 pub fn try_make_cone(
     r_bot: f64,
     r_top: f64,
@@ -109,16 +97,10 @@ pub fn try_make_cone(
     make_cone_ex(r_bot, r_top, height, segs, true, false, false, op_id)
 }
 
-/// Regular N-sided prism (or cylinder when segs is large) aligned with Z, centered at origin.
-/// Vertices start at angle 0 (+X), so a 6-sided prism has X in [-r, r] and Y in [-0.866r, 0.866r].
 pub fn make_cylinder(radius: f64, height: f64, segs: usize, op_id: u32) -> PolyMesh {
     make_cone(radius, radius, height, segs, op_id)
 }
 
-/// Cone or frustum aligned with Z, centered at origin (z in [-h/2, +h/2]).
-/// Emit one cone/cylinder end cap over an oriented ring (audit A27):
-/// a single n-gon, or a triangle fan around a new center vertex when
-/// cap_tris is set (Blender cap_tris).
 fn emit_cone_cap(
     m: &mut PolyMesh,
     ring: &[usize],
@@ -168,10 +150,6 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
     make_cone_ex(r_bot, r_top, height, segs, true, false, false, op_id).unwrap_or_default()
 }
 
-/// Cone/frustum with Blender primitive cap options (audit A27 residual):
-/// cap_ends emits end caps (default on in Blender), cap_tris fans caps
-/// into triangles around a center vertex instead of single n-gons.
-/// Invalid parameters are an explicit error, not a silently empty mesh.
 pub fn make_cone_ex(
     r_bot: f64,
     r_top: f64,
@@ -360,13 +338,10 @@ pub fn make_cone_ex(
     Ok(m)
 }
 
-/// UV sphere centered at origin.
 pub fn make_sphere(radius: f64, u_segs: usize, v_segs: usize, op_id: u32) -> PolyMesh {
     try_make_sphere(radius, u_segs, v_segs, op_id).unwrap_or_default()
 }
 
-/// Checked UV-sphere constructor (audit A27 residual): invalid radius is
-/// an explicit error instead of a silently empty mesh.
 pub fn try_make_sphere(
     radius: f64,
     u_segs: usize,
@@ -376,10 +351,6 @@ pub fn try_make_sphere(
     make_sphere_ex(radius, u_segs, v_segs, false, op_id)
 }
 
-/// UV-sphere variant with optional spherical UVs (Blender calc_uvs).
-/// The welded seam/poles share corner UVs (u jumps across the seam
-/// faces, pole verts take u=0.5) — a full split-seam UV layout would
-/// need duplicated seam vertices.
 pub fn make_sphere_ex(
     radius: f64,
     u_segs: usize,
@@ -409,7 +380,6 @@ pub fn make_sphere_ex(
         }
         rings.push(ring);
     }
-    // South cap
     for iu in 0..u_segs {
         let j = (iu + 1) % u_segs;
         let fi = m.add_face(smallvec![south, rings[0][j], rings[0][iu]], op_id, Some("surface"));
@@ -421,7 +391,6 @@ pub fn make_sphere_ex(
             ];
         }
     }
-    // Middle quads
     for ir in 0..(rings.len() - 1) {
         for iu in 0..u_segs {
             let j = (iu + 1) % u_segs;
@@ -442,7 +411,6 @@ pub fn make_sphere_ex(
             }
         }
     }
-    // North cap
     let last = rings.len() - 1;
     for iu in 0..u_segs {
         let j = (iu + 1) % u_segs;
@@ -471,13 +439,10 @@ pub fn make_sphere_ex(
     Ok(m)
 }
 
-/// Torus centered at origin lying in the XY plane.
 pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usize, op_id: u32) -> PolyMesh {
     try_make_torus(major_r, minor_r, major_segs, minor_segs, op_id).unwrap_or_default()
 }
 
-/// Checked torus constructor (audit A27 residual): invalid radii are an
-/// explicit error instead of a silently empty mesh.
 pub fn try_make_torus(
     major_r: f64,
     minor_r: f64,
@@ -488,8 +453,6 @@ pub fn try_make_torus(
     make_torus_ex(major_r, minor_r, major_segs, minor_segs, false, op_id)
 }
 
-/// Torus variant with optional (major, minor) parametric UVs
-/// (Blender calc_uvs; welded seams share corner UVs).
 pub fn make_torus_ex(
     major_r: f64,
     minor_r: f64,
@@ -553,8 +516,6 @@ pub fn make_torus_ex(
     Ok(m)
 }
 
-/// Revolve a 2D (radius, z) profile around the Z axis to form a watertight solid of revolution.
-/// If the first or last point has radius > 0, it is automatically closed to the Z axis at that Z.
 pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<PolyMesh, String> {
     if profile.len() < 2 {
         return Err("revolve profile requires at least 2 (r, z) points".into());
@@ -568,7 +529,6 @@ pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<P
         ));
     }
     let segs = segs.clamp(3, 128);
-    // Clean consecutive duplicates and build explicit list starting/ending at r=0 if needed
     let mut pts: Vec<(f64, f64)> = Vec::new();
     for &(r, z) in profile {
         let r = r.max(0.0);

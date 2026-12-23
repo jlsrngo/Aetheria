@@ -1,6 +1,3 @@
-//! Fuzzy Block Matchers for Document Edit Tool.
-//! Provides cascading candidate matchers (line-trimmed, block-anchor with Levenshtein,
-//! whitespace-normalized, indentation-flexible, and trimmed-boundary).
 
 fn levenshtein(a: &str, b: &str) -> usize {
     let a_chars: Vec<char> = a.chars().collect();

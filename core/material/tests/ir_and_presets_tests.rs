@@ -166,7 +166,6 @@ fn g10_no_baked_lighting_or_highlight_band_in_albedo() {
             let v = iy as f32 / 31.0;
             for ix in 0..32 {
                 let u = ix as f32 / 31.0;
-                // Sweep AO across U to verify albedo luminance does not correlate with AO!
                 let sample = SurfaceSample {
                     position_obj: [u - 0.5, 0.0, v],
                     position_world: [u - 0.5, 0.0, v],
@@ -215,8 +214,6 @@ fn g10_no_baked_lighting_or_highlight_band_in_albedo() {
 
 #[test]
 fn kmot_mat14_graph_math_and_color_nodes_evaluate() {
-    // K-MAT14: Blender Math pingpong -> MapRange stepped -> height;
-    // Blackbody 6500K -> base color; Ease ColorRamp (Gradient) -> roughness.
     let json = r#"{
       "version": 1,
       "params": {},
@@ -244,14 +241,10 @@ fn kmot_mat14_graph_math_and_color_nodes_evaluate() {
     let graph: MaterialGraph = serde_json::from_str(json).expect("parse K-MAT14 graph");
     let compiled = CompiledGraph::compile(&graph, "kmat14").expect("compile K-MAT14 graph");
     let out = compiled.evaluate(&SurfaceSample::default());
-    // pingpong(2.5, 1) = 0.5 -> stepped map_range t=0.5 -> floor=0 -> to_min 0.2.
     assert!((out.height - 0.2).abs() < 1e-6, "stepped map_range height: {}", out.height);
-    // VectorMath length(0.3,0.4,0) = 0.5 (as roughness passthrough).
     assert!((out.roughness - 0.5).abs() < 1e-6, "vector length: {}", out.roughness);
-    // Blackbody 6500K near-white.
     assert!(out.base_color.iter().all(|c| *c > 0.7), "blackbody base: {:?}", out.base_color);
 
-    // Invalid separate component and degenerate map_range are [CHECK] errors.
     let bad1: MaterialGraph = serde_json::from_str(
         r#"{"version":1,"params":{},"nodes":{"s":{"op":"separate_xyz","input":[1.0,2.0,3.0],"component":5},"c":{"op":"const","value":0.0}},"outputs":{"base_color":"c","roughness":"c","metallic":"c","height":"s","ao":"c"}}"#,
     )
@@ -266,8 +259,6 @@ fn kmot_mat14_graph_math_and_color_nodes_evaluate() {
 
 #[test]
 fn kmot_mat12plus_graph_inputs_voronoi_bump_and_curves() {
-    // Geometry/Fresnel inputs, GradientTexture, Voronoi distance-to-edge,
-    // FloatCurve, and Bump (flat height keeps normal; ramp tilts it).
     let json = r#"{
       "version": 1,
       "params": {},
@@ -298,21 +289,15 @@ fn kmot_mat12plus_graph_inputs_voronoi_bump_and_curves() {
     sample.incoming = [0.0, 0.0, 1.0];
     sample.uv = [0.5, 0.5];
     let out = compiled.evaluate(&sample);
-    // Fresnel at normal incidence = 0.04, identity curve passes it through;
-    // roughness clamps to min 0.04.
     assert!((out.roughness - 0.04).abs() < 1e-6, "fresnel->curve roughness: {}", out.roughness);
-    // GradientTexture linear at [0.4,0,0] = 0.4 (metallic passthrough).
     assert!((out.metallic - 0.4).abs() < 1e-6, "gradient metallic: {}", out.metallic);
-    // Bump with flat height must keep the base normal (0,0,1) encoded color.
     assert!(
         (out.base_color[2] - 1.0).abs() < 1e-4 && out.base_color[0].abs() < 1e-4,
         "flat bump must not tilt: {:?}",
         out.base_color
     );
-    // Distance-to-edge is a raw Blender distance in [0, ~0.5] at this scale.
     assert!(out.height >= 0.0 && out.height < 1.0, "voronoi edge height: {}", out.height);
 
-    // Ramp height (gradient texture as height) must tilt the bump normal in -T.
     let json2 = r#"{
       "version": 1,
       "params": {},
@@ -326,15 +311,12 @@ fn kmot_mat12plus_graph_inputs_voronoi_bump_and_curves() {
     let graph2: MaterialGraph = serde_json::from_str(json2).expect("parse2");
     let compiled2 = CompiledGraph::compile(&graph2, "kmat12b").expect("compile2");
     let out2 = compiled2.evaluate(&sample);
-    // EvalResult clamps color channels to [0,1], so the -T tilt shows as a
-    // dropped Z (flat bump kept Z=1 above; ramped height tilts to ~0.707).
     assert!(
         out2.base_color[2] < 0.9 && out2.base_color[2] > 0.5,
         "ramp bump must tilt the normal (Z drops): {:?}",
         out2.base_color
     );
 
-    // Attribute unknown name + bad curve points are [CHECK] errors.
     let bad: MaterialGraph = serde_json::from_str(
         r#"{"version":1,"params":{},"nodes":{"s":{"op":"attribute","name":"no_such_attr"},"c":{"op":"const","value":0.0}},"outputs":{"base_color":"c","roughness":"c","metallic":"c","height":"s","ao":"c"}}"#,
     )
@@ -344,8 +326,6 @@ fn kmot_mat12plus_graph_inputs_voronoi_bump_and_curves() {
 
 #[test]
 fn kmot_mat15_node_groups_expand_and_evaluate() {
-    // Group "lerp2": mix(base, amount, 0.5) with interface inputs base/amount
-    // and an internal param `bias` defaulting to 0.1 (added to amount).
     let json = r#"{
       "version": 1,
       "params": {},
@@ -380,11 +360,9 @@ fn kmot_mat15_node_groups_expand_and_evaluate() {
     assert!(expanded.nodes.keys().any(|k| k.starts_with("g__")), "nodes prefixed: {:?}", expanded.nodes.keys().collect::<Vec<_>>());
     let compiled = CompiledGraph::compile(&graph, "kmat15").expect("compile grouped");
     let out = compiled.evaluate(&SurfaceSample::default());
-    // mix(0, 1.0+0.1, 0.5) = 0.55 -> roughness (clamped view of same value).
     assert!((out.roughness - 0.55).abs() < 1e-6, "group result: {}", out.roughness);
     assert!((out.height - 0.55).abs() < 1e-6);
 
-    // Nested groups: outer group wraps inner group.
     let nested = r#"{
       "version": 1,
       "params": {},
@@ -419,7 +397,6 @@ fn kmot_mat15_node_groups_expand_and_evaluate() {
       },
       "outputs": { "base_color": "g", "roughness": "c", "metallic": "c", "height": "g", "ao": "c" }
     }"#;
-    // Note: "double" is not an op; use math multiply instead in a fixed variant below.
     let nested_fixed = nested.replace(
         r#""res": { "op": "double", "a": "p" }"#,
         r#""res": { "op": "math", "operation": "multiply", "a": "p", "b": 2.0 }"#,
@@ -427,10 +404,8 @@ fn kmot_mat15_node_groups_expand_and_evaluate() {
     let graph2: MaterialGraph = serde_json::from_str(&nested_fixed).expect("parse nested");
     let compiled2 = CompiledGraph::compile(&graph2, "kmat15n").expect("compile nested");
     let out2 = compiled2.evaluate(&SurfaceSample::default());
-    // inner(2)=4, outer applies inner again -> 8, height clamps to 1 in EvalResult.
     assert!((out2.height - 1.0).abs() < 1e-6, "nested group height (clamped): {}", out2.height);
 
-    // Cyclic group definitions are [CHECK] errors.
     let cyclic = r#"{
       "version": 1, "params": {},
       "nodes": { "g": { "op": "group", "name": "selfish", "inputs": {} }, "c": { "op": "const", "value": 0.5 } },
@@ -452,9 +427,6 @@ fn kmot_mat15_node_groups_expand_and_evaluate() {
 
 #[test]
 fn kmot_mat9plus_closures_sky_aov_evaluate() {
-    // Principled -> ShaderToRGB -> base color; LightFalloff -> height;
-    // SkyTexture -> roughness (world graph semantics in bake evaluator);
-    // OutputAov passthrough registered by name.
     let json = r#"{
       "version": 1,
       "params": {},
@@ -473,17 +445,13 @@ fn kmot_mat9plus_closures_sky_aov_evaluate() {
     assert_eq!(graph.context, material::ShaderContext::World);
     let compiled = CompiledGraph::compile(&graph, "kmat9").expect("compile closures");
     let (out, aovs) = compiled.evaluate_with_aovs(&SurfaceSample::default());
-    // Principled bake color = base + emission*strength = [0.8+0.2, 0.2, 0.1].
     assert!((out.base_color[0] - 1.0).abs() < 1e-6, "principled+s2r red: {:?}", out.base_color);
     assert!((out.base_color[1] - 0.2).abs() < 1e-6 && (out.base_color[2] - 0.1).abs() < 1e-6);
-    // LightFalloff quadratic: 4 / 2^2 = 1 -> AOV + height (clamped in EvalResult height to [0,1]).
     let aov_v = aovs["custom_mask"].as_scalar();
     assert!((aov_v - 1.0).abs() < 1e-6, "custom AOV falloff: {aov_v}");
     assert!((out.height - 1.0).abs() < 1e-6);
-    // Sky at zenith looking at sun-ish direction must be bright (roughness passthrough of sky luminance via vec3->scalar luma, clamped [0.04,1]).
     assert!(out.roughness > 0.04, "sky roughness channel: {}", out.roughness);
 
-    // MixShader/AddShader + Toon stepped response.
     let json2 = r#"{
       "version": 1, "params": {},
       "nodes": {
@@ -498,12 +466,10 @@ fn kmot_mat9plus_closures_sky_aov_evaluate() {
     let compiled2 = CompiledGraph::compile(&g2, "kmat11").expect("compile2");
     let mut sample = SurfaceSample::default();
     sample.normal = [0.0, 0.0, 1.0];
-    sample.incoming = [0.0, 0.0, 1.0]; // cosi = 1 > size 0.5 -> toon lit (factor 1)
+    sample.incoming = [0.0, 0.0, 1.0];
     let out2 = compiled2.evaluate(&sample);
-    // mix(toon=[1,0,0], emit=[0,0.5,0], 0.5) = [0.5, 0.25, 0]
     assert!((out2.base_color[0] - 0.5).abs() < 1e-6, "mix shader: {:?}", out2.base_color);
     assert!((out2.base_color[1] - 0.25).abs() < 1e-6);
-    // Facing away: toon factor 0 -> mix gives half emission green.
     sample.incoming = [0.0, 0.0, -1.0];
     let out3 = compiled2.evaluate(&sample);
     assert!(out3.base_color[0].abs() < 1e-6, "back-facing toon must vanish: {:?}", out3.base_color);

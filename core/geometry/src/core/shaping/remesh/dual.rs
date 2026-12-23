@@ -1,4 +1,3 @@
-//! Dual-contouring QEF sharp-feature placement (3x3 SPD solve, plane snapping).
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 
@@ -54,7 +53,6 @@ fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     a + ab * v + ac * w
 }
 
-/// Solves a 3×3 symmetric positive-definite linear system `A x = b`.
 fn solve_3x3_spd(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<Vec3> {
     let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
         - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
@@ -82,8 +80,6 @@ fn solve_3x3_spd(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<Vec3> {
     }
 }
 
-/// Applies Dual-Contouring QEF vertex placement onto a watertight Surface Nets mesh,
-/// snapping sharp edges & corners to exact plane intersections with per-vertex fallback.
 pub(crate) fn refine_remesh_dual_contouring_qef(src: &PolyMesh, out: &mut PolyMesh, h: f64) {
     if src.faces.is_empty() || out.verts.is_empty() || out.faces.is_empty() || h <= 1e-9 {
         return;
@@ -260,10 +256,6 @@ pub(crate) fn refine_remesh_dual_contouring_qef(src: &PolyMesh, out: &mut PolyMe
         let Some(mut solved) = solve_3x3_spd(a, b) else {
             continue;
         };
-        // Guard inverted/NaN clamp intervals: when the projection point
-        // lies outside the output bbox by more than clamp_half, the
-        // intersected bounds invert and f64::clamp panics (audit probe:
-        // triple-nested shells). Leave the vertex unchanged instead.
         let (lox, hix) = (
             (p_sn.x - clamp_half).max(bb.min.x),
             (p_sn.x + clamp_half).min(bb.max.x),
@@ -301,7 +293,6 @@ pub(crate) fn refine_remesh_dual_contouring_qef(src: &PolyMesh, out: &mut PolyMe
         }
     }
 
-    // Guard against QEF snapping creating local quad crossings on fine organic saddle regions.
     if crate::boolean::has_self_intersections(out) {
         out.verts = pre_qef_verts;
         return;

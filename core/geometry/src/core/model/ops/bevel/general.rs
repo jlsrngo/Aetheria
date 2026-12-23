@@ -1,17 +1,6 @@
-//! Sector-based general polyhedral chamfer for arbitrary selected edges.
 use super::super::*;
 use super::entry::{BevelMiter, BevelOptions};
 
-/// Sector-based general polyhedral chamfer for arbitrary selected edges.
-///
-/// Around each vertex touched by `>= 2` selected edges, the cyclic fan of incident faces is
-/// partitioned into contiguous sectors separated by selected edges. Faces sharing an *unselected*
-/// edge stay welded on the same offset vertex (so triangulated flat caps never crack or self-intersect),
-/// while each selected edge receives a clean bevel strip and `>= 3`-selected-edge corners receive
-/// a topologically ordered corner polygon.
-/// Superellipse bevel profile samples `(s, c)` with `s^r + c^r = 1` in the
-/// first quadrant, arc-length equalized (Blender `calculate_profile` spacing,
-/// kernel parity K2). `segments == 1` degenerates to the chamfer endpoints.
 pub(crate) fn bevel_profile_samples(segments: usize, super_r: f64) -> Vec<(f64, f64)> {
     if segments <= 1 {
         return vec![(1.0, 0.0), (0.0, 1.0)];
@@ -46,7 +35,6 @@ pub(crate) fn bevel_profile_samples(segments: usize, super_r: f64) -> Vec<(f64, 
             dense[seg - 1].1 + (dense[seg].1 - dense[seg - 1].1) * f,
         ));
     }
-    // Pin exact endpoints.
     out_v[0] = (1.0, 0.0);
     if let Some(last) = out_v.last_mut() {
         *last = (0.0, 1.0);
@@ -54,11 +42,6 @@ pub(crate) fn bevel_profile_samples(segments: usize, super_r: f64) -> Vec<(f64, 
     out_v
 }
 
-/// Custom bevel profile curve (Blender `CurveProfile`, kernel parity
-/// K2): `curve` is a polyline of `(s, c)` profile coordinates (s along
-/// the first face direction, c along the second); endpoints are pinned
-/// to `(1, 0)` / `(0, 1)` like the superellipse samples and the polyline
-/// is arc-length resampled to `segments + 1` samples.
 pub(crate) fn bevel_profile_samples_curve(
     curve: &[[f64; 2]],
     segments: usize,
@@ -123,7 +106,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
     let width = opts.width;
     let segments = opts.segments;
     let super_r = opts.super_r;
-    // Per-edge / per-(face, edge) width multiplier lookup (missing defaults to 1.0).
     let w_of = |a: usize, b: usize| -> f64 {
         edge_weights
             .and_then(|m| m.get(&edge_key(a, b)))
@@ -154,7 +136,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
         .map(|fi| mesh.face_normal(fi))
         .collect();
 
-    // Build per-vertex incident face records: (fi, prev_v, next_v)
     let mut v_inc: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); mesh.verts.len()];
     for (fi, f) in mesh.faces.iter().enumerate() {
         let n = f.verts.len();
@@ -166,16 +147,10 @@ pub(crate) fn bevel_general_polyhedron_ex(
         }
     }
 
-    // Track output vertex list for every (fi, orig_v) (1 vertex normally; 2 vertices on cap faces
-    // meeting an isolated beveled edge endpoint), plus tentative displacement from orig_v
-    // so we can perform a global triangle-flip safety clamp before finalizing coordinates.
     let mut face_corner_map: HashMap<(usize, usize), SmallVec<[usize; 2]>> = HashMap::new();
     let mut out_orig_pos: Vec<Vec3> = Vec::new();
     let mut out_disp: Vec<Vec3> = Vec::new();
     let mut corner_polys: Vec<SmallVec<[usize; 4]>> = Vec::new();
-    // Multi-segment corner patches (kernel parity K2): sector order per
-    // >= 3-edge junction (for corner fans) and isolated-endpoint fan records
-    // (center vert, edge key, junction vert).
     let mut corner_sectors: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut isolated_patches: Vec<(usize, (usize, usize), usize)> = Vec::new();
     let mut min_clamped_w: Option<f64> = None;
@@ -200,7 +175,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
             continue;
         }
 
-        // Walk the cyclic face fan around `vi` using half-edge pairing (next_v of F_k == prev_v of F_{k+1}).
         let mut by_prev: HashMap<usize, (usize, usize)> = HashMap::with_capacity(inc.len());
         let mut fan_valid = true;
         for &(fi, prev_v, next_v) in inc {
@@ -210,9 +184,8 @@ pub(crate) fn bevel_general_polyhedron_ex(
             }
         }
 
-        let mut fan: Vec<(usize, usize, usize)> = Vec::with_capacity(inc.len()); // (fi, prev_v, next_v)
+        let mut fan: Vec<(usize, usize, usize)> = Vec::with_capacity(inc.len());
         if fan_valid {
-            // Incident faces were inserted in face index order.
             let (start_fi, start_prev, start_next) = inc[0];
             let mut cur_fi = start_fi;
             let mut cur_prev = start_prev;
@@ -255,9 +228,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
         }
 
         if sel_pos.len() == 1 {
-            // Isolated selected edge endpoint (e.g. vertical edges on a boolean union where the
-            // cap edges are not selected): split the corner along the two flanking non-selected
-            // edges so the bevel strip ends cleanly in-plane on the cap face(s).
             let s = sel_pos[0];
             let rec_left = fan[s];
             let rec_right = fan[(s + 1) % d];
@@ -294,7 +264,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                 || sin_right <= 1e-3
                 || collinear_cap
             {
-                // Degenerate or straight T-junction endpoint: keep welded so the bevel tapers.
                 let nvi = add_out_vert(p, Vec3::ZERO);
                 for &(fi, _, _) in &fan {
                     face_corner_map.insert((fi, vi), smallvec![nvi]);
@@ -366,8 +335,8 @@ pub(crate) fn bevel_general_polyhedron_ex(
 
             let first_rec = fan[start_k];
             let last_rec = fan[end_k];
-            let w_in = first_rec.1; // selected spoke entering first face
-            let w_out = last_rec.2; // selected spoke leaving last face
+            let w_in = first_rec.1;
+            let w_out = last_rec.2;
             let v_in = mesh.verts[w_in] - p;
             let v_out = mesh.verts[w_out] - p;
             let l_in = v_in.len().max(1e-12);
@@ -428,7 +397,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                     BevelMiter::Patch => (sharp_dir + avg_dir) * 0.5,
                 }
             } else {
-                // Non-coplanar sector (e.g. cylinder/box side wall): slide along plane-plane crease line
                 let m_in = u_in.cross(n_first).normalized();
                 let m_out = n_last.cross(u_out).normalized();
                 let m_avg = m_in + m_out;
@@ -466,10 +434,8 @@ pub(crate) fn bevel_general_polyhedron_ex(
                 }
             };
 
-            // Clamp effective width so displacement never crosses adjacent edges in this sector
             let mut max_w = width;
             if opts.clamp_overlap {
-                // Bounding selected edges (only when moving toward them, e.g. 3-edge corners)
                 let p_in = dir_scale.dot(u_in);
                 if p_in > 1e-6 {
                     max_w = max_w.min(0.4995 * l_in / p_in);
@@ -478,7 +444,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                 if p_out > 1e-6 {
                     max_w = max_w.min(0.4995 * l_out / p_out);
                 }
-                // Interior unselected spoke edges of the sector
                 for &idx in &sec_indices[..sec_indices.len().saturating_sub(1)] {
                     let wk = fan[idx].2;
                     let vk = mesh.verts[wk] - p;
@@ -501,13 +466,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                 }
             }
 
-            // Blender `offset_on_edge_between` (loop slide): with exactly
-            // one intermediate spoke in a coplanar sector, the meeting
-            // point slides onto that spoke at the mean of the two
-            // offset-meet distances (width / sin of each sub-angle)
-            // instead of the miter bisector. Sign consistency of the
-            // two turns replaces Blender's CCW reflex test (our fan
-            // traversal may run CW where Blender assumes CCW).
             let slide_disp: Option<Vec3> = if opts.loop_slide && all_coplanar && sec_indices.len() == 2 {
                 let w_mid = fan[start_k].2;
                 let v_mid = mesh.verts[w_mid] - p;
@@ -553,11 +511,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                 disp = disp * (1.0 + 0.5 * opts.spread);
             }
             if (edge_weights.is_some() || face_edge_scales.is_some()) && slide_disp.is_none() {
-                // Per-edge / per-(face, edge) weights: coplanar
-                // sectors solve the exact offset-line meeting point
-                // (`offset_meet` with unequal offsets); other sectors
-                // scale by the mean bounding-edge weight. The result
-                // is clamped against the sector spokes like `max_w`.
                 let ew_in = side_w_of(first_rec.0, vi, w_in);
                 let ew_out = side_w_of(last_rec.0, vi, w_out);
                 let meet = if all_coplanar {
@@ -590,10 +543,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                                 let a = (q2 - q1).cross(u_out).dot(n_s) / denom;
                                 let meet_pt = q1 + u_in * a;
                                 let disp = meet_pt - p;
-                                // Valid only inside the sector wedge: both
-                                // turns (in->disp, disp->out) must agree in
-                                // sign with the wedge turn (this rejects
-                                // reflex sectors, which keep the fallback).
                                 let sign = denom.signum();
                                 let in_wedge = disp.len_sq() > 1e-18
                                     && u_in.cross(disp).dot(n_s) * sign >= -1e-9
@@ -645,22 +594,18 @@ pub(crate) fn bevel_general_polyhedron_ex(
             if segments > 1 {
                 corner_sectors.insert(vi, sector_verts);
             } else {
-                // Reverse fan sector order so every corner polygon edge opposes its incident bevel quad.
                 let poly: SmallVec<[usize; 4]> = sector_verts.into_iter().rev().collect();
                 corner_polys.push(poly);
             }
         }
     }
 
-    // Global face-orientation safety guard: ensure no original mesh triangle flips or collapses
-    // (e.g. a narrow boolean triangulation sliver on a flat cap next to a hole).
     let mut global_scale = 1.0f64;
     if opts.clamp_overlap {
     for (fi, &n_orig) in face_normals.iter().enumerate() {
         if n_orig.len_sq() < 1e-12 {
             continue;
         }
-        // Check each triangulated sub-triangle of the face using every mapped corner variant.
         for [ia, ib, ic] in mesh.triangulate_face(fi) {
             let Some(mas) = face_corner_map.get(&(fi, ia)) else {
                 continue;
@@ -721,7 +666,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
         }
     }
 
-    // 1. Emit original faces with their sector-mapped vertices
     for (fi, f) in mesh.faces.iter().enumerate() {
         let mut new_fv: SmallVec<[usize; 4]> = SmallVec::with_capacity(f.verts.len());
         for &v in &f.verts {
@@ -743,12 +687,10 @@ pub(crate) fn bevel_general_polyhedron_ex(
         }
     }
 
-    // 2. Emit bevel strips ONLY across selected edges (deterministic sorted order)
     let profile_samples = match profile_curve {
         Some(curve) => bevel_profile_samples_curve(curve, segments)?,
         None => bevel_profile_samples(segments, super_r),
     };
-    // Lateral ring polylines per selected edge ((u,v) sorted) for corner fans.
     let mut edge_rings: HashMap<(usize, usize), (Vec<usize>, Vec<usize>)> = HashMap::new();
     let adj = mesh.build_adjacency();
     let mut sorted_sel: Vec<(usize, usize)> = sel_set.iter().copied().collect();
@@ -772,8 +714,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
             }
         }
         let (a, b) = if forward { (u, v) } else { (v, u) };
-        // `f0` traverses `a -> b`: its corner at `a` leaves along `(a, b)` (last mapped vert),
-        // and its corner at `b` enters along `(a, b)` (first mapped vert). Opposite for `f1`.
         let a0 = face_corner_map
             .get(&(f0, a))
             .and_then(|v| v.last().copied());
@@ -787,11 +727,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
             .get(&(f1, a))
             .and_then(|v| v.first().copied());
         if let (Some(a0), Some(b0), Some(b1), Some(a1)) = (a0, b0, b1, a1) {
-            // Profile rings between the face-offset endpoints (kernel parity
-            // K2): ring j interpolates along the superellipse arc in each edge
-            // cross-section; segments == 1 degenerates to the chamfer quad.
-            // Rings are built in strip-oriented terms: a0/a1 are the sector
-            // verts at oriented endpoint `a`, b0/b1 at endpoint `b`.
             let (ea, eb) = (mesh.verts[a], mesh.verts[b]);
             let (au, bu, av, bv) = (out.verts[a0], out.verts[a1], out.verts[b0], out.verts[b1]);
             let e_len = (eb - ea).len();
@@ -804,9 +739,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
             let dv_ax = e_dir * dv.dot(e_dir);
             let db_b_ax = e_dir * db_b.dot(e_dir);
             let (dv_rad, db_b_rad) = (dv - dv_ax, db_b - db_b_ax);
-            // Project onto the edge-normal plane only at >=3-edge corner junctions (which stitch
-            // into `build_sector_patch_chains`). Two-edge loop vertices share their profile ring
-            // directly with the adjacent strip, whose `e_dir` rotates across curved loops.
             let split_a = segments > 1 && corner_sectors.contains_key(&a);
             let split_b = segments > 1 && corner_sectors.contains_key(&b);
             let mut rings: Vec<(usize, usize)> = vec![(a0, b0)];
@@ -836,7 +768,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
             rings.push((a1, b1));
             ring_a.push(a1);
             ring_b.push(b1);
-            // Store by sorted edge key with (min-end ring, max-end ring).
             if a == u {
                 edge_rings.insert((u, v), (ring_a, ring_b));
             } else {
@@ -856,8 +787,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                 }
                 if quad.len() >= 3 {
                     let fi = out.add_face(quad, op_id, Some("bevel"));
-                    // Audit A10: strip material from options (-1 = inherit
-                    // the first incident face's material).
                     out.faces[fi].mat_id = if opts.material >= 0 {
                         opts.material as u16
                     } else {
@@ -876,9 +805,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
         );
     }
 
-    // 3. Emit vertex corner patches at >= 3-selected-edge junctions.
-    // Single-segment: flat sector polygon (historical). Multi-segment: fan
-    // from a corner center over the strip lateral polylines (kernel parity K2).
     if segments > 1 {
         let lateral_polyline =
             |edge_rings: &HashMap<(usize, usize), (Vec<usize>, Vec<usize>)>,
@@ -895,9 +821,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                 }
             };
         for (vi, sectors) in &corner_sectors {
-            // Corner loop runs in `secs` order (opposing incident face winding).
-            // `build_sector_patch` uses incident-face cycle order (`sectors`),
-            // where chain `k` runs from `sectors[(k + n - 1) % n]` to `sectors[k]`.
             let n = sectors.len();
             if n < 3 {
                 continue;
@@ -948,8 +871,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
                 }
             }
         }
-        // Isolated-endpoint patches: fan from the welded middle vert over the
-        // strip lateral polyline (strip order A->B, fan opposes it).
         for (vm, e, vi) in &isolated_patches {
             let Some(poly) = lateral_polyline(&edge_rings, *vi, e) else {
                 continue;
@@ -970,8 +891,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
     out.weld_and_clean(weld_eps);
     out.ensure_outward_winding();
 
-    // Tag newly created planar chamfer & corner faces with exact `AnalyticSurface::Plane` so
-    // general polyhedron chamfers (e.g. `box | bevel("all", w)`) lift cleanly to analytic STEP.
     let planarity_tol = (out.aabb().size().len() * 1e-5).max(1e-7);
     for fi in 0..out.faces.len() {
         if out.faces[fi].surface.is_some() || out.faces[fi].verts.len() < 3 {
@@ -992,8 +911,6 @@ pub(crate) fn bevel_general_polyhedron_ex(
         }
     }
     if opts.harden_normals {
-        // Blender `harden_normals`: bevel faces shade flat (exact face
-        // normal at every corner) regardless of the smooth angle.
         for face in &mut out.faces {
             if face.has_tag("bevel") || face.has_tag("bevel_corner") {
                 face.add_tag("flat_shaded");
@@ -1024,9 +941,6 @@ mod tests {
                 1,
             )
             .unwrap();
-            // Sum of (x+y+z) over new verts in the (+,+,+) corner region:
-            // identical sector verts in both runs, so the difference isolates
-            // the profile ring bulge (r=4 hugs the corner, r=1 cuts across).
             out.verts
                 .iter()
                 .filter(|p| {
@@ -1044,13 +958,11 @@ mod tests {
             square_mid > line_mid + 0.05,
             "r=4 bulges toward the corner: line={line_mid} square={square_mid}"
         );
-        // Segment count drives strip face count (12 box edges x segments).
         let seg1 = crate::core::ops::bevel_edges_with_profile(&mesh, &EdgeSelector::All, 0.4, 1, 2.0, 1).unwrap();
         let seg4 = crate::core::ops::bevel_edges_with_profile(&mesh, &EdgeSelector::All, 0.4, 4, 2.0, 1).unwrap();
         let bevel_faces = |m: &PolyMesh| m.faces.iter().filter(|f| f.has_tag("bevel")).count();
         assert_eq!(bevel_faces(&seg1), 12);
         assert_eq!(bevel_faces(&seg4), 48);
-        // Invalid profile exponent is a CHECK error.
         assert!(crate::core::ops::bevel_edges_with_profile(
             &mesh,
             &EdgeSelector::All,
@@ -1070,10 +982,8 @@ mod tests {
         assert_eq!(s4.len(), 5);
         assert_eq!(s4[0], (1.0, 0.0));
         assert_eq!(s4[4], (0.0, 1.0));
-        // Circle midpoint is near (cos45, sin45) (equal chords).
         assert!((s4[2].0 - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.05);
         assert!((s4[2].1 - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.05);
-        // Line profile midpoints lie on s + c = 1.
         let sl = bevel_profile_samples(4, 1.0);
         for &(s, c) in &sl {
             assert!((s + c - 1.0).abs() < 1e-9);
@@ -1082,7 +992,6 @@ mod tests {
 
     #[test]
     fn bevel_curve_profile_samples_resample_and_validate() {
-        // Line curve resamples onto s + c = 1 with pinned endpoints.
         let line = bevel_profile_samples_curve(&[[1.0, 0.0], [0.7, 0.3], [0.3, 0.7], [0.0, 1.0]], 4).unwrap();
         assert_eq!(line.len(), 5);
         assert_eq!(line[0], (1.0, 0.0));
@@ -1090,20 +999,15 @@ mod tests {
         for &(s, c) in &line {
             assert!((s + c - 1.0).abs() < 1e-9, "line sample on diagonal: {:?}", (s, c));
         }
-        // Concave scoop curve: interior samples bulge toward the corner
-        // (s + c < 1), unlike the circular superellipse (s + c > 1).
         let scoop = [[1.0, 0.0], [0.8, 0.04], [0.55, 0.1], [0.3, 0.3], [0.1, 0.55], [0.04, 0.8], [0.0, 1.0]];
         let samples = bevel_profile_samples_curve(&scoop, 4).unwrap();
         assert!(samples.iter().skip(1).take(3).all(|&(s, c)| s + c < 0.95), "scoop samples: {samples:?}");
-        // Validation: too few points / non-finite coordinates.
         assert!(bevel_profile_samples_curve(&[[1.0, 0.0]], 4).is_err());
         assert!(bevel_profile_samples_curve(&[[1.0, 0.0], [f64::NAN, 0.5], [0.0, 1.0]], 4).is_err());
     }
 
     #[test]
     fn bevel_with_curve_profile_changes_general_path_strip() {
-        // Same wedge fixture as the miter test: a custom scoop profile
-        // must bevel watertight and differ from the circular profile.
         let mut wedge = PolyMesh::new();
         let apex_x = 1.0 / (15.0f64.to_radians()).tan();
         let pts = [
@@ -1145,9 +1049,6 @@ mod tests {
 
     #[test]
     fn bevel_harden_normals_flattens_strip_corner_normals() {
-        // Blender `harden_normals`: on a fully smooth mesh, unhardened
-        // bevel strips blend corner normals across faces; hardened
-        // strips keep the exact face normal at every corner.
         let mut wedge = PolyMesh::new();
         let apex_x = 1.0 / (15.0f64.to_radians()).tan();
         let pts = [
@@ -1206,11 +1107,6 @@ mod tests {
 
     #[test]
     fn bevel_loop_slide_places_meeting_point_on_intermediate_edge() {
-        // Blender `loop_slide` (`offset_on_edge_between`): top fan center
-        // vert 8 at (0.5, 1, 2); selected spokes 8-4 and 8-6 leave exactly
-        // one coplanar intermediate spoke (8-7 / 8-5) per sector. With
-        // loop slide the sector meeting point lies ON that spoke at the
-        // mean offset-meet distance; without it, on the miter bisector.
         let mut mesh = PolyMesh::new();
         for &(x, y, z) in &[
             (0.0, 0.0, 0.0),
@@ -1262,7 +1158,6 @@ mod tests {
                 rel.cross(dirv).len() < 1e-9 && (rel.len() - dist).abs() < 1e-9
             })
         };
-        // Independent oracle: mean of width/sin(sub-angles) along spoke 8-7.
         let u = |c: Vec3| (c - center).normalized();
         let (c4, c5, c6, c7) = (
             Vec3::new(0.0, 0.0, 2.0),
@@ -1279,9 +1174,6 @@ mod tests {
 
     #[test]
     fn bevel_weighted_coplanar_meet_uses_offset_line_intersection() {
-        // Blender bevel weights on a coplanar sector: the meeting point
-        // is the intersection of the two offset lines (width*weight per
-        // bounding edge), not the miter bisector. Fixture: loop-slide fan.
         let mut mesh = PolyMesh::new();
         for &(x, y, z) in &[
             (0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0),
@@ -1308,8 +1200,6 @@ mod tests {
             let inv = crate::invariants::MeshInvariants::compute(m);
             assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
         }
-        // Independent offset-line intersection for the convex spoke-5
-        // sector (in-edge 6-8 weight 0.25, out-edge 4-8 weight 1.0).
         let (c4, c5, c6) = (Vec3::new(0.0, 0.0, 2.0), Vec3::new(2.0, 0.0, 2.0), Vec3::new(2.0, 2.0, 2.0));
         let (u_in, u_out, u_mid) = ((c6 - center).normalized(), (c4 - center).normalized(), (c5 - center).normalized());
         let n = Vec3::Z;
@@ -1330,7 +1220,6 @@ mod tests {
 
     #[test]
     fn bevel_miter_modes_and_grid_corner_stay_watertight() {
-        // Sharp triangular wedge prism (30 deg apex) differentiates Sharp vs Average vs Patch miter.
         let mut wedge = PolyMesh::new();
         let apex_x = 1.0 / (15.0f64.to_radians()).tan();
         let pts = [

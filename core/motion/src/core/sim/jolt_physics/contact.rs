@@ -1,9 +1,7 @@
-//! Contact manifold summary emitted per `JoltPhysicsSystem::update(dt)`.
 use super::types::JoltBodyId;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-/// Narrowphase contact manifold produced per step (`normal` points from body A toward body B).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoltContactManifold {
     pub body_a: JoltBodyId,

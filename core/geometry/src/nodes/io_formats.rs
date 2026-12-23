@@ -1,6 +1,3 @@
-//! Pure-Rust decoders & encoders for binary `.vdb` (sparse voxel bricks)
-//! and `.spz` (Gaussian splat cloud with RFC 1952 gzip + RFC 1951 DEFLATE,
-//! and NGSP v4 Zstd TOC streams via the `zstd` crate).
 
 use super::value::PointSample;
 use crate::core::math::Vec3;
@@ -62,7 +59,6 @@ impl<'a> BitReader<'a> {
 
 struct HuffTable {
     max_bits: u8,
-    // Sorted by (bit_length, code_reversed? No: store canonical table entries per length).
     counts: Vec<u16>,
     symbols: Vec<u16>,
 }
@@ -181,8 +177,6 @@ fn dynamic_tables(r: &mut BitReader<'_>) -> Result<(HuffTable, HuffTable), Strin
     ))
 }
 
-/// DEFLATE decompression with an optional output-size cap (audit F29):
-/// exceeding `max_out` errors instead of expanding unboundedly.
 pub(crate) fn inflate_deflate_limited(data: &[u8], max_out: Option<usize>) -> Result<Vec<u8>, String> {
     const LEN_BASE: [usize; 29] = [
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
@@ -272,8 +266,6 @@ pub(crate) fn inflate_deflate_limited(data: &[u8], max_out: Option<usize>) -> Re
     Ok(out)
 }
 
-/// Decompresses a ZLIB stream (RFC 1950 2-byte header + RFC 1951 DEFLATE
-/// payload) with an output-size cap (audit F29).
 pub(crate) fn inflate_zlib_limited(bytes: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
     if bytes.len() < 6 {
         return Err("[CHECK] truncated zlib stream".into());
@@ -290,7 +282,6 @@ pub(crate) fn inflate_zlib_limited(bytes: &[u8], max_out: usize) -> Result<Vec<u
     inflate_deflate_limited(&bytes[start..], Some(max_out))
 }
 
-/// Decompresses RFC 1952 gzip payload if magic `0x1F 0x8B` is present, otherwise clones raw bytes.
 pub fn decode_gzip_if_needed(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.len() < 2 || bytes[0] != 0x1F || bytes[1] != 0x8B {
         return Ok(bytes.to_vec());
@@ -321,52 +312,22 @@ pub fn decode_gzip_if_needed(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if pos + 8 > bytes.len() {
         return Err("[CHECK] truncated gzip stream".into());
     }
-    // Audit REG-N6: cap gzip expansion (was unbounded inflate).
     inflate_deflate_limited(&bytes[pos..bytes.len() - 8], Some(512 * 1024 * 1024))
 }
 
-/// Fully decoded Niantic SPZ (§B2: previously only positions were read and
-/// every other Gaussian attribute was silently dropped).
-///
-/// Stream layout after the 16-byte header (Niantic `load-spz.cc`
-/// `deserializePackedGaussians`, same order Blender's `spz_read` uses):
-/// positions (9 B/pt, i24 fixed point) → alphas (1 B/pt) → colors (3 B/pt,
-/// SH-DC) → scales (3 B/pt, log) → rotations (v2: 3 B/pt first-three;
-/// v3: 4 B/pt smallest-three) → SH coefficients (`((deg+1)²−1) × 3` B/pt;
-/// DC color is already decoded from the colors section, and the stored
-/// bytes are exposed both verbatim (`sh_raw`) and dequantized (`sh`,
-/// `(byte − 128)/128` per Niantic `unquantizeSH`).
-/// Coefficients are kept verbatim in `sh_raw`, while decoded `points`,
-/// `rotations`, and `sh` are converted from SPZ's native RUB (Right, Up, Back)
-/// frame to Blender's RFU/XYZ (Right, Forward, Up) frame per Blender's
-/// `spz_read_common.cc` (`convert_axis_to_blender`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpzGaussians {
     pub points: Vec<PointSample>,
-    /// Opacity after sigmoid: `byte / 255` (PLY-style logit is *not* applied).
     pub opacity: Vec<f32>,
-    /// Display RGB decoded from the SH-DC color bytes:
-    /// `0.5 + SH_C0 · (byte/255 − 0.5) / 0.15`, `SH_C0 = 0.28209479`.
     pub color_dc: Vec<[f32; 3]>,
-    /// Linear scales: `exp(byte/16 − 10)` per axis.
     pub scales: Vec<[f32; 3]>,
-    /// Unit quaternions (x, y, z, w), decoded per version rotation packing.
     pub rotations: Vec<[f64; 4]>,
-    /// Raw SH coefficient bytes (`num_points × ((deg+1)²−1) × 3`, interleaved
-    /// R,G,B per coefficient, DC term excluded) — preserved verbatim.
     pub sh_raw: Vec<u8>,
-    /// Dequantized SH coefficients, same layout as `sh_raw`:
-    /// `(byte − 128) / 128` per Niantic `unquantizeSH` (splat-utils.h).
     pub sh: Vec<f32>,
     pub sh_degree: u8,
     pub antialiased: bool,
 }
 
-/// Decodes a Niantic `.spz` Gaussian splat stream (raw or gzipped `NGSP` v2/v3,
-/// or an NGSP v4 file with Zstd TOC streams, `spz_read_ngsp.cc`).
-/// Header validation mirrors Blender's `spz_header.cc` (`fractional_bits < 24`,
-/// `sh_degree ≤ 4`); v1 (half-float positions) is rejected with an explicit
-/// error (audit B2).
 pub fn parse_spz_gaussians(bytes: &[u8]) -> Result<SpzGaussians, String> {
     let raw = decode_gzip_if_needed(bytes)?;
     if raw.len() < 16 {
@@ -381,9 +342,6 @@ pub fn parse_spz_gaussians(bytes: &[u8]) -> Result<SpzGaussians, String> {
         return Err("[CHECK] unsupported .spz version 1 (half-float positions are not supported; expected NGSP v2/v3)".into());
     }
     if version == 4 {
-        // NGSP v4: parse the v4 file (32-byte header + TOC + zstd streams),
-        // rebuild the v2/v3-shaped payload (16-byte header + attribute
-        // sections), and decode through the v2/v3 path.
         let raw = parse_spz_ngsp_v4_payload(&raw)?;
         return decode_spz_v23_sections(&raw, 4);
     }
@@ -393,9 +351,6 @@ pub fn parse_spz_gaussians(bytes: &[u8]) -> Result<SpzGaussians, String> {
     decode_spz_v23_sections(&raw, version)
 }
 
-/// Validates the NGSP v2/v3 header fields and decodes the attribute sections
-/// (positions, alphas, colors, scales, rotations, SH) from a payload that
-/// starts with the 16-byte header.
 fn decode_spz_v23_sections(raw: &[u8], version: u32) -> Result<SpzGaussians, String> {
     if raw.len() < 16 {
         return Err("[CHECK] .spz payload shorter than 16-byte header".into());
@@ -411,8 +366,6 @@ fn decode_spz_v23_sections(raw: &[u8], version: u32) -> Result<SpzGaussians, Str
         return Err(format!("[CHECK] unsupported .spz fractional_bits {fractional_bits} (must be < 24, Blender spz_header.cc)"));
     }
     let rot_bytes: usize = if version >= 3 { 4 } else { 3 };
-    // SH section excludes the DC term (carried by the colors section):
-    // ((deg+1)^2 - 1) coefficients x 3 channels; degree 0 -> no SH bytes.
     let sh_dim: usize = ((sh_degree as usize) + 1).pow(2) - 1;
     let need = 16usize
         .saturating_add(num_points.saturating_mul(9))
@@ -482,14 +435,12 @@ fn decode_spz_v23_sections(raw: &[u8], version: u32) -> Result<SpzGaussians, Str
     let mut rotations = Vec::with_capacity(num_points);
     for _ in 0..num_points {
         let q = if rot_bytes == 3 {
-            // v2 first-three: xyz encoded, w recovered non-negative.
             let x = raw[cur] as f64 / 127.5 - 1.0;
             let y = raw[cur + 1] as f64 / 127.5 - 1.0;
             let z = raw[cur + 2] as f64 / 127.5 - 1.0;
             let w = (1.0 - x * x - y * y - z * z).max(0.0).sqrt();
             [x, y, z, w]
         } else {
-            // v3 smallest-three: u32 word, largest component omitted.
             let word = u32::from_le_bytes([raw[cur], raw[cur + 1], raw[cur + 2], raw[cur + 3]]);
             let largest = (word >> 30) as usize;
             let kept: Vec<f64> = (0..3)
@@ -533,8 +484,6 @@ fn decode_spz_v23_sections(raw: &[u8], version: u32) -> Result<SpzGaussians, Str
     })
 }
 
-/// Converts SPZ RUB (Right, Up, Back) positions, rotations, and SH bands 1..=4
-/// to Blender's RFU/XYZ (Right, Forward, Up) frame (`spz_read_common.cc`).
 fn convert_spz_axis_to_blender(
     points: &mut [PointSample],
     rotations: &mut [[f64; 4]],
@@ -546,7 +495,6 @@ fn convert_spz_axis_to_blender(
     let deg = (sh_degree as usize).min(4);
     for (i, (pt, rot)) in points.iter_mut().zip(rotations.iter_mut()).enumerate() {
         pt.pos = Vec3::new(pt.pos.x, -pt.pos.z, pt.pos.y);
-        // Quaternion [x, y, z, w] multiplied by R_x(+pi/2) = (w=s, x=s, y=0, z=0).
         let [x, y, z, w] = *rot;
         *rot = [s * (x + w), s * (y - z), s * (z + y), s * (w - x)];
 
@@ -630,16 +578,11 @@ fn rotate_sh_band_rx_half_pi(band: usize, flat: &mut [f32]) {
     }
 }
 
-/// Decompresses a single Zstd frame (RFC 8878) from a byte slice.
 fn zstd_decompress_frame(data: &[u8]) -> Result<Vec<u8>, String> {
     zstd::decode_all(data)
         .map_err(|e| format!("[CHECK] zstd decompress failed: {e}"))
 }
 
-/// Parses an NGSP v4 file (32-byte header + TOC + zstd-compressed streams,
-/// `spz_read_ngsp.cc`) and rebuilds the v2/v3-shaped payload (16-byte
-/// header + concatenated attribute sections: positions, alphas, colors,
-/// scales, rotations, SH).
 fn parse_spz_ngsp_v4_payload(raw: &[u8]) -> Result<Vec<u8>, String> {
     if raw.len() < 32 {
         return Err("[CHECK] truncated .spz NGSP header (need 32 bytes)".into());
@@ -673,11 +616,7 @@ fn parse_spz_ngsp_v4_payload(raw: &[u8]) -> Result<Vec<u8>, String> {
     if raw.len() < toc_byte_offset + toc_len {
         return Err("[CHECK] truncated .spz NGSP TOC".into());
     }
-    // SH section excludes the DC term (carried by the colors section):
-    // ((deg+1)^2 - 1) coefficients x 3 channels.
     let sh_dim: usize = ((sh_degree as usize) + 1).pow(2) - 1;
-    // Expected decompressed sizes for the 6 attribute streams
-    // (positions, alphas, colors, scales, rotations, SH).
     let expected: [usize; 6] = [
         num_points.saturating_mul(9),
         num_points,
@@ -719,28 +658,20 @@ fn parse_spz_ngsp_v4_payload(raw: &[u8]) -> Result<Vec<u8>, String> {
         sections.extend_from_slice(&out);
         offset += comp_size;
     }
-    // Rebuild the v2/v3-shaped payload: 16-byte header (first 16 bytes of
-    // the NGSP header) + concatenated attribute sections.
     let mut payload = Vec::with_capacity(16 + sections.len());
     payload.extend_from_slice(&raw[0..16]);
     payload.extend_from_slice(&sections);
     Ok(payload)
 }
 
-/// Position-only view kept for existing callers (`GeoValue::Points`).
-/// Prefer [`parse_spz_gaussians`] when opacity/color/scale/rotation are needed.
 pub fn parse_spz_bytes(bytes: &[u8]) -> Result<Vec<PointSample>, String> {
     Ok(parse_spz_gaussians(bytes)?.points)
 }
 
-/// Encodes a [`SparseVolumeGrid`] in Aetheria's **custom** sparse-volume
-/// container (`" VDB\0\0\0\0"`). This is NOT the OpenVDB file format despite
-/// the magic resemblance: no OpenVDB header/tree/compression layout is used,
-/// and files written by OpenVDB/Blender cannot be read back (audit B1).
 pub fn encode_vdb_sparse(grid: &SparseVolumeGrid) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + grid.bricks.len() * (12 + SparseVolumeGrid::BRICK_CELLS * 4));
     out.extend_from_slice(b" VDB\0\0\0\0");
-    out.extend_from_slice(&224u32.to_le_bytes()); // file format version
+    out.extend_from_slice(&224u32.to_le_bytes());
     out.extend_from_slice(&grid.origin.x.to_le_bytes());
     out.extend_from_slice(&grid.origin.y.to_le_bytes());
     out.extend_from_slice(&grid.origin.z.to_le_bytes());
@@ -758,12 +689,6 @@ pub fn encode_vdb_sparse(grid: &SparseVolumeGrid) -> Vec<u8> {
     out
 }
 
-/// Decodes a sparse-volume stream: the Aetheria custom container
-/// (`" VDB\0\0\0\0"` + exact-length brick payload) or a real OpenVDB
-/// archive (FloatGrid subset, see `super::openvdb`). The custom container
-/// is recognized by magic plus exact total length
-/// (`52 + brick_count * brick_stride`); the real OpenVDB magic is the
-/// distinct byte order `" BDV\0\0\0\0"` (audit B1 follow-up).
 pub fn parse_vdb_bytes(bytes: &[u8]) -> Result<SparseVolumeGrid, String> {
     if is_custom_vdb_container(bytes) {
         return parse_vdb_custom(bytes);
@@ -789,7 +714,6 @@ fn is_custom_vdb_container(bytes: &[u8]) -> bool {
         .is_some_and(|total| total == bytes.len())
 }
 
-/// Decodes an Aetheria-custom sparse volume stream (`" VDB\0\0\0\0"`).
 fn parse_vdb_custom(bytes: &[u8]) -> Result<SparseVolumeGrid, String> {
     if bytes.len() < 48 || &bytes[0..8] != b" VDB\0\0\0\0" {
         return Err(
@@ -859,8 +783,6 @@ mod tests {
         b
     }
 
-    /// RFC 1951 fixed-Huffman literal-only encoder (audit B2: the DEFLATE
-    /// decoder previously had tests only for stored blocks).
     fn deflate_fixed_literals(data: &[u8]) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
         let mut acc: u32 = 0;
@@ -874,21 +796,18 @@ mod tests {
                 *nbits -= 8;
             }
         };
-        // BFINAL=1, BTYPE=01 (fixed Huffman), written LSB-first.
         push_bits(&mut acc, &mut nbits, 0b1, 1);
         push_bits(&mut acc, &mut nbits, 0b01, 2);
         let code_for = |sym: u32| -> (u32, u32) {
             match sym {
                 0..=143 => (0x30 + sym, 8),
-                144..=255 => (0x190 + (sym - 144), 9), // 110010000 + (sym-144)
+                144..=255 => (0x190 + (sym - 144), 9),
                 256..=279 => (sym - 256, 7),
                 _ => (0xC0 + (sym - 280), 8),
             }
         };
         let mut write_code = |acc: &mut u32, nbits: &mut u32, sym: u32| {
             let (code, len) = code_for(sym);
-            // Huffman codes are packed MSB-first into the LSB-first stream:
-            // bit i of the pushed value must be bit (len-1-i) of the code.
             let mut rev: u32 = 0;
             for i in 0..len {
                 rev |= ((code >> (len - 1 - i)) & 1) << i;
@@ -898,7 +817,7 @@ mod tests {
         for &b in data {
             write_code(&mut acc, &mut nbits, b as u32);
         }
-        write_code(&mut acc, &mut nbits, 256); // end of block
+        write_code(&mut acc, &mut nbits, 256);
         if nbits > 0 {
             out.push((acc & 0xFF) as u8);
         }
@@ -908,11 +827,10 @@ mod tests {
     fn gzip_wrap(deflate: &[u8]) -> Vec<u8> {
         let mut b = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3];
         b.extend_from_slice(deflate);
-        b.extend_from_slice(&[0u8; 8]); // trailer (decoder ignores CRC/ISIZE)
+        b.extend_from_slice(&[0u8; 8]);
         b
     }
 
-    /// Builds a synthetic NGSP v4 file (32-byte header + TOC + zstd streams).
     fn build_spz_v4(sections: &[&[u8]], num_points: u32, sh_degree: u8, fractional_bits: u8) -> Vec<u8> {
         let mut streams = Vec::new();
         for s in sections {
@@ -922,9 +840,9 @@ mod tests {
         b.extend_from_slice(&0x5053_474Eu32.to_le_bytes());
         b.extend_from_slice(&4u32.to_le_bytes());
         b.extend_from_slice(&num_points.to_le_bytes());
-        b.extend_from_slice(&[sh_degree, fractional_bits, 0, 6]); // num_streams = 6
+        b.extend_from_slice(&[sh_degree, fractional_bits, 0, 6]);
         b.extend_from_slice(&32u32.to_le_bytes());
-        b.extend_from_slice(&[0u8; 12]); // reserved
+        b.extend_from_slice(&[0u8; 12]);
         for (i, s) in sections.iter().enumerate() {
             b.extend_from_slice(&(streams[i].len() as u64).to_le_bytes());
             b.extend_from_slice(&(s.len() as u64).to_le_bytes());
@@ -937,15 +855,14 @@ mod tests {
 
     #[test]
     fn spz_v3_smallest_three_and_full_sections() {
-        // v3: quaternion (0,0,0,1) -> largest=w (idx 3), kept xyz = 0.
         let mut raw = spz_header(3, 1, 0, 12);
         raw.extend_from_slice(&enc_i24(4096));
         raw.extend_from_slice(&enc_i24(0));
         raw.extend_from_slice(&enc_i24(0));
-        raw.push(128); // alpha -> 128/255
-        raw.extend_from_slice(&[0, 128, 255]); // DC colors
-        raw.extend_from_slice(&[160, 176, 144]); // log scales 0, +1, -1
-        raw.extend_from_slice(&(3u32 << 30).to_le_bytes()); // smallest-three word
+        raw.push(128);
+        raw.extend_from_slice(&[0, 128, 255]);
+        raw.extend_from_slice(&[160, 176, 144]);
+        raw.extend_from_slice(&(3u32 << 30).to_le_bytes());
         let g = parse_spz_gaussians(&raw).unwrap();
         let s = std::f64::consts::FRAC_1_SQRT_2;
         assert!((g.rotations[0][0] - s).abs() < 1e-12);
@@ -955,34 +872,29 @@ mod tests {
         assert!((g.opacity[0] - 128.0 / 255.0).abs() < 1e-6);
         assert!((g.scales[0][1] - std::f32::consts::E).abs() < 1e-5, "scale exp(1): {:?}", g.scales[0]);
         assert!((g.color_dc[0][0] - (0.5 + 0.282_094_79 * (-0.5 / 0.15))).abs() < 1e-5);
-        // Positions survive the full-section stride.
         assert!((g.points[0].pos.x - 1.0).abs() < 1e-9);
     }
 
     #[test]
     fn spz_sh_dequantized_matches_niantic_unquantize() {
-        // Degree 1: ((1+1)^2 - 1) * 3 = 9 stored SH bytes for one point.
         let mut raw = spz_header(3, 1, 1, 12);
         raw.extend_from_slice(&enc_i24(0));
         raw.extend_from_slice(&enc_i24(0));
         raw.extend_from_slice(&enc_i24(0));
-        raw.push(255); // alpha
-        raw.extend_from_slice(&[128, 128, 128]); // DC colors
-        raw.extend_from_slice(&[160, 160, 160]); // log scales
-        raw.extend_from_slice(&(3u32 << 30).to_le_bytes()); // rotations
+        raw.push(255);
+        raw.extend_from_slice(&[128, 128, 128]);
+        raw.extend_from_slice(&[160, 160, 160]);
+        raw.extend_from_slice(&(3u32 << 30).to_le_bytes());
         let sh_bytes: [u8; 9] = [0, 128, 255, 64, 192, 127, 129, 1, 254];
         raw.extend_from_slice(&sh_bytes);
         let g = parse_spz_gaussians(&raw).unwrap();
         assert_eq!(g.sh_degree, 1);
         assert_eq!(g.sh_raw, sh_bytes.to_vec());
-        // Niantic unquantizeSH: (byte - 128) / 128, then R_x(+pi/2) band-1 rotation:
-        // p'[0] = p[1], p'[1] = -p[0], p'[2] = p[2].
         let expected: [f32; 9] = [-0.5, 0.5, -0.0078125, 1.0, -0.0, -0.9921875, 0.0078125, -0.9921875, 0.984375];
         assert_eq!(g.sh.len(), 9);
         for (got, want) in g.sh.iter().zip(expected.iter()) {
             assert!((got - want).abs() < 1e-9, "sh {got} != {want}");
         }
-        // Degree 0 carries no SH section at all.
         let mut raw0 = spz_header(3, 1, 0, 12);
         raw0.extend_from_slice(&enc_i24(0));
         raw0.extend_from_slice(&enc_i24(0));
@@ -997,27 +909,22 @@ mod tests {
 
     #[test]
     fn spz_rejects_bad_v4_headers_and_bad_v2_fields() {
-        // Positions-only payload (the old test fixture shape) is now truncated.
         let mut raw = spz_header(2, 1, 0, 12);
         raw.extend_from_slice(&enc_i24(0));
         raw.extend_from_slice(&enc_i24(0));
         raw.extend_from_slice(&enc_i24(0));
         let err = parse_spz_gaussians(&raw).unwrap_err();
         assert!(err.contains("truncated"), "positions-only must be truncated: {err}");
-        // v4 NGSP/Zstd: a 16-byte v4 header is truncated (NGSP v4 needs 32).
         let err = parse_spz_gaussians(&spz_header(4, 0, 0, 12)).unwrap_err();
         assert!(err.contains("truncated"), "v4 truncated header error: {err}");
-        // Blender header validation: fractional_bits >= 24.
         let err = parse_spz_gaussians(&spz_header(2, 0, 0, 24)).unwrap_err();
         assert!(err.contains("fractional_bits"), "frac bits error: {err}");
-        // sh_degree > 4.
         let err = parse_spz_gaussians(&spz_header(2, 0, 5, 12)).unwrap_err();
         assert!(err.contains("SH degree"), "sh degree error: {err}");
     }
 
     #[test]
     fn spz_v4_ngsp_zstd_streams_parse() {
-        // 1 point, degree 0, fractional_bits 12 (same payload as the v3 fixture).
         let mut pos: Vec<u8> = Vec::new();
         pos.extend_from_slice(&enc_i24(4096));
         pos.extend_from_slice(&enc_i24(0));
@@ -1039,7 +946,6 @@ mod tests {
 
     #[test]
     fn spz_v4_rejects_bad_toc_and_truncated_stream() {
-        // num_streams < 6 -> explicit error.
         let mut pos: Vec<u8> = Vec::new();
         pos.extend_from_slice(&enc_i24(4096));
         pos.extend_from_slice(&enc_i24(0));
@@ -1051,10 +957,9 @@ mod tests {
         let sh: [u8; 0] = [];
         let sections: [&[u8]; 6] = [&pos[..], &alpha[..], &colors[..], &scales[..], &rot[..], &sh[..]];
         let mut file = build_spz_v4(&sections, 1, 0, 12);
-        file[15] = 5; // num_streams = 5
+        file[15] = 5;
         let err = parse_spz_gaussians(&file).unwrap_err();
         assert!(err.contains("Unexpected number of Zstd streams"), "num_streams error: {err}");
-        // Truncated stream region -> explicit error.
         let file = build_spz_v4(&sections, 1, 0, 12);
         let truncated = &file[..file.len() - 5];
         let err = parse_spz_gaussians(truncated).unwrap_err();
@@ -1063,8 +968,6 @@ mod tests {
 
     #[test]
     fn spz_gzip_fixed_huffman_deflate_roundtrip() {
-        // Full v2 payload compressed with a real fixed-Huffman DEFLATE block
-        // (not a stored block), proving the Huffman decoder path (audit B2).
         let mut raw = spz_header(2, 1, 0, 12);
         raw.extend_from_slice(&enc_i24(4096));
         raw.extend_from_slice(&enc_i24(-2048));
@@ -1076,7 +979,6 @@ mod tests {
         let gz = gzip_wrap(&deflate_fixed_literals(&raw));
         let g = parse_spz_gaussians(&gz).unwrap();
         assert_eq!(g.points.len(), 1);
-        // RUB (1.0, -0.5, 2.0) -> Blender RFU (1.0, -2.0, -0.5)
         assert!((g.points[0].pos - Vec3::new(1.0, -2.0, -0.5)).len() < 1e-6);
         assert_eq!(g.opacity, vec![1.0]);
     }

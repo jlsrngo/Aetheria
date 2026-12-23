@@ -1,4 +1,3 @@
-//! Part mutation: strict-solid validation, set/remove/group, instances, consumed operands.
 use crate::boolean::OverlapCheck;
 use crate::instancing::Trs;
 use crate::invariants::MeshInvariants;
@@ -58,9 +57,6 @@ impl Scene {
                 ),
             });
         }
-        // Audit E20/Batch38: strict mode must reject the same defects
-        // is_valid_solid now gates on (Batch 35), otherwise ops producing
-        // sliver faces pass transactionally and poison downstream checks.
         if inv.degenerate_faces > 0
             || inv.duplicate_faces > 0
             || inv.loose_verts > 0
@@ -175,25 +171,20 @@ impl Scene {
         Ok(inv)
     }
 
-    /// Record that `name` was consumed as a boolean or in-place refinement operand of another part.
-    /// Consumed helper parts are skipped by default in `Scene::lint` unless `include_consumed_helpers` is set.
     pub fn mark_consumed_operand(&mut self, name: &str) {
         if self.parts.contains_key(name) {
             self.consumed_operands.insert(name.to_string());
         }
     }
 
-    /// Promote a previously consumed helper back to an active scene part.
     pub fn unmark_consumed_operand(&mut self, name: &str) {
         self.consumed_operands.remove(name);
     }
 
-    /// True if `name` has been consumed as a boolean/refinement operand of a downstream part.
     pub fn is_consumed_operand(&self, name: &str) -> bool {
         self.consumed_operands.contains(name)
     }
 
-    /// Sorted names of parts currently in the scene that were consumed as intermediate helpers.
     pub fn consumed_helper_names(&self) -> Vec<&str> {
         self.consumed_operands
             .iter()
@@ -227,8 +218,6 @@ impl Scene {
         }
     }
 
-    /// Assign a hierarchical slash-separated group path (e.g. `"pavilion/drum"`) to an existing part
-    /// or instance set. Used by glTF scene export to build clean parent/child node hierarchies.
     pub fn set_part_group(&mut self, name: &str, group: impl AsRef<str>) -> Result<(), SceneError> {
         let clean: String = group
             .as_ref()
@@ -264,13 +253,10 @@ impl Scene {
         Ok(())
     }
 
-    /// Look up the hierarchical group path assigned to a named part, if any.
     pub fn part_group(&self, name: &str) -> Option<&str> {
         self.part_groups.get(name).map(String::as_str)
     }
 
-    /// Register a lightweight instanced set sharing ONE `Arc<PolyMesh>` prototype across `transforms`.
-    /// Under `strict_manifold`, validates the prototype ONCE (O(1) per instance!).
     pub fn add_instances(
         &mut self,
         name: impl Into<String>,
@@ -333,7 +319,6 @@ impl Scene {
         Ok(count)
     }
 
-    /// Total number of lightweight scene instances currently registered across all instance sets.
     pub fn total_instance_count(&self) -> usize {
         self.instances.values().map(Vec::len).sum()
     }

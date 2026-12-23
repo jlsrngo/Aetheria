@@ -1,4 +1,3 @@
-//! Web Page Fetch & HTML-to-Text/Markdown Extractor — mirrors `packages/core/src/tool/webfetch.ts`.
 
 use serde_json::{json, Value};
 use std::net::IpAddr;

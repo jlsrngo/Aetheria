@@ -1,4 +1,3 @@
-//! Part modifiers: boolean, extrude/inset/bevel/subsurf/shell, transforms, arrays.
 use crate::boolean::{BoolOp, BoolSolver};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
@@ -28,9 +27,6 @@ impl Scene {
         Ok(inv)
     }
 
-    /// Boolean with explicit solver selection (GEO-01): `BoolSolver::Exact`
-    /// preserves input geometry by construction at high cost; `Auto` is the
-    /// default chain used by [`Self::boolean_parts`].
     pub fn boolean_parts_with_solver(
         &mut self,
         target: &str,
@@ -153,7 +149,6 @@ impl Scene {
         self.set_part(target, m)
     }
 
-    /// Relational placement: place `target` resting on `z = z_val` (min_z aligned).
     pub fn align_bottom_z(
         &mut self,
         target: &str,
@@ -167,7 +162,6 @@ impl Scene {
         self.set_part(target, m)
     }
 
-    /// Relational placement: place `target` directly on top of `base` (flush in Z).
     pub fn place_on(&mut self, target: &str, base: &str) -> Result<MeshInvariants, SceneError> {
         let base_bb = self.get_part(base)?.aabb();
         self.align_bottom_z(target, base_bb.max.z)

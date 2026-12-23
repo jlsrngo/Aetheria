@@ -1,4 +1,3 @@
-//! Automated harvesting of credentials from local developer CLIs (Codex, Claude, OpenCode, Kiro, Antigravity).
 
 use super::store::{
     decode_jwt_payload, is_expired, parse_iso_to_ms, read_windows_generic_credential,

@@ -1,9 +1,5 @@
-//! Binary & ASCII `.stl` loader.
 use crate::ir::{Mesh, Scene, SceneObject, Vec3};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Binary & ASCII `.stl` Loader
-// ─────────────────────────────────────────────────────────────────────────────
 
 pub fn load_stl(scene: &mut Scene, bytes: &[u8], alias: &str) -> Result<Vec<usize>, String> {
     let mut mesh = Mesh {

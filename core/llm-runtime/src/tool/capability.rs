@@ -1,5 +1,3 @@
-//! Machine-Readable Tool Capabilities, Pre-Execution Validation, Structured Result,
-//! Dynamic Domain Skill Selector & Execution Audit (`Pilar 10 + 12` — Fase 2).
 
 use crate::paths::{contains_path, now_ms};
 use crate::session::agent_turn::project_context::{
@@ -360,8 +358,6 @@ fn classify_tool_meta(
     }
 }
 
-/// Derives machine-readable `ToolCapability` records directly from `catalog::build_tool_definitions()`
-/// so schemas are never duplicated.
 pub fn capability_catalog() -> Vec<ToolCapability> {
     let defs = crate::tool::catalog::build_tool_definitions();
     let default_out_schema = json!({
@@ -464,8 +460,6 @@ fn validate_schema_value(
                 match validate_schema_value(field, option, val) {
                     Ok(()) => return Ok(()),
                     Err(err) => {
-                        // Surface the precise error from the branch whose single-value
-                        // `enum` discriminator matches the input (e.g. `op`).
                         let discriminated = val.as_object().is_some_and(|obj| {
                             obj.iter().any(|(key, value)| {
                                 option
@@ -701,8 +695,6 @@ fn validate_tool_args_and_preconditions(
     Ok(())
 }
 
-/// Validates a tool invocation against MCP scope permissions, required params, JSON primitive types,
-/// and project context preconditions.
 pub fn validate_tool_call(
     capability: &ToolCapability,
     args: &Value,
@@ -734,8 +726,6 @@ pub fn validate_tool_call(
     validate_tool_args_and_preconditions(capability, args, context)
 }
 
-/// Validates an internal agent-turn tool call against its `ToolProfile` role, required params,
-/// primitive JSON types, and project context preconditions.
 pub fn validate_tool_call_for_profile(
     capability: &ToolCapability,
     args: &Value,
@@ -750,7 +740,6 @@ pub fn validate_tool_call_for_profile(
     validate_tool_args_and_preconditions(capability, args, context)
 }
 
-/// Normalizes any tool JSON return value into the strict `ToolResult` contract without lying about errors.
 pub fn normalize_tool_result(
     tool: &str,
     operation_id: &str,
@@ -999,7 +988,6 @@ fn domain_keywords(domain: SkillDomain) -> &'static [&'static str] {
     }
 }
 
-/// Dynamically chooses applicable domain skills based on intent + project capabilities + available tools.
 pub fn select_skills(
     prompt: &str,
     context: &ProjectContextSlice,
@@ -1057,7 +1045,6 @@ pub fn select_skills(
     SkillSelection { selected, rejected }
 }
 
-/// Renders compact prompt block for selected skills (keeps system prompt lean).
 pub fn render_selected_skills_block(selection: &SkillSelection) -> String {
     if selection.selected.is_empty() {
         return String::new();
@@ -1077,7 +1064,6 @@ pub fn render_selected_skills_block(selection: &SkillSelection) -> String {
     out
 }
 
-/// Appends one `ToolAudit` JSONL record into `<workspace>/.aetheria/tool-audit.jsonl`.
 pub fn append_tool_audit(workspace_dir: &str, record: &ToolAudit) {
     let trimmed = workspace_dir.trim();
     if trimmed.is_empty() {
@@ -1129,7 +1115,6 @@ pub fn read_recent_tool_audits(workspace_dir: &str, limit: usize) -> Vec<ToolAud
     records
 }
 
-/// Records an audit event around a completed tool call.
 pub fn record_tool_execution_audit(
     workspace_dir: &str,
     turn_id: &str,
@@ -1203,7 +1188,6 @@ mod tests {
             .unwrap();
         let render_cap = caps.iter().find(|c| c.name == "render_video").unwrap();
 
-        // Role denial
         assert!(matches!(
             validate_tool_call_for_profile(
                 write_cap,
@@ -1225,7 +1209,6 @@ mod tests {
             Err(ToolValidationError::PermissionDenied(_))
         ));
 
-        // Precondition failure
         assert!(matches!(
             validate_tool_call_for_profile(
                 write_cap,
@@ -1238,7 +1221,6 @@ mod tests {
             Err(ToolValidationError::PreconditionFailed(_))
         ));
 
-        // MissingParam
         assert!(matches!(
             validate_tool_call_for_profile(
                 write_cap,
@@ -1251,7 +1233,6 @@ mod tests {
             Err(ToolValidationError::MissingParam(_))
         ));
 
-        // InvalidType (strict integer check, no silent coercion)
         assert!(matches!(
             validate_tool_call_for_profile(
                 ctx_cap,
@@ -1264,7 +1245,6 @@ mod tests {
             Err(ToolValidationError::InvalidType { field, .. }) if field == "maxTokens"
         ));
 
-        // UnknownEntity
         assert!(matches!(
             validate_tool_call_for_profile(
                 ctx_cap,
@@ -1277,7 +1257,6 @@ mod tests {
             Err(ToolValidationError::UnknownEntity { kind, id }) if kind == "scene" && id == "missing_scene"
         ));
 
-        // Enum validation
         let rig_cap = caps.iter().find(|c| c.name == "rig_studio").unwrap();
         assert!(matches!(
             validate_tool_call_for_profile(
@@ -1310,7 +1289,6 @@ mod tests {
             &slice,
             &readonly_caps,
         );
-        // character-animation requires rig_studio & universal_motion which readonly lacks
         assert!(sel
             .rejected
             .iter()

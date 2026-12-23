@@ -1,7 +1,3 @@
-//! Local-CLI Status, Quota, Discovery, Connect & Bridge Injection HTTP Handlers.
-//!
-//! Static model catalogs live in `local_cli_registry` and authentication/OAuth
-//! routes live in `local_cli_auth`.
 
 pub use super::local_cli_auth::{
     handle_local_cli_delete, handle_local_cli_login, handle_local_cli_oauth_start,

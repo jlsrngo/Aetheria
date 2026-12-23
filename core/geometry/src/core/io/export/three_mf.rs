@@ -1,11 +1,9 @@
-//! 3MF (.3mf) export: OPC ZIP packaging of the 3D model document.
 use crate::mesh::PolyMesh;
 use crate::units::Unit;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-/// Export a PolyMesh to 3MF bytes, declaring model coordinates as metres.
 pub fn write_3mf_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     write_3mf_bytes_with_unit(mesh, Unit::Meter)
 }
@@ -100,9 +98,6 @@ fn package_3mf_zip(model: &str) -> Vec<u8> {
     zip
 }
 
-/// Export a PolyMesh to 3MF bytes (3D Manufacturing Format: pure-Rust OPC ZIP + XML, zero crates).
-/// Vertices are written in model units and `model/@unit` declares `unit`, so slicers and CAD
-/// tools interpret the coordinates at the right physical size.
 pub fn write_3mf_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot export empty mesh to 3MF".into());
@@ -154,7 +149,6 @@ pub fn write_3mf_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>,
     Ok(package_3mf_zip(&model))
 }
 
-/// Export a multi-object named scene to 3MF bytes with separate named `<object>` entries.
 pub fn write_scene_3mf_bytes_with_unit(
     parts: &[(&str, &PolyMesh)],
     unit: Unit,
@@ -204,12 +198,10 @@ pub fn write_scene_3mf_bytes_with_unit(
     Ok(package_3mf_zip(&model))
 }
 
-/// Export a PolyMesh to 3MF (3D Manufacturing Format: pure-Rust OPC ZIP + XML, zero crates).
 pub fn write_3mf(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
     write_3mf_with_unit(mesh, path, Unit::Meter)
 }
 
-/// Export a PolyMesh to a 3MF file declaring `unit`.
 pub fn write_3mf_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
     let zip = write_3mf_bytes_with_unit(mesh, unit)?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;

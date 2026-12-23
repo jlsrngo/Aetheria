@@ -1,4 +1,3 @@
-//! Render profile, painterly strength, and lookdev toggles.
 use super::*;
 
 impl RigRenderer {
@@ -6,14 +5,10 @@ impl RigRenderer {
         &self.adapter_summary
     }
 
-    /// Sets the render profile (`Legacy` for bit-exact G7 compatibility, `NprV2` for sRGB + Filmic +
-    /// mipmap/aniso8x + 2048 PCF directional shadows).
     pub fn set_render_profile(&mut self, profile: RenderProfile) {
         self.render_profile = profile;
     }
 
-    /// Sets opt-in painterly NPR shader & variable-width sketchy ink strength in `[0.0, 1.0]`.
-    /// Default `0.0` preserves bit-exact G7 cel-shading compatibility.
     pub fn render_profile(&self) -> RenderProfile {
         self.render_profile
     }
@@ -30,8 +25,6 @@ impl RigRenderer {
         };
     }
 
-    /// Applies film-level `render_profile` & `painterly_strength` settings with a caller-chosen
-    /// fallback (`NprV2` for production preview/render/qa, `Legacy` for G7 unit invariance).
     pub fn apply_spec_render_settings(
         &mut self,
         render_profile: Option<&str>,

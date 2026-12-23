@@ -48,7 +48,6 @@ export function UnifiedWorkstationPage() {
   const isWorkstationRoute =
     location.pathname === "/" || location.pathname.startsWith("/workspace");
 
-  // 1. Session & Folder Isolation Management
   const {
     activeFolder,
     activeWorkspace,
@@ -59,7 +58,6 @@ export function UnifiedWorkstationPage() {
     handleSelectSessionAction,
   } = useWorkstationSession({ isWorkstationRoute });
 
-  // 2. Workspace Files & Mentions Query
   const {
     workspaceFiles,
     refetchFiles,
@@ -67,10 +65,8 @@ export function UnifiedWorkstationPage() {
     mentionFiles,
   } = useWorkstationFiles({ activeFolder });
 
-  // 3. Document Tabs Management
   const tabs = useTabs({ activeFolder, activeChatId, refetchFiles });
 
-  // 4. Workstation Chat Engine
   const chat = useWorkstationChat({
     activeFolder,
     activeChatId,
@@ -98,7 +94,6 @@ export function UnifiedWorkstationPage() {
     [tabs]
   );
 
-  // 5. Layout Panels & Global Window Event Handlers
   const {
     containerRef,
     leftCollapsed,
@@ -194,7 +189,6 @@ export function UnifiedWorkstationPage() {
         setAssetEntries(json.data.map(mapWorkspaceFileToAssetEntry));
       }
     } catch {
-      // Keep previous entries if offline/uninitialized
     } finally {
       setAssetsLoading(false);
     }
@@ -516,7 +510,6 @@ export function UnifiedWorkstationPage() {
         className="flex-1 flex overflow-hidden relative"
         style={{ "--left-panel-width": "256px", "--right-panel-width": "320px" } as React.CSSProperties}
       >
-        {/* Activity Bar on far left (Motion Studio + IDE icons) */}
         <WorkstationActivityBar
           activeView={activeSidebarView}
           isCollapsed={leftCollapsed}
@@ -524,7 +517,6 @@ export function UnifiedWorkstationPage() {
           renderJobCount={activeRenderCount}
         />
 
-        {/* Docked Left Sidebar Panel (Can be dragged out into a floating window) */}
         {!leftCollapsed && !isCurrentSidebarFloating && (
           <DetachablePanelShell
             isFloating={false}
@@ -545,7 +537,6 @@ export function UnifiedWorkstationPage() {
           />
         )}
 
-        {/* All Detached Floating Left Panels (Resizable Width & Independent Positioning) */}
         {(Object.keys(floatingPanels) as SidebarView[]).map((viewKey) => {
           const geo = floatingPanels[viewKey];
           if (!geo) return null;
@@ -565,7 +556,6 @@ export function UnifiedWorkstationPage() {
           );
         })}
 
-        {/* Center: tabs + video preview + timeline */}
         <WorkstationCenterPanel
           tabs={tabs.tabs}
           activeTabId={tabs.activeTabId}

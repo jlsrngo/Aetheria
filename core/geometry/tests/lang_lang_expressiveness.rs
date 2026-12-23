@@ -14,7 +14,6 @@ fn eval_strict(script: &str) -> (Scene, geometry::core::Observation) {
 
 #[test]
 fn test_trig_tan_atan_atan2() {
-    // Use box dimensions computed from tan, atan, atan2 to verify exact numeric values.
     let (s, _) = eval_strict(
         r#"
 a = tan(pi / 4)
@@ -30,7 +29,6 @@ p = box(a, b, c + d)
     assert!((sz.y - 1.0).abs() < 1e-6, "atan(1)/(pi/4)={}", sz.y);
     assert!((sz.z - 2.0).abs() < 1e-6, "atan2 sum={}", sz.z);
 
-    // Reject extra positional args and unknown kwargs
     let mut s2 = Scene::new();
     assert!(eval_script(&mut s2, Dialect::Pipe, "p = box(tan(1, 2), 1, 1)").is_err());
     assert!(eval_script(&mut s2, Dialect::Pipe, "p = box(atan2(1, 2, 3), 1, 1)").is_err());
@@ -61,7 +59,6 @@ other = cyl(1, 2, at=(20, 0, 0))
 
 #[test]
 fn test_list_comprehensions_in_at_and_extrude2d() {
-    // Circular bolt-hole pattern via list comprehension in `at=[...]`
     let (s, _) = eval_strict(
         r#"
 n = 6
@@ -76,7 +73,6 @@ flange = cyl(18, 3)
     assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
     assert_eq!(inv.genus, 7, "1 center bore + 6 bolt holes => genus 7");
 
-    // 2D polygon extrusion from list comprehension + 2-arg & 3-arg range + shadowing preservation
     let (s2, _) = eval_strict(
         r#"
 i = 7
@@ -98,7 +94,6 @@ reg = extrude2d([(0, 0), (2, 0), (2, 2), (0, 2)], 0, 1)
     assert!(MeshInvariants::compute(s2.get_part("rev_pins").unwrap()).watertight);
     assert!(MeshInvariants::compute(s2.get_part("reg").unwrap()).watertight);
 
-    // Safety limits: >512 iterations, step == 0, non-integer bounds
     let mut s_err = Scene::new();
     let err_cap = eval_script(&mut s_err, Dialect::Pipe, "xs = [i for i in range(513)]").unwrap_err();
     assert!(err_cap.contains("exceeds limit"), "err={err_cap}");
@@ -128,7 +123,6 @@ f2 = bolt_flange(outer_r=12, n_bolts=4, h=5) | move(40, 0, 0)
 check_outer = box(outer_x, 1, 1, at=(0, 30, 0))
 "#,
     );
-    // Macro parameters must not pollute scene parts
     let names = s.part_names();
     assert_eq!(names, vec!["check_outer", "f1", "f2"]);
 
@@ -142,7 +136,6 @@ check_outer = box(outer_x, 1, 1, at=(0, 30, 0))
     assert!((s.get_part("f2").unwrap().aabb().size().z - 5.0).abs() < 1e-6);
     assert!((s.get_part("check_outer").unwrap().aabb().size().x - 42.0).abs() < 1e-6);
 
-    // Shadowing restoration: outer param `x` preserved after macro call
     let (s_sh, _) = eval_strict(
         r#"
 x = 10
@@ -154,7 +147,6 @@ b = box(x, 1, 1, at=(0, 10, 0))
     assert!((s_sh.get_part("a").unwrap().aabb().size().x - 6.0).abs() < 1e-6);
     assert!((s_sh.get_part("b").unwrap().aabb().size().x - 10.0).abs() < 1e-6);
 
-    // Recursion limit rejection (self-recursion and mutual recursion)
     let mut s_err = Scene::new();
     let err_rec = eval_script(&mut s_err, Dialect::Pipe, "def inf(n) = inf(n + 1)\nx = inf(0)").unwrap_err();
     assert!(err_rec.contains("call depth exceeds limit"), "err={err_rec}");
@@ -167,13 +159,11 @@ b = box(x, 1, 1, at=(0, 10, 0))
     .unwrap_err();
     assert!(err_mut.contains("call depth exceeds limit"), "err={err_mut}");
 
-    // Disallow redefining built-in names
     for builtin in ["box", "cut", "gear", "sin", "atan2", "bevel"] {
         let err = eval_script(&mut s_err, Dialect::Pipe, &format!("def {builtin}(x) = x")).unwrap_err();
         assert!(err.contains("cannot redefine built-in"), "builtin={builtin}, err={err}");
     }
 
-    // Reject unknown kwargs, non-default after default, duplicate param
     let err_kw = eval_script(&mut s_err, Dialect::Pipe, "def f(a=1) = box(a,1,1)\np = f(b=2)").unwrap_err();
     assert!(err_kw.contains("unknown keyword argument 'b'"), "err={err_kw}");
 
@@ -183,7 +173,6 @@ b = box(x, 1, 1, at=(0, 10, 0))
 
 #[test]
 fn test_gear_standalone_bore_and_features() {
-    // 1. Standalone gear without bore
     let (s1, _) = eval_strict("g = gear(20, module=2.0, h=8.0, z0=0)");
     let g1 = s1.get_part("g").unwrap();
     let inv1 = MeshInvariants::compute(g1);
@@ -193,13 +182,11 @@ fn test_gear_standalone_bore_and_features() {
     let bb1 = g1.aabb();
     assert!((bb1.min.z - 0.0).abs() < 1e-6);
     assert!((bb1.max.z - 8.0).abs() < 1e-6);
-    // Exact outer diameter = m * (z + 2) = 2 * 22 = 44.0
     assert!((bb1.size().x - 44.0).abs() < 1e-3, "outer diam X={}", bb1.size().x);
     assert!(g1.faces.iter().any(|f| f.tags.iter().any(|t| t == "top")));
     assert!(g1.faces.iter().any(|f| f.tags.iter().any(|t| t == "bottom")));
     assert!(g1.faces.iter().any(|f| f.tags.iter().any(|t| t == "side")));
 
-    // 2. Gear with bore directly
     let (s2, _) = eval_strict("g = gear(teeth=24, m=2.0, height=10.0, pa=20, bore=6.0)");
     let g2 = s2.get_part("g").unwrap();
     let inv2 = MeshInvariants::compute(g2);
@@ -207,7 +194,6 @@ fn test_gear_standalone_bore_and_features() {
     assert_eq!(inv2.genus, 1);
     assert!(!has_self_intersections(g2));
 
-    // 3. Gear with hub + keyway + 6 lightening holes via list comprehension
     let (s3, _) = eval_strict(
         r#"
 _hub = cyl(10, 16)
@@ -253,13 +239,10 @@ gap = clearance(g1, g2)
     assert!(!has_self_intersections(m1));
     assert!(!has_self_intersections(m2));
 
-    // Exact outer diameters: da1 = m*(z1+2) = 36.0, da2 = m*(z2+2) = 68.0
-    // Pitch diameters: dp1 = m*z1 = 32.0, dp2 = m*z2 = 64.0, center distance = 48.0
     let bb1 = m1.aabb();
     let bb2 = m2.aabb();
     assert!((bb1.size().x - 36.0).abs() < 1e-3, "g1 outer diam={}", bb1.size().x);
     assert!((bb1.min.x + 18.0).abs() < 1e-3 && (bb1.max.x - 18.0).abs() < 1e-3);
-    // g2 is rotated by 180/32 = 5.625 deg; its outer diameter in XY is still ~68.0 (within cos(5.625deg))
     let expected_d2 = 68.0;
     assert!(
         (bb2.size().x - expected_d2 * (5.625_f64.to_radians()).cos()).abs() < 0.25,
@@ -270,8 +253,6 @@ gap = clearance(g1, g2)
     let c2 = (bb2.min.x + bb2.max.x) * 0.5;
     assert!(((c2 - c1) - 48.0).abs() < 1e-3, "center distance={}", c2 - c1);
 
-    // Meshing teeth overlap in X bounding box (bb1.max.x = 18 > bb2.min.x ~= 14.16)
-    // YET exact 3D mesh clearance is strictly positive (no collision!).
     assert!(bb1.max.x > bb2.min.x + 2.0, "gears should actually interleave/mesh in X");
     let rep = clearance(m1, m2);
     assert!(
@@ -285,21 +266,18 @@ gap = clearance(g1, g2)
 
 #[test]
 fn test_gear_edge_cases_and_validation() {
-    // Extreme small tooth count + high pressure angle (pointed tooth truncation) stays watertight
     let (s_ext, _) = eval_strict("g = gear(4, m=2.0, h=5.0, pa=45)");
     let g_ext = s_ext.get_part("g").unwrap();
     let inv_ext = MeshInvariants::compute(g_ext);
     assert!(inv_ext.watertight && inv_ext.non_manifold_edges == 0 && inv_ext.boundary_edges == 0);
     assert!(!has_self_intersections(g_ext));
 
-    // Max tooth count (200) with bore stays watertight and clean
     let (s_big, _) = eval_strict("g = gear(200, m=1.0, h=4.0, bore=40.0)");
     let g_big = s_big.get_part("g").unwrap();
     let inv_big = MeshInvariants::compute(g_big);
     assert!(inv_big.watertight && inv_big.non_manifold_edges == 0 && inv_big.boundary_edges == 0);
     assert_eq!(inv_big.genus, 1);
 
-    // Invalid parameters rejected cleanly
     let mut s = Scene::new();
     for bad in [
         "g = gear(3, m=1, h=1)",
@@ -308,7 +286,7 @@ fn test_gear_edge_cases_and_validation() {
         "g = gear(16, m=1, h=0)",
         "g = gear(16, m=1, h=1, pa=4)",
         "g = gear(16, m=1, h=1, pa=50)",
-        "g = gear(16, m=2, h=5, bore=13.5)", // root radius is 13.5 -> must fail
+        "g = gear(16, m=2, h=5, bore=13.5)",
         "g = gear(16, m=2, h=5, bore=-1)",
     ] {
         assert!(eval_script(&mut s, Dialect::Pipe, bad).is_err(), "expected error for: {bad}");
@@ -320,7 +298,6 @@ fn test_scalar_persistence_across_eval_and_rollback() {
     let mut s = Scene::new();
     s.strict_manifold = true;
 
-    // Eval 1: define shared gear parameters (non-`_` scalars persist; `_tmp` stays local)
     let obs1 = eval_script(
         &mut s,
         Dialect::Pipe,
@@ -338,7 +315,6 @@ _local_only = 999.0
     assert_eq!(s.get_scalar("m"), Some(2.0));
     assert_eq!(s.get_scalar("_local_only"), None);
 
-    // Eval 2: reference scalars from Eval 1 without re-declaring them
     let obs2 = eval_script(
         &mut s,
         Dialect::Pipe,
@@ -353,14 +329,11 @@ wheel = gear(z2, m=m, h=h, bore=8, rot=(0, 0, 180 / z2), at=(center_dist, 0, 0),
     assert_eq!(s.part_names(), vec!["pinion", "wheel"]);
     assert_eq!(s.get_scalar("center_dist"), Some(48.0));
 
-    // `_local_only` did NOT leak across evals
     assert!(eval_script(&mut s, Dialect::Pipe, "x = _local_only").is_err());
 
-    // Failed eval rolls back scalar mutations cleanly
     assert!(eval_script(&mut s, Dialect::Pipe, "m = 99.0\nbad = box(0, 1, 1)").is_err());
     assert_eq!(s.get_scalar("m"), Some(2.0));
 
-    // Multi-part scene preview PNG renders both parts cleanly
     let png = s.render_preview_scene_bytes(256).unwrap();
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert!(png.len() > 2000);
@@ -368,13 +341,10 @@ wheel = gear(z2, m=m, h=h, bore=8, rot=(0, 0, 180 / z2), at=(center_dist, 0, 0),
 
 #[test]
 fn test_spec_smooth_hollow_loft_and_draped_poncho_sheet() {
-    // 1. Core SPEC_PIPE exposes smooth/flat and sheet/loft thickness directly
     assert!(geometry::lang::SPEC_PIPE.contains("smooth(angle=35)"));
     assert!(geometry::lang::SPEC_PIPE.contains("flat()"));
     assert!(geometry::lang::SPEC_PIPE.contains("sheet("));
 
-    // 2. End-to-end Sculta-Pipe script combining draped 3D poncho sheet, hollow pleated loft,
-    //    default auto-smooth dome, and explicit flat() opt-out under strict manifold checking.
     let (s, obs) = eval_strict(
         r#"
 dome = revolve([(0.0, 1.0), (0.35, 0.94), (0.65, 0.78), (0.85, 0.5), (0.95, 0.15), (0.95, 0.0)], segs=32)
@@ -421,7 +391,6 @@ poncho = sheet([
     assert_eq!(inv_p.genus, 1);
     assert!(!has_self_intersections(poncho));
 
-    // Scene renders cleanly with smooth Gouraud shading
     let png = s.render_preview_scene_bytes(512).unwrap();
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
 }
@@ -437,8 +406,6 @@ fn test_scene_hierarchy_instancing_automatic_dedup_and_gpu_instancing() {
         String::from_utf8(glb[20..20 + jlen].to_vec()).expect("valid UTF-8 glTF JSON")
     }
 
-    // 1. Layer 1: Automatic O(V) deduplication on 48 separate deep-transformed parts
-    //    (simulates naive agent scripts that bake move/rot/scale into distinct named parts)
     let mut naive_src = String::new();
     for i in 0..48 {
         let ang = (i as f64) * 360.0 / 48.0;
@@ -471,12 +438,10 @@ fn test_scene_hierarchy_instancing_automatic_dedup_and_gpu_instancing() {
         glb_dedup.len(),
         glb_raw.len()
     );
-    // Round-trip import reconstructs all 48 instances' exact triangle count
     let rt = read_glb_bytes(&glb_dedup).expect("round-trip dedup glb");
     let one_tris = s_naive.get_part("bar_0").unwrap().triangulated().faces.len();
     assert_eq!(rt.faces.len(), one_tris * 48);
 
-    // 2. Layer 2 + Layer 3: 504-instance Pavilion with nested group hierarchy + inst()
     let (mut s, obs) = eval_strict(
         r#"
 dome = revolve([(0.0, 2.2), (0.5, 2.1), (1.0, 1.8), (1.4, 1.3), (1.6, 0.8), (1.6, 0.7)], segs=24)
@@ -506,7 +471,6 @@ inst(_stud,
     assert!(obs.ok);
     assert_eq!(s.total_instance_count(), 504);
 
-    // Token-efficient observation collapses 504 instances into 1 compact summary line!
     assert!(obs.text.contains("insts=504"), "obs header should report insts=504: {}", obs.text);
     assert!(
         obs.text.contains("grille_bar x480 [pavilion/drum/grille]"),
@@ -520,7 +484,6 @@ inst(_stud,
         obs.text
     );
 
-    // Default core glTF 2.0 export: nested hierarchy + only 4 unique meshes + tiny file size!
     let glb_core = s.export_scene_glb_bytes(true).expect("pavilion core glb");
     let j_core = extract_glb_json_str(&glb_core);
     assert_eq!(j_core.matches("\"primitives\":").count(), 4);
@@ -536,7 +499,6 @@ inst(_stud,
     assert!(j_core.contains("\"name\":\"grille\""));
     assert!(j_core.contains("\"scenes\":[{\"nodes\":[0]}]"), "single root 'pavilion' node: {}", &j_core[..j_core.len().min(300)]);
 
-    // Realtime profile triggers the int4 packaging policy -> EXT_mesh_gpu_instancing!
     let glb_gpu = s
         .export_scene_glb_bytes_with_options(GlbSceneOptions::realtime())
         .expect("pavilion gpu glb");
@@ -558,11 +520,9 @@ inst(_stud,
         glb_gpu.len()
     );
 
-    // Software studio PNG preview renders all 504 instances cleanly
     let png = s.render_preview_scene_bytes(256).expect("pavilion preview");
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
 
-    // Transactional rollback & del() work cleanly on instance sets and groups
     s.checkpoint("full_pavilion");
     let obs_del = eval_script(&mut s, Dialect::Pipe, r#"del("grille_bar")"#).unwrap();
     assert!(obs_del.ok);
@@ -570,7 +530,6 @@ inst(_stud,
     s.rollback("full_pavilion").unwrap();
     assert_eq!(s.total_instance_count(), 504);
 
-    // Spec visibility check
     assert!(geometry::lang::SPEC_PIPE.contains("group(path)"));
     assert!(geometry::lang::SPEC_PIPE.contains("inst(p,at=,rot=,group=)"));
 }
@@ -610,7 +569,6 @@ fn gpu_batch_round_trip_preserves_each_world_space_box() {
 
 #[test]
 fn test_mesh_list_acts_as_union() {
-    // A comprehension of meshes can be piped: the list is unioned first.
     let (s, _) = eval_strict(
         r#"
 posts = [cyl(0.1, 1, segs=8, at=(i * 0.5, 0, 0.5)) for i in range(5)] | flat()
@@ -623,14 +581,12 @@ posts = [cyl(0.1, 1, segs=8, at=(i * 0.5, 0, 0.5)) for i in range(5)] | flat()
     let sz = m.aabb().size();
     assert!((sz.x - 2.2).abs() < 1e-6, "size={sz:?}");
 
-    // Overlapping members fuse into one shell; union([...]) is the function form.
     let (s, _) = eval_strict("bar = union([box(1, 1, 1, at=(i * 0.5, 0, 0)) for i in range(3)])");
     let m = s.get_part("bar").unwrap();
     let inv = MeshInvariants::compute(m);
     assert!(inv.watertight && inv.components == 1);
     assert!((m.signed_volume() - 2.0).abs() < 1e-6, "vol={}", m.signed_volume());
 
-    // A list operand to add/cut uses every mesh as a tool, combined with at=.
     let (s, _) = eval_strict(
         r#"
 _holes = [cyl(0.1, 2, at=(x, 0, 0)) for x in range(-1, 2)]
@@ -641,18 +597,15 @@ grid = box(4, 4, 0.2) | cut(_holes, at=[(0, -1, 0), (0, 1, 0)])
     assert_eq!(MeshInvariants::compute(s.get_part("plate").unwrap()).genus, 3);
     assert_eq!(MeshInvariants::compute(s.get_part("grid").unwrap()).genus, 6);
 
-    // intersect with a list keeps what lies inside any member.
     let (s, _) = eval_strict(
         "lens = box(4, 1, 1) | intersect([box(1, 1, 1, at=(-1, 0, 0)), box(1, 1, 1, at=(1, 0, 0))])",
     );
     let m = s.get_part("lens").unwrap();
     assert!((m.signed_volume() - 2.0).abs() < 1e-6, "vol={}", m.signed_volume());
 
-    // A one-item list is just that mesh; a plain mesh list variable stays a list (no part).
     let (s, _) = eval_strict("_parts = [box(1, 1, 1)]\none = _parts | move(0, 0, 1)");
     assert_eq!(s.part_names(), vec!["one".to_string()]);
 
-    // Empty or mixed lists are rejected with a clear message.
     let mut s2 = Scene::new();
     let e = eval_script(&mut s2, Dialect::Pipe, "a = [] | flat()").unwrap_err();
     assert!(e.contains("empty list"), "{e}");
@@ -662,11 +615,9 @@ grid = box(4, 4, 0.2) | cut(_holes, at=[(0, -1, 0), (0, 1, 0)])
 
 #[test]
 fn test_sphere_rings_low_poly() {
-    // rings= sets the latitude bands, so a faceted low-poly ball is one call.
     let (s, obs) = eval_strict("ball = sphere(1, segs=6, rings=4)");
     assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
     let m = s.get_part("ball").unwrap();
-    // 2 poles + (rings - 1) * segs ring vertices; 2 caps of segs triangles + (rings - 2) * segs quads.
     assert_eq!(m.verts.len(), 2 + 3 * 6);
     assert_eq!(m.faces.len(), 6 * 4);
     let inv = MeshInvariants::compute(m);
@@ -674,29 +625,24 @@ fn test_sphere_rings_low_poly() {
     let sz = m.aabb().size();
     assert!((sz.z - 2.0).abs() < 1e-9, "poles stay at +/-r: {sz:?}");
 
-    // Without rings= the default is unchanged: max(segs/2, 12) bands.
     let (s, _) = eval_strict("ball = sphere(1, segs=8)");
     assert_eq!(s.get_part("ball").unwrap().verts.len(), 2 + 11 * 8);
     let (s, _) = eval_strict("ball = sphere(1, segs=64)");
     assert_eq!(s.get_part("ball").unwrap().verts.len(), 2 + 31 * 64);
 
-    // Out-of-range rings are clamped with a warning, like segs.
     let (s, obs) = eval_strict("ball = sphere(1, segs=6, rings=2)");
     assert!(obs.warnings.iter().any(|w| w.contains("sphere: rings=2 clamped to 3")), "{:?}", obs.warnings);
     assert_eq!(s.get_part("ball").unwrap().faces.len(), 6 * 3);
 
-    // Non-integer rings are rejected like other counts.
     let mut s2 = Scene::new();
     assert!(eval_script(&mut s2, Dialect::Pipe, "ball = sphere(1, rings=3.5)").is_err());
 
-    // The core spec advertises the facet controls on cone and sphere.
     assert!(geometry::lang::SPEC_PIPE.contains("cone(r0,r1,h,segs=32)"));
     assert!(geometry::lang::SPEC_PIPE.contains("sphere(r,segs=32,rings=)"));
 }
 
 #[test]
 fn test_low_poly_torus_revolve_pipe() {
-    // torus rings= sets the tube's cross-section, so a faceted ring is one call.
     let (s, obs) = eval_strict("ring = torus(2, 0.5, segs=6, rings=4)");
     assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
     let m = s.get_part("ring").unwrap();
@@ -705,11 +651,9 @@ fn test_low_poly_torus_revolve_pipe() {
     let inv = MeshInvariants::compute(m);
     assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
 
-    // Without rings= the default is unchanged: max(segs/2, 12) tube segments.
     let (s, _) = eval_strict("ring = torus(2, 0.5, segs=8)");
     assert_eq!(s.get_part("ring").unwrap().verts.len(), 8 * 12);
 
-    // The floor for torus, revolve and pipe is now 3 (as for cyl and cone), not 6.
     let (s, obs) = eval_strict("ring = torus(2, 0.5, segs=3, rings=3)");
     assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
     assert_eq!(s.get_part("ring").unwrap().faces.len(), 9);
@@ -718,7 +662,6 @@ fn test_low_poly_torus_revolve_pipe() {
     let m = s.get_part("cup").unwrap();
     let inv = MeshInvariants::compute(m);
     assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
-    // Five-sided: the rim ring has exactly 5 vertices at z = 1.
     assert_eq!(m.verts.iter().filter(|v| (v.z - 1.0).abs() < 1e-9 && v.x.hypot(v.y) > 0.5).count(), 5);
     let (s, obs) = eval_strict("ring2 = revolve([(2, 0), (2.5, 0), (2.5, 0.3), (2, 0.3)], segs=3)");
     assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
@@ -731,17 +674,14 @@ fn test_low_poly_torus_revolve_pipe() {
     let inv = MeshInvariants::compute(m);
     assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0 && inv.volume > 0.0);
 
-    // Below the floor, counts are clamped with a warning.
     let (s, obs) = eval_strict("ring = torus(2, 0.5, segs=6, rings=2)");
     assert!(obs.warnings.iter().any(|w| w.contains("torus: rings=2 clamped to 3")), "{:?}", obs.warnings);
     assert_eq!(s.get_part("ring").unwrap().faces.len(), 6 * 3);
     let (_, obs) = eval_strict("cup = revolve([(0, 0), (1, 0), (1, 1), (0, 1)], segs=2)");
     assert!(obs.warnings.iter().any(|w| w.contains("revolve: segs=2 clamped to 3")), "{:?}", obs.warnings);
 
-    // Non-integer rings are rejected like other counts.
     let mut s2 = Scene::new();
     assert!(eval_script(&mut s2, Dialect::Pipe, "ring = torus(2, 0.5, rings=3.5)").is_err());
 
-    // The core spec advertises the facet controls on torus.
     assert!(geometry::lang::SPEC_PIPE.contains("torus(R,r,segs=32,rings=)"));
 }

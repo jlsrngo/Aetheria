@@ -1,13 +1,9 @@
-//! Rotation field expressions (`geometry::nodes::rotation_field`,
-//! parity G38 split): quaternion helpers and `RotationFieldExpr`.
 
 use super::field::{FieldContext, FieldExpr};
 use super::vector_field::VectorFieldExpr;
 use crate::core::math::Vec3;
 use serde::{Deserialize, Serialize};
 
-/// Quaternion `[w, x, y, z]` helpers (Blender rotation fields, parity G32).
-/// Multiplication `a ⊗ b` applies `b` first, then `a` (Hamilton convention).
 pub(super) fn quat_normalize(q: [f64; 4]) -> [f64; 4] {
     let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
     if len > 1e-15 {
@@ -38,8 +34,6 @@ pub(super) fn quat_from_axis_angle(axis: Vec3, angle: f64) -> [f64; 4] {
     quat_normalize([c, n.x * s, n.y * s, n.z * s])
 }
 
-/// Euler XYZ (radians) to quaternion, matching Blender `EulerXYZ`:
-/// `R = Rz·Ry·Rx`, i.e. `q = qz ⊗ qy ⊗ qx`.
 pub(super) fn quat_from_euler_xyz(e: Vec3) -> [f64; 4] {
     let qx = quat_from_axis_angle(Vec3::X, e.x);
     let qy = quat_from_axis_angle(Vec3::Y, e.y);
@@ -47,11 +41,8 @@ pub(super) fn quat_from_euler_xyz(e: Vec3) -> [f64; 4] {
     quat_normalize(quat_mul(qz, quat_mul(qy, qx)))
 }
 
-/// Quaternion to Euler XYZ (radians), inverse of [`quat_from_euler_xyz`].
-/// Gimbal-lock cases pin `z = 0` (documented simplification).
 pub(super) fn quat_to_euler_xyz(q_in: [f64; 4]) -> Vec3 {
     let [w, x, y, z] = quat_normalize(q_in);
-    // Rotation matrix entries for R = Rz·Ry·Rx: m[2][0] = -sin(y).
     let m20 = 2.0 * (x * z - w * y);
     let ey = (-m20).clamp(-1.0, 1.0).asin();
     let cy = ey.cos();
@@ -60,7 +51,6 @@ pub(super) fn quat_to_euler_xyz(q_in: [f64; 4]) -> Vec3 {
         let ez = (2.0 * (x * y + w * z)).atan2(1.0 - 2.0 * (y * y + z * z));
         (ex, ez)
     } else {
-        // sin(y) = ±1: only (x ∓ z) is observable; pin z = 0.
         let ex = (2.0 * (y * z + w * x)).atan2(1.0 - 2.0 * (x * x + y * y));
         (ex, 0.0)
     };
@@ -74,29 +64,20 @@ pub(super) fn quat_rotate_vec(q_in: [f64; 4], v: Vec3) -> Vec3 {
     v + t * q[0] + qv.cross(t)
 }
 
-/// Composable rotation field expression (Blender Rotation socket = unit
-/// quaternion `[w, x, y, z]`), parity G32. Every evaluation normalizes;
-/// the zero quaternion evaluates to identity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RotationFieldExpr {
     ConstRotation { value: [f64; 4] },
-    /// Euler XYZ in radians to rotation (Blender Combine Rotation / Euler to Rotation).
     EulerToRotation { euler: Box<VectorFieldExpr> },
-    /// Axis-angle to rotation (Blender Axis Angle to Rotation); angle in radians.
     AxisAngleToRotation {
         axis: Box<VectorFieldExpr>,
         angle: Box<FieldExpr>,
     },
-    /// Quaternion product `a ⊗ b` (applies `b` first, then `a`).
     MulRotation {
         a: Box<RotationFieldExpr>,
         b: Box<RotationFieldExpr>,
     },
-    /// Inverse rotation (Blender Invert Rotation).
     InvertRotation { inner: Box<RotationFieldExpr> },
-    /// Align a rotation axis to a vector (K-SIM19): rotates `inner` so
-    /// that its `axis` (0=x, 1=y, 2=z) points along `vector`.
     AlignRotationToVector {
         inner: Box<RotationFieldExpr>,
         vector: Box<VectorFieldExpr>,
@@ -136,7 +117,6 @@ impl RotationFieldExpr {
                 let align = if dot > 0.99999 {
                     [1.0, 0.0, 0.0, 0.0]
                 } else if dot < -0.99999 {
-                    // 180° about any axis perpendicular to current.
                     let perp = if current.y.abs() < 0.9 {
                         Vec3::Y.cross(current).normalized()
                     } else {

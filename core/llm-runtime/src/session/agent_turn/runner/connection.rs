@@ -1,4 +1,3 @@
-//! Provider connection resolution (base URL, API key, HTTP client) for a turn.
 
 use serde_json::Value;
 
@@ -86,8 +85,6 @@ pub(crate) async fn resolve_provider_connection(
         .and_then(|v| v.as_u64())
         .filter(|&ms| ms >= 50)
         .unwrap_or(180_000);
-    // Use per-read idle timeout instead of total wall timeout so long high-output streams
-    // (e.g. 50 KB+ code writes taking >140s) stay alive as long as bytes are streaming.
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
         .read_timeout(std::time::Duration::from_millis(request_timeout_ms))

@@ -7,17 +7,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-/// Exact 2D rigid-body inertial properties (areal density in kg/m², scalar polar inertia `I_z`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MassProps2D {
     pub mass: f64,
     pub area: f64,
     pub density: f64,
-    /// Center of mass in link-local coordinates.
     pub com_local: Vec2,
-    /// Scalar moment of inertia `I_z` about `com_local` (kg·m²).
     pub inertia_z: f64,
-    /// Maximum vertex/collider distance from `com_local` (used by 2D RCA swept CCD).
     pub max_radius_from_com: f64,
 }
 
@@ -34,7 +30,6 @@ impl Default for MassProps2D {
     }
 }
 
-/// 2D skeletal mesh deformation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DeformMode2D {
     Lbs,
@@ -43,7 +38,6 @@ pub enum DeformMode2D {
     Cor,
 }
 
-/// 2D deformable mesh bound to up to 4 skeletal bones per vertex.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkinnedMesh2D {
     pub name: String,
@@ -54,13 +48,11 @@ pub struct SkinnedMesh2D {
     pub inverse_bind_transforms: Vec<Transform2D>,
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
-    /// Optional 2D Le & Hodgins (2016) optimal centers of rotation in mesh-local space.
     pub cor_centers: Option<Vec<Vec2>>,
     pub z_order: i32,
     pub deform_mode: DeformMode2D,
 }
 
-/// A 2D rigid body or skeletal bone inside a [`Rig2D`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Link2D {
     pub id: LinkId,
@@ -69,9 +61,7 @@ pub struct Link2D {
     pub mesh: Option<Arc<Mesh2D>>,
     pub colliders: Vec<Shape2D>,
     pub rest_world: Transform2D,
-    /// Optional bone length along local `+X` (Spine/Godot 2D bone convention).
     pub bone_length: Option<f64>,
-    /// Painter's draw-order layer (higher draws in front).
     pub z_order: i32,
     pub inertial: MassProps2D,
     pub is_static: bool,
@@ -82,18 +72,14 @@ pub struct Link2D {
     pub tags: Vec<String>,
 }
 
-/// 2D kinematic and physics joint types.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum JointKind2D {
     Fixed,
     Revolute {
-        /// Optional angular limits in radians `(lo, hi)`.
         range: Option<(f64, f64)>,
     },
     Prismatic {
-        /// Unit slide axis in parent-local space.
         axis: Vec2,
-        /// Optional stroke limits in meters `(lo, hi)`.
         range: Option<(f64, f64)>,
     },
     Distance {
@@ -107,7 +93,6 @@ pub enum JointKind2D {
         damping: f64,
     },
     Wheel {
-        /// Unit suspension axis in parent-local space.
         axis: Vec2,
         suspension_stiffness: f64,
         suspension_damping: f64,
@@ -118,7 +103,6 @@ pub enum JointKind2D {
     },
 }
 
-/// A joint connecting two [`Link2D`] bodies in `SE(2)`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Joint2D {
     pub id: JointId,
@@ -130,14 +114,12 @@ pub struct Joint2D {
     pub anchor_child: Vec2,
     pub axis_parent: Vec2,
     pub axis_child: Vec2,
-    /// Relative rest angle `wrap(child_angle - parent_angle)`.
     pub rest_rel_angle: f64,
     pub damping: f64,
     pub max_torque: Option<f64>,
     pub is_loop_closure: bool,
 }
 
-/// Closed-loop and coupled 2D mechanical constraints.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EqualityConstraint2D {
     PinConnect {
@@ -178,7 +160,6 @@ pub enum EqualityConstraint2D {
     },
 }
 
-/// Solver kind for declarative 2D IK constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum IkSolver2DKind {
     #[default]
@@ -187,24 +168,19 @@ pub enum IkSolver2DKind {
     Sdls,
 }
 
-/// Declarative 2D IK constraint (exported natively to Spine/Godot2D and evaluated by solvers).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IkConstraint2D {
     pub name: String,
     pub bones: Vec<LinkId>,
     pub target_world: Vec2,
-    /// `+1` for CCW bend, `-1` for CW bend.
     pub bend_dir: i8,
-    /// Soft IK knee-pop smoothing distance in meters (`0.0` = crisp analytic).
     pub softness: f64,
-    /// Allow bone stretch when target exceeds reach.
     pub stretch: bool,
     pub max_stretch: f64,
     pub mix: f64,
     pub solver: IkSolver2DKind,
 }
 
-/// Spacing mode along a 2D spline/path constraint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PathSpacing2D {
     #[default]
@@ -212,7 +188,6 @@ pub enum PathSpacing2D {
     Percent,
 }
 
-/// 2D spline/path constraint distributing a bone chain along a polyline/cubic curve.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PathConstraint2D {
     pub name: String,
@@ -224,7 +199,6 @@ pub struct PathConstraint2D {
     pub mix: f64,
 }
 
-/// 2D aim / copy-transform constraint (Spine/Godot compatible).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransformConstraint2D {
     pub name: String,
@@ -237,15 +211,12 @@ pub struct TransformConstraint2D {
     pub offset_angle: f64,
 }
 
-/// Canonical BoneDry 2D Rig Intermediate Representation (`+X` right, `+Y` up, CCW radians).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Rig2D {
     pub name: String,
     pub root: LinkId,
-    /// Pixels per meter used when exporting to pixel-space targets (Spine, Godot 2D, SVG).
     pub ppu: f64,
     pub gravity: Vec2,
-    /// Optional infinite flat ground plane at `y = ground_y`.
     pub ground_y: Option<f64>,
     pub ground_friction: f64,
     pub ground_restitution: f64,
@@ -257,13 +228,10 @@ pub struct Rig2D {
     pub transform_constraints: Vec<TransformConstraint2D>,
     pub contact_excludes: Vec<(LinkId, LinkId)>,
     pub skinned_meshes: Vec<SkinnedMesh2D>,
-    /// 2D XPBD cloth garments (flared capes, skirts, scarves, banners) attached to rig links.
     #[serde(default)]
     pub cloths: Vec<ClothGarment2D>,
-    /// Named 2D weapon/prop/VFX attachment sockets bound to rig links.
     #[serde(default)]
     pub sockets: Vec<Socket2D>,
-    /// Visual/physical 2D weapon & prop meshes equipped onto sockets.
     #[serde(default)]
     pub equipped_props: Vec<EquippedProp2D>,
 }
@@ -293,8 +261,6 @@ impl Rig2D {
         }
     }
 
-    /// Add a 2D skeletal bone defined by world-space `head` and `tail` positions.
-    /// Local `+X` points from `head` toward `tail`, matching Spine and Godot `Bone2D`.
     pub fn add_bone_world(
         &mut self,
         name: impl Into<String>,
@@ -358,7 +324,6 @@ impl Rig2D {
         id
     }
 
-    /// World-space `(head, tail)` segment of a bone at rest pose.
     #[must_use]
     pub fn bone_segment_world(&self, link_id: LinkId) -> (Vec2, Vec2) {
         let link = &self.links[link_id.0];
@@ -412,7 +377,6 @@ impl Rig2D {
         self.joint_by_name(name).map(|j| j.id)
     }
 
-    /// Add a 2D joint using world-space `anchor_world` and `axis_world` at rest pose.
     #[allow(clippy::too_many_arguments)]
     pub fn add_joint_world(
         &mut self,
@@ -502,7 +466,6 @@ impl Rig2D {
             .sum()
     }
 
-    /// Compute BFS spanning-tree joints rooted at `self.root` and any loop-closure joints.
     #[must_use]
     pub fn partition_spanning_tree(&self) -> (Vec<JointId>, Vec<JointId>) {
         let mut visited = HashSet::new();
@@ -538,7 +501,6 @@ impl Rig2D {
         (tree_joints, loop_joints)
     }
 
-    /// Return link IDs sorted back-to-front by `z_order` (stable tie-break on `id`).
     #[must_use]
     pub fn draw_order_links(&self) -> Vec<LinkId> {
         let mut ids: Vec<LinkId> = self.links.iter().map(|l| l.id).collect();

@@ -1,17 +1,3 @@
-//! Pure-Rust Arbitrary-Mesh XPBD Soft-Body & Cloth Kernel (`xpbd_softbody.rs`).
-//!
-//! Pure-CPU, deterministic (`BTreeMap`), WASM-safe XPBD solver for `core/motion-core`,
-//! directly constructible from any `geometry::core::PolyMesh` (capes, skirts, ribbons, hair strips,
-//! deformable props) without external C++ dependencies.
-//!
-//! Algorithms adapted from `jrouwe/JoltPhysics` (`MIT License`, Copyright 2021 Jorrit Rouwe,
-//! mirrored at `wrong-nebula/JoltPhysics` commit `33df8bc`, `SoftBodyMotionProperties.cpp` &
-//! `SoftBodySharedSettings.cpp`), implementing:
-//! - Matthias Müller XPBD compliance-scaled distance constraints
-//! - Bridson / Müller exact dihedral bending constraints across arbitrary mesh edges
-//! - Kim et al. Long-Range Attachment (LRA) geodesic tethers to pinned/kinematic vertices
-//! - Skinned cloth max-distance + backstop-sphere anti-clipping constraints
-//! - Deterministic sphere & ground-plane collision with Coulomb friction
 
 use geometry::core::math::Vec3 as FVec3;
 use geometry::core::PolyMesh;
@@ -32,36 +18,26 @@ pub struct XpbdSoftBodyConfig {
     pub lra_max_stretch_factor: f32,
     #[serde(default)]
     pub self_collision_thickness: f32,
-    /// K-SIM1 Speed Multiplier (Blender `time_scale`).
     #[serde(default = "default_one_f32")]
     pub time_scale: f32,
-    /// K-SIM1 Air Viscosity (`Cvi`): extra velocity damping per second.
     #[serde(default)]
     pub air_viscosity: f32,
-    /// K-SIM1 internal pressure coefficient (Blender `uniform_pressure_force`).
     #[serde(default)]
     pub pressure_force: f32,
-    /// K-SIM1 fluid density scaling the pressure target volume.
     #[serde(default = "default_one_f32")]
     pub fluid_density: f32,
-    /// K-SIM1 tear threshold: edge breaks when len/rest exceeds it (0 = off).
     #[serde(default)]
     pub tear_threshold: f32,
-    /// K-SIM1 impulse clamp magnitude per edge solve (0 = off).
     #[serde(default)]
     pub max_impulse: f32,
-    /// K-SIM1 shrink clamp range applied to per-edge rest lengths.
     #[serde(default = "default_one_f32")]
     pub shrink_min: f32,
     #[serde(default = "default_one_f32")]
     pub shrink_max: f32,
-    /// K-SIM1 goal spring stiffness (pin/goal vertex groups).
     #[serde(default)]
     pub goal_stiffness: f32,
-    /// K-SIM1 sewing spring stiffness.
     #[serde(default = "default_sewing_stiffness")]
     pub sewing_stiffness: f32,
-    /// K-SIM1 aerodynamic drag coefficient vs config wind velocity.
     #[serde(default)]
     pub aero: f32,
     #[serde(default)]
@@ -104,13 +80,6 @@ impl Default for XpbdSoftBodyConfig {
     }
 }
 
-/// K-SIM1 vertex-group weights per vertex (empty vec = all 1.0).
-/// `pin >= 1` fully pins; `goal` drives the goal spring; structural /
-/// tension / compression / shear / bend scale compliances inversely;
-/// `shrink` scales rest lengths (clamped to config shrink range);
-/// `pressure` scales pressure response; `self_collision` masks
-/// self-collision pairs (pair active only when BOTH weights >= 0.5,
-/// when the mask vec is non-empty).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClothWeights {
@@ -160,7 +129,6 @@ pub struct XpbdEdgeConstraint {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct XpbdDihedralBendConstraint {
-    /// Shared edge `(v0, v1)` and opposite vertices `(v2, v3)` of the two adjacent triangles.
     pub v0: usize,
     pub v1: usize,
     pub v2: usize,
@@ -176,7 +144,6 @@ pub struct XpbdLraConstraint {
     pub max_dist: f32,
 }
 
-/// Skinned vertex tether + backstop sphere preventing cloth from clipping inside a character body.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct XpbdSkinBackstop {
     pub vertex: usize,
@@ -204,22 +171,16 @@ pub struct XpbdSoftBody {
     pub lra: Vec<XpbdLraConstraint>,
     pub skin_backstops: Vec<XpbdSkinBackstop>,
     pub config: XpbdSoftBodyConfig,
-    /// K-SIM1 vertex-group weights (empty = uniform).
     #[serde(default)]
     pub weights: ClothWeights,
-    /// K-SIM1 sewing springs `(v0, v1, max_force)`.
     #[serde(default)]
     pub sewing: Vec<(usize, usize, f32)>,
-    /// K-SIM1 internal springs `(a, b, rest_len, compliance)` (soft-body volume).
     #[serde(default)]
     pub internal_springs: Vec<(usize, usize, f32, f32)>,
-    /// K-SIM1 triangulated faces (pressure volume + aero).
     #[serde(default)]
     pub faces: Vec<[usize; 3]>,
-    /// K-SIM1 goal target positions (build-time positions).
     #[serde(default)]
     pub goal_positions: Vec<[f32; 3]>,
-    /// K-SIM1 count of edges torn so far.
     #[serde(default)]
     pub torn_edges: usize,
 }
@@ -245,9 +206,6 @@ fn compute_dihedral_angle(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Option<f32>
 }
 
 impl XpbdSoftBody {
-    /// Automatically constructs an XPBD soft-body / cloth simulation directly from any
-    /// `geometry::core::PolyMesh` (structural edges, Bridson dihedral bend pairs, and LRA tethers
-    /// anchored to `pinned_vertices`).
     pub fn from_forma_mesh(
         mesh: &PolyMesh,
         pinned_vertices: &[usize],
@@ -256,9 +214,6 @@ impl XpbdSoftBody {
         Self::from_forma_mesh_weighted(mesh, None, pinned_vertices, ClothWeights::default(), config)
     }
 
-    /// K-SIM1 weighted construction with optional Dynamic Base Mesh /
-    /// Rest Shape Key: constraint rest lengths/angles come from `rest`
-    /// (defaults to `mesh`), positions from `mesh`, goal targets = positions.
     pub fn from_forma_mesh_weighted(
         mesh: &PolyMesh,
         rest: Option<&PolyMesh>,
@@ -289,7 +244,6 @@ impl XpbdSoftBody {
                 inv_mass[pin] = 0.0;
             }
         }
-        // Full pin weights also pin.
         for (i, &w) in weights.pin.iter().enumerate() {
             if i < nv && w >= 0.999 {
                 inv_mass[i] = 0.0;
@@ -302,7 +256,6 @@ impl XpbdSoftBody {
             }
         }
 
-        // Collect unique undirected edges & adjacent triangle opposite vertices for dihedral bend.
         let mut edge_opp: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
         let mut adj: Vec<Vec<(usize, f32)>> = vec![Vec::new(); nv];
 
@@ -318,7 +271,6 @@ impl XpbdSoftBody {
         let mut edges = Vec::with_capacity(edge_opp.len());
         let mut bends = Vec::new();
         for (&(u, v), opps) in &edge_opp {
-            // K-SIM1: rest shape from rest mesh; shrink + structural weights scale.
             let pu = Vec3::from_array(rest_positions[u]);
             let pv = Vec3::from_array(rest_positions[v]);
             let shrink_w = if weights.shrink.is_empty() {
@@ -359,7 +311,6 @@ impl XpbdSoftBody {
             }
         }
 
-        // K-SIM1 shear weights: quad diagonals get shear-scaled compliance.
         if !weights.shear.is_empty() {
             let mut edge_index: std::collections::HashMap<(usize, usize), usize> = std::collections::HashMap::new();
             for (ei, e) in edges.iter().enumerate() {
@@ -380,7 +331,6 @@ impl XpbdSoftBody {
             }
         }
 
-        // Build Long-Range Attachment (LRA) tethers to nearest pinned vertex via geodesic BFS.
         let mut lra = Vec::new();
         if !pinned_vertices.is_empty() && config.lra_max_stretch_factor > 0.0 {
             let mut best_anchor = vec![usize::MAX; nv];
@@ -440,7 +390,6 @@ impl XpbdSoftBody {
         }
     }
 
-    /// K-SIM1 signed volume from current positions (divergence theorem).
     pub fn signed_volume(&self) -> f32 {
         let mut v = 0.0f32;
         for t in &self.faces {
@@ -466,8 +415,6 @@ impl XpbdSoftBody {
         v
     }
 
-    /// K-SIM1 BVH-accelerated mesh collision via `parry3d::shape::TriMesh`: pushes free
-    /// particles out of `thickness` (and out of closed interiors) with Coulomb friction.
     pub fn collide_mesh_bvh(
         &mut self,
         collider: &super::mesh_collider::MeshBvhCollider,
@@ -493,20 +440,16 @@ impl XpbdSoftBody {
         }
     }
 
-    /// K-SIM1 deforming-mesh triangle collision: builds a `parry3d` `TriMesh` BVH
-    /// and pushes free particles out of `thickness` with Coulomb friction.
     pub fn collide_mesh_triangles(&mut self, tris: &[[[f32; 3]; 3]], thickness: f32, friction: f32) {
         if let Some(bvh) = super::mesh_collider::MeshBvhCollider::from_triangles(tris) {
             self.collide_mesh_bvh(&bvh, thickness, friction);
         }
     }
 
-    /// Advance the XPBD soft-body simulation deterministically by `dt` seconds.
     pub fn step(&mut self, dt: f32, colliders: &[XpbdSphereCollider]) {
         if dt <= 1e-6 || self.positions.is_empty() {
             return;
         }
-        // K-SIM1 Speed Multiplier.
         let dt = dt * if self.config.time_scale.is_finite() && self.config.time_scale > 0.0 {
             self.config.time_scale
         } else {
@@ -522,7 +465,6 @@ impl XpbdSoftBody {
         let mut torn_this_step: Vec<usize> = Vec::new();
 
         for _ in 0..substeps {
-            // 1. Symplectic prediction
             for i in 0..nv {
                 self.prev_positions[i] = self.positions[i];
                 if self.inv_mass[i] <= 0.0 {
@@ -540,8 +482,6 @@ impl XpbdSoftBody {
                 }
             }
 
-            // 2. XPBD compliance-scaled edge distance constraints
-            //    (K-SIM1: tension/compression weights, impulse clamp, tearing).
             for ei in 0..self.edges.len() {
                 let e = self.edges[ei];
                 let w0 = self.inv_mass[e.v0];
@@ -564,7 +504,6 @@ impl XpbdSoftBody {
                     continue;
                 }
                 let c = len - e.rest_len;
-                // Tension (stretched) vs compression weights scale compliance.
                 let wsel = if c > 0.0 {
                     0.5
                         * (ClothWeights::at(&self.weights.tension, e.v0, 1.0)
@@ -588,7 +527,6 @@ impl XpbdSoftBody {
                 }
             }
 
-            // 2b. K-SIM1 internal springs + sewing + goal + pressure + aero.
             for &(a, b, rest, comp) in &self.internal_springs.clone() {
                 let w0 = self.inv_mass[a];
                 let w1 = self.inv_mass[b];
@@ -706,7 +644,6 @@ impl XpbdSoftBody {
                         + Vec3::from_array(self.velocities[t[2]]))
                         / 3.0;
                     let rel = wind - fvel;
-                    // Drag along relative flow + lift from normal component, scaled to Blender wind-force units.
                     let drag = rel * rel.dot(n_unit).abs();
                     let force = (drag + n_unit * (rel.length() * rel.dot(n_unit) * 0.5))
                         * (self.config.aero * 0.08 * area);
@@ -719,7 +656,6 @@ impl XpbdSoftBody {
                 }
             }
 
-            // 3. Bridson / Müller exact dihedral bending constraints
             for b in &self.bends {
                 let w0 = self.inv_mass[b.v0];
                 let w1 = self.inv_mass[b.v1];
@@ -787,7 +723,6 @@ impl XpbdSoftBody {
                 }
             }
 
-            // 4. Long-Range Attachment (LRA) tether projection
             for l in &self.lra {
                 if self.inv_mass[l.vertex] <= 0.0 {
                     continue;
@@ -801,7 +736,6 @@ impl XpbdSoftBody {
                 }
             }
 
-            // 5. Skinned cloth max-distance + backstop sphere anti-clipping
             for sb in &self.skin_backstops {
                 if sb.vertex >= nv || self.inv_mass[sb.vertex] <= 0.0 {
                     continue;
@@ -828,12 +762,10 @@ impl XpbdSoftBody {
                 self.positions[sb.vertex] = p.to_array();
             }
 
-            // 5b. Deterministic spatial-hash cloth self-collision pass
             if self.config.self_collision_thickness > 1e-5 {
                 self.solve_self_collisions(self.config.self_collision_thickness, 0.25);
             }
 
-            // 6. Sphere + ground-plane collisions with tangential friction
             let fric = self.config.friction.clamp(0.0, 1.0);
             for i in 0..nv {
                 if self.inv_mass[i] <= 0.0 {
@@ -863,7 +795,6 @@ impl XpbdSoftBody {
                 self.positions[i] = p.to_array();
             }
 
-            // 7. XPBD velocity derivation
             let inv_h = 1.0 / h;
             for i in 0..nv {
                 if self.inv_mass[i] <= 0.0 {
@@ -874,7 +805,6 @@ impl XpbdSoftBody {
                 self.velocities[i] = ((p - prev) * inv_h).to_array();
             }
         }
-        // K-SIM1 tearing: remove broken edges after the step.
         if !torn_this_step.is_empty() {
             torn_this_step.sort_unstable();
             torn_this_step.dedup();
@@ -891,7 +821,6 @@ impl XpbdSoftBody {
         }
     }
 
-    /// Deterministic O(n) spatial-hash vertex-vs-vertex self-collision pass excluding immediate edge neighbors.
     pub fn solve_self_collisions(&mut self, thickness: f32, damping: f32) {
         let nv = self.positions.len();
         if nv < 2 || !thickness.is_finite() || thickness <= 1e-5 {
@@ -942,8 +871,6 @@ impl XpbdSoftBody {
                             if w_sum <= 1e-8 || adjacent.contains(&(i, j)) {
                                 continue;
                             }
-                            // K-SIM1 vgroup_selfcoll mask: pair only collides
-                            // when both weights >= 0.5 (when mask present).
                             if !self.weights.self_collision.is_empty()
                                 && (ClothWeights::at(&self.weights.self_collision, i, 1.0) < 0.5
                                     || ClothWeights::at(&self.weights.self_collision, j, 1.0) < 0.5)
@@ -980,7 +907,6 @@ impl XpbdSoftBody {
         }
     }
 
-    /// Write simulated vertex positions back into a `geometry::core::PolyMesh`.
     pub fn to_forma_mesh(&self, template: &PolyMesh) -> PolyMesh {
         let mut out = template.clone();
         for (dst, &pos) in out.verts.iter_mut().zip(self.positions.iter()) {
@@ -990,7 +916,6 @@ impl XpbdSoftBody {
     }
 }
 
-/// Capsule collider for XPBD strand/ribbon/scarf/cape simulation inside `motion-core`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct XpbdCapsuleCollider {
     pub a: [f32; 3],
@@ -998,7 +923,6 @@ pub struct XpbdCapsuleCollider {
     pub radius: f32,
 }
 
-/// Parameters for stateless deterministic XPBD strand/ribbon/scarf/cape chain evaluation.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct XpbdStrandParams {
     pub node_count: usize,
@@ -1012,9 +936,6 @@ pub struct XpbdStrandParams {
     pub edge_compliance: f32,
 }
 
-/// Evaluates a stateless deterministic XPBD ribbon/scarf/cape/hair chain at time `t` over
-/// a bounded 18-frame lookback window with XPBD compliance edges, LRA tether, capsule colliders,
-/// and floor plane — keeping all secondary cloth physics strictly inside `motion-core`.
 pub fn evaluate_xpbd_strand_chain<F>(
     t: f32,
     fps: f32,
@@ -1082,7 +1003,6 @@ where
                 pos[i] = cur + vel + acc * h2;
             }
 
-            // 3 XPBD compliance-scaled segment + LRA + capsule/floor collision iterations
             for _ in 0..3 {
                 pos[0] = anc;
                 for i in 0..(n - 1) {
@@ -1098,7 +1018,6 @@ where
                     }
                     pos[i + 1] += corr * w1;
 
-                    // LRA tether from anchor prevents excess sag under strong gusts
                     let max_tether = (i + 1) as f32 * params.seg_len * 1.03;
                     let from_anc = pos[i + 1] - anc;
                     let anc_dist = from_anc.length();
@@ -1135,8 +1054,6 @@ where
     pos
 }
 
-/// Secondary cloth crease & inertial hem-billow parameters evaluated in `motion-core`
-/// so `aetheria-render` stays a pure GPU renderer with zero physics/cloth math.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PoseClothFoldParams {
     pub knee_l_bend: f32,
@@ -1152,8 +1069,6 @@ pub struct PoseClothFoldParams {
     pub hem_band: (f32, f32),
 }
 
-/// Evaluates pose-driven secondary cloth folds, micro-relief, and inertial hem billow
-/// directly on vertex position & normal slices inside `motion-core`.
 pub fn apply_pose_driven_cloth_folds_to_buffers(
     positions: &mut [[f32; 3]],
     normals: &mut [[f32; 3]],
@@ -1260,7 +1175,6 @@ mod tests {
 
     #[test]
     fn xpbd_softbody_drapes_forma_sheet_over_sphere_with_lra_and_backstop() {
-        // Build a 5x5 cloth sheet directly in Forma Core at Y=1.2
         let mut rows = Vec::new();
         for r in 0..5 {
             let mut row = Vec::new();
@@ -1272,7 +1186,6 @@ mod tests {
             rows.push(row);
         }
         let sheet = make_sheet(&rows, 0.015, false, 1).expect("forma sheet");
-        // Pin the top edge vertices (z <= -0.45)
         let pins: Vec<usize> = sheet
             .verts
             .iter()
@@ -1297,9 +1210,7 @@ mod tests {
             sb2.step(1.0 / 60.0, &[collider]);
         }
 
-        // 1. Bit-exact determinism
         assert_eq!(sb1.positions, sb2.positions);
-        // 2. Pinned vertices never move; free vertices drape down and stay outside sphere + above ground
         for &p in &pins {
             assert_eq!(sb1.positions[p], sb1.prev_positions[p]);
         }
@@ -1321,7 +1232,6 @@ mod tests {
             "cloth failed to drape under gravity: max_drop={max_drop}"
         );
 
-        // 3. Round-trip cleanly back to Forma PolyMesh
         let draped = sb1.to_forma_mesh(&sheet);
         assert_eq!(draped.verts.len(), sheet.verts.len());
     }
@@ -1333,7 +1243,6 @@ mod tests {
             vec![FVec3::new(-0.1, 0.8, 0.0), FVec3::new(0.1, 0.8, 0.0)],
         ];
         let mut sheet = make_sheet(&rows_a, 0.01, false, 1).expect("sheet");
-        // Fold bottom row close to top vertices (< self_collision_thickness)
         sheet.verts[2].z = 0.005;
         sheet.verts[3].z = 0.005;
         sheet.verts[2].y = 1.0;
@@ -1343,7 +1252,6 @@ mod tests {
         cfg.gravity = [0.0, 0.0, 0.0];
         cfg.self_collision_thickness = 0.06;
         let mut sb = XpbdSoftBody::from_forma_mesh(&sheet, &[0, 1], cfg);
-        // Remove edge between folded pair so it tests non-adjacent cloth folding
         sb.edges.retain(|e| !((e.v0 == 0 && e.v1 == 2) || (e.v0 == 2 && e.v1 == 0) || (e.v0 == 1 && e.v1 == 3) || (e.v0 == 3 && e.v1 == 1)));
         sb.step(1.0 / 60.0, &[]);
         let d02 = (Vec3::from_array(sb.positions[0]) - Vec3::from_array(sb.positions[2])).length();
@@ -1373,7 +1281,6 @@ mod tests {
     fn kmot_sim1_weights_time_scale_and_tearing() {
         let sheet = grid_sheet(6, 6, 0.25, 1.0);
         let pins: Vec<usize> = (0..6).collect();
-        // Structural weights: stiff (10x) vs soft (0.1x) — stiff stretches less.
         let stretch_of = |config: XpbdSoftBodyConfig, weights: ClothWeights| -> f32 {
             let mut sb = XpbdSoftBody::from_forma_mesh_weighted(&sheet, None, &pins, weights, config);
             for _ in 0..30 {
@@ -1399,7 +1306,6 @@ mod tests {
         );
         assert!(stiff < soft, "stiff weights must stretch less ({stiff} vs {soft})");
 
-        // time_scale=2 falls farther in the same wall-clock steps.
         let fall_of = |ts: f32| -> f32 {
             let mut cfg = XpbdSoftBodyConfig::default();
             cfg.time_scale = ts;
@@ -1412,7 +1318,6 @@ mod tests {
         };
         assert!(fall_of(2.0) < fall_of(1.0) - 0.01, "time_scale 2 must fall farther");
 
-        // Tearing: low threshold breaks edges under gravity load.
         let mut cfg = XpbdSoftBodyConfig::default();
         cfg.tear_threshold = 1.05;
         let mut sb = XpbdSoftBody::from_forma_mesh(&sheet, &pins, cfg);
@@ -1426,7 +1331,6 @@ mod tests {
 
     #[test]
     fn kmot_sim1_pressure_sewing_and_triangle_collision() {
-        // Closed box sheet pair: use a small cube-ish closed mesh via make_box.
         use geometry::core::primitives::make_box;
         let cube = make_box(0.5, 0.5, 0.5, 1);
         let mut cfg = XpbdSoftBodyConfig::default();
@@ -1447,7 +1351,6 @@ mod tests {
             "pressure must change volume (plain {dv_plain} vs pressured {dv_press}, v0 {v_plain})"
         );
 
-        // Sewing: two distant vertices pulled together by a sewing spring.
         let sheet = grid_sheet(2, 2, 1.0, 0.0);
         let mut cfg2 = XpbdSoftBodyConfig::default();
         cfg2.gravity = [0.0; 3];
@@ -1462,7 +1365,6 @@ mod tests {
         let after = Vec3::from_array(sb.positions[a]).distance(Vec3::from_array(sb.positions[b]));
         assert!(after < before * 0.9, "sewing must pull vertices together ({before} -> {after})");
 
-        // Triangle collision: particle above a horizontal tri is pushed out.
         let mut sb2 = XpbdSoftBody::from_forma_mesh(&grid_sheet(2, 2, 0.5, 2.0), &[], XpbdSoftBodyConfig::default());
         sb2.positions[0] = [0.25, 0.05, 0.25];
         sb2.collide_mesh_triangles(
@@ -1483,7 +1385,6 @@ mod tests {
             .expect("obstacle bvh");
         assert!(bvh.triangle_count() >= 500);
         let sheet = grid_sheet(9, 9, 0.14, 0.75);
-        // Translate cloth centered above sphere (origin at 0,0,0; radius 0.45).
         let mut centered = sheet.clone();
         centered.translate(geometry::core::math::Vec3::new(-0.56, 0.0, -0.56));
         let mut cfg = XpbdSoftBodyConfig::default();

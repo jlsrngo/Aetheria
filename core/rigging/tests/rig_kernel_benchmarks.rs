@@ -1,8 +1,3 @@
-//! 6-Category Rig Kernel Benchmark & Verification Suite (`rig_kernel_benchmarks.rs`).
-//!
-//! Proves that `rig-core` + `rig-lang` + `grammar/aetheria_rig.gbnf` supports arbitrary
-//! compositional rigs (humanoid, quadruped dragon, 4-wheel vehicle, 8-legged spider),
-//! direct `forma-core` PolyMesh skinning (DQS vs LBS), and transactional rollback.
 
 use geometry::core::primitives::make_cylinder;
 use glam::Vec3;
@@ -32,7 +27,6 @@ fn bench_01_humanoid_mirror_and_ik() {
     assert!(rig.skeleton.bones.contains_key("arm_r_upper"));
     assert!(rig.skeleton.bones.contains_key("arm_r_fore"));
 
-    // Verify mirrored rest X coordinate
     assert!((rig.skeleton.bones["arm_r_upper"].head.x + 0.20).abs() < 1e-4);
 
     let poses = rig.evaluate().expect("humanoid evaluate");
@@ -79,7 +73,6 @@ fn bench_02_quadruped_dragon_wings_tail_drivers() {
     assert_eq!(obs.constraint_count, 3);
 
     let poses = rig.evaluate().expect("dragon evaluate");
-    // Wing tips should lift upward symmetrically due to wing_flap driver
     let left_wing_tip = poses["wing_l_1"].world_tail;
     let right_wing_tip = poses["wing_r_1"].world_tail;
     assert!(
@@ -148,7 +141,7 @@ fn bench_04_spider_eight_legs_ik() {
     "#;
 
     let obs = eval_rig_script(&mut rig, script).expect("spider rig should succeed");
-    assert_eq!(obs.bone_count, 17); // 1 thorax + 8 legs * 2 segments
+    assert_eq!(obs.bone_count, 17);
 
     let poses = rig.evaluate().expect("spider evaluate");
     let err_l = (poses["leg_l1_1"].world_tail - Vec3::new(0.80, 0.15, 0.60)).length();
@@ -161,7 +154,6 @@ fn bench_04_spider_eight_legs_ik() {
 
 #[test]
 fn bench_05_forma_mesh_auto_bind_dqs_vs_lbs() {
-    // Generate a real Forma Core PolyMesh cylinder along Y (height 2.0, radius 0.25)
     let limb_mesh = make_cylinder(0.25, 2.0, 16, 12);
     let prop_mesh = make_cylinder(0.10, 0.30, 8, 2);
 
@@ -191,11 +183,9 @@ fn bench_05_forma_mesh_auto_bind_dqs_vs_lbs() {
     assert_eq!(lbs_verts.len(), limb_mesh.verts.len());
     assert_eq!(dqs_verts.len(), limb_mesh.verts.len());
 
-    // Ensure every deformed vertex is finite
     assert!(lbs_verts.iter().all(|p| p.is_finite()));
     assert!(dqs_verts.iter().all(|p| p.is_finite()));
 
-    // At the elbow joint (rest y ≈ 0), DQS preserves cross-section thickness better than LBS
     let mut lbs_joint_dist = 0.0f32;
     let mut dqs_joint_dist = 0.0f32;
     let mut count = 0usize;
@@ -224,7 +214,6 @@ fn bench_06_transactional_rollback_cycle_rejection_and_gbnf() {
     let obs = eval_rig_script(&mut rig, init).expect("init rig");
     assert_eq!(obs.bone_count, 1);
 
-    // Invalid script: adds a bone then references a missing bone -> must roll back completely
     let bad_script = r#"
         bone("temp_child", parent="root", head=(0, 1, 0), tail=(0, 2, 0))
         ik("broken", tip="nonexistent_bone", chain=2, target=(1, 1, 1))
@@ -238,7 +227,6 @@ fn bench_06_transactional_rollback_cycle_rejection_and_gbnf() {
     );
     assert!(!rig.skeleton.bones.contains_key("temp_child"));
 
-    // Cyclic hierarchy must be rejected and rolled back
     let cycle_script = r#"
         bone("a", parent="b", head=(0, 0, 0), tail=(0, 1, 0))
         bone("b", parent="a", head=(0, 1, 0), tail=(0, 2, 0))
@@ -247,7 +235,6 @@ fn bench_06_transactional_rollback_cycle_rejection_and_gbnf() {
     assert!(cycle_err.contains("cyclic"));
     assert_eq!(rig.skeleton.bones.len(), 1);
 
-    // GBNF grammar completeness check
     for op in [
         "bone",
         "chain",

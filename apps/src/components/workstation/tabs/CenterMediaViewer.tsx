@@ -63,7 +63,6 @@ export const CenterMediaViewer = memo(function CenterMediaViewer({
         body: JSON.stringify({ filePath: target }),
       });
     } catch {
-      // Non-fatal fallback
     }
   };
 
@@ -94,7 +93,6 @@ export const CenterMediaViewer = memo(function CenterMediaViewer({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#0A0A0C] text-[var(--text-primary)]">
-      {/* Header Bar */}
       <div className="h-8 px-3 border-b border-[var(--border-color)] bg-[var(--bg-panel)] flex items-center justify-between gap-2 text-[11px] shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           {getFileIcon(tab.title)}
@@ -181,7 +179,6 @@ export const CenterMediaViewer = memo(function CenterMediaViewer({
         </div>
       </div>
 
-      {/* Main Content Stage */}
       <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-auto">
         {loadFailed || (!src && kind !== "binary") ? (
           <div className="max-w-sm w-full rounded-[12px] bg-[#121215] border border-[#26262C] p-5 text-center space-y-3">

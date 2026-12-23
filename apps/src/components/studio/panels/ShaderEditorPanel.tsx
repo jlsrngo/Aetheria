@@ -1,7 +1,3 @@
-// Shader Editor (K-MAT19): node-graph canvas over MaterialGraph JSON.
-// Edits only the JSON document (Rust evaluates/compiles it); socket colors
-// follow Blender convention (grey Float, yellow Color, purple Vector,
-// green Shader). Context switcher: Object | World | Light.
 import { useMemo, useState } from "react";
 import {
   addGraphNode,

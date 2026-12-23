@@ -1,8 +1,3 @@
-//! Anime 2D-in-3D Vector Stroke FX (`geometry::stroke_fx`).
-//!
-//! Converts expressive 3D polylines (sword slash arcs, motion speed-lines, cartoon cel strokes)
-//! into clean watertight volumetric ribbon [`PolyMesh`] geometry ready for `render-gpu` toon
-//! shading and `.glb` export — reinforcing Aetheria's #1 Smooth Anime Film target.
 
 use crate::core::math::Vec3;
 use crate::core::mesh::{Material, PolyMesh};
@@ -10,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::f64::consts::PI;
 
-/// Single sample along a 3D stylized vector stroke.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StrokePoint {
@@ -18,7 +12,6 @@ pub struct StrokePoint {
     pub radius: f64,
 }
 
-/// Vector stroke curve definition with stylized taper & color.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnimeStrokeSpec {
@@ -41,8 +34,6 @@ fn default_stroke_emissive() -> [f32; 3] {
     [0.45, 0.42, 0.35]
 }
 
-/// Converts a 3D [`AnimeStrokeSpec`] polyline into a watertight closed tubular [`PolyMesh`]
-/// using parallel-transport Frenet frames so twisted ribbons never pinch or invert.
 pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh, String> {
     if spec.points.len() < 2 {
         return Err("stroke_fx requires at least 2 stroke points".to_string());
@@ -68,7 +59,6 @@ pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh
         .map(|p| Vec3::new(p.pos[0], p.pos[1], p.pos[2]))
         .collect();
 
-    // Compute tangents per station
     let n_pts = pts.len();
     let mut tangents = Vec::with_capacity(n_pts);
     for i in 0..n_pts {
@@ -83,7 +73,6 @@ pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh
         tangents.push(if t.len_sq() > 1e-12 { t } else { Vec3::Z });
     }
 
-    // Parallel transport frame
     let t0 = tangents[0];
     let up_seed = if t0.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
     let mut normal = t0.cross(up_seed).normalized();
@@ -99,7 +88,6 @@ pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh
                 let k = axis * (1.0 / axis_len);
                 let cos_a = prev_t.dot(cur_t).clamp(-1.0, 1.0);
                 let sin_a = axis_len.min(1.0);
-                // Rodrigues rotation formula
                 normal = (normal * cos_a
                     + k.cross(normal) * sin_a
                     + k * (k.dot(normal) * (1.0 - cos_a)))
@@ -117,7 +105,6 @@ pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh
         rings.push(ring);
     }
 
-    // Connect rings
     for i in 0..(n_pts - 1) {
         let r0 = &rings[i];
         let r1 = &rings[i + 1];
@@ -128,7 +115,6 @@ pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh
         }
     }
 
-    // Cap both ends for watertightness
     let start_cap: Vec<usize> = rings[0].iter().copied().rev().collect();
     let f_start = mesh.add_face(start_cap, op_id, None);
     mesh.faces[f_start].tags.push("stroke_cap".to_string());
@@ -140,7 +126,6 @@ pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh
     Ok(mesh)
 }
 
-/// Generates an anime sword-slash crescent arc polyline mesh centered at `origin`.
 pub fn generate_slash_arc_mesh(
     origin: [f64; 3],
     radius: f64,
@@ -157,7 +142,6 @@ pub fn generate_slash_arc_mesh(
     for i in 0..=segs {
         let u = (i as f64) / (segs as f64);
         let ang = (start_deg + (end_deg - start_deg) * u).to_radians();
-        // Sharp tapered ends with broad blade belly
         let envelope = (PI * u).sin().powf(0.85);
         points.push(StrokePoint {
             pos: [

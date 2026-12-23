@@ -1,10 +1,6 @@
-//! Mesh operator: extrude (`geometry::core::model::ops::extrude`, parity G41 split).
 
 use super::*;
 
-/// Copy material/UV/color from source face corner `ci` (and its successor)
-/// onto a wall quad `[u, v, nv, nu]` whose first two corners are that edge
-/// (audit A6; Blender copies loop attributes onto extrude walls).
 fn apply_wall_attributes(mesh: &PolyMesh, src_fi: usize, ci: usize, wall: &mut Face) {
     let src = &mesh.faces[src_fi];
     wall.mat_id = src.mat_id;
@@ -75,8 +71,6 @@ fn push_wall_layers(
     }
 }
 
-/// Extrude selected faces along their average normal (or explicit offset vector),
-/// replacing the selected patch with clean side walls and an extruded cap.
 pub fn extrude_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -108,9 +102,6 @@ pub fn extrude_faces(
         return Err(format!("extrude: distance must be finite (got {dist})"));
     }
 
-    // Inward extrusion (offset against the selected faces' own normals) cannot be built by
-    // stitching walls: they would fold back through the solid and the moved cap would pass
-    // through it. It is a pocket: subtract the swept prism from the part instead.
     let mut own_normal = Vec3::ZERO;
     for &fi in &sorted_selected {
         own_normal += mesh.face_normal(fi) * mesh.face_area(fi);
@@ -123,7 +114,6 @@ pub fn extrude_faces(
     let mut face_sources: Vec<(usize, Vec<usize>)> = (0..mesh.faces.len())
         .map(|fi| (fi, (0..mesh.faces[fi].verts.len()).collect()))
         .collect();
-    // Collect boundary directed edges of the selected region
     let mut sel_dir_edges: HashSet<(usize, usize)> = HashSet::new();
     let mut sel_verts: HashSet<usize> = HashSet::new();
     for &fi in &selected {
@@ -135,7 +125,6 @@ pub fn extrude_faces(
         }
     }
 
-    // Duplicate vertices belonging to the selected patch
     let mut dup_map: HashMap<usize, usize> = HashMap::new();
     let mut sorted_verts: Vec<usize> = sel_verts.into_iter().collect();
     sorted_verts.sort_unstable();
@@ -144,8 +133,6 @@ pub fn extrude_faces(
         dup_map.insert(v, nv);
     }
 
-    // Move selected faces onto duplicated vertices (preserving tags + adding "cap").
-    // Iterate in sorted face-index order so newly allocated analytic surface IDs are deterministic.
     let mut shifted_surfs: HashMap<u32, u32> = HashMap::new();
     for &fi in &sorted_selected {
         for vi in &mut out.faces[fi].verts {
@@ -165,9 +152,6 @@ pub fn extrude_faces(
         out.faces[fi].op_id = op_id;
     }
 
-    // Stitch boundary edges of the selected region with quad walls.
-    // Audit A6: walls inherit material/UV/color from the cap face owning
-    // the directed boundary edge (Blender copies loop attributes).
     let mut edge_source: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
     for &fi in &sorted_selected {
         let fv = &mesh.faces[fi].verts;
@@ -200,10 +184,6 @@ pub fn extrude_faces(
     Ok(out)
 }
 
-/// Extrudes each selected face individually along its own normal (Blender BMesh
-/// `extrude_face_region` individual mode, §3): unlike [`extrude_faces`],
-/// adjacent selected faces are NOT merged into a shared cap — each face gets
-/// its own duplicated cap vertices and complete ring of side walls.
 pub fn extrude_faces_individual(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -252,7 +232,6 @@ pub fn extrude_faces_individual(
             let nu = new_verts[i];
             let nv = new_verts[(i + 1) % m];
             let wall_fi = out.add_face(smallvec![u, v, nv, nu], op_id, Some("wall"));
-            // Audit A6: walls inherit material/UV/color from their face.
             apply_wall_attributes(&mesh, fi, i, &mut out.faces[wall_fi]);
             push_wall_layers(mesh, &mut out, fi, i, wall_fi, &mut face_sources);
         }
@@ -277,10 +256,6 @@ pub fn extrude_faces_individual(
     Ok(out)
 }
 
-/// Extrudes selected vertices (Blender BMesh `extrude_vert_indiv`, audit A7):
-/// creates a duplicate vertex at `+offset` and a bare wireframe edge in
-/// `PolyMesh::loose_edges` connecting `(v, nv)` without stretching or detaching
-/// any existing incident faces.
 pub fn extrude_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -309,10 +284,6 @@ pub fn extrude_verts(
     Ok(out)
 }
 
-/// Extrudes selected edges (Blender BMesh `extrude_edge_only`, kernel parity K3 / audit A7):
-/// original faces stay attached to their original vertices; each selected edge creates
-/// a wall quad connecting `(a, b)` to duplicated `(db, da)` at `+offset` with winding
-/// consistent with any incident face.
 pub fn extrude_edges(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -349,8 +320,6 @@ pub fn extrude_edges(
                 let m = fv.len();
                 let forward = (0..m).any(|i| fv[i] == a && fv[(i + 1) % m] == b);
                 if forward {
-                    // Wall quad shares edge `(a, b)` in opposite half-edge direction `(b -> a)`
-                    // for consistent manifold orientation with Blender `extrude_edge_only`.
                     verts = smallvec![b, a, da, db];
                 }
             }
@@ -369,7 +338,6 @@ pub fn extrude_edges(
     Ok(out)
 }
 
-/// Inward `extrude`: removes the prism swept by the selected faces along `offset`.
 fn extrude_inward_pocket(
     mesh: &PolyMesh,
     selected: &HashSet<usize>,
@@ -444,8 +412,6 @@ mod tests {
         assert_eq!(out.verts.len(), base.verts.len() + 1);
         let dup_idx = base.verts.len();
         assert_eq!(out.verts[dup_idx], orig + Vec3::new(0.0, 0.0, 1.0));
-        // Blender parity: original vertex keeps its incident faces; new vertex has
-        // 0 faces and 1 bare connector edge `(0, dup_idx)` in `loose_edges`.
         let before = base.faces.iter().filter(|f| f.verts.contains(&0)).count();
         let after = out.faces.iter().filter(|f| f.verts.contains(&0)).count();
         assert_eq!(before, after);
@@ -457,7 +423,6 @@ mod tests {
         );
         out.compact_unused_verts();
         assert_eq!(out.verts.len(), base.verts.len() + 1, "loose edge endpoint survives compact");
-        // Errors: empty selection, out-of-range index, non-finite offset.
         assert!(extrude_verts(&base, &[], Vec3::Z, 5).is_err());
         assert!(extrude_verts(&base, &[999], Vec3::Z, 5).is_err());
         assert!(extrude_verts(&base, &[0], Vec3::new(f64::NAN, 0.0, 0.0), 5).is_err());
@@ -465,8 +430,6 @@ mod tests {
 
     #[test]
     fn extrude_edges_builds_wall_and_keeps_original_face_manifold() {
-        // Single quad: extruding all four edges up by 1 yields the original base
-        // quad at z=0 plus four walls up to z=1 (matching Blender `extrude_edge_only`).
         let mut mesh = PolyMesh::new();
         for &(x, y) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             mesh.add_vert(Vec3::new(x, y, 0.0));
@@ -488,33 +451,29 @@ mod tests {
 
     #[test]
     fn extrude_faces_individual_separates_adjacent_faces() {
-        // Build a 2x1 subdivided box manually: verts at x in {-2, 0, 2}, y in {-1, 1}, z in {-1, 1}.
         let top_sel = FaceSelector::Top;
         let mut m = PolyMesh::new();
         let coords = [
-            (-2.0, -1.0, -1.0), // 0
-            (0.0, -1.0, -1.0),  // 1
-            (2.0, -1.0, -1.0),  // 2
-            (2.0, 1.0, -1.0),   // 3
-            (0.0, 1.0, -1.0),   // 4
-            (-2.0, 1.0, -1.0),  // 5
-            (-2.0, -1.0, 1.0),  // 6
-            (0.0, -1.0, 1.0),   // 7
-            (2.0, -1.0, 1.0),   // 8
-            (2.0, 1.0, 1.0),    // 9
-            (0.0, 1.0, 1.0),    // 10
-            (-2.0, 1.0, 1.0),   // 11
+            (-2.0, -1.0, -1.0),
+            (0.0, -1.0, -1.0),
+            (2.0, -1.0, -1.0),
+            (2.0, 1.0, -1.0),
+            (0.0, 1.0, -1.0),
+            (-2.0, 1.0, -1.0),
+            (-2.0, -1.0, 1.0),
+            (0.0, -1.0, 1.0),
+            (2.0, -1.0, 1.0),
+            (2.0, 1.0, 1.0),
+            (0.0, 1.0, 1.0),
+            (-2.0, 1.0, 1.0),
         ];
         for &(x, y, z) in &coords {
             m.add_vert(Vec3::new(x, y, z));
         }
-        // Bottom (CCW looking from outside -Z)
         m.add_face(smallvec![0, 5, 4, 1], 1, None);
         m.add_face(smallvec![1, 4, 3, 2], 1, None);
-        // Top (+Z)
         m.add_face(smallvec![6, 7, 10, 11], 1, None);
         m.add_face(smallvec![7, 8, 9, 10], 1, None);
-        // Sides
         m.add_face(smallvec![0, 1, 7, 6], 1, None);
         m.add_face(smallvec![1, 2, 8, 7], 1, None);
         m.add_face(smallvec![2, 3, 9, 8], 1, None);
@@ -529,20 +488,16 @@ mod tests {
         let ind_walls = indiv.faces.iter().filter(|f| f.has_tag("wall")).count();
         assert_eq!(reg_walls, 6, "region extrude merges shared edge (6 outer walls)");
         assert_eq!(ind_walls, 8, "individual extrude emits 4 walls per face (8 total)");
-        // Both extruded caps are independent (no shared verts between the 2 caps in `indiv`)
         let caps: Vec<&Face> = indiv.faces.iter().filter(|f| f.has_tag("cap")).collect();
         assert_eq!(caps.len(), 2);
         assert!(caps[0].verts.iter().all(|v| !caps[1].verts.contains(v)));
         let inv = crate::invariants::MeshInvariants::compute(&indiv);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
-        // Analytical volume: original 4*2*2=16 + two 2*2*1=8 => 24.
         assert!((indiv.signed_volume() - 24.0).abs() < 1e-6);
     }
 
     #[test]
     fn extrude_walls_inherit_material_and_uv() {
-        // Audit A6 regression: wall faces must carry the source face's
-        // material and corner UVs, not default mat 0 / empty UVs.
         let mut b = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         for f in &mut b.faces {
             f.mat_id = 2;

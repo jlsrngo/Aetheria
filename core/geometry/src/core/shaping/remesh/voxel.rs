@@ -1,20 +1,9 @@
-//! Surface Nets voxel remesher (scanline-parity voxelizer + dual contouring + smoothing).
-//!
-//! GEO-04: this PolyMesh-native remesher is canonical for BOTH paths by
-//! owner decision — the modeling path (Scene ops + `forma_bridge.rs`)
-//! calls it directly, and the print-prep path delegates to it through
-//! the `conditioning::voxel::voxel_remesh` adapter (which pre-seals
-//! broken soups, prunes internal shells, and transfers material/part
-//! labels). Conditioning's former vendored SDF/Freudenthal remesher was
-//! retired in favor of this single implementation. See
-//! `DOKUMENTASI-GAP-PARITAS-BLENDER.md` Kategori 1.4.
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::smallvec;
 
 use super::dual::refine_remesh_dual_contouring_qef;
 
-/// Blender Remesh modifier / kernel mode (`E7`, `MOD_remesh.cc`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum RemeshMode {
     #[default]
@@ -25,7 +14,6 @@ pub enum RemeshMode {
     Quad,
 }
 
-/// Options for configurable voxel / dual-contour / quad remeshing (`E1, E3–E5, E7`).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VoxelRemeshOptions {
     pub voxel_size: f64,
@@ -34,7 +22,6 @@ pub struct VoxelRemeshOptions {
     pub mode: RemeshMode,
     pub preserve_cavities: bool,
     pub calibrate_volume: bool,
-    /// Dual-contouring / Blender `octree_depth` (`0` uses `voxel_size`, `1..=9` derives `max_axis / (2^depth * 0.9)`, matching Blender's default `scale = 0.9`).
     #[serde(default)]
     pub octree_depth: u8,
 }
@@ -67,8 +54,6 @@ fn mesh_has_boundary_edges(mesh: &PolyMesh) -> bool {
     ecounts.values().any(|&c| c == 1)
 }
 
-/// Pre-seal open boundary loops with oriented cap fans on a working copy so open
-/// shells voxelize consistently across all scanline axes (`E1`).
 fn seal_open_shells_for_voxel(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
     let mut next: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
     let mut ecounts: std::collections::HashMap<(usize, usize), usize> =
@@ -130,9 +115,6 @@ fn seal_open_shells_for_voxel(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
     out
 }
 
-/// Fast exact X-scanline Jordan-curve ray-triangle parity voxelizer + Surface Nets dual contourer.
-/// Computes exact triangle crossings per `(y, z)` scanline in O(T * tri_bbox_yz + N^3) — 20x-100x faster
-/// than brute-force O(N^3 * T) winding numbers while staying 100% watertight and deterministic!
 pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<PolyMesh, String> {
     remesh_voxel_core(mesh, voxel_size, true, true, true, op_id)
 }
@@ -190,8 +172,6 @@ fn remesh_voxel_core(
     let (oz, nz) = axis_grid(c.z, sz.z);
     let origin = Vec3::new(ox, oy, oz);
 
-    // Collect triangles and project onto `(y, z)`, `(x, z)`, and `(x, y)` scanlines with tiny
-    // deterministic jitter so rays never graze exact vertices or edges (SoS parity guarantee!).
     let mut scanlines: Vec<Vec<(f64, i32)>> = vec![Vec::new(); ny * nz];
     let mut scan_y: Vec<Vec<f64>> = vec![Vec::new(); nx * nz];
     let mut scan_z: Vec<Vec<f64>> = vec![Vec::new(); nx * ny];
@@ -371,10 +351,6 @@ fn remesh_voxel_core(
         }
     }
 
-    // Eliminate all non-manifold 2x2 edge-pinch checkerboards and 2x2x2 vertex-pinches.
-    // By planar graph duality on the cube Q_3, a Surface Nets cell produces a single manifold
-    // disk neighborhood (0 non-manifold edges, 0 pinch vertices) iff both the inside corners
-    // (`mask`) and outside corners (`!mask`) are 6-connected in Q_3.
     const fn is_connected_q3(sub: u8) -> bool {
         if sub == 0 {
             return true;
@@ -406,8 +382,6 @@ fn remesh_voxel_core(
         tbl
     };
 
-    // Monotone interior-only (`false -> true`) repair guarantees termination and keeps the
-    // outer padding layer (`0` and `n-1`) strictly `false` (preserving B=0).
     let max_passes = (nx + ny + nz).max(64);
     for _pass in 0..max_passes {
         let mut changed = false;
@@ -528,7 +502,6 @@ fn remesh_voxel_core(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
 
-    // Flat O(1) cell-to-vertex table (zero HashMap allocations!)
     let mut cell_vert = vec![u32::MAX; nx * ny * nz];
     const CUBE_EDGES: [(usize, usize); 12] = [
         (0, 1),
@@ -597,7 +570,6 @@ fn remesh_voxel_core(
                     Vec3::new(px0, py0 + h, pz0 + h),
                     Vec3::new(px0 + h, py0 + h, pz0 + h),
                 ];
-                // Sub-voxel exact crossing placement along X, Y, and Z edges using real triangle intersections!
                 let mut sum = Vec3::ZERO;
                 let mut cnt = 0usize;
                 for &(a, b) in &CUBE_EDGES {
@@ -721,7 +693,6 @@ fn remesh_voxel_core(
     }
 
     if smooth_surface_nets {
-        // Taubin smoothing passes (volume-preserving)
         let taubin_lambda: f64 = 0.2863;
         let taubin_mu: f64 = -0.3008;
         let taubin_passes: usize = 2;
@@ -769,8 +740,6 @@ fn remesh_voxel_core(
         let mut keep_face = vec![true; out.faces.len()];
         let mut dropped_any = false;
         for c in &comps {
-            // Drop tiny 1-voxel scanline/checkerboard artifacts (e.g. 6-face cubes)
-            // that overlap the main remeshed shell.
             if c.len() <= 12 && c.len().saturating_mul(100) <= max_faces {
                 for &fi in c {
                     keep_face[fi] = false;
@@ -805,16 +774,12 @@ fn remesh_voxel_core(
         }
     }
     
-    // A16 / E6: barycentric attribute projection across ALL PolyMesh domains.
     out.transfer_attributes_nearest_barycentric(mesh);
 
-    // Optional trapped cavity pruning (`E3`, shared parity semantics).
     if !preserve_cavities {
         prune_trapped_cavity_shells(&mut out);
     }
 
-    // E5: calibrate volume ONLY on closed manifold solids when requested,
-    // never on open triangle soups whose algebraic volume is undefined.
     if calibrate_closed_vol && !has_boundary {
         let target_vol = mesh.signed_volume().abs();
         let vol_cal_gain: f64 = 0.9641;
@@ -954,9 +919,6 @@ fn adaptivity_collapse_coplanar(mesh: &mut PolyMesh, adaptivity: f64, op_id: u32
     }
 }
 
-/// Configurable remesher entry supporting `Voxel`, `Sharp`, `Smooth`, `Blocks`,
-/// and `Quad` modes, `adaptivity` (E4), cavity control (E3), and full attribute
-/// preservation (A16).
 pub fn remesh_with_mode(
     mesh: &PolyMesh,
     opts: &VoxelRemeshOptions,
@@ -970,8 +932,6 @@ pub fn remesh_with_mode(
     let diag = sz.len().max(1e-4);
     let max_axis = sz.x.max(sz.y).max(sz.z);
     let eff_voxel_size = if opts.octree_depth > 0 && max_axis > 1e-9 {
-        // Blender's Octree Remesh modifier defaults to `scale = 0.9`, so the
-        // octree spans `max_axis / 0.9` with `2^octree_depth` cells per axis.
         let cells = ((1usize << opts.octree_depth.clamp(1, 9)) as f64) * 0.9;
         (max_axis / cells).max(1e-5)
     } else {
@@ -1047,8 +1007,6 @@ fn apply_ridge_protected_taubin(out: &mut PolyMesh, smooth_iters: usize) {
     }
 }
 
-/// Voxel remesh using Surface Nets + Dual-Contouring 3x3 QEF sharp-feature vertex placement
-/// (with per-vertex Surface Nets fallback) and optional volume-preserving Taubin smoothing (`smooth_iters`).
 pub fn remesh_voxel_ext(
     mesh: &PolyMesh,
     voxel_size: f64,
@@ -1070,7 +1028,6 @@ pub fn remesh_voxel_ext(
     }
     refine_remesh_dual_contouring_qef(mesh, &mut out, h);
     if smooth_iters > 0 {
-        // E5: protect sharp dihedral ridges (> 35 deg) from Taubin blurring after QEF snapping.
         apply_ridge_protected_taubin(&mut out, smooth_iters);
     }
     out.transfer_attributes_nearest_barycentric(mesh);
@@ -1083,8 +1040,6 @@ mod tests {
 
     #[test]
     fn remesh_voxel_preserves_material_uv_color() {
-        // Audit E6: voxel remesh must transfer material + UV + color via
-        // nearest-face barycentric projection instead of discarding them.
         let mut m = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
         for (fi, f) in m.faces.iter_mut().enumerate() {
             f.mat_id = if fi < 3 { 0 } else { 1 };
@@ -1092,10 +1047,8 @@ mod tests {
             f.colors = vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]];
         }
         let out = remesh_voxel(&m, 0.5, 2).unwrap();
-        // Material transfer: result faces carry nearest source material.
         assert!(out.faces.iter().any(|f| f.mat_id == 0));
         assert!(out.faces.iter().any(|f| f.mat_id == 1));
-        // UV transfer: every result face corner has UV.
         assert!(
             out.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
             "E6: voxel remesh must preserve UV per corner"
@@ -1104,7 +1057,6 @@ mod tests {
             out.faces.iter().flat_map(|f| &f.uvs).all(|uv| uv[0].is_finite() && uv[1].is_finite()),
             "E6: transferred UVs must be finite"
         );
-        // Color transfer: every result face corner has color.
         assert!(
             out.faces.iter().all(|f| f.colors.len() == f.verts.len()),
             "E6: voxel remesh must preserve color per corner"
@@ -1162,7 +1114,6 @@ mod tests {
         .expect("Quad remesh");
         assert!(quad.faces.iter().all(|f| f.verts.len() == 4), "E7: Quad mode emits Surface-Nets quads");
 
-        // E3: nested outer + inner cavity box (inner shell wound inward).
         let outer = crate::core::primitives::make_box(4.0, 4.0, 4.0, 1);
         let mut inner = crate::core::primitives::make_box(1.5, 1.5, 1.5, 1);
         inner.flip_winding();

@@ -1,8 +1,3 @@
-// Image editor math (roadmap M32, headless-first): pure pixel-buffer operations
-// (flips, rotation, crop, histogram) shared by the minimal editor surface and LLM
-// tools. Buffers are plain row-major number arrays with an explicit channel count;
-// values are expected in [0, 1] but operations preserve whatever range is given
-// (except adjust, which clamps its input parameters).
 
 export interface PixelImage {
   width: number;
@@ -48,7 +43,6 @@ export function flipVertical(img: PixelImage): PixelImage {
   return { width: w, height: h, channels: c, data };
 }
 
-/** Rotate 90° clockwise; dimensions swap. */
 export function rotate90Cw(img: PixelImage): PixelImage {
   assertShape(img);
   const { width: w, height: h, channels: c } = img;
@@ -63,7 +57,6 @@ export function rotate90Cw(img: PixelImage): PixelImage {
   return { width: h, height: w, channels: c, data };
 }
 
-/** Crops with bounds clamped to the image; empty intersections are rejected. */
 export function cropImage(
   img: PixelImage,
   x: number,
@@ -90,7 +83,6 @@ export function cropImage(
   return { width: x1 - x0, height: y1 - y0, channels: c, data };
 }
 
-/** Per-channel histogram over `[0, 1]` with `bins` buckets (values clamped into range). */
 export function channelHistogram(
   img: PixelImage,
   channel: number,

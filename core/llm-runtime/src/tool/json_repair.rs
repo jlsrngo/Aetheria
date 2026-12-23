@@ -1,9 +1,3 @@
-//! Robust JSON Tool Argument Repair & Syntax Recovery.
-//!
-//! Models occasionally output malformed JSON in tool call arguments (e.g. unescaped newlines
-//! in multiline text, trailing commas, markdown code blocks, or truncated brackets).
-//! Instead of silently collapsing malformed arguments to `{}` (which breaks tools with misleading errors),
-//! this module repairs recoverable syntax errors and returns descriptive errors for unrecoverable ones.
 
 use serde_json::{json, Value};
 
@@ -13,25 +7,13 @@ use super::json_syntax_helpers::{
 };
 pub use super::tool_input_repair::{canonicalize_tool_name, normalize_tool_input_types};
 
-/// Attempts to parse a tool argument string into a `serde_json::Value`.
-///
-/// 1. Fast path: native `serde_json::from_str`.
-/// 2. If it's a double-stringified JSON string, unwrap and parse the inner string.
-/// 3. Strip markdown code fences (```json ... ```).
-/// 4. Repair unescaped control characters (literal newlines/tabs inside quotes).
-/// 5. Strip trailing commas before closing braces/brackets.
-/// 6. Auto-close truncated strings/braces/brackets.
-///
-/// Returns `Ok(Value)` on success or repair, or `Err(String)` with an actionable diagnostic.
 pub fn parse_or_repair_tool_args(raw: &str) -> Result<Value, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(json!({}));
     }
 
-    // 1. Fast path
     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        // If the LLM returned a JSON-encoded string containing JSON, unwrap it
         if let Some(inner_str) = val.as_str() {
             let inner_trimmed = inner_str.trim();
             if (inner_trimmed.starts_with('{') && inner_trimmed.ends_with('}'))
@@ -45,32 +27,27 @@ pub fn parse_or_repair_tool_args(raw: &str) -> Result<Value, String> {
         return Ok(normalize_tool_input_types(val));
     }
 
-    // 2. Strip markdown fences
     let mut candidate = strip_markdown_fences(trimmed).to_string();
 
     if let Ok(val) = serde_json::from_str::<Value>(&candidate) {
         return Ok(normalize_tool_input_types(val));
     }
 
-    // 3. Repair unescaped newlines and tabs inside string literals
     candidate = escape_control_chars_in_strings(&candidate);
     if let Ok(val) = serde_json::from_str::<Value>(&candidate) {
         return Ok(normalize_tool_input_types(val));
     }
 
-    // 4. Remove trailing commas before } or ]
     candidate = remove_trailing_commas(&candidate);
     if let Ok(val) = serde_json::from_str::<Value>(&candidate) {
         return Ok(normalize_tool_input_types(val));
     }
 
-    // 5. Auto-close unclosed quotes and brackets
     candidate = auto_close_json_brackets(&candidate);
     if let Ok(val) = serde_json::from_str::<Value>(&candidate) {
         return Ok(normalize_tool_input_types(val));
     }
 
-    // 6. Attempt single quote to double quote conversion if single quotes are present
     if candidate.contains('\'') {
         let single_quote_repaired = repair_single_quotes(&candidate);
         if let Ok(val) = serde_json::from_str::<Value>(&single_quote_repaired) {
@@ -78,7 +55,6 @@ pub fn parse_or_repair_tool_args(raw: &str) -> Result<Value, String> {
         }
     }
 
-    // Final failure with diagnostic
     let preview: String = raw.chars().take(120).collect();
     Err(format!(
         "Failed to parse tool call arguments as JSON: '{}'. Please provide well-formed JSON object syntax.",

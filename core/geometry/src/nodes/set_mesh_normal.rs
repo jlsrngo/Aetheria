@@ -1,8 +1,3 @@
-//! Geometry node `SetMeshNormal`, domain-aware mesh `NamedAttribute` maps
-//! (Float / Vector / Color / Exists across Point, Edge, Face, FaceCorner),
-//! mesh UV/surface tangent computation, `StoreNamedVectorAttribute`,
-//! `StoreNamedColorAttribute`, and `EdgeVertices` multi-output bundle
-//! (Fase 3 census closures).
 
 use super::graph::GeometryNodeGraph;
 use super::*;
@@ -14,9 +9,6 @@ use crate::core::PolyMesh;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Snapshot of all named attributes (Float / Vector / Color) resolved onto a
-/// target mesh domain (with automatic domain interpolation when stored on a
-/// different mesh domain).
 pub(super) struct MeshAttrMaps {
     pub(super) floats: Arc<BTreeMap<String, Vec<f64>>>,
     pub(super) vecs: Arc<BTreeMap<String, Vec<Vec3>>>,
@@ -191,7 +183,6 @@ fn interpolate_color_domain(
         .collect()
 }
 
-/// Build float/vector/color named attribute maps for `mesh` on `target_domain`.
 pub(super) fn mesh_named_attribute_maps(
     mesh: &PolyMesh,
     attributes: &GeometryAttributes,
@@ -205,7 +196,6 @@ pub(super) fn mesh_named_attribute_maps(
         if matches!(attr.domain, AttributeDomain::Curve | AttributeDomain::Layer | AttributeDomain::Instance) {
             continue;
         }
-        // Float view (handles Float/Int/Bool/Single + cross-domain interpolation).
         if let Ok(interp) = attributes.interpolate_domain(mesh, name, target_domain) {
             if let AttributeStorage::Float(v) = interp.storage {
                 floats.insert(name.clone(), v);
@@ -229,8 +219,6 @@ pub(super) fn mesh_named_attribute_maps(
     }
 }
 
-/// Resolve per-element effective normals on `domain`, honoring any stored
-/// `custom_normal` attribute produced by `SetMeshNormal`.
 pub(super) fn resolved_mesh_normals(
     mesh: &PolyMesh,
     attributes: &GeometryAttributes,
@@ -258,7 +246,6 @@ pub(super) fn resolved_mesh_normals(
         .collect()
 }
 
-/// Compute UV-derived or first-edge Gram-Schmidt unit tangent per face.
 pub(super) fn mesh_face_tangents(mesh: &PolyMesh) -> Vec<Vec3> {
     mesh.faces
         .iter()
@@ -298,8 +285,6 @@ pub(super) fn mesh_face_tangents(mesh: &PolyMesh) -> Vec<Vec3> {
         .collect()
 }
 
-/// Compute per-vertex unit tangents by averaging incident face tangents and
-/// orthonormalizing against vertex normals.
 pub(super) fn mesh_vertex_tangents(mesh: &PolyMesh, vnormals: &[Vec3]) -> Vec<Vec3> {
     let ft = mesh_face_tangents(mesh);
     let mut accum = vec![Vec3::ZERO; mesh.verts.len()];
@@ -337,7 +322,6 @@ fn parse_mesh_domain(domain: &str, op: &str, node_id: &str) -> Result<AttributeD
     }
 }
 
-/// Evaluate `GeoNodeKind::SetMeshNormal` (Blender `node_geo_set_mesh_normal.cc`).
 pub(super) fn eval_set_mesh_normal(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -501,7 +485,6 @@ pub(super) fn eval_set_mesh_normal(
     Ok(GeoValue::Attributed { mesh, attributes })
 }
 
-/// Evaluate `GeoNodeKind::StoreNamedVectorAttribute` across all mesh domains.
 pub(super) fn eval_store_named_vector_attribute(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -533,7 +516,6 @@ pub(super) fn eval_store_named_vector_attribute(
     Ok(GeoValue::Attributed { mesh, attributes })
 }
 
-/// Evaluate `GeoNodeKind::StoreNamedColorAttribute` across all mesh domains.
 pub(super) fn eval_store_named_color_attribute(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -712,9 +694,6 @@ where
     }
 }
 
-/// Evaluate `GeoNodeKind::EdgeVertices` (Blender Input Mesh Edge Vertices
-/// full multi-output bundle: `vertex_index_1`, `vertex_index_2`, `edge_length`,
-/// `edge_count`).
 pub(super) fn eval_edge_vertices(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -755,7 +734,6 @@ mod tests {
             "cube".to_string(),
             GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 },
         );
-        // 1. Store float attribute on Point domain, read it back in Face & Point domains.
         nodes.insert(
             "store_f".to_string(),
             GeoNodeKind::StoreNamedAttribute {
@@ -765,7 +743,6 @@ mod tests {
                 value_field: Box::new(FieldExpr::Const { value: 0.25 }),
             },
         );
-        // 2. Store vector attribute on Point domain using Tangent field.
         nodes.insert(
             "store_v".to_string(),
             GeoNodeKind::StoreNamedVectorAttribute {
@@ -775,7 +752,6 @@ mod tests {
                 value_field: Box::new(VectorFieldExpr::Tangent),
             },
         );
-        // 3. Store color attribute on Face domain, then read it back via NamedColorAttribute.
         nodes.insert(
             "store_c".to_string(),
             GeoNodeKind::StoreNamedColorAttribute {
@@ -785,7 +761,6 @@ mod tests {
                 value_field: Box::new(ColorFieldExpr::ConstColor { value: [0.2, 0.4, 0.8, 1.0] }),
             },
         );
-        // 4. SetMeshNormal on point domain using NamedVectorAttribute("dir") fallback +Z.
         nodes.insert(
             "set_n".to_string(),
             GeoNodeKind::SetMeshNormal {
@@ -797,8 +772,6 @@ mod tests {
                 domain: "point".to_string(),
             },
         );
-        // 5. SetPosition uses custom_normal (+Z) * NamedFloatAttribute("weight" = 0.25):
-        //    every vertex shifts by +0.25 along Z!
         nodes.insert(
             "moved".to_string(),
             GeoNodeKind::SetPosition {
@@ -812,7 +785,6 @@ mod tests {
                 })),
             },
         );
-        // 6. Verify NamedColorAttribute round-trip on Point domain (cross-domain interpolated from Face).
         nodes.insert(
             "copy_c".to_string(),
             GeoNodeKind::StoreNamedColorAttribute {
@@ -825,7 +797,6 @@ mod tests {
                 }),
             },
         );
-        // 7. Verify NamedAttributeExists returns 0.0 for missing attribute.
         nodes.insert(
             "exists_miss".to_string(),
             GeoNodeKind::StoreNamedAttribute {
@@ -847,11 +818,9 @@ mod tests {
         else {
             panic!("expected Attributed output");
         };
-        // Cube originally had z in [-1, 1]; shifted +0.25 along custom_normal (+Z) => [-0.75, 1.25].
         let min_z = mesh.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
         let max_z = mesh.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max);
         assert!((min_z - (-0.75)).abs() < 1e-9 && (max_z - 1.25).abs() < 1e-9, "z range: {min_z}..{max_z}");
-        // Tangents stored in "dir" must all be unit vectors.
         let dir = attributes.get("dir").expect("dir attr");
         if let AttributeStorage::Float3(vs) = &dir.storage {
             assert_eq!(vs.len(), 8);
@@ -861,7 +830,6 @@ mod tests {
         } else {
             panic!("dir must be Float3");
         }
-        // Cross-domain interpolated color attribute "tint_pt" matches [0.2, 0.4, 0.8, 1.0].
         let tint_pt = attributes.get("tint_pt").expect("tint_pt attr");
         if let AttributeStorage::Color(cs) = &tint_pt.storage {
             assert_eq!(cs.len(), 8);
@@ -871,7 +839,6 @@ mod tests {
         } else {
             panic!("tint_pt must be Color");
         }
-        // Missing attribute check yielded 0.0 everywhere.
         let miss = attributes.get("miss_flag").expect("miss_flag");
         if let AttributeStorage::Float(fs) = &miss.storage {
             assert!(fs.iter().all(|&x| x == 0.0));
@@ -931,7 +898,6 @@ mod tests {
                 points: vec![[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [6.0, 8.0, 0.0]],
             },
         );
-        // Unit tangent along (3, 4, 0) is (0.6, 0.8, 0.0).
         nodes.insert(
             "rad".to_string(),
             GeoNodeKind::SetCurveRadius {

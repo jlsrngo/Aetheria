@@ -1,14 +1,3 @@
-//! Native Forma Geometry Kernel Bridge (`core/aetheria-engine/src/engine/bridges/forma_bridge.rs`).
-//!
-//! Integrates `forma_core` (GPL-3.0-or-later, wrong-nebula/forma) directly into Aetheria's
-//! native Geometry Toolkit without external CLI, Blender, or MCP runtime dependencies:
-//! - Y-up (`MeshData`) <-> Z-up (`PolyMesh`) lossless bridge
-//! - CSG booleans (`boolean_union`, `boolean_difference`, `boolean_intersect`)
-//! - Polyhedral `bevel_edges`, `shell_solid`, `extrude_faces`, `inset_faces`, `subsurf_catmull_clark`
-//! - Semantic `FaceSelector` / `EdgeSelector`
-//! - Spatial clearance & contact classification
-//! - Transactional `FormaSceneSession` with copy-on-write rollback
-//! - Exact manifold/watertight `MeshInvariants` verification
 
 use render_gpu::mesh::{MeshData, Vertex};
 use geometry::lang::session::MAX_GENERATED_TRIS;
@@ -35,7 +24,6 @@ pub fn z_up_to_y_up(v: FVec3) -> [f32; 3] {
     [v.x as f32, v.z as f32, (-v.y) as f32]
 }
 
-/// Converts an Aetheria Y-up `MeshData` into a welded, outward-wound Forma Z-up `PolyMesh`.
 pub fn mesh_data_to_poly_mesh(mesh: &MeshData) -> PolyMesh {
     let mut poly = PolyMesh::new();
     for v in &mesh.vertices {
@@ -65,7 +53,6 @@ pub fn mesh_data_to_poly_mesh(mesh: &MeshData) -> PolyMesh {
     poly
 }
 
-/// Converts a Forma Z-up `PolyMesh` into an Aetheria Y-up `MeshData` with smooth normals.
 pub fn poly_mesh_to_mesh_data(poly: &PolyMesh) -> MeshData {
     let corner_normals = poly.compute_corner_normals();
     let mut vertices = Vec::new();
@@ -177,8 +164,6 @@ pub fn forma_subsurf_catmull_clark(
     Ok(poly_mesh_to_mesh_data(&res))
 }
 
-/// 3D grid repetition powered by `geometry::core::ops::array_linear_bounded`
-/// (with AABB disjoint fast-path and bounded face budget).
 pub fn forma_repeat_grid(
     mesh: &MeshData,
     counts: [usize; 3],
@@ -197,7 +182,6 @@ pub fn forma_repeat_grid(
     let mut poly = mesh_data_to_poly_mesh(mesh);
     let ox = -0.5 * (nx as f64 - 1.0) * spacing[0] as f64;
     let oz = -0.5 * (nz as f64 - 1.0) * spacing[2] as f64;
-    // Aetheria Y-up (x, 0, z) -> Forma Z-up (x, -z, 0)
     poly.translate(FVec3::new(ox, -oz, 0.0));
 
     if nx > 1 {
@@ -236,7 +220,6 @@ pub fn forma_repeat_grid(
     Ok(poly_mesh_to_mesh_data(&poly))
 }
 
-/// Symmetry mirroring powered by `geometry::core::ops::mirror_mesh` (handles negative-scale winding).
 pub fn forma_mirror_mesh(
     mesh: &MeshData,
     mirror_x: bool,
@@ -247,7 +230,6 @@ pub fn forma_mirror_mesh(
         return Err("[CHECK] mirror_mesh requires non-empty mesh".to_string());
     }
     let mut acc = mesh_data_to_poly_mesh(mesh);
-    // Aetheria X -> Forma X, Aetheria Y (up) -> Forma Z, Aetheria Z (depth) -> Forma Y
     for (enabled, axis) in [(mirror_x, 'x'), (mirror_y, 'z'), (mirror_z, 'y')] {
         if enabled {
             let mirrored = forma_ops_mirror_mesh(&acc, axis, false, 2)
@@ -301,7 +283,6 @@ mod full_forma_bridge {
     pub use geometry::lang::{spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF};
     use glam::{Mat4, Vec3};
 
-    /// Transforms a Forma Z-up `PolyMesh` by an Aetheria Y-up `Mat4`, handling negative-scale winding.
     pub fn forma_transform_poly_mat4(poly: &mut PolyMesh, mat: Mat4) {
         if mat == Mat4::IDENTITY {
             return;
@@ -339,7 +320,6 @@ mod full_forma_bridge {
             return Err("[CHECK] radial_array requires non-empty mesh".into());
         }
         let poly = mesh_data_to_poly_mesh(mesh);
-        // Map Aetheria Y-up axis to Forma Z-up axis.
         let forma_axis = match axis.to_ascii_lowercase() {
             'y' => 'z',
             'z' => 'y',
@@ -527,11 +507,6 @@ pub use full_forma_bridge::*;
 
 pub use geometry::lang::session::{new_sandboxed_forma_scene, FormaSession, MAX_FORMA_SCRIPT_BYTES};
 
-/// Transactional modeling session backed by `geometry::core::Scene` with copy-on-write rollback.
-///
-/// Thin compatibility wrapper around [`geometry::lang::session::FormaSession`]; GPU rendering adapters
-/// (`MeshData` conversion, DFM print handles) stay in `aetheria-render` while pure-CPU session
-/// management lives in `forma-lang::session`.
 #[derive(Clone)]
 pub struct FormaSceneSession {
     pub scene: Scene,
@@ -556,8 +531,6 @@ impl FormaSceneSession {
         }
     }
 
-    /// Safely loads a workspace-relative mesh asset into memory after verifying no `..` traversal
-    /// and no symlink escape outside `workspace_root`.
     pub fn insert_workspace_asset(
         &mut self,
         workspace_root: &std::path::Path,
@@ -628,14 +601,11 @@ impl FormaSceneSession {
         let out = geometry::lang::workflow::tx_dispatch(&mut self.scene, action)
             .map_err(|e| format!("[CHECK] {e}"))?;
         if is_reset {
-            // `tx_dispatch(Reset)` rebuilds `Scene::new()`; re-apply the sandbox.
             self.scene = new_sandboxed_forma_scene();
         }
         Ok(out)
     }
 
-    /// Export the active part or whole scene to a native Blender `.blend` file via Blender CLI
-    /// (`BLENDER_BIN` / `blender` on PATH), mirroring upstream `forma export --scene x.blend`.
     pub fn export_blend_to_path(
         &mut self,
         part: Option<&str>,
@@ -665,8 +635,6 @@ impl FormaSceneSession {
         self.scene.abort_transaction(tx);
     }
 
-    /// Executes a fallible batch of operations inside a copy-on-write transaction,
-    /// rolling back automatically if any step fails.
     pub fn run_transactional<F, T>(&mut self, f: F) -> Result<T, String>
     where
         F: FnOnce(&mut Scene) -> Result<T, String>,
@@ -675,12 +643,6 @@ impl FormaSceneSession {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Persistent per-workspace Forma sessions (single-path replacement for the
-// stateful `forma-mcp` stdio session). Keyed by canonical workspace root so
-// `forma_pipe` / `forma_tx` / `forma_inspect` / `forma_export` share one scene
-// across tool calls without any second process.
-// ---------------------------------------------------------------------------
 
 static FORMA_WORKSPACE_SESSIONS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, FormaSceneSession>>,
@@ -692,8 +654,6 @@ fn forma_workspace_key(workspace_root: &std::path::Path) -> Result<String, Strin
     Ok(canon.to_string_lossy().to_string())
 }
 
-/// Run `f` against the persistent sandboxed Forma session of `workspace_root`
-/// (created on first use).
 pub fn with_workspace_forma_session<R>(
     workspace_root: &std::path::Path,
     f: impl FnOnce(&mut FormaSceneSession) -> R,
@@ -707,7 +667,6 @@ pub fn with_workspace_forma_session<R>(
     Ok(f(sess))
 }
 
-/// Convert in-memory GLB bytes to a native Blender `.blend` file via Blender CLI.
 pub fn forma_write_blend_from_glb(
     glb_bytes: &[u8],
     out_abs: &std::path::Path,

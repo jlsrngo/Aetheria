@@ -1,4 +1,3 @@
-//! Mid-turn user steer injection and queued-input persistence.
 use crate::session::agent_turn::vision::find_ffmpeg_bin;
 use serde_json::{json, Value};
 

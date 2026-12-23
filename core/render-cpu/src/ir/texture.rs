@@ -18,16 +18,13 @@ pub fn srgb_u8_to_linear(v: u8) -> f32 {
     srgb_u8_lut()[v as usize]
 }
 
-/// 2D Texture stored in linear f32 RGBA or compact sRGB/linear u8 RGBA (O(1) CoW via `Arc`).
 #[derive(Clone, Debug)]
 pub struct Texture2D {
     pub name: String,
     pub width: u32,
     pub height: u32,
     pub is_srgb: bool,
-    /// Interleaved RGBA8 (`width * height * 4`), shared via `Arc` for O(1) scene snapshots & dedup.
     pub rgba8: Arc<Vec<u8>>,
-    /// Optional HDR linear f32 RGBA (`width * height * 4`). When non-empty, overrides `rgba8`.
     pub rgba32f: Arc<Vec<f32>>,
 }
 
@@ -71,7 +68,6 @@ impl Texture2D {
         }
     }
 
-    /// Fast single-texel nearest repeat sample (1 cache line, used by Real-Time auxiliary maps).
     #[inline]
     pub fn sample_nearest(&self, u: f32, v: f32) -> Vec4 {
         if self.width == 0 || self.height == 0 {
@@ -96,7 +92,6 @@ impl Texture2D {
         }
     }
 
-    /// Ultra-fast single-byte alpha lookup for `alphaMode: MASK` cutout rays.
     #[inline(always)]
     pub fn sample_alpha_nearest(&self, u: f32, v: f32) -> f32 {
         if self.width == 0 || self.height == 0 { return 1.0; }
@@ -112,7 +107,6 @@ impl Texture2D {
         }
     }
 
-    /// Bilinear repeat sample in `[0, 1] × [0, 1]`.
     #[inline]
     pub fn sample_bilinear(&self, u: f32, v: f32) -> Vec4 {
         if self.width == 0 || self.height == 0 {

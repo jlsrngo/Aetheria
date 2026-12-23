@@ -1,4 +1,3 @@
-//! Unresolved tool-failure collection and historical turn warnings.
 use serde_json::Value;
 
 pub(crate) fn normalize_tool_failure_buckets(name: &str, input: &Value) -> Vec<(String, String)> {
@@ -174,7 +173,6 @@ pub(crate) fn collect_unresolved_mutating_or_verify_failures(parts: &[Value]) ->
         .collect()
 }
 
-/// Shared fact-based completion blocker check for unresolved tool errors.
 pub(crate) fn collect_turn_completion_blockers(
     parts: &[Value],
     _workspace_dir: &str,

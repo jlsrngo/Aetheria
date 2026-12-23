@@ -1,13 +1,3 @@
-//! Per-entity animation data & unified evaluation context (kernel K-MOT2,
-//! Blender `AnimData` parity): one owner per entity holding its active
-//! (slotted) action, NLA stack, tweak action, channel overrides, and scene
-//! drivers — evaluated in a single deterministic pass by
-//! [`evaluate_anim_data`].
-//!
-//! Evaluation order: active action (Replace) → NLA stack (bottom → top, its
-//! own blend modes) → tweak action (Add, bone-rot offsets only) → channel
-//! overrides → drivers (whose context is augmented with the resulting pose
-//! channels, so drivers can read animated values and write any target).
 
 use crate::core::action::ActionClip;
 use crate::core::interpolation::ScalarKeyframe;
@@ -19,24 +9,15 @@ use crate::core::overlay::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Unified per-entity animation binding (Blender `AnimData`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AnimData {
-    /// Active action id (resolved in the caller's action registry).
     pub active_action: Option<String>,
-    /// Slot of the active action (`""` = default slot).
     pub slot_id: String,
-    /// NLA track stack (bottom → top).
     pub nla: NlaStack,
-    /// Tweak-mode action: evaluated additively on bone rotations over the
-    /// stack, non-destructively (the underlying actions are untouched).
     pub tweak_action: Option<String>,
     pub tweak_slot: String,
-    /// AnimOverride channel values: applied last to the pose channels, so
-    /// viewport tweaks that were never keyframed are not lost on scrub.
     pub overrides: BTreeMap<String, f32>,
-    /// Scene drivers owned by this entity.
     pub drivers: Vec<SceneDriverSpec>,
 }
 
@@ -67,21 +48,12 @@ impl AnimData {
     }
 }
 
-/// Result of one AnimData evaluation pass.
 #[derive(Debug, Clone, Default)]
 pub struct AnimEvalOutput {
     pub pose: EvaluatedCharacterPose,
-    /// Driver outputs by target path (after pose-augmented context build).
     pub drivers: BTreeMap<String, f64>,
 }
 
-/// Evaluates an entity's AnimData at `time_s`.
-///
-/// `ctx` supplies driver variable sources; pose channels produced here are
-/// merged into the driver context under their channel paths before drivers
-/// run. Missing action ids yield an empty contribution (validation via
-/// [`AnimData::validate`] is the strict gate; evaluation stays total so scene
-/// scrubbing never hard-fails on a dangling reference).
 pub fn evaluate_anim_data(
     anim: &AnimData,
     actions: &BTreeMap<String, ActionClip>,
@@ -99,8 +71,6 @@ pub fn evaluate_anim_data(
         }
     }
 
-    // NLA stack: evaluate wholesale then merge channel/bone maps over the
-    // active-action base (stack internal blending already resolved).
     let nla_pose = evaluate_nla_stack(&anim.nla, actions, time_s);
     for (ch, v) in &nla_pose.channels {
         pose.channels.insert(ch.clone(), *v);
@@ -121,7 +91,6 @@ pub fn evaluate_anim_data(
         }
     }
 
-    // Tweak mode: additive bone rotations only (channels untouched).
     if let Some(tid) = &anim.tweak_action {
         if let Some(clip) = actions.get(tid) {
             if let Some(layer) = clip.sample_slot_layer(&anim.tweak_slot, time_s) {
@@ -139,7 +108,6 @@ pub fn evaluate_anim_data(
         pose.channels.insert(ch.clone(), *v);
     }
 
-    // Drivers with pose-augmented context.
     let mut dctx = ctx.clone();
     dctx.time_s = time_s as f64;
     for (ch, v) in &pose.channels {
@@ -149,12 +117,6 @@ pub fn evaluate_anim_data(
     Ok(AnimEvalOutput { pose, drivers })
 }
 
-/// Bake Physics → Action (K-MOT12): converts dense simulated series (bone
-/// rotation tracks and scalar channels, e.g. Jolt/XPBD/IK samples) into a
-/// clean editable [`ActionClip`], greedily keeping only samples where the
-/// rotation moved by more than `rot_tol_rad` or the channel by more than
-/// `value_tol` since the last kept sample (endpoints always kept). The result
-/// tracks the simulation within tolerance and can be re-edited or exported.
 pub fn bake_physics_to_action(
     id: impl Into<String>,
     name: impl Into<String>,
@@ -267,20 +229,14 @@ mod tests {
 
         let ctx = SceneEvalContext::default();
         let out = evaluate_anim_data(&anim, &actions, &ctx, 1.0).unwrap();
-        // legL from active walk at t=1 -> 5; armR from NLA wave -> 7.
         assert!((out.pose.channels["legL"] - 5.0).abs() < 1e-4);
         assert!((out.pose.channels["armR"] - 7.0).abs() < 1e-4);
-        // Override wins.
         assert!((out.pose.channels["headYaw"] - 33.0).abs() < 1e-4);
-        // Tweak rotates thigh_l by wave offset (NLA already set it to 0.5 rad X;
-        // tweak multiplies another 0.5 -> ~1.0 rad total about X).
         let q = out.pose.bone_rot_offsets["thigh_l"];
         let expect = Quat::from_rotation_x(1.0);
         assert!(q.angle_between(expect) < 1e-3, "thigh={q:?}");
-        // Driver read the animated legL channel (5 * 0.1).
         assert!((out.drivers["mat:blade/emissive"] - 0.5).abs() < 1e-9);
 
-        // Dangling action id fails validation but evaluation stays total.
         let dangling = AnimData {
             active_action: Some("ghost".into()),
             ..Default::default()
@@ -292,7 +248,6 @@ mod tests {
 
     #[test]
     fn kmot12_bake_physics_to_action_simplifies_within_tolerance() {
-        // Dense 60fps series: bone rotates 0 -> 90deg over 1s; channel sines.
         let mut rot_series: BTreeMap<String, Vec<(f32, Quat)>> = BTreeMap::new();
         let mut samples = Vec::new();
         for i in 0..=60 {
@@ -308,7 +263,7 @@ mod tests {
         let clip = bake_physics_to_action(
             "sim_bake", "Sim Bake", 60.0,
             &rot_series, &ch_series,
-            0.18, // ~10 degrees
+            0.18,
             0.15,
         )
         .unwrap();
@@ -322,7 +277,6 @@ mod tests {
         assert!(last_angle < 1e-3, "last kept t={} angle_diff={last_angle} kept={}", kept_rot.last().unwrap().0, kept_rot.len());
         let kept_ch = &bag.channels["tail_swing"];
         assert!(kept_ch.len() < 61, "kept channel keys={}", kept_ch.len());
-        // Reconstructed channel tracks the sine within a loose bound.
         let layer = clip.sample_slot_layer("", 0.25).unwrap();
         let expect = (0.25f32 * 6.2831).sin();
         assert!((layer.channels["tail_swing"] - expect).abs() < 0.35, "v={} expect={expect}", layer.channels["tail_swing"]);

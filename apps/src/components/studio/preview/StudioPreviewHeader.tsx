@@ -45,7 +45,6 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
 
   return (
     <div className="border-b border-[var(--border-color)] bg-[var(--bg-panel)] flex flex-col text-[11px] shrink-0">
-      {/* Row 1: Studio identity, project switcher, proxy & format */}
       <div className="h-10 px-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] shrink-0">
@@ -78,12 +77,10 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
         </div>
       </div>
 
-      {/* Row 2: Minimal viewport controls (Left: Zoom, Center: Safe Zone & Grid, Right: Loop & Fullscreen) */}
       <div
         data-testid="studio-preview-controls-bar"
         className="h-10 px-3 bg-[var(--bg-panel-sub)] flex items-center justify-between gap-3 overflow-x-auto no-scrollbar"
       >
-        {/* Left: Compact Zoom Pill */}
         <div className="h-7 px-1 rounded-[var(--radius-pill)] bg-[var(--bg-card)] border border-[var(--border-color)] flex items-center gap-0.5 shrink-0">
           <button
             type="button"
@@ -139,7 +136,6 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
           </button>
         </div>
 
-        {/* Center: Social Safe Zone & Rule-of-Thirds Grid */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -181,7 +177,6 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
           )}
         </div>
 
-        {/* Right: Loop & Fullscreen */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"

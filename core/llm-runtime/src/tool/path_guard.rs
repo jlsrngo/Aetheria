@@ -1,6 +1,3 @@
-//! Workspace Path Isolation Guard for all filesystem tools.
-//!
-//! Ensures every resolved relative/absolute path stays strictly inside the active workspace directory.
 
 use crate::paths::contains_path;
 use std::path::{Path, PathBuf};
@@ -20,7 +17,6 @@ pub fn resolve_isolated_path(workspace_dir: &str, raw_file: &str) -> Result<Path
     let base = ws_buf.as_path();
     let mut clean_raw = raw_file.trim();
 
-    // Deduplicate redundant "workspace/" or "workspace\" prefix when base already ends in "workspace"
     let base_is_workspace = base
         .file_name()
         .and_then(|n| n.to_str())
@@ -93,7 +89,6 @@ fn is_film_artifact_rel(norm_rel: &str) -> bool {
         .any(|prefix| lower.starts_with(prefix))
 }
 
-/// Computes the workspace-relative `resolvedPath` and optional active `filmRoot` for tool outputs.
 pub fn resolve_film_display_info(workspace_dir: &str, resolved: &Path) -> (String, Option<String>) {
     let ws = Path::new(workspace_dir);
     let resolved_rel = resolved

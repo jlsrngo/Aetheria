@@ -8,9 +8,6 @@ use serde_json::{json, Value};
 use super::extract_content_text;
 use crate::cred_store::ensure_fresh_credential;
 
-// ============================================================================
-// 5. CLAUDE (Anthropic Messages API)
-// ============================================================================
 fn parse_data_image_url(url: &str) -> Option<(String, String)> {
     let trimmed = url.trim();
     let rest = trimmed.strip_prefix("data:")?;
@@ -175,8 +172,6 @@ pub(crate) async fn handle_claude_request(body: Value, model: &str, is_stream: b
         }
 
         let user_blocks = build_claude_user_content(m.get("content"));
-        // Anthropic Messages API forbids two consecutive `user` turns (e.g. `tool_result` followed
-        // by tool vision frames). Merge into the previous `user` message's content array.
         if let Some(last) = claude_msgs.last_mut() {
             if last.get("role").and_then(|v| v.as_str()) == Some("user") {
                 if let Some(arr) = last.get_mut("content").and_then(|v| v.as_array_mut()) {

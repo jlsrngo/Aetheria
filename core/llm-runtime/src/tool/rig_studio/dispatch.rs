@@ -1,4 +1,3 @@
-//! Action dispatch for the `rig_studio` tool.
 use serde_json::{json, Value};
 
 use super::forma::execute_forma_studio_action;

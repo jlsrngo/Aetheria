@@ -1,15 +1,8 @@
-//! Clean Forma Core <-> Aetheria Motion Integration Bridge (`forma_bridge.rs`).
-//!
-//! Preserves strict separation of responsibilities:
-//! - Forma Core constructs & validates 3D geometry (`PolyMesh`).
-//! - Aetheria Motion converts a Forma `PolyMesh` directly into `JoltShape::TriangleMesh`
-//!   and mass-calibrated `BodyCreationSettings` inside `JoltPhysicsSystem`.
 
 use crate::core::jolt_physics::{BodyCreationSettings, BroadPhaseLayer, JoltShape, MotionType};
 use geometry::core::PolyMesh;
 use glam::{Quat, Vec3};
 
-/// Builds a `JoltShape::TriangleMesh` + tight AABB directly from a Forma `PolyMesh`.
 pub fn collider_from_forma_mesh(mesh: &PolyMesh) -> Result<JoltShape, String> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Err("collider_from_forma_mesh: empty Forma PolyMesh".into());
@@ -37,8 +30,6 @@ pub fn collider_from_forma_mesh(mesh: &PolyMesh) -> Result<JoltShape, String> {
     })
 }
 
-/// Blow & Binstock (2004) exact single-pass O(F) polyhedral mass & diagonal inertia about CoM
-/// for any watertight `geometry::core::PolyMesh`.
 fn exact_polyhedral_mass_inertia(mesh: &PolyMesh, density: f64) -> Option<(f64, [f64; 3])> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return None;
@@ -62,7 +53,6 @@ fn exact_polyhedral_mass_inertia(mesh: &PolyMesh, density: f64) -> Option<(f64, 
             let vi = d / 6.0;
             vol += vi;
             m1 += (a + b + c) * (0.25 * vi);
-            // Canonical tetrahedron covariance diagonal: (1/60)*(a^2+b^2+c^2) + (1/120)*(2ab+2bc+2ca)
             let cxx =
                 (a.x * a.x + b.x * b.x + c.x * c.x + a.x * b.x + b.x * c.x + c.x * a.x) / 60.0;
             let cyy =
@@ -84,7 +74,6 @@ fn exact_polyhedral_mass_inertia(mesh: &PolyMesh, density: f64) -> Option<(f64, 
         *c *= sign;
     }
     let com = m1 * (1.0 / vol);
-    // Parallel-axis shift to center of mass
     let c_xx = (cov_diag[0] - vol * com.x * com.x).max(0.0);
     let c_yy = (cov_diag[1] - vol * com.y * com.y).max(0.0);
     let c_zz = (cov_diag[2] - vol * com.z * com.z).max(0.0);
@@ -95,9 +84,6 @@ fn exact_polyhedral_mass_inertia(mesh: &PolyMesh, density: f64) -> Option<(f64, 
     Some((mass, [ix, iy, iz]))
 }
 
-/// Converts a Forma `PolyMesh` directly into a `BodyCreationSettings` (static collider or dynamic
-/// rigid body) for `JoltPhysicsSystem`, computing exact Blow & Binstock (2004) polyhedral mass and
-/// inertia tensor directly from `PolyMesh`.
 pub fn rigid_body_from_forma_mesh(
     id: impl Into<String>,
     mesh: &PolyMesh,
@@ -175,17 +161,11 @@ mod tests {
     #[test]
     fn exact_polyhedral_inertia_matches_analytical_off_origin_forma_box() {
         let mut poly = geometry::core::primitives::make_box(2.0, 1.0, 0.5, 1);
-        // Shift far off-origin to verify Blow & Binstock parallel-axis centering
         poly.translate(geometry::core::math::Vec3::new(12.5, -4.0, 7.25));
         let density = 1000.0f32;
         let rb = rigid_body_from_forma_mesh("box", &poly, density, Vec3::ZERO, false)
             .expect("rigid body");
-        // Volume = 2 * 1 * 0.5 = 1.0 => mass = 1000.0
         assert!((rb.mass - 1000.0).abs() < 1.0, "mass={}", rb.mass);
-        // Analytical principal moments about CoM:
-        // Ix = M*(b^2+c^2)/12 = 1000*(1 + 0.25)/12 = 104.1667
-        // Iy = M*(a^2+c^2)/12 = 1000*(4 + 0.25)/12 = 354.1667
-        // Iz = M*(a^2+b^2)/12 = 1000*(4 + 1)/12    = 416.6667
         let inv_i = rb
             .local_inv_inertia_override
             .expect("polyhedral inv inertia");

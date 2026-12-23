@@ -1,15 +1,11 @@
-//! Straight-line surface programs shared by Rust and Metal. Each instruction writes
-//! one vector register. Scalar expressions broadcast across all three components.
 
 mod compiler;
 pub use compiler::compile;
 
 use crate::ir::{SvmOp, Vec2, Vec3};
 
-/// Bounds per-hit register storage and per-material work on both backends.
 pub const MAX_OPS: usize = 64;
 
-// Generate the Metal defines from the same numbers used by the compiler and CPU.
 macro_rules! opcodes {
     ($($name:ident = $id:literal),* $(,)?) => {
         pub mod op { $(pub const $name: u32 = $id;)* }
@@ -28,7 +24,6 @@ opcodes! {
     IOR = 47, DISPERSION = 48, COAT = 49, SET_IOR = 50, SET_DISPERSION = 51, SET_COAT = 52, TRANS_COLOR = 53, SET_TRANS_COLOR = 54,
 }
 
-/// Texture-resolved values available for both reading and writing in a shader.
 #[derive(Clone, Copy, Debug)]
 pub struct ShaderSurface {
     pub base: Vec3,
@@ -41,7 +36,6 @@ pub struct ShaderSurface {
     pub coat: f32,
 }
 
-// Periodic 3D value noise. The integer hash is identical on all backends.
 fn noise(p: Vec3) -> f32 {
     let cell = Vec3::from_array(p.to_array().map(f32::floor));
     let [x, y, z] = cell.to_array().map(|v| v.rem_euclid(256.0) as u32);
@@ -60,7 +54,6 @@ fn noise(p: Vec3) -> f32 {
 }
 
 impl ShaderSurface {
-    /// Execute a compiled program after texture sampling and before BSDF evaluation.
     pub fn shade(&mut self, program: &[SvmOp], pos: Vec3, normal: Vec3, uv: Vec2) {
         let mut reg = [Vec3::ZERO; MAX_OPS];
         for (pc, inst) in program.iter().take(MAX_OPS).enumerate() {

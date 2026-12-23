@@ -1,13 +1,7 @@
-//! Face-set data & workflow ops (`geometry::core::shaping::deform::face_sets`,
-//! kernel parity §6): connected face components as stable per-face set ids
-//! (the data form behind the FaceSets sculpt mode), extraction of a set to
-//! its own mesh, and per-vertex sculpt masks restricting deformation to or
-//! away from a set (compatible with `SculptParams::mask`).
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Face adjacency via shared undirected edges: face index -> neighbor faces.
 fn face_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
@@ -33,8 +27,6 @@ fn face_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     adjacency
 }
 
-/// Connected component (shared-edge connectivity) containing `seed_face`,
-/// as sorted face indices.
 pub fn connected_face_component(mesh: &PolyMesh, seed_face: usize) -> Vec<usize> {
     if seed_face >= mesh.faces.len() || mesh.faces.is_empty() {
         return Vec::new();
@@ -53,11 +45,6 @@ pub fn connected_face_component(mesh: &PolyMesh, seed_face: usize) -> Vec<usize>
     visited.into_iter().collect()
 }
 
-/// Stable face-set id per face: stored ids (`Face::face_set >= 1`,
-/// audit D5) are preserved as-is; unassigned faces derive connected
-/// component ids numbered in order of first face appearance after the
-/// maximum stored id (or from 0 when nothing is stored, legacy behavior).
-/// Empty mesh yields an empty vec.
 pub fn face_set_ids(mesh: &PolyMesh) -> Vec<u32> {
     let max_stored = mesh.faces.iter().map(|f| f.face_set).max().unwrap_or(0);
     let mut ids = vec![u32::MAX; mesh.faces.len()];
@@ -87,10 +74,6 @@ pub fn face_set_ids(mesh: &PolyMesh) -> Vec<u32> {
     ids
 }
 
-/// Extracts the faces belonging to the given face-set ids (from
-/// [`face_set_ids`]) into a new mesh: only referenced vertices are kept, in
-/// original order; face data (tags, material, lineage, UVs, colors,
-/// analytic surface refs) is preserved.
 pub fn extract_face_sets(mesh: &PolyMesh, set_ids: &[u32]) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() {
         return Err("[CHECK] extract_face_sets: mesh has no faces".into());
@@ -148,11 +131,6 @@ pub fn extract_face_sets(mesh: &PolyMesh, set_ids: &[u32]) -> Result<PolyMesh, S
     Ok(out)
 }
 
-/// Per-vertex sculpt mask (1.0 = protected, cf. `SculptParams::mask`)
-/// restricting sculpting relative to one face set: with `sculpt_inside`,
-/// vertices touching the set stay sculptable (mask 0) and all others are
-/// protected; without it, vertices touching the set are protected.
-/// Boundary vertices shared with neighboring sets count as touching.
 pub fn face_set_sculpt_mask(
     mesh: &PolyMesh,
     assignment: &[u32],
@@ -195,8 +173,6 @@ pub fn face_set_sculpt_mask(
         .collect())
 }
 
-/// Expands `target_set` outward by one topological edge/vertex ring (Blender
-/// `DrawFaceSets` / `Face Sets: Grow`). Returns a new per-face assignment vector.
 pub fn grow_face_set(
     mesh: &PolyMesh,
     assignment: &[u32],
@@ -230,8 +206,6 @@ pub fn grow_face_set(
     Ok(out)
 }
 
-/// Smooths face-set borders by reassigning border faces that have a strict
-/// majority among edge-adjacent neighbor faces (Blender `Face Sets: Relax`).
 pub fn relax_face_set_boundary(
     mesh: &PolyMesh,
     assignment: &[u32],
@@ -295,7 +269,6 @@ mod tests {
     use crate::core::model::primitives::make_box;
 
     fn two_boxes_mesh() -> PolyMesh {
-        // Two disjoint boxes merged vertex-wise (independent components).
         let a = make_box(2.0, 2.0, 2.0, 1);
         let offset = a.verts.len();
         let mut b = make_box(2.0, 2.0, 2.0, 1);
@@ -320,7 +293,6 @@ mod tests {
         let ids = face_set_ids(&mesh);
         assert_eq!(ids.len(), mesh.faces.len());
         let first_set = ids[0];
-        // Each box is one connected set; the two sets differ.
         assert!(ids[..6].iter().all(|&id| id == first_set));
         assert!(ids[6..].iter().all(|&id| id != first_set));
         assert_eq!(ids[6], first_set + 1);
@@ -328,12 +300,10 @@ mod tests {
         let extracted = extract_face_sets(&mesh, &[first_set]).unwrap();
         assert_eq!(extracted.faces.len(), 6);
         assert_eq!(extracted.verts.len(), 8);
-        // Extracted geometry sits at the original (unshifted) box location.
         assert!(extracted.verts.contains(&Vec3::new(-1.0, -1.0, -1.0)));
         assert!(extracted.verts.contains(&Vec3::new(1.0, 1.0, 1.0)));
         assert!(!extracted.verts.contains(&Vec3::new(6.0, 1.0, 1.0)));
 
-        // Errors are [CHECK]-prefixed.
         assert!(extract_face_sets(&mesh, &[]).unwrap_err().contains("[CHECK]"));
         assert!(extract_face_sets(&mesh, &[99]).unwrap_err().contains("[CHECK]"));
         assert!(extract_face_sets(&PolyMesh::new(), &[0]).is_err());
@@ -348,7 +318,6 @@ mod tests {
 
         let ids = face_set_ids(&mesh);
         let inside = face_set_sculpt_mask(&mesh, &ids, ids[0], true).unwrap();
-        // Sculpt inside set 0: its 8 verts sculptable (0), the other box protected (1).
         assert_eq!(&inside[..8], &[0.0; 8]);
         assert_eq!(&inside[8..], &[1.0; 8]);
         let outside = face_set_sculpt_mask(&mesh, &ids, ids[0], false).unwrap();
@@ -358,9 +327,6 @@ mod tests {
         assert!(face_set_sculpt_mask(&mesh, &ids[..3], ids[0], true).is_err());
         assert!(face_set_sculpt_mask(&mesh, &ids, 99, true).is_err());
 
-        // The mask plugs into the existing sculpt restriction machinery:
-        // sculpting with it (target = second box's set, sculpt inside)
-        // displaces only that box's verts.
         let mask = face_set_sculpt_mask(&mesh, &ids, ids[6], true).unwrap();
         let params = SculptParams {
             mask: Some(&mask),
@@ -370,7 +336,7 @@ mod tests {
         let out = crate::core::shaping::deform::deform_sculpt_ex(
             &mesh,
             SculptMode::Grab,
-            Vec3::new(2.5, 0.0, 0.0), // near the second box
+            Vec3::new(2.5, 0.0, 0.0),
             10.0,
             1.0,
             Vec3::new(0.0, 1.0, 0.0),
@@ -403,10 +369,9 @@ mod tests {
             }
         }
         let mut assign = vec![0u32; 9];
-        assign[4] = 1; // center cell only
+        assign[4] = 1;
         let grown = grow_face_set(&grid, &assign, 1).unwrap();
         assert_eq!(grown.iter().filter(|&&id| id == 1).count(), 9, "grow expands 1-ring around center quad");
-        // Isolated speckle surrounded by set 0 gets cleaned up by relax.
         let relaxed = relax_face_set_boundary(&grid, &assign, 1).unwrap();
         assert_eq!(relaxed[4], 0, "isolated speckle relaxed to surrounding majority set 0");
     }

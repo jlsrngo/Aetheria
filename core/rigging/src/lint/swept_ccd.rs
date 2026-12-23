@@ -36,11 +36,6 @@ impl LinkMotion {
         let omega = dq.log_so3() / dt;
         let omega_norm = omega.length();
 
-        // Exact anisotropic rotational broadphase bound:
-        // Since Δr = R(u, θ)r - r is strictly orthogonal to rotation axis u = ω/|ω|,
-        // |Δr · e_k| <= |Δr| * sqrt(1 - u_k^2) <= 2 * r_max * sin(min(pi/2, |ω|*dt/2)) * sqrt(1 - u_k^2).
-        // Zero false broadphase padding along the spin axis (e.g. stacked gears/arms along Z),
-        // while remaining 100% mathematically conservative for arbitrary 3D tumbling motion.
         let half_ang = (0.5 * omega_norm * dt).min(0.5 * PI);
         let max_chord = 2.0 * r_max * half_ang.sin();
         let pad = if omega_norm > 1e-12 {
@@ -70,8 +65,6 @@ impl LinkMotion {
     }
 }
 
-/// Exact Rotational Conservative Advancement (Mirtich 1996; Redon 2002; Zhang 2006)
-/// guaranteeing zero missed swept collisions across continuous motion intervals `[t_k, t_{k+1}]`.
 pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> LintReport {
     let mut report = LintReport::default();
     let n_frames = clip.times.len();
@@ -79,9 +72,6 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
         return report;
     }
 
-    // Build BVHs and local AABBs once per link.
-    // When Hullyeah/Forma `UCX_*` convex collision hulls are attached to a link, use those
-    // for swept CCD (faster and matches runtime physics collision proxies).
     let link_shapes: Vec<Vec<(&TriMesh, MeshBvh)>> = rig
         .links
         .iter()
@@ -127,7 +117,6 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
         })
         .collect();
 
-    // Sample all frame transforms indexed by [frame][link]
     let frame_poses: Vec<Vec<Transform>> = (0..n_frames)
         .map(|fi| {
             rig.links
@@ -185,12 +174,10 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
                     continue;
                 }
 
-                // Broadphase: swept AABB overlap test
                 if !motions[i].swept_aabb.intersects(&motions[j].swept_aabb) {
                     continue;
                 }
 
-                // Narrowphase: Rotational Conservative Advancement loop on s in [0, dt]
                 let ma = &motions[i];
                 let mb = &motions[j];
                 let mut s = 0.0f64;
@@ -246,14 +233,12 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
                         break;
                     }
 
-                    // Separating unit normal from A to B
                     let n = (q.point_b - q.point_a) / q.distance;
                     let v_max = (ma.vel - mb.vel).dot(n).max(0.0)
                         + ma.r_max * ma.omega_norm
                         + mb.r_max * mb.omega_norm;
 
                     if v_max <= 1e-8 {
-                        // Provably collision-free for remainder of [t0 + s, t1]
                         break;
                     }
                     let ds = ((q.distance - 0.5 * eps_tol).max(1e-6)) / v_max;

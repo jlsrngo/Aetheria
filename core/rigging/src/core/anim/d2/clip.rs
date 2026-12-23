@@ -8,19 +8,16 @@ use crate::core::gamedev::{
 use crate::core::rig::{JointId, LinkId};
 use serde::{Deserialize, Serialize};
 
-/// Per-link sampled 2D transform track (angles stored unwrapped in radians for smooth interpolation).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinkTrack2D {
     pub link_id: LinkId,
     pub link_name: String,
     pub positions: Vec<Vec2>,
-    /// Unwrapped orientation angle in radians (no ±pi wrap discontinuity!).
     pub angles: Vec<f64>,
     pub scales: Vec<Vec2>,
     pub shears: Vec<Vec2>,
 }
 
-/// Per-joint scalar coordinate track (radians for revolute, meters for prismatic/distance).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JointTrack2D {
     pub joint_id: JointId,
@@ -28,14 +25,12 @@ pub struct JointTrack2D {
     pub values: Vec<f64>,
 }
 
-/// Keyed painter's draw-order swap event at time `time`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DrawOrderEvent2D {
     pub time: f64,
     pub order: Vec<LinkId>,
 }
 
-/// Sampled 2D animation clip for a [`Rig2D`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip2D {
     pub name: String,
@@ -44,7 +39,6 @@ pub struct Clip2D {
     pub looped: bool,
     #[serde(default)]
     pub is_physics_sim: bool,
-    /// True when intentional stepped ("on-2s"/"on-3s") or hitstop holds were applied.
     #[serde(default)]
     pub is_stylized_stepped: bool,
     pub declared_speed_mps: Option<f64>,
@@ -64,13 +58,10 @@ pub struct Clip2D {
     pub smear_arcs: Vec<SmearArc2D>,
     #[serde(default)]
     pub root_motion_mode: RootMotionMode,
-    /// Additional clips bundled via `pack_clips([...])` for multi-clip engine export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packed_clips: Vec<Clip2D>,
-    /// Optional declarative animation state machine graph for game-engine export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_machine: Option<StateMachineSpec>,
-    /// Optional procedural facial blink & lip-sync track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facial: Option<FacialTrack>,
     pub max_loop_residual_m: f64,
@@ -116,7 +107,6 @@ impl Clip2D {
         self.times.len()
     }
 
-    /// Return this clip plus any additional clips bundled via `pack_clips([...])`.
     #[must_use]
     pub fn all_clips(&self) -> Vec<&Clip2D> {
         let mut out = Vec::with_capacity(1 + self.packed_clips.len());
@@ -179,7 +169,6 @@ impl Clip2D {
             .collect()
     }
 
-    /// Sample linearly interpolated 2D cloth vertex positions for `garment_name` at time `t`.
     #[must_use]
     pub fn sample_cloth_positions(&self, garment_name: &str, t: f64) -> Option<Vec<Vec2>> {
         let ct = self
@@ -217,7 +206,6 @@ impl Clip2D {
         )
     }
 
-    /// Active draw order at time `t` (falls back to rig static `z_order`).
     #[must_use]
     pub fn draw_order_at(&self, rig: &Rig2D, t: f64) -> Vec<LinkId> {
         let mut active: Option<&[LinkId]> = None;

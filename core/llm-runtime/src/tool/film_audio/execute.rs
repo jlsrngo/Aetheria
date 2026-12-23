@@ -1,4 +1,3 @@
-//! `film_audio` tool execution (scene voiceover/SFX pipeline).
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -419,7 +418,6 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
                 let words_dur = read_words_duration_secs(&words_path);
                 let f_dur = words_dur.map(|wd| wd.max(wav_dur)).unwrap_or(wav_dur);
                 let c_dur = round3(scene_min_sec.max(f_dur + buffer_sec));
-                // Best-effort RMS mouth openness levels for voicebox TTS audio.
                 let levels_opt = if analyze_wav_rms_and_words(&wav_path, &levels_path, None, fps)
                     .await
                     .is_ok()
@@ -538,8 +536,6 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         }));
     }
 
-    // Update or create native scene.json (falling back to reading legacy film.json on migration)
-    // while preserving existing 3D scene properties and scenes when updating a subset.
     let scene_json_path = film_dir.join("scene.json");
     let legacy_film_json_path = film_dir.join("film.json");
     let default_w = ref_style_val

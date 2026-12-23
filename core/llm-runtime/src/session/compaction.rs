@@ -1,32 +1,20 @@
-//! Session History Compaction Engine — mirrors OpenCode `packages/core/src/session/compaction.ts`.
-//!
-//! Compacts older conversational turns into a structured, anchored summary
-//! (Objective, Relevant Files, Completed Actions, Findings) while preserving
-//! the most recent messages intact. This prevents context exhaustion on long sessions.
 
 use serde_json::{json, Value};
 
-/// Default buffer in tokens before context window exhaustion to trigger compaction.
 pub const DEFAULT_BUFFER_TOKENS: usize = 20_000;
 
-/// Number of tokens dedicated to keeping recent turns intact.
 pub const DEFAULT_KEEP_TOKENS: usize = 8_000;
 
-/// Minimum recent messages to preserve intact even under tight budgets.
 pub const MIN_RECENT_MESSAGES_TO_PRESERVE: usize = 6;
 
-/// Default assumed context window if not specified by provider (200k matching OpenCode).
 pub const DEFAULT_CONTEXT_WINDOW: usize = 200_000;
 
-/// Approximates token count using character length (~4 characters per token).
 pub fn estimate_tokens(text: &str) -> usize {
     text.len().div_ceil(4)
 }
 
-/// Estimated token weight of a single inline image (`image_url` / `inlineData`).
 pub const IMAGE_TOKEN_ESTIMATE: usize = 1_500;
 
-/// Approximates token count of a JSON Value message (accurately accounting for images & tool_calls).
 pub fn estimate_message_tokens(msg: &Value) -> usize {
     let mut tokens = 0usize;
     if let Some(txt) = msg.get("text").and_then(|v| v.as_str()) {
@@ -71,12 +59,10 @@ pub fn estimate_message_tokens(msg: &Value) -> usize {
     }
 }
 
-/// Computes the total estimated tokens across all messages in history.
 pub fn total_history_tokens(history: &[Value]) -> usize {
     history.iter().map(estimate_message_tokens).sum()
 }
 
-/// Checks if the history should be compacted based on context limits.
 pub fn should_compact(history: &[Value], context_limit: usize) -> bool {
     if context_limit == 0 || history.len() <= MIN_RECENT_MESSAGES_TO_PRESERVE {
         return false;
@@ -89,11 +75,6 @@ pub use super::provider_error::{
     is_context_overflow_error, is_quota_or_rate_limit_error, is_rate_limit_exclusion,
 };
 
-/// Compacts session history when approaching or exceeding context limits.
-///
-/// Returns `(compacted_history, was_compacted)`.
-/// - Older messages are synthesized into an anchored OpenCode summary block.
-/// - Recent messages (up to `DEFAULT_KEEP_TOKENS` or `MIN_RECENT_MESSAGES_TO_PRESERVE`) are kept intact.
 pub fn compact_session_history(history: &[Value], context_limit: usize) -> (Vec<Value>, bool) {
     if context_limit == 0 || history.len() <= MIN_RECENT_MESSAGES_TO_PRESERVE {
         return (history.to_vec(), false);
@@ -106,7 +87,6 @@ pub fn compact_session_history(history: &[Value], context_limit: usize) -> (Vec<
         return (history.to_vec(), false);
     }
 
-    // Determine split point: count backwards from newest to fill DEFAULT_KEEP_TOKENS
     let mut keep_tokens = 0usize;
     let mut split_idx = history.len();
 
@@ -125,7 +105,6 @@ pub fn compact_session_history(history: &[Value], context_limit: usize) -> (Vec<
         split_idx = i;
     }
 
-    // Ensure at least 1 message is in head to compact
     if split_idx == 0 {
         split_idx = history
             .len()
@@ -156,7 +135,6 @@ pub fn compact_session_history(history: &[Value], context_limit: usize) -> (Vec<
 
 pub use super::compaction_emergency::emergency_compact_messages;
 
-/// Builds a structured OpenCode-standard markdown summary from older messages.
 fn synthesize_compact_summary(messages: &[Value]) -> String {
     let mut objective = String::from("(General workspace automation and document processing)");
     let mut files_touched = Vec::new();
@@ -164,7 +142,6 @@ fn synthesize_compact_summary(messages: &[Value]) -> String {
     let mut failed_items = Vec::new();
     let mut key_findings = Vec::new();
 
-    // Look for original user objective in the earliest user messages
     for msg in messages {
         let mtype = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if mtype == "user" {

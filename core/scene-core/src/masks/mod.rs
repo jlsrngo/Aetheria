@@ -1,22 +1,12 @@
-//! Mask datablock (`scene-core`, roadmap M12) — Blender-style mask layers/splines for
-//! rotoscoping and compositor mattes (`makesdna/DNA_mask_types.h`, `editors/mask/`).
-//!
-//! A mask is a named stack of layers; each layer holds closed/open splines made of
-//! Bézier control points with feather weights. Evaluation rasterizes coverage per pixel:
-//! splines are tessellated (cubic Bézier subdivision), containment uses even-odd ray
-//! casting, and feathering smooths coverage across the edge by signed distance.
-//! Layer blending supports Add / Subtract / Multiply accumulation like Blender masks.
 
 use serde::{Deserialize, Serialize};
 
-/// One Bézier control point of a mask spline (normalized image coordinates).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskSplinePoint {
     pub co: [f32; 2],
     pub handle_left: [f32; 2],
     pub handle_right: [f32; 2],
-    /// Feather radius at this point (normalized units).
     pub feather: f32,
 }
 
@@ -31,13 +21,11 @@ impl MaskSplinePoint {
     }
 }
 
-/// A spline within a mask layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskSpline {
     pub points: Vec<MaskSplinePoint>,
     pub cyclic: bool,
-    /// Per-spline weight multiplier (`0..=1`, clamped at evaluation).
     pub weight: f32,
 }
 
@@ -51,7 +39,6 @@ impl MaskSpline {
     }
 }
 
-/// How a mask layer blends into the accumulated coverage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MaskBlend {
@@ -62,7 +49,6 @@ pub enum MaskBlend {
     MergeDivide,
 }
 
-/// One mask layer: a stack of splines blended with `blend` at `alpha` strength.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskLayer {
@@ -91,7 +77,6 @@ impl MaskLayer {
     }
 }
 
-/// A named mask datablock with a frame range (Blender `Mask` ID type equivalent).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskDatablock {
@@ -117,7 +102,6 @@ impl MaskDatablock {
         self.layers.push(layer);
     }
 
-    /// Evaluates accumulated mask coverage at normalized point `p` (`[0,1]` image space).
     pub fn evaluate_at(&self, p: [f32; 2]) -> f32 {
         let mut acc = 0.0f32;
         for layer in &self.layers {
@@ -139,8 +123,6 @@ impl MaskDatablock {
         acc
     }
 
-    /// Rasterizes the mask into a row-major `width * height` coverage buffer
-    /// (pixel-center sampling in normalized coordinates).
     pub fn rasterize(&self, width: u32, height: u32) -> Result<Vec<f32>, String> {
         if width == 0 || height == 0 {
             return Err("[CHECK] Mask rasterize dimensions must be non-zero".into());
@@ -167,7 +149,6 @@ fn cubic(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f32
     ]
 }
 
-/// Tessellates a spline into a polygon (cubic Bézier subdivision, 8 steps per segment).
 pub fn tessellate_spline(spline: &MaskSpline) -> Vec<[f32; 2]> {
     let n = spline.points.len();
     if n == 0 {
@@ -294,7 +275,6 @@ mod tests {
         assert!(center > 0.9, "center={center}");
         assert!(corner < 0.1, "corner={corner}");
 
-        // Feathered variant: edge midpoint coverage lands strictly between 0 and 1.
         let mut feathered = MaskDatablock::new("soft");
         let mut fl = MaskLayer::new("feather");
         fl.splines.push(square_spline(0.1));
@@ -351,8 +331,6 @@ mod tests {
         };
         let poly = tessellate_spline(&spline);
         assert!(poly.len() > 8);
-        // Curved bulge dips the top edge to y~=0.42 near x=0.37; the closing segment runs
-        // along y=0.5, so (0.37, 0.46) lies inside the lens between the two edges.
         let mut mask = MaskDatablock::new("curve");
         let mut layer = MaskLayer::new("l");
         layer.splines.push(spline.clone());

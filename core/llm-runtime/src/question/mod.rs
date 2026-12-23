@@ -1,6 +1,3 @@
-//! Interactive Question module — mirrors `packages/engine/engine/src/question`.
-//! Manages pending user prompts/questions asked by tools, broadcasting SSE events,
-//! and resolving user replies/rejections.
 
 use axum::{
     extract::Path as AxumPath,
@@ -150,7 +147,6 @@ pub async fn ask_question(
         }),
     );
 
-    // Wait for user answer up to 10 minutes
     let ans = tokio::time::timeout(std::time::Duration::from_secs(600), rx).await;
     match ans {
         Ok(Ok(Some(answers))) => json!({ "answers": answers }),

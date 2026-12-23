@@ -1,4 +1,3 @@
-//! Local-CLI Authentication, OAuth, Token Harvest, Sign-In & Refresh HTTP Handlers.
 
 use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
 use crate::cred_store::{

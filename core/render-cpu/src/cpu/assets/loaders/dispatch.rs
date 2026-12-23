@@ -1,4 +1,3 @@
-//! Image decoding and extension-based scene dispatch.
 use crate::cpu::encode::decode_png_rgba;
 use crate::cpu::jpeg::decode_jpeg_rgba;
 use crate::ir::Scene;
@@ -8,7 +7,6 @@ use super::obj::load_obj;
 use super::stl::load_stl;
 use super::usda::load_usda;
 
-/// Auto-detect and decode PNG or baseline JPEG bytes into `(width, height, rgba8)`.
 pub fn decode_image_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
         decode_png_rgba(bytes)
@@ -19,7 +17,6 @@ pub fn decode_image_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     }
 }
 
-/// Dispatch loader by extension (`.glb`, `.gltf`, `.obj`, `.stl`, `.usda`, `.blend`).
 pub fn load_scene_bytes(
     scene: &mut Scene,
     bytes: &[u8],
@@ -64,8 +61,6 @@ fn decode_scene_bytes(
     }
 }
 
-/// Load a scene from a filesystem path (streams `.glb` chunks directly from disk without buffering the
-/// entire file in RAM; supports `.gltf` with external `.bin`/`.jpg`/`.png` resources!).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_scene_path(
     scene: &mut Scene,

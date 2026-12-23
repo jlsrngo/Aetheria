@@ -1,4 +1,3 @@
-//! High-level modeling commands: primitive builders, tubes, extrusions.
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::primitives;
@@ -6,7 +5,6 @@ use crate::primitives;
 use super::types::{Scene, SceneError};
 
 impl Scene {
-    // --- High-level modeling commands ---
 
     pub fn add_box(
         &mut self,
@@ -147,9 +145,6 @@ impl Scene {
         self.set_part(name, m)
     }
 
-    /// Adds a tensor-product NURBS patch from an absolute control grid
-    /// (`ctrl[i][j]`, optional rational weights) — no extra placement
-    /// transform, the control points carry the coordinates (GEO-08).
     #[expect(
         clippy::too_many_arguments,
         reason = "public Scene primitive constructor API"

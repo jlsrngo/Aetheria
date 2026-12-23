@@ -1,4 +1,3 @@
-//! Extension-based export dispatch (bytes and paths).
 use crate::mesh::PolyMesh;
 use crate::units::Unit;
 use std::path::Path;
@@ -25,17 +24,10 @@ fn single_sample(mesh: &PolyMesh) -> AlembicObjectSample<'_> {
     }
 }
 
-/// Export by extension string (`glb`, `obj`, `ply`, `stl`, `3mf`, `step`, `stp`, `fbx`, `abc`, `usda`, `usd`)
-/// into memory bytes, treating model coordinates as metres.
 pub fn export_mesh_bytes(mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
     export_mesh_bytes_with_unit(mesh, ext, Unit::Meter)
 }
 
-/// Export by extension string into memory bytes for a model authored in `unit`.
-///
-/// - `3mf` / `step` / `stp`: coordinates are kept in model units and the unit is declared in the file.
-/// - `glb`: glTF is defined in metres, so positions are scaled from `unit` to metres.
-/// - `obj` / `ply` / `stl`: no unit field exists; coordinates are written in model units (slicers read STL as mm).
 pub fn export_mesh_bytes_with_unit(
     mesh: &PolyMesh,
     ext: &str,
@@ -69,14 +61,10 @@ pub fn export_mesh_bytes_with_unit(
     }
 }
 
-/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, .fbx, .abc, .usda, .usd,
-/// and .blend on native), treating model coordinates as metres.
 pub fn export_mesh(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
     export_mesh_with_unit(mesh, path, Unit::Meter)
 }
 
-/// Export by extension (.glb, .obj, .ply, .stl, .3mf, .step, .stp, .fbx, .abc, .usda, .usd,
-/// and .blend on native) for a model authored in `unit` (see [`export_mesh_bytes_with_unit`]).
 pub fn export_mesh_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
     export_mesh_with_name(mesh, path, unit, "sculta_mesh")
 }
@@ -139,8 +127,6 @@ mod tests {
 
     #[test]
     fn abc_and_usda_export_roundtrip_preserves_volume() {
-        // GEO-03: .abc/.usda belong in the export dispatch (writers existed
-        // but were unreachable through export_mesh_bytes).
         let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         for ext in ["abc", "usda", "fbx"] {
             let bytes = export_mesh_bytes(&mesh, ext).unwrap();

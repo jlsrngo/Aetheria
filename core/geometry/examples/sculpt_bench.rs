@@ -1,8 +1,3 @@
-//! Sculpt locality benchmark (parity section 9): per-dab `deform_sculpt`
-//! cost on a >= 500k-triangle sphere, small brush radius vs whole-mesh
-//! radius. Run with: cargo run -p geometry --example sculpt_bench
-//! Timings are dev-profile indicative numbers; the documented results live
-//! in `benchmarks/sculpt-locality/results.md`.
 
 #![expect(
     clippy::unwrap_used,
@@ -13,8 +8,6 @@ use geometry::core::math::Vec3;
 use geometry::core::shaping::deform::{deform_sculpt, SculptMode, SculptParams, SculptSession};
 use geometry::core::PolyMesh;
 
-/// Lat-long sphere with exact segment counts (make_sphere clamps its
-/// segment parameters, so the benchmark builds its own >= 500k-tri mesh).
 fn big_sphere(radius: f64, u_segs: usize, v_segs: usize, op_id: u32) -> PolyMesh {
     let mut mesh = PolyMesh::new();
     for j in 0..=v_segs {
@@ -47,7 +40,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 fn bench_ms<F: FnMut()>(iters: usize, mut f: F) -> f64 {
-    f(); // warmup
+    f();
     let mut times = Vec::with_capacity(iters);
     for _ in 0..iters {
         let t0 = Instant::now();
@@ -59,7 +52,6 @@ fn bench_ms<F: FnMut()>(iters: usize, mut f: F) -> f64 {
 }
 
 fn main() {
-    // ~1M triangles (1024 x 512 quads), well above the 500k-tri gate.
     let mesh = big_sphere(1.0, 1024, 512, 1);
     let quad_faces = mesh.faces.len();
     println!(
@@ -68,8 +60,6 @@ fn main() {
         quad_faces,
         quad_faces * 2
     );
-    // Equator point: lat-long density is uniform there (the pole would
-    // over-concentrate vertices inside a small-radius brush).
     let center = Vec3::new(1.0, 0.0, 0.0);
     let dir = Vec3::new(1.0, 0.0, 0.0);
 

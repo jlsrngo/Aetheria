@@ -9,12 +9,10 @@ use std::sync::Arc;
 pub struct Texture2D {
     pub width: u32,
     pub height: u32,
-    /// Tightly packed row-major RGBA8 pixels (`width * height * 4`).
     pub rgba: Vec<u8>,
 }
 
 impl Texture2D {
-    /// Bilinearly sample texture at glTF UV `(u, v)` (`u` left->right, `v` top->bottom in `[0,1]`).
     pub fn sample_bilinear(&self, u: f64, v: f64) -> [f64; 4] {
         if self.width == 0
             || self.height == 0
@@ -59,15 +57,10 @@ impl Texture2D {
 #[derive(Debug, Clone)]
 pub struct PbrMaterial {
     pub name: String,
-    /// Linear RGBA baseColorFactor in `[0, 1]` (glTF 2.0 metallic-roughness standard).
     pub base_color: [f32; 4],
-    /// Scalar metallicFactor in `[0, 1]`.
     pub metallic: f32,
-    /// Scalar roughnessFactor in `[0, 1]`.
     pub roughness: f32,
-    /// Linear emissiveFactor `[r, g, b]`.
     pub emissive: [f32; 3],
-    /// Optional embedded baseColor/albedo texture belonging to this material.
     pub albedo_tex: Option<Arc<Texture2D>>,
 }
 
@@ -89,19 +82,12 @@ pub struct Mesh {
     pub name: String,
     pub verts: Vec<Vec3>,
     pub tris: Vec<[usize; 3]>,
-    /// Optional per-triangle corner UVs `[u0, u1, u2]` in `[0, 1]^2` (OBJ bottom-up V).
     pub uvs: Vec<[Vec2; 3]>,
-    /// Optional per-vertex linear/sRGB RGBA colors (from glTF `COLOR_0`).
     pub colors: Vec<[f32; 4]>,
-    /// Optional embedded baseColor/albedo texture loaded from `.glb` (legacy single-material slot).
     pub albedo_tex: Option<Arc<Texture2D>>,
-    /// Preserved PBR material slots (from multi-material `.glb` / Forma assemblies).
     pub materials: Vec<PbrMaterial>,
-    /// Optional per-triangle index into `materials` (`len == tris.len()` when present).
     pub tri_mat: Vec<u16>,
-    /// Preserved named sub-parts (from multi-part `.glb` assemblies or multi-object `.obj`).
     pub part_names: Vec<String>,
-    /// Optional per-triangle index into `part_names` (`len == tris.len()` when present).
     pub tri_part: Vec<u16>,
 }
 
@@ -159,7 +145,6 @@ impl Mesh {
         self.used_part_ids().len()
     }
 
-    /// Extract a self-contained, vertex-compacted sub-`Mesh` containing only triangles of `part_id`.
     pub fn extract_part_mesh(&self, part_id: u16) -> Mesh {
         let pname = self
             .part_names
@@ -275,8 +260,6 @@ impl Mesh {
         let mut used = vec![false; self.verts.len()];
         let mut vert_deg = vec![0u32; self.verts.len()];
 
-        // Flat packed half-edge array: (undirected_key, tri_idx | (fwd_bit << 31))
-        // Zero HashMaps, zero per-edge Vecs -> ~10x faster on 100k-300k tri high-poly scans!
         let mut half_edges: Vec<(u64, u32)> = Vec::with_capacity(f_cnt * 3);
         for (ti, &t) in self.tris.iter().enumerate() {
             let a = self.verts[t[0]];
@@ -308,7 +291,6 @@ impl Mesh {
         }
         half_edges.sort_unstable_by_key(|&(k, _)| k);
 
-        // Disjoint-set union (Union-Find) for O(N alpha(N)) connected components with zero adjacency Vecs
         let mut parent: Vec<u32> = (0..f_cnt as u32).collect();
         let find_root = |mut x: u32, p: &mut [u32]| -> u32 {
             while p[x as usize] != x {
@@ -388,7 +370,6 @@ impl Mesh {
             0.0
         };
 
-        // Kiln Appendix A.3 SL/1k: isolated boundary-graph components of 3..=8 verts where every vert has boundary degree 2.
         let small_loops = if boundary_pairs.is_empty() {
             0usize
         } else {
@@ -445,8 +426,6 @@ impl Mesh {
     }
 }
 
-/// Count isolated connected components in the boundary-edge graph with 3..=8 vertices
-/// where every vertex has boundary degree 2 (Kiln Appendix A.3 `SL/1k`).
 fn count_small_boundary_loops(edges: &[(usize, usize)]) -> usize {
     let mut adj: std::collections::HashMap<usize, Vec<usize>> =
         std::collections::HashMap::with_capacity(edges.len());
@@ -495,15 +474,10 @@ pub struct MeshStats {
     pub non_manifold_edges: usize,
     pub winding_conflicts: usize,
     pub degenerate_tris: usize,
-    /// Triangles with area < 1e-12 or duplicate vertex indices (Kiln Appendix A.3 `ZF`).
     pub zero_area_tris: usize,
-    /// Percentage (`0..100`) of zero-area faces (`ZF%`).
     pub zero_face_pct: f64,
-    /// Fraction (`0..1`) of non-isolated vertices with `|valence - 6| >= 2` (Kiln `Val. irr.`).
     pub valence_irregularity: f64,
-    /// Isolated open boundary loops of 3..=8 degree-2 vertices.
     pub small_loops: usize,
-    /// Small open boundary loops per 1,000 faces (Kiln `SL/1k`).
     pub small_loops_per_1k: f64,
     pub components: usize,
     pub watertight: bool,
@@ -519,7 +493,6 @@ pub struct MeshStats {
 #[derive(Debug, Clone)]
 pub struct ConvexHull {
     pub name: String,
-    /// Optional owning sub-part name when generated with `decompose(per_part=true)`.
     pub part_name: Option<String>,
     pub verts: Vec<Vec3>,
     pub tris: Vec<[usize; 3]>,
@@ -554,7 +527,6 @@ pub struct BakeReport {
     pub normal_png: Vec<u8>,
     pub ao_png: Vec<u8>,
     pub albedo_png: Option<Vec<u8>>,
-    /// Packed glTF 2.0 ORM PNG (`R = AO`, `G = Roughness`, `B = Metallic`).
     pub orm_png: Option<Vec<u8>>,
 }
 
@@ -599,7 +571,6 @@ impl AssetState {
     }
 }
 
-/// Deterministic PRNG (xorshift64) for reproducible GenAI/scan stress fixtures (zero external crates).
 struct Rng(u64);
 impl Rng {
     fn new(seed: u64) -> Self {
@@ -618,9 +589,6 @@ impl Rng {
     }
 }
 
-/// Append a subdivided axis-aligned closed box (`nx x ny x nz` grid per face) into `mesh`.
-/// Using subdivided grids produces realistic multi-thousand-triangle concave meshes for testing
-/// QEM decimation, UV packing, hole filling, and convex hull decomposition.
 fn append_subdiv_box(
     mesh: &mut Mesh,
     min: Vec3,
@@ -655,23 +623,14 @@ fn append_subdiv_box(
     let dy = Vec3::new(0.0, max.y - min.y, 0.0);
     let dz = Vec3::new(0.0, 0.0, max.z - min.z);
 
-    // +Z top (normal +Z: dx x dy)
     add_grid(Vec3::new(min.x, min.y, max.z), dx, dy, sub_x, sub_y);
-    // -Z bottom (normal -Z: dy x dx)
     add_grid(Vec3::new(min.x, min.y, min.z), dy, dx, sub_y, sub_x);
-    // +X east (normal +X: dy x dz)
     add_grid(Vec3::new(max.x, min.y, min.z), dy, dz, sub_y, sub_z);
-    // -X west (normal -X: dz x dy)
     add_grid(Vec3::new(min.x, min.y, min.z), dz, dy, sub_z, sub_y);
-    // +Y north (normal +Y: dz x dx)
     add_grid(Vec3::new(min.x, max.y, min.z), dz, dx, sub_z, sub_x);
-    // -Y south (normal -Y: dx x dz)
     add_grid(Vec3::new(min.x, min.y, min.z), dx, dz, sub_x, sub_z);
 }
 
-/// Generate a realistic messy GenAI / photogrammetry stress-test fixture (`chair`, `arch`,
-/// `statue`, `crate`, `rock`) with optional vertex noise, un-welded seams, open holes,
-/// stray floating debris shards, flipped triangles, and off-scale raw coordinates!
 pub fn generate_scan_fixture(
     kind: &str,
     subdiv: usize,
@@ -687,9 +646,6 @@ pub fn generate_scan_fixture(
 
     match kind.to_ascii_lowercase().as_str() {
         "chair" => {
-            // Concave L-shaped throne/chair: seat + tall backrest + 4 legs (merged via weld)
-            // Build as a single connected grid-compatible concave solid or multi-part shell
-            // Seat (z: 0.45..0.55)
             append_subdiv_box(
                 &mut mesh,
                 Vec3::new(-0.35, -0.35, 0.45),
@@ -698,7 +654,6 @@ pub fn generate_scan_fixture(
                 s,
                 2,
             );
-            // Backrest (y: 0.25..0.35, z: 0.55..1.15)
             append_subdiv_box(
                 &mut mesh,
                 Vec3::new(-0.35, 0.25, 0.55),
@@ -707,7 +662,6 @@ pub fn generate_scan_fixture(
                 2,
                 s,
             );
-            // 4 legs
             for &(lx, ly) in &[(-0.32, -0.32), (0.24, -0.32), (-0.32, 0.24), (0.24, 0.24)] {
                 append_subdiv_box(
                     &mut mesh,
@@ -720,15 +674,11 @@ pub fn generate_scan_fixture(
             }
         }
         "arch" | "bridge" => {
-            // Single connected watertight concave U-arch built on a clean 3D block grid
-            // (left pillar + right pillar + top lintel with zero internal shared faces!)
-            // Grid cells: X in 0..4 (0=left pillar, 1..3=doorway gap, 3=right pillar), Z in 0..4 (0..3=pillars, 3=lintel)
             let xs = [-1.2, -0.6, 0.0, 0.6, 1.2];
             let ys = [-0.4, 0.0, 0.4];
             let zs = [0.0, 0.6, 1.2, 1.8, 2.3];
             let filled = |ix: usize, iz: usize| -> bool { iz == 3 || ix == 0 || ix == 3 };
             let add_quad = |m: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
-                // Subdivide quad into 2x2 for rich decimation testing
                 let sub = 2usize;
                 let base = m.verts.len();
                 for iv in 0..=sub {
@@ -758,7 +708,6 @@ pub fn generate_scan_fixture(
                         let (x0, x1) = (xs[ix], xs[ix + 1]);
                         let (y0, y1) = (ys[iy], ys[iy + 1]);
                         let (z0, z1) = (zs[iz], zs[iz + 1]);
-                        // Emit only exterior faces where neighbor cell is empty
                         if ix == 0 || !filled(ix - 1, iz) {
                             add_quad(
                                 &mut mesh,
@@ -818,18 +767,16 @@ pub fn generate_scan_fixture(
             }
         }
         "rock" | "statue" => {
-            // Subdivided icosahedron / displaced organic mesh (single closed watertight manifold before damage!)
             let rings = (s * 2).max(8);
             let segs = (s * 3).max(12);
             let mut pts: Vec<Vec3> = Vec::new();
-            pts.push(Vec3::new(0.0, 0.0, 1.0)); // top pole (0)
+            pts.push(Vec3::new(0.0, 0.0, 1.0));
             for r in 1..rings {
                 let phi = std::f64::consts::PI * (r as f64) / (rings as f64);
                 let sp = phi.sin();
                 let cp = phi.cos();
                 for k in 0..segs {
                     let th = 2.0 * std::f64::consts::PI * (k as f64) / (segs as f64);
-                    // Organic displacement (statue waist/head silhouette or craggy rock)
                     let rad = if kind.eq_ignore_ascii_case("statue") {
                         0.45 + 0.22 * (3.0 * phi).sin() + 0.08 * (2.0 * th).cos() * sp
                     } else {
@@ -851,12 +798,10 @@ pub fn generate_scan_fixture(
             pts.push(Vec3::new(0.0, 0.0, -1.0));
             mesh.verts = pts;
 
-            // Top cap
             for k in 0..segs {
                 let k1 = (k + 1) % segs;
                 mesh.tris.push([0, 1 + k, 1 + k1]);
             }
-            // Middle quads
             for r in 0..(rings - 2) {
                 let row0 = 1 + r * segs;
                 let row1 = 1 + (r + 1) * segs;
@@ -866,7 +811,6 @@ pub fn generate_scan_fixture(
                     mesh.tris.push([row0 + k, row1 + k1, row0 + k1]);
                 }
             }
-            // Bottom cap
             let last_row = 1 + (rings - 2) * segs;
             for k in 0..segs {
                 let k1 = (k + 1) % segs;
@@ -890,10 +834,8 @@ pub fn generate_scan_fixture(
         }
     }
 
-    // Weld base procedural seam vertices before applying realistic scan noise/holes/debris
     crate::repair::weld(&mut mesh, 1e-6);
 
-    // Apply scan vertex noise
     if noise > 0.0 {
         for v in &mut mesh.verts {
             v.x += (rng.next_f64() - 0.5) * 2.0 * noise;
@@ -902,7 +844,6 @@ pub fn generate_scan_fixture(
         }
     }
 
-    // Punch deliberate scan holes by dropping well-spaced triangles
     if holes > 0 && mesh.tris.len() > holes * 4 {
         let step = (mesh.tris.len() / holes.max(1)).max(3);
         let mut keep = vec![true; mesh.tris.len()];
@@ -919,7 +860,6 @@ pub fn generate_scan_fixture(
         mesh.tris = new_tris;
     }
 
-    // Flip a percentage of triangle windings (simulates raw GenAI inconsistent normals)
     if flip_pct > 0.0 {
         for t in &mut mesh.tris {
             if rng.next_f64() < flip_pct {
@@ -928,7 +868,6 @@ pub fn generate_scan_fixture(
         }
     }
 
-    // Add stray floating photogrammetry debris tetrahedra outside the main mesh
     for f in 0..floaters {
         let angle = (f as f64) * 1.618 * std::f64::consts::TAU;
         let c = Vec3::new(
@@ -948,7 +887,6 @@ pub fn generate_scan_fixture(
         mesh.tris.push([b + 1, b + 3, b + 2]);
     }
 
-    // Simulate unnormalized GenAI / raw scanner offset & scale (e.g., cm or floating off origin)
     if (scale_raw - 1.0).abs() > 1e-6 {
         let shift = Vec3::new(1.3, -0.7, 0.45);
         for v in &mut mesh.verts {

@@ -1,10 +1,3 @@
-//! Parity & CEGAR Integration Tests derived from Forma reference Python benchmark suites:
-//! - 12 Canonical CAD Tasks (`bench/tasks.py` + `bench/gate_verify.py`): expected bbox, watertightness,
-//!   0 non-manifold edges, analytical volume bounds, 16-layer closed Z-sliceability, and GLB round-trip
-//!   Chamfer / Hausdorff-99 / Generalized Winding Number IoU / Normal Consistency parity.
-//! - 6 CEGAR Adversarial Corner-Case Families (`bench/colab_autoresearch_w4.py` Track 2):
-//!   radial fin arrays, +/-45° diagonal crossing fins, 1e-4 micro-scale solids, curved-tool CSG,
-//!   chained boolean/bevel/shell ops, and high-chart LSCM UV non-overlap (`verify_uv_layout`).
 
 use geometry::core::import::import_mesh_bytes;
 use geometry::core::{

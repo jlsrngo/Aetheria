@@ -1,12 +1,3 @@
-//! Unified CPU/WASM `BVH4` Real-Time Mode (`RenderEngineKind::Realtime` — `O(pixels * log N_tris)`,
-//! 30–160+ FPS CPU / WASM, zero GPU):
-//! 1. **Unified `BVH4`+WiVe+Woop Primary + Exact Shadow Rays** (`16×16` Morton-ordered tiles,
-//!    Halton `(2,3)` 16-phase sub-pixel jitter, alpha-mask cutouts, zero shadow-map acne or `O(N_tris)` cliff).
-//! 2. **Fast Real-Time PBR + Split-Sum MS-IBL + 4-Tap Half-Res GTAO** — lean GGX/Schlick + Karis
-//!    representative-point area lights + L2 SH diffuse + 5-mip GGX specular + Jimenez multi-bounce AO.
-//! 3. **Temporal Anti-Aliasing (TAA) + FXAA 3.11 + AMD FidelityFX CAS** — persistent `TemporalHistory`,
-//!    exact world-space reprojection, Salvi (2016) 3×3 YCoCg variance-clipped history clamping,
-//!    and Lottes (2011) FXAA 3.11 (0 KB LUTs).
 
 use crate::cpu::bsdf::{fresnel_dielectric, fresnel_f82_tint, intersect_closest_alpha, SurfacePoint};
 use crate::cpu::env::BakedEnv;
@@ -20,18 +11,15 @@ use crate::ir::{
 
 const RT_RAY_TILE: usize = 32;
 
-/// Persistent temporal state & reusable scratch buffers for Real-Time TAA across consecutive frames.
 #[derive(Clone, Debug, Default)]
 pub struct TemporalHistory {
     pub width: u32,
     pub height: u32,
     pub frame_index: u32,
-    /// Consecutive frames with an identical camera (enables Snow's exact progressive running average).
     pub still_frames: u32,
     pub prev_cam: Option<Camera>,
     pub prev_hdr: Vec<Vec3>,
     pub prev_depth: Vec<f32>,
-    /// Reusable scratch buffers to avoid per-frame multi-MB heap allocation.
     pub scratch_pos: Vec<Vec3>,
     pub scratch_z: Vec<f32>,
     pub scratch_taa: Vec<Vec3>,
@@ -58,7 +46,6 @@ impl TemporalHistory {
     }
 }
 
-/// Halton (2, 3) 16-phase sub-pixel jitter in `[-0.5, 0.5]` pixels (matches Snow's Halton(2,3) sequence).
 #[inline]
 pub fn halton_jitter_16(frame_idx: u32) -> (f32, f32) {
     const HALTON_2_3: [(f32, f32); 16] = [
@@ -79,7 +66,6 @@ fn cameras_equal(a: &Camera, b: &Camera) -> bool {
 }
 
 
-/// Render a single Real-Time frame (`O(pixels * log N_tris)` unified BVH4 ray engine + GTAO + TAA).
 pub fn render_realtime_frame(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -96,8 +82,6 @@ pub fn render_realtime_frame(
     buf
 }
 
-/// Zero-allocation in-place Real-Time frame renderer reusing `buf` and `history` scratch buffers.
-/// Uses `16×16` Morton-ordered `BVH4` primary + exact shadow rays, half-res GTAO, and Halton TAA.
 pub fn render_realtime_frame_into(
     buf: &mut RenderBuffers,
     scene: &Scene,
@@ -153,7 +137,6 @@ pub fn render_realtime_frame_into(
     let wf = w.max(1) as f32;
     let hf = h.max(1) as f32;
     let cam = &scene.camera;
-    // Precompute per-light basis frames, normalized directions & radiance ONCE per frame!
     let cached_lights: Vec<RtLightPre> = scene.lights.iter().map(RtLightPre::from_light).collect();
 
     parallel_for_chunks(tiles.len(), |ti| {
@@ -169,7 +152,6 @@ pub fn render_realtime_frame_into(
         let mut sh_tests = 0u64;
 
         for py in y0..y1 {
-            // SAFETY: Tile bounds assign disjoint row segments to workers until this pass joins.
             let start = py * w + x0;
             let len = x1 - x0;
             let albedo = unsafe { albedo_plane.span(start, len) };
@@ -247,7 +229,6 @@ pub fn render_realtime_frame_into(
                 roughness[column] = sp.roughness;
                 obj_id[column] = scene.objects[tri.obj_idx as usize].id;
 
-                // Direct lighting: IGN-rotated Vogel-disk / R2 soft BVH shadow rays (key light) + Precomputed Real-Time PBR
                 let shadow_origin = pos + sp.geom_n * 2e-4;
                 let sh_taps = if cfg.shadow_samples > 0 {
                     cfg.shadow_samples.clamp(1, 16)
@@ -336,7 +317,6 @@ pub fn render_realtime_frame_into(
                     tile_l[li] += (u_lum * vis) as f64;
                 }
 
-                // Fast Split-Sum MS-IBL + cached L2 SH + baked Hullyeah AO (analytical Karis Ess: 0 LUT init!)
                 let nov = sp.shading_n.dot(wo).clamp(0.01, 1.0);
                 let r_dir = (-wo).reflect(sp.shading_n);
                 let ess = (1.0 - 0.5 * sp.roughness * (1.0 - nov)).clamp(0.15, 1.0);
@@ -399,17 +379,14 @@ pub fn render_realtime_frame_into(
         buf.shadow_tests += st;
     }
 
-    // Pass 2: Ultra-Fast Quarter-Res 4-Tap Horizon GTAO + Jimenez Multi-Bounce AO + Lagarde Specular AO
     if cfg.ssilvb_enabled && w >= 16 && h >= 16 {
         apply_fast_gtao_quarter(buf, &history.scratch_pos, &history.scratch_z, scene.camera.pos, w, h, frame_idx);
     }
 
-    // Pass 2B: Single-scattering shadowed volumetric fog & god rays (zero overhead when density == 0)
     if scene.volume.is_active() {
         apply_world_volume_raymarch(scene, bvh, env, buf, w, h, frame_idx, false);
     }
 
-    // Pass 3: Snow-grade Real-Time TAA (4-tap depth-validated + negative-lobe Catmull-Rom + YCoCg + still avg)
     if use_taa {
         let is_still = history
             .prev_cam
@@ -435,7 +412,6 @@ pub fn render_realtime_frame_into(
     }
 }
 
-/// Shared CPU single-scattering shadowed volumetric raymarch & distance haze for Real-Time and Fast engines.
 pub(crate) fn apply_world_volume_raymarch(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -471,7 +447,6 @@ pub(crate) fn apply_world_volume_raymarch(
     let depth_slice = &buf.depth;
 
     parallel_for_chunks(h, |y| {
-        // SAFETY: Each row `y` exclusively accesses `[y * w .. (y + 1) * w)`.
         let beauty_row = unsafe { std::slice::from_raw_parts_mut((beauty_ptr as *mut Vec3).add(y * w), w) };
         let depth_row = &depth_slice[y * w..(y + 1) * w];
         for x in 0..w {
@@ -615,7 +590,6 @@ pub(crate) fn apply_world_volume_raymarch(
     });
 }
 
-/// Precomputed per-frame light basis & radiance so per-pixel shading skips `area_frame()` / `cos()` / `normalize()`.
 #[derive(Clone, Copy)]
 struct RtLightPre {
     kind: LightKind,
@@ -646,7 +620,6 @@ impl RtLightPre {
     }
 }
 
-/// Fast Real-Time PBR direct light evaluator (lean GGX + Karis representative point; zero per-pixel trig/area_frame).
 #[inline]
 fn eval_rt_light_pre(sp: &SurfacePoint, light: &RtLightPre, wo: Vec3) -> Vec3 {
     let (wi, rad, light_ang_r, solid_scale) = match light.kind {
@@ -675,7 +648,6 @@ fn eval_rt_light_pre(sp: &SurfacePoint, light: &RtLightPre, wo: Vec3) -> Vec3 {
             if cos_l <= 0.0 { return Vec3::ZERO; }
             let area = size_x * size_y;
             let solid = (area * cos_l / (d2 + area * 0.25)).min(2.0 * PI);
-            // Fast representative point clamped to area rectangle
             let r_dir = (-wo).reflect(sp.shading_n);
             let denom = r_dir.dot(light.ln);
             let rep = if denom.abs() > 1e-4 {
@@ -707,7 +679,6 @@ fn eval_rt_light_pre(sp: &SurfacePoint, light: &RtLightPre, wo: Vec3) -> Vec3 {
     let ndh = sp.shading_n.dot(h).max(0.0);
     let voh = wo.dot(h).clamp(0.0, 1.0);
 
-    // Lean isotropic GGX D * Vis + Karis area-light roughness broadening
     let a0 = (sp.roughness * sp.roughness).max(0.004);
     let a = (a0 + light_ang_r * 0.45).clamp(0.04, 1.0);
     let a2 = a * a;
@@ -721,7 +692,6 @@ fn eval_rt_light_pre(sp: &SurfacePoint, light: &RtLightPre, wo: Vec3) -> Vec3 {
     let norm = (a0 / a).clamp(0.08, 1.0);
     let spec = (fres * (d_ggx * vis * norm.sqrt())).min(Vec3::splat(1.4));
 
-    // Optional cheap clearcoat highlight
     let coat = if sp.coat_weight > 1e-3 {
         let ca = (sp.coat_roughness * sp.coat_roughness + light_ang_r * 0.35).clamp(0.03, 1.0);
         let ca2 = ca * ca;
@@ -731,7 +701,6 @@ fn eval_rt_light_pre(sp: &SurfacePoint, light: &RtLightPre, wo: Vec3) -> Vec3 {
         Vec3::splat((sp.coat_weight * fc * dc * vis * 0.4).min(1.0))
     } else { Vec3::ZERO };
 
-    // Optional cheap Charlie grazing sheen (KHR_materials_sheen velvet/cloth, zero powf!)
     let sheen = if sp.fuzz_weight > 1e-3 {
         let sin_h = (1.0 - ndh * ndh).max(0.0).sqrt();
         let rim = (1.0 - nov) * (1.0 - nov);
@@ -743,7 +712,6 @@ fn eval_rt_light_pre(sp: &SurfacePoint, light: &RtLightPre, wo: Vec3) -> Vec3 {
 }
 
 
-/// Jimenez (SIGGRAPH 2016) multi-bounce colored AO (from Snow `ao_gi_denoise.wgsl`).
 #[inline(always)]
 fn multi_bounce_ao(ao: f32, albedo: Vec3) -> Vec3 {
     let a = albedo * 2.0404 - Vec3::splat(0.3324);
@@ -752,7 +720,6 @@ fn multi_bounce_ao(ao: f32, albedo: Vec3) -> Vec3 {
     (Vec3::splat(ao) * (c + Vec3::splat(ao) * (b + Vec3::splat(ao) * a))).clamp(0.25, 1.0)
 }
 
-/// Fast Lagarde & de Rousiers (2014) specular micro-occlusion approximation (zero exp2/powf).
 #[inline(always)]
 fn compute_specular_ao(nv: f32, ao: f32, roughness: f32) -> f32 {
     let base = (nv + ao).min(1.0);
@@ -761,7 +728,6 @@ fn compute_specular_ao(nv: f32, ao: f32, roughness: f32) -> f32 {
     (s - 1.0 + ao).clamp(0.25, 1.0)
 }
 
-/// Ultra-fast half-res 4-tap Horizon GTAO + Jimenez multiBounceAO + Lagarde Specular AO (computed at half-res!).
 fn apply_fast_gtao_quarter(
     buf: &mut RenderBuffers,
     world_pos: &[Vec3],
@@ -818,7 +784,6 @@ fn apply_fast_gtao_quarter(
         }
     });
 
-    // Apply quarter-res AO directly in-place (0.15ms sequential, avoiding a redundant thread-scope barrier)
     for y in 0..h {
         let hy = (y / 2).min(hh - 1);
         let brow = &mut buf.beauty[y * w..(y + 1) * w];
@@ -832,9 +797,6 @@ fn apply_fast_gtao_quarter(
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. Snow-Grade Temporal Anti-Aliasing (5-Tap Catmull-Rom + Per-Tap Depth + YCoCg + Still Avg)
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[inline(always)]
 fn rgb_to_ycocg(c: Vec3) -> Vec3 {
@@ -851,7 +813,6 @@ fn ycocg_to_rgb(ycc: Vec3) -> Vec3 {
     Vec3::new(tmp + ycc.y, ycc.x + ycc.z, tmp - ycc.y).max(Vec3::ZERO)
 }
 
-/// Fast CPU Catmull-Rom-inspired negative-lobe history sharpen (reuses depth-validated bilinear center + 4 cardinal taps).
 #[inline]
 fn sharpen_history_catmull(buf: &[Vec3], w: usize, h: usize, cx: usize, cy: usize, center: Vec3) -> Vec3 {
     let xm = cx.saturating_sub(1);
@@ -895,7 +856,6 @@ fn apply_taa_resolve(
             let idx = y * w + x;
             let c_cur = cur[idx];
 
-            // Snow `taa.comp`: exact progressive running average when camera is stationary!
             if is_still {
                 let prev_c = prev_hdr[idx];
                 let alpha = 1.0 / ((still_n + 1).min(16) as f32);
@@ -911,7 +871,6 @@ fn apply_taa_resolve(
                     None => continue,
                 }
             } else {
-                // Skip pure background sky pixels (not adjacent to any geometry silhouette)
                 let near_geo = (x > 0 && obj_id[idx - 1] != 0)
                     || (x + 1 < w && obj_id[idx + 1] != 0)
                     || (y > 0 && obj_id[idx - w] != 0)
@@ -926,7 +885,6 @@ fn apply_taa_resolve(
                 continue;
             }
 
-            // Snow `ao_gi_denoise.wgsl` lines 204-235: per-tap depth-validated bilinear history gather!
             let fx = pu * w as f32 - 0.5;
             let fy = pv * h as f32 - 0.5;
             let x0 = (fx.floor() as i32).clamp(0, w as i32 - 1) as usize;
@@ -955,7 +913,7 @@ fn apply_taa_resolve(
                     }
                 }
                 if w_sum <= 0.05 {
-                    continue; // Immediate disocclusion rejection
+                    continue;
                 }
                 let center = acc / w_sum;
                 if valid_taps == 4 {
@@ -967,7 +925,6 @@ fn apply_taa_resolve(
                 prev_hdr[y0 * w + x0]
             };
 
-            // Salvi (2016) 3×3 YCoCg variance-clipped color box (zero ghosting!)
             let mut m1 = Vec3::ZERO;
             let mut m2 = Vec3::ZERO;
             for dy in -1i32..=1 {
@@ -1002,11 +959,7 @@ fn apply_taa_resolve(
     });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 5. Contrast-Adaptive Sharpening (AMD FidelityFX CAS, Snow `sharpen.comp`) & Upscaler
-// ─────────────────────────────────────────────────────────────────────────────
 
-/// AMD FidelityFX Contrast-Adaptive Sharpening on post-TAA/FXAA RGBA8 (single-luma weight, ~0.4 ms @ 512²).
 pub fn apply_cas_rgba8(rgba: &mut [u8], width: u32, height: u32, strength: f32) {
     let s = strength.clamp(0.0, 1.0);
     if s <= 1e-3 { return; }
@@ -1027,7 +980,6 @@ pub fn apply_cas_rgba8(rgba: &mut [u8], width: u32, height: u32, strength: f32) 
             let is_ = ((y + 1) * w + x) * 4;
             let iw = (y * w + (x - 1)) * 4;
             let ie = (y * w + (x + 1)) * 4;
-            // Compute CAS amplification once on green/luma channel (matches AMD FidelityFX CAS fast path)
             let gc = src[ic + 1] as f32 * (1.0 / 255.0);
             let gn = src[in_ + 1] as f32 * (1.0 / 255.0);
             let gs = src[is_ + 1] as f32 * (1.0 / 255.0);
@@ -1049,7 +1001,6 @@ pub fn apply_cas_rgba8(rgba: &mut [u8], width: u32, height: u32, strength: f32) 
     });
 }
 
-/// Fast parallel bilinear upscale for Schuiten `rt_render_scale < 1.0` (followed by CAS sharpening).
 pub fn upscale_rgba8(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     if sw == dw && sh == dh { return src.to_vec(); }
     let (sw_u, sh_u, dw_u, dh_u) = (sw as usize, sh as usize, dw as usize, dh as usize);
@@ -1083,11 +1034,7 @@ pub fn upscale_rgba8(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> 
     out
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 4. FXAA 3.11 (Timothy Lottes 2011, 0 KB LUTs, Parallel Row Pass)
-// ─────────────────────────────────────────────────────────────────────────────
 
-/// Fast single-pass FXAA 3.11 on post-tonemapped display RGBA8 buffer (~1 ms @ 512²).
 pub fn apply_fxaa_rgba8(rgba: &mut [u8], width: u32, height: u32) {
     let w = width as usize;
     let h = height as usize;
@@ -1175,13 +1122,7 @@ pub fn apply_fxaa_rgba8(rgba: &mut [u8], width: u32, height: u32) {
     });
 }
 
-// ============================================================================
-// Stage 1 Spike B: Unified CPU BVH4 Ray-Realtime Kernel (O(pixels * log N_tris))
-// ============================================================================
 
-/// Fast physically-based shading of a single BVH hit using direct analytical lights
-/// (exact BVH shadow rays) + SH diffuse / prefiltered specular IBL + optional short-range AO rays.
-/// Shared by Spike A (`oracle::probe_audit`) and Spike B (`render_realtime_ray_prototype`).
 pub fn shade_bvh_hit_fast(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -1209,7 +1150,6 @@ pub fn shade_bvh_hit_fast(
     let shadow_origin = pos + sp.geom_n * 2e-4;
     let mut color = sp.emission;
 
-    // 1. Direct analytical lights with exact BVH shadow rays
     for (li, light) in scene.lights.iter().enumerate() {
         let (wi, dist, rad) = match light.kind {
             LightKind::Sun { .. } => ((-light.dir).normalize(), 1e6, light.color * light.power),
@@ -1270,7 +1210,6 @@ pub fn shade_bvh_hit_fast(
         }
     }
 
-    // 2. Short-range BVH ambient occlusion (optional, 0..2 cosine rays)
     let mut ao = sp.baked_ao;
     if ao_rays > 0 {
         let mut vis = 0.0f32;
@@ -1290,7 +1229,6 @@ pub fn shade_bvh_hit_fast(
         ao *= vis / ao_rays as f32;
     }
 
-    // 3. SH Diffuse + Prefiltered Specular IBL (energy-conserving split-sum)
     let nov = sp.shading_n.dot(wo).clamp(0.02, 1.0);
     let r_dir = (-wo).reflect(sp.shading_n).normalize();
     let f0_d = ((sp.ior - 1.0) / (sp.ior + 1.0)).powi(2) * sp.specular_weight;
@@ -1309,7 +1247,6 @@ pub fn shade_bvh_hit_fast(
     (color, oid, sp.base_color, sp.shading_n, sp.roughness)
 }
 
-/// Spike B entry point (unified onto `render_realtime_frame_into` to avoid duplicate codegen).
 pub fn render_realtime_ray_prototype(
     scene: &Scene,
     bvh: &SceneBvh,

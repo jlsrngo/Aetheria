@@ -1,16 +1,8 @@
-//! Viewport picking & selection math (kernel parity K-RIG23; UI surface
-//! is viewport-only per owner decision — this module is the headless
-//! kernel the Studio viewport consumes: ray→bone picking, box/lasso/
-//! frustum selection, screen-space bone positions for overlays, and
-//! bone-collection visibility/solo toggles).
 
 use crate::core::graph::skeleton::{BoneWorldPose, RigSkeleton};
 use glam::Vec3;
 use std::collections::BTreeMap;
 
-/// Closest points between segments p1-q1 and p2-q2 (Ericson 5.1.9).
-/// Returns `(s, t, distance)` with closest points `p1 + s*(q1-p1)`,
-/// `p2 + t*(q2-p2)`.
 fn segment_segment_closest(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f32, f32, f32) {
     let d1 = q1 - p1;
     let d2 = q2 - p2;
@@ -53,10 +45,6 @@ fn segment_segment_closest(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f32, f32,
     (s, t, (c1 - c2).length())
 }
 
-/// Picks the closest bone (by segment distance) within `max_dist` of the
-/// ray `origin + dir*t` (dir normalized internally). Returns
-/// `(bone_id, ray_t, distance)` for the nearest hit in distance order
-/// (ties broken by smaller ray t).
 pub fn pick_bone(
     poses: &BTreeMap<String, BoneWorldPose>,
     origin: Vec3,
@@ -68,7 +56,6 @@ pub fn pick_bone(
         .min_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.1.total_cmp(&b.1)))
 }
 
-/// All bones within `max_dist` of the ray, sorted by ray parameter `t`.
 pub fn pick_bones_sorted(
     poses: &BTreeMap<String, BoneWorldPose>,
     origin: Vec3,
@@ -84,7 +71,6 @@ pub fn pick_bones_sorted(
     for (id, pose) in poses.iter() {
         let (s, _t, dist) = segment_segment_closest(origin, ray_end, pose.world_head, pose.world_tail);
         if dist <= max_dist {
-            // Ray parameter of the closest point on the (unit-dir) ray.
             let closest = pose.world_head.lerp(pose.world_tail, s);
             let ray_t = (closest - origin).dot(d);
             hits.push((id.clone(), ray_t, dist));
@@ -94,7 +80,6 @@ pub fn pick_bones_sorted(
     hits
 }
 
-/// Bones with head or tail inside the axis-aligned box `[min, max]`.
 pub fn bones_in_box(
     poses: &BTreeMap<String, BoneWorldPose>,
     min: Vec3,
@@ -110,8 +95,6 @@ pub fn bones_in_box(
         .collect()
 }
 
-/// Bones inside a frustum given as 6 planes `(normal, d)` with inside
-/// half-space `dot(normal, p) + d >= 0` (head or tail inside).
 pub fn bones_in_frustum(
     poses: &BTreeMap<String, BoneWorldPose>,
     planes: &[(Vec3, f32)],
@@ -125,7 +108,6 @@ pub fn bones_in_frustum(
 }
 
 fn point_in_polygon(pt: (f32, f32), poly: &[(f32, f32)]) -> bool {
-    // Even-odd ray cast.
     let mut inside = false;
     let n = poly.len();
     if n < 3 {
@@ -144,8 +126,6 @@ fn point_in_polygon(pt: (f32, f32), poly: &[(f32, f32)]) -> bool {
     inside
 }
 
-/// Bones whose head projects inside the screen-space lasso polygon.
-/// Projection basis: `right`/`up` are the view axes, `origin` the view origin.
 pub fn bones_in_lasso(
     poses: &BTreeMap<String, BoneWorldPose>,
     polygon: &[(f32, f32)],
@@ -167,7 +147,6 @@ pub fn bones_in_lasso(
         .collect()
 }
 
-/// Screen-space (view-plane) head positions for overlay hit-testing.
 pub fn bone_screen_positions(
     poses: &BTreeMap<String, BoneWorldPose>,
     right: Vec3,
@@ -183,7 +162,6 @@ pub fn bone_screen_positions(
         .collect()
 }
 
-/// Creates/replaces a named bone selection set from picked ids.
 pub fn bones_to_selection_set(
     skel: &mut RigSkeleton,
     name: &str,
@@ -202,7 +180,6 @@ pub fn bones_to_selection_set(
     Ok(idx)
 }
 
-/// Toggles a bone collection's visibility by index.
 pub fn set_collection_visible(skel: &mut RigSkeleton, index: usize, visible: bool) -> Result<(), String> {
     let Some(c) = skel.collections.get_mut(index) else {
         return Err(format!("[CHECK] set_collection_visible: index {index} out of range"));
@@ -211,8 +188,6 @@ pub fn set_collection_visible(skel: &mut RigSkeleton, index: usize, visible: boo
     Ok(())
 }
 
-/// Toggles solo on a collection; soloing one clears solo on all others,
-/// unsoloing only clears this one (Blender solo semantics substrate).
 pub fn set_collection_solo(skel: &mut RigSkeleton, index: usize, solo: bool) -> Result<(), String> {
     if index >= skel.collections.len() {
         return Err(format!("[CHECK] set_collection_solo: index {index} out of range"));
@@ -226,9 +201,6 @@ pub fn set_collection_solo(skel: &mut RigSkeleton, index: usize, solo: bool) -> 
     Ok(())
 }
 
-/// Effective visibility: when any collection is soloed, only bones in
-/// soloed collections show; otherwise bones in hidden collections hide
-/// (bones in no collection always show).
 pub fn bone_effectively_visible(skel: &RigSkeleton, bone_id: &str) -> bool {
     let any_solo = skel.collections.iter().any(|c| c.solo);
     let mut member_visible = false;
@@ -281,9 +253,7 @@ mod tests {
         assert_eq!(hit.0, "near");
         assert!((hit.1 - 5.0).abs() < 0.01, "ray t {}", hit.1);
         assert!((hit.2 - 0.1).abs() < 1e-4, "dist {}", hit.2);
-        // Outside pick radius -> nothing.
         assert!(pick_bone(&poses, Vec3::new(1.0, 0.1, 5.0), Vec3::new(0.0, 0.0, -1.0), 0.05).is_none());
-        // Wider radius catches the far bone too, sorted by ray t.
         let all = pick_bones_sorted(&poses, Vec3::new(1.0, 0.5, 5.0), Vec3::new(0.0, 0.0, -1.0), 0.6);
         assert_eq!(all.len(), 2);
         assert!(all.iter().any(|h| h.0 == "far"));
@@ -294,13 +264,11 @@ mod tests {
         let (_skel, poses) = two_bones();
         let in_box = bones_in_box(&poses, Vec3::new(-0.1, -0.1, -0.1), Vec3::new(0.5, 0.5, 0.5));
         assert_eq!(in_box, vec!["near".to_string()], "only near head inside: {in_box:?}");
-        // Frustum: half-space x>=0.5 keeps both (tails at x=2), x<=-.. none.
         let planes = vec![(Vec3::new(1.0, 0.0, 0.0), -0.5)];
         let in_frustum = bones_in_frustum(&poses, &planes);
         assert_eq!(in_frustum.len(), 2);
         let planes_none = vec![(Vec3::new(1.0, 0.0, 0.0), -3.0)];
         assert!(bones_in_frustum(&poses, &planes_none).is_empty());
-        // Lasso around near bone's screen region (view from +Z: right=X, up=Y).
         let polygon = vec![
             (-0.5, -0.5),
             (2.5, -0.5),
@@ -329,7 +297,6 @@ mod tests {
         set_collection_solo(&mut skel, ci, false).unwrap();
         assert!(bone_effectively_visible(&skel, "far"));
         assert!(set_collection_visible(&mut skel, 99, true).is_err());
-        // Selection set from picked ids.
         let idx = bones_to_selection_set(&mut skel, "picked", &["near".into(), "missing".into()]).unwrap();
         assert!(skel.selection_sets[idx].bones.contains("near"));
         assert!(!skel.selection_sets[idx].bones.contains("missing"));

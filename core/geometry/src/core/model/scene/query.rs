@@ -1,4 +1,3 @@
-//! Part queries: clearance, BVH/surface-signal access, sections, and features.
 use crate::bvh::MeshBvh;
 use crate::features::MeshFeatures;
 use crate::surface_signals::VertexSurfaceSignals;
@@ -28,7 +27,6 @@ impl Scene {
         ))
     }
 
-    /// Return lazily built, cached [`MeshBvh`] for an immutable part.
     pub fn part_bvh(&self, name: &str) -> Result<Arc<MeshBvh>, SceneError> {
         let entry = self
             .parts
@@ -37,7 +35,6 @@ impl Scene {
         Ok(Arc::clone(entry.bvh()))
     }
 
-    /// Return lazily computed, cached [`VertexSurfaceSignals`] for an immutable part.
     pub fn part_surface_signals(
         &self,
         name: &str,
@@ -58,7 +55,6 @@ impl Scene {
         Ok(crate::spatial::section_z(m, z))
     }
 
-    /// Return lazily compiled, cached geometric features for a named part (or the latest part if `None`).
     pub fn features(&self, part: Option<&str>) -> Result<(&str, &MeshFeatures), SceneError> {
         let target = match part {
             Some(name) if !name.is_empty() => name,

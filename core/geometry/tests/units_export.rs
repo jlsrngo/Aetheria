@@ -5,12 +5,10 @@ use geometry::core::export::{
 use geometry::core::math::Vec3;
 use geometry::core::{PolyMesh, Scene, Unit};
 
-/// A 100 x 50 x 20 box centred on the origin, authored in whatever unit the caller declares.
 fn slab() -> PolyMesh {
     geometry::core::primitives::make_box(100.0, 50.0, 20.0, 1)
 }
 
-/// 3MF is written with stored (uncompressed) ZIP entries, so the model XML is searchable verbatim.
 fn model_xml(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -40,7 +38,6 @@ fn threemf_declares_unit_and_keeps_model_coordinates() {
     for (unit, name) in cases {
         let xml = model_xml(&write_3mf_bytes_with_unit(&slab(), unit).unwrap());
         assert!(xml.contains(&format!("<model unit=\"{name}\"")), "unit {unit:?} -> {name} missing");
-        // No hidden rescaling: a 100-wide box centred on 0 reaches x=50 whatever unit is declared.
         assert!((max_3mf_coord(&xml, 'x') - 50.0).abs() < 1e-9);
         assert!((max_3mf_coord(&xml, 'z') - 10.0).abs() < 1e-9);
     }
@@ -58,7 +55,6 @@ fn step_declares_si_prefix_for_metric_units() {
         let step = String::from_utf8(write_step_bytes_with_unit(&slab(), unit).unwrap()).unwrap();
         let line = step.lines().find(|l| l.starts_with("#9=")).unwrap();
         assert!(line.contains("LENGTH_UNIT()") && line.contains(needle), "unit {unit:?}: {line}");
-        // Coordinates are model units, unscaled.
         assert!(step.contains("CARTESIAN_POINT('',(50.00000000,25.00000000,10.00000000))"));
     }
 }
@@ -75,7 +71,6 @@ fn step_declares_conversion_based_unit_for_imperial() {
 
 #[test]
 fn step_distance_accuracy_is_physically_constant() {
-    // 1e-6 m == 1e-3 mm
     let mm = String::from_utf8(write_step_bytes_with_unit(&slab(), Unit::Millimeter).unwrap()).unwrap();
     assert!(mm.contains("LENGTH_MEASURE(1.000000E-3),#9,'distance_accuracy_value'"), "{mm}");
     let m = String::from_utf8(write_step_bytes_with_unit(&slab(), Unit::Meter).unwrap()).unwrap();
@@ -166,7 +161,6 @@ fn single_part_glb_keeps_its_name_when_an_export_pivot_moves_the_node() {
 
 #[test]
 fn glb_is_scaled_to_metres_because_gltf_is_defined_in_metres() {
-    // 100 x 50 x 20 mm == 0.1 x 0.05 x 0.02 m. glTF is Y-up: extent = [x, z, y].
     let mm = export_mesh_bytes_with_unit(&slab(), "glb", Unit::Millimeter).unwrap();
     let e = glb_position_extent(&mm);
     assert!((e[0] - 0.1).abs() < 1e-6 && (e[1] - 0.02).abs() < 1e-6 && (e[2] - 0.05).abs() < 1e-6, "{e:?}");
@@ -180,7 +174,6 @@ fn glb_is_scaled_to_metres_because_gltf_is_defined_in_metres() {
 
 #[test]
 fn glb_import_converts_metres_back_to_the_scene_unit() {
-    // A .glb written in a mm/inch scene must load back at its authored size.
     for unit in [Unit::Millimeter, Unit::Inch, Unit::Meter] {
         let mut s = Scene::new();
         s.unit = unit;
@@ -193,7 +186,6 @@ fn glb_import_converts_metres_back_to_the_scene_unit() {
         );
     }
 
-    // STL/OBJ carry no unit, so they load back unchanged in any scene unit.
     let mut s = Scene::new();
     s.unit = Unit::Millimeter;
     for ext in ["stl", "obj"] {
@@ -234,7 +226,6 @@ fn scene_unit_flows_through_export_and_snapshots() {
         write_3mf_bytes_with_unit(&mesh, Unit::Millimeter).unwrap()
     );
 
-    // Changing the unit is undoable / rolled back together with the geometry it describes.
     s.push_undo();
     s.unit = Unit::Inch;
     s.undo().unwrap();

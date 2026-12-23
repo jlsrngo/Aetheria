@@ -1,4 +1,3 @@
-//! Scene construction, unit/scalar/asset state, and filesystem import resolution.
 use crate::export_opts::ExportSettings;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -36,12 +35,10 @@ impl Scene {
         }
     }
 
-    /// Monotonic revision counter bumped whenever scene geometry, units, or rollback/undo state mutates.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Change the model unit as a standalone, undoable edit.
     pub fn set_unit(&mut self, unit: Unit) {
         if self.unit != unit {
             self.push_undo();
@@ -50,39 +47,32 @@ impl Scene {
         }
     }
 
-    /// Record that the current scene revision has been visually rendered (e.g. PNG preview).
     pub fn mark_rendered(&mut self) {
         self.last_rendered_rev = self.revision;
     }
 
-    /// Record that the current scene revision has been exported (e.g. GLB/STEP/3MF/STL/OBJ/SVG/BLEND).
     pub fn mark_exported(&mut self) {
         self.last_exported_rev = self.revision;
     }
 
-    /// Revision number of the most recent recorded render, if any.
     pub fn last_rendered_revision(&self) -> Option<u64> {
         (self.last_rendered_rev != u64::MAX).then_some(self.last_rendered_rev)
     }
 
-    /// Revision number of the most recent recorded export, if any.
     pub fn last_exported_revision(&self) -> Option<u64> {
         (self.last_exported_rev != u64::MAX).then_some(self.last_exported_rev)
     }
 
-    /// True if a render was previously recorded and the scene has mutated since then.
     pub fn is_stale_since_render(&self) -> bool {
         self.last_rendered_revision()
             .is_some_and(|r| r < self.revision)
     }
 
-    /// True if an export was previously recorded and the scene has mutated since then.
     pub fn is_stale_since_export(&self) -> bool {
         self.last_exported_revision()
             .is_some_and(|r| r < self.revision)
     }
 
-    /// Configure multiple allowed root directories for filesystem imports (`load()`/`import()`).
     pub fn set_fs_import_roots(&mut self, roots: Vec<std::path::PathBuf>) {
         self.fs_import_roots = if roots.is_empty() {
             None
@@ -91,13 +81,10 @@ impl Scene {
         };
     }
 
-    /// Additional allowed root directories for filesystem imports.
     pub fn fs_import_roots(&self) -> &[std::path::PathBuf] {
         self.fs_import_roots.as_deref().unwrap_or(&[])
     }
 
-    /// Compact verification/export freshness summary for agents and supervising Watchers.
-    /// When `only_if_stale` is true, returns `None` unless the scene mutated after a prior render or export.
     pub fn sync_status(&self, only_if_stale: bool) -> Option<String> {
         let stale_r = self.is_stale_since_render();
         let stale_e = self.is_stale_since_export();
@@ -117,27 +104,22 @@ impl Scene {
         ))
     }
 
-    /// Persist a scalar variable on the scene (participates in transactional checkpoints, rollbacks, and undo).
     pub fn set_scalar(&mut self, name: impl Into<String>, val: f64) {
         self.scalars.insert(name.into(), val);
     }
 
-    /// Look up a persisted scalar variable on the scene.
     pub fn get_scalar(&self, name: &str) -> Option<f64> {
         self.scalars.get(name).copied()
     }
 
-    /// Borrow all persisted scalar variables on the scene.
     pub fn scalars(&self) -> &BTreeMap<String, f64> {
         &self.scalars
     }
 
-    /// Remove all persisted scalar variables from the scene.
     pub fn clear_scalars(&mut self) {
         self.scalars.clear();
     }
 
-    /// Attach an in-memory binary asset (e.g. `.glb`, `.obj`, `.stl`) for zero-disk `load("name")` in servers/WASM.
     pub fn insert_asset(&mut self, name: impl Into<String>, bytes: Vec<u8>) {
         let key = name.into();
         if !self.assets.contains_key(&key) && self.assets.len() >= 32 {
@@ -148,8 +130,6 @@ impl Scene {
         self.assets.insert(key, bytes);
     }
 
-    /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk,
-    /// with an optional explicit `yup` override for `.glb` imports.
     pub fn load_asset_mesh_with_opts(
         &self,
         path_or_key: &str,
@@ -161,9 +141,6 @@ impl Scene {
         } else {
             crate::import::import_mesh_with_opts(&self.resolve_import_path(path_or_key)?, yup)?
         };
-        // glTF positions are always metres (and `.glb` export scales to
-        // metres), so convert them back to the scene unit. `.obj`/`.stl`
-        // carry no unit and are read as model units, matching their export.
         let is_glb = ext.map_or(self.assets.contains_key(path_or_key), |e| {
             e.eq_ignore_ascii_case("glb")
         });
@@ -220,7 +197,6 @@ impl Scene {
         ))
     }
 
-    /// Read a GLB as named, static CAD parts. Positions use the current scene's unit.
     pub fn load_glb_parts(
         &self,
         path_or_key: &str,
@@ -230,7 +206,6 @@ impl Scene {
             crate::import::read_glb_parts(bytes, yup)?
         } else {
             let path = self.resolve_import_path(path_or_key)?;
-            // Use the same bounded file read as single-part imports.
             crate::import::read_glb_parts_file(&path, yup)?
         };
         let scale = 1.0 / self.unit.meters_per_unit();
@@ -242,7 +217,6 @@ impl Scene {
         Ok(parts)
     }
 
-    /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk.
     pub fn load_asset_mesh(&self, path_or_key: &str) -> Result<PolyMesh, String> {
         self.load_asset_mesh_with_opts(path_or_key, None)
     }

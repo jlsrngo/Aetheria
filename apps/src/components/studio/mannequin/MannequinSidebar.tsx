@@ -61,7 +61,6 @@ export const MannequinSidebar: React.FC<MannequinSidebarProps> = ({
 
   return (
     <div className="lg:col-span-5 flex flex-col gap-3 p-3 overflow-y-auto bg-[var(--bg-panel)]">
-      {/* Hide mannequin body toggle for pure LLM character artwork */}
       <label className="flex items-center justify-between gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-card)] cursor-pointer text-xs">
         <div>
           <div className="font-medium">Sembunyikan Badan Mannequin</div>
@@ -78,7 +77,6 @@ export const MannequinSidebar: React.FC<MannequinSidebarProps> = ({
         />
       </label>
 
-      {/* + Tambah Pointer */}
       <form
         onSubmit={handlePointerSubmit}
         className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-card)]"
@@ -140,7 +138,6 @@ export const MannequinSidebar: React.FC<MannequinSidebarProps> = ({
         )}
       </form>
 
-      {/* + Tempel Gambar Desain Karakter (LLM / User) */}
       <form
         onSubmit={handleAttachmentSubmit}
         className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-card)]"

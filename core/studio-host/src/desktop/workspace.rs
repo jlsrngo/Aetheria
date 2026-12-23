@@ -1,4 +1,3 @@
-//! Desktop active workspace tracking and security path checking.
 
 use crate::paths::{contains_path, normalize_workspace_path};
 pub use crate::paths::{
@@ -85,10 +84,8 @@ mod tests {
             assert!(tmp.join(sub).is_dir(), "Missing scaffold subdir {}", sub);
         }
 
-        // Calling a second time is idempotent
         assert!(ensure_workspace_scaffold(&tmp).is_empty());
 
-        // Engine root guard skips creation
         assert!(ensure_workspace_scaffold(&crate::paths::project_root()).is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);

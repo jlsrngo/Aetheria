@@ -172,7 +172,6 @@ describe("studioTrackUtils", () => {
   });
 
   it("reconciles Rust camelCase JobRecord payloads to recover missed initial SSE tracks", () => {
-    // Simulates subagent 1 starting before /api/event SSE connected while 2..5 arrived over SSE.
     let sseTracks: SubagentTrackState[] = [];
     for (const num of [2, 3, 4, 5]) {
       sseTracks = applySubagentEventToTracks(sseTracks, {
@@ -266,14 +265,11 @@ describe("studioTrackUtils", () => {
       { id: "s6", label: "Executed film_scaffold", status: "completed", iconType: "tool", toolName: "film_scaffold" },
     ];
     const cols = deriveStudioColumns(steps, []);
-    // director column receives film_scaffold + .json reads/writes, and finishes "completed" once the retry succeeds
     expect(cols[0].role).toBe("director");
     expect(cols[0].status).toBe("completed");
-    // audio column receives film_audio steps (not idle!) and finishes "completed"
     expect(cols[1].role).toBe("audio");
     expect(cols[1].status).toBe("completed");
     expect(cols[1].entries.map((e) => e.label)).toEqual(["Executing film_audio", "Executed film_audio"]);
-    // script column does NOT get polluted with film.json or manifest.json
     expect(cols[2].role).toBe("script");
     expect(cols[2].entries).toHaveLength(0);
   });

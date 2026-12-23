@@ -1,46 +1,25 @@
-// Pilar 2 Pass 3: Perceptual OKLab Medoid SSAA Downsample Resolve (`S x S -> 1`, `S = 2`),
-// plus GPU Post-FX & Blender-parity EEVEE passes:
-// - M33: Multi-Horizon GTAO + Raymarched SSR + Horizon-Aware SSGI
-// - M34: Planar Reflection Mirror Compositing
-// - M35: Shadowed Height-Exponential Volumetric Scattering & Extinction
 
 struct ResolveUniform {
-    // x = ssaa_w, y = ssaa_h, z = ssaa_scale (2), w = unused
     dims: vec4<f32>,
-    // x = ssao_strength, y = bloom_strength, z = dof_strength, w = dof_focus_z
     post_params: vec4<f32>,
-    // x = dof_aperture, y = agx_flag (>0.5), z = ssgi_strength, w = motion_blur_strength
     post_extra: vec4<f32>,
-    // x = scene_rad, y = has_prev_vp (>0.5), z = ssr_strength, w = planar_refl_strength
     fx_meta: vec4<f32>,
-    // xyz = planar normal, w = -dot(planar_origin, planar_normal)
     planar_plane: vec4<f32>,
-    // x = plane_tol_m, y = vol_density, z = vol_scattering, w = vol_anisotropy
     planar_opts: vec4<f32>,
-    // x = vol_height_falloff, y = vol_height_base, z = vol_max_dist, w = unused
     vol_ext: vec4<f32>,
-    // rgb = vol_albedo, w = unused
     vol_albedo: vec4<f32>,
-    // rgb = vol_emission, w = unused
     vol_emission: vec4<f32>,
-    // xyz = sun light_dir (normalized toward light), w = unused
     vol_sun_dir: vec4<f32>,
-    // xyz = camera world eye position
     camera_pos: vec4<f32>,
-    // xyz = camera forward unit vector
     cam_forward: vec4<f32>,
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
     inv_view: mat4x4<f32>,
-    // K-REN18 physical DoF: x = physical flag, y = focal_px, z = blades, w = rotation
     dof_extra: vec4<f32>,
-    // K-REN15 froxel march: x = start_distance_m, y = steps, z = exponential flag, w = unused
     froxel_extra: vec4<f32>,
-    // K-REN16 separable SSS: x = strength, y = radius_px, z/w = unused
     sss_extra: vec4<f32>,
-    // K-REN13: x = fast-GI rings, yzw = unused
     ssgi_extra: vec4<f32>,
 };
 
@@ -175,7 +154,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let cur_uv = vec2<f32>(in.pos.xy) / out_dims;
     let scene_rad = max(u.fx_meta.x, 0.1);
 
-    // Reconstruct exact world ray & world surface point from linear view depth (`norm_z * scene_rad`)
     let far_h = u.inv_view_proj * vec4<f32>(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0, 0.999, 1.0);
     let far_p = far_h.xyz / max(abs(far_h.w), 1e-4);
     let ray_dir = normalize(far_p - u.camera_pos.xyz);
@@ -191,9 +169,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         vec2<i32>(1, 1), vec2<i32>(-1, 1), vec2<i32>(1, -1), vec2<i32>(-1, -1)
     );
 
-    // 1. Depth of Field: legacy normalized-Z CoC, or K-REN18 physical CoC
-    //    (thin-lens vergence: coc_px = aperture_r * |1/focus - 1/dist| * focal_px)
-    //    with two-ring gather, polygonal blade shaping and anamorphic ratio.
     if (dof_str > 1e-4 && center_z < 0.999) {
         let physical = u.dof_extra.x > 0.5;
         var coc: f32;
@@ -243,7 +218,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // 2. Multi-Horizon GTAO Ambient Occlusion (M33)
     if (ssao_str > 1e-4 && center_z < 0.995) {
         var occ = 0.0;
         for (var k = 0u; k < 8u; k = k + 1u) {
@@ -265,7 +239,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = rgb * ao;
     }
 
-    // 2b. Horizon-Aware SSGI Indirect Bounce (M33) + K-REN13 Fast-GI rings
     if (ssgi_str > 1e-4 && center_z < 0.995) {
         let gi_rings = clamp(i32(u.ssgi_extra.x + 0.5), 1, 4);
         var gi = vec3<f32>(0.0);
@@ -290,8 +263,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // 2b2. K-REN16 separable screen-space SSS: edge-stopping (depth + normal)
-    // blur of the shaded colour, radius growing with view depth.
     let sss_str = u.sss_extra.x;
     if (sss_str > 1e-4 && center_z < 0.995) {
         let radius_px = clamp(u.sss_extra.y * (0.35 + center_z * 1.3), 0.0, 14.0);
@@ -318,7 +289,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // 2c. Coarse-to-Fine World-Ray Screen-Space Reflections with Binary Refinement (SSR, REN-05)
     if (ssr_str > 1e-4 && center_z < 0.995) {
         let refl_dir = normalize(reflect(ray_dir, world_n));
         let max_dist_m = select(4.5, u.sss_extra.w, u.sss_extra.w > 0.0);
@@ -383,7 +353,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = mix(rgb, hit_col, hit_w);
     }
 
-    // 2d. Planar Mirror Reflection Composite (M34)
     if (planar_str > 1e-4 && center_z < 0.995) {
         let pn = normalize(u.planar_plane.xyz + vec3<f32>(0.0, 1e-6, 0.0));
         let p_dist = abs(dot(world_p, pn) + u.planar_plane.w);
@@ -400,7 +369,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // 2e. Reprojection Camera Motion Blur along per-pixel velocity vector
     if (mb_str > 1e-4 && u.fx_meta.y > 0.5 && center_z < 0.995) {
         let prev_clip = u.prev_view_proj * vec4<f32>(world_p, 1.0);
         if (prev_clip.w > 1e-4) {
@@ -419,7 +387,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // 3. Soft GPU Bloom halo on bright highlights
     if (bloom_str > 1e-4) {
         var glow = vec3<f32>(0.0);
         let bstep = 5 * s;
@@ -433,9 +400,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = clamp(rgb + (glow / 8.0) * bloom_str, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    // 3b. Shadowed Height-Exponential GPU Volumetrics (M35) + K-REN15
-    // froxel-style march: configurable steps, exponential step distribution
-    // (denser near the camera) and custom range start.
     if (vol_dens > 1e-4) {
         let march_start = max(u.froxel_extra.x, 0.0);
         let max_march = min(world_dist, max(u.vol_ext.z, 0.5));
@@ -485,13 +449,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = clamp(rgb * tr + in_scatter, vec3<f32>(0.0), vec3<f32>(1.5));
     }
 
-    // 4. Optional Blender AgX filmic curve
     if (agx_on) {
         rgb = agx_tonemap(rgb);
     }
 
-    // 4b. K-REN17 TAA: blend reprojected history (display-referred) with a
-    // soft neighbourhood clamp against the current pixel to suppress ghosting.
     let taa_w = u.vol_ext.w;
     if (taa_w > 0.001 && u.fx_meta.y > 0.5 && center_z < 0.995) {
         let prev_clip = u.prev_view_proj * vec4<f32>(world_p, 1.0);

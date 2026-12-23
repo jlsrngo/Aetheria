@@ -1,8 +1,6 @@
-//! Traversal stack push ordering (farthest-first insertion).
 
 use super::stacks::{FastStackDist, FastStackU32, StackItem};
 
-/// Push up to 4 hit children onto `stack` sorted FARTHEST first so NEAREST pops first.
 #[inline(always)]
 pub(crate) fn push_sorted_desc_dist(
     stack: &mut FastStackDist,
@@ -57,7 +55,6 @@ pub(crate) fn push_sorted_desc_dist(
     }
 }
 
-/// Push up to 4 hit children onto a `u32` stack sorted FARTHEST first so NEAREST pops first (`any_hit`).
 #[inline(always)]
 pub(crate) fn push_sorted_desc_u32(
     stack: &mut FastStackU32,

@@ -1,7 +1,6 @@
 use crate::core::{MassProps2D, Mesh2D, Shape2D, Vec2};
 use std::f64::consts::PI;
 
-/// Exact Green's theorem 2D polygon area, centroid, and polar moment of inertia `I_z` about CoM.
 #[must_use]
 pub fn compute_polygon_inertia(outline: &[Vec2], density: f64) -> MassProps2D {
     let density = density.max(1e-6);
@@ -34,7 +33,6 @@ pub fn compute_polygon_inertia(outline: &[Vec2], density: f64) -> MassProps2D {
     let com = Vec2::new(cx_acc / (3.0 * area2), cy_acc / (3.0 * area2));
     let mass = area * density;
     let iz_origin = (sign * iz_origin_acc / 12.0) * density;
-    // Parallel-axis shift to CoM
     let inertia_z = (iz_origin - mass * com.length_sq()).max(1e-9);
 
     let mut max_r2 = 0.0f64;
@@ -52,7 +50,6 @@ pub fn compute_polygon_inertia(outline: &[Vec2], density: f64) -> MassProps2D {
     }
 }
 
-/// Exact 2D inertial properties summed over all triangles of a [`Mesh2D`].
 #[must_use]
 pub fn compute_mesh2d_inertia(mesh: &Mesh2D, density: f64) -> MassProps2D {
     let density = density.max(1e-6);
@@ -73,8 +70,6 @@ pub fn compute_mesh2d_inertia(mesh: &Mesh2D, density: f64) -> MassProps2D {
             continue;
         }
         let tri_com = (a + b + c) / 3.0;
-        // Exact second moment of a triangle about the origin:
-        // I_0 = (A / 6) * (a.a + b.b + c.c + a.b + b.c + c.a)
         let i0_tri = (tri_area / 6.0)
             * (a.dot(a) + b.dot(b) + c.dot(c) + a.dot(b) + b.dot(c) + c.dot(a));
         total_area += tri_area;
@@ -104,7 +99,6 @@ pub fn compute_mesh2d_inertia(mesh: &Mesh2D, density: f64) -> MassProps2D {
     }
 }
 
-/// Exact analytic 2D inertial properties for any [`Shape2D`] primitive.
 #[must_use]
 pub fn compute_shape2d_inertia(shape: &Shape2D, density: f64) -> MassProps2D {
     let density = density.max(1e-6);
@@ -145,14 +139,6 @@ pub fn compute_shape2d_inertia(shape: &Shape2D, density: f64) -> MassProps2D {
             let area = rect_area + disk_area;
             let m_rect = rect_area * density;
             let m_disk = disk_area * density;
-            // Exact polar inertia of rectangle + two semicircles shifted along core axis:
-            // Each semicircle has centroid at 4r/(3pi) past the cap center, so
-            // I_semicircle_about_cap_center = (1/2) m_semi r^2 (still exact by symmetry!),
-            // then shift by (l/2) plus cross term from semicircle centroid offset:
-            // Wait: for semicircle of mass m_s centered at origin, I_origin = (1/2) m_s r^2,
-            // centroid at y_c = 4r/(3pi), so I_c = (1/2 - 16/(9 pi^2)) m_s r^2.
-            // Shifting to distance (l/2 + y_c) from capsule center gives:
-            // I_total_cap = I_c + m_s (l/2 + y_c)^2 = m_s * (0.5 r^2 + l^2/4 + l * 4r/(3pi)).
             let i_rect = m_rect * (l * l + 4.0 * r * r) / 12.0;
             let i_caps = m_disk * (0.5 * r * r + 0.25 * l * l + (4.0 * l * r) / (3.0 * PI));
             MassProps2D {
@@ -192,7 +178,6 @@ pub fn compute_shape2d_inertia(shape: &Shape2D, density: f64) -> MassProps2D {
     }
 }
 
-/// Combine multiple [`MassProps2D`] components using Steiner's parallel-axis theorem.
 #[must_use]
 pub fn combine_mass_props_2d(parts: &[MassProps2D]) -> MassProps2D {
     if parts.is_empty() {

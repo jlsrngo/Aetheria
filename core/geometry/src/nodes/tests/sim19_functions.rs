@@ -31,48 +31,39 @@ fn str_of(v: GeoValue) -> String {
 fn kmot_sim19_field_function_nodes() {
     let ctx = FieldContext { index: 3, count: 10, ..Default::default() };
     let c = |v: f64| Box::new(FieldExpr::Const { value: v });
-    // BooleanMath
     let f = FieldExpr::BooleanMath { a: c(1.0), b: Some(c(0.0)), operation: "xor".into() };
     assert_eq!(f.eval(&ctx), 1.0);
     let f = FieldExpr::BooleanMath { a: c(1.0), b: Some(c(0.0)), operation: "and".into() };
     assert_eq!(f.eval(&ctx), 0.0);
     let f = FieldExpr::BooleanMath { a: c(0.0), b: None, operation: "not".into() };
     assert_eq!(f.eval(&ctx), 1.0);
-    // Compare
     let f = FieldExpr::Compare { a: c(2.0), b: c(2.0), operation: "equal".into(), epsilon: 0.0 };
     assert_eq!(f.eval(&ctx), 1.0);
     let f = FieldExpr::Compare { a: c(2.0), b: c(3.0), operation: "less_than".into(), epsilon: 0.0 };
     assert_eq!(f.eval(&ctx), 1.0);
-    // IntegerMath
     let f = FieldExpr::IntegerMath { a: c(7.9), b: Some(c(2.0)), operation: "divide".into() };
     assert_eq!(f.eval(&ctx), 4.0);
     let f = FieldExpr::IntegerMath { a: c(-5.0), b: None, operation: "absolute".into() };
     assert_eq!(f.eval(&ctx), 5.0);
-    // BitMath
     let f = FieldExpr::BitMath { a: c(12.0), b: Some(c(10.0)), operation: "and".into() };
     assert_eq!(f.eval(&ctx), 8.0);
     let f = FieldExpr::BitMath { a: c(1.0), b: Some(c(4.0)), operation: "shift_left".into() };
     assert_eq!(f.eval(&ctx), 16.0);
-    // FloatToInteger
     let f = FieldExpr::FloatToInteger { inner: c(2.7), mode: "floor".into() };
     assert_eq!(f.eval(&ctx), 2.0);
-    // MapRange clamped: value 15 in [0,10] -> clamped to max 100.
     let f = FieldExpr::MapRange { value: c(15.0), from_min: 0.0, from_max: 10.0, to_min: 0.0, to_max: 100.0, clamp_result: true };
     assert_eq!(f.eval(&ctx), 100.0);
     let f = FieldExpr::MapRange { value: c(15.0), from_min: 0.0, from_max: 10.0, to_min: 0.0, to_max: 100.0, clamp_result: false };
     assert_eq!(f.eval(&ctx), 150.0);
-    // HashValue deterministic in [0,1).
     let f = FieldExpr::HashValue { value: c(42.0), seed_offset: 7 };
     let h1 = f.eval(&ctx);
     assert_eq!(h1, f.eval(&ctx));
     assert!((0.0..1.0).contains(&h1));
-    // Voronoi F1: finite, >= 0, origin-ish near a feature varies with position.
     let f = FieldExpr::VoronoiF1 { scale: 1.0, seed_offset: 0 };
     let v0 = f.eval(&ctx);
     assert!(v0.is_finite() && v0 >= 0.0);
     let ctx2 = FieldContext { pos: crate::core::math::Vec3::new(0.5, 0.5, 0.5), ..ctx.clone() };
     assert_ne!(v0, f.eval(&ctx2));
-    // ColorRamp / Checker / WhiteNoise.
     let ramp = ColorFieldExpr::ColorRamp {
         value: c(0.5),
         stops: vec![[0.0, 0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0, 1.0]],
@@ -84,13 +75,11 @@ fn kmot_sim19_field_function_nodes() {
         color1: [1.0, 0.0, 0.0, 1.0],
         color2: [0.0, 0.0, 1.0, 1.0],
     };
-    // floor(0.5)=0 each -> parity even -> color1.
     assert_eq!(checker.eval_color(&ctx), [1.0, 0.0, 0.0, 1.0]);
     let noise = ColorFieldExpr::WhiteNoise { seed_offset: 3 };
     let n1 = noise.eval_color(&ctx);
     assert_eq!(n1, noise.eval_color(&ctx));
     assert!(n1[..3].iter().all(|v| (0.0..1.0).contains(v)));
-    // AlignRotationToVector: Z axis aligned to +X target.
     let rot = RotationFieldExpr::AlignRotationToVector {
         inner: Box::new(RotationFieldExpr::ConstRotation { value: [1.0, 0.0, 0.0, 0.0] }),
         vector: Box::new(VectorFieldExpr::ConstVec { value: [1.0, 0.0, 0.0] }),
@@ -122,7 +111,6 @@ fn kmot_sim19_matrix_nodes() {
         ],
         "tp",
     );
-    // T * S applied to (1,1,1): scale -> (2,2,2), translate -> (3,4,5).
     match eval(&g, "tp") {
         GeoValue::Curve(p) => {
             assert_eq!(p.len(), 1);
@@ -130,9 +118,7 @@ fn kmot_sim19_matrix_nodes() {
         }
         other => panic!("expected Curve {:?}", std::mem::discriminant(&other)),
     }
-    // Determinant of diag(2,2,2,1) = 8.
     assert!((float_of(eval(&g, "det")) - 8.0).abs() < 1e-9);
-    // m * m^-1 = identity: transform of (1,2,3) unchanged.
     let g2 = graph(
         vec![
             (
@@ -153,13 +139,10 @@ fn kmot_sim19_matrix_nodes() {
         GeoValue::Curve(p) => assert!((p[0] - crate::core::math::Vec3::new(1.0, 2.0, 3.0)).len() < 1e-9, "identity product: {:?}", p[0]),
         other => panic!("expected Curve {:?}", std::mem::discriminant(&other)),
     }
-    // ProjectPoint onto plane z=3 (matrix origin (1,2,3), normal +Z after scale/translate only):
-    // point (1,5,3) already on plane (z=3) -> unchanged.
     match eval(&g, "proj") {
         GeoValue::Curve(p) => assert!((p[0].z - 3.0).abs() < 1e-9 && (p[0].y - 5.0).abs() < 1e-9),
         other => panic!("expected Curve {:?}", std::mem::discriminant(&other)),
     }
-    // Singular matrix invert errors.
     let g3 = graph(
         vec![
             (
@@ -225,7 +208,6 @@ fn kmot_sim19_string_list_bundle_nodes() {
         }
         other => panic!("expected List {:?}", std::mem::discriminant(&other)),
     }
-    // StringJoin: inverse of StringSplit over the list; scalar passes through.
     assert_eq!(str_of(eval(&g, "joined")), "Hello-World");
     assert_eq!(str_of(eval(&g, "joined_scalar")), "Hello, World");
     match eval(&g, "curves") {
@@ -242,8 +224,6 @@ fn kmot_sim19_string_list_bundle_nodes() {
         other => panic!("expected AttributedCurve {:?}", std::mem::discriminant(&other)),
     }
 
-    // F38 + F39: StringToCurves ("AO") -> FillCurve (produces real holes in A & O),
-    // and JoinGeometry preserves loose_edges + named attributes + uv_layers.
     let g_text_fill = graph(
         vec![
             ("txt", GeoNodeKind::InputString { value: "AO".into() }),
@@ -272,7 +252,6 @@ fn kmot_sim19_string_list_bundle_nodes() {
         }
         other => panic!("expected Mesh, got {:?}", std::mem::discriminant(&other)),
     }
-    // List ops.
     let g2 = graph(
         vec![
             ("box", GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 }),
@@ -299,16 +278,12 @@ fn kmot_sim19_string_list_bundle_nodes() {
         }
         other => panic!("expected List {:?}", std::mem::discriminant(&other)),
     }
-    // FilterList keeps PosX>0.5 entries: cube verts x=+1 (4 of 8).
     match eval(&g2, "filt") {
         GeoValue::List(l) => assert_eq!(l.len(), 4),
         other => panic!("expected List {:?}", std::mem::discriminant(&other)),
     }
     assert_eq!(float_of(eval(&g2, "got")), 8.0);
 
-    // Batch 5 parity checks: MapRangeMode (stepped/smoothstep/smootherstep),
-    // NoiseTexture FBM/4D, multi-spline CurveToMesh with SetCurveRadius + SetCurveTilt,
-    // RotateInstances XYZ, and DeleteGeometry attribute + loose_edge preservation.
     let ctx = FieldContext {
         pos: crate::core::math::Vec3::new(0.25, 0.5, 0.75),
         seed: 7,

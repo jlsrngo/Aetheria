@@ -1,8 +1,3 @@
-//! Synthetic mesh generator + 12-arm UV oracle for training Sculta's tiny `int8` UV policy model.
-//!
-//! Generates diverse parametric 3D meshes across 18 geometric families (strictly disjoint from the
-//! official 12-mesh `UV_SUITE`), extracts the 16-dim feature vector, evaluates all 12 `UvPolicy`
-//! arms, and writes JSONL records for offline QAT training.
 
 #![expect(
     clippy::unwrap_used,
@@ -55,14 +50,12 @@ struct SampleSpec {
 fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String) {
     match family_idx % 18 {
         0 => {
-            // Randomized rectangular prisms / slabs / beams
             let sx = rng.f64(0.4, 5.0);
             let sy = rng.f64(0.4, 5.0);
             let sz = rng.f64(0.2, 4.0);
             ("box_prism", format!("m = box({sx:.3}, {sy:.3}, {sz:.3})"))
         }
         1 => {
-            // Beveled blocks (vertical or all edges)
             let sx = rng.f64(1.0, 4.0);
             let sy = rng.f64(1.0, 4.0);
             let sz = rng.f64(0.6, 3.0);
@@ -75,7 +68,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         2 => {
-            // Perforated mounting plate / flange with 1..6 holes
             let sx = rng.f64(2.5, 6.0);
             let sy = rng.f64(1.8, 4.5);
             let sz = rng.f64(0.2, 0.8);
@@ -100,7 +92,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             ("flange_plate", code)
         }
         3 => {
-            // Hollow beveled enclosure / open box shell
             let sx = rng.f64(1.2, 4.5);
             let sy = rng.f64(1.0, 3.5);
             let sz = rng.f64(0.6, 2.5);
@@ -115,7 +106,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         4 => {
-            // Cylinders, cones, and beveled cylinders
             let r = rng.f64(0.4, 2.0);
             let h = rng.f64(0.5, 4.5);
             let segs = [16, 24, 32, 40][rng.usize(0, 4)];
@@ -135,7 +125,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             ("cyl_cone", code)
         }
         5 => {
-            // Spheres, stretched ellipsoids, subsurf rounded shapes
             let r = rng.f64(0.5, 2.2);
             let variant = rng.usize(0, 3);
             let code = match variant {
@@ -160,7 +149,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             ("curved_organic", code)
         }
         6 => {
-            // Concave L / U / C / T brackets with holes
             let l1 = rng.f64(1.4, 3.6);
             let l2 = rng.f64(1.2, 3.2);
             let w = rng.f64(0.6, 2.0);
@@ -176,7 +164,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
                     -(l2 - t) * 0.5
                 )
             } else {
-                // U-channel bracket
                 let hx = (l1 - t) * 0.5;
                 let cz = (l2 - t) * 0.5;
                 format!(
@@ -186,7 +173,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             ("bracket_concave", code)
         }
         7 => {
-            // Pipe junctions / hollow tees / crosses
             let ro = rng.f64(0.35, 0.9);
             let ri = ro * rng.f64(0.55, 0.78);
             let len = rng.f64(2.2, 5.0);
@@ -205,7 +191,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             ("pipe_junction", code)
         }
         8 => {
-            // Extruded 2D floorplans / plates with 1..3 rectangular holes
             let sx = rng.f64(3.0, 8.0);
             let sy = rng.f64(2.5, 6.0);
             let h = rng.f64(0.3, 1.5);
@@ -228,7 +213,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         9 => {
-            // Twisted / bent / tapered bars and columns
             let w = rng.f64(0.35, 1.1);
             let d = rng.f64(0.35, 1.1);
             let l = rng.f64(1.8, 5.0);
@@ -250,7 +234,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             ("deformed_bar", code)
         }
         10 => {
-            // NURBS & Bezier swept 3D rails / ducts
             let pw = rng.f64(0.12, 0.35);
             let ph = rng.f64(0.10, 0.32);
             let z1 = rng.f64(0.8, 1.8);
@@ -270,7 +253,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         11 => {
-            // Solidified concave L/T/stepped shells
             let a = rng.f64(2.0, 4.5);
             let b = rng.f64(2.0, 4.5);
             let arm = rng.f64(0.7, 1.4);
@@ -285,7 +267,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         12 => {
-            // Vessel / mug / cup with arc_tube handle
             let r = rng.f64(0.35, 0.85);
             let h = rng.f64(0.7, 1.6);
             let th = rng.f64(0.05, 0.11) * r;
@@ -303,7 +284,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         13 => {
-            // Revolved profiles (bowls, vases, stepped shafts, pawns)
             let r0 = rng.f64(0.3, 0.8);
             let r1 = rng.f64(0.2, 0.9);
             let r2 = rng.f64(0.4, 1.3);
@@ -320,7 +300,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         14 => {
-            // Lofted ducts / transitions (square-to-octagon or tapered)
             let w0 = rng.f64(0.6, 1.8);
             let d0 = rng.f64(0.5, 1.6);
             let w1 = rng.f64(0.3, 1.5);
@@ -337,7 +316,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         15 => {
-            // Spur gears with bore
             let z = rng.usize(10, 26);
             let m = rng.f64(0.08, 0.25);
             let h = rng.f64(0.15, 0.65);
@@ -348,7 +326,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         16 => {
-            // Slotted / pocketed mechanical housing blocks
             let sx = rng.f64(1.8, 4.2);
             let sy = rng.f64(1.4, 3.4);
             let sz = rng.f64(0.7, 2.0);
@@ -367,7 +344,6 @@ fn gen_family_script(family_idx: usize, rng: &mut Rng) -> (&'static str, String)
             )
         }
         _ => {
-            // Multi-feature boolean combo (pedestal / flanged boss / manifold-lite)
             let bx = rng.f64(2.0, 4.0);
             let by = rng.f64(1.6, 3.2);
             let bz = rng.f64(0.3, 0.7);
@@ -463,7 +439,6 @@ fn eval_sample(spec: &SampleSpec) -> Option<String> {
         }
     }
 
-    // Require at least one valid arm
     if rewards.iter().all(|&r| r < -40.0) {
         return None;
     }
@@ -511,7 +486,6 @@ fn eval_split_oracle(spec: &SampleSpec) -> Vec<String> {
     if base_mesh.faces.is_empty() || base_mesh.verts.is_empty() {
         return Vec::new();
     }
-    // Collect concave split groups under two diverse policies (concave-aggressive & curved)
     let mut out = Vec::new();
     for &arm in &[2usize, 4usize] {
         let groups = collect_split_oracle_groups(base_mesh, spec.angle_deg, spec.margin, UV_POLICY_ARMS[arm]);

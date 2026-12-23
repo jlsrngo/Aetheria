@@ -1,5 +1,3 @@
-//! Document Glob/List Tool — mirrors `packages/engine/engine/src/tool/glob.ts`.
-//! Recursively lists files within the isolated active project folder with full wildcard support.
 
 use serde_json::{json, Value};
 use std::path::Path;
@@ -22,13 +20,6 @@ pub fn glob_tool_definition() -> Value {
     })
 }
 
-/// Matches a glob/wildcard expression against a target path or filename.
-/// Handles:
-/// - `*` or empty pattern -> matches all
-/// - `*.txt`, `*LAPORAN*.txt` -> matches wildcards accurately
-/// - `**/*.xlsx` -> handles recursive glob prefixes
-/// - case-insensitive on all platforms
-/// - matches against full relative path OR filename
 pub fn matches_glob_pattern(pattern: &str, target: &str) -> bool {
     let p_clean = pattern.trim();
     if p_clean.is_empty() || p_clean == "*" || p_clean == "**" || p_clean == "**/*" {
@@ -39,24 +30,20 @@ pub fn matches_glob_pattern(pattern: &str, target: &str) -> bool {
     let t_lower = target.to_lowercase().replace('\\', "/");
     let file_name = t_lower.rsplit('/').next().unwrap_or(&t_lower);
 
-    // If no glob wildcards (* or ?), allow substring match or exact match
     if !p_lower.contains('*') && !p_lower.contains('?') {
         return t_lower.contains(&p_lower) || file_name == p_lower;
     }
 
-    // Match full path or match file name
     if wildcard_match_core(&p_lower, &t_lower) || wildcard_match_core(&p_lower, file_name) {
         return true;
     }
 
-    // If pattern starts with "**/", also test with the prefix stripped
     if let Some(stripped) = p_lower.strip_prefix("**/") {
         if wildcard_match_core(stripped, &t_lower) || wildcard_match_core(stripped, file_name) {
             return true;
         }
     }
 
-    // If pattern starts with "workspace/", also test with the prefix stripped
     if let Some(stripped) = p_lower.strip_prefix("workspace/") {
         if matches_glob_pattern(stripped, target) {
             return true;

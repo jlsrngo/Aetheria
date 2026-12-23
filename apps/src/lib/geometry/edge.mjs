@@ -1,10 +1,3 @@
-/**
- * forma-3d/edge — Zero-dependency, pure Web-standard WebAssembly API for Forma.
- *
- * Works in Cloudflare Workers, Vercel Edge, Netlify Edge, Fastly Compute,
- * Deno Deploy, Supabase Edge Functions, browsers, Web Workers, Bun, and Node.js.
- * Contains zero Node.js built-in imports.
- */
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
@@ -14,12 +7,10 @@ let defaultFileLoader = null;
 let defaultWasmModule = null;
 const moduleEngineCache = new WeakMap();
 
-/** @internal Registered by lib/index.mjs for Node.js/Bun/Deno local file loading. */
 export function _setDefaultFileLoader(fn) {
   defaultFileLoader = fn;
 }
 
-/** @internal Registered by lib/workerd.mjs for zero-boilerplate Cloudflare Workers. */
 export function _setDefaultWasmModule(mod) {
   defaultWasmModule = mod;
 }
@@ -71,8 +62,6 @@ export class FormaEngine {
     try {
       return fn();
     } catch (err) {
-      // Rust wasm32-unknown-unknown aborts on trap/OOM, which can leave RefCell
-      // state poisoned. Mark trapped and evict this cached instance so the next request recovers cleanly.
       if (typeof WebAssembly !== "undefined" && err instanceof WebAssembly.RuntimeError) {
         this._trapped = true;
         evictEngine(this);
@@ -124,7 +113,6 @@ export class FormaEngine {
     return decoder.decode(this._readResultBytes());
   }
 
-  /** Return the compact language reference or formal GBNF grammar. */
   spec({ dialect = "pipe", gbnf = false } = {}) {
     return this._run(() => {
       const d = parseDialectCode(dialect);
@@ -133,7 +121,6 @@ export class FormaEngine {
     });
   }
 
-  /** Return progressive on-demand domain spec (`deform|curves|uv|remesh|scene`). */
   specTopic(topic) {
     return this._withUtf8(topic, (ptr, len) => {
       this.exports.forma_spec_topic(ptr, len);
@@ -141,7 +128,6 @@ export class FormaEngine {
     });
   }
 
-  /** Create a stateful transactional 3D modeling session. */
   createSession() {
     const id = this._run(() => this.exports.forma_session_new());
     return new FormaSession(this, id);
@@ -161,7 +147,6 @@ export class FormaSession {
     }
   }
 
-  /** Set the session model unit (`m`, `cm`, `mm`, `um`, `in`, `ft`). */
   setUnit(unit) {
     this._checkOpen();
     return this._engine._withUtf8(String(unit), (up, ul) => {
@@ -170,7 +155,6 @@ export class FormaSession {
     });
   }
 
-  /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) for `load("name")` calls in WASM. */
   insertAsset(name, bytes) {
     this._checkOpen();
     return this._engine._withUtf8(String(name), (np, nl) =>
@@ -181,7 +165,6 @@ export class FormaSession {
     );
   }
 
-  /** Evaluate Forma-Pipe (or compact) code transactionally; returns parsed Observation. */
   eval(code, { dialect = "pipe", strict = true, unit } = {}) {
     this._checkOpen();
     const d = parseDialectCode(dialect);
@@ -216,14 +199,12 @@ export class FormaSession {
     return obs;
   }
 
-  /** Inspect current scene state without mutating it. */
   inspect() {
     this._checkOpen();
     this._engine._run(() => this._engine.exports.forma_session_inspect(this._id));
     return JSON.parse(this._engine._readResultString());
   }
 
-  /** Inspect a single named part's invariants, tags, and sync status. */
   inspectPart(part) {
     this._checkOpen();
     return this._engine._withUtf8(String(part || ""), (pp, pl) => {
@@ -232,14 +213,12 @@ export class FormaSession {
     });
   }
 
-  /** Return `{ rev, stale_render, stale_export, parts, last_part, consumed_helpers, text }` sync freshness status. */
   syncStatus() {
     this._checkOpen();
     this._engine._run(() => this._engine.exports.forma_session_sync_status(this._id));
     return JSON.parse(this._engine._readResultString());
   }
 
-  /** Run deterministic Layer A craftsmanship lint & pairwise assembly contact graph. */
   lint({ includeRawBox = false } = {}) {
     this._checkOpen();
     this._engine._run(() =>
@@ -248,7 +227,6 @@ export class FormaSession {
     return JSON.parse(this._engine._readResultString());
   }
 
-  /** Copy-on-write state control: checkpoint | rollback | undo | reset. */
   tx(action, tag = "") {
     this._checkOpen();
     return this._engine._withUtf8(action, (ap, al) =>
@@ -259,7 +237,6 @@ export class FormaSession {
     );
   }
 
-  /** Export bytes for .glb, .step, .3mf, .stl, .obj, .svg, or .png (quad|front|back|right|left|top|iso). */
   exportBytes(format, { part = "", size = 512, view = "quad" } = {}) {
     this._checkOpen();
     const normFmt = String(format ?? "").replace(/^\./, "").toLowerCase();
@@ -284,7 +261,6 @@ export class FormaSession {
     );
   }
 
-  /** Export all named scene parts as bytes (`.glb` default; also `.obj`, `.3mf`, `.stl`, `.step`, `.svg`, `.png`). */
   exportSceneBytes(format = "glb") {
     this._checkOpen();
     const ext = String(format ?? "glb").replace(/^\./, "").toLowerCase();
@@ -301,7 +277,6 @@ export class FormaSession {
     });
   }
 
-  /** Render a studio PNG preview (`quad|front|back|right|left|top|iso`) of all named scene parts combined. */
   exportScenePngBytes(size = 512, view = "quad") {
     this._checkOpen();
     const normView = String(view ?? "quad").trim();
@@ -320,7 +295,6 @@ export class FormaSession {
     return this._engine._readResultBytes();
   }
 
-  /** Render a named view (`quad|front|back|right|left|top|iso`) PNG for a part or the full scene. */
   exportViewPngBytes({ part = "", size = 512, view = "quad", scene = false, markRendered = true } = {}) {
     this._checkOpen();
     if (!markRendered) {
@@ -355,12 +329,10 @@ export class FormaSession {
     );
   }
 
-  /** Whether the loaded WASM module supports deferred render-freshness tracking. */
   canMarkRendered() {
     return typeof this._engine.exports.forma_session_mark_rendered === "function";
   }
 
-  /** Record that the current scene revision has been visually rendered (e.g. after writing a PNG). */
   markRendered() {
     this._checkOpen();
     if (typeof this._engine.exports.forma_session_mark_rendered === "function") {
@@ -369,14 +341,12 @@ export class FormaSession {
     }
   }
 
-  /** Render a 1200x900 engineering SVG blueprint of all named scene parts combined. */
   exportSceneSvg() {
     this._checkOpen();
     this._engine._run(() => this._engine.exports.forma_session_export_scene_svg(this._id));
     return this._engine._readResultString();
   }
 
-  /** Compute MeshInvariants JSON for the current or named part. */
   invariants(part = "") {
     this._checkOpen();
     this._engine._withUtf8(part || "", (pp, pl) => {
@@ -385,7 +355,6 @@ export class FormaSession {
     return JSON.parse(this._engine._readResultString());
   }
 
-  /** Compile (lazily cached) geometric facts (planes, bores/bosses, symmetry, wall thickness) for a part. */
   features(part = "") {
     this._checkOpen();
     this._engine._withUtf8(part || "", (pp, pl) => {
@@ -394,7 +363,6 @@ export class FormaSession {
     return JSON.parse(this._engine._readResultString());
   }
 
-  /** Audit multi-layer planar Z-sliceability and 128x128 UV coverage/overlap layout. */
   verifyQuality(part = "", layers = 16) {
     this._checkOpen();
     this._engine._withUtf8(part || "", (pp, pl) => {
@@ -403,7 +371,6 @@ export class FormaSession {
     return JSON.parse(this._engine._readResultString());
   }
 
-  /** Verify part quantitatively against reference mesh bytes (Chamfer, Hausdorff, GWN IoU, Normal Consistency). */
   verifyAgainstRef(refBytes, ext = "glb", part = "") {
     this._checkOpen();
     return this._engine._withUtf8(part || "", (pp, pl) =>
@@ -416,7 +383,6 @@ export class FormaSession {
     );
   }
 
-  /** Free session memory in the WASM heap. */
   free() {
     if (!this._freed) {
       this._freed = true;
@@ -441,7 +407,6 @@ async function instantiateFromResponse(res) {
   if (!res.ok) {
     throw new Error(`Failed to fetch Forma WASM (${res.status} ${res.statusText})`);
   }
-  // Some runtimes accept only this exact header for streaming compilation.
   const contentType = res.headers?.get("content-type");
   if (
     typeof WebAssembly.instantiateStreaming === "function" &&
@@ -465,7 +430,6 @@ async function instantiateSource(rawSource) {
     return new FormaEngine(source);
   }
   if (source instanceof WebAssembly.Module) {
-    // Pre-compiled WebAssembly.Module path (Cloudflare Workers, Vercel Edge, Fastly, etc.)
     const instance = await WebAssembly.instantiate(source, {});
     return new FormaEngine(instance);
   }
@@ -477,7 +441,6 @@ async function instantiateSource(rawSource) {
     return instantiateFromResponse(source);
   }
 
-  // String / URL / omitted default
   if (source != null) {
     if (!isWebUrl(source) && defaultFileLoader) {
       const bytes = await defaultFileLoader(source);
@@ -494,7 +457,6 @@ async function instantiateSource(rawSource) {
     );
   }
 
-  // Default source (no argument passed)
   if (defaultFileLoader) {
     const bytes = await defaultFileLoader(undefined);
     if (bytes) {
@@ -519,13 +481,6 @@ async function instantiateSource(rawSource) {
   );
 }
 
-/**
- * Load and instantiate the Forma WASM engine (cached by default).
- *
- * Accepts a pre-compiled `WebAssembly.Module` (Cloudflare Workers / Edge),
- * `WebAssembly.Instance`, `Uint8Array` / `ArrayBuffer`, `Response` (or `fetch()` Promise),
- * `URL` / path string, or omitted to auto-load bundled `wasm/geometry.wasm`.
- */
 export async function loadForma(wasmSource, { fresh = false } = {}) {
   if (!fresh && wasmSource == null && defaultEnginePromise) {
     return defaultEnginePromise;
@@ -587,7 +542,6 @@ async function acquireHealthyEngine(wasmSource) {
   return engine;
 }
 
-/** One-shot helper: evaluate Forma-Pipe script and return Observation. */
 export async function evalPipe(code, opts = {}) {
   const engine = await acquireHealthyEngine(opts.wasm);
   const s = engine.createSession();
@@ -598,7 +552,6 @@ export async function evalPipe(code, opts = {}) {
   }
 }
 
-/** One-shot helper: evaluate script and export binary bytes (.glb/.step/.3mf/.stl/.obj/.svg/.png). */
 export async function exportMesh(code, format = "glb", opts = {}) {
   const engine = await acquireHealthyEngine(opts.wasm);
   const s = engine.createSession();
@@ -616,24 +569,20 @@ export async function exportMesh(code, format = "glb", opts = {}) {
   }
 }
 
-/** One-shot helper: evaluate script and render a 4-view studio PNG (Uint8Array). */
 export async function renderPng(code, size = 512, opts = {}) {
   return exportMesh(code, "png", { ...opts, size });
 }
 
-/** One-shot helper: evaluate script and render a 1200x900 engineering SVG blueprint string. */
 export async function drawSvg(code, opts = {}) {
   const bytes = await exportMesh(code, "svg", opts);
   return decoder.decode(bytes);
 }
 
-/** Return the compact language reference or formal GBNF grammar. */
 export async function getSpec(opts = {}) {
   const engine = await loadForma(opts.wasm);
   return engine.spec(opts);
 }
 
-/** Return progressive on-demand domain spec (`deform|curves|uv|remesh|scene`). */
 export async function getSpecTopic(topic, opts = {}) {
   const engine = await loadForma(opts.wasm);
   return engine.specTopic(topic);

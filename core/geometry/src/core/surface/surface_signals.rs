@@ -1,7 +1,3 @@
-//! Deterministic Geometry Surface Signals.
-//!
-//! Pure-CPU, `f64`-precision geometry analysis producing per-vertex surface attributes
-//! (`curvature`, `ao`, `boundary_dist`, `axis_height`, `edge_wear`).
 
 use crate::bvh::MeshBvh;
 use crate::math::Vec3;
@@ -10,7 +6,6 @@ use crate::transfer::{hemisphere_occlusion_and_bent_normal, thickness_at};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
-/// Execution & ray-budget limits for [`compute_surface_signals`].
 #[derive(Debug, Clone, Copy)]
 pub struct SurfaceSignalBudget {
     pub max_faces_per_part: usize,
@@ -28,26 +23,16 @@ impl Default for SurfaceSignalBudget {
     }
 }
 
-/// Per-vertex geometry-aware surface signals aligned 1:1 with `PolyMesh::verts`.
 #[derive(Debug, Clone, Default)]
 pub struct VertexSurfaceSignals {
-    /// Signed cotangent mean curvature (`1/R` for convex sphere of radius `R`, `1/(2R)` for cylinder).
     pub curvature: Vec<f32>,
-    /// Hemisphere ambient occlusion visibility in `[0.0, 1.0]` (`1.0` = completely unoccluded sky).
     pub ao: Vec<f32>,
-    /// Shortest geodesic edge-graph distance (meters) to any open boundary edge (`1.0e4` if closed mesh).
     pub boundary_dist: Vec<f32>,
-    /// Normalized `[0.0, 1.0]` coordinate along caller-specified axis relative to mesh AABB.
     pub axis_height: Vec<f32>,
-    /// Convex ridge/bevel edge sharpness in `[0.0, 1.0]` derived from incident dihedral angles.
     pub edge_wear: Vec<f32>,
-    /// Smooth area-weighted vertex normals in `f64` object space.
     pub vertex_normals: Vec<Vec3>,
-    /// Normalized average unoccluded hemisphere direction per vertex in `f64` object space.
     pub bent_normals: Vec<Vec3>,
-    /// Local inward wall thickness in `[0.0, 1.0]` normalized against scene diagnostic distance.
     pub thickness: Vec<f32>,
-    /// Diagnostic budget/approximation warnings (empty under normal budgets).
     pub warnings: Vec<String>,
 }
 
@@ -79,8 +64,6 @@ fn undirected_edge(a: usize, b: usize) -> (usize, usize) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-/// Computes deterministic per-vertex geometry signals (`curvature`, `ao`, `boundary_dist`,
-/// `axis_height`, `edge_wear`, `bent_normals`, `thickness`) over `mesh`.
 pub fn compute_surface_signals(
     mesh: &PolyMesh,
     axis: Vec3,
@@ -93,7 +76,6 @@ pub fn compute_surface_signals(
     compute_surface_signals_with_bvh(mesh, axis, budget, &bvh)
 }
 
-/// Computes deterministic per-vertex geometry signals reusing a prebuilt [`MeshBvh`].
 pub fn compute_surface_signals_with_bvh(
     mesh: &PolyMesh,
     axis: Vec3,
@@ -114,7 +96,6 @@ pub fn compute_surface_signals_with_bvh(
         ));
     }
 
-    // 1. Axis bounds + smooth area-weighted vertex normals + triangles for BVH & cotangent Laplace-Beltrami
     let ax = if axis.len_sq() > 1e-12 {
         axis.normalized()
     } else {
@@ -171,12 +152,10 @@ pub fn compute_surface_signals_with_bvh(
                 continue;
             }
             let tri_area = 0.5 * dbl_area;
-            // Area-weighted normal contribution
             vert_normals[ia] += cr;
             vert_normals[ib] += cr;
             vert_normals[ic] += cr;
 
-            // Meyer et al. (2003) cotangent Laplace-Beltrami & Voronoi mixed vertex area
             let cot_at = |tip: Vec3, o1: Vec3, o2: Vec3| -> f64 {
                 let u = o1 - tip;
                 let v = o2 - tip;
@@ -232,7 +211,6 @@ pub fn compute_surface_signals_with_bvh(
     let mut curvature = vec![0.0f32; nv];
     for i in 0..nv {
         if mixed_area[i] > 1e-14 {
-            // For H = 0.5 * dot(L, n) / A_mixed: sphere R -> 1/R; cylinder R -> 1/(2R)
             let h = 0.5 * laplacian[i].dot(vert_normals[i]) / mixed_area[i];
             if h.is_finite() {
                 curvature[i] = h as f32;
@@ -240,7 +218,6 @@ pub fn compute_surface_signals_with_bvh(
         }
     }
 
-    // 2. Geodesic boundary distance via deterministic Dijkstra from open boundary edges
     let mut boundary_dist_f64 = vec![f64::INFINITY; nv];
     let mut heap = BinaryHeap::new();
     for (&(u, v), inc) in &edge_faces {
@@ -273,7 +250,6 @@ pub fn compute_surface_signals_with_bvh(
         .map(|d| if d.is_finite() { d as f32 } else { 1.0e4 })
         .collect();
 
-    // 3. Convex ridge sharpness (`edge_wear`) from incident dihedral angles
     let mut edge_wear = vec![0.0f32; nv];
     let face_normals: Vec<Vec3> = (0..mesh.faces.len()).map(|fi| mesh.face_normal(fi)).collect();
     let face_centroids: Vec<Vec3> = (0..mesh.faces.len())
@@ -294,7 +270,6 @@ pub fn compute_surface_signals_with_bvh(
             continue;
         }
         let angle = mesh.dihedral_angle(f0, f1);
-        // Smooth ramp starting at 12 deg dihedral angle, reaching 1.0 by 60 deg
         let sharpness = ((angle - 12.0f64.to_radians()) / 48.0f64.to_radians()).clamp(0.0, 1.0) as f32;
         if sharpness > 0.0 {
             edge_wear[u] = edge_wear[u].max(sharpness);
@@ -302,7 +277,6 @@ pub fn compute_surface_signals_with_bvh(
         }
     }
 
-    // 4. Deterministic cosine-weighted Hammersley + Cranley-Patterson BVH AO & bent-normal within ray budget
     let mut eff_samples = budget.ao_samples.max(4);
     let requested_rays = nv.saturating_mul(eff_samples);
     if budget.max_ao_ray_budget > 0 && requested_rays > budget.max_ao_ray_budget {

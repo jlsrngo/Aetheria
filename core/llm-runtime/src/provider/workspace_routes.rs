@@ -1,4 +1,3 @@
-//! Axum HTTP Route Handlers for Engine Configuration, Workspace Project, Paths & VCS Metadata.
 
 use super::config::read_aetheria_config;
 use crate::paths::{aetheria_config_dir, aetheria_data_dir, home_dir, now_ms};

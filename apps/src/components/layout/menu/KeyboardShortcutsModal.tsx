@@ -35,7 +35,6 @@ export const KeyboardShortcutsModal = memo(function KeyboardShortcutsModal({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [customShortcuts, setCustomShortcuts] = useState<Record<string, string>>({});
 
-  // Synchronize local state with localStorage
   const refreshCustomShortcuts = useCallback(() => {
     setCustomShortcuts(getCustomShortcuts());
   }, []);
@@ -47,7 +46,6 @@ export const KeyboardShortcutsModal = memo(function KeyboardShortcutsModal({
     return () => window.removeEventListener("aetheria-shortcuts-updated", handleUpdate);
   }, [refreshCustomShortcuts]);
 
-  // Global keydown capture while recording a shortcut
   useEffect(() => {
     if (!editingId) return;
     const currentId = editingId;
@@ -86,7 +84,6 @@ export const KeyboardShortcutsModal = memo(function KeyboardShortcutsModal({
     toast.info("All keyboard shortcuts have been reset to default");
   };
 
-  // Filtered shortcuts
   const filteredShortcuts = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     if (!q) return DEFAULT_SHORTCUTS;
@@ -100,7 +97,6 @@ export const KeyboardShortcutsModal = memo(function KeyboardShortcutsModal({
     });
   }, [searchQuery, customShortcuts]);
 
-  // Group by category
   const grouped = useMemo(() => {
     const map = new Map<string, ShortcutDefinition[]>();
     filteredShortcuts.forEach((item) => {
@@ -119,7 +115,6 @@ export const KeyboardShortcutsModal = memo(function KeyboardShortcutsModal({
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent onClose={onClose} className="max-w-3xl p-5 sm:p-6 text-xs">
-        {/* Header */}
         <DialogHeader>
           <div className="flex items-center gap-3">
             <div
@@ -148,7 +143,6 @@ export const KeyboardShortcutsModal = memo(function KeyboardShortcutsModal({
           </div>
         </DialogHeader>
 
-        {/* Search & Actions Bar */}
         <div className="flex items-center gap-2.5">
           <div className="relative flex-1">
             <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -174,7 +168,6 @@ export const KeyboardShortcutsModal = memo(function KeyboardShortcutsModal({
           )}
         </div>
 
-        {/* 2-Column Grid for wider, non-elongated layout & optimized scrolling */}
         <div className="max-h-[460px] overflow-y-auto overscroll-contain pr-1 space-y-3.5">
           {grouped.length === 0 ? (
             <div className="py-12 text-center text-xs text-[var(--text-muted)]">
@@ -255,7 +248,6 @@ export const KeyboardShortcutsModal = memo(function KeyboardShortcutsModal({
           )}
         </div>
 
-        {/* Footer */}
         <DialogFooter className="justify-between pt-2.5">
           <div className="text-[11px] text-[var(--text-muted)]">
             {editingId ? (

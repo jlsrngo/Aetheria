@@ -1,8 +1,3 @@
-//! Persistent semantic & geometric selectors for faces and edges.
-//!
-//! Solves the Topological Naming Problem for LLM modeling: agents address geometry by
-//! semantic tags, creation lineage, surface normals, dihedral angles, or spatial predicates
-//! instead of ephemeral integer indices.
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -102,7 +97,6 @@ impl FaceSelector {
                 } else if let Some(rest) = s.strip_prefix("y<") {
                     rest.trim().parse::<f64>().map(|val| Self::CoordLt { axis: 'y', val }).map_err(|e| e.to_string())
                 } else {
-                    // Fallback: treat bare identifier as a semantic tag
                     Ok(Self::Tag(s.to_string()))
                 }
             }

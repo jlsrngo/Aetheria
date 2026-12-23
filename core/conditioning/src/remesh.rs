@@ -1,13 +1,9 @@
-//! Pure-Rust Botsch-Kobbelt incremental isotropic remeshing with BVH surface re-projection.
 
 use crate::bvh::TriBvh;
 use crate::math::{Vec2, Vec3};
 use crate::mesh::Mesh;
 use std::collections::{HashMap, HashSet};
 
-/// Regularizes a watertight triangle mesh toward uniform isotropic triangles near `target_tris`:
-/// split long edges (> 4/3 L), collapse short edges (< 4/5 L, link-condition safe),
-/// flip edges for valence-6 regularity, and tangentially smooth + project onto the reference BVH.
 pub fn remesh_isotropic(mesh: &mut Mesh, target_tris: usize, iters: usize) {
     if mesh.tris.len() < 4 || target_tris < 12 {
         return;
@@ -74,7 +70,6 @@ pub fn remesh_isotropic(mesh: &mut Mesh, target_tris: usize, iters: usize) {
     }
 }
 
-/// Cos(35°) threshold for sharp crease feature preservation during remeshing.
 const CREASE_COS: f64 = 0.819152;
 
 #[inline]
@@ -112,7 +107,6 @@ fn split_long_edges(mesh: &mut Mesh, max_len: f64, tri_cap: usize) {
         .collect();
     long_edges.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Track touched faces in this sweep so each face is split at most once per pass (preserves manifoldness!)
     let keep_mats = mesh.has_materials();
     let keep_parts = mesh.has_parts();
     let mut touched = vec![false; mesh.tris.len()];
@@ -239,21 +233,18 @@ fn collapse_short_edges(mesh: &mut Mesh, min_len: f64, min_tris: usize) {
             continue;
         }
 
-        // Gather live incident faces
         let fu: Vec<usize> = v_faces[u].iter().copied().filter(|&f| f_alive[f]).collect();
         let fv: Vec<usize> = v_faces[v].iter().copied().filter(|&f| f_alive[f]).collect();
         let shared: Vec<usize> = fu.iter().copied().filter(|f| fv.contains(f)).collect();
         if shared.len() != 2 {
             continue;
         }
-        // Protect multi-material & multi-part seam edges from collapsing across different materials/parts
         if (keep_mats && mesh.tri_mat[shared[0]] != mesh.tri_mat[shared[1]])
             || (keep_parts && mesh.tri_part[shared[0]] != mesh.tri_part[shared[1]])
         {
             continue;
         }
 
-        // Link condition: |N(u) ∩ N(v)| == 2
         let mut nu: HashSet<usize> = HashSet::new();
         for &fi in &fu {
             for &x in &mesh.tris[fi] {
@@ -275,7 +266,6 @@ fn collapse_short_edges(mesh: &mut Mesh, min_len: f64, min_tris: usize) {
             continue;
         }
 
-        // Preserve minimum vertex degree >= 3 for shared opposite vertices
         let deg_ok = common.iter().all(|&w| {
             let mut nbrs: HashSet<usize> = HashSet::new();
             for &fi in &v_faces[w] {
@@ -293,7 +283,6 @@ fn collapse_short_edges(mesh: &mut Mesh, min_len: f64, min_tris: usize) {
             continue;
         }
 
-        // Check normal continuity when moving merged vertex to midpoint
         let mid = (mesh.verts[u] + mesh.verts[v]) * 0.5;
         let mut fold = false;
         for &fi in fu.iter().chain(fv.iter()) {
@@ -330,7 +319,6 @@ fn collapse_short_edges(mesh: &mut Mesh, min_len: f64, min_tris: usize) {
             continue;
         }
 
-        // Perform collapse v -> u
         mesh.verts[u] = mid;
         v_alive[v] = false;
         for &sf in &shared {
@@ -410,7 +398,6 @@ fn flip_for_valence(mesh: &mut Mesh) {
         if touched[f0] || touched[f1] {
             continue;
         }
-        // Never flip edges separating different PBR materials or named assembly parts
         if (keep_mats && mesh.tri_mat[f0] != mesh.tri_mat[f1])
             || (keep_parts && mesh.tri_part[f0] != mesh.tri_part[f1])
         {
@@ -420,7 +407,6 @@ fn flip_for_valence(mesh: &mut Mesh) {
         let t0 = mesh.tris[f0];
         let t1 = mesh.tris[f1];
 
-        // Find directed orientation (a, b, opp) for each triangle along edge (u, v)
         let find_opp = |t: [usize; 3]| -> Option<(usize, usize, usize)> {
             for k in 0..3 {
                 let a = t[k];
@@ -438,11 +424,9 @@ fn flip_for_valence(mesh: &mut Mesh) {
         let Some((a1, b1, c1)) = find_opp(t1) else {
             continue;
         };
-        // Must have opposite directed edge across manifold edge
         if !(a0 == b1 && b0 == a1) || c0 == c1 {
             continue;
         }
-        // Do not flip if diagonal (c0, c1) already exists!
         if edge_faces.contains_key(&edge_key(c0, c1)) {
             continue;
         }
@@ -455,10 +439,8 @@ fn flip_for_valence(mesh: &mut Mesh) {
             continue;
         }
 
-        // Check geometric normal quality of flipped triangles: [a0, c1, c0] and [b0, c0, c1]
         let old_n0 = (mesh.verts[b0] - mesh.verts[a0]).cross(mesh.verts[c0] - mesh.verts[a0]);
         let old_n1 = (mesh.verts[a0] - mesh.verts[b0]).cross(mesh.verts[c1] - mesh.verts[b0]);
-        // Protect sharp crease edges (dihedral angle > 35°) from edge flips
         if old_n0.norm().dot(old_n1.norm()) < CREASE_COS {
             continue;
         }
@@ -504,8 +486,6 @@ fn tangential_smooth_and_project(mesh: &mut Mesh, ref_bvh: &TriBvh, lambda: f64)
         }
     }
 
-    // Identify boundary vertices (1D-smoothed along interior boundary edges, pinned at corners)
-    // and crease vertices (1D-smoothed along crease or pinned at corners).
     let mut is_boundary = vec![false; n_v];
     let mut boundary_nbrs: Vec<Vec<usize>> = vec![Vec::new(); n_v];
     let mut crease_nbrs: Vec<Vec<usize>> = vec![Vec::new(); n_v];
@@ -547,11 +527,9 @@ fn tangential_smooth_and_project(mesh: &mut Mesh, ref_bvh: &TriBvh, lambda: f64)
         }
         let c_cnt = crease_nbrs[vi].len();
         if c_cnt >= 3 || c_cnt == 1 {
-            // Corner or crease endpoint: keep sharp corner pinned
             continue;
         }
         if c_cnt == 2 {
-            // Smooth strictly along the 1D crease line between the 2 crease neighbors
             let p0 = mesh.verts[crease_nbrs[vi][0]];
             let p1 = mesh.verts[crease_nbrs[vi][1]];
             let mid = (p0 + p1) * 0.5;

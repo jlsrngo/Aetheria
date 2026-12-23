@@ -78,7 +78,6 @@ export function buildSmartNotification(
   const toolSteps = steps.filter((s) => s.iconType === "tool" || s.toolName);
 
   if (toolSteps.length > 0) {
-    // 1. Look for highest priority / decisive tool step
     const printStep = toolSteps.find((s) => /printed|printing|receipt|struk/i.test(s.label || s.toolName || ""));
     const editOrderStep = toolSteps.find((s) => /edited sales|editing sales|edit_sale_order/i.test(s.label || s.toolName || ""));
     const createOrderStep = toolSteps.find((s) => /created sales|creating sales|create_sale_order/i.test(s.label || s.toolName || ""));
@@ -114,8 +113,6 @@ export function buildSmartNotification(
     return { title, body, shouldNotify: true };
   }
 
-  // If there are no tool steps (casual conversation / text response)
-  // Only trigger desktop OS notification if window is in the background (not focused)
   const isDocumentFocused =
     typeof document !== "undefined" &&
     typeof document.hasFocus === "function" &&

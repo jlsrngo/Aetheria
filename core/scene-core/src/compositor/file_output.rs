@@ -1,16 +1,3 @@
-//! Compositor File Output sink (`scene_core::compositor::file_output`,
-//! kernel K-CMP1.2b).
-//!
-//! Writes evaluated DAG images to disk during evaluation (Blender
-//! File Output semantics): `Png` slots each write one PNG file at their
-//! own path (RGBA8 via the `image` crate), while all `Exr` slots combine
-//! into a single multi-layer OpenEXR file at the node's `exr_path`
-//! (one RGBA f32 layer per slot, layer name = slot name, encoded with
-//! the pure-Rust `exr` crate). Parent directories are created as needed.
-//! Writes are direct (not atomic tmp+rename): crash-safe atomic writes
-//! belong to the production render queue (Workflow K-WF14), not this node.
-//! Frame-number path templating (`{frame}` padding) is deferred with the
-//! animation/VSE wiring (K-CMP14/K-CMP18).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,7 +5,6 @@ use std::path::Path;
 
 use super::nodes::FloatImage;
 
-/// Per-slot output encoding.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileOutputFormat {
@@ -27,8 +13,6 @@ pub enum FileOutputFormat {
     Exr,
 }
 
-/// One File Output slot: input image named `name` (also the EXR layer
-/// name) written according to `format` (`path` for PNG slots).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSlot {
@@ -68,8 +52,6 @@ fn write_png_slot(node_id: &str, slot: &FileSlot, img: &FloatImage) -> Result<()
         })
 }
 
-/// Writes all resolved slot images. `images` maps slot name to image;
-/// every slot must be present (the DAG evaluator resolves inputs first).
 pub(crate) fn write_file_outputs(
     node_id: &str,
     slots: &[FileSlot],
@@ -230,7 +212,6 @@ mod tests {
             },
         ];
         let result = write_file_outputs("out", &slots, Some(&path_str), &images);
-        // Read everything back into memory before cleanup.
         let read_back = || -> std::result::Result<BTreeMap<String, BTreeMap<String, Vec<f32>>>, String> {
             let image = read()
                 .no_deep_data()
@@ -307,7 +288,6 @@ mod tests {
         assert!(err.contains("dimensions"), "dim mismatch err: {err}");
     }
 
-    /// End-to-end through the DAG evaluator: AOV -&gt; FileOutput(PNG slot).
     #[test]
     fn dag_file_output_node_writes_png_during_evaluation() {
         use crate::compositor::dag::{CompositorDag, DagLink, DagNode, DagNodeKind};

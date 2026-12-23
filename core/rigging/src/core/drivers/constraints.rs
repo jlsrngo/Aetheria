@@ -1,11 +1,9 @@
-//! Rig Constraints, Parametric Control Drivers, and FABRIK IK Solver (`constraints.rs`).
 
 use crate::core::skeleton::{BoneWorldPose, JointLimits, RigSkeleton};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Target channel driven by a parametric control (`ctrl`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DriverChannel {
@@ -31,44 +29,31 @@ impl DriverChannel {
     }
 }
 
-/// IK solver backend selection for `IkChain` (kernel parity K-RIG6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IkSolverKind {
-    /// Legacy cone-limited FABRIK on the skeleton chain.
     #[default]
     Fabrik,
-    /// iTaSC-style weighted damped-least-squares twist solver
-    /// (`solve::ik_itasc_skeleton`) with position+orientation tasks.
     Itasc,
 }
 
-/// Compositional constraints & drivers evaluated on any arbitrary `RigSkeleton`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RigConstraint {
     IkChain {
         name: String,
         tip_bone: String,
-        /// Bone count from the tip; `0` means up to the root (Blender semantics).
         chain_len: usize,
         target: Vec3,
         pole: Option<Vec3>,
         weight: f32,
-        /// Pole-plane rotation about the root→target axis, radians.
         #[serde(default)]
         pole_angle_rad: f32,
-        /// Target applies to the tip bone's tail (true) or head (false).
         #[serde(default = "default_true_bool")]
         use_tail: bool,
-        /// End-effector orientation weight: 1 = fully solver-driven,
-        /// 0 = keep the tip bone's original world orientation.
         #[serde(default = "default_one_f32_rig")]
         rot_weight: f32,
-        /// Solver backend (default Fabrik for old JSON compatibility).
         #[serde(default)]
         solver: IkSolverKind,
-        /// Dynamic target bone: when set, the effector target is this
-        /// bone's current world tail (overrides the static `target`).
         #[serde(default)]
         target_bone: Option<String>,
     },
@@ -104,7 +89,6 @@ pub enum RigConstraint {
         max_pos: Vec3,
         influence: f32,
     },
-    /// Dynamic parent-space switching (hand holding/releasing prop or world space switch).
     ChildOf {
         name: String,
         bone: String,
@@ -120,9 +104,6 @@ pub enum RigConstraint {
         multiplier: f32,
         offset: f32,
     },
-    // --- Blender-style stack additions (kernel parity K-RIG4). Evaluated
-    // per-bone in stack order by `constraints_stack::evaluate_rig_constraint_entries`;
-    // the legacy phased `evaluate_rig_constraints` ignores these variants.
     CopyLocation {
         name: String,
         bone: String,
@@ -279,17 +260,11 @@ pub enum RigConstraint {
         preserve_volume: bool,
         influence: f32,
     },
-    /// Spline IK along a polyline path (kernel parity K-RIG7; evaluated by
-    /// the sequential stack evaluator, ignored by the legacy phased path).
     SplineIk {
         name: String,
-        /// Tip bone of the chain.
         bone: String,
-        /// Bones in the chain counting up from the tip (0 = no-op, as in Blender).
         chain_len: usize,
-        /// Tessellated curve points in armature space.
         path: Vec<Vec3>,
-        /// Per-point curve radii (empty = all 1.0).
         #[serde(default)]
         path_radii: Vec<f32>,
         #[serde(default)]
@@ -329,13 +304,11 @@ fn default_one_f32_rig() -> f32 {
     1.0
 }
 
-/// Evaluates all drivers and constraints (AimAt, CopyRot, FABRIK IK) onto `skel`.
 pub fn evaluate_rig_constraints(
     skel: &mut RigSkeleton,
     controls: &BTreeMap<String, f32>,
     constraints: &[RigConstraint],
 ) -> Result<(), String> {
-    // 1. Apply parametric control drivers + pre-space Limit constraints on input pose
     for c in constraints {
         if let RigConstraint::Driver {
             bone,
@@ -370,7 +343,6 @@ pub fn evaluate_rig_constraints(
     }
     apply_limit_constraints(skel, constraints);
 
-    // 2. CopyRot & AimAt constraints
     for c in constraints {
         match c {
             RigConstraint::CopyRot {
@@ -415,7 +387,6 @@ pub fn evaluate_rig_constraints(
         }
     }
 
-    // 3. FABRIK IK chains
     for c in constraints {
         if let RigConstraint::IkChain {
             tip_bone,
@@ -449,8 +420,6 @@ pub fn evaluate_rig_constraints(
         }
     }
 
-    // 4. Anatomical LimitRotation & LimitLocation clamping (post-IK),
-    //    then ChildOf / CopyTransforms attachments follow the final limited/IK skeleton poses!
     apply_limit_constraints(skel, constraints);
     apply_space_constraints(skel, constraints)?;
 
@@ -473,7 +442,6 @@ fn apply_limit_constraints(skel: &mut RigSkeleton, constraints: &[RigConstraint]
                 }
                 if let Some(b) = skel.bones.get_mut(bone) {
                     let clamped = if skel.blender_rest_frame {
-                        // Blender Euler('XYZ') is extrinsic XYZ == intrinsic ZYX.
                         let (rz, ry, rx) = b.local_rot.to_euler(glam::EulerRot::ZYX);
                         Quat::from_euler(
                             glam::EulerRot::ZYX,
@@ -604,8 +572,6 @@ fn apply_space_constraints(
     Ok(())
 }
 
-/// Seamless IK->FK Visual Keying Snap: evaluates the active constraint stack non-destructively
-/// and bakes the solved bone local transforms directly back into `skel` (zero visual pop when disabling IK).
 pub fn snap_fk_to_ik(skel: &mut RigSkeleton, constraints: &[RigConstraint]) -> Result<Vec<String>, String> {
     let mut solved = skel.clone();
     evaluate_rig_constraints(&mut solved, &BTreeMap::new(), constraints)?;
@@ -626,8 +592,6 @@ pub fn snap_fk_to_ik(skel: &mut RigSkeleton, constraints: &[RigConstraint]) -> R
     Ok(snapped)
 }
 
-/// Seamless FK->IK Target Snap: samples the live FK world position of `tip_bone` and an optional
-/// mid-chain pole hint (elbow/knee bend plane) so enabling IK preserves the exact current pose.
 pub fn snap_ik_target_from_fk(
     skel: &RigSkeleton,
     tip_bone: &str,
@@ -652,11 +616,6 @@ pub fn snap_ik_target_from_fk(
     Ok((target, pole))
 }
 
-/// Recovers a pole target in the chain's current bend plane (kernel parity
-/// K-RIG8): the pole sits one mid-bone length away from the first joint
-/// along the direction the joint already bends off the root→tip axis, so
-/// enabling IK with this pole reproduces the current bend plane without a
-/// pop. Falls back to an arbitrary perpendicular when the chain is straight.
 fn recover_pole_position(
     poses: &BTreeMap<String, BoneWorldPose>,
     chain: &[String],
@@ -674,7 +633,6 @@ fn recover_pole_position(
     let to_mid = p_mid - p_root;
     let mut ortho = to_mid - axis * to_mid.dot(axis);
     if ortho.length_squared() <= 1e-8 {
-        // Straight chain: pick any perpendicular (bend plane is free).
         ortho = axis.cross(Vec3::Z);
         if ortho.length_squared() <= 1e-8 {
             ortho = axis.cross(Vec3::X);
@@ -687,14 +645,10 @@ fn recover_pole_position(
     Some(p_mid + ortho.normalize() * mid_len)
 }
 
-/// Full FK→IK snap setup (kernel parity K-RIG8): effector target at the tip
-/// bone's tail, recovered pole position in the current bend plane, and the
-/// per-bone posed/rest length ratios (stretch) of the chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IkSnapSetup {
     pub target: Vec3,
     pub pole: Option<Vec3>,
-    /// Posed/rest length ratio per chain bone (root→tip order).
     pub stretch_factors: Vec<f64>,
 }
 
@@ -738,9 +692,6 @@ pub fn snap_ik_setup_from_fk(
     })
 }
 
-/// Bakes the fully evaluated constraint stack pose into bone channels
-/// (visual keying, kernel parity K-RIG8): every bone's solved
-/// pos/rot/scale is copied back. Returns ids whose channels changed.
 pub fn bake_visual_keying(
     skel: &mut RigSkeleton,
     constraints: &[RigConstraint],
@@ -764,9 +715,6 @@ pub fn bake_visual_keying(
     Ok(changed)
 }
 
-/// Dynamic parent switching state (kernel parity K-RIG8; Blender
-/// SwitchParentBuilder): a bone rigged to a weighted blend of target bones
-/// through a keep-transform offset captured at switch time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParentSwitch {
     pub bone: String,
@@ -803,7 +751,6 @@ fn blend_target_world(
     Ok((head / wsum, acc.normalize(), scale / wsum))
 }
 
-/// Captures a keep-transform offset from the current blended target pose.
 pub fn compute_parent_switch(
     skel: &RigSkeleton,
     bone: &str,
@@ -841,9 +788,6 @@ pub fn compute_parent_switch(
     })
 }
 
-/// Applies a captured parent switch: the bone's world transform becomes
-/// `blend(targets) * offset`, blended by `influence` (1 = full switch,
-/// and applying right after capture is a no-pop operation by construction).
 pub fn apply_parent_switch(
     skel: &mut RigSkeleton,
     switch: &ParentSwitch,
@@ -909,8 +853,6 @@ pub fn apply_parent_switch(
     Ok(())
 }
 
-/// Standard-IK parameters carried by `RigConstraint::IkChain`
-/// (kernel parity K-RIG5).
 #[derive(Debug, Clone)]
 pub(crate) struct IkChainParams {
     pub pole_angle_rad: f32,
@@ -932,7 +874,6 @@ impl Default for IkChainParams {
     }
 }
 
-/// Dispatches an IK chain solve to the selected backend (kernel parity K-RIG6).
 pub(crate) fn solve_ik_chain(
     skel: &mut RigSkeleton,
     tip_bone: &str,
@@ -967,8 +908,6 @@ pub(crate) fn solve_ik_chain(
                 weight,
                 &cfg,
             )?;
-            // RIG-07: apply pole-vector + pole_angle_rad alignment about root->tip axis
-            // (leaves root and tip positions invariant while aligning the bend plane).
             if let Some(pole_pt) = pole {
                 let mut chain = Vec::new();
                 let mut cur = Some(tip_bone.to_string());
@@ -1097,8 +1036,6 @@ pub(crate) fn solve_fabrik_on_skeleton(
     weight: f32,
     params: &IkChainParams,
 ) -> Result<(), String> {
-    // Walk up parent pointers from tip_bone to build chain [root_of_chain ..= tip_bone].
-    // chain_len == 0 means "up to the root" (Blender semantics).
     let limit = if chain_len == 0 { usize::MAX } else { chain_len };
     let mut chain = Vec::new();
     let mut cur = Some(tip_bone.to_string());
@@ -1116,7 +1053,6 @@ pub(crate) fn solve_fabrik_on_skeleton(
     if n == 0 {
         return Ok(());
     }
-    // End-effector point index in pts (heads 0..n-1 plus tail at n).
     let end_idx = if params.use_tail { n } else { n - 1 };
 
     let poses = skel.evaluate_world_poses()?;
@@ -1138,7 +1074,6 @@ pub(crate) fn solve_fabrik_on_skeleton(
     };
     let eff_target = pts[end_idx].lerp(resolved_target, weight.clamp(0.0, 1.0));
 
-    // Per-bone IK stretch: elongate segments toward an out-of-reach target.
     let mut stretch_factors = vec![1.0f32; n];
     {
         let total: f32 = lengths[..end_idx].iter().sum();
@@ -1154,7 +1089,6 @@ pub(crate) fn solve_fabrik_on_skeleton(
     }
     let total_len: f32 = lengths[..end_idx].iter().sum();
 
-    // Pole point with bend-plane rotation applied about the chain axis.
     let pole_pt = pole.map(|p| {
         let eff_pole_angle = if params.pole_angle_rad.abs() > 1e-6 {
             params.pole_angle_rad - std::f32::consts::FRAC_PI_2
@@ -1182,24 +1116,18 @@ pub(crate) fn solve_fabrik_on_skeleton(
             pts[i + 1] = pts[i] + d * lengths[i];
         }
     } else {
-        // Delegate runtime FABRIK solving to BoneDry's `solve` backend via `bridge`.
         let sub: Vec<Vec3> = pts[..=end_idx].to_vec();
         let (solved_pts, _err_m, _reachable) =
             crate::core::bridge::solve_cone_limited_fabrik_chain(&sub, eff_target, None, 32);
         if solved_pts.len() == sub.len() {
             pts[..=end_idx].copy_from_slice(&solved_pts);
         }
-        // Optional pole-vector bend hint for 2+ bone chains
         if let (Some(pole_pt), true) = (pole_pt, end_idx >= 2) {
             let axis = (pts[end_idx] - pts[0]).normalize_or_zero();
             if axis.length_squared() > 1e-8 {
                 let to_pole = pole_pt - pts[0];
                 let proj_pole = to_pole - axis * to_pole.dot(axis);
                 if proj_pole.length_squared() > 1e-8 {
-                    // Seed the first joint off-axis toward the pole when the
-                    // FABRIK solution is perfectly straight (proj_mid ~ 0):
-                    // rotation about the axis cannot create a bend from a
-                    // collinear configuration.
                     let mid = pts[1];
                     let to_mid = mid - pts[0];
                     let proj_mid = to_mid - axis * to_mid.dot(axis);
@@ -1224,10 +1152,6 @@ pub(crate) fn solve_fabrik_on_skeleton(
         }
     }
 
-    // Write back local rotations along the solved chain, with per-bone
-    // IK stiffness follow factors, axis locks and IK-only limits applied
-    // on Euler-XYZ components (documented approximation of Blender's
-    // Jacobian-space stiffness/lock handling).
     let mut parent_world_rot = skel.bones[&chain[0]]
         .parent
         .as_ref()
@@ -1304,9 +1228,6 @@ pub(crate) fn solve_fabrik_on_skeleton(
         if let Some(b) = skel.bones.get_mut(id) {
             b.set_local_rotation(local_rot);
             if stretch_factors[i] > 1.0 + 1e-9 {
-                // Own-scale factor relative to the accumulated parent stretch
-                // (inherited linear parts already carry ancestors' factors,
-                // so writing the full factor here would compound lengths).
                 let parent_factor = if i > 0 { stretch_factors[i - 1] } else { 1.0 };
                 let own_factor = stretch_factors[i] / parent_factor.max(1e-9);
                 let dir = b.rest_dir();
@@ -1318,8 +1239,6 @@ pub(crate) fn solve_fabrik_on_skeleton(
         tip_solved_world = parent_world_rot;
     }
 
-    // End-effector orientation weight: blend the tip bone's world rotation
-    // back toward its pre-solve orientation.
     let rot_w = params.rot_weight.clamp(0.0, 1.0);
     if rot_w < 0.999 && end_idx >= 1 {
         let tip_id = &chain[end_idx - 1];
@@ -1461,20 +1380,17 @@ mod tests {
 
     #[test]
     fn ik_stiffness_lock_and_limits() {
-        // Stiffness 0 on b1: its local rotation holds the original pose.
         let mut skel = chain3();
         skel.bones.get_mut("b1").unwrap().ik_stiffness = [0.0, 0.0, 0.0];
         ik(&mut skel, 3, Vec3::new(1.5, 1.0, 0.0), None, 0.0, true, 1.0);
         assert!(quat_angle(skel.bones["b1"].local_rotation()) < 1e-4, "stiff b1 holds");
 
-        // Lock Z on b1: solved Euler Z component stays at the original (0).
         let mut skel = chain3();
         skel.bones.get_mut("b1").unwrap().ik_lock = [false, false, true];
         ik(&mut skel, 3, Vec3::new(1.5, 1.0, 0.0), None, 0.0, true, 1.0);
         let (_, _, ez) = skel.bones["b1"].local_rotation().to_euler(glam::EulerRot::XYZ);
         assert!(ez.abs() < 1e-4, "locked Z euler: {ez}");
 
-        // IK limits clamp the solved Euler Z to +-0.1 rad.
         let mut skel = chain3();
         {
             let b = skel.bones.get_mut("b1").unwrap();
@@ -1496,9 +1412,6 @@ mod tests {
             "rot_weight=0 keeps tip orientation: {}",
             quat_angle(poses["b2"].world_rot)
         );
-        // Orientation-first trade-off of the FABRIK substrate: the tip head
-        // must land near the solved chain end (within one bone length of the
-        // target) while orientation is preserved exactly.
         let dh = (poses["b2"].world_head - Vec3::new(1.5, 1.0, 0.0)).length();
         assert!(dh < 1.05, "head near solved position, dist={dh}");
 
@@ -1515,7 +1428,6 @@ mod tests {
     #[test]
     fn snap_setup_recovers_pole_in_bend_plane() {
         let mut skel = chain3();
-        // Bend the chain: b0 +30deg, b1 -50deg about Z.
         skel.bones.get_mut("b0").unwrap().local_rot =
             Quat::from_axis_angle(Vec3::Z, 30f32.to_radians());
         skel.bones.get_mut("b1").unwrap().local_rot =
@@ -1526,14 +1438,11 @@ mod tests {
         let root = poses["b0"].world_head;
         let mid = poses["b1"].world_head;
         let axis = (setup.target - root).normalize();
-        // Pole offset from the joint is perpendicular to root->target axis
-        // and aligned with the joint's existing bend offset direction.
         let off = pole - mid;
         assert!(off.dot(axis).abs() < 1e-4, "pole offset perpendicular: {}", off.dot(axis));
         let bend_dir = mid - root - axis * (mid - root).dot(axis);
         assert!(bend_dir.length() > 0.05, "fixture must actually bend");
         assert!(off.normalize().dot(bend_dir.normalize()) > 0.999, "pole follows bend dir");
-        // Distance = mid bone length (1.0).
         assert!((off.length() - 1.0).abs() < 1e-4, "pole distance {}", off.length());
         assert_eq!(setup.stretch_factors.len(), 3);
         assert!(setup.stretch_factors.iter().all(|f| (*f - 1.0).abs() < 1e-4));
@@ -1541,7 +1450,6 @@ mod tests {
 
     #[test]
     fn snap_fk_to_ik_copies_scale_and_bakes() {
-        // Stretch IK changes scales; snap must copy them into FK channels.
         let mut skel = chain3();
         for b in skel.bones.values_mut() {
             b.ik_stretch = 1.0;
@@ -1566,7 +1474,6 @@ mod tests {
             "snap copies stretch scale: {}",
             skel.bones["b0"].scale.x
         );
-        // Visual keying bake on a fresh skeleton reaches the same pose.
         let mut skel2 = chain3();
         for b in skel2.bones.values_mut() {
             b.ik_stretch = 1.0;
@@ -1600,7 +1507,6 @@ mod tests {
         apply_parent_switch(&mut skel, &switch, 1.0).unwrap();
         let after = skel.evaluate_world_poses().unwrap()["prop"].world_head;
         assert!((after - before).length() < 1e-4, "no-pop switch: {before:?} -> {after:?}");
-        // Move the hand; the prop must follow by the same delta.
         skel.bones.get_mut("hand").unwrap().local_pos.y += 2.0;
         apply_parent_switch(&mut skel, &switch, 1.0).unwrap();
         let followed = skel.evaluate_world_poses().unwrap()["prop"].world_head;
@@ -1608,7 +1514,6 @@ mod tests {
             (followed - before - Vec3::new(0.0, 2.0, 0.0)).length() < 1e-4,
             "prop follows hand delta: {followed:?} vs {before:?}"
         );
-        // Validation.
         assert!(compute_parent_switch(&skel, "prop", &[]).is_err());
         assert!(compute_parent_switch(&skel, "nope", &[("hand".into(), 1.0)]).is_err());
     }
@@ -1642,8 +1547,6 @@ mod tests {
         let mid_neg = skel_neg.evaluate_world_poses().unwrap()["b0"].world_tail;
         assert!(mid_pos.x > 0.1 && mid_neg.x < -0.1, "iTaSC pole must steer elbow: +={mid_pos:?}, -={mid_neg:?}");
 
-        // Blender 5.3.1 bent-rest parity: eb0=(0,0,0)->(0.05,0,1), eb1=(0.05,0,1)->(0,0,2),
-        // target=(0,0,1.2), pole=(1,0,0.6) -> Blender b0.tail ~ [0.8005, 0.0401, 0.6001], tip ~ [0, 0, 1.2].
         let mut skel_bl = RigSkeleton::new();
         skel_bl
             .add_bone(RigBone::new("b0", None, Vec3::ZERO, Vec3::new(0.05, 0.0, 1.0)))

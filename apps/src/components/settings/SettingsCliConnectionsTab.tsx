@@ -97,7 +97,6 @@ export function SettingsCliConnectionsTab({
 
   return (
     <div className="space-y-5 w-full relative">
-      {/* Click outside to close open dropdown */}
       {openDropdownId && (
         <div
           className="fixed inset-0 z-40 bg-transparent"
@@ -105,7 +104,6 @@ export function SettingsCliConnectionsTab({
         />
       )}
 
-      {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div>
           <h3 className="font-bold text-[var(--text-primary)] text-base flex items-center gap-2">
@@ -130,7 +128,6 @@ export function SettingsCliConnectionsTab({
         </button>
       </div>
 
-      {/* Every card below comes from the engine registry */}
       <div className="space-y-2 w-full">
         {registryList.map((descriptor) => {
           const id = descriptor.id as CliProviderId;
@@ -222,7 +219,6 @@ export function SettingsCliConnectionsTab({
         )}
       </div>
 
-      {/* Multi-Provider Auth Modal */}
       <MultiProviderAuthModal
         target={activeAuthModalTarget || (showAntigravityLoginModal ? "antigravity" : null)}
         data={data}

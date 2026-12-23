@@ -1,6 +1,3 @@
-//! Structured Compaction Summarizer, Shrink Ladder, Transcript Clipper & Background Precompute (`W6`).
-//! Keeps synchronous compaction events (`session.compaction.started`, `session.compaction.delta`,
-//! `session.compacted`, `session.compaction.failed`) strictly separated from silent background precompute.
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -45,8 +42,6 @@ fn precompute_tasks_map() -> &'static Mutex<HashMap<String, tokio::task::JoinHan
     PRECOMPUTE_TASKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Cuts strings longer than `TRANSCRIPT_CLIP` (`2_000` chars) preserving start and end
-/// with `[... N characters omitted ...]` (`K33`).
 pub fn clip_transcript_piece(value: &str) -> String {
     let char_count = value.chars().count();
     if char_count <= TRANSCRIPT_CLIP {
@@ -62,8 +57,6 @@ pub fn clip_transcript_piece(value: &str) -> String {
     )
 }
 
-/// Builds a textual conversation replay for the compaction LLM call, clipping oversized
-/// messages/tool outputs cleanly and optionally capping total char length for shrink retries.
 pub fn build_compaction_transcript(messages: &[Value], max_chars: Option<usize>) -> String {
     let mut blocks: Vec<String> = Vec::new();
     for m in messages {
@@ -137,7 +130,6 @@ pub fn build_compaction_transcript(messages: &[Value], max_chars: Option<usize>)
         return blocks.concat();
     };
 
-    // Shrink ladder: drop oldest exchanges while keeping the newest block, then trim tail to fit `cap`.
     while blocks.len() > 1 {
         let total: usize = blocks.iter().map(|b| b.len()).sum();
         if total <= cap {
@@ -331,12 +323,6 @@ fn is_synthetic_tool_vision_message(msg: &Value) -> bool {
     false
 }
 
-/// Applies the compacted summary onto `chat_messages` (OpenCode pattern):
-/// 1. Keeps `system` at index 0.
-/// 2. Emits `<conversation-checkpoint>` as `role: "user"` (valid on Gemini, Anthropic & OpenAI).
-/// 3. Preserves a verbatim recent tail (up to ~15,000 tokens) starting on a clean non-`tool`
-///    message boundary so recent tool calls/edits are not forgotten; falls back to the latest
-///    non-synthetic user message if the tail would be empty.
 pub fn apply_compacted_messages(chat_messages: &mut Vec<Value>, summary_text: &str) {
     const KEEP_TAIL_TOKENS: usize = 15_000;
 
@@ -351,7 +337,6 @@ pub fn apply_compacted_messages(chat_messages: &mut Vec<Value>, summary_text: &s
         &[]
     };
 
-    // Walk backward from the newest message to keep up to KEEP_TAIL_TOKENS verbatim.
     let mut tail_start = body.len();
     let mut kept_tokens = 0usize;
     for (idx, msg) in body.iter().enumerate().rev() {
@@ -363,8 +348,6 @@ pub fn apply_compacted_messages(chat_messages: &mut Vec<Value>, summary_text: &s
         tail_start = idx;
     }
 
-    // Never start the verbatim tail on a `tool` role or synthetic visual-inspection turn (would orphan
-    // tool_call_id or break alternation). Advance forward to a clean `user` or `assistant` boundary.
     while tail_start < body.len() {
         let role = body[tail_start]
             .get("role")
@@ -376,7 +359,6 @@ pub fn apply_compacted_messages(chat_messages: &mut Vec<Value>, summary_text: &s
             break;
         }
     }
-    // Only keep a tail if we actually compacted at least 1 earlier message.
     let mut preserved_tail: Vec<Value> = if tail_start > 0 && tail_start < body.len() {
         body[tail_start..].to_vec()
     } else {
@@ -408,8 +390,6 @@ pub fn apply_compacted_messages(chat_messages: &mut Vec<Value>, summary_text: &s
         out.push(sys);
     }
     out.push(checkpoint_msg);
-    // If the verbatim tail begins with a `user` message, insert a brief assistant ack so strict
-    // user/assistant alternating providers (Anthropic/Gemini) remain strictly alternating.
     if preserved_tail
         .first()
         .and_then(|m| m.get("role"))
@@ -425,7 +405,6 @@ pub fn apply_compacted_messages(chat_messages: &mut Vec<Value>, summary_text: &s
     *chat_messages = out;
 }
 
-/// Awaits any in-flight background precompute task for `session_id` before starting the next step.
 pub async fn await_pending_precompute(session_id: &str) {
     let handle = {
         let mut guard = precompute_tasks_map()
@@ -438,7 +417,6 @@ pub async fn await_pending_precompute(session_id: &str) {
     }
 }
 
-/// Returns a held background summary for `session_id` & `model_id` if already computed.
 pub fn take_precomputed_summary(session_id: &str, model_id: &str) -> Option<PrecomputedSummary> {
     let mut guard = precomputed_map().lock().unwrap_or_else(|e| e.into_inner());
     let existing = guard.get(session_id)?;
@@ -449,7 +427,6 @@ pub fn take_precomputed_summary(session_id: &str, model_id: &str) -> Option<Prec
     }
 }
 
-/// Spawns a silent background compaction precompute (`K32`) that does NOT emit UI/SSE events.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_background_precompute(
     client: reqwest::Client,
@@ -528,7 +505,6 @@ fn clear_pending_compaction(
     }
 }
 
-/// Runs budget-driven synchronous compaction with shrink ladder `[0.85, 0.70, 0.50, 0.35]` (`K29–K31`, `K33`, `K34`, `K54`).
 #[allow(clippy::too_many_arguments)]
 pub async fn compact_with_budget_ladder(
     client: &reqwest::Client,
@@ -665,7 +641,6 @@ pub async fn compact_with_budget_ladder(
         *chat_messages = super::compaction_emergency::emergency_compact_messages(chat_messages);
     }
 
-    // Record a persisted checkpoint marker on store so future turns don't re-compact on stale usage.
     crate::session::session::with_store(|store| {
         if let Some(msgs) = store.messages.get_mut(session_id) {
             msgs.push(json!({
@@ -738,7 +713,6 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("<conversation-checkpoint>"));
-        // Must NOT treat synthetic visual inspection message as the real user prompt
         assert!(msgs.iter().any(|m| m["content"] == "Real user request #1"));
     }
 }

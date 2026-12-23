@@ -1,41 +1,20 @@
-//! Mesh topology maps for topology fields (`geometry::nodes::topology`,
-//! parity G38 split): `MeshTopology`, neighbor/boundary info, island ids,
-//! and the shared vertex/face normal helpers.
 
 use super::field::{FieldContext, FieldExpr};
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 use std::collections::BTreeMap;
 
-/// Mesh topology maps backing the Blender mesh-topology field nodes
-/// (`Corners of Face/Edge/Vertex`, `Edges of Vertex`, `Face/Vertex of Corner`,
-/// `Edges of Corner`, `Offset Corner in Face`), parity G31.
-///
-/// Corners are numbered globally in face order (all corners of face 0, then
-/// face 1, ...), matching `AttributeDomain::FaceCorner` element order.
-/// Out-of-range lookups return the documented defaults (`0` for picked
-/// indices/totals, mirroring Blender's invalid-index behavior).
 #[derive(Debug, Clone)]
 pub struct MeshTopology {
-    /// Undirected edge list (each undirected edge once, sorted endpoints).
     pub edges: Vec<(usize, usize)>,
-    /// Face index of every corner.
     pub corner_face: Vec<usize>,
-    /// Index of every corner within its face.
     pub corner_in_face: Vec<usize>,
-    /// Vertex index of every corner.
     pub corner_vertex: Vec<usize>,
-    /// Edge after every corner in its face (`-1` when the corner has no edge).
     pub corner_next_edge: Vec<i64>,
-    /// Edge before every corner in its face (`-1` when none).
     pub corner_prev_edge: Vec<i64>,
-    /// Corner offsets per face (`len == faces + 1`).
     pub face_corner_start: Vec<usize>,
-    /// Global corner indices touching each vertex, in corner order.
     pub vert_corners: Vec<Vec<usize>>,
-    /// Edge indices incident to each vertex, ascending.
     pub vert_edges: Vec<Vec<usize>>,
-    /// Global corner indices on each edge, in corner (face winding) order.
     pub edge_corners: Vec<Vec<usize>>,
     verts: Vec<Vec3>,
     normals: Vec<Vec3>,
@@ -59,7 +38,6 @@ pub(super) enum TopologyPickKind {
 }
 
 impl MeshTopology {
-    /// Builds all topology maps from a mesh in one pass over its faces.
     pub fn from_mesh(mesh: &PolyMesh) -> Self {
         let edges = crate::core::attributes::mesh_edge_list(mesh);
         let mut edge_index: BTreeMap<(usize, usize), usize> = BTreeMap::new();
@@ -210,12 +188,10 @@ impl MeshTopology {
         self.corner_face.len()
     }
 
-    /// Whether face `fi` is smooth-shaded (`true` if not `flat_shaded`).
     pub fn face_is_smooth(&self, fi: usize) -> bool {
         self.face_smooth.get(fi).copied().unwrap_or(true)
     }
 
-    /// Whether edge `ei` is smooth-shaded (`true` if all incident faces are smooth).
     pub fn edge_is_smooth(&self, ei: usize) -> bool {
         self.edge_smooth.get(ei).copied().unwrap_or(true)
     }
@@ -224,8 +200,6 @@ impl MeshTopology {
         self.verts.get(vi).copied().unwrap_or(Vec3::ZERO)
     }
 
-    /// Unique neighboring faces of `face_i` (faces sharing an edge,
-    /// excluding itself), for the Face Neighbors field.
     pub(super) fn face_neighbor_count(&self, face_i: usize) -> i64 {
         if face_i >= self.face_corner_start.len().saturating_sub(1) {
             return 0;
@@ -246,11 +220,6 @@ impl MeshTopology {
         set.len() as i64
     }
 
-    /// Face group ids splitting faces at boundary edges (Blender
-    /// *Edges to Face Groups*): faces are unioned across every edge
-    /// whose boundary-field value is false; ids are reduced in order
-    /// of first occurrence. `boundary_field=None` means every edge is
-    /// a boundary (each face its own group).
     pub(super) fn face_group_ids(
         &self,
         boundary_field: Option<&FieldExpr>,
@@ -336,8 +305,6 @@ impl MeshTopology {
         }
     }
 
-    /// Picks `candidates[sort_index]` (negative indices wrap), optionally
-    /// stable-sorted ascending by `weight` evaluated in the candidate domain.
     pub(super) fn pick(
         &self,
         candidates: &[usize],

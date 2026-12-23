@@ -1,4 +1,3 @@
-//! Evaluate a saved Blender scene in a separate background process and import its GLB.
 use crate::cpu::loaders::load_glb_file;
 use crate::ir::{fnv1a_64, Scene};
 use std::path::{Path, PathBuf};
@@ -26,7 +25,6 @@ fn binary() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Whether file imports can use Blender's evaluated scene rather than native static geometry.
 pub fn available() -> bool {
     binary().is_some()
 }
@@ -88,10 +86,8 @@ fn cache_deps_valid(deps_manifest: &Path) -> bool {
     true
 }
 
-/// Import material slots, evaluated surfaces and the active camera without modifying the blend file.
 pub fn load(scene: &mut Scene, path: &Path, alias: &str) -> Result<Vec<usize>, String> {
     let executable = binary().ok_or("install Blender or set BLENDER_BIN to its executable")?;
-    // Blender resolves // resources against the spelling of the blend path, including symlinks.
     let path = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let raw = std::fs::read(&path).map_err(|e| e.to_string())?;
     let cache = PathBuf::from(".jolteon_cache");
@@ -160,8 +156,6 @@ pub fn load(scene: &mut Scene, path: &Path, alias: &str) -> Result<Vec<usize>, S
         ));
     }
     let objects = load_glb_file(scene, &output, alias)?;
-    // Publish any packed/transcoded world HDRI sidecar next to the cached GLB and include it
-    // in the dependency manifest so missing or modified sidecars invalidate the cache cleanly.
     let mut sidecar_deps: Vec<PathBuf> = Vec::new();
     for ext in ["exr", "hdr", "pic", "png", "jpg", "jpeg"] {
         let src = output.with_extension(format!("world.{ext}"));
@@ -172,9 +166,6 @@ pub fn load(scene: &mut Scene, path: &Path, alias: &str) -> Result<Vec<usize>, S
             }
         }
     }
-    // Record external dependency fingerprints (existence, size, mtime) so scenes with
-    // external textures or stale authoring paths can still reuse the evaluated GLB safely
-    // and invalidate automatically whenever any referenced asset changes.
     let deps_raw = std::fs::read_to_string(job.0.join("deps.txt")).unwrap_or_default();
     let mut manifest: String = deps_raw
         .lines()

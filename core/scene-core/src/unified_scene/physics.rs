@@ -1,10 +1,7 @@
-//! Jolt world/character/ragdoll stepping and XPBD cloth integration.
 use super::prelude::*;
 use super::*;
 
 impl UnifiedScene {
-    /// Enables the pure-Rust JoltPhysics world with a static ground plane at `ground_y`
-    /// and a capsule `JoltCharacterVirtual` sized to the current scene height.
     pub fn enable_jolt_ground_physics(&mut self, ground_y: f32) {
         let mut world = JoltPhysicsSystem::new();
         world.add_body(BodyCreationSettings::static_plane(
@@ -34,8 +31,6 @@ impl UnifiedScene {
         }
     }
 
-    /// Steps the attached JoltPhysics world & virtual character controller forward by `steps` fixed steps (`dt`).
-    /// Returns `(ground_state, foot_y, contact_count)`.
     pub fn step_jolt_physics(
         &mut self,
         steps: usize,
@@ -62,11 +57,8 @@ impl UnifiedScene {
         Ok((gs, fy, contacts))
     }
 
-    /// Activates an articulated pure-Rust `JoltRagdoll` bound to the active `RigSystem` skeleton
-    /// inside `jolt_world` (`MVC §2.4`). Returns the number of dynamic ragdoll bone bodies created.
     pub fn enable_jolt_ragdoll(&mut self) -> Result<usize, String> {
         let ground_y = self.jolt_ground_y.unwrap_or(0.0);
-        // Reset cleanly onto a fresh Jolt world with ground plane so repeated toggles are deterministic.
         self.enable_jolt_ground_physics(ground_y);
         let rig = self
             .rig
@@ -84,7 +76,6 @@ impl UnifiedScene {
             )))
         };
 
-        // Include primary articulated body chain (skip micro eye/jaw bones for stable capsule solver)
         let mut bone_specs: Vec<(String, Option<String>, Vec3, Vec3, f32)> = Vec::new();
         for (name, bone) in &rig.skeleton.bones {
             if matches!(name.as_str(), "eye_l" | "eye_r" | "jaw") {
@@ -115,7 +106,6 @@ impl UnifiedScene {
         for (bname, &bid) in &ragdoll.bone_bodies {
             if let Some(body) = world.bodies.get_mut(&bid) {
                 rest_rots.insert(bname.clone(), body.rotation);
-                // Small lateral/forward tip impulse on upper body so ragdoll naturally collapses instead of balancing vertically.
                 if matches!(bname.as_str(), "chest" | "head" | "spine") {
                     body.linear_velocity = Vec3::new(0.45, 0.0, 0.65);
                     body.angular_velocity = Vec3::new(0.8, 0.25, -0.5);
@@ -130,7 +120,6 @@ impl UnifiedScene {
         Ok(count)
     }
 
-    /// Disables the active `JoltRagdoll` and restores normal animated character controller control.
     pub fn disable_jolt_ragdoll(&mut self) {
         let ground_y = self.jolt_ground_y.unwrap_or(0.0);
         self.jolt_ragdoll = None;
@@ -140,7 +129,6 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
-    /// Evaluates smooth interpolated additive per-bone keyframe overrides (`MVC §2.7`) at `time_s`.
     pub fn sample_bone_keyframe_overrides(
         &self,
         time_s: f32,
@@ -198,9 +186,6 @@ impl UnifiedScene {
         out
     }
 
-    /// Attaches a Forma clothing entity (`cloak`, `shirt`, `skirt`, etc.) to `motion-core::XpbdSoftBody`
-    /// and emits a portable [`ClothBindingSpec`] for Studio's `tinyNeDO` WebGPU adapter.
-    /// Vertices within the top `pin_top_fraction` of Z-height are pinned to `parent_bone`.
     pub fn attach_cloth_entity(
         &mut self,
         entity_id: &str,
@@ -226,7 +211,6 @@ impl UnifiedScene {
         if pinned.is_empty() && !poly.verts.is_empty() {
             pinned.push(0);
         }
-        // Forma meshes are Z-up -> gravity in Forma mesh space acts along -Z.
         let cfg = XpbdSoftBodyConfig {
             gravity: [0.0, 0.0, -9.81],
             substeps: 4,
@@ -263,7 +247,6 @@ impl UnifiedScene {
         Ok(spec)
     }
 
-    /// Derives Forma Z-up sphere colliders along active character bones (delegated to `rig-core`).
     pub fn compute_body_sphere_colliders(
         poses: &BTreeMap<String, BoneWorldPose>,
     ) -> Vec<XpbdSphereCollider> {
@@ -276,7 +259,6 @@ impl UnifiedScene {
             .collect()
     }
 
-    /// Derives Studio Y-up collision capsules along evaluated bones (delegated to `rig-core`).
     pub fn compute_body_capsules_yup(
         poses: &BTreeMap<String, BoneWorldPose>,
     ) -> Vec<BodyCapsuleSummary> {
@@ -290,9 +272,6 @@ impl UnifiedScene {
             .collect()
     }
 
-    /// Steps all attached XPBD cloth entities for `steps` fixed steps (`dt`), tracking their pinned
-    /// parent-bone displacement at `time_s`, colliding against live body bone spheres, and resetting
-    /// deterministically when scrubbing backward in time.
     pub fn step_cloth(&mut self, time_s: f32, steps: usize, dt: f32) -> Result<f32, String> {
         if self.active_cloths.is_empty() {
             return Ok(0.0);
@@ -309,8 +288,6 @@ impl UnifiedScene {
             .transpose()?
             .unwrap_or_default();
         let colliders = Self::compute_body_sphere_colliders(&frame.poses);
-        // K-SIM1: gather passive rigid-body mesh triangles + posed non-cloth entity
-        // colliders in Forma Z-up space and index once in a `parry3d` TriMesh BVH.
         let mut passive_tris: Vec<[[f32; 3]; 3]> = Vec::new();
         for (pid, rb) in &self.rigid_bodies {
             if rb.kind != super::types::RigidBodyKind::Passive || self.active_cloths.contains_key(pid) {
@@ -380,7 +357,6 @@ impl UnifiedScene {
                     }
                 }
             }
-            // Sync pinned vertices with parent bone displacement in Forma Z-up space.
             for &pi in &spec.pinned_vertices {
                 if pi < poly.verts.len() && pi < sb.positions.len() {
                     let base = poly.verts[pi];
@@ -421,9 +397,7 @@ impl UnifiedScene {
         Ok(max_disp)
     }
 
-    // --- K-SIM20 unified point caches ---
 
-    /// Registers (or replaces) a named point cache on the scene.
     pub fn add_point_cache(&mut self, name: &str, cache: motion::PointCache) -> Result<(), String> {
         if self.point_caches.get(name).is_some() {
             self.point_caches.caches.insert(name.to_string(), cache);
@@ -436,7 +410,6 @@ impl UnifiedScene {
         self.point_caches.get(name)
     }
 
-    /// Drops cached frames >= `frame` in one cache (Blender invalidate).
     pub fn invalidate_point_cache_from(&mut self, name: &str, frame: i32) -> Result<(), String> {
         let cache = self
             .point_caches
@@ -447,9 +420,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Bakes an attached cloth entity into a named point cache (entity id)
-    /// at `fps`, recording positions each frame deterministically from rest
-    /// at `start_frame`. Returns frames baked.
     pub fn bake_cloth_point_cache(
         &mut self,
         entity_id: &str,
@@ -464,7 +434,6 @@ impl UnifiedScene {
             return Err(format!("[CHECK] bake_cloth_point_cache fps {fps} invalid"));
         }
         let mut cache = motion::PointCache::new(start_frame, end_frame)?;
-        // Deterministic reset at the bake start time, then record per frame.
         self.last_cloth_time_s = -1.0;
         let dt = 1.0 / fps;
         for frame in start_frame..=end_frame {
@@ -485,7 +454,6 @@ impl UnifiedScene {
         Ok((end_frame - start_frame + 1).max(0) as usize)
     }
 
-    // --- K-SIM8/K-SIM9 rigid bodies & constraints ---
 
     fn ensure_jolt_world(&mut self) {
         if self.jolt_world.is_none() {
@@ -497,9 +465,6 @@ impl UnifiedScene {
         }
     }
 
-    /// Attaches a Jolt rigid body to an entity. Shape sized from the
-    /// entity's Forma bounds (Y-up converted); ConvexHull/Compound use the
-    /// evaluated Forma mesh triangles.
     pub fn attach_rigid_body_entity(
         &mut self,
         entity_id: &str,
@@ -570,7 +535,6 @@ impl UnifiedScene {
                     .map(|h| {
                         let (mn, mx) = h.world_aabb(Vec3::ZERO, glam::Quat::IDENTITY);
                         let c = (mn + mx) * 0.5;
-                        // Recenter hull points on the child center.
                         let recentered = match &h {
                             motion::JoltShape::ConvexHull { points, faces, .. } => {
                                 let pts: Vec<Vec3> =
@@ -625,14 +589,12 @@ impl UnifiedScene {
         Ok(body_id)
     }
 
-    /// Adds a Jolt constraint to the scene world (K-SIM9 wiring).
     pub fn add_rigid_constraint(&mut self, c: motion::JoltConstraint) -> Result<(), String> {
         self.ensure_jolt_world();
         self.jolt_world.as_mut().expect("world").add_constraint(c);
         Ok(())
     }
 
-    /// K-SIM9 Connect: chains the given entities' rigid bodies with Point constraints.
     pub fn connect_rigid_chain(&mut self, entity_ids: &[&str]) -> Result<usize, String> {
         self.ensure_jolt_world();
         let mut ids = Vec::with_capacity(entity_ids.len());
@@ -652,8 +614,6 @@ impl UnifiedScene {
         Ok(n)
     }
 
-    /// Steps the Jolt world (rigid bodies + ragdoll/character if enabled
-    /// separately via `step_jolt_physics`) and records timeline snapshots for scrubbing (`MOT-03`).
     pub fn step_rigid_bodies(&mut self, dt: f32) -> Result<usize, String> {
         self.ensure_jolt_world();
         let world = self.jolt_world.as_mut().expect("world");
@@ -669,7 +629,6 @@ impl UnifiedScene {
         Ok(contacts)
     }
 
-    /// Scrubs rigid bodies cleanly to cached/stepped state at `time_s` (`MOT-03`).
     pub fn restore_rigid_bodies_at_time(&mut self, time_s: f32) -> bool {
         let Some(world) = self.jolt_world.as_mut() else {
             return false;
@@ -685,7 +644,6 @@ impl UnifiedScene {
         ok
     }
 
-    /// K-SIM8 kinematic drive: sets a Kinematic body's transform directly.
     pub fn set_rigid_kinematic_transform(
         &mut self,
         entity_id: &str,
@@ -709,8 +667,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// K-SIM8 Bake to Keyframes: steps the world recording this entity's
-    /// body transform per frame into a registered ActionClip.
     pub fn bake_rigid_body_to_keyframes(
         &mut self,
         entity_id: &str,
@@ -768,9 +724,6 @@ impl UnifiedScene {
         Ok(clip_id)
     }
 
-    /// K-SIM9: fractures an entity into Voronoi rigid fragments glued by
-    /// breakable Fixed constraints. `sites` are in Forma mesh space.
-    /// Returns fragment body ids (also registered under `{entity}#frag{i}`).
     pub fn fracture_entity_rigid(
         &mut self,
         entity_id: &str,
@@ -787,7 +740,6 @@ impl UnifiedScene {
         self.ensure_jolt_world();
         let poly = self.session.get_poly_part(&ent.forma_part)?;
         let result = motion::voronoi_fracture(&poly, sites, inner_mat_id)?;
-        // Remove the entity's own rigid body if present (replaced by fragments).
         if let Some(comp) = self.rigid_bodies.remove(entity_id) {
             if let Some(world) = &mut self.jolt_world {
                 world.bodies.remove(&comp.body_id);
@@ -847,10 +799,7 @@ impl UnifiedScene {
         Ok(ids)
     }
 
-    // --- K-SIM15 Geometry Nodes wiring ---
 
-    /// Attaches a Geometry Nodes graph to an entity's modifier stack
-    /// (graphs apply in attach order during evaluation).
     pub fn attach_geometry_node_graph(
         &mut self,
         entity_id: &str,
@@ -886,9 +835,6 @@ impl UnifiedScene {
         Ok(removed)
     }
 
-    /// Evaluates the entity's GeoNodes stack over `base` (Forma space)
-    /// at scene time `time_s` (SceneTime field context). The base mesh
-    /// is bound under both `"input"` and the entity id external keys.
     pub fn evaluate_geo_node_stack(
         &self,
         entity_id: &str,
@@ -912,10 +858,7 @@ impl UnifiedScene {
         Ok(current)
     }
 
-    // --- K-SIM4 hair dynamics wiring ---
 
-    /// Emits a hair system from an entity's evaluated Forma surface
-    /// (Y-up converted) and registers its dynamics params.
     pub fn attach_hair_system(
         &mut self,
         entity_id: &str,
@@ -953,8 +896,6 @@ impl UnifiedScene {
         Ok(count)
     }
 
-    /// Steps an entity's hair with XPBD strand dynamics (+ force fields,
-    /// body capsule/sphere colliders, and host entity BVH mesh collision).
     pub fn step_hair_entity(
         &mut self,
         entity_id: &str,
@@ -1003,7 +944,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Current strand points (Y-up) for rendering/inspection.
     pub fn hair_strand_points(&self, entity_id: &str) -> Result<Vec<Vec<[f32; 3]>>, String> {
         let system = self
             .hair_systems
@@ -1016,7 +956,6 @@ impl UnifiedScene {
             .collect())
     }
 
-    /// Replaces an entity's hair dynamics params.
     pub fn set_hair_params(&mut self, entity_id: &str, params: motion::HairSimParams) -> Result<(), String> {
         if !self.hair_systems.contains_key(entity_id) {
             return Err(format!("[CHECK] set_hair_params: '{entity_id}' has no hair"));
@@ -1025,9 +964,7 @@ impl UnifiedScene {
         Ok(())
     }
 
-    // --- K-SIM7 gas volume (Mantaflow) wiring ---
 
-    /// Attaches a gas volume grid under `name` (duplicate is a [CHECK] error).
     pub fn attach_volume_sim(&mut self, name: &str, config: motion::VolumeSimConfig) -> Result<(), String> {
         if self.volume_sims.contains_key(name) {
             return Err(format!("[CHECK] attach_volume_sim: '{name}' already exists"));
@@ -1036,7 +973,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Steps a volume grid with CFL adaptive substeps (inside the grid).
     pub fn step_volume_sim(
         &mut self,
         name: &str,
@@ -1052,7 +988,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Adaptive-domain crop of a volume grid to its active density AABB.
     pub fn adapt_volume_domain(
         &mut self,
         name: &str,
@@ -1068,7 +1003,6 @@ impl UnifiedScene {
         Ok(grid.adapt_bounds(orig_min, orig_max, margin_cells, threshold))
     }
 
-    /// Samples `(density_upres, temperature, rgb_color)` at a Y-up world pos.
     pub fn sample_volume_sim(
         &self,
         name: &str,
@@ -1088,7 +1022,6 @@ impl UnifiedScene {
         self.volume_sims.keys().map(|s| s.as_str()).collect()
     }
 
-    /// K-SIM21: converts one gas grid to a render-cpu `VolumeGridBox`.
     pub(crate) fn volume_grid_to_box(
         grid: &motion::VolumeGrid3D,
     ) -> render_cpu::cpu::volume::VolumeGridBox {
@@ -1120,9 +1053,6 @@ impl UnifiedScene {
         }
     }
 
-    /// K-SIM21: converts attached gas grids to render-cpu
-    /// `VolumeGridBox`es for offline/CPU volumetric rendering
-    /// (density/temperature + K-SIM7 RGB smoke color preserved).
     pub fn volume_grid_boxes(&self) -> Vec<render_cpu::cpu::volume::VolumeGridBox> {
         self.volume_sims
             .values()
@@ -1130,10 +1060,7 @@ impl UnifiedScene {
             .collect()
     }
 
-    // --- K-SIM2 soft bodies ---
 
-    /// Attaches a goal-spring soft-body solver to an entity mesh.
-    /// `goal_weights` empty = all zero (free body).
     pub fn attach_softbody_entity(
         &mut self,
         entity_id: &str,
@@ -1153,9 +1080,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Steps an attached soft body. `goal_positions` (optional, Y-up glam
-    /// converted from Forma Z-up space by the caller via evaluated verts)
-    /// drive goal springs; colliders are spheres in sim space.
     pub fn step_softbody_entity(
         &mut self,
         entity_id: &str,
@@ -1175,10 +1099,7 @@ impl UnifiedScene {
         Ok(alive)
     }
 
-    // --- K-SIM10 particle systems ---
 
-    /// Attaches a stepped Newtonian particle system to an entity (spawned
-    /// from `spec` at `origin`, Y-up metres).
     pub fn attach_particle_system(
         &mut self,
         entity_id: &str,
@@ -1197,8 +1118,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Steps one attached particle system with force fields + sphere/ground
-    /// collision and optional sub-emitters; returns alive count.
     pub fn step_particle_system(
         &mut self,
         entity_id: &str,
@@ -1218,7 +1137,6 @@ impl UnifiedScene {
         Ok(alive)
     }
 
-    /// Current render samples of an attached particle system.
     pub fn sample_particle_system(&self, entity_id: &str) -> Vec<motion::Particle3dSample> {
         self.particle_sims
             .get(entity_id)
@@ -1226,8 +1144,6 @@ impl UnifiedScene {
             .unwrap_or_default()
     }
 
-    /// Samples cached cloth positions for an entity at `time_s` (interpolated
-    /// between baked frames). `None` when no cache covers the time.
     pub fn sample_cloth_cache(&self, entity_id: &str, time_s: f32) -> Option<Vec<[f32; 3]>> {
         let cache = self.point_caches.get(entity_id)?;
         let fps = cache

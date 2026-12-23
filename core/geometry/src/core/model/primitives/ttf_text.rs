@@ -1,8 +1,3 @@
-//! TrueType outline text extrusion (GEO-08): parses a caller-supplied TTF
-//! font (offset table, cmap format 4, glyf simple/composite outlines),
-//! samples quadratic contours, and extrudes them into a watertight solid
-//! with correct holes via the shared polygon-with-holes triangulator.
-//! The built-in bitmap `make_text_3d` remains the zero-asset default.
 
 use crate::core::shaping::curves::triangulate_polygon_with_holes_2d;
 use crate::math::Vec3;
@@ -86,7 +81,6 @@ impl<'a> TtfFont<'a> {
         let (glyf_off, _) = find_table(data, b"glyf")?;
         let (loca_off, _) = find_table(data, b"loca")?;
         let (cmap_off, _) = find_table(data, b"cmap")?;
-        // Choose a format-4 subtable (platform 3/0 preferred, then any).
         let n_sub = be_u16(data, cmap_off + 2)? as usize;
         let mut chosen: Option<usize> = None;
         let mut fallback: Option<usize> = None;
@@ -277,7 +271,6 @@ impl<'a> TtfFont<'a> {
             if nc == 0 {
                 return Ok(Vec::new());
             }
-            // Flags with repeat expansion.
             let mut flags: Vec<u8> = Vec::with_capacity(total);
             while flags.len() < total {
                 let f = *self
@@ -333,7 +326,6 @@ impl<'a> TtfFont<'a> {
             return Ok(contours.into_iter().filter(|c| c.len() >= 3).collect());
         }
 
-        // Composite glyph: sequence of transformed components.
         let mut pos = g + 10;
         let mut contours: Vec<Vec<(f64, f64)>> = Vec::new();
         loop {
@@ -412,9 +404,6 @@ fn sample_contour(pts: &[(f64, f64, bool)]) -> Vec<(f64, f64)> {
     if n < 2 {
         return Vec::new();
     }
-    // Expand with implied on-curve midpoints between consecutive off-curve
-    // points, then rotate so the walk starts at an on-curve point. After
-    // expansion an off-curve point is always followed by an on-curve point.
     let mut ext: Vec<(f64, f64, bool)> = Vec::with_capacity(n * 2);
     for i in 0..n {
         let cur = pts[i];
@@ -454,7 +443,7 @@ fn sample_contour(pts: &[(f64, f64, bool)]) -> Vec<(f64, f64)> {
                 ));
             }
             seg_start = end;
-            i += 2; // skip control point and its on-curve end (already sampled)
+            i += 2;
         }
     }
     if out.len() > 1 {
@@ -490,7 +479,6 @@ fn point_in_polygon(pt: (f64, f64), poly: &[(f64, f64)]) -> bool {
     inside
 }
 
-/// Horizontal text alignment (Blender Text `align_x`, `C17`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextAlignX {
@@ -501,7 +489,6 @@ pub enum TextAlignX {
     Justify,
 }
 
-/// Vertical text alignment (Blender Text `align_y`, `C17`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextAlignY {
@@ -513,7 +500,6 @@ pub enum TextAlignY {
     BottomBaseline,
 }
 
-/// Overflow policy when `box_width` is set (Blender Text `overflow`, `C17`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextOverflow {
@@ -523,7 +509,6 @@ pub enum TextOverflow {
     Truncate,
 }
 
-/// Full Blender-parity Text3D options (`C17`): spacing, shear, align, overflow, and curve-follow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TtfTextOptions {
     pub height: f64,
@@ -557,7 +542,6 @@ impl Default for TtfTextOptions {
     }
 }
 
-/// Extruded text from a TrueType font supplied by the caller (`C17`).
 pub fn make_text_3d_from_ttf(
     text: &str,
     font_bytes: &[u8],
@@ -843,7 +827,6 @@ mod tests {
         assert!(inv.volume > 0.0, "extruded glyph volume must be positive: {}", inv.volume);
         assert!(m.verts.iter().all(|v| v.z >= -1e-9 && v.z <= 0.5 + 1e-9), "extrusion depth bounds");
 
-        // C17: extended spacing, align_x, shear, multi-line, and text_on_curve.
         let long_txt = "ABC\nDEF ".repeat(10);
         assert!(long_txt.chars().count() > 64);
         let m_ex = make_text_3d_from_ttf_ex(

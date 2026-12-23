@@ -1,8 +1,3 @@
-//! Unified 12-bin SAH BVH & nearest/raycast query kernel for `PolyMesh`.
-//!
-//! Portions adapted from TextureCraft `crates/geom/src/bvh.rs`
-//! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0)
-//! ported to `f64` `geometry::math::Vec3`, pure CPU, deterministic, WASM-safe.
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
@@ -13,7 +8,6 @@ const MAX_BVH_DEPTH: usize = 56;
 const TRAVERSAL_COST: f64 = 1.25;
 const EDGE_SLACK: f64 = 1e-9;
 
-/// Triangle stored in the BVH acceleration structure.
 #[derive(Debug, Clone, Copy)]
 pub struct BvhTri {
     pub verts: [Vec3; 3],
@@ -28,7 +22,6 @@ pub struct BvhTri {
     pub bmax: Vec3,
 }
 
-/// Ray-triangle intersection hit in `PolyMesh` object space (`f64`).
 #[derive(Debug, Clone, Copy)]
 pub struct RayHit {
     pub t: f64,
@@ -42,7 +35,6 @@ pub struct RayHit {
     pub front_face: bool,
 }
 
-/// Closest-point-on-triangle query result (`nearest_point`).
 #[derive(Debug, Clone, Copy)]
 pub struct ClosestPoint {
     pub dist_sq: f64,
@@ -63,7 +55,6 @@ struct BvhNode {
     count: usize,
 }
 
-/// Flat 12-bin SAH bounding volume hierarchy over a triangulated [`PolyMesh`].
 #[derive(Debug, Clone)]
 pub struct MeshBvh {
     tris: Vec<BvhTri>,
@@ -144,7 +135,6 @@ fn point_aabb_dist_sq(p: Vec3, bmin: Vec3, bmax: Vec3) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
-/// Möller–Trumbore double-sided ray-triangle intersection returning `(t, u, v)` where `w = 1 - u - v`.
 #[inline]
 fn ray_tri_mt(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3, t_min: f64, t_max: f64) -> Option<(f64, f64, f64)> {
     let e1 = v1 - v0;
@@ -172,8 +162,6 @@ fn ray_tri_mt(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3, t_min: f64, t
     Some((t, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
 }
 
-/// Ericson 5.1.5 Voronoi-region closest point on triangle `(a, b, c)` returning `(closest_point, bary_u, bary_v)`
-/// so `pos = a * (1 - u - v) + b * u + c * v`.
 #[inline]
 fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, f64, f64) {
     let ab = b - a;
@@ -224,7 +212,6 @@ fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, f64, 
 }
 
 impl MeshBvh {
-    /// Builds a deterministic 12-bin SAH BVH directly from `mesh`.
     pub fn build(mesh: &PolyMesh) -> Self {
         let nv = mesh.verts.len();
         let all_faces_safe = mesh.faces.iter().all(|f| {
@@ -422,7 +409,6 @@ impl MeshBvh {
                 i
             }
         } else {
-            // Median fallback along longest centroid axis
             let axis = if c_ext.x >= c_ext.y && c_ext.x >= c_ext.z {
                 0
             } else if c_ext.y >= c_ext.z {
@@ -485,7 +471,6 @@ impl MeshBvh {
         &self.tris
     }
 
-    /// Returns the triangle whose original pre-BVH index is `orig_tri`.
     #[inline]
     pub fn tri_by_id(&self, orig_tri: usize) -> Option<&BvhTri> {
         self.orig_to_bvh.get(orig_tri).and_then(|&bi| self.tris.get(bi))
@@ -502,12 +487,10 @@ impl MeshBvh {
         }
     }
 
-    /// Closest intersection along `ray = origin + t * dir` in `[t_min, t_max]`.
     pub fn intersect_closest(&self, origin: Vec3, dir: Vec3, t_min: f64, t_max: f64) -> Option<RayHit> {
         self.intersect_closest_filtered(origin, dir, t_min, t_max, |_| true)
     }
 
-    /// Closest intersection passing `filter(&BvhTri)` (supports part/material/backface masks).
     pub fn intersect_closest_filtered<F>(
         &self,
         origin: Vec3,
@@ -632,7 +615,6 @@ impl MeshBvh {
         })
     }
 
-    /// Returns `true` if any triangle intersects `origin + t * dir` within `[t_min, t_max]`.
     pub fn intersect_any(&self, origin: Vec3, dir: Vec3, t_min: f64, t_max: f64) -> bool {
         if self.nodes.is_empty() {
             return false;
@@ -681,13 +663,11 @@ impl MeshBvh {
         false
     }
 
-    /// Convenience alias for visibility / occlusion queries in `(1e-6, t_max]`.
     #[inline]
     pub fn intersect_occluded(&self, origin: Vec3, dir: Vec3, t_max: f64) -> bool {
         self.intersect_any(origin, dir, 1e-6, t_max)
     }
 
-    /// Exact branch-and-bound nearest point on the mesh within `max_dist_sq`.
     pub fn nearest_point(&self, query: Vec3, max_dist_sq: f64) -> Option<ClosestPoint> {
         if self.nodes.is_empty()
             || point_aabb_dist_sq(query, self.nodes[0].bmin, self.nodes[0].bmax) > max_dist_sq
@@ -760,7 +740,6 @@ impl MeshBvh {
         })
     }
 
-    /// Collects original pre-BVH triangle indices whose bounds overlap `[box_min, box_max]`.
     pub fn query_aabb(&self, box_min: Vec3, box_max: Vec3) -> Vec<usize> {
         let mut out = Vec::new();
         if self.nodes.is_empty() {
@@ -809,7 +788,6 @@ impl MeshBvh {
         out
     }
 
-    /// Collects internal `self.tris` indices whose bounds overlap `[box_min, box_max]` into `out` without allocating.
     pub fn query_aabb_into(&self, box_min: Vec3, box_max: Vec3, out: &mut Vec<usize>) {
         out.clear();
         if self.nodes.is_empty() {
@@ -857,7 +835,6 @@ impl MeshBvh {
         }
     }
 
-    /// Returns `true` immediately if `query` lies within `<= max_dist_sq` squared distance of any triangle.
     pub fn point_within_dist_sq(&self, query: Vec3, max_dist_sq: f64) -> bool {
         if self.nodes.is_empty()
             || point_aabb_dist_sq(query, self.nodes[0].bmin, self.nodes[0].bmax) > max_dist_sq
@@ -915,8 +892,6 @@ impl MeshBvh {
         false
     }
 
-    /// Branch-and-bound traversal against query box `[q_min, q_max]`, pruning nodes whose lower-bound
-    /// squared distance is `>= *best_d2`. Returns `true` immediately when `visit` signals exact contact.
     pub fn visit_closest_aabb<F>(
         &self,
         q_min: Vec3,

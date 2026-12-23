@@ -36,7 +36,6 @@ export const TopMenuBar = memo(function TopMenuBar({
     setShowAboutModal(false);
   }, []);
 
-  // 1. Centralized Command Bus
   const commands = useAppCommands({
     onOpenFolder,
     onCloseFolder,
@@ -44,7 +43,6 @@ export const TopMenuBar = memo(function TopMenuBar({
     onOpenAbout: () => setShowAboutModal(true),
   });
 
-  // 2. Centralized Global Keyboard Shortcut Listener
   useGlobalShortcuts({
     commands,
     onCloseMenus: handleClose,
@@ -52,7 +50,6 @@ export const TopMenuBar = memo(function TopMenuBar({
     onOpenShortcutsModal: () => setShowShortcutsModal(true),
   });
 
-  // 3. Close menus on click outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (menuBarRef.current && !menuBarRef.current.contains(event.target as Node)) {
@@ -123,13 +120,11 @@ export const TopMenuBar = memo(function TopMenuBar({
         />
       </nav>
 
-      {/* Keyboard Shortcuts Modal */}
       <KeyboardShortcutsModal
         isOpen={showShortcutsModal}
         onClose={() => setShowShortcutsModal(false)}
       />
 
-      {/* About Aetheria Modal */}
       <AboutAetheriaModal
         isOpen={showAboutModal}
         onClose={() => setShowAboutModal(false)}

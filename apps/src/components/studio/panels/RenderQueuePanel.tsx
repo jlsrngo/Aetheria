@@ -43,7 +43,6 @@ export function RenderQueuePanel({
   const [outputName, setOutputName] = useState<string>("");
   const [telemetryError, setTelemetryError] = useState<string | null>(null);
 
-  // Fetch GPU telemetry on mount
   useEffect(() => {
     let cancelled = false;
     const loadTelemetry = async () => {
@@ -75,7 +74,6 @@ export function RenderQueuePanel({
     };
   }, [actions]);
 
-  // Poll active render progress from backend
   useEffect(() => {
     const hasActive = renderJobs.some(
       (j) => j.status === "rendering" || j.status === "pending"
@@ -140,7 +138,6 @@ export function RenderQueuePanel({
       className="bg-[var(--bg-panel)] text-[var(--text-primary)] border-r border-[var(--border-color)] flex flex-col shrink-0 select-none transition-colors duration-150"
       style={{ width }}
     >
-      {/* Header */}
       <div
         className="h-9 px-3 box-border border-b border-[var(--border-color)] flex items-center justify-between shrink-0"
         title="Drag header to detach into a floating resizable window"
@@ -164,9 +161,7 @@ export function RenderQueuePanel({
         </button>
       </div>
 
-      {/* Body */}
       <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-3 min-h-0">
-        {/* 1. Hardware Encoder Telemetry */}
         <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
@@ -191,7 +186,6 @@ export function RenderQueuePanel({
           </div>
         </div>
 
-        {/* 2. Export Configuration */}
         <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
@@ -287,7 +281,6 @@ export function RenderQueuePanel({
           </div>
         </div>
 
-        {/* 3. Render Queue List */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
@@ -345,7 +338,6 @@ export function RenderQueuePanel({
                     </span>
                   </div>
 
-                  {/* Progress bar */}
                   <div className="w-full h-1.5 rounded-full bg-[var(--bg-input)] overflow-hidden">
                     <div
                       className={cn(

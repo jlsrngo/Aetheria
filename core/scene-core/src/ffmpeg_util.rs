@@ -1,10 +1,6 @@
-//! Self-contained FFmpeg binary discovery & hidden-console process helper for `scene-core`.
-//!
-//! Keeps `scene-core` completely free of dependencies on `llm-runtime` or `studio-host`.
 
 use std::path::PathBuf;
 
-/// Prevents spawning visible console windows on Windows when invoking FFmpeg subprocesses.
 pub fn configure_hidden_std_command(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
@@ -66,8 +62,6 @@ fn ffmpeg_supports_libx264(bin: &std::path::Path) -> bool {
     }
 }
 
-/// Locates a local `ffmpeg` executable without relying on Node.js.
-/// Checks `AETHERIA_FFMPEG`, `PATH`, `.aetheria/bin`, `bin/`, and standard Windows installs.
 pub fn locate_ffmpeg_binary() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("AETHERIA_FFMPEG") {
         let trimmed = explicit.trim();

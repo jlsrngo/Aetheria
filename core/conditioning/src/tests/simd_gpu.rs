@@ -36,7 +36,6 @@ fn bvh4_simd_ray_and_closest_point_match_bruteforce_including_far_origin() {
     let center = (bb.min + bb.max) * 0.5;
     let sz = bb.size();
 
-    // 1) Closest-point check vs brute force
     for i in 0..24 {
         let a = i as f64 * 0.43;
         let p = center
@@ -58,7 +57,6 @@ fn bvh4_simd_ray_and_closest_point_match_bruteforce_including_far_origin() {
         );
     }
 
-    // 2) Raycast & any_hit consistency on rays piercing the shifted mesh
     let mut hits = 0usize;
     for i in 0..32 {
         let a = i as f64 * 0.37;

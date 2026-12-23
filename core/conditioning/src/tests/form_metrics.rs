@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 #[test]
 fn kiln_appendix_a3_topology_metrics_valence_small_loops_and_zero_faces() {
-    // 1. Clean subdivided icosphere-like / statue mesh -> small_loops == 0, zf == 0%, low val_irr
     let mut clean = generate_scan_fixture("statue", 6, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut clean, 1e-4);
     fix_normals(&mut clean);
@@ -42,11 +41,9 @@ fn kiln_appendix_a3_topology_metrics_valence_small_loops_and_zero_faces() {
         st_clean.valence_irregularity
     );
 
-    // 2. Mesh with 3 small holes (3-edge / 4-edge open loops) + 2 injected zero-area degenerate triangles
     let mut bad = generate_scan_fixture("statue", 6, 0.0, 3, 0, 0.0, 1.0).unwrap();
     weld(&mut bad, 1e-4);
     fix_normals(&mut bad);
-    // Inject 2 collinear zero-area triangles (area == 0 < 1e-12)
     let v0 = bad.verts.len();
     bad.verts.push(Vec3::new(0.0, 0.0, 0.0));
     bad.verts.push(Vec3::new(1.0, 0.0, 0.0));
@@ -71,7 +68,6 @@ fn kiln_appendix_a3_topology_metrics_valence_small_loops_and_zero_faces() {
 
 #[test]
 fn formtaste_stabilize_repairs_overhanging_cantilever_preserving_volume_and_base() {
-    // Build an unstable leaning pillar with a real flat resting foot: upper mass sheared +0.65m in X.
     let mut pillar = generate_scan_fixture("statue", 5, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut pillar, 1e-4);
     fix_normals(&mut pillar);
@@ -129,8 +125,6 @@ fn formtaste_stabilize_repairs_overhanging_cantilever_preserving_volume_and_base
 
 #[test]
 fn formtaste_fair_smooths_ripples_preserves_volume_and_protects_cad_creases() {
-    // 1. Subdivided curved statue with injected sinusoidal surface ripples -> fair() slashes panel RMS
-    //    while preserving watertightness, UVs, grounding, and signed volume (< 0.5% drift)!
     let mut noisy = generate_scan_fixture("statue", 5, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut noisy, 1e-4);
     fix_normals(&mut noisy);
@@ -176,7 +170,6 @@ fn formtaste_fair_smooths_ripples_preserves_volume_and_protects_cad_creases() {
         "pin_base must keep mesh grounded"
     );
 
-    // 2. Clean subdivided CAD crate: C0 crease protection keeps 90° edges & bbox razor-sharp!
     let mut cad = generate_scan_fixture("crate", 3, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut cad, 1e-4);
     fix_normals(&mut cad);
@@ -208,7 +201,6 @@ fn formtaste_fair_smooths_ripples_preserves_volume_and_protects_cad_creases() {
 
 #[test]
 fn formtaste_tier0_audit_contact_graph_floating_parts_split_si_and_symmetry() {
-    // 1. Clean touching 2-part assembly: 2 components -> 1 contact island, 0 floating parts, ~0 sym_err!
     let mut base = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut base, 1e-4);
     fix_normals(&mut base);
@@ -218,7 +210,7 @@ fn formtaste_tier0_audit_contact_graph_floating_parts_split_si_and_symmetry() {
     for v in &mut lid.verts {
         v.x *= 0.6;
         v.y *= 0.6;
-        v.z = v.z * 0.2 + 1.0; // rests flush at z = 1.0
+        v.z = v.z * 0.2 + 1.0;
     }
     let mut asm = Mesh::new("touching_asm");
     for part in [&base, &lid] {
@@ -247,12 +239,11 @@ fn formtaste_tier0_audit_contact_graph_floating_parts_split_si_and_symmetry() {
         ar_clean.sym_err
     );
 
-    // 2. Add a 0.05%-volume micro-floater AND a macro detached pod (>3% vol) -> 3 islands, 1 micro + 1 macro!
     let mut with_floaters = asm.clone();
     let mut micro = generate_scan_fixture("crate", 1, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut micro, 1e-4);
     fix_normals(&mut micro);
-    normalize(&mut micro, Some(0.08), true, true); // volume ~0.0005 vs ~1.07 total (<0.5%!)
+    normalize(&mut micro, Some(0.08), true, true);
     for v in &mut micro.verts {
         v.x += 1.2;
         v.z += 0.5;
@@ -260,7 +251,7 @@ fn formtaste_tier0_audit_contact_graph_floating_parts_split_si_and_symmetry() {
     let mut macro_pod = generate_scan_fixture("crate", 1, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut macro_pod, 1e-4);
     fix_normals(&mut macro_pod);
-    normalize(&mut macro_pod, Some(0.45), true, true); // volume ~0.09 (>5%!)
+    normalize(&mut macro_pod, Some(0.45), true, true);
     for v in &mut macro_pod.verts {
         v.x -= 1.4;
         v.y += 0.9;
@@ -292,14 +283,13 @@ fn formtaste_tier0_audit_contact_graph_floating_parts_split_si_and_symmetry() {
         ar_flt.sym_err
     );
 
-    // 3. Cross-component interpenetrating slab -> cross_intersections > 0, within_intersections == 0, 1 island!
     let mut cross_asm = base.clone();
     let mut slab = generate_scan_fixture("crate", 2, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut slab, 1e-4);
     fix_normals(&mut slab);
     normalize(&mut slab, Some(0.3), true, true);
     for v in &mut slab.verts {
-        v.x *= 5.0; // pierces cleanly through `base`
+        v.x *= 5.0;
         v.z += 0.35;
     }
     let off = cross_asm.verts.len();
@@ -321,7 +311,6 @@ fn formtaste_tier0_audit_contact_graph_floating_parts_split_si_and_symmetry() {
         "interpenetrating parts link in contact graph"
     );
 
-    // 4. Upgraded Warm Studio Clay PNG + Zebra Diagnostic PNG both decode with rich contrast!
     let asset = AssetState {
         mesh: asm,
         high_mesh: None,

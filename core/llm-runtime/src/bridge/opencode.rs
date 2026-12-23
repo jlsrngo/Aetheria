@@ -1,4 +1,3 @@
-//! OpenCode Zen Upstream Adapter for Local-CLI Bridge.
 
 use axum::{
     body::Body,
@@ -41,7 +40,6 @@ pub(crate) async fn handle_opencode_request(
 
     let clean_model = model.strip_prefix("opencode/").unwrap_or(model).to_string();
     body["model"] = Value::String(clean_model);
-    // OpenCode Zen gateway rejects non-stream requests on free tier; always stream upstream.
     body["stream"] = Value::Bool(true);
     if let Some(obj) = body.as_object_mut() {
         obj.remove("stream_options");

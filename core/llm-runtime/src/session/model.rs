@@ -1,4 +1,3 @@
-//! Session Model Resolution & Control Handlers — mirrors OpenCode `packages/core/src/session/model.ts`.
 
 use crate::paths::now_ms;
 use crate::provider::read_aetheria_config;
@@ -11,10 +10,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 
-/// Resolves the default model configuration, prioritizing the most recent active session
-/// or the global configuration file.
 pub fn default_model_ref() -> Value {
-    // 1. Prioritize model from the most recently updated active session
     let recent_model = with_store(|store| {
         let mut list: Vec<&Value> = store.sessions.values().collect();
         list.sort_by_key(|s| {
@@ -72,7 +68,6 @@ pub fn default_model_ref() -> Value {
     }
 }
 
-/// HTTP handler to switch the model of an active session.
 pub async fn handle_switch_model(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
@@ -100,7 +95,6 @@ pub async fn handle_switch_model(
     }
 }
 
-/// HTTP handler to abort an in-flight prompt run and cooperatively cancel any child jobs.
 pub async fn handle_abort(AxumPath(id): AxumPath<String>) -> Response {
     let was_running = crate::session::session::is_active_run(&id);
     crate::session::coordinator::interrupt_session(&id, "user");

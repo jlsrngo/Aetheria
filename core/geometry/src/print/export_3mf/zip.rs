@@ -1,11 +1,7 @@
-//! OPC ZIP writer (CRC-32 + Deflate method = 8).
 use crate::print::PrintError;
 
 use super::deflate::deflate_rfc1951;
 
-// ============================================================================
-// Pure-Rust OPC ZIP Writer (CRC-32 + Deflate method = 8)
-// ============================================================================
 
 const fn make_crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];
@@ -61,11 +57,10 @@ pub(crate) fn write_zip(entries: &[(&str, &[u8])]) -> crate::print::Result<Vec<u
 
         let crc = zip_crc32(data);
         let flags: u16 = if name.is_ascii() { 0x0000 } else { 0x0800 };
-        let method: u16 = 8; // Deflate
-        let dos_time: u16 = 0x0000; // 00:00:00
-        let dos_date: u16 = 0x0021; // 1980-01-01 (valid calendar date)
+        let method: u16 = 8;
+        let dos_time: u16 = 0x0000;
+        let dos_date: u16 = 0x0021;
 
-        // Local file header
         zip.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
         zip.extend_from_slice(&20u16.to_le_bytes());
         zip.extend_from_slice(&flags.to_le_bytes());
@@ -80,7 +75,6 @@ pub(crate) fn write_zip(entries: &[(&str, &[u8])]) -> crate::print::Result<Vec<u
         zip.extend_from_slice(nb);
         zip.extend_from_slice(&comp);
 
-        // Central directory header
         central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());

@@ -1,4 +1,3 @@
-//! Function-call and primitive evaluation dispatch.
 use super::prelude::*;
 use super::*;
 
@@ -54,7 +53,6 @@ impl<'a> Parser<'a> {
             get_num_any(idx, &[key], def)
         };
 
-        // Math helpers & spatial inspection queries
         match name {
             "sqrt" => {
                 return Ok(Val::Num(check_finite(
@@ -136,7 +134,6 @@ impl<'a> Parser<'a> {
                         "{ctx}: lo ({lo}) must not be greater than hi ({hi})"
                     ));
                 }
-                // max/min rather than f64::clamp, which panics on a NaN bound.
                 return finite_result(x.max(lo).min(hi), &ctx);
             }
             "pow" => {
@@ -201,8 +198,6 @@ impl<'a> Parser<'a> {
                         other => Err(format!("{ctx}: unknown knot_mode '{other}'")),
                     })
                     .transpose()?;
-                // Audit C12/C14: resolution= selects per-span sampling with
-                // validated degree/weights/cyclic/knots; segs= keeps legacy totals.
                 let pts = if let Some(res_v) = kw.get("resolution") {
                     let resolution = whole_count(res_v.as_num(&ctx)?, &ctx)?;
                     crate::core::curves::eval_nurbs_3d_opts(
@@ -400,7 +395,6 @@ impl<'a> Parser<'a> {
                 self.vars.remove(target);
                 return Ok(Val::Bool(true));
             }
-            // Scene-wide glTF export defaults: `pivot("base")`, `smooth(50)`, `flat()` (no mesh argument).
             "pivot" | "smooth" | "flat" if !matches!(pos.first(), Some(Val::Mesh(_))) => {
                 match name {
                     "pivot" => {
@@ -426,7 +420,6 @@ impl<'a> Parser<'a> {
                             .unwrap_or(crate::core::mesh::DEFAULT_SMOOTH_ANGLE_DEG);
                         self.scene.export_settings.smooth_deg = Some(angle.clamp(0.0, 180.0));
                     }
-                    // Bare `flat()`: parts are flat-shaded unless they call `smooth()` themselves.
                     _ => self.scene.export_settings.smooth_deg = Some(0.0),
                 }
                 return Ok(Val::Bool(true));
@@ -589,7 +582,6 @@ impl<'a> Parser<'a> {
                     .map_err(|e| self.map_scene_err(&ctx, e))?;
                 return Ok(Val::Num(added as f64));
             }
-            // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
             "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "bevel" | "shell"
             | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate" | "rot"
             | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
@@ -604,7 +596,6 @@ impl<'a> Parser<'a> {
                 let first = rest.remove(0);
                 let was_list = matches!(first, Val::List(_));
                 let base = self.mesh_or_union(first, &ctx)?;
-                // `union([a, b, c])` / `add([a, b, c])`: the list is the whole operation.
                 if was_list && rest.is_empty() && kw.is_empty() && matches!(name, "add" | "union") {
                     return Ok(Val::Mesh(base));
                 }
@@ -677,8 +668,6 @@ impl<'a> Parser<'a> {
                 }
                 let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "sphere", "segs", segs, 4, 96);
-                // rings= sets the latitude bands explicitly, so a low-poly ball
-                // (e.g. segs=6, rings=4) is possible; the default keeps at least 12.
                 let rings = match kw.get("rings") {
                     Some(v) => {
                         let n = whole_count(v.as_num(&ctx)?, &ctx)?;
@@ -699,8 +688,6 @@ impl<'a> Parser<'a> {
                 }
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "torus", "segs", segs, 3, 96);
-                // rings= sets the tube's cross-section segments explicitly, so a
-                // low-poly ring (e.g. segs=8, rings=4) is possible; the default keeps at least 12.
                 let rings = match kw.get("rings") {
                     Some(v) => {
                         let n = whole_count(v.as_num(&ctx)?, &ctx)?;
@@ -1137,7 +1124,6 @@ impl<'a> Parser<'a> {
             }
         };
 
-        // Optional placement kwargs common to all primitives: rot=, at= (single OR multi-point!), z0=
         if let Some(rot) = kw.get("rot").or_else(|| kw.get("rotate")) {
             let rv = rot.as_vec3(&ctx)?;
             mesh.rotate_deg(rv.x, rv.y, rv.z);

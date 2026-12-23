@@ -1,20 +1,12 @@
-//! Single-source-of-truth operator registry for `rig spec` (progressive topics)
-//! and operator-exact `rig spec --gbnf` constrained-decoding grammars.
 
 use std::fmt::Write;
 
-/// Topic filter for progressive `rig spec` output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpecTopic {
-    /// Default compact core spec (<= 1,000 o200k_base tokens).
     Core,
-    /// 2D physics, SVG vector import, 2D IK/skinning, and 2D engine exports.
     D2,
-    /// Action/combat clips, weapons, traversal, quadrupeds, cloth, facial, duels, retargeting & state machines.
     Gamedev,
-    /// Mechanical linkages, MuJoCo/URDF/OpenUSD, PufferLib RL & active collision avoidance.
     Robotics,
-    /// Complete combined reference across all topics.
     Full,
 }
 
@@ -31,9 +23,6 @@ impl SpecTopic {
     }
 }
 
-/// Complete list of valid BoneDry-Pipe operator names & aliases (3D + 2D), sorted canonically.
-/// Every operator dispatched by `engine.rs` and `engine_2d.rs` is registered here so
-/// `rig spec --gbnf` stays strictly synchronized with the evaluator.
 pub const OPERATOR_NAMES: &[&str] = &[
     "actuate",
     "actuate_2d",
@@ -178,7 +167,6 @@ pub const OPERATOR_NAMES: &[&str] = &[
     "wind_sway_2d",
 ];
 
-/// Compact default Core DSL reference (kept strictly <= 1,000 `o200k_base` tokens).
 pub const SPEC_CORE: &str = r#"# BoneDry-Pipe Core (3D: Z-up m, deg; 2D: Y-up m, CCW deg)
 Syntax: `name = expr | op | op` (multi-line `|`, math `+ - * / sin cos sqrt abs pi`).
 Topics: `rig spec --2d | --gamedev | --robotics | --full | --gbnf`
@@ -217,7 +205,6 @@ Exports (`--out` or `export(rig, clip, out=[...])`):
   2D: .png, .spritesheet.png, .svg, .anim.svg, .spine.json, .godot2d.tscn, .unity2d.json, .puffer2d.py, .bd2d.json
 "#;
 
-/// Focused 2D physics, SVG vector rigging, IK/skinning & 2D engine export reference.
 pub const SPEC_2D: &str = r#"# BoneDry-Pipe 2D Reference (Y-up meters or `units("px", ppu=100)`, CCW degrees)
 Sources & Presets:
   load_svg("art.svg", ppu=100)
@@ -244,7 +231,6 @@ Sources & Presets:
   Exports: .png, .telemetry.png, .spritesheet.png, .svg, .anim.svg, .spine.json, .godot2d.tscn, .unity2d.json, .puffer2d.py, .bd2d.json
 "#;
 
-/// Focused Gamedev character pack, combat, weapons, cloth, traversal, duels & retargeting reference.
 pub const SPEC_GAMEDEV: &str = r#"# BoneDry-Pipe Gamedev Reference (3D & 2D polymorphic)
 Sockets, Weapons & Cloth:
   socket("weapon_R", parent="forearm_R", at=(x,y,z), rot=(rx,ry,rz))
@@ -274,7 +260,6 @@ Ragdoll, Synced Duels, Facial, Props & Engine Packs:
   VFX USD Exports: .usda (points + velocities + accelerations + UsdGeomBasisCurves) | .layered.usda (root + _rig/_anim/_cfx subLayers)
 "#;
 
-/// Focused Robotics, MuJoCo/URDF/OpenUSD & PufferLib RL reference.
 pub const SPEC_ROBOTICS: &str = r#"# BoneDry-Pipe Robotics & RL Reference
 Closed-Loop Mechanisms & Inertia:
   rig_from_parts(root="base", name="gearbox", density=7850) | auto_inertia(density=7850)
@@ -290,7 +275,6 @@ PufferLib C-ABI RL & Bollo Quintic Policy Blend:
   Exports: .mjcf (lossless MuJoCo), .urdf (+ .export_loss_report.json), .usda (UsdPhysics + mjcPhysics), .puffer.py / .puffer2d.py, .telemetry.png
 "#;
 
-/// Render the requested progressive DSL specification topic.
 #[must_use]
 pub fn render_spec(topic: SpecTopic) -> String {
     match topic {
@@ -302,8 +286,6 @@ pub fn render_spec(topic: SpecTopic) -> String {
     }
 }
 
-/// Generate an operator-exact GBNF grammar directly from [`OPERATOR_NAMES`] so constrained
-/// decoding cannot hallucinate unknown operators and never drifts from the evaluator.
 #[must_use]
 pub fn render_gbnf() -> String {
     let mut s = String::with_capacity(2400);

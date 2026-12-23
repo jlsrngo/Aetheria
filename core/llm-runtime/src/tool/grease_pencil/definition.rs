@@ -1,4 +1,3 @@
-//! `grease_pencil` tool schema definition.
 use serde_json::{json, Value};
 
 pub fn grease_pencil_tool_definition() -> Value {

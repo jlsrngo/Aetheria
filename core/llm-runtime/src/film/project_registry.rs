@@ -1,7 +1,3 @@
-//! Per-video project subfolder registry (`<workspace>/projects/<slug>/`).
-//!
-//! Keeps each generated 3D animation project (`scene.json`, `audio/`, `output/`, `.aetheria/`)
-//! isolated in its own subfolder while remaining backwards-compatible with existing project directories.
 
 use crate::paths::contains_path;
 use crate::tool::path_guard::resolve_isolated_path;
@@ -17,7 +13,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// Resolves the explicitly active project directory without falling back to the engine source repo.
 pub fn resolve_active_dir_from_request(
     q: &HashMap<String, String>,
     headers: &HeaderMap,
@@ -95,7 +90,6 @@ pub struct ProjectDeletePayload {
     pub project: String,
 }
 
-/// Converts an arbitrary video title into a safe lowercase kebab-case folder slug.
 pub fn slugify_project_title(title: &str) -> String {
     let mut slug = String::new();
     let mut prev_dash = false;
@@ -119,7 +113,6 @@ pub fn slugify_project_title(title: &str) -> String {
     }
 }
 
-/// Validates a project slug so it cannot escape `<ws_root>/projects/`.
 pub fn is_valid_project_slug(slug: &str) -> bool {
     let s = slug.trim();
     !s.is_empty()
@@ -132,7 +125,6 @@ pub fn is_valid_project_slug(slug: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Extracts an explicit video title prefix (`Storyboard:`, `Judul:`, `Title:`, `Topic:`, `Topik:`).
 pub fn extract_explicit_video_title(prompt: &str) -> Option<String> {
     for raw_line in prompt.lines() {
         let line = raw_line.trim();
@@ -161,8 +153,6 @@ pub fn extract_explicit_video_title(prompt: &str) -> Option<String> {
     None
 }
 
-/// Returns true when the user is asking a hypothetical/planning question rather than asking
-/// to scaffold or build files right now.
 pub fn is_hypothetical_or_planning_question(prompt: &str) -> bool {
     let trimmed = prompt.trim();
     if trimmed.is_empty() {
@@ -205,7 +195,6 @@ pub fn is_hypothetical_or_planning_question(prompt: &str) -> bool {
             .any(|prefix| lower.starts_with(prefix))
 }
 
-/// Returns true when the prompt explicitly requests a brand-new video or multi-scene storyboard.
 pub fn is_new_video_creation_prompt(prompt: &str) -> bool {
     if is_hypothetical_or_planning_question(prompt) {
         return false;
@@ -245,8 +234,6 @@ pub fn is_new_video_creation_prompt(prompt: &str) -> bool {
     lower.contains("scene 1") && lower.contains("scene 2")
 }
 
-/// Returns true when the prompt is an instruction to edit/restyle/fix the current active project
-/// rather than starting a brand-new named video project.
 pub fn is_revision_or_style_adjustment_prompt(prompt: &str) -> bool {
     if is_new_video_creation_prompt(prompt) {
         return false;
@@ -313,7 +300,6 @@ fn is_url_only_or_reference_intro_line(lower_line: &str) -> bool {
         })
 }
 
-/// Extracts a human-readable video title from a user prompt or storyboard text.
 pub fn extract_video_title_from_prompt(prompt: &str) -> Option<String> {
     if let Some(explicit) = extract_explicit_video_title(prompt) {
         return Some(explicit);
@@ -323,7 +309,6 @@ pub fn extract_video_title_from_prompt(prompt: &str) -> Option<String> {
         if line.is_empty() {
             continue;
         }
-        // Strip leading slash commands like `/mg-soft-clay-story /audio:mystery`
         let without_cmds: Vec<&str> = line
             .split_whitespace()
             .skip_while(|tok| tok.starts_with('/'))
@@ -453,7 +438,6 @@ fn inspect_project_dir(dir: &Path, slug: &str) -> StudioProjectInfo {
     }
 }
 
-/// Lists all per-video subfolders inside `<ws_root>/projects/` plus the active project slug.
 pub fn list_studio_projects(ws_root: &Path) -> StudioProjectsState {
     let projects_root = ws_root.join(PROJECTS_DIR_NAME);
     let mut projects = Vec::new();
@@ -496,10 +480,6 @@ pub fn list_studio_projects(ws_root: &Path) -> StudioProjectsState {
     }
 }
 
-/// Resolves the active native 3D project directory (containing `scene.json`, or legacy
-/// `film.json` / `rig-film.json` fallback) inside `<ws_root>/projects/`.
-/// Priority: active project (`projects/<slug>/`) -> most recently updated `projects/<slug>/`
-/// with a project manifest.
 pub fn resolve_active_film_root(ws_root: &Path) -> Option<PathBuf> {
     if let Some(slug) = read_active_project_slug(ws_root) {
         let proj_dir = ws_root.join(PROJECTS_DIR_NAME).join(&slug);
@@ -521,8 +501,6 @@ pub fn resolve_active_film_root(ws_root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Returns the active project directory (`<ws_root>/projects/<slug>`) even before `scene.json`
-/// exists, falling back to `resolve_active_film_root` for the most recent project with a manifest.
 pub fn resolve_active_project_or_film_root(ws_root: &Path) -> Option<PathBuf> {
     if let Some(slug) = read_active_project_slug(ws_root) {
         let proj_dir = ws_root.join(PROJECTS_DIR_NAME).join(&slug);
@@ -533,8 +511,6 @@ pub fn resolve_active_project_or_film_root(ws_root: &Path) -> Option<PathBuf> {
     resolve_active_film_root(ws_root)
 }
 
-/// Creates `<ws_root>/projects/<slug>/` with standard native subdirectories (`audio/`, `output/`)
-/// and selects it as active.
 pub fn create_studio_project(ws_root: &Path, title: &str) -> Result<StudioProjectInfo, String> {
     let base_slug = slugify_project_title(title);
     let ws_str = ws_root.to_string_lossy();
@@ -565,9 +541,6 @@ pub fn create_studio_project(ws_root: &Path, title: &str) -> Result<StudioProjec
     }
 }
 
-/// Ensures an isolated project subfolder exists for a new video/storyboard prompt and selects it.
-/// Reuses the current active project for restyle/revision prompts (without explicit `Storyboard:` /
-/// `Judul:` / `Title:`), or reuses an empty project with matching slug, or creates a new subfolder.
 pub fn ensure_project_for_prompt(
     ws_root: &Path,
     prompt: &str,
@@ -628,7 +601,6 @@ pub fn ensure_project_for_prompt(
     Ok(created)
 }
 
-/// Returns true when the workspace has an active project selection or existing `projects/` subfolders.
 pub fn has_active_project_selection(ws_root: &Path) -> bool {
     if read_active_project_slug(ws_root).is_some() {
         return true;
@@ -637,8 +609,6 @@ pub fn has_active_project_selection(ws_root: &Path) -> bool {
     !state.projects.is_empty()
 }
 
-/// Creates or reuses an isolated `projects/<slug>/` folder derived from an uploaded scene/asset filename
-/// and selects it as active so new file uploads never collide with a previous session's active project.
 pub fn ensure_project_for_uploaded_file(
     ws_root: &Path,
     file_name: &str,
@@ -669,7 +639,6 @@ pub fn ensure_project_for_uploaded_file(
     create_studio_project(ws_root, stem)
 }
 
-/// Selects an existing project subfolder (or clears selection when `slug` is empty).
 pub fn select_studio_project(ws_root: &Path, slug: &str) -> Result<Option<String>, String> {
     let trimmed = slug.trim();
     if trimmed.is_empty() {
@@ -689,7 +658,6 @@ pub fn select_studio_project(ws_root: &Path, slug: &str) -> Result<Option<String
     Ok(Some(trimmed.to_string()))
 }
 
-/// Deletes a single project subfolder `<ws_root>/projects/<slug>/` without affecting others.
 pub fn delete_studio_project(ws_root: &Path, slug: &str) -> Result<Option<String>, String> {
     let trimmed = slug.trim();
     if !is_valid_project_slug(trimmed) {
@@ -727,7 +695,6 @@ fn resolve_dir_opt(
     resolve_active_dir_from_request(q, headers)
 }
 
-/// GET /api/studio/projects
 pub async fn handle_list_projects(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -744,7 +711,6 @@ pub async fn handle_list_projects(
     Json(json!({ "data": list_studio_projects(&ws_root) })).into_response()
 }
 
-/// POST /api/studio/projects/select
 pub async fn handle_select_project(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -763,7 +729,6 @@ pub async fn handle_select_project(
     }
 }
 
-/// POST /api/studio/projects/create
 pub async fn handle_create_project(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -782,7 +747,6 @@ pub async fn handle_create_project(
     }
 }
 
-/// POST /api/studio/projects/delete
 pub async fn handle_delete_project(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -849,20 +813,17 @@ mod tests {
         )
         .unwrap();
 
-        // Newly created p2 should be active
         assert_eq!(
             resolve_active_film_root(&ws).unwrap(),
             ws.join("projects").join("video-kedua")
         );
 
-        // Switch back to p1
         select_studio_project(&ws, "mayat-yang-menipu-hitler").unwrap();
         assert_eq!(
             resolve_active_film_root(&ws).unwrap(),
             ws.join("projects").join("mayat-yang-menipu-hitler")
         );
 
-        // Delete p1; p2 must remain intact and become active
         let next = delete_studio_project(&ws, "mayat-yang-menipu-hitler").unwrap();
         assert_eq!(next.as_deref(), Some("video-kedua"));
         assert!(!ws
@@ -875,7 +836,6 @@ mod tests {
             .join("scene.json")
             .is_file());
 
-        // Path traversal must be rejected
         assert!(delete_studio_project(&ws, "../outside").is_err());
 
         let _ = std::fs::remove_dir_all(&ws);

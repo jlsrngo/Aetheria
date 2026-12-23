@@ -1,10 +1,3 @@
-//! Universal Geometry Construction Engine powered by Forma (`universal_construction`).
-//!
-//! Target architecture pipeline:
-//!   Object Understanding -> Construction IR (`ir.rs`)
-//!   -> Construction Grammar (`grammar.rs`) -> Construction Planner (`planner.rs`)
-//!   -> Forma Geometry Kernel (`geometry::core`)
-//!   -> Quality Evaluation (`GeometryQualityReport`) -> GLB / Rendering / Rigging.
 
 pub mod grammar;
 pub mod ir;

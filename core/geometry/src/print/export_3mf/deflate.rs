@@ -1,10 +1,6 @@
-//! Pure-Rust RFC-1951 Deflate compressor (32 KiB LZ77 + dynamic/fixed/stored blocks).
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-// ============================================================================
-// Pure-Rust RFC-1951 Deflate Compressor (32 KiB LZ77 + Dynamic/Fixed/Stored)
-// ============================================================================
 
 const WINDOW: usize = 32_768;
 const MIN_MATCH: usize = 3;
@@ -209,7 +205,6 @@ fn build_huffman_lengths(freqs: &[u32], max_bits: usize) -> Vec<u8> {
         }
     }
 
-    // Fallback flat balanced assignment (never reached for <=286 symbols with max_bits >= 9 or <=19 with max_bits >= 5)
     let mut lens = vec![0u8; n];
     let bits =
         (active_indices.len().next_power_of_two().trailing_zeros() as usize).clamp(1, max_bits);
@@ -287,11 +282,9 @@ fn rle_encode_code_lengths(lens: &[u8]) -> Vec<(usize, u8, u32)> {
 }
 
 fn encode_block(w: &mut LsbBitWriter, raw: &[u8], tokens: &[LzToken], is_final: bool) {
-    // 1. Stored block bit cost
     let pad_bits = (8 - ((usize::from(w.bitcnt) + 3) % 8)) % 8;
     let stored_bits = 3 + pad_bits + 32 + raw.len() * 8;
 
-    // 2. Fixed Huffman block bit cost
     let mut fixed_bits = 3usize;
     for &tok in tokens {
         match tok {
@@ -308,12 +301,11 @@ fn encode_block(w: &mut LsbBitWriter, raw: &[u8], tokens: &[LzToken], is_final: 
             }
         }
     }
-    fixed_bits += usize::from(fixed_lit_code_and_bits(256).1); // EOB
+    fixed_bits += usize::from(fixed_lit_code_and_bits(256).1);
 
-    // 3. Dynamic Huffman block preparation + bit cost
     let mut lit_freq = [0u32; 286];
     let mut dist_freq = [0u32; 30];
-    lit_freq[256] = 1; // EOB
+    lit_freq[256] = 1;
     for &tok in tokens {
         match tok {
             LzToken::Literal(b) => lit_freq[usize::from(b)] += 1,
@@ -376,7 +368,7 @@ fn encode_block(w: &mut LsbBitWriter, raw: &[u8], tokens: &[LzToken], is_final: 
         w.write_stored_block(raw, is_final);
     } else if fixed_bits <= dyn_bits {
         w.write_bits_lsb(u32::from(is_final), 1);
-        w.write_bits_lsb(1, 2); // BTYPE = 01 (Fixed)
+        w.write_bits_lsb(1, 2);
         for &tok in tokens {
             match tok {
                 LzToken::Literal(b) => {
@@ -403,7 +395,7 @@ fn encode_block(w: &mut LsbBitWriter, raw: &[u8], tokens: &[LzToken], is_final: 
         let cl_codes = assign_canonical_codes(&cl_lens);
 
         w.write_bits_lsb(u32::from(is_final), 1);
-        w.write_bits_lsb(2, 2); // BTYPE = 10 (Dynamic)
+        w.write_bits_lsb(2, 2);
         w.write_bits_lsb((hlit_count - 257) as u32, 5);
         w.write_bits_lsb((hdist_count - 1) as u32, 5);
         w.write_bits_lsb((hclen_count - 4) as u32, 4);
@@ -494,7 +486,6 @@ fn find_best_match(
     }
 }
 
-/// Pure-Rust raw RFC-1951 Deflate stream compressor (no zlib header/trailer).
 pub(crate) fn deflate_rfc1951(data: &[u8]) -> Vec<u8> {
     let mut w = LsbBitWriter::new(data.len() / 2 + 64);
     if data.is_empty() {
@@ -527,7 +518,6 @@ pub(crate) fn deflate_rfc1951(data: &[u8]) -> Vec<u8> {
                 mlen = next_len;
                 mdist = next_dist;
             } else {
-                // Keep original match at `pos`; `pos` is already inserted.
                 tokens.push(LzToken::Match {
                     len: mlen as u16,
                     dist: mdist as u16,

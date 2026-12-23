@@ -1,13 +1,8 @@
-//! Four-view warm studio clay preview PNG.
 use super::lens::StudioLens;
 use super::panel::render_panel_gbuffer;
 use crate::io::normals::compute_crease_corner_normals;
 use crate::io::prelude::*;
 
-/// Export crisp 2×2 4-View Warm Studio Clay PNG (zero GPU, zero deps):
-/// Smooth crease-aware normals + 3-point Oren-Nayar lighting + 12-tap horizon SSAO + cavity darkening.
-/// Top-Left: Conditioned Visual Mesh Iso | Top-Right: Color-Coded Convex Hulls (or Zebra Stripes)
-/// Bottom-Left: Front Elevation Profile   | Bottom-Right: Packed UV Atlas `[0, 1]^2`
 pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec<u8> {
     let mut rgb = vec![0u8; width * height * 3];
     for y in 0..height {
@@ -41,7 +36,6 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
         .map(|h| h * r_scale)
         .collect();
 
-    // Warm alabaster clay default (#DDD4C8 linear), or preserved multi-material base colors
     let warm_clay: [f32; 3] = [0.72, 0.66, 0.58];
     let tri_albedos: Option<Vec<[f32; 3]>> = if asset.mesh.has_materials() {
         Some(
@@ -463,7 +457,6 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
         }
     }
 
-    // Crisp panel dividers
     for x in 0..width {
         let o = (hh * width + x) * 3;
         rgb[o] = 48;

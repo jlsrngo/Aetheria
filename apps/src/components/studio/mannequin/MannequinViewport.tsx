@@ -71,7 +71,6 @@ export const MannequinViewport: React.FC<MannequinViewportProps> = ({
           </div>
         )}
 
-        {/* Skeleton edge lines */}
         <svg
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
@@ -96,7 +95,6 @@ export const MannequinViewport: React.FC<MannequinViewportProps> = ({
           })}
         </svg>
 
-        {/* Interactive motion & pointer dots */}
         {(projected?.dots ?? []).map((dot) => {
           const isSelected = selectedDotId === dot.id;
           const sizePx = dot.draggable ? 16 : 9;
@@ -126,7 +124,6 @@ export const MannequinViewport: React.FC<MannequinViewportProps> = ({
         })}
       </div>
 
-      {/* Keyframe scrub bar */}
       <div className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
         <div className="flex items-center gap-3">
           <span className="font-mono text-[11px] tabular-nums w-16">

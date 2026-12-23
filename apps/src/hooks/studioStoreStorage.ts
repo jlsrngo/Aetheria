@@ -71,7 +71,6 @@ export function loadStoredCompositions(): StudioComposition[] {
       }
     }
   } catch {
-    // Ignore corrupt localStorage entries
   }
   return [];
 }
@@ -80,7 +79,6 @@ export function saveStoredCompositions(compositions: StudioComposition[]): void 
   try {
     localStorage.setItem(STUDIO_STORAGE_KEY, JSON.stringify(compositions));
   } catch {
-    // Ignore storage quota errors
   }
 }
 

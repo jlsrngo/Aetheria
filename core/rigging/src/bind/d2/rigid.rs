@@ -3,7 +3,6 @@ use crate::bind::d2::inertia::{combine_mass_props_2d, compute_mesh2d_inertia, co
 use crate::core::{Link2D, LinkId, Mesh2D, Rig2D, Shape2D, Transform2D, Vec2};
 use std::sync::Arc;
 
-/// Input descriptor for binding a 2D part into a [`Rig2D`].
 #[derive(Debug, Clone)]
 pub struct PartInput2D {
     pub name: String,
@@ -18,8 +17,6 @@ pub struct PartInput2D {
     pub tags: Vec<String>,
 }
 
-/// Bind a set of named 2D parts into a [`Rig2D`] with exact Green's theorem inertia
-/// and automatic Hertel–Mehlhorn convex collision hulls when explicit colliders are absent.
 pub fn bind_rigid_2d(
     rig_name: impl Into<String>,
     root_name: Option<&str>,
@@ -93,7 +90,6 @@ pub fn bind_rigid_2d(
     Ok(rig)
 }
 
-/// Recompute exact 2D inertial properties for all links in a [`Rig2D`] using `density` (kg/m²).
 pub fn recompute_rig2d_inertia(rig: &mut Rig2D, density: f64) {
     let density = density.max(1e-6);
     for link in &mut rig.links {

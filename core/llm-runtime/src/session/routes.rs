@@ -1,4 +1,3 @@
-//! Session CRUD & Message Query Axum HTTP Handlers.
 
 use crate::files::urlencoding_decode;
 use crate::paths::{gen_id, normalize_workspace_path, now_ms};

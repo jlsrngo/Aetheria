@@ -1,4 +1,3 @@
-//! Geometry Nodes tests, grouped by node family.
 
 mod curve;
 mod dag_scatter;

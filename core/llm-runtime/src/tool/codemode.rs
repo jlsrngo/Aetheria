@@ -1,8 +1,3 @@
-//! OpenCode Codemode Execution Sandbox — mirrors `packages/codemode/src/tool.ts`.
-//! Runs self-contained JavaScript inside a `vm.runInNewContext` sandbox with workspace-jailed
-//! helpers (`workspaceDir`, jailed `fs`, `path`, `readText`, `writeText`, `readJson`, `writeJson`,
-//! `exists`, `listDir`, `mkdir`) — zero raw `require`/`process`/`child_process` escape surface —
-//! using interruptible `tokio::process::Command` with `kill_on_drop(true)` and timeout enforcement.
 
 use serde_json::{json, Value};
 use std::path::Path;
@@ -384,7 +379,6 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("mkdir");
         let ws = tmp.to_string_lossy().to_string();
 
-        // 1. Valid workspace read/write works cleanly
         let ok_res = execute_codemode(
             "sess_cm_ok",
             &ws,
@@ -402,7 +396,6 @@ mod tests {
         );
         assert!(ok_res["output"].as_str().unwrap().contains("42"));
 
-        // 2. Attempting raw `require('fs')` fails inside VM sandbox
         let req_res = execute_codemode(
             "sess_cm_req",
             &ws,
@@ -416,7 +409,6 @@ mod tests {
             req_res
         );
 
-        // 3. Attempting parent directory traversal via jailed `fs` is blocked
         let esc_res = execute_codemode(
             "sess_cm_esc",
             &ws,

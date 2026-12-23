@@ -1,7 +1,3 @@
-//! Deterministic pure-CPU 3D procedural noise primitives (`noise3d.rs`).
-//!
-//! Coordinates operate in 3D object space by default so surfaces evaluated across
-//! UV chart boundaries remain continuous with zero chart seam discontinuities.
 
 #[inline]
 pub fn hash3_u32(x: i32, y: i32, z: i32, seed: u32) -> u32 {
@@ -29,7 +25,6 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// Smooth trilinear 3D value noise in `[0.0, 1.0]`.
 pub fn value_noise_3d(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     let ix = x.floor() as i32;
     let iy = y.floor() as i32;
@@ -78,7 +73,6 @@ fn grad3(hash: u32, dx: f32, dy: f32, dz: f32) -> f32 {
     }
 }
 
-/// Smooth 3D gradient (Perlin) noise normalized to `[0.0, 1.0]`.
 pub fn perlin_noise_3d(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     let ix = x.floor() as i32;
     let iy = y.floor() as i32;
@@ -113,12 +107,6 @@ pub fn perlin_noise_3d(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     (lerp(y0, y1, uz) * 0.5 + 0.5).clamp(0.0, 1.0)
 }
 
-/// 3D Fractal Brownian Motion over:
-/// - `0`: Value
-/// - `1`: Perlin
-/// - `2`: Ridged
-/// - `3`: Multifractal (multiplicative Perlin cascade)
-/// - `4`: HeteroTerrain (slope-modulated fractal height)
 pub fn fbm_3d(kind: u8, x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 {
     if kind == 3 {
         let mut freq = 1.0f32;
@@ -175,7 +163,6 @@ pub fn fbm_3d(kind: u8, x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 
     }
 }
 
-/// Blender Cycles `lookup3` `hash_uint3` finalizer used by `ShaderNodeTexNoise`.
 fn hash_uint3_lookup3(kx: i32, ky: i32, kz: i32) -> u32 {
     let mut a = 0xdead_beefu32.wrapping_add(12 + 13).wrapping_add(kx as u32);
     let mut b = 0xdead_beefu32.wrapping_add(12 + 13).wrapping_add(ky as u32);
@@ -239,7 +226,6 @@ fn blender_snoise_3d(x: f32, y: f32, z: f32) -> f32 {
     0.5 * (0.9820 * lerp(nxy0, nxy1, w)) + 0.5
 }
 
-/// Blender 5.3.1 Cycles `ShaderNodeTexNoise` 3D fBM (`normalize = true`).
 pub fn blender_noise_fbm_3d(x: f32, y: f32, z: f32, detail: f32, roughness: f32, lacunarity: f32) -> f32 {
     let mut fscale = 1.0f32;
     let mut amp = 1.0f32;
@@ -255,7 +241,6 @@ pub fn blender_noise_fbm_3d(x: f32, y: f32, z: f32, detail: f32, roughness: f32,
     if maxamp > 0.0 { total / maxamp } else { 0.5 }
 }
 
-/// Blender 5.0+ Cycles/OSL Voronoi cell hash (`hash_pcg3d_i`).
 fn hash_int3_to_float3(ix: i32, iy: i32, iz: i32) -> [f32; 3] {
     let mut vx = ix.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
     let mut vy = iy.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -277,7 +262,6 @@ fn hash_int3_to_float3(ix: i32, iy: i32, iz: i32) -> [f32; 3] {
     ]
 }
 
-/// Deterministic 3D Worley/Voronoi cellular field returning `(f1, f2_minus_f1, cell_id)` in `[0, ~1]`.
 pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f32) {
     let ix = x.floor() as i32;
     let iy = y.floor() as i32;
@@ -316,7 +300,6 @@ pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f
     (d1, (d2 - d1).max(0.0), best_id)
 }
 
-/// Voronoi feature point for a cell, identical distribution to `worley_3d`.
 fn voronoi_point(cx: i32, cy: i32, cz: i32, jitter: f32, _seed: u32) -> [f32; 3] {
     let jit = jitter.clamp(0.0, 1.0);
     let h = hash_int3_to_float3(cx, cy, cz);
@@ -332,9 +315,6 @@ fn smoothstep01(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// K-MAT13 Blender Voronoi Smooth F1 (Cycles `voronoi_smooth_f1` polynomial
-/// smooth-min iteration over the -2..2 neighborhood; `smoothness` is the
-/// already-scaled kernel parameter `clamp(user/2, 0, 0.5)`).
 pub fn voronoi_smooth_f1_3d(x: f32, y: f32, z: f32, jitter: f32, smoothness: f32, seed: u32) -> f32 {
     let k = smoothness.clamp(0.0, 0.5);
     let (ix, iy, iz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
@@ -362,8 +342,6 @@ pub fn voronoi_smooth_f1_3d(x: f32, y: f32, z: f32, jitter: f32, smoothness: f32
     smooth_distance.max(0.0)
 }
 
-/// K-MAT13 Blender Voronoi Distance to Edge (exact Cycles algorithm:
-/// closest point, then min over neighbors of the edge-bisector distance).
 pub fn voronoi_distance_to_edge_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> f32 {
     let (ix, iy, iz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
     let mut closest: Option<[f32; 3]> = None;
@@ -405,8 +383,6 @@ pub fn voronoi_distance_to_edge_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u3
     if min_edge.is_finite() { min_edge.max(0.0) } else { 0.0 }
 }
 
-/// K-MAT13 Blender Voronoi N-Sphere Radius (half distance from the closest
-/// feature point to its nearest neighbor feature point, Cycles formula).
 pub fn voronoi_n_sphere_radius_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> f32 {
     let (ix, iy, iz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
     let mut closest: Option<([f32; 3], [i32; 3])> = None;
@@ -447,7 +423,6 @@ fn hash4_f32(x: i32, y: i32, z: i32, w: i32, seed: u32) -> f32 {
     ((a ^ b) & 0xFFFF) as f32 / 65535.0
 }
 
-/// K-MAT13 4D value noise in `[0,1]` (quintic fade, 16 corners).
 pub fn value_noise_4d(x: f32, y: f32, z: f32, w: f32, seed: u32) -> f32 {
     let (ix, iy, iz, iw) = (x.floor() as i32, y.floor() as i32, z.floor() as i32, w.floor() as i32);
     let (ux, uy, uz, uw) = (fade(x - ix as f32), fade(y - iy as f32), fade(z - iz as f32), fade(w - iw as f32));
@@ -471,7 +446,6 @@ pub fn value_noise_4d(x: f32, y: f32, z: f32, w: f32, seed: u32) -> f32 {
 
 #[inline]
 fn grad4(hash: u32, dx: f32, dy: f32, dz: f32, dw: f32) -> f32 {
-    // Ken Perlin's 4D gradient set (16 gradients).
     match hash & 15 {
         0 => dx + dy + dz + dw,
         1 => dy - dx + dz + dw,
@@ -492,7 +466,6 @@ fn grad4(hash: u32, dx: f32, dy: f32, dz: f32, dw: f32) -> f32 {
     }
 }
 
-/// K-MAT13 4D Perlin gradient noise normalized to `[0,1]`.
 pub fn perlin_noise_4d(x: f32, y: f32, z: f32, w: f32, seed: u32) -> f32 {
     let (ix, iy, iz, iw) = (x.floor() as i32, y.floor() as i32, z.floor() as i32, w.floor() as i32);
     let (fx, fy, fz, fw) = (x - ix as f32, y - iy as f32, z - iz as f32, w - iw as f32);
@@ -518,18 +491,15 @@ pub fn perlin_noise_4d(x: f32, y: f32, z: f32, w: f32, seed: u32) -> f32 {
             }
         }
     }
-    // 4D gradient magnitude peaks near sqrt(4)*... normalize to [0,1].
     (0.5 + acc * 0.5).clamp(0.0, 1.0)
 }
 
-/// 3D distorted sine wave / marble band pattern in `[0, 1]`.
 pub fn wave_3d(x: f32, y: f32, z: f32, distortion: f32, octaves: u32, seed: u32) -> f32 {
     let n = fbm_3d(1, x, y, z, octaves.clamp(1, 6), seed) * 2.0 - 1.0;
     let phase = (x + y + z) * std::f32::consts::TAU + n * distortion * std::f32::consts::PI;
     (0.5 + 0.5 * phase.sin()).clamp(0.0, 1.0)
 }
 
-/// Oriented 2D Gabor harmonic noise in `[0, 1]`.
 pub fn gabor_2d(u: f32, v: f32, angle_rad: f32, bandwidth: f32, seed: u32) -> f32 {
     let (sa, ca) = angle_rad.sin_cos();
     let ru = u * ca + v * sa;
@@ -554,7 +524,6 @@ pub fn gabor_2d(u: f32, v: f32, angle_rad: f32, bandwidth: f32, seed: u32) -> f3
     (0.5 + 0.35 * sum).clamp(0.0, 1.0)
 }
 
-/// Brick masonry height / mortar mask (`0.0` in mortar, `[0.35..1.0]` varied per brick).
 pub fn brick_2d(u: f32, v: f32, mortar_size: f32, seed: u32) -> f32 {
     let row = v.floor() as i32;
     let stagger = if (row & 1) != 0 { 0.5 } else { 0.0 };
@@ -569,7 +538,6 @@ pub fn brick_2d(u: f32, v: f32, mortar_size: f32, seed: u32) -> f32 {
     (0.45 + 0.55 * hash3_f32(col, row, 0, seed)).clamp(0.0, 1.0)
 }
 
-/// Normalized triplanar blend weights `[wx, wy, wz]` summing to `1.0`.
 pub fn triplanar_weights(normal: [f32; 3], sharpness: f32) -> [f32; 3] {
     let p = sharpness.clamp(1.0, 16.0);
     let ax = normal[0].abs().powf(p);
@@ -583,7 +551,6 @@ pub fn triplanar_weights(normal: [f32; 3], sharpness: f32) -> [f32; 3] {
     }
 }
 
-/// Samples a scalar `eval(px, py, pz)` cleanly using triplanar weights over YZ, XZ, and XY projections.
 pub fn triplanar_sample_scalar(
     pos: [f32; 3],
     normal: [f32; 3],

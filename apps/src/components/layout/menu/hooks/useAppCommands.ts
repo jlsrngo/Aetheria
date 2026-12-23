@@ -36,11 +36,8 @@ export function useAppCommands({
 
   const paste = useCallback(async () => {
     try {
-      // Rely on native browser/WebView paste command without async navigator.clipboard.readText()
-      // so WebView2 does not show a recurring "See text and images copied to the clipboard" prompt.
       document.execCommand("paste");
     } catch {
-      // Ignore if native execCommand("paste") is unsupported in current context
     }
   }, []);
 

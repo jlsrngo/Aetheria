@@ -73,7 +73,6 @@ describe("VSE panel math (K-CMP20)", () => {
 
   it("resolves visible strips in channel order, mute excluded", () => {
     expect(visibleStripsAtFrame(strips, 12).map((s) => s.id)).toEqual(["bg", "fg"]);
-    // Inclusive end frame; muted vo never shows.
     expect(visibleStripsAtFrame(strips, 36).map((s) => s.id)).toEqual(["fg"]);
     expect(visibleStripsAtFrame(strips, 37)).toEqual([]);
     expect(channelLabel(3, [{ index: 3, name: "Grade" }])).toBe("Grade");

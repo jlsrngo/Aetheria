@@ -1,4 +1,3 @@
-//! Production GLB export: node pivots (`pivot(...)`) and the scene auto-smooth default (`smooth(35)`).
 use geometry::core::export_opts::ExportSettings;
 use geometry::core::{Pivot, Scene};
 use geometry::lang::{eval_script, Dialect};
@@ -26,7 +25,6 @@ fn translation(n: &Value) -> [f64; 3] {
     }
 }
 
-/// Local (node-space) POSITION bounds of a node's first primitive, glTF Y-up metres.
 fn local_bounds(json: &Value, n: &Value) -> ([f64; 3], [f64; 3]) {
     let mesh = &json["meshes"][n["mesh"].as_u64().expect("test setup") as usize];
     let acc = &json["accessors"][mesh["primitives"][0]["attributes"]["POSITION"].as_u64().expect("test setup") as usize];
@@ -56,7 +54,6 @@ fn default_export_keeps_world_space_vertices_and_no_translation() {
     assert!(n.get("translation").is_none(), "legacy output must not gain a node translation");
     let bb = s.get_part("crate").unwrap().aabb();
     let (lo, _) = local_bounds(&json, n);
-    // Y-up: (x, y, z) -> (x, z, -y)
     assert!(close(lo, [bb.min.x, bb.min.z, -bb.max.y]), "{lo:?}");
 }
 
@@ -71,7 +68,6 @@ fn scene_pivot_base_moves_node_origin_to_bottom_centre_without_moving_the_part()
     assert!(close(t, [cx, bb.min.z, -cy]), "node translation {t:?} should be the bottom centre");
     let (lo, hi) = local_bounds(&json, n);
     assert!(lo[1].abs() < 1e-5, "geometry should sit on the node origin (local min y = {})", lo[1]);
-    // World placement unchanged: local bounds + translation == original world bounds.
     let world_lo = [lo[0] + t[0], lo[1] + t[1], lo[2] + t[2]];
     let world_hi = [hi[0] + t[0], hi[1] + t[1], hi[2] + t[2]];
     assert!(close(world_lo, [bb.min.x, bb.min.z, -bb.max.y]), "{world_lo:?}");
@@ -113,13 +109,11 @@ fn scene_smooth_default_applies_to_untouched_parts_only() {
     let flat_json = glb_json(&flat_ref.export_scene_glb_bytes(true).unwrap());
     let flat_verts = vertex_count(&flat_json, node(&flat_json, "ball"));
 
-    // With no statement, parts are auto-smoothed at the built-in angle.
     let d = run("ball = sphere(1)\n");
     assert_eq!(d.export_settings.smooth_deg, None);
     let d_json = glb_json(&d.export_scene_glb_bytes(true).unwrap());
     assert!(vertex_count(&d_json, node(&d_json, "ball")) * 2 < flat_verts, "built-in default welds shared normals");
 
-    // A bare smooth() sets the scene default; an explicit flat() on a part still wins.
     let s = run("smooth(50)\nball = sphere(1)\nfacet = sphere(1) | flat()\n");
     assert_eq!(s.export_settings.smooth_deg, Some(50.0));
     let json = glb_json(&s.export_scene_glb_bytes(true).unwrap());

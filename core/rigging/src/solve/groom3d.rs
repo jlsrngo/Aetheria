@@ -1,9 +1,3 @@
-//! Guide-driven 3D XPBD Groom Curve Solver (`simulate_groom_3d`).
-//!
-//! Simulates sparse physical XPBD guide strands (`GroomCurves3D::guide_rest_cvs`) with
-//! inextensible segment stretch constraints, bending stiffness, aerodynamic wind gusts,
-//! body capsule collisions, and periodic loop warm-up, then interpolates dense clumped
-//! render strands (`num_strands`) for `UsdGeomBasisCurves` export and zero-GPU rendering.
 
 use crate::solve::cloth3d::ClothSim3DConfig;
 use crate::core::{Clip, GroomCurves3D, GroomTrack3D, RigGraph, Vec3};
@@ -35,7 +29,6 @@ fn solve_groom_one(
     let h = dt_frame / (substeps as f64);
     let iters = cfg.iterations.clamp(2, 12);
 
-    // Precompute rest segment lengths & local rest directions for each guide strand
     let mut seg_lens: Vec<Vec<f64>> = Vec::with_capacity(n_guides);
     let mut bend_lens: Vec<Vec<f64>> = Vec::with_capacity(n_guides);
     for strand in &groom.guide_rest_cvs {
@@ -49,12 +42,10 @@ fn solve_groom_one(
         bend_lens.push(bl);
     }
 
-    // Current positions & velocities of simulated guides: [guide][cv]
     let mut pos: Vec<Vec<Vec3>> = groom.guide_rest_cvs.clone();
     let mut prev_pos: Vec<Vec<Vec3>> = pos.clone();
     let mut vel: Vec<Vec<Vec3>> = vec![vec![Vec3::ZERO; cvs]; n_guides];
 
-    // Precompute body collision spheres (head + chest capsules approximated as spheres)
     let attach_id = groom.attach_link;
     let body_links: Vec<(usize, f64)> = rig
         .links
@@ -86,7 +77,6 @@ fn solve_groom_one(
         let poses = clip.sample_all_links(rig, t);
         let attach_tf = poses[attach_id.0];
 
-        // Gusty wind + slipstream
         let gust = 1.0 + cfg.gust_amp * (t * std::f64::consts::TAU * cfg.gust_hz).sin();
         let wind = cfg.wind * gust;
 
@@ -96,7 +86,6 @@ fn solve_groom_one(
                 pos[g][0] = root_w;
                 vel[g][0] = Vec3::ZERO;
 
-                // Symplectic prediction for free CVs
                 for k in 1..cvs {
                     prev_pos[g][k] = pos[g][k];
                     let rel_v = vel[g][k] - wind;
@@ -106,10 +95,8 @@ fn solve_groom_one(
                     pos[g][k] += vel[g][k] * h;
                 }
 
-                // XPBD stretch + 2-hop bending iterations
                 for _ in 0..iters {
                     pos[g][0] = root_w;
-                    // Distance stretch
                     for k in 0..(cvs - 1) {
                         let d = pos[g][k + 1] - pos[g][k];
                         let len = d.length();
@@ -123,7 +110,6 @@ fn solve_groom_one(
                             }
                         }
                     }
-                    // 2-hop bending stiffness
                     for k in 0..cvs.saturating_sub(2) {
                         let d = pos[g][k + 2] - pos[g][k];
                         let len = d.length();
@@ -140,7 +126,6 @@ fn solve_groom_one(
                             }
                         }
                     }
-                    // Body sphere collision push-out
                     if cfg.collide_body {
                         for &(li, rad) in &body_links {
                             let center = poses[li].pos;
@@ -153,7 +138,6 @@ fn solve_groom_one(
                             }
                         }
                     }
-                    // Floor clamp
                     if let Some(gz) = cfg.ground_z {
                         for k in 1..cvs {
                             if pos[g][k].z < gz + 0.01 {
@@ -179,11 +163,9 @@ fn solve_groom_one(
         guide_frames[last] = guide_frames[0].clone();
     }
 
-    // Guide-driven clumped interpolation -> dense render strands (deterministic Fibonacci-like spread)
     let n_strands = groom.num_strands.max(n_guides);
     let mut frames = Vec::with_capacity(nf);
 
-    // Precompute per-strand guide pair (g0, g1, alpha) + deterministic local radial jitter
     let mut strand_specs: Vec<(usize, usize, f64, Vec3)> = Vec::with_capacity(n_strands);
     for s in 0..n_strands {
         let u = if n_strands > 1 {
@@ -195,7 +177,6 @@ fn solve_groom_one(
         let g0 = (gf.floor() as usize).min(n_guides - 1);
         let g1 = (g0 + 1).min(n_guides - 1);
         let alpha = (gf - g0 as f64).clamp(0.0, 1.0);
-        // Deterministic pseudo-random offset around guide cross-section
         let h1 = ((s as f64 * 12.9898).sin() * 43_758.5453).fract();
         let h2 = ((s as f64 * 78.233).sin() * 24_634.6345).fract();
         let ang = h1 * std::f64::consts::TAU;
@@ -212,7 +193,6 @@ fn solve_groom_one(
                 let v = (k as f64) / ((cvs - 1) as f64);
                 let interp = g_frame[g0][k].lerp(g_frame[g1][k], alpha);
                 let clump_target = g_frame[nearest][k];
-                // Clump increases smoothly toward the strand tip while keeping scalp roots distributed
                 let clump_w = groom.clump * (v * v);
                 let base_p = interp.lerp(clump_target, clump_w);
                 let spread_w = 1.0 - 0.85 * clump_w;
@@ -230,7 +210,6 @@ fn solve_groom_one(
     }
 }
 
-/// Simulate all [`GroomCurves3D`] attached to `rig` over `clip` and return baked [`GroomTrack3D`]s.
 #[must_use]
 pub fn simulate_grooms_3d(
     rig: &RigGraph,

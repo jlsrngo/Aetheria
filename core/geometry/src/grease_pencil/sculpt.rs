@@ -1,11 +1,7 @@
-//! GP sculpt brushes and vertex paint (kernel K-GP10 / C4): pure
-//! functions over [`GpStrokeData`] with a smooth radial falloff.
-//! Strength semantics per mode are documented on [`gp_sculpt_stroke`].
 
 use crate::core::math::Vec3;
 use crate::grease_pencil::interpolate::GpStrokeData;
 
-/// Sculpt brush mode (subset of Blender's 9 GP sculpt brushes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpSculptMode {
     Smooth,
@@ -19,19 +15,13 @@ pub enum GpSculptMode {
     Clone,
 }
 
-/// Brush parameters shared by sculpt modes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpSculptParams {
     pub mode: GpSculptMode,
     pub center: Vec3,
     pub radius: f64,
-    /// Mode amount: radius delta (Thickness), pressure scale factor
-    /// delta (Strength), max offset in meters (Randomize/Push), blend
-    /// factor 0..1 (Pinch), angle in radians (Twist).
     pub strength: f64,
-    /// Drag vector for Grab; clone offset for Clone.
     pub delta: Vec3,
-    /// Twist axis through `center`.
     pub axis: Vec3,
     pub seed: u64,
 }
@@ -79,7 +69,6 @@ fn rotate_around_axis(p: Vec3, center: Vec3, axis: Vec3, angle: f64) -> Vec3 {
     center + v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
 }
 
-/// Applies a sculpt brush to one stroke.
 pub fn gp_sculpt_stroke(stroke: &GpStrokeData, params: &GpSculptParams) -> GpStrokeData {
     let mut out = stroke.clone();
     let n = out.points.len();
@@ -240,7 +229,6 @@ pub fn gp_sculpt_stroke(stroke: &GpStrokeData, params: &GpSculptParams) -> GpStr
     out
 }
 
-/// Weight paint brush mode (Blender GP weight paint equivalent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpWeightPaintMode {
     Draw,
@@ -249,7 +237,6 @@ pub enum GpWeightPaintMode {
     Smear,
 }
 
-/// Applies a weight-paint brush stroke to per-point vertex weights in `[0, 1]`.
 #[allow(clippy::too_many_arguments)]
 pub fn gp_weight_paint_stroke(
     weights: &mut [f32],
@@ -344,7 +331,6 @@ pub fn gp_weight_paint_stroke(
     }
 }
 
-/// Vertex color paint mode (subset of Blender's GP vertex paint).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpVertexPaintMode {
     Average,
@@ -353,8 +339,6 @@ pub enum GpVertexPaintMode {
     Smear,
 }
 
-/// Applies vertex paint to one stroke. `color` is the brush color;
-/// `strength` blends 0..1 (clamped).
 pub fn gp_vertex_paint_stroke(
     stroke: &GpStrokeData,
     mode: GpVertexPaintMode,
@@ -572,7 +556,6 @@ mod tests {
             [1.0, 0.0, 0.0, 1.0],
             1.0,
         );
-        // Neighbours are black too, so blur keeps black (no crash, finite).
         assert!(blurred.colors[1].iter().all(|v| v.is_finite()));
     }
 
@@ -586,15 +569,14 @@ mod tests {
         s.colors = vec![
             [1.0, 0.0, 0.0, 1.0],
             [0.0, 0.0, 1.0, 1.0],
-            [0.0, 1.0, 0.0, 1.0], // outside brush
+            [0.0, 1.0, 0.0, 1.0],
         ];
-        // Center equidistant from 0 and 1, large radius so falloff ~1 on both.
         let avg = gp_vertex_paint_stroke(
             &s,
             GpVertexPaintMode::Average,
             Vec3::new(0.5, 0.0, 0.0),
             5.0,
-            [0.0, 1.0, 0.0, 1.0], // ignored in Average mode
+            [0.0, 1.0, 0.0, 1.0],
             1.0,
         );
         assert!((avg.colors[0][0] - avg.colors[1][2]).abs() < 1e-9);
@@ -650,7 +632,6 @@ mod tests {
             Vec3::ZERO,
             GpWeightPaintMode::Average,
         );
-        // Points 0 and 1 are equidistant -> average is 0.5, both move toward 0.5.
         assert!(w_avg[0] > 0.0 && w_avg[1] < 1.0);
         assert_eq!(w_avg[2], 0.5);
 

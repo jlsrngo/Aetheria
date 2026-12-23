@@ -1,4 +1,3 @@
-//! Session-history conversion into OpenAI-compatible chat messages.
 use serde_json::{json, Value};
 
 use super::failures::{
@@ -6,13 +5,10 @@ use super::failures::{
     extract_subagent_session_id, normalize_tool_failure_buckets, partner_resolved_buckets,
 };
 
-/// Converts session history into formatted OpenAI-compatible chat messages (default vision enabled).
 pub fn build_chat_messages(effective_history: &[Value], sys_prompt: &str) -> Vec<Value> {
     build_chat_messages_with_options(effective_history, sys_prompt, true)
 }
 
-/// Converts session history into formatted OpenAI-compatible chat messages, respecting
-/// `model_supports_vision` and preserving multi-step causal ordering and `extra_content`.
 pub fn build_chat_messages_with_options(
     effective_history: &[Value],
     sys_prompt: &str,
@@ -28,8 +24,6 @@ pub fn build_chat_messages_with_options(
         .unwrap_or(0);
     let active_history = &effective_history[compact_start_idx..];
 
-    // Pre-scan clean assistant turns so buckets resolved in a later turn j > i
-    // do not keep carrying stale `[UNRESOLVED TOOL ERRORS IN TURN]` warnings on turn i.
     let mut latest_resolved_turn_by_bucket: std::collections::HashMap<(String, String), usize> =
         std::collections::HashMap::new();
     let mut cross_turn_failed_subagent_buckets: std::collections::HashMap<
@@ -165,10 +159,6 @@ pub fn build_chat_messages_with_options(
         } else if mtype == "assistant" {
             let parts = m.get("content").and_then(|v| v.as_array());
 
-            // Preserve multi-step causal boundaries: walk `parts` in order so intervening text
-            // between tool batches emits separate (assistant -> tool -> assistant) steps instead
-            // of collapsing every step into one synthetic parallel batch. Keep outputs/args stable
-            // across turns so provider KV prompt-cache prefixes never invalidate.
             let mut pending_text = String::new();
             let mut pending_reasoning = String::new();
             let mut pending_reasoning_field: Option<String> = None;

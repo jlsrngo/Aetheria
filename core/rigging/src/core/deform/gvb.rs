@@ -1,12 +1,3 @@
-//! Geodesic Voxel Binding (GVB), Optimized Centers of Rotation (CoR) Skinning, and
-//! Skin-Collapse Pinch Diagnostics (`gvb.rs`).
-//!
-//! Single-authority delegation over vendored `bonedry-bind` (`wrong-nebula/bonedry`, MIT,
-//! commit `a2cc208`):
-//! - Dionne & de Lasa (2013/2014) Geodesic Voxel Binding -> `crate::bind::bind_geodesic_voxel`
-//! - Le & Hodgins (SIGGRAPH 2016) Optimized Centers of Rotation (triangle-adjacency BFS) ->
-//!   `crate::bind::compute_cor_centers` & `crate::bind::deform_cor`
-//! - Triangle-area skin collapse diagnostic (`detect_skin_collapse`)
 
 use crate::core::bridge::forma_poly_to_rig_mesh;
 use crate::core::skeleton::{BoneWorldPose, RigSkeleton};
@@ -69,11 +60,6 @@ fn build_skinned_mesh(
     }
 }
 
-/// Dionne & de Lasa (2013/2014) Geodesic Voxel Binding on any arbitrary `geometry::core::PolyMesh`,
-/// delegated directly to `crate::bind::bind_geodesic_voxel`.
-///
-/// Propagates geodesic distance *only through solid interior & boundary voxels* (never jumping
-/// across empty air gaps between close limbs/fingers/skirts), eliminating Euclidean cross-bleed.
 pub fn bind_forma_mesh_geodesic_voxel(
     part_name: impl Into<String>,
     mesh: &PolyMesh,
@@ -122,7 +108,6 @@ pub fn bind_forma_mesh_geodesic_voxel(
         joint_links.push(lid);
     }
 
-    // Map caller falloff_power (typically 2.0..4.0) to BoneDry stiffness alpha in [0.0, 1.0].
     let stiffness = (((falloff_power as f64) - 2.0) / 1.0).clamp(0.0, 1.0);
     let cfg = GvbConfig {
         resolution: grid_res.clamp(12, 160),
@@ -143,8 +128,6 @@ pub fn bind_forma_mesh_geodesic_voxel(
             js[3] as usize,
         ];
         let mut weights = *ws;
-        // Prune faint cross-shell/noise bleed (< 2.5%, standard glTF skinning cleanup)
-        // and renormalize partition of unity.
         for k in 1..4 {
             if weights[k] < 0.025 {
                 weights[k] = 0.0;
@@ -169,8 +152,6 @@ pub fn bind_forma_mesh_geodesic_voxel(
     })
 }
 
-/// Precomputes Le & Hodgins (SIGGRAPH 2016) area-weighted optimal Centers of Rotation `p*_i`
-/// per vertex by delegating directly to `crate::bind::compute_cor_centers` (triangle-adjacency BFS).
 pub fn compute_cor_centers(mesh: &PolyMesh, binding: &SkinBinding, _sigma: f32) -> Vec<Vec3> {
     if mesh.verts.is_empty() || binding.vertex_weights.len() != mesh.verts.len() {
         return Vec::new();
@@ -182,9 +163,6 @@ pub fn compute_cor_centers(mesh: &PolyMesh, binding: &SkinBinding, _sigma: f32) 
         .collect()
 }
 
-/// Evaluates Le & Hodgins (2016) Optimized Centers of Rotation (CoR) Skinning on a Forma `PolyMesh`
-/// by delegating directly to `crate::bind::deform_cor`.
-/// Eliminates both LBS candy-wrapper collapse and DQS joint bulging.
 pub fn evaluate_cor_skinning(
     mesh: &PolyMesh,
     poses: &BTreeMap<String, BoneWorldPose>,
@@ -215,8 +193,6 @@ pub fn evaluate_cor_skinning(
         .collect())
 }
 
-/// Evaluates Linear Blend Skinning (LBS) on a Forma `PolyMesh` by delegating directly to
-/// `crate::bind::deform_lbs` (single-authority BoneDry LBS kernel).
 pub(crate) fn evaluate_lbs_skinning_mesh(
     mesh: &PolyMesh,
     poses: &BTreeMap<String, BoneWorldPose>,
@@ -245,8 +221,6 @@ pub(crate) fn evaluate_lbs_skinning_mesh(
         .collect())
 }
 
-/// Evaluates objective LBS skinning quality metrics (fragility, stretch/normal variance, ARAP
-/// membrane energy, Jacobian sigma-ratio) via `crate::bind::skin_quality`.
 pub fn evaluate_forma_skin_quality(
     part_name: &str,
     mesh: &PolyMesh,
@@ -318,7 +292,6 @@ pub fn evaluate_forma_skin_quality(
     Ok(bd_skin_quality(&graph, &skinned, cfg))
 }
 
-/// Diagnostic report from [`detect_skin_collapse`] checking triangle-area pinch / candy-wrapper collapse.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkinCollapseReport {
@@ -328,8 +301,6 @@ pub struct SkinCollapseReport {
     pub passed: bool,
 }
 
-/// Detects severe triangle-area collapse (`deformed_area / rest_area < min_area_ratio`)
-/// caused by candy-wrapper twist or bad weights (matching BoneDry `organic.rs::SKIN_COLLAPSE`).
 pub fn detect_skin_collapse(
     rest_mesh: &PolyMesh,
     deformed_verts: &[Vec3],

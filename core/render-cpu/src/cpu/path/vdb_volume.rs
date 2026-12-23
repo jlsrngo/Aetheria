@@ -1,9 +1,3 @@
-//! OpenVDB (`.vdb`) Binary Sparse Volumetric Grid Codec & Bridge (`render-cpu`, roadmap M39).
-//!
-//! Implements spec-aligned OpenVDB File Format v224 (`" BDV\0\0\0\0"` magic, `GridDescriptor`
-//! stream offsets, `MetaMap`, `AffineMap` voxel-to-world transform, and hierarchical
-//! `Tree_float_5_4_3` sparse B+Tree topology with `8x8x8` `LeafNode` voxel blocks) cleanly
-//! interoperating with [`crate::cpu::volume::VolumeGridBox`].
 
 use crate::cpu::volume::VolumeGridBox;
 use crate::ir::Vec3;
@@ -17,14 +11,10 @@ pub const OPENVDB_LIB_MAJOR: u32 = 8;
 pub const OPENVDB_LIB_MINOR: u32 = 1;
 pub const COMPRESS_NONE: u32 = 0;
 
-/// Sparse `8x8x8` OpenVDB LeafNode (`Log2Dim = 3`) in grid index coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VdbLeaf8 {
-    /// Lower-corner index coordinate divisible by 8.
     pub origin: [i32; 3],
-    /// Active voxel bitmask (`512` bits across `8` little-endian `u64` words).
     pub value_mask: [u64; 8],
-    /// 512 voxel float values ordered `((x & 7) * 64) + ((y & 7) * 8) + (z & 7)`.
     pub values: Vec<f32>,
 }
 
@@ -61,17 +51,13 @@ impl VdbLeaf8 {
     }
 }
 
-/// Sparse scalar `f32` OpenVDB grid (`Tree_float_5_4_3`) with affine voxel-to-world transform.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VdbFloatGrid {
     pub name: String,
     pub grid_class: String,
     pub background: f32,
-    /// Row-major 4x4 affine matrix mapping continuous voxel index `[i, j, k, 1]` to world space.
     pub transform_mat4: [f64; 16],
-    /// Metadata dictionary (`key -> (type_name, raw_bytes)`).
     pub metadata: BTreeMap<String, (String, Vec<u8>)>,
-    /// Active sparse `8x8x8` leaves keyed by leaf origin `[ix & !7, iy & !7, iz & !7]`.
     pub leaves: BTreeMap<[i32; 3], VdbLeaf8>,
 }
 
@@ -83,7 +69,6 @@ impl VdbFloatGrid {
         let tx = voxel_origin.x as f64;
         let ty = voxel_origin.y as f64;
         let tz = voxel_origin.z as f64;
-        // Row-major OpenVDB AffineMap: last row is translation [tx, ty, tz, 1.0].
         let mat = [
             sx, 0.0, 0.0, 0.0,
             0.0, sy, 0.0, 0.0,
@@ -159,7 +144,6 @@ impl VdbFloatGrid {
         any.then_some((mn, mx))
     }
 
-    /// Exports a dense `VolumeGridBox` into a pair of sparse OpenVDB grids (`density` + `temperature`).
     pub fn from_volume_grid_box(box_grid: &VolumeGridBox) -> (VdbFloatGrid, Option<VdbFloatGrid>) {
         let [nx, ny, nz] = box_grid.dims;
         let ext = box_grid.bounds_max - box_grid.bounds_min;
@@ -195,7 +179,6 @@ impl VdbFloatGrid {
     }
 }
 
-/// Converts OpenVDB `density` (+ optional `temperature`) back into a Cycles [`VolumeGridBox`].
 pub fn vdb_grids_to_volume_grid_box(
     density: &VdbFloatGrid,
     temperature: Option<&VdbFloatGrid>,
@@ -323,21 +306,17 @@ fn read_metamap(data: &[u8], cur: &mut usize) -> Result<BTreeMap<String, (String
     Ok(out)
 }
 
-/// Serializes one or more `VdbFloatGrid`s to a spec-compliant uncompressed OpenVDB v224 binary buffer.
 pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(4096);
     out.extend_from_slice(&OPENVDB_MAGIC);
     out.extend_from_slice(&OPENVDB_FILE_VERSION.to_le_bytes());
     out.extend_from_slice(&OPENVDB_LIB_MAJOR.to_le_bytes());
     out.extend_from_slice(&OPENVDB_LIB_MINOR.to_le_bytes());
-    out.push(1u8); // hasGridOffsets = true
+    out.push(1u8);
     out.extend_from_slice(&COMPRESS_NONE.to_le_bytes());
-    // Standard 36-byte ASCII UUID (RFC-4122 hyphenated)
     out.extend_from_slice(b"aetheria-0000-4000-8000-000000000224");
 
-    // Global archive MetaMap (empty)
     out.extend_from_slice(&0u32.to_le_bytes());
-    // Grid count
     out.extend_from_slice(&(grids.len() as u32).to_le_bytes());
 
     struct DescPatch {
@@ -348,16 +327,15 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
     }
     let mut patches = Vec::with_capacity(grids.len());
 
-    // Reserve GridDescriptors and track offset patch positions
     for g in grids {
         write_string(&mut out, &g.name);
         write_string(&mut out, "Tree_float_5_4_3");
-        out.push(0u8); // save_float_as_half = false
-        write_string(&mut out, ""); // instance_parent
+        out.push(0u8);
+        write_string(&mut out, "");
         let pos_offset = out.len();
-        out.extend_from_slice(&0i64.to_le_bytes()); // grid_pos placeholder
-        out.extend_from_slice(&0i64.to_le_bytes()); // block_pos placeholder
-        out.extend_from_slice(&0i64.to_le_bytes()); // end_pos placeholder
+        out.extend_from_slice(&0i64.to_le_bytes());
+        out.extend_from_slice(&0i64.to_le_bytes());
+        out.extend_from_slice(&0i64.to_le_bytes());
         patches.push(DescPatch {
             pos_offset,
             grid_pos: 0,
@@ -366,7 +344,6 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
         });
     }
 
-    // Write each Grid block: Compression + MetaMap + Transform + Tree_float_5_4_3 (5->4->3 B+Tree)
     for (gi, g) in grids.iter().enumerate() {
         patches[gi].grid_pos = out.len() as i64;
         out.extend_from_slice(&COMPRESS_NONE.to_le_bytes());
@@ -377,11 +354,10 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
         }
 
         patches[gi].block_pos = out.len() as i64;
-        out.extend_from_slice(&1u32.to_le_bytes()); // buffer_count = 1
+        out.extend_from_slice(&1u32.to_le_bytes());
         out.extend_from_slice(&g.background.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes()); // num_tiles = 0
+        out.extend_from_slice(&0u32.to_le_bytes());
 
-        // Bucket active 8^3 leaves into 5-level (4096^3) -> 4-level (128^3) hierarchy
         type Level4Map<'a> = BTreeMap<[i32; 3], Vec<&'a VdbLeaf8>>;
         let mut roots: BTreeMap<[i32; 3], Level4Map<'_>> = BTreeMap::new();
         for (orig, leaf) in &g.leaves {
@@ -410,7 +386,6 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
             for c in r_orig {
                 out.extend_from_slice(&c.to_le_bytes());
             }
-            // InternalNode<5>: child_mask [u64; 512], value_mask [u64; 512]
             let mut n5_cmask = [0u64; 512];
             let n5_vmask = [0u64; 512];
             for n4_orig in n4_map.keys() {
@@ -426,7 +401,6 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
             for w in n5_vmask {
                 out.extend_from_slice(&w.to_le_bytes());
             }
-            // Child nodes in ascending bit-index order
             for (n4_orig, leaf_list) in n4_map {
                 let mut n4_cmask = [0u64; 64];
                 let n4_vmask = [0u64; 64];
@@ -443,7 +417,6 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
                 for w in n4_vmask {
                     out.extend_from_slice(&w.to_le_bytes());
                 }
-                // Topology pass for each active LeafNode<3>
                 for &leaf in leaf_list {
                     for w in leaf.value_mask {
                         out.extend_from_slice(&w.to_le_bytes());
@@ -453,7 +426,6 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
             }
         }
 
-        // LeafNode value buffers pass
         for leaf in leaf_order {
             for &v in &leaf.values {
                 out.extend_from_slice(&v.to_le_bytes());
@@ -462,7 +434,6 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
         patches[gi].end_pos = out.len() as i64;
     }
 
-    // Backpatch GridDescriptor stream offsets
     for p in patches {
         out[p.pos_offset..p.pos_offset + 8].copy_from_slice(&p.grid_pos.to_le_bytes());
         out[p.pos_offset + 8..p.pos_offset + 16].copy_from_slice(&p.block_pos.to_le_bytes());
@@ -472,7 +443,6 @@ pub fn write_vdb_bytes(grids: &[VdbFloatGrid]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Parses an uncompressed OpenVDB `.vdb` stream into `Vec<VdbFloatGrid>`.
 pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
     if data.len() < 64 || data[0..8] != OPENVDB_MAGIC {
         return Err("[CHECK] Invalid OpenVDB magic header (expected ' BDV\\0\\0\\0\\0')".into());
@@ -592,7 +562,7 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
                 n5_cmask[i] = u64::from_le_bytes(data[cur + i * 8..cur + i * 8 + 8].try_into().unwrap());
             }
             cur += 512 * 8;
-            cur += 512 * 8; // skip n5_vmask
+            cur += 512 * 8;
 
             for word_idx in 0..512 {
                 let mut w5 = n5_cmask[word_idx];
@@ -612,7 +582,7 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
                         n4_cmask[i] = u64::from_le_bytes(data[cur + i * 8..cur + i * 8 + 8].try_into().unwrap());
                     }
                     cur += 64 * 8;
-                    cur += 64 * 8; // skip n4_vmask
+                    cur += 64 * 8;
 
                     for w4_idx in 0..64 {
                         let mut w4 = n4_cmask[w4_idx];
@@ -680,7 +650,6 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
     Ok(grids)
 }
 
-/// Writes `VdbFloatGrid`s directly to disk as a `.vdb` file.
 pub fn write_vdb_file(path: &Path, grids: &[VdbFloatGrid]) -> Result<(), String> {
     let bytes = write_vdb_bytes(grids)?;
     let mut f = std::fs::File::create(path).map_err(|e| format!("create VDB file failed: {e}"))?;
@@ -688,7 +657,6 @@ pub fn write_vdb_file(path: &Path, grids: &[VdbFloatGrid]) -> Result<(), String>
         .map_err(|e| format!("write VDB bytes failed: {e}"))
 }
 
-/// Reads an uncompressed `.vdb` file from disk.
 pub fn read_vdb_file(path: &Path) -> Result<Vec<VdbFloatGrid>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read VDB file failed: {e}"))?;
     read_vdb_bytes(&bytes)

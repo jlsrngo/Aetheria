@@ -1,7 +1,3 @@
-//! Fase 1 & Fase 2 Verification Suite:
-//! - Fase 1: Strict architectural boundary isolation (`scene_core` has zero imports from `llm_runtime`, `studio_host`, or `axum`)
-//! - Fase 2: Incremental `SceneDepsgraph` & `DatablockStore` proving material edits, pose edits,
-//!   and single-part geometry edits skip unchanged pipeline stages deterministically.
 
 use studio_host::scene_core::construction::{
     ComponentNode, ConstructionIr, GeometryIntent, MaterialSpec, PrimitiveKind, SpatialRelation,
@@ -79,7 +75,6 @@ fn fase1_scene_core_boundary_isolation_guard() {
         violations.join("\n")
     );
 
-    // Verify scene-core/Cargo.toml itself declares zero axum / llm-runtime / studio-host deps.
     let sc_cargo = std::fs::read_to_string(core_dir.join("scene-core").join("Cargo.toml"))
         .expect("read scene-core/Cargo.toml");
     for forbidden in ["axum", "llm-runtime", "studio-host", "tao", "wry"] {
@@ -89,7 +84,6 @@ fn fase1_scene_core_boundary_isolation_guard() {
         );
     }
 
-    // Smoke-verify the 3 canonical architectural facade modules compile and resolve cleanly.
     let _tool_def = studio_host::llm_runtime::tool::film_audio::film_audio_tool_definition();
     let _router = studio_host::studio_host::studio::router();
 }
@@ -187,12 +181,10 @@ fn fase2_incremental_depsgraph_skips_unchanged_stages_on_material_pose_and_singl
     let mut scene = UnifiedScene::from_construction_ir_with_auto_rig_and_materials(&ir, None)
         .expect("build multi-part UnifiedScene");
 
-    // Initial build already baked all 3 parts and populated DatablockStore.
     let s0 = scene.depsgraph.stats();
     assert_eq!(s0.material_bake_misses, 3);
     assert_eq!(scene.datablocks.summary().material_entries, 3);
 
-    // A. No-op re-bake hits all 3 material datablocks and skips UV unwrap.
     scene.depsgraph.reset_stats();
     let baked_count = scene.bake_materials().expect("idempotent bake");
     assert_eq!(baked_count, 3);
@@ -202,7 +194,6 @@ fn fase2_incremental_depsgraph_skips_unchanged_stages_on_material_pose_and_singl
     assert_eq!(s_noop.uv_misses, 0, "clean UVs must not re-unwrap");
     assert_eq!(s_noop.uv_hits, 3);
 
-    // B. Pose / Keyframe edit bumps ONLY pose_rev, never invalidating geometry/UV/rig/materials.
     let rev_before_pose = scene.depsgraph.revisions();
     scene.depsgraph.reset_stats();
     scene.set_bone_keyframes(vec![
@@ -228,13 +219,11 @@ fn fase2_incremental_depsgraph_skips_unchanged_stages_on_material_pose_and_singl
     assert_eq!(rev_after_pose.mat_rev, rev_before_pose.mat_rev);
     assert_eq!(rev_after_pose.pose_rev, rev_before_pose.pose_rev + 1);
 
-    // Material bake after pose edit must remain 100% cache-hit.
     scene.bake_materials().expect("bake after pose edit");
     let s_pose_bake = scene.depsgraph.stats();
     assert_eq!(s_pose_bake.material_bake_misses, 0);
     assert_eq!(s_pose_bake.material_bake_hits, 3);
 
-    // Evaluating the same timestamp twice hits the shared Arc<EvaluatedSceneFrame> cache.
     let f1 = scene.evaluate_at_shared(0.5).expect("eval t=0.5 #1");
     let f2 = scene.evaluate_at_shared(0.5).expect("eval t=0.5 #2");
     assert!(
@@ -247,7 +236,6 @@ fn fase2_incremental_depsgraph_skips_unchanged_stages_on_material_pose_and_singl
     assert_eq!(s_eval.pose_eval_misses, 2);
     assert_eq!(s_eval.pose_eval_hits, 1);
 
-    // C. Single-part geometry edit invalidates ONLY "antenna" (siblings hit material & UV cache).
     scene.depsgraph.reset_stats();
     let mut edited_antenna = (*scene.session.get_poly_part("antenna").expect("get antenna")).clone();
     for v in &mut edited_antenna.verts {
@@ -272,7 +260,6 @@ fn fase2_incremental_depsgraph_skips_unchanged_stages_on_material_pose_and_singl
         "untouched siblings 'base_body' and 'left_wing' must hit DatablockStore cache"
     );
 
-    // D. Material-only edit bumps mat_rev without invalidating geometry, UV, rig, or pose.
     let rev_before_mat = scene.depsgraph.revisions();
     scene.depsgraph.reset_stats();
     let updated_mat_doc = serde_json::json!({
@@ -317,8 +304,6 @@ fn fase2_static_parts_reuse_canonical_rest_mesh_datablocks_across_frames() {
     assert_eq!(s1.mesh_view_hits, 0);
     assert_eq!(scene.datablocks.summary().rest_mesh_entries, 3);
 
-    // Different timestamp triggers a new frame entry, but rest meshes for all 3 static parts
-    // are served directly from DatablockStore without reconverting PolyMesh -> MeshData.
     let _f1 = scene.evaluate_at_shared(0.75).expect("eval frame 1");
     let s2 = scene.depsgraph.stats();
     assert_eq!(s2.mesh_view_misses, 3);

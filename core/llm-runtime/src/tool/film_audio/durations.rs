@@ -1,4 +1,3 @@
-//! WAV/words duration readers, scene-audio validation, and path resolution.
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -41,7 +40,6 @@ pub(crate) fn infer_default_lang(voice: Option<&str>, engine: Option<&str>) -> &
     "id"
 }
 
-/// Parses exact duration in seconds from a RIFF WAV file header (`fmt ` + `data` chunks).
 pub(crate) fn read_wav_duration_secs(wav_path: &Path) -> Result<f64, String> {
     let bytes = std::fs::read(wav_path)
         .map_err(|e| format!("Failed reading WAV '{}': {}", wav_path.display(), e))?;
@@ -123,8 +121,6 @@ fn resolve_film_asset(film_dir: &Path, rel: &str) -> Option<PathBuf> {
     None
 }
 
-/// Enforces that no scene's duration is shorter than its final WAV audio (preventing export overlap)
-/// and emits non-fatal warnings when dead air after WAV exceeds `warn_tolerance`.
 pub(crate) fn validate_scenes_audio_durations(
     film_dir: &Path,
     scenes: &[SceneAudioEntry],

@@ -1,4 +1,3 @@
-//! Autonomous agent turn execution loop.
 
 use crate::paths::{gen_id, now_ms};
 use crate::provider::catalog::resolve_model_cost_tiers;

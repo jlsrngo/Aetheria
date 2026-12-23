@@ -6,7 +6,6 @@ import {
   type UvTriangle,
 } from "./uvEditorMath";
 
-// Two triangles forming one quad (shared UV edge), plus one disconnected triangle.
 const tris: UvTriangle[] = [
   { uv: [[0, 0], [1, 0], [1, 1]] },
   { uv: [[0, 0], [1, 1], [0, 1]] },
@@ -31,7 +30,6 @@ describe("uv editor math", () => {
 
     const rotated = transformUvIsland(tris, islands[0], { rotateDeg: 90 });
     const b = uvBounds(islands[0].map((i) => rotated[i]));
-    // 1x1 quad rotated 90 degrees around its centroid stays within [0,0]-[1,1].
     expect(b).not.toBeNull();
     expect(Math.abs(b!.minU)).toBeLessThan(1e-9);
     expect(Math.abs(b!.maxU - 1)).toBeLessThan(1e-9);

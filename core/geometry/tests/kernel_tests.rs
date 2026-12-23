@@ -7,7 +7,6 @@ use std::time::Instant;
 
 #[test]
 fn test_coplanar_union_exact_watertight() {
-    // Coplanar-face union of two touching cubes must merge cleanly with zero non-manifold edges.
     let mut s = Scene::new();
     s.strict_manifold = true;
     s.add_box("a", 2.0, 2.0, 2.0, Vec3::ZERO).unwrap();
@@ -62,7 +61,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         }
     };
 
-    // 1. flange_plate
     let t0 = Instant::now();
     {
         let ts = Instant::now();
@@ -80,7 +78,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("flange_plate", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 2. l_bracket
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -95,7 +92,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("l_bracket", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 3. pipe_tee
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -110,7 +106,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("pipe_tee", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 4. slotted_block
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -123,7 +118,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("slotted_block", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 5. stepped_shaft (using revolve!)
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -137,7 +131,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("stepped_shaft", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 6. table_frame
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -152,7 +145,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("table_frame", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 7. beveled_enclosure
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -163,7 +155,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("beveled_enclosure", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 8. hex_nut
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -175,7 +166,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("hex_nut", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 9. subdiv_mug
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -190,7 +180,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("subdiv_mug", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 10. pedestal_bowl
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -204,7 +193,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("pedestal_bowl", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 11. arched_bridge
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -216,7 +204,6 @@ fn test_all_12_benchmark_geometries_and_export() {
         check("arched_bridge", inv, ts.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // 12. chess_pawn
     {
         let ts = Instant::now();
         let mut s = Scene::new();
@@ -242,7 +229,6 @@ fn test_all_12_benchmark_geometries_and_export() {
 
 #[test]
 fn test_chained_top_and_bottom_rim_bevel_matches_outer_rim() {
-    // Chaining bevel(top_rim) then bevel(bottom_rim) must preserve rim dimensions identically to bevel(outer_rim).
     let build = |mode: u8| -> MeshInvariants {
         let mut s = Scene::new();
         s.strict_manifold = true;
@@ -285,7 +271,6 @@ fn test_chained_top_and_bottom_rim_bevel_matches_outer_rim() {
 fn test_pbr_materials_spatial_queries_and_headless_png_renderer() {
     let mut s = Scene::new();
     s.add_box("flange", 4.0, 2.0, 0.4, Vec3::ZERO).unwrap();
-    // Apply PBR steel material + cut 5 holes via batch boolean
     let mut base = (**s.get_part("flange").unwrap()).clone();
     base.assign_material(
         geometry::core::Material {
@@ -310,13 +295,11 @@ fn test_pbr_materials_spatial_queries_and_headless_png_renderer() {
     assert!(inv.watertight && inv.non_manifold_edges == 0);
     assert!((inv.volume - 2.5773).abs() < 0.01, "batch flange vol={:.4}", inv.volume);
 
-    // Verify 2D cross-section at z=0: 1 outer boundary + 5 circular holes = 6 loops!
     let sec = s.section_z("flange", 0.0).unwrap();
     assert_eq!(sec.loops, 6, "expected 6 section loops on 5-hole flange, got {}", sec.loops);
     assert!((sec.area - 2.5773 / 0.4).abs() < 0.05, "section area={:.4}", sec.area);
 
-    // Verify clearance & relational placement
-    s.add_box("cap", 1.0, 1.0, 0.5, Vec3::new(0.0, 0.0, 0.95)).unwrap(); // bottom at 0.70, flange top at 0.20 -> gap 0.50!
+    s.add_box("cap", 1.0, 1.0, 0.5, Vec3::new(0.0, 0.0, 0.95)).unwrap();
     let clr = s.clearance("flange", "cap").unwrap();
     assert!(!clr.intersecting);
     assert!((clr.min_distance - 0.5).abs() < 1e-4, "expected clearance=0.5 got {:.5}", clr.min_distance);
@@ -325,7 +308,6 @@ fn test_pbr_materials_spatial_queries_and_headless_png_renderer() {
     geometry::core::spatial::place_on_mesh(&mut cap_placed, s.get_part("flange").unwrap(), 0.0);
     assert!((cap_placed.aabb().min.z - 0.2).abs() < 1e-6);
 
-    // Verify GLB contains PBR materials, omits unused TEXCOORD_0 when un-unwrapped, and emits TEXCOORD_0 after unwrap
     let glb_path = std::env::temp_dir().join("sculta_pbr_test.glb");
     s.export(&glb_path, Some("flange")).unwrap();
     let glb_bytes = std::fs::read(&glb_path).unwrap();
@@ -339,7 +321,6 @@ fn test_pbr_materials_spatial_queries_and_headless_png_renderer() {
     let unwrapped_str = String::from_utf8_lossy(&unwrapped_glb);
     assert!(unwrapped_str.contains("TEXCOORD_0"), "unwrapped GLB missing TEXCOORD_0 UVs");
 
-    // Verify pure-Rust <5ms headless PNG software renderer
     let png_path = std::env::temp_dir().join("sculta_preview_test.png");
     let t_r = Instant::now();
     s.render_preview(&png_path, Some("flange"), 512).unwrap();
@@ -356,12 +337,10 @@ fn test_pbr_materials_spatial_queries_and_headless_png_renderer() {
 
 #[test]
 fn test_pipe_loft_thread_creased_subsurf_and_3mf_export() {
-    // 1. Pipe primitive: exact genus=1, watertight, 0 non-manifold edges
     let pipe = geometry::core::primitives::make_pipe(0.6, 0.4, 2.0, 32, 1).unwrap();
     let pinv = MeshInvariants::compute(&pipe);
     assert!(pinv.watertight && pinv.non_manifold_edges == 0 && pinv.genus == 1, "pipe inv={pinv:?}");
 
-    // 2. Loft: square base -> octagonal top duct transition
     let sq = vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     let oct: Vec<(f64, f64)> = (0..8)
         .map(|k| {
@@ -373,19 +352,16 @@ fn test_pipe_loft_thread_creased_subsurf_and_3mf_export() {
     let linv = MeshInvariants::compute(&loft);
     assert!(linv.watertight && linv.non_manifold_edges == 0 && linv.volume > 2.5, "loft inv={linv:?}");
 
-    // 3. Helical screw thread shaft
     let bolt = geometry::core::primitives::make_thread(0.4, 0.5, 0.25, 5.0, 28, 3).unwrap();
     let tinv = MeshInvariants::compute(&bolt);
     assert!(tinv.watertight && tinv.non_manifold_edges == 0 && tinv.genus == 0, "thread inv={tinv:?}");
 
-    // 4. Crease-preserving Catmull-Clark subsurf preserves exact bounding box on sharp cube
     let cube = geometry::core::primitives::make_box(2.0, 2.0, 2.0, 4);
     let creased = geometry::core::ops::subsurf_catmull_clark_creased(&cube, 2, Some(55.0), 5);
     let cinv = MeshInvariants::compute(&creased);
     assert!(cinv.watertight && cinv.non_manifold_edges == 0);
     assert!((cinv.volume - 8.0).abs() < 1e-4, "creased cube volume shrank: {}", cinv.volume);
 
-    // 5. Pure-Rust 3MF export (valid ZIP OPC container with 3D/3dmodel.model)
     let path_3mf = std::env::temp_dir().join("sculta_bolt_test.3mf");
     geometry::core::export::export_mesh(&bolt, &path_3mf).unwrap();
     let bytes = std::fs::read(&path_3mf).unwrap();
@@ -396,26 +372,22 @@ fn test_pipe_loft_thread_creased_subsurf_and_3mf_export() {
 
 #[test]
 fn test_step_blueprint_svg_sweep_and_text3d() {
-    // 1. Arbitrary 2D profile sweep along 3D L-rail
     let prof = [(-0.1, -0.05), (0.1, -0.05), (0.1, 0.05), (-0.1, 0.05)];
     let path = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0)];
     let sw = geometry::core::primitives::make_sweep(&prof, &path, false, 1).unwrap();
     let sinv = MeshInvariants::compute(&sw);
     assert!(sinv.watertight && sinv.non_manifold_edges == 0, "sweep inv={sinv:?}");
 
-    // 2. Watertight 3D extruded typography
     let txt = geometry::core::primitives::make_text_3d("SCULTA", 0.5, 0.1, 2).unwrap();
     let tinv = MeshInvariants::compute(&txt);
     assert!(tinv.watertight && tinv.non_manifold_edges == 0 && tinv.volume > 0.01, "text3d inv={tinv:?}");
 
-    // 3. ISO 10303-21 STEP AP214 export
     let step_path = std::env::temp_dir().join("sculta_sweep_test.step");
     geometry::core::export::export_mesh(&sw, &step_path).unwrap();
     let step_txt = std::fs::read_to_string(&step_path).unwrap();
     assert!(step_txt.starts_with("ISO-10303-21;"));
     assert!(step_txt.contains("MANIFOLD_SOLID_BREP") && step_txt.contains("CLOSED_SHELL") && step_txt.contains("ADVANCED_FACE"));
 
-    // 4. Vector SVG Engineering Blueprint export
     let svg_path = std::env::temp_dir().join("sculta_sweep_blueprint.svg");
     geometry::core::render::write_blueprint_svg(&sw, "L_RAIL", &svg_path).unwrap();
     let svg_txt = std::fs::read_to_string(&svg_path).unwrap();
@@ -424,7 +396,6 @@ fn test_step_blueprint_svg_sweep_and_text3d() {
 
 #[test]
 fn test_strict_patterns_zero_vol_and_scale_invariant_csg() {
-    // 1. Overlapping linear pattern: union=true merges cleanly; union=false rejected under strict
     let mut s = Scene::new();
     s.strict_manifold = true;
     s.add_box("b", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
@@ -440,11 +411,9 @@ fn test_strict_patterns_zero_vol_and_scale_invariant_csg() {
         "overlapping multi-shell linear pattern with union=false must fail strict mode"
     );
 
-    // Disjoint linear pattern passes strict via O(1) AABB fast-path
     let inv_d = s2.array_linear("b", 3, Vec3::new(2.0, 0.0, 0.0), true).unwrap();
     assert!(inv_d.is_valid_solid() && inv_d.components == 3 && (inv_d.volume - 3.0).abs() < 1e-4);
 
-    // 2. Radial pattern: r=0 overlapping vs r=2.0 disjoint
     let cyl = geometry::core::primitives::make_cylinder(1.0, 0.2, 16, 1);
     let rad_u = geometry::core::ops::array_radial_with_radius(&cyl, 6, 0.0, true, 2).unwrap();
     let mut sr = Scene::new();
@@ -463,7 +432,6 @@ fn test_strict_patterns_zero_vol_and_scale_invariant_csg() {
     let inv_rd = sr.set_part("rd", rad_disjoint).unwrap();
     assert!(inv_rd.is_valid_solid() && inv_rd.components == 6);
 
-    // 3. Zero/negative dimensions and zero-scale rejected
     let mut sv = Scene::new();
     sv.strict_manifold = true;
     assert!(sv.add_box("z0", 0.0, 1.0, 1.0, Vec3::ZERO).is_err());
@@ -475,14 +443,12 @@ fn test_strict_patterns_zero_vol_and_scale_invariant_csg() {
     sv.add_box("ok", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
     assert!(sv.transform("ok", Vec3::ZERO, Vec3::ZERO, Vec3::new(0.0, 1.0, 1.0)).is_err());
 
-    // 4. Inconsistent winding rejected by watertight & strict mode
     let mut bad_wind = geometry::core::primitives::make_box(1.0, 1.0, 1.0, 10);
     bad_wind.faces[0].verts.reverse();
     let bw_inv = MeshInvariants::compute(&bad_wind);
     assert!(!bw_inv.consistent_winding && !bw_inv.watertight);
     assert!(sv.set_part("bw", bad_wind).is_err());
 
-    // 5. Closed hollow shell (2 components: positive outer + negative inner void) MUST pass strict
     let mut sh = Scene::new();
     sh.strict_manifold = true;
     sh.add_box("hollow", 2.0, 2.0, 2.0, Vec3::ZERO).unwrap();
@@ -490,7 +456,6 @@ fn test_strict_patterns_zero_vol_and_scale_invariant_csg() {
     assert!(sh_inv.is_valid_solid() && sh_inv.components == 2);
     assert!((sh_inv.volume - (8.0 - 1.6_f64.powi(3))).abs() < 1e-3);
 
-    // 6. Scale-invariant boolean_op at 1e-3 (mm) and 1e+3 (km) scales
     for scale in [1e-3_f64, 1e+3_f64] {
         let mut sc = Scene::new();
         sc.strict_manifold = true;
@@ -509,13 +474,11 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     use geometry::core::export::{export_mesh_bytes, write_glb_bytes};
     use geometry::core::import::{read_glb_bytes, read_glb_bytes_with_opts, read_obj_bytes};
 
-    // 1. Asymmetric box at asymmetric offset: Sculta Z-up -> GLB Y-up -> Sculta Z-up exact round-trip
     let mut orig = geometry::core::primitives::make_box(4.0, 2.0, 1.0, 1);
     orig.translate(Vec3::new(0.5, -1.0, 3.0));
     let orig_bb = orig.aabb();
 
     let glb_yup = export_mesh_bytes(&orig, "glb").unwrap();
-    // Verify GLB header JSON stamps sculta_yup:true and stores Y-up coordinates (height 1.0 along glTF Y)
     let jlen = u32::from_le_bytes([glb_yup[12], glb_yup[13], glb_yup[14], glb_yup[15]]) as usize;
     let gltf: serde_json::Value = serde_json::from_slice(&glb_yup[20..20 + jlen]).unwrap();
     assert_eq!(gltf["asset"]["extras"]["sculta_yup"].as_bool(), Some(true));
@@ -526,7 +489,6 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     assert!((gltf_dy - 1.0).abs() < 1e-4, "glTF Y extent should be Sculta Z=1.0, got {gltf_dy}");
     assert!((gltf_dz - 2.0).abs() < 1e-4, "glTF Z extent should be Sculta Y=2.0, got {gltf_dz}");
 
-    // Round-trip back into Sculta Z-up
     let rt = read_glb_bytes(&glb_yup).unwrap();
     let rt_inv = MeshInvariants::compute(&rt);
     assert!(rt_inv.is_valid_solid(), "round-tripped GLB must be valid solid: {rt_inv:?}");
@@ -534,13 +496,11 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     assert!((rt_bb.min - orig_bb.min).len() < 1e-4, "min mismatch: {:?} vs {:?}", rt_bb.min, orig_bb.min);
     assert!((rt_bb.max - orig_bb.max).len() < 1e-4, "max mismatch: {:?} vs {:?}", rt_bb.max, orig_bb.max);
 
-    // 2. Explicit yup=false export stamps sculta_yup:false and round-trips without rotating
     let glb_zup = write_glb_bytes(&orig, false).unwrap();
     let rt_zup = read_glb_bytes(&glb_zup).unwrap();
     assert!((rt_zup.aabb().min - orig_bb.min).len() < 1e-4);
     assert!((rt_zup.aabb().max - orig_bb.max).len() < 1e-4);
 
-    // Older sculta-core GLBs without extras.sculta_yup stay Z-up on import
     let glb_raw_z = write_glb_bytes(&orig, false).unwrap();
     let ljlen = u32::from_le_bytes([glb_raw_z[12], glb_raw_z[13], glb_raw_z[14], glb_raw_z[15]]) as usize;
     let bin_part = &glb_raw_z[20 + ljlen..];
@@ -562,11 +522,9 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     let rt_legacy = read_glb_bytes(&legacy_glb).unwrap();
     assert!((rt_legacy.aabb().size() - orig_bb.size()).len() < 1e-4);
 
-    // Explicit override yup=true rotates Z-up data
     let forced = read_glb_bytes_with_opts(&glb_zup, Some(true)).unwrap();
     assert!((forced.aabb().size().z - 2.0).abs() < 1e-4);
 
-    // 3. Mirrored node (negative determinant scale=[-1,1,1]) + inactive scene node filtering
     let mut mir_gltf: serde_json::Value = serde_json::from_slice(&glb_yup[20..20 + jlen]).unwrap();
     mir_gltf["nodes"] = serde_json::json!([
         {"mesh": 0, "scale": [-1.0, 1.0, 1.0]},
@@ -596,9 +554,6 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     assert!(mir_inv.is_valid_solid(), "mirrored node must preserve outward winding: {mir_inv:?}");
     assert_eq!(mir_inv.components, 1, "inactive scene 1 node must not be imported");
 
-    // 4. Open mesh must NOT be inverted by ensure_outward_winding_if_closed.
-    // Audit F2: OBJ (x,y,-10) quad converts to engine (x,10,y), so its
-    // OBJ +Z normal lands on engine -Y; orientation must be preserved.
     let open_obj = b"v 0 0 -10\nv 1 0 -10\nv 1 1 -10\nv 0 1 -10\nf 1 2 3 4\n";
     let open_mesh = read_obj_bytes(open_obj).unwrap();
     let n = open_mesh.face_normal(0);
@@ -607,12 +562,10 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
 
 #[test]
 fn test_ergonomics_radial_axis_disjoint_array_caps_and_high_segs() {
-    // 1. High-resolution wheel rim (segs=96)
     let rim = geometry::core::primitives::make_pipe(1.0, 0.88, 0.14, 96, 1).unwrap();
     let rinv = MeshInvariants::compute(&rim);
     assert!(rinv.is_valid_solid() && rinv.genus == 1 && rinv.faces == 96 * 4, "rim={rinv:?}");
 
-    // 2. Vertical wheel spoke/rivet ring via radial(axis='x') & radial(axis='y')
     let rivet = geometry::core::primitives::make_box(0.06, 0.04, 0.04, 2);
     let ring_x = geometry::core::ops::array_radial_ex(&rivet, 80, 0.95, 'x', true, 3).unwrap();
     let xinv = MeshInvariants::compute(&ring_x);
@@ -626,7 +579,6 @@ fn test_ergonomics_radial_axis_disjoint_array_caps_and_high_segs() {
     let ybb = ring_y.aabb();
     assert!((ybb.size().y - 0.04).abs() < 1e-4 && ybb.size().x > 1.8 && ybb.size().z > 1.8, "axis=y ring should lie in XZ plane: {ybb:?}");
 
-    // 3. 100-instance disjoint linear array passes via O(1) AABB fast-path
     let plank = geometry::core::primitives::make_box(0.05, 1.0, 0.02, 5);
     let deck = geometry::core::ops::array_linear(&plank, 100, Vec3::new(0.1, 0.0, 0.0), true, 6).unwrap();
     let dinv = MeshInvariants::compute(&deck);
@@ -637,7 +589,6 @@ fn test_ergonomics_radial_axis_disjoint_array_caps_and_high_segs() {
 fn test_bevel_xy_clamping_solidify_guard_and_bvh_self_intersection() {
     use geometry::core::boolean::has_self_intersections;
 
-    // 1. Wide top_rim bevel on a thin bar (0.2 x 4.0 x 4.0) MUST clamp in XY without self-intersection
     let mut s = Scene::new();
     s.strict_manifold = true;
     s.add_box("bar", 0.2, 4.0, 4.0, Vec3::ZERO).unwrap();
@@ -645,13 +596,11 @@ fn test_bevel_xy_clamping_solidify_guard_and_bvh_self_intersection() {
     assert!(binv.is_valid_solid(), "clamped bar bevel must be valid solid: {binv:?}");
     assert!(!has_self_intersections(s.get_part("bar").unwrap()), "clamped bar bevel must not self-intersect");
 
-    // 2. Wide outer_rim bevel on a narrow cylinder (r=0.5, h=4.0) MUST clamp safely in XY
     s.add_cyl("rod", 0.5, 4.0, 24, Vec3::ZERO, 'z').unwrap();
     let rinv = s.bevel("rod", &EdgeSelector::OuterRim, 0.9, 3).unwrap();
     assert!(rinv.is_valid_solid());
     assert!(!has_self_intersections(s.get_part("rod").unwrap()));
 
-    // 3. Micro-scale (mm) bevel + shell work cleanly with scale-relative Z tolerances
     let mut sm = Scene::new();
     sm.strict_manifold = true;
     sm.add_box("tiny", 0.002, 0.002, 0.001, Vec3::ZERO).unwrap();
@@ -660,7 +609,6 @@ fn test_bevel_xy_clamping_solidify_guard_and_bvh_self_intersection() {
     let shinv = sm.shell("tiny", 0.0002, true).unwrap();
     assert!(shinv.is_valid_solid(), "micro-scale shell failed: {shinv:?}");
 
-    // 4. Excessive shell height (closed & open) and excessive solidify thickness are rejected
     let mut sg = Scene::new();
     sg.add_box("flat", 2.0, 2.0, 0.4, Vec3::ZERO).unwrap();
     assert!(sg.shell("flat", 0.25, false).is_err(), "closed shell exceeding half height must err");
@@ -672,10 +620,8 @@ fn test_bevel_xy_clamping_solidify_guard_and_bvh_self_intersection() {
         "excessive solidify thickness inverting inner wall must err"
     );
 
-    // 5. BVH self-intersection detector: false on clean box, true when top cap plunges through bottom cap
     let clean = geometry::core::primitives::make_box(2.0, 2.0, 2.0, 3);
     assert!(!has_self_intersections(&clean));
-    // Extrude top face up by 1.0, then plunge those top vertices down to z = -2.0 through the bottom face!
     let mut plunged = geometry::core::ops::extrude_faces(&clean, &FaceSelector::Top, 1.0, None, 4).unwrap();
     assert!(!has_self_intersections(&plunged));
     for v in &mut plunged.verts {
@@ -691,7 +637,6 @@ fn test_rim_breaking_scallop_cuts() {
     use geometry::core::boolean::boolean_batch;
     use geometry::core::primitives::make_cylinder;
 
-    // Hollow ring base: cyl(0.6, 0.5, segs=48) | cut(cyl(0.25, 1))
     let mut base_s = Scene::new();
     base_s.strict_manifold = true;
     base_s.add_cyl("ring", 0.6, 0.5, 48, Vec3::ZERO, 'z').unwrap();
@@ -708,14 +653,12 @@ fn test_rim_breaking_scallop_cuts() {
         Vec3::new(0.29, -0.502, 0.0),
     ];
 
-    // 1. Single failing 120-deg cut alone
     let mut c120 = make_cylinder(0.05, 0.7, 32, 10);
     c120.translate(pts[2]);
     let single = geometry::core::boolean::boolean_op(&base, &c120, BoolOp::Difference, None, 11).unwrap();
     let sinv = MeshInvariants::compute(&single);
     assert!(sinv.is_valid_solid() && sinv.genus == 1, "single 120-deg scallop cut failed: {sinv:?}");
 
-    // 2. All 6 batched cuts
     let tools: Vec<_> = pts
         .iter()
         .map(|&p| {
@@ -728,7 +671,6 @@ fn test_rim_breaking_scallop_cuts() {
     let binv = MeshInvariants::compute(&batched);
     assert!(binv.is_valid_solid() && binv.genus == 1, "batched 6 scallop cuts failed: {binv:?}");
 
-    // 3. All 6 sequential cuts
     let mut seq = base;
     for (i, t) in tools.iter().enumerate() {
         seq = geometry::core::boolean::boolean_op(&seq, t, BoolOp::Difference, None, 20 + i as u32).unwrap();
@@ -761,7 +703,6 @@ fn test_batch_hole_rows_8_to_20_holes_all_scales() {
         );
     }
 
-    // Also verify high-scale L=20 and compact L=2 8-hole rows
     for &scale in &[2.0_f64, 20.0_f64] {
         let n = 8usize;
         let plate = make_box(scale, 0.2 * scale, 0.05 * scale, 10);
@@ -787,7 +728,6 @@ fn test_batch_hole_rows_8_to_20_holes_all_scales() {
 fn test_twisted_loft_shell_cut_and_scale_invariant_vol() {
     use std::f64::consts::PI;
 
-    // 1. Scale-invariant negligible-volume check: tiny 1e-4 cube passes, giant pancake fails
     let mut s_vol = Scene::new();
     s_vol.strict_manifold = true;
     let tiny_inv = s_vol.add_box("tiny", 1e-4, 1e-4, 1e-4, Vec3::ZERO).unwrap();
@@ -795,7 +735,6 @@ fn test_twisted_loft_shell_cut_and_scale_invariant_vol() {
     let pancake = geometry::core::primitives::make_box(1000.0, 1000.0, 1e-10, 1);
     assert!(MeshInvariants::compute(&pancake).has_negligible_volume());
 
-    // 2. Twisted rounded-triangle loft from Issues #10 & #11
     let n = 48usize;
     let levels = [0.0_f64, 0.10, 0.20, 0.30];
     let make_ring = |r_base: f64, flip: bool| -> Vec<f64> {
@@ -847,7 +786,6 @@ fn test_twisted_loft_shell_cut_and_scale_invariant_vol() {
             .collect()
     };
 
-    // shell(0.01, open_top=true) and solidify on twisted loft at SUB=1, 2 -> g=0
     for sub in [1usize, 2] {
         let outer = geometry::core::primitives::make_loft(&build_sections(0.065, 0.0, 0.30, sub), n, 10).unwrap();
         let shelled = geometry::core::ops::shell_solid(&outer, 0.01, true, 11).unwrap();
@@ -859,7 +797,6 @@ fn test_twisted_loft_shell_cut_and_scale_invariant_vol() {
         assert!(so_inv.is_valid_solid() && so_inv.genus == 0, "twisted loft solidify SUB={sub}: {so_inv:?}");
     }
 
-    // outer_loft | cut(inner_loft) at SUB=7, 8 -> WT=ok NM=0 g=0
     for sub in [7usize, 8] {
         let outer = geometry::core::primitives::make_loft(&build_sections(0.065, 0.0, 0.30, sub), n, 20).unwrap();
         let inner = geometry::core::primitives::make_loft(&build_sections(0.055, 0.01, 0.32, sub), n, 21).unwrap();
@@ -878,19 +815,16 @@ fn test_strict_volume_floor_is_relative_to_the_part() {
         s
     };
 
-    // A real solid passes at any size, down to a 0.1 mm cube that an absolute 1e-12 floor refused.
     for size in [1e-5, 1e-4, 1e-2, 1.0, 1e3, 1e30] {
         strict()
             .set_part("cube", make_box(size, size, size, 1))
             .unwrap_or_else(|e| panic!("cube of {size} refused: {e:?}"));
     }
-    // Long and thin is not flat.
     for (x, y, z) in [(1000.0, 1.0, 0.001), (1e5, 1.0, 1.0), (1e6, 1e-3, 1e-3)] {
         strict()
             .set_part("bar", make_box(x, y, z, 1))
             .unwrap_or_else(|e| panic!("{x} x {y} x {z} refused: {e:?}"));
     }
-    // Copies far apart are small next to their bounding box, but each one is solid.
     for gap in [1e3, 1e6, 1e9, 1e12] {
         let mut s = strict();
         s.add_box("b", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
@@ -899,8 +833,6 @@ fn test_strict_volume_floor_is_relative_to_the_part() {
             .unwrap_or_else(|e| panic!("3 copies {gap} apart refused: {e:?}"));
         assert_eq!(inv.components, 3);
     }
-    // A sheet is refused once its thickness drops under about a billionth of its width. The first three
-    // pairs sit a factor of ten either side of that line, the last pair about 1.8 above and 1.4 below.
     for (side, thick) in [(1000.0, 1e-5), (1e4, 1e-4), (100.0, 1e-6), (1000.0, 5e-6)] {
         strict()
             .set_part("sheet", make_box(side, side, thick, 1))
@@ -911,7 +843,6 @@ fn test_strict_volume_floor_is_relative_to_the_part() {
         assert!(format!("{err:?}").contains("negligible volume"), "{side} x {side} x {thick}: {err:?}");
     }
 
-    // Without strict the part is kept, and only the sheet is warned about.
     let mut s = Scene::new();
     s.set_part("cube", make_box(1e-4, 1e-4, 1e-4, 1)).unwrap();
     s.set_part("sheet", make_box(1e3, 1e3, 1e-6, 1)).unwrap();
@@ -919,14 +850,11 @@ fn test_strict_volume_floor_is_relative_to_the_part() {
     assert!(obs.warnings.iter().any(|w| w.contains("part 'sheet' invalid solid")), "{:?}", obs.warnings);
     assert!(!obs.warnings.iter().any(|w| w.contains("part 'cube'")), "{:?}", obs.warnings);
 
-    // The library predicate agrees with strict.
     assert!(MeshInvariants::compute(&make_box(1e-4, 1e-4, 1e-4, 1)).is_valid_solid());
     assert!(!MeshInvariants::compute(&make_box(1e3, 1e3, 1e-6, 1)).is_valid_solid());
-    // An inside-out solid has negative volume, which is not a volume to build on.
     let mut inside_out = make_box(1.0, 1.0, 1.0, 1);
     inside_out.flip_winding();
     assert!(MeshInvariants::compute(&inside_out).has_negligible_volume());
-    // A volume that is not a number, or an area of zero, is never a volume to build on.
     let mut inv = MeshInvariants::compute(&make_box(1.0, 1.0, 1.0, 1));
     assert!(!inv.has_negligible_volume());
     inv.signed_volume = f64::INFINITY;
@@ -938,7 +866,6 @@ fn test_strict_volume_floor_is_relative_to_the_part() {
 
 #[test]
 fn test_shell_preserves_walls_on_notches_and_holes() {
-    // 1. L-shaped tray: outline area=5, inward 0.1 offset area=3.84 -> wall section=1.16, vol=1.544
     let mut s = Scene::new();
     s.strict_manifold = true;
     s.add_extrude_2d(
@@ -955,7 +882,6 @@ fn test_shell_preserves_walls_on_notches_and_holes() {
     assert_eq!(l_sec.loops, 2, "l_tray section at z=0.5 should have outer+inner loop, got {:?}", l_sec);
     assert!((l_sec.area - 1.16).abs() < 1e-3, "l_tray section area={}, expected 1.16", l_sec.area);
 
-    // 2. U-shaped tray: outline area = 8 (4*3 - 2*2); inward 0.1 shell has exact volume 2.384.
     s.add_extrude_2d(
         "u_tray",
         &[
@@ -976,7 +902,6 @@ fn test_shell_preserves_walls_on_notches_and_holes() {
     assert!(u_inv.is_valid_solid(), "u_tray invalid: {u_inv:?}");
     assert!((u_inv.volume - 2.384).abs() < 1e-3, "u_tray vol={}, expected 2.384", u_inv.volume);
 
-    // 3. Box with a through-hole: 4x4x1 minus cyl(r=0.5), shelled by 0.1 -> ~3.237 with 0.1 wall around hole
     s.add_box("holed", 4.0, 4.0, 1.0, Vec3::ZERO).unwrap();
     s.add_cyl("hole", 0.5, 3.0, 32, Vec3::ZERO, 'z').unwrap();
     s.boolean_parts("holed", "hole", BoolOp::Difference, false).unwrap();
@@ -986,7 +911,6 @@ fn test_shell_preserves_walls_on_notches_and_holes() {
     let h_sec = s.section_z("holed", 0.0).unwrap();
     assert_eq!(h_sec.loops, 4, "expected 4 loops (outer box, cavity wall, hole wall, bore), got {:?}", h_sec);
 
-    // 4. Plain box(4,4,1) control: vol=3.004
     s.add_box("plain", 4.0, 4.0, 1.0, Vec3::ZERO).unwrap();
     let p_inv = s.shell("plain", 0.1, true).unwrap();
     assert!(p_inv.is_valid_solid());
@@ -995,7 +919,6 @@ fn test_shell_preserves_walls_on_notches_and_holes() {
 
 #[test]
 fn test_bevel_vertical_after_hole_cut_and_curved_wall_guard() {
-    // 1. Cut hole first, then bevel(vertical, 0.2, segs=3) -> must match bevel-first cut-second
     let mut s_after = Scene::new();
     s_after.strict_manifold = true;
     s_after.add_box("a", 4.0, 2.0, 0.4, Vec3::ZERO).unwrap();
@@ -1020,7 +943,6 @@ fn test_bevel_vertical_after_hole_cut_and_curved_wall_guard() {
     let sec = s_after.section_z("a", 0.0).unwrap();
     assert_eq!(sec.loops, 2, "expected outer + hole loop, got {:?}", sec);
 
-    // 2. Curved 32-gon vertical cylinder must not be chewed up by EdgeSelector::Vertical
     let mut s_cyl = Scene::new();
     s_cyl.add_cyl("c", 1.0, 0.4, 32, Vec3::ZERO, 'z').unwrap();
     assert!(
@@ -1028,8 +950,6 @@ fn test_bevel_vertical_after_hole_cut_and_curved_wall_guard() {
         "smooth cylinder has no sharp vertical corners to bevel"
     );
 
-    // 3. General polyhedron bevel honors segs > 1 via multi-segment profile
-    // rings (kernel parity K2): valid solid, more faces than the 1-seg chamfer.
     let b = geometry::core::primitives::make_box(2.0, 2.0, 2.0, 1);
     let (res, warn) = geometry::core::ops::bevel_edges_with_warning(&b, &EdgeSelector::All, 0.3, 4, 2).unwrap();
     assert!(MeshInvariants::compute(&res).is_valid_solid());
@@ -1048,7 +968,6 @@ fn test_bevel_vertical_after_hole_cut_and_curved_wall_guard() {
 
 #[test]
 fn test_snapshot_restores_last_modified_and_mesh_materials() {
-    // 1. checkpoint/rollback/undo must restore last_modified so merged_mesh(None) exports the active part
     let mut s = Scene::new();
     s.strict_manifold = true;
     s.add_box("base", 2.0, 2.0, 1.0, Vec3::ZERO).unwrap();
@@ -1068,7 +987,6 @@ fn test_snapshot_restores_last_modified_and_mesh_materials() {
     s.undo().unwrap();
     assert_eq!(s.last_part_name(), Some("temp"));
 
-    // 2. append_mesh must not bleed slot-0 custom material onto an uncolored appended mesh
     let mut colored = geometry::core::primitives::make_box(1.0, 1.0, 1.0, 1);
     colored.assign_material(
         geometry::core::Material {
@@ -1090,7 +1008,6 @@ fn test_snapshot_restores_last_modified_and_mesh_materials() {
         assert_eq!(f.mat_id, 1);
     }
 
-    // 3. triangulated() preserves materials, mat_id, smooth_angle_deg, and UVs
     colored.smooth_angle_deg = Some(35.0);
     colored.weighted_normals = true;
     for f in &mut colored.faces {
@@ -1103,17 +1020,15 @@ fn test_snapshot_restores_last_modified_and_mesh_materials() {
     assert!(tri.faces.iter().all(|f| f.uvs.len() == 3));
     assert!(tri.faces.iter().any(|f| f.mat_id == 1));
 
-    // 4. STEP exporter emits non-zero orthogonal ref_dir even if first face edge is zero-length
     let mut poly = geometry::core::primitives::make_box(1.0, 1.0, 1.0, 3);
     let v0 = poly.faces[0].verts[0];
-    poly.faces[0].verts.insert(1, v0); // repeated vertex on edge 0..1
+    poly.faces[0].verts.insert(1, v0);
     let step = String::from_utf8(geometry::core::export::write_step_bytes(&poly).unwrap()).unwrap();
     assert!(!step.contains("DIRECTION('',(0.00000000,0.00000000,0.00000000))"), "zero DIRECTION in STEP");
 }
 
 #[test]
 fn test_unit_scale_tiny_hole_and_close_shell_holes() {
-    // 1. Unit-scale box (scale=5.0 inside 0.25..8.0) with a 0.0005 radius cutter must normalize to feature scale
     let mut s = Scene::new();
     s.strict_manifold = true;
     s.add_box("plate", 5.0, 5.0, 5.0, Vec3::ZERO).unwrap();
@@ -1121,7 +1036,6 @@ fn test_unit_scale_tiny_hole_and_close_shell_holes() {
     let inv = s.boolean_parts("plate", "pinhole", BoolOp::Difference, false).unwrap();
     assert!(inv.is_valid_solid() && inv.genus == 1, "unit-scale box with tiny hole failed: {inv:?}");
 
-    // 2. Shelling a prism with two closely spaced holes whose expanded walls overlap must error cleanly
     let mut s2 = Scene::new();
     s2.strict_manifold = true;
     s2.add_box("blk", 4.0, 4.0, 1.0, Vec3::ZERO).unwrap();
@@ -1129,7 +1043,6 @@ fn test_unit_scale_tiny_hole_and_close_shell_holes() {
     s2.boolean_parts("blk", "h1", BoolOp::Difference, false).unwrap();
     s2.add_cyl("h2", 0.4, 2.0, 24, Vec3::new(0.5, 0.0, 0.0), 'z').unwrap();
     s2.boolean_parts("blk", "h2", BoolOp::Difference, false).unwrap();
-    // Gap between holes is 0.2 -> wall thickness 0.15 per hole (0.30 total) collides
     let err = s2.shell("blk", 0.15, true).unwrap_err();
     assert!(
         format!("{err}").contains("between adjacent holes"),
@@ -1139,7 +1052,6 @@ fn test_unit_scale_tiny_hole_and_close_shell_holes() {
 
 #[test]
 fn test_sweep_and_sweep_advanced_share_initial_frame() {
-    // Non-square profile along +X so a 90-degree frame flip would swap Y and Z extents.
     let prof = [(-0.4, -0.1), (0.4, -0.1), (0.4, 0.1), (-0.4, 0.1)];
     let path = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
     let plain = geometry::core::primitives::make_sweep(&prof, &path, false, 1).unwrap();
@@ -1201,10 +1113,8 @@ fn test_issue_82_glb_base_color_srgb_to_linear_roundtrip() {
         ]
     };
 
-    // Expected IEC 61966-2-1 linear RGB values (alpha stays linear)
     let expected_lin = [0.21404114_f64, 0.03310477, 0.60382734, 0.75];
 
-    // Single-mesh GLB export
     let single_glb = geometry::core::export::write_glb_bytes(&b, true).unwrap();
     let single_bc = parse_glb_base_color(&single_glb);
     for i in 0..4 {
@@ -1216,7 +1126,6 @@ fn test_issue_82_glb_base_color_srgb_to_linear_roundtrip() {
         );
     }
 
-    // Multi-part scene GLB export
     let mut scene = Scene::new();
     scene.set_part("swatch", b).unwrap();
     let scene_glb = scene.export_scene_glb_bytes(true).unwrap();
@@ -1230,7 +1139,6 @@ fn test_issue_82_glb_base_color_srgb_to_linear_roundtrip() {
         );
     }
 
-    // Importing the GLB back converts linear -> sRGB losslessly
     let reimported = geometry::core::import::read_glb_bytes_with_opts(&single_glb, None).unwrap();
     assert_eq!(reimported.materials.len(), 1);
     for (i, &expected) in srgb.iter().enumerate() {
@@ -1254,7 +1162,6 @@ fn test_issue_93_open_top_requires_flat_top_face() {
     hcyl.rotate_deg(0.0, 90.0, 0.0);
     assert!(geometry::core::ops::shell_solid(&hcyl, 0.1, true, 5).is_err());
 
-    // Closed shell (open_top=false) on sphere still works cleanly
     let closed = geometry::core::ops::shell_solid(&sph, 0.1, false, 6).unwrap();
     let cinv = MeshInvariants::compute(&closed);
     assert!(cinv.is_valid_solid() && cinv.components == 2);
@@ -1307,7 +1214,6 @@ fn test_issue_78_high_res_twisted_loft_shell_and_cut() {
     let cd = 2.0 * (inr - r_corner);
     let levels = [0.0_f64, 0.10, 0.20, 0.30];
 
-    // Exact rounded-equilateral-triangle polar radius sampler from issue #78
     let polar_radii = |n: usize, flip: bool, rr: f64| -> Vec<f64> {
         let samples = 240usize;
         let mut boundary: Vec<(f64, f64)> = Vec::with_capacity(3 * samples);
@@ -1386,7 +1292,6 @@ fn test_issue_78_high_res_twisted_loft_shell_and_cut() {
             .collect()
     };
 
-    // Part 1: shell(0.01) must succeed even when vertical section spacing dz <= thickness (SUB >= 9..15)
     for (n, sub) in [(48usize, 9usize), (48, 10), (48, 12), (48, 15), (96, 12)] {
         let outer = geometry::core::primitives::make_loft(&build_sections(n, sub, r_corner, 0.0, 0.30), n, 1).unwrap();
         for open_top in [true, false] {
@@ -1399,14 +1304,12 @@ fn test_issue_78_high_res_twisted_loft_shell_and_cut() {
             );
         }
     }
-    // Excessive thickness (> 30 mm corner radius) must still be cleanly rejected
     let outer_48 = geometry::core::primitives::make_loft(&build_sections(48, 12, r_corner, 0.0, 0.30), 48, 3).unwrap();
     assert!(
         geometry::core::ops::shell_solid(&outer_48, 0.045, true, 4).is_err(),
         "shell exceeding corner radius must still return Err"
     );
 
-    // Part 2: outer_loft | cut(inner_loft) across previously failing (N, SUB) combinations
     for (n, sub) in [
         (32usize, 8usize),
         (32, 12),

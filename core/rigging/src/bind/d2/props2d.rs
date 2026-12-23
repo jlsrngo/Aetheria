@@ -1,4 +1,3 @@
-//! 2D Interactive World Props & XPBD Ropes (`rope_2d`, `prop_chest`, `prop_sign`).
 
 use crate::bind::d2::rigid::{bind_rigid_2d, PartInput2D};
 use crate::core::{
@@ -13,7 +12,6 @@ fn rect_mesh(name: &str, w: f64, h: f64, rgb: [f32; 3]) -> Arc<Mesh2D> {
     Arc::new(m)
 }
 
-/// Build an articulated N-segment 2D XPBD rope, chain, or pinned suspension bridge (`pin_end = true`).
 pub fn build_rope_2d(
     name: impl Into<String>,
     from: Vec2,
@@ -117,7 +115,6 @@ pub fn build_rope_2d(
     Ok(rig)
 }
 
-/// Build a 2D side-view hinged treasure chest prop with `loot_spawn` socket.
 pub fn build_chest_prop_2d(name: impl Into<String>) -> Result<Rig2D, String> {
     let parts = vec![
         PartInput2D {
@@ -176,7 +173,6 @@ pub fn build_chest_prop_2d(name: impl Into<String>) -> Result<Rig2D, String> {
     Ok(rig)
 }
 
-/// Build a 2D swinging tavern sign suspended from a wooden wall bracket.
 pub fn build_sign_prop_2d(name: impl Into<String>) -> Result<Rig2D, String> {
     let parts = vec![
         PartInput2D {
@@ -244,8 +240,6 @@ fn poly_weapon_2d(name: impl Into<String>, pts: Vec<Vec2>, color: [f32; 3]) -> A
     Arc::new(m)
 }
 
-/// Procedural 2D weapon / prop geometry for socket equipping (`sword`, `greatsword`, `axe`, `staff`, `shield`, `rifle`).
-/// Returns `(mesh, base_local, tip_local, offhand_grip_local)` with primary hand grip at origin and blade along `+X`.
 #[allow(clippy::type_complexity)]
 pub fn build_weapon_prop_2d(
     preset: &str,

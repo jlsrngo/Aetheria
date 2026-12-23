@@ -1,4 +1,3 @@
-//! Blender BMesh `split`, `separate`, and `duplicate` operators (audit A28).
 
 use super::*;
 
@@ -39,8 +38,6 @@ fn submesh_from_faces(mesh: &PolyMesh, faces_mask: &[bool]) -> PolyMesh {
     out
 }
 
-/// Detaches selected faces from shared neighbor vertices while keeping them in the same mesh
-/// (`bmesh.ops.split(..., use_only_faces=False)`).
 pub fn split_selected_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -89,8 +86,6 @@ pub fn split_selected_faces(
     Ok(out)
 }
 
-/// Splits selected faces into a second standalone `PolyMesh`, returning `(remaining, separated)`
-/// (`mesh.separate(type='SELECTED')`).
 pub fn separate_selected_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -101,7 +96,6 @@ pub fn separate_selected_faces(
     Ok((submesh_from_faces(mesh, &rem_mask), submesh_from_faces(mesh, &sel_mask)))
 }
 
-/// Duplicates selected faces inside the same mesh (`bmesh.ops.duplicate`), disconnected from source.
 pub fn duplicate_verts_edges_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,

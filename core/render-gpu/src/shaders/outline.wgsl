@@ -1,4 +1,3 @@
-// Pass 1: Inverted-hull toon ink outline with welded smooth normals and clip-space thickness clamp.
 
 struct FrameUniform {
     view_proj: mat4x4<f32>,
@@ -13,7 +12,6 @@ struct ObjectUniform {
     base_color: vec4<f32>,
     shadow_color: vec4<f32>,
     outline_color: vec4<f32>,
-    // x = outline_width (world meters), y = rim_strength, z = use_texture (0/1), w = fog_strength
     params: vec4<f32>,
     rim_color: vec4<f32>,
     mtoon_params: vec4<f32>,
@@ -62,12 +60,9 @@ fn vs_main(in: VsIn) -> VsOut {
     let n_mat = normal_matrix_3x3(obj.model);
     let world_n = normalize(n_mat * in.smooth_normal);
 
-    // Distance-aware world extrusion clamped so close-ups never bloat and wide shots stay crisp.
-    // Respect fine artist-authored VRM MToon outlines (< 2.5 mm) while preserving legacy 2 mm floor.
     let cam_dist = length(frame.camera_pos.xyz - world_pos);
     let min_w = select(0.002, 0.0003, obj.params.x < 0.0025);
     var width = clamp(obj.params.x * clamp(cam_dist / 3.5, 0.55, 1.85), min_w, 0.032);
-    // Optional Blender-Lite variable-width sketchy ink (thicker on shadow side, thinner on lit side)
     let p_str = frame.light_dir.w;
     if (p_str > 0.001) {
         let l = normalize(frame.light_dir.xyz);
@@ -85,8 +80,6 @@ fn vs_main(in: VsIn) -> VsOut {
 fn fs_main() -> @location(0) vec4<f32> {
     let is_v2 = frame.camera_pos.w > 1.5;
     if (is_v2) {
-        // Genshin-style colored thin ink outline: harmonize dark outline with material base_color
-        // so silhouettes look crisp and painterly instead of heavy cartoon black.
         let tinted = obj.base_color.rgb * vec3<f32>(0.32, 0.28, 0.36);
         let col = mix(obj.outline_color.rgb, tinted, 0.68);
         return vec4<f32>(clamp(col, vec3<f32>(0.04), vec3<f32>(0.65)), 1.0);

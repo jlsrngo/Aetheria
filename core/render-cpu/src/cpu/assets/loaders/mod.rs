@@ -1,9 +1,3 @@
-//! Zero-dependency Scene Loaders (`.glb`, `.obj`, `.stl`, `.usda`) with first-class Forma & Hullyeah interop:
-//! - glTF 2.0 `.glb`: full PBR + KHR extensions (`ior`, `transmission`, `volume`, `clearcoat`, `specular`,
-//!   `emissive_strength`, `sheen`, `anisotropy`, `iridescence`, `unlit`, `texture_transform`, `lights_punctual`),
-//!   embedded PNG texture decoding, vertex `TANGENT` (Hullyeah normal maps), auto-flagging `UCX_*` collision hulls
-//!   & `*_LOD1`/`*_LOD2` LOD meshes, Y-up -> Z-up transform.
-//! - Wavefront `.obj`, Binary & ASCII `.stl`, Minimal OpenUSD `.usda`.
 
 mod dispatch;
 mod gltf;

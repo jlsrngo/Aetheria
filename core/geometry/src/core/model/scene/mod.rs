@@ -1,5 +1,3 @@
-//! Transactional multi-part modeling scene with O(1) copy-on-write snapshots,
-//! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 mod builders;
 mod export;
 mod history_tx;

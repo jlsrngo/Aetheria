@@ -1,4 +1,3 @@
-//! Baseline Snapshot Inspection & Rollback Tool — mirrors `packages/core/src/worktree/snapshot.ts`.
 
 use serde_json::{json, Value};
 use std::path::Path;

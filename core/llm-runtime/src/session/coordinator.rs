@@ -1,6 +1,3 @@
-//! Session Run Coordinator — mirrors `packages/core/src/session/run-coordinator.ts`.
-//! Handles cooperative per-session cancellation (`begin_session_turn`, `interrupt_session`, `is_session_interrupted`)
-//! and re-exports `inbox`, `max_steps`, and `session_error` for seamless module access.
 
 pub use super::inbox::{
     admit_inbox_item, admit_inbox_item_with_files, drain_pending_steers, list_inbox_items,
@@ -24,7 +21,6 @@ fn watch_map() -> &'static Mutex<HashMap<String, watch::Sender<bool>>> {
     INTERRUPT_WATCHERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Clears any stale interrupt flag at the start of a new turn.
 pub fn begin_session_turn(session_id: &str) {
     {
         let mut guard = interrupt_map().lock().unwrap_or_else(|e| e.into_inner());
@@ -35,7 +31,6 @@ pub fn begin_session_turn(session_id: &str) {
     wguard.insert(session_id.to_string(), tx);
 }
 
-/// Signals cooperative cancellation for `session_id` and cancels all running child subagent jobs.
 pub fn interrupt_session(session_id: &str, reason: &str) -> usize {
     {
         let mut guard = interrupt_map().lock().unwrap_or_else(|e| e.into_inner());
@@ -53,13 +48,11 @@ pub fn interrupt_session(session_id: &str, reason: &str) -> usize {
     crate::session::job_registry::cancel_session_jobs(session_id, reason)
 }
 
-/// Checks if a session has been cooperatively interrupted, returning the interrupt reason if so.
 pub fn is_session_interrupted(session_id: &str) -> Option<String> {
     let guard = interrupt_map().lock().unwrap_or_else(|e| e.into_inner());
     guard.get(session_id).cloned()
 }
 
-/// Subscribes to instant cooperative cancellation notifications for `session_id`.
 pub fn subscribe_session_interrupt(session_id: &str) -> watch::Receiver<bool> {
     let already = is_session_interrupted(session_id).is_some();
     let mut wguard = watch_map().lock().unwrap_or_else(|e| e.into_inner());
@@ -75,7 +68,6 @@ pub fn subscribe_session_interrupt(session_id: &str) -> watch::Receiver<bool> {
     rx
 }
 
-/// Awaits until the subscribed session receives an interrupt signal.
 pub async fn wait_session_interrupt(mut rx: watch::Receiver<bool>) {
     loop {
         if *rx.borrow_and_update() {
@@ -87,7 +79,6 @@ pub async fn wait_session_interrupt(mut rx: watch::Receiver<bool>) {
     }
 }
 
-/// Clears the interrupt flag when a turn finishes.
 pub fn finish_session_turn(session_id: &str) {
     {
         let mut guard = interrupt_map().lock().unwrap_or_else(|e| e.into_inner());

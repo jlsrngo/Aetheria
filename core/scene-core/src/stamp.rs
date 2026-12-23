@@ -1,15 +1,6 @@
-//! Burn-in / metadata stamp (`scene_core::stamp`, K-WF13;
-//! Blender `R_STAMP_*` flags).
-//!
-//! Builds stamp text lines from a render context for the 17 stamp
-//! flags and embeds them as PNG `tEXt` chunks (metadata path of
-//! the spec's "text chunks and/or burn-in overlay" — pixel burn-in
-//! rendering is deferred, documented). CRC32 is the standard PNG
-//! CRC over chunk type + data.
 
 use serde::{Deserialize, Serialize};
 
-/// Stamp flags (K-WF13, Blender `R_STAMP_*` set, canonical order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StampFlag {
@@ -32,7 +23,6 @@ pub enum StampFlag {
     All,
 }
 
-/// Stamp configuration (K-WF13).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StampSettings {
@@ -49,7 +39,6 @@ impl StampSettings {
         }
     }
 
-    /// All value flags enabled (the `All` meta-flag).
     pub fn all() -> Self {
         Self {
             flags: vec![StampFlag::All],
@@ -69,7 +58,6 @@ impl StampSettings {
     }
 }
 
-/// Render context values consumed by stamp lines (K-WF13).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StampContext {
@@ -98,9 +86,6 @@ fn format_time(frame: i64, fps: f32) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
-/// Builds stamp lines in canonical flag order (K-WF13).
-/// `HideLabels` suppresses the `Label:` prefixes; the NOTE line
-/// appears only when the note is non-empty.
 pub fn build_stamp_lines(settings: &StampSettings, ctx: &StampContext) -> Vec<String> {
     let hide = settings.hide_labels();
     let mut lines: Vec<String> = Vec::new();
@@ -162,7 +147,6 @@ pub fn build_stamp_lines(settings: &StampSettings, ctx: &StampContext) -> Vec<St
     lines
 }
 
-/// Standard PNG CRC32 (IEEE) over chunk type + data.
 fn crc32(data: &[u8]) -> u32 {
     let mut table = [0u32; 256];
     for n in 0..256u32 {
@@ -191,8 +175,6 @@ fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Inserts a PNG `tEXt` chunk (Latin-1 `key\0text`) before IEND
-/// (K-WF13 metadata embedding). Invalid PNGs are `[CHECK]`.
 pub fn embed_png_text(png: &[u8], key: &str, text: &str) -> Result<Vec<u8>, String> {
     if png.len() < 8 || &png[0..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("[CHECK] stamp embed: not a PNG file".into());
@@ -200,7 +182,6 @@ pub fn embed_png_text(png: &[u8], key: &str, text: &str) -> Result<Vec<u8>, Stri
     if key.is_empty() || key.len() > 79 || key.contains('\0') {
         return Err(format!("[CHECK] stamp embed: invalid tEXt key '{key}'"));
     }
-    // Locate IEND (last chunk); require a well-formed chunk walk.
     let mut pos = 8usize;
     let mut iend_at: Option<usize> = None;
     while pos + 8 <= png.len() {
@@ -228,8 +209,6 @@ pub fn embed_png_text(png: &[u8], key: &str, text: &str) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
-/// Stamps a PNG file on disk in place with all enabled lines as a
-/// single `Stamp` tEXt chunk (K-WF13). No lines = file untouched.
 pub fn stamp_png_file(
     path: &std::path::Path,
     settings: &StampSettings,
@@ -275,7 +254,6 @@ mod tests {
         let mut all = StampSettings::all();
         all.note = "director approved".into();
         let lines = build_stamp_lines(&all, &ctx());
-        // 15 value lines in canonical order.
         assert_eq!(lines.len(), 15, "{lines:?}");
         assert_eq!(lines[0], "Frame: 3723");
         assert_eq!(lines[1], "Time: 00:02:28");
@@ -285,13 +263,11 @@ mod tests {
         assert_eq!(lines[12], "StripMeta: take3");
         assert_eq!(lines[13], "FrameRange: 1-250");
         assert_eq!(lines[14], "Note: director approved");
-        // HideLabels: values only.
         let hidden = StampSettings {
             flags: vec![StampFlag::Frame, StampFlag::HideLabels],
             note: String::new(),
         };
         assert_eq!(build_stamp_lines(&hidden, &ctx()), vec!["3723"]);
-        // Empty settings -> no lines; empty context values skipped.
         assert!(build_stamp_lines(&StampSettings::default(), &ctx()).is_empty());
         let sparse = build_stamp_lines(
             &StampSettings::all(),
@@ -302,9 +278,7 @@ mod tests {
 
     #[test]
     fn png_text_embed_roundtrip() {
-        // CRC32 known vector: CRC32("123456789") == 0xCBF43926.
         assert_eq!(crc32(b"123456789"), 0xCBF43926);
-        // Build a tiny PNG through the image-sequence writer.
         let dir = std::env::temp_dir().join(format!("aetheria_stamp_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let img = crate::compositor::FloatImage {
@@ -322,10 +296,8 @@ mod tests {
         assert_eq!(&bytes[0..8], b"\x89PNG\r\n\x1a\n");
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("tEXt") && text.contains("Frame: 3723") && text.contains("Note: dailies"), "embedded stamp text");
-        // Still a valid PNG for the image crate.
         let decoded = image::open(&path).unwrap();
         assert_eq!(decoded.width(), 2);
-        // Invalid inputs rejected; empty settings leave file alone.
         assert!(embed_png_text(b"not png", "Stamp", "x").is_err());
         assert!(embed_png_text(&bytes, "", "x").is_err());
         let before = std::fs::read(&path).unwrap();

@@ -1,4 +1,3 @@
-//! `TriBvh` public type and its query/build entry points.
 use crate::math::{Aabb, Vec3};
 use crate::mesh::Mesh;
 use crate::parallel::par_ranges;
@@ -18,14 +17,12 @@ use super::types::{
     BuildTri, Bvh4Node, TriAux, TriHot, TriPacket4, widen_max, widen_min,
 };
 
-/// Split self-intersection counts separating within-shell defects from cross-component overlaps.
 #[derive(Debug, Clone, Default)]
 pub struct SelfIntersectionSplit {
     pub total_pairs: usize,
     pub within_pairs: usize,
     pub cross_pairs: usize,
     pub intersecting_faces: usize,
-    /// Unique unordered `(comp_a, comp_b)` component pairs that interpenetrate (links contact graph).
     pub cross_edges: Vec<(usize, usize)>,
 }
 
@@ -105,12 +102,10 @@ impl TriBvh {
             widen_max(full_bb.max.z - origin_shift.z),
         ];
 
-        // 1) Parallel 8-bin SAH binary BVH build
         let mut bin_nodes = Vec::with_capacity(tris.len().max(1) * 2);
         let n = tris.len();
         build_node_par(&mut tris, &mut bin_nodes, origin_shift, 0, n, 0);
 
-        // 2) Split into cache-hot geometry (`tri_hot`) and cold normals (`tri_aux`)
         let mut tri_hot = Vec::with_capacity(n);
         let mut tri_aux = Vec::with_capacity(n);
         for t in &tris {
@@ -140,7 +135,6 @@ impl TriBvh {
             });
         }
 
-        // 3) Collapse binary BVH -> 4-wide SIMD BVH4 + SoA 4-triangle leaf packets
         let mut nodes4 = Vec::with_capacity((bin_nodes.len() / 2).max(1));
         let mut packets = Vec::with_capacity((n + 3) / 4 + 8);
         let mut leaf_overflow = Vec::new();
@@ -242,13 +236,10 @@ impl TriBvh {
         thi >= tlo
     }
 
-    /// Count pairs of non-adjacent self-intersecting triangles via BVH4 AABB pruning +
-    /// exact edge-vs-triangle Möller–Trumbore piercing test.
     pub fn count_self_intersections(&self, mesh: &Mesh, max_limit: usize) -> usize {
         self.collect_self_intersections(mesh, max_limit, None)
     }
 
-    /// Return all triangle indices participating in at least one non-adjacent self-intersection.
     pub fn self_intersecting_tris(&self, mesh: &Mesh) -> Vec<usize> {
         let mut hit = vec![false; mesh.tris.len()];
         self.collect_self_intersections(mesh, 0, Some(&mut hit));
@@ -258,8 +249,6 @@ impl TriBvh {
             .collect()
     }
 
-    /// Split non-adjacent self-intersections into within-component vs. cross-component pairs,
-    /// also returning unique `(comp_a, comp_b)` piercing edges for the spatial contact graph.
     pub fn count_self_intersections_split(
         &self,
         mesh: &Mesh,
@@ -343,8 +332,6 @@ impl TriBvh {
         out
     }
 
-    /// Bounded closest-point search returning `(other_comp, dist_sq)` for any triangle belonging to
-    /// a different component (`tri_comp[ti] != my_comp`) within `max_dist_sq`.
     pub fn closest_point_other_comp(
         &self,
         p: Vec3,
@@ -411,7 +398,6 @@ impl TriBvh {
         best_comp.map(|c| (c, best_d2))
     }
 
-    /// Exact squared distance from `p` to the closest triangle where `tri_mask[tri_idx]` is true.
     pub fn closest_dist_sq_in_mask(&self, p: Vec3, tri_mask: &[bool]) -> Option<f64> {
         if self.nodes4.is_empty() {
             return None;
@@ -569,14 +555,11 @@ impl TriBvh {
         }
     }
 
-    /// Exact closest point on the mesh: returns `(point, smooth_normal, tri_idx, dist_sq)`.
     pub fn closest_point(&self, p: Vec3) -> Option<(Vec3, Vec3, usize, f64)> {
         self.closest_point_bary(p)
             .map(|(pt, n, ti, _, d2)| (pt, n, ti, d2))
     }
 
-    /// Exact closest point with barycentric weights `[w0, w1, w2]` on `tri_idx`.
-    /// Uses 4-wide SIMD AABB distance traversal, zero-memset stack, and hot/cold triangle splitting.
     pub fn closest_point_bary(&self, p: Vec3) -> Option<(Vec3, Vec3, usize, [f64; 3], f64)> {
         if self.nodes4.is_empty() {
             return None;
@@ -650,7 +633,6 @@ impl TriBvh {
         }
     }
 
-    /// Closest ray-triangle intersection in `[t_min, t_max]`. Returns `(t, smooth_normal, tri_idx)`.
     pub fn ray_hit(
         &self,
         orig: Vec3,
@@ -662,8 +644,6 @@ impl TriBvh {
             .map(|(t, n, ti, _)| (t, n, ti))
     }
 
-    /// Closest ray-triangle intersection with barycentric weights `[w0, w1, w2]` on `tri_idx`.
-    /// Uses 4-wide SIMD BVH4 traversal + division-free 4-wide SIMD Möller–Trumbore leaf packets.
     pub fn ray_hit_bary(
         &self,
         orig: Vec3,
@@ -772,8 +752,6 @@ impl TriBvh {
         }
     }
 
-    /// Fast boolean occlusion ray test in `[t_min, t_max]` (exits on first hit).
-    /// Runs 100% in `f32` 4-wide SIMD with ZERO floating-point divisions and ZERO stack memset.
     pub fn any_hit(&self, orig: Vec3, dir: Vec3, t_min: f64, t_max: f64) -> bool {
         if self.nodes4.is_empty() {
             return false;

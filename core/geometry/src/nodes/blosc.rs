@@ -1,28 +1,11 @@
-//! Pure-Rust decompressor for the Blosc frame format (subset), written for
-//! the OpenVDB reader in [`super::openvdb`].
-//!
-//! OpenVDB writes Blosc frames with the LZ4 block codec and byte shuffle
-//! (`openvdb/io/Compression.cc` in the OpenVDB source tree). This decoder
-//! supports BLOSCLZ, LZ4, ZLIB, and Zstd block payloads, byte/bitshuffle filters,
-//! and memcpy frames. Snappy block payloads are rejected with
-//! an explicit error instead of being silently misdecoded.
-//!
-//! Every size read from the frame header or block table is validated
-//! against the input slice length before any allocation based on it, so a
-//! malformed frame cannot trigger an unbounded allocation.
 
-/// Maximum split count applied by the C Blosc forward-compatible split mode.
 const MAX_SPLITS: usize = 16;
-/// Minimum `blocksize / typesize` ratio required for block splitting.
 const MIN_BUFFERSIZE: usize = 128;
 
-/// Blake2-style error prefix used by the node IO parsers.
 fn err(msg: &str) -> String {
     format!("[CHECK] Blosc: {msg}")
 }
 
-/// Decompresses one complete Blosc frame (`src` is exactly one frame, as
-/// stored by OpenVDB node buffers) and returns the uncompressed bytes.
 pub fn blosc_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     if src.len() < 16 {
         return Err(err("truncated frame header"));
@@ -59,7 +42,6 @@ pub fn blosc_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     if nbytes > src.len().saturating_mul(4096).max(64 * 1024 * 1024) {
         return Err(err("uncompressed size exceeds safe expansion bound"));
     }
-    // Copied (uncompressed) frame: payload follows the 16-byte header.
     if flags & 0x02 != 0 {
         if cbytes != 16 + nbytes {
             return Err(err("memcpy frame size mismatch"));
@@ -104,7 +86,6 @@ pub fn blosc_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Decompresses and unshuffles one block starting at `src_offset`.
 fn decompress_block(
     frame: &[u8],
     src_offset: usize,
@@ -164,13 +145,9 @@ fn decode_split(compformat: u8, data: &[u8], expected: usize) -> Result<Vec<u8>,
         0 => blosclz_block_decompress(data, expected),
         1 => lz4_block_decompress(data, expected),
         3 => {
-            // ZLIB block payload: 2-byte zlib header + DEFLATE + Adler-32.
-            // The in-house inflate stops at the final DEFLATE block, so the
-            // trailing checksum bytes are ignored.
             if data.len() < 2 {
                 return Err(err("truncated zlib block"));
             }
-            // Audit REG-N6: cap expansion at the declared block size.
             let out = super::io_formats::inflate_deflate_limited(&data[2..], Some(expected))
                 .map_err(|e| err(&format!("zlib block decode failed: {e}")))?;
             if out.len() != expected {
@@ -190,7 +167,6 @@ fn decode_split(compformat: u8, data: &[u8], expected: usize) -> Result<Vec<u8>,
     }
 }
 
-/// Strict BloscLZ (FastLZ-derived) block decoder: output length must match `expected` exactly.
 fn blosclz_block_decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(expected);
     let mut ip = 0usize;
@@ -234,7 +210,6 @@ fn blosclz_block_decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
-/// Strict LZ4 block decoder: output length must match `expected` exactly.
 pub(crate) fn lz4_block_decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
     let mut out: Vec<u8> = Vec::with_capacity(expected);
     let mut pos = 0usize;
@@ -303,11 +278,6 @@ pub(crate) fn lz4_block_decompress(src: &[u8], expected: usize) -> Result<Vec<u8
     Ok(out)
 }
 
-/// Inverse of Blosc byte shuffle: `dest[i*typesize+j] = src[j*nelem+i]`
-/// for the `floor(blocksize/typesize)` whole elements; any trailing
-/// partial-element bytes are copied unchanged (C reference semantics —
-/// OpenVDB writes half-float payloads with typesize 4, so an odd element
-/// count leaves a 2-byte remainder).
 fn unshuffle_bytes(tmp: &mut [u8], typesize: usize, blocksize: usize) {
     if typesize == 0 || tmp.len() != blocksize {
         return;
@@ -324,8 +294,6 @@ fn unshuffle_bytes(tmp: &mut [u8], typesize: usize, blocksize: usize) {
     }
 }
 
-/// 8x8 bit-matrix transpose (Hacker's Delight step sequence, as used by
-/// the C Blosc bitshuffle implementation for little-endian data).
 fn trans_bit_8x8(mut x: u64) -> u64 {
     let mut t = (x ^ (x >> 7)) & 0x00AA_00AA_00AA_00AA;
     x = x ^ t ^ (t << 7);
@@ -336,10 +304,6 @@ fn trans_bit_8x8(mut x: u64) -> u64 {
     x
 }
 
-/// Inverse of Blosc bitshuffle. Mirrors the scalar steps of the C
-/// reference (`bshuf_trans_byte_bitrow_scal` followed by
-/// `bshuf_shuffle_bit_eightelem_scal`): when the element count is not a
-/// multiple of 8 the C implementation copies the block unchanged.
 fn bitunshuffle(src: &[u8], typesize: usize, blocksize: usize) -> Vec<u8> {
     let nelem = blocksize / typesize;
     if nelem % 8 != 0 {
@@ -347,7 +311,6 @@ fn bitunshuffle(src: &[u8], typesize: usize, blocksize: usize) -> Vec<u8> {
     }
     let elem = typesize;
     let nbyte_row = nelem / 8;
-    // Step 1: transpose shuffled byte rows back into element groups.
     let mut tmp = vec![0u8; blocksize];
     for jj in 0..elem {
         for ii in 0..nbyte_row {
@@ -356,7 +319,6 @@ fn bitunshuffle(src: &[u8], typesize: usize, blocksize: usize) -> Vec<u8> {
             }
         }
     }
-    // Step 2: transpose bits inside each group of eight elements.
     let mut out = vec![0u8; blocksize];
     let mut jj = 0usize;
     while jj < 8 * elem {
@@ -386,11 +348,10 @@ mod tests {
         v
     }
 
-    /// Single-block frame: header + one bstart + i32 split size + payload.
     fn single_block_frame(payload: &[u8], typesize: u8, flags: u8, nbytes: usize) -> Vec<u8> {
         let cbytes = 16 + 4 + 4 + payload.len();
         let mut v = header(flags, typesize, nbytes, nbytes.max(1), cbytes);
-        v.extend_from_slice(&20i32.to_le_bytes()); // bstart[0]
+        v.extend_from_slice(&20i32.to_le_bytes());
         v.extend_from_slice(&(payload.len() as i32).to_le_bytes());
         v.extend_from_slice(payload);
         v
@@ -400,8 +361,6 @@ mod tests {
     const DONT_SPLIT: u8 = 1 << 4;
 
     fn lz4_literals_only(data: &[u8]) -> Vec<u8> {
-        // Single sequence: every non-final LZ4 sequence must carry a match,
-        // so a literals-only payload is one sequence with extended length.
         let mut out = Vec::new();
         if data.len() < 15 {
             out.push((data.len() as u8) << 4);
@@ -422,7 +381,6 @@ mod tests {
     fn blosc_memcpy_frame_roundtrip() {
         let data: Vec<u8> = (0..300u32).map(|i| (i * 37 % 251) as u8).collect();
         let frame = single_block_frame(&data, 1, 0x02, data.len());
-        // MEMCPYED frames have no bstarts table: rebuild manually.
         let mut f = header(0x02, 1, data.len(), data.len(), 16 + data.len());
         f.extend_from_slice(&data);
         assert_eq!(blosc_decompress(&f).unwrap(), data);
@@ -439,8 +397,6 @@ mod tests {
 
     #[test]
     fn blosc_lz4_match_frame_roundtrip() {
-        // token 0x44: 4 literals "abcd", match len 4+4=8 at offset 4,
-        // then a final 3-literal sequence "XYZ".
         let payload: Vec<u8> = vec![0x44, b'a', b'b', b'c', b'd', 4, 0, 0x30, b'X', b'Y', b'Z'];
         let frame = single_block_frame(&payload, 1, LZ4 | DONT_SPLIT, 15);
         assert_eq!(blosc_decompress(&frame).unwrap(), b"abcdabcdabcdXYZ".to_vec());
@@ -448,7 +404,6 @@ mod tests {
 
     #[test]
     fn blosc_byte_shuffle_roundtrip() {
-        // 8 elements of 4 bytes, all bytes distinct.
         let orig: Vec<u8> = (0..32u8).collect();
         let mut shuffled = vec![0u8; 32];
         for i in 0..8 {
@@ -460,8 +415,6 @@ mod tests {
         assert_eq!(blosc_decompress(&frame).unwrap(), orig);
     }
 
-    /// Bitshuffle encoder mirroring the C reference steps
-    /// (`trans_byte_elem` + `trans_bit_byte` + `trans_bitrow_eight`).
     fn bitshuffle_encode(src: &[u8], elem: usize) -> Vec<u8> {
         let n = src.len() / elem;
         assert_eq!(n % 8, 0);
@@ -514,17 +467,13 @@ mod tests {
 
     #[test]
     fn blosc_rejects_unsupported_and_corrupt() {
-        // Snappy payload (compformat 2) must be rejected explicitly.
         let frame = single_block_frame(&[1, 2, 3, 4], 1, (2 << 5) | DONT_SPLIT, 4);
         let err = blosc_decompress(&frame).unwrap_err();
         assert!(err.contains("not supported"), "{err}");
-        // Truncated header.
         assert!(blosc_decompress(&[2, 1, 0]).is_err());
-        // LZ4 match offset beyond produced output.
         let payload: Vec<u8> = vec![0x10, b'a', 5, 0];
         let frame = single_block_frame(&payload, 1, LZ4 | DONT_SPLIT, 8);
         assert!(blosc_decompress(&frame).is_err());
-        // Header claiming a large uncompressed size over a tiny frame.
         let frame = single_block_frame(&[0x40, b'a', b'b', b'c', b'd'], 1, LZ4 | DONT_SPLIT, 1 << 20);
         assert!(blosc_decompress(&frame).is_err());
     }

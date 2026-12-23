@@ -1,13 +1,8 @@
-//! Curve topology and spline-type data (`geometry::nodes::curve`,
-//! parity G38 split): `CurveSplineType`, `CurveTopology`, handle-type
-//! codes/attributes, and polyline curve shaping helpers.
 
 use super::field::{FieldContext, FieldExpr};
 use crate::core::attributes::{AttributeStorage, GeometryAttributes};
 use crate::core::math::Vec3;
 
-/// Spline type of a curve (Blender `CurveType` subset, parity G33).
-/// Codes match the `spline_type` curve attribute and [`FieldContext::spline_type_code`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CurveSplineType {
     #[default]
@@ -45,8 +40,6 @@ impl CurveSplineType {
     }
 }
 
-/// Bezier handle type codes (Blender `BEZIER_HANDLE_*`: Free=0, Auto=1,
-/// Vector=2, Align=3), used by the `handle_type_left/right` curve attributes.
 pub fn curve_handle_type_code(name: &str) -> Option<i64> {
     match name.trim().to_ascii_lowercase().as_str() {
         "free" => Some(0),
@@ -57,24 +50,8 @@ pub fn curve_handle_type_code(name: &str) -> Option<i64> {
     }
 }
 
-/// Segments per Bezier span when an attributed Bezier curve is sampled to a
-/// polyline (Blender's default `resolution_u` for curves).
 pub const CURVE_BEZIER_RESOLUTION: usize = 12;
 
-/// Resolves effective Bezier handle positions from stored handles and
-/// per-point handle-type codes, following Blender's `calchandleNurb_intern`
-/// (pinned revision, non-FCurve form):
-/// - Auto (1, also 5/AutoAnim): direction from unit neighbor vectors,
-///   length scaled by `2.5614` with the 5x neighbor clamp; endpoints mirror
-///   the missing neighbor across the point.
-/// - Vector (2): handle at one third of the vector to the neighbor point.
-/// - Align (3, also 4): handles made collinear preserving each length,
-///   right-side direction winning (graph evaluation has no editor
-///   selection); skipped entirely when either side is Free, as in Blender.
-/// - Free (0) and unknown codes: stored handle used as-is.
-///
-/// Short handle vecs pad with the point itself. Returns `(left, right)`
-/// effective handle positions aligned with `points`.
 pub fn resolve_curve_handles(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -85,7 +62,6 @@ pub fn resolve_curve_handles(
     resolve_curve_handles_cyclic(points, handles_left, handles_right, left_codes, right_codes, false)
 }
 
-/// Resolves Bezier handle positions with optional cyclic endpoint wrapping (`cyclic`).
 pub fn resolve_curve_handles_cyclic(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -153,7 +129,6 @@ pub fn resolve_curve_handles_cyclic(
         if cr == 2 {
             h2 = p2 + dvec_b / 3.0;
         }
-        // Align step: skipped when a side is Free or neither side aligns.
         if cl != 0 && cr != 0 && (is_align(cl) || is_align(cr)) {
             let mut la = (h1 - p2).len();
             if la == 0.0 {
@@ -164,8 +139,6 @@ pub fn resolve_curve_handles_cyclic(
                 lb = 1.0;
             }
             let ratio = la / lb;
-            // No editor selection in graph evaluation: Blender's else branch
-            // aligns the left handle to the right handle first, then back.
             if is_align(cl) && lb > 1e-5 {
                 h1 = p2 + (p2 - h2) * ratio;
             }
@@ -179,7 +152,6 @@ pub fn resolve_curve_handles_cyclic(
     (left, right)
 }
 
-/// NURBS knot vector modes matching Blender `KnotsMode` (`curve_nurbs.cc:121-181`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NurbsKnotsMode {
     Normal,
@@ -212,7 +184,6 @@ impl NurbsKnotsMode {
     }
 }
 
-/// Computes Blender-compatible NURBS knot vector (`curve_nurbs.cc:121-163`).
 pub fn calculate_nurbs_knots(
     points_num: usize,
     mode: NurbsKnotsMode,
@@ -265,9 +236,6 @@ pub fn calculate_nurbs_knots(
     knots
 }
 
-/// Evaluates a uniform NURBS/B-spline (clamped open, or periodic when `cyclic`)
-/// via Cox-de Boor basis functions (Blender `BKE_nurb_makeCurve` uniform NURBS)
-/// with default order 4, Endpoint knots, and unit weights.
 pub fn evaluate_nurbs_bspline(points: &[Vec3], cyclic: bool, samples_per_span: usize) -> Vec<Vec3> {
     evaluate_nurbs_rational_knots(
         points,
@@ -280,8 +248,6 @@ pub fn evaluate_nurbs_bspline(points: &[Vec3], cyclic: bool, samples_per_span: u
     )
 }
 
-/// Evaluates a rational NURBS/B-spline respecting `order` (clamped `2..=n`) and
-/// optional per-point `weights` (default 1.0), open clamped or periodic `cyclic`.
 pub fn evaluate_nurbs_rational(
     points: &[Vec3],
     weights: Option<&[f64]>,
@@ -300,8 +266,6 @@ pub fn evaluate_nurbs_rational(
     )
 }
 
-/// Evaluates a rational NURBS/B-spline with explicit `NurbsKnotsMode` and
-/// optional custom knot vector (`curve_nurbs.cc`).
 pub fn evaluate_nurbs_rational_knots(
     points: &[Vec3],
     weights: Option<&[f64]>,
@@ -342,8 +306,6 @@ pub fn evaluate_nurbs_rational_knots(
     let knots = match (knots_mode, custom_knots) {
         (NurbsKnotsMode::Custom, Some(ck)) if ck.len() >= n + eff_order => {
             if use_cyclic && ck.len() < expected_knots {
-                // Port Blender `copy_custom_knots` (`curve_nurbs.cc:105-119`):
-                // `ck` has `n + order` knots; synthesize `order - 1` cyclic tail knots.
                 let base_len = n + eff_order;
                 let mut full = vec![0.0f64; expected_knots];
                 full[..base_len].copy_from_slice(&ck[..base_len]);
@@ -397,7 +359,6 @@ pub fn evaluate_nurbs_rational_knots(
     out
 }
 
-/// Evaluates a uniform Catmull-Rom spline (Blender `CurveType::CatmullRom`).
 pub fn evaluate_catmull_rom(points: &[Vec3], cyclic: bool, samples_per_span: usize) -> Vec<Vec3> {
     let n = points.len();
     if n < 2 {
@@ -517,9 +478,6 @@ fn spline_res_at(attributes: &GeometryAttributes, si: usize) -> usize {
     }
 }
 
-/// Samples an attributed curve into one evaluated polyline per spline, respecting
-/// `"spline_offsets"` when multi-spline (`G-F-GN-02`), per-spline cyclic/resolution/type,
-/// and per-point Bezier handles.
 pub fn sample_attributed_curve_splines(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -641,8 +599,6 @@ pub fn sample_attributed_curve_splines(
     out_splines
 }
 
-/// Samples an attributed curve to a flattened polyline (single-spline fast path
-/// or concatenated multi-spline polyline).
 pub fn sample_attributed_curve(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -666,39 +622,23 @@ pub fn sample_attributed_curve(
     splines.into_iter().flatten().collect()
 }
 
-/// Curve topology maps backing the Blender curve-topology field nodes
-/// (*Curve of Point*, *Points of Curve*, *Spline Parameter*, *Endpoint
-/// Selection*), parity G33. Points are flattened in spline order.
 #[derive(Debug, Clone)]
 pub struct CurveTopology {
-    /// Flattened point positions in spline order.
     pub positions: Vec<Vec3>,
-    /// Point offsets per spline (`len == splines + 1`).
     pub spline_start: Vec<usize>,
-    /// Spline index of every point.
     pub point_spline: Vec<usize>,
-    /// Index of every point within its spline.
     pub point_index_in_spline: Vec<usize>,
-    /// Polyline arc length of every spline.
     pub spline_lengths: Vec<f64>,
-    /// Accumulated length before every spline.
     pub spline_length_start: Vec<f64>,
-    /// Total arc length over all splines.
     pub total_length: f64,
-    /// Distance from spline start to every point (arc length prefix).
     pub point_length_prefix: Vec<f64>,
-    /// Centroid of every spline.
     pub spline_centroids: Vec<Vec3>,
-    /// Spline type code per spline (0=Poly default).
     pub spline_type_codes: Vec<i64>,
-    /// Left handle type code per point (0=Free default).
     pub handle_type_left: Vec<i64>,
-    /// Right handle type code per point (0=Free default).
     pub handle_type_right: Vec<i64>,
 }
 
 impl CurveTopology {
-    /// Topology for plain polyline splines (all Poly, Free handles).
     pub fn from_curves(curves: &[Vec<Vec3>]) -> Self {
         let n = curves.len();
         Self::with_types(
@@ -709,8 +649,6 @@ impl CurveTopology {
         )
     }
 
-    /// Topology with explicit per-spline types and per-point handle types
-    /// (empty/short handle vecs pad with Free=0; short type vecs pad Poly).
     pub fn with_types(
         curves: &[Vec<Vec3>],
         spline_type_codes: Vec<i64>,
@@ -812,8 +750,6 @@ impl CurveTopology {
         }
     }
 
-    /// Picks a point of `spline` by sort index (negative wraps), optionally
-    /// stable-sorted ascending by `weight` evaluated in the point domain.
     pub(super) fn pick_point(
         &self,
         spline: usize,
@@ -848,8 +784,6 @@ impl CurveTopology {
     }
 }
 
-/// Reads an Int curve attribute as codes (Single broadcasts; missing/wrong
-/// storage yields `default` everywhere), used for handle-type attributes.
 pub(crate) fn curve_int_attribute(
     attributes: &GeometryAttributes,
     name: &str,
@@ -918,7 +852,6 @@ pub(crate) fn fillet_polyline(points: &[Vec3], radius: f64) -> Vec<Vec3> {
         let p_in = curr - (curr - prev) * (cut / d_prev.max(1e-12));
         let p_out = curr + (next - curr) * (cut / d_next.max(1e-12));
         out.push(p_in);
-        // Quadratic corner arc through the corner point.
         for step in 1..4 {
             let t = step as f64 / 4.0;
             out.push(p_in * (1.0 - t) * (1.0 - t) + curr * (2.0 * (1.0 - t) * t) + p_out * (t * t));
@@ -933,7 +866,6 @@ pub(crate) fn trim_polyline(points: &[Vec3], start_u: f64, end_u: f64) -> Vec<Ve
     if points.len() < 2 || end_u <= start_u {
         return Vec::new();
     }
-    // Arc-length crop: walk segments accumulating distance.
     let total: f64 = points.windows(2).map(|w| (w[1] - w[0]).len()).sum();
     let lo = start_u.clamp(0.0, 1.0) * total;
     let hi = end_u.clamp(0.0, 1.0) * total;
@@ -947,7 +879,6 @@ pub(crate) fn trim_polyline(points: &[Vec3], start_u: f64, end_u: f64) -> Vec<Ve
     for w in points.windows(2) {
         let seg_len = (w[1] - w[0]).len();
         let seg_end = acc + seg_len;
-        // Entry point inside this segment.
         if hi >= acc && lo <= seg_end && seg_len > 1e-12 {
             let t0 = ((lo.max(acc) - acc) / seg_len).clamp(0.0, 1.0);
             let t1 = ((hi.min(seg_end) - acc) / seg_len).clamp(0.0, 1.0);
@@ -997,9 +928,8 @@ mod tests {
 
     #[test]
     fn resolve_auto_handles_follow_blender_formula() {
-        // Right-angle corner: tvec = (1,1,0), len = sqrt(2) * 2.5614.
         let points = vec![v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0)];
-        let handles = points.clone(); // stored handles deliberately unused for Auto
+        let handles = points.clone();
         let (left, right) = resolve_curve_handles(
             &points,
             &handles,
@@ -1012,8 +942,6 @@ mod tests {
         let expect_r = v(1.0, 0.0, 0.0) + Vec3::new(1.0 / len, 1.0 / len, 0.0);
         assert!((left[1] - expect_l).len() < 1e-12, "left {:?} != {expect_l:?}", left[1]);
         assert!((right[1] - expect_r).len() < 1e-12, "right {:?} != {expect_r:?}", right[1]);
-        // Endpoint Auto mirrors the missing neighbor: first point's right
-        // handle lies along +X toward the next point.
         let (l0, r0) = resolve_curve_handles(&points, &handles, &handles, &[1, 0, 0], &[1, 0, 0]);
         let len_end = 2.0 * 2.5614;
         let expect_r0 = v(2.0 / len_end, 0.0, 0.0);
@@ -1035,14 +963,12 @@ mod tests {
         assert!((left[1] - v(2.0 / 3.0, 0.0, 0.0)).len() < 1e-12, "vector left {:?}", left[1]);
         assert!((right[1] - v(1.0, 1.0 / 3.0, 0.0)).len() < 1e-12, "vector right {:?}", right[1]);
 
-        // Align: lengths preserved, both handles on the right handle's line.
         let pts = vec![v(-3.0, 0.0, 0.0), v(0.0, 0.0, 0.0), v(3.0, 0.0, 0.0)];
         let hl = vec![v(-3.0, 0.0, 0.0), v(-1.0, 1.0, 0.0), v(3.0, 0.0, 0.0)];
         let hr = vec![v(-3.0, 0.0, 0.0), v(2.0, 0.0, 0.0), v(3.0, 0.0, 0.0)];
         let (l, r) = resolve_curve_handles(&pts, &hl, &hr, &[0, 3, 0], &[0, 3, 0]);
         assert!((l[1] - v(-std::f64::consts::SQRT_2, 0.0, 0.0)).len() < 1e-12, "aligned left {:?}", l[1]);
         assert_eq!(r[1], v(2.0, 0.0, 0.0));
-        // Align is skipped entirely when the other side is Free (Blender).
         let (l2, r2) = resolve_curve_handles(&pts, &hl, &hr, &[0, 3, 0], &[0, 0, 0]);
         assert_eq!(l2[1], v(-1.0, 1.0, 0.0));
         assert_eq!(r2[1], v(2.0, 0.0, 0.0));
@@ -1080,8 +1006,6 @@ mod tests {
         assert_eq!(sampled[0], points[0]);
         assert_eq!(sampled[CURVE_BEZIER_RESOLUTION], points[1]);
         assert_eq!(*sampled.last().unwrap(), points[2]);
-        // Span-0 midpoint (t=0.5) from the Blender Auto formulas, computed
-        // independently here: ctrl = (P0, HR0_auto, HL1_auto, P1).
         let len_mid = std::f64::consts::SQRT_2 * 2.5614;
         let hr0 = Vec3::new(2.0 / (2.0 * 2.5614), 0.0, 0.0);
         let hl1 = v(1.0, 0.0, 0.0) - Vec3::new(1.0 / len_mid, 1.0 / len_mid, 0.0);
@@ -1091,7 +1015,6 @@ mod tests {
             (got_mid - expect_mid).len() < 1e-12,
             "midpoint {got_mid:?} != {expect_mid:?}"
         );
-        // Poly curves pass control points through untouched.
         let poly = sample_attributed_curve(
             &points,
             &handles,

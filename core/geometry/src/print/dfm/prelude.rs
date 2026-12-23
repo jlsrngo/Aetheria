@@ -1,4 +1,3 @@
-//! Imports shared by the DFM audit submodules.
 pub(super) use crate::core::math::{Aabb, Vec3};
 pub(super) use crate::core::mesh::{edge_key, EdgeAdjacency};
 pub(super) use crate::core::spatial::clearance;

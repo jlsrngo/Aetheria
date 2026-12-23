@@ -1,10 +1,7 @@
-//! Deterministic CPU image buffers, PNG encoding, UV gutter bleed dilation (Potemkin3D MIT),
-//! 2D procedural noise (FBM & Worley), and anti-aliased SDF pixel compositing utilities.
 
 use image::{ImageBuffer, ImageFormat, Rgba};
 use std::io::Cursor;
 
-/// Pure-CPU RGBA8 texture buffer (`width * height * 4` bytes, row-major top-to-bottom).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureRgba {
     pub width: u32,
@@ -12,7 +9,6 @@ pub struct TextureRgba {
     pub pixels: Vec<u8>,
 }
 
-/// Pure-CPU single-channel 8-bit grayscale mask/SDF buffer (`width * height` bytes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureGray {
     pub width: u32,
@@ -59,7 +55,6 @@ impl TextureRgba {
         self.pixels[idx + 3] = clamp_u8(rgba[3]);
     }
 
-    /// Porter-Duff source-over alpha blend at pixel `(x, y)` in sRGB space.
     #[inline]
     pub fn blend_over(&mut self, x: u32, y: u32, src_rgb: [f32; 3], alpha: f32) {
         if x >= self.width || y >= self.height || alpha <= 1e-4 {
@@ -85,7 +80,6 @@ impl TextureRgba {
         self.pixels[idx + 3] = clamp_u8(out_a);
     }
 
-    /// Encodes this RGBA buffer deterministically into PNG bytes (WASM-safe).
     pub fn encode_png(&self) -> Result<Vec<u8>, String> {
         let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
             ImageBuffer::from_raw(self.width, self.height, self.pixels.clone())
@@ -121,7 +115,6 @@ impl TextureGray {
         self.pixels[idx] = clamp_u8(val);
     }
 
-    /// Expands this grayscale mask into an opaque RGBA texture (`[v, v, v, 255]`).
     pub fn to_rgba(&self) -> TextureRgba {
         let mut pixels = Vec::with_capacity(self.pixels.len() * 4);
         for &v in &self.pixels {
@@ -134,7 +127,6 @@ impl TextureGray {
         }
     }
 
-    /// Encodes this 8-bit grayscale buffer deterministically into PNG bytes (WASM-safe).
     pub fn encode_png(&self) -> Result<Vec<u8>, String> {
         let img: ImageBuffer<image::Luma<u8>, Vec<u8>> =
             ImageBuffer::from_raw(self.width, self.height, self.pixels.clone())
@@ -182,7 +174,6 @@ pub fn hash2_u32(x: i32, y: i32, seed: u32) -> f32 {
     ((h ^ (h >> 16)) & 0xFFFF) as f32 / 65535.0
 }
 
-/// Deterministic smooth value noise in `[0, 1]`.
 pub fn value_noise_2d(x: f32, y: f32, seed: u32) -> f32 {
     let ix = x.floor() as i32;
     let iy = y.floor() as i32;
@@ -197,7 +188,6 @@ pub fn value_noise_2d(x: f32, y: f32, seed: u32) -> f32 {
     lerp(lerp(a, b, ux), lerp(c, d, ux), uy)
 }
 
-/// Deterministic 2D Fractal Brownian Motion in `[0, 1]`.
 pub fn fbm_2d(x: f32, y: f32, octaves: u32, seed: u32) -> f32 {
     let mut freq = 1.0f32;
     let mut amp = 0.5f32;
@@ -216,7 +206,6 @@ pub fn fbm_2d(x: f32, y: f32, octaves: u32, seed: u32) -> f32 {
     }
 }
 
-/// Deterministic 2D Worley/Voronoi cellular distance `(F1, F2 - F1)`.
 pub fn worley_2d(x: f32, y: f32, seed: u32) -> (f32, f32) {
     let ix = x.floor() as i32;
     let iy = y.floor() as i32;
@@ -244,7 +233,6 @@ pub fn worley_2d(x: f32, y: f32, seed: u32) -> (f32, f32) {
     (d1, (d2 - d1).max(0.0))
 }
 
-/// Signed distance from point `(px, py)` to line segment `(ax, ay) -> (bx, by)`.
 #[inline]
 pub fn sd_segment_2d(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let pax = px - ax;
@@ -255,10 +243,6 @@ pub fn sd_segment_2d(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f3
     (pax - bax * h).hypot(pay - bay * h)
 }
 
-/// For every texel, stores the source index of the nearest covered texel (`NONE` if unreachable).
-///
-/// Computed in `O(W * H)` via 8-connected multi-source BFS (adapted from TextureCraft
-/// `crates/texel/src/dilate.rs`, MIT OR Apache-2.0) and reused across all maps of a UV layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DilationMap {
     pub width: u32,
@@ -267,15 +251,12 @@ pub struct DilationMap {
 }
 
 impl DilationMap {
-    /// Sentinel indicating no covered source texel reached this pixel.
     pub const NONE: u32 = u32::MAX;
 
-    /// Builds a dilation map using at most `max_dist` 8-connected Chebyshev steps (`None` = unlimited).
     pub fn new(covered: &[bool], width: u32, height: u32, max_dist: Option<u32>) -> Self {
         Self::in_rectangular_blocks(covered, width, height, max_dist, (0, 0))
     }
 
-    /// Square-block-restricted dilation map (prevents bleeding across UDIM tiles).
     pub fn in_blocks(
         covered: &[bool],
         width: u32,
@@ -286,7 +267,6 @@ impl DilationMap {
         Self::in_rectangular_blocks(covered, width, height, max_dist, (block, block))
     }
 
-    /// Rectangular-block-restricted dilation map (`block == (0, 0)` treats the whole image as one block).
     pub fn in_rectangular_blocks(
         covered: &[bool],
         width: u32,
@@ -389,7 +369,6 @@ impl DilationMap {
         Self { width, height, src }
     }
 
-    /// Copies all `comps` components from the nearest covered source texel into uncovered texels.
     pub fn apply<T: Copy>(&self, data: &mut [T], comps: usize) {
         for (i, &s) in self.src.iter().enumerate() {
             let s = s as usize;
@@ -406,7 +385,6 @@ impl DilationMap {
         }
     }
 
-    /// Copies only RGB channels (`[0..3]`) from the source texel into RGBA8 data, leaving alpha untouched.
     pub fn apply_rgba_rgb_only(&self, rgba: &mut [u8]) {
         for (i, &s) in self.src.iter().enumerate() {
             let s = s as usize;
@@ -421,7 +399,6 @@ impl DilationMap {
         }
     }
 
-    /// Returns the source texel `(sx, sy)` of `(x, y)` if covered or dilated.
     pub fn source(&self, x: u32, y: u32) -> Option<(u32, u32)> {
         if x >= self.width || y >= self.height {
             return None;
@@ -430,15 +407,12 @@ impl DilationMap {
         (s != Self::NONE).then(|| (s % self.width, s / self.width))
     }
 
-    /// Returns `true` if flat texel `idx` is valid (covered or filled by BFS dilation).
     #[inline]
     pub fn is_filled(&self, idx: usize) -> bool {
         self.src.get(idx).copied().is_some_and(|s| s != Self::NONE)
     }
 }
 
-/// Dilates RGB colors outward into transparent gutter pixels (`alpha == 0`) by `iterations`
-/// 8-connected BFS steps (`O(W * H)`) to prevent UV mipmap seams.
 pub fn dilate_rgba_gutters(tex: &mut TextureRgba, iterations: u32) {
     let w = tex.width as usize;
     let h = tex.height as usize;
@@ -450,7 +424,6 @@ pub fn dilate_rgba_gutters(tex: &mut TextureRgba, iterations: u32) {
     dmap.apply_rgba_rgb_only(&mut tex.pixels);
 }
 
-/// Dilates single-channel grayscale values outward from `covered` texels by `iterations` BFS steps.
 pub fn dilate_gray_gutters(tex: &mut TextureGray, covered: &[bool], iterations: u32) {
     if tex.width == 0 || tex.height == 0 || iterations == 0 {
         return;
@@ -519,8 +492,6 @@ fn fill_pull_push(
     }
 }
 
-/// Multi-resolution hierarchical pull-push diffusion (TextureCraft `diffusion.rs`): smoothly fills
-/// every `!covered` texel across an arbitrary float buffer without hard Voronoi seams.
 pub fn diffuse_f32_pull_push(
     pixels: &mut [f32],
     components: usize,
@@ -546,7 +517,6 @@ pub fn diffuse_f32_pull_push(
     );
 }
 
-/// Applies hierarchical pull-push diffusion across the RGB channels of `tex` outside `covered`.
 pub fn diffuse_rgba_pull_push(tex: &mut TextureRgba, covered: &[bool]) {
     let w = tex.width as usize;
     let h = tex.height as usize;

@@ -1,18 +1,7 @@
-//! Headless LLM 9-stage production orchestrator + stage-gate
-//! verification (`production_orchestrator`, K-WF19).
-//!
-//! A resumable state machine over the nine production stages
-//! (Previs → Construction → Rig → Anim Blocking → Hero Swap →
-//! Anim Polish → Lookdev → Sequence Render → Assembly). Advancing
-//! a stage requires its `[CHECK]` gate over an explicit evidence
-//! context (UV/material before Rig, rig lint + zero orphan bones
-//! before layout, polishing phase + words sync + bake lock before
-//! render, complete image sequence before assembly).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// Production stage S1..S9 (K-WF19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductionStage {
@@ -52,7 +41,6 @@ impl ProductionStage {
         let lower = name.trim().to_ascii_lowercase().replace('-', "_");
         for s in Self::ALL {
             let canonical = format!("{:?}", s).to_ascii_lowercase();
-            // Accept both serde snake names and debug names.
             let snake = match s {
                 ProductionStage::PrevisBlocking => "previs_blocking",
                 ProductionStage::Construction => "construction",
@@ -72,7 +60,6 @@ impl ProductionStage {
     }
 }
 
-/// Per-stage status (K-WF19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StageStatus {
@@ -82,8 +69,6 @@ pub enum StageStatus {
     Locked,
 }
 
-/// Evidence supplied to stage gates (K-WF19). All flags default
-/// false — gates fail closed until evidence is provided.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StageGateContext {
@@ -92,7 +77,6 @@ pub struct StageGateContext {
     pub has_materials: bool,
     pub rig_lint_ok: bool,
     pub zero_orphan_bones: bool,
-    /// `blocking` | `splining` | `polishing` (anim_phases names).
     pub anim_phase: Option<String>,
     pub hero_swapped: bool,
     pub words_synced: bool,
@@ -101,9 +85,6 @@ pub struct StageGateContext {
     pub sequence_complete: bool,
 }
 
-/// Evaluates the gate for completing `stage` (K-WF19): returns the
-/// list of unmet checks (empty = passed). The terminal stage
-/// (AssemblyExport) has no outgoing gate.
 pub fn unmet_gate_checks(stage: ProductionStage, ctx: &StageGateContext) -> Vec<String> {
     let mut missing: Vec<String> = Vec::new();
     let need = |cond: bool, label: &str, missing: &mut Vec<String>| {
@@ -139,7 +120,6 @@ pub fn unmet_gate_checks(stage: ProductionStage, ctx: &StageGateContext) -> Vec<
     missing
 }
 
-/// One stage's persisted state (K-WF19 resumable turns).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StageEntry {
@@ -147,7 +127,6 @@ pub struct StageEntry {
     pub status: StageStatus,
 }
 
-/// The 9-stage pipeline state machine (K-WF19).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductionPipeline {
@@ -192,13 +171,10 @@ impl ProductionPipeline {
         self.stages.iter().all(|e| e.status == StageStatus::GatePassed)
     }
 
-    /// Marks a stage Locked (blocked from completion until unlocked
-    /// by resetting it to Pending via `set_status`).
     pub fn set_status(&mut self, stage: ProductionStage, status: StageStatus) {
         self.stages[stage.index()].status = status;
     }
 
-    /// Begins `stage` (must be the current stage; sequential turns).
     pub fn begin(&mut self, stage: ProductionStage) -> Result<(), String> {
         if stage != self.current_stage() {
             return Err(format!(
@@ -211,9 +187,6 @@ impl ProductionPipeline {
         Ok(())
     }
 
-    /// Completes the current stage if its gate passes over `ctx`;
-    /// advances the cursor. Locked stages and failed gates are
-    /// `[CHECK]` errors naming the unmet checks.
     pub fn complete(&mut self, stage: ProductionStage, ctx: &StageGateContext) -> Result<(), String> {
         if stage != self.current_stage() {
             return Err(format!(
@@ -243,7 +216,6 @@ impl ProductionPipeline {
         Ok(())
     }
 
-    /// Structural sanity: GatePassed stages form a prefix.
     pub fn validate(&self) -> Result<(), String> {
         if self.stages.len() != ProductionStage::ALL.len() {
             return Err("[CHECK] pipeline must contain exactly 9 stages".into());
@@ -274,22 +246,18 @@ impl ProductionPipeline {
     }
 }
 
-/// Tool arguments for `production_orchestrator` (K-WF19).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductionOrchestratorRequest {
-    /// `status` | `complete_stage` | `reset`
     pub action: String,
     #[serde(default)]
     pub stage: Option<String>,
     #[serde(default)]
     pub context: Option<StageGateContext>,
-    /// Previously serialized pipeline (resumable turns).
     #[serde(default)]
     pub pipeline: Option<ProductionPipeline>,
 }
 
-/// Executes the `production_orchestrator` tool (K-WF19).
 pub fn execute_production_orchestrator(arguments: &Value) -> Value {
     let req: ProductionOrchestratorRequest = match serde_json::from_value(arguments.clone()) {
         Ok(r) => r,
@@ -389,22 +357,17 @@ mod tests {
     fn gates_fail_closed_and_walk_all_nine_stages() {
         let mut p = ProductionPipeline::new();
         assert_eq!(p.current_stage(), ProductionStage::PrevisBlocking);
-        // Empty evidence fails every gate closed.
         let empty = StageGateContext::default();
         for stage in &ProductionStage::ALL[..8] {
             assert!(!unmet_gate_checks(*stage, &empty).is_empty(), "{stage:?} gate must fail closed");
         }
-        // Out-of-order completion rejected.
         assert!(p.complete(ProductionStage::Rigging, &full_ctx()).is_err());
-        // S1 gate names the missing check.
         let err = p.complete(ProductionStage::PrevisBlocking, &empty).unwrap_err();
         assert!(err.contains("previs_done"), "{err}");
-        // Walk all nine stages with stage-appropriate evidence.
         let mut ctx = StageGateContext::default();
         ctx.previs_done = true;
         p.complete(ProductionStage::PrevisBlocking, &ctx).unwrap();
         assert_eq!(p.current_stage(), ProductionStage::Construction);
-        // S2 without UVs fails naming has_uvs.
         let err = p.complete(ProductionStage::Construction, &ctx).unwrap_err();
         assert!(err.contains("has_uvs"), "{err}");
         ctx.has_uvs = true;
@@ -418,7 +381,6 @@ mod tests {
         ctx.hero_swapped = true;
         p.complete(ProductionStage::LayoutHeroSwap, &ctx).unwrap();
         ctx.anim_phase = Some("polishing".into());
-        // Polish gate needs words + bake too.
         assert!(p.complete(ProductionStage::AnimationPolish, &ctx).is_err());
         ctx.words_synced = true;
         ctx.bake_locked = true;
@@ -430,13 +392,10 @@ mod tests {
         p.complete(ProductionStage::AssemblyExport, &ctx).unwrap();
         assert!(p.is_complete());
         assert!(p.validate().is_ok());
-        // Locked stage cannot complete.
         let mut p2 = ProductionPipeline::new();
         p2.set_status(ProductionStage::PrevisBlocking, StageStatus::Locked);
         assert!(p2.complete(ProductionStage::PrevisBlocking, &full_ctx()).unwrap_err().contains("Locked"));
-        // Begin out of order rejected.
         assert!(p2.begin(ProductionStage::Rigging).is_err());
-        // Stage parsing variants.
         assert_eq!(ProductionStage::parse("s3").unwrap(), ProductionStage::Rigging);
         assert_eq!(ProductionStage::parse("SequenceRender").unwrap(), ProductionStage::SequenceRender);
         assert!(ProductionStage::parse("bogus").is_err());
@@ -455,7 +414,6 @@ mod tests {
         }));
         assert_eq!(out["success"], true, "{out}");
         let resumed = out["resumable"].clone();
-        // Resume from the returned state: construction gate now active.
         assert_eq!(resumed["currentIndex"], 1);
         let out2 = execute_production_orchestrator(&json!({
             "action": "complete_stage",
@@ -465,7 +423,6 @@ mod tests {
         }));
         assert_eq!(out2["success"], true, "{out2}");
 
-        // Gate failure surfaces as structured error.
         let out3 = execute_production_orchestrator(&json!({
             "action": "complete_stage",
             "stage": "rigging",

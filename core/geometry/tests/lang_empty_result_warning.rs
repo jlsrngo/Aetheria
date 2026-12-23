@@ -1,5 +1,3 @@
-//! #242: with strict mode off, an empty boolean result was reported only as ERR and an invalid
-//! part. It now gets the same explanation strict mode gives.
 
 use geometry::core::Scene;
 use geometry::lang::{eval_script, Dialect};

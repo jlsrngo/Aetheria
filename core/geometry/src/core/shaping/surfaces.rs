@@ -1,15 +1,8 @@
-//! Generic surface, capsule, open-sheet, ribbon, analytical UV, and geometric deformers
-//! for `core/geometry` (`core/geometry/src/core/shaping/surfaces.rs`).
-//!
-//! Pure-CPU, deterministic, `f64`, WASM-safe, and domain-agnostic (zero character/object hardcoding).
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use std::f64::consts::PI;
 
-/// Builds a watertight elliptical/circular capsule aligned along `+Z` (Forma Z-up).
-/// When `centered == true`, spans `[-total_length/2, +total_length/2]`; otherwise `[0, total_length]`.
-/// Every face receives deterministic analytical `[0, 1]^2` cylindrical/spherical UVs.
 pub fn make_capsule(
     rx: f64,
     ry: f64,
@@ -32,14 +25,12 @@ pub fn make_capsule(
     let inv_len = 1.0 / len.max(1e-9);
 
     let mut rings: Vec<(f64, f64, f64)> = Vec::with_capacity(hemi * 2 + 2);
-    // Bottom hemisphere: phi in (-PI/2, 0]
     for r in 1..=hemi {
         let phi = -0.5 * PI + (r as f64 / hemi as f64) * (0.5 * PI);
         let c = phi.cos();
         let s = phi.sin();
         rings.push((rx * c, ry * c, -cyl_half + cap_h * s + z_shift));
     }
-    // Top hemisphere: phi in [0, PI/2)
     for r in 0..hemi {
         let phi = (r as f64 / hemi as f64) * (0.5 * PI);
         let c = phi.cos();
@@ -60,7 +51,6 @@ pub fn make_capsule(
     }
     let top_pole = m.add_vert(Vec3::new(0.0, 0.0, cyl_half + cap_h + z_shift));
 
-    // Bottom cap fan (outward normal pointing -Z)
     let v_first = ((rings[0].2 - z_min) * inv_len) as f32;
     let first_ring = ring_starts[0];
     for s in 0..segs {
@@ -71,7 +61,6 @@ pub fn make_capsule(
         m.faces[fi].uvs = vec![[0.5 * (u0 + u1), 0.0], [u1, v_first], [u0, v_first]];
     }
 
-    // Body + hemisphere quads
     for ri in 0..(rings.len() - 1) {
         let r0 = ring_starts[ri];
         let r1 = ring_starts[ri + 1];
@@ -86,7 +75,6 @@ pub fn make_capsule(
         }
     }
 
-    // Top cap fan (outward normal pointing +Z)
     let last_ri = rings.len() - 1;
     let last_ring = ring_starts[last_ri];
     let v_last = ((rings[last_ri].2 - z_min) * inv_len) as f32;
@@ -102,9 +90,6 @@ pub fn make_capsule(
     m
 }
 
-/// Builds a watertight tapered limb/capsule along `z in [0, length]` (Forma Z-up) with
-/// flattened rounded dome end caps that stay strictly inside `[0, length]` (no overhang).
-/// Populates deterministic analytical `[0, 1]^2` UVs on every face.
 pub fn make_tapered_capsule(
     r_bottom: f64,
     r_top: f64,
@@ -187,9 +172,6 @@ pub fn make_tapered_capsule(
     m
 }
 
-/// Builds an open, single-sided surface grid (`PolyMesh`) with analytical `[0, 1]^2` UVs per face.
-/// Unlike `make_sheet` (which requires `thickness > 0` for watertight CAD solids), this supports
-/// zero-thickness simulation lattices (cloth/soft-body), planar cards, and open shells cleanly.
 pub fn make_open_sheet(
     grid: &[Vec<Vec3>],
     wrap_u: bool,
@@ -248,9 +230,6 @@ pub fn make_open_sheet(
     Ok(m)
 }
 
-/// Builds an open conformal spherical surface patch facing `-Y` in Forma Z-up (which maps to `+Z`
-/// forward in Y-up render space), offset radially by `radial_scale` (e.g. `1.014`).
-/// Carries exact `[0, 1]^2` decal UVs (`u`: left -> right, `v`: top -> bottom).
 pub fn make_conformal_spherical_patch(
     radius: f64,
     yaw_half_rad: f64,
@@ -266,24 +245,20 @@ pub fn make_conformal_spherical_patch(
     let mut grid = Vec::with_capacity(sv + 1);
     for iv in 0..=sv {
         let tv = iv as f64 / sv as f64;
-        // Top (tv=0) = +pitch_half_rad (+Z in Forma Z-up), bottom (tv=1) = -pitch_half_rad
         let pitch = pitch_half_rad * (1.0 - 2.0 * tv);
         let cp = pitch.cos();
         let sp = pitch.sin();
         let mut row = Vec::with_capacity(su + 1);
         for iu in 0..=su {
             let tu = iu as f64 / su as f64;
-            // Left (tu=0) = -yaw_half_rad (-X), right (tu=1) = +yaw_half_rad (+X)
             let yaw = yaw_half_rad * (2.0 * tu - 1.0);
             let x = r * cp * yaw.sin();
-            let y = -r * cp * yaw.cos(); // -Y in Z-up == +Z forward in Y-up
+            let y = -r * cp * yaw.cos();
             let z = r * sp;
             row.push(Vec3::new(x, y, z));
         }
         grid.push(row);
     }
-    // Note: row 0 is top (+Z), row sv is bottom (-Z), col 0 is -X, col su is +X.
-    // Quad [a(top-left), d(bot-left), e(bot-right), b(top-right)] has outward normal toward -Y (+Z in Y-up).
     let mut m = PolyMesh::new();
     for row in &grid {
         for &p in row {
@@ -308,7 +283,6 @@ pub fn make_conformal_spherical_patch(
     m
 }
 
-/// Computes ribbon side & thickness frame vectors for each node along a 3D polyline.
 fn compute_ribbon_cross_sections(
     nodes: &[Vec3],
     widths: &[f64],
@@ -352,7 +326,6 @@ fn compute_ribbon_cross_sections(
         let normal = right.cross(t).normalized();
         let hw = 0.5 * widths.get(i).copied().unwrap_or(widths.last().copied().unwrap_or(0.1)).max(1e-4);
         let p = nodes[i];
-        // 4 corners per cross-section: [front-left, front-right, back-right, back-left]
         out.push([
             p - right * hw + normal * half_t,
             p + right * hw + normal * half_t,
@@ -363,8 +336,6 @@ fn compute_ribbon_cross_sections(
     out
 }
 
-/// Builds a continuous, watertight closed ribbon/cloth strip `PolyMesh` along a 3D node chain
-/// with smooth cross-section framing and analytical `[0, 1]^2` UVs.
 pub fn make_ribbon_from_chain(
     nodes: &[Vec3],
     widths: &[f64],
@@ -390,7 +361,6 @@ pub fn make_ribbon_from_chain(
         let b = (i + 1) * 4;
         let v0 = i as f32 * inv_n;
         let v1 = (i + 1) as f32 * inv_n;
-        // 4 side strips wrapping the 4-corner section
         for k in 0..4 {
             let kn = (k + 1) % 4;
             let u0 = k as f32 * 0.25;
@@ -399,7 +369,6 @@ pub fn make_ribbon_from_chain(
             m.faces[fi].uvs = vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
         }
     }
-    // Start & end caps
     let f0 = m.add_face([0, 3, 2, 1].as_slice(), op_id, None);
     m.faces[f0].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let last = (n - 1) * 4;
@@ -409,8 +378,6 @@ pub fn make_ribbon_from_chain(
     Ok(m)
 }
 
-/// Fast topology-frozen per-frame vertex update for a ribbon previously created by `make_ribbon_from_chain`.
-/// Avoids rebuilding topology or running CAD invariant checks on every simulation frame.
 pub fn update_ribbon_from_chain_in_place(
     mesh: &mut PolyMesh,
     nodes: &[Vec3],
@@ -432,8 +399,6 @@ pub fn update_ribbon_from_chain_in_place(
     Ok(())
 }
 
-/// Assigns deterministic `[0, 1]^2` box-projected UVs to every face of a `PolyMesh`
-/// using each face's dominant normal axis and the mesh AABB.
 pub fn apply_box_face_uvs(mesh: &mut PolyMesh) {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return;
@@ -469,7 +434,6 @@ pub fn apply_box_face_uvs(mesh: &mut PolyMesh) {
     }
 }
 
-/// Assigns deterministic spherical `[0, 1]^2` UVs around the mesh AABB center (Z-up polar axis).
 pub fn apply_spherical_uvs(mesh: &mut PolyMesh) {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return;
@@ -491,8 +455,6 @@ pub fn apply_spherical_uvs(mesh: &mut PolyMesh) {
     }
 }
 
-/// Assigns front-facing planar `[0, 1]^2` UVs onto vertices facing `-Y` (forward in Forma Z-up),
-/// and `back_uv` to rear-facing vertices (`y > 0`).
 pub fn apply_planar_front_uvs(
     mesh: &mut PolyMesh,
     center: Vec3,
@@ -522,8 +484,6 @@ pub fn apply_planar_front_uvs(
     }
 }
 
-/// Generic radial shrinkwrap deformer on a `PolyMesh` (projects vertices radially toward a sphere
-/// of `target_radius` centered at `target_center` blended by `strength in [0, 1]`).
 pub fn deform_radial_shrinkwrap(
     mesh: &PolyMesh,
     target_radius: f64,
@@ -545,7 +505,6 @@ pub fn deform_radial_shrinkwrap(
     out
 }
 
-/// Deterministic cylindrical min-radius pushout shrinkwrap around the Z axis on a `PolyMesh`.
 pub fn deform_cylindrical_shrinkwrap(mesh: &PolyMesh, min_radius: f64) -> PolyMesh {
     let mut out = mesh.clone();
     let min_r = min_radius.max(1e-4);
@@ -561,9 +520,6 @@ pub fn deform_cylindrical_shrinkwrap(mesh: &PolyMesh, min_radius: f64) -> PolyMe
     out
 }
 
-/// Generic smooth ellipsoidal cavity/bulge recess deformer on a `PolyMesh`.
-/// Displaces vertices inside the ellipsoid `(center, radii)` smoothly along `dir` by `depth`
-/// using a C2 cosine-squared falloff kernel.
 pub fn deform_ellipsoid_recess(
     mesh: &PolyMesh,
     center: Vec3,
@@ -592,9 +548,6 @@ pub fn deform_ellipsoid_recess(
     out
 }
 
-/// Generic smooth half-space directional profile scaling / face-window opening deformer.
-/// On the positive side of `plane_normal · (v - origin) > plane_offset`, smoothly clamps vertices
-/// back toward the plane and optionally scales the opposite side by `opposite_scale`.
 pub fn deform_halfspace_profile(
     mesh: &PolyMesh,
     origin: Vec3,

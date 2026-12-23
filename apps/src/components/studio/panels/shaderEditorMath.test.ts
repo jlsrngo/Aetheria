@@ -41,7 +41,6 @@ describe("shaderEditorMath", () => {
     expect(id2).toBe("principled_2");
     const g3 = setNodeField(g2, id1, "base_color", "src");
     expect((g3.nodes[id1] as Record<string, unknown>).base_color).toBe("src");
-    // Original graph untouched (immutability).
     expect(graph.nodes[id1]).toBeUndefined();
     const g4 = removeGraphNode(g3, id1);
     expect(g4.nodes[id1]).toBeUndefined();

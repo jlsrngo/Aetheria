@@ -71,7 +71,6 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
 
   return (
     <div className="flex-1 flex flex-col h-full w-full bg-[var(--bg-app)] text-[var(--text-primary)] select-text overflow-hidden">
-      {/* Top Diff Action & Info Bar */}
       <div className="h-10 px-4 bg-[var(--bg-panel)] border-b border-[var(--border-color)] flex items-center justify-between gap-3 shrink-0 select-none">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <GitCompare className="w-4 h-4 text-[var(--text-primary)] shrink-0" strokeWidth={1.6} />
@@ -79,7 +78,6 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
             <FileText className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             <span className="truncate">{fileName}</span>
             <span className="text-[var(--text-muted)] font-normal text-[11px] shrink-0">(Working Tree)</span>
-            {/* Status Badge: N for New, M for Modified */}
             {isNew ? (
               <span
                 className="px-1.5 py-0.5 rounded bg-[var(--text-primary)] text-[var(--bg-card)] text-[10px] font-bold leading-none select-none shrink-0"
@@ -133,7 +131,6 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
         </div>
       </div>
 
-      {/* Subheader: File path & Breadcrumbs */}
       <div className="h-7 px-4 bg-[var(--bg-panel-sub)] border-b border-[var(--border-color)] flex items-center justify-between text-[11px] text-[var(--text-muted)] font-mono shrink-0 select-none">
         <div className="truncate">
           {filePath || fileName}
@@ -144,9 +141,7 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
         </div>
       </div>
 
-      {/* Split Comparison Grid */}
       <div className="flex-1 grid grid-cols-2 min-h-0 overflow-hidden font-mono text-[12px] leading-[20px]">
-        {/* Left Pane (Before / Original on Disk) */}
         <div
           ref={leftScrollRef}
           onScroll={handleLeftScroll}
@@ -172,7 +167,6 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
                   )}
                   style={isEmpty ? { backgroundImage: HATCHED_PATTERN } : undefined}
                 >
-                  {/* Line Number Gutter */}
                   <div
                     className={cn(
                       "w-12 text-right pr-2.5 select-none text-[11px] font-mono shrink-0 border-r border-transparent",
@@ -184,7 +178,6 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
                       : ""}
                   </div>
 
-                  {/* Content line */}
                   <pre
                     className={cn(
                       "flex-1 font-mono text-[12px] pl-3 pr-2 whitespace-pre m-0 p-0 overflow-visible",
@@ -200,7 +193,6 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
           )}
         </div>
 
-        {/* Right Pane (After / Current Working Changes) */}
         <div
           ref={rightScrollRef}
           onScroll={handleRightScroll}
@@ -221,7 +213,6 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
                   )}
                   style={isEmpty ? { backgroundImage: HATCHED_PATTERN } : undefined}
                 >
-                  {/* Line Number Gutter */}
                   <div
                     className={cn(
                       "w-12 text-right pr-2.5 select-none text-[11px] font-mono shrink-0 border-r border-transparent",
@@ -233,7 +224,6 @@ export const SplitDiffViewer = memo(function SplitDiffViewer({
                       : ""}
                   </div>
 
-                  {/* Content line */}
                   <pre
                     className={cn(
                       "flex-1 font-mono text-[12px] pl-3 pr-2 whitespace-pre m-0 p-0 overflow-visible",

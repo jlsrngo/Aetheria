@@ -1,15 +1,9 @@
-//! Mesh -> GP conversion and bake helpers (kernel K-GP23 / C9):
-//! boundary-loop extraction from a `PolyMesh` (edges used by exactly
-//! one face, directed by face winding, stitched into loops).
 
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 use std::collections::HashMap;
 
-/// Extracts boundary loops of a mesh as point sequences (no duplicated
-/// closing point). Non-manifold junctions are stitched greedily.
 pub fn gp_mesh_boundary_loops(mesh: &PolyMesh) -> Vec<Vec<Vec3>> {
-    // Count directed edges; boundary = directed edge whose reverse is absent.
     let mut directed: HashMap<(usize, usize), usize> = HashMap::new();
     for face in &mesh.faces {
         let n = face.verts.len();
@@ -31,7 +25,6 @@ pub fn gp_mesh_boundary_loops(mesh: &PolyMesh) -> Vec<Vec<Vec3>> {
             edges.push((a, b));
         }
     }
-    // Stitch directed boundary edges into loops.
     let mut by_start: HashMap<usize, Vec<usize>> = HashMap::new();
     for (i, &(a, _)) in edges.iter().enumerate() {
         by_start.entry(a).or_default().push(i);
@@ -76,10 +69,6 @@ pub fn gp_mesh_boundary_loops(mesh: &PolyMesh) -> Vec<Vec<Vec3>> {
     loops
 }
 
-/// Extracts boundary, non-manifold, and sharp crease edges (`dihedral >= crease_deg`)
-/// from a `PolyMesh` and stitches maximal chains/loops into GP strokes.
-/// Unlike [`gp_mesh_boundary_loops`], closed meshes with sharp edges (e.g. a box)
-/// produce non-empty crease/edge strokes.
 pub fn gp_mesh_crease_and_silhouette_loops(mesh: &PolyMesh, crease_deg: f64) -> Vec<Vec<Vec3>> {
     let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
@@ -142,7 +131,6 @@ pub fn gp_mesh_crease_and_silhouette_loops(mesh: &PolyMesh, crease_deg: f64) -> 
     let mut verts: Vec<usize> = adj.keys().copied().collect();
     verts.sort_unstable();
 
-    // Pass 1: open chains between junction/endpoint vertices (deg != 2).
     for &start in &verts {
         if adj[&start].len() == 2 {
             continue;
@@ -175,7 +163,6 @@ pub fn gp_mesh_crease_and_silhouette_loops(mesh: &PolyMesh, crease_deg: f64) -> 
         }
     }
 
-    // Pass 2: closed degree-2 crease/boundary loops (no duplicated closing point).
     for &start in &verts {
         for &ei in &adj[&start] {
             if used[ei] {
@@ -211,10 +198,8 @@ mod tests {
 
     #[test]
     fn boundary_loops_open_box_and_closed_box() {
-        // Closed box: no boundary.
         let closed = make_box(2.0, 2.0, 2.0, 0);
         assert!(gp_mesh_boundary_loops(&closed).is_empty(), "closed mesh has no boundary");
-        // Single quad face: one loop of 4 points.
         let mut open = PolyMesh::new();
         open.verts = vec![
             Vec3::new(0.0, 0.0, 0.0),
@@ -236,7 +221,6 @@ mod tests {
         assert_eq!(strokes.len(), 12, "closed box has 12 sharp 90-degree edges");
         assert!(strokes.iter().all(|s| s.len() == 2));
 
-        // High threshold (> 90 deg) yields no sharp creases on an axis-aligned box.
         assert!(gp_mesh_crease_and_silhouette_loops(&closed, 100.0).is_empty());
     }
 }

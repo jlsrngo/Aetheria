@@ -1,26 +1,15 @@
-//! Text object (`geometry::core::text_object`, roadmap M24) — extruded text solids built
-//! from a compact built-in 5×7 bitmap font (ASCII letters/digits/basic punctuation).
-//!
-//! Each set pixel becomes a small box merged into one [`PolyMesh`] (disjoint solids per
-//! glyph pixel — appropriate for signage/block text and as an editable base mesh).
-//! Lowercase input maps to uppercase glyphs. TrueType-quality outlines are out of scope;
-//! this module owns layout (advance, line height) and solid generation only.
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::mesh::PolyMesh;
 use crate::core::model::primitives::make_box;
 
-/// Parameters for building a text object solid (extended for Blender Text3D alignment/spacing/shear, `C17`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextObjectSpec {
     pub body: String,
-    /// Cap height of glyphs in meters (7 pixel rows).
     pub size: f64,
-    /// Extrusion depth along +Z; `<= 0` falls back to `size * 0.1`.
     pub extrude: f64,
-    /// Extra advance between characters, in pixel units (`0.0` default = 1 unit gap).
     pub tracking: f64,
     #[serde(default = "default_one")]
     pub space_word: f64,
@@ -106,7 +95,6 @@ fn glyph_rows(c: char) -> Option<[&'static str; 7]> {
     })
 }
 
-/// Builds an extruded text solid. Baseline starts at origin, text extends +X/+Y/+Z(extrude).
 pub fn build_text_object(spec: &TextObjectSpec) -> Result<PolyMesh, String> {
     if spec.body.is_empty() {
         return Err("[CHECK] Text object body must not be empty".into());
@@ -194,12 +182,10 @@ mod tests {
         let mesh = build_text_object(&TextObjectSpec::new("HI", 0.7)).unwrap();
         assert!(!mesh.verts.is_empty() && !mesh.faces.is_empty());
         let (x0, y0, z0, x1, y1, z1) = bounds(&mesh);
-        // Two glyphs: width = 2 advances - last gap ~= (6+5)*0.1, height = size, depth = extrude.
         assert!((y1 - y0 - 0.7).abs() < 0.05, "height span {}", y1 - y0);
         assert!((z1 - z0 - 0.07).abs() < 1e-6, "extrude span {}", z1 - z0);
         assert!(x1 - x0 > 0.9 && x1 - x0 < 1.3, "width span {}", x1 - x0);
 
-        // Lowercase maps to uppercase glyphs.
         let lower = build_text_object(&TextObjectSpec::new("hi", 0.7)).unwrap();
         assert_eq!(lower.verts.len(), mesh.verts.len());
         assert_eq!(lower.faces.len(), mesh.faces.len());

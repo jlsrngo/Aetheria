@@ -1,17 +1,11 @@
-//! Per-frame uniform packing, render passes, and RGBA readback.
 use super::prelude::*;
 use super::*;
 
 impl RigRenderer {
-    /// K-REN20: reads back the most recent NprV3 frame's G-buffer passes
-    /// (normal, albedo, object-id, normalized depth) at output resolution.
-    /// Call after `render_frame_rgba` with `RenderProfile::NprV3`.
     pub fn readback_gbuffer_passes(&mut self) -> Result<crate::gbuffer_pass::GpuPassBuffers, String> {
         self.gbuffer.readback_passes(&self.device, &self.queue)
     }
 
-    /// K-REN2: renders a triangle soup with the GPU wavefront path tracer.
-    /// Triangles are in renderer world space (Y-up, camera `Camera3D`).
     #[allow(clippy::too_many_arguments)]
     pub fn render_wavefront_rgba(
         &mut self,
@@ -29,7 +23,6 @@ impl RigRenderer {
         self.gbuffer.render_wavefront(&self.device, &self.queue, tris, camera, width, height, spp, seed, params)
     }
 
-    /// Renders `items` into a tightly packed `width * height * 4` RGBA8 byte vector.
     pub fn render_frame_rgba(
         &mut self,
         width: u32,
@@ -374,7 +367,6 @@ impl RigRenderer {
                 label: Some("rig-encoder"),
             });
 
-        // Pass 0 (NprV2 only): Render 2048x2048 directional shadow map for opaque solids
         if is_v2 {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("rig-shadow-depth-pass"),
@@ -452,7 +444,6 @@ impl RigRenderer {
                 timestamp_writes: None,
             });
 
-            // 1. 2.5D Backdrop cards first (far background)
             rpass.set_pipeline(&self.shadow_25d_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
@@ -469,7 +460,6 @@ impl RigRenderer {
                 }
             }
 
-            // 2. Opaque Toon & MToon Anime textured solids (with & without outlines)
             for ds in [false, true] {
                 rpass.set_pipeline(if ds {
                     &self.toon_nocull_pipeline
@@ -501,7 +491,6 @@ impl RigRenderer {
                 }
             }
 
-            // 3. Inverted-hull ink outlines on Toon & MToon solids
             rpass.set_pipeline(&self.outline_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
@@ -519,7 +508,6 @@ impl RigRenderer {
                 }
             }
 
-            // 4. Soft radial contact shadows on floor
             rpass.set_pipeline(&self.shadow_25d_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
@@ -535,7 +523,6 @@ impl RigRenderer {
                 }
             }
 
-            // 5. Curved 2D face patches alpha-blended onto 3D heads
             rpass.set_pipeline(&self.face_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
@@ -552,7 +539,6 @@ impl RigRenderer {
                 }
             }
 
-            // 5b. Alpha-blended Toon / MToon meshes sorted back-to-front relative to camera (F-14)
             let mut blend_indices: Vec<(usize, f32)> = items
                 .iter()
                 .enumerate()
@@ -597,7 +583,6 @@ impl RigRenderer {
                 }
             }
 
-            // 6. Double-sided 2.5D Cut-Out Puppet layers (GreasePencil-style z_order + back-to-front sort)
             let mut cutout_indices: Vec<(usize, i32, f32)> = items
                 .iter()
                 .enumerate()
@@ -675,8 +660,6 @@ impl RigRenderer {
         Ok(rgba)
     }
 
-    /// Compiles and registers a MaterialGraph WGSL shader (`eval_graph(...) -> GraphOut`, `MAT-02`)
-    /// onto the GPU device, validating it through `wgpu`/Naga and executing a compute entrypoint.
     pub fn register_material_wgsl(&mut self, name: &str, eval_graph_wgsl: &str) -> Result<(), String> {
         let wrapped = build_material_wgsl_compute_wrapper(eval_graph_wgsl)?;
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -733,7 +716,6 @@ impl RigRenderer {
         self.compiled_wgsl_materials.len()
     }
 
-    /// Evaluates a `compile_graph_wgsl` shader directly on the GPU into an sRGB RGBA8 buffer (`MAT-02`).
     pub fn evaluate_material_wgsl_rgba(
         &self,
         eval_graph_wgsl: &str,
@@ -743,7 +725,6 @@ impl RigRenderer {
         self.evaluate_material_wgsl_with_textures_rgba(eval_graph_wgsl, &[], width, height)
     }
 
-    /// Evaluates a `compile_graph_wgsl_with_textures` shader on the GPU with `@group(1)` `Rgba32Float` textures (`MAT-02`/`MAT-03`).
     pub fn evaluate_material_wgsl_with_textures_rgba(
         &self,
         eval_graph_wgsl: &str,

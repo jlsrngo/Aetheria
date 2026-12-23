@@ -1,8 +1,3 @@
-//! Aetheria Core 3D Scene Runtime (`scene-core`).
-//!
-//! Integrates and orchestrates the core engines into one unified 3D runtime (`UnifiedScene`,
-//! `SceneDepsgraph`, `DatablockStore`, `scene_registry`, Construction IR, Lookdev, Compositor,
-//! Sequencer, and native FFmpeg MP4 export) with ZERO HTTP/Axum or LLM-runtime dependencies.
 
 pub mod anim_phases;
 pub mod assembly;

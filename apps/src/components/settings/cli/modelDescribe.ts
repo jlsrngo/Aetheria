@@ -1,9 +1,5 @@
 import { ModelMeta } from "./types";
 
-/**
- * Model ids are self-describing, so the dropdown derives what it can from the id instead of
- * carrying a lookup table. The table below is only for editorial copy that cannot be inferred.
- */
 export const MODEL_METADATA: Record<string, ModelMeta> = {
   "opencode/big-pickle": { label: "Big Pickle", badge: "Zen Built-in", speed: "Reasoning" },
   "groq/openai/gpt-oss-120b": { label: "GPT-OSS 120B", badge: "Groq LPU", speed: "Ultra Fast" },
@@ -42,13 +38,11 @@ export const VENDOR_BADGES: [RegExp, string][] = [
 
 const capitalize = (s: string) => s[0].toUpperCase() + s.slice(1);
 
-/** Turn a raw model id into something readable, falling back to the id when it cannot. */
 export function describeModel(id: string | undefined): ModelMeta {
   if (!id) return { label: "No models available" };
   const override = MODEL_METADATA[id];
   if (override) return override;
 
-  // Drop provider prefix and internal effort tier
   const leaf = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
   const bare = leaf.replace(/-(?:extra-low|low|medium|high|tiered|agent)$/i, "");
 

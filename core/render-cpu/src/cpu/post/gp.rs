@@ -1,12 +1,4 @@
-//! CPU Grease Pencil stroke & fill rasterizer for `jolteon-cpu`.
-//!
-//! Rasterizes evaluated GP stroke capsules (round/flat caps, bevel/sharp/round
-//! miter joints, dots/squares with aspect & rotation, hardness falloff,
-//! lighting), triangulated fill polygons, per-layer accumulation with
-//! isolated holdout revealage, multi-mask alpha clipping, scene + intra-GP
-//! 3D depth testing, and Blender GP layer blend modes.
 
-/// One CPU Grease Pencil stroke segment in world space.
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGpStrokeSegment {
     pub a: [f32; 3],
@@ -18,7 +10,6 @@ pub struct CpuGpStrokeSegment {
     pub holdout: bool,
 }
 
-/// One CPU Grease Pencil fill triangle in world space.
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGpFillTriangle {
     pub p0: [f32; 3],
@@ -28,7 +19,6 @@ pub struct CpuGpFillTriangle {
     pub holdout: bool,
 }
 
-/// Layer blend mode matching `GpBlendMode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CpuGpBlendMode {
     #[default]
@@ -41,7 +31,6 @@ pub enum CpuGpBlendMode {
     Overlay,
 }
 
-/// One CPU Grease Pencil layer of fills and stroke segments.
 #[derive(Clone, Debug, Default)]
 pub struct CpuGpLayer {
     pub opacity: f32,
@@ -50,7 +39,6 @@ pub struct CpuGpLayer {
     pub segments: Vec<CpuGpStrokeSegment>,
 }
 
-/// Corner join style for extended CPU GP strokes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CpuGpCornerType {
     #[default]
@@ -59,7 +47,6 @@ pub enum CpuGpCornerType {
     Sharp,
 }
 
-/// Stroke primitive shape for extended CPU GP segments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CpuGpDotShape {
     #[default]
@@ -68,7 +55,6 @@ pub enum CpuGpDotShape {
     Square,
 }
 
-/// Light kind for CPU GP stroke & fill lighting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CpuGpLightKind {
     #[default]
@@ -78,11 +64,9 @@ pub enum CpuGpLightKind {
     Ambient,
 }
 
-/// Light descriptor for CPU GP lighting (`use_lights`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CpuGpLight {
     pub pos: [f32; 3],
-    /// Emission direction (from light toward the scene) for `Sun` and `Spot`.
     pub dir: [f32; 3],
     pub color: [f32; 3],
     pub intensity: f32,
@@ -138,7 +122,6 @@ impl CpuGpLight {
     }
 }
 
-/// Fill style mode matching GPU `GP_FILL_STYLE_*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CpuGpFillStyle {
     #[default]
@@ -148,7 +131,6 @@ pub enum CpuGpFillStyle {
     Texture,
 }
 
-/// Bitmap texture image (sRGB RGBA8 pixels decoded to linear RGBA on sample).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CpuGpTexture {
     pub width: u32,
@@ -157,7 +139,6 @@ pub struct CpuGpTexture {
 }
 
 impl CpuGpTexture {
-    /// Bilinearly samples sRGB RGBA8 texels and returns linear `[r, g, b, a]`.
     pub fn sample_linear(&self, u: f32, v: f32, clamp_uv: bool) -> [f32; 4] {
         if self.width == 0 || self.height == 0 || self.rgba.len() < (self.width as usize * self.height as usize * 4) {
             return [1.0, 1.0, 1.0, 1.0];
@@ -207,7 +188,6 @@ impl CpuGpTexture {
     }
 }
 
-/// Extended CPU GP fill triangle with per-item depth, lighting, and material style fields.
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGpFillEx {
     pub tri: CpuGpFillTriangle,
@@ -256,7 +236,6 @@ impl From<CpuGpFillTriangle> for CpuGpFillEx {
     }
 }
 
-/// Extended CPU GP stroke segment with full GPU-parity parameters.
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGpSegmentEx {
     pub a: [f32; 3],
@@ -314,7 +293,6 @@ impl Default for CpuGpSegmentEx {
     }
 }
 
-/// Extended CPU GP layer with GPU-parity controls, multi-masks, and `CpuGpLayer` fallback.
 #[derive(Clone, Debug)]
 pub struct CpuGpLayerEx {
     pub layer: CpuGpLayer,
@@ -329,7 +307,6 @@ pub struct CpuGpLayerEx {
     pub corner_type: CpuGpCornerType,
     pub miter_limit: f32,
     pub use_lights: bool,
-    /// Multi-mask stack: `(mask_fills, mask_segments, invert)`.
     pub masks: Vec<(Vec<CpuGpFillTriangle>, Vec<CpuGpSegmentEx>, bool)>,
     pub fill_texture: Option<CpuGpTexture>,
     pub stroke_texture: Option<CpuGpTexture>,
@@ -362,7 +339,6 @@ impl Default for CpuGpLayerEx {
 
 #[inline]
 fn project_world(p: [f32; 3], vp: &[[f32; 4]; 4], w: f32, h: f32) -> Option<(f32, f32, f32, f32)> {
-    // `vp` is column-major (`Mat4::to_cols_array_2d()`).
     let cx = vp[0][0] * p[0] + vp[1][0] * p[1] + vp[2][0] * p[2] + vp[3][0];
     let cy = vp[0][1] * p[0] + vp[1][1] * p[1] + vp[2][1] * p[2] + vp[3][1];
     let cz = vp[0][2] * p[0] + vp[1][2] * p[1] + vp[2][2] * p[2] + vp[3][2];
@@ -1517,7 +1493,6 @@ fn rasterize_gp_layers_internal(
         }
         scratch.reset_layer();
 
-        // 1. Fills first.
         if !layer_ex.fills_ex.is_empty() {
             for fill in &layer_ex.fills_ex {
                 rasterize_fill_item(
@@ -1560,7 +1535,6 @@ fn rasterize_gp_layers_internal(
             }
         }
 
-        // 2. Stroke segments (grouped by connected stroke to prevent joint double-blend).
         let converted;
         let segs: &[CpuGpSegmentEx] = if !layer_ex.segments_ex.is_empty() {
             &layer_ex.segments_ex
@@ -1604,7 +1578,6 @@ fn rasterize_gp_layers_internal(
             }
         }
 
-        // 3. Multi-mask alpha clipping (if any masks are present on this layer).
         let has_masks = !layer_ex.masks.is_empty();
         if has_masks {
             scratch.mask_combined.fill(1.0);
@@ -1664,7 +1637,6 @@ fn rasterize_gp_layers_internal(
             }
         }
 
-        // 4. Composite accumulated layer buffer once onto `rgba` with isolated holdout revealage.
         for pidx in 0..npx {
             let off = pidx * 4;
             let eff_rev = 1.0 - (1.0 - scratch.revealage[pidx]) * layer_op;
@@ -1706,10 +1678,6 @@ fn rasterize_gp_layers_internal(
     }
 }
 
-/// Rasterizes CPU Grease Pencil layers into an RGBA8 buffer `(width * height * 4)`.
-///
-/// Uses per-layer accumulation + isolated holdout revealage so overlapping joints
-/// do not double-blend and holdouts do not darken the 3D background or upper layers.
 pub fn rasterize_gp_layers_rgba(
     rgba: &mut [u8],
     width: u32,
@@ -1742,10 +1710,6 @@ pub fn rasterize_gp_layers_rgba(
     );
 }
 
-/// Extended CPU Grease Pencil rasterizer with full GPU-parity features:
-/// `hardness`, flat/round caps, `Dot`/`Square` shapes (`uv_rotation`, `aspect_ratio`),
-/// `Bevel`/`Sharp`/`Round` miter joints, scene + intra-GP `depth_order_3d`,
-/// multi-mask alpha clipping, and GP lighting.
 #[allow(clippy::too_many_arguments)]
 pub fn rasterize_gp_layers_rgba_ex(
     rgba: &mut [u8],
@@ -1771,9 +1735,6 @@ pub fn rasterize_gp_layers_rgba_ex(
     );
 }
 
-/// Display-sRGB variant of `rasterize_gp_layers_rgba_ex`: composites linear GP
-/// strokes/fills against an sRGB frame buffer and encodes the output to display
-/// sRGB, matching Blender EEVEE `Standard` view transform.
 #[allow(clippy::too_many_arguments)]
 pub fn rasterize_gp_layers_rgba_srgb_ex(
     rgba: &mut [u8],
@@ -1857,7 +1818,6 @@ mod tests {
         let w = 64u32;
         let h = 64u32;
         let mut rgba = vec![0u8; (w * h * 4) as usize];
-        // Two connected semi-transparent segments meeting at origin (pixel ~32, 32).
         let layer = CpuGpLayer {
             opacity: 1.0,
             blend_mode: CpuGpBlendMode::Regular,
@@ -1899,7 +1859,6 @@ mod tests {
             rgba[joint + 3]
         );
 
-        // Also verify layer.opacity = 0.5 applied once over an opaque connected joint.
         let mut rgba2 = vec![0u8; (w * h * 4) as usize];
         let layer_op = CpuGpLayer {
             opacity: 0.5,
@@ -1935,13 +1894,11 @@ mod tests {
     fn cpu_gp_holdout_isolated_per_layer_preserves_upper_layer() {
         let w = 64u32;
         let h = 64u32;
-        // 3D scene background: slate blue [40, 80, 120, 255].
         let mut rgba = vec![0u8; (w * h * 4) as usize];
         for px in rgba.chunks_exact_mut(4) {
             px.copy_from_slice(&[40, 80, 120, 255]);
         }
 
-        // Layer 0: full-screen green fill.
         let lower = CpuGpLayer {
             opacity: 1.0,
             blend_mode: CpuGpBlendMode::Regular,
@@ -1964,7 +1921,6 @@ mod tests {
             segments: Vec::new(),
         };
 
-        // Layer 1: holdout band across the middle y in [-0.25, 0.25].
         let holdout_layer = CpuGpLayer {
             opacity: 1.0,
             blend_mode: CpuGpBlendMode::Regular,
@@ -1980,7 +1936,6 @@ mod tests {
             }],
         };
 
-        // Layer 2 (upper): vertical red stroke through x = 0, crossing the holdout band.
         let upper = CpuGpLayer {
             opacity: 1.0,
             blend_mode: CpuGpBlendMode::Regular,
@@ -1998,8 +1953,6 @@ mod tests {
 
         rasterize_gp_layers_rgba(&mut rgba, w, h, id_vp(), 1.0, None, &[lower, holdout_layer, upper]);
 
-        // Inside holdout (left side, y=0 -> row 32, col 12): lower green is punched out,
-        // revealing the exact 3D background [40, 80, 120, 255] without darkening!
         let holdout_px = ((32 * w + 12) * 4) as usize;
         assert_eq!(
             &rgba[holdout_px..holdout_px + 4],
@@ -2007,7 +1960,6 @@ mod tests {
             "holdout must restore 3D background without darkening"
         );
 
-        // Center (row 32, col 32): upper red stroke crosses holdout and MUST remain red!
         let center_px = ((32 * w + 32) * 4) as usize;
         assert!(
             rgba[center_px] > 240 && rgba[center_px + 1] < 15 && rgba[center_px + 3] == 255,
@@ -2015,7 +1967,6 @@ mod tests {
             &rgba[center_px..center_px + 4]
         );
 
-        // Top-left (row 8, col 8): outside holdout and outside upper stroke -> lower green intact.
         let green_px = ((8 * w + 8) * 4) as usize;
         assert!(
             rgba[green_px + 1] > 240 && rgba[green_px] < 15,
@@ -2029,7 +1980,6 @@ mod tests {
         let w = 64u32;
         let h = 64u32;
 
-        // 1. Flat caps vs Round caps: horizontal stroke from x=-0.25..0.25 (px 24..40) with r=0.25 (8px).
         let mk_cap_test = |flat: bool| {
             let mut buf = vec![0u8; (w * h * 4) as usize];
             let l = CpuGpLayerEx {
@@ -2051,11 +2001,10 @@ mod tests {
         };
         let round_buf = mk_cap_test(false);
         let flat_buf = mk_cap_test(true);
-        let cap_ext_px = ((32 * w + 20) * 4) as usize; // x = 20 is 4px before start x=24 (within r=8)
+        let cap_ext_px = ((32 * w + 20) * 4) as usize;
         assert!(round_buf[cap_ext_px + 3] > 200, "round cap extends past endpoint");
         assert_eq!(flat_buf[cap_ext_px + 3], 0, "flat cap must clip at endpoint");
 
-        // 2. Square dot shape with aspect_ratio=2.0 and uv_rotation=0.0 vs PI/2.
         let mut sq_buf = vec![0u8; (w * h * 4) as usize];
         let sq_layer = CpuGpLayerEx {
             segments_ex: vec![CpuGpSegmentEx {
@@ -2063,7 +2012,7 @@ mod tests {
                 b: [0.0, 0.0, 0.5],
                 color_a: [0.0, 1.0, 1.0, 1.0],
                 color_b: [0.0, 1.0, 1.0, 1.0],
-                radius_a: 0.25, // 8px half-width, 4px half-height at aspect_ratio=2.0
+                radius_a: 0.25,
                 radius_b: 0.25,
                 aspect_ratio: 2.0,
                 uv_rotation: 0.0,
@@ -2073,12 +2022,11 @@ mod tests {
             ..Default::default()
         };
         rasterize_gp_layers_rgba_ex(&mut sq_buf, w, h, id_vp(), 1.0, None, &[sq_layer], &[]);
-        let sq_wide = ((32 * w + 38) * 4) as usize; // +6px in X (inside 8px half-width)
-        let sq_tall = ((38 * w + 32) * 4) as usize; // +6px in Y (outside 4px half-height)
+        let sq_wide = ((32 * w + 38) * 4) as usize;
+        let sq_tall = ((38 * w + 32) * 4) as usize;
         assert!(sq_buf[sq_wide + 3] > 200, "wide square covers +6px X");
         assert_eq!(sq_buf[sq_tall + 3], 0, "aspect_ratio=2.0 square clips +6px Y");
 
-        // 3. Hardness radial falloff: soft stroke (hardness=0.2) fades away from center.
         let mut hard_buf = vec![0u8; (w * h * 4) as usize];
         let soft_layer = CpuGpLayerEx {
             segments_ex: vec![CpuGpSegmentEx {
@@ -2086,7 +2034,7 @@ mod tests {
                 b: [0.5, 0.0, 0.5],
                 color_a: [1.0, 0.0, 1.0, 1.0],
                 color_b: [1.0, 0.0, 1.0, 1.0],
-                radius_a: 0.3125, // 10px
+                radius_a: 0.3125,
                 radius_b: 0.3125,
                 hardness: 0.2,
                 ..Default::default()
@@ -2095,7 +2043,7 @@ mod tests {
         };
         rasterize_gp_layers_rgba_ex(&mut hard_buf, w, h, id_vp(), 1.0, None, &[soft_layer], &[]);
         let soft_center = ((32 * w + 32) * 4) as usize;
-        let soft_mid = ((37 * w + 32) * 4) as usize; // 5px off center (~0.5*r)
+        let soft_mid = ((37 * w + 32) * 4) as usize;
         assert!(
             hard_buf[soft_center + 3] > 170 && hard_buf[soft_mid + 3] < 40,
             "hardness=0.2 must fall off strongly at 0.5*r: center={} mid={}",
@@ -2103,9 +2051,7 @@ mod tests {
             hard_buf[soft_mid + 3]
         );
 
-        // 4. Depth order 3D: scene depth occlusion + intra-GP depth ordering (closer z=0.2 wins over z=0.8).
         let mut depth_buf_scene = vec![0.6f32; (w * h) as usize];
-        // Left half scene is at z=0.1 (occludes stroke at z=0.2).
         for py in 0..h {
             for px in 0..(w / 2) {
                 depth_buf_scene[(py * w + px) as usize] = 0.1;
@@ -2114,7 +2060,6 @@ mod tests {
         let mut depth_rgba = vec![0u8; (w * h * 4) as usize];
         let depth_layer = CpuGpLayerEx {
             segments_ex: vec![
-                // Closer red stroke drawn FIRST at z=0.2.
                 CpuGpSegmentEx {
                     a: [-0.8, 0.0, 0.2],
                     b: [0.8, 0.0, 0.2],
@@ -2125,7 +2070,6 @@ mod tests {
                     depth_order_3d: true,
                     ..Default::default()
                 },
-                // Farther blue stroke drawn SECOND at z=0.5 (must NOT overwrite closer z=0.2).
                 CpuGpSegmentEx {
                     a: [0.4, -0.5, 0.5],
                     b: [0.4, 0.5, 0.5],
@@ -2149,10 +2093,8 @@ mod tests {
             &[depth_layer],
             &[],
         );
-        // Left side (col 16, row 32): occluded by scene depth 0.1 < 0.2.
         let occluded_px = ((32 * w + 16) * 4) as usize;
         assert_eq!(depth_rgba[occluded_px + 3], 0, "scene depth 0.1 must occlude GP z=0.2");
-        // Intersection at x=0.4 (col ~45, row 32): closer z=0.2 red must remain red!
         let inter_px = ((32 * w + 45) * 4) as usize;
         assert!(
             depth_rgba[inter_px] > 200 && depth_rgba[inter_px + 2] < 20,
@@ -2160,7 +2102,6 @@ mod tests {
             &depth_rgba[inter_px..inter_px + 4]
         );
 
-        // 5. Multi-mask clipping with invert + GP lighting.
         let mut mask_rgba = vec![0u8; (w * h * 4) as usize];
         let masked_layer = CpuGpLayerEx {
             segments_ex: vec![CpuGpSegmentEx {
@@ -2174,7 +2115,6 @@ mod tests {
                 ..Default::default()
             }],
             masks: vec![
-                // Mask 1 (non-inverted): allows x in [-0.5, 0.5] (vertical band).
                 (
                     Vec::new(),
                     vec![CpuGpSegmentEx {
@@ -2188,7 +2128,6 @@ mod tests {
                     }],
                     false,
                 ),
-                // Mask 2 (inverted): punches out x near 0.25 (radius 0.12).
                 (
                     Vec::new(),
                     vec![CpuGpSegmentEx {
@@ -2207,9 +2146,9 @@ mod tests {
         };
         let sun = CpuGpLight::sun([0.0, 0.0, -1.0], [1.0, 0.5, 0.25], 1.0);
         rasterize_gp_layers_rgba_ex(&mut mask_rgba, w, h, id_vp(), 1.0, None, &[masked_layer], &[sun]);
-        let inside_lit = ((32 * w + 32) * 4) as usize; // x=0: inside mask 1, outside mask 2
-        let outside_m1 = ((32 * w + 8) * 4) as usize; // x=-0.75: clipped by mask 1
-        let punched_m2 = ((32 * w + 40) * 4) as usize; // x=0.25: clipped by inverted mask 2
+        let inside_lit = ((32 * w + 32) * 4) as usize;
+        let outside_m1 = ((32 * w + 8) * 4) as usize;
+        let punched_m2 = ((32 * w + 40) * 4) as usize;
         assert!(
             mask_rgba[inside_lit] > 240
                 && (mask_rgba[inside_lit + 1] as i32 - 128).abs() <= 5
@@ -2220,7 +2159,6 @@ mod tests {
         assert_eq!(mask_rgba[outside_m1 + 3], 0, "clipped outside mask 1");
         assert_eq!(mask_rgba[punched_m2 + 3], 0, "clipped by inverted mask 2");
 
-        // 6. Bevel vs Sharp miter corner at 90-degree turn.
         let mk_corner = |corner_type: CpuGpCornerType| {
             let mut buf = vec![0u8; (w * h * 4) as usize];
             let l = CpuGpLayerEx {
@@ -2257,7 +2195,6 @@ mod tests {
         };
         let sharp_buf = mk_corner(CpuGpCornerType::Sharp);
         let bevel_buf = mk_corner(CpuGpCornerType::Bevel);
-        // Outer corner pixel (38, 38) is inside sharp miter (6.5px <= 8px) but cut by bevel.
         let corner_px = ((38 * w + 38) * 4) as usize;
         assert!(sharp_buf[corner_px + 3] > 200, "sharp miter must fill outer corner");
         assert_eq!(bevel_buf[corner_px + 3], 0, "bevel must cut outer corner");

@@ -7,7 +7,7 @@ export interface StudioComposition {
   name: string;
   folder: string;
   ratio: "9:16" | "1:1" | "16:9";
-  duration: number; // in seconds
+  duration: number;
   fps: number;
   width: number;
   height: number;

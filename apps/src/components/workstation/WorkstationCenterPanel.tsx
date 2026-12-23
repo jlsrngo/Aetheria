@@ -79,7 +79,6 @@ function WorkstationCenterPanelComponent({
 
   return (
     <main className="flex-1 flex flex-col min-w-0 bg-[var(--bg-app)] overflow-hidden select-none border-l border-r border-[var(--border-color)] transition-none">
-      {/* 1. TOP TAB BAR (Shown only when code/script tabs are open alongside Nexus Canvas) */}
       {tabs.length > 0 && (
         <div className="h-9 bg-[var(--bg-app)] border-b border-[var(--border-color)] px-2.5 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -97,7 +96,6 @@ function WorkstationCenterPanelComponent({
               <span>Nexus Canvas</span>
             </button>
 
-            {/* Open Script Tabs */}
             {tabs.map((tab) => {
               const isTabActive = activeView === "script" && activeTabId === tab.id;
               return (
@@ -134,7 +132,6 @@ function WorkstationCenterPanelComponent({
         </div>
       )}
 
-      {/* 2. MAIN CENTER CONTENT VIEW (in-house preview stage — engine is driven from Rust) */}
       <div className="flex-1 flex flex-col min-h-0 min-w-0 relative overflow-hidden bg-[var(--bg-app)]">
         {activeView === "studio" ? (
           <StudioPreview importedSketchImage={importedSketchImage} />

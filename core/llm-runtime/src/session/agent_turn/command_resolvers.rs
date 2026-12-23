@@ -1,8 +1,3 @@
-//! Prompt Directive Resolvers:
-//! - Active video reference report injection (`ref_report.md`)
-//! - Explicit `@filename` workspace file mentions
-//! - Motion style / skill slash commands (`/<style>`)
-//! - Audio / voice preset slash commands (`/audio:<style>`, `/voice:<style>`)
 
 use std::path::Path;
 
@@ -104,7 +99,6 @@ fn compact_scene_entry(sc: &serde_json::Value, max_regions: usize) -> serde_json
     serde_json::Value::Object(out)
 }
 
-/// Summarizes `style.json` cleanly while keeping ALL scenes intact (no raw mid-JSON truncation).
 pub(crate) fn summarize_style_json_compact(raw: &str, max_chars: usize) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -165,12 +159,10 @@ pub(crate) fn summarize_style_json_compact(raw: &str, max_chars: usize) -> Strin
     trimmed.chars().take(max_chars).collect()
 }
 
-/// Injects active video reference report (and keyframe inventory) if present in workspace.
 pub fn resolve_reference_report(workspace_dir: &str) -> Option<String> {
     resolve_reference_report_for_prompt(workspace_dir, "")
 }
 
-/// Injects active video reference context adapted cleanly for read-only planning questions vs build turns.
 pub fn resolve_reference_report_for_prompt(
     workspace_dir: &str,
     prompt_text: &str,
@@ -259,7 +251,6 @@ pub fn resolve_reference_report_for_prompt(
     ))
 }
 
-/// Resolves `@filename` mentions in prompt into file context.
 pub fn resolve_mentioned_files(workspace_dir: &str, prompt_text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for word in prompt_text.split_whitespace() {
@@ -289,7 +280,6 @@ pub fn resolve_mentioned_files(workspace_dir: &str, prompt_text: &str) -> Vec<St
     out
 }
 
-/// Returns the active `projects/<slug>/` instruction block for subagents (e.g. `audio-director`).
 pub fn resolve_active_project_note(workspace_dir: &str) -> Option<String> {
     if workspace_dir.trim().is_empty() {
         return None;
@@ -306,8 +296,6 @@ pub fn resolve_active_project_note(workspace_dir: &str) -> Option<String> {
     ))
 }
 
-/// Dynamically detects audio preset commands (`/audio:<style>`, `/preset:<style>`, `/voice:<style>`)
-/// and loads the corresponding voice styling directives.
 pub fn resolve_voice_preset_command(prompt_text: &str) -> Option<String> {
     let mut requested_style = None;
     for token in prompt_text.split_whitespace() {

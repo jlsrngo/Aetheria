@@ -1,5 +1,3 @@
-//! Watertight, manifold, semantically tagged primitive & procedural generators.
-//! All primitives follow Z-up right-handed coordinates with exact outward winding.
 
 use crate::analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
 use crate::math::Vec3;
@@ -40,8 +38,6 @@ pub use thread_sweep::{THREAD_MAX_RINGS, THREAD_RINGS_PER_PITCH};
 
 use loft_refine::*;
 
-/// Builds a parametric garment cloth panel in XZ (`width x height`) with directional vertical pleats
-/// (`pleat_count`, `pleat_depth`), subtle raised stitched seam/hem border (`hem_width`), and clean shell thickness.
 pub fn make_garment_panel(
     width: f64,
     height: f64,
@@ -74,7 +70,6 @@ pub fn make_garment_panel(
             let u = (c as f64) / ((cols - 1) as f64);
             let x = (u - 0.5) * width;
             let pleat = if pleat_count > 0 {
-                // Pleats flare gently toward the bottom hem (`1.0 - v`)
                 let env = (1.0 - v).powf(0.8);
                 (u * (pleat_count as f64) * 2.0 * PI).sin() * p_depth * env
             } else {

@@ -1,4 +1,3 @@
-//! Zero-dependency PNG encoder (fixed-huffman DEFLATE + CRC-32).
 
 const fn rev_bits(val: u32, n: u8) -> u16 {
     let mut rev = 0u32;
@@ -120,7 +119,6 @@ fn match_len_word(raw: &[u8], i: usize, dist: usize, max_len: usize) -> usize {
 
 #[inline(always)]
 fn dist_code_fast(dist: usize) -> (u32, u8, u32) {
-    // Exact O(1) RFC 1951 distance code via leading_zeros (for dist in 1..=32768)
     let d = (dist - 1) as u32;
     if d < 4 {
         (d, 0, 0)
@@ -197,8 +195,6 @@ impl BitWriter {
     }
 }
 
-/// Zero-dependency pure-Rust L1-streaming PNG encoder (2-row ring buffer = ~3 KB instead of 786 KB!).
-/// Combines PNG Sub-filter + RFC 1951 Fixed-Huffman LZ77/RLE + incremental Adler-32 in one L1-hot pass.
 pub(crate) fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let row_len = (w as usize) * 3;
     let stride = 1 + row_len;
@@ -209,17 +205,16 @@ pub(crate) fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let mut prev_row = vec![0u8; stride];
 
     let mut bw = BitWriter::new(raw_len / 6 + 64);
-    bw.out.push(0x78); // zlib CMF
-    bw.out.push(0x01); // zlib FLG (0x7801 % 31 == 0)
-    bw.write_bits_lsb(1, 1); // BFINAL = 1
-    bw.write_bits_lsb(1, 2); // BTYPE = 01 (Fixed Huffman)
+    bw.out.push(0x78);
+    bw.out.push(0x01);
+    bw.write_bits_lsb(1, 1);
+    bw.write_bits_lsb(1, 2);
 
     const ADLER_MOD: u32 = 65521;
     let mut s1 = 1u32;
     let mut s2 = 0u32;
 
     for y in 0..(h as usize) {
-        // 1. Sub-filter scanline into L1-resident `cur_row`
         cur_row[0] = 1u8;
         let off = y * row_len;
         let src_row = &rgb[off..off + row_len];
@@ -232,7 +227,6 @@ pub(crate) fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
             *d = cur.wrapping_sub(left);
         }
 
-        // 2. Incremental 8x-unrolled Adler-32 directly from L1 cache
         for chunk in cur_row.chunks(5552) {
             let mut iter = chunk.chunks_exact(8);
             for c in &mut iter {
@@ -255,7 +249,6 @@ pub(crate) fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
             s2 %= ADLER_MOD;
         }
 
-        // 3. Deflate `cur_row` directly from L1 cache (RLE dist=1 + prev-scanline dist=stride)
         let has_prev = y > 0 && check_stride;
         let mut i = 0usize;
         while i < stride {
@@ -343,22 +336,22 @@ pub(crate) fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
         std::mem::swap(&mut prev_row, &mut cur_row);
     }
 
-    bw.write_fixed_lit(256); // End of block
+    bw.write_fixed_lit(256);
     let mut zlib = bw.finish();
     let adler = (s2 << 16) | s1;
     zlib.extend_from_slice(&adler.to_be_bytes());
 
     let mut png = Vec::with_capacity(zlib.len() + 64);
-    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]); // PNG signature
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
 
     let mut ihdr = [0u8; 13];
     ihdr[0..4].copy_from_slice(&w.to_be_bytes());
     ihdr[4..8].copy_from_slice(&h.to_be_bytes());
-    ihdr[8] = 8; // bit depth
-    ihdr[9] = 2; // color type 2 = truecolor RGB
-    ihdr[10] = 0; // compression
-    ihdr[11] = 0; // filter
-    ihdr[12] = 0; // interlace
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
     write_png_chunk(&mut png, b"IHDR", &ihdr);
     write_png_chunk(&mut png, b"IDAT", &zlib);
     write_png_chunk(&mut png, b"IEND", &[]);

@@ -1,27 +1,14 @@
-//! Modeling placement kernels (`geometry::core::model::ops::placement`, parity K17):
-//! edge sliding, seeded fractal subdivision placement, and graph-distance
-//! proportional-editing weights. (Even loop-cut placement already lives in
-//! `subdivide_edgering`; interactive slide cursors are editor-layer `[C]` and
-//! intentionally not ported.)
 
 use super::*;
 
-/// Proportional-editing falloff curve family (Blender manual falloff shapes;
-/// kernel parity K17). Input is normalized distance `d` in `[0, 1]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProportionalFalloff {
-    /// `(1 + cos(pi d)) / 2`
     #[default]
     Smooth,
-    /// `sqrt(1 - d^2)`
     Sphere,
-    /// `1 - sqrt(d)`
     Root,
-    /// `1 - d^3`
     Sharp,
-    /// `1 - d`
     Linear,
-    /// `1` inside the radius
     Constant,
 }
 
@@ -39,9 +26,6 @@ impl ProportionalFalloff {
     }
 }
 
-/// Slides a vertex that is an endpoint of `edge` to the point at parameter
-/// `t` along the edge segment (clamped to `[0, 1]`; Blender edge-slide
-/// placement kernel, parity K17). All other vertices stay fixed.
 pub fn slide_vert_along_edge(
     mesh: &PolyMesh,
     vert: usize,
@@ -67,9 +51,6 @@ pub fn slide_vert_along_edge(
     Ok(out)
 }
 
-/// Graph-distance proportional weights (Blender connected proportional editing,
-/// kernel parity K17): Dijkstra over mesh edges (edge-length metric) from
-/// `sources`; weight is `kind(dist / radius)` inside `radius`, else 0.
 pub fn proportional_weights(
     mesh: &PolyMesh,
     sources: &[usize],
@@ -85,7 +66,6 @@ pub fn proportional_weights(
             return Err(format!("[CHECK] proportional_weights source index {s} out of range"));
         }
     }
-    // Edge graph with Euclidean lengths.
     let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     let mut seen: BTreeSet<(usize, usize)> = BTreeSet::new();
     for face in &mesh.faces {
@@ -103,7 +83,6 @@ pub fn proportional_weights(
             }
         }
     }
-    // Dijkstra (small lazy heap).
     use std::collections::BinaryHeap;
     #[derive(PartialEq)]
     struct Cand {
@@ -153,7 +132,6 @@ pub fn proportional_weights(
         .collect())
 }
 
-/// Moves vertices by `translation * proportional_weight` (kernel parity K17).
 pub fn apply_proportional_translation(
     mesh: &PolyMesh,
     sources: &[usize],
@@ -175,7 +153,6 @@ pub fn apply_proportional_translation(
 }
 
 fn fractal_rand01(seed: u64, a: usize, b: usize, level: usize) -> f64 {
-    // SplitMix64 finalizer over a mixed key: deterministic per (seed, edge, level).
     let mut z = seed
         ^ (a as u64).wrapping_mul(0x9E3779B97F4A7C15)
         ^ (b as u64).wrapping_mul(0xC2B2AE3D27D4EB4F)
@@ -186,11 +163,6 @@ fn fractal_rand01(seed: u64, a: usize, b: usize, level: usize) -> f64 {
     (z >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Topology-preserving seeded fractal subdivision (`use_fractal`,
-/// kernel parity K17): quads split into 4 quads around the face center,
-/// triangles split into 4 triangles through edge midpoints, and unselected
-/// neighbor faces sharing a split edge receive the new midpoint so partial
-/// face selections never introduce cracks or T-junctions.
 pub fn subdivide_fractal(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -352,7 +324,6 @@ mod tests {
     use super::*;
 
     fn strip_grid() -> PolyMesh {
-        // 5x2 quad strip along X: verts (x, row), x in 0..5, row in {0,1}.
         let mut mesh = PolyMesh::new();
         for row in 0..2 {
             for x in 0..5 {
@@ -386,20 +357,15 @@ mod tests {
     #[test]
     fn proportional_weights_use_graph_distance_and_falloff_curves() {
         let mesh = strip_grid();
-        // Source at (0,0) idx0; radius 2.5; Smooth falloff.
         let w = proportional_weights(&mesh, &[0], 2.5, ProportionalFalloff::Smooth).unwrap();
         assert!((w[0] - 1.0).abs() < 1e-12);
-        // dist 1 -> d=0.4 -> (1+cos(0.4pi))/2
         let expect1 = 0.5 * (1.0 + (std::f64::consts::PI * 0.4).cos());
         assert!((w[1] - expect1).abs() < 1e-12, "w1={} expect {expect1}", w[1]);
-        // dist 2 -> d=0.8
         let expect2 = 0.5 * (1.0 + (std::f64::consts::PI * 0.8).cos());
         assert!((w[2] - expect2).abs() < 1e-12, "w2={} expect {expect2}", w[2]);
-        // dist 3 > radius -> 0; diagonal neighbor (1,1) dist sqrt(2) via graph edges (1+1=2)
         assert!(w[3].abs() < 1e-12);
         let expect_diag = 0.5 * (1.0 + (std::f64::consts::PI * (2.0 / 2.5)).cos());
         assert!((w[6] - expect_diag).abs() < 1e-12, "diag w={}", w[6]);
-        // Sphere and Constant families.
         let ws = proportional_weights(&mesh, &[0], 2.5, ProportionalFalloff::Sphere).unwrap();
         assert!((ws[1] - (1.0 - 0.16f64).sqrt()).abs() < 1e-12);
         let wc = proportional_weights(&mesh, &[0], 2.5, ProportionalFalloff::Constant).unwrap();
@@ -407,7 +373,6 @@ mod tests {
         assert!(proportional_weights(&mesh, &[0], 0.0, ProportionalFalloff::Smooth).is_err());
         assert!(proportional_weights(&mesh, &[99], 2.5, ProportionalFalloff::Smooth).is_err());
 
-        // Translation application: source moves fully, far verts untouched.
         let moved = apply_proportional_translation(
             &mesh,
             &[0],
@@ -438,7 +403,6 @@ mod tests {
         let top_fractal = subdivide_fractal(&cube, &FaceSelector::Top, 1, 0.05, 11, 2).unwrap();
         let inv = crate::core::invariants::MeshInvariants::compute(&top_fractal);
         assert!(inv.watertight && inv.boundary_edges == 0, "partial fractal split must stay watertight: {inv:?}");
-        // noise=0: bottom-edge midpoint lies exactly on the edge.
         let flat = subdivide_fractal(&mesh, &FaceSelector::All, 1, 0.0, 42, 1).unwrap();
         assert!(
             flat.verts
@@ -446,9 +410,7 @@ mod tests {
                 .any(|&p| (p - Vec3::new(0.0, -1.0, 0.0)).len() < 1e-12),
             "zero-noise midpoint on edge"
         );
-        // With noise, at least one midpoint leaves the face plane.
         assert!(a.verts.iter().any(|p| p.z.abs() > 1e-9));
-        // Different seed, different placement.
         let other = subdivide_fractal(&mesh, &FaceSelector::All, 1, 0.2, 7, 1).unwrap();
         assert_ne!(a.verts, other.verts);
         assert!(subdivide_fractal(&mesh, &FaceSelector::All, 1, -1.0, 42, 1).is_err());

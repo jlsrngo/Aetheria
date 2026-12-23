@@ -1,4 +1,3 @@
-//! Native Rust GPU video streamer with HTTP 206 Partial Content byte-range support.
 
 use axum::{
     extract::Query,
@@ -63,7 +62,6 @@ pub fn resolve_stream_video_target(
     ))
 }
 
-/// GET /api/studio/stream-video?file=linus-torvalds-preview.mp4
 pub async fn handle_stream_video(
     headers: HeaderMap,
     Query(query): Query<StreamVideoQuery>,
@@ -88,7 +86,6 @@ pub async fn handle_stream_video(
     serve_ranged_file(&headers, &target_path).await
 }
 
-/// Streams any static or media file with HTTP 206 Partial Content byte-range support.
 pub(crate) async fn serve_ranged_file(
     headers: &HeaderMap,
     target_path: &std::path::Path,

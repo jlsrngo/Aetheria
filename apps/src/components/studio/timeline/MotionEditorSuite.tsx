@@ -70,9 +70,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
 
   const lastFrame = Math.max(1, durationInFrames - 1);
 
-  // K-MOT14: all curve/driver values come from Rust `core/motion`
-  // (`POST /api/studio/motion/sample`); TS never evaluates curves locally.
-  // If the engine is unreachable, we fall back to the raw keyframe points.
   const [sampled, setSampled] = useState<MotionSampleResponse | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -144,7 +141,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
       });
       return parts.join(" ");
     }
-    // Engine unreachable: draw the raw keyframe points only.
     const kfs = [...activeChannel.keyframes].sort((a, b) => a.frame - b.frame);
     kfs.forEach((k, i) => {
       parts.push(`${i === 0 ? "M" : "L"}${toSvgX(k.frame).toFixed(1)},${toSvgY(k.value).toFixed(1)}`);
@@ -241,7 +237,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
       data-testid="motion-editor-suite"
       className="flex-1 min-h-0 flex flex-col bg-[var(--bg-editor)] border-t border-[var(--border-color)] overflow-hidden"
     >
-      {/* Mode Sub-Navigation */}
       <div className="h-8 px-2.5 flex items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-card)] shrink-0">
         <div className="flex items-center gap-1">
           {(
@@ -290,7 +285,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
         </div>
       </div>
 
-      {/* Mode 1: Graph Editor */}
       {mode === "graph" && activeChannel && (
         <div data-testid="graph-editor-panel" className="flex-1 min-h-0 flex gap-2 p-2 overflow-hidden">
           <div className="w-52 shrink-0 flex flex-col gap-1.5 pr-2 border-r border-[var(--border-color)] overflow-y-auto text-[11px]">
@@ -391,7 +385,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
               viewBox={`0 0 ${SVG_W} ${SVG_H}`}
               className="w-full h-full select-none"
             >
-              {/* Grid lines */}
               {[0.25, 0.5, 0.75].map((u) => (
                 <line
                   key={u}
@@ -405,7 +398,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
                 />
               ))}
 
-              {/* Playhead */}
               <line
                 x1={toSvgX(currentFrame)}
                 x2={toSvgX(currentFrame)}
@@ -415,10 +407,8 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
                 strokeWidth={1.5}
               />
 
-              {/* F-Curve Path */}
               <path d={curvePath} fill="none" stroke="#3B82F6" strokeWidth={2.2} />
 
-              {/* Bézier Handles + Draggable Keyframes */}
               {activeChannel.keyframes.map((kf, idx) => {
                 const kx = toSvgX(kf.frame);
                 const ky = toSvgY(kf.value);
@@ -458,7 +448,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
         </div>
       )}
 
-      {/* Mode 2: Dope Sheet */}
       {mode === "dope" && (
         <div data-testid="dope-sheet-panel" className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
           {channels.map((ch) => (
@@ -495,7 +484,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
         </div>
       )}
 
-      {/* Mode 3: NLA Strips */}
       {mode === "nla" && (
         <div data-testid="nla-editor-panel" className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
           <div className="flex items-center justify-between">
@@ -528,8 +516,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
             </button>
           </div>
           {nlaStrips.map((strip, idx) => {
-            // Display state only (strip span incl. repeat/scale); pose
-            // evaluation itself is Rust-side (K-MOT14).
             const totalLen =
               Math.max(1, (strip.endFrame - strip.startFrame) * Math.max(0.1, strip.scale)) *
               Math.max(1, strip.repeat);
@@ -607,7 +593,6 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
         </div>
       )}
 
-      {/* Mode 4: Drivers (Safe Declarative Expressions, Zero eval) */}
       {mode === "drivers" && (
         <div data-testid="drivers-editor-panel" className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
           <div className="flex items-center justify-between">

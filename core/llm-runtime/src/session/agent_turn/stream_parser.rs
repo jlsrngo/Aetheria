@@ -1,9 +1,6 @@
-//! Hybrid JSON + SSE Stream Parser & Multimodal Sanitizer — mirrors `packages/core/src/session/runner/step.ts`.
-//! Isolated into its own file so response parsing logic is completely independent of HTTP transport.
 
 use serde_json::{json, Value};
 
-/// Sanitizes multimodal image-array messages into plain text when a text-only model rejects image blocks.
 pub fn sanitize_multimodal_messages_to_text(messages: &mut [Value]) -> bool {
     let mut changed = false;
     for msg in messages.iter_mut() {
@@ -31,9 +28,6 @@ pub fn sanitize_multimodal_messages_to_text(messages: &mut [Value]) -> bool {
     changed
 }
 
-/// Parses a chat completion response body that may be either:
-/// 1. Standard JSON (`{"choices":[{"message":{...},"finish_reason":"..."}]}`)
-/// 2. Server-Sent Events stream (`data: {"choices":[{"delta":{...}}]}`)
 pub fn parse_completion_body(raw_body: &str) -> Result<(String, Vec<Value>, String), String> {
     let (text, tool_calls, finish_reason, _, _) = parse_completion_body_with_usage(raw_body)?;
     Ok((text, tool_calls, finish_reason))
@@ -55,7 +49,6 @@ fn extract_usage_tokens(val: &Value) -> (Option<u64>, Option<u64>) {
     (input, output)
 }
 
-/// Variant of `parse_completion_body` that also returns optional `(input_tokens, output_tokens)`.
 pub fn parse_completion_body_with_usage(
     raw_body: &str,
 ) -> Result<(String, Vec<Value>, String, Option<u64>, Option<u64>), String> {
@@ -64,7 +57,6 @@ pub fn parse_completion_body_with_usage(
         return Err("Empty response body from LLM provider".to_string());
     }
 
-    // 1. Try direct JSON object parse first
     if trimmed.starts_with('{') {
         if let Ok(data) = serde_json::from_str::<Value>(trimmed) {
             if let Some(err_msg) = data
@@ -100,7 +92,6 @@ pub fn parse_completion_body_with_usage(
         }
     }
 
-    // 2. Fallback: Parse SSE (`data: ...`) lines and accumulate deltas
     let mut accumulated_text = String::new();
     let mut finish_reason = String::from("stop");
     let mut tool_calls_map: std::collections::BTreeMap<

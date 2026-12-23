@@ -1,5 +1,3 @@
-//! 16-bin Centroid SAH BVH2 + Karras-Aila pre-splits -> uncompressed 128-byte `BVH4` + WiVe
-//! octant traversal permutations (`Fuetterling et al. 2017`).
 
 use crate::bvh::{F32x4, Tri4SoA, TriHit, WoopRay};
 use crate::ir::{Aabb, Mat4, Ray, Scene, Vec2, Vec3};
@@ -7,7 +5,6 @@ use crate::ir::{Aabb, Mat4, Ray, Scene, Vec2, Vec3};
 const NUM_BINS: usize = 16;
 const LEAF_BIT: u32 = 1 << 31;
 const EMPTY_CHILD: u32 = u32::MAX;
-/// Conservative slab tmax inflation `1 + 3 * gamma(3)` for watertight AABB traversal (Woop 2013).
 const SLAB_PAD: f32 = 1.000_000_6;
 
 #[inline(always)]
@@ -41,9 +38,6 @@ fn oct_decode_normal(o: [i16; 2]) -> Vec3 {
     Vec3::new(rx, ry, z).normalize()
 }
 
-/// Ultra-compact 16-byte indexed triangle reference (10.5× smaller than the legacy 168 B struct!).
-/// Stores octahedral-encoded geometric normal `[i16; 2]`; vertex positions/normals/UVs/tangents
-/// are fetched on demand from `Scene::meshes` ONLY on ray hits.
 #[derive(Clone, Copy, Debug)]
 pub struct WorldTri {
     pub obj_idx: u32,
@@ -92,7 +86,6 @@ impl WorldTri {
         )
     }
 
-    /// Fast world-space shading normal + UV fetch (skips tangent fetch/transform when no normal map is used).
     #[inline]
     pub fn interp_normal_uv(&self, scene: &Scene, u: f32, v: f32) -> (Vec3, Vec2) {
         let obj = &scene.objects[self.obj_idx as usize];
@@ -117,7 +110,6 @@ impl WorldTri {
         (interp_n, uv)
     }
 
-    /// Fetch and interpolate world-space shading normal, UV, and tangent on demand for a hit triangle.
     #[inline]
     pub fn interp_shading(&self, scene: &Scene, u: f32, v: f32) -> (Vec3, Vec2, [f32; 4]) {
         let obj = &scene.objects[self.obj_idx as usize];
@@ -156,7 +148,6 @@ impl WorldTri {
         (interp_n, uv, tan)
     }
 
-    /// Fetch per-vertex world normals, UVs, and world tangents (used by GPU upload).
     #[inline]
     pub fn vertex_attrs(&self, scene: &Scene) -> ([Vec3; 3], [Vec2; 3], [[f32; 4]; 3]) {
         let obj = &scene.objects[self.obj_idx as usize];
@@ -184,19 +175,15 @@ impl WorldTri {
     }
 }
 
-/// Cache-line aligned 128-byte `BVH4` node with 8-byte WiVe octant permutation table.
 #[derive(Clone, Copy, Debug)]
 #[repr(C, align(64))]
 pub struct Bvh4Node {
     pub min_x: [f32; 4], pub max_x: [f32; 4],
     pub min_y: [f32; 4], pub max_y: [f32; 4],
-    pub min_z: [f32; 4], pub max_z: [f32; 4], // 96 B
-    /// Bit 31 set => leaf: `offset = (child & 0x7FFF_FFFF) >> 8`, `count = child & 0xFF` (Tri4 blocks).
-    /// `u32::MAX` => empty slot.
-    pub child: [u32; 4],                     // 16 B
-    /// WiVe 8 octants: each byte packs 4 child indices (2 bits each, LSB = nearest).
-    pub octant_perm: [u8; 8],                // 8 B
-    pub _pad: [u8; 8],                       // 8 B -> 128 B exact
+    pub min_z: [f32; 4], pub max_z: [f32; 4],
+    pub child: [u32; 4],
+    pub octant_perm: [u8; 8],
+    pub _pad: [u8; 8],
 }
 
 const _: () = assert!(std::mem::size_of::<Bvh4Node>() == 128);
@@ -222,7 +209,6 @@ pub struct SceneHit {
     pub tri_idx: u32,
 }
 
-/// Complete scene acceleration structure (`BVH4` + `Tri4SoA` + world-space triangle data).
 #[derive(Clone, Debug)]
 pub struct SceneBvh {
     pub nodes: Vec<Bvh4Node>,
@@ -246,7 +232,6 @@ impl PrimRef {
     }
 }
 
-/// Compact 32-byte temporary BVH2 node (bit 31 of `right_or_count` marks a leaf).
 struct Bvh2Node {
     bounds: Aabb,
     left_or_offset: u32,
@@ -275,7 +260,6 @@ impl Bvh2Node {
 }
 
 impl SceneBvh {
-    /// Build `BVH4` + `Tri4SoA` from all visible scene objects (respecting collision-hull and LOD filters).
     pub fn build(scene: &Scene, include_hulls: bool, lod_level: u8) -> Self {
         let mut est_tris = 0usize;
         for obj in &scene.objects {
@@ -355,8 +339,6 @@ impl SceneBvh {
         }
 
         let (pre_split_added, root2, bvh2_nodes, leaf_prims) = if large_scene {
-            // Parallel in-place >500K-tri builder: partitions `prim_ids` directly with precomputed
-            // triangle AABBs (zero redundant per-level vertex transforms and zero `leaf_prims` copy).
             let mut prim_ids: Vec<u32> = (0..tris.len() as u32).collect();
             let (r, bvh2_nodes) = build_bvh2_indexed_par(&mut prim_ids, 0, &large_bounds, 0, 16);
             drop(large_bounds);
@@ -373,8 +355,6 @@ impl SceneBvh {
             (ps, r, bn, lp)
         };
 
-        // Collapse BVH2 -> uncompressed 128 B BVH4 + WiVe octant permutations + Tri4SoA leaves
-        // Pre-compute exact Tri4SoA & tight BVH4 node counts so neither Vec ever doubles!
         let mut exact_tri4_cap = 0usize;
         let mut internal_bvh2 = 0usize;
         for n in &bvh2_nodes {
@@ -451,7 +431,6 @@ impl SceneBvh {
             if mask == 0 { continue; }
 
             let tenter_arr = tenter.to_array();
-            // Push farthest-to-nearest according to WiVe octant permutation so nearest pops first!
             let perm = node.octant_perm[wr.octant];
             for k in (0..4).rev() {
                 let slot = ((perm >> (k * 2)) & 3) as usize;
@@ -468,7 +447,6 @@ impl SceneBvh {
         best.map(|h| SceneHit { t: h.t, u: h.u, v: h.v, tri_idx: h.prim_id })
     }
 
-    /// Fast early-exit shadow / occlusion query (FMA slabs + nearest-first octant traversal).
     #[inline]
     pub fn intersect_occluded(&self, ray: &Ray) -> bool {
         if self.root == EMPTY_CHILD { return false; }
@@ -554,8 +532,6 @@ impl SceneBvh {
     }
 }
 
-/// Karras & Aila (2013) selective triangle pre-splitting (split oversized diagonal triangles
-/// whose AABB area vastly exceeds triangle area, capped at +25% total refs).
 fn karras_aila_presplit(scene: &Scene, tris: &[WorldTri], refs: &mut Vec<PrimRef>, scene_bounds: Aabb) -> usize {
     let max_extra = tris.len() / 4;
     if max_extra == 0 { return 0; }
@@ -572,7 +548,6 @@ fn karras_aila_presplit(scene: &Scene, tris: &[WorldTri], refs: &mut Vec<PrimRef
         let (p0, p1, p2) = tris[r.prim_id as usize].positions(scene);
         let tri_area = 0.5 * (p1 - p0).cross(p2 - p0).len();
         let box_area = r.bounds.surface_area();
-        // Only split if triangle is a long diagonal occupying <25% of its AABB surface area
         if box_area > tri_area * 6.0 {
             let mid = 0.5 * (r.bounds.min.axis(max_axis) + r.bounds.max.axis(max_axis));
             let mut left = r.bounds;
@@ -675,7 +650,6 @@ fn build_bvh2_par(refs: &mut [PrimRef], depth: u32, leaf_max: usize) -> (u32, Ve
             (l_res, h_r.join().unwrap())
         });
 
-        // Merge right subtree directly into left buffers (no extra full-size allocation!)
         let r_node_off = l_nodes.len() as u32;
         let r_prim_off = l_prims.len() as u32;
         l_nodes.reserve(r_nodes.len() + 1);
@@ -697,7 +671,6 @@ fn build_bvh2_par(refs: &mut [PrimRef], depth: u32, leaf_max: usize) -> (u32, Ve
     }
 }
 
-/// Parallel in-place BVH2 builder for >500K-tri scenes using precomputed triangle AABBs.
 fn build_bvh2_indexed_par(
     prim_ids: &mut [u32],
     base_off: u32,
@@ -854,9 +827,8 @@ fn build_bvh2(refs: &mut [PrimRef], nodes: &mut Vec<Bvh2Node>, leaf_prims: &mut 
         return node_idx;
     }
 
-    // 16-bin SAH sweep across all 3 axes
     let parent_area = bounds.half_area().max(1e-12);
-    let mut best_cost = refs.len() as f32; // leaf cost = N
+    let mut best_cost = refs.len() as f32;
     let mut best_axis = 0usize;
     let mut best_split = 0usize;
 
@@ -944,7 +916,6 @@ fn build_bvh2(refs: &mut [PrimRef], nodes: &mut Vec<Bvh2Node>, leaf_prims: &mut 
 }
 
 fn pack_leaf(prims: &[u32], scene: &Scene, tris: &[WorldTri], tri4s: &mut Vec<Tri4SoA>) -> u32 {
-    // Zero-allocation stack dedup for common leaves (<=16 prims); fallback to Vec for huge degenerate leaves
     let mut stack_buf = [0u32; 16];
     let mut heap_buf = Vec::new();
     let unique: &[u32] = if prims.len() <= 16 {
@@ -996,7 +967,6 @@ fn collapse_to_bvh4(
         return pack_leaf(&leaf_prims[off..off + n.prim_count() as usize], scene, tris, tri4s);
     }
 
-    // Greedily expand largest-area internal child up to 4 children (zero heap allocation!)
     let mut children = [n.left(), n.right(), 0, 0];
     let mut n_ch = 2usize;
     while n_ch < 4 {
@@ -1036,7 +1006,6 @@ fn collapse_to_bvh4(
         out.child[slot] = child_ref;
     }
 
-    // Compute WiVe 8-octant front-to-back ordering table
     let mut octant_perm = [0u8; 8];
     for oct in 0..8usize {
         let dir = Vec3::new(

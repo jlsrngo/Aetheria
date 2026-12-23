@@ -1,8 +1,6 @@
-//! Declarative sculpt brushes (\geometry::core::shaping::deform::sculpt\, parity G40 split).
 
 use super::*;
 
-/// Declarative field-based localized sculpting modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SculptMode {
     Inflate,
@@ -39,7 +37,6 @@ pub enum SculptMode {
     SmoothMask,
     SurfaceSmooth,
     TopologySlide,
-    // GEO-05 additions (Blender brush types not previously present):
     Blur,
     Blob,
     Plane,
@@ -93,38 +90,22 @@ fn wendland_c2_falloff(dist: f64, radius: f64) -> f64 {
     om * om * om * om * (4.0 * u + 1.0)
 }
 
-/// Brush falloff curve family (kernel parity K5 / D14; Blender's editable
-/// falloff presets evaluated from normalized distance `d / radius`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SculptFalloff {
-    /// Wendland C2 `(1-u)^4 (4u+1)` — historical Aetheria default.
     #[default]
     WendlandC2,
-    /// Blender Smooth (`1 - (3u^2 - 2u^3)`).
     Smooth,
-    /// Smoothstep alias (`1 - (3u^2 - 2u^3)`).
     Smoothstep,
-    /// Blender Smoother (`1 - u^3 (10 - 15u + 6u^2)`).
     Smoother,
-    /// Blender Root (`1 - sqrt(u)`).
     Root,
-    /// Quadratic `(1-u)^2`.
     Quadratic,
-    /// Blender Sharp (`(1-u)^2`).
     Sharp,
-    /// Blender Pow4 (`(1-u)^4`).
     Pow4,
-    /// Blender Inverse Square (`1 / (1 + 4u^2)` zeroed smoothly at `u=1`).
     InvSquare,
-    /// Linear `1-u`.
     Linear,
-    /// Sphere `sqrt(1-u^2)`.
     Sphere,
-    /// Cosine `(1 + cos(pi u)) / 2`.
     Cosine,
-    /// Constant `1` inside the radius.
     Constant,
-    /// Custom curve preset (currently smooth-cubic fallback).
     Custom,
 }
 
@@ -161,7 +142,6 @@ impl SculptFalloff {
         }
     }
 
-    /// Evaluates the falloff with Blender's brush `hardness` plateau in `[0, 1)`.
     pub fn evaluate_hardness(self, dist: f64, radius: f64, hardness: f64) -> f64 {
         if !(radius > 0.0) {
             return 0.0;
@@ -176,53 +156,27 @@ impl SculptFalloff {
     }
 }
 
-/// Extra sculpt evaluation parameters (kernel parity K5): falloff family plus
-/// automask restrictions (mask layer, face-set restriction, and cavity
-/// automask), applied as a per-vertex displacement weight in `[0, 1]` after
-/// the brush displacement.
-/// Boundary-brush deformation family (kernel parity K11; Blender
-/// `BRUSH_BOUNDARY_DEFORM_*` in `sculpt_boundary.cc`): `Bend` (default),
-/// `Expand` (slide toward the boundary), `Twist`, `Inflate`, `Grab`, and
-/// `Smooth`. Selected via [`SculptParams::boundary_deform`]; the
-/// `Boundary` sculpt mode dispatches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SculptBoundaryDeform {
-    /// Rotate assigned verts around their boundary pivot.
     #[default]
     Bend,
-    /// Slide assigned verts toward their boundary vertex.
     Expand,
-    /// Rotate assigned verts around the boundary-centroid axis.
     Twist,
-    /// Displace assigned verts along their vertex normals.
     Inflate,
-    /// Displace assigned verts along the stroke direction.
     Grab,
-    /// Pull assigned verts toward the average of their neighbours.
     Smooth,
 }
 
-/// Elastic-deform Kelvinlet family (kernel parity K11; Blender
-/// `BRUSH_ELASTIC_DEFORM_*` in `elastic_deform.cc` / `kelvinlet.cc`):
-/// `Grab` (default), `GrabBiscale`, `GrabTriscale`, `Scale`, `Twist`.
-/// Selected via [`SculptParams::elastic_deform`]; the `ElasticDeform`
-/// sculpt mode dispatches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SculptElasticDeform {
-    /// Single-scale Kelvinlet grab (formula 6).
     #[default]
     Grab,
-    /// Two-scale Kelvinlet grab (formula 6 at rs and 2*rs).
     GrabBiscale,
-    /// Three-scale Kelvinlet grab (formula 6 at rs, 2*rs, 4*rs).
     GrabTriscale,
-    /// Radial Kelvinlet scale (formula 16, RK4-integrated).
     Scale,
-    /// Tangential Kelvinlet twist (formula 15, RK4-integrated).
     Twist,
 }
 
-/// Trim boolean mode (`SculptMode::Trim`, Blender `sculpt_trim.cc`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SculptTrimMode {
     #[default]
@@ -231,11 +185,8 @@ pub enum SculptTrimMode {
     Join,
 }
 
-/// Cloth brush deformation type (`SculptMode::Cloth` / `SculptMode::ClothFold`;
-/// Blender `BrushClothDeformType` in `DNA_brush_enums.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SculptClothDeform {
-    /// Sinusoidal pleat fold (historical `ClothFold` default).
     #[default]
     Pleat,
     Drag,
@@ -248,8 +199,6 @@ pub enum SculptClothDeform {
     SnakeHook,
 }
 
-/// Pose-brush origin calculation mode (`SculptMode::Pose`, Blender
-/// `DNA_brush_enums.h` `eBrushPoseOriginType`, D21).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SculptPoseOrigin {
     #[default]
@@ -258,7 +207,6 @@ pub enum SculptPoseOrigin {
     FaceSetsFk,
 }
 
-/// Blender 11-flag automasking bitset equivalent (`eAutomasking_flag`, D16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SculptAutomaskFlags {
     pub topology: bool,
@@ -274,9 +222,6 @@ pub struct SculptAutomaskFlags {
     pub area_normal: bool,
 }
 
-/// Pose-brush deformation mode (`SculptMode::Pose`, Blender `sculpt_pose.cc`):
-/// `RotateTwist` (default, rotational IK/FK chain), `ScaleTranslate` (uniform
-/// scale/translate along limb), or `SquashStretch` (volume-preserving squash).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SculptPoseMode {
     #[default]
@@ -288,118 +233,49 @@ pub enum SculptPoseMode {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SculptParams<'a> {
     pub falloff: SculptFalloff,
-    /// Per-vertex mask in `[0, 1]` (1 = fully protected), aligned with the
-    /// (possibly subdivided) mesh evaluated by the brush.
     pub mask: Option<&'a [f32]>,
-    /// Restrict sculpting to the connected face component (shared edges)
-    /// containing the face nearest this seed point (Aetheria FaceSets mode
-    /// semantics); vertices outside the component get weight 0.
     pub restrict_seed: Option<Vec3>,
-    /// Cavity automask factor in `[0, 1]`: when `> 0`, suppresses sculpting in
-    /// concave crevices (or suppresses ridges when `cavity_invert` is true).
     pub cavity_automask: f64,
-    /// Invert cavity automask so strokes target concave crevices instead of
-    /// convex peaks/ridges.
     pub cavity_invert: bool,
-    /// Boundary-brush deformation family (`SculptMode::Boundary` only;
-    /// default `Bend`, Blender's default).
     pub boundary_deform: SculptBoundaryDeform,
-    /// Elastic-deform Kelvinlet family (`SculptMode::ElasticDeform`
-    /// only; default `Grab`, Blender's default).
     pub elastic_deform: SculptElasticDeform,
-    /// Pose-brush deformation family (`SculptMode::Pose` only; default
-    /// `RotateTwist`).
     pub pose_mode: SculptPoseMode,
-    /// Optional 3D target point for target-driven CCD IKChain posing
-    /// (`SculptMode::Pose`, Blender `sculpt_pose.cc`); when `None`, falls
-    /// back to forward angle distribution driven by `strength`.
     pub pose_target: Option<Vec3>,
-    /// Optional scene obstacle mesh for `SculptMode::SceneProject` raycasting
-    /// along the brush/view direction (Blender `sculpt_scene_project`).
     pub project_target: Option<&'a PolyMesh>,
-    /// Optional per-vertex local-tangent-space vector displacement `[tangent,
-    /// bitangent, normal]` for `SculptMode::DrawVectorDisplacement` (Blender
-    /// VDM brush); aligned with the evaluated mesh vertices.
     pub vector_displacement: Option<&'a [Vec3]>,
-    /// Optional un-displaced multires base cage positions aligned with the
-    /// evaluated mesh vertices (`MultiresDisplacementEraser` /
-    /// `MultiresDisplacementSmear`).
     pub base_positions: Option<&'a [Vec3]>,
-    /// Topological automask (Blender `automasking_topology`): restrict sculpting
-    /// inside the brush sphere to the topological connected component containing
-    /// the vertex nearest `center` (protects nearby separate islands/sheets).
     pub topology_automask: bool,
-    /// Optional view normal (`+Z` camera look vector in object space) used by
-    /// `view_normal_automask` (Blender `automasking_view_normal`).
     pub view_normal: Option<Vec3>,
-    /// View-normal automask strength in `[0, 1]`: suppresses sculpting on
-    /// vertices facing away from `view_normal`.
     pub view_normal_automask: f64,
-    /// Custom bevel angle in degrees for `SculptMode::MultiplaneScrape`
-    /// (`<= 0` uses default ~26.7° / `0.45` sine tilt).
     pub scrape_angle_deg: f64,
-    /// Crease-brush pinch factor in `[0, 1]` (Blender
-    /// `crease_pinch_factor`, default 0.5; audit D24). `0` selects
-    /// the Blender default 0.5, following the scrape_angle_deg
-    /// sentinel convention above. Previously hardcoded to 0.40.
     pub crease_pinch_factor: f64,
-    /// Optional persistent stroke-base vertex positions for `Layer` / `Clay`
-    /// height clamping across consecutive dabs (auto-populated by `SculptSession`
-    /// and `deform_sculpt_stroke`).
     pub rest_verts: Option<&'a [Vec3]>,
-    /// Optional persistent stroke-base vertex normals aligned with `rest_verts`.
     pub rest_normals: Option<&'a [Vec3]>,
-    /// Boolean trim mode (`SculptMode::Trim`, Blender `sculpt_trim.cc`).
     pub trim_mode: SculptTrimMode,
-    /// Optional cutter depth along trim plane normal (`<= 0` auto-fits AABB).
     pub trim_depth: f64,
-    /// Brush RGBA color for `SculptMode::Paint` (defaults to `[1.0, 0.0, 0.0, 1.0]`).
     pub brush_color: Option<[f32; 4]>,
-    /// Run `Blur` / `Smear` in the vertex-color domain instead of geometry.
     pub color_domain: bool,
-    /// Cloth brush deformation type (`SculptMode::Cloth` / `SculptMode::ClothFold`).
     pub cloth_deform: SculptClothDeform,
-    /// Cloth solver iterations per dab (`0` uses default 16).
     pub cloth_sim_steps: usize,
-    /// Velocity damping in `[0, 1]` across cloth stroke steps.
     pub cloth_damping: f64,
-    /// Pin mesh boundary edges during cloth brush simulation.
     pub cloth_pin_boundary: bool,
-    /// Asymmetric plane height limit above center (`> 0`, D15).
     pub plane_height: f64,
-    /// Asymmetric plane depth limit below center (`> 0`, D15).
     pub plane_depth: f64,
-    /// Full 11-flag Blender automasking toggles (D16).
     pub automask_flags: SculptAutomaskFlags,
-    /// Cavity blur propagation passes (D16; `0` = single unblurred pass).
     pub cavity_blur_steps: usize,
-    /// Explicit start normal for `automask_flags.start_normal` (D16).
     pub automask_start_normal: Option<Vec3>,
-    /// Cosine limit for `automask_flags.area_normal` (`0.0` defaults to `0.5`, D16).
     pub automask_area_normal_limit: f64,
-    /// Brush sign multiplier (`< 0` inverts brush direction, D17).
     pub direction: f64,
-    /// Brush falloff plateau hardness in `[0, 1)` (D17).
     pub hardness: f64,
-    /// Only sculpt vertices facing `view_normal` / stroke normal (`dot > 0`, D17).
     pub frontface_only: bool,
-    /// X / Y / Z axis symmetry mirror toggles (D17).
     pub symmetry: [bool; 3],
-    /// Post-dab tangential autosmooth factor in `[0, 1]` (D17).
     pub autosmooth: f64,
-    /// Gravity pull factor added per dab along `gravity_dir` (default `-Z`, D17).
     pub gravity: f64,
-    /// Optional gravity direction (defaults to `-Z` when `None`, D17).
     pub gravity_dir: Option<Vec3>,
-    /// Explicit detail edge size threshold for `SculptMode::Simplify` (`<= 0` uses radius ratio, D20).
     pub simplify_detail_size: f64,
-    /// Origin chain calculation mode for `SculptMode::Pose` (D21).
     pub pose_origin: SculptPoseOrigin,
 }
 
-/// Vertex adjacency (unique neighbors via shared face edges) for sculpt
-/// modes. Audit BD-N10: duplicates are removed so neighbor averages are
-/// not weighted by incident-face multiplicity.
 pub(super) fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
     for face in &mesh.faces {
@@ -812,10 +688,6 @@ pub(super) fn compute_sculpt_automask_weights(
     weights
 }
 
-/// Per-vertex cavity automask weight in `[0, 1]` (Blender `automasking_cavity`):
-/// measures signed normal projection of the neighbor-average Laplacian (`> 0` in
-/// concave valleys, `< 0` on convex ridges), protecting crevices by default or
-/// targeting them when `invert` is true.
 pub(super) fn compute_cavity_weight(
     verts: &[Vec3],
     normals: &[Vec3],
@@ -901,13 +773,6 @@ pub(super) fn compute_topology_automask_set(
     allowed
 }
 
-/// Uniform-grid lookup of vertices affected by a sculpt brush (kernel parity
-/// §9): indices of all vertices with `(v - center).len() < radius` — the exact
-/// predicate the brush loops use — found via a dense counting-sort cell grid
-/// (cell size = `radius`) instead of a whole-mesh distance scan. The grid is a
-/// superset filter (one-cell margin) followed by the exact predicate, so the
-/// result set is identical to brute force; for small meshes or non-finite
-/// inputs it falls back to that brute-force filter directly.
 pub(super) fn sculpt_affected_indices(verts: &[Vec3], center: Vec3, radius: f64) -> Vec<usize> {
     let brute_force = |verts: &[Vec3]| -> Vec<usize> {
         (0..verts.len())
@@ -962,8 +827,6 @@ pub(super) fn sculpt_affected_indices(verts: &[Vec3], center: Vec3, radius: f64)
         order[cursor[c]] = i;
         cursor[c] += 1;
     }
-    // Cells overlapped by the brush box, expanded by one cell of margin so
-    // f64 rounding in cell coordinates can never drop a true candidate.
     let lo = [
         (((center.x - radius - mn.x) / cell).floor() as i64 - 1).max(-1),
         (((center.y - radius - mn.y) / cell).floor() as i64 - 1).max(-1),
@@ -991,9 +854,6 @@ pub(super) fn sculpt_affected_indices(verts: &[Vec3], center: Vec3, radius: f64)
     out
 }
 
-/// Weighted average brush normal (falloff-weighted sum of vertex normals in radius).
-/// `indices` are the affected-set from [`sculpt_affected_indices`] for the same
-/// center/radius (kernel parity §9); the exact distance predicate is retained.
 pub(super) fn sculpt_avg_normal(
     verts: &[Vec3],
     normals: &[Vec3],
@@ -1016,8 +876,6 @@ pub(super) fn sculpt_avg_normal(
     }
 }
 
-/// Declarative localized sculpting & proportional deformation around `center`
-/// within `radius` (historical defaults: Wendland C2 falloff, no mask).
 pub fn deform_sculpt(
     mesh: &PolyMesh,
     mode: SculptMode,
@@ -1041,9 +899,6 @@ pub fn deform_sculpt(
     )
 }
 
-/// [`deform_sculpt`] with explicit falloff/automask parameters (kernel parity
-/// K5): the brush runs on the (possibly subdivided) base mesh, then vertex
-/// displacements are blended by the mask / face-set restriction weights.
 pub fn deform_sculpt_ex(
     mesh: &PolyMesh,
     mode: SculptMode,
@@ -1055,8 +910,6 @@ pub fn deform_sculpt_ex(
     params: SculptParams<'_>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    // Audit residual: subdivs honored as requested (the subsurf kernel
-    // caps levels at 6 / 2M faces); previously silently clamped to 2.
     let base = if subdivs > 0 {
         crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
     } else {
@@ -1241,10 +1094,6 @@ pub fn deform_sculpt_ex(
     Ok(result)
 }
 
-/// Stroke sculpting along a path (kernel parity K5): dabs are placed along the
-/// polyline at `radius * 0.25` spacing and applied sequentially, so a curved
-/// stroke deforms continuously instead of as discrete dots. Subdivision (if
-/// requested) is applied once up front; `params.mask` aligns with that mesh.
 pub fn deform_sculpt_stroke(
     mesh: &PolyMesh,
     mode: SculptMode,
@@ -1325,9 +1174,6 @@ pub fn deform_sculpt_stroke(
         stroke_params.rest_normals = Some(rn.as_slice());
     }
     for c in centers {
-        // Audit BD-N2: topology-changing dabs (Trim/Simplify) invalidate
-        // index-aligned mask/rest slices; drop stale alignments instead
-        // of erroring from dab 2 onward (dab 1 still validates strictly).
         let mut dab_params = stroke_params;
         if dab_params.mask.is_some_and(|m| m.len() != cur.verts.len()) {
             dab_params.mask = None;
@@ -1400,13 +1246,6 @@ fn weld_vert(
     *weld.entry(key).or_insert_with(|| out.add_vert(p))
 }
 
-/// Topology plane trim (GEO-05): clips every face whose centroid is within
-/// `radius * 1.5` of `center` against the half-space
-/// `dot(p - center, plane_n) <= 0` (Sutherland–Hodgman per face, with
-/// per-corner UV/color interpolation at cut points), welding coincident
-/// cut vertices across faces. Faces fully beyond the plane are dropped.
-/// The cut section is left open (no cap fill) — Blender fills the trim
-/// surface; that fill is the remaining deviation.
 fn trim_mesh_plane(
     mesh: &PolyMesh,
     center: Vec3,
@@ -1427,9 +1266,6 @@ fn trim_mesh_plane(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
     out.pivot = mesh.pivot;
-    // Audit residuals: named UV layers and per-corner normals ride through
-    // the clip like uvs/colors (interpolated at cut points, aligned per
-    // kept corner) instead of being dropped / stale-cloned.
     let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
     for name in &layer_names {
         out.uv_layers.insert(name.clone(), Vec::new());
@@ -1475,9 +1311,6 @@ fn trim_mesh_plane(
             continue;
         }
         let signed = |p: Vec3| (p - center).dot(plane_n);
-        // Audit BD-N8: clip based on closest approach of the face (corners
-        // and edge segments) to the brush center, not the centroid — a
-        // large face crossing the plane with a far centroid must still cut.
         let min_dist = corners
             .iter()
             .map(|c| (c.0 - center).len())
@@ -1564,8 +1397,6 @@ fn trim_mesh_plane(
         if has_col {
             nf.colors.clear();
         }
-        // Cloned corner normals are stale-length against the clipped ring;
-        // always rebuild (stays empty when the source face had none).
         nf.corner_normals.clear();
         nf.op_id = op_id;
         let mut named_out: Vec<Vec<[f32; 2]>> = vec![Vec::new(); layer_names.len()];
@@ -1603,16 +1434,6 @@ fn trim_mesh_plane(
     out
 }
 
-/// Local XPBD cloth-fold solve shared by the stateless brush and
-/// [`super::sculpt_session::SculptSession`] (kernel parity K11; Blender
-/// `sculpt_cloth.cc` simulation: deformation anchors + structural
-/// length constraints solved iteratively). The directional sinusoidal
-/// pleat field becomes the deformation-anchor target; structural XPBD
-/// distance constraints (rest lengths from the input mesh, inverse
-/// masses from the brush falloff, verts outside the brush pinned) are
-/// then projected Gauss-Seidel style so folds form without stretching
-/// edges. Gravity and collision objects from Blender's stroke
-/// simulation are not available in the dab API and are not simulated.
 pub(super) fn validate_sculpt_mode_inputs(
     nv: usize,
     mode: SculptMode,
@@ -1686,10 +1507,6 @@ pub(super) fn collect_cloth_rest_edges(mesh: &PolyMesh) -> Vec<(usize, usize, f6
         .collect()
 }
 
-/// Blender `sculpt_cloth.cc` XPBD cloth deformation & stroke solver covering
-/// all 8 Blender deform families (`Drag`, `Push`, `PinchPoint`,
-/// `PinchPerpendicular`, `Inflate`, `Grab`, `Expand`, `SnakeHook`) plus `Pleat`,
-/// optional boundary pinning, and stroke velocity persistence.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cloth_deform_solve_stateful(
     mesh: &PolyMesh,
@@ -2630,8 +2447,6 @@ fn deform_sculpt_inner(
     if !strength.is_finite() {
         return Err(format!("sculpt: strength must be finite (got {strength})"));
     }
-    // Audit D24: 0 selects the Blender default pinch factor 0.5;
-    // any other value must be finite and within [0, 1].
     let crease_pinch = match params.crease_pinch_factor {
         pf if pf.is_nan() => {
             return Err("[CHECK] sculpt crease_pinch_factor must be finite".into());
@@ -2651,11 +2466,6 @@ fn deform_sculpt_inner(
     };
 
     let normals = compute_area_weighted_vertex_normals(&out);
-    // Local affected-set lookup (kernel parity §9): brush loops below skip
-    // vertices outside the affected set instead of rescanning the whole mesh
-    // per dab. SnakeHook reaches 1.5x radius, so it queries the larger sphere.
-    // Elastic deform still relaxes globally by design (its displacement field
-    // propagates beyond the radius, as in Blender).
     let query_radius = if mode == SculptMode::SnakeHook
         || (matches!(mode, SculptMode::Cloth | SculptMode::ClothFold)
             && resolve_cloth_deform(mode, params.cloth_deform) == SculptClothDeform::SnakeHook)
@@ -2759,8 +2569,6 @@ fn deform_sculpt_inner(
         }
         SculptMode::Smooth => {
             if strength < 0.0 {
-                // Blender dispatch: inverted Smooth = Enhance Details
-                // (audit D3: negative strength must not still smooth).
                 let orig = out.verts.clone();
                 let adjacency = sculpt_adjacency(&out);
                 let s = (-strength).clamp(0.0, 1.0);
@@ -2781,7 +2589,6 @@ fn deform_sculpt_inner(
                     out.verts[i] = orig[i] + (orig[i] - avg) * (s * w);
                 }
             } else {
-                // Localized Taubin smooth over `affected` vertices only (`G-D-02`, O(|affected|)).
                 let s = strength.clamp(0.0, 1.0);
                 let count = (s * 4.0) as usize;
                 let last = 4.0 * (s - count as f64 / 4.0);
@@ -2823,7 +2630,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::ClayStrips => {
-            // Compute weighted brush plane normal + fill shallow plateau with squared falloff
             let mut sum_n = Vec3::ZERO;
             for (i, v) in out.verts.iter().enumerate() {
                 if !in_affected[i] {
@@ -2854,7 +2660,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Layer => {
-            // Clamped height-step plateau relative to persistent base when available.
             let max_h = strength.abs();
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
@@ -2902,7 +2707,6 @@ fn deform_sculpt_inner(
             out.verts = solved;
         }
         SculptMode::MultiplaneScrape => {
-            // Dual-plane bevel/scrape around a ridge angle around stroke direction
             let mut sum_n = Vec3::ZERO;
             for (i, v) in out.verts.iter().enumerate() {
                 if !in_affected[i] {
@@ -2948,7 +2752,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::SnakeHook => {
-            // Extended-falloff pull along normalized stroke direction (D14/D26).
             let delta = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
             let eff_radius = radius * 1.5;
             for (i, v) in out.verts.iter_mut().enumerate() {
@@ -2963,7 +2766,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Thumb => {
-            // Push perpendicular to the stroke direction, around the average normal.
             let stroke_dir = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -3025,7 +2827,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::SlideRelax => {
-            // Tangential relaxation: neighbor-average displacement projected off the normal.
             let orig = out.verts.clone();
             let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); orig.len()];
             for face in &out.faces {
@@ -3055,7 +2856,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::DrawSharp => {
-            // Inflate plus a center pinch for a sharp ridge, honoring `falloff` (D14).
             let s = strength.clamp(-0.95, 0.95);
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
@@ -3070,7 +2870,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Rotate => {
-            // Rotate the falloff region around the stroke-direction axis (Rotate brush).
             let axis = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -3093,18 +2892,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Boundary => {
-            // Blender boundary brush, Bend deformation (`sculpt_boundary.cc`,
-            // kernel parity K11): find the closest boundary vertex to the
-            // brush seed (topological flood fill), propagate along the
-            // boundary ring with Blender's stop rules (corners where a
-            // vertex has >2 boundary neighbors, or ≤2 neighbors total, stop
-            // expansion), assign every affected vertex to its nearest ring
-            // vertex, then bend interior vertices around their assigned
-            // boundary pivot: axis = normalize(cross(pos[orig]-pos[i],
-            // normal[i])), angle = π · (strength/radius) · falloff.
-            // Ring vertices are pivots and stay fixed. No boundary within
-            // the brush radius -> mesh unchanged (Blender: "No active
-            // boundary under the cursor").
             let nv = out.verts.len();
             let orig = out.verts.clone();
             let mut edge_faces: std::collections::BTreeMap<(usize, usize), usize> =
@@ -3132,7 +2919,6 @@ fn deform_sculpt_inner(
                     is_boundary[*b] = true;
                 }
             }
-            // Seed: affected vertex nearest the brush center.
             let seed = (0..nv)
                 .filter(|&i| in_affected[i])
                 .min_by(|&a, &b| {
@@ -3141,8 +2927,6 @@ fn deform_sculpt_inner(
                         .total_cmp(&(orig[b] - center).len_sq())
                 });
             if let Some(seed) = seed {
-                // Closest boundary vertex by topological steps (BFS),
-                // expanding only within brush radius of the seed position.
                 let seed_pos = orig[seed];
                 let radius_sq = radius * radius;
                 let mut steps = vec![usize::MAX; nv];
@@ -3173,13 +2957,10 @@ fn deform_sculpt_inner(
                 }
                 if let Some(bseed) = closest_boundary {
                     let editable = |v: usize| -> bool {
-                        // Blender check_counts: >2 neighbors and <=2 of
-                        // them boundary, else propagation stops here.
                         let ncount = adjacency[v].len();
                         let bcount = adjacency[v].iter().filter(|&&nb| is_boundary[nb]).count();
                         ncount > 2 && bcount <= 2
                     };
-                    // Ring propagation along boundary verts only.
                     let mut in_ring = vec![false; nv];
                     let mut ring: Vec<usize> = Vec::new();
                     let mut queue = std::collections::VecDeque::new();
@@ -3198,8 +2979,6 @@ fn deform_sculpt_inner(
                             }
                         }
                     }
-                    // Assignment: multi-source BFS from the ring (nearest
-                    // ring vertex by topological steps) over affected verts.
                     let mut assigned = vec![usize::MAX; nv];
                     let mut queue = std::collections::VecDeque::new();
                     for &rv in &ring {
@@ -3241,11 +3020,6 @@ fn deform_sculpt_inner(
                             + axis * (rel.dot(axis) * (1.0 - c));
                     }
                     } else {
-                        // Expand / Inflate / Grab / Twist / Smooth: Blender's
-                        // `calc_*_position` deformations (`sculpt_boundary.cc`)
-                        // applied to assigned non-ring affected verts with the
-                        // dab falloff as the per-vertex factor (ring pivots stay
-                        // fixed, as in the Bend path above).
                         let mut twist_pivot = Vec3::ZERO;
                         for &rv in &ring {
                             twist_pivot = twist_pivot + orig[rv];
@@ -3314,7 +3088,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Fill => {
-            // Build up toward an absolute target height along the average brush normal.
             let mut sum_n = Vec3::ZERO;
             for (i, v) in out.verts.iter().enumerate() {
                 if !in_affected[i] {
@@ -3346,7 +3119,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Draw => {
-            // Draw: inflate along normals honoring `falloff` (D14).
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -3364,7 +3136,6 @@ fn deform_sculpt_inner(
             let ka = 1.0f64;
             let kb = ka / (4.0 * (1.0 - nu));
             let rs = radius.max(1e-12);
-            // Regularized Kelvinlet (formula 6) at regularization `rs_i`.
             let kelvin_at = |r: f64, rs_i: f64| -> f64 {
                 let re = (r * r + rs_i * rs_i).sqrt();
                 (ka - kb) / re + (kb * r * r) / re.powi(3) + (ka * rs_i * rs_i) / (2.0 * re.powi(3))
@@ -3374,11 +3145,6 @@ fn deform_sculpt_inner(
                 SculptElasticDeform::Grab
                 | SculptElasticDeform::GrabBiscale
                 | SculptElasticDeform::GrabTriscale => {
-                    // Blender `BKE_kelvinlet_init_params`: radius_scaled
-                    // cumulative factors 1, 2, 2. The fade is normalized
-                    // by its center value so the dab center displaces by
-                    // exactly `strength` along `dir` (mu and the `c`
-                    // factor cancel under this normalization, as before).
                     let rs_scaled = [rs, rs * 2.0, rs * 4.0];
                     let kc = 2.0 * (3.0 * ka - 2.0 * kb);
                     let fade = |r: f64| -> f64 {
@@ -3408,11 +3174,6 @@ fn deform_sculpt_inner(
                     }
                 }
                 SculptElasticDeform::Scale | SculptElasticDeform::Twist => {
-                    // Blender mu = 1 (`BKE_kelvinlet_init_params`):
-                    // a = 1/(4*pi), b = a/(4*(1-nu)), c = 2*(3a-2b).
-                    // Our dab `strength` maps to Blender's force f
-                    // directly (Blender: |grab_delta| * mouse-dir sign *
-                    // bstrength); negative strength inverts the field.
                     let a = 1.0 / (4.0 * std::f64::consts::PI);
                     let b = a / (4.0 * (1.0 - nu));
                     let c = 2.0 * (3.0 * a - 2.0 * b);
@@ -3433,10 +3194,6 @@ fn deform_sculpt_inner(
                     };
                     for i in 0..out.verts.len() {
                         let p0 = orig[i];
-                        // RK4 integration over the displacement field
-                        // (Blender `sculpt_kelvinet_integrate`; note our k4
-                        // stage uses the standard step p0 + k3 where
-                        // Blender subtracts the brush location again).
                         let k1 = field(p0);
                         let k2 = field(p0 + k1 * 0.5);
                         let k3 = field(p0 + k2 * 0.5);
@@ -3448,7 +3205,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Nudge => {
-            // Tangential grab: normalized stroke direction projected onto tangent plane.
             let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
@@ -3463,9 +3219,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Mask => {
-            // Blender `brushes/mask.cc`: additive per-vertex mask stored in
-            // persistent `.sculpt_mask` (`PolyMesh::sculpt_mask`), clamped 0..1;
-            // negative strength erases gradually.
             let nv = out.verts.len();
             if out.sculpt_mask.len() != nv {
                 out.sculpt_mask.resize(nv, 0.0);
@@ -3483,11 +3236,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::FaceSets => {
-            // Audit D5 residual: paint only faces whose centroid lies
-            // within the brush radius, assigning a fresh persistent id
-            // (max stored + 1) with a deterministic color per id.
-            // Previously the whole connected component of the seed
-            // face was recolored and no id was stored.
             if !out.faces.is_empty() {
                 let new_id = out.faces.iter().map(|f| f.face_set).max().unwrap_or(0) + 1;
                 let hue = (new_id as f64 * 0.618_033_988_75).fract();
@@ -3506,8 +3254,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Clay => {
-            // Smooth incremental build-up along vertex normals, squared falloff (Clay),
-            // clamped against persistent base when provided so overlapping dabs stay smooth.
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -3533,8 +3279,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::ClayThumb => {
-            // Thumb-print push perpendicular to the stroke direction (Clay Thumb):
-            // direction is avg-normal × stroke, applied with squared falloff.
             let stroke_dir = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -3559,8 +3303,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::TopologyRake => {
-            // Rake topology along the stroke: slide each vertex toward its
-            // neighbor most aligned with the stroke direction (BMesh topology rake).
             let stroke = if dir.len_sq() > 1e-12 {
                 dir.normalized() * if strength < 0.0 { -1.0 } else { 1.0 }
             } else {
@@ -3627,7 +3369,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::EnhanceDetails => {
-            // Unsharp-mask detail: amplify (or smooth when negative) deviation from the neighbor average.
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
             let s = strength.clamp(-1.0, 1.0);
@@ -3718,8 +3459,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::SmoothMask => {
-            // Vertex-mask blur over persistent `PolyMesh::sculpt_mask`
-            // (Blender `smooth_mask.cc`, kernel parity K11).
             let s = strength.abs().clamp(0.0, 1.0);
             let nv = out.verts.len();
             if out.sculpt_mask.len() != nv {
@@ -3753,10 +3492,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::SurfaceSmooth => {
-            // Tangential-only smoothing with angle masking (kernel parity K11,
-            // Blender surface_smooth): move toward the neighbor average
-            // projected onto the tangent plane, weighted by how much the
-            // vertex normal faces the brush average normal.
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
             let brush_avg = sculpt_avg_normal(&orig, &normals, &affected, center, radius, falloff);
@@ -3797,7 +3532,6 @@ fn deform_sculpt_inner(
                     false,
                 );
             } else {
-                // Local neighbor-average smoothing (negative strength enhances).
                 let s = strength.clamp(-1.0, 1.0);
                 let orig = out.verts.clone();
                 let adj = sculpt_adjacency(&out);
@@ -3817,7 +3551,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Blob => {
-            // Volume inflation honoring `falloff` (D14).
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -3830,7 +3563,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Plane => {
-            // Project verts toward center plane honoring `plane_height`/`plane_depth` (D15).
             let plane_n = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -3903,7 +3635,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Scrape => {
-            // One-sided plane scrape honoring `plane_height`/`plane_depth` (D15).
             let plane_n = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -3935,8 +3666,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Trim => {
-            // Blender `sculpt_trim.cc`: extruded watertight CSG cutter
-            // (Difference/Union/Join).
             let plane_n = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -3963,7 +3692,6 @@ fn deform_sculpt_inner(
             );
         }
         SculptMode::Simplify => {
-            // Topology simplification in the brush region (`detail_size` when > 0, else radius ratio; D20).
             let s = strength.abs().clamp(0.0, 1.0);
             if s > 0.0 {
                 let min_edge = if params.simplify_detail_size.is_finite()
@@ -3983,9 +3711,6 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::TopologySlide => {
-            // Topology slide (kernel parity K11): slide each vertex along the
-            // surface toward its neighbor most aligned with the stroke
-            // direction (or reversed when inverted).
             let stroke_dir = (if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -4051,7 +3776,6 @@ mod tests {
 
     #[test]
     fn affected_indices_match_brute_force() {
-        // >= 4096 verts so the grid path (not the small-mesh fallback) runs.
         let mesh = make_sphere(1.0, 128, 64, 1);
         assert!(mesh.verts.len() >= 4096, "verts={}", mesh.verts.len());
         for (center, radius) in [
@@ -4110,8 +3834,6 @@ mod tests {
 
     #[test]
     fn trim_preserves_named_uv_layers_and_corner_normals() {
-        // Audit residuals: Trim dropped named UV layers wholesale and left
-        // cloned corner_normals at stale length against clipped rings.
         let mut m = make_box(2.0, 2.0, 2.0, 1);
         let mut named: Vec<Vec<[f32; 2]>> = Vec::new();
         for (fi, f) in m.faces.iter_mut().enumerate() {
@@ -4146,9 +3868,6 @@ mod tests {
 
     #[test]
     fn sculpt_subdivs_above_two_are_respected_not_silently_clamped() {
-        // Audit residual: deform_sculpt* silently clamped subdivs to 2, so
-        // a request for 3+ pre-subdivisions delivered a coarser mesh than
-        // asked (mask/rest lengths then validated against the clamped mesh).
         let base = make_sphere(1.0, 12, 8, 1);
         let center = Vec3::new(0.0, 1.0, 0.0);
         let dir = Vec3::new(0.0, 1.0, 0.0);
@@ -4166,7 +3885,6 @@ mod tests {
         .unwrap();
         assert_eq!(out3.verts.len(), expected3.verts.len());
         assert_eq!(out3.faces.len(), expected3.faces.len());
-        // Stroke entry point behaves the same.
         let expected4 = crate::ops::subsurf_catmull_clark(&base, 4, 1);
         let out4 = deform_sculpt_stroke(
             &base,
@@ -4188,7 +3906,7 @@ mod tests {
     fn snake_hook_reaches_extended_radius() {
         let base = make_sphere(1.0, 128, 64, 1);
         let center = Vec3::new(0.0, 1.0, 0.0);
-        let radius = 0.2; // effective reach 0.3
+        let radius = 0.2;
         let dir = Vec3::new(0.0, 2.0, 0.0);
         let strength = 0.4;
         let out = deform_sculpt(
@@ -4227,7 +3945,6 @@ mod tests {
 
     #[test]
     fn cavity_automask_protects_valleys_and_invert_targets_them() {
-        // Build a corrugated V-fold grid along X (valley at x=2 z=-1, ridges at x=0/4 z=+1).
         let mut mesh = PolyMesh::new();
         let xs = [0.0, 1.0, 2.0, 3.0, 4.0];
         let zs = [1.0, 0.0, -1.0, 0.0, 1.0];
@@ -4243,9 +3960,8 @@ mod tests {
                 mesh.add_face(smallvec::smallvec![a, a + 1, a + xs.len() + 1, a + xs.len()], 1, None);
             }
         }
-        let ridge_vi = 1 * xs.len() + 0; // (x=0, y=0, z=+1) -> wait interior vertex better: use 3-row ridge-valley-ridge
+        let ridge_vi = 1 * xs.len() + 0;
         let _ = ridge_vi;
-        // Let's test interior ridge (c=2, z=+1) vs interior valley (c=4, z=-1) in a 7-column W-fold so both have full neighbor rings.
         let mut wmesh = PolyMesh::new();
         let wxs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let wzs = [-1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0];
@@ -4260,8 +3976,8 @@ mod tests {
                 wmesh.add_face(smallvec::smallvec![a, a + 1, a + wxs.len() + 1, a + wxs.len()], 1, None);
             }
         }
-        let ridge = 1 * wxs.len() + 2; // x=2, y=0, z=+1
-        let valley = 1 * wxs.len() + 4; // x=4, y=0, z=-1
+        let ridge = 1 * wxs.len() + 2;
+        let valley = 1 * wxs.len() + 4;
         let center = Vec3::new(3.0, 0.5, 0.0);
         let radius = 6.0;
 
@@ -4316,7 +4032,6 @@ mod tests {
 
     #[test]
     fn pose_target_driven_ik_and_modes_deform_limb_cleanly() {
-        // Build a 6-segment strip along +X (x in [0, 3], y in [-0.2, 0.2], z = 0).
         let mut strip = PolyMesh::new();
         for ix in 0..=6 {
             let x = ix as f64 * 0.5;
@@ -4345,7 +4060,6 @@ mod tests {
             2,
         )
         .unwrap();
-        // Tip vertices (indices 12, 13 originally at x=3, z=0) must swing sharply toward +Z target!
         let tip_before = strip.verts[12];
         let tip_after = posed.verts[12];
         assert!(tip_after.z > 0.5, "IK pose must swing tip toward +Z target: {tip_after:?}");
@@ -4355,7 +4069,6 @@ mod tests {
             (tip_before - target).len(),
             (tip_after - target).len()
         );
-        // SquashStretch preserves approximate cross-section vs axial stretch.
         let stretched = deform_sculpt_ex(
             &strip,
             SculptMode::Pose,
@@ -4378,7 +4091,6 @@ mod tests {
 
     #[test]
     fn sculpt_scene_project_vdm_and_multires_target_modes_work() {
-        // 1. SceneProject onto an obstacle sphere below a flat plane.
         let sphere_tgt = make_sphere(1.0, 16, 12, 1);
         let mut grid = PolyMesh::new();
         for &y in &[-0.3, 0.0, 0.3] {
@@ -4410,7 +4122,6 @@ mod tests {
         .unwrap();
         assert!((proj.verts[4].z - 1.0).abs() < 1e-4, "center must land on sphere pole z=1: {}", proj.verts[4].z);
 
-        // 2. DrawVectorDisplacement with explicit local tangent/normal vector field.
         let vdisp = vec![Vec3::new(0.25, 0.0, 0.5); grid.verts.len()];
         let vdm = deform_sculpt_ex(
             &grid,
@@ -4430,7 +4141,6 @@ mod tests {
         .unwrap();
         assert!((vdm.verts[4].x - 0.25).abs() < 1e-9 && (vdm.verts[4].z - 2.5).abs() < 1e-9);
 
-        // 3. MultiresDisplacementEraser restores displaced vertex toward base cage.
         let erased = deform_sculpt_ex(
             &vdm,
             SculptMode::MultiresDisplacementEraser,
@@ -4452,8 +4162,6 @@ mod tests {
 
     #[test]
     fn geo05_new_brush_modes_move_vertices_as_documented() {
-        // GEO-05: Blur/Blob/Plane/Smear/Scrape/Trim/Simplify modes exist and
-        // displace the brush region in their documented directions.
         let sphere = make_sphere(1.0, 32, 16, 1);
         let pole = sphere
             .verts
@@ -4487,25 +4195,19 @@ mod tests {
         };
         let finite = |m: &PolyMesh| m.verts.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
 
-        // Blur: pole pulled toward neighbor average (z decreases).
         let blurred = apply(SculptMode::Blur, Vec3::new(0.0, 0.0, 1.0), 0.6, 1.0, Vec3::Z, SculptFalloff::default());
         assert!(finite(&blurred) && blurred.verts[pole].z < sphere.verts[pole].z, "blur pole z {} vs {}", blurred.verts[pole].z, sphere.verts[pole].z);
 
-        // Blob: spherical-profile normal inflation pushes the pole outward.
         let blobbed = apply(SculptMode::Blob, Vec3::new(0.0, 0.0, 1.0), 0.6, 0.2, Vec3::Z, SculptFalloff::default());
         assert!(finite(&blobbed) && blobbed.verts[pole].z > sphere.verts[pole].z + 0.05, "blob pole z {}", blobbed.verts[pole].z);
 
-        // Plane (constant falloff): verts in radius land on the center plane.
         let planed = apply(SculptMode::Plane, Vec3::new(0.0, 0.0, 0.5), 0.8, 1.0, Vec3::Z, SculptFalloff::Constant);
         assert!(finite(&planed));
         assert!((planed.verts[pole].z - 0.5).abs() < 1e-9, "plane pole z {}", planed.verts[pole].z);
 
-        // Smear: affected verts gain +x displacement along dir.
         let smeared = apply(SculptMode::Smear, Vec3::new(0.0, 0.0, 1.0), 0.6, 0.3, Vec3::X, SculptFalloff::default());
         assert!(finite(&smeared) && smeared.verts[pole].x > 0.01, "smear pole x {}", smeared.verts[pole].x);
 
-        // Scrape: one-sided — verts above the plane move down onto it,
-        // verts below stay put.
         let scraped = apply(SculptMode::Scrape, Vec3::new(0.0, 0.0, 0.5), 0.8, 1.0, Vec3::Z, SculptFalloff::Constant);
         assert!(finite(&scraped));
         for (i, v) in sphere.verts.iter().enumerate() {
@@ -4518,8 +4220,6 @@ mod tests {
             }
         }
 
-        // Trim: watertight boolean Difference cutter — reduces volume, caps the cut
-        // watertightly, and leaves no vert inside the brush radius above the plane.
         let trimmed = apply(SculptMode::Trim, Vec3::new(0.0, 0.0, 0.3), 0.9, 1.0, Vec3::Z, SculptFalloff::default());
         assert!(finite(&trimmed));
         let inv = crate::invariants::MeshInvariants::compute(&trimmed);
@@ -4536,9 +4236,6 @@ mod tests {
             }
         }
 
-        // Simplify: topology collapse inside the brush region reduces
-        // vertex/face counts (outside verts are preserved by index order
-        // only through compaction, so assert region counts, not indices).
         let simplified = apply(SculptMode::Simplify, Vec3::new(0.0, 0.0, 1.0), 0.6, 1.0, Vec3::Z, SculptFalloff::default());
         assert!(finite(&simplified));
         assert!(
@@ -4553,9 +4250,6 @@ mod tests {
 
     #[test]
     fn trim_with_mask_does_not_panic_on_topology_change() {
-        // Audit D1 regression: Trim rebuilds the vertex list (more verts
-        // than base); the index-based mask post-blend must be skipped
-        // instead of panicking out of bounds.
         let mut tet = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -4588,10 +4282,6 @@ mod tests {
 
     #[test]
     fn mask_brush_accumulates_additively_and_negative_erases_gradually() {
-        // Audit D4 residual: Mask overwrote corner alpha absolutely
-        // and negative strength hard-reset it to 0 via clamp. Blender
-        // mask painting accumulates additively (clamped 0..1);
-        // negative strength erases gradually.
         let base = crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1);
         let center = Vec3::new(0.0, 0.0, 1.0);
         let dab = |mesh: &PolyMesh, strength: f64| {
@@ -4642,10 +4332,6 @@ mod tests {
 
     #[test]
     fn facesets_brush_paints_only_faces_within_radius_with_persistent_ids() {
-        // Audit D5 residual: the FaceSets brush recolored the whole
-        // connected component of the seed face and stored no id.
-        // Blender assigns a fresh persistent id to faces within the
-        // brush radius only.
         let base = crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1);
         let dab = |mesh: &PolyMesh, center: Vec3| {
             deform_sculpt_ex(
@@ -4687,12 +4373,8 @@ mod tests {
             others.iter().all(|&id| id == others[0]) && others[0] != 1,
             "unpainted faces keep one derived set distinct from painted: {ids:?}"
         );
-        // Persistence: ids survive a plain clone (stored, not derived
-        // from connectivity alone).
         let cloned = top.clone();
         assert_eq!(crate::core::shaping::deform::face_set_ids(&cloned), ids);
-        // Second dab on a side face assigns the next id; first dab's
-        // faces keep theirs.
         let side = dab(&top, Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(side.faces[top_idx].face_set, 1, "first set id persists");
         assert!(
@@ -4703,8 +4385,6 @@ mod tests {
 
     #[test]
     fn smooth_strength_scales_displacement() {
-        // Audit D3 regression: strength 0.01 must be a small fractional
-        // dab (Blender iteration_strengths), not a full smoothing pass.
         let mut grid = PolyMesh::new();
         let n = 9usize;
         for iy in 0..n {
@@ -4746,8 +4426,6 @@ mod tests {
             d_small < 0.25 * d_full,
             "D3: strength ignored (disp 0.01={d_small:.5} vs 1.0={d_full:.5})"
         );
-        // Negative strength enhances instead of smoothing (Blender dispatch):
-        // the bump apex must not sink toward the plane.
         let neg = deform_sculpt_ex(
             &grid,
             SculptMode::Smooth,
@@ -4769,8 +4447,6 @@ mod tests {
 
     #[test]
     fn trim_stroke_with_mask_does_not_error_on_later_dabs() {
-        // Audit BD-N2 regression: Trim changes vertex count on dab 1;
-        // later stroke dabs must drop the stale mask instead of Err.
         let mut tet = PolyMesh::new();
         for v in [
             Vec3::new(0.0, 0.0, 0.0),
@@ -4803,8 +4479,6 @@ mod tests {
 
     #[test]
     fn trim_clips_large_face_crossing_near_brush() {
-        // Audit BD-N8 regression: a large face whose centroid is far from
-        // the brush but which crosses the trim region must still be cut.
         let mut m = PolyMesh::new();
         for v in [
             Vec3::new(-1.0, -1.0, -1.0),
@@ -4836,8 +4510,6 @@ mod tests {
 
     #[test]
     fn simplify_with_mask_does_not_panic_on_topology_change() {
-        // Audit D1 regression (fewer verts than base after collapse):
-        // the index-based post-blend must be skipped, not misapplied.
         let sphere = make_sphere(1.0, 24, 16, 1);
         let mask = vec![0.0f32; sphere.verts.len()];
         let mut params = SculptParams::default();
@@ -4859,9 +4531,6 @@ mod tests {
 
     #[test]
     fn crease_pinch_factor_parameterized_with_blender_default() {
-        // Audit D24: the Crease pinch factor was hardcoded to 0.40.
-        // It is now SculptParams.crease_pinch_factor, where 0 selects
-        // the Blender default 0.5 (same sentinel as scrape_angle_deg).
         let mut mesh = PolyMesh::new();
         for y in 0..3 {
             for x in 0..3 {
@@ -4891,9 +4560,6 @@ mod tests {
                 1,
             )
         };
-        // Vert 3 = (0,1,0), one unit left of the brush center: pinch
-        // moves it toward the center by eff*0.85 (strength capped),
-        // indent moves it -Z by strength. Both scale with falloff 1.
         let default = run(0.0).unwrap();
         assert!(
             (default.verts[3].x - 0.425).abs() < 1e-9
@@ -4917,7 +4583,6 @@ mod tests {
 
     #[test]
     fn batch_g7_paint_trim_cloth_mask_winding_and_strict_validation() {
-        // D4: painted .sculpt_mask protects subsequent Grab dab automatically.
         let box_m = make_box(2.0, 2.0, 2.0, 1);
         let masked = deform_sculpt_ex(
             &box_m,
@@ -4949,7 +4614,6 @@ mod tests {
             assert!((*a - *b).len() < 1e-12, "full sculpt_mask must freeze Grab");
         }
 
-        // D7: Union and Join Trim keep watertight / joined geometry.
         let trimmed_union = deform_sculpt_ex(
             &box_m,
             SculptMode::Trim,
@@ -4986,7 +4650,6 @@ mod tests {
         .unwrap();
         assert!(trimmed_join.faces.len() > box_m.faces.len());
 
-        // D8: Paint + color-domain Blur and Smear mutate corner colors without moving verts.
         let painted = deform_sculpt_ex(
             &box_m,
             SculptMode::Paint,
@@ -5040,7 +4703,6 @@ mod tests {
         .unwrap();
         assert_eq!(smeared.verts, box_m.verts);
 
-        // D9: All 8 Blender SculptClothDeform types run cleanly.
         let sphere = make_sphere(1.0, 20, 10, 1);
         for deform in [
             SculptClothDeform::Drag,
@@ -5071,7 +4733,6 @@ mod tests {
             assert_eq!(out.verts.len(), sphere.verts.len());
         }
 
-        // D13: Inverted winding mesh stays inverted (not blindly flipped).
         let mut inverted = make_box(1.0, 1.0, 1.0, 1);
         for f in &mut inverted.faces {
             f.verts.reverse();
@@ -5080,7 +4741,6 @@ mod tests {
         let sculpted_inv = deform_sculpt(&inverted, SculptMode::Grab, Vec3::new(0.5, 0.5, 0.5), 0.6, 0.05, Vec3::Z, 0, 9).unwrap();
         assert!(sculpted_inv.signed_volume() < 0.0, "D13: sculpt must not blindly flip winding");
 
-        // D18: Strict errors when required external slices/meshes are missing.
         assert!(deform_sculpt(&sphere, SculptMode::DrawVectorDisplacement, Vec3::Z, 0.5, 0.2, Vec3::X, 0, 10).is_err());
         assert!(deform_sculpt(&sphere, SculptMode::MultiresDisplacementEraser, Vec3::Z, 0.5, 0.2, Vec3::X, 0, 11).is_err());
         assert!(deform_sculpt(&sphere, SculptMode::MultiresDisplacementSmear, Vec3::Z, 0.5, 0.2, Vec3::X, 0, 12).is_err());
@@ -5091,7 +4751,6 @@ mod tests {
     fn batch_g8_falloffs_plane_automasks_brush_system_pose_and_basis() {
         let sphere = make_sphere(1.0, 24, 12, 1);
 
-        // D14: All Blender falloff presets evaluate in [0, 1], and Draw/DrawSharp/SnakeHook/Blob honor params.falloff.
         for f in [
             SculptFalloff::Smooth,
             SculptFalloff::Smoother,
@@ -5138,7 +4797,6 @@ mod tests {
         .unwrap();
         assert_ne!(draw_const.verts, draw_pow4.verts, "D14: Draw must honor SculptParams.falloff");
 
-        // D15: Asymmetric plane_height / plane_depth clips only within configured slab.
         let plane_res = deform_sculpt_ex(
             &sphere,
             SculptMode::Plane,
@@ -5162,7 +4820,6 @@ mod tests {
             }
         }
 
-        // D16 & D17: Boundary edges automask protects border + symmetry mirrors X + direction inverts + gravity pulls -Z.
         let mut sheet = PolyMesh::new();
         for y in 0..3 {
             for x in 0..3 {
@@ -5243,7 +4900,6 @@ mod tests {
             "D17: negative direction must invert Inflate"
         );
 
-        // D21: Pose FaceSetsFk runs cleanly on sheet with multiple face sets.
         let posed = deform_sculpt_ex(
             &sheet,
             SculptMode::Pose,
@@ -5261,7 +4917,6 @@ mod tests {
         .unwrap();
         assert!(posed.verts.iter().all(|v| v.is_finite()));
 
-        // D25: MultiplaneScrape with base_n || X and dir || X never produces NaN/zero tangent.
         let box_x = make_box(2.0, 2.0, 2.0, 1);
         let scraped_x = deform_sculpt(
             &box_x,
@@ -5276,14 +4931,12 @@ mod tests {
         .unwrap();
         assert!(scraped_x.verts.iter().all(|v| v.is_finite()));
 
-        // D26: Grab normalizes dir magnitude (dir=(0,0,5) moves same as dir=(0,0,1)).
         let g1 = deform_sculpt(&sphere, SculptMode::Grab, Vec3::Z, 0.8, 0.25, Vec3::Z, 0, 8).unwrap();
         let g5 = deform_sculpt(&sphere, SculptMode::Grab, Vec3::Z, 0.8, 0.25, Vec3::new(0.0, 0.0, 5.0), 0, 8).unwrap();
         for (a, b) in g1.verts.iter().zip(&g5.verts) {
             assert!((*a - *b).len() < 1e-12, "D26: Grab dir magnitude must normalize");
         }
 
-        // Batch 4 parity: negative direction & hardness in Smooth/Flatten/EnhanceDetails/Paint.
         let mut paint_mesh = make_box(2.0, 2.0, 2.0, 1);
         paint_mesh.color_layers.insert(
             "Col".into(),

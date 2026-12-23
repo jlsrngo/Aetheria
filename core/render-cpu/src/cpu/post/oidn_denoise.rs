@@ -1,13 +1,3 @@
-//! OIDN-Quality Feature-Guided Prefiltered Multi-Scale Denoiser (`render-cpu`, roadmap M40).
-//!
-//! Matches Intel OpenImageDenoise's structural recipe in pure dependency-free Rust:
-//! 1. Cross-bilateral prefiltering of noisy `albedo` & `normal` auxiliary AOVs (keeping `obj_id`
-//!    part borders & depth silhouettes sharp so geometric edges stay razor-crisp).
-//! 2. Albedo demodulation into irradiance space (`beauty / (prefiltered_albedo + eps)`).
-//! 3. 3-level Gaussian/Bilateral Laplacian pyramid down- & upsampling guided by Welford
-//!    luminance variance, prefiltered normals, depth planes, and part IDs — eliminating
-//!    low-frequency blotches that fixed-radius À-Trous leaves behind.
-//! 4. Feature-preserving À-Trous edge polish and raw albedo remodulation.
 
 use crate::cpu::post::postfx::{denoise_atrous, RenderBuffers};
 use crate::ir::{DenoiseMode, Vec3};
@@ -233,8 +223,6 @@ fn upsample_reconstruct(fine: &mut PyrLevel, coarse: &PyrLevel) {
             }
             if sum_w > 1e-6 {
                 let c_up = sum_c / sum_w;
-                // Variance-guided detail retention: smooth noisy regions strongly toward coarse
-                // reconstruction while preserving clean fine details when variance is small.
                 let noise_t = (fine.var[fi].max(0.0).sqrt() * 8.0).clamp(0.15, 0.85);
                 fine.irrad[fi] = fine.irrad[fi].lerp(c_up, noise_t);
             }
@@ -242,13 +230,10 @@ fn upsample_reconstruct(fine: &mut PyrLevel, coarse: &PyrLevel) {
     }
 }
 
-/// Applies OIDN-quality auxiliary-prefiltered pyramidal + À-Trous denoising in place on `buf`.
 pub fn denoise_oidn_quality(buf: &mut RenderBuffers) {
     denoise_oidn_quality_with(buf, 1);
 }
 
-/// K-REN5: OIDN-quality denoise with configurable auxiliary prefilter passes
-/// (`0` = raw aux features, `1` = Fast, `2` = Accurate).
 pub fn denoise_oidn_quality_with(buf: &mut RenderBuffers, prefilter_passes: u32) {
     let w = buf.width as usize;
     let h = buf.height as usize;
@@ -257,7 +242,6 @@ pub fn denoise_oidn_quality_with(buf: &mut RenderBuffers, prefilter_passes: u32)
         return;
     }
 
-    // 1. Cross-bilateral prefiltering of auxiliary Albedo & Normal AOVs
     let (mut pref_albedo, mut pref_normal) = (buf.albedo.clone(), buf.normal.clone());
     for _ in 0..prefilter_passes {
         let next = prefilter_aux_features_from(buf, &pref_albedo, &pref_normal);
@@ -265,7 +249,6 @@ pub fn denoise_oidn_quality_with(buf: &mut RenderBuffers, prefilter_passes: u32)
         pref_normal = next.1;
     }
 
-    // 2. Demodulate radiance by prefiltered albedo so textures remain sharp
     let mut demod = vec![Vec3::ZERO; n];
     for i in 0..n {
         if buf.bypass_denoise[i] || buf.obj_id[i] == 0 {
@@ -276,7 +259,6 @@ pub fn denoise_oidn_quality_with(buf: &mut RenderBuffers, prefilter_passes: u32)
         }
     }
 
-    // 3. Build 3-level feature-guided pyramid (1x -> 1/2x -> 1/4x), smooth coarse low-freq blotches
     let mut l0 = PyrLevel {
         w,
         h,
@@ -297,8 +279,6 @@ pub fn denoise_oidn_quality_with(buf: &mut RenderBuffers, prefilter_passes: u32)
         upsample_reconstruct(&mut l0, &l1);
     }
 
-    // 4. Write reconstructed demodulated radiance back & remodulate with prefiltered albedo,
-    //    then run edge-preserving 5x5 À-Trous pass with raw texture restoration!
     for i in 0..n {
         if buf.bypass_denoise[i] || buf.obj_id[i] == 0 {
             buf.beauty[i] = l0.irrad[i];
@@ -334,7 +314,6 @@ mod tests {
                 buf.depth[i] = 2.0;
                 buf.obj_id[i] = if is_right { 2 } else { 1 };
                 buf.variance[i] = 0.25;
-                // High-frequency salt-and-pepper Monte-Carlo noise around true color
                 let jitter = if ((x * 13 + y * 29) & 1) == 0 { 1.45 } else { 0.55 };
                 buf.beauty[i] = base * jitter;
             }
@@ -360,7 +339,6 @@ mod tests {
             clean_err < noisy_err * 0.35,
             "OIDN-quality denoiser must crush noise: noisy_err={noisy_err:.4}, clean_err={clean_err:.4}"
         );
-        // Zero bleed across obj_id boundary: pixel x=15 (red) vs x=16 (blue) stay sharply distinct
         assert!(buf.beauty[16 * w + 15].x > buf.beauty[16 * w + 15].z);
         assert!(buf.beauty[16 * w + 16].z > buf.beauty[16 * w + 16].x);
     }
@@ -389,7 +367,6 @@ mod tests {
         use crate::cpu::post::postfx::denoise_atrous_with_settings;
         use crate::ir::{DenoiseMode, DenoisePrefilter, DenoiseQuality, DenoiseSettings};
 
-        // Start-sample gate: spp <= start leaves beauty bit-identical.
         let mut gated = noisy_buf();
         let before = gated.beauty.clone();
         let s = DenoiseSettings { start_sample: 16, ..Default::default() };
@@ -398,13 +375,11 @@ mod tests {
         denoise_atrous_with_settings(&mut gated, DenoiseMode::OidnQuality, &s, 17);
         assert_ne!(gated.beauty, before);
 
-        // Quality mapping.
         let hi = DenoiseSettings { quality: DenoiseQuality::High, ..Default::default() };
         assert_eq!(hi.effective_mode(DenoiseMode::Atrous5x5), DenoiseMode::OidnQuality);
         assert_eq!(hi.effective_mode(DenoiseMode::Off), DenoiseMode::Off);
         assert!(DenoiseSettings { upscale_factor: 9.0, ..Default::default() }.validate().is_err());
 
-        // Upscale denoise round-trip reduces error vs noisy input.
         let mut up = noisy_buf();
         let s_up = DenoiseSettings { upscale_factor: 2.0, quality: DenoiseQuality::High, prefilter: DenoisePrefilter::Accurate, ..Default::default() };
         denoise_atrous_with_settings(&mut up, DenoiseMode::OidnQuality, &s_up, 64);
@@ -418,7 +393,6 @@ mod tests {
         };
         assert!(err(&up) < err(&noisy_buf()) * 0.6, "upscale err={} noisy={}", err(&up), err(&noisy_buf()));
 
-        // Prefilter passes change the result on noisy aux features.
         let mut raw_aux = noisy_buf();
         for i in 0..raw_aux.albedo.len() {
             raw_aux.albedo[i] *= if i % 2 == 0 { 1.3 } else { 0.7 };

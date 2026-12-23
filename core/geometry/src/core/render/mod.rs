@@ -1,9 +1,3 @@
-//! Ultra-fast (<3 ms), zero-dependency pure-Rust headless software 3D preview renderer.
-//!
-//! Renders a 2x2 multi-view studio contact sheet (Front / Right / Top / Isometric 3/4)
-//! with Z-buffered hemisphere+key+rim shading, per-face PBR base colors, sharp feature-edge
-//! overlays, and a zero-dependency pure-Rust PNG encoder (for VLM visual inspection without
-//! needing a GPU, X11/Wayland, or Blender).
 mod blueprint;
 mod camera;
 mod framebuffer;

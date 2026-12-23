@@ -1,11 +1,8 @@
-//! Primitive generators: sheet (`geometry::core::model::primitives::sheet`, parity G42 split).
 
 use super::*;
 use super::tube_loft::catmull_rom_vec3;
 use super::loft_refine::*;
 
-/// Bicubic Catmull-Rom smooth parametric surface patch built from a coarse `rows x cols` control grid,
-/// subdivided by `subdiv` along both U (respecting `wrap_u`) and V before watertight thickening.
 pub fn make_sheet_smooth(
     grid: &[Vec<Vec3>],
     subdiv: usize,
@@ -27,7 +24,6 @@ pub fn make_sheet_smooth(
         }
     }
     let sub = subdiv.clamp(2, 8);
-    // 1. Subdivide along U (columns) for each row
     let mut u_rows: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
     for row in grid {
         let mut out_row = Vec::new();
@@ -46,7 +42,6 @@ pub fn make_sheet_smooth(
         u_rows.push(out_row);
     }
     let new_cols = u_rows[0].len();
-    // 2. Subdivide along V (rows) for each column
     let mut final_grid: Vec<Vec<Vec3>> = Vec::new();
     for r in 0..(rows - 1) {
         let r0 = r.saturating_sub(1);
@@ -72,11 +67,6 @@ pub fn make_sheet_smooth(
     make_sheet(&final_grid, thickness, wrap_u, op_id)
 }
 
-/// Watertight thickened 3D parametric surface sheet built from a `rows x cols` grid of 3D points
-/// with separable Catmull-Rom bicubic interpolation on curved grids within the default face budget.
-/// When `wrap_u == false`, emits an open-edged curved cloth/panel/cape/canopy patch (genus 0)
-/// sealed cleanly along all four rims. When `wrap_u == true`, wraps seamlessly around the U
-/// columns to form a draped 3D mantle/poncho/skirt (genus 1) with arbitrary non-planar rims.
 pub fn make_sheet(
     grid: &[Vec<Vec3>],
     thickness: f64,
@@ -86,8 +76,6 @@ pub fn make_sheet(
     make_sheet_with_budget(grid, thickness, wrap_u, op_id, 200_000).map(|(m, _)| m)
 }
 
-/// Watertight 3D surface sheet with explicit `max_faces_per_part` budget cap, returning any
-/// adaptive-budget warning alongside the built `PolyMesh`.
 pub fn make_sheet_with_budget(
     grid: &[Vec<Vec3>],
     thickness: f64,

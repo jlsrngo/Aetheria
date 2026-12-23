@@ -84,7 +84,6 @@ export function SearchSectionModal({
         hideCloseButton
         className="max-w-2xl p-0 gap-0 overflow-hidden h-[460px] min-h-[460px] max-h-[85vh] transform-gpu will-change-transform"
       >
-        {/* Header Search Bar */}
         <div className="p-3.5 border-b border-[var(--border-color)] flex items-center gap-3 bg-[var(--bg-panel)] shrink-0">
           <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
           <input
@@ -103,7 +102,6 @@ export function SearchSectionModal({
           </button>
         </div>
 
-        {/* Sessions List Area */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1 overscroll-contain custom-scrollbar transform-gpu min-h-0">
           {isLoading ? (
             <div className="h-full flex items-center justify-center text-xs text-[var(--text-dim)] font-mono">
@@ -149,7 +147,6 @@ export function SearchSectionModal({
           )}
         </div>
 
-        {/* Footer info */}
         <div className="px-4 py-2 border-t border-[var(--border-color)] bg-[var(--bg-panel)] flex items-center justify-between text-[11px] text-[var(--text-dim)] shrink-0">
           <span>Select session to open</span>
           <Badge variant="secondary" className="font-mono text-[10px]">

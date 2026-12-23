@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
 
-/// Known Local CLI provider identifiers.
 pub const CLI_PROVIDER_IDS: &[&str] = &[
     "claude-code",
     "claude-cli",
@@ -22,8 +21,6 @@ pub const CLI_PROVIDER_IDS: &[&str] = &[
     "local-cli",
 ];
 
-/// Identifies whether a provider configuration belongs to a Local CLI/Bridge
-/// or a standard external Cloud API provider.
 pub fn is_cli_provider(id: &str, base_url: &str, name: &str, api_key: &str) -> bool {
     let id_lower = id.trim().to_lowercase();
     if CLI_PROVIDER_IDS.contains(&id_lower.as_str()) {
@@ -63,8 +60,6 @@ pub fn is_cli_provider(id: &str, base_url: &str, name: &str, api_key: &str) -> b
     false
 }
 
-/// Toggles model selection in a pool while enforcing the rule that at least
-/// 1 model must remain selected.
 pub fn toggle_model_selection(
     current: &[String],
     target: &str,
@@ -86,8 +81,6 @@ pub fn toggle_model_selection(
     }
 }
 
-/// Combines existing, catalog, custom, and default model lists into a single deduplicated list
-/// preserving priority order.
 pub fn combine_model_pool(
     existing_models: &[String],
     catalog_models: &[String],
@@ -113,9 +106,6 @@ pub fn combine_model_pool(
     result
 }
 
-// ---------------------------------------------------------------------------
-// HTTP Handlers
-// ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
 pub struct ClassifyRequest {
@@ -180,7 +170,6 @@ pub async fn handle_combine_model_pool(Json(req): Json<ModelPoolRequest>) -> Res
     .into_response()
 }
 
-/// High-level film production workflow phase used by dual model pool routing policy (`§4`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum FilmProductionPhase {
@@ -210,8 +199,6 @@ pub struct PoolRoutingPolicy {
     pub reason: String,
 }
 
-/// Selects between the creative `DirectResponse` pool (brainstorming, dialogue drafting)
-/// and deterministic `ToolCalling` pool (persisting contracts, editing assets/scenes/timeline).
 pub fn select_film_phase_pool_policy(
     phase: FilmProductionPhase,
     is_clarification_only: bool,
@@ -262,7 +249,6 @@ mod tests {
             ""
         ));
 
-        // Pure cloud providers
         assert!(!is_cli_provider(
             "groq",
             "https://api.groq.com/openai/v1",
@@ -283,11 +269,9 @@ mod tests {
         let toggled = toggle_model_selection(&models, "claude-3.5").unwrap();
         assert_eq!(toggled, vec!["gpt-4o".to_string()]);
 
-        // Attempting to remove last model fails
         let err = toggle_model_selection(&toggled, "gpt-4o");
         assert!(err.is_err());
 
-        // Adding a new model
         let added = toggle_model_selection(&toggled, "deepseek-v3").unwrap();
         assert_eq!(added, vec!["gpt-4o".to_string(), "deepseek-v3".to_string()]);
     }

@@ -1,4 +1,3 @@
-//! Point-in-solid classification, keep decisions, and fragment emission.
 use super::prelude::*;
 use super::*;
 
@@ -18,9 +17,6 @@ pub(crate) fn classify_point_vs_mesh(
     local_cands: &[u32],
     coplanar_eps: f64,
 ) -> Loc {
-    // Check if `p` lies on a coplanar triangle of `other`, by the normal test `subdivide_tri_local`
-    // splits with: a nearly parallel pair it cut along their crossing line is classified by winding
-    // on both sides of it, never as coplanar on the fragments that happen to lie within `coplanar_eps` of it.
     for &ci in local_cands {
         let tb = &other_tris[ci as usize];
         let dn = n_p.dot(tb.normal);
@@ -42,20 +38,15 @@ pub(crate) fn classify_point_vs_mesh(
     }
 }
 
-/// Decide whether a fragment from side A (is_a=true) or side B (is_a=false) is kept,
-/// and whether its winding should be flipped.
 #[inline]
 pub(crate) fn keep_decision(op: BoolOp, is_a: bool, loc: Loc) -> Option<bool> {
     match (op, is_a, loc) {
-        // Union: keep A outside B (plus coplanar-same on A); keep B strictly outside A
         (BoolOp::Union, true, Loc::Outside | Loc::CoplanarSame) => Some(false),
         (BoolOp::Union, false, Loc::Outside) => Some(false),
 
-        // Difference (A - B): keep A outside B (plus coplanar-opp on A); keep B inside A (flipped!)
         (BoolOp::Difference, true, Loc::Outside | Loc::CoplanarOpp) => Some(false),
         (BoolOp::Difference, false, Loc::Inside) => Some(true),
 
-        // Intersect (A âˆ© B): keep A inside B (plus coplanar-same on A); keep B strictly inside A
         (BoolOp::Intersect, true, Loc::Inside | Loc::CoplanarSame) => Some(false),
         (BoolOp::Intersect, false, Loc::Inside) => Some(false),
 
@@ -82,7 +73,6 @@ pub(crate) fn emit_poly_tris(
     } else {
         surface
     };
-    // Deduplicate & drop strictly collinear boundary points
     let mut pts: PolyVerts = SmallVec::with_capacity(poly.len());
     for &v in poly {
         if pts.last().is_none_or(|&prev| (v - prev).len_sq() > 1e-14) {
@@ -145,7 +135,6 @@ pub(crate) fn emit_poly_tris(
         }
         return;
     }
-    // Max-min-height ear triangulation of convex polygon
     while pts.len() > 3 {
         let k = pts.len();
         let mut best_i = 0;
@@ -212,7 +201,6 @@ pub(crate) fn intern_tags(
     extra_tag: Option<&str>,
     tag_table: &mut Vec<SmallVec<[String; 2]>>,
 ) -> u32 {
-    // Fast-path lookup against existing unique tag sets (typically only 4-10 per mesh!)
     let Some(et) = extra_tag else {
         if let Some(pos) = tag_table
             .iter()
@@ -301,7 +289,6 @@ pub(crate) fn process_csg_side(
     let root_bb = other_bvh.root_aabb;
 
     for t in src_tris {
-        // Ultra-fast root-AABB rejection: guaranteed strictly outside opposing solid -> zero BVH/ray work!
         if !t.aabb.overlaps(&root_bb, tol.coplanar_eps) {
             if let Some(flip) = keep_decision(op, is_a, Loc::Outside) {
                 let v = if flip { [t.v[0], t.v[2], t.v[1]] } else { t.v };
@@ -355,7 +342,6 @@ pub(crate) fn process_csg_side(
             tol,
         );
         if scratch_a.is_empty() {
-            // No cutting plane intersected `t` — classify `t.centroid` directly without polygon emission
             let loc = classify_point_vs_mesh(
                 t.centroid,
                 t.normal,
@@ -409,12 +395,6 @@ pub(crate) fn process_csg_side(
             }
         }
     }
-    // Audit B12 residual: drop interior-interface fragments whose
-    // both sides lie inside this operand's own winding solid
-    // (same-winding nested shells). Per-tri keep decisions vs the
-    // other operand cannot see these; the exact solver drops them
-    // via cell winding. Coincident boundary surfaces survive (one
-    // side is outside the own solid).
     if src_tris.len() > 1 {
         let own_bvh = TriBvh::build(src_tris);
         let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);

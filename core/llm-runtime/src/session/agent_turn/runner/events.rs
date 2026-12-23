@@ -1,4 +1,3 @@
-//! Turn step lifecycle events.
 use crate::session::finish_reason::FinishReason;
 use crate::session::message::emit_event;
 use crate::session::session_error::emit_session_error;

@@ -1,4 +1,3 @@
-//! JSON-RPC 2.0 MCP message framing & scoped tool dispatcher.
 
 use crate::mcp::scope::{enforce_mcp_tool_allowed, scoped_mcp_tools};
 use crate::paths::resolve_workspace_root;

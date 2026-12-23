@@ -1,17 +1,12 @@
-//! Winding propagation and outward orientation repair.
 use crate::math::Vec3;
 use crate::mesh::Mesh;
 use std::collections::{HashMap, VecDeque};
 
-/// Propagate consistent triangle winding via dual-graph BFS per connected component,
-/// then orient every closed component outward so signed volume is positive.
 pub fn fix_normals(mesh: &mut Mesh) {
     let n = mesh.tris.len();
     if n == 0 {
         return;
     }
-    // GLB splits vertices at shading seams. Join those corners for adjacency without
-    // changing render vertices, UVs, or the topology of neighboring named parts.
     let mut topology = HashMap::new();
     let mut edge_tris = Vec::with_capacity(n);
     for (ti, tri) in mesh.tris.iter().enumerate() {
@@ -25,7 +20,6 @@ pub fn fix_normals(mesh: &mut Mesh) {
         }));
     }
 
-    // Map undirected edge -> list of (tri_idx, directed_u, directed_v)
     let mut edge_map: HashMap<(usize, usize), Vec<(usize, usize, usize)>> =
         HashMap::with_capacity(n * 2);
     for (ti, &t) in edge_tris.iter().enumerate() {
@@ -41,7 +35,6 @@ pub fn fix_normals(mesh: &mut Mesh) {
         if list.len() == 2 {
             let (t0, u0, v0) = list[0];
             let (t1, u1, v1) = list[1];
-            // Consistent winding across a shared edge means opposite edge directions (u0==v1 && v0==u1).
             let same_dir = u0 == u1 && v0 == v1;
             adj[t0].push((t1, same_dir));
             adj[t1].push((t0, same_dir));
@@ -78,7 +71,6 @@ pub fn fix_normals(mesh: &mut Mesh) {
             }
         }
 
-        // Apply relative flips inside this component
         for &ti in &comp {
             if flipped[ti] {
                 mesh.tris[ti].swap(1, 2);
@@ -88,11 +80,9 @@ pub fn fix_normals(mesh: &mut Mesh) {
             }
         }
 
-        // Signed volume only decides orientation for closed components.
         if comp.iter().any(|&ti| open[ti]) {
             continue;
         }
-        // Compute translation-invariant component signed volume around component centroid
         let mut c_sum = Vec3::ZERO;
         for &ti in &comp {
             let t = mesh.tris[ti];

@@ -1,11 +1,3 @@
-//! Particle hair system (`aetheria-motion`, roadmap M04) — Blender-style particle hair:
-//! deterministic emission of roots from a triangle surface (area-weighted, Random / Grid /
-//! JitteredGrid distribution), interpolated child strands, and Verlet strand dynamics with
-//! segment-length constraints.
-//!
-//! Complements the closed-form particle emitters (`particles.rs`) and the groom-curve data
-//! in `core/rigging`: roots are emitted from a mesh surface here, and strands simulate with
-//! gravity, damping, and an optional floor plane.
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -23,7 +15,6 @@ pub enum HairDistribution {
     JitteredGrid,
 }
 
-/// Emission + strand-shape specification for a hair system.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HairEmitterSpec {
@@ -31,9 +22,7 @@ pub struct HairEmitterSpec {
     pub root_count: usize,
     pub distribution: HairDistribution,
     pub children_per_root: usize,
-    /// Child strand length relative to its interpolated parents (`0.1..=1.5`, clamped).
     pub child_length_scale: f32,
-    /// Nodes per strand (including the root), clamped to `2..=32`.
     pub segments: usize,
     pub length_min: f32,
     pub length_max: f32,
@@ -54,7 +43,6 @@ impl Default for HairEmitterSpec {
     }
 }
 
-/// One hair strand (root strand or interpolated child).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HairStrand {
@@ -64,12 +52,10 @@ pub struct HairStrand {
     pub seg_len: f32,
     pub is_child: bool,
     pub parent_index: Option<usize>,
-    /// Rest (groomed) points for goal pinning; empty = capture lazily on first XPBD step.
     #[serde(default)]
     pub rest: Vec<Vec3>,
 }
 
-/// A generated hair system: root strands first (`0..root_count`), then children grouped by parent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HairSystem {
     pub strands: Vec<HairStrand>,
@@ -80,11 +66,9 @@ fn triangle_area(a: Vec3, b: Vec3, c: Vec3) -> f32 {
 }
 
 fn barycentric_point(a: Vec3, b: Vec3, c: Vec3, u: f32, v: f32) -> Vec3 {
-    // u, v in [0,1] with u+v <= 1 (uniform sqrt mapping applied by caller for Random).
     a + (b - a) * u + (c - a) * v
 }
 
-/// Emits root strands from a triangle surface, area-weighted and fully deterministic.
 pub fn emit_hair_roots(
     triangles: &[(Vec3, Vec3, Vec3)],
     spec: &HairEmitterSpec,
@@ -111,7 +95,6 @@ pub fn emit_hair_roots(
 
     let mut roots = Vec::with_capacity(spec.root_count);
     for i in 0..spec.root_count {
-        // Area-weighted triangle pick.
         let mut pick = rand01(spec.seed, i, 0) * total_area;
         let mut tri_idx = areas.len() - 1;
         for (idx, area) in areas.iter().enumerate() {
@@ -170,7 +153,6 @@ pub fn emit_hair_roots(
     Ok(roots)
 }
 
-/// Builds interpolated children: each child interpolates between neighboring root strands.
 pub fn build_hair_children(roots: &[HairStrand], spec: &HairEmitterSpec) -> Vec<HairStrand> {
     if roots.is_empty() || spec.children_per_root == 0 {
         return Vec::new();
@@ -205,7 +187,6 @@ pub fn build_hair_children(roots: &[HairStrand], spec: &HairEmitterSpec) -> Vec<
     children
 }
 
-/// Emits roots and builds children into a complete hair system.
 pub fn generate_hair_system(
     triangles: &[(Vec3, Vec3, Vec3)],
     spec: &HairEmitterSpec,
@@ -216,7 +197,6 @@ pub fn generate_hair_system(
     Ok(HairSystem { strands })
 }
 
-/// Advances all strands (Verlet integration + segment-length constraints, roots pinned).
 pub fn step_hair_system(
     system: &mut HairSystem,
     gravity: Vec3,
@@ -271,9 +251,6 @@ pub fn step_hair_system(
     }
 }
 
-/// K-SIM4 unified hair dynamics parameters (XPBD strand step).
-/// Root→tip stiffness curve: `root_stiffness` near the root blending to
-/// `tip_stiffness` at the tip (bending resistance weight).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HairSimParams {
@@ -281,18 +258,13 @@ pub struct HairSimParams {
     pub gravity: Vec3,
     pub root_stiffness: f32,
     pub tip_stiffness: f32,
-    /// Air drag coefficient (1/s), velocity damped by exp(-drag*dt).
     pub air_drag: f32,
     pub wind: Vec3,
     pub gust_hz: f32,
     pub gust_amp: f32,
-    /// Pinning goal strength toward rest points (1/s-ish spring rate).
     pub goal_strength: f32,
-    /// Hair volume grid cell size (m); 0 disables volume pressure.
     pub volume_cell: f32,
-    /// Target points-per-volume-cell at rest density.
     pub volume_target: f32,
-    /// Volume pressure strength (acceleration per density gradient).
     pub volume_strength: f32,
     pub hair_radius: f32,
     pub floor_y: Option<f32>,
@@ -322,10 +294,6 @@ impl Default for HairSimParams {
     }
 }
 
-/// Maps VRM SpringBone joint params onto unified hair params (K-SIM4
-/// SpringBone unification): stiffness → root stiffness curve,
-/// drag_force → air drag rate (same 14x mapping as the spring-bone
-/// evaluator), gravity_power/dir → gravity vector.
 pub fn hair_params_from_spring_bone(p: &SpringBoneJointParams) -> HairSimParams {
     let gdir = p.gravity_dir.normalize_or_zero();
     let gdir = if gdir.length_squared() > 1e-6 { gdir } else { Vec3::NEG_Y };
@@ -339,7 +307,6 @@ pub fn hair_params_from_spring_bone(p: &SpringBoneJointParams) -> HairSimParams 
     }
 }
 
-/// Pushes a point out of sphere/capsule colliders (hair-to-body collision).
 pub fn push_point_out_of_colliders(pt: Vec3, colliders: &[SpringBoneCollider], hit_radius: f32) -> Vec3 {
     let mut cur = pt;
     for col in colliders {
@@ -367,9 +334,6 @@ pub fn push_point_out_of_colliders(pt: Vec3, colliders: &[SpringBoneCollider], h
     cur
 }
 
-/// Hair volumetric density grid (K-SIM4, `hair_volume.cc` analogue):
-/// point counts per cell over the hair AABB; pressure pushes points
-/// from high-density toward low-density regions (anti-collapse).
 #[derive(Debug, Clone)]
 pub struct HairVolumeGrid {
     pub min: Vec3,
@@ -431,7 +395,6 @@ impl HairVolumeGrid {
         )
     }
 
-    /// Pressure acceleration at `p`: `-∇(density/target) * strength`.
     pub fn pressure_accel(&self, p: Vec3, strength: f32) -> Vec3 {
         if strength == 0.0 {
             return Vec3::ZERO;
@@ -444,8 +407,6 @@ impl HairVolumeGrid {
     }
 }
 
-/// Resolves hair strand point collisions against a `parry3d` `TriMesh` BVH collider
-/// (skipping pinned roots at index `0`) and reapplies tangential Coulomb friction.
 pub fn collide_hair_system_mesh_bvh(
     system: &mut HairSystem,
     collider: &super::mesh_collider::MeshBvhCollider,
@@ -471,7 +432,6 @@ pub fn collide_hair_system_mesh_bvh(
                 strand.points[i] = p;
             }
         }
-        // Preserve segment length constraints after collision pushout.
         for i in 1..n {
             let a = strand.points[i - 1];
             let b = strand.points[i];
@@ -493,7 +453,6 @@ pub fn collide_hair_system_mesh_bvh(
     }
 }
 
-/// K-SIM4 unified XPBD strand step with additional BVH triangle-mesh body colliders.
 #[allow(clippy::too_many_arguments, reason = "explicit physics parameters without wrapper alloc")]
 pub fn step_hair_system_xpbd_with_mesh_colliders(
     system: &mut HairSystem,
@@ -511,9 +470,6 @@ pub fn step_hair_system_xpbd_with_mesh_colliders(
     }
 }
 
-/// K-SIM4 unified XPBD strand step: Verlet + air drag + wind/gust +
-/// K-SIM12 force fields + goal pinning + bending stiffness curve +
-/// segment-length constraints + hair-volume pressure + body colliders.
 pub fn step_hair_system_xpbd(
     system: &mut HairSystem,
     params: &HairSimParams,
@@ -526,7 +482,6 @@ pub fn step_hair_system_xpbd(
     if !(dt > 0.0) || !dt.is_finite() {
         return;
     }
-    // Capture rest shape lazily for goal pinning.
     for s in &mut system.strands {
         if s.rest.len() != s.points.len() {
             s.rest = s.points.clone();
@@ -567,7 +522,6 @@ pub fn step_hair_system_xpbd(
                 accel += vol.pressure_accel(p, params.volume_strength);
             }
             let mut next = p + vel + accel * (dt * dt);
-            // Goal pinning toward rest (stronger at root, weaker at tip).
             if params.goal_strength > 0.0 {
                 let t = i as f32 / (n - 1).max(1) as f32;
                 let w = (params.goal_strength * dt * (1.0 - 0.7 * t)).clamp(0.0, 1.0);
@@ -580,7 +534,6 @@ pub fn step_hair_system_xpbd(
             }
             strand.points[i] = next;
         }
-        // Segment-length constraints.
         for _ in 0..iters {
             strand.points[0] = strand.root;
             for i in 1..n {
@@ -601,8 +554,6 @@ pub fn step_hair_system_xpbd(
                 }
             }
         }
-        // Bending stiffness curve (root→tip): dt-scaled pull of interior points
-        // toward neighbour midpoints, weighted by the curve.
         let bend_root = params.root_stiffness.clamp(0.0, 1.5);
         let bend_tip = params.tip_stiffness.clamp(0.0, 1.5);
         if (bend_root + bend_tip) > 1e-6 && n > 2 {
@@ -615,7 +566,6 @@ pub fn step_hair_system_xpbd(
             }
             strand.points[0] = strand.root;
         }
-        // Body collision + final segment-length projection so strands don't stretch.
         if !colliders.is_empty() {
             for i in 1..n {
                 strand.points[i] = push_point_out_of_colliders(strand.points[i], colliders, params.hair_radius);
@@ -675,7 +625,6 @@ mod tests {
         assert_eq!(a.len(), 128);
         assert_eq!(a, b, "same seed must emit identical roots");
         for s in &a {
-            // Triangle (0,0,0)-(1,0,0)-(0,1,0): z=0 plane, x>=0, y>=0, x+y<=1.
             assert!(s.root.z.abs() < 1e-6);
             assert!(s.root.x >= -1e-6 && s.root.y >= -1e-6 && s.root.x + s.root.y <= 1.0 + 1e-5);
             assert_eq!(s.points.len(), 5);
@@ -732,7 +681,6 @@ mod tests {
         for _ in 0..10 {
             step_hair_system(&mut system, Vec3::new(0.0, -9.8, 0.0), 1.0 / 60.0, 4, Some(0.0));
         }
-        // Segment lengths stay close to rest after constraint iterations.
         for s in &system.strands {
             for w in s.points.windows(2) {
                 let len = (w[1] - w[0]).length();
@@ -750,7 +698,6 @@ mod tests {
     #[test]
     fn kmot_sim4_wind_collider_volume_and_stiffness() {
         let spec = HairEmitterSpec { root_count: 24, segments: 6, length_min: 0.3, length_max: 0.3, ..Default::default() };
-        // Wind deflects tips toward +X vs calm.
         let run = |params: &HairSimParams, colliders: &[SpringBoneCollider]| -> (HairSystem, f32) {
             let mut sys = generate_hair_system(&one_triangle(), &spec).unwrap();
             for step in 0..20 {
@@ -766,7 +713,6 @@ mod tests {
         let (_, x_wind) = run(&windy, &[]);
         assert!(x_wind > x_calm + 0.02, "wind must deflect tips: calm={x_calm} wind={x_wind}");
 
-        // Head collider sphere: no point inside radius.
         let collider = SpringBoneCollider { head: Vec3::new(0.5, 0.5, 0.0), tail: None, radius: 0.45 };
         let (sys_c, _) = run(&calm, &[collider]);
         for s in &sys_c.strands {
@@ -775,10 +721,8 @@ mod tests {
             }
         }
 
-        // Volume pressure expands a clumped configuration vs no pressure.
         let spread = |vol_strength: f32| -> f32 {
             let mut sys = generate_hair_system(&one_triangle(), &spec).unwrap();
-            // Clump: pull all free points toward strand roots.
             for s in &mut sys.strands {
                 for i in 1..s.points.len() {
                     s.points[i] = s.root + (s.points[i] - s.root) * 0.15;
@@ -795,7 +739,6 @@ mod tests {
             for step in 0..10 {
                 step_hair_system_xpbd(&mut sys, &params, &[], &[], 1.0 / 60.0, step as f32 / 60.0, 3);
             }
-            // Mean distance of free points from their roots.
             let mut sum = 0.0f32;
             let mut cnt = 0usize;
             for s in &sys.strands {
@@ -810,10 +753,8 @@ mod tests {
         let d_on = spread(30.0);
         assert!(d_on > d_off * 1.02, "volume pressure must expand clump: off={d_off} on={d_on}");
 
-        // Bending stiffness: high stiffness straightens (midpoint deviation drops).
         let dev = |stiff: f32| -> f32 {
             let mut sys = generate_hair_system(&one_triangle(), &spec).unwrap();
-            // Bend every strand sideways.
             for s in &mut sys.strands {
                 for i in 1..s.points.len() {
                     s.points[i].x += 0.05 * (i as f32);
@@ -842,7 +783,6 @@ mod tests {
         };
         assert!(dev(1.2) < dev(0.0), "stiffness must straighten strands");
 
-        // SpringBone mapping is finite and ordered (root stiffer than tip).
         let sb = SpringBoneJointParams {
             base_pos: Vec3::ZERO,
             rest_world_dir: Vec3::Y,
@@ -865,7 +805,6 @@ mod tests {
         let head = make_sphere(0.4, 20, 12, 1);
         let bvh = super::super::mesh_collider::MeshBvhCollider::from_poly_mesh(&head)
             .expect("head bvh");
-        // Emit strands on top cap of sphere pointing downward under gravity + push against sphere mesh.
         let mut tris = Vec::new();
         for fi in 0..head.faces.len() {
             for [a, b, c] in head.triangulate_face(fi) {

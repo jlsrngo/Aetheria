@@ -1,20 +1,11 @@
 use serde_json::Value;
 
-/// Sanitizes a JSON Schema for Google Gemini API (`functionDeclarations.parameters`).
-///
-/// Gemini API is strict:
-/// 1. Rejecting non-supported keywords ($schema, additionalProperties, default, title, etc.).
-/// 2. Rejecting union types like `type: ["string", "null"]`.
-/// 3. Throwing a 400 BAD REQUEST if any entry in `required` is not present in `properties`.
-/// 4. Crucially: Property NAMES inside `properties` that happen to match JSON Schema keywords
-///    (e.g. "title", "default") MUST NOT be stripped.
 pub fn sanitize_gemini_schema(schema: &Value) -> Value {
     match schema {
         Value::Array(arr) => Value::Array(arr.iter().map(sanitize_gemini_schema).collect()),
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
 
-            // Check if anyOf / oneOf is present: simplify to first branch if found
             let effective_map = if let Some(branches) = map
                 .get("anyOf")
                 .or_else(|| map.get("oneOf"))
@@ -34,7 +25,6 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
             };
 
             for (k, v) in &effective_map {
-                // Strip disallowed JSON schema keywords at schema level
                 if matches!(
                     k.as_str(),
                     "$schema"
@@ -54,7 +44,6 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
                     continue;
                 }
 
-                // Gemini only allows string enums on string properties (rejects numeric enums with 400 INVALID_ARGUMENT).
                 if k == "enum" {
                     let is_string_type = effective_map
                         .get("type")
@@ -68,7 +57,6 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
                     }
                 }
 
-                // Gemini expects single string type, not array of types
                 if k == "type" {
                     if let Some(arr) = v.as_array() {
                         let non_null = arr
@@ -81,7 +69,6 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
                     }
                 }
 
-                // Property map: user-defined property names must be preserved!
                 if k == "properties" {
                     if let Some(props) = v.as_object() {
                         let mut p_out = serde_json::Map::new();
@@ -96,7 +83,6 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
                 out.insert(k.clone(), sanitize_gemini_schema(v));
             }
 
-            // Prune required: remove any key not declared in properties
             if let Some(Value::Array(req)) = out.get("required").cloned() {
                 let props = out.get("properties").and_then(|p| p.as_object());
                 let filtered: Vec<Value> = req
@@ -123,10 +109,6 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
     }
 }
 
-/// Surgical JSON Schema normalizer for Gemini OpenAI-compatible endpoints (`/v1beta/openai`,
-/// OpenRouter, gateways). Mirrors OpenCode `packages/ai/src/protocols/utils/gemini-json-schema.ts`:
-/// preserves `anyOf`/`oneOf`/`const`/`default`/`enum`, fixes Draft-04 boolean exclusive bounds,
-/// upgrades tuple `items`/`additionalItems`, prunes undeclared `required`, and ensures root object.
 pub fn normalize_gemini_openai_schema(schema: &Value) -> Value {
     fn visit(node: &Value, depth: usize) -> Value {
         if depth > 24 {
@@ -140,7 +122,6 @@ pub fn normalize_gemini_openai_schema(schema: &Value) -> Value {
                     if matches!(k.as_str(), "$schema" | "additionalProperties") {
                         continue;
                     }
-                    // Draft-04 boolean exclusiveMinimum/Maximum -> Draft-07+ numeric
                     if k == "exclusiveMinimum" && v.is_boolean() {
                         if v.as_bool() == Some(true) {
                             if let Some(min_val) = map.get("minimum") {
@@ -221,7 +202,6 @@ pub fn normalize_gemini_openai_schema(schema: &Value) -> Value {
     root
 }
 
-/// Normalizes tool definitions array for Gemini OpenAI-compatible endpoints.
 pub fn normalize_tools_for_model(model_id: &str, tools: &[Value]) -> Vec<Value> {
     if !model_id.to_ascii_lowercase().contains("gemini") {
         return tools.to_vec();
@@ -241,8 +221,6 @@ pub fn normalize_tools_for_model(model_id: &str, tools: &[Value]) -> Vec<Value> 
         .collect()
 }
 
-/// Normalizes a JSON Schema for OpenAI / Codex Responses API.
-/// Ensures object type when properties exist, and prunes invalid required entries.
 pub fn normalize_openai_schema(schema: &Value) -> Value {
     match schema {
         Value::Array(arr) => Value::Array(arr.iter().map(normalize_openai_schema).collect()),
@@ -262,7 +240,6 @@ pub fn normalize_openai_schema(schema: &Value) -> Value {
                 out.insert(k.clone(), normalize_openai_schema(v));
             }
 
-            // Prune required
             if let Some(Value::Array(req)) = out.get("required").cloned() {
                 let props = out.get("properties").and_then(|p| p.as_object());
                 let filtered: Vec<Value> = req
@@ -289,27 +266,18 @@ pub fn normalize_openai_schema(schema: &Value) -> Value {
     }
 }
 
-/// Sanitizes a JSON Schema for AWS Bedrock / Amazon Q (`toolSpecification.inputSchema.json`).
-/// AWS Bedrock strictly requires JSON Schema Draft 2020-12:
-/// 1. Root MUST be `{"type": "object", "properties": { ... }}`
-/// 2. Disallows top-level non-draft keywords like `$schema`, `title`, `additionalProperties`.
-/// 3. Ensures every property in `properties` is an object with a valid `type`.
-/// 4. Filters `required` so only declared property names are present.
 pub fn sanitize_bedrock_schema(schema: &Value) -> Value {
     let mut out = match schema {
         Value::Object(map) => map.clone(),
         _ => serde_json::Map::new(),
     };
 
-    // Strip top-level metadata keywords
     out.remove("$schema");
     out.remove("title");
     out.remove("additionalProperties");
 
-    // Force root type = "object"
     out.insert("type".to_string(), Value::String("object".to_string()));
 
-    // Sanitize properties map
     let mut clean_props = serde_json::Map::new();
     if let Some(props) = out.get("properties").and_then(|p| p.as_object()) {
         for (pk, pv) in props {
@@ -319,11 +287,9 @@ pub fn sanitize_bedrock_schema(schema: &Value) -> Value {
                 prop_obj.remove("title");
                 prop_obj.remove("additionalProperties");
 
-                // Ensure property has a type
                 if !prop_obj.contains_key("type") {
                     prop_obj.insert("type".to_string(), Value::String("string".to_string()));
                 } else if let Some(t_val) = prop_obj.get("type") {
-                    // Bedrock disallows union array types like ["string", "null"]
                     if let Some(t_arr) = t_val.as_array() {
                         let single_type = t_arr
                             .iter()
@@ -341,7 +307,6 @@ pub fn sanitize_bedrock_schema(schema: &Value) -> Value {
     }
     out.insert("properties".to_string(), Value::Object(clean_props));
 
-    // Filter required
     if let Some(Value::Array(req)) = out.get("required").cloned() {
         let props = out.get("properties").and_then(|p| p.as_object());
         let filtered: Vec<Value> = req
@@ -391,12 +356,10 @@ mod tests {
         );
         assert!(props.contains_key("valid"));
 
-        // Metadata inside title property must be stripped
         let title_prop = props.get("title").unwrap();
         assert!(title_prop.get("title").is_none());
         assert!(title_prop.get("default").is_none());
 
-        // missing_prop must be pruned
         let req = out.get("required").unwrap().as_array().unwrap();
         let req_names: Vec<&str> = req.iter().filter_map(|v| v.as_str()).collect();
         assert_eq!(req_names, vec!["title", "default"]);
@@ -432,11 +395,9 @@ mod tests {
 
     fn assert_valid_schema_recursive(val: &Value, path: &str) {
         if let Some(obj) = val.as_object() {
-            // Check forbidden keys
             for forbidden in &["$schema", "additionalProperties", "title", "default"] {
                 if obj.contains_key(*forbidden) && path != "root" && !path.ends_with(".properties")
                 {
-                    // Note: if the object itself is inside a property value, title/default metadata must not be present
                     panic!(
                         "Schema at '{}' contains forbidden keyword '{}'",
                         path, forbidden
@@ -444,7 +405,6 @@ mod tests {
                 }
             }
 
-            // Check required subset of properties
             if let Some(req) = obj.get("required").and_then(|v| v.as_array()) {
                 let props = obj.get("properties").and_then(|v| v.as_object());
                 for r in req {
@@ -486,14 +446,12 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
 
-            // 1. Gemini sanitization
             let gemini_params = sanitize_gemini_schema(&raw_params);
             assert_valid_schema_recursive(
                 &gemini_params,
                 &format!("gemini.tools[{}]:{}", idx, name),
             );
 
-            // 2. OpenAI normalization
             let openai_params = normalize_openai_schema(&raw_params);
             if let Some(req) = openai_params.get("required").and_then(|v| v.as_array()) {
                 let props = openai_params.get("properties").and_then(|v| v.as_object());

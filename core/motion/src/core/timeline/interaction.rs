@@ -1,9 +1,3 @@
-//! Fase 2E — Unified Object Interaction, Semantic Anchors & Attachment Dependency Graph.
-//!
-//! Computes a single `ResolvedWorldTransform` per entity (shared by renderer, camera,
-//! `focusTarget`, and `reachTarget`), resolves semantic anchors (`center`, `top`, `bottom`,
-//! `handle`, custom), supports `grab`/`release`/`attach`/`detach`/`push`/`place`, and rejects
-//! cyclic attachment graphs with `[CHECK]`.
 
 use crate::core::interpolation::Transform3D;
 use glam::{Quat, Vec3};
@@ -136,7 +130,6 @@ impl AttachmentGraph {
         self.edges.push(edge);
     }
 
-    /// Validates that attachment links form a DAG (zero cycles) and returns topological evaluation order.
     pub fn validate_acyclic(&self, all_entities: &[String]) -> Result<Vec<String>, String> {
         let mut parents_of: HashMap<&str, Vec<&str>> = HashMap::new();
         for e in &self.edges {
@@ -195,8 +188,6 @@ impl AttachmentGraph {
         Ok(order)
     }
 
-    /// Resolves unified world transforms + semantic anchors for all entities at time `t`
-    /// using static `local_transforms`.
     pub fn resolve_world_transforms(
         &self,
         local_transforms: &HashMap<String, Transform3D>,
@@ -217,8 +208,6 @@ impl AttachmentGraph {
         )
     }
 
-    /// Resolves unified world transforms + semantic anchors using a dynamic per-time sampler `sample_local(id, t)`,
-    /// guaranteeing carried objects align by semantic anchor (`handle`) and remain at their carried end pose on `Release`.
     pub fn resolve_world_transforms_with_sampler<F>(
         &self,
         entity_ids: &[String],
@@ -287,7 +276,6 @@ impl AttachmentGraph {
             let obj_c_anchors = custom_anchors.get(id).unwrap_or(&empty_map);
             let obj_ext = half_extents.get(id).copied().unwrap_or(Vec3::splat(0.1));
 
-            // 1. Apply active static attachment edge if within [from_t, to_t], or preserve release end pose if > to_t
             if let Some(edge) = self
                 .edges
                 .iter()
@@ -319,7 +307,6 @@ impl AttachmentGraph {
                 }
             }
 
-            // 2. Apply semantic interaction events in chronological order
             let mut evs: Vec<&InteractionEvent> = interactions
                 .iter()
                 .filter(|ev| ev.object_id == *id && t >= ev.from_t)
@@ -346,7 +333,6 @@ impl AttachmentGraph {
                                 attached_to = Some(ev.actor_id.clone());
                             }
                         } else if depth < 2 {
-                            // Persist carried world pose after `to_t` so Release/expiry stays at final resting spot
                             if let Some(end_t) = ev.to_t {
                                 let snap_end = self.resolve_world_transforms_inner(
                                     &sorted_ids,
@@ -456,8 +442,6 @@ pub struct PartnerHandoffState {
     pub within_tolerance: bool,
 }
 
-/// Evaluates synchronized two-character prop transfer / handshake phase, hand contact gap,
-/// and atomic ownership transfer (`gerak/FASE-5`). Rejects self-transfer or missing actors.
 pub fn evaluate_partner_handoff(
     spec: &PartnerHandoffSpec,
     giver_hand_pos: Vec3,
@@ -565,14 +549,12 @@ mod tests {
         ];
 
         let graph = AttachmentGraph::default();
-        // Before grab (t=0.5): cup stays at rest pos
         let r0 = graph
             .resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 0.5)
             .unwrap();
         assert!((r0["cup"].world.pos - Vec3::new(0.2, 0.8, 0.4)).length() < 1e-5);
         assert!(r0["cup"].attached_to.is_none());
 
-        // During grab (t=1.5): cup's "handle" anchor aligns onto hero HandR world anchor
         let r1 = graph
             .resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 1.5)
             .unwrap();
@@ -582,7 +564,6 @@ mod tests {
                 < 1e-5
         );
 
-        // Release without target_pos MUST keep object at its final carried pose (not snap back to t=0 rest pose!)
         let moving_interactions = vec![
             InteractionEvent {
                 id: "g".into(),
@@ -634,18 +615,15 @@ mod tests {
             )
             .unwrap();
         assert!(r_rel["cup"].attached_to.is_none());
-        // Hero moved to x=3.0 at t=1.5 release, plus HandR(0.25) - cup handle(0.06) = 3.19
         assert!((r_rel["cup"].anchor_world_pos(Some("handle")).x - 3.25).abs() < 1e-4);
         assert!(r_rel["cup"].world.pos.x > 3.0);
 
-        // After place (t=3.0): cup sits at target_pos detached
         let r2 = graph
             .resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 3.0)
             .unwrap();
         assert!(r2["cup"].attached_to.is_none());
         assert!((r2["cup"].world.pos - Vec3::new(1.5, 0.85, 0.8)).length() < 1e-5);
 
-        // Cycle detection rejects A -> B -> A with [CHECK]
         let mut cyclic = AttachmentGraph::default();
         cyclic.add_edge(AttachmentEdge {
             child_id: "a".into(),
@@ -668,7 +646,6 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("[CHECK]") && err.contains("cycle"));
 
-        // Partner handoff synchronizes phase, contact distance, and atomic ownership transfer
         let handoff = PartnerHandoffSpec {
             id: "pass_cup".into(),
             giver_actor_id: "aria".into(),

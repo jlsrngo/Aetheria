@@ -1,20 +1,8 @@
-//! Incremental Scene Dependency Graph (`SceneDepsgraph`) for [`crate::unified_scene::UnifiedScene`].
-//!
-//! Tracks per-entity and scene-level revisions plus dirty flags across the 6-engine pipeline:
-//! - **Geometry (`geom_rev` + deterministic `geometry::core::verify::mesh_deterministic_hash`)**: editing 1 `part_id`
-//!   invalidates UV, Rig, Material, and Pose ONLY for that entity — untouched parts remain clean.
-//! - **Material / Style (`mat_rev`, `style_rev`)**: editing materials or `StylePack` invalidates
-//!   material baking without touching Geometry, UV, Rig, or Pose.
-//! - **Rig (`rig_rev`)**: changing skeleton/bindings invalidates Rig + Pose without touching
-//!   Geometry, UV, or baked Materials.
-//! - **Pose / Motion / Physics (`pose_rev`)**: changing keyframes, motion timeline, Jolt, or XPBD
-//!   invalidates ONLY Pose/Skinning evaluation without touching Geometry, UV, Rig, or Materials.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Scene-wide monotonically increasing revision counters per evaluation stage.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneRevisions {
@@ -26,7 +14,6 @@ pub struct SceneRevisions {
     pub pose_rev: u64,
 }
 
-/// Per-entity dependency state and dirty flags tracked by [`SceneDepsgraph`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct EntityDirtyFlags {
@@ -40,7 +27,6 @@ pub struct EntityDirtyFlags {
     pub material_dirty: bool,
 }
 
-/// Lock-free hit/miss telemetry snapshot proving incremental evaluation skips unchanged stages.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DepsgraphStatsSnapshot {
@@ -92,7 +78,6 @@ impl AtomicDepsgraphStats {
     }
 }
 
-/// Incremental dependency graph owned by [`crate::unified_scene::UnifiedScene`].
 #[derive(Debug, Default)]
 pub struct SceneDepsgraph {
     revisions: SceneRevisions,
@@ -105,7 +90,6 @@ impl SceneDepsgraph {
         Self::default()
     }
 
-    /// Registers an initial entity with its deterministic Forma geometry hash and UV state.
     pub fn register_entity(&mut self, entity_id: &str, geom_hash: u64, has_uvs: bool) {
         self.revisions.geom_rev = self.revisions.geom_rev.max(1);
         let flags = EntityDirtyFlags {
@@ -121,8 +105,6 @@ impl SceneDepsgraph {
         self.entities.insert(entity_id.to_string(), flags);
     }
 
-    /// Marks ONLY `entity_id` dirty after a geometry edit (`new_geom_hash`).
-    /// Returns `true` if geometry actually changed (or entity was newly registered).
     pub fn mark_part_geometry_dirty(&mut self, entity_id: &str, new_geom_hash: u64) -> bool {
         if let Some(ent) = self.entities.get(entity_id) {
             if ent.geometry_hash == new_geom_hash && !ent.uv_dirty && !ent.material_dirty {
@@ -141,8 +123,6 @@ impl SceneDepsgraph {
         true
     }
 
-    /// Records that UV unwrap/pack completed cleanly for `entity_id`.
-    /// When `uvs_changed` is true, marks ONLY this entity's material dirty so textures rebake onto new UVs.
     pub fn mark_part_uv_clean(
         &mut self,
         entity_id: &str,
@@ -162,7 +142,6 @@ impl SceneDepsgraph {
         }
     }
 
-    /// Marks Rig/Skeleton dirty without invalidating Geometry, UVs, or baked Materials.
     pub fn mark_rig_dirty(&mut self) {
         self.revisions.rig_rev += 1;
         self.revisions.pose_rev += 1;
@@ -171,7 +150,6 @@ impl SceneDepsgraph {
         }
     }
 
-    /// Marks a single entity's rig binding clean at the current `rig_rev`.
     pub fn mark_part_rig_clean(&mut self, entity_id: &str) {
         let rig_rev = self.revisions.rig_rev.max(1);
         if let Some(ent) = self.entities.get_mut(entity_id) {
@@ -180,7 +158,6 @@ impl SceneDepsgraph {
         }
     }
 
-    /// Marks all entities' rig bindings clean at the current `rig_rev`.
     pub fn mark_all_rig_clean(&mut self) {
         let rig_rev = self.revisions.rig_rev.max(1);
         for ent in self.entities.values_mut() {
@@ -189,7 +166,6 @@ impl SceneDepsgraph {
         }
     }
 
-    /// Marks Material System dirty for all entities without touching Geometry, UV, Rig, or Pose.
     pub fn mark_material_dirty(&mut self) {
         self.revisions.mat_rev += 1;
         for ent in self.entities.values_mut() {
@@ -197,14 +173,12 @@ impl SceneDepsgraph {
         }
     }
 
-    /// Marks ONLY a single entity's material dirty without touching other entities or Geometry/Rig/Pose.
     pub fn mark_part_material_dirty(&mut self, entity_id: &str) {
         self.revisions.mat_rev += 1;
         let entry = self.entities.entry(entity_id.to_string()).or_default();
         entry.material_dirty = true;
     }
 
-    /// Records a StylePack update; only invalidates baked materials when `affects_baked_textures` is true.
     pub fn mark_style_dirty(&mut self, affects_baked_textures: bool) {
         self.revisions.style_rev += 1;
         if affects_baked_textures {
@@ -212,7 +186,6 @@ impl SceneDepsgraph {
         }
     }
 
-    /// Marks a single entity's baked material clean at `(current_geom_hash, revisions.mat_rev)`.
     pub fn mark_part_material_clean(&mut self, entity_id: &str, geom_hash: u64) {
         let mat_rev = self.revisions.mat_rev;
         let entry = self.entities.entry(entity_id.to_string()).or_default();
@@ -221,12 +194,10 @@ impl SceneDepsgraph {
         entry.material_dirty = false;
     }
 
-    /// Marks Pose/Motion/Physics dirty without touching Geometry, UV, Rig bindings, or Materials.
     pub fn mark_pose_dirty(&mut self) {
         self.revisions.pose_rev += 1;
     }
 
-    /// Returns true if `entity_id` needs UV verification/unwrap (dirty flag or content hash changed).
     pub fn needs_uv_unwrap(&self, entity_id: &str, current_geom_hash: u64) -> bool {
         match self.entities.get(entity_id) {
             Some(ent) => ent.uv_dirty || ent.geometry_hash != current_geom_hash,
@@ -234,7 +205,6 @@ impl SceneDepsgraph {
         }
     }
 
-    /// Returns true if `entity_id` needs Material Core re-baking (dirty flag, `mat_rev`, or `geom_hash` changed).
     pub fn needs_material_bake(&self, entity_id: &str, current_geom_hash: u64) -> bool {
         match self.entities.get(entity_id) {
             Some(ent) => {
@@ -299,7 +269,6 @@ impl SceneDepsgraph {
     }
 }
 
-/// Deterministic 64-bit FNV-1a hasher helper for self-validating depsgraph/datablock keys.
 pub struct DeterministicHasher {
     state: u64,
 }
@@ -343,12 +312,7 @@ impl DeterministicHasher {
     }
 }
 
-// ---------------------------------------------------------------------------
-// K-WF6: true dependency DAG (nodes/components, builder pipelines,
-// cycle detection, dirty propagation, parallel batches, CoW).
-// ---------------------------------------------------------------------------
 
-/// Depsgraph component kinds (K-WF6, Blender DEG components subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DepsComponent {
@@ -365,7 +329,6 @@ pub enum DepsComponent {
 }
 
 impl DepsComponent {
-    /// Deterministic tie-break rank for ready-set ordering.
     pub fn rank(&self) -> u8 {
         match self {
             DepsComponent::Id => 0,
@@ -382,7 +345,6 @@ impl DepsComponent {
     }
 }
 
-/// One depsgraph node (K-WF6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DepsNode {
@@ -410,7 +372,6 @@ impl DepsNode {
     }
 }
 
-/// Directed relation `from` must evaluate before `to` (K-WF6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DepsRelation {
@@ -418,7 +379,6 @@ pub struct DepsRelation {
     pub to: String,
 }
 
-/// Builder pipeline selector (K-WF6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildPipeline {
     AllObjects,
@@ -428,7 +388,6 @@ pub enum BuildPipeline {
     Render,
 }
 
-/// True dependency DAG over scene components (K-WF6).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DepsGraph {
@@ -489,9 +448,6 @@ impl DepsGraph {
         out
     }
 
-    /// Kahn topological order (deterministic: ready set ordered by
-    /// component rank then id). Cycles are `[CHECK]` errors naming
-    /// the stuck nodes — never a hang.
     pub fn evaluation_order(&self) -> Result<Vec<String>, String> {
         let succ = self.successors();
         let pred = self.predecessors();
@@ -532,8 +488,6 @@ impl DepsGraph {
         Ok(order)
     }
 
-    /// Parallel evaluation batches by topological level (K-WF6
-    /// scheduler): nodes in one batch are mutually independent.
     pub fn parallel_batches(&self) -> Result<Vec<Vec<String>>, String> {
         let order = self.evaluation_order()?;
         let pred = self.predecessors();
@@ -557,8 +511,6 @@ impl DepsGraph {
         Ok(batches)
     }
 
-    /// Downstream dirty propagation (K-WF6): changed nodes plus
-    /// every transitive dependent.
     pub fn dependents_of(&self, changed: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
         self.evaluation_order()?;
         let succ = self.successors();
@@ -582,8 +534,6 @@ impl DepsGraph {
         Ok(seen)
     }
 
-    /// Returns a graph retaining only nodes for visible entities
-    /// (K-WF6 visibility sync) plus global (entity-less) nodes.
     pub fn filter_visible_entities(&self, visible: &std::collections::HashSet<String>) -> DepsGraph {
         let nodes: BTreeMap<String, DepsNode> = self
             .nodes
@@ -617,12 +567,6 @@ impl DepsGraph {
         format!("{entity}:{suffix}")
     }
 
-    /// Builds the standard per-entity pipeline (K-WF6 builder):
-    /// time → transform → rig → geometry → shading, parameters →
-    /// shading; collection/view-layer variants add group nodes;
-    /// compositor/render add global sequencer → compositor nodes.
-    /// `include` filters entities (ViewLayer); `collection_of`
-    /// maps entity → collection id (Collection/ViewLayer).
     pub fn build(
         pipeline: BuildPipeline,
         entity_ids: &[String],
@@ -683,9 +627,6 @@ impl DepsGraph {
     }
 }
 
-/// Copy-on-write evaluation snapshot (K-WF6): evaluations mutate a
-/// working clone so authoring data is never disturbed; `commit`
-/// writes back, `rollback` discards.
 #[derive(Debug, Clone)]
 pub struct CowSnapshot<S: Clone> {
     committed: S,
@@ -700,7 +641,6 @@ impl<S: Clone> CowSnapshot<S> {
         }
     }
 
-    /// Starts (or returns) the isolated working copy.
     pub fn begin(&mut self) -> &mut S {
         if self.working.is_none() {
             self.working = Some(self.committed.clone());
@@ -708,12 +648,10 @@ impl<S: Clone> CowSnapshot<S> {
         self.working.as_mut().expect("working just set")
     }
 
-    /// Effective state: working copy when begun, else committed.
     pub fn read(&self) -> &S {
         self.working.as_ref().unwrap_or(&self.committed)
     }
 
-    /// Untouched authoring state (proof of isolation).
     pub fn peek_committed(&self) -> &S {
         &self.committed
     }
@@ -722,7 +660,6 @@ impl<S: Clone> CowSnapshot<S> {
         self.working.is_some()
     }
 
-    /// Writeback sync: working copy becomes committed.
     pub fn commit(&mut self) -> Option<S> {
         self.working.take().map(|w| {
             self.committed = w.clone();
@@ -730,7 +667,6 @@ impl<S: Clone> CowSnapshot<S> {
         })
     }
 
-    /// Discards the working copy; committed state is untouched.
     pub fn rollback(&mut self) {
         self.working = None;
     }
@@ -758,7 +694,6 @@ mod tests {
         assert!(dg.needs_material_bake("head", 999));
         assert!(dg.entity_flags("head").unwrap().rig_dirty);
 
-        // Sibling entity "torso" remains completely clean across UV, Rig, and Material.
         assert!(!dg.needs_uv_unwrap("torso", 222));
         assert!(!dg.needs_material_bake("torso", 222));
         assert!(!dg.entity_flags("torso").unwrap().rig_dirty);
@@ -772,7 +707,6 @@ mod tests {
         dg.mark_part_material_clean("body", 42);
         let r0 = dg.revisions();
 
-        // Pose edit bumps ONLY pose_rev.
         dg.mark_pose_dirty();
         let r1 = dg.revisions();
         assert_eq!(r1.geom_rev, r0.geom_rev);
@@ -783,7 +717,6 @@ mod tests {
         assert!(!dg.needs_material_bake("body", 42));
         assert!(!dg.needs_uv_unwrap("body", 42));
 
-        // Material edit bumps ONLY mat_rev; geometry, UV, rig, and pose stay intact.
         dg.mark_material_dirty();
         let r2 = dg.revisions();
         assert_eq!(r2.geom_rev, r1.geom_rev);
@@ -796,7 +729,6 @@ mod tests {
         assert!(!dg.entity_flags("body").unwrap().rig_dirty);
     }
 
-    /// K-WF6: DAG ordering, cycle detection, propagation, batches.
     #[test]
     fn dag_order_cycle_dependents_batches() {
         let mut g = DepsGraph::new();
@@ -827,7 +759,6 @@ mod tests {
         assert!(err.contains("cycle"), "{err}");
     }
 
-    /// K-WF6: builder pipelines + visibility filter + CoW isolation.
     #[test]
     fn dag_builders_visibility_cow() {
         let entities = vec!["e1".to_string(), "e2".to_string()];

@@ -1,13 +1,3 @@
-//! Pure-Rust USD mesh importer for ASCII (`.usda`) and binary crate
-//! (`.usdc`, PXR-USDC) stages.
-//!
-//! Supports `def Mesh` geometry (`points` + `.timeSamples`, `faceVertexCounts`,
-//! `faceVertexIndices`, `orientation = "leftHanded"` winding), `primvars:st` +
-//! additional named `primvars:*` UV layers (`F20`), `normals` / `primvars:normals`
-//! with explicit `uniform`/`constant`/`faceVarying`/`vertex` interpolation (`F9`),
-//! `primvars:displayColor` (`F22`), per-prim & ancestor-chain `xformOpOrder`
-//! matrices including `xformOp:transform` (`.timeSamples` indexed by `sample_index`,
-//! `F11`/`F13`), stage `upAxis`, and `metersPerUnit` scaling (`F25`).
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
@@ -996,9 +986,6 @@ fn read_usdc_toc(bytes: &[u8]) -> Result<Vec<UsdcSection>, String> {
         return Err("USDC missing PXR-USDC header".into());
     }
     let toc_offset = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
-    // Audit REG-N5: checked arithmetic so corrupt offsets near
-    // usize::MAX wrap (release) or overflow-panic (debug) instead of
-    // bypassing the bounds check and panicking on slicing.
     let toc_end = toc_offset
         .checked_add(8)
         .ok_or_else(|| "USDC TOC offset overflow".to_string())?;
@@ -1029,16 +1016,6 @@ fn read_usdc_toc(bytes: &[u8]) -> Result<Vec<UsdcSection>, String> {
     Ok(sections)
 }
 
-// ---- PXR-USDC binary crate decoding (GEO-03) ----
-//
-// Framing follows OpenUSD `pxr/usd/sdf/crateFile.cpp`,
-// `pxr/usd/sdf/integerCoding.cpp`, and `pxr/base/tf/fastCompression.cpp`:
-// every compressed-integer array is `[compSize u64][TfFastCompression data]`,
-// where the TfFastCompression stream starts with a chunk-count byte
-// (0 = one LZ4 block follows; otherwise that many `[i32 size][LZ4 block]`
-// chunks). Integer coding stores the most-common delta, then 2-bit codes
-// (00 common, 01 small, 10 medium, 11 large), then the variable-length
-// deltas; deeper details are in `usdc_read_compressed_ints`.
 
 const USDC_MAX_DECOMPRESSED: usize = 512 * 1024 * 1024;
 
@@ -1161,8 +1138,6 @@ fn usdc_lz4_block(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// TfFastCompression decompression: byte 0 is the chunk count
-/// (0 = single LZ4 block, otherwise `[i32 size][block]` per chunk).
 fn usdc_tf_decompress(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
     if max_out > USDC_MAX_DECOMPRESSED {
         return Err("USDC decompressed size exceeds 512MB safety cap".into());
@@ -1188,16 +1163,10 @@ fn usdc_tf_decompress(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
         out.extend_from_slice(&usdc_lz4_block(chunk, remaining)?);
     }
     if pos != rest.len() {
-        // Tolerate trailing padding bytes in the declared compressed size.
     }
     Ok(out)
 }
 
-/// Decode one Sdf_IntegerCompression stream. `is64` selects the 64-bit
-/// variant (small = i16, medium = i32, large = i64) over the 32-bit one
-/// (small = i8, medium = i16, large = i32). Results are sign-extended to
-/// i64; 32-bit accumulation wraps in i32 exactly like the C++ decoder, so
-/// the field-set sentinel reads back as -1.
 fn usdc_read_compressed_ints(
     buf: &[u8],
     pos: &mut usize,
@@ -1210,7 +1179,6 @@ fn usdc_read_compressed_ints(
         return Ok(Vec::new());
     }
     let elem: usize = if is64 { 8 } else { 4 };
-    // Audit F28: checked arithmetic so corrupt counts cannot overflow.
     let codes_len = count
         .checked_mul(2)
         .and_then(|n| n.checked_add(7))
@@ -1224,9 +1192,6 @@ fn usdc_read_compressed_ints(
     if raw.len() < elem + codes_len {
         return Err("USDC compressed-int payload too short".into());
     }
-    // Each encoded int occupies at least 2 bits, so a count far beyond the
-    // decompressed payload size is corrupt; reject before allocating the
-    // output vector from the untrusted count.
     if count > raw.len().saturating_sub(elem).saturating_mul(4).saturating_add(7) {
         return Err("USDC compressed-int count exceeds payload size".into());
     }
@@ -1283,10 +1248,9 @@ fn usdc_section<'a>(
         .ok_or_else(|| format!("USDC section '{name}' exceeds file bounds"))
 }
 
-type UsdcVersion = (u8, u8, u8); // (major, minor, patch)
+type UsdcVersion = (u8, u8, u8);
 
 fn usdc_array_count(buf: &[u8], pos: &mut usize, ver: UsdcVersion) -> Result<usize, String> {
-    // Crate >= 0.7.0 stores array sizes as u64; earlier crates use u32.
     let n = if ver.0 > 0 || ver.1 >= 7 {
         usdc_u64(buf, pos)?
     } else {
@@ -1315,7 +1279,6 @@ fn usdc_vec3_scalar(bytes: &[u8], rep: UsdcRep) -> Result<[f64; 3], String> {
         return Err("USDC expected scalar vec3, got array".into());
     }
     if rep.is_inlined() {
-        // Inline vec encoding: each component as a packed int8.
         let le = (rep.payload as u32).to_le_bytes();
         return Ok([le[0] as i8 as f64, le[1] as i8 as f64, le[2] as i8 as f64]);
     }
@@ -1485,8 +1448,6 @@ fn usdc_int_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<i6
         return usdc_read_compressed_ints(bytes, &mut pos, count, is64);
     }
     if rep.is_compressed() && count < 16 {
-        // Follows upstream: small arrays flagged compressed are stored
-        // contiguously anyway.
     }
     let total = count
         .checked_mul(elem_size)
@@ -1657,8 +1618,6 @@ fn usdc_timesample_rep_at(
     ver: UsdcVersion,
     sample_index: usize,
 ) -> Option<UsdcRep> {
-    // OpenUSD crate TimeSamples layout: [times_rep: u64 (at payload+0?)] or recursive ValueRep.
-    // Standard OpenUSD TimeSamples encodes times_rep: u64 + values_offset + value reps.
     if ts_rep.is_inlined() || ts_rep.payload == 0 {
         return None;
     }
@@ -1717,7 +1676,6 @@ fn read_usdc_bytes_with_limits(
         ));
     }
 
-    // TOKENS: [numTokens u64][uncompSize u64][compSize u64][TfFastCompression]
     let tok_sec = usdc_section(bytes, &sections, "TOKENS")?;
     let mut pos = 0usize;
     let num_tokens = usdc_u64(tok_sec, &mut pos)? as usize;
@@ -1728,8 +1686,6 @@ fn read_usdc_bytes_with_limits(
     if raw_tokens.len() != uncomp_size {
         return Err("USDC TOKENS decompressed size mismatch".into());
     }
-    // Audit F28: each token needs at least its NUL terminator byte; reject
-    // header counts that cannot fit before allocating from the count.
     if num_tokens > raw_tokens.len() + 1 {
         return Err(format!(
             "USDC TOKENS claims {num_tokens} tokens but payload holds at most {}",
@@ -1750,7 +1706,6 @@ fn read_usdc_bytes_with_limits(
         ));
     }
 
-    // FIELDS: [numFields u64][compressed token indexes][repsSize u64][TfFastCompression of u64 reps]
     let fields_sec = usdc_section(bytes, &sections, "FIELDS")?;
     let mut pos = 0usize;
     let num_fields = usdc_u64(fields_sec, &mut pos)? as usize;
@@ -1772,14 +1727,11 @@ fn read_usdc_bytes_with_limits(
         fields.push((tok_idx, usdc_decode_rep(raw)));
     }
 
-    // FIELDSETS: [numFieldSetVals u64][compressed ints], flat groups of
-    // field indexes terminated by the sentinel FieldIndex (~0u32 == -1).
     let fs_sec = usdc_section(bytes, &sections, "FIELDSETS")?;
     let mut pos = 0usize;
     let num_fs_vals = usdc_u64(fs_sec, &mut pos)? as usize;
     let fieldsets = usdc_read_compressed_ints(fs_sec, &mut pos, num_fs_vals, false)?;
 
-    // PATHS: [totalPaths u64][encodedPaths u64][pathIndexes][elementTokenIndexes][jumps]
     let paths_sec = usdc_section(bytes, &sections, "PATHS")?;
     let mut pos = 0usize;
     let total_paths = usdc_u64(paths_sec, &mut pos)? as usize;
@@ -1787,15 +1739,11 @@ fn read_usdc_bytes_with_limits(
     let path_indexes = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
     let elem_tokens = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
     let jumps = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
-    // Audit F28: total paths can only modestly exceed the encoded count
-    // (unencoded entries are empty paths); bound the allocation by it too.
     if total_paths > encoded_paths.saturating_mul(2).saturating_add(16) {
         return Err("USDC PATHS total path count implausible for encoded count".into());
     }
     let mut paths: Vec<Option<String>> = vec![None; total_paths];
     {
-        // Iterative form of _BuildDecompressedPathsImpl: sibling subtrees
-        // are pushed on a stack and processed after the child subtree.
         let mut stack: Vec<(usize, Option<String>)> = vec![(0, None)];
         while let Some((start, start_parent)) = stack.pop() {
             let mut cur = start;
@@ -1854,7 +1802,6 @@ fn read_usdc_bytes_with_limits(
         .map(|(i, p)| p.ok_or_else(|| format!("USDC PATHS path {i} was never encoded")))
         .collect::<Result<_, _>>()?;
 
-    // SPECS: [numSpecs u64][pathIndexes][fieldSetIndexes][specTypes]
     let specs_sec = usdc_section(bytes, &sections, "SPECS")?;
     let mut pos = 0usize;
     let num_specs = usdc_u64(specs_sec, &mut pos)? as usize;
@@ -1862,7 +1809,6 @@ fn read_usdc_bytes_with_limits(
     let spec_fieldsets = usdc_read_compressed_ints(specs_sec, &mut pos, num_specs, false)?;
     let spec_types = usdc_read_compressed_ints(specs_sec, &mut pos, num_specs, false)?;
 
-    // Assemble prims from specs. Spec types: 1 attribute, 6 prim, 7 pseudo-root.
     let mut root_fields: HashMap<String, UsdcRep> = HashMap::new();
     let mut prims: Vec<UsdcPrimInfo> = Vec::new();
     let mut prim_by_path: HashMap<String, usize> = HashMap::new();
@@ -1895,7 +1841,6 @@ fn read_usdc_bytes_with_limits(
             .clone();
         let fs_start = usize::try_from(spec_fieldsets[s] as i32 as u32)
             .map_err(|_| "USDC SPECS field-set index overflow".to_string())?;
-        // Field-set entries from fs_start until the -1 sentinel.
         let mut spec_fields: Vec<(String, UsdcRep)> = Vec::new();
         let mut f = fs_start;
         while f < fieldsets.len() {
@@ -2004,7 +1949,6 @@ fn read_usdc_bytes_with_limits(
         let counts = usdc_checked_usize(&counts_i, "faceVertexCounts")?;
         let indices_i = usdc_int_array(bytes, indices_rep, ver)?;
         let indices = usdc_checked_usize(&indices_i, "faceVertexIndices")?;
-        // EF-N5 residual (USDC analog of the USDA check above).
         if orig_pts.is_empty() {
             return Err("USDC Mesh prim has empty points".into());
         }
@@ -2020,7 +1964,6 @@ fn read_usdc_bytes_with_limits(
             .and_then(|&rep| usdc_token(&tokens, rep).ok())
             .is_some_and(|t| t == "leftHanded");
 
-        // Ancestor xform chain, innermost prim first (GEO-03, F11).
         let level_mats: Vec<[f64; 16]> = {
             let mut levels: Vec<String> = vec![prim.path.clone()];
             let mut cur = prim.path.clone();
@@ -2107,7 +2050,6 @@ fn read_usdc_bytes_with_limits(
             })
             .collect();
 
-        // Audit F20: collect primary `primvars:st` + any extra Vec2f `primvars:*` UV layers.
         struct ParsedUsdcUv {
             name: String,
             uvs: Vec<[f32; 2]>,
@@ -2210,7 +2152,6 @@ fn read_usdc_bytes_with_limits(
             _ => Vec::new(),
         };
 
-        // Audit F22: `primvars:displayColor` or custom color3*/color4* primvars (e.g. Blender `primvars:Col`).
         let color_attr: Option<String> = if prim.attrs.contains_key("primvars:displayColor") {
             Some("primvars:displayColor".to_string())
         } else {
@@ -2441,7 +2382,6 @@ fn read_usdc_bytes_with_limits(
     Ok(mesh)
 }
 
-/// Import a USD (`.usda` ASCII stage or `.usdc` PXR-USDC binary crate) mesh with sample selection.
 pub fn read_usd_bytes_with_options(
     bytes: &[u8],
     max_bytes: usize,
@@ -2462,7 +2402,6 @@ pub fn read_usd_bytes_with_options(
     }
 }
 
-/// Import a USD (`.usda` ASCII stage or `.usdc` PXR-USDC binary crate) mesh with limits.
 pub fn read_usd_bytes_with_limits(
     bytes: &[u8],
     max_bytes: usize,
@@ -2508,8 +2447,6 @@ def Mesh "Quad" {
 
     #[test]
     fn usda_invalid_tokens_error_instead_of_shifting_indices() {
-        // Audit F30 regression: a non-finite point tuple or an unparseable
-        // count/index token must error, never silently drop + shift.
         let bad_point = r#"#usda 1.0
 (
     upAxis = "Z"
@@ -2521,12 +2458,8 @@ def Mesh "Quad" {
 }
 "#;
         assert!(read_usd_bytes_with_limits(bad_point.as_bytes(), 1024 * 1024, 1000).is_err());
-        // Audit REG-N3: a tuple whose tokens are all unparseable must also
-        // error (previously dropped, shifting subsequent point indices).
         let bad_token = bad_point.replace("(nan, 0, 0)", "(x, y, z)");
         assert!(read_usd_bytes_with_limits(bad_token.as_bytes(), 1024 * 1024, 1000).is_err());
-        // Audit EF-N5: a Mesh prim with points but no faceVertexCounts
-        // must error instead of being silently skipped.
         let no_counts = r#"#usda 1.0
 (
     upAxis = "Z"
@@ -2548,8 +2481,6 @@ def Mesh "Quad" {
 }
 "#;
         assert!(read_usd_bytes_with_limits(bad_count.as_bytes(), 1024 * 1024, 1000).is_err());
-        // Audit REG-N3 residual: an empty token inside a tuple must
-        // error, not be dropped into a shorter tuple with shifted arity.
         let valid_quad = r#"#usda 1.0
 (
     upAxis = "Z"
@@ -2561,19 +2492,11 @@ def Mesh "Quad" {
 }
 "#;
         assert!(read_usd_bytes_with_limits(valid_quad.as_bytes(), 1024 * 1024, 1000).is_ok());
-        // Audit REG-N3 residual (direct): an empty token inside a tuple
-        // must error. Dropping it turns a 4-token tuple into an accepted
-        // 3-token tuple with shifted semantics.
         assert!(parse_tuples("(1,,2)").is_err());
         assert!(parse_tuples("(1,2,)").is_err());
         assert!(parse_tuples("(1, 2, 3)").is_ok());
-        // Same hole through the public importer: (1,, 0, 9) must not be
-        // accepted as the point (1, 0, 9).
         let hole = valid_quad.replace("(1, 0, 0)", "(1,, 0, 9)");
         assert!(read_usd_bytes_with_limits(hole.as_bytes(), 1024 * 1024, 1000).is_err());
-        // Audit EF-N5 residual: present-but-empty topology/point arrays
-        // must error, not silently skip the prim. A second prim after a
-        // valid one discriminates: skipping it would import Ok.
         const EXTRA_EMPTY_COUNTS: &str = r#"
 def Mesh "EmptyCounts" {
     point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
@@ -2599,14 +2522,11 @@ def Mesh "EmptyIndices" {
             let combined = format!("{valid_quad}{extra}");
             assert!(read_usd_bytes_with_limits(combined.as_bytes(), 1024 * 1024, 1000).is_err());
         }
-        // The valid quad on its own still imports after the extras fail.
         assert!(read_usd_bytes_with_limits(valid_quad.as_bytes(), 1024 * 1024, 1000).is_ok());
     }
 
     #[test]
     fn usdc_toc_huge_offset_errors_without_panic() {
-        // Audit REG-N5 regression: toc_offset near usize::MAX must Err via
-        // checked arithmetic, never wrap the bounds check and panic.
         let mut hdr = b"PXR-USDC\x00\x08\x00\x00\x00\x00\x00\x00".to_vec();
         hdr.extend_from_slice(&(u64::MAX - 1).to_le_bytes());
         hdr.resize(96, 0);
@@ -2615,8 +2535,6 @@ def Mesh "EmptyIndices" {
 
     #[test]
     fn usdc_compressed_ints_reject_huge_count_without_panic() {
-        // Audit F28 regression: count near usize::MAX must Err via checked
-        // arithmetic, never overflow-panic or attempt a giant allocation.
         let buf = [1u8, 0, 0, 0, 0, 0, 0, 0, 0];
         let mut pos = 0usize;
         assert!(usdc_read_compressed_ints(&buf, &mut pos, usize::MAX / 2 + 1, false).is_err());
@@ -2625,8 +2543,7 @@ def Mesh "EmptyIndices" {
     #[test]
     fn usdc_validates_pxr_header_and_toc_cleanly() {
         let mut hdr = b"PXR-USDC\x00\x08\x00\x00\x00\x00\x00\x00".to_vec();
-        hdr.extend_from_slice(&24u64.to_le_bytes()); // toc_offset
-        // Empty TOC with 0 sections -> missing TOKENS error without panic
+        hdr.extend_from_slice(&24u64.to_le_bytes());
         hdr.extend_from_slice(&0u64.to_le_bytes());
         hdr.resize(96, 0);
         let err = read_usd_bytes_with_limits(&hdr, 1024 * 1024, 1000).unwrap_err();
@@ -2635,17 +2552,10 @@ def Mesh "EmptyIndices" {
 
     #[test]
     fn usdc_blender_cube_fixture_decodes_meshes_uvs_and_uniform_normals() {
-        // GEO-03: real PXR-USDC crate exported by Blender 5.3.1 from its
-        // default scene (two overlapping unit cubes under Xform prims).
-        // Exercises TOKENS/FIELDS/FIELDSETS/PATHS/SPECS, compressed-int
-        // arrays (faceVertexIndices, primvars:st:indices), Vec3f points,
-        // faceVarying UV indices, and uniform-interpolation normals
-        // (one normal per face).
         let bytes = include_bytes!("test_fixtures/blender_cube.usdc");
         let m = read_usd_bytes_with_limits(bytes, 1024 * 1024, 10_000).unwrap();
         assert_eq!(m.faces.len(), 12);
         assert_eq!(m.verts.len(), 8);
-        // Two coincident closed cubes: signed volume double-counts.
         assert!(
             (m.signed_volume().abs() - 16.0).abs() < 1e-6,
             "signed volume {}",
@@ -2665,7 +2575,6 @@ def Mesh "EmptyIndices" {
         assert!(
             matches!(m.verts.first(), Some(v) if v.x.abs() == 1.0 && v.y.abs() == 1.0 && v.z.abs() == 1.0)
         );
-        // Audit F6: uniform normals persist per corner on every face.
         assert!(
             m.faces
                 .iter()
@@ -2677,7 +2586,6 @@ def Mesh "EmptyIndices" {
 
     #[test]
     fn usda_xform_ops_transform_points() {
-        // GEO-03: per-prim xformOp TRS applies as T + Rz*Ry*Rx * (S ∘ p).
         let usda = r#"#usda 1.0
 (
     upAxis = "Z"
@@ -2725,7 +2633,6 @@ def Mesh "Quad" {
             "stored unit +z normals expected: {:?}",
             m.vertex_normals
         );
-        // Audit F6: per-corner split normals on the face too.
         assert_eq!(m.faces.len(), 1);
         assert!(
             m.faces[0]
@@ -2740,8 +2647,6 @@ def Mesh "Quad" {
 
     #[test]
     fn usda_parent_prim_xform_chain_transforms_points() {
-        // GEO-03: ancestor xformOps compose innermost-first around the
-        // mesh's own ops: S(2,1,1) -> Rz90 -> parent T(10,0,0).
         let usda = r#"#usda 1.0
 (
     upAxis = "Z"
@@ -2809,18 +2714,13 @@ def Xform "Root" {
 }
 "#;
         let m0 = read_usd_bytes_with_options(usda.as_bytes(), 1024 * 1024, 1000, 0).unwrap();
-        // metersPerUnit = 0.01 -> sample 0: x = (100 + [0, 100]) * 0.01 = [1.0, 2.0]
         let bb0 = m0.aabb();
         assert!((bb0.min.x - 1.0).abs() < 1e-6 && (bb0.max.x - 2.0).abs() < 1e-6, "got {bb0:?}");
-        // orientation = leftHanded reverses ring [0,1,2,3] -> [3,2,1,0], flipping geometric normal -Z
         assert!(m0.face_normal(0).z < -0.5, "expected reversed winding, got {:?}", m0.face_normal(0));
-        // F9 constant plain normals
         assert!(m0.vertex_normals.iter().all(|n| n.z < -0.99));
-        // F20 named UV layers + F22 displayColor
         assert!(m0.uv_layers.contains_key("LightMap"));
         assert!((m0.faces[0].colors[0][0] - 1.0).abs() < 1e-6);
 
-        // F11 + F13 timeSamples at sample_index = 1: x = (500 + [0, 200]) * 0.01 = [5.0, 7.0]
         let m1 = read_usd_bytes_with_options(usda.as_bytes(), 1024 * 1024, 1000, 1).unwrap();
         let bb1 = m1.aabb();
         assert!((bb1.min.x - 5.0).abs() < 1e-6 && (bb1.max.x - 7.0).abs() < 1e-6, "got {bb1:?}");

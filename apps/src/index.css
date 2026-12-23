@@ -7,7 +7,6 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 }
 
-/* Rounded is the house style now; old rounded-none call sites inherit this value. */
 .rounded-none {
   border-radius: var(--radius-control) !important;
 }
@@ -111,7 +110,6 @@
   }
 
   [data-theme="neobrutalism"], .neobrutalism {
-    /* Authentic Neo-Brutalism Triadic Palette (Acid Lime #CCFF00 + Warm Orange #FF9F43 + Lavender Purple #B388FF + Warm Cream Canvas + Crisp Thin 1px Ink Outlines) */
     --bg-app: #F6EFEA;
     --bg-main: #FBF7F4;
     --bg-header: #F6EFEA;
@@ -152,12 +150,10 @@
     color-scheme: light;
   }
 
-  /* Neo-Brutalism Clean Thin 1px Ink Outlines & Triadic Pop Accents */
   [data-theme="neobrutalism"] footer {
     background-color: #FBF7F4 !important;
   }
 
-  /* Angled hard drop-shadow strictly on Neo-Brutalism Icon Badges & SVG Icons */
   [data-theme="neobrutalism"] .neo-icon-badge {
     box-shadow: 2px 2px 0px #141413 !important;
   }
@@ -166,7 +162,6 @@
     filter: drop-shadow(1.5px 1.5px 0px #141413);
   }
 
-  /* Neo-Brutalism Popups, Dropdown Menus & Modals */
   [data-theme="neobrutalism"] [role="menu"] {
     background-color: #FFFDFB !important;
     border: 2px solid #141413 !important;
@@ -190,7 +185,6 @@
     color: #141413 !important;
   }
 
-  /* Primary CTA buttons in Neo-Brutalism turn Acid Lime (#CCFF00) with Crisp 1px Ink Border */
   [data-theme="neobrutalism"] button[class*="bg-[#cf6613]"]:not([role="switch"]),
   [data-theme="neobrutalism"] button[class*="bg-[var(--text-primary)]"]:not([role="switch"]) {
     background-color: #CCFF00 !important;
@@ -204,7 +198,6 @@
     background-color: #FF9F43 !important;
   }
 
-  /* Neo-Brutalism High-Contrast Toggle Switch */
   [data-theme="neobrutalism"] button[role="switch"],
   [data-theme="neobrutalism"] .neo-switch {
     border: 2px solid #141413 !important;
@@ -226,7 +219,6 @@
     box-shadow: none !important;
   }
 
-  /* Status Pills & Badges in Warm Orange (#FF9F43) with Crisp 1px Ink Border */
   [data-theme="neobrutalism"] span[class*="bg-[#cf6613]"] {
     background-color: #FF9F43 !important;
     color: #141413 !important;
@@ -247,7 +239,6 @@
     transition: background-color 0.15s ease, color 0.15s ease;
   }
 
-  /* Modern Thin Custom Scrollbar */
   ::-webkit-scrollbar {
     width: 5px;
     height: 5px;
@@ -266,13 +257,11 @@
     background: var(--scrollbar-thumb-hover);
   }
 
-  /* Firefox support */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 
-  /* Serif italic placeholder styling for chat inputs */
   .placeholder-serif::placeholder {
     font-family: 'Instrument Serif', 'Playfair Display', serif;
     font-style: italic;
@@ -281,31 +270,26 @@
     opacity: 1;
   }
 
-  /* Serif italic text matching the chat placeholder font */
   .serif-italic {
     font-family: 'Instrument Serif', 'Playfair Display', serif;
     font-style: italic;
     font-weight: 400;
   }
 
-  /* Noto Serif Display SemiCondensed Medium */
   .font-noto-serif {
     font-family: 'Noto Serif Display', Georgia, serif;
     font-stretch: 87.5%;
     font-weight: 500;
   }
 
-  /* Inter Font */
   .font-inter {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
 
-  /* Monospace Font matching Docs Header */
   .font-mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   }
 
-  /* Hide scrollbar but keep scrolling */
   .no-scrollbar {
     scrollbar-width: none;
   }
@@ -313,7 +297,6 @@
     display: none;
   }
 
-  /* React Flow Full Dark Theme & Watermark Removal */
   .react-flow__attribution {
     display: none !important;
   }
@@ -356,7 +339,6 @@
 }
 
 
-/* Sonner Toast High-Contrast Theme Enforcement */
 [data-sonner-toaster] [data-sonner-toast] {
   background-color: var(--bg-card) !important;
   color: var(--text-primary) !important;
@@ -376,13 +358,11 @@
   color: var(--text-primary) !important;
 }
 
-/* Aetheria HTML Motion Player Controls */
 div[data-html-motion-player] {
   border-radius: 12px;
   font-family: 'Inter', system-ui, sans-serif;
 }
 
-/* Hide scrollbar for Chrome, Safari, Edge, Firefox */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

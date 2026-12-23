@@ -1,4 +1,3 @@
-//! `unified_set_motion` action and Universal Motion doc parsing.
 use serde_json::{json, Value};
 
 use super::args::forma_str_arg;

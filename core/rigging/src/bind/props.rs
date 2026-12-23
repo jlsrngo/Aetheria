@@ -1,4 +1,3 @@
-//! 3D Interactive World Props & Articulated Ropes (`rope_3d`, `prop_chest`, `prop_door`).
 
 use crate::bind::rigid::{bind_rigid_assembly, PartInput};
 use crate::core::{
@@ -11,7 +10,6 @@ fn color_mesh(mut m: TriMesh, rgb: [f32; 3]) -> Arc<TriMesh> {
     Arc::new(m)
 }
 
-/// Build an articulated N-segment 3D rope/chain/bridge from `from` to `to` (pinning `to` when `pin_end` is true).
 pub fn build_rope_3d(
     name: impl Into<String>,
     from: Vec3,
@@ -95,7 +93,6 @@ pub fn build_rope_3d(
     Ok(rig)
 }
 
-/// Build an articulated 3D treasure chest prop with hinged lid and `loot_spawn` socket.
 pub fn build_chest_prop_3d(name: impl Into<String>) -> Result<RigGraph, String> {
     let parts = vec![
         PartInput {
@@ -136,7 +133,6 @@ pub fn build_chest_prop_3d(name: impl Into<String>) -> Result<RigGraph, String> 
     Ok(rig)
 }
 
-/// Build an articulated 3D hinged game door + frame with `handle` socket.
 pub fn build_door_prop_3d(name: impl Into<String>) -> Result<RigGraph, String> {
     let parts = vec![
         PartInput {
@@ -196,8 +192,6 @@ fn merge_trimeshes(name: impl Into<String>, parts: &[(TriMesh, Vec3)], color: [f
     Arc::new(out)
 }
 
-/// Procedural 3D weapon / prop geometry for socket equipping (`sword`, `greatsword`, `axe`, `staff`, `shield`, `rifle`).
-/// Returns `(mesh, base_local, tip_local, offhand_grip_local)` with primary hand grip at origin and shaft/blade along `+Z`.
 #[allow(clippy::type_complexity)]
 pub fn build_weapon_prop_3d(
     preset: &str,
@@ -286,7 +280,6 @@ pub fn build_weapon_prop_3d(
     }
 }
 
-/// Build an articulated 15-link 3D quadruped rig (`pelvis`, `spine`, `chest`, `neck`, `head`, `tail_1/2`, and 4 legs).
 pub fn build_quadruped_rig_3d(name: impl Into<String>) -> Result<RigGraph, String> {
     let body_col = [0.56, 0.46, 0.36];
     let limb_col = [0.46, 0.37, 0.28];
@@ -337,7 +330,6 @@ pub fn build_quadruped_rig_3d(name: impl Into<String>) -> Result<RigGraph, Strin
             rest_world: Transform::from_pos(Vec3::new(-0.78, 0.0, 0.66)),
             tags: vec!["tail".into()],
         },
-        // Front-Left & Front-Right legs
         PartInput {
             name: "thigh_FL".into(),
             mesh: color_mesh(TriMesh::make_capsule("thigh_FL", 0.055, 0.24, 10, 3, Axis::Z), limb_col),
@@ -362,7 +354,6 @@ pub fn build_quadruped_rig_3d(name: impl Into<String>) -> Result<RigGraph, Strin
             rest_world: Transform::from_pos(Vec3::new(0.32, -0.14, 0.17)),
             tags: vec!["foot_FR".into()],
         },
-        // Back-Left & Back-Right legs
         PartInput {
             name: "thigh_BL".into(),
             mesh: color_mesh(TriMesh::make_capsule("thigh_BL", 0.062, 0.24, 10, 3, Axis::Z), limb_col),

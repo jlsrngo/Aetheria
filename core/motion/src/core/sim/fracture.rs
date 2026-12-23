@@ -1,8 +1,3 @@
-//! Voronoi 3D cell fracture (kernel K-SIM9): clips a mesh against Voronoi
-//! bisector planes per site (Sutherland–Hodgman), caps the cut faces with
-//! an inner material, and reports inter-fragment adjacency for glue
-//! constraint networks. Mirrors Blender's Cell Fracture semantics at the
-//! geometry level; rigid-body glue lives in `glue_fragments`.
 
 use geometry::core::PolyMesh;
 use glam::Vec3;
@@ -10,7 +5,6 @@ use std::collections::BTreeMap;
 
 pub struct FractureResult {
     pub fragments: Vec<PolyMesh>,
-    /// Pairs `(i, j)` of fragments sharing a cap face (glue candidates).
     pub adjacency: Vec<(usize, usize)>,
 }
 
@@ -58,9 +52,6 @@ fn poly_area(poly: &[Vec3]) -> f32 {
     a.length() * 0.5
 }
 
-/// K-SIM9 Voronoi fracture: splits `mesh` into fragments per site by
-/// clipping every triangle against all bisector planes, then capping each
-/// shared interface with a fan at `inner_mat_id` (when provided).
 pub fn voronoi_fracture(
     mesh: &PolyMesh,
     sites: &[[f32; 3]],
@@ -73,7 +64,6 @@ pub fn voronoi_fracture(
         return Err("[CHECK] voronoi_fracture: empty mesh".into());
     }
     let site_v: Vec<Vec3> = sites.iter().map(|s| Vec3::from_array(*s)).collect();
-    // Source triangles with material ids.
     let mut src: Vec<Poly> = Vec::new();
     for fi in 0..mesh.faces.len() {
         let f = &mesh.faces[fi];
@@ -90,7 +80,6 @@ pub fn voronoi_fracture(
     }
     let mut fragments: Vec<PolyMesh> = Vec::new();
     let mut frag_sites: Vec<usize> = Vec::new();
-    // Cap boundary points per (i,j) pair collected from cell i polygons.
     let mut cap_points: BTreeMap<(usize, usize), Vec<Vec3>> = BTreeMap::new();
     for i in 0..site_v.len() {
         let mut polys: Vec<Poly> = Vec::new();
@@ -114,7 +103,6 @@ pub fn voronoi_fracture(
         if polys.is_empty() {
             continue;
         }
-        // Collect cap boundary points: vertices lying on bisector planes.
         for p in &polys {
             for j in 0..site_v.len() {
                 if j == i {
@@ -133,7 +121,6 @@ pub fn voronoi_fracture(
         fragments.push(build_fragment(&polys, mesh));
         frag_sites.push(i);
     }
-    // Caps: fan triangulate ordered boundary points per shared pair.
     let mut adjacency: Vec<(usize, usize)> = Vec::new();
     if let Some(inner_id) = inner_mat_id {
         let site_to_frag: BTreeMap<usize, usize> = frag_sites
@@ -160,7 +147,6 @@ pub fn voronoi_fracture(
             if uniq.len() < 3 {
                 continue;
             }
-            // Order around centroid in the interface plane.
             let centroid: Vec3 = uniq.iter().sum::<Vec3>() / uniq.len() as f32;
             let n = (site_v[*j] - site_v[*i]).normalize_or_zero();
             let u = if n.y.abs() < 0.9 { Vec3::Y.cross(n).normalize_or_zero() } else { Vec3::X.cross(n).normalize_or_zero() };
@@ -170,7 +156,6 @@ pub fn voronoi_fracture(
                 let bb = (b - centroid).dot(u).atan2((b - centroid).dot(w));
                 aa.total_cmp(&bb)
             });
-            // Add centroid vertex + fan faces to both fragments.
             for &frag_idx in &[fi, fj] {
                 let frag = &mut fragments[frag_idx];
                 let ci = frag.verts.len();
@@ -244,8 +229,6 @@ fn build_fragment(polys: &[Poly], template: &PolyMesh) -> PolyMesh {
     out
 }
 
-/// K-SIM9 glue network: Fixed constraints between adjacent fragments with
-/// the given break threshold (impulse proxy units of the Jolt solver).
 pub fn glue_fragments(
     world: &mut crate::core::sim::jolt_physics::JoltPhysicsSystem,
     bodies: &[crate::core::sim::jolt_physics::JoltBodyId],
@@ -294,7 +277,6 @@ mod tests {
             let _ = frag.verts.iter().map(|v| v.x.abs()).fold(0.0f64, f64::max);
             assert!(frag.verts.iter().all(|v| v.is_finite() && v.x.abs() <= 1.01));
         }
-        // Left fragment stays on x<=0 side (bisector at x=0), right on x>=0.
         let lmax = res.fragments[0].verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
         let rmin = res.fragments[1].verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
         assert!(lmax <= 1e-4 && rmin >= -1e-4, "bisector split at x=0: lmax={lmax} rmin={rmin}");

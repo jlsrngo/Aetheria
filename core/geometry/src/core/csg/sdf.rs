@@ -1,16 +1,9 @@
-//! Generic Analytic & Procedural SDF Field Extraction.
-//!
-//! Pure-CPU, deterministic (`f64`), zero-`unsafe`, WASM-safe module for `core/geometry`.
-//! Generalized SDF combinator & field-extraction patterns adapted from `wrong-nebula/loverocks`
-//! (`MIT`, commit `2b0d00c`), upgraded to `f64` precision and watertight topological cleanup
-//! without hardcoded geological presets.
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::repair::repair_topology;
 use smallvec::smallvec;
 
-/// Polynomial smooth minimum (`k > 0`) for organic SDF union blending.
 #[inline]
 pub fn sdf_smin(a: f64, b: f64, k: f64) -> f64 {
     if k <= 1e-12 {
@@ -20,19 +13,16 @@ pub fn sdf_smin(a: f64, b: f64, k: f64) -> f64 {
     a.min(b) - h * h * k * 0.25
 }
 
-/// Polynomial smooth maximum (`k > 0`) for organic SDF intersection & faceted convex hulls.
 #[inline]
 pub fn sdf_smax(a: f64, b: f64, k: f64) -> f64 {
     -sdf_smin(-a, -b, k)
 }
 
-/// Smooth SDF subtraction (`a \ b`).
 #[inline]
 pub fn sdf_smooth_subtract(a: f64, b: f64, k: f64) -> f64 {
     sdf_smax(a, -b, k)
 }
 
-/// Oriented half-space plane `{ p | dot(p, normal) - offset <= 0 }`.
 #[derive(Debug, Clone, Copy)]
 pub struct HalfSpacePlane {
     pub normal: Vec3,
@@ -48,8 +38,6 @@ impl HalfSpacePlane {
     }
 }
 
-/// Generalized smooth convex half-space polyhedron SDF (`smax` over oriented planes).
-/// Suitable for stylized crystals, armor plates, organic faceted shells, or architectural blocks.
 pub fn smooth_halfspace_sdf(p: Vec3, planes: &[HalfSpacePlane], blend_k: f64) -> f64 {
     let mut d = f64::NEG_INFINITY;
     for pl in planes {
@@ -63,8 +51,6 @@ pub fn smooth_halfspace_sdf(p: Vec3, planes: &[HalfSpacePlane], blend_k: f64) ->
     d
 }
 
-/// Extract a watertight `f64` `PolyMesh` from any analytic or procedural signed distance function
-/// `sdf(p) <= 0` inside `[bmin, bmax]` using padded Surface Nets + topological verification.
 pub fn extract_sdf_field<F>(
     bmin: Vec3,
     bmax: Vec3,
@@ -104,7 +90,6 @@ where
             let wy = origin.y + y as f64 * voxel_size;
             for x in 0..gx {
                 let wx = origin.x + x as f64 * voxel_size;
-                // Keep outer boundary strictly positive so extracted surface is always closed.
                 let val = if x == 0 || y == 0 || z == 0 || x == nx || y == ny || z == nz {
                     sdf(Vec3::new(wx, wy, wz)).max(voxel_size * 0.25)
                 } else {
@@ -177,12 +162,10 @@ where
         return Err("extract_sdf_field: SDF produced no zero-crossing inside bounds".into());
     }
 
-    // Emit 1 quad (2 tris) for each interior grid edge with a sign change.
     for z in 1..nz {
         for y in 1..ny {
             for x in 1..nx {
                 let v0 = field[nidx(x, y, z)];
-                // +X edge
                 if x + 1 < gx {
                     let v1 = field[nidx(x + 1, y, z)];
                     if (v0 < 0.0) != (v1 < 0.0) {
@@ -203,7 +186,6 @@ where
                         }
                     }
                 }
-                // +Y edge
                 if y + 1 < gy {
                     let v1 = field[nidx(x, y + 1, z)];
                     if (v0 < 0.0) != (v1 < 0.0) {
@@ -224,7 +206,6 @@ where
                         }
                     }
                 }
-                // +Z edge
                 if z + 1 < gz {
                     let v1 = field[nidx(x, y, z + 1)];
                     if (v0 < 0.0) != (v1 < 0.0) {

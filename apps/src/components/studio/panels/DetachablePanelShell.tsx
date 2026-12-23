@@ -21,10 +21,6 @@ interface DetachablePanelShellProps {
 const MIN_FLOAT_WIDTH = 240;
 const MAX_FLOAT_WIDTH = 680;
 
-/**
- * Wraps any left-sidebar panel so its top header bar (top 38px) can be dragged
- * to detach the panel into a floating, width-resizable popup window.
- */
 export const DetachablePanelShell: React.FC<DetachablePanelShellProps> = ({
   isFloating,
   dockedWidth = "var(--left-panel-width, 256px)",
@@ -51,12 +47,10 @@ export const DetachablePanelShell: React.FC<DetachablePanelShellProps> = ({
       onFocus();
     }
 
-    // Only initiate drag if user clicked inside the top 38px header bar
     const rect = e.currentTarget.getBoundingClientRect();
     const offsetY = e.clientY - rect.top;
     if (offsetY > 38) return;
 
-    // Do not hijack clicks on interactive elements inside the header
     const target = e.target as HTMLElement;
     if (target.closest("button, input, select, textarea, a")) return;
 
@@ -195,21 +189,18 @@ export const DetachablePanelShell: React.FC<DetachablePanelShellProps> = ({
         zIndex: localGeo.zIndex,
       }}
     >
-      {/* Left Width Resize Handle */}
       <div
         onMouseDown={(e) => startResizeWidth(e, "left")}
         className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-[#cf6613] transition-colors z-30"
         title="Drag to resize width"
       />
 
-      {/* Right Width Resize Handle */}
       <div
         onMouseDown={(e) => startResizeWidth(e, "right")}
         className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-[#cf6613] transition-colors z-30"
         title="Drag to resize width"
       />
 
-      {/* Bottom-Right Corner Width Resize Grip */}
       <div
         onMouseDown={(e) => startResizeWidth(e, "right")}
         className="absolute right-0 bottom-0 w-3.5 h-3.5 cursor-nwse-resize z-30 flex items-end justify-end p-0.5 text-[var(--text-muted)] hover:text-amber-400"

@@ -11,7 +11,6 @@ use std::sync::Arc;
 fn inertia_2d_matches_analytic_box_circle_and_l_shape() {
     let rho = 250.0;
 
-    // 1. Rectangle (w=0.6, h=0.4)
     let rect_mesh = Mesh2D::make_rect("r", 0.6, 0.4);
     let m_poly = compute_polygon_inertia(&rect_mesh.outline, rho);
     let m_mesh = compute_mesh2d_inertia(&rect_mesh, rho);
@@ -25,13 +24,11 @@ fn inertia_2d_matches_analytic_box_circle_and_l_shape() {
     assert!((m_poly.inertia_z - expected_iz).abs() < 1e-11);
     assert!((m_mesh.inertia_z - expected_iz).abs() < 1e-11);
 
-    // 2. Circle (r=0.3)
     let circ = compute_shape2d_inertia(&Shape2D::Circle { center: Vec2::new(0.2, -0.1), radius: 0.3 }, rho);
     let c_mass = PI * 0.09 * rho;
     assert!((circ.mass - c_mass).abs() < 1e-12);
     assert!((circ.inertia_z - 0.5 * c_mass * 0.09).abs() < 1e-12);
 
-    // 3. Concave L-shape decomposed into 2 boxes: [0,2]x[0,1] U [0,1]x[1,2]
     let l_pts = vec![
         Vec2::new(0.0, 0.0),
         Vec2::new(2.0, 0.0),
@@ -49,7 +46,6 @@ fn inertia_2d_matches_analytic_box_circle_and_l_shape() {
     assert!(l_props.com_local.distance(combined.com_local) < 1e-12);
     assert!((l_props.inertia_z - combined.inertia_z).abs() < 1e-10);
 
-    // Convex decomposition of concave L-shape preserves exact area & yields strictly convex hulls
     let hulls = decompose_convex_2d(&l_pts);
     assert!(hulls.len() >= 2 && hulls.len() <= 4);
     let hull_area: f64 = hulls
@@ -61,7 +57,6 @@ fn inertia_2d_matches_analytic_box_circle_and_l_shape() {
 
 #[test]
 fn skinning_2d_geodesic_and_harmonic_preserve_rest_and_weights() {
-    // 2-bone bent arm inside a refined 2D polygon mesh
     let mut rig = Rig2D::new("arm");
     let b0 = rig.add_bone_world("upper", None, Vec2::new(0.0, 0.0), Vec2::new(0.5, 0.0), 0, None);
     let b1 = rig.add_bone_world("lower", Some(b0), Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.0), 0, None);
@@ -101,14 +96,12 @@ fn skinning_2d_geodesic_and_harmonic_preserve_rest_and_weights() {
             assert!((s - 1.0).abs() < 1e-4, "weights must sum to 1.0, got {s}");
         }
 
-        // Rest pose identity
         let rest_poses: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
         let rest_deformed = deform_skinned_mesh_2d(&sm, &rest_poses);
         for (&orig, &def) in mesh.positions.iter().zip(rest_deformed.iter()) {
             assert!(orig.distance(def) < 1e-6, "rest deformation drifted by {}", orig.distance(def));
         }
 
-        // 45-degree elbow bend stays finite and moves tip upward
         let mut bent = rest_poses.clone();
         bent[b1.0] = Transform2D::from_pos_rot(Vec2::new(0.5, 0.0), Rot2::from_angle(45.0_f64.to_radians()));
         let bent_verts = deform_skinned_mesh_2d(&sm, &bent);

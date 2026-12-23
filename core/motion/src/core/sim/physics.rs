@@ -1,14 +1,7 @@
-//! Shared Physics Contact Contract & XPBD Cloth Grid (`physics.rs`).
-//!
-//! All rigid-body, collision, joint-constraint, character-controller, and ragdoll solving is
-//! strictly owned by `crate::core::jolt_physics::JoltPhysicsSystem` (single authoritative physics
-//! backend — Target Architecture Rule 5). This module holds the contact event contract and
-//! the XPBD-backed [`ClothSim`] grid wrapper.
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-/// Recorded collision contact event exported into [`crate::core::world::WorldSnapshot`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContactEvent {
     pub body_a: String,
@@ -18,12 +11,7 @@ pub struct ContactEvent {
     pub penetration: f32,
 }
 
-// ============================================================================
-// XPBD-BACKED CLOTH / SOFT-BODY GRID
-// ============================================================================
 
-/// XPBD-backed Cloth simulation (wrapping `xpbd_softbody::XpbdSoftBody` with compliance edges,
-/// Bridson dihedral bend, Kim LRA tethers, and ground friction while preserving the grid API).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClothSim {
     pub nx: usize,
@@ -55,7 +43,6 @@ impl ClothSim {
         }
         let poly = geometry::core::surfaces::make_open_sheet(&grid, false, 1)
             .expect("ClothSim::new_grid open_sheet");
-        // Pin top-left and top-right corners by default
         pinned[0] = true;
         pinned[nx - 1] = true;
         let pin_indices = vec![0, nx - 1];

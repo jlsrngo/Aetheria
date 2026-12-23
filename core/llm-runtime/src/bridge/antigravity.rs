@@ -279,8 +279,6 @@ async fn handle_antigravity_with_cred(
                     if let Some(sig) = real_sig {
                         fc_part["thoughtSignature"] = json!(sig);
                     } else if !any_real_sig && !attached_skip_validator {
-                        // OpenCode `protocols/gemini.ts`: attach `skip_thought_signature_validator`
-                        // only on the first unsigned functionCall when no sibling carries a signature.
                         fc_part["thoughtSignature"] = json!("skip_thought_signature_validator");
                         attached_skip_validator = true;
                     }
@@ -294,11 +292,6 @@ async fn handle_antigravity_with_cred(
         }
 
         let user_parts = build_gemini_user_parts(m.get("content"));
-        // Strict Gemini user/model alternation:
-        // - If previous turn is a plain `user` turn (no `functionResponse`), merge parts directly.
-        // - If previous turn is a `functionResponse` turn on Gemini 3+, attach inline images into
-        //   the last `functionResponse.parts` (OpenCode `protocols/gemini.ts:399-410`) and any text
-        //   note into `functionResponse.response.visualNote` so alternation stays strictly valid!
         if let Some(last) = contents.last_mut() {
             if last.get("role").and_then(|v| v.as_str()) == Some("user") {
                 if let Some(existing_parts) = last.get_mut("parts").and_then(|v| v.as_array_mut()) {
@@ -534,7 +527,6 @@ async fn handle_antigravity_with_cred(
                 .into_response(),
         };
 
-    // Only retry 401 token expiry; retrying 403 TOS_VIOLATION/forbidden causes anti-abuse bursts.
     if resp.status() == StatusCode::UNAUTHORIZED {
         if let Some(refreshed) = refresh_credential_source("antigravity", &cred).await {
             cred = refreshed;
@@ -844,7 +836,6 @@ mod tests {
         assert_eq!(r1.status(), StatusCode::FORBIDDEN);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        // Second request during active TOS_VIOLATION cooldown is rejected locally without hitting upstream.
         let r2 = handle_antigravity_with_cred(cred, body, "gemini-2.5-flash", false, &url).await;
         assert_eq!(r2.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(hits.load(Ordering::SeqCst), 1);

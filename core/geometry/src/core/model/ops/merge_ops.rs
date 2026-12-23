@@ -1,9 +1,6 @@
-//! Blender BMesh `pointmerge`, `collapse` (edges), `weld_verts`, and `find_doubles` (audit A28).
 
 use super::*;
 
-/// Finds clusters/pairs of vertices within `dist` without modifying geometry
-/// (`bmesh.ops.find_doubles`). Returns pairs `(keeper_idx, duplicate_idx)` with `keeper < duplicate`.
 pub fn find_doubles(mesh: &PolyMesh, dist: f64) -> Result<Vec<(usize, usize)>, String> {
     if !dist.is_finite() || dist < 0.0 {
         return Err("[CHECK] find_doubles dist must be finite and >= 0".into());
@@ -20,7 +17,6 @@ pub fn find_doubles(mesh: &PolyMesh, dist: f64) -> Result<Vec<(usize, usize)>, S
     Ok(pairs)
 }
 
-/// Merges all `vert_indices` onto `merge_co` (`bmesh.ops.pointmerge`), splitting self-repeating loops.
 pub fn pointmerge_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -47,7 +43,6 @@ pub fn pointmerge_verts(
     weld_verts(&work, &pairs, op_id)
 }
 
-/// Collapses selected edges to their midpoints (`bmesh.ops.collapse`).
 pub fn collapse_edges(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -97,8 +92,6 @@ pub fn collapse_edges(
     weld_verts(&work, &pairs, op_id)
 }
 
-/// Welds explicit `(from, into)` vertex pairs (`bmesh.ops.weld_verts`), cleaning degenerate faces
-/// and keeping vertex/edge/corner layers synchronized.
 pub fn weld_verts(
     mesh: &PolyMesh,
     pairs: &[(usize, usize)],

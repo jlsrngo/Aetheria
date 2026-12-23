@@ -1,32 +1,9 @@
-//! Read-only OpenVDB archive reader: parses real `.vdb` FloatGrids into
-//! [`SparseVolumeGrid`]. Used by `ImportVdb` alongside the legacy Aetheria
-//! custom container (see `super::io_formats::parse_vdb_bytes` dispatch).
-//!
-//! Format logic follows the OpenVDB file format as implemented by the
-//! Traverse Research `vdb-rs` crate (MIT license); this implementation is
-//! rewritten specialized to `f32` grids over byte slices, with every read
-//! and allocation bounded by the input length. (The upstream crate can
-//! abort on some well-formed files by allocating from an unchecked
-//! compressed-size field; that failure class is structurally impossible
-//! here.) Decompression is handled by [`super::blosc`] (LZ4/ZLIB/Zstd payloads,
-//! byte/bitshuffle) and the in-house DEFLATE inflater for ZIP payloads.
-//!
-//! Supported subset, rejected explicitly outside it: file versions >= 213
-//! (guid-carrying >= 218, transform-carrying >= 216), single-buffer trees,
-//! `Tree_float_*` grids (half-float saved grids are upconverted),
-//! uniform voxel scale, and no active root-level tiles. Vec3/point grids,
-//! instanced grids, multi-buffer trees, and Blosc Snappy/BLOSCLZ payloads
-//! produce errors rather than silent misdecodes.
 
 use super::blosc::blosc_decompress;
 use crate::core::math::Vec3;
 use crate::core::model::geometry_set::SparseVolumeGrid;
 use std::collections::HashMap;
 
-/// On-disk magic of a real OpenVDB archive: bytes `20 42 44 56 00 00 00 00`
-/// (" BDV\0\0\0\0", the big-endian spelling of `0x20424456_00000000`).
-/// Note the Aetheria custom container uses the distinct byte order
-/// `20 56 44 42` (" VDB"), so the two magics never collide.
 pub const OPENVDB_MAGIC: [u8; 8] = *b" BDV\0\0\0\0";
 
 const VERSION_MIN: u32 = 213;
@@ -251,7 +228,6 @@ fn parse_archive(data: &[u8]) -> Result<Archive, String> {
     Ok(Archive { version, descriptors })
 }
 
-// ---- node data -------------------------------------------------------
 
 fn read_masks(cur: &mut Cursor, nbits: usize) -> Result<Vec<u64>, String> {
     let words = nbits / 64;
@@ -270,7 +246,6 @@ fn mask_count_ones(words: &[u64], nbits: usize) -> usize {
     (0..nbits).filter(|&i| mask_bit(words, i)).count()
 }
 
-/// IEEE 754 half -> single conversion (exact, including subnormals).
 fn half_to_f32(h: u16) -> f32 {
     let sign = ((h >> 15) & 1) as u32;
     let exp = ((h >> 10) & 0x1F) as i32;
@@ -288,18 +263,12 @@ fn half_to_f32(h: u16) -> f32 {
     f32::from_bits((sign << 31) | (((exp + 112) as u32) << 23) | (frac << 13))
 }
 
-/// Reads `count` stored f32 values honoring the per-grid compression mode.
-/// `half` selects 16-bit stored elements (upconverted to f32).
 fn read_compressed_values(
     cur: &mut Cursor,
     compression: u32,
     half: bool,
     count: usize,
 ) -> Result<Vec<f32>, String> {
-    // Note: no early return for count == 0. OpenVDB always writes the
-    // i64 size prefix (and a 16-byte empty Blosc frame) even for empty
-    // node buffers; skipping it desyncs the stream (observed on
-    // level-set grids whose upper nodes store zero values).
     let elem = if half { 2usize } else { 4usize };
     let expected_bytes = count
         .checked_mul(elem)
@@ -330,7 +299,6 @@ fn read_compressed_values(
                 return Err(err("zlib chunk size out of range"));
             }
             let chunk = cur.bytes(n)?;
-            // Audit REG-N6: cap expansion at the declared chunk size.
             let out = super::io_formats::inflate_deflate_limited(&chunk[2..], Some(expected_bytes))
                 .map_err(|e| err(&format!("zlib chunk decode failed: {e}")))?;
             if out.len() != expected_bytes {
@@ -357,7 +325,6 @@ fn read_compressed_values(
     Ok(out)
 }
 
-/// Negative size prefix: elements stored uncompressed.
 fn read_raw_stored(
     cur: &mut Cursor,
     negative_nbytes: i64,
@@ -373,15 +340,12 @@ fn read_raw_stored(
     Ok(cur.bytes(expected_bytes)?.to_vec())
 }
 
-// Node metadata codes (OpenVDB file format, version >= 222).
 const META_NO_MASK_ONE_INACTIVE: u8 = 2;
 const META_MASK_NO_INACTIVE: u8 = 3;
 const META_MASK_ONE_INACTIVE: u8 = 4;
 const META_MASK_TWO_INACTIVE: u8 = 5;
 const META_NO_MASK_ALL_VALS: u8 = 6;
 
-/// Reads one node's value array, expanding inactive entries per the node
-/// metadata selection mask exactly like the reference reader.
 fn read_node_data(
     cur: &mut Cursor,
     version: u32,
@@ -472,7 +436,6 @@ fn read_node_header(
     Ok(NodeHeader { child_mask, value_mask, data })
 }
 
-// ---- parsed tree -----------------------------------------------------
 
 struct Leaf {
     origin: [i32; 3],
@@ -527,9 +490,6 @@ fn add_scaled(origin: [i32; 3], local: [i32; 3], stride: i32) -> [i32; 3] {
     ]
 }
 
-/// Value of an internal tile slot. For file versions before node-mask
-/// compression the stored array omits child slots, so the value is at the
-/// ordinal of this slot among non-child slots.
 fn tile_value(data: &[f32], offset: usize, child_mask: &[u64], version: u32) -> Option<f32> {
     if version >= VERSION_NODE_MASK_COMPRESSION {
         data.get(offset).copied()
@@ -584,7 +544,6 @@ fn read_grid(data: &[u8], archive: &Archive, desc: &Descriptor) -> Result<GridPa
         )));
     }
     let (translation, voxel_size) = read_transform(&mut cur)?;
-    // Tree topology.
     let buffer_count = cur.u32le()?;
     if buffer_count != 1 {
         return Err(err("multi-buffer trees are not supported"));
@@ -615,8 +574,6 @@ fn read_grid(data: &[u8], archive: &Archive, desc: &Descriptor) -> Result<GridPa
             let h4 = read_node_header(&mut cur, 4, version, compression, desc.is_half_float)?;
             let mut leaves = Vec::new();
             for lidx in (0..4096).filter(|&i| mask_bit(&h4.child_mask, i)) {
-                // Leaf topology stores only the value mask here; leaf
-                // buffers live in the blocks section.
                 let _topology_mask = read_masks(&mut cur, 512)?;
                 leaves.push(Leaf {
                     origin: add_scaled(node4_origin, local4(lidx), 8),
@@ -639,7 +596,6 @@ fn read_grid(data: &[u8], archive: &Archive, desc: &Descriptor) -> Result<GridPa
             children,
         });
     }
-    // Leaf buffers from the blocks section (same traversal order).
     cur.seek(desc.block_pos)?;
     for root in roots.iter_mut() {
         for node4 in root.children.iter_mut() {
@@ -671,7 +627,6 @@ fn read_grid(data: &[u8], archive: &Archive, desc: &Descriptor) -> Result<GridPa
     })
 }
 
-// ---- conversion ------------------------------------------------------
 
 fn fill_box(
     grid: &mut SparseVolumeGrid,
@@ -742,8 +697,6 @@ fn insert_leaf(grid: &mut SparseVolumeGrid, leaf: &Leaf) -> Result<(), String> {
         }
         return Ok(());
     }
-    // OpenVDB leaf order is x-major (index = lx*64 + ly*8 + lz); our brick
-    // order is z-major (index = lx + 8*(ly + 8*lz)). Transpose while copying.
     let bg = grid.background;
     let mut brick = vec![bg; SparseVolumeGrid::BRICK_CELLS];
     for lz in 0..8usize {
@@ -797,7 +750,6 @@ fn convert(parsed: GridParsed, version: u32) -> Result<SparseVolumeGrid, String>
         parsed.background,
     )?;
     for root in &parsed.roots {
-        // Node5-level tiles cover 128^3 voxels each.
         for offset in 0..32768usize {
             if mask_bit(&root.value_mask, offset) && !mask_bit(&root.child_mask, offset) {
                 if let Some(v) = tile_value(&root.data, offset, &root.child_mask, version) {
@@ -806,7 +758,6 @@ fn convert(parsed: GridParsed, version: u32) -> Result<SparseVolumeGrid, String>
             }
         }
         for node4 in &root.children {
-            // Node3-level tiles cover 8^3 voxels (exactly one brick).
             for offset in 0..4096usize {
                 if mask_bit(&node4.value_mask, offset) && !mask_bit(&node4.child_mask, offset) {
                     if let Some(v) = tile_value(&node4.data, offset, &node4.child_mask, version) {
@@ -822,8 +773,6 @@ fn convert(parsed: GridParsed, version: u32) -> Result<SparseVolumeGrid, String>
     Ok(grid)
 }
 
-/// Parses a real OpenVDB archive (FloatGrid subset, see module docs) into
-/// a [`SparseVolumeGrid`]. The density grid is preferred when present.
 pub fn parse_openvdb_bytes(bytes: &[u8]) -> Result<SparseVolumeGrid, String> {
     let archive = parse_archive(bytes)?;
     let is_float = |d: &Descriptor| d.grid_type.contains("float");
@@ -878,11 +827,6 @@ mod tests {
         root_tile: Option<(f32, bool)>,
     }
 
-    /// Builds a minimal version-224 OpenVDB archive: one "density" float
-    /// grid, one root -> one internal node -> one leaf at the origin.
-    /// Per-grid compression is ACTIVE_MASK only (raw stored values), leaf
-    /// pattern bits {0, 83, 209, 511} with values [1.5, 42.0, 7.0, 9.0]
-    /// in OpenVDB leaf order (index = lx*64 + ly*8 + lz).
     fn build_synthetic(p: &SyntheticParams) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
         out.extend_from_slice(&OPENVDB_MAGIC);
@@ -891,8 +835,8 @@ mod tests {
         out.extend_from_slice(&1u32.to_le_bytes());
         out.push(1);
         out.extend_from_slice(&[b'0'; 36]);
-        out.extend_from_slice(&0u32.to_le_bytes()); // archive metadata
-        out.extend_from_slice(&1u32.to_le_bytes()); // grid count
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
         let write_name = |out: &mut Vec<u8>, s: &str| {
             out.extend_from_slice(&(s.len() as u32).to_le_bytes());
             out.extend_from_slice(s.as_bytes());
@@ -908,7 +852,7 @@ mod tests {
         out.extend_from_slice(&0u64.to_le_bytes());
         let grid_pos = out.len() as u64;
         out.extend_from_slice(&COMP_ACTIVE_MASK.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes()); // grid metadata
+        out.extend_from_slice(&0u32.to_le_bytes());
         write_name(&mut out, "UniformScaleTranslateMap");
         for v in p.translation {
             out.extend_from_slice(&v.to_le_bytes());
@@ -928,9 +872,8 @@ mod tests {
         for v in p.voxel_size {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        // Tree topology.
-        out.extend_from_slice(&1u32.to_le_bytes()); // buffer count
-        out.extend_from_slice(&0f32.to_le_bytes()); // background
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&0f32.to_le_bytes());
         match p.root_tile {
             Some((value, active)) => {
                 out.extend_from_slice(&1u32.to_le_bytes());
@@ -942,25 +885,21 @@ mod tests {
             }
             None => out.extend_from_slice(&0u32.to_le_bytes()),
         }
-        out.extend_from_slice(&1u32.to_le_bytes()); // root count
+        out.extend_from_slice(&1u32.to_le_bytes());
         for _ in 0..3 {
-            out.extend_from_slice(&0i32.to_le_bytes()); // root origin
+            out.extend_from_slice(&0i32.to_le_bytes());
         }
-        // Node5 header: child bit 0, empty value mask, meta=3, no data.
         out.extend_from_slice(&mask_bytes(32768, &[0]));
         out.extend_from_slice(&mask_bytes(32768, &[]));
         out.push(3);
         out.extend_from_slice(&mask_bytes(32768, &[]));
-        // Node4 header: child bit 0.
         out.extend_from_slice(&mask_bytes(4096, &[0]));
         out.extend_from_slice(&mask_bytes(4096, &[]));
         out.push(3);
         out.extend_from_slice(&mask_bytes(4096, &[]));
-        // Leaf topology mask (mirrors the blocks mask below).
         let pattern = [0usize, 83, 209, 511];
         out.extend_from_slice(&mask_bytes(512, &pattern));
         let block_pos = out.len() as u64;
-        // Leaf blocks: mask, meta=3, selection mask, raw stored values.
         out.extend_from_slice(&mask_bytes(512, &pattern));
         out.push(3);
         out.extend_from_slice(&mask_bytes(512, &[]));
@@ -988,8 +927,6 @@ mod tests {
         let grid = parse_openvdb_bytes(&bytes).unwrap();
         assert_eq!(grid.origin, Vec3::new(10.0, 20.0, 30.0));
         assert_eq!(grid.voxel_size, 0.25);
-        // OpenVDB leaf index 83 = (lx,ly,lz) (1,2,3); index 209 = (3,2,1).
-        // The transpose-sensitive pair proves axis order handling.
         assert_eq!(grid.get_voxel(1, 2, 3), 42.0);
         assert_eq!(grid.get_voxel(3, 2, 1), 7.0);
         assert_eq!(grid.get_voxel(0, 0, 0), 1.5);
@@ -1024,9 +961,6 @@ mod tests {
         assert!(err.contains("OpenVDB"), "{err}");
     }
 
-    /// Real-file verification against the official OpenVDB sample models.
-    /// Run with: AETHERIA_OPENVDB_FIXTURE_DIR=<dir with .vdb files>
-    /// (smoke.vdb, torus.vdb, explosion.vdb, fire.vdb, sphere.vdb, cube.vdb)
     #[test]
     #[ignore = "requires real .vdb fixtures via AETHERIA_OPENVDB_FIXTURE_DIR"]
     fn openvdb_real_fixtures_parse() {
@@ -1062,8 +996,6 @@ mod tests {
         }
         assert!(tmin < 0.0 && tmax > 0.0, "torus signed range [{tmin},{tmax}]");
 
-        // These must return (Ok or Err) without panicking or aborting;
-        // fire.vdb's density grid aborts the upstream vdb-rs crate.
         for name in ["explosion.vdb", "fire.vdb", "sphere.vdb", "cube.vdb"] {
             match parse_openvdb_bytes(&load(name)) {
                 Ok(g) => {

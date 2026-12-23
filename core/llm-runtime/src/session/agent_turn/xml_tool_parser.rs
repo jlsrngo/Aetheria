@@ -1,5 +1,3 @@
-//! Pseudo-XML `<invoke name="..."><parameter name="...">` Tool Call Extractor.
-//! Recovers structured OpenAI-style `tool_calls` when models emit XML-style tool invocations in plain text.
 
 use serde_json::{json, Value};
 

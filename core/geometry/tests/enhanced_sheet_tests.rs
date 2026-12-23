@@ -1,6 +1,3 @@
-//! Prompt 31 M3 — E2 Sheet Gate Verification (`enhanced_sheet_tests.rs`).
-//! Tests E2a (5x5 & 7x7 sin-cos + folded cloth), E2b (exact control points & planar bit-identity),
-//! and E2c (`wrap_u=true` smooth seam + watertight invariants).
 
 use geometry::core::math::Vec3;
 use geometry::core::primitives::make_sheet;
@@ -81,7 +78,6 @@ fn e2a_sin_cos_and_folded_cloth_error_halved_and_dihedral_under_8_deg() {
 
 #[test]
 fn e2b_planar_grid_bit_identical_and_e2c_wrap_u_smooth() {
-    // Planar 4x4 grid must not subdivide and must be deterministic
     let mut planar = Vec::new();
     for iy in 0..4 {
         let mut row = Vec::new();
@@ -95,7 +91,6 @@ fn e2b_planar_grid_bit_identical_and_e2c_wrap_u_smooth() {
     assert_eq!(m1.faces.len(), 2 * 3 * 3 + 2 * (3 + 3));
     assert_eq!(mesh_deterministic_hash(&m1), mesh_deterministic_hash(&m2));
 
-    // E2c: wrap_u=true cylindrical folded cloth
     let mut cyl = Vec::new();
     for iy in 0..5 {
         let z = iy as f64 * 0.25;

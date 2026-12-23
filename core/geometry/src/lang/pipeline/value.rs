@@ -1,4 +1,3 @@
-//! Pipeline value type and typed accessors.
 use super::prelude::*;
 
 #[derive(Debug, Clone)]

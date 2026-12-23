@@ -1,5 +1,3 @@
-//! Geometry node evaluation: Bundle, List, and Closure data nodes (§1C parity).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::GeometryNodeGraph;
 use super::*;

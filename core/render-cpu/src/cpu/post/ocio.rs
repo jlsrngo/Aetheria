@@ -1,14 +1,3 @@
-//! OpenColorIO-style configuration (`render-cpu`, roadmap M36) — named color spaces
-//! defined by transform chains to/from a reference space, display/view selection,
-//! and a tolerant parser for the common OCIO YAML subset (roles, colorspace matrices,
-//! displays/views). This is the render-side color management surface (Blender
-//! `imbuf` OCIO integration equivalent); authoring-side naming lives in
-//! `core/material` (M37).
-//!
-//! Supported transforms: 3×3 matrix + offset and gamma — enough for the linear
-//! working spaces and texture spaces used by the CPU oracle. LUT file transforms are
-//! intentionally out of scope and rejected loudly at parse time when used as the
-//! sole transform of a space.
 
 use std::collections::BTreeMap;
 
@@ -40,7 +29,6 @@ impl OcioTransform {
         match *self {
             OcioTransform::Matrix { m, offset } => {
                 let inv = mat3_inv(&m).ok_or("[CHECK] OCIO matrix is singular")?;
-                // y = M x + o  =>  x = M^-1 y - M^-1 o
                 let io = mul_mat_vec(&inv, offset).map(|c| -c);
                 Ok(OcioTransform::Matrix { m: inv, offset: io })
             }
@@ -90,7 +78,6 @@ fn mat3_inv(m: &Mat3) -> Option<Mat3> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcioColorSpace {
     pub name: String,
-    /// Transform chain from this space to the reference (working) space, in order.
     pub to_reference: Vec<OcioTransform>,
 }
 
@@ -108,7 +95,6 @@ pub struct OcioConfig {
 }
 
 impl OcioConfig {
-    /// Built-in two-space config: linear working space + gamma-2.2 sRGB texture space.
     pub fn default_config() -> Self {
         let mut roles = BTreeMap::new();
         roles.insert("default".to_string(), "linear".to_string());
@@ -149,8 +135,6 @@ impl OcioConfig {
         self.roles.get(name).map(|s| s.as_str()).unwrap_or(name)
     }
 
-    /// Converts RGB between named spaces via the reference space.
-    /// Role names (e.g. `"default"`) resolve through the config roles first.
     pub fn convert(&self, rgb: [f64; 3], from: &str, to: &str) -> Result<[f64; 3], String> {
         if rgb.iter().any(|v| !v.is_finite()) {
             return Err("[CHECK] OCIO convert input contains NaN/Inf".into());
@@ -177,7 +161,6 @@ impl OcioConfig {
         Ok(v)
     }
 
-    /// Resolves a display/view pair to its colorspace name.
     pub fn view_colorspace(&self, display: &str, view: &str) -> Result<&str, String> {
         let views = self
             .displays
@@ -204,9 +187,6 @@ fn parse_numbers_after(text: &str) -> Vec<f64> {
         .collect()
 }
 
-/// Parses the tolerant OCIO YAML subset: `roles:`, colorspace blocks with inline or
-/// multi-line `matrix:`/`offset:` arrays, and `displays:` views. Unknown sections are
-/// skipped; malformed numeric data is a `[CHECK]` error.
 pub fn parse_ocio_config(text: &str) -> Result<OcioConfig, String> {
     let mut config = OcioConfig::default();
     let lines: Vec<&str> = text.lines().collect();
@@ -232,7 +212,6 @@ pub fn parse_ocio_config(text: &str) -> Result<OcioConfig, String> {
             }
             "colorspaces" => {
                 if trimmed.contains("!<ColorSpace>") {
-                    // Collect this block until the next list item at this level.
                     let mut name: Option<String> = None;
                     let mut matrix: Option<Mat3> = None;
                     let mut offset: Vec3f = [0.0, 0.0, 0.0];
@@ -289,7 +268,6 @@ pub fn parse_ocio_config(text: &str) -> Result<OcioConfig, String> {
                 }
             }
             "displays" => {
-                // Display headers are "  Name:" lines; views are "- !<View> {name: X, colorspace: Y}".
                 if trimmed.starts_with("- !<View>") || trimmed.starts_with("-!<View>") {
                     let field = |key: &str| -> Option<String> {
                         let start = trimmed.find(key)?;
@@ -299,7 +277,6 @@ pub fn parse_ocio_config(text: &str) -> Result<OcioConfig, String> {
                         Some(rest[..end].trim().trim_matches('"').trim_matches('\'').to_string())
                     };
                     if let (Some(vname), Some(cs)) = (field("name"), field("colorspace")) {
-                        // Attach to the most recent display header.
                         if let Some((_, views)) = config.displays.iter_mut().next_back() {
                             views.push(OcioView {
                                 name: vname,
@@ -321,14 +298,7 @@ pub fn parse_ocio_config(text: &str) -> Result<OcioConfig, String> {
     Ok(config)
 }
 
-// ============================================================================
-// Unified display/view transform settings (kernel K-REN21): Blender OCIO view
-// transforms, looks, exposure/gamma, white balance (Kelvin + tint), false
-// colour and use-curves — evaluated on CPU here and mirrored by the GPU LUT
-// path (shared formulas; see `LAPORAN-STATUS-PARITAS-RENDERING.md`).
-// ============================================================================
 
-/// Blender color-management view transforms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewTransform {
     #[default]
@@ -355,8 +325,6 @@ impl ViewTransform {
         }
     }
 
-    /// Corresponding legacy [`crate::ir::ToneMapper`] (`None` for views without
-    /// a tonemapper equivalent: FilmicLog / FalseColor / Raw).
     pub fn to_tone_mapper(self) -> Option<crate::ir::ToneMapper> {
         match self {
             ViewTransform::Agx => Some(crate::ir::ToneMapper::Agx),
@@ -368,22 +336,16 @@ impl ViewTransform {
     }
 }
 
-/// Display/view transform settings (Blender `ColorManagedDisplaySettings` +
-/// view settings). Defaults are the neutral Blender look (6500 K, gamma 1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcioSettings {
     pub display: String,
     pub view: ViewTransform,
-    /// Look name (`"Punchy"` / `"HighContrast"` map onto the AgX looks;
-    /// other looks are carried as metadata for the GPU LUT path).
     pub look: Option<String>,
     pub exposure_ev: f64,
     pub gamma: f64,
     pub white_balance_kelvin: f64,
-    /// Green–magenta tint in `[-1, 1]` (positive greener).
     pub tint: f64,
     pub use_curves: bool,
-    /// Per-channel pre-tonemap curve control points `(input, output)`.
     pub curves: Vec<(f64, f64)>,
 }
 
@@ -435,8 +397,6 @@ impl OcioSettings {
     }
 }
 
-/// White-balance gains: `kelvin_to_rgb(T) / kelvin_to_rgb(6500)` per channel,
-/// green additionally scaled by `(1 + 0.3 * tint)`. At 6500 K / tint 0 = unity.
 pub fn white_balance_gains(kelvin: f64, tint: f64) -> [f64; 3] {
     let t = crate::ir::kelvin_to_rgb(kelvin as f32);
     let white = crate::ir::kelvin_to_rgb(6500.0);
@@ -482,8 +442,6 @@ fn eval_curve(points: &[(f64, f64)], x: f64) -> f64 {
     last.1
 }
 
-/// Blender False Color heat ramp over luminance (EV stops relative to 0.18):
-/// black → blue → cyan → green → yellow → red → magenta → white.
 fn false_color(lum: f64) -> [f64; 3] {
     let stops: [(f64, [f64; 3]); 8] = [
         (-6.0, [0.0, 0.0, 0.0]),
@@ -514,9 +472,6 @@ fn false_color(lum: f64) -> [f64; 3] {
     stops[7].1
 }
 
-/// Applies the full display pipeline (exposure → white balance → curves →
-/// view transform → gamma) to scene-linear RGB. This is the CPU authority;
-/// the GPU LUT resolve must reproduce it (K-REN21 parity gate).
 pub fn apply_display_transform(rgb: [f64; 3], settings: &OcioSettings) -> Result<[f64; 3], String> {
     settings.validate()?;
     if rgb.iter().any(|v| !v.is_finite()) {
@@ -539,7 +494,6 @@ pub fn apply_display_transform(rgb: [f64; 3], settings: &OcioSettings) -> Result
             false_color(lum.max(0.0))
         }
         ViewTransform::FilmicLog => v.map(|c| {
-            // Log encoding approximating Blender's Filmic Log view (~10 stops).
             ((c.max(0.0) + 1e-4).log2() + 10.0) / 20.0
         }),
         view => {
@@ -584,7 +538,6 @@ mod tests {
         assert!((linear[1] - 0.5f64.powf(2.2)).abs() < 1e-12);
         let back = cfg.convert(linear, "linear", "srgb_texture").unwrap();
         assert!((back[1] - 0.5).abs() < 1e-9);
-        // Role resolution.
         let via_role = cfg.convert([0.5, 0.5, 0.5], "default", "srgb_texture").unwrap();
         assert!((via_role[0] - 0.5f64.powf(1.0 / 2.2)).abs() < 1e-9);
         assert_eq!(cfg.view_colorspace("sRGB", "Standard").unwrap(), "srgb_texture");
@@ -596,14 +549,10 @@ mod tests {
         let cfg = parse_ocio_config(SAMPLE).unwrap();
         assert_eq!(cfg.roles.get("default").map(|s| s.as_str()), Some("lin"));
         assert_eq!(cfg.view_colorspace("sRGB", "Standard").unwrap(), "srgb");
-        // Wait: view references "srgb" which is not declared -> conversion must error,
-        // but parsing itself keeps the declaration.
         assert!(cfg.convert([1.0, 1.0, 1.0], "double", "srgb").is_err());
 
-        // double -> lin applies matrix*2 + offset[1,0,0].
         let v = cfg.convert([1.0, 2.0, 3.0], "double", "lin").unwrap();
         assert_eq!(v, [3.0, 4.0, 6.0]);
-        // lin -> double applies the inverse.
         let back = cfg.convert(v, "lin", "double").unwrap();
         assert!((back[0] - 1.0).abs() < 1e-12 && (back[1] - 2.0).abs() < 1e-12 && (back[2] - 3.0).abs() < 1e-12);
         assert!(parse_ocio_config("roles:\n  default: x\n").is_err());
@@ -611,17 +560,13 @@ mod tests {
 
     #[test]
     fn kmot_ren21_white_balance_exposure_gamma_falsecolor_and_curves() {
-        // Neutral white balance is identity gains.
         let g = white_balance_gains(6500.0, 0.0);
         assert!(g.iter().all(|&v| (v - 1.0).abs() < 1e-6), "gains={g:?}");
-        // Warm (3200K) boosts red relative to blue vs neutral.
         let warm = white_balance_gains(3200.0, 0.0);
         assert!(warm[0] > warm[2], "warm gains={warm:?}");
-        // Positive tint greens the image.
         let tinted = white_balance_gains(6500.0, 1.0);
         assert!((tinted[1] - 1.3).abs() < 1e-6, "tint gains={tinted:?}");
 
-        // Raw view: exposure doubles, gamma applies on top.
         let raw = OcioSettings {
             view: ViewTransform::Raw,
             exposure_ev: 1.0,
@@ -629,17 +574,15 @@ mod tests {
             ..Default::default()
         };
         let out = apply_display_transform([0.25, 0.5, 1.0], &raw).unwrap();
-        assert!((out[0] - 0.25).abs() < 1e-9, "raw out={out:?}"); // (0.25*2)^2 = 0.25
+        assert!((out[0] - 0.25).abs() < 1e-9, "raw out={out:?}");
         assert!((out[1] - 1.0).abs() < 1e-9);
         assert!((out[2] - 4.0).abs() < 1e-9);
 
-        // Bad gamma / temperature are [CHECK] errors.
         let bad_gamma = OcioSettings { gamma: 0.0, ..Default::default() };
         assert!(apply_display_transform([0.5; 3], &bad_gamma).unwrap_err().contains("[CHECK]"));
         let bad_temp = OcioSettings { white_balance_kelvin: 10.0, ..Default::default() };
         assert!(apply_display_transform([0.5; 3], &bad_temp).is_err());
 
-        // False Color: black stays black, mid-grey lands greenish, bright -> white-ish.
         let fc = OcioSettings { view: ViewTransform::FalseColor, ..Default::default() };
         let black = apply_display_transform([0.0; 3], &fc).unwrap();
         assert!(black.iter().all(|&v| v.abs() < 1e-9), "black={black:?}");
@@ -648,14 +591,12 @@ mod tests {
         let bright = apply_display_transform([8.0; 3], &fc).unwrap();
         assert!(bright.iter().all(|&v| v > 0.9), "bright={bright:?}");
 
-        // Filmic Log is monotonic and bounded-ish.
         let fl = OcioSettings { view: ViewTransform::FilmicLog, ..Default::default() };
         let a = apply_display_transform([0.01; 3], &fl).unwrap()[0];
         let b = apply_display_transform([1.0; 3], &fl).unwrap()[0];
         let c = apply_display_transform([100.0; 3], &fl).unwrap()[0];
         assert!(a < b && b < c, "filmic log monotonic {a} {b} {c}");
 
-        // Curves: identity points pass through; a lifted curve brightens Raw.
         let curved = OcioSettings {
             view: ViewTransform::Raw,
             use_curves: true,
@@ -665,7 +606,6 @@ mod tests {
         let out = apply_display_transform([0.5, 0.25, 1.0], &curved).unwrap();
         assert!((out[0] - 0.75).abs() < 1e-9 && (out[1] - 0.375).abs() < 1e-9, "curved={out:?}");
 
-        // View names parse; unknown is [CHECK].
         assert_eq!(ViewTransform::from_name("AgX").unwrap(), ViewTransform::Agx);
         assert!(ViewTransform::from_name("nope").unwrap_err().contains("[CHECK]"));
         assert!(OcioSettings::default().is_neutral());

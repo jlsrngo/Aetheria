@@ -1,11 +1,8 @@
-//! Native Provider Protocol Translators (Anthropic `/v1/messages` with Prompt Caching).
-//! Mirrors `packages/ai/src/providers/anthropic.ts`. Re-exports `key_rotation`.
 
 pub use super::key_rotation::{rotate_api_key_on_quota, select_healthy_api_key};
 
 use serde_json::{json, Value};
 
-/// Builds a native Anthropic `/v1/messages` request payload with automatic `ephemeral` prompt caching.
 pub fn build_anthropic_cached_request(
     model_id: &str,
     chat_messages: &[Value],

@@ -1,4 +1,3 @@
-//! Local-CLI Bridge HTTP Endpoint Handlers (`/health`, `/v1/models`, `/v1/chat/completions`).
 
 use axum::{
     extract::Request,

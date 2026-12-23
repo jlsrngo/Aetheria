@@ -1,10 +1,3 @@
-//! Point cache / simulation bake (`aetheria-motion`, roadmap M03) — deterministic
-//! per-frame cache of simulation state (Blender `BKE_pointcache` equivalent).
-//!
-//! A bake records named numeric series per frame to memory and optionally to a JSON
-//! file on disk; scrubbing, preview, and export then sample the cache (with linear
-//! interpolation between cached frames) instead of re-simulating. Baking is a pure
-//! function of the caller's step function, so identical inputs bake bit-identical caches.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,7 +6,6 @@ use std::path::Path;
 use crate::core::sim::particles::Particle3dSample;
 use crate::core::sim::physics::ClothSim;
 
-/// One cached simulation frame: named flat numeric series (positions, velocities, …).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PointCacheFrame {
@@ -49,7 +41,6 @@ impl PointCacheFrame {
     }
 }
 
-/// In-memory point cache with optional JSON persistence.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PointCache {
@@ -70,7 +61,6 @@ impl PointCache {
         })
     }
 
-    /// Records (or replaces) one frame. Frames outside `[start_frame, end_frame]` are rejected.
     pub fn record(&mut self, frame: PointCacheFrame) -> Result<(), String> {
         frame.validate()?;
         if frame.frame < self.start_frame || frame.frame > self.end_frame {
@@ -95,7 +85,6 @@ impl PointCache {
         self.frames.len()
     }
 
-    /// Contiguous baked range `(first, last)` if any frame is cached.
     pub fn baked_range(&self) -> Option<(i32, i32)> {
         let first = self.frames.keys().next().copied();
         let last = self.frames.keys().next_back().copied();
@@ -109,8 +98,6 @@ impl PointCache {
         self.frames.clear();
     }
 
-    /// Samples a series at a fractional frame, linearly interpolating between the
-    /// nearest cached frames. Returns `None` when the series is not cached around `frame`.
     pub fn sample_series(&self, name: &str, frame: f32) -> Option<Vec<f32>> {
         if !frame.is_finite() {
             return None;
@@ -133,8 +120,6 @@ impl PointCache {
         )
     }
 
-    /// Bakes frames `start..=end` (clamped to the cache range) by repeatedly invoking
-    /// `step`. Returns the number of frames baked. Stops at the first step error.
     pub fn bake<F>(
         &mut self,
         start: i32,
@@ -180,24 +165,16 @@ impl PointCache {
     }
 }
 
-/// Out-of-range sampling mode for [`PointCache::sample_series_extrapolated`]
-/// (Blender standalone volume/clip extrapolation equivalents).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CacheExtrapolation {
-    /// Return `None` outside the baked range.
     #[default]
     Clip,
-    /// Hold the nearest baked frame's values.
     Extend,
-    /// Mirror back and forth across the baked range.
     PingPong,
-    /// Wrap around the baked range.
     Repeat,
 }
 
 impl PointCache {
-    /// Samples with an out-of-range extrapolation mode over the baked frame
-    /// range `[start_frame, end_frame]` (frames actually recorded).
     pub fn sample_series_extrapolated(
         &self,
         name: &str,
@@ -245,13 +222,10 @@ impl PointCache {
         }
     }
 
-    /// Drops all frames >= `frame` (Blender invalidate-from-frame).
     pub fn invalidate_from_frame(&mut self, frame: i32) {
         self.frames.retain(|&f, _| f < frame);
     }
 
-    /// Copies baked frames from `src` into this cache over `[from, to]`
-    /// (Blender Bake from Cache), replacing overlapping frames.
     pub fn bake_from_cache(&mut self, src: &PointCache, from: i32, to: i32) -> Result<usize, String> {
         if to < from {
             return Err(format!("[CHECK] bake_from_cache range [{from}, {to}] is empty"));
@@ -271,8 +245,6 @@ impl PointCache {
     }
 }
 
-/// K-SIM20 unified cache manager: multiple named point caches per scene /
-/// object (Blender `PTCACHE_OT_add/remove` equivalents).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PointCacheSet {
@@ -313,7 +285,6 @@ impl PointCacheSet {
         self.caches.keys().cloned().collect()
     }
 
-    /// Invalidates every cache from `frame` onward (`Free Bake` / invalidate).
     pub fn invalidate_all_from_frame(&mut self, frame: i32) {
         for c in self.caches.values_mut() {
             c.invalidate_from_frame(frame);
@@ -327,7 +298,6 @@ impl PointCacheSet {
     }
 }
 
-/// Builds a frame from named series (rigid transforms, volumes, ...).
 pub fn frame_from_named_series(
     frame: i32,
     time: f32,
@@ -338,7 +308,6 @@ pub fn frame_from_named_series(
     f
 }
 
-/// Rigid-body transform snapshot series: per-body `[pos.xyz, quat.xyzw]`.
 pub fn series_from_rigid_transforms(
     transforms: &BTreeMap<String, ([f32; 3], [f32; 4])>,
 ) -> BTreeMap<String, Vec<f32>> {
@@ -352,7 +321,6 @@ pub fn series_from_rigid_transforms(
     out
 }
 
-/// Snapshots a `ClothSim` (positions + previous positions, pinned mask) into a cache frame.
 pub fn frame_from_cloth(frame: i32, time: f32, cloth: &ClothSim) -> PointCacheFrame {
     let flatten = |v: &[glam::Vec3]| -> Vec<f32> {
         v.iter().flat_map(|p| [p.x, p.y, p.z]).collect()
@@ -367,7 +335,6 @@ pub fn frame_from_cloth(frame: i32, time: f32, cloth: &ClothSim) -> PointCacheFr
         .with_series("cloth.grid", vec![cloth.nx as f32, cloth.ny as f32, cloth.ground_y])
 }
 
-/// Snapshots particle samples (world positions, sizes, ages) into a cache frame.
 pub fn frame_from_particles(
     frame: i32,
     time: f32,
@@ -400,12 +367,10 @@ mod tests {
 
         assert!(cache.is_baked(0) && cache.is_baked(2) && !cache.is_baked(1));
         assert_eq!(cache.baked_range(), Some((0, 2)));
-        // Exact frame and between-frame interpolation (frame 1 interpolates 0->2 step).
         assert_eq!(cache.sample_series("pos", 0.0), Some(vec![0.0, 10.0]));
-        assert_eq!(cache.sample_series("pos", 1.0), None); // no frame 1 cached pair endpoint
+        assert_eq!(cache.sample_series("pos", 1.0), None);
         assert_eq!(cache.sample_series("missing", 0.0), None);
 
-        // Bake remaining frames with a deterministic step function.
         let baked = cache
             .bake(0, 4, &mut |f| {
                 Ok(PointCacheFrame::new(f, f as f32 * 0.25)
@@ -415,7 +380,6 @@ mod tests {
         assert_eq!(baked, 5);
         assert_eq!(cache.sample_series("pos", 1.5), Some(vec![1.5, 15.0]));
 
-        // Disk roundtrip preserves everything bit-exactly (JSON rendering of f32 here is exact for these values).
         let path = std::env::temp_dir().join(format!("aetheria_pointcache_test_{}.json", std::process::id()));
         cache.write_to_path(&path).unwrap();
         let loaded = PointCache::read_from_path(&path).unwrap();
@@ -432,7 +396,6 @@ mod tests {
                 .record(PointCacheFrame::new(f, f as f32).with_series("x", vec![f as f32 * 10.0]))
                 .unwrap();
         }
-        // Repeat wraps 5 -> frame 0 value; PingPong mirrors 5 -> frame 3 (30), 6 -> 20.
         assert_eq!(
             cache.sample_series_extrapolated("x", 5.0, CacheExtrapolation::Repeat),
             Some(vec![0.0])
@@ -450,7 +413,6 @@ mod tests {
             Some(vec![40.0])
         );
         assert_eq!(cache.sample_series_extrapolated("x", 99.0, CacheExtrapolation::Clip), None);
-        // Invalidate + bake-from-cache.
         let mut dst = PointCache::new(0, 4).unwrap();
         let copied = dst.bake_from_cache(&cache, 1, 3).unwrap();
         assert_eq!(copied, 3);

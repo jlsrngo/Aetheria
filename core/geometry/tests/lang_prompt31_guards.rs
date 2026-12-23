@@ -1,4 +1,3 @@
-//! Single-Core Determinism & Language Lock Guard Tests (`lang_prompt31_guards.rs`).
 
 use geometry::core::verify::mesh_deterministic_hash;
 use geometry::core::{MeshInvariants, Scene};
@@ -16,7 +15,6 @@ fn fnv1a_str(s: &str) -> u64 {
 
 #[test]
 fn b1_forma_language_and_gbnf_grammar_unchanged() {
-    // Verify grammar, specs, and hints are non-empty and deterministically hashable
     let h_pipe = fnv1a_str(SPEC_PIPE);
     let h_compact = fnv1a_str(SPEC_COMPACT);
     let h_gbnf = fnv1a_str(SPEC_PIPE_GBNF);
@@ -25,7 +23,6 @@ fn b1_forma_language_and_gbnf_grammar_unchanged() {
     assert_ne!(h_gbnf, 0);
     assert!(op_usage_hint("solidify").is_some());
     assert!(op_usage_hint("remesh").is_some());
-    // Ensure no unauthorized new ops were injected into pipe-op GBNF
     assert!(!SPEC_PIPE_GBNF.contains("kernel_profile"));
 }
 

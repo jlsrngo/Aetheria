@@ -1,18 +1,12 @@
-//! Multimodal vision & media processing:
-//! - File attachment ingestion (images, audio, video)
-//! - Frame extraction via FFmpeg for Vision LLMs
-//! - TikTok & YouTube link preview and keyframe extraction
 
 use base64::prelude::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// Finds a local FFmpeg binary on PATH or standard engine locations.
 pub fn find_ffmpeg_bin() -> Option<PathBuf> {
     crate::paths::locate_ffmpeg_binary()
 }
 
-/// Resolves the isolated `ref/` directory inside the currently open project folder.
 fn resolve_workspace_ref_dir(workspace_dir: &str) -> PathBuf {
     let dir = crate::tool::path_guard::resolve_isolated_path(workspace_dir, "ref")
         .unwrap_or_else(|_| crate::paths::aetheria_dot_dir().join("scratch").join("ref"));
@@ -20,7 +14,6 @@ fn resolve_workspace_ref_dir(workspace_dir: &str) -> PathBuf {
     dir
 }
 
-/// Resolves the isolated `img/` directory inside the currently open project folder.
 fn resolve_workspace_img_dir(workspace_dir: &str) -> PathBuf {
     let dir = crate::tool::path_guard::resolve_isolated_path(workspace_dir, "img")
         .unwrap_or_else(|_| crate::paths::aetheria_dot_dir().join("scratch").join("img"));
@@ -28,7 +21,6 @@ fn resolve_workspace_img_dir(workspace_dir: &str) -> PathBuf {
     dir
 }
 
-/// Returns true when an attached file item is a text/code document (`.html`, `.svg`, `.js`, `.css`, `.json`, `.txt`, `.md`).
 pub fn is_text_or_code_attachment(file_name: &str, uri: &str, mime: &str) -> bool {
     let lower_name = file_name.trim().to_ascii_lowercase();
     let lower_mime = mime.trim().to_ascii_lowercase();
@@ -52,7 +44,6 @@ pub fn is_text_or_code_attachment(file_name: &str, uri: &str, mime: &str) -> boo
         || lower_uri.starts_with("data:application/javascript")
 }
 
-/// Returns true when an attached file is a standalone HTML or SVG stage file.
 pub fn is_standalone_html_or_svg_attachment(file_name: &str, uri: &str, mime: &str) -> bool {
     let lower_name = file_name.trim().to_ascii_lowercase();
     let lower_mime = mime.trim().to_ascii_lowercase();
@@ -66,7 +57,6 @@ pub fn is_standalone_html_or_svg_attachment(file_name: &str, uri: &str, mime: &s
         || lower_uri.starts_with("data:image/svg+xml")
 }
 
-/// Decodes a `data:...;base64,...` or plain `data:...,...` URI into UTF-8 text.
 pub fn decode_data_uri_text(uri: &str) -> Option<String> {
     let trimmed = uri.trim();
     if !trimmed.starts_with("data:") {
@@ -98,9 +88,6 @@ struct SavedVideoAttachment {
     prefix: String,
 }
 
-/// Ingests attached files from chat payload (images, videos, audio, and text/HTML/SVG code).
-/// When `defer_video_frames` is true, video files still extract audio and record their paths
-/// so the async blueprint pipeline can attach MotionClone keyframes without duplicating naive thumbs.
 fn process_attached_files_inner(
     workspace_dir: &str,
     files: Option<&Value>,
@@ -370,7 +357,6 @@ fn process_attached_files_inner(
     (ocr_transcriptions, image_urls, saved_videos)
 }
 
-/// Sync attachment ingestion (used in unit tests / synchronous contexts).
 pub fn process_attached_files(
     workspace_dir: &str,
     files: Option<&Value>,
@@ -436,7 +422,6 @@ pub async fn process_attached_files_and_blueprints(
     (transcriptions, image_urls)
 }
 
-/// Removes `_vision_images` from a tool result before serialization and appends valid image data URLs.
 pub(crate) fn extract_tool_vision_images(tool_out: &mut Value, collected: &mut Vec<String>) {
     let imgs = tool_out
         .as_object_mut()
@@ -455,8 +440,6 @@ pub(crate) fn extract_tool_vision_images(tool_out: &mut Value, collected: &mut V
     }
 }
 
-/// Removes `_vision_images` (and optional `_vision_image_labels`) from a tool result before
-/// serialization and appends `(data_url, optional_label)` pairs, emitting a text-only notice if needed.
 pub(crate) fn extract_tool_vision_images_labeled_with_notice(
     tool_out: &mut Value,
     collected: &mut Vec<(String, Option<String>)>,
@@ -500,8 +483,6 @@ pub(crate) fn extract_tool_vision_images_labeled_with_notice(
     }
 }
 
-/// Variant of `extract_tool_vision_images` that leaves an explicit non-silent diagnostic
-/// inside the serialized tool output when a text-only model strips visual frames.
 #[cfg(test)]
 pub(crate) fn extract_tool_vision_images_with_notice(
     tool_out: &mut Value,
@@ -513,8 +494,6 @@ pub(crate) fn extract_tool_vision_images_with_notice(
     collected.extend(labeled.into_iter().map(|(u, _)| u));
 }
 
-/// Appends a multimodal user inspection message containing labeled images returned by tools
-/// only when `model_supports_vision` is true.
 pub(crate) fn append_labeled_tool_vision_message(
     chat_messages: &mut Vec<Value>,
     model_supports_vision: bool,
@@ -553,8 +532,6 @@ pub(crate) fn append_labeled_tool_vision_message(
     }));
 }
 
-/// Appends a multimodal user inspection message containing images returned by tools (e.g. `capture_film_preview`)
-/// only when `model_supports_vision` is true.
 #[cfg(test)]
 pub(crate) fn append_tool_vision_message(
     chat_messages: &mut Vec<Value>,

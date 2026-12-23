@@ -17,7 +17,6 @@ function ColumnIcon({ role }: { role: StudioColumnRole }) {
   return <Clapperboard className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
 }
 
-/** Vertical stacked accordion bars for parallel studio tracks: delegating, audio, and script. */
 export const StudioAgentColumnsBoard: React.FC<StudioAgentColumnsBoardProps> = ({
   steps,
   subagentTracks,

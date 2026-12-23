@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
-/// 2D Euclidean vector in `f64` (right-handed `+X` right, `+Y` up).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Vec2 {
     pub x: f64,
@@ -58,28 +57,24 @@ impl Vec2 {
         self.x * rhs.x + self.y * rhs.y
     }
 
-    /// 2D scalar cross product (`a.x * b.y - a.y * b.x`).
     #[inline]
     #[must_use]
     pub fn cross(self, rhs: Self) -> f64 {
         self.x * rhs.y - self.y * rhs.x
     }
 
-    /// 90-degree CCW perpendicular vector `(-y, x)`.
     #[inline]
     #[must_use]
     pub fn perp(self) -> Self {
         Self { x: -self.y, y: self.x }
     }
 
-    /// Scalar-vector cross product `w x v = (-w * v.y, w * v.x)`.
     #[inline]
     #[must_use]
     pub fn cross_scalar_vec(w: f64, v: Self) -> Self {
         Self { x: -w * v.y, y: w * v.x }
     }
 
-    /// Vector-scalar cross product `v x w = (w * v.y, -w * v.x)`.
     #[inline]
     #[must_use]
     pub fn cross_vec_scalar(v: Self, w: f64) -> Self {
@@ -231,7 +226,6 @@ impl Neg for Vec2 {
     }
 }
 
-/// Wrap an angle in radians into `(-pi, pi]`.
 #[inline]
 #[must_use]
 pub fn wrap_angle_pi(mut a: f64) -> f64 {
@@ -244,14 +238,12 @@ pub fn wrap_angle_pi(mut a: f64) -> f64 {
     a
 }
 
-/// Signed shortest angular difference `target - from` in `(-pi, pi]`.
 #[inline]
 #[must_use]
 pub fn angle_diff(from: f64, target: f64) -> f64 {
     wrap_angle_pi(target - from)
 }
 
-/// 2D planar rotation stored as a unit complex number `(cos, sin)` on `SO(2)`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rot2 {
     pub c: f64,
@@ -340,7 +332,6 @@ impl Rot2 {
     }
 }
 
-/// Column-major 2x2 matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Mat2 {
     pub cols: [Vec2; 2],
@@ -410,10 +401,6 @@ impl Mat2 {
     }
 }
 
-/// 2D TRS + Shear transform (`SE(2)` when `scale == ONE` and `shear == ZERO`).
-///
-/// `shear` stores `(shear_x, shear_y)` in radians matching Spine/Godot 2D bone conventions:
-/// the local X basis points along `angle + shear_x` and local Y points along `angle + pi/2 + shear_y`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Transform2D {
     pub pos: Vec2,
@@ -459,7 +446,6 @@ impl Transform2D {
         Self { pos, rot, scale: Vec2::ONE, shear: Vec2::ZERO }
     }
 
-    /// Linear 2x2 part incorporating rotation, scale, and shear.
     #[inline]
     #[must_use]
     pub fn linear_mat2(&self) -> Mat2 {
@@ -501,7 +487,6 @@ impl Transform2D {
         }
     }
 
-    /// Exact affine inverse (falls back to rigid inverse if linear part is singular).
     #[must_use]
     pub fn inverse(&self) -> Self {
         if self.shear.x.abs() < 1e-12 && self.shear.y.abs() < 1e-12 {
@@ -557,7 +542,6 @@ impl Transform2D {
     }
 }
 
-/// 2D axis-aligned bounding box.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Aabb2 {
     pub min: Vec2,

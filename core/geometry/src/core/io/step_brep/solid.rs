@@ -1,4 +1,3 @@
-//! Analytic solid lifting: region clustering and `MANIFOLD_SOLID_BREP` assembly.
 use crate::analytic::{
     ortho_ref_dir, project_2_surfaces, snap_3_surfaces, AnalyticSurface, SurfaceRef,
 };
@@ -16,12 +15,8 @@ use super::loops::{
 use super::types::{BRepEdge, BRepRegion, DirChain, StepSolidInfo, WorkTri};
 use super::writer::{step_escape_str, StepWriter};
 
-/// Maximum legitimate chord sagitta for a `segs >= 16` polyhedral mesh face split by CSG.
 fn surface_validation_tol(surf: &AnalyticSurface, char_len: f64) -> (f64, f64) {
     let base = 1e-4 * char_len;
-    // Chord sagitta of an inscribed 16-gon is R * (1 - cos(pi/16)) ~= 0.0192 * R.
-    // A CSG split point on a chord face can sit inward by up to ~0.025 * R (negative signed dist)
-    // and outward by at most `base`.
     match *surf {
         AnalyticSurface::Plane { .. } => (base, base),
         AnalyticSurface::Cylinder { radius, .. } | AnalyticSurface::Sphere { radius, .. } => {
@@ -43,12 +38,6 @@ fn surface_validation_tol(surf: &AnalyticSurface, char_len: f64) -> (f64, f64) {
     }
 }
 
-/// Attempt to lift `mesh` into a watertight analytic B-Rep STEP solid (`MANIFOLD_SOLID_BREP`).
-///
-/// Returns `Some(msb_entity_id)` when the mesh is closed, manifold, and carries at least one
-/// geometrically validated [`AnalyticSurface`]. Returns `None` without mutating `out` or `next_id`
-/// if the mesh has no analytic surfaces, is non-manifold/open, or fails geometric lifting
-/// verification—allowing callers to fall back seamlessly to faceted planar STEP export.
 pub(crate) fn append_analytic_step_solid(
     mesh: &PolyMesh,
     solid_name: &str,
@@ -70,8 +59,6 @@ pub(crate) fn append_analytic_step_solid(
     let char_len = bb.size().len().max(1.0);
     let merge_tol = 1e-6 * char_len;
 
-    // 1. Canonicalize equivalent oriented surfaces (merges coplanar planes & coincident quadrics
-    //    from distinct CSG operands into single B-Rep faces).
     let mut canon_surfs: Vec<AnalyticSurface> = Vec::new();
     let mut canon_map: HashMap<(u32, bool), SurfaceRef> = HashMap::new();
     let mut canonicalize = |sr: SurfaceRef| -> Option<SurfaceRef> {
@@ -96,7 +83,6 @@ pub(crate) fn append_analytic_step_solid(
                 return Some(mapped);
             }
         }
-        // Normalize Plane so stored normal matches its effective outward orientation (`same_sense = true`).
         let (stored, sense) = match s {
             AnalyticSurface::Plane {
                 origin,
@@ -122,7 +108,6 @@ pub(crate) fn append_analytic_step_solid(
         Some(mapped)
     };
 
-    // Pre-canonicalize all face surface refs so `canon_surfs` can be frozen before validation.
     let face_canon_surfs: Vec<Option<SurfaceRef>> = mesh
         .faces
         .iter()
@@ -130,7 +115,6 @@ pub(crate) fn append_analytic_step_solid(
         .collect();
     let canon_surfs = canon_surfs;
 
-    // 2. Triangulate & validate every triangle against its tagged AnalyticSurface.
     let mut tris: Vec<WorkTri> = Vec::with_capacity(mesh.faces.len() * 2);
     let mut any_valid_analytic = false;
     for (fi, canon_sr) in face_canon_surfs.iter().copied().enumerate() {
@@ -173,8 +157,6 @@ pub(crate) fn append_analytic_step_solid(
         return None;
     }
 
-    // 3. Build manifold half-edge table: every directed edge `(u, v)` must appear once with a
-    //    unique opposite twin `(v, u)`. Non-manifold/open meshes fall back to faceted STEP.
     let mut half_edge_tri: HashMap<(usize, usize), usize> = HashMap::with_capacity(tris.len() * 3);
     for (ti, t) in tris.iter().enumerate() {
         for k in 0..3 {
@@ -191,8 +173,6 @@ pub(crate) fn append_analytic_step_solid(
         }
     }
 
-    // 4. Cluster connected manifold triangles sharing the same validated `SurfaceRef` into
-    //    B-Rep face regions. Untagged (`None`) triangles remain individual planar facets.
     let mut tri_region = vec![usize::MAX; tris.len()];
     let mut regions: Vec<BRepRegion> = Vec::new();
     let mut queue: VecDeque<usize> = VecDeque::new();
@@ -227,11 +207,9 @@ pub(crate) fn append_analytic_step_solid(
         regions.push(BRepRegion { surf, tris: r_tris });
     }
 
-    // Buffer into a staging string so any abort leaves caller's `out` and `next_id` untouched.
     let mut stage = String::with_capacity(mesh.verts.len() * 80 + regions.len() * 512 + 512);
     let mut stage_id = *next_id;
 
-    // Special case: closed periodic solid with zero boundary edges (complete Sphere or Torus).
     if regions.len() == 1 {
         if let Some(sr) = regions[0].surf {
             let mut w = StepWriter {
@@ -283,8 +261,6 @@ pub(crate) fn append_analytic_step_solid(
         return None;
     }
 
-    // 5. Extract all B-Rep boundary half-edges `(u -> v)` where `reg_left != reg_right`.
-    //    Store per-region outgoing boundary edges and per-vertex incident region/edge counts.
     let mut boundary_he: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
     let mut vert_regions: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); mesh.verts.len()];
     let mut vert_undir_deg: Vec<usize> = vec![0; mesh.verts.len()];
@@ -315,17 +291,10 @@ pub(crate) fn append_analytic_step_solid(
         return None;
     }
 
-    // Helper: given an incoming boundary half-edge `(u -> v)` on region `rl`, walk the manifold
-    // triangle fan of `rl` around vertex `v` to find the unique non-crossing outgoing boundary
-    // half-edge `(v -> w)` of `rl`.
     let next_boundary_vert = |rl: usize, u: usize, v: usize| -> Option<usize> {
         trace_fan_next(&tris, &half_edge_tri, &tri_region, rl, u, v)
     };
 
-    // 6. Identify true B-Rep topological corner vertices:
-    //    - incident to >= 3 distinct regions, OR
-    //    - undirected boundary degree != 2 (pinch / saddle vertex), OR
-    //    - sharp tangent kink (> ~45 deg) between the two incident boundary chords.
     let mut is_brep_vert = vec![false; mesh.verts.len()];
     for vi in 0..mesh.verts.len() {
         if vert_undir_deg[vi] == 0 {
@@ -335,7 +304,6 @@ pub(crate) fn append_analytic_step_solid(
             is_brep_vert[vi] = true;
             continue;
         }
-        // Check turning angle across degree-2 boundary vertex.
         let mut nbrs: [usize; 2] = [0; 2];
         let mut cnt = 0usize;
         for &rl in &vert_regions[vi] {
@@ -357,12 +325,9 @@ pub(crate) fn append_analytic_step_solid(
         }
     }
 
-    // 7. Trace maximal directed boundary chains for every region, preserving exact manifold loop
-    //    ordering around pinch vertices via the triangle-fan successor rule.
     let mut visited_he: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut reg_dir_chains: Vec<Vec<DirChain>> = vec![Vec::new(); regions.len()];
 
-    // 7a. First trace all open chains starting from B-Rep corner vertices.
     for (&(u0, v0), &(rl, rr)) in &boundary_he {
         if !is_brep_vert[u0] || visited_he.contains(&(u0, v0)) {
             continue;
@@ -398,8 +363,6 @@ pub(crate) fn append_analytic_step_solid(
         });
     }
 
-    // 7b. Next trace any remaining closed loops with zero B-Rep corner vertices (e.g., full 360°
-    //     cylinder cap circles, through-hole circles, or closed cross-drill SSI loops).
     for (&(u0, v0), &(rl, rr)) in &boundary_he {
         if visited_he.contains(&(u0, v0)) {
             continue;
@@ -419,8 +382,6 @@ pub(crate) fn append_analytic_step_solid(
             prev = curr;
             curr = next;
         }
-        // Canonicalize closed loop start to its minimum mesh vertex index so twin loops on
-        // `rl` and `rr` share the exact same single `VERTEX_POINT`!
         let ring = &verts[..verts.len() - 1];
         let min_pos = ring
             .iter()
@@ -440,9 +401,6 @@ pub(crate) fn append_analytic_step_solid(
         });
     }
 
-    // 8. Deduplicate directed chains into canonical undirected B-Rep edges shared by twin regions.
-    //    Key a directed chain by `(first_half_edge)` and match against its exact reverse twin
-    //    `(last_v, second_to_last_v)`!
     let mut he_to_edge: HashMap<(usize, usize), (usize, bool)> = HashMap::new();
     let mut brep_edges: Vec<BRepEdge> = Vec::new();
     let mut reg_oriented_chains: Vec<Vec<(usize, bool, usize, usize)>> =
@@ -456,7 +414,6 @@ pub(crate) fn append_analytic_step_solid(
             let first_he = (ch.verts[0], ch.verts[1]);
             let rev_first_he = (ch.verts[ch.verts.len() - 1], ch.verts[ch.verts.len() - 2]);
             let (e_idx, same_sense) = if let Some(&(idx, _)) = he_to_edge.get(&rev_first_he) {
-                // Verify twin matches exact reversed vertex sequence.
                 let canonical = &brep_edges[idx].verts;
                 if canonical.len() != ch.verts.len()
                     || !canonical
@@ -487,7 +444,6 @@ pub(crate) fn append_analytic_step_solid(
         }
     }
 
-    // Verify every single B-Rep edge has exact twin usage (1 `.T.` + 1 `.F.`).
     let mut edge_use_counts = vec![(0u8, 0u8); brep_edges.len()];
     for chains in &reg_oriented_chains {
         for &(e_idx, ss, _, _) in chains {
@@ -502,7 +458,6 @@ pub(crate) fn append_analytic_step_solid(
         return None;
     }
 
-    // 9. Snap all B-Rep corner vertices onto their exact analytic surface intersections.
     let mut snapped_vert: HashMap<usize, Vec3> = HashMap::new();
     let max_snap = 0.03 * char_len;
     for vi in 0..mesh.verts.len() {
@@ -510,8 +465,6 @@ pub(crate) fn append_analytic_step_solid(
             continue;
         }
         let seed = mesh.verts[vi];
-        // If this vertex touches ANY untagged planar facet, keep its exact polyhedral position so
-        // adjacent planar facets never tilt out of plane.
         let touches_untagged = vert_regions[vi]
             .iter()
             .any(|&ri| regions[ri].surf.is_none());
@@ -519,7 +472,6 @@ pub(crate) fn append_analytic_step_solid(
             snapped_vert.insert(vi, seed);
             continue;
         }
-        // Collect unique analytic surfaces incident to `vi`.
         let mut inc_surfs: Vec<AnalyticSurface> = Vec::new();
         let mut seen_ids: Vec<u32> = Vec::new();
         for &ri in &vert_regions[vi] {
@@ -531,7 +483,6 @@ pub(crate) fn append_analytic_step_solid(
             }
         }
         let p_final = if inc_surfs.len() >= 3 {
-            // Pick the 3 best-conditioned incident surfaces maximizing |det([g0, g1, g2])|.
             let mut best_triple: Option<(usize, usize, usize, f64)> = None;
             let k = inc_surfs.len().min(8);
             for a in 0..k {
@@ -580,7 +531,6 @@ pub(crate) fn append_analytic_step_solid(
         snapped_vert.insert(vi, p_final);
     }
 
-    // 10. Emit STEP VERTEX_POINT entities for every B-Rep corner vertex (in deterministic index order).
     let mut w = StepWriter {
         out: &mut stage,
         next_id: &mut stage_id,
@@ -594,8 +544,6 @@ pub(crate) fn append_analytic_step_solid(
         vert_step_ids.insert(vi, (cp_id, vp_id));
     }
 
-    // 11. Emit STEP EDGE_CURVE entities for every canonical B-Rep edge (LINE / CIRCLE / ELLIPSE /
-    //     C1 Hermite cubic B_SPLINE_CURVE_WITH_KNOTS).
     let curve_tol = 2e-4 * char_len;
     let region_plane = |ri: usize| -> Option<AnalyticSurface> {
         let t = &tris[*regions[ri].tris.first()?];
@@ -624,8 +572,6 @@ pub(crate) fn append_analytic_step_solid(
             .surf
             .map(|sr| canon_surfs[sr.id as usize]);
 
-        // When an untagged planar facet borders a curved analytic surface, pass its exact facet
-        // Plane so the seam edge lifts to an exact Plane∩Quadric CIRCLE/ELLIPSE arc (zero sagitta!).
         let eff_a = surf_a.or_else(|| surf_b.and_then(|_| region_plane(edge.reg_a)));
         let eff_b = surf_b.or_else(|| surf_a.and_then(|_| region_plane(edge.reg_b)));
 
@@ -646,14 +592,11 @@ pub(crate) fn append_analytic_step_solid(
         edge.step_edge_curve_id = w.edge_curve(vp_start, vp_end, curve_id);
     }
 
-    // 12. Emit STEP surfaces and ADVANCED_FACEs for every B-Rep region.
     let mut canon_surf_step_id: Vec<Option<usize>> = vec![None; canon_surfs.len()];
     let mut face_ids: Vec<usize> = Vec::with_capacity(regions.len());
     let mut face_mats: Vec<(usize, u16)> = Vec::with_capacity(regions.len());
 
     for (ri, region) in regions.iter().enumerate() {
-        // Assemble directed B-Rep chains of `ri` into closed `EDGE_LOOP`s using exact manifold
-        // triangle-fan pairing at any pinch vertex.
         let loops = assemble_region_loops(
             ri,
             &reg_dir_chains[ri],
@@ -668,7 +611,6 @@ pub(crate) fn append_analytic_step_solid(
             return None;
         }
 
-        // Determine surface entity and outer-bound index.
         let (surf_step_id, same_sense, outer_idx) = if let Some(sr) = region.surf {
             let sid = match canon_surf_step_id[sr.id as usize] {
                 Some(id) => id,
@@ -682,7 +624,6 @@ pub(crate) fn append_analytic_step_solid(
             let outer_i = pick_outer_loop_index(surf, sr.same_sense, &loops);
             (sid, sr.same_sense, outer_i)
         } else {
-            // Untagged single triangle facet -> exact PLANE.
             let t = &tris[region.tris[0]];
             let p0 = mesh.verts[t.v[0]];
             let p1 = mesh.verts[t.v[1]];
@@ -710,7 +651,6 @@ pub(crate) fn append_analytic_step_solid(
             bound_ids.push(w.face_bound(el_id, is_outer));
         }
 
-        // Conical apex / spherical pole interior singular vertex -> ISO 10303-21 VERTEX_LOOP.
         if let Some(sr) = region.surf {
             if let Some(apex_pt) = find_interior_singular_apex(
                 &canon_surfs[sr.id as usize],

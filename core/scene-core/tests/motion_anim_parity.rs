@@ -1,5 +1,3 @@
-//! K-MOT2/K-MOT11/K-MOT12 scene wiring: AnimData + drivers + material
-//! F-Curves evaluated through `UnifiedScene::evaluate_at`.
 
 use scene_core::unified_scene::UnifiedScene;
 
@@ -15,8 +13,6 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
         .expect("scene from forma script");
     assert!(scene.entities.contains_key("a"), "entities: {:?}", scene.entities.keys().collect::<Vec<_>>());
 
-    // Material F-Curve with Cycles modifier: metallic 0 -> 1 over [0,1],
-    // repeating; at t=1.5 the wrapped value is 0.5 (legacy linear would hold 1).
     let spec = motion::FcurveSpec {
         modifiers: vec![motion::FcurveModifierEntry::new(motion::FcurveModifier::Cycles {
             before: -1,
@@ -34,8 +30,6 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     let metallic = frame.parts["a"].metallic;
     assert!((metallic - 0.5).abs() < 1e-4, "metallic at wrapped t=1.5: {metallic}");
 
-    // AnimData: active action channel legL 0->10 over [0,2]; driver writes
-    // roughness = legL * 0.05 (0.25 at t=1).
     let mut walk = motion::ActionClip::new("walk", "Walk", 30.0, (0.0, 60.0));
     walk.set_channel("", "legL", vec![lin(0.0, 0.0), lin(2.0, 10.0)]).unwrap();
     scene.register_action(walk).unwrap();
@@ -59,12 +53,9 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     let roughness = frame1.parts["a"].roughness;
     assert!((roughness - 0.25).abs() < 1e-4, "driver roughness at t=1: {roughness}");
 
-    // Subframe evaluation (K-MOT12 shutter sampling): fractional t works and
-    // tracks the driver curve (legL=6.25 at t=1.25 -> roughness 0.3125).
     let frame_sub = scene.evaluate_at(1.25).unwrap();
     assert!((frame_sub.parts["a"].roughness - 0.3125).abs() < 1e-3, "subframe roughness={}", frame_sub.parts["a"].roughness);
 
-    // Camera F-Curve + camera/light driver targets land in frame params.
     scene
         .add_camera_fcurve("cam", "fov", vec![lin(0.0, 30.0), lin(2.0, 50.0)], motion::FcurveSpec::default())
         .unwrap();
@@ -84,7 +75,6 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     assert!((frame_cam.camera_params["camera:cam/fov"] - 40.0).abs() < 1e-4, "cam={:?}", frame_cam.camera_params);
     assert!((frame_cam.light_params["light:key/intensity"] - 2.0).abs() < 1e-9, "light={:?}", frame_cam.light_params);
 
-    // K-REN22 view layers: holdout excludes from evaluated parts.
     let mut layer = scene_core::unified_scene::ViewLayerSpec::default();
     layer.name = "char_only".into();
     layer.holdout_entities = vec!["a".into()];
@@ -94,7 +84,6 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     assert!(!held.parts.contains_key("a"), "holdout entity must not produce a part: {:?}", held.parts.keys().collect::<Vec<_>>());
     assert!(scene.set_active_view_layer(Some("nope")).is_err());
 
-    // use_for_rendering=false empties the frame parts entirely.
     let mut off_layer = scene_core::unified_scene::ViewLayerSpec::default();
     off_layer.name = "off".into();
     off_layer.use_for_rendering = false;
@@ -105,7 +94,6 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     let empty = scene.evaluate_at(0.0).unwrap();
     assert!(empty.parts.is_empty(), "disabled layer must produce no parts");
 
-    // Unknown entities / dangling actions are [CHECK] errors.
     assert!(scene.set_entity_anim_data("nope", motion::AnimData::default()).is_err());
     let mut dangling = motion::AnimData::default();
     dangling.active_action = Some("ghost".into());
@@ -143,7 +131,6 @@ fn kmot_mat6_unified_scene_paint_stroke_wiring() {
         .count();
     assert!(reddish > 10, "red stroke must land on canvas texels, got {reddish}");
 
-    // Unknown entity is a [CHECK] error.
     assert!(scene
         .paint_stroke_3d(
             "nope",
@@ -160,7 +147,6 @@ fn kmot_mat6_unified_scene_paint_stroke_wiring() {
 fn kmot_mat17_shader_param_animation_any_socket() {
     let mut scene = UnifiedScene::from_forma_script("shader_anim", Some("a = box(2, 2, 2)"))
         .expect("scene from forma script");
-    // Inline material graph with a scalar param (neon) and a vec3 param (glow).
     let graph: material::MaterialGraph = serde_json::from_str(
         r#"{
           "version": 1,
@@ -179,7 +165,6 @@ fn kmot_mat17_shader_param_animation_any_socket() {
     scene.material_system = Some(sys);
     scene.entities.get_mut("a").unwrap().material_id = Some("mat_a".into());
 
-    // Animate arbitrary sockets: neon scalar + glow green component.
     scene
         .add_material_fcurve("a", "neon", vec![lin(0.0, 0.0), lin(2.0, 1.0)], motion::FcurveSpec::default())
         .unwrap();
@@ -187,7 +172,6 @@ fn kmot_mat17_shader_param_animation_any_socket() {
         .add_material_fcurve("a", "glow_g", vec![lin(0.0, 0.2), lin(2.0, 0.9)], motion::FcurveSpec::default())
         .unwrap();
 
-    // Frame resolution carries any-name params (not just the legacy six).
     let frame = scene.evaluate_at(1.0).unwrap();
     let part = &frame.parts["a"];
     assert!(
@@ -201,7 +185,6 @@ fn kmot_mat17_shader_param_animation_any_socket() {
         part.shader_params
     );
 
-    // Applying at t=2 writes graph params (vec3 component compose) + recompiles.
     let applied = scene.apply_shader_params_at("a", 2.0).unwrap();
     assert_eq!(applied, 2, "neon + glow must both apply");
     let sys = scene.material_system.as_ref().unwrap();
@@ -213,12 +196,10 @@ fn kmot_mat17_shader_param_animation_any_socket() {
         material::MaterialRef::Preset { .. } => panic!("expected inline graph"),
     }
     assert!(sys.compiled.contains_key("mat_a"), "inline graph must recompile");
-    // Recompiled graph now bakes neon=1 into metallic.
     let compiled = &sys.compiled["mat_a"];
     let out = compiled.evaluate(&material::SurfaceSample::default());
     assert!((out.metallic - 1.0).abs() < 1e-6, "recompiled metallic: {}", out.metallic);
 
-    // Unknown entity / missing material are [CHECK] errors.
     assert!(scene.apply_shader_params_at("nope", 0.0).unwrap_err().contains("[CHECK]"));
 }
 
@@ -238,21 +219,17 @@ fn kmot_sim8_rigid_body_attach_step_and_bake() {
         .expect("attach rigid body");
     assert!(scene.jolt_world.is_some());
     assert!(scene.jolt_world.as_ref().unwrap().body(body_id).is_some());
-    // Step a few frames: body falls under gravity from its attach height.
     let start_y = scene.jolt_world.as_ref().unwrap().body(body_id).unwrap().position.y;
     for _ in 0..30 {
         scene.step_rigid_bodies(1.0 / 60.0).unwrap();
     }
     let end_y = scene.jolt_world.as_ref().unwrap().body(body_id).unwrap().position.y;
     assert!(end_y < start_y, "active rigid body must fall ({start_y} -> {end_y})");
-    // Bake to keyframes registers an action clip.
     let clip_id = scene.bake_rigid_body_to_keyframes("a", 30, 30.0).expect("bake rigid");
     assert!(scene.action_registry.contains_key(&clip_id), "baked clip registered");
-    // Evaluated part follows the rigid delta without NaNs.
     let frame = scene.evaluate_at(0.5).unwrap();
     let part = &frame.parts["a"];
     assert!(part.mesh_data.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
-    // Unknown entity is a [CHECK] error.
     assert!(scene
         .attach_rigid_body_entity(
             "nope",
@@ -270,7 +247,6 @@ fn kmot_sim8_rigid_body_attach_step_and_bake() {
 fn kmot_sim9_scene_fracture_glue_holds_together() {
     let mut scene = UnifiedScene::from_forma_script("fracture_test", Some("a = box(2, 2, 2)"))
         .expect("scene from forma script");
-    // Two sites along Forma X: box splits into left/right halves.
     let ids = scene
         .fracture_entity_rigid("a", &[[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0]], Some(3), 1e6, 1.0)
         .expect("fracture entity");
@@ -350,8 +326,6 @@ fn kmot_sim4_scene_hair_attach_step_collide() {
         .contains("[CHECK]"));
     let before = scene.hair_strand_points("a").unwrap();
     assert!(before.iter().all(|s| s.len() == 6));
-    // Head collider sphere at the box center region (Y-up coords): box
-    // center maps near origin; use a big sphere to force push-out.
     let collider = motion::SpringBoneCollider { head: glam::Vec3::ZERO, tail: None, radius: 0.8 };
     for step in 0..12 {
         scene
@@ -360,7 +334,6 @@ fn kmot_sim4_scene_hair_attach_step_collide() {
     }
     let after = scene.hair_strand_points("a").unwrap();
     assert!(after.iter().all(|s| s.iter().all(|p| p.iter().all(|c| c.is_finite()))));
-    // Non-root points pushed outside the collider sphere.
     for strand in &after {
         for p in &strand[1..] {
             let d = glam::Vec3::from_array(*p).distance(collider.head);
@@ -397,20 +370,16 @@ fn kmot_sim15_scene_geo_node_stack_evaluates() {
     let n = scene.attach_geometry_node_graph("a", graph).expect("attach graph");
     assert_eq!(n, 1);
     assert_eq!(scene.geo_node_graph_count("a"), 1);
-    // Direct stack evaluation translates the base by +1 in x.
     let base = scene.session.get_poly_part(&scene.entities["a"].forma_part).unwrap().clone();
     let out = scene.evaluate_geo_node_stack("a", &base, 0.0).unwrap();
     let base_min_x = base.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
     let out_min_x = out.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
     assert!((out_min_x - base_min_x - 1.0).abs() < 1e-9, "graph translate: {base_min_x} -> {out_min_x}");
-    // evaluate_at integrates the stack (part verts shifted, finite).
     let frame = scene.evaluate_at(0.0).unwrap();
     let part = &frame.parts["a"];
     assert!(part.mesh_data.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
     let xs: Vec<f32> = part.mesh_data.vertices.iter().map(|v| v.pos[0]).collect();
-    // Unshifted box spans x in [-1, 1]; the +1 graph translate moves it to [0, 2].
     assert!(xs.iter().cloned().fold(f32::INFINITY, f32::min) > -0.5, "evaluated part shifted +x: {xs:?}");
-    // Missing output node / unknown entity are [CHECK] errors.
     assert!(scene
         .attach_geometry_node_graph(
             "a",
@@ -453,7 +422,6 @@ fn kmot_sim21_scene_volume_converts_to_render_boxes_and_marches() {
     let b = &boxes[0];
     assert_eq!(b.dims, [10, 14, 10]);
     assert_eq!(b.color.len(), 10 * 14 * 10, "RGB smoke color preserved");
-    // Ray through the plume attenuates and picks up warm emission.
     let (tr, rad) = render_cpu::cpu::volume::raymarch_volume_grids(
         &boxes,
         &[],
@@ -465,7 +433,6 @@ fn kmot_sim21_scene_volume_converts_to_render_boxes_and_marches() {
     );
     assert!(tr < 0.99, "plume must attenuate the ray: tr={tr}");
     assert!(rad.x > 0.0 && rad.is_finite(), "plume radiance finite: {rad:?}");
-    // Shadow transmittance agrees (<= 1, and < 1 through the plume).
     let shadow = render_cpu::cpu::volume::shadow_transmittance_volume_grids(
         &boxes,
         render_cpu::ir::Vec3::new(0.0, 0.35, -0.5),
@@ -484,11 +451,9 @@ fn kmot_sim20_cloth_point_cache_scrub_is_deterministic() {
     assert_eq!(baked, 30);
     let fwd = scene.sample_cloth_cache("a", 0.5).expect("cache covers t=0.5");
     assert!(!fwd.is_empty());
-    // Scrub backward then forward again: identical sample (cache, not re-sim).
     let _ = scene.evaluate_at(0.1).unwrap();
     let again = scene.sample_cloth_cache("a", 0.5).expect("cache still covers");
     assert_eq!(fwd, again, "point cache scrub must be bit-identical");
-    // Invalidate from frame 15 (t=0.5) drops the tail.
     scene.invalidate_point_cache_from("a", 15).unwrap();
     assert!(scene.sample_cloth_cache("a", 0.9).is_none(), "invalidated tail must not sample");
     assert!(scene.sample_cloth_cache("a", 0.1).is_some(), "head of cache remains");
@@ -502,7 +467,6 @@ fn mot_eval_consumes_softbody_particles_hair_volume_and_scrubs_rigid() {
     )
     .expect("scene");
 
-    // 1. SoftBody deform + SoftBodyPositions in EvaluatedSceneFrame
     let rest_frame = scene.evaluate_at(0.0).expect("rest eval");
     let rest_verts: Vec<[f32; 3]> = rest_frame.parts["soft"]
         .mesh_data
@@ -519,7 +483,6 @@ fn mot_eval_consumes_softbody_particles_hair_volume_and_scrubs_rigid() {
             .unwrap();
     }
 
-    // 2. ParticleSystem
     let ids = motion::available_emitter_ids();
     let spec = motion::load_emitter_preset("spark_burst")
         .or_else(|_| motion::load_emitter_preset(ids.first().map(String::as_str).unwrap_or("rain")))
@@ -537,7 +500,6 @@ fn mot_eval_consumes_softbody_particles_hair_volume_and_scrubs_rigid() {
         .step_particle_system("soft", 1.0 / 30.0, &[], &[], Some(0.0), &[])
         .unwrap();
 
-    // 3. HairSystem
     scene
         .attach_hair_system(
             "soft",
@@ -550,7 +512,6 @@ fn mot_eval_consumes_softbody_particles_hair_volume_and_scrubs_rigid() {
         )
         .expect("attach hair");
 
-    // 4. VolumeGrid
     let vcfg = motion::VolumeSimConfig {
         dims: [6, 6, 6],
         bounds_min: [-0.5, 0.0, -0.5],
@@ -574,7 +535,6 @@ fn mot_eval_consumes_softbody_particles_hair_volume_and_scrubs_rigid() {
         )
         .unwrap();
 
-    // 5. RigidBody with large 12fps steps + backward scrub verification
     scene.enable_jolt_ground_physics(-5.0);
     let body_id = scene
         .attach_rigid_body_entity(
@@ -596,13 +556,11 @@ fn mot_eval_consumes_softbody_particles_hair_volume_and_scrubs_rigid() {
     let frame_t0 = scene.evaluate_at(0.0).expect("scrub back to t=0");
     let frame_end = scene.evaluate_at(0.25).expect("eval at t=0.25");
 
-    // Verify all 4 active sims appear in EvaluatedSceneFrame (`MOT-02`).
     assert!(frame_end.soft_body_positions.contains_key("soft"));
     assert!(!frame_end.particles["soft"].is_empty());
     assert!(frame_end.hair_strands["soft"].len() >= 8);
     assert!(frame_end.volume_grids.contains_key("smoke"));
 
-    // Verify softbody deformation is reflected in evaluated part vertices (moved under gravity).
     let max_soft_disp = rest_verts
         .iter()
         .zip(frame_t0.parts["soft"].mesh_data.vertices.iter())
@@ -615,7 +573,6 @@ fn mot_eval_consumes_softbody_particles_hair_volume_and_scrubs_rigid() {
         "SoftBody deformed positions must flow into evaluated mesh (max_disp={max_soft_disp})"
     );
 
-    // Verify backward scrub to t=0 restores rigid body initial rest Y vs t=0.25 fallen Y (`MOT-03`).
     let rigid_avg_y = |f: &scene_core::unified_scene::EvaluatedSceneFrame| -> f32 {
         let verts = &f.parts["rigid"].mesh_data.vertices;
         verts.iter().map(|v| v.pos[1]).sum::<f32>() / verts.len() as f32

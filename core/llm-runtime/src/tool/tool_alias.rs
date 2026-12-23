@@ -1,7 +1,4 @@
-//! Tool Alias Canonicalization — maps common LLM tool name aliases/casings to canonical engine names.
 
-/// Normalizes tool call names when models emit common aliases or casing variants
-/// (mirrors OpenCode `packages/core/src/plugin/tool-input-repair.ts`).
 pub fn canonicalize_tool_name(raw_name: &str) -> &str {
     let trimmed = raw_name.trim();
     if trimmed.eq_ignore_ascii_case("task") {

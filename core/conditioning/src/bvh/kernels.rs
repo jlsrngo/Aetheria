@@ -1,10 +1,6 @@
-//! 4-wide SIMD kernels: ARM64 NEON, x86_64 SSE2, and scalar/WASM fallback.
 
 use super::types::{Bvh4Node, TriPacket4};
 
-// ============================================================================
-// 4-Wide SIMD Kernels: ARM64 NEON, x86_64 SSE2, and Scalar / WASM Fallback
-// ============================================================================
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
@@ -262,9 +258,6 @@ pub(crate) fn aabb4_overlaps(node: &Bvh4Node, bmin: [f32; 3], bmax: [f32; 3]) ->
     mask & node.valid_mask
 }
 
-/// Division-free 4-wide SIMD Möller–Trumbore occlusion test (`any_hit`).
-/// Uses sign-bit XOR to handle two-sided triangles with ZERO floating-point divisions and
-/// early-exits immediately if all 4 lanes fail the `u` barycentric test.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 pub(crate) fn tri4_any_hit(
@@ -474,9 +467,6 @@ pub(crate) fn tri4_any_hit(
     false
 }
 
-/// Division-free 4-wide SIMD Möller–Trumbore closest-hit test (`ray_hit_bary`).
-/// Divides ONLY when at least one lane hits within `[t_min, best_t]`, directly updating
-/// `(best_t, best_slot, best_u, best_v, hit_found)` with zero tuple return overhead.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 pub(crate) fn tri4_closest_hit(

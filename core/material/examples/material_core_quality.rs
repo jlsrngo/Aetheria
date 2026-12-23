@@ -1,9 +1,3 @@
-//! Prompt 33 Material Quality Probe & M8 Gate Evaluator (`core/material-core/examples/material_quality.rs`).
-//!
-//! - `--baseline`: captures M0 `benchmarks/material-quality/baseline_cpu.json`
-//! - default (M8): evaluates G1a-d, G2, G3, G4, G9 (incl. 1024^2 timing), G10,
-//!   writes 5-map PNG strips into `benchmarks/material-quality/strips/`, and
-//!   emits `benchmarks/material-quality/report_cpu.json`.
 
 use geometry::core::math::Vec3;
 use geometry::core::mesh::{Face, PolyMesh};
@@ -573,7 +567,6 @@ fn run_m8_cpu_gates() {
     fs::create_dir_all(&strips_dir).expect("create strips dir");
     let reg = PresetRegistry::builtin();
 
-    // G1a: Hollow L-box inner corner AO <= 0.6 * open face AO
     let side = 1.0f64;
     let mut lbox = make_hollow_l_box(side, 20);
     unwrap_lscm_with_policy(&mut lbox, 45.0, 0.015, UvPolicy::baseline()).unwrap();
@@ -593,7 +586,6 @@ fn run_m8_cpu_gates() {
     let g1a_outer = out_ao / out_n.max(1) as f64;
     let g1a_ratio = g1a_inner / g1a_outer.max(1e-6);
 
-    // G1b: 1-segment bevel box edge wear >= 3x face center
     let b_raw = make_box(1.0, 1.0, 1.0, 1);
     let bevel_w = 0.06f64;
     let (beveled, _) = bevel_edges_with_warning(&b_raw, &EdgeSelector::All, bevel_w, 1, 2).unwrap();
@@ -624,7 +616,6 @@ fn run_m8_cpu_gates() {
     let g1b_center = (c_sum / c_n.max(1) as f64).max(1e-6);
     let g1b_ratio = g1b_edge / g1b_center;
 
-    // G1c: Tall vs short skirt trim world Z distance
     let comp_wb = reg
         .compile_preset("woven_bordered", &BTreeMap::new())
         .unwrap();
@@ -652,7 +643,6 @@ fn run_m8_cpu_gates() {
     let g1c_delta_m = (z_short - z_tall).abs();
     let g1c_delta_texels = g1c_delta_m * 512.0;
 
-    // G1d: Curvature sphere R=0.35 & cylinder R=0.25
     let sph_r = 0.35f64;
     let sph_curv_mesh = make_sphere(sph_r, 32, 24, 1);
     let sig_sc = compute_surface_signals(&sph_curv_mesh, Vec3::Z, &SurfaceSignalBudget::default());
@@ -687,7 +677,6 @@ fn run_m8_cpu_gates() {
     let cyl_h = cc_vals.iter().sum::<f64>() / cc_vals.len().max(1) as f64;
     let cyl_err_pct = ((cyl_h - 1.0 / (2.0 * cyl_r)).abs() / (1.0 / (2.0 * cyl_r))) * 100.0;
 
-    // G2 & G3 across all 11 presets x 3 shapes
     let mut sphere = make_sphere(0.25, 24, 16, 1);
     unwrap_lscm_with_policy(&mut sphere, 45.0, 0.015, UvPolicy::baseline()).unwrap();
     let sig_sphere = compute_surface_signals(&sphere, Vec3::Z, &SurfaceSignalBudget::default());
@@ -762,7 +751,6 @@ fn run_m8_cpu_gates() {
         ));
     }
 
-    // Strips for anisotropic_alloy bevel box, folded cloth sheet, and anchored_visage head
     let comp_alloy = reg
         .compile_preset("anisotropic_alloy", &BTreeMap::new())
         .unwrap();
@@ -810,7 +798,6 @@ fn run_m8_cpu_gates() {
         bake_anchored_visage_on_mesh("visage", &head, &sig_head, &fparams, &bp512).unwrap();
     write_5_map_strips(&strips_dir, "anchored_visage_head", &maps_visage);
 
-    // G4: Analytical sine bump on known UV quad
     let mut quad = PolyMesh::new();
     let v0 = quad.add_vert(Vec3::new(0.0, 0.0, 0.0));
     let v1 = quad.add_vert(Vec3::new(1.0, 0.0, 0.0));
@@ -882,7 +869,6 @@ fn run_m8_cpu_gates() {
     let g4_mean_err = g4_sum / g4_cnt as f32;
     let g4_unit_pct = (g4_unit as f32 / g4_tot as f32) * 100.0;
 
-    // G9 determinism + 1024^2 timing (~40 nodes)
     let comp_vis = reg
         .compile_preset("anchored_visage", &BTreeMap::new())
         .unwrap();
@@ -901,7 +887,6 @@ fn run_m8_cpu_gates() {
         && d1.normal.pixels == d2.normal.pixels
         && d1.orm.pixels == d2.orm.pixels;
 
-    // G10 albedo-AO correlation on fiber & subsurface presets
     let mut comp_g10_fiber = reg
         .compile_preset("anisotropic_fiber", &BTreeMap::new())
         .unwrap();

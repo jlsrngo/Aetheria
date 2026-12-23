@@ -1,52 +1,16 @@
-//! Vertex-only bevel (kernel parity K16): Blender `build_boundary_vertex_only`
-//! (`bmesh_bevel.cc` at pin `065ab41f…`) — one boundary vertex per incident edge
-//! at `slide_dist(edge, v, offset)`, boundary profiles between consecutive
-//! boundary verts with the original vertex as profile middle
-//! (`set_profile_params`, affect-vertices case), filled as `M_POLY` for
-//! `segments == 1` and as the `M_ADJ` vertex mesh for `segments > 1` with the
-//! center placed by `find_profile_fullness`. Two-edge vertices take the
-//! `M_NONE` path (`bevel_vert_two_edges`): profile points are inserted into the
-//! incident faces and no patch face is emitted. Offset clamping follows
-//! `vertex_collide_offset` (both selected ends meet at the edge midpoint).
-//!
-//! Documented deviations from the pin:
-//! - For power-of-two segment counts (2/4/8) the `M_ADJ` patch is now a
-//!   Levin sector grid with an abstract `cubic_subdiv` port (boundary
-//!   smoothing, face/edge/interior Catmull-Clark rules, Sabin center for
-//!   each level and the final even center), emitted with boundary slots
-//!   resolved to the existing profile verts and `center_idx` updated to the
-//!   Sabin-gamma center position (`grid.get(0, ns2, ns2)`). Non-pow2 segment
-//!   counts (3/5/6/7) go through a ported `interp_vmesh` bilinear resample
-//!   from the next pow2 grid (canonical-slot counts match Blender; even non-pow2
-//!   counts preserve the resampled Sabin center).
-//! - `find_profile_fullness` is clamped to `[0, 1]`; Blender's square-profile
-//!   cases bypass `adj_vmesh` via special paths, while the bare regression
-//!   extrapolates the center past the original vertex.
-//! - `vmesh_method == Cutoff` is ignored by Blender for vertex-only bevels at
-//!   this pin (`build_boundary_vertex_only` always selects `M_POLY`/`M_ADJ`;
-//!   cutoff only applies to edge-bevel corners in `build_boundary`), so this
-//!   API exposes no cutoff method. The parity doc's "Fan/Intersect" naming
-//!   does not match the pin's `ADJ`/`CUTOFF` enum.
-//! - Vertices whose incident faces do not form a single fan cycle are left
-//!   unbeveled (same fallback as the general edge path).
 
 use super::super::*;
 use super::general::bevel_profile_samples;
 
-/// Center fraction from the boundvert centroid toward the original vertex
-/// (Blender `find_profile_fullness`, non-custom profiles).
 pub(super) fn vertex_bevel_fullness(segments: usize, super_r: f64) -> f64 {
-    // Precalculated fullness for the circle profile (r == 2), nsegs 1..=11.
     const CIRCLE_FULLNESS: [f64; 11] = [
         0.0, 0.559, 0.642, 0.551, 0.646, 0.624, 0.646, 0.619, 0.647, 0.639, 0.647,
     ];
     let fullness = if (super_r - 1.0).abs() < 1e-4 {
-        0.0 // PRO_LINE_R
+        0.0
     } else if (super_r - 2.0).abs() < 1e-4 && (1..=11).contains(&segments) {
         CIRCLE_FULLNESS[segments - 1]
     } else {
-        // `bp.pro_super_r = -log(2) / log(sqrt(profile))` inverted; linear
-        // regression fit (separate for even/odd segment counts).
         let profile = 2f64.powf(-2.0 / super_r);
         if segments % 2 == 0 {
             2.4506 * profile - 0.000003 * segments as f64 - 0.6266
@@ -57,11 +21,6 @@ pub(super) fn vertex_bevel_fullness(segments: usize, super_r: f64) -> f64 {
     fullness.clamp(0.0, 1.0)
 }
 
-/// Abstract Levin sector grid for vertex-bevel patches (Blender
-/// `cubic_subdiv`, `bmesh_bevel.cc`): full-slot position grid over
-/// (sector i, ring j, profile k) with canonical-slot equivalence
-/// across sector seams (`mesh_vert_canon`/`is_canon` indexing from
-/// the pin); odd segment counts arise only via `interp_vmesh`.
 struct SectorGrid {
     n: usize,
     seg: usize,
@@ -83,10 +42,6 @@ impl SectorGrid {
         self.pos[id] = p;
     }
     fn canon(&self, i: usize, j: usize, k: usize) -> (usize, usize, usize) {
-        // Blender `mesh_vert_canon` verbatim: for odd seg the whole
-        // j<=ns2,k<=ns2 block (incl. the per-sector center ring
-        // (i,ns2,ns2)) is canonical; for even seg only j<ns2,k<=ns2
-        // plus the single shared center (0,ns2,ns2) is.
         let n = self.n;
         let ns = self.seg;
         let ns2 = ns / 2;
@@ -134,7 +89,6 @@ fn sg_avg4(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Vec3 {
     (a + b + c + d) * 0.25
 }
 
-/// Sabin gamma for the center rule (Levin 1999; Blender `sabin_gamma`).
 fn sabin_gamma(n: usize) -> f64 {
     match n {
         0 | 1 | 2 => 0.0,
@@ -159,10 +113,6 @@ fn sector_profile_point(samples: &[(f64, f64)], va: Vec3, vb: Vec3, orig: Vec3, 
     va * (1.0 - c) + vb * (1.0 - s) + orig * (c + s - 1.0)
 }
 
-/// One abstract Levin cubic-subdivision step (seg -> 2*seg), ported from
-/// Blender `cubic_subdiv` (`bmesh_bevel.cc`): boundary smoothing with
-/// copy-back, face/edge/interior Catmull-Clark rules, Sabin center, and
-/// the final exact-profile boundary overwrite.
 fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r: f64) -> SectorGrid {
     let n = grid.n;
     let ns = grid.seg;
@@ -170,7 +120,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
     let ns_out = 2 * ns;
     let samples_out = bevel_profile_samples(ns_out, super_r);
     let mut outg = SectorGrid::new(n, ns_out);
-    // 1. Even boundary smoothing (copied endpoints unchanged).
     for i in 0..n {
         outg.set(i, 0, 0, grid.get(i, 0, 0));
         for k in 1..ns {
@@ -179,7 +128,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
             outg.set(i, 0, 2 * k, co - acc * (1.0 / 6.0));
         }
     }
-    // 2. Odd boundary verts from exact profile points, smoothed.
     for i in 0..n {
         let (va, vb) = (bound_pos[i], bound_pos[(i + 1) % n]);
         let mut k = 1usize;
@@ -192,7 +140,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
         }
     }
     outg.copy_equiv();
-    // 3. Copy smoothed evens back into the input grid (feeds interior).
     for i in 0..n {
         for k in 0..ns {
             let p = outg.get_canon(i, 0, 2 * k);
@@ -200,7 +147,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
         }
     }
     grid.copy_equiv();
-    // 4. Face verts.
     for i in 0..n {
         for j in 0..ns2 {
             for k in 0..ns2 {
@@ -209,7 +155,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
             }
         }
     }
-    // 5. Vertical edge verts.
     for i in 0..n {
         for j in 0..ns2 {
             for k in 1..=ns2 {
@@ -218,7 +163,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
             }
         }
     }
-    // 6. Horizontal edge verts.
     for i in 0..n {
         for j in 1..ns2 {
             for k in 0..ns2 {
@@ -227,7 +171,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
             }
         }
     }
-    // 7. Interior verts (alpha + beta*face-avg + gamma*orig, beta=-gamma).
     for i in 0..n {
         for j in 1..ns2 {
             for k in 1..=ns2 {
@@ -239,7 +182,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
         }
     }
     outg.copy_equiv();
-    // 8. Center vert (Sabin gamma).
     let gamma = sabin_gamma(n);
     let mut co1 = Vec3::ZERO;
     let mut co2 = Vec3::ZERO;
@@ -252,7 +194,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
     for i in 0..n {
         outg.set(i, ns, ns, center_co);
     }
-    // 9. Final boundary overwrite with exact profile points.
     for i in 0..n {
         let (va, vb) = (bound_pos[i], bound_pos[(i + 1) % n]);
         for k in 0..=ns_out {
@@ -267,11 +208,6 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
     outg
 }
 
-/// Resamples a pow2 sector grid to a non-pow2 target segment count by
-/// bilinear interpolation over boundary-arc fractions (Blender
-/// `interp_vmesh`, `bmesh_bevel.cc`): output boundary row lands on
-/// input boundary chords at target profile arc-fractions (emission
-/// pins boundary indices afterwards, so positions there are unused).
 fn interp_vmesh(
     grid: &SectorGrid,
     target: usize,
@@ -376,11 +312,6 @@ fn interp_vmesh(
     outg
 }
 
-/// Builds sector-grid patch faces for one beveled vertex: abstract
-/// Levin grid subdivided to a pow2 segment count and resampled by
-/// `interp_vmesh` when `segments` is not a power of two, emitted with
-/// boundary slots resolved to the existing `sector_chains` verts and
-/// the center pinned to the existing fullness center vert.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_sector_patch(
     out: &mut PolyMesh,
@@ -410,9 +341,6 @@ pub(super) fn build_sector_patch(
     emit_sector_grid_faces(out, &grid, sector_chains, center_idx)
 }
 
-/// Edge-bevel corner patch (`M_ADJ`) using the actual resolved lateral
-/// boundary curves `sector_chains` (from incident edge bevel strips) instead
-/// of re-projecting boundaries toward `orig_p` as vertex-only bevel does.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_sector_patch_chains(
     out: &mut PolyMesh,
@@ -447,8 +375,6 @@ pub(super) fn build_sector_patch_chains(
         let arc_mid = sample_chain(i, 0.5);
         acc + (arc_mid - chord_mid)
     }) * (1.0 / n as f64);
-    // Fit exact trihedral superellipsoid frame `(O, a_0, a_1, a_2)` when `n == 3` and
-    // boundary arcs satisfy `arc_mid - O = 2 * 2^(-1/super_r) * (chord_mid - O)`.
     let tri_frame: Option<(Vec3, [Vec3; 3])> = if n == 3 && (super_r - 1.0).abs() > 1e-3 {
         let s = 2.0 * (2.0_f64.powf(-1.0 / super_r));
         if (s - 1.0).abs() > 1e-4 {
@@ -483,8 +409,6 @@ pub(super) fn build_sector_patch_chains(
         None
     };
 
-    // For cube corner (n=3) of radius w: bulge_avg = w*(sqrt(2)-1)/3; sphere center
-    // sits at (1/sqrt(3) - 1/3)*w above bound_center along (1,1,1), ratio ~1.7673.
     let center_seed = if let Some((o, axes)) = tri_frame {
         let k = 3.0_f64.powf(-1.0 / super_r.max(0.05));
         o + (axes[0] + axes[1] + axes[2]) * k
@@ -595,8 +519,6 @@ pub(super) fn build_sector_patch_chains(
         grid = interp_vmesh(&grid, segments, bound_pos, center_seed, super_r);
     }
     if let Some((o, axes)) = tri_frame {
-        // Project interior grid vertices radially onto `u0^r + u1^r + u2^r = 1` in the
-        // affine `[a_0, a_1, a_2]` basis so Catmull-Clark does not sag inward on curved profiles.
         let c0 = axes[1].cross(axes[2]);
         let c1 = axes[2].cross(axes[0]);
         let c2 = axes[0].cross(axes[1]);
@@ -694,8 +616,6 @@ fn emit_sector_grid_faces(
         }
     }
     if seg % 2 == 1 {
-        // Odd segment counts close with a center ngon ring (distinct
-        // center verts per sector), emitted in reverse sector order.
         let mut ngon: SmallVec<[usize; 4]> = SmallVec::new();
         for i in (0..n).rev() {
             let idx = resolve(out, &mut cache, &grid, i, ns2, ns2);
@@ -714,19 +634,10 @@ fn emit_sector_grid_faces(
 }
 
 enum VertexPatch {
-    /// `M_POLY`: flat polygon over the boundary loop (patch order).
     Poly(Vec<usize>),
-    /// Sector-grid patch (Levin `cubic_subdiv` port, all segment counts
-    /// via pow2 subdivision + `interp_vmesh` resampling):
-    /// prebuilt faces referencing boundary verts plus new interior verts.
     SectorGrid { faces: Vec<SmallVec<[usize; 4]>> },
 }
 
-/// Bevel selected vertices only (Blender affect-type "Vertices", kernel K16).
-/// `verts` are mesh vertex indices; boundary points land on every incident
-/// edge at distance `width` from the vertex (clamped so two selected ends of
-/// an edge meet at most at its midpoint). `super_r` is the superellipse
-/// profile exponent (1 = line chamfer, 2 = circular, >2 bulging).
 pub fn bevel_vertices(
     mesh: &PolyMesh,
     verts: &[usize],
@@ -738,7 +649,6 @@ pub fn bevel_vertices(
     bevel_vertices_with_warning(mesh, verts, width, segments, super_r, false, op_id).map(|(m, _)| m)
 }
 
-/// [`bevel_vertices`] with a non-fatal warning (e.g. width clamped to fit).
 pub fn bevel_vertices_with_warning(
     mesh: &PolyMesh,
     verts: &[usize],
@@ -753,9 +663,6 @@ pub fn bevel_vertices_with_warning(
             "[CHECK] bevel_vertices super_r must be finite and > 0 (got {super_r})"
         ));
     }
-    // Audit A11: validate width and selection before the tiny-width
-    // early return (previously NaN width slipped past `width <= 1e-7`
-    // and out-of-range indices were silently cloned back).
     if !width.is_finite() || width < 0.0 {
         return Err(format!(
             "[CHECK] bevel_vertices width must be finite and >= 0 (got {width})"
@@ -802,7 +709,6 @@ pub fn bevel_vertices_with_warning(
     } else {
         Some(warnings.join("; "))
     };
-    // Same never-trade-a-closed-solid guard as the edge bevel entry.
     let before = crate::invariants::MeshInvariants::compute(mesh);
     if before.watertight && before.non_manifold_edges == 0 {
         let after = crate::invariants::MeshInvariants::compute(&out);
@@ -856,7 +762,6 @@ fn bevel_vertices_unchecked(
 ) -> Result<(PolyMesh, Option<String>), String> {
     let sel_set: HashSet<usize> = verts.iter().copied().collect();
 
-    // Incident edges per vertex (from face edges present in the adjacency).
     let adj = mesh.build_adjacency();
     let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
     for &(u, v) in adj.edge_faces.keys() {
@@ -864,9 +769,6 @@ fn bevel_vertices_unchecked(
         neighbors[v].push(u);
     }
 
-    // Global collision clamp (`vertex_collide_offset` + `bevel_limit_offset`
-    // for affect-vertices): an edge whose both ends are selected allows at
-    // most half its length per end; a single selected end allows the length.
     let mut w_eff = width;
     for &vi in &sel_set {
         let p = mesh.verts[vi];
@@ -876,7 +778,6 @@ fn bevel_vertices_unchecked(
                 continue;
             }
             let kb = if sel_set.contains(&u) { 1.0 } else { 0.0 };
-            // ka == 1 for this (selected) end.
             w_eff = w_eff.min(len / (1.0 + kb));
         }
     }
@@ -893,7 +794,6 @@ fn bevel_vertices_unchecked(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
 
-    // Per-vertex incident face records: (fi, prev_v, next_v).
     let mut v_inc: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); mesh.verts.len()];
     for (fi, f) in mesh.faces.iter().enumerate() {
         let n = f.verts.len();
@@ -920,8 +820,6 @@ fn bevel_vertices_unchecked(
             continue;
         }
 
-        // Cyclic face fan around `vi` via half-edge pairing (as in the
-        // general edge path); non-cyclic fans are left unbeveled.
         let mut by_prev: HashMap<usize, (usize, usize)> = HashMap::with_capacity(inc.len());
         let mut fan_valid = true;
         for &(fi, prev_v, next_v) in inc {
@@ -966,8 +864,6 @@ fn bevel_vertices_unchecked(
             continue;
         }
 
-        // Boundary verts: one per spoke, slid along the edge by `w_eff`
-        // (`slide_dist`, capped just short of the far end).
         let mut bound: Vec<usize> = Vec::with_capacity(d);
         let mut bound_pos: Vec<Vec3> = Vec::with_capacity(d);
         for k in 0..d {
@@ -988,9 +884,6 @@ fn bevel_vertices_unchecked(
             bound_pos.push(bp);
         }
 
-        // Boundary arcs per sector: face fan[k] runs from spoke k-1 to spoke
-        // k, so its arc goes B[k-1] -> B[k] with the original vertex as the
-        // profile middle (unit-square map over superellipse samples).
         let mut sector_chains: Vec<SmallVec<[usize; 8]>> = Vec::with_capacity(d);
         for k in 0..d {
             let prev_k = (k + d - 1) % d;
@@ -1007,12 +900,9 @@ fn bevel_vertices_unchecked(
         beveled_any = true;
 
         if d == 2 {
-            // M_NONE: incident faces carry the profile; no patch face.
             continue;
         }
 
-        // Patch loop in patch order (opposes every incident face chain):
-        // sectors are traversed in reverse sector order, each arc reversed.
         let mut loop_pts: Vec<usize> = Vec::new();
         for k in (0..d).rev() {
             let chain = &sector_chains[k];
@@ -1053,7 +943,6 @@ fn bevel_vertices_unchecked(
         );
     }
 
-    // Emit original faces with their corner chains substituted.
     for (fi, f) in mesh.faces.iter().enumerate() {
         let mut new_fv: SmallVec<[usize; 4]> = SmallVec::with_capacity(f.verts.len() + 4);
         for &v in &f.verts {
@@ -1075,7 +964,6 @@ fn bevel_vertices_unchecked(
         }
     }
 
-    // Emit vertex patches.
     for patch in &patches {
         match patch {
             VertexPatch::Poly(loop_pts) => {
@@ -1115,8 +1003,6 @@ fn bevel_vertices_unchecked(
     out.weld_and_clean(weld_eps);
     out.ensure_outward_winding();
 
-    // Tag planar new faces with exact `AnalyticSurface::Plane` (as the
-    // general edge path does), so flat patches lift cleanly to analytic STEP.
     let planarity_tol = (out.aabb().size().len() * 1e-5).max(1e-7);
     for fi in 0..out.faces.len() {
         if out.faces[fi].surface.is_some() || out.faces[fi].verts.len() < 3 {
@@ -1174,16 +1060,13 @@ mod tests {
         let v = corner_index(&mesh, 1.0, 1.0, 1.0);
         let out = bevel_vertices(&mesh, &[v], 0.5, 1, 2.0, 1).unwrap();
         assert_watertight(&out);
-        // Removed tetrahedron: apex (1,1,1), legs 0.5 along each edge.
         let expected_vol = 8.0 - 0.5f64.powi(3) / 6.0;
         assert!(
             (out.signed_volume() - expected_vol).abs() < 1e-9,
             "vol {} != {expected_vol}",
             out.signed_volume()
         );
-        // The sharp vertex itself is gone (discriminative vs no-op).
         assert!(!has_vert_near(&out, Vec3::new(1.0, 1.0, 1.0), 1e-9));
-        // Patch is the chamfer triangle on the three slide points, facing out.
         let patch = out
             .faces
             .iter()
@@ -1237,15 +1120,12 @@ mod tests {
         let warn = warn.expect("width must be clamped (edge length 2, both ends selected)");
         assert!(warn.contains("width=1.5 clamped to 1.0000"), "warn={warn}");
         assert_watertight(&out);
-        // Two disjoint corner tetrahedra of leg 1 (they share only the
-        // midpoint (1,1,0) of the common edge).
         let expected_vol = 8.0 - 2.0 * (1.0f64 / 6.0);
         assert!(
             (out.signed_volume() - expected_vol).abs() < 1e-9,
             "vol {} != {expected_vol}",
             out.signed_volume()
         );
-        // The two slide points meet and weld into exactly one vertex.
         let near_mid = out
             .verts
             .iter()
@@ -1261,9 +1141,6 @@ mod tests {
         let w = 0.6;
         let seg4 = bevel_vertices(&mesh, &[v], w, 4, 2.0, 1).unwrap();
         assert_watertight(&seg4);
-        // Boundverts B_i on the three edges; fullness(4, circle) = 0.551
-        // seeds cubic_subdiv before the Sabin gamma center adjustment moves the
-        // final center between fullness_center and centroid (within ~0.05).
         let b1 = Vec3::new(1.0 - w, 1.0, 1.0);
         let b2 = Vec3::new(1.0, 1.0 - w, 1.0);
         let b3 = Vec3::new(1.0, 1.0, 1.0 - w);
@@ -1273,16 +1150,12 @@ mod tests {
             has_vert_near(&seg4, center, 0.05),
             "Sabin center near fullness center {center:?} missing"
         );
-        // Boundary arc midpoint on the z=1 face (superellipse unit-square
-        // map at s=c=cos45): va*(1-c) + vb*(1-s) + v*(c+s-1).
         let q = std::f64::consts::FRAC_1_SQRT_2;
         let arc_mid = b1 * (1.0 - q) + b2 * (1.0 - q) + Vec3::new(1.0, 1.0, 1.0) * (2.0 * q - 1.0);
         assert!(
             has_vert_near(&seg4, arc_mid, 1e-9),
             "arc midpoint {arc_mid:?} missing"
         );
-        // Rounded patch hugs the corner, so less volume is removed than the
-        // flat seg-1 chamfer at the same width (but something still removed).
         let seg1 = bevel_vertices(&mesh, &[v], w, 1, 2.0, 1).unwrap();
         assert!(
             seg4.signed_volume() > seg1.signed_volume() + 1e-6,
@@ -1291,8 +1164,6 @@ mod tests {
             seg1.signed_volume()
         );
         assert!(seg4.signed_volume() < 8.0);
-        // Line profile (r=1): straight arcs + fullness 0, so the multi-seg
-        // patch is the same surface as the seg-1 chamfer (triangulated fan).
         let line4 = bevel_vertices(&mesh, &[v], w, 4, 1.0, 1).unwrap();
         assert_watertight(&line4);
         assert!(
@@ -1302,33 +1173,22 @@ mod tests {
             seg1.signed_volume()
         );
         assert!(has_vert_near(&line4, centroid, 1e-9), "line center = centroid");
-        // Verify M_ADJ concentric quad rings exist on seg=4 patch.
         let patch_quads = seg4
             .faces
             .iter()
             .filter(|f| f.has_tag("bevel_vertex") && f.verts.len() == 4)
             .count();
         assert!(patch_quads >= 12, "seg=4 vertex bevel must emit M_ADJ quad rings, got {patch_quads}");
-        // Sector-grid counts match Blender `cubic_subdiv` canonical slots:
-        // seg2 patch = boundary 6 + center 1 (total 14 with cube corners),
-        // seg8 patch = 61 canonical verts (total 68).
         let seg2 = bevel_vertices(&mesh, &[v], w, 2, 2.0, 1).unwrap();
         assert_watertight(&seg2);
         assert_eq!(seg2.verts.len(), 14, "seg2 sector-grid total verts");
         let seg8 = bevel_vertices(&mesh, &[v], w, 8, 2.0, 1).unwrap();
         assert_watertight(&seg8);
         assert_eq!(seg8.verts.len(), 68, "seg8 sector-grid total verts");
-        // Non-pow2 segments go through interp_vmesh resampling.
-        // Canonical-slot counts (Blender mesh_vert_canon/is_canon):
-        // total = 7 cube corners + chain verts + interior canonical
-        // slots: seg3 = 7+9+3 (19), seg5 = 7+15+12 (34),
-        // seg6 = 7+18+18+1 center (44), seg7 = 7+21+27 (55).
         for (seg, want) in [(3usize, 19usize), (5, 34), (6, 44), (7, 55)] {
             let out = bevel_vertices(&mesh, &[v], w, seg, 2.0, 1).unwrap_or_else(|err| panic!("seg{seg}: {err}"));
             assert_watertight(&out);
             assert_eq!(out.verts.len(), want, "seg{seg} sector-grid total verts");
-            // Blender 5.1 differential volumes for this fixture:
-            // seg3 7.991488, seg5 7.992765, seg6 7.992749, seg7 7.992914.
             let vol = out.signed_volume();
             assert!((vol - 7.992).abs() < 0.01, "seg{seg} volume {vol} vs Blender ~7.992");
         }
@@ -1336,9 +1196,6 @@ mod tests {
 
     #[test]
     fn bevel_vertices_two_edge_vertex_has_no_patch_face() {
-        // Pillow of two triangles: vertex 0 has exactly two incident edges
-        // (Blender M_NONE case); its profile points go into both faces and
-        // no patch face is emitted.
         let mut mesh = PolyMesh::new();
         let v0 = mesh.add_vert(Vec3::new(0.0, 0.0, 0.0));
         let va = mesh.add_vert(Vec3::new(2.0, 0.0, 0.0));
@@ -1351,7 +1208,6 @@ mod tests {
             out.faces.iter().all(|f| !f.has_tag("bevel_vertex")),
             "two-edge vertex must not emit a patch face"
         );
-        // Boundverts at distance 0.5 along both edges + profile midpoint.
         assert!(has_vert_near(&out, Vec3::new(0.5, 0.0, 0.0), 1e-12));
         assert!(has_vert_near(&out, Vec3::new(0.0, 0.5, 0.0), 1e-12));
         let q = std::f64::consts::FRAC_1_SQRT_2;
@@ -1372,12 +1228,10 @@ mod tests {
         assert!(err.contains("[CHECK]"), "err={err}");
         let err = bevel_vertices(&mesh, &[usize::MAX], 0.5, 1, 2.0, 1).unwrap_err();
         assert!(err.contains("[CHECK]") && err.contains("out of range"), "err={err}");
-        // Isolated vertex: nothing to bevel.
         let mut lone = PolyMesh::new();
         lone.add_vert(Vec3::new(0.0, 0.0, 0.0));
         let err = bevel_vertices(&lone, &[0], 0.5, 1, 2.0, 1).unwrap_err();
         assert!(err.contains("[CHECK]"), "err={err}");
-        // Tiny width is a no-op clone (mirrors the edge bevel entry).
         let out = bevel_vertices(&mesh, &[v], 1e-8, 1, 2.0, 1).unwrap();
         assert_eq!(out.verts.len(), mesh.verts.len());
         assert_eq!(out.faces.len(), mesh.faces.len());
@@ -1390,7 +1244,6 @@ mod tests {
         assert_eq!(vertex_bevel_fullness(4, 2.0), 0.551);
         assert_eq!(vertex_bevel_fullness(11, 2.0), 0.647);
         assert_eq!(vertex_bevel_fullness(4, 1.0), 0.0);
-        // Square profile: regression extrapolates > 1, clamped per deviation note.
         assert_eq!(vertex_bevel_fullness(4, 1e4), 1.0);
     }
 }

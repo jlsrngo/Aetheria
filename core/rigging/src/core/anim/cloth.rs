@@ -1,28 +1,18 @@
-//! First-class 3D XPBD Cloth Garment IR (`ClothGarment3D`, `ClothTrack3D`, `ClothMaterial`).
 
 use crate::core::math::{Aabb, Transform, Vec3};
 use crate::core::rig::LinkId;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
-/// Physical fabric material parameters shared across 3D and 2D XPBD cloth solvers.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ClothMaterial {
-    /// Area density in `kg / m^2` (cotton ~0.22, silk ~0.08, wool cape ~0.35, leather ~0.85).
     pub density_kg_m2: f64,
-    /// XPBD stretch compliance `α_s` (`m / N`; `0.0` = inextensible, `1e-5` = crisp woven, `5e-3` = stretchy knit).
     pub stretch_compliance: f64,
-    /// XPBD bending compliance `α_b` (`1e-2` = crisp cloak/canvas, `0.3` = soft cotton, `2.0` = silk).
     pub bend_compliance: f64,
-    /// Aerodynamic drag coefficient (`0.1`..`2.0`).
     pub drag: f64,
-    /// Aerodynamic lift coefficient (`0.0`..`1.0`).
     pub lift: f64,
-    /// Velocity damping (`1/s`).
     pub damping: f64,
-    /// Cloth collision thickness offset in meters.
     pub thickness: f64,
-    /// Coulomb friction against body colliders and ground.
     pub friction: f64,
 }
 
@@ -115,7 +105,6 @@ impl ClothMaterial {
     }
 }
 
-/// Hard kinematic pin attaching a cloth vertex to a rig link in the link's local frame.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ClothPin3D {
     pub vertex: usize,
@@ -123,11 +112,9 @@ pub struct ClothPin3D {
     pub local_offset: Vec3,
 }
 
-/// A 3D triangulated XPBD cloth garment attached to a [`crate::core::RigGraph`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClothGarment3D {
     pub name: String,
-    /// Rest-pose world-space vertex positions (canonical Z-up meters).
     pub rest_positions: Vec<Vec3>,
     pub triangles: Vec<[u32; 3]>,
     pub uvs: Vec<[f32; 2]>,
@@ -137,7 +124,6 @@ pub struct ClothGarment3D {
 }
 
 impl ClothGarment3D {
-    /// Generate a tapered 3D XPBD ponytail / hair ribbon attached to `head`.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn make_hair_3d(
@@ -161,7 +147,6 @@ impl ClothGarment3D {
 
         for r in 0..rows {
             let v = (r as f64) / ((rows - 1) as f64);
-            // Taper sharply toward ponytail tip
             let w = width * (1.0 - 0.72 * v).max(0.015);
             let back_x = -0.04 - 0.20 * v - 0.05 * v * v;
             let z = root_world.z + 0.04 * (v * std::f64::consts::PI).sin() - length * v;
@@ -203,7 +188,6 @@ impl ClothGarment3D {
         }
     }
 
-    /// Generate a flared 3D cape draped behind `attach_link` (canonical Z-up, character facing `+X`).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn make_cape_3d(
@@ -229,13 +213,11 @@ impl ClothGarment3D {
         for r in 0..rows {
             let v = (r as f64) / ((rows - 1) as f64);
             let w = width_top + (width_bottom - width_top) * v;
-            // Subtle backward drape curve so cape clears the back immediately at rest
             let back_x = -0.02 - 0.14 * v - 0.04 * v * v;
             let z = collar_center_world.z - length * v;
             for c in 0..cols {
                 let u = (c as f64) / ((cols - 1) as f64);
                 let y = collar_center_world.y + (u - 0.5) * w;
-                // Gentle collar arch around the shoulders
                 let arch_x = 0.03 * (1.0 - (2.0 * u - 1.0).powi(2)) * (1.0 - v);
                 let p = Vec3::new(collar_center_world.x + back_x - arch_x, y, z);
                 let vi = rest_positions.len();
@@ -274,7 +256,6 @@ impl ClothGarment3D {
         }
     }
 
-    /// Generate a 3D wrap-around flared skirt pinned around `attach_link` (canonical Z-up).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn make_skirt_3d(
@@ -346,7 +327,6 @@ impl ClothGarment3D {
         }
     }
 
-    /// Generate a hanging 3D cloth panel / banner pinned along its top edge.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn make_panel_3d(
@@ -386,41 +366,28 @@ impl ClothGarment3D {
     }
 }
 
-/// Sampled per-frame world-space vertex positions for a 3D [`ClothGarment3D`] in a [`crate::core::Clip`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClothTrack3D {
     pub garment_name: String,
     pub frames: Vec<Vec<Vec3>>,
 }
 
-/// Guide-driven 3D hair/fur groom descriptor (`UsdGeomBasisCurves` export + zero-GPU preview).
-///
-/// Sparse XPBD guide strands (`num_guides`) are simulated physically and interpolated at bake/render
-/// time into dense clumped render strands (`num_strands`) with tapered root-to-tip widths.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroomCurves3D {
     pub name: String,
     pub attach_link: LinkId,
-    /// Guide roots in the attaching link's local frame.
     pub guide_roots_local: Vec<Vec3>,
-    /// Rest-pose world-space CVs for each guide strand (`[guide_idx][cv_idx]`).
     pub guide_rest_cvs: Vec<Vec<Vec3>>,
-    /// Number of CVs per strand (>= 4 for cubic Catmull-Rom `UsdGeomBasisCurves`).
     pub cvs_per_strand: usize,
-    /// Total interpolated render strands generated from the simulated guides.
     pub num_strands: usize,
-    /// Strand clump strength toward nearest guide (`0.0` = uniform spread, `1.0` = tight tip clump).
     pub clump: f64,
-    /// Strand width at root in meters.
     pub width_root: f64,
-    /// Strand width at tip in meters.
     pub width_tip: f64,
     pub color: [f32; 4],
     pub material: ClothMaterial,
 }
 
 impl GroomCurves3D {
-    /// Generate a guide-driven 3D scalp/ponytail groom attached to `attach_link`.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn make_groom_3d(
@@ -453,7 +420,6 @@ impl GroomCurves3D {
             } else {
                 0.5
             };
-            // Fan guide roots across the back/crown arc of the head (-X back, +/-Y sides)
             let az = -PI + (frac - 0.5) * 1.45;
             let ring_r = scalp_radius * (0.65 + 0.35 * ((g % 2) as f64));
             let root_w = Vec3::new(
@@ -467,7 +433,6 @@ impl GroomCurves3D {
             let out_dir = Vec3::new(az.cos(), az.sin(), 0.0).normalize_or_zero();
             for k in 0..cvs {
                 let u = (k as f64) / ((cvs - 1) as f64);
-                // Natural arch off the skull followed by gravity drape
                 let outward = (0.04 + 0.14 * u + 0.05 * u * u) * length.max(0.15);
                 let drop = length * (u * u * 0.55 + u * 0.45);
                 let arch_z = 0.03 * (u * PI).sin();
@@ -503,8 +468,6 @@ impl GroomCurves3D {
     }
 }
 
-/// Sampled per-frame world-space control vertices for a [`GroomCurves3D`] in a [`crate::core::Clip`].
-/// Each frame stores `num_strands * cvs_per_strand` flattened points (`strand * cvs_per_strand + cv`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroomTrack3D {
     pub groom_name: String,

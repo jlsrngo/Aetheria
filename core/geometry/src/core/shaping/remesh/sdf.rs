@@ -1,10 +1,8 @@
-//! Narrow-band SDF rasterization and implicit SDF smooth Boolean blend.
 use crate::boolean::{boolean_op, BoolOp};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::smallvec;
 
-/// Exact squared distance from point `p` to triangle `(a, b, c)` (Ericson, Real-Time Collision Detection).
 fn point_triangle_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
     let ab = b - a;
     let ac = c - a;
@@ -47,9 +45,6 @@ fn point_triangle_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
     (p - (a + ab * v + ac * w)).len_sq()
 }
 
-/// Evaluates a narrow-band signed distance field for `mesh` on grid `(origin, nx, ny, nz, h)`.
-/// Inside points have negative values; outside points have positive values; magnitudes are exact
-/// within `band` of the surface and clamped to `±band` elsewhere.
 fn rasterize_narrow_band_sdf(
     mesh: &PolyMesh,
     origin: Vec3,
@@ -72,7 +67,6 @@ fn rasterize_narrow_band_sdf(
             let b = mesh.verts[i1];
             let c = mesh.verts[i2];
 
-            // 1. Narrow-band exact point-to-triangle distance splat
             let min_x = a.x.min(b.x).min(c.x) - band;
             let max_x = a.x.max(b.x).max(c.x) + band;
             let min_y = a.y.min(b.y).min(c.y) - band;
@@ -109,7 +103,6 @@ fn rasterize_narrow_band_sdf(
                 }
             }
 
-            // 2. X-scanline Jordan-curve parity crossing for exact inside/outside sign
             let sy_lo = (((a.y.min(b.y).min(c.y) - origin.y) * inv_h).floor() as isize)
                 .clamp(0, ny as isize - 1) as usize;
             let sy_hi = (((a.y.max(b.y).max(c.y) - origin.y) * inv_h).ceil() as isize)
@@ -177,9 +170,6 @@ fn sdf_smin(a: f64, b: f64, k: f64) -> f64 {
     a.min(b) - h * h * k * 0.25
 }
 
-/// Implicit SDF smooth Boolean (`Union` / `Difference` / `Intersection`) with polynomial
-/// smooth blend radius `smooth_k` (> 0), extracted via Surface Nets dual contouring into a
-/// watertight manifold `PolyMesh`.
 pub fn sdf_boolean_blend(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -220,7 +210,6 @@ pub fn sdf_boolean_blend(
     } else {
         (diag / 36.0).min(smooth_k * 0.45).max(max_span / 72.0)
     };
-    // Cap grid resolution at 84 cells per axis to keep memory & WASM runtime bounded
     if max_span / h > 84.0 {
         h = max_span / 84.0;
     }
@@ -252,7 +241,6 @@ pub fn sdf_boolean_blend(
     }
 
     let gidx = |ix: usize, iy: usize, iz: usize| (iz * ny + iy) * nx + ix;
-    // Resolve 2x2 face checkerboard saddle configurations so Surface Nets never emits non-manifold pinch edges.
     for _ in 0..24 {
         let mut changed = false;
         for iz in 0..(nz - 1) {
@@ -301,7 +289,6 @@ pub fn sdf_boolean_blend(
                         | ((f as u8) << 5)
                         | ((g as u8) << 6)
                         | ((hh as u8) << 7);
-                    // Resolve 3D main-diagonal pinch configurations (two opposite corners inside or outside)
                     if matches!(mask, 0b1000_0001 | 0b0100_0010 | 0b0010_0100 | 0b0001_1000) {
                         for dz in 0..=1 {
                             for dy in 0..=1 {
@@ -334,7 +321,6 @@ pub fn sdf_boolean_blend(
     out.materials = a.materials.clone();
     out.smooth_angle_deg = Some(a.smooth_angle_deg.unwrap_or(45.0).max(45.0));
 
-    // 1. Place one dual vertex per sign-changing cell at the average of its edge zero-crossings
     let cnx = nx - 1;
     let cny = ny - 1;
     let cnz = nz - 1;
@@ -423,7 +409,6 @@ pub fn sdf_boolean_blend(
             }
         };
 
-    // 2. Emit one dual quad per sign-changing interior grid edge (X, Y, Z)
     for iz in 1..cnz {
         for iy in 1..cny {
             for ix in 0..cnx {

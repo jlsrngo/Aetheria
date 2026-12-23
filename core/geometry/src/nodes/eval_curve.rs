@@ -1,5 +1,3 @@
-//! Geometry node evaluation: eval_curve nodes (`geometry::nodes::eval_curve`, parity G38 split).
-//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
 
 use super::graph::GeometryNodeGraph;
 use super::*;
@@ -172,9 +170,6 @@ pub(super) fn eval_switch(
             })
 }
 
-/// Curve points plus a first-point field context populated from the
-/// curve's stored attributes (for once-per-spline field inputs of
-/// Trim/Fillet/Subdivide-style nodes).
 fn curve_pts_and_ctx(
     graph: &GeometryNodeGraph,
     curve_id: &str,

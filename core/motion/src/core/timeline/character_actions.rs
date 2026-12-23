@@ -1,13 +1,7 @@
-//! Procedural Character Action Sequence Parser & Universal Motion Timeline Compiler.
-//!
-//! Owned by `motion-core` (not `aetheria-engine`) so semantic action verbs (`idle`, `walk`, `run`,
-//! `turn`, `look_at`, `look_around`, `raise_hand`, `bend`, `squat`, `stop`) compile directly into
-//! canonical `aetheria.universal-motion/v1` timelines inside the authoritative Motion Kernel.
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-/// High-level semantic character action verbs compiled into Motion Core timelines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CharacterActionKind {
@@ -23,7 +17,6 @@ pub enum CharacterActionKind {
     Stop,
 }
 
-/// One timed action segment in a [`CharacterActionSequence`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterActionStep {
@@ -38,7 +31,6 @@ pub struct CharacterActionStep {
     pub target_direction: Option<[f32; 3]>,
 }
 
-/// Declarative AI/Studio character motion sequence compiled into authoritative `SimulationWorld`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterActionSequence {
@@ -47,7 +39,6 @@ pub struct CharacterActionSequence {
     pub sequence: Vec<CharacterActionStep>,
 }
 
-/// Compiled `aetheria.universal-motion/v1` JSON document + animation provenance tags.
 #[derive(Debug, Clone)]
 pub struct CompiledActionTimeline {
     pub motion_doc_json: String,
@@ -55,8 +46,6 @@ pub struct CompiledActionTimeline {
     pub phase_tags: Vec<String>,
 }
 
-/// Deterministic action-verb parser turning a natural-language motion prompt into a
-/// [`CharacterActionSequence`] applicable to any rigged scene.
 pub fn parse_action_sequence_from_prompt(prompt: &str, actor: &str) -> CharacterActionSequence {
     let lower = prompt.to_ascii_lowercase();
     let obj_id = if actor.trim().is_empty() {
@@ -197,8 +186,6 @@ pub fn parse_action_sequence_from_prompt(prompt: &str, actor: &str) -> Character
     }
 }
 
-/// Compiles a semantic [`CharacterActionSequence`] into a canonical `aetheria.universal-motion/v1`
-/// JSON document with root motion, contralateral limb swing, smooth blending, and easing.
 pub fn compile_character_action_sequence(
     seq: &CharacterActionSequence,
 ) -> Result<CompiledActionTimeline, String> {
@@ -520,9 +507,6 @@ pub fn compile_character_action_sequence(
     })
 }
 
-/// Bridges a [`CharacterActionSequence`] into reusable [`crate::core::action::ActionClip`] +
-/// [`crate::core::overlay::NlaTrack`] datablocks while leaving the JSON `UniversalMotionDoc` output
-/// of [`compile_character_action_sequence`] unchanged.
 pub fn compile_action_sequence_to_action_and_nla(
     seq: &CharacterActionSequence,
     fps: f32,

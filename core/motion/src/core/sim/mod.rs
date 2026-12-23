@@ -1,5 +1,3 @@
-//! Motion Simulation — JoltPhysics rigid bodies, XPBD cloth/strands, secondary springs,
-//! Eulerian smoke/fluid volumes, stylized particles, and Forma collider bridging.
 
 pub mod boids;
 pub mod force_fields;

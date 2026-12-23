@@ -1,9 +1,3 @@
-//! Deterministic Film Audio & Timing Tool (`film_audio`).
-//!
-//! Synthesizes per-scene voiceovers (`voicebox_engine.py`) and optional SFX cues (`sfx_engine.py`)
-//! into `audio/<id>.wav` + `audio/<id>.words.json`, derives exact scene durations from final WAV
-//! durations (`max(minScene, wavDuration + buffer)`), enforces zero audio-scene overlap/truncation,
-//! and updates native `scene.json` metadata ready for `render_video` AAC muxing.
 
 mod definition;
 mod durations;

@@ -39,7 +39,6 @@ fn rotated_arch_pca_decomposition_beats_axis_only_bounds() {
     let mut m = generate_scan_fixture("arch", 4, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut m, 1e-4);
     fix_normals(&mut m);
-    // Rotate arch 45° around Z and 25° around X so doorway is completely off-axis!
     rotate_euler(&mut m, 25.0, 0.0, 45.0);
     normalize(&mut m, Some(2.0), true, true);
 
@@ -67,7 +66,6 @@ fn scan_to_cad_align_principal_snaps_tilted_part_and_pca_organic() {
         v.z = ((v.z - bb0.min.z) / sz0.z - 0.5) * 0.5;
     }
     let orig_vol = bx.stats().signed_volume;
-    // Tilt arbitrarily off-axis!
     rotate_euler(&mut bx, 22.0, -14.0, 37.0);
     assert!(bx.aabb().size().z > 0.8, "tilted box AABB must be inflated");
 
@@ -88,7 +86,6 @@ fn scan_to_cad_align_principal_snaps_tilted_part_and_pca_organic() {
     assert!(st.watertight);
     assert!((st.signed_volume - orig_vol).abs() < 1e-5);
 
-    // PCA fallback mode on organic statue preserves volume & watertightness
     let mut st_m = generate_scan_fixture("statue", 5, 0.005, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut st_m, 1e-4);
     fix_normals(&mut st_m);
@@ -109,7 +106,6 @@ fn scan_to_cad_flatten_base_makes_round_statue_flat_and_stable() {
     fix_normals(&mut m);
     fill_holes(&mut m, 64);
     normalize(&mut m, Some(1.6), true, true);
-    // Rounded noisy statue bottom starts statically unstable on a point contact!
     assert!(!compute_physics_report(&m, Some(2700.0), None).stable);
 
     let cap_tris = flatten_base(&mut m, 0.04, None);
@@ -145,7 +141,6 @@ fn scan_to_cad_flatten_base_makes_round_statue_flat_and_stable() {
 
 #[test]
 fn scan_to_cad_simplify_planar_collapses_subdivided_box_to_12_exact_tris() {
-    // 1) Heavily subdivided flat box -> exact 12 CAD triangles, 0.000% volume error!
     let mut bx = generate_scan_fixture("crate", 5, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut bx, 1e-5);
     fix_normals(&mut bx);
@@ -182,7 +177,6 @@ fn scan_to_cad_simplify_planar_collapses_subdivided_box_to_12_exact_tris() {
             && (sz.z - orig_sz.z).abs() < 1e-6
     );
 
-    // 2) Multi-material box preserves material seam cleanly without fusing materials!
     let mut mb = generate_scan_fixture("crate", 4, 0.0, 0, 0, 0.0, 1.0).unwrap();
     weld(&mut mb, 1e-5);
     fix_normals(&mut mb);

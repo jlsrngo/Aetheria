@@ -1,4 +1,3 @@
-//! 2D polygon utilities for bevel footprints (simplify, offset, inset, clearance).
 use super::super::*;
 
 pub(crate) fn simplify_collinear_2d(pts: &[(f64, f64)], rel_eps: f64) -> Vec<(f64, f64)> {
@@ -103,14 +102,11 @@ pub(crate) fn loops_disjoint_and_contained(outer: &[(f64, f64)], hole: &[(f64, f
     true
 }
 
-/// Left-hand 2D polygon offset by `dist` (inward for CCW outer polygons, outward-into-solid for CW holes).
-/// Trims locally inverted short edges (e.g. corner fillets with `radius <= dist`) cleanly.
 pub(crate) fn offset_polygon_2d(pts: &[(f64, f64)], dist: f64) -> Option<Vec<(f64, f64)>> {
     let n = pts.len();
     if n < 3 {
         return None;
     }
-    // Each active line: (origin on offset line, unit direction vector)
     let mut lines: Vec<((f64, f64), (f64, f64))> = Vec::with_capacity(n);
     for i in 0..n {
         let a = pts[i];
@@ -211,7 +207,6 @@ pub(crate) fn inset_ccw_poly(poly: &[(f64, f64)], inset_d: f64) -> Vec<(f64, f64
         let e2 = (next.0 - curr.0, next.1 - curr.1);
         let l1 = e1.0.hypot(e1.1).max(1e-9);
         let l2 = e2.0.hypot(e2.1).max(1e-9);
-        // Inward normals for CCW polygon: (-ey, ex)
         let n1 = (-e1.1 / l1, e1.0 / l1);
         let n2 = (-e2.1 / l2, e2.0 / l2);
         let denom = 1.0 + n1.0 * n2.0 + n1.1 * n2.1;
@@ -229,14 +224,11 @@ pub(crate) fn inset_ccw_poly(poly: &[(f64, f64)], inset_d: f64) -> Vec<(f64, f64
     out
 }
 
-/// Compute a conservative upper bound on inward 2D polygon inset distance so opposite edges
-/// cannot cross and no edge can invert during `try_bevel_z_rims`.
 pub(crate) fn max_safe_poly_inset(poly: &[(f64, f64)]) -> f64 {
     let n = poly.len();
     if n < 3 {
         return 0.0;
     }
-    // Precompute miter directions matching `inset_ccw_poly`
     let mut cx = 0.0;
     let mut cy = 0.0;
     for &(x, y) in poly {
@@ -269,7 +261,6 @@ pub(crate) fn max_safe_poly_inset(poly: &[(f64, f64)]) -> f64 {
     }
 
     let mut max_d = f64::INFINITY;
-    // 1. Edge-collapse bound: keep every edge >= 10% of its original length
     for i in 0..n {
         let j = (i + 1) % n;
         let ex = poly[j].0 - poly[i].0;
@@ -287,7 +278,6 @@ pub(crate) fn max_safe_poly_inset(poly: &[(f64, f64)]) -> f64 {
         }
     }
 
-    // 2. Opposite-edge clearance bound: prevent vertex/edge collisions across thin walls & rods
     let point_seg_dist = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| -> f64 {
         let dx = b.0 - a.0;
         let dy = b.1 - a.1;
@@ -317,18 +307,15 @@ pub(crate) fn max_safe_poly_inset(poly: &[(f64, f64)]) -> f64 {
                 if el < 1e-12 {
                     continue;
                 }
-                // Only check opposing walls (whose inward normal faces opposite to vertex miter)
                 let ne = (-ey / el, ex / el);
                 if mi.0 * ne.0 + mi.1 * ne.1 >= -0.1 {
                     continue;
                 }
                 let dist = point_seg_dist(p, a, b);
-                // Two opposite walls approach each other at speed ~2*d, so clamp at 0.45 * clearance
                 max_d = max_d.min(0.45 * dist);
             }
         }
     } else {
-        // O(n) fallback for very dense polygons: distance from centroid to each edge
         for e in 0..n {
             let dist = point_seg_dist((cx, cy), poly[e], poly[(e + 1) % n]);
             max_d = max_d.min(0.9 * dist);
@@ -342,7 +329,6 @@ pub(crate) fn max_safe_poly_inset(poly: &[(f64, f64)]) -> f64 {
     }
 }
 
-/// Minimum 2D Euclidean distance between two closed polygons `a` and `b`.
 pub(crate) fn min_poly_clearance_2d(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     let point_seg_dist = |p: (f64, f64), s0: (f64, f64), s1: (f64, f64)| -> f64 {
         let dx = s1.0 - s0.0;

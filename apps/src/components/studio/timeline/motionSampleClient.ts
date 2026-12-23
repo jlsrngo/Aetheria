@@ -1,11 +1,3 @@
-/**
- * Thin Rust-authoritative sampling client for the Studio motion editors
- * (kernel K-MOT14). All F-Curve/NLA/driver evaluation happens in
- * `core/motion` via `POST /api/studio/motion/sample`; this module only
- * converts editor state (frame-based TS types) to the wire format and back.
- * On any transport failure it returns `null` and callers fall back to
- * showing raw keyframe points (never a local evaluator).
- */
 import { apiFetch, enginePath } from "../../../lib/api";
 import type {
   FcurveChannel,
@@ -59,7 +51,6 @@ function modifierToWire(m: FcurveModifierSpec): Record<string, unknown> {
   }
 }
 
-/** Converts one editor F-Curve channel (frame-based) to the Rust wire spec (seconds). */
 export function channelToSpec(ch: FcurveChannel, fps: number) {
   const safeFps = Math.max(1, fps);
   const keys = [...ch.keyframes]
@@ -68,8 +59,6 @@ export function channelToSpec(ch: FcurveChannel, fps: number) {
       t: k.frame / safeFps,
       value: k.value,
       interpolation: k.interpolation,
-      // Stored handles are authoritative here (drag edits already linked them
-      // via recomputeKeyframeHandles); Rust evaluates the 2D Bezier segment.
       handleType: "free",
       handleLeft: [(k.frame + k.handleLeft[0]) / safeFps, k.value + k.handleLeft[1]],
       handleRight: [(k.frame + k.handleRight[0]) / safeFps, k.value + k.handleRight[1]],
@@ -95,11 +84,6 @@ function fmt(n: number): string {
   return Number.isFinite(n) ? String(n) : "0";
 }
 
-/**
- * Converts a declarative editor driver to a Rust `SceneDriverSpec` with a
- * sandboxed scripted expression over the `t` (seconds) variable — the exact
- * same formula the former TS evaluator used, now executed by `core/motion`.
- */
 export function driverToSpec(drv: PropertyDriver, fps: number) {
   const safeFps = Math.max(1, fps);
   let base: string;
@@ -137,7 +121,6 @@ export function driverToSpec(drv: PropertyDriver, fps: number) {
 }
 
 export interface MotionSampleRequest {
-  /** Evaluation time in seconds. */
   t: number;
   fps: number;
   samples?: number;
@@ -146,7 +129,6 @@ export interface MotionSampleRequest {
   drivers?: PropertyDriver[];
 }
 
-/** Samples channels/drivers through Rust `core/motion`; `null` on any failure. */
 export async function sampleMotion(req: MotionSampleRequest): Promise<MotionSampleResponse | null> {
   try {
     const res = await apiFetch(enginePath("/api/studio/motion/sample"), {

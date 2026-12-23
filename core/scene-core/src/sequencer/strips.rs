@@ -1,76 +1,40 @@
-//! VSE-style strip stack (`scene_core::sequencer::strips`, roadmap M19).
-//!
-//! Full strip taxonomy mirroring Blender's `DNA_sequence_types.h`
-//! (`STRIP_TYPE_IMAGE/META/SCENE/MOVIE/SOUND/MOVIECLIP/MASK/CROSS/ADD/SUB/…`):
-//! nested meta strips, sound/movieclip/mask strips, channel ordering, blend modes,
-//! opacity/mute inheritance through meta nesting, and per-strip speed retiming.
-//!
-//! The shot-camera timeline in `super` remains the 3D scene sequencing authority;
-//! this module is the editorial strip layer used to assemble shots, audio, and
-//! overlays on a frame timeline.
 
 use serde::{Deserialize, Serialize};
 
 use super::proxy::ProxyScale;
 
-/// Strip kind (Blender `StripType` taxonomy, verified in `DNA_sequence_types.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StripKind {
     Image,
-    /// Nesting meta strip: contains child strips evaluated in meta-local time.
     Meta,
     Scene,
     Movie,
     Sound,
     MovieClip,
     Mask,
-    /// Transition/generator strip (cross/add/subtract family lives in `StripBlend`).
     Transition,
-    /// Compositor effect strip (K-CMP9): processes the accumulated
-    /// stack below it through its `compositor_dag`.
     Compositor,
-    /// HD sound strip (K-CMP10.1; evaluation shares Sound sources).
     SoundHd,
-    /// Image-sequence strip (K-CMP10.1; per-frame sources by strip id).
     ImageSequence,
-    /// Text strip (K-CMP10.1 kinds, 10.3 SRT; rasterization deferred).
     Text,
-    /// Solid-color generator strip (K-CMP10.3).
     Color,
-    /// Adjustment layer over the stack below (K-CMP10.3).
     AdjustmentLayer,
-    /// Multi-camera selector (K-CMP10.3; source key `"{id}#{index}"`).
     MultiCamSelector,
-    /// Crossfade transition strip (K-CMP10.3).
     Cross,
-    /// Gamma-space crossfade transition strip (K-CMP10.3).
     GammaCross,
-    /// Wipe transition strip (K-CMP10.3).
     Wipe,
-    /// Alpha-over transition strip (K-CMP10.1 kinds, 10.3 evaluation).
     AlphaOver,
-    /// Alpha-under transition strip (K-CMP10.1 kinds, 10.3 evaluation).
     AlphaUnder,
-    /// Additive blend strip kind (K-CMP10.1 kinds, 10.3 evaluation).
     Add,
-    /// Subtractive blend strip kind (K-CMP10.1 kinds, 10.3 evaluation).
     Subtract,
-    /// Multiply blend strip kind (K-CMP10.1 kinds, 10.3 evaluation).
     Multiply,
-    /// Gaussian-blur effect over the stack below (K-CMP10.3).
     GaussianBlur,
-    /// Glow effect over the stack below (K-CMP10.3).
     Glow,
-    /// Speed-control retiming strip (K-CMP10.1; speed mapping exists).
     SpeedControl,
-    /// Solid-color blend over the stack below (K-CMP10.3).
     ColorMix,
 }
 
-/// How a strip blends into the channels below it (Blender strip blend
-/// modes, K-CMP10.1: all 26 `STRIP_BLEND_*`; the first five keep their
-/// historical serde names/order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StripBlend {
@@ -103,9 +67,6 @@ pub enum StripBlend {
     Value,
 }
 
-/// How a strip's (cropped) image fits the canvas (K-CMP12.2):
-/// `Fill` covers (uniform scale = max axis ratio), `Fit` letterboxes
-/// (uniform scale = min axis ratio), `Stretch` scales axes independently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StripTransformFit {
@@ -115,8 +76,6 @@ pub enum StripTransformFit {
     Stretch,
 }
 
-/// Strip resampling filter (K-CMP12.2). `Subsampled` maps to Bilinear in
-/// v1 (documented deviation; a mip chain is deferred).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StripFilterType {
@@ -127,7 +86,6 @@ pub enum StripFilterType {
     Subsampled,
 }
 
-/// Curves modifier channel selector (K-CMP11.1).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CurveChannel {
@@ -138,7 +96,6 @@ pub enum CurveChannel {
     Blue,
 }
 
-/// One peaking-EQ band for `SoundEqualizer` (K-CMP11.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EqBand {
@@ -180,21 +137,16 @@ fn default_comp_release() -> f32 {
     100.0
 }
 
-/// Non-destructive strip modifier (K-CMP11: 8 video + 4 audio DSP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StripModifier {
-    /// Runs the embedded compositor DAG over the strip's image with
-    /// the strip's `StripInfo` evaluation context.
     Compositor { dag: crate::compositor::CompositorDag },
-    /// Brightness/contrast (K-CMP11.1; legacy kernel formula).
     BrightnessContrast {
         #[serde(default)]
         brightness: f32,
         #[serde(default = "default_seq_one")]
         contrast: f32,
     },
-    /// Blender Lift/Gamma/Gain color balance (K-CMP11.1).
     ColorBalance {
         #[serde(default)]
         lift: [f32; 3],
@@ -203,14 +155,12 @@ pub enum StripModifier {
         #[serde(default = "default_seq_ones3")]
         gain: [f32; 3],
     },
-    /// Single-curve RGB curves on one channel or the master (K-CMP11.1).
     Curves {
         #[serde(default)]
         points: Vec<[f32; 2]>,
         #[serde(default)]
         channel: CurveChannel,
     },
-    /// HueCorrect curves (K-CMP11.1; empty curves = identity).
     HueCorrect {
         #[serde(default)]
         hue_curve: Vec<[f32; 2]>,
@@ -221,13 +171,11 @@ pub enum StripModifier {
         #[serde(default = "default_seq_one")]
         factor: f32,
     },
-    /// Mask multiply from a roto datablock raster (K-CMP11.1).
     Mask {
         datablock: crate::compositor::MaskDatablock,
         #[serde(default)]
         invert: bool,
     },
-    /// Tone mapping (K-CMP11.1; same types/defaults as the DAG node).
     ToneMap {
         #[serde(default)]
         tone_type: crate::compositor::ToneMapType,
@@ -246,19 +194,14 @@ pub enum StripModifier {
         #[serde(default)]
         chromatic_adaptation: f32,
     },
-    /// White-balance gains from kelvin/tint (K-CMP11.1; render-cpu OCIO).
     WhiteBalance {
         #[serde(default = "default_seq_kelvin")]
         temperature: f32,
         #[serde(default)]
         tint: f32,
     },
-    /// Multi-band peaking EQ on audio samples (K-CMP11.2, `sound.rs`).
     SoundEqualizer { bands: Vec<EqBand> },
-    /// Arbitrary frequency-vs-dB curve equalizer matching Blender `SOUND_EQUALIZER`
-    /// (`SEQ_MOD_SOUND_EQUALIZER`: `EQCurveMappingData` + FFT minimum-phase FIR).
     SoundEqualizerCurve { points: Vec<[f32; 2]> },
-    /// Dynamics compressor on audio samples (K-CMP11.2).
     SoundCompressor {
         #[serde(default = "default_comp_threshold")]
         threshold_db: f32,
@@ -271,7 +214,6 @@ pub enum StripModifier {
         #[serde(default)]
         makeup_db: f32,
     },
-    /// Feedback echo on audio samples (K-CMP11.2).
     SoundEcho {
         #[serde(default)]
         delay_ms: f32,
@@ -280,8 +222,6 @@ pub enum StripModifier {
         #[serde(default = "default_seq_one")]
         mix: f32,
     },
-    /// Playback-rate pitch shift on audio samples (K-CMP11.2;
-    /// resampling semantics, duration changes — documented).
     SoundPitch {
         #[serde(default)]
         semitones: f32,
@@ -294,12 +234,6 @@ fn default_seq_tone_key() -> f32 {
     0.18
 }
 
-/// One retiming key on a strip (K-CMP13.1): at timeline `frame` the
-/// effective speed becomes `speed_factor` (absolute; 0 = freeze frame)
-/// until the next key. `transition_frames` ramps the speed linearly
-/// from the previous segment's speed over the frames *ending* at
-/// `frame` (speed-transition ramp). When keys exist they replace
-/// `Strip.speed` (kept only for the pre-first-key segment).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetimingKey {
@@ -313,7 +247,6 @@ fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
-/// One editorial strip. Meta strips nest children evaluated in meta-local time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Strip {
@@ -329,77 +262,54 @@ pub struct Strip {
     pub opacity: f32,
     #[serde(default)]
     pub mute: bool,
-    /// Retime factor applied to source-frame mapping (`1.0` = real time).
     #[serde(default = "default_speed")]
     pub speed: f32,
-    /// Nested strips (meta strips only; ignored for leaf kinds).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Strip>,
-    /// Compositor DAG for Compositor effect strips (K-CMP9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compositor_dag: Option<crate::compositor::CompositorDag>,
-    /// Ordered strip modifiers applied to this strip's image (K-CMP9).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strip_modifiers: Vec<StripModifier>,
-    /// Solid color for Color / ColorMix strips (K-CMP10.1).
     #[serde(default)]
     pub color: [f32; 3],
-    /// Alpha for Color strips (K-CMP10.1).
     #[serde(default = "default_strip_alpha")]
     pub alpha: f32,
-    /// Text content for Text strips / SRT export (K-CMP10.1).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
-    /// Font size for Text strips (rendering deferred; carried for UI).
     #[serde(default)]
     pub font_size: f32,
-    /// Multi-camera selector index (K-CMP10.1).
     #[serde(default)]
     pub camera_index: u32,
-    /// Wipe angle in degrees (K-CMP10.1 Wipe strips).
     #[serde(default)]
     pub wipe_angle_deg: f32,
-    /// Wipe edge softness 0..=1 (K-CMP10.1).
     #[serde(default)]
     pub wipe_blur: f32,
-    /// Effect radius in px for GaussianBlur/Glow strips (K-CMP10.1).
     #[serde(default)]
     pub effect_radius: u32,
-    /// Source-frame offset added by slip/split retiming (K-CMP12.1).
     #[serde(default)]
     pub source_offset: i32,
-    /// Linked A/V partner strip id (K-CMP12.1 Connect).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_id: Option<String>,
-    /// Edit lock (K-CMP12.1): mutating ops reject locked strips.
     #[serde(default)]
     pub locked: bool,
-    /// Color tag label (K-CMP12.1; "" = none, Blender color tags).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub color_tag: String,
-    /// Meta collapse display state (K-CMP12.1 Meta Toggle; evaluation
-    /// unaffected).
     #[serde(default)]
     pub meta_collapsed: bool,
-    /// 2D transform translation in canvas pixels (K-CMP12.2).
     #[serde(default)]
     pub transform_x: f32,
     #[serde(default)]
     pub transform_y: f32,
-    /// 2D transform scale factors (K-CMP12.2; must be finite non-zero).
     #[serde(default = "default_seq_one")]
     pub transform_scale_x: f32,
     #[serde(default = "default_seq_one")]
     pub transform_scale_y: f32,
-    /// 2D transform rotation in degrees (K-CMP12.2).
     #[serde(default)]
     pub transform_rotation_deg: f32,
-    /// Transform pivot as a canvas fraction 0..=1 (K-CMP12.2; 0.5 = center).
     #[serde(default = "default_strip_origin")]
     pub transform_origin_x: f32,
     #[serde(default = "default_strip_origin")]
     pub transform_origin_y: f32,
-    /// Crop amounts in source pixels (K-CMP12.2).
     #[serde(default)]
     pub crop_left: u32,
     #[serde(default)]
@@ -408,59 +318,38 @@ pub struct Strip {
     pub crop_top: u32,
     #[serde(default)]
     pub crop_bottom: u32,
-    /// Mirror flips applied after crop (K-CMP12.2).
     #[serde(default)]
     pub mirror_x: bool,
     #[serde(default)]
     pub mirror_y: bool,
-    /// Fit mode into the canvas (K-CMP12.2).
     #[serde(default)]
     pub transform_fit: StripTransformFit,
-    /// Resampling filter (K-CMP12.2).
     #[serde(default)]
     pub strip_filter: StripFilterType,
-    /// Fade-in / fade-out lengths in frames (K-CMP12.2; 0 = no fade).
     #[serde(default)]
     pub fade_in_frames: u32,
     #[serde(default)]
     pub fade_out_frames: u32,
-    /// Retiming keys sorted by frame (K-CMP13.1; empty = legacy uniform
-    /// `speed` mapping).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retiming_keys: Vec<RetimingKey>,
-    /// Pitch correction for retimed audio (`SEQ_AUDIO_PITCH_CORRECTION`,
-    /// K-CMP13.2): WSOLA time-stretch keeps pitch; off = playback-rate
-    /// resampling (chipmunk/robot artifacts at extreme speeds).
     #[serde(default)]
     pub pitch_correction: bool,
-    /// Use the stack proxy scale for this strip's source during preview
-    /// evaluation (K-CMP14.1; project-level `StripStack.proxy_scale`).
     #[serde(default)]
     pub use_proxy: bool,
-    /// Base playback volume (K-CMP16.1; `volume_keys` override per frame).
     #[serde(default = "default_seq_one")]
     pub volume: f32,
-    /// Volume keyframes `[frame, gain]` (K-CMP16.1, linear interp).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volume_keys: Vec<[f32; 2]>,
-    /// Pan keyframes `[frame, pan]` with pan in -1..=1 (K-CMP16.1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pan_keys: Vec<[f32; 2]>,
-    /// Pitch keyframes `[frame, semitones]` (K-CMP16.1; average applied
-    /// as whole-buffer shift in mixdown v1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pitch_keys: Vec<[f32; 2]>,
-    /// 3D spatialization switch (K-CMP16.1): distance gain + stereo pan
-    /// from `sound_position` relative to the listener in mixdown.
     #[serde(default)]
     pub sound_3d: bool,
     #[serde(default)]
     pub sound_position: [f32; 3],
 }
 
-/// Evaluates a `[frame, value]` keyframe curve at `frame` (K-CMP16.1):
-/// linear interpolation between keys, clamped at the ends; empty
-/// curve yields `default_value`. Assumes keys sorted by frame.
 fn eval_key_fcurve(keys: &[[f32; 2]], frame: f32, default_value: f32) -> f32 {
     if keys.is_empty() {
         return default_value;
@@ -628,8 +517,6 @@ impl Strip {
                 prev = Some(k[0]);
             }
         }
-        // Retiming keys (K-CMP13.1): strictly increasing frames inside
-        // the strip range, finite non-negative speed factors (0 = freeze).
         let mut prev_key_frame: Option<i32> = None;
         for key in &self.retiming_keys {
             if key.frame < self.start_frame || key.frame > self.end_frame {
@@ -666,10 +553,6 @@ impl Strip {
         !self.mute && axis_frame >= self.start_frame as f32 && axis_frame <= self.end_frame as f32
     }
 
-    /// Source frame mapped from a timeline-axis frame through this strip's
-    /// retiming (speed) plus slip/split offset (K-CMP12.1). With
-    /// retiming keys (K-CMP13.1) the mapping integrates the piecewise
-    /// segment speeds (freeze = 0, ramps linear in speed).
     fn source_frame_at(&self, axis_frame: f32) -> i32 {
         if self.retiming_keys.is_empty() {
             self.start_frame
@@ -680,11 +563,6 @@ impl Strip {
         }
     }
 
-    /// Float source frame under retiming keys (K-CMP13.1): analytic
-    /// integral of segment speeds from `start_frame` (speed = strip
-    /// `speed` before the first key, then each key's factor; a key's
-    /// `transition_frames` ramp linearly interpolates the speed over
-    /// the span ending at that key).
     pub fn retiming_source_at(&self, axis_frame: f32) -> f32 {
         let start = self.start_frame as f32;
         let base = start + self.source_offset as f32;
@@ -735,9 +613,6 @@ impl Strip {
         base + integral
     }
 
-    /// Effective playback speed at a timeline frame (K-CMP13.1):
-    /// strip `speed` without keys; segment speed (ramp-lerped inside a
-    /// transition) with keys. Freeze segments report 0.
     pub fn effective_speed_at(&self, axis_frame: f32) -> f32 {
         if self.retiming_keys.is_empty() {
             return self.speed;
@@ -764,13 +639,6 @@ impl Strip {
         cur_speed
     }
 
-    /// Retimes this strip's audio samples by its average effective
-    /// speed (K-CMP13.2): source span / timeline span over the strip
-    /// range (variable-speed keys collapse to their mean for the
-    /// sample-domain stretch — documented v1). With
-    /// `pitch_correction` the stretch is WSOLA pitch-preserving;
-    /// without it, playback-rate resampling (pitch follows speed).
-    /// A fully frozen strip (zero span) is `[CHECK]`.
     pub fn retime_audio_samples(
         &self,
         samples: &[f32],
@@ -798,49 +666,36 @@ impl Strip {
         }
     }
 
-    /// Public source-frame mapping (K-CMP16.1 audio placement):
-    /// timeline-axis frame -> source frame through retiming + offset.
     pub fn mapped_source_frame(&self, axis_frame: f32) -> i32 {
         self.source_frame_at(axis_frame)
     }
 
-    /// Volume at a timeline frame (K-CMP16.1): volume keys override
-    /// the base `volume`; result clamped to >= 0.
     pub fn volume_at(&self, frame: f32) -> f32 {
         eval_key_fcurve(&self.volume_keys, frame, self.volume).max(0.0)
     }
 
-    /// Stereo pan at a timeline frame (K-CMP16.1), -1 (left) ..= 1 (right).
     pub fn pan_at(&self, frame: f32) -> f32 {
         eval_key_fcurve(&self.pan_keys, frame, 0.0).clamp(-1.0, 1.0)
     }
 
-    /// Pitch offset in semitones at a timeline frame (K-CMP16.1).
     pub fn pitch_semitones_at(&self, frame: f32) -> f32 {
         eval_key_fcurve(&self.pitch_keys, frame, 0.0)
     }
 }
 
-/// A leaf strip resolved at one timeline frame (meta groups flattened away).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedStrip {
     pub id: String,
     pub kind: StripKind,
     pub channel: i32,
-    /// Source frame after retiming through every ancestor meta strip.
     pub source_frame: i32,
-    /// Opacity accumulated through meta ancestors (product), clamped `0..=1`.
     pub opacity: f32,
     pub blend: StripBlend,
-    /// Timeline-axis frame range of the leaf strip (StripInfo context).
     pub start_frame: i32,
     pub end_frame: i32,
-    /// Compositor DAG carried from the leaf strip (K-CMP9).
     pub compositor_dag: Option<crate::compositor::CompositorDag>,
-    /// Strip modifiers carried from the leaf strip (K-CMP9).
     pub strip_modifiers: Vec<StripModifier>,
-    /// Per-kind parameters carried from the leaf strip (K-CMP10.3).
     #[serde(default)]
     pub color: [f32; 3],
     #[serde(default)]
@@ -853,8 +708,6 @@ pub struct ResolvedStrip {
     pub wipe_blur: f32,
     #[serde(default)]
     pub effect_radius: u32,
-    /// 2D transform + crop + mirror + fit/filter + fades carried from the
-    /// leaf strip (K-CMP12.2).
     #[serde(default)]
     pub transform_x: f32,
     #[serde(default)]
@@ -889,12 +742,10 @@ pub struct ResolvedStrip {
     pub fade_in_frames: u32,
     #[serde(default)]
     pub fade_out_frames: u32,
-    /// Proxy usage flag carried from the leaf strip (K-CMP14.1).
     #[serde(default)]
     pub use_proxy: bool,
 }
 
-/// VSE channel header (K-CMP12.1): name/mute/lock per channel index.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VseChannel {
@@ -918,14 +769,11 @@ impl VseChannel {
     }
 }
 
-/// Ordered strip stack (the editorial timeline document).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StripStack {
     pub strips: Vec<Strip>,
-    /// Channel headers (K-CMP12.1); missing entries default to unmuted.
     pub channels: Vec<VseChannel>,
-    /// Preview proxy scale for strips with `use_proxy` (K-CMP14.1).
     pub proxy_scale: ProxyScale,
 }
 
@@ -934,13 +782,10 @@ impl StripStack {
         Self::default()
     }
 
-    /// Validates the whole strip tree (K-CMP18 contract surface):
-    /// ids unique, ranges sane, retiming keys well-formed.
     pub fn validate(&self) -> Result<(), String> {
         self.validate_tree()
     }
 
-    /// Adds a strip after validating the whole tree (ids unique, ranges sane).
     pub fn add_strip(&mut self, strip: Strip) -> Result<(), String> {
         let mut seen = Vec::new();
         for existing in &self.strips {
@@ -951,7 +796,6 @@ impl StripStack {
         Ok(())
     }
 
-    /// Overall frame span across top-level strips, if any.
     pub fn frame_range(&self) -> Option<(i32, i32)> {
         let mut first: Option<i32> = None;
         let mut last: Option<i32> = None;
@@ -965,8 +809,6 @@ impl StripStack {
         }
     }
 
-    /// Leaf strips active at `frame`, flattened through metas and sorted by
-    /// `(channel, start_frame, id)` — the order a compositor consumes them.
     pub fn strips_at(&self, frame: i32) -> Vec<ResolvedStrip> {
         let muted_channels: std::collections::HashSet<i32> = self
             .channels
@@ -986,16 +828,6 @@ impl StripStack {
         out
     }
 
-    /// Evaluates one timeline frame to a straight-alpha FloatImage
-    /// (K-CMP9 unification): resolved strips composite bottom-up in
-    /// channel order over a premultiplied accumulator. Compositor
-    /// effect strips run their DAG over the accumulated image below
-    /// (or their named source when the stack below is empty); strip
-    /// modifiers run after the strip's own image. Sources are
-    /// caller-provided per strip id (media decoders are K-CMP10);
-    /// a missing source contributes transparently. The five current
-    /// blend modes apply (Cross compositing semantics arrive with
-    /// K-CMP10; here Cross behaves as AlphaOver, documented).
     pub fn evaluate_frame(
         &self,
         frame: i32,
@@ -1023,7 +855,6 @@ impl StripStack {
                     strip: Some(strip_ctx.clone()),
                 }
             };
-            // K-CMP10.3: transition-kind strips force their blend mode.
             let eff_blend = match r.kind {
                 StripKind::Cross => StripBlend::Cross,
                 StripKind::GammaCross => StripBlend::GammaCross,
@@ -1034,7 +865,6 @@ impl StripStack {
                 StripKind::Multiply => StripBlend::Multiply,
                 _ => r.blend,
             };
-            // Accumulator-transforming kinds act directly on the stack below.
             match r.kind {
                 StripKind::AdjustmentLayer => {
                     if r.strip_modifiers.is_empty() {
@@ -1161,9 +991,6 @@ impl StripStack {
                     };
                     match sources.get(&key).or_else(|| sources.get(&r.id)) {
                         Some(src) => {
-                            // K-CMP14.1: proxy preview — downscale the
-                            // source, then restore to the accumulator
-                            // canvas when a stack exists below.
                             let mut cur =
                                 if r.use_proxy && self.proxy_scale != ProxyScale::Full {
                                     let small = super::proxy::downscale_box(src, self.proxy_scale);
@@ -1185,9 +1012,6 @@ impl StripStack {
                         None => continue,
                     }
                 };
-            // K-CMP12.2: strip 2D transform (crop/mirror/fit/filter/fade)
-            // applies to the strip's own image before modifiers-blend;
-            // canvas = accumulator size, else the cropped source size.
             let canvas = acc.as_ref().map(|a| (a.width, a.height));
             let strip_img = apply_strip_transform(&strip_img, r, canvas, frame)?;
             let mut fg = to_premul(&strip_img, r.opacity);
@@ -1228,11 +1052,6 @@ impl StripStack {
         })
     }
 
-    /// Exports Text strips as an SRT subtitle string (K-CMP10.3):
-    /// cues sorted by (start_frame, id) with timestamps at `fps`
-    /// (non-positive/non-finite fps falls back to 24). Cue end is the
-    /// strip's inclusive end frame mapped through fps (documented v1).
-    /// Muted text strips are skipped.
     pub fn export_srt(&self, fps: f32) -> String {
         let fps = if fps.is_finite() && fps > 0.0 { fps } else { 24.0 };
         fn collect<'a>(strip: &'a Strip, out: &mut Vec<&'a Strip>) {
@@ -1272,7 +1091,6 @@ impl StripStack {
         out
     }
 
-    // ---- K-CMP12.1: NLE editing & channel operations ----
 
     fn validate_tree(&self) -> Result<(), String> {
         let mut seen = Vec::new();
@@ -1309,7 +1127,6 @@ impl StripStack {
             })
     }
 
-    /// Read-only lookup by id at any nesting depth (K-CMP12.1).
     pub fn get_strip(&self, id: &str) -> Option<&Strip> {
         find_strip(&self.strips, id)
     }
@@ -1319,10 +1136,6 @@ impl StripStack {
             .ok_or_else(|| format!("[CHECK] strip '{id}' not found"))
     }
 
-    /// Split (Hard/Soft) at `frame` (K-CMP12.1). Hard preserves source
-    /// continuity through the strip speed; Soft keeps the right piece's
-    /// source offset unchanged (documented discontinuity at speed != 1).
-    /// Returns `[left_id, right_id]`.
     pub fn split_strip(&mut self, id: &str, frame: i32, soft: bool) -> Result<Vec<String>, String> {
         let target = self.find_read(id)?;
         self.check_unlocked(&target)?;
@@ -1343,9 +1156,6 @@ impl StripStack {
         Ok(out)
     }
 
-    /// Box Blade (K-CMP12.1): hard-split every strip crossing either
-    /// boundary frame (optionally restricted to a channel range).
-    /// Returns the number of splits performed.
     pub fn box_blade(
         &mut self,
         frame_a: i32,
@@ -1391,8 +1201,6 @@ impl StripStack {
         Ok(count)
     }
 
-    /// Ripple delete (K-CMP12.1, top-level): remove the strip and shift
-    /// later same-channel strips left by its duration.
     pub fn ripple_delete(&mut self, id: &str) -> Result<(), String> {
         let idx = self.top_index(id)?;
         let target = self.strips[idx].clone();
@@ -1410,8 +1218,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Ripple trim of the start edge (K-CMP12.1, top-level): following
-    /// same-channel strips shift by the same delta.
     pub fn ripple_trim_start(&mut self, id: &str, new_start: i32) -> Result<(), String> {
         let idx = self.top_index(id)?;
         let target = self.strips[idx].clone();
@@ -1433,7 +1239,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Ripple trim of the end edge (K-CMP12.1, top-level).
     pub fn ripple_trim_end(&mut self, id: &str, new_end: i32) -> Result<(), String> {
         let idx = self.top_index(id)?;
         let target = self.strips[idx].clone();
@@ -1456,7 +1261,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Slip (K-CMP12.1): shift the source window without moving the strip.
     pub fn slip_strip(&mut self, id: &str, delta_frames: i32) -> Result<(), String> {
         let target = self.find_read(id)?;
         self.check_unlocked(&target)?;
@@ -1464,8 +1268,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Gap insert (K-CMP12.1, top-level): shift strips on `channel`
-    /// starting at/after `frame` right by `amount`.
     pub fn gap_insert(&mut self, frame: i32, channel: i32, amount: i32) -> Result<(), String> {
         if amount <= 0 {
             return Err(format!("[CHECK] gap insert amount must be positive (got {amount})"));
@@ -1484,9 +1286,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Gap remove (K-CMP12.1, top-level): close an empty region of
-    /// `amount` frames starting at `frame`. Fails if any (matching)
-    /// strip overlaps the removed region.
     pub fn gap_remove(
         &mut self,
         frame: i32,
@@ -1514,7 +1313,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Swap positions (channel + range) of two top-level strips.
     pub fn swap_strips(&mut self, a: &str, b: &str) -> Result<(), String> {
         if a == b {
             return Err("[CHECK] swap_strips requires two distinct strips".into());
@@ -1535,7 +1333,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Swap strip data (all fields except id) of two top-level strips.
     pub fn swap_strip_data(&mut self, a: &str, b: &str) -> Result<(), String> {
         if a == b {
             return Err("[CHECK] swap_strip_data requires two distinct strips".into());
@@ -1555,7 +1352,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Swap inputs (K-CMP12.1): exchange source offset + speed only.
     pub fn swap_inputs(&mut self, a: &str, b: &str) -> Result<(), String> {
         if a == b {
             return Err("[CHECK] swap_inputs requires two distinct strips".into());
@@ -1572,7 +1368,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Snap one strip edge to `frame` (K-CMP12.1).
     pub fn snap_strip(&mut self, id: &str, frame: i32, use_start_edge: bool) -> Result<(), String> {
         let target = self.find_read(id)?;
         self.check_unlocked(&target)?;
@@ -1585,7 +1380,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Connect two strips as linked partners (K-CMP12.1, mutual).
     pub fn connect_strips(&mut self, a: &str, b: &str) -> Result<(), String> {
         if a == b {
             return Err("[CHECK] connect_strips requires two distinct strips".into());
@@ -1597,7 +1391,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Disconnect a strip (K-CMP12.1): clears its link and any back-link.
     pub fn disconnect_strip(&mut self, id: &str) -> Result<(), String> {
         self.find_read(id)?;
         self.find_mut_any(id)?.linked_id = None;
@@ -1605,9 +1398,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Make Meta (K-CMP12.1): wrap top-level strips (given ids, taken in
-    /// timeline order) into a new meta strip spanning their union.
-    /// Children keep their frames (meta speed 1.0; documented v1).
     pub fn meta_make(
         &mut self,
         ids: &[String],
@@ -1637,9 +1427,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Separate Meta (K-CMP12.1): replace a top-level meta strip with its
-    /// children remapped to timeline frames (inverse retiming), opacity
-    /// folded in to preserve the product.
     pub fn meta_separate(&mut self, id: &str) -> Result<(), String> {
         let idx = self.top_index(id)?;
         let meta = self.strips[idx].clone();
@@ -1666,32 +1453,27 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Meta Toggle (K-CMP12.1): flip collapse display state.
     pub fn meta_toggle(&mut self, id: &str) -> Result<bool, String> {
         let s = self.find_mut_any(id)?;
         s.meta_collapsed = !s.meta_collapsed;
         Ok(s.meta_collapsed)
     }
 
-    /// Set strip lock flag (K-CMP12.1).
     pub fn set_strip_locked(&mut self, id: &str, locked: bool) -> Result<(), String> {
         self.find_mut_any(id)?.locked = locked;
         Ok(())
     }
 
-    /// Set strip mute flag (K-CMP12.1).
     pub fn set_strip_muted(&mut self, id: &str, mute: bool) -> Result<(), String> {
         self.find_mut_any(id)?.mute = mute;
         Ok(())
     }
 
-    /// Set strip color tag (K-CMP12.1; empty clears).
     pub fn set_strip_color_tag(&mut self, id: &str, tag: &str) -> Result<(), String> {
         self.find_mut_any(id)?.color_tag = tag.to_string();
         Ok(())
     }
 
-    /// Channel header lookup (K-CMP12.1).
     pub fn channel(&self, index: i32) -> Option<&VseChannel> {
         self.channels.iter().find(|c| c.index == index)
     }
@@ -1704,28 +1486,19 @@ impl StripStack {
         self.channels.iter_mut().find(|c| c.index == index).expect("channel ensured")
     }
 
-    /// Rename a channel header (K-CMP12.1; created on demand).
     pub fn rename_channel(&mut self, index: i32, name: &str) {
         self.ensure_channel(index).name = name.to_string();
     }
 
-    /// Mute/unmute a channel header (K-CMP12.1; muted channels resolve
-    /// no strips in `strips_at`).
     pub fn set_channel_muted(&mut self, index: i32, mute: bool) {
         self.ensure_channel(index).mute = mute;
     }
 
-    /// Lock/unlock a channel header (K-CMP12.1; locked channels reject
-    /// edits to their strips).
     pub fn set_channel_locked(&mut self, index: i32, locked: bool) {
         self.ensure_channel(index).locked = locked;
     }
 
-    // ---- K-CMP13.1: retiming keys / freeze frame / segment speed ----
 
-    /// Add or update a retiming key (K-CMP13.1): at `frame` the segment
-    /// speed becomes `speed_factor` (0 = freeze) until the next key;
-    /// `transition_frames` ramps the speed into this key.
     pub fn add_retiming_key(
         &mut self,
         id: &str,
@@ -1750,7 +1523,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Delete the retiming key at `frame` (K-CMP13.1).
     pub fn delete_retiming_key(&mut self, id: &str, frame: i32) -> Result<(), String> {
         let target = self.find_read(id)?;
         self.check_unlocked(&target)?;
@@ -1764,8 +1536,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Reset retiming (K-CMP13.1): remove all keys (uniform `speed`
-    /// mapping applies again; the `speed` field itself is untouched).
     pub fn reset_retiming(&mut self, id: &str) -> Result<(), String> {
         let target = self.find_read(id)?;
         self.check_unlocked(&target)?;
@@ -1773,9 +1543,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Set the speed of one segment (K-CMP13.1): key at `from_frame`
-    /// with `speed_factor`, plus a resume key at `to_frame` restoring
-    /// the speed effective there before this call.
     pub fn set_segment_speed(
         &mut self,
         id: &str,
@@ -1806,8 +1573,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Freeze frame (K-CMP13.1): hold the source frame at `frame`
-    /// (speed 0) until the next frame, then resume the prior speed.
     pub fn freeze_frame(&mut self, id: &str, frame: i32) -> Result<(), String> {
         let target = self.find_read(id)?;
         self.check_unlocked(&target)?;
@@ -1826,7 +1591,6 @@ impl StripStack {
         self.validate_tree()
     }
 
-    /// Toggle pitch correction on a strip (K-CMP13.2).
     pub fn set_pitch_correction(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         self.find_mut_any(id)?.pitch_correction = enabled;
         Ok(())
@@ -1923,9 +1687,6 @@ fn upsert_retiming_key(
     );
 }
 
-/// Fade ramp for a resolved strip at a timeline frame (K-CMP12.2):
-/// first fade-in frame contributes `1/fade_in`, last fade-out frame
-/// `1/fade_out`; no fades configured = 1.0.
 fn strip_fade_factor(r: &ResolvedStrip, frame: i32) -> f32 {
     let mut f = 1.0f32;
     if r.fade_in_frames > 0 {
@@ -1971,11 +1732,6 @@ fn sample_cubic_zero(img: &crate::compositor::FloatImage, x: f32, y: f32) -> [f3
     acc
 }
 
-/// Applies a strip's 2D transform (K-CMP12.2): crop, mirror, fit into
-/// the canvas (`None` canvas = cropped source size), similarity warp
-/// about the origin pivot with the strip filter, then the fade ramp on
-/// alpha. Identity transforms short-circuit bit-exactly. `Subsampled`
-/// filtering maps to Bilinear in v1 (documented deviation).
 fn apply_strip_transform(
     img: &crate::compositor::FloatImage,
     r: &ResolvedStrip,
@@ -2098,10 +1854,6 @@ fn apply_strip_transform(
     Ok(out)
 }
 
-/// Applies one strip modifier to a straight-alpha strip image
-/// (K-CMP11.1). `ctx` must carry the strip image as its `Combined`
-/// pass (callers build it via their dag_ctx closure); audio DSP
-/// variants pass the image through unchanged (see `sound.rs`).
 fn apply_strip_modifier(
     cur: crate::compositor::FloatImage,
     modifier: &StripModifier,
@@ -2390,8 +2142,6 @@ fn blend_over_premul(
                 out[i + 3] = out_a;
             }
             _ => {
-                // Separable/HSL modes via straight-space blending with
-                // source-over alpha (documented unified alpha rule).
                 let bg_s = [
                     if ba > 0.0 { bg.data[i] / ba } else { 0.0 },
                     if ba > 0.0 { bg.data[i + 1] / ba } else { 0.0 },
@@ -2430,7 +2180,6 @@ fn collect_active(
     }
     let opacity = (opacity_product * strip.opacity).clamp(0.0, 1.0);
     if strip.kind == StripKind::Meta {
-        // Children live in meta-local time: remap the axis frame through meta retiming.
         let meta_local = strip.source_frame_at(axis_frame) as f32;
         for child in &strip.children {
             collect_active(child, meta_local, opacity, muted_channels, out);
@@ -2494,8 +2243,6 @@ mod tests {
             .add_strip(Strip::new("title", "Title", StripKind::Image, 4, 20, 29))
             .unwrap();
 
-        // Frame 20 (global): meta active (10..=57); meta-local frame = 20 at speed 1;
-        // child (0..=47, speed 2) source frame = 0 + (20-0)*2 = 40.
         let at20 = stack.strips_at(20);
         assert_eq!(at20.len(), 3);
         assert_eq!(at20[0].id, "shot1");
@@ -2505,7 +2252,6 @@ mod tests {
         assert_eq!(at20[1].kind, StripKind::Sound);
         assert_eq!(at20[2].id, "title");
 
-        // Before the meta starts, nothing resolves.
         assert!(stack.strips_at(9).is_empty());
         assert_eq!(stack.frame_range(), Some((10, 57)));
     }
@@ -2523,7 +2269,6 @@ mod tests {
             .add_strip(Strip::new("a", "Dup", StripKind::Image, 1, 0, 10))
             .is_err());
 
-        // Duplicate nested inside a meta is also rejected.
         let meta = Strip::meta(
             "m",
             "M",
@@ -2554,9 +2299,6 @@ mod tests {
         assert!(stack.strips_at(50).is_empty());
     }
 
-    /// K-CMP9: Compositor effect strip brightens the stack below,
-    /// a Compositor strip modifier transforms its strip's image, and
-    /// StripInfo receives the strip context (errors without it).
     #[test]
     fn compositor_effect_strip_modifier_and_stripinfo_evaluate() {
         use crate::compositor::dag::{CompositorDag, DagNode, DagNodeKind};
@@ -2610,7 +2352,6 @@ mod tests {
         let mut sources = BTreeMap::new();
         sources.insert("base".to_string(), solid(0.5));
 
-        // Effect strip over the base image: 0.5 + 0.25 = 0.75.
         let mut stack = StripStack::new();
         stack
             .add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10))
@@ -2621,7 +2362,6 @@ mod tests {
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
         assert!((out.data[0] - 0.75).abs() < 1e-6, "effect grade px: {}", out.data[0]);
 
-        // Strip modifier on the base strip alone: also 0.75.
         let mut stack = StripStack::new();
         let mut modulated = Strip::new("base", "Base", StripKind::Image, 1, 0, 10);
         modulated.strip_modifiers = vec![StripModifier::Compositor { dag: bright_dag() }];
@@ -2629,9 +2369,6 @@ mod tests {
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
         assert!((out.data[0] - 0.75).abs() < 1e-6, "modifier grade px: {}", out.data[0]);
 
-        // StripInfo context: passthrough DAG with a standalone
-        // StripInfo node succeeds inside evaluate_frame (ctx present)
-        // and fails standalone without strip context.
         let mut passthrough = bright_dag();
         passthrough.nodes.push(DagNode {
             id: "info".into(),
@@ -2658,8 +2395,6 @@ mod tests {
         );
     }
 
-    /// K-CMP10.1: all 26 Blender strip types (plus legacy Transition)
-    /// and all 26 blend modes exist, validate, and serde-round-trip.
     #[test]
     fn all_strip_kinds_and_blends_roundtrip() {
         let kinds = [
@@ -2744,7 +2479,6 @@ mod tests {
         assert_eq!(names.len(), 26, "blend serde names unique: {names:?}");
     }
 
-    /// K-CMP10.2: all 26 blend modes evaluate; spot analytic values.
     #[test]
     fn all_blend_modes_evaluate_analytic() {
         use crate::compositor::{DagEvalBackend, FloatImage};
@@ -2779,12 +2513,9 @@ mod tests {
                 replaced[ch]
             );
         }
-        // AlphaUnder with opaque bg keeps bg.
         assert_eq!(run(StripBlend::AlphaUnder, [0.0, 0.0, 1.0, 1.0], [0.5, 0.0, 0.0, 0.5])[2], 1.0);
-        // Hue on gray base stays gray.
         let out = run(StripBlend::Hue, g(0.5), [1.0, 0.0, 0.0, 1.0]);
         assert!((out[0] - 0.5).abs() < 1e-6 && (out[1] - 0.5).abs() < 1e-6);
-        // Smoke: every mode evaluates finite.
         for mode in [
             StripBlend::Replace,
             StripBlend::AlphaUnder,
@@ -2810,7 +2541,6 @@ mod tests {
         }
     }
 
-    /// K-CMP10.3: per-kind evaluation paths + SRT export.
     #[test]
     fn per_kind_evaluation_and_srt_export() {
         use crate::compositor::dag::{CompositorDag, DagNode, DagNodeKind};
@@ -2832,7 +2562,6 @@ mod tests {
                 data,
             }
         };
-        // Color strip fills with its solid color over the base.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
         let mut color = Strip::new("col", "Color", StripKind::Color, 2, 0, 10);
@@ -2843,7 +2572,6 @@ mod tests {
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
         assert_eq!(&out.data[0..3], &[1.0, 0.0, 0.0], "color strip red");
 
-        // GaussianBlur strip blurs the accumulated impulse (center 1/3).
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
         let mut blur = Strip::new("blur", "Blur", StripKind::GaussianBlur, 2, 0, 10);
@@ -2854,7 +2582,6 @@ mod tests {
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
         assert!((out.data[4] - 1.0 / 3.0).abs() < 1e-6, "blurred center: {}", out.data[4]);
 
-        // Wipe strip: source appears only right of the wipe edge.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
         let mut wipe = Strip::new("wipe", "Wipe", StripKind::Wipe, 2, 0, 10);
@@ -2868,7 +2595,6 @@ mod tests {
         assert_eq!(out.data[0], 0.0, "wipe left keeps base");
         assert_eq!(out.data[3 * 4], 1.0, "wipe right shows source");
 
-        // Mask strip multiplies the stack below by its R channel.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
         stack.add_strip(Strip::new("mask", "Mask", StripKind::Mask, 2, 0, 10)).unwrap();
@@ -2886,7 +2612,6 @@ mod tests {
         assert_eq!(out.data[0], 0.5, "mask keeps left");
         assert_eq!(out.data[4], 0.0, "mask cuts right");
 
-        // MultiCamSelector picks the indexed source.
         let mut stack = StripStack::new();
         let mut cam = Strip::new("cam", "Cam", StripKind::MultiCamSelector, 1, 0, 10);
         cam.camera_index = 1;
@@ -2896,7 +2621,6 @@ mod tests {
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
         assert_eq!(out.data[0], 1.0, "multicam index 1 white");
 
-        // Adjustment layer with a brightening Compositor modifier.
         let bright = CompositorDag {
             nodes: vec![
                 DagNode {
@@ -2942,7 +2666,6 @@ mod tests {
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
         assert!((out.data[0] - 0.75).abs() < 1e-6, "adjustment grade: {}", out.data[0]);
 
-        // SRT export: exact cue formatting at 24 fps.
         let mut stack = StripStack::new();
         let mut t1 = Strip::new("t1", "Hello", StripKind::Text, 1, 0, 48);
         t1.text = "Hello".to_string();
@@ -2957,7 +2680,6 @@ mod tests {
         );
     }
 
-    /// K-CMP11.1: video strip modifiers apply through evaluate_frame.
     #[test]
     fn video_strip_modifiers_evaluate() {
         use crate::compositor::{DagEvalBackend, FloatImage};
@@ -2977,7 +2699,6 @@ mod tests {
             let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
             [out.data[0], out.data[1], out.data[2], out.data[3]]
         };
-        // BrightnessContrast legacy formula: (0.5-0.5)*1+0.5+0.25 = 0.75.
         let out = run(
             StripModifier::BrightnessContrast {
                 brightness: 0.25,
@@ -2986,7 +2707,6 @@ mod tests {
             [0.5, 0.5, 0.5, 1.0],
         );
         assert!((out[0] - 0.75).abs() < 1e-6, "bc modifier: {out:?}");
-        // ColorBalance Blender LGG lift 0.2: 0.5 -> 0.1.
         let out = run(
             StripModifier::ColorBalance {
                 lift: [0.2; 3],
@@ -2996,7 +2716,6 @@ mod tests {
             [0.5, 0.5, 0.5, 1.0],
         );
         assert!((out[0] - 0.1).abs() < 1e-6, "cb modifier: {out:?}");
-        // Curves on Red only: 0.5 -> 0.75 (knot), G/B untouched.
         let out = run(
             StripModifier::Curves {
                 points: vec![[0.0, 0.0], [0.5, 0.75], [1.0, 1.0]],
@@ -3005,7 +2724,6 @@ mod tests {
             [0.5, 0.5, 0.5, 1.0],
         );
         assert!((out[0] - 0.75).abs() < 1e-6 && (out[1] - 0.5).abs() < 1e-6, "curves: {out:?}");
-        // WhiteBalance at neutral 6500 K / tint 0 is identity.
         let out = run(
             StripModifier::WhiteBalance {
                 temperature: 6500.0,
@@ -3014,7 +2732,6 @@ mod tests {
             [0.25, 0.5, 0.75, 1.0],
         );
         assert!((out[0] - 0.25).abs() < 1e-5 && (out[2] - 0.75).abs() < 1e-5, "wb identity: {out:?}");
-        // ToneMap RhSimple modifier on 0.18 uniform.
         let out = run(
             StripModifier::ToneMap {
                 tone_type: crate::compositor::ToneMapType::RhSimple,
@@ -3029,7 +2746,6 @@ mod tests {
             [0.18, 0.18, 0.18, 1.0],
         );
         assert!((out[0] - 0.18 / 1.18).abs() < 1e-5, "tonemap modifier: {out:?}");
-        // Mask modifier with alpha 0.5 layer halves the strip alpha.
         use crate::compositor::mask::{MaskDatablock, MaskLayer, MaskPoint, MaskSpline};
         let pt = |x: f32, y: f32| MaskPoint {
             x,
@@ -3059,14 +2775,11 @@ mod tests {
             },
             [0.8, 0.8, 0.8, 1.0],
         );
-        // Straight-out alpha is the masked 0.5 (premul round-trip).
         assert!((out[3] - 0.5).abs() < 1e-5, "mask modifier alpha: {out:?}");
     }
 
-    /// K-CMP12.1: split/blade semantics, retiming offset, locks, channels.
     #[test]
     fn split_semantics_and_channel_headers() {
-        // Hard split at speed 2 preserves source continuity.
         let mut stack = StripStack::new();
         let mut s = Strip::new("a", "A", StripKind::Image, 1, 0, 20);
         s.speed = 2.0;
@@ -3078,10 +2791,8 @@ mod tests {
         assert_eq!(at10[0].id, "a_r10");
         assert_eq!(at10[0].source_frame, 20, "hard split continuity");
         assert_eq!(stack.strips_at(9)[0].source_frame, 18);
-        // Split outside range fails.
         assert!(stack.split_strip("a", 0, false).is_err());
 
-        // Soft split keeps offset unchanged (documented discontinuity).
         let mut stack = StripStack::new();
         let mut s = Strip::new("a", "A", StripKind::Image, 1, 0, 20);
         s.speed = 2.0;
@@ -3089,7 +2800,6 @@ mod tests {
         stack.split_strip("a", 10, true).unwrap();
         assert_eq!(stack.strips_at(10)[0].source_frame, 10);
 
-        // Box blade splits crossing strips at both boundaries.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("b", "B", StripKind::Image, 1, 0, 30)).unwrap();
         stack.add_strip(Strip::new("c", "C", StripKind::Image, 2, 0, 30)).unwrap();
@@ -3099,7 +2809,6 @@ mod tests {
         assert!(stack.get_strip("b_r10_r20").is_some());
         assert!(stack.get_strip("c_r10").is_none(), "channel filter excludes ch2");
 
-        // Channel headers: rename + mute hides strips; lock rejects edits.
         stack.rename_channel(2, "Foreground");
         assert_eq!(stack.channel(2).unwrap().name, "Foreground");
         stack.set_channel_muted(2, true);
@@ -3118,29 +2827,23 @@ mod tests {
         assert_eq!(stack.get_strip("b").unwrap().color_tag, "red");
     }
 
-    /// K-CMP12.1: ripple trim/delete, gap insert/remove, swap, snap,
-    /// connect/disconnect, meta make/separate/toggle.
     #[test]
     fn nle_editing_operations() {
-        // Ripple trim start shifts following same-channel strips.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("d", "D", StripKind::Image, 1, 0, 9)).unwrap();
         stack.add_strip(Strip::new("e", "E", StripKind::Image, 1, 20, 29)).unwrap();
         stack.ripple_trim_start("d", 5).unwrap();
         assert_eq!(stack.get_strip("d").unwrap().start_frame, 5);
         assert_eq!(stack.get_strip("e").unwrap().start_frame, 15);
-        // Ripple delete (duration 5) closes the hole by its duration.
         stack.ripple_delete("d").unwrap();
         assert_eq!(stack.get_strip("e").unwrap().start_frame, 10);
         assert_eq!(stack.get_strip("e").unwrap().end_frame, 19);
-        // Gap insert / remove round-trip.
         stack.gap_insert(0, 1, 4).unwrap();
         assert_eq!(stack.get_strip("e").unwrap().start_frame, 14);
         assert!(stack.gap_remove(10, 5, Some(1)).unwrap_err().contains("overlaps"));
         stack.gap_remove(0, 4, Some(1)).unwrap();
         assert_eq!(stack.get_strip("e").unwrap().start_frame, 10);
 
-        // Swap positions / inputs; snap edge.
         let mut stack = StripStack::new();
         let mut x = Strip::new("x", "X", StripKind::Image, 1, 0, 9);
         x.speed = 1.5;
@@ -3156,14 +2859,12 @@ mod tests {
         assert_eq!(stack.get_strip("x").unwrap().start_frame, 20);
         stack.snap_strip("x", 25, true).unwrap();
         assert_eq!(stack.get_strip("x").unwrap().start_frame, 25);
-        // Connect/disconnect mutual links.
         stack.connect_strips("x", "y").unwrap();
         assert_eq!(stack.get_strip("x").unwrap().linked_id.as_deref(), Some("y"));
         assert_eq!(stack.get_strip("y").unwrap().linked_id.as_deref(), Some("x"));
         stack.disconnect_strip("x").unwrap();
         assert!(stack.get_strip("y").unwrap().linked_id.is_none());
 
-        // Meta make / toggle / separate round-trip with opacity folding.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("m1", "M1", StripKind::Image, 1, 0, 9)).unwrap();
         stack.add_strip(Strip::new("m2", "M2", StripKind::Image, 1, 10, 19)).unwrap();
@@ -3184,8 +2885,6 @@ mod tests {
         assert!((m1.opacity - 0.5).abs() < 1e-6, "opacity folded: {}", m1.opacity);
     }
 
-    /// K-CMP12.2: strip transform evaluation (translate/crop/mirror/
-    /// rotation/fit/fade) inside evaluate_frame.
     #[test]
     fn strip_transform_evaluation() {
         use crate::compositor::{DagEvalBackend, FloatImage};
@@ -3207,13 +2906,11 @@ mod tests {
             );
             m
         };
-        // Translate +1px moves the impulse right (single-strip canvas).
         let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
         s.transform_x = 1.0;
         let src = img("s", &[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]]);
         let out = run(s, &src, 5).unwrap();
         assert!((out.data[0] - 0.0).abs() < 1e-6 && (out.data[4] - 1.0).abs() < 1e-5, "translate: {:?}", out.data);
-        // Crop shrinks single-strip output to the cropped window.
         let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
         s.crop_left = 1;
         s.crop_right = 1;
@@ -3221,23 +2918,19 @@ mod tests {
         let out = run(s, &src, 5).unwrap();
         assert_eq!((out.width, out.height), (2, 1));
         assert!((out.data[0] - 0.25).abs() < 1e-6 && (out.data[4] - 0.5).abs() < 1e-6, "crop: {:?}", out.data);
-        // Crop that empties the image is a [CHECK] error.
         let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
         s.crop_left = 10;
         assert!(run(s, &src, 5).unwrap_err().contains("crop"));
-        // Mirror X swaps the two pixels.
         let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
         s.mirror_x = true;
         let src = img("s", &[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]);
         let out = run(s, &src, 5).unwrap();
         assert!((out.data[2] - 1.0).abs() < 1e-6 && (out.data[4] - 1.0).abs() < 1e-6, "mirror: {:?}", out.data);
-        // Rotation 180 swaps the two pixels (bilinear at centers is exact).
         let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
         s.transform_rotation_deg = 180.0;
         let out = run(s, &src, 5).unwrap();
         assert!((out.data[2] - 1.0).abs() < 1e-5 && (out.data[4] - 1.0).abs() < 1e-5, "rotate180: {:?}", out.data);
 
-        // Fit/Fill against a 4x1 accumulator canvas (nearest, exact).
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("bg", "BG", StripKind::Image, 1, 0, 9)).unwrap();
         let mut fg_strip = Strip::new("fg", "FG", StripKind::Image, 2, 0, 9);
@@ -3250,10 +2943,8 @@ mod tests {
             FloatImage { width: 2, height: 1, data: vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0] },
         );
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
-        // Fit: 2px image centered on transparent-over-black canvas.
         assert!((out.data[4] - 1.0).abs() < 1e-5 && (out.data[10] - 1.0).abs() < 1e-5, "fit: {:?}", out.data);
         assert!((out.data[0]).abs() < 1e-5 && (out.data[12]).abs() < 1e-5, "fit edges: {:?}", out.data);
-        // Fill: uniform 2x nearest upscale [R,R,B,B].
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("bg", "BG", StripKind::Image, 1, 0, 9)).unwrap();
         fg_strip.transform_fit = StripTransformFit::Fill;
@@ -3263,7 +2954,6 @@ mod tests {
             && (out.data[10] - 1.0).abs() < 1e-5 && (out.data[14] - 1.0).abs() < 1e-5,
             "fill: {:?}", out.data);
 
-        // Cubic filter stays finite on a rotated strip.
         let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
         s.transform_rotation_deg = 30.0;
         s.strip_filter = StripFilterType::Cubic;
@@ -3271,7 +2961,6 @@ mod tests {
         let out = run(s, &src, 5).unwrap();
         assert!(out.data.iter().all(|v| v.is_finite()), "cubic finite");
 
-        // Fades ramp alpha: last fade-out frame = 1/5, first fade-in = 1/5.
         let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
         s.fade_out_frames = 5;
         let src = img("s", &[[0.5, 0.5, 0.5, 1.0]]);
@@ -3285,8 +2974,6 @@ mod tests {
         assert!((out.data[3] - 0.2).abs() < 1e-5, "fade-in first alpha: {}", out.data[3]);
     }
 
-    /// K-CMP13.1: retiming keys integrate segment speeds; freeze holds
-    /// the source; ramps lerp speed analytically.
     #[test]
     fn retiming_keys_freeze_and_ramps() {
         let src_at = |stack: &StripStack, frame: i32| {
@@ -3296,7 +2983,6 @@ mod tests {
                 .find(|r| r.id == "s")
                 .map(|r| r.source_frame)
         };
-        // Piecewise segments: 0..50 at 2x, then 0.5x.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 99)).unwrap();
         stack.add_retiming_key("s", 0, 2.0, 0).unwrap();
@@ -3305,14 +2991,12 @@ mod tests {
         assert_eq!(src_at(&stack, 50), Some(100));
         assert_eq!(src_at(&stack, 60), Some(105));
         assert_eq!(stack.get_strip("s").unwrap().effective_speed_at(60.0), 0.5);
-        // Delete + reset restore segments/legacy mapping.
         stack.delete_retiming_key("s", 50).unwrap();
         assert_eq!(src_at(&stack, 60), Some(120));
         assert!(stack.delete_retiming_key("s", 50).unwrap_err().contains("no retiming key"));
         stack.reset_retiming("s").unwrap();
         assert_eq!(src_at(&stack, 60), Some(60), "legacy speed after reset");
 
-        // Freeze frame holds source for one frame then resumes.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 99)).unwrap();
         stack.freeze_frame("s", 20).unwrap();
@@ -3321,7 +3005,6 @@ mod tests {
         assert_eq!(src_at(&stack, 22), Some(21));
         assert_eq!(stack.get_strip("s").unwrap().effective_speed_at(20.5), 0.0);
 
-        // Segment speed with automatic resume key.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 99)).unwrap();
         stack.set_segment_speed("s", 20, 40, 3.0).unwrap();
@@ -3329,7 +3012,6 @@ mod tests {
         assert_eq!(src_at(&stack, 40), Some(80));
         assert_eq!(src_at(&stack, 50), Some(90));
 
-        // Speed ramp: transition 10 into key(10, 2.0) from base speed 1.
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 99)).unwrap();
         stack.add_retiming_key("s", 10, 2.0, 10).unwrap();
@@ -3339,7 +3021,6 @@ mod tests {
         let s = stack.get_strip("s").unwrap();
         assert!((s.effective_speed_at(5.0) - 1.5).abs() < 1e-6, "ramp midpoint speed");
 
-        // Validation: bad speed / out-of-range key rejected.
         assert!(stack.add_retiming_key("s", 30, -1.0, 0).unwrap_err().contains("speed factor"));
         assert!(stack.add_retiming_key("s", 500, 1.0, 0).unwrap_err().contains("outside"));
         let mut bad = Strip::new("bad", "Bad", StripKind::Image, 1, 0, 9);
@@ -3347,8 +3028,6 @@ mod tests {
         assert!(stack.add_strip(bad).unwrap_err().contains("retiming key"));
     }
 
-    /// K-CMP13.2: pitch-corrected retiming keeps pitch where plain
-    /// playback-rate retiming shifts it.
     #[test]
     fn pitch_correction_wiring() {
         let sr = 8000u32;
@@ -3368,19 +3047,15 @@ mod tests {
         let mut stack = StripStack::new();
         stack.add_strip(Strip::new("vo", "VO", StripKind::Sound, 1, 0, 99)).unwrap();
         stack.add_retiming_key("vo", 0, 0.5, 0).unwrap();
-        // Without correction: 0.5x playback-rate -> ~220 Hz.
         let plain = stack.get_strip("vo").unwrap().retime_audio_samples(&samples, sr).unwrap();
         assert!((plain.len() as f32 - 16000.0).abs() <= 32.0, "plain len {}", plain.len());
         assert!((est(&plain) - 220.0).abs() < 15.0, "plain pitch {}", est(&plain));
-        // With correction: still ~440 Hz.
         stack.set_pitch_correction("vo", true).unwrap();
         let corrected = stack.get_strip("vo").unwrap().retime_audio_samples(&samples, sr).unwrap();
         assert!((corrected.len() as f32 - 16000.0).abs() <= 32.0, "corrected len {}", corrected.len());
         assert!((est(&corrected) - 440.0).abs() < 25.0, "corrected pitch {}", est(&corrected));
     }
 
-    /// K-CMP14.1: proxy-enabled strips evaluate at proxy size alone,
-    /// and restore to the accumulator canvas over a stack below.
     #[test]
     fn proxy_preview_evaluation() {
         use crate::compositor::{DagEvalBackend, FloatImage};
@@ -3394,7 +3069,6 @@ mod tests {
         };
         let mut sources = BTreeMap::new();
         sources.insert("s".to_string(), src.clone());
-        // Proxy strip alone: output is the 50% proxy (2x1 pair means).
         let mut stack = StripStack::new();
         stack.proxy_scale = ProxyScale::P50;
         let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
@@ -3404,13 +3078,11 @@ mod tests {
         assert_eq!((out.width, out.height), (2, 1));
         assert!((out.data[0] - 0.125).abs() < 1e-6 && (out.data[4] - 0.625).abs() < 1e-6,
             "proxy pair means: {:?}", out.data);
-        // Without use_proxy the full source evaluates.
         let mut stack = StripStack::new();
         stack.proxy_scale = ProxyScale::P50;
         stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 9)).unwrap();
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
         assert_eq!(out.width, 4);
-        // Over a 4x1 accumulator the proxy restores to canvas size.
         sources.insert(
             "bg".to_string(),
             FloatImage { width: 4, height: 1, data: vec![0.0, 0.0, 0.0, 1.0].repeat(4) },
@@ -3423,7 +3095,6 @@ mod tests {
         stack.add_strip(s).unwrap();
         let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
         assert_eq!((out.width, out.height), (4, 1), "restored to canvas");
-        // Left edge samples the restored proxy's left region (~0.125).
         assert!(out.data[0] > 0.05 && out.data[0] < 0.3, "restored px0: {}", out.data[0]);
     }
 }

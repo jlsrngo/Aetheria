@@ -1,14 +1,5 @@
 import { useSyncExternalStore } from "react";
 
-/**
- * Explorer and chat panel visibility, shared by UnifiedWorkstationPage (which renders the
- * panels) and the View menu (which has to report whether each one is open).
- *
- * This was plain useState inside the page, so the menu could fire a toggle event but could never
- * know the outcome - Wrap Text, the three themes and the two languages all showed a checkmark,
- * the two panels never did. Mirrors lib/wordWrap.ts, minus the persistence: panel layout is per
- * session and should not outlive it.
- */
 
 export type PanelName = "explorer" | "chat";
 
@@ -26,7 +17,6 @@ export function getPanels(): PanelState {
 
 export function setPanel(which: PanelName, open: boolean): void {
   const key = which === "explorer" ? "explorerOpen" : "chatOpen";
-  // Guarded so a caller re-asserting the current value does not wake every subscriber.
   if (state[key] === open) return;
   state = { ...state, [key]: open };
   for (const listener of listeners) listener();

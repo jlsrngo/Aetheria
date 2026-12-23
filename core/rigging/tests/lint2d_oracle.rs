@@ -31,7 +31,6 @@ fn swept_ccd_2d_catches_mid_frame_tunneling_and_clean_clip_is_zero_token() {
     };
     let rig = bind_rigid_2d("tunnel_test", Some("wall"), &[wall, bullet], 100.0, Vec2::ZERO, None, 100.0).unwrap();
 
-    // Frame 0: bullet at x=-0.30 (clear), Frame 1: bullet at x=+0.30 (clear) -> tunnels straight through wall at x=0!
     let mut tunnel_clip = Clip2D::new("tunnel", 0.5, 2.0, false);
     tunnel_clip.times = vec![0.0, 0.5];
     tunnel_clip.link_tracks = vec![
@@ -58,7 +57,6 @@ fn swept_ccd_2d_catches_mid_frame_tunneling_and_clean_clip_is_zero_token() {
     assert_eq!(rep.collisions.len(), 1);
     assert!((rep.collisions[0].toi - 0.25).abs() < 0.08, "TOI should be near 0.25s, got {}", rep.collisions[0].toi);
 
-    // Clean clip moving parallel to wall (y = +0.50 -> never hits) must emit 0 tokens
     let mut clean_clip = Clip2D::new("clean", 0.5, 2.0, false);
     clean_clip.times = vec![0.0, 0.5];
     clean_clip.link_tracks = vec![

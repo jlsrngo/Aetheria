@@ -1,5 +1,3 @@
-//! Track 3 tests: cached Scene invariants, honest Observation status, error scent,
-//! named spatial query notes, and O(N) disjoint primitive `at=[...]` batching.
 
 use geometry::core::math::Vec3;
 use geometry::core::primitives::make_box;
@@ -39,14 +37,12 @@ fn scene_cached_invariants_preserve_parity_across_tx_and_avoid_recomputation() {
     assert_eq!(obs_after_rb.text, obs_v1.text);
     assert_eq!(obs_after_rb.parts.len(), obs_v1.parts.len());
 
-    // Undo the rollback -> back to 3 parts, then rollback again -> exact parity
     s.undo().unwrap();
     assert_eq!(s.part_names().len(), 3);
     s.rollback("v1").unwrap();
     let obs_after_second_rb = s.observe(0.0, None);
     assert_eq!(obs_after_second_rb.text, obs_v1.text);
 
-    // Repeated observe() calls on cached dense meshes must be very fast (cache hits).
     let t0 = Instant::now();
     for _ in 0..50 {
         let obs = s.observe(0.0, None);
@@ -60,7 +56,7 @@ fn scene_cached_invariants_preserve_parity_across_tx_and_avoid_recomputation() {
 #[test]
 fn observe_prints_err_header_for_invalid_open_mesh_in_non_strict_scene() {
     let mut open = make_box(2.0, 2.0, 2.0, 1);
-    open.faces.pop(); // Remove a face -> open mesh with boundary edges
+    open.faces.pop();
 
     let mut s = Scene::new();
     s.strict_manifold = false;
@@ -76,7 +72,6 @@ fn observe_prints_err_header_for_invalid_open_mesh_in_non_strict_scene() {
     assert!(!obs.text.starts_with("OK ["), "invalid scene must never report OK header");
     assert!(obs.text.contains("WARN:"), "expected WARN line:\n{}", obs.text);
 
-    // Also verify with non-default unit suffix.
     s.unit = geometry::core::Unit::Millimeter;
     let obs_mm = s.observe(0.5, None);
     assert!(!obs_mm.ok);
@@ -104,7 +99,6 @@ fn unknown_checkpoint_lists_available_tags_when_non_empty() {
         "expected available checkpoint names in error, got: {err}"
     );
 
-    // Through Sculta-Pipe script as well.
     let pipe_err = eval_script(&mut s, Dialect::Pipe, "rollback(\"nope\")").unwrap_err();
     assert!(
         pipe_err.contains("alpha") && pipe_err.contains("beta"),
@@ -117,7 +111,6 @@ fn pipeline_readable_tokens_named_queries_line_numbers_and_fast_disjoint_at_batc
     let mut s = Scene::new();
     s.strict_manifold = true;
 
-    // 1. Readable Tok::describe() in parse_pipe and parse_atom (no raw Rust Debug names).
     let pipe_err = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1) | 42").unwrap_err();
     assert!(
         pipe_err.contains("expected op name after '|'")
@@ -136,7 +129,6 @@ fn pipeline_readable_tokens_named_queries_line_numbers_and_fast_disjoint_at_batc
         "atom_err={atom_err}"
     );
 
-    // 2. SceneError on assignment includes statement line number.
     let line_err = eval_script(
         &mut s,
         Dialect::Pipe,
@@ -148,14 +140,12 @@ fn pipeline_readable_tokens_named_queries_line_numbers_and_fast_disjoint_at_batc
         "expected line 2 in SceneError, got: {line_err}"
     );
 
-    // 3. Unknown identifier suggests close variable/part names.
     let id_err = eval_script(&mut s, Dialect::Pipe, "flange = box(2, 2, 1)\ncopy = flnge").unwrap_err();
     assert!(
         id_err.contains("unknown identifier 'flnge'") && id_err.contains("did you mean 'flange'"),
         "id_err={id_err}"
     );
 
-    // 4. clearance() and section() query notes use real variable/part names and fall back on anonymous exprs.
     let obs = eval_script(
         &mut s,
         Dialect::Pipe,
@@ -172,8 +162,6 @@ fn pipeline_readable_tokens_named_queries_line_numbers_and_fast_disjoint_at_batc
     assert!(obs.text.contains("query: section(shaft, z=0.000):"), "obs={}", obs.text);
     assert!(obs.text.contains("query: section(part, z=0.000):"), "obs={}", obs.text);
 
-    // 5. at=[...] with 30 disjoint primitives (including an out-of-order point inside the union AABB!)
-    // runs fast without false CSG unions.
     let mut s_batch = Scene::new();
     s_batch.strict_manifold = true;
     let script = "\
