@@ -1,10 +1,10 @@
 use crate::components::{
-    aetheria_emblem, centered_page_shell, empty_state, kv_row, modal_backdrop, popup_card,
-    popup_header, primary_pill_button,
+    aetheria_emblem, kv_row, modal_backdrop, popup_card, popup_header, primary_pill_button,
 };
 use crate::engine_bridge::EngineClient;
 use crate::engine_stub::EngineStub;
 use crate::panels::chat::{ChatPanel, ChatPanelEvent};
+use crate::panels::history::{HistoryPanel, HistoryPanelEvent};
 use crate::panels::settings::SettingsPanel;
 use crate::panels::studio::{StudioPanel, StudioPanelEvent, StudioPanelKind};
 use crate::panels::workspace::WorkspaceExplorerPanel;
@@ -21,7 +21,7 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, WindowControlArea, actions, div, px,
 };
@@ -49,6 +49,7 @@ pub struct WorkstationShell {
     pub explorer: Entity<WorkspaceExplorerPanel>,
     pub studio: Entity<StudioPanel>,
     pub chat: Entity<ChatPanel>,
+    pub history: Entity<HistoryPanel>,
     pub settings: Entity<SettingsPanel>,
     pub settings_open: bool,
     pub notice_message: Option<String>,
@@ -69,10 +70,12 @@ impl WorkstationShell {
     ) -> Self {
         let exp_engine = engine.clone();
         let chat_engine = engine.clone();
+        let hist_engine = engine.clone();
         let set_engine = engine.clone();
         let rx = engine.subscribe_events();
         let studio = cx.new(|_| StudioPanel::new());
         let chat = cx.new(|cx| ChatPanel::with_composer(chat_engine.clone(), window, cx));
+        let history = cx.new(|cx| HistoryPanel::with_search(hist_engine.clone(), window, cx));
         let chat_weak = chat.downgrade();
 
         let sub_chat = cx.subscribe(&chat, |this, _, event: &ChatPanelEvent, cx| match event {
@@ -86,6 +89,15 @@ impl WorkstationShell {
                     this.set_chat_open(true, cx);
                 }
             });
+        let sub_history = cx.subscribe(&history, |this, _, event: &HistoryPanelEvent, cx| {
+            let HistoryPanelEvent::OpenSession(sid) = event;
+            this.chat.update(cx, |c, cx| {
+                c.state.session_id = Some(sid.clone());
+                cx.notify();
+            });
+            this.select_route(AppRoute::Studio, cx);
+            this.set_chat_open(true, cx);
+        });
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -123,12 +135,13 @@ impl WorkstationShell {
                 .new(|cx| WorkspaceExplorerPanel::with_inputs(exp_engine.clone(), window, cx)),
             studio,
             chat,
+            history,
             settings: cx.new(|cx| SettingsPanel::with_inputs(set_engine.clone(), window, cx)),
             settings_open: false,
             notice_message: None,
             shortcuts: default_shortcuts(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub_chat, sub_studio],
+            _subscriptions: vec![sub_chat, sub_studio, sub_history],
         }
     }
 
@@ -167,6 +180,12 @@ impl WorkstationShell {
     pub fn select_route(&mut self, route: AppRoute, cx: &mut Context<Self>) {
         self.shell.active_route = route;
         self.settings_open = route == AppRoute::Settings;
+        if route == AppRoute::History {
+            self.history.update(cx, |h, cx| {
+                h.refresh();
+                cx.notify();
+            });
+        }
         self.shell.menu_bar.dismiss();
         cx.notify();
     }
@@ -569,55 +588,6 @@ impl WorkstationShell {
             )
     }
 
-    fn render_history_page(&self, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        let body = div()
-            .v_flex()
-            .gap_4()
-            .p_5()
-            .rounded(px(12.))
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Icon::new(AssetIcon::Clock).size(px(15.)))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(theme.foreground)
-                            .child("Recent Activity"),
-                    ),
-            )
-            .child(
-                div()
-                    .p_4()
-                    .rounded(px(10.))
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(empty_state(
-                        "No history yet",
-                        "Start a conversation or queue a render to populate history.",
-                        cx,
-                    )),
-            );
-
-        div()
-            .id("history-page-scroll")
-            .size_full()
-            .bg(theme.background)
-            .child(centered_page_shell(
-                "Session & Render History",
-                "Inspect past agent conversations, builds, and video exports.",
-                body.into_any_element(),
-                cx,
-            ))
-    }
 }
 
 impl Render for WorkstationShell {
@@ -666,7 +636,7 @@ impl Render for WorkstationShell {
 
         let main_body = match active_route {
             AppRoute::Settings => self.settings.clone().into_any_element(),
-            AppRoute::History => self.render_history_page(cx).into_any_element(),
+            AppRoute::History => self.history.clone().into_any_element(),
             AppRoute::Assets => self.studio.read(cx).render_assets_only(cx).into_any_element(),
             AppRoute::Render => self
                 .studio
