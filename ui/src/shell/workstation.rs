@@ -16,8 +16,10 @@ use crate::theme::{ThemeMode, apply_aetheria_theme, tabular_nums};
 use crate::ui_state::UiState;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -42,6 +44,13 @@ actions!(
     ]
 );
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuickSearchTab {
+    Files,
+    #[default]
+    Sessions,
+}
+
 pub struct WorkstationShell {
     pub ui: UiState,
     pub shell: AppShell,
@@ -52,6 +61,10 @@ pub struct WorkstationShell {
     pub history: Entity<HistoryPanel>,
     pub settings: Entity<SettingsPanel>,
     pub settings_open: bool,
+    pub quick_search_open: bool,
+    pub quick_search_tab: QuickSearchTab,
+    pub quick_search_query: String,
+    quick_search_input: Entity<InputState>,
     pub notice_message: Option<String>,
     pub shortcuts: Vec<ShortcutEntry>,
     pub focus_handle: FocusHandle,
@@ -79,12 +92,30 @@ impl WorkstationShell {
         let settings = cx.new(|cx| SettingsPanel::with_inputs(set_engine.clone(), window, cx));
         let chat_weak = chat.downgrade();
 
+        let quick_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search chat sessions (Ctrl+K)...")
+        });
+        let sub_qs = cx.subscribe_in(
+            &quick_search_input,
+            window,
+            |this, state, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.quick_search_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let sub_chat = cx.subscribe(&chat, |this, _, event: &ChatPanelEvent, cx| match event {
             ChatPanelEvent::RequestClosePanel => {
                 this.set_chat_open(false, cx);
             }
             ChatPanelEvent::OpenSearchSessions => {
-                this.select_route(AppRoute::History, cx);
+                this.quick_search_tab = QuickSearchTab::Sessions;
+                this.quick_search_open = true;
+                this.history.update(cx, |h, cx| {
+                    h.refresh_async(cx);
+                });
+                cx.notify();
             }
         });
         let sub_studio =
@@ -156,10 +187,14 @@ impl WorkstationShell {
             history,
             settings,
             settings_open: false,
+            quick_search_open: false,
+            quick_search_tab: QuickSearchTab::Sessions,
+            quick_search_query: String::new(),
+            quick_search_input,
             notice_message: None,
             shortcuts: default_shortcuts(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub_chat, sub_studio, sub_history, sub_settings],
+            _subscriptions: vec![sub_chat, sub_studio, sub_history, sub_settings, sub_qs],
         }
     }
 
@@ -932,6 +967,205 @@ impl Render for WorkstationShell {
                 },
                 cx,
             ))
+            .when(self.quick_search_open, |el| {
+                let q = self.quick_search_query.trim().to_ascii_lowercase();
+                let tab = self.quick_search_tab;
+                let sessions: Vec<(String, String)> = self
+                    .history
+                    .read(cx)
+                    .sessions
+                    .iter()
+                    .filter(|s| q.is_empty() || s.title.to_ascii_lowercase().contains(&q))
+                    .take(60)
+                    .map(|s| (s.id.clone(), s.title.clone()))
+                    .collect();
+                let files: Vec<(String, String)> = self
+                    .explorer
+                    .read(cx)
+                    .state
+                    .tree
+                    .iter()
+                    .filter(|n| q.is_empty() || n.name.to_ascii_lowercase().contains(&q))
+                    .take(60)
+                    .map(|n| (n.path.clone(), n.name.clone()))
+                    .collect();
+                el.child(
+                    modal_backdrop(cx).child(
+                        div()
+                            .v_flex()
+                            .w(px(640.))
+                            .h(px(460.))
+                            .rounded(px(12.))
+                            .bg(theme.popover)
+                            .border_1()
+                            .border_color(theme.border)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(44.))
+                                    .px_3()
+                                    .border_b_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        Button::new("qs-tab-files")
+                                            .label("Files")
+                                            .ghost()
+                                            .xsmall()
+                                            .text_color(if tab == QuickSearchTab::Files {
+                                                theme.foreground
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.quick_search_tab = QuickSearchTab::Files;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("qs-tab-sessions")
+                                            .label("Sessions")
+                                            .ghost()
+                                            .xsmall()
+                                            .text_color(if tab == QuickSearchTab::Sessions {
+                                                theme.foreground
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.quick_search_tab = QuickSearchTab::Sessions;
+                                                this.history.update(cx, |h, cx| {
+                                                    h.refresh_async(cx);
+                                                });
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(30.))
+                                            .px_2p5()
+                                            .rounded(px(8.))
+                                            .bg(theme.background)
+                                            .border_1()
+                                            .border_color(theme.input)
+                                            .h_flex()
+                                            .items_center()
+                                            .child(
+                                                Input::new(&self.quick_search_input)
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .small(),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("qs-close")
+                                            .icon(Icon::new(IconName::Close).size(px(13.)))
+                                            .ghost()
+                                            .xsmall()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.quick_search_open = false;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("qs-results-scroll")
+                                    .v_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .p_2()
+                                    .gap_0p5()
+                                    .overflow_y_scrollbar()
+                                    .when(tab == QuickSearchTab::Sessions, |d| {
+                                        d.children(sessions.into_iter().enumerate().map(
+                                            |(idx, (sid, title))| {
+                                                let title_click = title.clone();
+                                                div()
+                                                    .id(("qs-ses", idx))
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .h(px(34.))
+                                                    .px_2p5()
+                                                    .rounded(px(6.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(theme.list_hover))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.quick_search_open = false;
+                                                        this.chat.update(cx, |c, cx| {
+                                                            c.load_session_messages_async(
+                                                                sid.clone(),
+                                                                true,
+                                                                cx,
+                                                            );
+                                                            c.active_title = title_click.clone();
+                                                            cx.notify();
+                                                        });
+                                                        this.set_chat_open(true, cx);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        Icon::new(AssetIcon::Bot)
+                                                            .size(px(14.))
+                                                            .text_color(theme.foreground),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_semibold()
+                                                            .text_color(theme.foreground)
+                                                            .truncate()
+                                                            .child(title),
+                                                    )
+                                            },
+                                        ))
+                                    })
+                                    .when(tab == QuickSearchTab::Files, |d| {
+                                        d.children(files.into_iter().enumerate().map(
+                                            |(idx, (path, name))| {
+                                                div()
+                                                    .id(("qs-file", idx))
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .h(px(34.))
+                                                    .px_2p5()
+                                                    .rounded(px(6.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(theme.list_hover))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.quick_search_open = false;
+                                                        this.explorer.update(cx, |e, cx| {
+                                                            e.select_path(path.clone());
+                                                            cx.notify();
+                                                        });
+                                                        this.shell.layout.left_open = true;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        Icon::new(AssetIcon::File)
+                                                            .size(px(14.))
+                                                            .text_color(theme.muted_foreground),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme.foreground)
+                                                            .truncate()
+                                                            .child(name),
+                                                    )
+                                            },
+                                        ))
+                                    }),
+                            ),
+                    ),
+                )
+            })
             .when(about_open, |el| {
                 el.child(
                     modal_backdrop(cx).child(
