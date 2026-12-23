@@ -9,6 +9,7 @@ pub mod dialog;
 pub mod error_boundary;
 pub mod input;
 pub mod notice_modal;
+pub mod primitives;
 pub mod textarea;
 
 pub use aetheria_logo::render_aetheria_logo;
@@ -22,4 +23,5 @@ pub use dialog::DialogSpec;
 pub use error_boundary::ErrorBoundaryState;
 pub use input::InputSpec;
 pub use notice_modal::NoticeModalSpec;
+pub use primitives::{empty_state, kv_row, panel_header, section_card, status_badge};
 pub use textarea::TextareaSpec;

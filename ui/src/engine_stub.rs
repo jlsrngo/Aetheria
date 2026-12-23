@@ -17,17 +17,22 @@ impl EngineClient for EngineStub {
         EngineHealth {
             connected: true,
             version: "stub".to_string(),
+            mode: "stub".to_string(),
         }
     }
 
     fn dispatch_json(&self, _method: &str, path: &str, payload: Value) -> Result<Value, String> {
         match path {
+            engine_routes::HEALTH => Ok(json!({ "healthy": true, "version": "stub", "runtime": "stub" })),
             engine_routes::SESSION => Ok(json!([])),
             engine_routes::PROVIDER => Ok(json!([])),
             engine_routes::MODEL => Ok(json!([])),
             engine_routes::AGENT => Ok(json!([])),
-            engine_routes::DESKTOP_ENGINE_INFO => Ok(json!({ "connected": true, "mode": "stub" })),
+            engine_routes::MCP => Ok(json!([])),
+            engine_routes::DESKTOP_ENGINE_INFO => Ok(json!({ "connected": true, "mode": "stub", "version": "stub" })),
             engine_routes::DESKTOP_FOLDER_TREE => Ok(json!({ "entries": ["scene.forma", "README.md"] })),
+            engine_routes::STUDIO_GPU_TELEMETRY => Ok(json!({ "success": true, "encoder": "stub" })),
+            engine_routes::STUDIO_STATIC_FILES => Ok(json!({ "files": [] })),
             _ => Ok(json!({ "ok": true, "path": path, "payload": payload })),
         }
     }

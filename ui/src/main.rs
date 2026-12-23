@@ -1,20 +1,62 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-use aetheria_ui::shell::workstation::WorkstationShell;
+#[cfg(feature = "engine")]
+use aetheria_ui::engine_bridge::EngineBridge;
+use aetheria_ui::engine_bridge::EngineClient;
+use aetheria_ui::engine_stub::EngineStub;
+use aetheria_ui::shell::workstation::{
+    DismissOverlays, ToggleChat, ToggleExplorer, ToggleSettings, ToggleTheme, ToggleTimeline,
+    WorkstationShell,
+};
+use aetheria_ui::theme::{ThemeMode, apply_aetheria_theme};
 use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions};
+use gpui_kit::{AppContext as _, KeyBinding, TaskExt as _, WindowOptions};
+use std::sync::Arc;
+
+fn build_engine() -> Arc<dyn EngineClient> {
+    #[cfg(feature = "engine")]
+    {
+        if std::env::args().any(|a| a == "--stub") {
+            return Arc::new(EngineStub::new());
+        }
+        match EngineBridge::in_process() {
+            Ok(bridge) => return Arc::new(bridge),
+            Err(err) => {
+                eprintln!("[aetheria-ui] falling back to disconnected bridge: {err}");
+                return Arc::new(EngineBridge::new(None));
+            }
+        }
+    }
+    #[cfg(not(feature = "engine"))]
+    {
+        Arc::new(EngineStub::new())
+    }
+}
 
 fn main() {
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        gpui_kit::base::set_popups_beyond_window(false, cx);
-        let options = WindowOptions {
-            ..TitleBar::window_options()
-        };
-        gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| WorkstationShell::new(window, cx))
-        })
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+    let engine = build_engine();
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            apply_aetheria_theme(ThemeMode::Dark, cx);
+            gpui_kit::base::set_popups_beyond_window(false, cx);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-b", ToggleExplorer, Some("WorkstationShell")),
+                KeyBinding::new("ctrl-j", ToggleChat, Some("WorkstationShell")),
+                KeyBinding::new("ctrl-t", ToggleTimeline, Some("WorkstationShell")),
+                KeyBinding::new("ctrl-,", ToggleSettings, Some("WorkstationShell")),
+                KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("WorkstationShell")),
+                KeyBinding::new("escape", DismissOverlays, Some("WorkstationShell")),
+            ]);
+            let options = WindowOptions {
+                ..TitleBar::window_options()
+            };
+            let eng = engine.clone();
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| WorkstationShell::with_engine(eng.clone(), window, cx))
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
 }

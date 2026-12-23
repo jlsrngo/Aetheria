@@ -7,12 +7,30 @@ use std::sync::mpsc;
 pub struct EngineHealth {
     pub connected: bool,
     pub version: String,
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineEvent {
     pub kind: String,
     pub payload: Value,
+}
+
+impl EngineEvent {
+    pub fn from_bus_value(value: Value) -> Self {
+        let kind = value
+            .get("type")
+            .or_else(|| value.get("payload").and_then(|p| p.get("type")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("engine.event")
+            .to_string();
+        let payload = value
+            .get("properties")
+            .cloned()
+            .or_else(|| value.get("data").cloned())
+            .unwrap_or(value);
+        Self { kind, payload }
+    }
 }
 
 pub trait EngineClient: Send + Sync {
@@ -36,6 +54,10 @@ pub trait EngineClient: Send + Sync {
         )
     }
 
+    fn abort_session(&self, session_id: &str) -> Result<Value, String> {
+        self.dispatch_json("POST", &engine_routes::session_abort(session_id), json!({}))
+    }
+
     fn get_messages(&self, session_id: &str) -> Result<Value, String> {
         self.dispatch_json(
             "GET",
@@ -54,6 +76,22 @@ pub trait EngineClient: Send + Sync {
 
     fn list_agents(&self) -> Result<Value, String> {
         self.dispatch_json("GET", engine_routes::AGENT, Value::Null)
+    }
+
+    fn list_mcp_servers(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::MCP, Value::Null)
+    }
+
+    fn gpu_telemetry(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::STUDIO_GPU_TELEMETRY, Value::Null)
+    }
+
+    fn list_static_files(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::STUDIO_STATIC_FILES, Value::Null)
+    }
+
+    fn kernel_grammars(&self) -> Result<Value, String> {
+        self.dispatch_json("GET", engine_routes::STUDIO_KERNELS_GRAMMARS, Value::Null)
     }
 
     fn engine_info(&self) -> Result<Value, String> {
@@ -137,14 +175,54 @@ pub trait EngineClient: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct EngineBridge {
     pub endpoint: Option<String>,
+    #[cfg(feature = "engine")]
+    runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
+}
+
+impl std::fmt::Debug for EngineBridge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineBridge")
+            .field("endpoint", &self.endpoint)
+            .field("in_process", &self.is_in_process())
+            .finish()
+    }
 }
 
 impl EngineBridge {
     pub fn new(endpoint: Option<String>) -> Self {
-        Self { endpoint }
+        Self {
+            endpoint,
+            #[cfg(feature = "engine")]
+            runtime: None,
+        }
+    }
+
+    #[cfg(feature = "engine")]
+    pub fn in_process() -> Result<Self, String> {
+        let _ = studio_host::server_auth::init_server_credentials();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("failed to start engine runtime: {e}"))?;
+        Ok(Self {
+            endpoint: Some("in-process://studio-host".to_string()),
+            runtime: Some(std::sync::Arc::new(runtime)),
+        })
+    }
+
+    pub fn is_in_process(&self) -> bool {
+        #[cfg(feature = "engine")]
+        {
+            return self.runtime.is_some();
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            false
+        }
     }
 
     pub fn emit_event(&self, tx: &mpsc::Sender<EngineEvent>, kind: &str, payload: Value) {
@@ -153,25 +231,119 @@ impl EngineBridge {
             payload,
         });
     }
+
+    #[cfg(feature = "engine")]
+    fn dispatch_in_process(
+        rt: &tokio::runtime::Runtime,
+        method: &str,
+        path: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        let mut headers = vec![(
+            "authorization".to_string(),
+            studio_host::server_auth::server_auth_header(),
+        )];
+        let body = if payload.is_null() {
+            None
+        } else {
+            headers.push(("content-type".to_string(), "application/json".to_string()));
+            Some(serde_json::to_vec(&payload).map_err(|e| e.to_string())?)
+        };
+        let (status, _resp_headers, bytes) =
+            rt.block_on(studio_host::handle_local_request(method, path, headers, body));
+        if bytes.is_empty() {
+            if (200..300).contains(&status) {
+                return Ok(Value::Null);
+            }
+            return Err(format!("engine HTTP {status} for {method} {path}"));
+        }
+        let parsed: Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes).to_string() }));
+        if (200..300).contains(&status) {
+            Ok(parsed)
+        } else {
+            let msg = parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("engine HTTP {status} for {method} {path}"));
+            Err(msg)
+        }
+    }
 }
 
 impl EngineClient for EngineBridge {
     fn health(&self) -> EngineHealth {
+        #[cfg(feature = "engine")]
+        if let Some(rt) = &self.runtime {
+            return match Self::dispatch_in_process(rt, "GET", engine_routes::HEALTH, Value::Null) {
+                Ok(val) => {
+                    let version = val
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(studio_host::ENGINE_VERSION)
+                        .to_string();
+                    EngineHealth {
+                        connected: val.get("healthy").and_then(|v| v.as_bool()).unwrap_or(true),
+                        version,
+                        mode: "in-process".to_string(),
+                    }
+                }
+                Err(_) => EngineHealth {
+                    connected: false,
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    mode: "in-process".to_string(),
+                },
+            };
+        }
         EngineHealth {
             connected: self.endpoint.is_some(),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            mode: if self.endpoint.is_some() {
+                "remote".to_string()
+            } else {
+                "disconnected".to_string()
+            },
         }
     }
 
-    fn dispatch_json(&self, method: &str, path: &str, _payload: Value) -> Result<Value, String> {
+    fn dispatch_json(&self, method: &str, path: &str, payload: Value) -> Result<Value, String> {
+        #[cfg(feature = "engine")]
+        if let Some(rt) = &self.runtime {
+            return Self::dispatch_in_process(rt, method, path, payload);
+        }
+        let _ = &payload;
         let Some(_ep) = &self.endpoint else {
             return Err(format!("engine bridge not connected for {method} {path}"));
         };
-        Err(format!("dispatch transport pending for {method} {path}"))
+        Err(format!("dispatch transport unavailable for {method} {path}"))
     }
 
     fn subscribe_events(&self) -> mpsc::Receiver<EngineEvent> {
-        let (_tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        #[cfg(not(feature = "engine"))]
+        let _ = &tx;
+        #[cfg(feature = "engine")]
+        if let Some(rt) = &self.runtime {
+            let mut bus_rx = studio_host::session::get_event_sender().subscribe();
+            let _ = tx.send(EngineEvent {
+                kind: "server.connected".to_string(),
+                payload: json!({ "mode": "in-process" }),
+            });
+            rt.spawn(async move {
+                loop {
+                    match bus_rx.recv().await {
+                        Ok(value) => {
+                            if tx.send(EngineEvent::from_bus_value(value)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
         rx
     }
 }
