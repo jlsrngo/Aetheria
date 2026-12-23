@@ -9,6 +9,7 @@ use crate::theme::tabular_nums;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::plot::shape::{Arc as RingArc, ArcData};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -20,9 +21,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    canvas, div, px, relative,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, canvas, div, px, relative,
 };
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -31,6 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone)]
 pub enum ChatPanelEvent {
     RequestClosePanel,
+    OpenSearchSessions,
 }
 
 fn now_ms() -> u64 {
@@ -439,6 +441,101 @@ impl ChatPanel {
         self.effort_menu_open = false;
     }
 
+    pub fn select_model_async(&mut self, model: String, cx: &mut Context<Self>) {
+        self.select_model(model.clone());
+        if let Some(sid) = self.state.session_id.clone() {
+            let engine = self.engine.clone();
+            cx.spawn(async move |_, cx| {
+                let _ = cx
+                    .background_executor()
+                    .spawn(async move {
+                        engine.dispatch_json(
+                            "POST",
+                            &format!("/api/session/{sid}/model"),
+                            serde_json::json!({ "model": model }),
+                        )
+                    })
+                    .await;
+            })
+            .detach();
+        }
+    }
+
+    pub fn compact_session_async(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.state.session_id.clone() else {
+            self.last_error = Some("No active session to compact.".to_string());
+            return;
+        };
+        let engine = self.engine.clone();
+        self.context_conversation_tokens = self.context_conversation_tokens / 2;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.dispatch_json(
+                        "POST",
+                        &format!("/api/session/{sid}/summarize"),
+                        serde_json::json!({}),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                match res {
+                    Ok(_) => panel.last_error = None,
+                    Err(e) => panel.last_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn abort_streaming_async(&mut self, cx: &mut Context<Self>) {
+        self.state.streaming = false;
+        if let Some(sid) = self.state.session_id.clone() {
+            let engine = self.engine.clone();
+            cx.spawn(async move |_, cx| {
+                let _ = cx
+                    .background_executor()
+                    .spawn(async move { engine.abort_session(&sid) })
+                    .await;
+            })
+            .detach();
+        }
+    }
+
+    pub fn attach_files_prompt(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Select files to attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |panel, cx| {
+                    for p in paths {
+                        let path_str = p.to_string_lossy().to_string();
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path_str.clone());
+                        let size_bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                        panel.attachments.push(ChatAttachment {
+                            id: format!("att-{}", panel.attachments.len() + 1),
+                            name,
+                            path: path_str,
+                            kind: crate::panels::chat::AttachmentKind::File,
+                            size_bytes,
+                        });
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn apply_engine_event(&mut self, event: &EngineEvent) {
         let kind = event.kind.as_str();
         if kind == "session.delta" || kind == "message.part.updated" {
@@ -620,14 +717,21 @@ impl Render for ChatPanel {
                                     .icon(Icon::new(AssetIcon::Minimize2).size(px(13.)))
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Compact Session"),
+                                    .tooltip("Compact Session")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.compact_session_async(cx);
+                                        cx.notify();
+                                    })),
                             )
                             .child(
                                 Button::new("chat-search-sessions")
                                     .icon(IconName::Search)
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Search Sessions"),
+                                    .tooltip("Search Sessions")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ChatPanelEvent::OpenSearchSessions);
+                                    })),
                             )
                             .child(
                                 Button::new("chat-new")
@@ -640,13 +744,58 @@ impl Render for ChatPanel {
                                         cx.notify();
                                     })),
                             )
-                            .child(
+                            .child({
+                                let entity = cx.entity().clone();
                                 Button::new("chat-session-menu")
                                     .icon(IconName::Ellipsis)
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Session Options"),
-                            ),
+                                    .tooltip("Session Options")
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let e_new = entity.clone();
+                                        let e_cmp = entity.clone();
+                                        let e_srch = entity.clone();
+                                        let e_thk = entity.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("New Chat").on_click(move |_, _, cx| {
+                                                e_new.update(cx, |p, cx| {
+                                                    p.clear_messages();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Compact Session").on_click(
+                                                move |_, _, cx| {
+                                                    e_cmp.update(cx, |p, cx| {
+                                                        p.compact_session_async(cx);
+                                                        cx.notify();
+                                                    });
+                                                },
+                                            ),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Search Sessions").on_click(
+                                                move |_, _, cx| {
+                                                    e_srch.update(cx, |_, cx| {
+                                                        cx.emit(ChatPanelEvent::OpenSearchSessions);
+                                                    });
+                                                },
+                                            ),
+                                        )
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new("Toggle Thinking & Tools").on_click(
+                                                move |_, _, cx| {
+                                                    e_thk.update(cx, |p, cx| {
+                                                        p.show_thinking = !p.show_thinking;
+                                                        cx.notify();
+                                                    });
+                                                },
+                                            ),
+                                        )
+                                    })
+                            }),
                     ),
             )
             .when(subagent_count > 0, |el| {
@@ -990,7 +1139,10 @@ impl Render for ChatPanel {
                                                     .ghost()
                                                     .xsmall()
                                                     .rounded(ButtonRounded::Size(px(8.)))
-                                                    .tooltip("Attach file"),
+                                                    .tooltip("Attach file")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.attach_files_prompt(cx);
+                                                    })),
                                             )
                                             .child(
                                                 Popover::new("chat-model-popover")
@@ -1046,9 +1198,10 @@ impl Render for ChatPanel {
                                                                                 e.update(
                                                                                     cx,
                                                                                     |p, cx| {
-                                                                                        p.select_model(
+                                                                                        p.select_model_async(
                                                                                             chosen
                                                                                                 .clone(),
+                                                                                            cx,
                                                                                         );
                                                                                         cx.notify();
                                                                                     },
@@ -1339,11 +1492,24 @@ impl Render for ChatPanel {
                                                     .h(px(30.))
                                                     .rounded(ButtonRounded::Size(px(999.)))
                                                     .icon(
-                                                        Icon::new(AssetIcon::ArrowUp)
-                                                            .size(px(15.)),
+                                                        Icon::new(if streaming {
+                                                            AssetIcon::Square
+                                                        } else {
+                                                            AssetIcon::ArrowUp
+                                                        })
+                                                        .size(px(if streaming { 12. } else { 15. })),
                                                     )
-                                                    .tooltip("Send message (Enter)")
+                                                    .tooltip(if streaming {
+                                                        "Stop generation"
+                                                    } else {
+                                                        "Send message (Enter)"
+                                                    })
                                                     .on_click(cx.listener(|this, _, window, cx| {
+                                                        if this.state.streaming {
+                                                            this.abort_streaming_async(cx);
+                                                            cx.notify();
+                                                            return;
+                                                        }
                                                         if let Some(input) = &this.composer_input {
                                                             this.state.draft =
                                                                 input.read(cx).value().to_string();

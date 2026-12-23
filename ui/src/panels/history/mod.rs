@@ -43,8 +43,12 @@ pub struct HistoryPanel {
     pub filter: HistoryFilter,
     pub query: String,
     pub collapsed_groups: Vec<String>,
+    pub editing_session_id: Option<String>,
+    pub pending_delete_id: Option<String>,
+    pub confirm_delete_all: bool,
     pub engine: Arc<dyn EngineClient>,
     search_input: Option<Entity<InputState>>,
+    rename_input: Option<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,8 +65,12 @@ impl HistoryPanel {
             filter: HistoryFilter::All,
             query: String::new(),
             collapsed_groups: Vec::new(),
+            editing_session_id: None,
+            pending_delete_id: None,
+            confirm_delete_all: false,
             engine,
             search_input: None,
+            rename_input: None,
             _subscriptions: Vec::new(),
         };
         panel.refresh();
@@ -84,8 +92,21 @@ impl HistoryPanel {
                 cx.notify();
             }
         });
+        let rename = cx.new(|cx| InputState::new(window, cx).placeholder("Session title..."));
+        let sub_ren = cx.subscribe_in(&rename, window, |this, state, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let title = state.read(cx).value().trim().to_string();
+                if let Some(id) = this.editing_session_id.take() {
+                    if !title.is_empty() {
+                        this.rename_session_async(id, title, cx);
+                    }
+                }
+                cx.notify();
+            }
+        });
         panel.search_input = Some(search);
-        panel._subscriptions.push(sub);
+        panel.rename_input = Some(rename);
+        panel._subscriptions.extend([sub, sub_ren]);
         panel
     }
 
@@ -129,12 +150,155 @@ impl HistoryPanel {
         }
     }
 
+    pub fn refresh_async(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.list_sessions() })
+                .await;
+            if let Ok(val) = res {
+                let _ = this.update(cx, |panel, cx| {
+                    let list = val
+                        .as_array()
+                        .cloned()
+                        .or_else(|| val.get("sessions").and_then(|v| v.as_array()).cloned())
+                        .unwrap_or_default();
+                    panel.sessions = list
+                        .iter()
+                        .filter_map(|item| {
+                            let id = item.get("id")?.as_str()?.to_string();
+                            let title = item
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("New Chat")
+                                .to_string();
+                            let workspace = item
+                                .get("directory")
+                                .or_else(|| item.get("workspace"))
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("Global Workspace")
+                                .to_string();
+                            let message_count = item
+                                .get("messageCount")
+                                .or_else(|| item.get("message_count"))
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0) as usize;
+                            Some(HistorySessionItem {
+                                id,
+                                title,
+                                workspace,
+                                message_count,
+                            })
+                        })
+                        .collect();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn start_rename(
+        &mut self,
+        id: String,
+        current_title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_session_id = Some(id);
+        self.pending_delete_id = None;
+        if let Some(inp) = &self.rename_input {
+            inp.update(cx, |s, cx| s.set_value(current_title, window, cx));
+        }
+    }
+
+    pub fn rename_session_async(&mut self, id: String, title: String, cx: &mut Context<Self>) {
+        if let Some(s) = self.sessions.iter_mut().find(|x| x.id == id) {
+            s.title = title.clone();
+        }
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.dispatch_json(
+                        "PATCH",
+                        &format!("/api/session/{id}"),
+                        serde_json::json!({ "title": title }),
+                    )
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn fork_session_async(&mut self, title: String, cx: &mut Context<Self>) {
+        let fork_title = format!("Fork of {title}");
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.create_session(&fork_title) })
+                .await;
+            if res.is_ok() {
+                let _ = this.update(cx, |panel, cx| {
+                    panel.refresh_async(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn delete_session(&mut self, id: &str) {
         self.sessions.retain(|s| s.id != id);
+        self.pending_delete_id = None;
+    }
+
+    pub fn delete_session_async(&mut self, id: String, cx: &mut Context<Self>) {
+        self.delete_session(&id);
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.dispatch_json(
+                        "DELETE",
+                        &format!("/api/session/{id}"),
+                        serde_json::Value::Null,
+                    )
+                })
+                .await;
+        })
+        .detach();
     }
 
     pub fn delete_all(&mut self) {
         self.sessions.clear();
+        self.confirm_delete_all = false;
+    }
+
+    pub fn delete_all_async(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
+        self.delete_all();
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move {
+                    for id in ids {
+                        let _ = engine.dispatch_json(
+                            "DELETE",
+                            &format!("/api/session/{id}"),
+                            serde_json::Value::Null,
+                        );
+                    }
+                })
+                .await;
+        })
+        .detach();
     }
 
     pub fn toggle_group(&mut self, name: &str) {
@@ -245,21 +409,29 @@ impl Render for HistoryPanel {
                                             .rounded(ButtonRounded::Size(px(999.)))
                                             .tooltip("Refresh sessions")
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.refresh();
+                                                this.refresh_async(cx);
                                                 cx.notify();
                                             })),
                                     )
                                     .child(
                                         Button::new("history-delete-all")
                                             .icon(Icon::new(AssetIcon::Trash).xsmall())
-                                            .label(format!("Delete All ({total})"))
+                                            .label(if self.confirm_delete_all {
+                                                format!("Confirm Delete ({total})")
+                                            } else {
+                                                format!("Delete All ({total})")
+                                            })
                                             .danger()
                                             .h(px(34.))
                                             .px_3p5()
                                             .rounded(ButtonRounded::Size(px(999.)))
                                             .font_features(tabular_nums())
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.delete_all();
+                                                if this.confirm_delete_all {
+                                                    this.delete_all_async(cx);
+                                                } else {
+                                                    this.confirm_delete_all = true;
+                                                }
                                                 cx.notify();
                                             })),
                                     ),
@@ -442,6 +614,12 @@ impl Render for HistoryPanel {
                                                 |(r_idx, item)| {
                                                     let open_id = item.id.clone();
                                                     let del_id = item.id.clone();
+                                                    let ren_id = item.id.clone();
+                                                    let ren_title = item.title.clone();
+                                                    let fork_title = item.title.clone();
+                                                    let is_editing =
+                                                        self.editing_session_id.as_deref()
+                                                            == Some(item.id.as_str());
                                                     let row_folder =
                                                         if item.workspace == "Global Workspace" {
                                                             "No Folder".to_string()
@@ -503,7 +681,35 @@ impl Render for HistoryPanel {
                                                                         .v_flex()
                                                                         .gap_0p5()
                                                                         .min_w_0()
-                                                                        .child(
+                                                                        .child(if is_editing {
+                                                                            if let Some(inp) = &self.rename_input {
+                                                                                div()
+                                                                                    .w(px(260.))
+                                                                                    .h(px(28.))
+                                                                                    .px_2()
+                                                                                    .rounded(px(6.))
+                                                                                    .bg(theme.background)
+                                                                                    .border_1()
+                                                                                    .border_color(theme.input)
+                                                                                    .h_flex()
+                                                                                    .items_center()
+                                                                                    .child(
+                                                                                        Input::new(inp)
+                                                                                            .appearance(false)
+                                                                                            .bordered(false)
+                                                                                            .xsmall(),
+                                                                                    )
+                                                                                    .into_any_element()
+                                                                            } else {
+                                                                                div()
+                                                                                    .text_sm()
+                                                                                    .font_semibold()
+                                                                                    .text_color(theme.foreground)
+                                                                                    .truncate()
+                                                                                    .child(item.title.clone())
+                                                                                    .into_any_element()
+                                                                            }
+                                                                        } else {
                                                                             div()
                                                                                 .text_sm()
                                                                                 .font_semibold()
@@ -511,8 +717,9 @@ impl Render for HistoryPanel {
                                                                                     theme.foreground,
                                                                                 )
                                                                                 .truncate()
-                                                                                .child(item.title),
-                                                                        )
+                                                                                .child(item.title.clone())
+                                                                                .into_any_element()
+                                                                        })
                                                                         .child(
                                                                             div()
                                                                                 .h_flex()
@@ -557,7 +764,19 @@ impl Render for HistoryPanel {
                                                                         Icon::new(AssetIcon::Pencil)
                                                                             .size(px(13.)),
                                                                     )
-                                                                    .tooltip("Rename"),
+                                                                    .tooltip("Rename")
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            cx.stop_propagation();
+                                                                            this.start_rename(
+                                                                                ren_id.clone(),
+                                                                                ren_title.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                            cx.notify();
+                                                                        },
+                                                                    )),
                                                                 )
                                                                 .child(
                                                                     Button::new((
@@ -572,7 +791,17 @@ impl Render for HistoryPanel {
                                                                         )
                                                                         .size(px(13.)),
                                                                     )
-                                                                    .tooltip("Fork"),
+                                                                    .tooltip("Fork")
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            this.fork_session_async(
+                                                                                fork_title.clone(),
+                                                                                cx,
+                                                                            );
+                                                                            cx.notify();
+                                                                        },
+                                                                    )),
                                                                 )
                                                                 .child(
                                                                     Button::new((
@@ -588,8 +817,10 @@ impl Render for HistoryPanel {
                                                                     .tooltip("Delete")
                                                                     .on_click(cx.listener(
                                                                         move |this, _, _, cx| {
-                                                                            this.delete_session(
-                                                                                &del_id,
+                                                                            cx.stop_propagation();
+                                                                            this.delete_session_async(
+                                                                                del_id.clone(),
+                                                                                cx,
                                                                             );
                                                                             cx.notify();
                                                                         },

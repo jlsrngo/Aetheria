@@ -82,6 +82,9 @@ impl WorkstationShell {
             ChatPanelEvent::RequestClosePanel => {
                 this.set_chat_open(false, cx);
             }
+            ChatPanelEvent::OpenSearchSessions => {
+                this.select_route(AppRoute::History, cx);
+            }
         });
         let sub_studio =
             cx.subscribe(&studio, |this, _, event: &StudioPanelEvent, cx| match event {
