@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import type { AetheriaDesktopBridge, TauriInternals } from "./types/desktop";
 
 declare global {
@@ -7,6 +8,7 @@ declare global {
     __TAURI__?: TauriInternals;
   }
 
+  // eslint-disable-next-line no-var
   var aetheriaDesktop: AetheriaDesktopBridge | undefined;
 }
 
