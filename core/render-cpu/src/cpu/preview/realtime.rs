@@ -378,10 +378,13 @@ pub fn render_realtime_frame_into(
                 }
             }
         }
-        stats.lock().unwrap().push((tile_l, tile_env, sh_hits, sh_tests));
+        stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((tile_l, tile_env, sh_hits, sh_tests));
     });
 
-    for (rl, re, sh, st) in stats.into_inner().unwrap() {
+    for (rl, re, sh, st) in stats.into_inner().unwrap_or_else(|e| e.into_inner()) {
         for (a, b) in buf.light_energy.iter_mut().zip(rl) { *a += b as f32; }
         buf.env_energy += re as f32;
         buf.shadow_hits += sh;
