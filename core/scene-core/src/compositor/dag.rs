@@ -1525,12 +1525,13 @@ impl CompositorDag {
                     };
                     let mut sorted: Vec<[f32; 2]> = points.clone();
                     sorted.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+                    let last_pt = sorted.last().copied().unwrap_or(sorted[0]);
                     let value = if t <= sorted[0][0] {
                         sorted[0][1]
-                    } else if t >= sorted.last().unwrap()[0] {
-                        sorted.last().unwrap()[1]
+                    } else if t >= last_pt[0] {
+                        last_pt[1]
                     } else {
-                        let mut v = sorted.last().unwrap()[1];
+                        let mut v = last_pt[1];
                         for w in sorted.windows(2) {
                             if t >= w[0][0] && t <= w[1][0] {
                                 let span = w[1][0] - w[0][0];
