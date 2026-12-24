@@ -456,6 +456,21 @@ pub fn collide_hair_system_mesh_bvh(
                 strand.points[i] = b - half;
             }
         }
+        for i in 1..n {
+            let orig = strand.points[i];
+            if let Some((pushed_arr, norm_arr)) = collider.project_point_pushout(orig.to_array(), thickness) {
+                let p = Vec3::from_array(pushed_arr);
+                let normal = Vec3::from_array(norm_arr).normalize_or_zero();
+                let push = p - orig;
+                let mut prev = strand.prev[i] + push;
+                let v_n = (p - prev).dot(normal);
+                if v_n > 0.0 {
+                    prev += normal * v_n;
+                }
+                strand.points[i] = p;
+                strand.prev[i] = prev;
+            }
+        }
         strand.points[0] = strand.root;
     }
 }
