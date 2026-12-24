@@ -3,7 +3,7 @@ name = "studio-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Aetheria Studio Host — Axum HTTP Server, Studio UI Routes, Origin/Auth Guard, Desktop WebView2 Shell & Main Engine Binary"
+description = "Aetheria Studio Host — Axum HTTP Server, Studio UI Routes, Origin/Auth Guard & Main Engine Binary"
 
 [lib]
 name = "studio_host"
@@ -35,8 +35,6 @@ serde_json = "1.0"
 base64 = "0.22"
 sha2 = "0.10"
 bytes = "1.6"
-tao = "0.37"
-wry = "0.57"
 mime_guess = "2.0"
 tower = { version = "0.5", features = ["util"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

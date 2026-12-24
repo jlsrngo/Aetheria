@@ -2,7 +2,6 @@
 pub mod fs;
 pub mod fs_shell;
 pub mod sys;
-pub mod window;
 pub mod workspace;
 
 use axum::{
@@ -10,10 +9,7 @@ use axum::{
     Router,
 };
 
-pub use sys::{
-    handle_check_artcraft_updates, handle_check_updates, locate_web_dist, try_serve_static_asset,
-};
-pub use window::{hide_console_window, launch_desktop_window, DesktopAction, DESKTOP_INIT_SCRIPT};
+pub use sys::{handle_check_artcraft_updates, handle_check_updates};
 pub use workspace::{
     check_allowed_path, ensure_workspace_scaffold, get_active_workspace_root,
     set_active_workspace_root,

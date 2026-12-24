@@ -2,13 +2,10 @@
 use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
 use crate::paths::aetheria_dot_dir;
 use axum::{
-    body::Body,
-    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
 pub async fn handle_engine_info() -> Response {
     let info_path = aetheria_dot_dir().join("engine-info.json");
@@ -133,74 +130,6 @@ pub async fn handle_quit() -> Response {
     Json(json!({ "ok": true })).into_response()
 }
 
-pub fn locate_web_dist() -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("AETHERIA_WEB_DIST") {
-        let p = PathBuf::from(custom);
-        if p.join("index.html").exists() {
-            return Some(p);
-        }
-    }
-
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join("web"));
-            candidates.push(exe_dir.join("apps/dist"));
-            candidates.push(exe_dir.join("apps/web/dist"));
-            let mut cur = Some(exe_dir);
-            for _ in 0..5 {
-                if let Some(d) = cur {
-                    candidates.push(d.join("apps/dist"));
-                    candidates.push(d.join("apps/web/dist"));
-                    candidates.push(d.join("apps/desktop/web"));
-                    candidates.push(d.join("web"));
-                    cur = d.parent();
-                }
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("apps/dist"));
-        candidates.push(cwd.join("apps/web/dist"));
-        candidates.push(cwd.join("apps/desktop/web"));
-    }
-
-    candidates
-        .into_iter()
-        .find(|p| p.join("index.html").exists())
-}
-
-pub fn try_serve_static_asset(uri_path: &str) -> Option<Response> {
-    if uri_path.starts_with("/api/")
-        || uri_path.starts_with("/session")
-        || uri_path.starts_with("/provider")
-        || uri_path.starts_with("/knowledge")
-    {
-        return None;
-    }
-
-    let dist_dir = locate_web_dist()?;
-    let rel = uri_path.trim_start_matches('/');
-    let target_file = if rel.is_empty() {
-        dist_dir.join("index.html")
-    } else {
-        let candidate = dist_dir.join(rel);
-        if candidate.is_file() {
-            candidate
-        } else {
-            dist_dir.join("index.html")
-        }
-    };
-
-    let bytes = std::fs::read(&target_file).ok()?;
-    let mime = mime_guess::from_path(&target_file).first_or_octet_stream();
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime.as_ref())
-        .body(Body::from(bytes))
-        .ok()
-}
-
 pub async fn handle_desktop_notify(Json(payload): Json<Value>) -> impl IntoResponse {
     let title = payload
         .get("title")
@@ -217,7 +146,7 @@ pub async fn handle_desktop_notify(Json(payload): Json<Value>) -> impl IntoRespo
         #[cfg(windows)]
         {
             const AETHERIA_ICON_BYTES: &[u8] =
-                include_bytes!("../../../../src-tauri/icons/128x128.png");
+                include_bytes!("../../../../ui/assets/aetheria.png");
             let icon_path = std::env::var("LOCALAPPDATA")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|_| std::env::temp_dir())

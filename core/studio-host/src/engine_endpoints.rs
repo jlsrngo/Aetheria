@@ -1,11 +1,10 @@
-use crate::desktop;
 use crate::paths::{gen_id, now_ms};
 use crate::session::get_event_sender;
 use crate::ENGINE_VERSION;
 use axum::{
     body::Body,
     extract::Request,
-    http::{header, Method, StatusCode},
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -58,13 +57,6 @@ pub async fn handle_sse_events() -> Response {
 }
 
 pub async fn handle_fallback(req: Request) -> Response {
-    let uri_path = req.uri().path().to_string();
-    if req.method() == Method::GET {
-        if let Some(static_resp) = desktop::try_serve_static_asset(&uri_path) {
-            return static_resp;
-        }
-    }
-
     if let Ok(upstream) = std::env::var("AETHERIA_TS_UPSTREAM") {
         let upstream = upstream.trim_end_matches('/');
         if !upstream.is_empty() {
