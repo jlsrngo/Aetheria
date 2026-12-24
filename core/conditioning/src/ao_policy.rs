@@ -528,7 +528,6 @@ unsafe fn predict_sdf_ao_sse41(xq: &[i8; 16]) -> f64 {
     1.0 / (1.0 + (-logit).exp())
 }
 
-#[expect(dead_code, reason = "retained for protocol/schema completeness or feature-gated usage")]
 #[inline]
 pub(crate) fn predict_sdf_ao_scalar(xq: &[i8; 16]) -> f64 {
     let mut h1q = [0i8; 24];

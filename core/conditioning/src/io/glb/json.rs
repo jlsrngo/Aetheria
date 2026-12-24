@@ -21,7 +21,6 @@ pub(super) fn json_escape_str(s: &str) -> String {
     out
 }
 
-#[expect(dead_code, reason = "retained for protocol/schema completeness or feature-gated usage")]
 #[derive(Debug, Clone)]
 pub(super) enum JVal {
     Null,
