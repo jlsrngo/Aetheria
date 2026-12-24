@@ -449,13 +449,13 @@ mod tests {
         assert!(sanitize_sample_filename(Some("dir/evil.wav"), "p1").is_err());
         assert!(sanitize_sample_filename(Some("dir\\evil.wav"), "p1").is_err());
         assert_eq!(
-            sanitize_sample_filename(Some("voice_sample.wav"), "p1").unwrap(),
+            sanitize_sample_filename(Some("voice_sample.wav"), "p1").expect("valid wav name"),
             "voice_sample.wav"
         );
         assert_eq!(
-            sanitize_sample_filename(Some("voice_sample.mp3"), "p1").unwrap(),
+            sanitize_sample_filename(Some("voice_sample.mp3"), "p1").expect("fallback ext"),
             "p1.wav"
         );
-        assert_eq!(sanitize_sample_filename(None, "p1").unwrap(), "p1.wav");
+        assert_eq!(sanitize_sample_filename(None, "p1").expect("default name"), "p1.wav");
     }
 }
