@@ -186,7 +186,7 @@ fn edgering_spliced_face(
         }
         kept.push(c);
     }
-    if kept.len() >= 2 && kept.first().unwrap().0 == kept.last().unwrap().0 {
+    if kept.len() >= 2 && matches!((kept.first(), kept.last()), (Some(f), Some(l)) if f.0 == l.0) {
         kept.pop();
     }
     if kept.len() < 3 {
