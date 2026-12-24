@@ -427,7 +427,6 @@ pub fn take_precomputed_summary(session_id: &str, model_id: &str) -> Option<Prec
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn spawn_background_precompute(
     client: reqwest::Client,
     base_url: String,

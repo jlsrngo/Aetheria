@@ -2,7 +2,6 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use super::super::nodes::FloatImage;
 
-#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn rgb_curves_image(
     img: &FloatImage,
     master: &[[f32; 2]],

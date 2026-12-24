@@ -1121,7 +1121,6 @@ impl GpModifierStack {
         current
     }
 
-    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn apply_with_poses(
         &self,
         stroke: &GpStroke,
