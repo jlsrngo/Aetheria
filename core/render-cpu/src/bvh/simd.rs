@@ -51,27 +51,74 @@ mod imp {
     pub struct F32x4(pub __m128);
 
     impl F32x4 {
-        #[inline(always)] pub fn splat(v: f32) -> Self { unsafe { Self(_mm_set1_ps(v)) } }
-        #[inline(always)] pub fn from_array(a: [f32; 4]) -> Self { unsafe { Self(_mm_loadu_ps(a.as_ptr())) } }
-        #[inline(always)] pub fn to_array(self) -> [f32; 4] {
+        #[inline(always)]
+        pub fn splat(v: f32) -> Self {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { Self(_mm_set1_ps(v)) }
+        }
+        #[inline(always)]
+        pub fn from_array(a: [f32; 4]) -> Self {
+            // SAFETY: SSE2 is baseline on x86_64; load targets valid local [f32; 4].
+            unsafe { Self(_mm_loadu_ps(a.as_ptr())) }
+        }
+        #[inline(always)]
+        pub fn to_array(self) -> [f32; 4] {
             let mut a = [0.0f32; 4];
+            // SAFETY: SSE2 is baseline on x86_64; store targets valid local [f32; 4].
             unsafe { _mm_storeu_ps(a.as_mut_ptr(), self.0); }
             a
         }
-        #[inline(always)] pub fn add(self, o: Self) -> Self { unsafe { Self(_mm_add_ps(self.0, o.0)) } }
-        #[inline(always)] pub fn sub(self, o: Self) -> Self { unsafe { Self(_mm_sub_ps(self.0, o.0)) } }
-        #[inline(always)] pub fn mul(self, o: Self) -> Self { unsafe { Self(_mm_mul_ps(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn add(self, o: Self) -> Self {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { Self(_mm_add_ps(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn sub(self, o: Self) -> Self {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { Self(_mm_sub_ps(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn mul(self, o: Self) -> Self {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { Self(_mm_mul_ps(self.0, o.0)) }
+        }
         #[inline(always)] pub fn fma(self, b: Self, c: Self) -> Self { self.mul(b).add(c) }
-        #[inline(always)] pub fn min(self, o: Self) -> Self { unsafe { Self(_mm_min_ps(self.0, o.0)) } }
-        #[inline(always)] pub fn max(self, o: Self) -> Self { unsafe { Self(_mm_max_ps(self.0, o.0)) } }
+        #[inline(always)]
+        pub fn min(self, o: Self) -> Self {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { Self(_mm_min_ps(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn max(self, o: Self) -> Self {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { Self(_mm_max_ps(self.0, o.0)) }
+        }
         #[inline(always)] pub fn neg(self) -> Self { Self::splat(0.0).sub(self) }
         #[inline(always)] pub fn abs(self) -> Self {
+            // SAFETY: SSE2 is baseline on x86_64.
             unsafe { Self(_mm_andnot_ps(_mm_set1_ps(-0.0), self.0)) }
         }
-        #[inline(always)] pub fn le_mask(self, o: Self) -> u32 { unsafe { _mm_movemask_ps(_mm_cmple_ps(self.0, o.0)) as u32 } }
-        #[inline(always)] pub fn ge_mask(self, o: Self) -> u32 { unsafe { _mm_movemask_ps(_mm_cmpge_ps(self.0, o.0)) as u32 } }
-        #[inline(always)] pub fn lt_mask(self, o: Self) -> u32 { unsafe { _mm_movemask_ps(_mm_cmplt_ps(self.0, o.0)) as u32 } }
-        #[inline(always)] pub fn gt_mask(self, o: Self) -> u32 { unsafe { _mm_movemask_ps(_mm_cmpgt_ps(self.0, o.0)) as u32 } }
+        #[inline(always)]
+        pub fn le_mask(self, o: Self) -> u32 {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { _mm_movemask_ps(_mm_cmple_ps(self.0, o.0)) as u32 }
+        }
+        #[inline(always)]
+        pub fn ge_mask(self, o: Self) -> u32 {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { _mm_movemask_ps(_mm_cmpge_ps(self.0, o.0)) as u32 }
+        }
+        #[inline(always)]
+        pub fn lt_mask(self, o: Self) -> u32 {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { _mm_movemask_ps(_mm_cmplt_ps(self.0, o.0)) as u32 }
+        }
+        #[inline(always)]
+        pub fn gt_mask(self, o: Self) -> u32 {
+            // SAFETY: SSE2 is baseline on x86_64.
+            unsafe { _mm_movemask_ps(_mm_cmpgt_ps(self.0, o.0)) as u32 }
+        }
     }
 }
 

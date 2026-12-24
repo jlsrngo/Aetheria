@@ -285,6 +285,7 @@ fn compute_mesh_local_aabbs(scene: &Scene) -> Vec<crate::ir::Aabb> {
         for &p in &scene.meshes[mi].positions {
             b.grow_point(p);
         }
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         unsafe {
             *(out_ptr as *mut crate::ir::Aabb).add(mi) = b;
         }
@@ -588,6 +589,7 @@ pub fn probe_audit(
         let mut sh_h = 0u64;
         let mut sh_t = 0u64;
         let start = ci * CHUNK;
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let slice = unsafe { std::slice::from_raw_parts_mut((samples_ptr as *mut RaySampleOut).add(start), CHUNK) };
         for local_i in 0..CHUNK {
             let i = (start + local_i) as u32 + 1;

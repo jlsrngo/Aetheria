@@ -125,6 +125,7 @@ pub(crate) fn load_gltf_core<'a>(
         };
         if let Some((w, h, rgba)) = dec {
             let (cw, ch, crgba) = downscale_rgba_cap(w, h, rgba, 1024);
+            // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
             unsafe {
                 *(dec_ptr as *mut Option<(u32, u32, std::sync::Arc<Vec<u8>>)>).add(img_i) =
                     Some((cw, ch, std::sync::Arc::new(crgba)));
@@ -775,6 +776,7 @@ pub(crate) fn load_gltf_core<'a>(
         let out_ptr = out.as_mut_ptr() as usize;
         crate::cpu::sampler::parallel_for_chunks(meshes_j.len(), |mi| {
             let item = parse_one_mesh(mi);
+            // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
             unsafe {
                 *(out_ptr as *mut Option<(Mesh, String)>).add(mi) = Some(item);
             }
