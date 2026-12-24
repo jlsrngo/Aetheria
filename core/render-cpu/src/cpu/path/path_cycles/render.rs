@@ -94,11 +94,14 @@ fn build_guiding_field(
             }
         }
         if !local.is_empty() {
-            collected.lock().unwrap().extend(local);
+            collected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(local);
         }
     });
 
-    let samples = collected.into_inner().unwrap();
+    let samples = collected.into_inner().unwrap_or_else(|e| e.into_inner());
     if samples.is_empty() {
         return None;
     }
@@ -357,13 +360,16 @@ pub fn render_path_cycles_with_mode(
         }
         tile_stats
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .push((l_energy, e_energy, sh_hits, sh_tests, tile_errs, tile_conv));
     });
 
     let mut all_errs = Vec::with_capacity(w * h);
     let mut total_conv = 0u64;
-    for (le, ee, sh, st, errs, conv) in tile_stats.into_inner().unwrap() {
+    for (le, ee, sh, st, errs, conv) in tile_stats
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+    {
         for (a, b) in buf.light_energy.iter_mut().zip(le) {
             *a += b as f32;
         }
@@ -551,10 +557,13 @@ pub(crate) fn render_path_cycles_band(
                 row_conv += 1;
             }
         }
-        stats.lock().unwrap().push((l_e, e_e, sh_h, sh_t, row_conv));
+        stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((l_e, e_e, sh_h, sh_t, row_conv));
     });
 
-    for (le, ee, sh, st, cv) in stats.into_inner().unwrap() {
+    for (le, ee, sh, st, cv) in stats.into_inner().unwrap_or_else(|e| e.into_inner()) {
         for (a, b) in light_energy.iter_mut().zip(le) {
             *a += b;
         }
