@@ -92,24 +92,24 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
             if pos + 32 > data.len() { break; }
             let code = [data[pos], data[pos + 1], data[pos + 2], data[pos + 3]];
             let sdna_nr = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]);
-            let old_ptr = u64::from_le_bytes(data[pos + 8..pos + 16].try_into().unwrap());
-            let len = u64::from_le_bytes(data[pos + 16..pos + 24].try_into().unwrap()) as usize;
-            let nr = u64::from_le_bytes(data[pos + 24..pos + 32].try_into().unwrap()) as u32;
+            let old_ptr = u64::from_le_bytes([data[pos + 8], data[pos + 8 + 1], data[pos + 8 + 2], data[pos + 8 + 3], data[pos + 8 + 4], data[pos + 8 + 5], data[pos + 8 + 6], data[pos + 8 + 7]]);
+            let len = u64::from_le_bytes([data[pos + 16], data[pos + 16 + 1], data[pos + 16 + 2], data[pos + 16 + 3], data[pos + 16 + 4], data[pos + 16 + 5], data[pos + 16 + 6], data[pos + 16 + 7]]) as usize;
+            let nr = u64::from_le_bytes([data[pos + 24], data[pos + 24 + 1], data[pos + 24 + 2], data[pos + 24 + 3], data[pos + 24 + 4], data[pos + 24 + 5], data[pos + 24 + 6], data[pos + 24 + 7]]) as u32;
             (code, len, old_ptr, sdna_nr, nr, 32usize)
         } else {
             let code = [data[pos], data[pos + 1], data[pos + 2], data[pos + 3]];
             let len = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
             let (old_ptr, sdna_nr, nr, hl) = if ptr_size == 8 {
                 if pos + 24 > data.len() { break; }
-                let old = u64::from_le_bytes(data[pos + 8..pos + 16].try_into().unwrap());
-                let sd = u32::from_le_bytes(data[pos + 16..pos + 20].try_into().unwrap());
-                let n = u32::from_le_bytes(data[pos + 20..pos + 24].try_into().unwrap());
+                let old = u64::from_le_bytes([data[pos + 8], data[pos + 8 + 1], data[pos + 8 + 2], data[pos + 8 + 3], data[pos + 8 + 4], data[pos + 8 + 5], data[pos + 8 + 6], data[pos + 8 + 7]]);
+                let sd = u32::from_le_bytes([data[pos + 16], data[pos + 16 + 1], data[pos + 16 + 2], data[pos + 16 + 3]]);
+                let n = u32::from_le_bytes([data[pos + 20], data[pos + 20 + 1], data[pos + 20 + 2], data[pos + 20 + 3]]);
                 (old, sd, n, 24usize)
             } else {
                 if pos + 20 > data.len() { break; }
-                let old = u32::from_le_bytes(data[pos + 8..pos + 12].try_into().unwrap()) as u64;
-                let sd = u32::from_le_bytes(data[pos + 12..pos + 16].try_into().unwrap());
-                let n = u32::from_le_bytes(data[pos + 16..pos + 20].try_into().unwrap());
+                let old = u32::from_le_bytes([data[pos + 8], data[pos + 8 + 1], data[pos + 8 + 2], data[pos + 8 + 3]]) as u64;
+                let sd = u32::from_le_bytes([data[pos + 12], data[pos + 12 + 1], data[pos + 12 + 2], data[pos + 12 + 3]]);
+                let n = u32::from_le_bytes([data[pos + 16], data[pos + 16 + 1], data[pos + 16 + 2], data[pos + 16 + 3]]);
                 (old, sd, n, 20usize)
             };
             (code, len, old_ptr, sdna_nr, nr, hl)
@@ -131,16 +131,16 @@ pub fn load_blend_sdna(scene: &mut Scene, raw_bytes: &[u8], alias: &str) -> Resu
 
     let read_ptr = |buf: &[u8], off: usize| -> u64 {
         if ptr_size == 8 && off + 8 <= buf.len() {
-            u64::from_le_bytes(buf[off..off + 8].try_into().unwrap())
+            u64::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3], buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]])
         } else if ptr_size == 4 && off + 4 <= buf.len() {
-            u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as u64
+            u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as u64
         } else { 0 }
     };
     let read_i32 = |buf: &[u8], off: usize| -> i32 {
-        if off + 4 <= buf.len() { i32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) } else { 0 }
+        if off + 4 <= buf.len() { i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) } else { 0 }
     };
     let read_f32 = |buf: &[u8], off: usize| -> f32 {
-        if off + 4 <= buf.len() { f32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) } else { 0.0 }
+        if off + 4 <= buf.len() { f32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) } else { 0.0 }
     };
     let read_id_name = |buf: &[u8]| -> String {
         let search_max = buf.len().min(64);
@@ -333,13 +333,13 @@ fn parse_sdna(data: &[u8], ptr_size: usize) -> Result<SdnaCatalog, String> {
     let align4 = |p: &mut usize| { *p = (*p + 3) & !3; };
     let read_u32 = |d: &[u8], p: &mut usize| -> Result<u32, String> {
         if *p + 4 > d.len() { return Err("sdna: EOF".into()); }
-        let v = u32::from_le_bytes(d[*p..*p + 4].try_into().unwrap());
+        let v = u32::from_le_bytes([d[*p], d[*p + 1], d[*p + 2], d[*p + 3]]);
         *p += 4;
         Ok(v)
     };
     let read_u16 = |d: &[u8], p: &mut usize| -> Result<u16, String> {
         if *p + 2 > d.len() { return Err("sdna: EOF".into()); }
-        let v = u16::from_le_bytes(d[*p..*p + 2].try_into().unwrap());
+        let v = u16::from_le_bytes([d[*p], d[*p + 1]]);
         *p += 2;
         Ok(v)
     };
