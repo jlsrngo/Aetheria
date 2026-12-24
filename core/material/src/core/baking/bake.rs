@@ -1121,8 +1121,8 @@ mod tests {
         "ao": 1.0
       }
     }"#;
-        let g: MaterialGraph = serde_json::from_str(graph_json).unwrap();
-        CompiledGraph::compile(&g, "bake_validation.quad").unwrap()
+        let g: MaterialGraph = serde_json::from_str(graph_json).expect("parse validation graph");
+        CompiledGraph::compile(&g, "bake_validation.quad").expect("compile validation graph")
     }
 
     fn test_params() -> BakeParams {
@@ -1200,9 +1200,9 @@ mod tests {
         let params = test_params();
 
         let serial =
-            bake_material_with_threads("det", &quad, &signals, &compiled, &params, 1).unwrap();
+            bake_material_with_threads("det", &quad, &signals, &compiled, &params, 1).expect("serial bake");
         let parallel =
-            bake_material_with_threads("det", &quad, &signals, &compiled, &params, 8).unwrap();
+            bake_material_with_threads("det", &quad, &signals, &compiled, &params, 8).expect("parallel bake");
 
         assert_eq!(serial.width, parallel.width);
         assert_eq!(serial.height, parallel.height);
@@ -1545,7 +1545,7 @@ mod tests {
             context: crate::ir::ShaderContext::Object,
             groups: BTreeMap::new(),
         };
-        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat03_07").unwrap();
+        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat03_07").expect("compile mat03_07 graph");
         let ev = cg.evaluate(&crate::evaluator::SurfaceSample {
             position_obj: [5.0, 0.0, -2.0],
             bbox_min: [-5.0, -1.0, -2.0],
@@ -1588,7 +1588,7 @@ mod tests {
           "outputs": { "base_color": "pr", "roughness": 0.4, "metallic": 0.0, "height": "wf", "ao": 1.0 }
         }"#;
         let graph: MaterialGraph = serde_json::from_str(json).expect("parse 34-socket Principled");
-        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat01_34").unwrap();
+        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat01_34").expect("compile mat01_34 graph");
         let ev_edge = cg.evaluate(&crate::evaluator::SurfaceSample {
             barycentric: [0.01, 0.49, 0.50],
             ..Default::default()
@@ -1656,7 +1656,7 @@ mod tests {
           "outputs": { "base_color": "pr", "roughness": 0.3, "metallic": 0.2, "height": 0.5, "ao": 1.0, "emissive": "pr" }
         }"#;
         let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-04 graph");
-        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat04").unwrap();
+        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat04").expect("compile mat04 graph");
         let quad = test_quad();
         let signals = full_signals(&quad);
         let params = test_params();
@@ -1668,7 +1668,7 @@ mod tests {
             BakePassType::Diffuse,
             BakePassFilter { direct: true, indirect: false, color: true },
             &params,
-        ).unwrap();
+        ).expect("bake diffuse direct");
         let diff_indirect = bake_material_pass(
             "mat04_di",
             &quad,
@@ -1677,7 +1677,7 @@ mod tests {
             BakePassType::Diffuse,
             BakePassFilter { direct: false, indirect: true, color: true },
             &params,
-        ).unwrap();
+        ).expect("bake diffuse indirect");
         let diff_color_only = bake_material_pass(
             "mat04_dc",
             &quad,
@@ -1686,7 +1686,7 @@ mod tests {
             BakePassType::Diffuse,
             BakePassFilter { direct: false, indirect: false, color: true },
             &params,
-        ).unwrap();
+        ).expect("bake diffuse color only");
         assert!(diff_direct.pixels[0] > diff_indirect.pixels[0]);
         assert!(diff_color_only.pixels[0] > diff_direct.pixels[0]);
     }
@@ -1772,7 +1772,7 @@ mod tests {
             context: crate::ir::ShaderContext::Object,
             groups: BTreeMap::new(),
         };
-        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat04_bleed").unwrap();
+        let cg = crate::evaluator::CompiledGraph::compile(&graph, "mat04_bleed").expect("compile mat04_bleed graph");
         let signals = full_signals(&corner);
         let mut params = test_params();
         params.min_res = 32;
@@ -1786,7 +1786,7 @@ mod tests {
             BakePassFilter { direct: false, indirect: true, color: true },
             &params,
         )
-        .unwrap();
+        .expect("bake indirect bleed");
         let sx = (0.10 * indirect.width as f32) as usize;
         let sy = (0.50 * indirect.height as f32) as usize;
         let idx = (sy * indirect.width as usize + sx) * 4;
@@ -1805,12 +1805,12 @@ mod tests {
                 (0.1f32, 0.2f32, 0.3f32, 1.0f32)
             }
         })
-        .unwrap();
+        .expect("write temp exr file");
         let mut img = crate::ir::ImageTextureData {
             source_path: Some(tmp.to_string_lossy().into_owned()),
             ..Default::default()
         };
-        img.load_from_source_path(None).unwrap();
+        img.load_from_source_path(None).expect("load temp exr image");
         let _ = std::fs::remove_file(&tmp);
         assert_eq!((img.width, img.height), (2, 2));
         assert!((img.pixels[0][0] - 2.5).abs() < 1e-3, "HDR >1.0 preserved: {:?}", img.pixels[0]);
