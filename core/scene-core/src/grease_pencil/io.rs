@@ -824,7 +824,7 @@ fn parse_path_d_ex(d: &str) -> Vec<ParsedSvgPath> {
                 if !cur.is_empty() {
                     if *has_curves && cur.len() >= 2 {
                         let first_co = cur[0].co;
-                        let last_co = cur.last().unwrap().co;
+                        let last_co = cur.last().map(|p| p.co).unwrap_or(first_co);
                         let d2 = (first_co[0] - last_co[0]).powi(2)
                             + (first_co[1] - last_co[1]).powi(2)
                             + (first_co[2] - last_co[2]).powi(2);
@@ -1482,7 +1482,7 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         "bufferViews": buffer_views,
         "buffers": [{"byteLength": bin.len()}]
     });
-    let mut json_bytes = serde_json::to_vec(&json).unwrap();
+    let mut json_bytes = serde_json::to_vec(&json).unwrap_or_default();
     while json_bytes.len() % 4 != 0 {
         json_bytes.push(b' ');
     }
