@@ -151,8 +151,8 @@ mod tests {
         let unauth_req = axum::http::Request::builder()
             .uri("/api/health")
             .body(axum::body::Body::empty())
-            .unwrap();
-        let unauth_res = app.clone().oneshot(unauth_req).await.unwrap();
+            .expect("build unauth request");
+        let unauth_res = app.clone().oneshot(unauth_req).await.expect("send unauth request");
         assert_eq!(unauth_res.status(), axum::http::StatusCode::UNAUTHORIZED);
 
         let auth_req = axum::http::Request::builder()
@@ -162,8 +162,8 @@ mod tests {
                 crate::server_auth::server_auth_header(),
             )
             .body(axum::body::Body::empty())
-            .unwrap();
-        let auth_res = app.oneshot(auth_req).await.unwrap();
+            .expect("build auth request");
+        let auth_res = app.oneshot(auth_req).await.expect("send auth request");
         assert_eq!(auth_res.status(), axum::http::StatusCode::OK);
     }
 }
