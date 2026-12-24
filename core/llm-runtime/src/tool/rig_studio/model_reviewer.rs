@@ -466,6 +466,28 @@ pub fn execute_review_model_action(workspace_dir: &str, args: &Value) -> Value {
         }
     }
 
+    if let Some(prev_score) = args.get("previousScore").and_then(|v| v.as_f64()).map(|v| v as f32) {
+        let cur_score = report
+            .get("qualityScore")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32;
+        let delta = ((cur_score - prev_score) * 1000.0).round() / 1000.0;
+        let regressed = delta < -0.5;
+        let recommendation = if regressed {
+            "ROLLBACK_RECOMMENDED"
+        } else if delta > 0.5 {
+            "KEEP_IMPROVEMENT"
+        } else {
+            "NEUTRAL"
+        };
+        if let Some(obj) = report.as_object_mut() {
+            obj.insert("previousScore".to_string(), json!(((prev_score * 1000.0).round()) / 1000.0));
+            obj.insert("scoreDelta".to_string(), json!(delta));
+            obj.insert("regressed".to_string(), json!(regressed));
+            obj.insert("recommendation".to_string(), json!(recommendation));
+        }
+    }
+
     report
 }
 
@@ -485,6 +507,7 @@ mod tests {
             assert!(rep["issueCount"].as_u64().unwrap() >= 1, "chair_001.glb should flag grounding/floating issues");
         }
 
+        #[cfg(test)]
         let skel_path = Path::new(r"C:\Users\AMD\.gemini\antigravity\brain\f2e86698-5818-42b3-9095-2479720752cb\scratch\skeleton_v2_ws\models\skeleton_v2.glb");
         if skel_path.is_file() {
             let bytes = std::fs::read(skel_path).unwrap();
@@ -493,5 +516,30 @@ mod tests {
             assert!(rep["partCount"].as_u64().unwrap() >= 100);
             assert!(rep["floatingParts"].as_array().unwrap().is_empty(), "all skeleton parts should be connected to floor");
         }
+    }
+
+    #[test]
+    fn regression_guard_flags_lower_score_and_recommends_rollback() {
+        let chair_path = Path::new(r"F:\JS\Aetheria\target\debug\models\chair_001.glb");
+        if !chair_path.is_file() {
+            return;
+        }
+        let ws = r"F:\JS\Aetheria\target\debug";
+        let regressed = execute_review_model_action(
+            ws,
+            &json!({ "inputPath": "models/chair_001.glb", "previousScore": 85.0 }),
+        );
+        assert_eq!(regressed["ok"], true);
+        assert_eq!(regressed["regressed"], true);
+        assert_eq!(regressed["recommendation"], "ROLLBACK_RECOMMENDED");
+        assert!(regressed["scoreDelta"].as_f64().unwrap() < 0.0);
+
+        let improved = execute_review_model_action(
+            ws,
+            &json!({ "inputPath": "models/chair_001.glb", "previousScore": 40.0 }),
+        );
+        assert_eq!(improved["regressed"], false);
+        assert_eq!(improved["recommendation"], "KEEP_IMPROVEMENT");
+        assert!(improved["scoreDelta"].as_f64().unwrap() > 0.0);
     }
 }

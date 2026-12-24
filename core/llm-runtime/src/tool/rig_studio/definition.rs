@@ -26,6 +26,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect` or `forma_export`." },
         "referencePath": { "type": "string", "description": "Optional workspace-relative reference `.glb`/`.obj`/`.stl` for `forma_inspect` quantitative comparison (Chamfer, Hausdorff, Volumetric IoU, Normal Consistency)." },
         "comparePath": { "type": "string", "description": "Optional workspace-relative rendered preview PNG for `analyze_reference` silhouette IoU & quadrant delta comparison against `inputPath`." },
+        "previousScore": { "type": "number", "description": "Optional previous `qualityScore` for `review_model` to compute `scoreDelta`, `regressed`, and rollback recommendation (`ROLLBACK_RECOMMENDED` / `KEEP_IMPROVEMENT` / `NEUTRAL`)." },
         "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` / `unified_character` / `unified_render_video` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`, `.blend`, `.mp4`)." },
         "outputPaths": { "type": "array", "items": { "type": "string" }, "description": "Batch workspace-relative destination files for `forma_pipe` / `forma_export`." },
         "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png", "blend"], "description": "Target export format for `forma_export` or `forma_pipe`." },
