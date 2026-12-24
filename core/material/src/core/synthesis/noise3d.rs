@@ -185,6 +185,47 @@ fn hash_uint3_lookup3(kx: i32, ky: i32, kz: i32) -> u32 {
 }
 
 #[inline]
+pub fn bli_hash_int_2d(kx: u32, ky: u32) -> u32 {
+    let init = 0xdead_beefu32.wrapping_add(2 << 2).wrapping_add(13);
+    let mut a = init.wrapping_add(kx);
+    let mut b = init.wrapping_add(ky);
+    let mut c = init;
+    c ^= b;
+    c = c.wrapping_sub(b.rotate_left(14));
+    a ^= c;
+    a = a.wrapping_sub(c.rotate_left(11));
+    b ^= a;
+    b = b.wrapping_sub(a.rotate_left(25));
+    c ^= b;
+    c = c.wrapping_sub(b.rotate_left(16));
+    a ^= c;
+    a = a.wrapping_sub(c.rotate_left(4));
+    b ^= a;
+    b = b.wrapping_sub(a.rotate_left(14));
+    c ^= b;
+    c = c.wrapping_sub(b.rotate_left(24));
+    c
+}
+
+#[inline]
+pub fn bli_hash_int(k: u32) -> u32 {
+    bli_hash_int_2d(k, 0)
+}
+
+#[inline]
+pub fn bli_hash_int_01(k: u32) -> f32 {
+    bli_hash_int(k) as f32 * (1.0 / u32::MAX as f32)
+}
+
+pub fn bli_hash_string(s: &str) -> u32 {
+    let mut i = 0u32;
+    for b in s.bytes() {
+        i = i.wrapping_mul(37).wrapping_add(b as u32);
+    }
+    i
+}
+
+#[inline]
 fn blender_grad3(hash: u32, x: f32, y: f32, z: f32) -> f32 {
     let h = hash & 15;
     let u = if h < 8 { x } else { y };

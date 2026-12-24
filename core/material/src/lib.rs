@@ -57,8 +57,9 @@ pub use core::maps::{
     CpuBakeTracer, MarginMode, MeshMapKind, MeshMapSettings, NormalSpace,
 };
 pub use core::noise3d::{
-    brick_2d, fbm_3d, gabor_2d, perlin_noise_3d, triplanar_sample_scalar, triplanar_weights,
-    value_noise_3d, wave_3d, worley_3d,
+    bli_hash_int, bli_hash_int_01, bli_hash_int_2d, bli_hash_string, brick_2d, fbm_3d, gabor_2d,
+    perlin_noise_3d, triplanar_sample_scalar, triplanar_weights, value_noise_3d, wave_3d,
+    worley_3d,
 };
 pub use core::paint::{
     bleed_seams, commit_paint_onto_maps, flood_fill, gradient_fill, rasterize_3d_project_image,

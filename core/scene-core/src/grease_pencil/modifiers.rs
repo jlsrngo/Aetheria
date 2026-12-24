@@ -255,6 +255,8 @@ pub enum GpModifier {
         uv_rotation_strength: f32,
         #[serde(default)]
         blender_mode: bool,
+        #[serde(default)]
+        seed_salt: u32,
     },
     LengthTrim {
         max_length: f32,
@@ -2202,6 +2204,7 @@ impl GpModifierStack {
                 step,
                 uv_rotation_strength,
                 blender_mode,
+                seed_salt,
             } => {
                 if *blender_mode {
                     vec![gp_noise_stroke_blender(
@@ -2212,6 +2215,7 @@ impl GpModifierStack {
                         *opacity_strength,
                         *uv_rotation_strength,
                         *seed,
+                        *seed_salt,
                         frame,
                         *step,
                     )]
@@ -2677,89 +2681,9 @@ impl GpModifierStack {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
-fn gp_noise_stroke_blender(
-    stroke: &GpStroke,
-    scale: f32,
-    pos_strength: f32,
-    radius_strength: f32,
-    opacity_strength: f32,
-    uv_rotation_strength: f32,
-    seed: f32,
-    frame: i32,
-    step: i32,
-) -> GpStroke {
-    let mut out = stroke.clone();
-    let n = stroke.points.len();
-    if n == 0 {
-        return out;
-    }
-    let plane_n = {
-        let mut pn = glam::Vec3::ZERO;
-        for i in 0..n {
-            let a = glam::Vec3::from_array(stroke.points[i].co);
-            let b = glam::Vec3::from_array(stroke.points[(i + 1) % n].co);
-            pn += a.cross(b);
-        }
-        if pn.length_squared() < 1e-12 {
-            glam::Vec3::new(0.0, -1.0, 0.0)
-        } else {
-            pn.normalize()
-        }
-    };
-    let qframe = frame.div_euclid(step.max(1));
-    let seed_u = (seed.to_bits() as u64) ^ (qframe as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let sample_1d = |x: f32, s_salt: u64| -> f32 {
-        let lo = x.floor();
-        let t = x - lo;
-        let h = |idx: i64| -> f32 {
-            let mut z = (idx as u64)
-                .wrapping_add(0x9E37_79B9_7F4A_7C15)
-                ^ seed_u
-                ^ s_salt;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^= z >> 31;
-            let u = ((z >> 40) as f32) / ((1u32 << 24) as f32);
-            u * 2.0 - 1.0
-        };
-        let a = h(lo as i64);
-        let b = h(lo as i64 + 1);
-        a + (b - a) * t
-    };
-    let ns = scale.max(1e-4);
-    for i in 0..n {
-        let p = glam::Vec3::from_array(stroke.points[i].co);
-        let (prev, next) = if stroke.cyclic && n >= 3 {
-            (
-                glam::Vec3::from_array(stroke.points[(i + n - 1) % n].co),
-                glam::Vec3::from_array(stroke.points[(i + 1) % n].co),
-            )
-        } else {
-            (
-                glam::Vec3::from_array(stroke.points[i.saturating_sub(1)].co),
-                glam::Vec3::from_array(stroke.points[(i + 1).min(n - 1)].co),
-            )
-        };
-        let tangent = (next - prev).normalize_or(glam::Vec3::X);
-        let binormal = tangent.cross(plane_n).normalize_or(glam::Vec3::Z);
-        let coord = (i as f32) * ns;
-        let h_pos = sample_1d(coord, 0);
-        let h_rad = sample_1d(coord, 0x51_7C_C1_B7);
-        let h_opa = sample_1d(coord, 0x27_D4_EB_2F);
-        let h_uv = sample_1d(coord, 0xA5_A5_5A_5A);
-        out.points[i].co = (p + binormal * (h_pos * pos_strength * 0.1)).to_array();
-        let rad_mul = (1.0 + h_rad * radius_strength).max(0.0);
-        out.points[i].pressure = (out.points[i].pressure * rad_mul).max(0.0);
-        if out.points[i].radius > 0.0 {
-            out.points[i].radius = (out.points[i].radius * rad_mul).max(0.0);
-        }
-        out.points[i].color[3] =
-            (out.points[i].color[3] * (1.0 + h_opa * opacity_strength)).clamp(0.0, 1.0);
-        out.points[i].uv_rotation += h_uv * uv_rotation_strength;
-    }
-    out
-}
+#[path = "noise_modifier.rs"]
+mod noise_modifier;
+use noise_modifier::gp_noise_stroke_blender;
 
 fn gp_outline_blender_exact(
     stroke: &GpStroke,
@@ -3289,6 +3213,7 @@ mod tests {
             step: 4,
             uv_rotation_strength: 0.75,
             blender_mode: false,
+            seed_salt: 0,
         }));
         let f0 = stack.apply(&s, 0, "ink", &mut Vec::new());
         let f3 = stack.apply(&s, 3, "ink", &mut Vec::new());

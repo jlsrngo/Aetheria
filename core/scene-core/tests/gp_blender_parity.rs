@@ -734,7 +734,7 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
     }
     db.bone_names = bone_names;
 
-    for ms in spec["modifiers"].as_array().expect("modifiers") {
+    for (mod_idx, ms) in spec["modifiers"].as_array().expect("modifiers").iter().enumerate() {
         let mut inf = GpInfluence::default();
         if let Some(ln) = ms.get("layer_name").and_then(|v| v.as_str()) {
             inf.layer_name = Some(ln.to_string());
@@ -803,16 +803,22 @@ fn build_aetheria_scene(spec: &Value) -> (UnifiedScene, render_gpu::Camera3D, gl
                     location: Some(loc),
                 }
             }
-            "NOISE" => GpModifier::Noise {
-                scale: ms["noise_scale"].as_f64().unwrap_or(1.0) as f32,
-                strength: ms["factor"].as_f64().unwrap_or(0.2) as f32,
-                seed: ms["seed"].as_f64().unwrap_or(1.0) as f32,
-                radius_strength: ms["factor_thickness"].as_f64().unwrap_or(0.0) as f32,
-                opacity_strength: 0.0,
-                step: 1,
-                uv_rotation_strength: 0.0,
-                blender_mode: true,
-            },
+            "NOISE" => {
+                let sid = spec["id"].as_str().unwrap_or("");
+                let seed_salt = material::bli_hash_string(&format!("GP_{sid}"))
+                    .wrapping_add(material::bli_hash_string(&format!("Mod_{mod_idx}")));
+                GpModifier::Noise {
+                    scale: ms["noise_scale"].as_f64().unwrap_or(1.0) as f32,
+                    strength: ms["factor"].as_f64().unwrap_or(0.2) as f32,
+                    seed: ms["seed"].as_f64().unwrap_or(1.0) as f32,
+                    radius_strength: ms["factor_thickness"].as_f64().unwrap_or(0.0) as f32,
+                    opacity_strength: 0.0,
+                    step: 1,
+                    uv_rotation_strength: 0.0,
+                    blender_mode: true,
+                    seed_salt,
+                }
+            }
             "DASH" => {
                 let segs: Vec<(f32, f32)> = ms["segments"]
                     .as_array()
@@ -1522,14 +1528,6 @@ fn direct_blender_gp_parity_suite() {
                 min_ssim: 0.96,
                 max_fg_de2000: 9.0,
                 reason: "render_gpu/src/pipeline/gp_strokes.rs sub-pixel depth AA vs Blender EEVEE 16-sample TAA",
-            },
-            KnownDeltaBudget {
-                id: "20d_mod_noise",
-                max_pos_err_m: 0.05,
-                max_rad_err_m: 0.035,
-                min_ssim: 0.94,
-                max_fg_de2000: 25.0,
-                reason: "scene-core/src/grease_pencil/modifiers.rs SplitMix64 hash vs Blender BLI_noise::perlin table",
             },
             KnownDeltaBudget {
                 id: "25_mod_outline",

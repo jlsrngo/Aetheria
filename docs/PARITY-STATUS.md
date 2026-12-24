@@ -10,7 +10,7 @@
 | Domain | Oracle Gate / Suite | Status (B1) | Observed Metrics |
 |---|---|---|---|
 | **Geometry** | `cargo test -p geometry --test blender_golden -- --ignored` (`scripts/generate-blender-golden.py`) | **Verified (33/33)** | `33 passed; 0 failed` (`< 1e-6` exact vertex parity on `bevel_all`, `bevel_width`, `bevel_depth`, `solidify`, `extrude`, `inset`, `poke`, `triangulate`, `beautify_area`, `subsurf_l1/l2`, `smooth_1/3`, `convex_hull`, `dual_mesh`, `deform_stretch_z`, `lattice_corner`, `cast_sphere_05`, `edgesplit_sphere`, `gn_mesh_cube_sub3`, etc.; 8 Blender→Aetheria + 7 Aetheria→Blender IO roundtrips). |
-| **Grease Pencil** | `cargo test -p scene-core --test gp_blender_parity` (`benchmarks/gp_parity/generate_blender_gp_fixtures.py`) | **Verified (53 PASS / 6 Budgeted PARTIAL / 0 FAIL / 0 GAP)** | `59` scenarios (`53 PASS` including `07_dots_and_squares` `ssim=0.9964` and `34e_fx_wave` `ssim=0.9915 fg_de=4.68`; `6` remaining scenarios gated by explicit per-scenario `KnownDeltaBudget` bounds). |
+| **Grease Pencil** | `cargo test -p scene-core --test gp_blender_parity` (`benchmarks/gp_parity/generate_blender_gp_fixtures.py`) | **Verified (54 PASS / 5 Budgeted PARTIAL / 0 FAIL / 0 GAP)** | `59` scenarios (`54 PASS` including `07_dots_and_squares` `ssim=0.9964`, `34e_fx_wave` `ssim=0.9915 fg_de=4.68`, and `20d_mod_noise` `< 1e-6` exact via `material::bli_hash_int_*`); `5` remaining EEVEE-TAA scenarios gated by explicit per-scenario `KnownDeltaBudget` bounds. |
 | **Audio & Loudness** | `cargo test -p scene-core --test audio_blender_parity_e2e -- --include-ignored` | **Blender VSE/Audaspace Verified; S9 FFmpeg CI-Only locally** | `5/5` Rust/Python/UnifiedScene & live Blender 5.3.1 suites passed (`11` Blender VSE/3D Speaker scenarios with `mixdown(accuracy=16)`). `audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels` failed locally due to missing `ffmpeg.exe` (`#[ignore]`; executed in CI `audio-blender-parity`). |
 | **Physics** | `cargo test -p motion --test blender_physics_parity -- --include-ignored` (`scripts/generate-blender-physics-golden.py`, `e2e/oracle/physics/run.ps1`) | **Partial (tight on RB/Wind/Ocean-scale/Smoke/Vortex; large deltas on SoftBody/Cloth/Hair/DynamicPaint/Liquid/Ocean-RMS)** | RB freefall `0.00371 m`; RB stack `0.00478 m`; Wind `0.00000`; Ocean `scale_ratio` `0.00000`; Smoke f20 `0.00064 m`; Vortex f30 `max_pos_err=0.02102 m` (`r=1.13114` vs `1.12338`); **Deltas:** SoftBody goal=0.5 `avg_y 1.65640` vs `1.86594` (`max_d 0.328`); Cloth f45 `avg_y 0.4698` vs `0.4981` (`max_d 0.303`); Hair BVH `tip_y 1.5881` vs `1.0086`; Dynamic Paint `[-0.12, 0.027]` vs `[-0.241, 0.078]`; Ocean `rms_h(t=0) 0.870` vs `0.699`; Liquid `com_y 0.124` vs `0.250`. |
 | **Rigging** | `cargo test -p rigging --test blender_rigging_parity -- --include-ignored` (`scripts/generate-blender-rigging-golden.py`, `e2e/oracle/rigging/run.ps1`) | **Verified (`5/5` parity, `198` golden checks — `< 1e-5` exact)** | All 5 B3 `blender_rest_frame` bugs fixed: `< 1e-5` exact parity on `fk_chain_roll` (`1.47e-6`), `fk_chain_scale_full` (`7.22e-7`), `fk_chain_scale_none` (`4.79e-7`), `ctrl`/`copy_loc`/`copy_rot`/`lim_loc`/`lim_rot` (`<= 1.19e-6`), `DampedTrack`/`mover`/`ChildOf` (`<= 6.11e-7`), LBS (`<= 7.18e-7`), DQS (`<= 3.77e-7`), and `FABRIK` IK reach (`4.30e-7` / `5.06e-7`, `tail_vs_blender <= 1.00e-4`). Remaining documented differences: `Itasc` DLS reach (`3.04e-2` / `3.70e-2`) and `pole_angle` bend-plane reference axis (`upper_tail_err=0.982 m`). |
@@ -42,18 +42,18 @@
 - `uv_unwrap_abf` (`0.9341` vs `0.9729`, tol `0.08`) & `uv_unwrap_lscm` (`0.7023` vs `0.7656`, tol `0.13`): single-pass Newton/conformal packing difference (`uv_pack_cube` fixed via `PACK_MARGIN_SCALED` in `core/geometry/src/core/surface/uv/edit.rs:348-371` -> `0.63504` vs `0.63578`).
 
 ### Grease Pencil (`core/scene-core/tests/gp_blender_parity.rs`)
-Fixed in B1:
+Fixed in B1 & B2:
 - `07_dots_and_squares`: continuous stroke arc-length dot spacing in `core/scene-core/src/grease_pencil/mod.rs:2094` (`PASS`: `ssim=0.9964, fg_de=3.57`).
 - `34e_fx_wave`: angular period + GL centered bottom-up wave coordinates in `core/render-gpu/src/pipeline/gp_fx.rs:514-530` & `core/scene-core/tests/gp_blender_parity.rs` (`PASS`: `ssim=0.9915, fg_de=4.68`).
+- `20d_mod_noise`: ported Blender 5.3.1 `MOD_grease_pencil_noise.cc` / `BLI_hash_c.hh` (`BLI_hash_int_2d`, `BLI_hash_int_01`, `BLI_hash_string`) into single-owner `core/material/src/core/synthesis/noise3d.rs` and extracted `core/scene-core/src/grease_pencil/noise_modifier.rs` (`<= 1e-6` exact across all 17 points; removed from `KNOWN_DELTA_BUDGETS`).
 
 Active `KNOWN_DELTA_BUDGETS` (all enforced by `max_pos_err_m`, `max_rad_err_m`, `min_ssim`, `max_fg_de2000`):
 1. `15_depth_order_3d_occlusion` (`pos<=1e-4, rad<=1e-4, ssim>=0.96, fg_de<=9.0`): sub-pixel depth AA vs Blender EEVEE 16-sample TAA (`fg_de=8.46`).
-2. `20d_mod_noise` (`pos<=0.05, rad<=0.035, ssim>=0.94, fg_de<=25.0`): SplitMix64/FNV noise in `core/scene-core/src/grease_pencil/modifiers.rs` vs `BLI_noise::perlin` (`pos=0.0438m, rad=0.0293m, fg_de=23.24`).
-3. `25_mod_outline` (`pos<=1e-4, rad<=1e-4, ssim>=0.98, fg_de<=10.5`): perimeter outline AA edge vs Blender EEVEE TAA (`fg_de=9.88`).
-4. `29b_mod_weight_prox` (`pos<=1e-4, rad<=1e-4, ssim>=0.99, fg_de<=8.2`): hardware GPU passes at `fg_de=7.97`; CI WARP software rasterizer reaches `8.00`.
-5. `31_mod_lineart` (`pos<=1e-4, rad<=1e-4, ssim>=0.98, fg_de<=10.0`): LineArt crease AA stroke thickness vs EEVEE TAA (`fg_de=9.37`).
-6. `34d_fx_pixelize` (`pos<=1e-4, rad<=1e-4, ssim>=0.91, fg_de<=15.0`): crisp 3x3 cell box in `core/render-gpu/src/pipeline/gp_fx.rs:402-416` vs Blender `FX_PIXEL` `use_antialiasing` cross-cell halo (`fg_de=14.26`).
-7. `36c_material_texture` (`pos<=1e-4, rad<=1e-4, ssim>=0.955, fg_de<=9.2`): UV texture border AA filtering vs EEVEE TAA (`fg_de=8.65`).
+2. `25_mod_outline` (`pos<=1e-4, rad<=1e-4, ssim>=0.98, fg_de<=10.5`): perimeter outline AA edge vs Blender EEVEE TAA (`fg_de=9.88`).
+3. `29b_mod_weight_prox` (`pos<=1e-4, rad<=1e-4, ssim>=0.99, fg_de<=8.2`): hardware GPU passes at `fg_de=7.97`; CI WARP software rasterizer reaches `8.00`.
+4. `31_mod_lineart` (`pos<=1e-4, rad<=1e-4, ssim>=0.98, fg_de<=10.0`): LineArt crease AA stroke thickness vs EEVEE TAA (`fg_de=9.37`).
+5. `34d_fx_pixelize` (`pos<=1e-4, rad<=1e-4, ssim>=0.91, fg_de<=15.0`): crisp 3x3 cell box in `core/render-gpu/src/pipeline/gp_fx.rs:402-416` vs Blender `FX_PIXEL` `use_antialiasing` cross-cell halo (`fg_de=14.26`).
+6. `36c_material_texture` (`pos<=1e-4, rad<=1e-4, ssim>=0.955, fg_de<=9.2`): UV texture border AA filtering vs EEVEE TAA (`fg_de=8.65`).
 
 ### Audio (`core/scene-core/tests/audio_blender_parity_e2e.rs`)
 - **Assertion tightening:** `27` loosened/non-golden asserts replaced with `31` tightened/golden asserts out of `70` total assert calls; `accuracy=16` added on `S1..S7b` Blender mixdowns.

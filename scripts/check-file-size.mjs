@@ -13,7 +13,7 @@ const ALLOWLIST = {
   "core/rigging/src/core/deform/skinning.rs": 3740,
   "core/material/src/core/graph/evaluator.rs": 3639,
   "core/material/src/core/graph/ir.rs": 3578,
-  "core/scene-core/src/grease_pencil/modifiers.rs": 3468,
+  "core/scene-core/src/grease_pencil/modifiers.rs": 3393,
   "ui/src/panels/settings/view.rs": 3462,
   "core/geometry/src/modifiers/tests.rs": 3350,
   "core/geometry/src/core/model/ops.rs": 3293,
