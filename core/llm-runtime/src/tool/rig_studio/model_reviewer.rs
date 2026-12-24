@@ -3,7 +3,6 @@ use crate::tool::rig_studio::reference_analyzer::{
 };
 use serde_json::{json, Value};
 use std::collections::VecDeque;
-use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct GlbPartBounds {
