@@ -212,7 +212,9 @@ pub fn dissolve_edges_ex(
                 continue;
             }
             let mut nbrs = adjacency[v].iter().copied();
-            let (n1, n2) = (nbrs.next().unwrap(), nbrs.next().unwrap());
+            let (Some(n1), Some(n2)) = (nbrs.next(), nbrs.next()) else {
+                continue;
+            };
             let canon = |x: usize, y: usize| if x < y { (x, y) } else { (y, x) };
             let is_chain = chain_edges.contains(&canon(v, n1))
                 || chain_edges.contains(&canon(v, n2));
@@ -765,7 +767,9 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         if !well_formed || next_of.is_empty() {
             continue;
         }
-        let start = *next_of.keys().next().unwrap();
+        let Some(&start) = next_of.keys().next() else {
+            continue;
+        };
         let mut loop_verts: Vec<usize> = Vec::with_capacity(next_of.len());
         let mut current = start;
         loop {
