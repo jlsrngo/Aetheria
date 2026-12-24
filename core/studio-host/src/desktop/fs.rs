@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(write_resp.status(), StatusCode::FORBIDDEN);
         assert_eq!(get_active_workspace_root(), before_root);
         assert_eq!(
-            std::fs::read_to_string(&outside_file).unwrap(),
+            std::fs::read_to_string(&outside_file).expect("read outside file"),
             "TOP_SECRET"
         );
 
