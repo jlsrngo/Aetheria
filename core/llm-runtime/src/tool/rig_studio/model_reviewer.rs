@@ -336,8 +336,23 @@ pub fn review_glb_bytes(bytes: &[u8], label: &str) -> Result<Value, String> {
         }));
     }
 
+    let is_intentional_cavity = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("eye_dark")
+            || lower.contains("mouth_gap")
+            || lower.contains("cavity")
+            || lower.contains("socket")
+            || lower.contains("pupil")
+            || lower.contains("iris")
+            || lower.contains("inner_")
+            || lower.contains("core_")
+    };
+
     let mut buried_parts = Vec::new();
     for p in &parts {
+        if is_intentional_cavity(&p.name) {
+            continue;
+        }
         let pv = p.volume();
         if pv <= 1e-9 {
             continue;
@@ -457,6 +472,7 @@ pub fn execute_review_model_action(workspace_dir: &str, args: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn reviews_real_generated_glbs_for_floating_and_buried_parts() {
