@@ -142,7 +142,7 @@ impl<'de> Deserialize<'de> for BindingSelector {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant, reason = "hot-path enum kept inline to avoid per-item heap indirection")]
 pub enum BindingTarget {
     Name(String),
     Inline(MaterialRef),

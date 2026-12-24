@@ -199,7 +199,7 @@ pub fn rasterize_uv_stamp(canvas: &mut PaintCanvas, uv: [f32; 2], stamp: &BrushS
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn rasterize_3d_stamp(
     canvas: &mut PaintCanvas,
     _mesh: &PolyMesh,
@@ -854,7 +854,7 @@ impl SmudgeState {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn rasterize_3d_stroke_advanced(
     canvas: &mut PaintCanvas,
     mesh: &PolyMesh,
@@ -1229,7 +1229,7 @@ fn collect_3d_dab_texels(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn soften_sharpen_3d_stamp(
     canvas: &mut PaintCanvas,
     mesh: &PolyMesh,
@@ -1414,7 +1414,7 @@ pub struct ProjectImageTransform {
     pub rotation_rad: f32,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn rasterize_3d_project_image(
     canvas: &mut PaintCanvas,
     mesh: &PolyMesh,

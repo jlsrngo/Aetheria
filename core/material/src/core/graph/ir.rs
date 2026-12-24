@@ -3158,7 +3158,7 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant, reason = "hot-path enum kept inline to avoid per-item heap indirection")]
 pub enum MaterialRef {
     Preset {
         preset: String,
