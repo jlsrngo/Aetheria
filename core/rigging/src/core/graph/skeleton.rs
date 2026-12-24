@@ -1236,10 +1236,11 @@ impl RigSkeleton {
             parent = Some(id.clone());
             ids.push(id);
         }
-        let last = ids.last().cloned().unwrap();
-        for b in self.bones.values_mut() {
-            if b.parent.as_deref() == Some(bone_id) && !ids.contains(&b.id) {
-                b.parent = Some(last.clone());
+        if let Some(last) = ids.last() {
+            for b in self.bones.values_mut() {
+                if b.parent.as_deref() == Some(bone_id) && !ids.contains(&b.id) {
+                    b.parent = Some(last.clone());
+                }
             }
         }
         Ok(ids)
@@ -1601,7 +1602,9 @@ pub fn resample_path_uniform(points: &[Vec3], spacing: f32) -> Vec<Vec3> {
         out.push(points[seg - 1].lerp(points[seg], u));
         d += spacing;
     }
-    out.push(*points.last().unwrap());
+    if let Some(&last) = points.last() {
+        out.push(last);
+    }
     out
 }
 
