@@ -890,11 +890,13 @@ fn cdt_bridge_hole(
     if hole.is_empty() || outer.is_empty() {
         return outer;
     }
-    let (m_hi, &(_, m_pt)) = hole
+    let Some((m_hi, &(_, m_pt))) = hole
         .iter()
         .enumerate()
         .max_by(|(_, (_, a)), (_, (_, b))| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
-        .unwrap();
+    else {
+        return outer;
+    };
 
     let n = outer.len();
     let mut best_x = f64::INFINITY;
