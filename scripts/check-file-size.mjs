@@ -5,7 +5,6 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const MAX_LINES = 2000;
 
 const ALLOWLIST = {
-  "core/scene-core/src/compositor/dag.rs": 4586,
   "core/geometry/src/core/shaping/deform/sculpt.rs": 3775,
   "core/geometry/src/core/io/fbx.rs": 3248,
   "core/geometry/src/core/model/ops.rs": 2193,
