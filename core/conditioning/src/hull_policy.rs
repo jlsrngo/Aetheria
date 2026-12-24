@@ -5,7 +5,7 @@ pub const NUM_FEATURES: usize = 16;
 
 pub const SPLIT_FRACS: [f64; 7] = [0.12, 0.22, 0.35, 0.50, 0.65, 0.78, 0.88];
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn extract_plane_features(
     tris: &[[Vec3; 3]],
     axis: Vec3,

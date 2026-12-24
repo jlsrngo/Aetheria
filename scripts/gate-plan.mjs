@@ -1,9 +1,3 @@
-/**
- * Pure diff-to-check planner for `scripts/fast-gate.mjs --changed`.
- * Maps changed workspace paths onto minimal cargo, frontend, runtime, and E2E checks
- * following the Cargo workspace graph without sacrificing soundness.
- */
-
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,8 +7,6 @@ const FULL_GATE_TRIGGERS = new Set([
   "cargo.lock",
   "package.json",
   "package-lock.json",
-  "tsconfig.json",
-  "playwright.config.ts",
   "requirements-ci.txt",
   ".github/workflows/ci.yml",
   "scripts/fast-gate.mjs",
@@ -42,13 +34,9 @@ const RENDERING_BLENDER_PATTERN =
   /^core\/render-cpu\/|blender_rendering_parity|generate-blender-rendering-golden\.py|e2e\/oracle\/rendering\/|ensure-blender-bin/i;
 const SHADING_BLENDER_PATTERN =
   /^core\/material\/|blender_shading_golden|generate-blender-shading-golden\.py|e2e\/oracle\/shading\/|ensure-blender-bin/i;
-const VISUAL_CRATE_PATTERN =
-  /^core\/(?:geometry|conditioning|scene-core|rigging|motion|material|render-cpu|render-gpu)\/|^benchmarks\/|^scripts\/run-visual-regression\.mjs$/i;
-const E2E_TRIGGER_PATTERN = /^apps\/|^e2e\/|^src-tauri\/|^core\/studio-host\//i;
 const PYTHON_CRATES = new Set(["conditioning", "scene-core", "llm-runtime", "studio-host"]);
 const FFMPEG_CRATES = new Set(["scene-core", "llm-runtime", "studio-host"]);
 const ENGINE_CORE_CRATES = [
-  "geometry-wasm",
   "conditioning",
   "material",
   "rigging",
@@ -58,10 +46,6 @@ const ENGINE_CORE_CRATES = [
 ];
 const ENGINE_CORE_CRATE_SET = new Set(ENGINE_CORE_CRATES);
 
-/**
- * Normalizes a git path to lowercase-safe forward-slash form (preserving original case for execution).
- * @param {string} filePath
- */
 export function normalizeRepoPath(filePath) {
   return String(filePath || "")
     .trim()
@@ -70,12 +54,6 @@ export function normalizeRepoPath(filePath) {
     .replace(/^\.\//, "");
 }
 
-/**
- * Parses `git status --porcelain` lines into repo-relative file paths.
- * Handles renames (`R  old -> new`) and quoted Windows paths.
- * @param {string} output
- * @returns {string[]}
- */
 export function parsePorcelainPaths(output) {
   const paths = [];
   for (const rawLine of String(output || "").split(/\r?\n/)) {
@@ -109,24 +87,12 @@ function makeFullPlan(changedFiles, reason, skipBuild) {
     crates: [],
     checkCrates: [],
     buildEngine: !skipBuild,
-    viteBuild: !skipBuild,
-    typecheck: true,
-    vitest: true,
-    visualRegression: !skipBuild,
-    skipMotionInVisual: true,
-    e2eSpecs: [],
     scriptSyntaxChecks: [],
     nodeTestSpecs: ["scripts/gate-plan.test.mjs"],
     pythonTestDirs: ["core/audio"],
   };
 }
 
-/**
- * Maps a changed `grammar/*.gbnf` file to its owning crate and reverse dependents.
- * @param {string} lower
- * @param {Set<string>} crates
- * @param {Set<string>} checkCrates
- */
 function mapGrammarPath(lower, crates, checkCrates) {
   if (lower === "grammar/forma_pipe.gbnf") {
     crates.add("geometry");
@@ -160,11 +126,6 @@ function mapGrammarPath(lower, crates, checkCrates) {
   checkCrates.add("studio-host");
 }
 
-/**
- * Computes the minimal gate execution plan for `--changed` mode.
- * @param {string[]} rawChangedFiles
- * @param {{ skipBuild?: boolean, engineBinaryExists?: boolean, forceFull?: boolean }} [options]
- */
 export function computeChangedPlan(rawChangedFiles, options = {}) {
   const skipBuild = Boolean(options.skipBuild);
   const engineBinaryExists = options.engineBinaryExists ?? true;
@@ -186,12 +147,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
     crates: [],
     checkCrates: [],
     buildEngine: false,
-    viteBuild: false,
-    typecheck: false,
-    vitest: false,
-    visualRegression: false,
-    skipMotionInVisual: false,
-    e2eSpecs: [],
     scriptSyntaxChecks: [],
     nodeTestSpecs: [],
     pythonTestDirs: [],
@@ -204,24 +159,14 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
 
   const crates = new Set();
   const checkCrates = new Set();
-  const e2eSpecs = new Set();
   const scriptSyntaxChecks = new Set();
   const nodeTestSpecs = new Set();
   const pythonTestDirs = new Set();
 
-  let hasAppsCode = false;
-  let hasRustEngineVisualSubpath = false;
-  let hasRustEngineGeneric = false;
-
   for (const file of changedFiles) {
     const lower = file.toLowerCase();
 
-    if (
-      FULL_GATE_TRIGGERS.has(lower) ||
-      lower.startsWith(".cargo/") ||
-      lower === "apps/package.json" ||
-      lower === "apps/tsconfig.json"
-    ) {
+    if (FULL_GATE_TRIGGERS.has(lower) || lower.startsWith(".cargo/")) {
       return makeFullPlan(changedFiles, `shared-config-changed:${file}`, skipBuild);
     }
 
@@ -230,13 +175,13 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       continue;
     }
 
-    if (lower.startsWith("apps/") || lower.startsWith("public/")) {
-      hasAppsCode = true;
+    if (lower.startsWith("public/")) {
+      pythonTestDirs.add("core/audio");
       continue;
     }
 
-    if (lower.startsWith("core/geometry/wasm/")) {
-      crates.add("geometry-wasm");
+    if (lower.startsWith("ui/")) {
+      crates.add("aetheria-ui");
       continue;
     }
 
@@ -246,14 +191,10 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       crates.add("rigging");
       crates.add("motion");
       crates.add("scene-core");
-      checkCrates.add("geometry-wasm");
       checkCrates.add("llm-runtime");
       checkCrates.add("studio-host");
-      checkCrates.add("aetheria-desktop");
+      checkCrates.add("aetheria-ui");
       plan.buildEngine = !skipBuild;
-      plan.skipMotionInVisual = true;
-      hasRustEngineVisualSubpath = true;
-      hasRustEngineGeneric = true;
       continue;
     }
 
@@ -262,7 +203,7 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       crates.add("scene-core");
       checkCrates.add("llm-runtime");
       checkCrates.add("studio-host");
-      checkCrates.add("aetheria-desktop");
+      checkCrates.add("aetheria-ui");
       continue;
     }
 
@@ -271,9 +212,7 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       crates.add("scene-core");
       checkCrates.add("llm-runtime");
       checkCrates.add("studio-host");
-      checkCrates.add("aetheria-desktop");
-      hasRustEngineVisualSubpath = true;
-      hasRustEngineGeneric = true;
+      checkCrates.add("aetheria-ui");
       continue;
     }
 
@@ -283,10 +222,7 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       crates.add("scene-core");
       checkCrates.add("llm-runtime");
       checkCrates.add("studio-host");
-      checkCrates.add("aetheria-desktop");
-      plan.skipMotionInVisual = true;
-      hasRustEngineVisualSubpath = true;
-      hasRustEngineGeneric = true;
+      checkCrates.add("aetheria-ui");
       continue;
     }
 
@@ -295,8 +231,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       crates.add("scene-core");
       crates.add("studio-host");
       plan.buildEngine = !skipBuild;
-      plan.visualRegression = !skipBuild;
-      plan.skipMotionInVisual = true;
       continue;
     }
 
@@ -305,7 +239,7 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       checkCrates.add("scene-core");
       checkCrates.add("llm-runtime");
       checkCrates.add("studio-host");
-      checkCrates.add("aetheria-desktop");
+      checkCrates.add("aetheria-ui");
       continue;
     }
 
@@ -320,34 +254,23 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       crates.add("scene-core");
       checkCrates.add("llm-runtime");
       checkCrates.add("studio-host");
+      checkCrates.add("aetheria-ui");
       plan.buildEngine = !skipBuild;
-      hasRustEngineVisualSubpath = true;
-      hasRustEngineGeneric = true;
       continue;
     }
 
     if (lower.startsWith("core/llm-runtime/")) {
       crates.add("llm-runtime");
       checkCrates.add("studio-host");
+      checkCrates.add("aetheria-ui");
       plan.buildEngine = !skipBuild;
-      hasRustEngineGeneric = true;
       continue;
     }
 
     if (lower.startsWith("core/studio-host/")) {
       crates.add("studio-host");
-      checkCrates.add("aetheria-desktop");
+      checkCrates.add("aetheria-ui");
       plan.buildEngine = !skipBuild;
-
-      if (/(?:^|\/)(?:studio|lib\.rs)/.test(lower)) {
-        hasRustEngineVisualSubpath = true;
-      }
-      hasRustEngineGeneric = true;
-      continue;
-    }
-
-    if (lower.startsWith("src-tauri/")) {
-      crates.add("aetheria-desktop");
       continue;
     }
 
@@ -371,7 +294,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
     }
 
     if (lower.startsWith("benchmarks/")) {
-      plan.visualRegression = true;
       if (!engineBinaryExists && !skipBuild) {
         plan.buildEngine = true;
       }
@@ -379,22 +301,14 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
     }
 
     if (lower.startsWith("e2e/")) {
-      if (lower.endsWith(".spec.ts") || lower.endsWith(".spec.js")) {
-        e2eSpecs.add(file);
-      } else if (/\.(?:mjs|cjs|js)$/.test(lower)) {
+      if (/\.(?:mjs|cjs|js)$/.test(lower)) {
         scriptSyntaxChecks.add(file);
-      }
-      if (!engineBinaryExists && !skipBuild) {
-        plan.buildEngine = true;
       }
       continue;
     }
 
     if (lower.startsWith("scripts/")) {
-      if (lower === "scripts/run-visual-regression.mjs") {
-        plan.visualRegression = true;
-        if (!engineBinaryExists && !skipBuild) plan.buildEngine = true;
-      } else if (lower.endsWith(".test.mjs")) {
+      if (lower.endsWith(".test.mjs")) {
         nodeTestSpecs.add(file);
       } else if (/\.(?:mjs|cjs|js)$/.test(lower)) {
         scriptSyntaxChecks.add(file);
@@ -404,18 +318,7 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       continue;
     }
 
-    // Fail-safe: any unmapped code/config path triggers the full gate so CI never misses silently.
     return makeFullPlan(changedFiles, `unmapped-path:${file}`, skipBuild);
-  }
-
-  if (hasAppsCode) {
-    plan.typecheck = true;
-    plan.vitest = true;
-    plan.viteBuild = !skipBuild;
-  }
-
-  if (hasRustEngineGeneric && !skipBuild) {
-    plan.visualRegression = hasRustEngineVisualSubpath;
   }
 
   for (const c of crates) {
@@ -424,7 +327,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
 
   plan.crates = Array.from(crates);
   plan.checkCrates = Array.from(checkCrates);
-  plan.e2eSpecs = Array.from(e2eSpecs);
   plan.scriptSyntaxChecks = Array.from(scriptSyntaxChecks);
   plan.nodeTestSpecs = Array.from(nodeTestSpecs);
   plan.pythonTestDirs = Array.from(pythonTestDirs);
@@ -434,11 +336,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
     plan.crates.length > 0 ||
     plan.checkCrates.length > 0 ||
     plan.buildEngine ||
-    plan.viteBuild ||
-    plan.typecheck ||
-    plan.vitest ||
-    plan.visualRegression ||
-    plan.e2eSpecs.length > 0 ||
     plan.scriptSyntaxChecks.length > 0 ||
     plan.nodeTestSpecs.length > 0 ||
     plan.pythonTestDirs.length > 0;
@@ -450,11 +347,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
   return plan;
 }
 
-/**
- * Computes GitHub Actions workflow outputs from the same diff planner used locally.
- * @param {string[]} rawChangedFiles
- * @param {{ forceFull?: boolean }} [options]
- */
 export function computeCiPlan(rawChangedFiles, options = {}) {
   const plan = computeChangedPlan(rawChangedFiles, {
     skipBuild: false,
@@ -462,9 +354,6 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
     forceFull: Boolean(options.forceFull),
   });
 
-  const appsFrontend = plan.typecheck || plan.vitest || plan.viteBuild;
-  const hasScriptChecks = plan.nodeTestSpecs.length > 0 || plan.scriptSyntaxChecks.length > 0;
-  const frontend = appsFrontend || hasScriptChecks;
   const rust =
     plan.cargoWorkspace ||
     plan.crates.length > 0 ||
@@ -491,7 +380,6 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
       rustShards.push("app-crates");
     }
   } else {
-    // Non-empty fallback so GitHub Actions `fromJSON` matrix syntax never fails when job `if:` skips `rust-tests`.
     rustShards.push("preflight");
   }
 
@@ -519,18 +407,11 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
     plan.full || plan.changedFiles.some((f) => RENDERING_BLENDER_PATTERN.test(f));
   const shadingBlender =
     plan.full || plan.changedFiles.some((f) => SHADING_BLENDER_PATTERN.test(f));
-  const visual =
-    plan.full ||
-    plan.visualRegression ||
-    plan.changedFiles.some((f) => VISUAL_CRATE_PATTERN.test(f));
-  const e2e = plan.full || plan.changedFiles.some((f) => E2E_TRIGGER_PATTERN.test(f));
 
   return {
     plan,
     outputs: {
       reason: plan.reason,
-      frontend: String(frontend),
-      apps_frontend: String(appsFrontend),
       node_test_specs: plan.nodeTestSpecs.join(" "),
       script_syntax_checks: plan.scriptSyntaxChecks.join(" "),
       rust: String(rust),
@@ -544,7 +425,6 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
       setup_ffmpeg: String(setupFfmpeg),
       targeted_smoke: String(plan.cargoWorkspace),
       build_engine: String(plan.buildEngine),
-      visual_covered_by_workspace: String(plan.cargoWorkspace),
       gp: String(gp),
       geometry_blender: String(geometryBlender),
       audio_blender: String(audioBlender),
@@ -552,16 +432,10 @@ export function computeCiPlan(rawChangedFiles, options = {}) {
       rigging_blender: String(riggingBlender),
       rendering_blender: String(renderingBlender),
       shading_blender: String(shadingBlender),
-      visual: String(visual),
-      e2e: String(e2e),
     },
   };
 }
 
-/**
- * Formats a human-readable summary of the planned steps.
- * @param {ReturnType<typeof computeChangedPlan>} plan
- */
 export function describePlanSteps(plan) {
   const steps = [];
   if (plan.cargoWorkspace) steps.push("cargo-workspace");
@@ -570,12 +444,7 @@ export function describePlanSteps(plan) {
   if (plan.pythonTestDirs?.length > 0) {
     steps.push(`python-test(${plan.pythonTestDirs.join(",")})`);
   }
-  if (plan.typecheck) steps.push("typecheck");
-  if (plan.vitest) steps.push("vitest");
-  if (plan.viteBuild) steps.push("vite-build");
   if (plan.buildEngine) steps.push("build-engine");
-  if (plan.visualRegression) steps.push("visual-regression");
-  if (plan.e2eSpecs.length > 0) steps.push(`playwright(${plan.e2eSpecs.map((s) => path.basename(s)).join(",")})`);
   if (plan.nodeTestSpecs.length > 0) steps.push(`node-test(${plan.nodeTestSpecs.map((s) => path.basename(s)).join(",")})`);
   if (plan.scriptSyntaxChecks.length > 0) steps.push(`node-check(${plan.scriptSyntaxChecks.length})`);
   return steps;

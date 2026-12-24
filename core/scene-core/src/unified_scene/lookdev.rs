@@ -78,7 +78,7 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn apply_viewport_brush(
         &mut self,
         entity_id: &str,
@@ -345,7 +345,7 @@ impl UnifiedScene {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn apply_viewport_brush_ex(
         &mut self,
         entity_id: &str,

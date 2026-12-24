@@ -1,5 +1,5 @@
 # GitHub Linguist Overrides
-# Highlight actual engine & workstation source code (Rust backend + React/TypeScript UI)
+# Highlight actual engine & workstation source code (Rust backend + GPUI UI)
 
 # Documentation & Specifications
 docs/** linguist-documentation
@@ -17,7 +17,6 @@ workspace/** linguist-generated
 
 # Vendored ArtCraft bundles ship Subresource Integrity hashes over their exact bytes.
 # Any EOL conversion on checkout breaks SRI and the WASM app never boots.
-apps/public/artcraft/** -text
 
 # Detectable UI Styling & Markup
 *.css linguist-detectable=true

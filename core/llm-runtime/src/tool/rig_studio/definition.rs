@@ -4,8 +4,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
-            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `analyze_reference` (pure-Rust image-to-JSON silhouette/contour/palette analyzer + optional IoU comparison for non-vision LLMs), `universal_build`, `unified_character` (full 6-engine pipeline), `unified_set_motion` (apply `aetheria.universal-motion/v1` doc to a registered `sceneId`), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
+            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "review_model", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `analyze_reference` (pure-Rust image-to-JSON silhouette/contour/palette analyzer + optional IoU comparison for non-vision LLMs), `review_model` (pure-Rust 3D GLB self-review checking grounding, floating/disconnected parts, buried/occluded parts, quality score, and optional reference IoU comparison), `universal_build`, `unified_character` (full 6-engine pipeline), `unified_set_motion` (apply `aetheria.universal-motion/v1` doc to a registered `sceneId`), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
         },
         "topic": { "type": "string", "enum": ["capabilities", "styles", "plan", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic or Forma progressive spec topic." }
     }) {
@@ -26,6 +26,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect` or `forma_export`." },
         "referencePath": { "type": "string", "description": "Optional workspace-relative reference `.glb`/`.obj`/`.stl` for `forma_inspect` quantitative comparison (Chamfer, Hausdorff, Volumetric IoU, Normal Consistency)." },
         "comparePath": { "type": "string", "description": "Optional workspace-relative rendered preview PNG for `analyze_reference` silhouette IoU & quadrant delta comparison against `inputPath`." },
+        "previousScore": { "type": "number", "description": "Optional previous `qualityScore` for `review_model` to compute `scoreDelta`, `regressed`, and rollback recommendation (`ROLLBACK_RECOMMENDED` / `KEEP_IMPROVEMENT` / `NEUTRAL`)." },
         "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` / `unified_character` / `unified_render_video` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`, `.blend`, `.mp4`)." },
         "outputPaths": { "type": "array", "items": { "type": "string" }, "description": "Batch workspace-relative destination files for `forma_pipe` / `forma_export`." },
         "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png", "blend"], "description": "Target export format for `forma_export` or `forma_pipe`." },
@@ -120,7 +121,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "rig_studio",
-            "description": "Drives Aetheria's single-authority 3D engine pipeline (ConstructionIr -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core -> Jolteon/wgpu Render -> GLB). Forma/Sculta uses strictly Z-up coordinates (+X width, +Y depth, +Z height, floor at Z=0); GLB export converts Z-up to glTF Y-up automatically. Do not mix Y-up and Z-up.",
+            "description": "Drives Aetheria's single-authority 3D engine pipeline (ConstructionIr -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core -> Jolteon/wgpu Render -> GLB). Forma/Sculta uses strictly Z-up coordinates (+X width, +Y depth, +Z height, floor at Z=0); GLB export converts Z-up to glTF Y-up automatically. Do not mix Y-up and Z-up. For characters/skeletons, carve recessed eye/nose sockets with boolean cut(...), sculpt flat contours with extrude2d(...), and build articulated fingers/toes with tube(...) rather than blocky boxes.",
             "parameters": {
                 "type": "object",
                 "properties": Value::Object(props),

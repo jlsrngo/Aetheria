@@ -609,14 +609,13 @@ fn parse_path_d_ex(d: &str) -> Vec<ParsedSvgPath> {
             flush(&mut cur_num, &mut toks);
             toks.push((c, 0.0));
         } else if c == '-' || c == '+' || c == '.' || c.is_ascii_digit() {
-            if (c == '-' || c == '+')
+            if ((c == '-' || c == '+')
                 && !cur_num.is_empty()
                 && cur_num != "-"
                 && cur_num != "+"
-                && !cur_num.ends_with(['e', 'E'])
+                && !cur_num.ends_with(['e', 'E']))
+                || (c == '.' && cur_num.contains('.'))
             {
-                flush(&mut cur_num, &mut toks);
-            } else if c == '.' && cur_num.contains('.') {
                 flush(&mut cur_num, &mut toks);
             }
             cur_num.push(c);

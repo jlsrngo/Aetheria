@@ -6,7 +6,7 @@ This document summarizes Aetheria’s **single product focus**, the **9-stage 3D
 
 ## 1. Product Goal
 
-**Aetheria** is an **AI-Native 3D Animation Production Engine & Studio** (Tauri v2 + Rust + React) focused on one clear end-to-end production loop:
+**Aetheria** is an **AI-Native 3D Animation Production Engine & Studio** (native GPUI + Rust) focused on one clear end-to-end production loop:
 
 > **Create 3D assets -> rig & animate them with physics -> synthesize & integrate voiceover/SFX audio -> render high-quality video output.**
 
@@ -21,13 +21,13 @@ Fundamental difference from traditional 3D tools:
 | # | Pipeline Stage | Authoritative Owner (Implement Improvements Here) |
 |---|---|---|
 | **1** | **Semantic Construction Planning** | `core/scene-core/src/construction/` (`ConstructionIr`, grammar, dependency planner) |
-| **2** | **3D Modeling, Modifiers & Stroke FX** | `core/geometry` (`src/core/`, `src/modifiers/`, `src/stroke_fx/`, `src/lang/`, `src/print/`) + `core/geometry/wasm` |
+| **2** | **3D Modeling, Modifiers & Stroke FX** | `core/geometry` (`src/core/`, `src/modifiers/`, `src/stroke_fx/`, `src/lang/`, `src/print/`) |
 | **3** | **Mesh Conditioning & UV Packing** | `core/conditioning` (repair, remesh, quadrify, near-linear UV pack via `hullyeah_bridge.rs`) |
 | **4** | **Material Graph & 3D Texture Baking** | `core/material` (Material IR, evaluator, 3D baker) + `core/scene-core/src/{style_pack,material_painter}.rs` |
 | **5** | **Rigging, IK, Skinning & Shape Keys** | `core/rigging` (GVB/CoR/DQS/LBS bind, FABRIK IK solve, hygiene lint, `ShapeKeyBank` pose drivers & lip-sync) |
 | **6** | **Animation, Motion Evaluation & Physics / Cloth** | `core/motion` (Universal Motion IR, JoltPhysics rigid bodies/ragdolls/character, XPBD cloth/strands, secondary springs, particles) |
 | **7** | **Spatial BVH & GPU / Offline Rendering** | `core/render-gpu` (`wgpu` + WGSL: Anime Film #1, Stylized 3D, Semi-Realistic PBR) + `core/render-cpu` (BVH4 picking & OpenPBR CPU oracle) |
-| **8** | **Voiceover, Lip-Sync, SFX & Timeline Authoring** | `core/audio/` + `core/llm-runtime/src/tool/{film_audio,voicebox,sfx}.rs` + Studio UI (`apps/src/components/studio/{StudioPreview,RigStudioPanel,UnifiedCharacterStudioPanel,Timeline,RigMannequinModal}.tsx`) |
+| **8** | **Voiceover, Lip-Sync, SFX & Timeline Authoring** | `core/audio/` + `core/llm-runtime/src/tool/{film_audio,voicebox,sfx}.rs` + Studio UI (`ui/src/panels/studio/{studio_preview,rig_studio,timeline,rig_mannequin,viewport}.rs`) |
 | **9** | **Compositor, Sequencer & Native H.264/AAC MP4 Export** | `core/scene-core/src/{compositor,sequencer,video_export}.rs` (`UnifiedScene` RGBA pipe + `core/audio` -> FFmpeg MP4/AAC) |
 
 ---

@@ -69,6 +69,14 @@ pub struct ViewportRenderRequest {
     pub show_floor: bool,
     #[serde(default)]
     pub hidden_parts: Vec<usize>,
+    #[serde(default)]
+    pub view_preset: Option<String>,
+    #[serde(default)]
+    pub focus_parts: Vec<String>,
+    #[serde(default)]
+    pub background_color: Option<[f32; 4]>,
+    #[serde(default)]
+    pub silhouette_mode: bool,
 }
 
 fn default_width() -> u32 {
@@ -121,6 +129,8 @@ struct CachedGlbPrim {
     alpha_blend: bool,
     double_sided: bool,
     texture_key: Option<u64>,
+    world_min: Vec3,
+    world_max: Vec3,
 }
 
 #[derive(Clone)]
@@ -477,12 +487,16 @@ fn load_and_cache_glb(path: &Path) -> Result<CachedGlbScene, String> {
                 .unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 1.0]; positions.len()]);
 
             let mut vertices = Vec::with_capacity(positions.len());
+            let mut prim_min = Vec3::splat(f32::INFINITY);
+            let mut prim_max = Vec3::splat(f32::NEG_INFINITY);
             for i in 0..positions.len() {
                 let p = positions[i];
                 let wp = (world * Vec3::from_array(p).extend(1.0)).truncate();
                 if wp.is_finite() {
                     bounds_min = bounds_min.min(wp);
                     bounds_max = bounds_max.max(wp);
+                    prim_min = prim_min.min(wp);
+                    prim_max = prim_max.max(wp);
                 }
                 let n = normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
                 vertices.push(Vertex {
@@ -492,6 +506,10 @@ fn load_and_cache_glb(path: &Path) -> Result<CachedGlbScene, String> {
                     uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
                     tangent: tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]),
                 });
+            }
+            if !prim_min.x.is_finite() || !prim_max.x.is_finite() {
+                prim_min = Vec3::ZERO;
+                prim_max = Vec3::ZERO;
             }
             let mut mesh_data = MeshData { vertices, indices };
             mesh_data.compute_welded_smooth_normals();
@@ -540,6 +558,8 @@ fn load_and_cache_glb(path: &Path) -> Result<CachedGlbScene, String> {
                 alpha_blend,
                 double_sided,
                 texture_key: tex_key,
+                world_min: prim_min,
+                world_max: prim_max,
             });
         }
     }
@@ -594,12 +614,66 @@ fn parse_profile(raw: Option<&str>) -> RenderProfile {
     }
 }
 
+fn resolve_view_preset(preset: Option<&str>, orbit_deg: f32, pitch_deg: f32) -> (f32, f32) {
+    match preset.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("front") => (0.0, 0.0),
+        Some("back") | Some("rear") => (180.0, 0.0),
+        Some("left") => (-90.0, 0.0),
+        Some("right") | Some("side") => (90.0, 0.0),
+        Some("top") => (0.0, 88.0),
+        Some("bottom") => (0.0, -85.0),
+        Some("iso") | Some("hero") | Some("three_quarter") => (35.0, 18.0),
+        _ => (orbit_deg, pitch_deg),
+    }
+}
+
+fn compute_focus_bounds(
+    scene: &CachedGlbScene,
+    focus_parts: &[String],
+) -> (Vec3, Vec3) {
+    if focus_parts.is_empty() {
+        return (scene.bounds_min, scene.bounds_max);
+    }
+    let needles: Vec<String> = focus_parts
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return (scene.bounds_min, scene.bounds_max);
+    }
+    let mut fmin = Vec3::splat(f32::INFINITY);
+    let mut fmax = Vec3::splat(f32::NEG_INFINITY);
+    let mut matched = false;
+    for (idx, part) in scene.parts.iter().enumerate() {
+        let pname = part.name.to_ascii_lowercase();
+        if needles.iter().any(|n| pname == *n || pname.contains(n.as_str())) {
+            if let Some(prim) = scene.prims.get(idx) {
+                fmin = fmin.min(prim.world_min);
+                fmax = fmax.max(prim.world_max);
+                matched = true;
+            }
+        }
+    }
+    if matched && fmin.x.is_finite() && fmax.x.is_finite() {
+        (fmin, fmax)
+    } else {
+        (scene.bounds_min, scene.bounds_max)
+    }
+}
+
 pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRenderOutput, String> {
     let t0 = Instant::now();
     let width = req.width.clamp(128, 1280);
     let height = req.height.clamp(128, 1280);
     let profile = parse_profile(req.profile.as_deref());
-    let clear_color = [0.24, 0.24, 0.25, 1.0];
+    let (orbit_deg, pitch_deg) =
+        resolve_view_preset(req.view_preset.as_deref(), req.orbit_deg, req.pitch_deg);
+    let clear_color = req.background_color.unwrap_or(if req.silhouette_mode {
+        [0.98, 0.98, 0.98, 1.0]
+    } else {
+        [0.24, 0.24, 0.25, 1.0]
+    });
     let light_dir = Vec3::new(0.42, 0.72, 0.56).normalize();
 
     if let Some(ref model_path) = req.model_path {
@@ -608,15 +682,16 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
             return Err(format!("3D model file not found: {}", p.display()));
         }
         let scene = load_and_cache_glb(p)?;
-        let center = (scene.bounds_min + scene.bounds_max) * 0.5;
-        let extent = (scene.bounds_max - scene.bounds_min).max(Vec3::splat(0.1));
-        let radius = (extent.length() * 0.5).max(0.2);
-        let suggested_distance = (radius * 2.75).clamp(1.0, 12.0);
-        let dist = req.distance.unwrap_or(suggested_distance).clamp(0.4, 24.0);
+        let (bmin, bmax) = compute_focus_bounds(&scene, &req.focus_parts);
+        let center = (bmin + bmax) * 0.5;
+        let extent = (bmax - bmin).max(Vec3::splat(0.1));
+        let radius = (extent.length() * 0.5).max(0.08);
+        let suggested_distance = (radius * 2.75).clamp(0.45, 12.0);
+        let dist = req.distance.unwrap_or(suggested_distance).clamp(0.35, 24.0);
         let camera = build_studio_camera(
-            req.orbit_deg,
-            Some(req.pitch_deg),
-            Some(dist.clamp(1.0, 12.0)),
+            orbit_deg,
+            Some(pitch_deg),
+            Some(dist.clamp(0.35, 12.0)),
             Some(req.pan),
             center,
         );
@@ -625,13 +700,15 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
         let (rgba, adapter_summary) = with_cached_rig_renderer(|renderer| {
             renderer.set_render_profile(profile);
 
-            for tex in &scene.textures {
-                if !renderer.has_texture(tex.key) {
-                    renderer.upload_rgba_texture(tex.key, tex.width, tex.height, &tex.rgba);
+            if !req.silhouette_mode {
+                for tex in &scene.textures {
+                    if !renderer.has_texture(tex.key) {
+                        renderer.upload_rgba_texture(tex.key, tex.width, tex.height, &tex.rgba);
+                    }
                 }
             }
 
-            if req.show_floor {
+            if req.show_floor && !req.silhouette_mode {
                 let floor_size = (radius * 8.0).clamp(4.0, 40.0);
                 let floor_mesh = build_floor_mesh(floor_size, scene.bounds_min.y - 0.002);
                 renderer.upload_mesh(FLOOR_MESH_KEY, &floor_mesh);
@@ -663,39 +740,62 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                 if !renderer.has_mesh(prim.mesh_key) {
                     renderer.upload_mesh(prim.mesh_key, &prim.mesh);
                 }
-                let shadow = derive_cel_shadow(prim.base_color);
-                let lifted_shadow = [
-                    (prim.base_color[0] * 0.62 + shadow[0] * 0.38).min(1.0),
-                    (prim.base_color[1] * 0.62 + shadow[1] * 0.38).min(1.0),
-                    (prim.base_color[2] * 0.62 + shadow[2] * 0.38).min(1.0),
-                    1.0,
-                ];
-                let kind = if prim.texture_key.is_some() {
-                    DrawKind::MToon
-                } else {
-                    DrawKind::Toon
-                };
+                let (base_color, shadow_color, outline_width, rim_strength, tex_key, kind) =
+                    if req.silhouette_mode {
+                        (
+                            [0.12, 0.12, 0.14, 1.0],
+                            [0.12, 0.12, 0.14, 1.0],
+                            0.0,
+                            0.0,
+                            None,
+                            DrawKind::MToonNoOutline,
+                        )
+                    } else {
+                        let shadow = derive_cel_shadow(prim.base_color);
+                        let lifted_shadow = [
+                            (prim.base_color[0] * 0.62 + shadow[0] * 0.38).min(1.0),
+                            (prim.base_color[1] * 0.62 + shadow[1] * 0.38).min(1.0),
+                            (prim.base_color[2] * 0.62 + shadow[2] * 0.38).min(1.0),
+                            1.0,
+                        ];
+                        let k = if prim.texture_key.is_some() {
+                            DrawKind::MToon
+                        } else {
+                            DrawKind::Toon
+                        };
+                        let ow = if profile == RenderProfile::Legacy {
+                            0.0
+                        } else {
+                            (radius * 0.0032).clamp(0.001, 0.008)
+                        };
+                        (prim.base_color, lifted_shadow, ow, 0.28, prim.texture_key, k)
+                    };
                 draw_items.push(DrawItem {
                     mesh_key: prim.mesh_key,
                     model: prim.model,
-                    base_color: prim.base_color,
-                    shadow_color: lifted_shadow,
+                    base_color,
+                    shadow_color,
                     outline_color: [0.08, 0.08, 0.09, 1.0],
-                    outline_width: if profile == RenderProfile::Legacy {
-                        0.0
-                    } else {
-                        (radius * 0.0032).clamp(0.001, 0.008)
-                    },
-                    rim_strength: 0.28,
+                    outline_width,
+                    rim_strength,
                     fog_strength: 0.0,
-                    texture_key: prim.texture_key,
+                    texture_key: tex_key,
                     kind,
                     object_id: (idx + 1) as u32,
                     alpha_cutoff: prim.alpha_cutoff,
                     double_sided: prim.double_sided,
                     alpha_blend: prim.alpha_blend,
-                    pbr_factors: [prim.roughness, prim.metallic, if prim.alpha_blend { 1.0 } else { 0.0 }, 1.0],
-                    emissive_factor: prim.emissive,
+                    pbr_factors: [
+                        prim.roughness,
+                        prim.metallic,
+                        if prim.alpha_blend { 1.0 } else { 0.0 },
+                        1.0,
+                    ],
+                    emissive_factor: if req.silhouette_mode {
+                        [0.0, 0.0, 0.0]
+                    } else {
+                        prim.emissive
+                    },
                     ..DrawItem::default()
                 });
             }
@@ -734,8 +834,8 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
         let frame_for_cam = scene.evaluate_at(0.0)?;
         let auto_target = compute_frame_target_yup(&frame_for_cam);
         let camera = build_studio_camera(
-            req.orbit_deg,
-            Some(req.pitch_deg),
+            orbit_deg,
+            Some(pitch_deg),
             req.distance.or(Some(3.1)),
             Some(req.pan),
             auto_target,
@@ -892,6 +992,10 @@ mod tests {
             profile: Some("npr_v2".to_string()),
             show_floor: true,
             hidden_parts: Vec::new(),
+            view_preset: None,
+            focus_parts: Vec::new(),
+            background_color: None,
+            silhouette_mode: false,
         };
         let out_all = render_viewport_frame(&req_all).expect("render all parts");
         assert_eq!(out_all.parts.len(), 9, "expected 9 chair nodes");
@@ -925,5 +1029,56 @@ mod tests {
         let out_file = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/debug/aetheria_chair_preview.png");
         let _ = std::fs::write(&out_file, &out_all.png_bytes);
+    }
+
+    #[test]
+    fn viewport_silhouette_and_preset_framing() {
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/models/chair_001.glb");
+        if !model_path.is_file() {
+            return;
+        }
+        let base = ViewportRenderRequest {
+            model_path: Some(model_path.to_string_lossy().to_string()),
+            scene_id: None,
+            width: 320,
+            height: 240,
+            orbit_deg: 35.0,
+            pitch_deg: 18.0,
+            distance: None,
+            pan: [0.0, 0.0],
+            profile: Some("npr_v2".to_string()),
+            show_floor: true,
+            hidden_parts: Vec::new(),
+            view_preset: Some("front".to_string()),
+            focus_parts: Vec::new(),
+            background_color: None,
+            silhouette_mode: true,
+        };
+        let out_sil = render_viewport_frame(&base).expect("render silhouette");
+        let img = image::load_from_memory(&out_sil.png_bytes)
+            .expect("decode silhouette png")
+            .to_rgba8();
+        let corner = img.get_pixel(4, 4);
+        assert!(
+            corner[0] >= 245 && corner[1] >= 245 && corner[2] >= 245,
+            "expected clean light silhouette backdrop, got {:?}",
+            corner
+        );
+
+        let mut top_req = base.clone();
+        top_req.view_preset = Some("top".to_string());
+        let out_top = render_viewport_frame(&top_req).expect("render top preset");
+        assert_ne!(out_sil.png_bytes, out_top.png_bytes);
+
+        let mut focus_req = base;
+        focus_req.focus_parts = vec!["seat".to_string()];
+        let out_focus = render_viewport_frame(&focus_req).expect("render focused seat");
+        assert!(
+            out_focus.bounds_radius < out_sil.bounds_radius,
+            "expected focused bounds ({}) < full bounds ({})",
+            out_focus.bounds_radius,
+            out_sil.bounds_radius
+        );
     }
 }

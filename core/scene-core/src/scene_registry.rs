@@ -97,7 +97,7 @@ pub fn build_studio_camera(
     base_target: Vec3,
 ) -> Camera3D {
     let yaw = orbit_deg.to_radians();
-    let pitch = pitch_deg.unwrap_or(7.0).clamp(-70.0, 75.0).to_radians();
+    let pitch = pitch_deg.unwrap_or(7.0).clamp(-85.0, 88.0).to_radians();
     let dist = distance.unwrap_or(3.1).clamp(1.0, 12.0);
     let [pan_x, pan_y] = pan.unwrap_or([0.0, 0.0]);
     let target = Vec3::new(

@@ -31,7 +31,7 @@ pub(crate) fn match_pair(
     partner_edge[v] = ei;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn evaluate_candidate(
     mesh: &Mesh,
     t0: usize,
@@ -265,7 +265,7 @@ pub(crate) fn optimize_matching(
             let mut cur_edges = [NONE; MAX_STEPS];
             cur_verts[0] = start;
 
-            #[allow(clippy::too_many_arguments)]
+            #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
             fn dfs_alt(
                 u: usize,
                 step: usize,

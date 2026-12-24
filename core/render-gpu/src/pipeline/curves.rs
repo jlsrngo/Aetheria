@@ -137,7 +137,7 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.curve_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub(crate) fn draw_curves(
         &self,
         device: &wgpu::Device,

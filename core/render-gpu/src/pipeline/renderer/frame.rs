@@ -6,7 +6,7 @@ impl RigRenderer {
         self.gbuffer.readback_passes(&self.device, &self.queue)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn render_wavefront_rgba(
         &mut self,
         tris: &[crate::pipeline::wavefront::WavefrontTriangle],

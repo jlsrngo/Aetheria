@@ -80,9 +80,7 @@ pub fn evaluate_driver(spec: &DriverSpec) -> Result<f64, String> {
     };
     let computed = if computed.is_finite() {
         computed
-    } else if matches!(spec.kind, DriverKind::Min) && spec.variables.is_empty() {
-        spec.rest_value
-    } else if matches!(spec.kind, DriverKind::Max) && spec.variables.is_empty() {
+    } else if matches!(spec.kind, DriverKind::Min | DriverKind::Max) && spec.variables.is_empty() {
         spec.rest_value
     } else {
         return Err("[CHECK] Driver evaluation produced NaN/Inf".into());

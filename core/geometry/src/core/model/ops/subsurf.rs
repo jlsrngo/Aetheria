@@ -435,11 +435,10 @@ fn catmull_clark_step(
         } else {
             p
         };
-        let mut np = if linear {
-            p
-        } else if opts.boundary_smooth == SubsurfBoundarySmooth::KeepCorners
-            && v_open_bnd_cnt[vi] > 0
-            && v_face_cnt[vi] <= 1
+        let mut np = if linear
+            || (opts.boundary_smooth == SubsurfBoundarySmooth::KeepCorners
+                && v_open_bnd_cnt[vi] > 0
+                && v_face_cnt[vi] <= 1)
         {
             p
         } else if v_bnd_cnt[vi] <= 1 {

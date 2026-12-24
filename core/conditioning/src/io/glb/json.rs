@@ -21,7 +21,6 @@ pub(super) fn json_escape_str(s: &str) -> String {
     out
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(super) enum JVal {
     Null,

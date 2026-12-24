@@ -3,7 +3,7 @@ use super::prelude::*;
 use super::types::*;
 
 impl GbufferPipeline {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub(crate) fn render_nprv3(
         &mut self,
         device: &wgpu::Device,

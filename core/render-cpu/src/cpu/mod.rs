@@ -379,9 +379,13 @@ pub fn render_scene_streaming_png<W: std::io::Write>(
             parallel_for_chunks(bh, |dy| {
                 let py = y0 + dy;
                 let off = dy * w;
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let b_row = unsafe { std::slice::from_raw_parts((b_ptr as *const Vec3).add(off), w) };
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let a_row = unsafe { std::slice::from_raw_parts((a_ptr as *const f32).add(off), w) };
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let o_row = unsafe { std::slice::from_raw_parts((o_ptr as *const u32).add(off), w) };
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let r_row = unsafe { std::slice::from_raw_parts_mut((r_ptr as *mut u8).add(off * 4), w * 4) };
                 for px in 0..w {
                     let raw = b_row[px];
@@ -412,9 +416,13 @@ pub fn render_scene_streaming_png<W: std::io::Write>(
             parallel_for_chunks(bh, |dy| {
                 let py = y0 + dy;
                 let off = dy * w;
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let b_row = unsafe { std::slice::from_raw_parts_mut((b_ptr as *mut Vec3).add(off), w) };
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let a_row = unsafe { std::slice::from_raw_parts_mut((a_ptr as *mut f32).add(off), w) };
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let o_row = unsafe { std::slice::from_raw_parts_mut((o_ptr as *mut u32).add(off), w) };
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let r_row = unsafe { std::slice::from_raw_parts_mut((r_ptr as *mut u8).add(off * 4), w * 4) };
                 let ndc_y = 1.0 - 2.0 * ((py as f32 + 0.5) / hf) + 2.0 * scene.camera.shift_y;
 

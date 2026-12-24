@@ -126,7 +126,7 @@ pub async fn init_engine_and_bind(
             "runtime": "Native Rust Hybrid",
             "version": ENGINE_VERSION,
             "engine": "Axum v0.7 + Tokio v1.40",
-            "desktop": "Tauri v2 + WebView2",
+            "desktop": "GPUI Native",
             "engines": "Sculta + Hullyeah + BoneDry + Jolteon + Motion Core + Material Core",
             "os": format!("{}_{} {}", std::env::consts::OS, std::env::consts::ARCH, std::env::consts::FAMILY)
         }))

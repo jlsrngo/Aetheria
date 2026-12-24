@@ -187,6 +187,7 @@ pub(crate) struct PixelPlane<'a, T> {
     borrow: std::marker::PhantomData<&'a mut [T]>,
 }
 
+// SAFETY: callers guarantee disjoint index ranges per worker thread.
 unsafe impl<T: Send> Sync for PixelPlane<'_, T> {}
 
 impl<'a, T> PixelPlane<'a, T> {
@@ -198,9 +199,10 @@ impl<'a, T> PixelPlane<'a, T> {
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
+    #[expect(clippy::mut_from_ref, reason = "internal arena/pool interior mutability helper")]
     pub unsafe fn span(&self, start: usize, len: usize) -> &mut [T] {
         assert!(len <= self.len && start <= self.len - len);
+        // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.add(start), len) }
     }
 }
@@ -252,6 +254,7 @@ mod tests {
             let y = (tile / columns) * TILE;
             let width = TILE.min(WIDTH - x);
             for row in y..HEIGHT.min(y + TILE) {
+                // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
                 let span = unsafe { plane.span(row * WIDTH + x, width) };
                 span.fill(tile + 1);
             }

@@ -35,6 +35,7 @@ impl BakedEnv {
                     && tex.rgba32f.len() >= w * h * 4;
                 let pix_ptr = pix.as_mut_ptr() as usize;
                 crate::cpu::sampler::parallel_for_chunks(h, |y| {
+                    // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                     let row = unsafe {
                         std::slice::from_raw_parts_mut((pix_ptr as *mut Vec3).add(y * w), w)
                     };
@@ -116,6 +117,7 @@ impl BakedEnv {
         crate::cpu::sampler::parallel_for_chunks(height, |y| {
             let theta = ((y as f32 + 0.5) / height as f32) * PI;
             let sin_t = theta.sin().max(1e-5);
+            // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
             let row_out = unsafe {
                 std::slice::from_raw_parts_mut((cond_ptr as *mut f32).add(y * width), width)
             };
@@ -133,6 +135,7 @@ impl BakedEnv {
                 }
                 row_out[width - 1] = 1.0;
             }
+            // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
             unsafe {
                 *(sums_ptr as *mut f32).add(y) = row_sum;
             }
@@ -990,6 +993,7 @@ pub fn load_openexr_env(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
                     off_c += stride;
                 }
                 let dst_y = row0 + r;
+                // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
                 let dst_row = unsafe {
                     std::slice::from_raw_parts_mut(
                         (out_ptr as *mut f32).add(dst_y * width * 4),

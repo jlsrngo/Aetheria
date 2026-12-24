@@ -453,7 +453,7 @@ pub fn collide_hair_system_mesh_bvh(
     }
 }
 
-#[allow(clippy::too_many_arguments, reason = "explicit physics parameters without wrapper alloc")]
+#[expect(clippy::too_many_arguments, reason = "explicit physics parameters without wrapper alloc")]
 pub fn step_hair_system_xpbd_with_mesh_colliders(
     system: &mut HairSystem,
     params: &HairSimParams,

@@ -238,7 +238,7 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.sim_volumes.clear();
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub(crate) fn draw_sim_volumes(
         &self,
         device: &wgpu::Device,

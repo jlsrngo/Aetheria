@@ -34,7 +34,6 @@ impl UnifiedScene {
         Some(s.canvas.clone())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn paint_stroke_3d(
         &mut self,
         entity_id: &str,

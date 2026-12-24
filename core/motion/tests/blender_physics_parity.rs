@@ -552,7 +552,7 @@ fn parity_6_softbody_hair_dynamic_paint_and_vortex_calibration() {
         "[SoftBody goal=0.5 f30] avg_y ours={ours_sb_last:.5} blender={b_sb_last:.5} max_delta={max_sb_dy:.5}"
     );
     assert!(
-        (ours_sb_last - b_sb_last).abs() < 0.25 && max_sb_dy < 0.36,
+        (ours_sb_last - b_sb_last).abs() < 0.03 && max_sb_dy < 0.035,
         "SoftBody goal=0.5 avg_y ours={ours_sb_last} vs Blender={b_sb_last} (max_delta={max_sb_dy})"
     );
 

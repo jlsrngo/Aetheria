@@ -102,7 +102,7 @@ fn collect_mutation_targets_for_batch(workspace_dir: &str, calls: &[PreparedCall
     targets.into_iter().collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) async fn execute_tool_batch(
     session_id: &str,
     workspace_dir: &str,

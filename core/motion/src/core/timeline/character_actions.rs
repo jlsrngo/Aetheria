@@ -202,7 +202,7 @@ pub fn compile_character_action_sequence(
         }
     };
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     fn emit_op(
         timeline: &mut Vec<serde_json::Value>,
         op_seq: &mut usize,

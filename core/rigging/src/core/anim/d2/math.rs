@@ -291,7 +291,7 @@ impl Rot2 {
 
     #[inline]
     #[must_use]
-    #[allow(clippy::should_implement_trait)]
+    #[expect(clippy::should_implement_trait, reason = "explicit named constructor/method preserves existing call-site clarity")]
     pub fn mul(self, rhs: Self) -> Self {
         Self {
             c: self.c * rhs.c - self.s * rhs.s,

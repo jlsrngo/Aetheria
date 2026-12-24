@@ -696,9 +696,9 @@ pub fn write_ply_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
             let n = if has_cn {
                 let cn = f.corner_normals[ci];
                 if cn.len_sq() > 1e-18 { cn.normalized() } else { smooth_vnorm[vi] }
-            } else if has_vnorm {
-                smooth_vnorm[vi]
-            } else if mesh.smooth_angle_deg.is_some() && !mesh.sharp_faces.contains(&fi) {
+            } else if has_vnorm
+                || (mesh.smooth_angle_deg.is_some() && !mesh.sharp_faces.contains(&fi))
+            {
                 smooth_vnorm[vi]
             } else if fn_.len_sq() > 1e-18 {
                 fn_

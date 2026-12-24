@@ -23,7 +23,7 @@ pub struct ResilientCompletionOutput {
     pub output_tokens: Option<u64>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub async fn send_resilient_chat_completion(
     client: &reqwest::Client,
     base_url: &mut String,
@@ -101,7 +101,7 @@ pub(crate) fn build_resilient_chat_payload_with_tool_choice(
     payload
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub async fn send_resilient_chat_completion_with_options(
     client: &reqwest::Client,
     base_url: &mut String,
@@ -129,7 +129,7 @@ pub async fn send_resilient_chat_completion_with_options(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub async fn send_resilient_chat_completion_with_session(
     client: &reqwest::Client,
     base_url: &mut String,

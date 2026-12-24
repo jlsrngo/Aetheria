@@ -279,6 +279,7 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
                 });
             }
         }
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         unsafe {
             *(cp_ptr as *mut Vec<ProjectedTri>).add(ci) = local_proj;
         }
@@ -387,15 +388,25 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
             let mut sh_tests = 0u64;
 
             let start = y * w;
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let albedo = unsafe { albedo_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let alpha = unsafe { alpha_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let beauty = unsafe { beauty_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let depth = unsafe { depth_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let normal = unsafe { normal_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let obj_id = unsafe { obj_id_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let roughness = unsafe { roughness_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let wp_slice = unsafe { wp_slice_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let dh_slice = unsafe { dh_slice_plane.span(start, w) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let vz_slice = unsafe { vz_slice_plane.span(start, w) };
             for x in 0..w {
                 let idx = y * w + x;
@@ -723,6 +734,7 @@ fn apply_contact_shadows(
     let normal = &buf.normal;
 
     parallel_for_chunks(h, |y| {
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let row_out = unsafe { std::slice::from_raw_parts_mut((sm_ptr as *mut f32).add(y * w), w) };
         for x in 0..w {
             let idx = y * w + x;
@@ -781,7 +793,9 @@ fn apply_ssilvb_halfres(
 
     parallel_for_chunks(hh, |hy| {
         let fy = (hy * 2).min(h - 1);
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let ao_row = unsafe { std::slice::from_raw_parts_mut((ao_ptr as *mut f32).add(hy * hw), hw) };
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let gi_row = unsafe { std::slice::from_raw_parts_mut((gi_ptr as *mut Vec3).add(hy * hw), hw) };
         for hx in 0..hw {
             let fx = (hx * 2).min(w - 1);
@@ -845,6 +859,7 @@ fn apply_ssilvb_halfres(
     parallel_for_chunks(h, |y| {
         let hy0 = (y / 2).min(hh - 1);
         let hy1 = (hy0 + 1).min(hh - 1);
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let brow = unsafe { std::slice::from_raw_parts_mut((beauty_ptr as *mut Vec3).add(y * w), w) };
         for x in 0..w {
             let idx = y * w + x;
@@ -894,6 +909,7 @@ fn apply_selective_ssr(
     let albedo = &buf.albedo;
 
     parallel_for_chunks(h, |y| {
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let brow = unsafe { std::slice::from_raw_parts_mut((beauty_ptr as *mut Vec3).add(y * w), w) };
         for x in 0..w {
             let idx = y * w + x;

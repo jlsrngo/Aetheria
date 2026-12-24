@@ -1,11 +1,3 @@
-//! Pure-Rust geometric reference image analyzer for non-vision LLMs.
-//!
-//! Converts any raster reference image (PNG/JPEG/WebP) into compact, structured JSON
-//! containing foreground bounds, aspect/fill ratios, symmetry, quadrant occupancy,
-//! Sobel edge orientation, dominant material palette, a simplified 2D contour polygon
-//! ready for Forma-Pipe `extrude2d(...)`, and optional silhouette IoU comparison
-//! against a rendered 3D preview.
-
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, Rgba};
 use serde_json::{json, Value};
@@ -98,8 +90,6 @@ pub fn build_foreground_mask(dyn_img: &DynamicImage, max_dim: usize) -> (image::
     let mask = if used_alpha {
         rgba.pixels().map(|p| p[3] >= 128).collect::<Vec<bool>>()
     } else {
-        // Flood-fill background strictly from the image border so light/dark interior
-        // parts of the object (e.g. a white desk on a light grey studio sweep) stay solid.
         let mut border_dists = Vec::new();
         for x in 0..w {
             for y in [0, h - 1] {
@@ -561,7 +551,6 @@ pub fn trace_outer_contour(fm: &ReferenceMask, eps: f32) -> Vec<[f32; 2]> {
         return Vec::new();
     };
 
-    // 8-connected Moore neighborhood clockwise: E, SE, S, SW, W, NW, N, NE
     const DIRS: [(isize, isize); 8] = [
         (1, 0),
         (1, 1),
@@ -620,7 +609,6 @@ pub fn trace_outer_contour(fm: &ReferenceMask, eps: f32) -> Vec<[f32; 2]> {
     let mid_x = (min_x + max_x) * 0.5;
     let mid_y = (min_y + max_y) * 0.5;
 
-    // Flip Y so top of image is +Y in Forma-Pipe 2D plane (XY)
     let norm_pts: Vec<[f32; 2]> = contour
         .into_iter()
         .map(|(x, y)| [(x as f32 - mid_x) / span, (mid_y - y as f32) / span])

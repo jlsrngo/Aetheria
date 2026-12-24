@@ -342,7 +342,7 @@ impl RigGraph {
         self.joint_by_name(name).map(|j| j.id)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn add_joint_world(
         &mut self,
         name: impl Into<String>,

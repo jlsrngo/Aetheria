@@ -312,7 +312,7 @@ fn interp_vmesh(
     outg
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(super) fn build_sector_patch(
     out: &mut PolyMesh,
     bound_pos: &[Vec3],
@@ -341,7 +341,6 @@ pub(super) fn build_sector_patch(
     emit_sector_grid_faces(out, &grid, sector_chains, center_idx)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_sector_patch_chains(
     out: &mut PolyMesh,
     bound_pos: &[Vec3],

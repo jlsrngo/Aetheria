@@ -359,7 +359,6 @@ fn bind_harmonic_weights(
                 continue;
             }
             let inv_deg = 1.0 / (adj[vi].len() as f64);
-            #[allow(clippy::needless_range_loop)]
             for bi in 0..n_bones {
                 let avg = adj[vi].iter().map(|&ni| wmat[ni][bi]).sum::<f64>() * inv_deg;
                 wmat[vi][bi] = ((1.0 - omega) * wmat[vi][bi] + omega * avg).max(0.0);

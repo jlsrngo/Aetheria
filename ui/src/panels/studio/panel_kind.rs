@@ -14,11 +14,13 @@ pub enum StudioPanelKind {
     HairSculpt,
     PrevisSwap,
     TexturePaint,
+    UvEditor,
+    Vse,
     Script,
 }
 
 impl StudioPanelKind {
-    pub const ALL: [StudioPanelKind; 13] = [
+    pub const ALL: [StudioPanelKind; 15] = [
         StudioPanelKind::Outliner,
         StudioPanelKind::AssetBrowser,
         StudioPanelKind::ShaderEditor,
@@ -31,6 +33,8 @@ impl StudioPanelKind {
         StudioPanelKind::HairSculpt,
         StudioPanelKind::PrevisSwap,
         StudioPanelKind::TexturePaint,
+        StudioPanelKind::UvEditor,
+        StudioPanelKind::Vse,
         StudioPanelKind::Script,
     ];
 
@@ -48,6 +52,8 @@ impl StudioPanelKind {
             StudioPanelKind::HairSculpt => "Hair",
             StudioPanelKind::PrevisSwap => "Previs",
             StudioPanelKind::TexturePaint => "Paint",
+            StudioPanelKind::UvEditor => "UV Editor",
+            StudioPanelKind::Vse => "Sequencer",
             StudioPanelKind::Script => "Script",
         }
     }

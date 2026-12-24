@@ -683,6 +683,7 @@ pub fn resolve_to_rgba8(
     let obj_id = &buf.obj_id;
 
     parallel_for_chunks(h, |y| {
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let row = unsafe { std::slice::from_raw_parts_mut((out_ptr as *mut u8).add(y * w * 4), w * 4) };
         for x in 0..w {
             let idx = y * w + x;
@@ -733,6 +734,7 @@ pub fn resolve_to_rgba8_with_ocio(
     let alpha = &buf.alpha;
     let obj_id = &buf.obj_id;
     parallel_for_chunks(h, |y| {
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let row = unsafe { std::slice::from_raw_parts_mut((out_ptr as *mut u8).add(y * w * 4), w * 4) };
         for x in 0..w {
             let idx = y * w + x;

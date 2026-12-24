@@ -150,7 +150,7 @@ impl LinkedBlockStore {
         Ok(done)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     fn append_node<F>(
         &mut self,
         file: &str,

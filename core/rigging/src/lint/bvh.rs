@@ -327,18 +327,12 @@ pub fn mesh_min_distance(
                     }
                 }
             }
-        } else if a_leaf {
+        } else if a_leaf || (!b_leaf && na.aabb.diagonal() < nb.aabb.diagonal()) {
             stack.push((ia, nb.left));
             stack.push((ia, nb.right));
-        } else if b_leaf {
-            stack.push((na.left, ib));
-            stack.push((na.right, ib));
-        } else if na.aabb.diagonal() >= nb.aabb.diagonal() {
-            stack.push((na.left, ib));
-            stack.push((na.right, ib));
         } else {
-            stack.push((ia, nb.left));
-            stack.push((ia, nb.right));
+            stack.push((na.left, ib));
+            stack.push((na.right, ib));
         }
     }
 

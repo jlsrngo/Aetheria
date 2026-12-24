@@ -384,7 +384,6 @@ fn basis_from_axis(axis: Vec3) -> Result<(Vec3, Vec3, Vec3), String> {
     Ok((t1, t2, a3))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn tube_or_sphere_project(
     mesh: &mut PolyMesh,
     axis: Vec3,

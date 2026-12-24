@@ -260,7 +260,7 @@ impl Default for WavefrontRenderParams {
 }
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub(crate) fn render_wavefront(
         &self,
         device: &wgpu::Device,

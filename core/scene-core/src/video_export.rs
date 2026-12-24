@@ -212,7 +212,7 @@ pub fn measure_ffmpeg_loudnorm(
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "retained for protocol/schema completeness or feature-gated usage")]
 pub(crate) fn configure_ffmpeg_audio_args(
     cmd: &mut Command,
     audio_tracks: &[AudioTrackSpec],
@@ -1077,7 +1077,7 @@ pub fn render_sequenced_frame_rgba(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn render_sequenced_frame_rgba_ex(
     scene: &mut UnifiedScene,
     mut renderer: Option<&mut RigRenderer>,

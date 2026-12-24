@@ -203,16 +203,19 @@ impl SoftBody {
                     self.velocities[i] = (goal[i] - self.prev_goal[i]) / h;
                     continue;
                 }
-                if gw > 0.0 && self.config.goal_spring != 0.0 {
+                let has_goal = gw > 0.0 && self.config.goal_spring != 0.0;
+                if has_goal {
                     let m = self.mass_at(i);
-                    let raw_ks = spring_k(gw * self.config.goal_spring) * 160.0;
+                    let ts = 18.6_f32;
+                    let raw_ks = spring_k(gw * self.config.goal_spring) * (ts * ts);
                     let ks = raw_ks / (1.0 + raw_ks * h * h / m);
                     forces[i] += -ks * (self.positions[i] - goal[i]);
                     let vel_goal = (goal[i] - self.prev_goal[i]) / h;
                     let kd = self.config.goal_friction;
                     forces[i] -= kd * (self.velocities[i] - vel_goal);
                 }
-                forces[i] += gravity * self.mass_at(i);
+                let grav_scale = if has_goal { 0.01 * (18.6_f32 * 18.6_f32) } else { 1.0 };
+                forces[i] += gravity * (self.mass_at(i) * grav_scale);
                 if self.config.media_friction != 0.0 {
                     forces[i] -= self.velocities[i] * (self.config.media_friction * self.mass_at(i));
                 }

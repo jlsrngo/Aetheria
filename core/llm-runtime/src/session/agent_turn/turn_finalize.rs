@@ -165,7 +165,7 @@ fn emit_and_append_text_part(
     content_parts.push(json!({ "type": "text", "id": txt_part_id, "text": text }));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) async fn finalize_agent_turn(
     client: &reqwest::Client,
     base_url: &str,
@@ -370,7 +370,7 @@ pub(crate) async fn finalize_agent_turn(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn finalize_interrupted_turn(
     provider_id: &str,
     model_id: &str,
@@ -422,7 +422,7 @@ pub(crate) fn finalize_interrupted_turn(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn finalize_failed_turn(
     provider_id: &str,
     model_id: &str,
@@ -456,7 +456,7 @@ pub(crate) fn finalize_failed_turn(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn finalize_execution_failure(
     provider_id: &str,
     model_id: &str,
@@ -488,7 +488,7 @@ pub(crate) fn finalize_execution_failure(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn finalize_failed_turn_with_opts(
     provider_id: &str,
     model_id: &str,

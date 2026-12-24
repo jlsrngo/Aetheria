@@ -528,7 +528,6 @@ unsafe fn predict_sdf_ao_sse41(xq: &[i8; 16]) -> f64 {
     1.0 / (1.0 + (-logit).exp())
 }
 
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn predict_sdf_ao_scalar(xq: &[i8; 16]) -> f64 {
     let mut h1q = [0i8; 24];

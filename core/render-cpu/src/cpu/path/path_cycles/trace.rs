@@ -77,7 +77,7 @@ pub(crate) fn generate_camera_ray(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn trace_path(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -117,7 +117,7 @@ pub(crate) fn trace_path(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn trace_path_with_guide_record(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -174,7 +174,7 @@ pub(crate) fn trace_path_with_guide_record(
     (rgb, alpha, primary)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn trace_path_band(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -1147,7 +1147,7 @@ pub(crate) fn clamp_luminance(c: Vec3, max_lum: f32) -> Vec3 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn trace_sss_random_walk(
     bvh: &SceneBvh,
     obj_idx: u32,

@@ -35,11 +35,7 @@ pub fn gp_snap_to_guide(p: (f64, f64), kind: &GpGuideKind) -> (f64, f64) {
                 let a = (k as f64) * (2.0 * std::f64::consts::PI / 3.0);
                 let dir = (a.cos(), a.sin());
                 let t = p.0 * dir.0 + p.1 * dir.1;
-                let proj = if t >= 0.0 {
-                    (dir.0 * t, dir.1 * t)
-                } else {
-                    (dir.0 * t, dir.1 * t)
-                };
+                let proj = (dir.0 * t, dir.1 * t);
                 let dist_sq = (p.0 - proj.0).powi(2) + (p.1 - proj.1).powi(2);
                 if best.as_ref().is_none_or(|(bd, _)| dist_sq < *bd) {
                     best = Some((dist_sq, proj));

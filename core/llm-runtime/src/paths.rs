@@ -12,7 +12,11 @@ pub fn ensure_workspace_scaffold(dir: &Path) -> Vec<String> {
     if !dir.is_dir() || dir.parent().is_none() {
         return Vec::new();
     }
-    if dir.join("Cargo.toml").exists() && dir.join("src-tauri").exists() {
+    if dir.join("Cargo.toml").exists()
+        && (dir.join("src-tauri").exists()
+            || dir.join("core").join("studio-host").join("Cargo.toml").is_file()
+            || dir.join("core").join("scene-core").join("Cargo.toml").is_file())
+    {
         return Vec::new();
     }
 
@@ -206,9 +210,19 @@ pub fn project_root() -> PathBuf {
         .into_iter()
         .find(|dir| {
             dir.join("core")
-                .join("aetheria-engine")
+                .join("studio-host")
                 .join("Cargo.toml")
                 .is_file()
+                || dir
+                    .join("core")
+                    .join("scene-core")
+                    .join("Cargo.toml")
+                    .is_file()
+                || dir
+                    .join("core")
+                    .join("aetheria-engine")
+                    .join("Cargo.toml")
+                    .is_file()
                 || (dir.join("apps").join("package.json").is_file()
                     && dir.join("Cargo.toml").is_file())
                 || dir.join("apps").join("public").is_dir()

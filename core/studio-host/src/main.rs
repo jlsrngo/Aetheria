@@ -1,5 +1,4 @@
-use ::studio_host::{desktop, init_engine_and_bind, mcp, run_axum_server, ENGINE_VERSION};
-use std::time::Duration;
+use ::studio_host::{init_engine_and_bind, mcp, run_axum_server, ENGINE_VERSION};
 
 #[cfg(windows)]
 fn attach_console_if_present() {
@@ -7,6 +6,7 @@ fn attach_console_if_present() {
     extern "system" {
         fn AttachConsole(dw_process_id: u32) -> i32;
     }
+    // SAFETY: `AttachConsole(ATTACH_PARENT_PROCESS)` takes no pointers and its return value is ignored if no console exists.
     unsafe {
         let _ = AttachConsole(0xFFFFFFFF);
     }
@@ -18,11 +18,9 @@ fn attach_console_if_present() {}
 fn main() {
     attach_console_if_present();
 
-    let exe_name = std::env::current_exe()
+    let _ = std::env::current_exe()
         .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
-        .unwrap_or_default();
-    let is_engine = exe_name.contains("engine");
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()));
 
     let args: Vec<String> = std::env::args().collect();
     let mut port: u16 = std::env::var("PORT")
@@ -30,7 +28,6 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(4196);
     let mut hostname = String::from("127.0.0.1");
-    let mut headless = is_engine;
     let mut mcp_stdio = false;
     let mut mcp_workspace: Option<String> = None;
     let mut mcp_scope = mcp::McpScope::StudioAuthor;
@@ -52,11 +49,9 @@ fn main() {
                 i += 2;
             }
             "serve" | "--headless" | "--server" => {
-                headless = true;
                 i += 1;
             }
             "gui" | "--gui" | "--ui" => {
-                headless = false;
                 i += 1;
             }
             "--port" | "-p" if i + 1 < args.len() => {
@@ -74,7 +69,6 @@ fn main() {
                 return;
             }
             "-b" | "--background" => {
-                headless = true;
                 batch_raw.push(args[i].clone());
                 i += 1;
             }
@@ -105,9 +99,6 @@ fn main() {
                 ];
                 let flag = other.split('=').next().unwrap_or("");
                 if RENDER_EQ_FLAGS.contains(&flag) || flag == "-b" {
-                    if flag == "--background" {
-                        headless = true;
-                    }
                     batch_raw.push(args[i].clone());
                 }
                 i += 1;
@@ -135,92 +126,29 @@ fn main() {
         return;
     }
 
-    if headless || std::env::var("AETHERIA_HEADLESS").as_deref() == Ok("1") {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("Failed to create Tokio runtime");
-        rt.block_on(async move {
-            println!("================================================================");
-            println!(
-                "       AETHERIA ENGINE - Native AI & Daemon Server (v{})         ",
-                ENGINE_VERSION
-            );
-            println!("================================================================");
-            let (listener, _url, actual_port) = init_engine_and_bind(&hostname, port).await;
-            println!(
-                " [Engine]  Axum API Engine listening on http://{}:{}",
-                hostname, actual_port
-            );
-            println!(" [Bridge]  Local-CLI Bridge on http://127.0.0.1:20288/v1");
-            println!(" [Status]  Headless Engine Daemon Active (No Web UI Window)");
-            println!("----------------------------------------------------------------");
-            println!(" Live AI Activity & Telemetry Logs (Press Ctrl+C to stop):");
-            println!("================================================================");
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            run_axum_server(listener, actual_port).await;
-        });
-    } else {
-        if std::env::var("AETHERIA_HIDE_CONSOLE").as_deref() == Ok("1") {
-            desktop::hide_console_window();
-        } else {
-            println!("================================================================");
-            println!(
-                "          AETHERIA - AI Animation Production Engine (v{})           ",
-                ENGINE_VERSION
-            );
-            println!("================================================================");
-            println!(
-                " [Engine]  Axum Engine running on http://{}:{}",
-                hostname, port
-            );
-            println!(" [Bridge]  Local-CLI Bridge on http://127.0.0.1:20288/v1");
-            println!(" [UI Mode] Native Windows WebView2 Desktop Active");
-            println!("----------------------------------------------------------------");
-            println!(" Live AI Activity & Telemetry Logs:");
-            println!("================================================================");
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-        }
-
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<String>();
-        let host_clone = hostname.clone();
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("Failed to create background Tokio runtime");
-            rt.block_on(async move {
-                let probe_url = format!("http://{}:{}/api/health", host_clone, port);
-                let already_up = reqwest::Client::builder()
-                    .timeout(Duration::from_millis(400))
-                    .build()
-                    .unwrap()
-                    .get(&probe_url)
-                    .send()
-                    .await
-                    .map(|r| r.status().is_success())
-                    .unwrap_or(false);
-
-                if already_up {
-                    let existing_url = format!("http://{}:{}", host_clone, port);
-                    let _ = ready_tx.send(existing_url);
-                    loop {
-                        tokio::time::sleep(Duration::from_secs(3600)).await;
-                    }
-                } else {
-                    let (listener, url, actual_port) =
-                        init_engine_and_bind(&host_clone, port).await;
-                    let _ = ready_tx.send(url);
-                    run_axum_server(listener, actual_port).await;
-                }
-            });
-        });
-
-        let app_url = ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap_or_else(|_| format!("http://{}:{}", hostname, port));
-        desktop::launch_desktop_window(&app_url);
-    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to create Tokio runtime");
+    rt.block_on(async move {
+        println!("================================================================");
+        println!(
+            "       AETHERIA ENGINE - Native AI & Daemon Server (v{})         ",
+            ENGINE_VERSION
+        );
+        println!("================================================================");
+        let (listener, _url, actual_port) = init_engine_and_bind(&hostname, port).await;
+        println!(
+            " [Engine]  Axum API Engine listening on http://{}:{}",
+            hostname, actual_port
+        );
+        println!(" [Bridge]  Local-CLI Bridge on http://127.0.0.1:20288/v1");
+        println!(" [Status]  Headless Engine Daemon Active");
+        println!("----------------------------------------------------------------");
+        println!(" Live AI Activity & Telemetry Logs (Press Ctrl+C to stop):");
+        println!("================================================================");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        run_axum_server(listener, actual_port).await;
+    });
 }

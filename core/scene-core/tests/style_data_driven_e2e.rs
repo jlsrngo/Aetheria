@@ -406,14 +406,47 @@ fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
     let forbidden = ["storybook", "round_big", "flower", "satchel", "braid", "potion"];
 
     let mut test_only_files: std::collections::HashSet<PathBuf> = Default::default();
+    let mut worklist: Vec<PathBuf> = Vec::new();
     for path in &rs_files {
         let Ok(raw) = std::fs::read_to_string(path) else {
             continue;
         };
         for name in cfg_test_module_decls(&raw) {
             for candidate in resolve_declared_module_file(path, &name) {
-                if candidate.is_file() {
-                    test_only_files.insert(candidate);
+                if candidate.is_file() && test_only_files.insert(candidate.clone()) {
+                    worklist.push(candidate);
+                }
+            }
+        }
+    }
+    while let Some(test_file) = worklist.pop() {
+        let Ok(raw) = std::fs::read_to_string(&test_file) else {
+            continue;
+        };
+        let parent = test_file.parent().unwrap_or_else(|| Path::new(""));
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("#[path") {
+                if let Some(start) = rest.find('"') {
+                    let after_q = &rest[start + 1..];
+                    if let Some(end) = after_q.find('"') {
+                        let candidate = parent.join(&after_q[..end]);
+                        if candidate.is_file() && test_only_files.insert(candidate.clone()) {
+                            worklist.push(candidate);
+                        }
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("mod ") {
+                if let Some(name) = rest.strip_suffix(';').map(str::trim) {
+                    if !name.is_empty()
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        for candidate in resolve_declared_module_file(&test_file, name) {
+                            if candidate.is_file() && test_only_files.insert(candidate.clone()) {
+                                worklist.push(candidate);
+                            }
+                        }
+                    }
                 }
             }
         }

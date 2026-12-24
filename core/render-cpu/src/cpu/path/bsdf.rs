@@ -132,7 +132,7 @@ impl SurfacePoint {
         Self::resolve_mode(mat, textures, pos, geom_n, interp_n, tangent, uv, front_face, true)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     #[inline]
     fn resolve_mode(
         mat: &Material,
@@ -347,7 +347,9 @@ fn ess_lut() -> &'static EssLut {
             let mut avg_acc = 0.0f32;
             let mut avg5_acc = 0.0f32;
             let mut w_acc = 0.0f32;
+            // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
             let ess_row = unsafe { std::slice::from_raw_parts_mut((ess_ptr as *mut f32).add(ir * LUT_N), LUT_N) };
+            // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
             let ess5_row = unsafe { std::slice::from_raw_parts_mut((ess5_ptr as *mut f32).add(ir * LUT_N), LUT_N) };
             for ic in 0..LUT_N {
                 let nov = ((ic as f32 + 0.5) / LUT_N as f32).clamp(0.005, 1.0);
@@ -380,6 +382,7 @@ fn ess_lut() -> &'static EssLut {
             let q = |v: f32| (v * 4096.0).round() * (1.0 / 4096.0);
             let ea = q((avg_acc / w_acc).clamp(0.02, 1.0));
             let e5a = q((avg5_acc / w_acc).clamp(0.0, ea));
+            // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
             unsafe {
                 *(eavg_ptr as *mut f32).add(ir) = ea;
                 *(ef5avg_ptr as *mut f32).add(ir) = e5a;

@@ -879,9 +879,7 @@ impl VolumeGrid3D {
                     grid.active[i] = true;
                     rhs[i] = -self.divergence[i];
                     let mut diag = 0.0f32;
-                    if x > 1 {
-                        diag += ax;
-                    } else if self.config.open_sides {
+                    if x > 1 || self.config.open_sides {
                         diag += ax;
                     }
                     if x + 1 < self.nx - 1 {
@@ -890,9 +888,7 @@ impl VolumeGrid3D {
                     } else if self.config.open_sides {
                         diag += ax;
                     }
-                    if y > 1 {
-                        diag += ay;
-                    } else if self.config.open_bottom {
+                    if y > 1 || self.config.open_bottom {
                         diag += ay;
                     }
                     if y + 1 < self.ny - 1 {
@@ -901,9 +897,7 @@ impl VolumeGrid3D {
                     } else if self.config.open_top {
                         diag += ay;
                     }
-                    if z > 1 {
-                        diag += az;
-                    } else if self.config.open_sides {
+                    if z > 1 || self.config.open_sides {
                         diag += az;
                     }
                     if z + 1 < self.nz - 1 {

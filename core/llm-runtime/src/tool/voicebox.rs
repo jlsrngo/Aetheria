@@ -347,7 +347,7 @@ fn normalize_ws_str(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn build_voicebox_cache_signature(
     text: &str,
     spoken: Option<&str>,

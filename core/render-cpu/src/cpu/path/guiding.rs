@@ -23,7 +23,7 @@ pub fn octahedral_decode(u: f32, v: f32) -> Vec3 {
         x = (1.0 - oy.abs()) * ox.signum();
         y = (1.0 - ox.abs()) * oy.signum();
     }
-    Vec3::new(x, y, if z < 0.0 { z } else { z }).normalize()
+    Vec3::new(x, y, z).normalize()
 }
 
 #[derive(Debug, Clone)]
