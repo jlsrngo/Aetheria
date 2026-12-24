@@ -416,7 +416,9 @@ pub fn evaluate_driver_expression(
                     }
                     let top_prec = op_precedence(top.as_str());
                     if top_prec > prec || (top_prec == prec && !right_assoc) {
-                        let popped = ops.pop().unwrap();
+                        let Some(popped) = ops.pop() else {
+                            break;
+                        };
                         let static_op: &'static str = match popped.as_str() {
                             "+" => "+",
                             "-" => "-",
@@ -446,7 +448,9 @@ pub fn evaluate_driver_expression(
                         found = true;
                         break;
                     }
-                    let popped = ops.pop().unwrap();
+                    let Some(popped) = ops.pop() else {
+                        break;
+                    };
                     let static_op: &'static str = match popped.as_str() {
                         "+" => "+",
                         "-" => "-",
@@ -493,7 +497,9 @@ pub fn evaluate_driver_expression(
                     return Err("[CHECK] Mismatched parentheses in driver expression".into());
                 }
                 if ops.last().is_some_and(|o| o.starts_with("fn:")) {
-                    let fop = ops.pop().unwrap();
+                    let Some(fop) = ops.pop() else {
+                        continue;
+                    };
                     let fname: &'static str = match fop.as_str() {
                         "fn:sin" => "sin",
                         "fn:cos" => "cos",
