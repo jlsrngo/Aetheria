@@ -12,7 +12,7 @@
 | **Geometry** | `cargo test -p geometry --test blender_golden -- --ignored` (`scripts/generate-blender-golden.py`) | **Verified (33/33)** | `33 passed; 0 failed` (`< 1e-6` exact vertex parity on `bevel_all`, `bevel_width`, `bevel_depth`, `solidify`, `extrude`, `inset`, `poke`, `triangulate`, `beautify_area`, `subsurf_l1/l2`, `smooth_1/3`, `convex_hull`, `dual_mesh`, `deform_stretch_z`, `lattice_corner`, `cast_sphere_05`, `edgesplit_sphere`, `gn_mesh_cube_sub3`, etc.; 8 Blender→Aetheria + 7 Aetheria→Blender IO roundtrips). |
 | **Grease Pencil** | `cargo test -p scene-core --test gp_blender_parity` (`benchmarks/gp_parity/generate_blender_gp_fixtures.py`) | **Verified (53 PASS / 6 Budgeted PARTIAL / 0 FAIL / 0 GAP)** | `59` scenarios (`53 PASS` including `07_dots_and_squares` `ssim=0.9964` and `34e_fx_wave` `ssim=0.9915 fg_de=4.68`; `6` remaining scenarios gated by explicit per-scenario `KnownDeltaBudget` bounds). |
 | **Audio & Loudness** | `cargo test -p scene-core --test audio_blender_parity_e2e -- --include-ignored` | **Blender VSE/Audaspace Verified; S9 FFmpeg CI-Only locally** | `5/5` Rust/Python/UnifiedScene & live Blender 5.3.1 suites passed (`11` Blender VSE/3D Speaker scenarios with `mixdown(accuracy=16)`). `audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels` failed locally due to missing `ffmpeg.exe` (`#[ignore]`; executed in CI `audio-blender-parity`). |
-| **Physics** | `cargo test -p motion --test blender_physics_parity -- --include-ignored` (`scripts/generate-blender-physics-golden.py`, `e2e/oracle/physics/run.ps1`) | **Verified with Documented Solver Deltas (`7/7`)** | RB freefall `0.00371 m`; RB stack `0.00478 m`; Wind `0.00000`; Ocean `scale_ratio` `0.00000`; Smoke f20 `0.00064 m`; Vortex f30 `max_pos_err=0.02102 m` (`r=1.13114` vs `1.12338`, fixed); Cloth f45 `0.0283 m`; SoftBody goal=0.5 f30 `0.20954 m`; Hair BVH `min_dist` `0.0127 m`; Liquid `com_y` `0.1257 m`. |
+| **Physics** | `cargo test -p motion --test blender_physics_parity -- --include-ignored` (`scripts/generate-blender-physics-golden.py`, `e2e/oracle/physics/run.ps1`) | **Partial (tight on RB/Wind/Ocean-scale/Smoke/Vortex; large deltas on SoftBody/Cloth/Hair/DynamicPaint/Liquid/Ocean-RMS)** | RB freefall `0.00371 m`; RB stack `0.00478 m`; Wind `0.00000`; Ocean `scale_ratio` `0.00000`; Smoke f20 `0.00064 m`; Vortex f30 `max_pos_err=0.02102 m` (`r=1.13114` vs `1.12338`); **Deltas:** SoftBody goal=0.5 `avg_y 1.65640` vs `1.86594` (`max_d 0.328`); Cloth f45 `avg_y 0.4698` vs `0.4981` (`max_d 0.303`); Hair BVH `tip_y 1.5881` vs `1.0086`; Dynamic Paint `[-0.12, 0.027]` vs `[-0.241, 0.078]`; Ocean `rms_h(t=0) 0.870` vs `0.699`; Liquid `com_y 0.124` vs `0.250`. |
 | **Rigging** | `cargo test -p rigging --test blender_rigging_parity -- --include-ignored` (`scripts/generate-blender-rigging-golden.py`, `e2e/oracle/rigging/run.ps1`) | **Verified (`5/5` parity, `198` golden checks — `< 1e-5` exact)** | All 5 B3 `blender_rest_frame` bugs fixed: `< 1e-5` exact parity on `fk_chain_roll` (`1.47e-6`), `fk_chain_scale_full` (`7.22e-7`), `fk_chain_scale_none` (`4.79e-7`), `ctrl`/`copy_loc`/`copy_rot`/`lim_loc`/`lim_rot` (`<= 1.19e-6`), `DampedTrack`/`mover`/`ChildOf` (`<= 6.11e-7`), LBS (`<= 7.18e-7`), DQS (`<= 3.77e-7`), and `FABRIK` IK reach (`4.30e-7` / `5.06e-7`, `tail_vs_blender <= 1.00e-4`). Remaining documented differences: `Itasc` DLS reach (`3.04e-2` / `3.70e-2`) and `pole_angle` bend-plane reference axis (`upper_tail_err=0.982 m`). |
 | **Rendering** | `cargo test -p render-cpu --test blender_rendering_parity -- --include-ignored` (`scripts/generate-blender-rendering-golden.py`, `e2e/oracle/rendering/run.ps1`) | **Verified (`3/3` Cycles CPU scenes, `128×128 @ 64 spp`)** | `01_emissive_and_diffuse_point`: `RMSE=0.01230 SSIM=0.98021 mean_dE=0.542`; `02_sun_and_three_materials`: `RMSE=0.00603 SSIM=0.99449 mean_dE=0.644`; `03_two_point_lights_cornell`: `RMSE=0.01967 SSIM=0.86958 mean_dE=2.233` (`mean_lum=0.5205` vs `0.5234`). |
 | **Shading** | `cargo test -p material --test blender_shading_golden -- --include-ignored` (`scripts/generate-blender-shading-golden.py`, `e2e/oracle/shading/run.ps1`) | **Verified (`2/2`, `720` live shader checks); WGSL gaps marked unsupported** | `36/39` exact-math node checks `< 3e-5` (incl. `gradient` `<= 5.96e-8`, `mix` `<= 1.19e-7`, `vec_math` incl. fixed `REFLECT` `<= 2.98e-7`, `math` `<= 1.38e-5`, `color_ramp` `1.31e-6`, `blackbody` `2.62e-6`). Documented deltas: `map_range:STEPPED` (`0.700`), `wavelength` (`1.491`), `noise_3d`/`voronoi` (distinct hash). WGSL `Noise`/`Bevel`/`Nishita Sky` explicitly rejected `[CHECK]` (**tidak didukung**). |
@@ -21,8 +21,9 @@
 
 ## CI Enforcement (`.github/workflows/ci.yml` + `scripts/gate-plan.mjs`)
 
-- `changes` emits path-filtered outputs `gp`, `geometry_blender`, and `audio_blender`.
-- `ci-gate` requires `[changes, frontend, rust-tests, engine-build, grease-pencil-blender-parity, geometry-blender-parity, audio-blender-parity]` and fails if any job status is not `success` or `skipped`.
+- `changes` emits path-filtered outputs `gp`, `geometry_blender`, `audio_blender`, `physics_blender`, `rigging_blender`, `rendering_blender`, and `shading_blender`.
+- `ci-gate` requires `[changes, scripts-check, rust-tests, engine-build, grease-pencil-blender-parity, geometry-blender-parity, audio-blender-parity, physics-blender-parity, rigging-blender-parity, rendering-blender-parity, shading-blender-parity]` and fails if any job status is not `success` or `skipped`.
+- `rust-tests` `preflight` also enforces `cargo clippy --workspace --all-targets -- -D clippy::allow_attributes -D clippy::allow_attributes_without_reason -D unfulfilled_lint_expectations` and `node scripts/check-file-size.mjs`.
 - `geometry-blender-parity`: installs SHA256-verified Blender 5.3.1, generates `blender_golden.json`, and runs `cargo test -p geometry --test blender_golden -- --ignored --nocapture`.
 - `audio-blender-parity`: installs SHA256-verified Blender 5.3.1, Python 3.12, and FFmpeg (`ffmpeg-win64-gpl-v1`), and runs `cargo test -p scene-core --test audio_blender_parity_e2e -- --include-ignored --nocapture`.
 - Silent skips removed: missing `BLENDER_BIN` / `python` / `ffmpeg` panic loudly (and non-zero comparison count assertions fail if zero oracle comparisons run).
@@ -62,13 +63,27 @@ Active `KNOWN_DELTA_BUDGETS` (all enforced by `max_pos_err_m`, `max_rad_err_m`, 
 - `S8` `sound_to_samples` (`f=15`: `0.56528` vs `0.47116`; `f=25`: `0.05685` vs `0.04759`): Blender Audaspace `Highpass`/`Lowpass` `Q=1.0` biquads yield `1.19x` passband ripple boost at `440 Hz`, while Aetheria `core/motion/src/core/timeline/curve_ops.rs:386-393` uses flat `1.0x` 4th-order Butterworth; normalized release shape `f25/f15` matches within `4.3e-4` (`0.10057` vs `0.10100`) and `f25/f24` matches `0.63093` vs `0.63096`.
 
 ### Physics (`core/motion/tests/blender_physics_parity.rs`)
-- **Golden suite (`Blender 5.3.1 hash 6dba84d904e6`, `e2e/oracle/physics/run.ps1`):** `7 passed; 0 failed` (`blender_physics_parity -- --include-ignored --nocapture`), `130` lib + `2` `contract_and_examples` + `10` `motion_kernel_benchmarks`, `11/11` `scene-core::motion_anim_parity`.
-- **Tight matches:** `RB freefall` `f30` `8.77338` vs `8.76966` (`max_d=0.00371`); `RB 5-box stack` `f90` `3.59521` vs `3.59998` (`max_d=0.00478`); `Wind Plane +X` `12.00000` vs `12.00000`; `Ocean scale_ratio` `1.50000` vs `1.50000`; `Smoke f20` `0.43385` vs `0.43449`; `Vortex Point f30` `pos=[0.9307, 0.6429, 0]` (`r=1.13114`) vs `[0.9352, 0.6223, 0]` (`r=1.12338`, `max_pos_err=0.02102`, fixed in `core/motion/src/core/sim/force_fields.rs:395-400`).
-- **Documented solver deltas:**
-  - `RB CCD Thin Wall`: Jolt CCD stops (`-1.5364`) vs Blender Bullet `substeps=10` tunneling (`3.6800`).
-  - `SoftBody Goal=0.5`: `avg_y=1.65640` vs `1.86594` (`max_d=0.32771`, SI `dt=1/60s` + `160x` goal stiffness in `core/motion/src/core/sim/softbody.rs:243` vs Blender `softbody.cc` ~1.8x time scale).
-  - `Dynamic Paint Wave`: `[-0.12000, 0.02717]` vs `[-0.24108, 0.07821]` (vertex distance brush in `core/motion/src/core/sim/dynamicpaint.rs:21` vs triangle-volume intersection).
-  - `Hair BVH f30`: `tip_y=1.5881` vs `1.0086` (`min_dist=0.3250` vs `0.3123`); `Cloth f45`: `avg_y=0.4698` vs `0.4981` (`max_d=0.3034`); `Liquid f36`: `com_y=0.1241` vs `0.2498`, `max_x=1.4000` vs `1.3315`; `Ocean`: `rms_h(t=0)=0.87000` vs `0.69899`, `rms_h(t=0.8)=0.87150/0.86959` vs `1.08184`.
+- **Status: Partial** (`7 passed; 0 failed` as smoke/budget checks, **NOT** tight numerical parity across all solvers; kernel changes require human Before-vs-After sign-off per `docs/ACCEPTANCE.md`).
+- **Reachability audit (calls in `core/scene-core`, `core/llm-runtime`, `core/studio-host`):**
+  - Reachable from LLM / `UnifiedScene`: `cloth` (`72` hits), `hair`/`particle_hair` (`45` hits), `softbody` (`16` hits).
+  - Zero runtime callers outside `core/motion` (candidates for pure-removal or explicit decision): `dynamic_paint`/`dynamicpaint` (`0`), `ocean` (`0`), `liquid_sim`/`flip_fluid` (`0`), `smoke_sim` (`0`).
+- **Per-scenario delta table (`Blender 5.3.1 hash 6dba84d904e6`, `e2e/oracle/physics/run.ps1`):**
+
+| Scenario | Ours | Blender 5.3.1 | Delta | Classification |
+|---|---:|---:|---:|---|
+| RB freefall `f30` | `8.77338` | `8.76966` | `0.00371 m` | Tight match |
+| RB 5-box stack `f90` | `3.59521` | `3.59998` | `0.00478 m` | Tight match |
+| Wind Plane `+X` | `12.00000` | `12.00000` | `0.00000` | Exact |
+| Ocean `scale_ratio` | `1.50000` | `1.50000` | `0.00000` | Exact |
+| Smoke `f20` | `0.43385` | `0.43449` | `0.00064 m` | Tight match (unreachable) |
+| Vortex Point `f30` | `[0.9307, 0.6429, 0]` | `[0.9352, 0.6223, 0]` | `max_pos_err=0.02102 m` | Known delta (`force_fields.rs`) |
+| RB CCD Thin Wall | `-1.5364` (stopped) | `3.6800` (tunneled) | Engine diff | Known engine diff (Jolt CCD vs Bullet `substeps=10`) |
+| SoftBody `goal=0.5` | `avg_y=1.65640` | `avg_y=1.86594` | `max_d=0.32771` | **Large delta** (reachable; `softbody.rs:243` vs `softbody.cc`) |
+| Cloth `f45` | `avg_y=0.4698` | `avg_y=0.4981` | `max_d=0.3034` | **Large delta** (reachable) |
+| Hair BVH `f30` | `tip_y=1.5881` | `tip_y=1.0086` | `0.5795 m` (`min_dist` `0.0127`) | **Large delta** (reachable) |
+| Dynamic Paint Wave | `[-0.12000, 0.02717]` | `[-0.24108, 0.07821]` | Range mismatch | Large delta (unreachable; `dynamicpaint.rs:21`) |
+| Ocean `rms_h(t=0)` | `0.87000` | `0.69899` | `0.17101` | Large delta (unreachable) |
+| Liquid `f36` `com_y` | `0.1241` | `0.2498` | `0.1257 m` | Large delta (unreachable) |
 
 ### Rigging (`core/rigging/tests/blender_rigging_parity.rs`)
 - **Golden suite (`Blender 5.3.1 hash 6dba84d904e6`, `198` comparisons):** `e2e/oracle/rigging/run.ps1` passed `[2/3]` `blender_rigging_parity` (`5/5`) and `[3/3]` `cargo test -p rigging --no-fail-fast` (`108` lib + `1` non-ignored parity + `4` ignored + all `*_oracle` & benchmark suites).
