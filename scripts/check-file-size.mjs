@@ -6,15 +6,12 @@ const MAX_LINES = 2000;
 
 const ALLOWLIST = {
   "core/scene-core/src/compositor/dag.rs": 4586,
-  "core/scene-core/src/grease_pencil/mod.rs": 3752,
   "core/geometry/src/core/shaping/deform/sculpt.rs": 3775,
   "core/geometry/src/core/io/fbx.rs": 3248,
   "core/rigging/src/core/deform/skinning.rs": 2818,
   "core/material/src/core/graph/evaluator.rs": 3639,
   "core/material/src/core/graph/ir.rs": 3578,
-  "core/scene-core/src/grease_pencil/modifiers.rs": 3393,
   "core/geometry/src/core/model/ops.rs": 2193,
-  "core/scene-core/src/sequencer/strips.rs": 2230,
   "core/geometry/src/core/io/import.rs": 2494,
   "core/geometry/src/core/io/usd.rs": 2415,
   "core/material/src/core/graph/wgsl.rs": 2160,
