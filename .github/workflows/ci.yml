@@ -251,6 +251,11 @@ jobs:
         shell: pwsh
         run: cargo check --workspace --tests
 
+      - name: Run Clippy attribute and expectation gate
+        if: matrix.shard == 'preflight'
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D clippy::allow_attributes -D clippy::allow_attributes_without_reason -D unfulfilled_lint_expectations
+
       - name: Run Rust test shard (${{ matrix.shard }})
         if: matrix.shard != 'preflight'
         shell: pwsh
