@@ -226,15 +226,17 @@ pub fn gp_erase_stroke(
             }
             if stroke.cyclic && out.len() >= 2 {
                 let first_start = out[0].points[0];
-                let last_end = *out.last().unwrap().points.last().unwrap();
-                if (first_start - last_end).len() <= 1e-6 {
-                    let first = out.remove(0);
-                    let last = out.last_mut().unwrap();
-                    last.points.extend(first.points.into_iter().skip(1));
-                    last.handles_left.extend(first.handles_left.into_iter().skip(1));
-                    last.handles_right.extend(first.handles_right.into_iter().skip(1));
-                    last.radii.extend(first.radii.into_iter().skip(1));
-                    last.colors.extend(first.colors.into_iter().skip(1));
+                if let Some(&last_end) = out.last().and_then(|s| s.points.last()) {
+                    if (first_start - last_end).len() <= 1e-6 {
+                        let first = out.remove(0);
+                        if let Some(last) = out.last_mut() {
+                            last.points.extend(first.points.into_iter().skip(1));
+                            last.handles_left.extend(first.handles_left.into_iter().skip(1));
+                            last.handles_right.extend(first.handles_right.into_iter().skip(1));
+                            last.radii.extend(first.radii.into_iter().skip(1));
+                            last.colors.extend(first.colors.into_iter().skip(1));
+                        }
+                    }
                 }
             }
             out
@@ -296,15 +298,16 @@ pub fn gp_erase_soft_split(
     }
     if stroke.cyclic && runs.len() >= 2 && kept[0] && kept[n - 1] {
         let first = runs.remove(0);
-        let last = runs.last_mut().unwrap();
-        for idx in 0..first.points.len() {
-            last.push(
-                first.points[idx],
-                first.handles_left[idx],
-                first.handles_right[idx],
-                first.radii[idx],
-                first.colors[idx],
-            );
+        if let Some(last) = runs.last_mut() {
+            for idx in 0..first.points.len() {
+                last.push(
+                    first.points[idx],
+                    first.handles_left[idx],
+                    first.handles_right[idx],
+                    first.radii[idx],
+                    first.colors[idx],
+                );
+            }
         }
     }
     let mut out = Vec::new();

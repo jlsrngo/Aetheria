@@ -920,7 +920,7 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
     for (ci, (_, mut outer)) in ccw_cycles.into_iter().enumerate() {
         let mut holes = std::mem::take(&mut holes_of[ci]);
         holes.sort_by(|ha, hb| {
-            let max_u = |h: &[usize]| h.iter().map(|&v| &pts[v].u).max().unwrap().clone();
+            let max_u = |h: &[usize]| h.iter().map(|&v| &pts[v].u).max().cloned();
             max_u(hb).cmp(&max_u(ha))
         });
         let mut bridge_failed = false;
@@ -1730,14 +1730,14 @@ where
                     bary_weights,
                 });
                 for layer_name in &all_layer_names {
-                    out_uv_layers.get_mut(layer_name).unwrap().push(
-                        layer_uvs.get(layer_name).cloned().unwrap_or_else(Vec::new)
-                    );
+                    if let Some(v) = out_uv_layers.get_mut(layer_name) {
+                        v.push(layer_uvs.get(layer_name).cloned().unwrap_or_else(Vec::new));
+                    }
                 }
                 for cname in &all_color_names {
-                    out_color_layers.get_mut(cname).unwrap().push(
-                        layer_cols.get(cname).cloned().unwrap_or_else(Vec::new)
-                    );
+                    if let Some(v) = out_color_layers.get_mut(cname) {
+                        v.push(layer_cols.get(cname).cloned().unwrap_or_else(Vec::new));
+                    }
                 }
             }
         }
