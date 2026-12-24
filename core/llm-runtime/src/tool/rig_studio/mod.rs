@@ -3,6 +3,7 @@ mod args;
 mod definition;
 mod dispatch;
 mod forma;
+pub mod model_reviewer;
 pub mod reference_analyzer;
 mod unified_character;
 mod unified_motion;

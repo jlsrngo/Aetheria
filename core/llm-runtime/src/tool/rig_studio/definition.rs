@@ -4,8 +4,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
-            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `analyze_reference` (pure-Rust image-to-JSON silhouette/contour/palette analyzer + optional IoU comparison for non-vision LLMs), `universal_build`, `unified_character` (full 6-engine pipeline), `unified_set_motion` (apply `aetheria.universal-motion/v1` doc to a registered `sceneId`), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
+            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "review_model", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `analyze_reference` (pure-Rust image-to-JSON silhouette/contour/palette analyzer + optional IoU comparison for non-vision LLMs), `review_model` (pure-Rust 3D GLB self-review checking grounding, floating/disconnected parts, buried/occluded parts, quality score, and optional reference IoU comparison), `universal_build`, `unified_character` (full 6-engine pipeline), `unified_set_motion` (apply `aetheria.universal-motion/v1` doc to a registered `sceneId`), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
         },
         "topic": { "type": "string", "enum": ["capabilities", "styles", "plan", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic or Forma progressive spec topic." }
     }) {
