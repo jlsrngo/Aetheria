@@ -517,9 +517,12 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
                     dh_slice[x] = total;
                 }
             }
-            stats.lock().unwrap().push((row_l, row_env, sh_hits, sh_tests));
+            stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((row_l, row_env, sh_hits, sh_tests));
         });
-        stats.into_inner().unwrap()
+        stats.into_inner().unwrap_or_else(|e| e.into_inner())
     };
 
     for (rl, re, sh, st) in row_results {
