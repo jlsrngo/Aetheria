@@ -75,8 +75,10 @@ pub fn evaluated_gp_segments(
                 0,
             );
             if is_textured_stroke && stroke.cyclic && stroke.points.len() >= 2 {
-                if let (Some(last_seg), Some(s)) = (part.last_mut(), style) {
-                    let closing_len = glam::Vec3::from_array(stroke.points.last().unwrap().co)
+                if let (Some(last_seg), Some(s), Some(last_pt)) =
+                    (part.last_mut(), style, stroke.points.last())
+                {
+                    let closing_len = glam::Vec3::from_array(last_pt.co)
                         .distance(glam::Vec3::from_array(stroke.points[0].co));
                     let unit_m = (s.pixel_size.max(1.0) * 0.0022).max(1e-4);
                     last_seg.uv_u[1] = last_seg.uv_u[0] + (closing_len / unit_m);
@@ -147,7 +149,9 @@ fn gp_sample_dot_placement(stroke: &GpStroke, style: &GpMaterialStyle) -> GpStro
         }
     }
     if !stroke.cyclic {
-        out_pts.push(*stroke.points.last().unwrap());
+        if let Some(&last) = stroke.points.last() {
+            out_pts.push(last);
+        }
     }
     let mut out = stroke.clone();
     out.points = out_pts;
@@ -1235,15 +1239,15 @@ pub fn gp_armature_stroke_multibone(
     let n_points = stroke.points.len();
     let mut handle_rows: Vec<(usize, bool)> = Vec::new();
     for (i, p) in stroke.points.iter().enumerate() {
-        if p.handle_left.is_some() {
-            points.push(to_r(p.handle_left.unwrap()));
+        if let Some(hl) = p.handle_left {
+            points.push(to_r(hl));
             let (j, w) = row_for(p);
             joints.push(j);
             weights.push(w);
             handle_rows.push((i, false));
         }
-        if p.handle_right.is_some() {
-            points.push(to_r(p.handle_right.unwrap()));
+        if let Some(hr) = p.handle_right {
+            points.push(to_r(hr));
             let (j, w) = row_for(p);
             joints.push(j);
             weights.push(w);
@@ -1601,7 +1605,10 @@ pub fn gp_stroke_clean_loose(stroke: &GpStroke, tolerance: f32) -> GpStroke {
     }
     let mut kept: Vec<GpPoint> = vec![stroke.points[0].clone()];
     for p in &stroke.points[1..stroke.points.len() - 1] {
-        let last = kept.last().unwrap();
+        let Some(last) = kept.last() else {
+            kept.push(p.clone());
+            continue;
+        };
         let d = glam::Vec3::from_array(p.co).distance(glam::Vec3::from_array(last.co));
         if d >= tolerance {
             kept.push(p.clone());

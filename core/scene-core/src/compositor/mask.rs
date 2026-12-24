@@ -120,11 +120,13 @@ fn flatten_spline(spline: &MaskSpline) -> Vec<FlatVertex> {
             });
         }
     }
-    out.push(FlatVertex {
-        x: pts.last().unwrap().x,
-        y: pts.last().unwrap().y,
-        feather: pts.last().unwrap().feather,
-    });
+    if let Some(last) = pts.last() {
+        out.push(FlatVertex {
+            x: last.x,
+            y: last.y,
+            feather: last.feather,
+        });
+    }
     out
 }
 
@@ -214,11 +216,14 @@ fn splines_at_frame(layer: &MaskLayer, frame: f64) -> Result<Vec<MaskSpline>, St
             })
             .collect()
     };
-    if frame <= keys.first().unwrap().frame {
-        return Ok(pick(keys.first().unwrap()));
+    let (Some(first_k), Some(last_k)) = (keys.first(), keys.last()) else {
+        return Ok(Vec::new());
+    };
+    if frame <= first_k.frame {
+        return Ok(pick(first_k));
     }
-    if frame >= keys.last().unwrap().frame {
-        return Ok(pick(keys.last().unwrap()));
+    if frame >= last_k.frame {
+        return Ok(pick(last_k));
     }
     for pair in keys.windows(2) {
         let (ka, kb) = (pair[0], pair[1]);
