@@ -300,11 +300,11 @@ mod tests {
     #[test]
     fn test_validate_external_url_allows_clean_http_and_https() {
         assert_eq!(
-            validate_external_url("https://aetheria.studio/docs?tab=motion&v=2").unwrap(),
+            validate_external_url("https://aetheria.studio/docs?tab=motion&v=2").expect("valid https url"),
             "https://aetheria.studio/docs?tab=motion&v=2"
         );
         assert_eq!(
-            validate_external_url("http://127.0.0.1:4196/health").unwrap(),
+            validate_external_url("http://127.0.0.1:4196/health").expect("valid localhost url"),
             "http://127.0.0.1:4196/health"
         );
     }
