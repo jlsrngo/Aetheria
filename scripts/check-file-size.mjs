@@ -8,7 +8,6 @@ const ALLOWLIST = {
   "core/scene-core/src/compositor/dag.rs": 4586,
   "core/scene-core/src/grease_pencil/mod.rs": 3752,
   "core/geometry/src/core/shaping/deform/sculpt.rs": 3775,
-  "core/scene-core/src/compositor/algos.rs": 4028,
   "core/geometry/src/core/io/fbx.rs": 3248,
   "core/rigging/src/core/deform/skinning.rs": 2818,
   "core/material/src/core/graph/evaluator.rs": 3639,
@@ -21,14 +20,12 @@ const ALLOWLIST = {
   "core/render-gpu/src/pipeline/gp_strokes.rs": 2716,
   "core/geometry/src/core/io/usd.rs": 2415,
   "core/material/src/core/graph/wgsl.rs": 2160,
-  "core/render-gpu/src/pipeline/gbuffer_pass/tests.rs": 2579,
-  "core/geometry/src/core/model/mesh.rs": 2548,
+  "core/geometry/src/core/model/mesh.rs": 2178,
   "ui/src/panels/chat/view.rs": 2476,
   "core/geometry/src/nodes/spatial.rs": 2428,
   "core/geometry/src/nodes/eval_volume.rs": 2206,
   "core/geometry/src/nodes/graph.rs": 2378,
   "core/geometry/src/nodes/eval_mesh.rs": 2150,
-  "core/geometry/tests/blender_golden.rs": 2078,
 };
 
 function walkRs(dir, out) {
