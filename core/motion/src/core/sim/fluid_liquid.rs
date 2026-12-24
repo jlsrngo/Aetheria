@@ -1120,7 +1120,10 @@ impl LiquidSim {
                                 (p.pos.z - min.z, 2, -1.0),
                                 (max.z - p.pos.z, 2, 1.0),
                             ];
-                            let &(pen, axis, dir) = pens.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                            let &(pen, axis, dir) = pens
+                                .iter()
+                                .min_by(|a, b| a.0.total_cmp(&b.0))
+                                .unwrap_or(&pens[0]);
                             if *fraction >= 0.99 {
                                 p.pos[axis] = if dir < 0.0 { min[axis] - 1e-5 } else { max[axis] + 1e-5 };
                                 if p.vel[axis] * dir < 0.0 { p.vel[axis] = 0.0; }

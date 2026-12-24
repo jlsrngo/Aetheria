@@ -212,11 +212,11 @@ pub fn mirror_keys(
     mirror_time: bool,
     mirror_value: bool,
 ) -> Vec<ScalarKeyframe> {
-    if keys.is_empty() {
+    let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
         return Vec::new();
-    }
-    let t_mid = 0.5 * (keys.first().unwrap().t + keys.last().unwrap().t);
-    let v_mid = 0.5 * (keys.first().unwrap().value + keys.last().unwrap().value);
+    };
+    let t_mid = 0.5 * (first.t + last.t);
+    let v_mid = 0.5 * (first.value + last.value);
     let mut out: Vec<ScalarKeyframe> = keys
         .iter()
         .map(|k| {
