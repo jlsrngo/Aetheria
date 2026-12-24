@@ -51,22 +51,22 @@ impl<'a> Cursor<'a> {
         Ok(self.bytes(1)?[0])
     }
     fn u64le(&mut self) -> Result<u64, String> {
-        Ok(u64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
+        { let b = self.bytes(8)?; Ok(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])) }
     }
     fn u32le(&mut self) -> Result<u32, String> {
-        Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
+        { let b = self.bytes(4)?; Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]])) }
     }
     fn i32le(&mut self) -> Result<i32, String> {
-        Ok(i32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
+        { let b = self.bytes(4)?; Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) }
     }
     fn i64le(&mut self) -> Result<i64, String> {
-        Ok(i64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
+        { let b = self.bytes(8)?; Ok(i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])) }
     }
     fn f32le(&mut self) -> Result<f32, String> {
-        Ok(f32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
+        { let b = self.bytes(4)?; Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]])) }
     }
     fn f64le(&mut self) -> Result<f64, String> {
-        Ok(f64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
+        { let b = self.bytes(8)?; Ok(f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])) }
     }
     fn vec3i(&mut self) -> Result<[i32; 3], String> {
         Ok([self.i32le()?, self.i32le()?, self.i32le()?])
@@ -283,7 +283,7 @@ fn read_compressed_values(
                 return Err(err("blosc chunk size out of range"));
             }
             let chunk = cur.bytes(n)?;
-            let header_nbytes = i32::from_le_bytes(chunk[4..8].try_into().unwrap());
+            let header_nbytes = i32::from_le_bytes([chunk[4], chunk[4 + 1], chunk[4 + 2], chunk[4 + 3]]);
             if header_nbytes < 0 || header_nbytes as usize != expected_bytes {
                 return Err(err("blosc decompressed size mismatch"));
             }
