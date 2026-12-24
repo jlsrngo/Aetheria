@@ -34,7 +34,7 @@ impl UnifiedScene {
         Some(s.canvas.clone())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn paint_stroke_3d(
         &mut self,
         entity_id: &str,

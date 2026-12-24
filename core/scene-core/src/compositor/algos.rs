@@ -537,7 +537,7 @@ fn bright_pass(img: &FloatImage, threshold: f32) -> FloatImage {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn glare(
     img: &FloatImage,
     kind: GlareType,
@@ -1525,7 +1525,7 @@ pub(crate) fn whitepoint_balance(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn color_correction(
     img: &FloatImage,
     master: &ColorCorrectionBand,
@@ -1959,7 +1959,7 @@ pub(crate) fn hsv_adjust_image(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn rgb_curves_image(
     img: &FloatImage,
     master: &[[f32; 2]],
@@ -2284,7 +2284,7 @@ fn despill_pixel(rgb: [f32; 3], key: [f32; 3], balance: f32, strength: f32) -> [
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn keying_image(
     img: &FloatImage,
     key_color: [f32; 3],
@@ -3744,7 +3744,7 @@ pub enum WaveProfile {
     Triangle,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn wave_texture_image(
     w: u32,
     h: u32,
@@ -3808,7 +3808,7 @@ pub(crate) fn gabor_texture_image(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn brick_texture_image(
     w: u32,
     h: u32,

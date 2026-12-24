@@ -1525,7 +1525,7 @@ fn blend_rgb(base: &FloatImage, core: &FloatImage, f: f32) -> FloatImage {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn geometric_mask(
     node_id: &str,
     ellipse: bool,

@@ -933,7 +933,7 @@ fn stroke_plane_normal(stroke: &GpStroke) -> glam::Vec3 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn gp_noise_stroke_v3(
     stroke: &GpStroke,
     scale: f32,
@@ -2677,7 +2677,7 @@ impl GpModifierStack {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn gp_noise_stroke_blender(
     stroke: &GpStroke,
     scale: f32,
@@ -3038,7 +3038,7 @@ impl GpModifierStack {
         current
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn apply_with_poses(
         &self,
         stroke: &GpStroke,

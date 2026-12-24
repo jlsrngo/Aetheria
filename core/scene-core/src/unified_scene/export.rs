@@ -146,7 +146,7 @@ impl UnifiedScene {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn render_frame_with_backend_ex(
         &self,
         backend: RenderBackend,
@@ -221,7 +221,7 @@ impl UnifiedScene {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn render_frame_with_backend_raw_ex(
         &self,
         backend: RenderBackend,
@@ -250,7 +250,7 @@ impl UnifiedScene {
         Ok((frame, rgba, summary))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub(crate) fn render_frame_with_backend_raw_and_passes_ex(
         &self,
         backend: RenderBackend,

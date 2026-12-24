@@ -1958,7 +1958,7 @@ pub fn gp_pointer_ray(
     (to_g(camera.eye), to_g(p1 - p0))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn gp_canvas_point_for_camera(
     camera: &render_gpu::Camera3D,
     aspect: f32,
@@ -2131,7 +2131,7 @@ pub fn gp_envelope_stroke_v2(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn gp_smooth_stroke_v2(
     stroke: &GpStroke,
     iterations: usize,
@@ -3181,7 +3181,7 @@ pub fn gp_sculpt_datablock_stroke(
     gp_geometry_data_to_stroke(stroke, &out, false)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn gp_vertex_paint_datablock_stroke(
     stroke: &GpStroke,
     mode: geometry::grease_pencil::GpVertexPaintMode,
