@@ -799,10 +799,8 @@ impl PolyMesh {
                 if acc_n.len_sq() > 1e-18 {
                     out.push(acc_n.normalized());
                 } else {
-                    if derived.is_none() {
-                        derived = Some(self.compute_corner_normals());
-                    }
-                    out.push(derived.as_ref().unwrap()[fi][ci]);
+                    let d = derived.get_or_insert_with(|| self.compute_corner_normals());
+                    out.push(d[fi][ci]);
                 }
             }
         }
