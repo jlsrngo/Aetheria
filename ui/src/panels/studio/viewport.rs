@@ -269,6 +269,10 @@ pub fn render_model_sync(
         profile: Some(profile),
         show_floor,
         hidden_parts,
+        view_preset: None,
+        focus_parts: Vec::new(),
+        background_color: None,
+        silhouette_mode: false,
     };
     let out = studio_host::studio::viewport::render_viewport_frame(&req)?;
     Ok(ViewportFrameResult {
