@@ -421,15 +421,22 @@ pub fn collide_hair_system_mesh_bvh(
         }
         strand.points[0] = strand.root;
         for i in 1..n {
-            let p_arr = strand.points[i].to_array();
+            let orig = strand.points[i];
+            let p_arr = orig.to_array();
             if let Some((pushed_arr, norm_arr)) = collider.project_point_pushout(p_arr, thickness) {
                 let mut p = Vec3::from_array(pushed_arr);
                 let normal = Vec3::from_array(norm_arr).normalize_or_zero();
-                let prev = strand.prev[i];
+                let push = p - orig;
+                let mut prev = strand.prev[i] + push;
                 let disp = p - prev;
-                let tang = disp - normal * disp.dot(normal);
+                let v_n = disp.dot(normal);
+                if v_n > 0.0 {
+                    prev += normal * v_n;
+                }
+                let tang = disp - normal * v_n;
                 p -= tang * fric;
                 strand.points[i] = p;
+                strand.prev[i] = prev;
             }
         }
         for i in 1..n {
@@ -447,6 +454,21 @@ pub fn collide_hair_system_mesh_bvh(
                 let half = delta * (diff * 0.5);
                 strand.points[i - 1] = a + half;
                 strand.points[i] = b - half;
+            }
+        }
+        for i in 1..n {
+            let orig = strand.points[i];
+            if let Some((pushed_arr, norm_arr)) = collider.project_point_pushout(orig.to_array(), thickness) {
+                let p = Vec3::from_array(pushed_arr);
+                let normal = Vec3::from_array(norm_arr).normalize_or_zero();
+                let push = p - orig;
+                let mut prev = strand.prev[i] + push;
+                let v_n = (p - prev).dot(normal);
+                if v_n > 0.0 {
+                    prev += normal * v_n;
+                }
+                strand.points[i] = p;
+                strand.prev[i] = prev;
             }
         }
         strand.points[0] = strand.root;
@@ -854,5 +876,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hair_bvh_over_head_sphere_does_not_launch_upward() {
+        use geometry::core::primitives::make_sphere;
+        let head_center = Vec3::new(0.0, 1.0, 0.0);
+        let head_r = 0.28f32;
+        let mut head = make_sphere(head_r as f64, 16, 12, 1);
+        for v in &mut head.verts {
+            v.y += head_center.y as f64;
+        }
+        let head_bvh = super::super::mesh_collider::MeshBvhCollider::from_poly_mesh(&head)
+            .expect("head bvh");
+        let root_patch = [(
+            Vec3::new(-0.08, 1.32, -0.05),
+            Vec3::new(0.08, 1.32, -0.05),
+            Vec3::new(0.0, 1.32, 0.08),
+        )];
+        let mut hair = generate_hair_system(
+            &root_patch,
+            &HairEmitterSpec {
+                root_count: 6,
+                children_per_root: 0,
+                segments: 8,
+                length_min: 0.45,
+                length_max: 0.45,
+                distribution: HairDistribution::Random,
+                ..Default::default()
+            },
+        )
+        .expect("hair builds");
+        for s in 0..30 {
+            step_hair_system_xpbd_with_mesh_colliders(
+                &mut hair,
+                &HairSimParams::default(),
+                &[],
+                &[],
+                &[&head_bvh],
+                1.0 / 60.0,
+                (s as f32) / 60.0,
+                4,
+            );
+        }
+        let avg_tip_y: f32 =
+            hair.strands.iter().map(|s| s.points.last().expect("tip").y).sum::<f32>()
+                / hair.strands.len() as f32;
+        let mut min_d = f32::INFINITY;
+        for st in &hair.strands {
+            for p in st.points.iter().skip(1) {
+                min_d = min_d.min((*p - head_center).length());
+            }
+        }
+        assert!(
+            min_d >= head_r - 0.04,
+            "hair penetrated head: min_d={min_d}, r={head_r}"
+        );
+        assert!(
+            avg_tip_y < 1.32,
+            "hair must drape downward under gravity instead of launching above root: avg_tip_y={avg_tip_y:.4} min_d={min_d:.4}"
+        );
     }
 }

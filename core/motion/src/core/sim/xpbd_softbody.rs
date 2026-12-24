@@ -426,16 +426,31 @@ impl XpbdSoftBody {
             if self.inv_mass[i] <= 0.0 {
                 continue;
             }
-            let prev = Vec3::from_array(self.prev_positions[i]);
+            let orig = Vec3::from_array(self.positions[i]);
             if let Some((pushed_arr, n_arr)) =
                 collider.project_point_pushout(self.positions[i], thickness)
             {
                 let mut p = Vec3::from_array(pushed_arr);
                 let n = Vec3::from_array(n_arr).normalize_or_zero();
+                let push = p - orig;
+                let mut prev = Vec3::from_array(self.prev_positions[i]) + push;
                 let disp = p - prev;
-                let tang = disp - n * disp.dot(n);
+                let disp_n = disp.dot(n);
+                if disp_n < 0.0 {
+                    prev += n * disp_n;
+                }
+                let tang = disp - n * disp_n;
                 p -= tang * fric;
                 self.positions[i] = p.to_array();
+                self.prev_positions[i] = prev.to_array();
+                let mut v = Vec3::from_array(self.velocities[i]);
+                let vn = v.dot(n);
+                if vn < 0.0 {
+                    v -= n * vn;
+                }
+                let vt = v - n * v.dot(n);
+                v -= vt * fric;
+                self.velocities[i] = v.to_array();
             }
         }
     }
