@@ -285,8 +285,12 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
                 }
                 pts.push(*p);
             }
-            if pts.len() > 1 && (pts[0] - *pts.last().unwrap()).len_sq() < 1e-18 {
-                pts.pop();
+            if pts.len() > 1 {
+                if let Some(&last) = pts.last() {
+                    if (pts[0] - last).len_sq() < 1e-18 {
+                        pts.pop();
+                    }
+                }
             }
             if pts.len() < 3 {
                 continue;
