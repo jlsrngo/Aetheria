@@ -104,14 +104,9 @@ impl<'a> Parser<'a> {
         while let Some(b) = self.peek() {
             if b.is_ascii_whitespace() || b == b';' {
                 self.pos += 1;
-            } else if b == b'#' {
-                while let Some(c) = self.peek() {
-                    self.pos += 1;
-                    if c == b'\n' {
-                        break;
-                    }
-                }
-            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
+            } else if b == b'#'
+                || (b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/'))
+            {
                 while let Some(c) = self.peek() {
                     self.pos += 1;
                     if c == b'\n' {

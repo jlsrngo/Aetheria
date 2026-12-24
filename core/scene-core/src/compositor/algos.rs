@@ -3252,7 +3252,7 @@ pub(crate) fn eval_math(op: MathOp, a: f32, b: f32, c: f32, clamp: bool) -> f32 
             } else {
                 let h = (0.5 + 0.5 * (if op == MathOp::SmoothMin { c - a } else { a - c }) / k)
                     .clamp(0.0, 1.0);
-                let (first, second) = if op == MathOp::SmoothMin { (c, a) } else { (c, a) };
+                let (first, second) = (c, a);
                 let mixed = first * (1.0 - h) + second * h;
                 let adj = k * h * (1.0 - h);
                 if op == MathOp::SmoothMin {

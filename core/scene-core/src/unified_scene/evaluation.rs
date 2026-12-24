@@ -1160,11 +1160,10 @@ impl UnifiedScene {
                             if lowest_z.is_finite() {
                                 let dz = target_foot_z - lowest_z;
                                 if let Some(gy) = self.jolt_ground_y {
-                                    if dz > 1e-4 {
-                                        root_bone.local_pos.z += dz;
-                                    } else if dz < -1e-4
-                                        && gy < -1e-3
-                                        && ch.ground_state == GroundState::OnGround
+                                    if dz > 1e-4
+                                        || (dz < -1e-4
+                                            && gy < -1e-3
+                                            && ch.ground_state == GroundState::OnGround)
                                     {
                                         root_bone.local_pos.z += dz;
                                     }

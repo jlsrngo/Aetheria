@@ -211,7 +211,12 @@ impl<W: std::io::Write> StreamPngEncoder<W> {
     }
 
     pub fn new_with_bpc(mut writer: W, width: u32, height: u32, bytes_per_channel: usize) -> std::io::Result<Self> {
-        assert!(bytes_per_channel == 1 || bytes_per_channel == 2, "PNG bytes-per-channel must be 1 or 2");
+        if bytes_per_channel != 1 && bytes_per_channel != 2 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "PNG bytes-per-channel must be 1 or 2",
+            ));
+        }
         writer.write_all(&[137, 80, 78, 71, 13, 10, 26, 10])?;
         let mut ihdr = [0u8; 13];
         ihdr[0..4].copy_from_slice(&width.to_be_bytes());
