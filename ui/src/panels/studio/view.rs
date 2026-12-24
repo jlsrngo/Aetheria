@@ -7,7 +7,8 @@ use crate::panels::studio::{
     OutlinerState, PhysicsPanelState, PrevisSwapState, RenderJob, RenderJobStatus,
     RenderQueueState, RigMannequinState, RigStudioState, ScriptPanelState, ShaderEditorState,
     ShaderNodeItem, StudioPanelKind, StudioPanelState, StudioPreviewState, StudioViewportState,
-    TexturePaintState, TimelineState,
+    TexturePaintState, TimelineState, UvAction, UvAlignMode, UvEditorState, UvSculptBrush,
+    UvUnwrapMethod, VseState,
 };
 use crate::theme::tabular_nums;
 use gpui_kit::assets::IconName as AssetIcon;
@@ -39,6 +40,7 @@ const PANEL_GROUPS: &[(&str, &[StudioPanelKind])] = &[
         "Shading",
         &[
             StudioPanelKind::ShaderEditor,
+            StudioPanelKind::UvEditor,
             StudioPanelKind::TexturePaint,
             StudioPanelKind::Compositor,
             StudioPanelKind::HairSculpt,
@@ -50,6 +52,7 @@ const PANEL_GROUPS: &[(&str, &[StudioPanelKind])] = &[
             StudioPanelKind::GeoNodes,
             StudioPanelKind::Physics,
             StudioPanelKind::ClipEditor,
+            StudioPanelKind::Vse,
             StudioPanelKind::GreasePencil,
         ],
     ),
@@ -63,6 +66,8 @@ fn panel_icon(kind: StudioPanelKind) -> AssetIcon {
         StudioPanelKind::PrevisSwap => AssetIcon::Boxes,
         StudioPanelKind::ShaderEditor => AssetIcon::Palette,
         StudioPanelKind::TexturePaint => AssetIcon::Brush,
+        StudioPanelKind::UvEditor => AssetIcon::LayoutGrid,
+        StudioPanelKind::Vse => AssetIcon::Film,
         StudioPanelKind::Compositor => AssetIcon::SlidersHorizontal,
         StudioPanelKind::HairSculpt => AssetIcon::WandSparkles,
         StudioPanelKind::GeoNodes => AssetIcon::Workflow,
@@ -88,6 +93,8 @@ pub struct StudioPanel {
     pub hair_sculpt: HairSculptState,
     pub previs_swap: PrevisSwapState,
     pub texture_paint: TexturePaintState,
+    pub uv_editor: UvEditorState,
+    pub vse: VseState,
     pub script: ScriptPanelState,
     pub timeline: TimelineState,
     pub rig_studio: RigStudioState,
@@ -116,6 +123,8 @@ impl StudioPanel {
             hair_sculpt: HairSculptState::default(),
             previs_swap: PrevisSwapState::default(),
             texture_paint: TexturePaintState::default(),
+            uv_editor: UvEditorState::default(),
+            vse: VseState::default(),
             script: ScriptPanelState::default(),
             timeline: TimelineState::default(),
             rig_studio: RigStudioState::default(),
@@ -1212,6 +1221,8 @@ impl StudioPanel {
                         ),
                 )
                 .into_any_element(),
+            StudioPanelKind::UvEditor => self.render_uv_editor_body(cx).into_any_element(),
+            StudioPanelKind::Vse => self.render_vse_body(cx).into_any_element(),
             StudioPanelKind::Script => {
                 let title = self
                     .script
@@ -1240,6 +1251,306 @@ impl StudioPanel {
                     .into_any_element()
             }
         }
+    }
+
+    #[inline(never)]
+    fn render_uv_editor_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let islands = crate::panels::studio::uv_islands(&self.uv_editor.triangles);
+        let tri_count = self.uv_editor.triangles.len();
+        let selected_label = self
+            .uv_editor
+            .selected_island
+            .map(|i| format!("Island {}", i + 1))
+            .unwrap_or_else(|| "None".to_string());
+        let method = self.uv_editor.method;
+        let brush = self.uv_editor.sculpt_brush;
+        let radius = self.uv_editor.sculpt_radius;
+        let strength = self.uv_editor.sculpt_strength;
+        let last_action = self
+            .uv_editor
+            .last_action
+            .clone()
+            .unwrap_or_else(|| "Ready".to_string());
+        card_box(cx)
+            .child(div().text_sm().font_semibold().child("UV Editor"))
+            .child(kv_row("Islands", format!("{}", islands.len()), cx))
+            .child(kv_row("Triangles", format!("{tri_count}"), cx))
+            .child(kv_row("Selected", selected_label, cx))
+            .child(kv_row("Unwrap Method", method.label().to_string(), cx))
+            .child(kv_row(
+                "Sculpt Brush",
+                format!("{} (r={radius:.2}, s={strength:.2})", brush.label()),
+                cx,
+            ))
+            .child(kv_row("Last Action", last_action, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
+                        Button::new("uv-unwrap")
+                            .small()
+                            .label("Unwrap")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.uv_editor.record_action(UvAction::Unwrap { method });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-method-toggle")
+                            .small()
+                            .ghost()
+                            .label(match method {
+                                UvUnwrapMethod::Lscm => "Switch Smart",
+                                UvUnwrapMethod::Smart => "Switch LSCM",
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uv_editor.method = match this.uv_editor.method {
+                                    UvUnwrapMethod::Lscm => UvUnwrapMethod::Smart,
+                                    UvUnwrapMethod::Smart => UvUnwrapMethod::Lscm,
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-pack")
+                            .small()
+                            .ghost()
+                            .label("Pack Exact")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uv_editor.record_action(UvAction::PackExact);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-arrange")
+                            .small()
+                            .ghost()
+                            .label("Arrange")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uv_editor.record_action(UvAction::Arrange);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-seam")
+                            .small()
+                            .ghost()
+                            .label("Mark Seam")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uv_editor.record_action(UvAction::MarkSeam);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-align-auto")
+                            .small()
+                            .ghost()
+                            .label("Align Auto")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uv_editor.record_action(UvAction::Align {
+                                    mode: UvAlignMode::Auto,
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-sculpt")
+                            .small()
+                            .ghost()
+                            .label("Sculpt")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.uv_editor.record_action(UvAction::Sculpt {
+                                    brush,
+                                    radius,
+                                    strength,
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-brush-cycle")
+                            .small()
+                            .ghost()
+                            .label(brush.label())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uv_editor.sculpt_brush = match this.uv_editor.sculpt_brush {
+                                    UvSculptBrush::Grab => UvSculptBrush::Pinch,
+                                    UvSculptBrush::Pinch => UvSculptBrush::Relax,
+                                    UvSculptBrush::Relax => UvSculptBrush::Grab,
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-export-svg")
+                            .small()
+                            .ghost()
+                            .label("Export SVG")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uv_editor.record_action(UvAction::ExportLayout {
+                                    format: "svg".to_string(),
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("uv-export-png")
+                            .small()
+                            .ghost()
+                            .label("Export PNG")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uv_editor.record_action(UvAction::ExportLayout {
+                                    format: "png".to_string(),
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(if tri_count == 0 {
+                empty_state(
+                    "No UV Mesh",
+                    "Run Unwrap on an object to inspect UV islands.",
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                div()
+                    .p_2()
+                    .rounded(px(8.))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "{} island(s) across {tri_count} triangles ready.",
+                        islands.len()
+                    ))
+                    .into_any_element()
+            })
+    }
+
+    #[inline(never)]
+    fn render_vse_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let (min_f, max_f) = self.vse.frame_range();
+        let tc = crate::panels::studio::format_timecode(self.vse.playhead_frame, self.vse.fps);
+        let lanes = crate::panels::studio::timeline_lanes(&self.vse.strips);
+        let active_count = crate::panels::studio::visible_strips_at_frame(
+            &self.vse.strips,
+            self.vse.playhead_frame,
+        )
+        .len();
+        let strip_rows: Vec<_> = self
+            .vse
+            .strips
+            .iter()
+            .map(|s| {
+                let selected = self.vse.selected_strip_id.as_deref() == Some(&s.id);
+                let id = s.id.clone();
+                let meta = format!(
+                    "{} · f{}-f{} · {}{}",
+                    s.kind,
+                    s.start_frame,
+                    s.end_frame,
+                    crate::panels::studio::channel_label(s.channel, &self.vse.channel_headers),
+                    if s.mute { " · muted" } else { "" }
+                );
+                div()
+                    .id((
+                        "vse-strip",
+                        s.channel as usize * 1000 + s.start_frame.max(0) as usize,
+                    ))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if selected { theme.primary } else { theme.border })
+                    .bg(theme.background)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.vse.selected_strip_id = Some(id.clone());
+                        cx.notify();
+                    }))
+                    .child(div().text_xs().font_semibold().child(s.name.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(meta),
+                    )
+            })
+            .collect();
+        card_box(cx)
+            .child(div().text_sm().font_semibold().child("Video Sequencer"))
+            .child(kv_row("Timecode", format!("{tc} · f{}", self.vse.playhead_frame), cx))
+            .child(kv_row(
+                "Range",
+                format!("f{min_f} .. f{max_f} @ {:.0} fps", self.vse.fps),
+                cx,
+            ))
+            .child(kv_row("Channels", format!("{} ({active_count} active)", lanes.len()), cx))
+            .child(kv_row(
+                "Audio Peaks",
+                format!("{} buckets", self.vse.audio_peaks.len()),
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Button::new("vse-prev")
+                            .small()
+                            .ghost()
+                            .label("-1f")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.vse.seek(this.vse.playhead_frame - 1);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("vse-next")
+                            .small()
+                            .ghost()
+                            .label("+1f")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.vse.seek(this.vse.playhead_frame + 1);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("vse-mute")
+                            .small()
+                            .ghost()
+                            .label("Toggle Mute")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.vse.toggle_selected_mute();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(if strip_rows.is_empty() {
+                empty_state(
+                    "No Strips Loaded",
+                    "Add video or audio strips to sequence shots.",
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(strip_rows)
+                    .into_any_element()
+            })
     }
 }
 
