@@ -53,7 +53,6 @@ impl SplitMix {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn minimize_stretch_chart(
     mesh: &PolyMesh,
     local_to_global: &[usize],

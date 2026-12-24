@@ -146,7 +146,7 @@ fn encode_object_header(out: &mut Vec<u8>, name: &str, inline_meta: &str) {
     out.extend_from_slice(&[0u8; 32]);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn encode_property_header(
     out: &mut Vec<u8>,
     prop_type: PropType,

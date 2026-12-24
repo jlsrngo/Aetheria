@@ -1507,7 +1507,7 @@ pub(super) fn collect_cloth_rest_edges(mesh: &PolyMesh) -> Vec<(usize, usize, f6
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(super) fn cloth_deform_solve_stateful(
     mesh: &PolyMesh,
     normals: &[Vec3],
@@ -1714,7 +1714,7 @@ pub(super) fn sculpt_vdm_displacements(
     updates
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(super) fn sculpt_multires_displacements(
     verts: &[Vec3],
     affected: &[usize],
@@ -1803,7 +1803,7 @@ pub(super) fn sculpt_scene_project_displacements(
     updates
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(super) fn sculpt_pose_displacements(
     verts: &[Vec3],
     faces: &[crate::core::mesh::Face],

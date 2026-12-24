@@ -1465,7 +1465,6 @@ fn usdc_int_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<i6
     Ok(out)
 }
 
-#[allow(dead_code)]
 fn usdc_float_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<f64>, String> {
     if !rep.is_array() {
         return Err("USDC expected float array".into());

@@ -343,7 +343,7 @@ impl SculptSession {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn apply_dab_delta(
         &mut self,
         mode: SculptMode,
@@ -376,7 +376,7 @@ impl SculptSession {
         Ok((moved, Some(delta)))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn apply_dab(
         &mut self,
         mode: SculptMode,
@@ -974,7 +974,7 @@ impl SculptSession {
         Ok(count)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn apply_stroke(
         &mut self,
         mode: SculptMode,

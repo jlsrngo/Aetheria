@@ -96,7 +96,7 @@ fn closest_ray_segment(o: Vec3, d: Vec3, a: Vec3, b: Vec3) -> (f64, Vec3) {
     ((pa - pr).len(), pa)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn gp_canvas_project(
     mode: GpCanvasMode,
     plane: GpCanvasPlane,

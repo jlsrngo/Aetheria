@@ -818,7 +818,7 @@ impl ShrinkwrapBvh {
         best_hit
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "helper used by unit tests"))]
     fn target_project_edge(
         &self,
         point: Vec3,

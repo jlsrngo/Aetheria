@@ -863,7 +863,7 @@ pub fn boolean_op(
     boolean_op_opts(a, b, op, b_name, op_id, BoolOptions::default())
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "retained for test/integration boolean callers"))]
 pub fn boolean_op_ex(
     a: &PolyMesh,
     b: &PolyMesh,

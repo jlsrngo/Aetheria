@@ -661,7 +661,7 @@ fn resolve_model_world_matrix(
     world
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn resolve_fbx_rig(
     models: &[ParsedFbxModel],
     deformers: &HashMap<i64, (String, String)>,

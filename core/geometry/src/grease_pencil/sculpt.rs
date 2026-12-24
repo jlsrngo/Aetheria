@@ -237,7 +237,7 @@ pub enum GpWeightPaintMode {
     Smear,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn gp_weight_paint_stroke(
     weights: &mut [f32],
     points: &[Vec3],
