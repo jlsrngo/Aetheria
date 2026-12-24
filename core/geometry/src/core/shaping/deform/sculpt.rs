@@ -1134,8 +1134,10 @@ pub fn deform_sculpt_stroke(
         carry = len - (d - spacing);
         let _ = dirv;
     }
-    if centers.last() != path.last() {
-        centers.push(*path.last().unwrap());
+    if let Some(&last) = path.last() {
+        if centers.last() != Some(&last) {
+            centers.push(last);
+        }
     }
     if centers.len() > 512 {
         return Err("[CHECK] sculpt stroke exceeds 512 dabs; increase radius or shorten path".into());
