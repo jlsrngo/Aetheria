@@ -206,9 +206,19 @@ pub fn project_root() -> PathBuf {
         .into_iter()
         .find(|dir| {
             dir.join("core")
-                .join("aetheria-engine")
+                .join("studio-host")
                 .join("Cargo.toml")
                 .is_file()
+                || dir
+                    .join("core")
+                    .join("scene-core")
+                    .join("Cargo.toml")
+                    .is_file()
+                || dir
+                    .join("core")
+                    .join("aetheria-engine")
+                    .join("Cargo.toml")
+                    .is_file()
                 || (dir.join("apps").join("package.json").is_file()
                     && dir.join("Cargo.toml").is_file())
                 || dir.join("apps").join("public").is_dir()
