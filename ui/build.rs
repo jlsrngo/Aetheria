@@ -6,7 +6,9 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-arg-bin=aetheria-ui=/STACK:8388608");
 
-        let out_dir = std::env::var("OUT_DIR").unwrap();
+        let Ok(out_dir) = std::env::var("OUT_DIR") else {
+            return;
+        };
         let res_path = format!("{}/aetheria-ui.res", out_dir);
         let rc_candidates = [
             "rc.exe",

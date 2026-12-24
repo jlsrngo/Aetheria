@@ -67,9 +67,7 @@ pub fn eval_math(op: MathOp, a: f32, b: f32, c: f32) -> f32 {
         MathOp::Snap => safe_div(a, b).floor() * b,
         MathOp::Wrap => wrap_value(a, b, c),
         MathOp::Compare => {
-            if (a - b).abs() <= c.abs() {
-                1.0
-            } else if a > b {
+            if (a - b).abs() <= c.abs() || a > b {
                 1.0
             } else {
                 0.0
