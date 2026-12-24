@@ -12,7 +12,7 @@ fn sinc_pi(x: f64) -> f64 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(super) fn render_panel_gbuffer(
     rgb: &mut [u8],
     full_w: usize,

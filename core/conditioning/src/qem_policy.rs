@@ -4,7 +4,7 @@ use crate::math::Vec3;
 pub const QEM_FEATURES: usize = 14;
 
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn extract_live_qem_features(
     verts: &[Vec3],
     tris: &[[usize; 3]],
