@@ -6,7 +6,7 @@ const MAX_LINES = 2000;
 
 const ALLOWLIST = {
   "core/scene-core/src/compositor/dag.rs": 4586,
-  "core/scene-core/src/grease_pencil/mod.rs": 5245,
+  "core/scene-core/src/grease_pencil/mod.rs": 3752,
   "core/geometry/src/core/shaping/deform/sculpt.rs": 5013,
   "core/scene-core/src/compositor/algos.rs": 4028,
   "core/geometry/src/core/io/fbx.rs": 4010,
