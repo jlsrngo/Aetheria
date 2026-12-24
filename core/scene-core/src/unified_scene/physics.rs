@@ -1022,6 +1022,113 @@ impl UnifiedScene {
         self.volume_sims.keys().map(|s| s.as_str()).collect()
     }
 
+    pub fn attach_ocean_sim(
+        &mut self,
+        name: &str,
+        config: motion::OceanConfig,
+    ) -> Result<(), String> {
+        if self.ocean_sims.contains_key(name) {
+            return Err(format!("[CHECK] attach_ocean_sim: '{name}' already exists"));
+        }
+        let sim = motion::OceanSim::new(config)?;
+        self.ocean_sims.insert(name.to_string(), sim);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    pub fn simulate_ocean(&self, name: &str, t: f32) -> Result<motion::OceanFrame, String> {
+        let sim = self
+            .ocean_sims
+            .get(name)
+            .ok_or_else(|| format!("[CHECK] simulate_ocean: unknown ocean '{name}'"))?;
+        Ok(sim.simulate(t))
+    }
+
+    pub fn ocean_sim_names(&self) -> Vec<&str> {
+        self.ocean_sims.keys().map(|s| s.as_str()).collect()
+    }
+
+    pub fn attach_liquid_sim(
+        &mut self,
+        name: &str,
+        config: motion::LiquidConfig,
+    ) -> Result<(), String> {
+        if self.liquid_sims.contains_key(name) {
+            return Err(format!("[CHECK] attach_liquid_sim: '{name}' already exists"));
+        }
+        self.liquid_sims
+            .insert(name.to_string(), motion::LiquidSim::new(config));
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    pub fn step_liquid_sim(&mut self, name: &str, dt: f32) -> Result<(), String> {
+        let sim = self
+            .liquid_sims
+            .get_mut(name)
+            .ok_or_else(|| format!("[CHECK] step_liquid_sim: unknown liquid '{name}'"))?;
+        sim.step(dt);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    pub fn liquid_sim_names(&self) -> Vec<&str> {
+        self.liquid_sims.keys().map(|s| s.as_str()).collect()
+    }
+
+    pub fn attach_dynamic_paint(
+        &mut self,
+        name: &str,
+        mesh: geometry::PolyMesh,
+    ) -> Result<(), String> {
+        if self.dynamic_paint_canvases.contains_key(name) {
+            return Err(format!("[CHECK] attach_dynamic_paint: '{name}' already exists"));
+        }
+        let canvas = motion::DynamicPaintCanvas::new(name, mesh)?;
+        self.dynamic_paint_canvases.insert(name.to_string(), canvas);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    pub fn apply_dynamic_paint_brush(
+        &mut self,
+        name: &str,
+        slot_name: &str,
+        brush_points: &[glam::Vec3],
+        brush: &motion::BrushConfig,
+    ) -> Result<usize, String> {
+        let canvas = self
+            .dynamic_paint_canvases
+            .get_mut(name)
+            .ok_or_else(|| format!("[CHECK] apply_dynamic_paint_brush: unknown canvas '{name}'"))?;
+        let hits = canvas.apply_brush(slot_name, brush_points, brush)?;
+        self.datablocks.invalidate_frames();
+        Ok(hits)
+    }
+
+    pub fn step_dynamic_paint(
+        &mut self,
+        name: &str,
+        slot_name: &str,
+        timescale: f32,
+        drip_force: Option<glam::Vec3>,
+    ) -> Result<(), String> {
+        let canvas = self
+            .dynamic_paint_canvases
+            .get_mut(name)
+            .ok_or_else(|| format!("[CHECK] step_dynamic_paint: unknown canvas '{name}'"))?;
+        canvas.step_slot(slot_name, timescale, drip_force)?;
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    pub fn dynamic_paint_names(&self) -> Vec<&str> {
+        self.dynamic_paint_canvases
+            .keys()
+            .map(|s| s.as_str())
+            .collect()
+    }
+
     pub(crate) fn volume_grid_to_box(
         grid: &motion::VolumeGrid3D,
     ) -> render_cpu::cpu::volume::VolumeGridBox {

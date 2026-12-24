@@ -64,9 +64,8 @@ Active `KNOWN_DELTA_BUDGETS` (all enforced by `max_pos_err_m`, `max_rad_err_m`, 
 
 ### Physics (`core/motion/tests/blender_physics_parity.rs`)
 - **Status: Partial** (`7 passed; 0 failed` as smoke/budget checks, **NOT** tight numerical parity across all solvers; kernel changes require human Before-vs-After sign-off per `docs/ACCEPTANCE.md`).
-- **Reachability audit (calls in `core/scene-core`, `core/llm-runtime`, `core/studio-host`):**
-  - Reachable from LLM / `UnifiedScene`: `cloth` (`72` hits), `hair`/`particle_hair` (`45` hits), `softbody` (`16` hits).
-  - Zero runtime callers outside `core/motion` (candidates for pure-removal or explicit decision): `dynamic_paint`/`dynamicpaint` (`0`), `ocean` (`0`), `liquid_sim`/`flip_fluid` (`0`), `smoke_sim` (`0`).
+- **Reachability audit (`core/scene-core` `UnifiedScene`):**
+  - All 7 solver families are now wired into `UnifiedScene`: `cloth`, `hair`/`particle_hair`, `softbody`, `volume_sim` (`smoke`/`fire`), `ocean_sims`, `liquid_sims`, and `dynamic_paint_canvases` (via `attach_*` / `step_*` / `simulate_*` in `core/scene-core/src/unified_scene/physics.rs`).
 - **Per-scenario delta table (`Blender 5.3.1 hash 6dba84d904e6`, `e2e/oracle/physics/run.ps1`):**
 
 | Scenario | Ours | Blender 5.3.1 | Delta | Classification |
