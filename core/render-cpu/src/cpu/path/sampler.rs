@@ -198,7 +198,7 @@ impl<'a, T> PixelPlane<'a, T> {
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
+    #[expect(clippy::mut_from_ref, reason = "internal arena/pool interior mutability helper")]
     pub unsafe fn span(&self, start: usize, len: usize) -> &mut [T] {
         assert!(len <= self.len && start <= self.len - len);
         unsafe { std::slice::from_raw_parts_mut(self.ptr.add(start), len) }

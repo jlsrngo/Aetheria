@@ -132,7 +132,7 @@ impl SurfacePoint {
         Self::resolve_mode(mat, textures, pos, geom_n, interp_n, tangent, uv, front_face, true)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     #[inline]
     fn resolve_mode(
         mat: &Material,

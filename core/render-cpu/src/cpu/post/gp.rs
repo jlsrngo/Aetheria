@@ -687,7 +687,7 @@ fn edge_top_left_ok(ax: f32, ay: f32, bx: f32, by: f32, w: f32, area_sign: f32) 
     ey < 0.0 || (ey == 0.0 && ex > 0.0)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn eval_line_segment_coverage(
     frag: [f32; 2],
     p1: [f32; 2],
@@ -932,7 +932,7 @@ impl RasterScratch {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn rasterize_fill_item(
     fill: &CpuGpFillEx,
     width: u32,
@@ -1097,7 +1097,7 @@ fn rasterize_fill_item(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn rasterize_segment_item(
     seg: &CpuGpSegmentEx,
     width: u32,
@@ -1464,7 +1464,7 @@ fn convert_legacy_segments(layer: &CpuGpLayer, layer_ex: &CpuGpLayerEx) -> Vec<C
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn rasterize_gp_layers_internal(
     rgba: &mut [u8],
     width: u32,
@@ -1710,7 +1710,7 @@ pub fn rasterize_gp_layers_rgba(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn rasterize_gp_layers_rgba_ex(
     rgba: &mut [u8],
     width: u32,
@@ -1735,7 +1735,7 @@ pub fn rasterize_gp_layers_rgba_ex(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn rasterize_gp_layers_rgba_srgb_ex(
     rgba: &mut [u8],
     width: u32,

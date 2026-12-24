@@ -1000,7 +1000,7 @@ pub(crate) fn load_gltf_core<'a>(
     let mut created_objs = Vec::new();
     let yup_to_zup = Mat4::yup_to_zup();
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     fn visit_node(
         ni: usize,
         parent_m: Mat4,

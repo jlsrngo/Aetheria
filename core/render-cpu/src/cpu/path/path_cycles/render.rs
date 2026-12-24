@@ -9,7 +9,7 @@ use crate::ir::{RenderConfig, Scene, Vec2, Vec3, LOBE_ALPHA_MASK, LOBE_TRANSMISS
 use super::sampling::{LightSampler, MisMode, PixelSamples, PT_TILE};
 use super::trace::{generate_camera_ray, trace_path, trace_path_with_guide_record};
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn build_guiding_field(
     scene: &Scene,
     bvh: &SceneBvh,
@@ -368,7 +368,7 @@ pub fn render_path_cycles_with_mode(
     buf
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) fn render_path_cycles_band(
     scene: &Scene,
     bvh: &SceneBvh,
