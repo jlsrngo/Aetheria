@@ -634,7 +634,11 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
         }
 
         if tag_name == "g" {
-            let parent = *group_stack.last().unwrap();
+            let parent = group_stack.last().copied().unwrap_or(GroupState {
+                mat: SvgMat::IDENTITY,
+                fill: None,
+                stroke: None,
+            });
             let local_m = parse_attr(tag_body, "transform")
                 .map(parse_svg_transform)
                 .unwrap_or(SvgMat::IDENTITY);
@@ -660,7 +664,11 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
             continue;
         }
 
-        let parent = *group_stack.last().unwrap();
+        let parent = group_stack.last().copied().unwrap_or(GroupState {
+            mat: SvgMat::IDENTITY,
+            fill: None,
+            stroke: None,
+        });
         let elem_m = parse_attr(tag_body, "transform")
             .map(parse_svg_transform)
             .unwrap_or(SvgMat::IDENTITY);
