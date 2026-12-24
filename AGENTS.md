@@ -1,6 +1,6 @@
 # AGENTS.md
 
-General rules for AI agents (and humans) working in this repository (**Windows-first: Tauri v2 + Rust + React + Native 6-Engine 3D Animation Production Engine**). If any rule conflicts with the reality in the codebase, **stop and report** — do not make silent choices and do not fabricate contents of files that do not exist.
+General rules for AI agents (and humans) working in this repository (**Windows-first: native GPUI (`ui/`) + Rust + Native 6-Engine 3D Animation Production Engine**). If any rule conflicts with the reality in the codebase, **stop and report** — do not make silent choices and do not fabricate contents of files that do not exist.
 
 ---
 
@@ -11,7 +11,7 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
 3. **Goal-oriented & evidence-backed.** Reproduce a bug before fixing it; verify criteria through real tests (without mocking the modified layer) before claiming completion.
 4. **Workspace isolation (mandatory).** The Engine/IDE must remain strictly isolated from the user's `workspace/` via `contains_path` & `resolve_isolated_path`; never statically bundle `workspace/` or `benchmarks/` assets into the engine build.
 5. **Module documents are approval-gated (mandatory).** The module-layout rules in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §3 (creation checklist + layout convention) and the routing / "Adding a new module" sections of the domain contracts (`docs/{GEOMETRY,CONSTRUCTION,RIG,MOTION,MATERIAL,RENDER,STUDIO}.md`) must **never** be edited on an agent's own initiative — only on explicit user request or user approval. Changing placement rules, concern-group names, or the decision ladder always needs approval first; purely mechanical path sync inside those docs is allowed only as part of a user-requested/approved move.
-6. **Strictly No Comments in Code (mandatory).** **FORBIDDEN** to write comments (`//`, `/* ... */`, `///`, `//!`, `{/* ... */}`) in any application code (`core/**`, `src-tauri/**`, `apps/**`).
+6. **Strictly No Comments in Code (mandatory).** **FORBIDDEN** to write comments (`//`, `/* ... */`, `///`, `//!`, `{/* ... */}`) in any application code (`core/**`, `ui/**`).
 
 ---
 
@@ -20,11 +20,11 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
 1. **1 task = focused batch (1–2 topics).** Split large cross-crate/cross-area tasks into sequential sub-topics verified individually (`cargo test -p <crate>` + `vitest`), rather than piling up broad changes before testing.
 2. **Preflight before full gate.** Run `cargo check --workspace --tests` (~15s, without linking) before calling `npm run test:fast` so cross-crate test compile errors are caught immediately.
 3. **Do not waste build/cache time:**
-   - **Forbidden** to use `--release` (`bundle:prepare`, `tauri:build`, `start`, `cargo --release`) for dev or E2E; use `npm run build:engine` / `dev:engine` / `tauri:dev`.
-   - **Freeze the tree** (`core/`, `src-tauri/`, `Cargo.toml`) while `cargo`/`build:engine` is running, and **never run two Cargo commands concurrently** (`target/.cargo-lock`).
+   - **Forbidden** to use `--release` (`start`, `cargo --release`) for dev or E2E; use `npm run build:engine` / `dev:engine` / `build:ui`.
+   - **Freeze the tree** (`core/`, `ui/`, `Cargo.toml`) while `cargo`/`build:engine` is running, and **never run two Cargo commands concurrently** (`target/.cargo-lock`).
    - **Do not touch `Cargo.toml`** without a task-specific reason (invalidates the entire Rust dependency cache).
    - **Avoid cold `git worktree` rebuilds** purely for investigation; inspect commit history (`git show`/`git log`) first.
-   - Run `npm run test:fast` (or `-- --allow-dirty`) **1× at the end** on a frozen tree (plus `node scripts/run-visual-regression.mjs` or the relevant Playwright spec).
+   - Run `npm run test:fast` (or `-- --allow-dirty`) **1× at the end** on a frozen tree.
 4. **Parallel multi-agent collaboration (mandatory isolation):** When 2+ agents run concurrently, each agent must use a separate `git worktree` + branch with *disjoint* file ownership (no overlap, `Cargo.toml` frozen), separate or non-conflicting Cargo cache (`target/.cargo-lock`), and non-overlapping live E2E port turns (`4196`/`5173`) — merge to `main` then run `npm run test:fast` 1× at the end.
 
 ---
@@ -52,7 +52,7 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
 * **Render (MANDATORY):** [`docs/RENDER.md`](docs/RENDER.md)
   - `core/render-gpu` is the sole pure-leaf GPU renderer (`wgpu` + WGSL, zero internal domain-kernel dependencies; priority #1 **Smooth Anime Film akin to Genshin**, followed by Stylized 3D & Semi-Realistic) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
 * **Studio, Agent Runtime & Audio/Export (MANDATORY):** [`docs/STUDIO.md`](docs/STUDIO.md)
-  - Studio (`apps/` + `core/studio-host/src/studio/`) is the authoring/production environment; `core/audio/` owns TTS/SFX audio; `core/scene-core/src/video_export.rs` owns native FFmpeg MP4/AAC export; `core/llm-runtime/src/{session,tool,mcp}/` own the Agent Runtime. Studio must never become a parallel domain kernel or reintroduce retired 2D HTML/Chrome-CDP/document-sidecar paths.
+  - Studio (`ui/` + `core/studio-host/src/studio/`) is the authoring/production environment; `core/audio/` owns TTS/SFX audio; `core/scene-core/src/video_export.rs` owns native FFmpeg MP4/AAC export; `core/llm-runtime/src/{session,tool,mcp}/` own the Agent Runtime. Studio must never become a parallel domain kernel or reintroduce retired 2D HTML/Chrome-CDP/document-sidecar paths.
 
 ---
 

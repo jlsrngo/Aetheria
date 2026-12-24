@@ -79,8 +79,6 @@ target/
 core/**/target/
 crates/**/target/
 
-# Tauri updater signing keys
-.tauri-keys/
 *.key
 *.pub
 
@@ -101,18 +99,9 @@ core/audio/models/
 # Local sample/user workspace folders (completely decoupled from IDE source)
 workspace/
 
-# Runtime video assets in apps/public
-apps/public/*.wav
-apps/public/*.words.json
-apps/public/audio/
-apps/public/sfx/
-apps/public/.voice_lock.json
 public/
 
-# Playwright E2E test outputs
 test-results/
-playwright-report/
-blob-report/
 
 # Generated parity test reports (keep scripts/parity/golden/ tracked)
 scripts/parity/report/
