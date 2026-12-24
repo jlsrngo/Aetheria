@@ -42,7 +42,16 @@ fn physics_golden() -> serde_json::Value {
 }
 
 fn build_uv_sphere_tris(center: Vec3, radius: f32) -> Vec<[[f32; 3]; 3]> {
-    let mut poly = geometry::core::primitives::make_sphere(radius as f64, 32, 16, 1);
+    build_uv_sphere_tris_res(center, radius, 12, 8)
+}
+
+fn build_uv_sphere_tris_res(
+    center: Vec3,
+    radius: f32,
+    segments: usize,
+    rings: usize,
+) -> Vec<[[f32; 3]; 3]> {
+    let mut poly = geometry::core::primitives::make_sphere(radius as f64, segments, rings, 1);
     for v in &mut poly.verts {
         v.x += center.x as f64;
         v.y += center.y as f64;
@@ -334,7 +343,7 @@ fn parity_3_cloth_and_hair_bvh_over_moving_sphere_mesh_zero_penetration() {
     let h_frames = g["hair_static_sphere"]["frames"].as_array().expect("hair frames");
     let head_center = Vec3::new(0.0, 1.0, 0.0);
     let head_r = 0.28f32;
-    let head_tris_arr = build_uv_sphere_tris(head_center, head_r);
+    let head_tris_arr = build_uv_sphere_tris_res(head_center, head_r, 32, 16);
     let head_bvh = MeshBvhCollider::from_triangles(&head_tris_arr).expect("head BVH");
     let root_patch = [(
         Vec3::new(-0.08, 1.32, -0.05),
