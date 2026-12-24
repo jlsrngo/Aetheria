@@ -4,18 +4,7 @@ import path from "node:path";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const MAX_LINES = 2000;
 
-const ALLOWLIST = {
-  "core/geometry/src/core/shaping/deform/sculpt.rs": 3775,
-  "core/geometry/src/core/io/fbx.rs": 3248,
-  "core/geometry/src/core/model/ops.rs": 2193,
-  "core/geometry/src/core/io/import.rs": 2494,
-  "core/geometry/src/core/io/usd.rs": 2415,
-  "core/geometry/src/core/model/mesh.rs": 2178,
-  "core/geometry/src/nodes/spatial.rs": 2428,
-  "core/geometry/src/nodes/eval_volume.rs": 2206,
-  "core/geometry/src/nodes/graph.rs": 2378,
-  "core/geometry/src/nodes/eval_mesh.rs": 2150,
-};
+const ALLOWLIST = {};
 
 function walkRs(dir, out) {
   if (!fs.existsSync(dir)) return;
