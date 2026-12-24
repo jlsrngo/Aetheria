@@ -1515,11 +1515,15 @@ impl<'a> Parser<'a> {
                             adj.entry(u).or_default().push(v);
                             adj.entry(v).or_default().push(u);
                         }
-                        let start = adj
+                        let start = match adj
                             .iter()
                             .find(|(_, nbrs)| nbrs.len() == 1)
                             .map(|(&k, _)| k)
-                            .unwrap_or_else(|| *adj.keys().next().unwrap());
+                            .or_else(|| adj.keys().next().copied())
+                        {
+                            Some(s) => s,
+                            None => return Err(format!("{ctx}: selector '{e_key}={es}' matched no edges")),
+                        };
                         let mut ordered = vec![start];
                         let mut visited = std::collections::BTreeSet::from([start]);
                         let mut curr = start;
