@@ -291,7 +291,7 @@ mod tests {
 
         let body = axum::body::to_bytes(resp.into_body(), 1024 * 64)
             .await
-            .unwrap();
+            .expect("read response body");
         let txt = String::from_utf8_lossy(&body);
         assert!(
             txt.contains("false"),
