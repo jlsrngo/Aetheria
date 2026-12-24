@@ -1001,7 +1001,10 @@ fn execute_stmt(
                         input,
                         shape_weights: Default::default(),
                     });
-                    system.centers.last_mut().unwrap()
+                    system
+                        .centers
+                        .last_mut()
+                        .expect("center present after push")
                 }
             };
             center.shape_weights.insert(key, value);
