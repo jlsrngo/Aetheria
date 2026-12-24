@@ -408,7 +408,7 @@ pub fn wake_interrupted_subagent_on_startup(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 async fn run_subagent_loop(
     parent_session_id: &str,
     workspace_dir: &str,

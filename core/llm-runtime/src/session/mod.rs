@@ -21,7 +21,7 @@ pub mod reasoning_cleaner;
 pub mod restart;
 pub mod routes;
 pub mod schema;
-#[allow(clippy::module_inception)]
+#[expect(clippy::module_inception, reason = "matches crate public re-export layout")]
 pub mod session;
 pub mod session_error;
 pub mod stats;

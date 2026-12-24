@@ -19,7 +19,7 @@ struct PreparedSubagentCall {
     loop_error: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub(crate) async fn execute_subagent_tool_calls(
     parent_session_id: &str,
     child_session_id: &str,

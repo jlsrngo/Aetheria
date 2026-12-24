@@ -427,7 +427,7 @@ pub fn take_precomputed_summary(session_id: &str, model_id: &str) -> Option<Prec
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn spawn_background_precompute(
     client: reqwest::Client,
     base_url: String,
@@ -505,7 +505,7 @@ fn clear_pending_compaction(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub async fn compact_with_budget_ladder(
     client: &reqwest::Client,
     base_url: &str,
