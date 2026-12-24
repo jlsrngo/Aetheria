@@ -585,7 +585,7 @@ pub fn gp_fill_vertex_soup(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn gp_fill_vertex_soup_styled(
     vertices: &[[f32; 3]],
     triangles: &[[u32; 3]],
@@ -1916,7 +1916,7 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             + self.gp_fill_holdout_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub(crate) fn draw_gp_strokes(
         &self,
         device: &wgpu::Device,

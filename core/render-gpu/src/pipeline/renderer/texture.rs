@@ -191,7 +191,7 @@ impl RigRenderer {
         (texture, view, format)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub(crate) fn create_material_bind_group(
         device: &wgpu::Device,
         tex_bgl: &wgpu::BindGroupLayout,
@@ -239,7 +239,7 @@ impl RigRenderer {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub(crate) fn create_gpu_texture(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
