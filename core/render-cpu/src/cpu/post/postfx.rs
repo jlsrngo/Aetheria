@@ -427,7 +427,10 @@ pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength
     for _ in 0..3 {
         let nw = (cw / 2).max(2);
         let nh = (ch / 2).max(2);
-        let prev = &mips.last().unwrap().2;
+        let Some(last) = mips.last() else {
+            break;
+        };
+        let prev = &last.2;
         let mut next = vec![Vec3::ZERO; nw * nh];
         let sample = |buf: &[Vec3], bw: usize, bh: usize, x: i32, y: i32| {
             buf[y.clamp(0, bh as i32 - 1) as usize * bw + x.clamp(0, bw as i32 - 1) as usize]
