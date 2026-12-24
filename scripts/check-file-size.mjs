@@ -5,7 +5,7 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const MAX_LINES = 2000;
 
 const ALLOWLIST = {
-  "core/scene-core/src/compositor/dag.rs": 8000,
+  "core/scene-core/src/compositor/dag.rs": 4586,
   "core/scene-core/src/grease_pencil/mod.rs": 5245,
   "core/geometry/src/core/shaping/deform/sculpt.rs": 5013,
   "core/scene-core/src/compositor/algos.rs": 4028,
