@@ -6,6 +6,7 @@ fn attach_console_if_present() {
     extern "system" {
         fn AttachConsole(dw_process_id: u32) -> i32;
     }
+    // SAFETY: `AttachConsole(ATTACH_PARENT_PROCESS)` takes no pointers and its return value is ignored if no console exists.
     unsafe {
         let _ = AttachConsole(0xFFFFFFFF);
     }

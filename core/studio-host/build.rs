@@ -6,7 +6,9 @@ fn main() {
     {
         use std::process::Command;
 
-        let out_dir = std::env::var("OUT_DIR").unwrap();
+        let Ok(out_dir) = std::env::var("OUT_DIR") else {
+            return;
+        };
         let res_path = format!("{}/aetheria.res", out_dir);
 
         let rc_candidates = [

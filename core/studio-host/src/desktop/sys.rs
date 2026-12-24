@@ -68,6 +68,7 @@ fn launch_external_url(url: &str) -> Result<(), String> {
 
     let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
     let target: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
+    // SAFETY: `op` and `target` are NUL-terminated UTF-16 buffers that live across the call.
     let rc = unsafe { ShellExecuteW(null(), op.as_ptr(), target.as_ptr(), null(), null(), 1) };
     if rc > 32 {
         Ok(())

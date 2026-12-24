@@ -18,6 +18,7 @@ fn fill_os_random(buf: &mut [u8]) -> Result<(), String> {
     }
     const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
     let len = u32::try_from(buf.len()).map_err(|_| "RNG buffer too large".to_string())?;
+    // SAFETY: `buf.as_mut_ptr()` points to `len` contiguous writable bytes valid for the call.
     let status = unsafe {
         BCryptGenRandom(
             std::ptr::null_mut(),

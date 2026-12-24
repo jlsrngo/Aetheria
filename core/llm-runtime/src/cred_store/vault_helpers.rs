@@ -100,6 +100,7 @@ pub fn read_windows_generic_credential(target: &str) -> Option<String> {
     let mut wide: Vec<u16> = target.encode_utf16().collect();
     wide.push(0);
     let mut pcred: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated UTF-16 valid for the call; `pcred` is null-checked before deref and freed via `CredFree`.
     unsafe {
         let ok = CredReadW(wide.as_ptr(), 1, 0, &mut pcred);
         if ok == 0 || pcred.is_null() {

@@ -11,7 +11,7 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
 3. **Goal-oriented & evidence-backed.** Reproduce a bug before fixing it; verify criteria through real tests (without mocking the modified layer) before claiming completion.
 4. **Workspace isolation (mandatory).** The Engine/IDE must remain strictly isolated from the user's `workspace/` via `contains_path` & `resolve_isolated_path`; never statically bundle `workspace/` or `benchmarks/` assets into the engine build.
 5. **Module documents are approval-gated (mandatory).** The module-layout rules in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §3 (creation checklist + layout convention) and the routing / "Adding a new module" sections of the domain contracts (`docs/{GEOMETRY,CONSTRUCTION,RIG,MOTION,MATERIAL,RENDER,STUDIO}.md`) must **never** be edited on an agent's own initiative — only on explicit user request or user approval. Changing placement rules, concern-group names, or the decision ladder always needs approval first; purely mechanical path sync inside those docs is allowed only as part of a user-requested/approved move.
-6. **Strictly No Comments in Code (mandatory).** **FORBIDDEN** to write comments (`//`, `/* ... */`, `///`, `//!`, `{/* ... */}`) in any application code (`core/**`, `ui/**`).
+6. **Strictly No Comments in Code (mandatory).** **FORBIDDEN** to write comments (`//`, `/* ... */`, `///`, `//!`, `{/* ... */}`) in any application code (`core/**`, `ui/**`), **except** `// SAFETY:` comments directly documenting `unsafe` blocks (`clippy::undocumented_unsafe_blocks`).
 
 ---
 
