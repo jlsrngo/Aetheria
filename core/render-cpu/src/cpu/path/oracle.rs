@@ -617,14 +617,20 @@ pub fn probe_audit(
             let b8 = (linear_to_srgb(mapped.z.clamp(0.0, 1.0)) * 255.0 + 0.5) as u8;
             slice[local_i] = RaySampleOut { u, v, oid, y, rgb8: [r8, g8, b8], is_nan };
         }
-        chunk_stats.lock().unwrap().push((l_e, e_e, sh_h, sh_t));
+        chunk_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((l_e, e_e, sh_h, sh_t));
     });
 
     let mut light_energy = vec![0.0f32; scene.lights.len()];
     let mut env_energy = 0.0f32;
     let mut shadow_hits = 0u64;
     let mut shadow_tests = 0u64;
-    for (le, ee, sh, st) in chunk_stats.into_inner().unwrap() {
+    for (le, ee, sh, st) in chunk_stats
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+    {
         for (a, b) in light_energy.iter_mut().zip(le) { *a += b as f32; }
         env_energy += ee as f32;
         shadow_hits += sh;

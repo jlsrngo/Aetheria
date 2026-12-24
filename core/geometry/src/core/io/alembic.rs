@@ -803,7 +803,7 @@ fn read_u64(data: &[u8], off: usize) -> Result<u64, String> {
     if end > data.len() {
         return Err("unexpected EOF reading Ogawa u64".into());
     }
-    Ok(u64::from_le_bytes(data[off..end].try_into().unwrap()))
+    Ok(u64::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3], data[off + 4], data[off + 5], data[off + 6], data[off + 7]]))
 }
 
 fn read_ogawa_group(data: &[u8], group_off: u64) -> Result<Vec<u64>, String> {
@@ -837,7 +837,7 @@ fn read_u32_str(slice: &[u8], cur: &mut usize) -> Result<String, String> {
     if *cur + 4 > slice.len() {
         return Err("unexpected EOF reading u32 string length".into());
     }
-    let len = u32::from_le_bytes(slice[*cur..*cur + 4].try_into().unwrap()) as usize;
+    let len = u32::from_le_bytes([slice[*cur], slice[*cur + 1], slice[*cur + 2], slice[*cur + 3]]) as usize;
     *cur += 4;
     if *cur + len > slice.len() {
         return Err("unexpected EOF reading string bytes".into());
@@ -877,7 +877,7 @@ fn parse_property_header_names(hdr: &[u8]) -> Vec<String> {
         Some(v)
     };
     while cur + 4 <= hdr.len() {
-        let info = u32::from_le_bytes(hdr[cur..cur + 4].try_into().unwrap());
+        let info = u32::from_le_bytes([hdr[cur], hdr[cur + 1], hdr[cur + 2], hdr[cur + 3]]);
         cur += 4;
         let ptype = info & 0x3;
         let width = [1usize, 2, 4, 8][((info >> 2) & 0x3) as usize];
@@ -1005,8 +1005,8 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
     if c0.len() < 4 || c1.len() < 4 {
         return Err("[CHECK] Ogawa version payload too short".into());
     }
-    let archive_version = i32::from_le_bytes(c0[0..4].try_into().unwrap());
-    let file_version = i32::from_le_bytes(c1[0..4].try_into().unwrap());
+    let archive_version = i32::from_le_bytes([c0[0], c0[1], c0[2], c0[3]]);
+    let file_version = i32::from_le_bytes([c1[0], c1[1], c1[2], c1[3]]);
     if file_version < 10000 {
         return Err(format!("[CHECK] Invalid Alembic file version {file_version}"));
     }
@@ -1017,7 +1017,7 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
     let mut last_times = Vec::new();
     while ts_cur + 16 <= ts_raw.len() {
         ts_cur += 12;
-        let num_s = u32::from_le_bytes(ts_raw[ts_cur..ts_cur + 4].try_into().unwrap()) as usize;
+        let num_s = u32::from_le_bytes([ts_raw[ts_cur], ts_raw[ts_cur + 1], ts_raw[ts_cur + 2], ts_raw[ts_cur + 3]]) as usize;
         ts_cur += 4;
         if num_s > ts_raw.len().saturating_sub(ts_cur) / 8 {
             return Err("[CHECK] Ogawa TimeSampling count exceeds payload".into());
@@ -1027,7 +1027,7 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             if ts_cur + 8 > ts_raw.len() {
                 break;
             }
-            times.push(f64::from_le_bytes(ts_raw[ts_cur..ts_cur + 8].try_into().unwrap()));
+            times.push(f64::from_le_bytes([ts_raw[ts_cur], ts_raw[ts_cur + 1], ts_raw[ts_cur + 2], ts_raw[ts_cur + 3], ts_raw[ts_cur + 4], ts_raw[ts_cur + 5], ts_raw[ts_cur + 6], ts_raw[ts_cur + 7]]));
             ts_cur += 8;
         }
         last_times = times;
@@ -1037,7 +1037,10 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
     if ktop_children.len() < 2 {
         return Err("[CHECK] Invalid kTop object group".into());
     }
-    let top_hdr_bytes = read_ogawa_data(data, *ktop_children.last().unwrap())?;
+    let top_hdr_child = *ktop_children
+        .last()
+        .ok_or_else(|| "[CHECK] Invalid kTop object group".to_string())?;
+    let top_hdr_bytes = read_ogawa_data(data, top_hdr_child)?;
     let top_names = parse_object_header_names(&top_hdr_bytes);
     let ktop_body = &ktop_children[..ktop_children.len() - 1];
     let obj_groups: Vec<u64> = ktop_body
@@ -1091,9 +1094,11 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                             if raw.len() == 16 + 128 {
                                 let mut m = [0.0f64; 16];
                                 for j in 0..16 {
-                                    m[j] = f64::from_le_bytes(
-                                        raw[16 + j * 8..16 + j * 8 + 8].try_into().unwrap(),
-                                    );
+                                    let ro = 16 + j * 8;
+                                    m[j] = f64::from_le_bytes([
+                                        raw[ro], raw[ro + 1], raw[ro + 2], raw[ro + 3],
+                                        raw[ro + 4], raw[ro + 5], raw[ro + 6], raw[ro + 7],
+                                    ]);
                                 }
                                 if m.iter().all(|v| v.is_finite()) {
                                     xform_samples.push(m);
@@ -1116,9 +1121,9 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                 let mut pts = Vec::with_capacity(payload.len() / 12);
                 for ch in payload.chunks_exact(12) {
                     pts.push([
-                        f32::from_le_bytes(ch[0..4].try_into().unwrap()),
-                        f32::from_le_bytes(ch[4..8].try_into().unwrap()),
-                        f32::from_le_bytes(ch[8..12].try_into().unwrap()),
+                        f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]),
+                        f32::from_le_bytes([ch[4], ch[4 + 1], ch[4 + 2], ch[4 + 3]]),
+                        f32::from_le_bytes([ch[8], ch[8 + 1], ch[8 + 2], ch[8 + 3]]),
                     ]);
                 }
                 out.push(pts);
@@ -1135,7 +1140,7 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                 out.push(
                     raw[16..]
                         .chunks_exact(4)
-                        .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
+                        .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                         .collect(),
                 );
             }
@@ -1185,8 +1190,8 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                                     .chunks_exact(8)
                                     .map(|c| {
                                         [
-                                            f32::from_le_bytes(c[0..4].try_into().unwrap()),
-                                            f32::from_le_bytes(c[4..8].try_into().unwrap()),
+                                            f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                                            f32::from_le_bytes([c[4], c[4 + 1], c[4 + 2], c[4 + 3]]),
                                         ]
                                     })
                                     .collect(),
@@ -1239,10 +1244,10 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                             .chunks_exact(16)
                             .map(|c| {
                                 [
-                                    f32::from_le_bytes(c[0..4].try_into().unwrap()),
-                                    f32::from_le_bytes(c[4..8].try_into().unwrap()),
-                                    f32::from_le_bytes(c[8..12].try_into().unwrap()),
-                                    f32::from_le_bytes(c[12..16].try_into().unwrap()),
+                                    f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                                    f32::from_le_bytes([c[4], c[4 + 1], c[4 + 2], c[4 + 3]]),
+                                    f32::from_le_bytes([c[8], c[8 + 1], c[8 + 2], c[8 + 3]]),
+                                    f32::from_le_bytes([c[12], c[12 + 1], c[12 + 2], c[12 + 3]]),
                                 ]
                             })
                             .collect(),
@@ -1253,9 +1258,9 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
                             .chunks_exact(12)
                             .map(|c| {
                                 [
-                                    f32::from_le_bytes(c[0..4].try_into().unwrap()),
-                                    f32::from_le_bytes(c[4..8].try_into().unwrap()),
-                                    f32::from_le_bytes(c[8..12].try_into().unwrap()),
+                                    f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                                    f32::from_le_bytes([c[4], c[4 + 1], c[4 + 2], c[4 + 3]]),
+                                    f32::from_le_bytes([c[8], c[8 + 1], c[8 + 2], c[8 + 3]]),
                                     1.0,
                                 ]
                             })

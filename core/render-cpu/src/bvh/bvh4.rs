@@ -647,7 +647,8 @@ fn build_bvh2_par(refs: &mut [PrimRef], depth: u32, leaf_max: usize) -> (u32, Ve
         let ((l_root, mut l_nodes, mut l_prims), (r_root, r_nodes, r_prims)) = std::thread::scope(|s| {
             let h_r = s.spawn(|| build_bvh2_par(right_slice, depth + 1, leaf_max));
             let l_res = build_bvh2_par(left_slice, depth + 1, leaf_max);
-            (l_res, h_r.join().unwrap())
+            let r_res = h_r.join().expect("bvh2 right subtree thread panicked");
+            (l_res, r_res)
         });
 
         let r_node_off = l_nodes.len() as u32;
