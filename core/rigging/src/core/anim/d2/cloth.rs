@@ -27,7 +27,7 @@ pub struct ClothGarment2D {
 
 impl ClothGarment2D {
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn make_cape_2d(
         name: impl Into<String>,
         attach_link: LinkId,
@@ -113,7 +113,7 @@ impl ClothGarment2D {
     }
 
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn make_hair_2d(
         name: impl Into<String>,
         attach_link: LinkId,
@@ -194,7 +194,7 @@ impl ClothGarment2D {
     }
 
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn make_skirt_2d(
         name: impl Into<String>,
         attach_link: LinkId,

@@ -378,7 +378,7 @@ fn support_minkowski(
     MinkowskiVert { p: a - b, a, b }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn gjk_epa_pair(
     hull_a: &ConvexProxy,
     tf_a: &Transform,
@@ -748,7 +748,7 @@ fn make_epa_face(verts: &[MinkowskiVert], i0: usize, i1: usize, i2: usize) -> Op
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn run_epa(
     hull_a: &ConvexProxy,
     tf_a: &Transform,

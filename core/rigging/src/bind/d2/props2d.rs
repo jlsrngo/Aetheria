@@ -240,7 +240,7 @@ fn poly_weapon_2d(name: impl Into<String>, pts: Vec<Vec2>, color: [f32; 3]) -> A
     Arc::new(m)
 }
 
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "explicit tuple/collection signature keeps local helper concise without extra alias boilerplate")]
 pub fn build_weapon_prop_2d(
     preset: &str,
     name: impl Into<String>,

@@ -343,7 +343,7 @@ impl XpbdSolver {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     fn project_positional_vec(
         &mut self,
         b1: LinkId,
@@ -363,7 +363,7 @@ impl XpbdSolver {
         self.project_positional_scalar(b1, r1_com, b2, r2_com, n, c, compliance, h, lambda);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     fn project_positional_scalar(
         &mut self,
         b1: LinkId,

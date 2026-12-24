@@ -228,7 +228,7 @@ struct GroupState {
     stroke: Option<([f32; 4], f64)>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn sample_svg_arc(
     p0: Vec2,
     p1: Vec2,

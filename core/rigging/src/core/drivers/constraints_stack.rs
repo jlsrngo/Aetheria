@@ -385,7 +385,7 @@ pub fn evaluate_rig_constraint_entries(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn evaluate_entry(
     skel: &mut RigSkeleton,
     controls: &BTreeMap<String, f32>,
@@ -1297,7 +1297,7 @@ fn sphere_tail_on_path(
     (*path.last().unwrap(), 1.0, path.len().saturating_sub(2))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn solve_spline_ik(
     skel: &mut RigSkeleton,
     tip_bone: &str,

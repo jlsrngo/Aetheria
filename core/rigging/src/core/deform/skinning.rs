@@ -2049,7 +2049,7 @@ fn set_dense_weight(vw: &mut VertexWeights, bone_slot: usize, value: f32, bone_c
     *vw = factors_to_vertex_weights(&dense);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn weight_paint_stroke(
     binding: &mut SkinBinding,
     mesh: &PolyMesh,

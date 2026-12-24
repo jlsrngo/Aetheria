@@ -125,7 +125,7 @@ pub struct ClothGarment3D {
 
 impl ClothGarment3D {
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn make_hair_3d(
         name: impl Into<String>,
         attach_link: LinkId,
@@ -189,7 +189,7 @@ impl ClothGarment3D {
     }
 
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn make_cape_3d(
         name: impl Into<String>,
         attach_link: LinkId,
@@ -257,7 +257,7 @@ impl ClothGarment3D {
     }
 
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn make_skirt_3d(
         name: impl Into<String>,
         attach_link: LinkId,
@@ -328,7 +328,7 @@ impl ClothGarment3D {
     }
 
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn make_panel_3d(
         name: impl Into<String>,
         attach_link: LinkId,
@@ -389,7 +389,7 @@ pub struct GroomCurves3D {
 
 impl GroomCurves3D {
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
     pub fn make_groom_3d(
         name: impl Into<String>,
         attach_link: LinkId,

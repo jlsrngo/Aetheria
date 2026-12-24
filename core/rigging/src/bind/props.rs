@@ -192,7 +192,7 @@ fn merge_trimeshes(name: impl Into<String>, parts: &[(TriMesh, Vec3)], color: [f
     Arc::new(out)
 }
 
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "explicit tuple/collection signature keeps local helper concise without extra alias boilerplate")]
 pub fn build_weapon_prop_3d(
     preset: &str,
     name: impl Into<String>,
