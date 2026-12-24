@@ -352,7 +352,7 @@ impl TriMesh {
                 indices.push([i00, i11, i10]);
             }
         }
-        let last_ring = *ring_starts.last().unwrap();
+        let last_ring = ring_starts.last().copied().unwrap_or(0);
         for s in 0..segs {
             let next = (s + 1) % segs;
             indices.push([top_pole, last_ring + s as u32, last_ring + next as u32]);
