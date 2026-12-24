@@ -1194,10 +1194,10 @@ impl GbufferPipeline {
                         let sx = x * s + ox;
                         let sy = y * s + oy;
                         let nb = decode_px(&normal_bytes, sw as usize, sx, sy, 8);
-                        nx += f16_to_f32_bits(u16::from_le_bytes(nb[0..2].try_into().unwrap())) as f64;
-                        ny += f16_to_f32_bits(u16::from_le_bytes(nb[2..4].try_into().unwrap())) as f64;
-                        nz += f16_to_f32_bits(u16::from_le_bytes(nb[4..6].try_into().unwrap())) as f64;
-                        zw += f16_to_f32_bits(u16::from_le_bytes(nb[6..8].try_into().unwrap())) as f64;
+                        nx += f16_to_f32_bits(u16::from_le_bytes([nb[0], nb[1]])) as f64;
+                        ny += f16_to_f32_bits(u16::from_le_bytes([nb[2], nb[3]])) as f64;
+                        nz += f16_to_f32_bits(u16::from_le_bytes([nb[4], nb[5]])) as f64;
+                        zw += f16_to_f32_bits(u16::from_le_bytes([nb[6], nb[7]])) as f64;
                         let ab = decode_px(&albedo_bytes, sw as usize, sx, sy, 4);
                         for c in 0..4 {
                             alb[c] += ab[c] as u32;
@@ -1215,7 +1215,7 @@ impl GbufferPipeline {
                     (alb[3] as f64 * inv).round() as u8,
                 ];
                 let cb = decode_px(&oid_bytes, sw as usize, x * s + s / 2, y * s + s / 2, 4);
-                object_id[di] = u32::from_le_bytes(cb.try_into().unwrap());
+                object_id[di] = u32::from_le_bytes([cb[0], cb[1], cb[2], cb[3]]);
             }
         }
         Ok(GpuPassBuffers {
