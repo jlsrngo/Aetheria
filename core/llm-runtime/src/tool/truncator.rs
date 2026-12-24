@@ -94,9 +94,9 @@ pub fn format_tool_result_for_model(tool_name: &str, result: &Value) -> String {
         "read" | "read_file" => {
             if let Some(content) = obj.get("content").and_then(Value::as_str) {
                 let mut out = String::new();
-                if obj.get("isDirectory").and_then(Value::as_bool) == Some(true) {
-                    out.push_str(content);
-                } else if obj.get("isImage").and_then(Value::as_bool) == Some(true) {
+                if obj.get("isDirectory").and_then(Value::as_bool) == Some(true)
+                    || obj.get("isImage").and_then(Value::as_bool) == Some(true)
+                {
                     out.push_str(content);
                 } else {
                     out.push_str(content);
