@@ -236,7 +236,9 @@ fn ensure_layer_mut<'a>(
         return &mut db.layers[idx];
     }
     db.add_layer(GpLayer::new(target_name));
-    db.layers.last_mut().unwrap()
+    db.layers
+        .last_mut()
+        .expect("layer present after add_layer")
 }
 
 fn parse_erase_mode(s: Option<&str>) -> Result<GpDatablockEraseMode, String> {
