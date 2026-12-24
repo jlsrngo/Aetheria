@@ -231,19 +231,33 @@ pub fn render_path_cycles_with_mode(
         for py in y0..y1 {
             let start = py * w + x0;
             let len = x1 - x0;
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let albedo = unsafe { albedo_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let specular_albedo = unsafe { specular_albedo_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let alpha = unsafe { alpha_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let beauty = unsafe { beauty_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let bypass_denoise = unsafe { bypass_denoise_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let depth = unsafe { depth_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let normal = unsafe { normal_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let obj_id = unsafe { obj_id_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let roughness = unsafe { roughness_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let variance = unsafe { variance_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let mist = unsafe { mist_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let position = unsafe { position_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let uv_buf = unsafe { uv_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let material_id = unsafe { material_id_plane.span(start, len) };
             for px in x0..x1 {
                 if !cfg.in_border(px, py) {
@@ -450,8 +464,11 @@ pub(crate) fn render_path_cycles_band(
         }
         let py = y0 + dy;
         let row_off = dy * w;
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let b_row = unsafe { std::slice::from_raw_parts_mut((b_ptr as *mut Vec3).add(row_off), w) };
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let a_row = unsafe { std::slice::from_raw_parts_mut((a_ptr as *mut f32).add(row_off), w) };
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let o_row = unsafe { std::slice::from_raw_parts_mut((o_ptr as *mut u32).add(row_off), w) };
         let mut l_e = vec![0.0f64; scene.lights.len()];
         let mut e_e = 0.0f64;

@@ -154,14 +154,23 @@ pub fn render_realtime_frame_into(
         for py in y0..y1 {
             let start = py * w + x0;
             let len = x1 - x0;
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let albedo = unsafe { albedo_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let alpha = unsafe { alpha_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let beauty = unsafe { beauty_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let depth = unsafe { depth_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let normal = unsafe { normal_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let obj_id = unsafe { obj_id_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let roughness = unsafe { roughness_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let wp_slice = unsafe { wp_slice_plane.span(start, len) };
+            // SAFETY: tile/row bounds assign disjoint pixel ranges per worker until join.
             let vz_slice = unsafe { vz_slice_plane.span(start, len) };
             let sy = (py as f32 + 0.5 + jit_px_y) / hf;
             let ndc_y = 1.0 - 2.0 * sy + 2.0 * cam.shift_y;
@@ -447,6 +456,7 @@ pub(crate) fn apply_world_volume_raymarch(
     let depth_slice = &buf.depth;
 
     parallel_for_chunks(h, |y| {
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let beauty_row = unsafe { std::slice::from_raw_parts_mut((beauty_ptr as *mut Vec3).add(y * w), w) };
         let depth_row = &depth_slice[y * w..(y + 1) * w];
         for x in 0..w {
@@ -748,6 +758,7 @@ fn apply_fast_gtao_quarter(
 
     parallel_for_chunks(hh, |hy| {
         let fy = (hy * 2).min(h - 1);
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let row = unsafe { std::slice::from_raw_parts_mut((ao_ptr as *mut Vec3).add(hy * hw), hw) };
         for hx in 0..hw {
             let fx = (hx * 2).min(w - 1);
@@ -851,6 +862,7 @@ fn apply_taa_resolve(
     let obj_id = &buf.obj_id;
 
     parallel_for_chunks(h, |y| {
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let out_row = unsafe { std::slice::from_raw_parts_mut((out_ptr as *mut Vec3).add(y * w), w) };
         for x in 0..w {
             let idx = y * w + x;
@@ -973,6 +985,7 @@ pub fn apply_cas_rgba8(rgba: &mut [u8], width: u32, height: u32, strength: f32) 
 
     parallel_for_chunks(h - 2, |row_i| {
         let y = row_i + 1;
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let dst_row = unsafe { std::slice::from_raw_parts_mut((dst_ptr as *mut u8).add(y * w * 4), w * 4) };
         for x in 1..(w - 1) {
             let ic = (y * w + x) * 4;
@@ -1014,6 +1027,7 @@ pub fn upscale_rgba8(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> 
         let y0 = (fy.floor() as i32).clamp(0, sh_u as i32 - 1) as usize;
         let y1 = (y0 + 1).min(sh_u - 1);
         let ty = (fy - fy.floor()).clamp(0.0, 1.0);
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let row = unsafe { std::slice::from_raw_parts_mut((out_ptr as *mut u8).add(y * dw_u * 4), dw_u * 4) };
         for x in 0..dw_u {
             let fx = (x as f32 + 0.5) * sx_scale - 0.5;
@@ -1073,6 +1087,7 @@ pub fn apply_fxaa_rgba8(rgba: &mut [u8], width: u32, height: u32) {
 
     parallel_for_chunks(h - 2, |row_i| {
         let y = row_i + 1;
+        // SAFETY: each worker accesses a disjoint row/index slice until this parallel pass joins.
         let dst_row = unsafe { std::slice::from_raw_parts_mut((dst_ptr as *mut u8).add(y * w * 4), w * 4) };
         for x in 1..(w - 1) {
             let lm = luma_at(x, y);
