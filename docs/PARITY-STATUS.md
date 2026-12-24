@@ -108,9 +108,11 @@ Active `KNOWN_DELTA_BUDGETS` (all enforced by `max_pos_err_m`, `max_rad_err_m`, 
 ### Rendering (`core/render-cpu/tests/blender_rendering_parity.rs`)
 - **Engine choice:** **Blender 5.3.1 Cycles CPU** (`device='CPU'`, `use_denoising=False`, `view_transform='Standard'`, `look='None'`, `exposure=0.0`, `128×128`, `64 spp`, `max_bounces=4`) paired against Aetheria `render-cpu` (`RenderEngineKind::Path`, `ToneMapper::Standard`, `DenoiseMode::Off`) because both are pure-CPU Z-up physical path tracers with identical watt power normalization and zero GPU driver/WARP variance.
 - **Pixel metrics (exact `gp_blender_parity` RMSE / 8×8 Gaussian SSIM / CIEDE2000 ΔE):**
-  - `01_emissive_and_diffuse_point`: `RMSE=0.01230`, `SSIM=0.98021`, `mean_dE=0.542`, `p95_dE=1.917`, `max_dE=40.019` (`mean_lum` `0.2378` vs `0.2383`).
-  - `02_sun_and_three_materials`: `RMSE=0.00603`, `SSIM=0.99449`, `mean_dE=0.644`, `p95_dE=1.574`, `max_dE=12.912` (`mean_lum` `0.5386` vs `0.5387`).
-  - `03_two_point_lights_cornell`: `RMSE=0.01967`, `SSIM=0.86958`, `mean_dE=2.233`, `p95_dE=6.266`, `max_dE=21.385` (`mean_lum` `0.5205` vs `0.5234`; lower SSIM at 64 spp reflects un-denoised multi-bounce Monte Carlo variance between Sobol-Burley and ZSobol).
+  - Against single-seed `64 spp` ref: `01`: `RMSE=0.01230 SSIM=0.98021 mean_dE=0.542`; `02`: `RMSE=0.00603 SSIM=0.99449 mean_dE=0.644`; `03`: `RMSE=0.01967 SSIM=0.86958 mean_dE=2.233`.
+  - Against **4-seed averaged `256 spp` Blender 5.3.1 ref** (`seeds=[42,7,13,99]`, `sigma_ours≈sigma_ref_64`):
+    - `01_emissive_and_diffuse_point`: `pair_RMSE=0.00915`, `sigma_ref=0.00324`, `RMSE=0.01057`, `SSIM=0.98944`, `mean_dE=0.456`, `p95_dE=1.474`, `max_dE=37.128`, `mean_lum=0.2378` vs `0.2383`, **isolated bias ≈ `0.00771`**.
+    - `02_sun_and_three_materials`: `pair_RMSE=0.00407`, `sigma_ref=0.00144`, `RMSE=0.00560`, `SSIM=0.99583`, `mean_dE=0.597`, `p95_dE=1.330`, `max_dE=12.065`, `mean_lum=0.5386` vs `0.5387`, **isolated bias ≈ `0.00458`**.
+    - `03_two_point_lights_cornell`: `pair_RMSE=0.01378`, `sigma_ref=0.00487`, `RMSE=0.01799`, `SSIM=0.89488`, `mean_dE=1.949`, `p95_dE=5.452`, `max_dE=19.419`, `mean_lum=0.5205` vs `0.5235`, **isolated bias ≈ `0.01432`**.
 - **Note:** `core/render-gpu` is covered by `cargo test -p render-gpu` in `e2e/oracle/rendering/run.ps1`; live Blender EEVEE vs GPU raster parity is not yet part of B4.
 
 ### Shading / Material (`core/material/tests/blender_shading_golden.rs`)
