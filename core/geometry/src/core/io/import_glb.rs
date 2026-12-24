@@ -1,0 +1,1562 @@
+use super::*;
+
+pub fn read_glb_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    read_glb_bytes_with_opts(bytes, None)
+}
+
+pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Result<PolyMesh, String> {
+    read_glb_geometry(bytes, yup_override, false)?
+        .pop()
+        .map(|(_, mesh)| mesh)
+        .ok_or_else(|| "GLB contained no triangle meshes".into())
+}
+
+pub fn read_glb_parts(bytes: &[u8], yup_override: Option<bool>) -> Result<Vec<(String, PolyMesh)>, String> {
+    read_glb_geometry(bytes, yup_override, true)
+}
+
+fn is_helper_node(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.starts_with("UCX_") || name.rsplit('_').next().is_some_and(|suffix| {
+        suffix.strip_prefix("LOD").and_then(|level| level.parse::<u32>().ok()).is_some_and(|level| level > 0)
+    })
+}
+
+fn read_glb_geometry(
+    bytes: &[u8],
+    yup_override: Option<bool>,
+    separate_parts: bool,
+) -> Result<Vec<(String, PolyMesh)>, String> {
+    if bytes.len() < 20 {
+        return Err("GLB too short".into());
+    }
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(format!("GLB exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    }
+    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if magic != 0x4654_6C67 {
+        return Err("GLB invalid magic header (expected 'glTF')".into());
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if version != 2 {
+        return Err(format!("unsupported GLB version {version} (expected 2)"));
+    }
+    let mut off = 12usize;
+    let mut json_slice: Option<&[u8]> = None;
+    let mut bin_slice: Option<&[u8]> = None;
+    while bytes.len().saturating_sub(off) >= 8 {
+        let clen = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as usize;
+        let ctype = u32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]);
+        off += 8;
+        let end = off.checked_add(clen).ok_or("GLB chunk length overflow")?;
+        if end > bytes.len() {
+            return Err("GLB chunk length out of bounds".into());
+        }
+        let chunk = &bytes[off..end];
+        if ctype == 0x4E4F_534A {
+            json_slice = Some(chunk);
+        } else if ctype == 0x004E_4942 {
+            bin_slice = Some(chunk);
+        }
+        off = end;
+    }
+    let json_bytes = json_slice.ok_or("GLB missing JSON chunk")?;
+    let bin = bin_slice.ok_or("GLB missing BIN chunk")?;
+    let gltf: Value = serde_json::from_slice(json_bytes).map_err(|e| format!("GLB JSON parse: {e}"))?;
+
+    let convert_yup = if let Some(explicit) = yup_override {
+        explicit
+    } else if let Some(flag) = gltf
+        .get("asset")
+        .and_then(|a| a.get("extras"))
+        .and_then(|e| e.get("sculta_yup"))
+        .and_then(|v| v.as_bool())
+    {
+        flag
+    } else {
+        let gen = gltf
+            .get("asset")
+            .and_then(|a| a.get("generator"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        !(gen.starts_with("sculta-core 0.2") || gen.starts_with("sculta-core 0.4"))
+    };
+
+    let accessors = gltf.get("accessors").and_then(|v| v.as_array()).ok_or("GLB missing accessors")?;
+    let buffer_views = gltf.get("bufferViews").and_then(|v| v.as_array()).ok_or("GLB missing bufferViews")?;
+    let meshes_arr = gltf.get("meshes").and_then(|v| v.as_array()).ok_or("GLB missing meshes")?;
+    let mats_arr = gltf.get("materials").and_then(|v| v.as_array());
+
+    let mut mesh_instances = Vec::new();
+    let active_scene_idx = gltf.get("scene").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let active_scene = gltf
+        .get("scenes")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.get(active_scene_idx).or_else(|| arr.first()));
+    if let Some(nodes) = gltf.get("nodes").and_then(|v| v.as_array()) {
+        let mut stack: Vec<(usize, [[f64; 4]; 4], usize)> = Vec::new();
+        if let Some(root_nodes) = active_scene
+            .and_then(|sc| sc.get("nodes"))
+            .and_then(|v| v.as_array())
+        {
+            for rn in root_nodes.iter().rev() {
+                if let Some(ri) = rn.as_u64().map(|x| x as usize) {
+                    if ri < nodes.len() {
+                        stack.push((ri, mat4_identity(), 0));
+                    }
+                }
+            }
+        }
+        if active_scene.is_none() {
+            let mut has_parent = vec![false; nodes.len()];
+            for n in nodes {
+                if let Some(ch) = n.get("children").and_then(|v| v.as_array()) {
+                    for c in ch {
+                        if let Some(ci) = c.as_u64().map(|x| x as usize) {
+                            if ci < has_parent.len() {
+                                has_parent[ci] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for (i, &hp) in has_parent.iter().enumerate() {
+                if !hp {
+                    stack.push((i, mat4_identity(), 0));
+                }
+            }
+        }
+        const MAX_GLB_NODE_VISITS: usize = 16_384;
+        const MAX_GLB_MESH_INSTANCES: usize = 4_096;
+        let mut visits = 0usize;
+        while let Some((ni, parent_m, depth)) = stack.pop() {
+            if depth > 64 || ni >= nodes.len() {
+                continue;
+            }
+            visits += 1;
+            if visits > MAX_GLB_NODE_VISITS {
+                return Err(format!(
+                    "GLB node hierarchy exceeds max traversal budget ({MAX_GLB_NODE_VISITS}; possible cycle or DAG blowup)"
+                ));
+            }
+            let local = node_local_matrix(&nodes[ni]);
+            let world = mat4_mul(&parent_m, &local);
+            if let Some(mi) = nodes[ni].get("mesh").and_then(|v| v.as_u64()) {
+                if mesh_instances.len() >= MAX_GLB_MESH_INSTANCES {
+                    return Err(format!(
+                        "GLB exceeds max mesh instance budget ({MAX_GLB_MESH_INSTANCES})"
+                    ));
+                }
+                let mesh_idx = mi as usize;
+                let name = nodes[ni].get("name").and_then(Value::as_str)
+                    .or_else(|| meshes_arr.get(mesh_idx)?.get("name")?.as_str());
+                if let Some(ext) = nodes[ni]["extensions"].get("EXT_mesh_gpu_instancing") {
+                    let remaining = MAX_GLB_MESH_INSTANCES - mesh_instances.len();
+                    for transform in gpu_instance_matrices(ext, accessors, buffer_views, bin, remaining)? {
+                        mesh_instances.push((mesh_idx, mat4_mul(&world, &transform), name));
+                    }
+                } else {
+                    mesh_instances.push((mesh_idx, world, name));
+                }
+            }
+            if let Some(ch) = nodes[ni].get("children").and_then(|v| v.as_array()) {
+                for c in ch {
+                    if let Some(ci) = c.as_u64() {
+                        if let Ok(ci_usize) = usize::try_from(ci) {
+                            stack.push((ci_usize, world, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if mesh_instances.is_empty() {
+        if active_scene.is_some() {
+            return Err("selected GLB scene contains no triangle meshes".into());
+        }
+        for (i, mesh) in meshes_arr.iter().enumerate() {
+            mesh_instances.push((i, mat4_identity(), mesh.get("name").and_then(Value::as_str)));
+        }
+    }
+
+    let mut out = PolyMesh::new();
+    let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    let mut weld_quant: Option<f64> = None;
+    let mut mat_map: HashMap<usize, u16> = HashMap::new();
+
+    let mut parts = Vec::new();
+    let mut names = HashSet::new();
+    let mut face_count = 0;
+    let mut vertex_count = 0;
+    for (mesh_idx, world_m, name) in mesh_instances {
+        if separate_parts && name.is_some_and(is_helper_node) {
+            continue;
+        }
+        let Some(mobj) = meshes_arr.get(mesh_idx) else { continue };
+        let Some(prims) = mobj.get("primitives").and_then(|v| v.as_array()) else { continue };
+        let flip_winding = mat4_det3(&world_m) < 0.0;
+        for prim in prims {
+            let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
+            if mode != 4 {
+                continue;
+            }
+            let Some(pos_acc_i) = prim.get("attributes").and_then(|a| a.get("POSITION")).and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let pos_acc = accessors.get(pos_acc_i as usize).ok_or("GLB POSITION accessor OOB")?;
+            let pos_bv_i = pos_acc.get("bufferView").and_then(|v| v.as_u64()).ok_or("GLB POSITION missing bufferView")? as usize;
+            let pos_bv = buffer_views.get(pos_bv_i).ok_or("GLB POSITION bufferView OOB")?;
+            let pos_count = usize::try_from(pos_acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
+                .map_err(|_| "GLB POSITION count overflow")?;
+            let pos_bv_off = usize::try_from(pos_bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
+                .map_err(|_| "GLB POSITION bufferView offset overflow")?;
+            let pos_acc_off = usize::try_from(pos_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
+                .map_err(|_| "GLB POSITION accessor offset overflow")?;
+            let pos_off = pos_bv_off.checked_add(pos_acc_off).ok_or("GLB POSITION offset overflow")?;
+            let pos_ctype = pos_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5126);
+            let pos_normalized = pos_acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
+            let pos_comp = match pos_ctype {
+                5126 => 4usize,
+                5122 | 5123 => 2,
+                5120 | 5121 => 1,
+                other => return Err(format!("GLB unsupported POSITION componentType {other}")),
+            };
+            let pos_elem = 3 * pos_comp;
+            let pos_stride = usize::try_from(pos_bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(pos_elem as u64))
+                .map_err(|_| "GLB POSITION stride overflow")?;
+            let pos_end = pos_count
+                .checked_sub(1)
+                .and_then(|last| last.checked_mul(pos_stride))
+                .and_then(|span| pos_off.checked_add(span))
+                .and_then(|end| end.checked_add(pos_elem));
+            if pos_stride < pos_elem || pos_count == 0 || pos_end.is_none_or(|end| end > bin.len()) {
+                return Err("GLB POSITION buffer slice out of bounds".into());
+            }
+            if pos_count > MAX_IMPORT_FACES * 3 {
+                return Err(format!("GLB POSITION vertex count ({pos_count}) exceeds budget"));
+            }
+
+            if separate_parts {
+                vertex_count += pos_count;
+                if vertex_count > MAX_IMPORT_FACES * 3 {
+                    return Err("GLB scene exceeds total position budget".into());
+                }
+            }
+
+            let mut world_pts: Vec<Vec3> = Vec::with_capacity(pos_count);
+            let mut prim_bb = Aabb::empty();
+            for i in 0..pos_count {
+                let p_off = pos_off + i * pos_stride;
+                let [x, y, z] = [0, 1, 2].map(|k| {
+                    let raw = &bin[p_off + k * pos_comp..];
+                    let (value, max) = match pos_ctype {
+                        5120 => (f64::from(raw[0] as i8), 127.0),
+                        5121 => (f64::from(raw[0]), 255.0),
+                        5122 => (f64::from(i16::from_le_bytes([raw[0], raw[1]])), 32767.0),
+                        5123 => (f64::from(u16::from_le_bytes([raw[0], raw[1]])), 65535.0),
+                        _ => return f64::from(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])),
+                    };
+                    if pos_normalized { (value / max).max(-1.0) } else { value }
+                });
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    return Err("GLB contains non-finite vertex".into());
+                }
+                let wp_raw = mat4_transform_pt(&world_m, Vec3::new(x, y, z));
+                let wp = if convert_yup {
+                    Vec3::new(wp_raw.x, -wp_raw.z, wp_raw.y)
+                } else {
+                    wp_raw
+                };
+                prim_bb.include(wp);
+                world_pts.push(wp);
+            }
+            let quant = *weld_quant.get_or_insert_with(|| weld_quant_from_aabb(&prim_bb));
+            let mut local_v: Vec<usize> = Vec::with_capacity(pos_count);
+            for wp in world_pts {
+                let vi = *weld.entry(weld_key_q(wp, quant)).or_insert_with(|| out.add_vert(wp));
+                local_v.push(vi);
+            }
+
+            let local_colors: Option<Vec<[f32; 4]>> = if let Some(col_acc_i) =
+                prim.get("attributes").and_then(|a| a.get("COLOR_0")).and_then(|v| v.as_u64())
+            {
+                let col_acc = accessors.get(col_acc_i as usize).ok_or("GLB COLOR_0 accessor OOB")?;
+                let col_bv_i = col_acc
+                    .get("bufferView")
+                    .and_then(|v| v.as_u64())
+                    .ok_or("GLB COLOR_0 missing bufferView")? as usize;
+                let col_bv = buffer_views.get(col_bv_i).ok_or("GLB COLOR_0 bufferView OOB")?;
+                let col_count = usize::try_from(col_acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
+                    .map_err(|_| "GLB COLOR_0 count overflow")?;
+                let ctype = col_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5126);
+                let num_comps: usize = match col_acc.get("type").and_then(|v| v.as_str()) {
+                    Some("VEC3") => 3,
+                    Some("VEC4") => 4,
+                    _ => 0,
+                };
+                let comp_sz: usize = match ctype {
+                    5121 => 1,
+                    5123 => 2,
+                    5126 => 4,
+                    _ => 0,
+                };
+                if col_count == pos_count && num_comps >= 3 && comp_sz > 0 {
+                    let elem_sz = num_comps * comp_sz;
+                    let bv_off = usize::try_from(col_bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
+                        .map_err(|_| "GLB COLOR_0 bufferView offset overflow")?;
+                    let acc_off = usize::try_from(col_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
+                        .map_err(|_| "GLB COLOR_0 accessor offset overflow")?;
+                    let off = bv_off.checked_add(acc_off).ok_or("GLB COLOR_0 offset overflow")?;
+                    let stride = usize::try_from(col_bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(elem_sz as u64))
+                        .map_err(|_| "GLB COLOR_0 stride overflow")?;
+                    let end_opt = col_count
+                        .checked_sub(1)
+                        .and_then(|last| last.checked_mul(stride))
+                        .and_then(|span| off.checked_add(span))
+                        .and_then(|e| e.checked_add(elem_sz));
+                    if stride >= elem_sz && end_opt.is_some_and(|e| e <= bin.len()) {
+                        let mut cols = Vec::with_capacity(col_count);
+                        for i in 0..col_count {
+                            let base = off + i * stride;
+                            let mut lin = [1.0f32; 4];
+                            for (k, ch) in lin.iter_mut().enumerate().take(num_comps) {
+                                let o = base + k * comp_sz;
+                                *ch = match ctype {
+                                    5121 => bin[o] as f32 / 255.0,
+                                    5123 => u16::from_le_bytes([bin[o], bin[o + 1]]) as f32 / 65535.0,
+                                    5126 => {
+                                        let v = f32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]);
+                                        if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 }
+                                    }
+                                    _ => 1.0,
+                                };
+                            }
+                            cols.push(crate::export::linear_rgba_to_srgb(lin));
+                        }
+                        Some(cols)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let mut extra_colors: Vec<(usize, Vec<[f32; 4]>)> = Vec::new();
+            for ck in 1..=3usize {
+                let ckey = format!("COLOR_{ck}");
+                if let Some(cacc_i) = prim
+                    .get("attributes")
+                    .and_then(|a| a.get(&ckey))
+                    .and_then(|v| v.as_u64())
+                {
+                    if let Ok(Some(rows)) = glb_read_f64_accessor::<4>(bin, accessors, buffer_views, cacc_i, pos_count, "VEC4", &ckey) {
+                        extra_colors.push((
+                            ck,
+                            rows.into_iter()
+                                .map(|c| crate::export::linear_rgba_to_srgb([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]))
+                                .collect(),
+                        ));
+                    } else if let Ok(Some(rows)) = glb_read_f64_accessor::<3>(bin, accessors, buffer_views, cacc_i, pos_count, "VEC3", &ckey) {
+                        extra_colors.push((
+                            ck,
+                            rows.into_iter()
+                                .map(|c| crate::export::linear_rgba_to_srgb([c[0] as f32, c[1] as f32, c[2] as f32, 1.0]))
+                                .collect(),
+                        ));
+                    }
+                }
+            }
+            if let Some(t_acc_i) = prim.get("attributes").and_then(|a| a.get("TANGENT")).and_then(|v| v.as_u64()) {
+                if let Some(rows) = glb_read_f64_accessor::<4>(bin, accessors, buffer_views, t_acc_i, pos_count, "VEC4", "TANGENT")? {
+                    let entry = out.named_attributes.attributes.entry("tangent".into()).or_insert_with(|| {
+                        crate::core::model::attributes::NamedAttribute::new(
+                            "tangent",
+                            crate::core::model::attributes::AttributeDomain::Point,
+                            crate::core::model::attributes::AttributeStorage::Quaternion(Vec::new()),
+                        )
+                    });
+                    if let crate::core::model::attributes::AttributeStorage::Quaternion(ref mut q) = entry.storage {
+                        q.resize(out.verts.len(), [1.0, 1.0, 0.0, 0.0]);
+                        for (li, &wn) in local_v.iter().enumerate() {
+                            let tv = mat4_transform_vec(&world_m, Vec3::new(rows[li][0], rows[li][1], rows[li][2]));
+                            let conv_t = if convert_yup { Vec3::new(tv.x, -tv.z, tv.y) } else { tv };
+                            let u = if conv_t.len_sq() > 1e-18 { conv_t.normalized() } else { Vec3::X };
+                            if wn < q.len() {
+                                q[wn] = [rows[li][3], u.x, u.y, u.z];
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(j_acc_i) = prim.get("attributes").and_then(|a| a.get("JOINTS_0")).and_then(|v| v.as_u64()) {
+                if let Some(rows) = glb_read_f64_accessor::<4>(bin, accessors, buffer_views, j_acc_i, pos_count, "VEC4", "JOINTS_0")? {
+                    let entry = out.named_attributes.attributes.entry("gltf_joints_0".into()).or_insert_with(|| {
+                        crate::core::model::attributes::NamedAttribute::new(
+                            "gltf_joints_0",
+                            crate::core::model::attributes::AttributeDomain::Point,
+                            crate::core::model::attributes::AttributeStorage::Quaternion(Vec::new()),
+                        )
+                    });
+                    if let crate::core::model::attributes::AttributeStorage::Quaternion(ref mut q) = entry.storage {
+                        q.resize(out.verts.len(), [0.0; 4]);
+                        for (li, &wn) in local_v.iter().enumerate() {
+                            if wn < q.len() {
+                                q[wn] = rows[li];
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(w_acc_i) = prim.get("attributes").and_then(|a| a.get("WEIGHTS_0")).and_then(|v| v.as_u64()) {
+                if let Some(rows) = glb_read_f64_accessor::<4>(bin, accessors, buffer_views, w_acc_i, pos_count, "VEC4", "WEIGHTS_0")? {
+                    let entry = out.named_attributes.attributes.entry("gltf_weights_0".into()).or_insert_with(|| {
+                        crate::core::model::attributes::NamedAttribute::new(
+                            "gltf_weights_0",
+                            crate::core::model::attributes::AttributeDomain::Point,
+                            crate::core::model::attributes::AttributeStorage::Quaternion(Vec::new()),
+                        )
+                    });
+                    if let crate::core::model::attributes::AttributeStorage::Quaternion(ref mut q) = entry.storage {
+                        q.resize(out.verts.len(), [0.0; 4]);
+                        for (li, &wn) in local_v.iter().enumerate() {
+                            if wn < q.len() {
+                                q[wn] = rows[li];
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(targets_arr) = prim.get("targets").and_then(|v| v.as_array()) {
+                for (ti, tval) in targets_arr.iter().enumerate() {
+                    if let Some(p_acc_i) = tval.get("POSITION").and_then(|v| v.as_u64()) {
+                        if let Some(rows) = glb_read_f64_accessor::<3>(bin, accessors, buffer_views, p_acc_i, pos_count, "VEC3", "TARGET_POSITION")? {
+                            let mname = format!("morph_target_{ti}");
+                            let entry = out.named_attributes.attributes.entry(mname.clone()).or_insert_with(|| {
+                                crate::core::model::attributes::NamedAttribute::new(
+                                    mname,
+                                    crate::core::model::attributes::AttributeDomain::Point,
+                                    crate::core::model::attributes::AttributeStorage::Float3(Vec::new()),
+                                )
+                            });
+                            if let crate::core::model::attributes::AttributeStorage::Float3(ref mut vecs) = entry.storage {
+                                vecs.resize(out.verts.len(), Vec3::ZERO);
+                                for (li, &wn) in local_v.iter().enumerate() {
+                                    let dv = mat4_transform_vec(&world_m, Vec3::new(rows[li][0], rows[li][1], rows[li][2]));
+                                    let conv_d = if convert_yup { Vec3::new(dv.x, -dv.z, dv.y) } else { dv };
+                                    if wn < vecs.len() {
+                                        vecs[wn] = conv_d;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(attr_obj) = prim.get("attributes").and_then(|v| v.as_object()) {
+                for (key, acc_val) in attr_obj {
+                    if !key.starts_with('_') {
+                        continue;
+                    }
+                    let Some(acc_i) = acc_val.as_u64() else { continue };
+                    let acc_type = accessors.get(acc_i as usize).and_then(|a| a.get("type")).and_then(|t| t.as_str()).unwrap_or("");
+                    match acc_type {
+                        "SCALAR" => {
+                            if let Ok(Some(rows)) = glb_read_f64_accessor::<1>(bin, accessors, buffer_views, acc_i, pos_count, "SCALAR", key) {
+                                let entry = out.named_attributes.attributes.entry(key.clone()).or_insert_with(|| {
+                                    crate::core::model::attributes::NamedAttribute::new(
+                                        key.clone(),
+                                        crate::core::model::attributes::AttributeDomain::Point,
+                                        crate::core::model::attributes::AttributeStorage::Float(Vec::new()),
+                                    )
+                                });
+                                if let crate::core::model::attributes::AttributeStorage::Float(ref mut vals) = entry.storage {
+                                    vals.resize(out.verts.len(), 0.0);
+                                    for (li, &wn) in local_v.iter().enumerate() {
+                                        if wn < vals.len() {
+                                            vals[wn] = rows[li][0];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "VEC3" => {
+                            if let Ok(Some(rows)) = glb_read_f64_accessor::<3>(bin, accessors, buffer_views, acc_i, pos_count, "VEC3", key) {
+                                let entry = out.named_attributes.attributes.entry(key.clone()).or_insert_with(|| {
+                                    crate::core::model::attributes::NamedAttribute::new(
+                                        key.clone(),
+                                        crate::core::model::attributes::AttributeDomain::Point,
+                                        crate::core::model::attributes::AttributeStorage::Float3(Vec::new()),
+                                    )
+                                });
+                                if let crate::core::model::attributes::AttributeStorage::Float3(ref mut vals) = entry.storage {
+                                    vals.resize(out.verts.len(), Vec3::ZERO);
+                                    for (li, &wn) in local_v.iter().enumerate() {
+                                        let v = mat4_transform_vec(&world_m, Vec3::new(rows[li][0], rows[li][1], rows[li][2]));
+                                        let cv = if convert_yup { Vec3::new(v.x, -v.z, v.y) } else { v };
+                                        if wn < vals.len() {
+                                            vals[wn] = cv;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let local_uvs: Option<Vec<[f32; 2]>> = match prim
+                .get("attributes")
+                .and_then(|a| a.get("TEXCOORD_0"))
+                .and_then(|v| v.as_u64())
+            {
+                Some(uv_acc_i) => glb_read_f64_accessor::<2>(bin, accessors, buffer_views, uv_acc_i, pos_count, "VEC2", "TEXCOORD_0")?
+                    .map(|rows| {
+                        rows.into_iter()
+                            .map(|uv| [
+                                if uv[0].is_finite() { uv[0] as f32 } else { 0.0 },
+                                if uv[1].is_finite() { (1.0 - uv[1]) as f32 } else { 0.0 },
+                            ])
+                            .collect()
+                    }),
+                None => None,
+            };
+
+            let mut extra_uvs: Vec<(usize, Vec<[f32; 2]>)> = Vec::new();
+            for k in 1..=7usize {
+                let key = format!("TEXCOORD_{k}");
+                if let Some(acc_i) = prim
+                    .get("attributes")
+                    .and_then(|a| a.get(&key))
+                    .and_then(|v| v.as_u64())
+                {
+                    if let Some(rows) = glb_read_f64_accessor::<2>(
+                        bin,
+                        accessors,
+                        buffer_views,
+                        acc_i,
+                        pos_count,
+                        "VEC2",
+                        &key,
+                    )? {
+                        extra_uvs.push((
+                            k,
+                            rows.into_iter()
+                                .map(|uv| [
+                                    if uv[0].is_finite() { uv[0] as f32 } else { 0.0 },
+                                    if uv[1].is_finite() { (1.0 - uv[1]) as f32 } else { 0.0 },
+                                ])
+                                .collect(),
+                        ));
+                    }
+                }
+            }
+
+            let local_normals: Option<Vec<Vec3>> = match prim
+                .get("attributes")
+                .and_then(|a| a.get("NORMAL"))
+                .and_then(|v| v.as_u64())
+            {
+                Some(n_acc_i) => glb_read_f64_accessor::<3>(bin, accessors, buffer_views, n_acc_i, pos_count, "VEC3", "NORMAL")?
+                    .map(|rows| {
+                        rows.into_iter()
+                            .map(|rn| {
+                                let n = Vec3::new(rn[0], rn[1], rn[2]);
+                                if !n.x.is_finite() || !n.y.is_finite() || !n.z.is_finite() || n.len_sq() < 1e-18 {
+                                    return Vec3::ZERO;
+                                }
+                                let t = mat4_transform_normal(&world_m, n);
+                                let t = if convert_yup { Vec3::new(t.x, -t.z, t.y) } else { t };
+                                if t.len_sq() > 1e-18 { t.normalized() } else { Vec3::ZERO }
+                            })
+                            .collect()
+                    }),
+                None => None,
+            };
+            if let Some(ref normals) = local_normals {
+                if out.vertex_normals.len() < out.verts.len() {
+                    out.vertex_normals.resize(out.verts.len(), Vec3::ZERO);
+                }
+                for (li, &wn) in local_v.iter().enumerate() {
+                    let n = normals[li];
+                    if n.len_sq() > 0.0 && wn < out.vertex_normals.len() {
+                        out.vertex_normals[wn] = out.vertex_normals[wn] + n;
+                    }
+                }
+            }
+
+            let mat_slot: Option<u16> = prim
+                .get("material")
+                .and_then(|v| v.as_u64())
+                .map(|mi| mi as usize)
+                .and_then(|mi| {
+                    if let Some(&slot) = mat_map.get(&mi) {
+                        return Some(slot);
+                    }
+                    let mval = mats_arr?.get(mi)?;
+                    let pbr = mval.get("pbrMetallicRoughness");
+                    let uses_alpha = matches!(mval.get("alphaMode").and_then(|v| v.as_str()), Some("BLEND" | "MASK"));
+                    let col = pbr
+                        .and_then(|p| p.get("baseColorFactor"))
+                        .and_then(|v| v.as_array())
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| {
+                            crate::export::linear_rgba_to_srgb([
+                                a[0].as_f64().unwrap_or(0.7) as f32,
+                                a[1].as_f64().unwrap_or(0.7) as f32,
+                                a[2].as_f64().unwrap_or(0.7) as f32,
+                                a.get(3).and_then(|x| x.as_f64()).filter(|_| uses_alpha).unwrap_or(1.0) as f32,
+                            ])
+                        })
+                        .unwrap_or([1.0; 4]);
+                    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let emissive = mval
+                        .get("emissiveFactor")
+                        .and_then(|v| v.as_array())
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| [
+                            crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
+                        ])
+                        .unwrap_or([0.0, 0.0, 0.0]);
+                    let exts = mval.get("extensions");
+                    let emissive_strength = exts
+                        .and_then(|e| e.get("KHR_materials_emissive_strength"))
+                        .and_then(|e| e.get("emissiveStrength"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.0) as f32;
+                    let transmission = exts
+                        .and_then(|e| e.get("KHR_materials_transmission"))
+                        .and_then(|e| e.get("transmissionFactor"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    let ior = exts
+                        .and_then(|e| e.get("KHR_materials_ior"))
+                        .and_then(|e| e.get("ior"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.5) as f32;
+                    let double_sided = mval
+                        .get("doubleSided")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let ext_f = |ext: &str, field: &str| -> f32 {
+                        exts.and_then(|e| e.get(ext))
+                            .and_then(|e| e.get(field))
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0) as f32
+                    };
+                    let clearcoat = ext_f("KHR_materials_clearcoat", "clearcoatFactor");
+                    let clearcoat_roughness =
+                        ext_f("KHR_materials_clearcoat", "clearcoatRoughnessFactor");
+                    let sheen = if exts.and_then(|e| e.get("KHR_materials_sheen")).is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let sheen_roughness = ext_f("KHR_materials_sheen", "sheenRoughnessFactor");
+                    let sheen_color = exts
+                        .and_then(|e| e.get("KHR_materials_sheen"))
+                        .and_then(|e| e.get("sheenColorFactor"))
+                        .and_then(|v| v.as_array())
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| [
+                            crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
+                        ])
+                        .unwrap_or([1.0, 1.0, 1.0]);
+                    let iridescence = ext_f("KHR_materials_iridescence", "iridescenceFactor");
+                    let anisotropy = ext_f("KHR_materials_anisotropy", "anisotropyStrength");
+                    let mtoon = exts
+                        .and_then(|e| e.get("VRMC_materials_mtoon"))
+                        .map(|mt| {
+                            let lin3 = |key: &str, fallback: [f32; 3]| -> [f32; 3] {
+                                mt.get(key)
+                                    .and_then(|v| v.as_array())
+                                    .filter(|a| a.len() >= 3)
+                                    .map(|a| [
+                                        crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
+                                        crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
+                                        crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
+                                    ])
+                                    .unwrap_or(fallback)
+                            };
+                            crate::mesh::MtoonParams {
+                                shade_color: lin3("shadeColorFactor", [0.0, 0.0, 0.0]),
+                                outline_width: mt
+                                    .get("outlineWidthFactor")
+                                    .and_then(|v| v.as_f64())
+                                    .unwrap_or(0.0) as f32,
+                                outline_color: lin3("outlineColorFactor", [0.0, 0.0, 0.0]),
+                            }
+                        });
+
+                    let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
+                    if out.materials.is_empty() {
+                        out.materials.push(Material::default());
+                    }
+                    let slot = out.materials.len() as u16;
+                    out.materials.push(Material {
+                        name,
+                        color: col,
+                        metallic,
+                        roughness,
+                        emissive,
+                        emissive_strength,
+                        transmission,
+                        ior,
+                        double_sided,
+                        clearcoat,
+                        clearcoat_roughness,
+                        sheen,
+                        sheen_color,
+                        sheen_roughness,
+                        iridescence,
+                        anisotropy,
+                        mtoon,
+                    });
+                    mat_map.insert(mi, slot);
+                    Some(slot)
+                });
+
+            let local_indices: Vec<usize> = if let Some(idx_acc_i) = prim.get("indices").and_then(|v| v.as_u64()) {
+                let idx_acc = accessors.get(idx_acc_i as usize).ok_or("GLB indices accessor OOB")?;
+                let idx_bv_i = idx_acc.get("bufferView").and_then(|v| v.as_u64()).ok_or("GLB indices missing bufferView")? as usize;
+                let idx_bv = buffer_views.get(idx_bv_i).ok_or("GLB indices bufferView OOB")?;
+                let count = usize::try_from(idx_acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
+                    .map_err(|_| "GLB indices count overflow")?;
+                let ctype = idx_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5123);
+                let idx_bv_off = usize::try_from(idx_bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
+                    .map_err(|_| "GLB indices bufferView offset overflow")?;
+                let idx_acc_off = usize::try_from(idx_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
+                    .map_err(|_| "GLB indices accessor offset overflow")?;
+                let ioff = idx_bv_off.checked_add(idx_acc_off).ok_or("GLB indices offset overflow")?;
+                let elem_sz = match ctype {
+                    5121 => 1usize,
+                    5123 => 2usize,
+                    5125 => 4usize,
+                    other => return Err(format!("GLB unsupported index componentType {other}")),
+                };
+                let iend = count.checked_mul(elem_sz).and_then(|n| ioff.checked_add(n));
+                if iend.is_none_or(|end| end > bin.len()) {
+                    return Err("GLB indices buffer out of bounds".into());
+                }
+                if count > MAX_IMPORT_FACES * 3 + 3 {
+                    return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
+                }
+                let mut v = Vec::with_capacity(count);
+                for i in 0..count {
+                    let o = ioff + i * elem_sz;
+                    let ix = match ctype {
+                        5121 => bin[o] as usize,
+                        5123 => u16::from_le_bytes([bin[o], bin[o + 1]]) as usize,
+                        5125 => u32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]) as usize,
+                        _ => 0,
+                    };
+                    if ix >= local_v.len() {
+                        return Err("GLB index exceeds POSITION count".into());
+                    }
+                    v.push(ix);
+                }
+                v
+            } else {
+                (0..local_v.len()).collect()
+            };
+
+            for tri_local in local_indices.chunks_exact(3) {
+                if face_count >= MAX_IMPORT_FACES {
+                    return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
+                }
+                let tri = [local_v[tri_local[0]], local_v[tri_local[1]], local_v[tri_local[2]]];
+                if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
+                    let (ordered, col_ord) = if flip_winding {
+                        ([tri[0], tri[2], tri[1]], [tri_local[0], tri_local[2], tri_local[1]])
+                    } else {
+                        ([tri[0], tri[1], tri[2]], [tri_local[0], tri_local[1], tri_local[2]])
+                    };
+                    face_count += 1;
+                    let fi = out.add_face(SmallVec::from_slice(&ordered), 0, Some("imported"));
+                    if let Some(slot) = mat_slot {
+                        out.faces[fi].mat_id = slot;
+                    }
+                    if let Some(ref cols) = local_colors {
+                        out.faces[fi].colors = vec![cols[col_ord[0]], cols[col_ord[1]], cols[col_ord[2]]];
+                    }
+                    if let Some(ref uvs) = local_uvs {
+                        out.faces[fi].uvs = vec![uvs[col_ord[0]], uvs[col_ord[1]], uvs[col_ord[2]]];
+                    }
+                    for (k, rows) in &extra_uvs {
+                        out.uv_layers
+                            .entry(format!("UVMap.{k}"))
+                            .or_default()
+                            .push(vec![
+                                rows[col_ord[0]],
+                                rows[col_ord[1]],
+                                rows[col_ord[2]],
+                            ]);
+                    }
+                    for (ck, rows) in &extra_colors {
+                        out.color_layers
+                            .entry(format!("Color.{ck}"))
+                            .or_default()
+                            .push(vec![
+                                rows[col_ord[0]],
+                                rows[col_ord[1]],
+                                rows[col_ord[2]],
+                            ]);
+                    }
+                    if let Some(ref normals) = local_normals {
+                        out.faces[fi].corner_normals =
+                            vec![normals[col_ord[0]], normals[col_ord[1]], normals[col_ord[2]]];
+                    }
+                }
+            }
+        }
+        if separate_parts {
+            if !out.faces.is_empty() {
+                let fallback = format!("part_{}", parts.len() + 1);
+                let base = name.filter(|name| !name.is_empty()).unwrap_or(&fallback);
+                let mut unique = base.to_owned();
+                let mut suffix = 2;
+                while !names.insert(unique.clone()) {
+                    unique = format!("{base}_{suffix}");
+                    suffix += 1;
+                }
+                drop_unused_default_slot(&mut out);
+                normalize_vertex_normals(&mut out);
+                parts.push((unique, std::mem::take(&mut out)));
+            } else {
+                out = PolyMesh::new();
+            }
+            weld.clear();
+            weld_quant = None;
+            mat_map.clear();
+        }
+    }
+    if !separate_parts && !out.faces.is_empty() {
+        drop_unused_default_slot(&mut out);
+        normalize_vertex_normals(&mut out);
+        parts.push((String::new(), out));
+    }
+    if parts.is_empty() {
+        return Err(if separate_parts { "GLB contained no visual triangle meshes" } else { "GLB contained no triangle meshes" }.into());
+    }
+    Ok(parts)
+}
+
+pub(crate) fn drop_unused_default_slot(out: &mut PolyMesh) {
+    if !out.materials.is_empty() && out.faces.iter().all(|f| f.mat_id != 0) {
+        out.materials.remove(0);
+        for f in &mut out.faces {
+            f.mat_id -= 1;
+        }
+    }
+}
+
+pub fn read_glb_parts_file(path: &Path, yup: Option<bool>) -> Result<Vec<(String, PolyMesh)>, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_IMPORT_BYTES as u64 + 1).read_to_end(&mut bytes)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    read_glb_parts(&bytes, yup)
+}
+
+pub fn union_glb_parts(parts: Vec<(String, PolyMesh)>) -> Result<PolyMesh, String> {
+    use crate::boolean::{boolean_op, check_overlapping_components, BoolOp, OverlapCheck};
+    use crate::invariants::MeshInvariants;
+
+    const MAX_OPERANDS: usize = 128;
+    let mut operands = Vec::new();
+    for (name, mesh) in parts {
+        match check_overlapping_components(&mesh) {
+            OverlapCheck::Clear => operands.push(mesh),
+            OverlapCheck::Unverified => return Err(format!("cannot verify shells in '{name}'")),
+            OverlapCheck::Overlap => {
+                let groups = crate::boolean::connected_face_groups(&mesh);
+                if operands.len() + groups.len() > MAX_OPERANDS {
+                    return Err(format!("solid conversion exceeds {MAX_OPERANDS} operands"));
+                }
+                for group in groups {
+                    let mut shell = PolyMesh::new();
+                    let mut indices = HashMap::new();
+                    for fi in group {
+                        let src = &mesh.faces[fi];
+                        let ring = src.verts.iter().map(|&v| {
+                            *indices.entry(v).or_insert_with(|| shell.add_vert(mesh.verts[v]))
+                        }).collect::<SmallVec<[usize; 4]>>();
+                        let fi = shell.add_face(ring, src.op_id, Some("imported"));
+                        shell.faces[fi].mat_id = src.mat_id;
+                        if src.corner_normals.len() == src.verts.len() {
+                            shell.faces[fi].corner_normals = src.corner_normals.clone();
+                        }
+                    }
+                    if shell.signed_volume() <= 0.0 {
+                        return Err(format!("cannot union inward or volume-less shell in '{name}'"));
+                    }
+                    shell.materials.clone_from(&mesh.materials);
+                    operands.push(shell);
+                }
+            }
+        }
+        if operands.len() > MAX_OPERANDS {
+            return Err(format!("solid conversion exceeds {MAX_OPERANDS} operands"));
+        }
+    }
+    for operand in &operands {
+        let inv = MeshInvariants::compute(operand);
+        if !inv.watertight || !inv.consistent_winding || inv.has_negligible_volume() {
+            return Err("solid conversion requires closed, consistently wound operands".into());
+        }
+    }
+    let mut operands = operands.into_iter();
+    let first = operands.next().ok_or("no visual solids to union")?;
+    operands.try_fold(first, |out, shell| boolean_op(&out, &shell, BoolOp::Union, None, 0))
+}
+
+pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    read_ply_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
+}
+
+pub fn read_fbx_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    read_fbx_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
+}
+
+pub fn read_usd_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    read_usd_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
+}
+
+fn read_abc_bytes_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_faces: usize,
+    yup: Option<bool>,
+    sample_index: usize,
+) -> Result<PolyMesh, String> {
+    if bytes.len() > max_bytes {
+        return Err(format!("ABC exceeds max size ({max_bytes} bytes)"));
+    }
+    let archive = read_alembic_ogawa_bytes(bytes)?;
+    let y_up = yup.unwrap_or(true);
+    let mut mesh = PolyMesh::new();
+    for obj in archive.objects {
+        let sidx = sample_index.min(obj.point_samples.len().saturating_sub(1));
+        let Some(pts0) = obj.point_samples.get(sidx) else { continue };
+        let ns_idx = sample_index.min(obj.normal_samples.len().saturating_sub(1));
+        let uv_sidx = sample_index.min(obj.uv_samples.len().saturating_sub(1));
+        let fc_sidx = sample_index.min(obj.face_count_samples.len().saturating_sub(1));
+        let fi_sidx = sample_index.min(obj.face_index_samples.len().saturating_sub(1));
+        let face_counts: &[i32] = obj
+            .face_count_samples
+            .get(fc_sidx)
+            .map(Vec::as_slice)
+            .unwrap_or(&obj.face_counts);
+        let face_indices: &[i32] = obj
+            .face_index_samples
+            .get(fi_sidx)
+            .map(Vec::as_slice)
+            .unwrap_or(&obj.face_indices);
+        let xf = obj
+            .xform_samples
+            .get(sample_index.min(obj.xform_samples.len().saturating_sub(1)))
+            .or_else(|| obj.xform_samples.first())
+            .copied();
+        let xf_dir = |n: [f32; 3]| -> Vec3 {
+            let tn = match xf {
+                Some(m) => Vec3::new(
+                    m[0] * n[0] as f64 + m[4] * n[1] as f64 + m[8] * n[2] as f64,
+                    m[1] * n[0] as f64 + m[5] * n[1] as f64 + m[9] * n[2] as f64,
+                    m[2] * n[0] as f64 + m[6] * n[1] as f64 + m[10] * n[2] as f64,
+                ),
+                None => Vec3::new(n[0] as f64, n[1] as f64, n[2] as f64),
+            };
+            if y_up { Vec3::new(tn.x, -tn.z, tn.y) } else { tn }
+        };
+        let base = mesh.verts.len();
+        for &p in pts0 {
+            let sp = match xf {
+                Some(m) => [
+                    m[0] * p[0] as f64 + m[4] * p[1] as f64 + m[8] * p[2] as f64 + m[12],
+                    m[1] * p[0] as f64 + m[5] * p[1] as f64 + m[9] * p[2] as f64 + m[13],
+                    m[2] * p[0] as f64 + m[6] * p[1] as f64 + m[10] * p[2] as f64 + m[14],
+                ],
+                None => [p[0] as f64, p[1] as f64, p[2] as f64],
+            };
+            let v = if y_up {
+                Vec3::new(sp[0], -sp[2], sp[1])
+            } else {
+                Vec3::new(sp[0], sp[1], sp[2])
+            };
+            mesh.add_vert(v);
+        }
+        if let Some(ns) = obj.normal_samples.get(ns_idx).filter(|ns| ns.len() == pts0.len()) {
+            mesh.vertex_normals.resize(mesh.verts.len(), Vec3::ZERO);
+            for (j, n) in ns.iter().enumerate() {
+                let tn = xf_dir(*n);
+                mesh.vertex_normals[base + j] = if tn.len_sq() > 1e-18 { tn.normalized() } else { Vec3::ZERO };
+            }
+        }
+        let total_corners: usize = face_counts.iter().map(|&c| c.max(0) as usize).sum();
+        let ns_fvr = obj.normal_samples.get(ns_idx).filter(|ns| {
+            ns.len() == total_corners && total_corners > 0 && ns.len() != pts0.len()
+        });
+        if mesh.vertex_normals.len() < base + pts0.len() {
+            if let Some(ns) = ns_fvr {
+                mesh.vertex_normals.resize(base + pts0.len(), Vec3::ZERO);
+                let mut ccursor = 0usize;
+                for &cnt_i in face_counts {
+                    let cnt = cnt_i.max(0) as usize;
+                    for k in 0..cnt {
+                        let vi = face_indices
+                            .get(ccursor + k)
+                            .copied()
+                            .unwrap_or(0)
+                            .max(0) as usize;
+                        let n = ns[ccursor + k];
+                        let tn = xf_dir(n);
+                        if base + vi < mesh.vertex_normals.len() {
+                            mesh.vertex_normals[base + vi] += tn;
+                        }
+                    }
+                    ccursor += cnt;
+                }
+                for j in 0..pts0.len() {
+                    let n = mesh.vertex_normals[base + j];
+                    mesh.vertex_normals[base + j] =
+                        if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::ZERO };
+                }
+            }
+        }
+        let uv_vals = obj.uv_samples.get(uv_sidx);
+        let mut cursor = 0usize;
+        for &cnt_i in face_counts {
+            let cnt = cnt_i.max(0) as usize;
+            if cursor + cnt > face_indices.len() {
+                return Err("ABC face_indices shorter than face_counts sum".into());
+            }
+            if cnt >= 3 {
+                if mesh.faces.len() >= max_faces {
+                    return Err(format!("ABC exceeds max face budget ({max_faces})"));
+                }
+                let ring: SmallVec<[usize; 4]> = face_indices[cursor..cursor + cnt]
+                    .iter()
+                    .map(|&i| base + i.max(0) as usize)
+                    .collect();
+                let nf = mesh.add_face(ring, 0, Some("imported"));
+                if let Some(vals) = uv_vals {
+                    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(cnt);
+                    let mut complete = true;
+                    for k in 0..cnt {
+                        let uv = if !obj.uv_indices.is_empty() {
+                            obj.uv_indices
+                                .get(cursor + k)
+                                .and_then(|&ix| vals.get(ix.max(0) as usize).copied())
+                        } else {
+                            vals.get(cursor + k).copied()
+                        };
+                        match uv {
+                            Some(u) => uvs.push(u),
+                            None => {
+                                complete = false;
+                                break;
+                            }
+                        }
+                    }
+                    if complete && uvs.len() == cnt {
+                        mesh.faces[nf].uvs = uvs;
+                    }
+                }
+                for (lname, extra_samples, extra_indices) in &obj.extra_uv_layers {
+                    if let Some(vals) = extra_samples.get(sample_index.min(extra_samples.len().saturating_sub(1))) {
+                        let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(cnt);
+                        let mut complete = true;
+                        for k in 0..cnt {
+                            let uv = if !extra_indices.is_empty() {
+                                extra_indices
+                                    .get(cursor + k)
+                                    .and_then(|&ix| vals.get(ix.max(0) as usize).copied())
+                            } else {
+                                vals.get(cursor + k).copied()
+                            };
+                            match uv {
+                                Some(u) => uvs.push(u),
+                                None => {
+                                    complete = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if complete && uvs.len() == cnt {
+                            mesh.uv_layers.entry(lname.clone()).or_default().push(uvs);
+                        }
+                    }
+                }
+                if let Some(ns) = ns_fvr {
+                    mesh.faces[nf].corner_normals = (0..cnt)
+                        .map(|k| xf_dir(ns[cursor + (cnt - 1 - k)]))
+                        .collect();
+                }
+                for (li, (cname, csamps, cidxs)) in obj.color_layers.iter().enumerate() {
+                    if let Some(cvals) = csamps.get(sample_index.min(csamps.len().saturating_sub(1))) {
+                        let mut fcols: Vec<[f32; 4]> = Vec::with_capacity(cnt);
+                        for k in 0..cnt {
+                            let c = if !cidxs.is_empty() {
+                                cidxs.get(cursor + k).and_then(|&ix| cvals.get(ix.max(0) as usize).copied())
+                            } else if cvals.len() == total_corners {
+                                cvals.get(cursor + (cnt - 1 - k)).copied()
+                            } else {
+                                face_indices
+                                    .get(cursor + k)
+                                    .and_then(|&vi| cvals.get(vi.max(0) as usize).copied())
+                            };
+                            if let Some(cv) = c {
+                                fcols.push(cv);
+                            }
+                        }
+                        if fcols.len() == cnt {
+                            if li == 0 {
+                                mesh.faces[nf].colors = fcols.clone();
+                            }
+                            mesh.color_layers.entry(cname.clone()).or_default().push(fcols);
+                            if mesh.active_color_layer.is_none() {
+                                mesh.active_color_layer = Some(cname.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            cursor += cnt;
+        }
+    }
+    if !mesh.faces.is_empty() && mesh.faces.iter().all(|f| !f.uvs.is_empty()) {
+        let uvs: Vec<Vec<[f32; 2]>> = mesh.faces.iter().map(|f| f.uvs.clone()).collect();
+        mesh.uv_layers.entry("UVMap".into()).or_insert(uvs);
+        mesh.active_uv_layer.get_or_insert_with(|| "UVMap".into());
+    }
+    if mesh.faces.is_empty() {
+        return Err("ABC contained no valid polygon faces".into());
+    }
+    Ok(mesh)
+}
+
+fn xml_attr_val<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        if let Some(pos) = tag.find(&needle) {
+            let rest = &tag[pos + needle.len()..];
+            if let Some(end) = rest.find(quote) {
+                return Some(&rest[..end]);
+            }
+        }
+    }
+    None
+}
+
+fn hex_rgba_3mf(s: &str) -> Option<[f32; 4]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() == 6 || h.len() == 8 {
+        let r = u8::from_str_radix(&h[0..2], 16).ok()? as f32 / 255.0;
+        let g = u8::from_str_radix(&h[2..4], 16).ok()? as f32 / 255.0;
+        let b = u8::from_str_radix(&h[4..6], 16).ok()? as f32 / 255.0;
+        let a = if h.len() == 8 { u8::from_str_radix(&h[6..8], 16).ok()? as f32 / 255.0 } else { 1.0 };
+        return Some([r, g, b, a]);
+    }
+    None
+}
+
+pub fn read_3mf_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(format!("3MF exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    }
+    let mut off = 0usize;
+    let mut model_xml: Option<String> = None;
+    while off + 30 <= bytes.len() {
+        let sig = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        if sig != 0x0403_4B50 {
+            if let Some(next_off) = bytes[off..].windows(4).position(|w| w == 0x0403_4B50u32.to_le_bytes()) {
+                off += next_off;
+                continue;
+            }
+            break;
+        }
+        let method = u16::from_le_bytes([bytes[off + 8], bytes[off + 9]]);
+        let comp_sz = u32::from_le_bytes([bytes[off + 18], bytes[off + 19], bytes[off + 20], bytes[off + 21]]) as usize;
+        let uncomp_sz = u32::from_le_bytes([bytes[off + 22], bytes[off + 23], bytes[off + 24], bytes[off + 25]]) as usize;
+        let name_len = u16::from_le_bytes([bytes[off + 26], bytes[off + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[off + 28], bytes[off + 29]]) as usize;
+        let data_start = off + 30 + name_len + extra_len;
+        if data_start > bytes.len() {
+            break;
+        }
+        let name = String::from_utf8_lossy(&bytes[off + 30..off + 30 + name_len]).to_ascii_lowercase();
+        let data_end = if comp_sz > 0 {
+            data_start.saturating_add(comp_sz).min(bytes.len())
+        } else {
+            bytes[data_start..]
+                .windows(4)
+                .position(|w| w == 0x0403_4B50u32.to_le_bytes() || w == 0x0201_4B50u32.to_le_bytes())
+                .map(|p| data_start + p)
+                .unwrap_or(bytes.len())
+        };
+        if name.ends_with(".model") {
+            let raw = &bytes[data_start..data_end];
+            let decoded = match method {
+                0 => raw.to_vec(),
+                8 => crate::nodes::io_formats::inflate_deflate_limited(
+                    raw,
+                    Some(uncomp_sz.max(MAX_IMPORT_BYTES.min(64 * 1024 * 1024))),
+                )
+                .map_err(|e| format!("3MF deflate failed: {e}"))?,
+                _ => return Err(format!("3MF unsupported ZIP compression method {method}")),
+            };
+            model_xml = Some(String::from_utf8(decoded).map_err(|e| format!("3MF model UTF-8: {e}"))?);
+            break;
+        }
+        off = data_end.max(data_start + 1);
+    }
+    let xml = model_xml.ok_or("3MF archive contained no .model entry")?;
+    let mut mesh = PolyMesh::new();
+    let mut base_groups: HashMap<String, Vec<Material>> = HashMap::new();
+    let mut cur_bm_id: Option<String> = None;
+    let mut mat_slot_map: HashMap<(String, usize), u16> = HashMap::new();
+    let mut object_vert_offset: usize = 0;
+
+    let mut pos = 0usize;
+    while let Some(lt) = xml[pos..].find('<') {
+        let abs_lt = pos + lt;
+        let Some(gt) = xml[abs_lt..].find('>') else { break };
+        let tag = xml[abs_lt + 1..abs_lt + gt].trim();
+        pos = abs_lt + gt + 1;
+        if tag.starts_with("basematerials") {
+            cur_bm_id = xml_attr_val(tag, "id").map(str::to_string);
+            if let Some(ref bid) = cur_bm_id {
+                base_groups.entry(bid.clone()).or_default();
+            }
+        } else if tag.starts_with("/basematerials") {
+            cur_bm_id = None;
+        } else if tag.starts_with("base ") || tag == "base" {
+            if let Some(ref bid) = cur_bm_id {
+                let name = xml_attr_val(tag, "name").unwrap_or("3mf_mat").to_string();
+                let color = xml_attr_val(tag, "displaycolor")
+                    .and_then(hex_rgba_3mf)
+                    .unwrap_or([0.8, 0.8, 0.8, 1.0]);
+                base_groups.entry(bid.clone()).or_default().push(Material {
+                    name,
+                    color,
+                    ..Material::default()
+                });
+            }
+        } else if tag.starts_with("object") {
+            object_vert_offset = mesh.verts.len();
+        } else if tag.starts_with("vertex") {
+            let x: f64 = xml_attr_val(tag, "x").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let y: f64 = xml_attr_val(tag, "y").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let z: f64 = xml_attr_val(tag, "z").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                return Err("3MF contains non-finite vertex".into());
+            }
+            mesh.add_vert(Vec3::new(x, y, z));
+        } else if tag.starts_with("triangle") {
+            if mesh.faces.len() >= MAX_IMPORT_FACES {
+                return Err(format!("3MF exceeds max face budget ({MAX_IMPORT_FACES})"));
+            }
+            let v1 = xml_attr_val(tag, "v1").and_then(|s| s.parse::<usize>().ok());
+            let v2 = xml_attr_val(tag, "v2").and_then(|s| s.parse::<usize>().ok());
+            let v3 = xml_attr_val(tag, "v3").and_then(|s| s.parse::<usize>().ok());
+            if let (Some(a), Some(b), Some(c)) = (v1, v2, v3) {
+                let va = object_vert_offset + a;
+                let vb = object_vert_offset + b;
+                let vc = object_vert_offset + c;
+                if va < mesh.verts.len() && vb < mesh.verts.len() && vc < mesh.verts.len() && va != vb && vb != vc && va != vc {
+                    let fi = mesh.add_face(SmallVec::from_slice(&[va, vb, vc]), 0, Some("imported"));
+                    if let (Some(pid), Some(p1)) = (xml_attr_val(tag, "pid"), xml_attr_val(tag, "p1").and_then(|s| s.parse::<usize>().ok())) {
+                        if let Some(m) = base_groups.get(pid).and_then(|list| list.get(p1)) {
+                            let slot = *mat_slot_map.entry((pid.to_string(), p1)).or_insert_with(|| {
+                                mesh.add_material(m.clone())
+                            });
+                            mesh.faces[fi].mat_id = slot;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if mesh.faces.is_empty() {
+        return Err("3MF contained no valid triangles".into());
+    }
+    Ok(mesh)
+}
+
+fn step_split_top_args(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut start = 0usize;
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => in_str = !in_str,
+            b'(' if !in_str => depth += 1,
+            b')' if !in_str => depth = (depth - 1).max(0),
+            b',' if !in_str && depth == 0 => {
+                out.push(body[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(body[start..].trim().to_string());
+    out
+}
+
+fn step_parse_refs(expr: &str) -> Vec<usize> {
+    expr.split(|c: char| c == ',' || c == '(' || c == ')' || c.is_whitespace())
+        .filter_map(|t| t.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()))
+        .collect()
+}
+
+pub fn read_step_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(format!("STEP exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "STEP must be valid UTF-8 ASCII".to_string())?;
+    let mut entities: HashMap<usize, (String, String)> = HashMap::new();
+    let mut merged = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            merged.push_str(trimmed);
+            merged.push(' ');
+        }
+    }
+    for stmt in merged.split(';') {
+        let s = stmt.trim();
+        if !s.starts_with('#') {
+            continue;
+        }
+        let Some(eq) = s.find('=') else { continue };
+        let Ok(id) = s[1..eq].trim().parse::<usize>() else { continue };
+        let rhs = s[eq + 1..].trim();
+        let Some(open) = rhs.find('(') else { continue };
+        let Some(close) = rhs.rfind(')') else { continue };
+        if close <= open {
+            continue;
+        }
+        let etype = rhs[..open].trim().to_ascii_uppercase();
+        let args = rhs[open + 1..close].trim().to_string();
+        entities.insert(id, (etype, args));
+    }
+
+    let mut cartesian: HashMap<usize, Vec3> = HashMap::new();
+    let mut vertex_pt: HashMap<usize, usize> = HashMap::new();
+    let mut edge_curve: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut oriented_edge: HashMap<usize, (usize, bool)> = HashMap::new();
+    let mut edge_loops: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut poly_loops: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut face_outer_bounds: HashMap<usize, usize> = HashMap::new();
+    let mut advanced_faces: Vec<usize> = Vec::new();
+    let mut bb = Aabb::empty();
+
+    for (&id, (etype, args)) in &entities {
+        let parts = step_split_top_args(args);
+        match etype.as_str() {
+            "CARTESIAN_POINT" if parts.len() >= 2 => {
+                let coords: Vec<f64> = parts[1]
+                    .trim_matches(|c| c == '(' || c == ')')
+                    .split(',')
+                    .filter_map(|v| v.trim().parse::<f64>().ok())
+                    .collect();
+                if coords.len() == 3 && coords.iter().all(|v| v.is_finite()) {
+                    let p = Vec3::new(coords[0], coords[1], coords[2]);
+                    bb.include(p);
+                    cartesian.insert(id, p);
+                }
+            }
+            "VERTEX_POINT" if parts.len() >= 2 => {
+                if let Some(&cp) = step_parse_refs(&parts[1]).first() {
+                    vertex_pt.insert(id, cp);
+                }
+            }
+            "EDGE_CURVE" if parts.len() >= 3 => {
+                if let (Some(&v0), Some(&v1)) = (step_parse_refs(&parts[1]).first(), step_parse_refs(&parts[2]).first()) {
+                    edge_curve.insert(id, (v0, v1));
+                }
+            }
+            "ORIENTED_EDGE" if parts.len() >= 5 => {
+                if let Some(&eid) = step_parse_refs(&parts[3]).first() {
+                    let sense = !parts[4].contains(".F.");
+                    oriented_edge.insert(id, (eid, sense));
+                }
+            }
+            "EDGE_LOOP" if parts.len() >= 2 => {
+                edge_loops.insert(id, step_parse_refs(&parts[1]));
+            }
+            "POLY_LOOP" if parts.len() >= 2 => {
+                poly_loops.insert(id, step_parse_refs(&parts[1]));
+            }
+            "FACE_OUTER_BOUND" | "FACE_BOUND" if parts.len() >= 2 => {
+                if let Some(&lid) = step_parse_refs(&parts[1]).first() {
+                    face_outer_bounds.insert(id, lid);
+                }
+            }
+            "ADVANCED_FACE" => {
+                if let Some(fb) = parts.get(1).and_then(|s| step_parse_refs(s).into_iter().next()) {
+                    advanced_faces.push(fb);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let quant = weld_quant_from_aabb(&bb);
+    let mut mesh = PolyMesh::new();
+    let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    for fb_id in advanced_faces {
+        if mesh.faces.len() >= MAX_IMPORT_FACES {
+            return Err(format!("STEP exceeds max face budget ({MAX_IMPORT_FACES})"));
+        }
+        let Some(&loop_id) = face_outer_bounds.get(&fb_id) else { continue };
+        let mut ring_pts: Vec<Vec3> = Vec::new();
+        if let Some(cp_refs) = poly_loops.get(&loop_id) {
+            for r in cp_refs {
+                if let Some(&p) = cartesian.get(r) {
+                    ring_pts.push(p);
+                }
+            }
+        } else if let Some(oe_refs) = edge_loops.get(&loop_id) {
+            for &oe_id in oe_refs {
+                let Some(&(ec_id, sense)) = oriented_edge.get(&oe_id) else { continue };
+                let Some(&(vp0, vp1)) = edge_curve.get(&ec_id) else { continue };
+                let start_vp = if sense { vp0 } else { vp1 };
+                if let Some(&cp) = vertex_pt.get(&start_vp) {
+                    if let Some(&p) = cartesian.get(&cp) {
+                        ring_pts.push(p);
+                    }
+                }
+            }
+        }
+        let mut ring: SmallVec<[usize; 4]> = SmallVec::new();
+        for p in ring_pts {
+            let vi = *weld.entry(weld_key_q(p, quant)).or_insert_with(|| mesh.add_vert(p));
+            if ring.last().copied() != Some(vi) {
+                ring.push(vi);
+            }
+        }
+        if ring.len() >= 3 && ring.first() == ring.last() {
+            ring.pop();
+        }
+        if ring.len() >= 3 {
+            mesh.add_face(ring, 0, Some("imported"));
+        }
+    }
+    if mesh.faces.is_empty() {
+        return Err("STEP contained no triangulated/BREP faces".into());
+    }
+    Ok(mesh)
+}
+
+pub fn import_mesh_bytes_with_options(
+    bytes: &[u8],
+    ext: &str,
+    opts: &ImportOptions,
+) -> Result<PolyMesh, String> {
+    let mut mesh = match ext.trim_start_matches('.').to_lowercase().as_str() {
+        "glb" => {
+            if bytes.len() > opts.max_bytes {
+                return Err(format!("GLB exceeds max size ({} bytes)", opts.max_bytes));
+            }
+            read_glb_bytes_with_opts(bytes, opts.yup)?
+        }
+        "obj" => read_obj_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
+        "ply" => read_ply_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
+        "fbx" => read_fbx_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces)?,
+        "usd" | "usda" | "usdc" => read_usd_bytes_with_options(bytes, opts.max_bytes, opts.max_faces, opts.sample_index)?,
+        "abc" => read_abc_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces, opts.yup, opts.sample_index)?,
+        "3mf" => {
+            if bytes.len() > opts.max_bytes {
+                return Err(format!("3MF exceeds max size ({} bytes)", opts.max_bytes));
+            }
+            read_3mf_bytes(bytes)?
+        }
+        "step" | "stp" => {
+            if bytes.len() > opts.max_bytes {
+                return Err(format!("STEP exceeds max size ({} bytes)", opts.max_bytes));
+            }
+            read_step_bytes(bytes)?
+        }
+        "stl" => {
+            if bytes.len() > opts.max_bytes {
+                return Err(format!("STL exceeds max size ({} bytes)", opts.max_bytes));
+            }
+            read_stl_bytes(bytes)?
+        }
+        other => {
+            return Err(format!(
+                "unsupported import extension '.{other}' (supported: .glb, .obj, .ply, .stl, .fbx, .usd, .usda, .usdc, .abc, .3mf, .step, .stp)"
+            ));
+        }
+    };
+    if opts.fix_winding {
+        ensure_outward_winding_if_closed(&mut mesh);
+    }
+    Ok(mesh)
+}
+
+pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
+    import_mesh_bytes_with_options(
+        bytes,
+        ext,
+        &ImportOptions {
+            yup,
+            ..ImportOptions::default()
+        },
+    )
+}
+
+pub fn import_mesh_bytes(bytes: &[u8], ext: &str) -> Result<PolyMesh, String> {
+    import_mesh_bytes_with_opts(bytes, ext, None)
+}
+
+pub fn import_mesh_with_opts(path: &Path, yup: Option<bool>) -> Result<PolyMesh, String> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if ext.eq_ignore_ascii_case("obj") {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            let mut combined_mtl = String::new();
+            for line in text.lines() {
+                let l = line.split('#').next().unwrap_or("").trim();
+                if let Some(rest) = l.strip_prefix("mtllib") {
+                    let rel = rest.trim();
+                    if !rel.is_empty() {
+                        if let Some(dir) = path.parent() {
+                            if let Ok(m) = std::fs::read_to_string(dir.join(rel)) {
+                                combined_mtl.push_str(&m);
+                                combined_mtl.push('\n');
+                            }
+                        }
+                    }
+                }
+            }
+            if !combined_mtl.is_empty() {
+                return read_obj_with_mtl_bytes(&bytes, Some(combined_mtl.as_bytes()), MAX_IMPORT_BYTES, MAX_IMPORT_FACES);
+            }
+        }
+    }
+    import_mesh_bytes_with_opts(&bytes, ext, yup)
+}
+
+pub fn import_mesh(path: &Path) -> Result<PolyMesh, String> {
+    import_mesh_with_opts(path, None)
+}
+
+
