@@ -42,7 +42,7 @@ fn physics_golden() -> serde_json::Value {
 }
 
 fn build_uv_sphere_tris(center: Vec3, radius: f32) -> Vec<[[f32; 3]; 3]> {
-    let mut poly = geometry::core::primitives::make_sphere(radius as f64, 12, 8, 1);
+    let mut poly = geometry::core::primitives::make_sphere(radius as f64, 32, 16, 1);
     for v in &mut poly.verts {
         v.x += center.x as f64;
         v.y += center.y as f64;
