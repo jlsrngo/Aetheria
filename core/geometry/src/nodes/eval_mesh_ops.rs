@@ -714,7 +714,9 @@ pub(crate) fn eval_mesh_to_curve(
                 for v in adjacency.values_mut() {
                     v.sort_unstable();
                 }
-                let start = *adjacency.keys().next().unwrap();
+                let Some(&start) = adjacency.keys().next() else {
+                    return Err("[CHECK] MeshToCurve found no boundary edges (closed mesh?)".into());
+                };
                 let mut visited: BTreeSet<usize> = BTreeSet::new();
                 let mut curve_pts = Vec::new();
                 let mut current = start;
