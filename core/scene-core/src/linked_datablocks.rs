@@ -352,13 +352,29 @@ pub fn unpack_files(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         return Err("[CHECK] not an AETHPAK1 packed bundle".into());
     }
     let mut pos = 8usize;
-    let count = u32::from_le_bytes(take(bytes, &mut pos, 4, "count")?.try_into().unwrap());
+    let count = u32::from_le_bytes(
+        take(bytes, &mut pos, 4, "count")?
+            .try_into()
+            .map_err(|_| "invalid count bytes".to_string())?,
+    );
     let mut out = Vec::new();
     for i in 0..count {
-        let plen = u16::from_le_bytes(take(bytes, &mut pos, 2, "path len")?.try_into().unwrap()) as usize;
+        let plen = u16::from_le_bytes(
+            take(bytes, &mut pos, 2, "path len")?
+                .try_into()
+                .map_err(|_| "invalid path len bytes".to_string())?,
+        ) as usize;
         let path = String::from_utf8_lossy(take(bytes, &mut pos, plen, "path")?).into_owned();
-        let size = u64::from_le_bytes(take(bytes, &mut pos, 8, "size")?.try_into().unwrap()) as usize;
-        let hash = u64::from_le_bytes(take(bytes, &mut pos, 8, "hash")?.try_into().unwrap());
+        let size = u64::from_le_bytes(
+            take(bytes, &mut pos, 8, "size")?
+                .try_into()
+                .map_err(|_| "invalid size bytes".to_string())?,
+        ) as usize;
+        let hash = u64::from_le_bytes(
+            take(bytes, &mut pos, 8, "hash")?
+                .try_into()
+                .map_err(|_| "invalid hash bytes".to_string())?,
+        );
         let data = take(bytes, &mut pos, size, "data")?.to_vec();
         if fnv1a64(&data) != hash {
             return Err(format!("[CHECK] packed file '{path}' (entry {i}) hash mismatch"));
