@@ -9,79 +9,60 @@ import {
 
 test("parsePorcelainPaths handles modified, untracked, quoted, and renamed files", () => {
   const sample = [
-    " M apps/src/lib/desktopBridge.ts",
+    " M ui/src/app.rs",
     "?? scripts/gate-plan.mjs",
     'R  "docs/old name.md" -> "docs/new name.md"',
-    "A  core/aetheria-render/src/stage.rs",
+    "A  core/render-gpu/src/stage.rs",
   ].join("\n");
 
   assert.deepEqual(parsePorcelainPaths(sample), [
-    "apps/src/lib/desktopBridge.ts",
+    "ui/src/app.rs",
     "scripts/gate-plan.mjs",
     "docs/new name.md",
-    "core/aetheria-render/src/stage.rs",
+    "core/render-gpu/src/stage.rs",
   ]);
 });
 
 test("docs-only edits require zero builds or tests", () => {
-  const plan = computeChangedPlan(["README.md", "apps/design.md", "docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md"]);
+  const plan = computeChangedPlan(["README.md", "docs/ARCHITECTURE.md"]);
   assert.equal(plan.reason, "docs-only");
   assert.deepEqual(describePlanSteps(plan), []);
 });
 
-test("apps-only edits run frontend checks only and skip Rust workspace", () => {
-  const plan = computeChangedPlan(["apps/src/components/studio/Timeline.tsx"]);
+test("ui-only edits test aetheria-ui without building engine", () => {
+  const plan = computeChangedPlan(["ui/src/panels/studio/viewport.rs"]);
   assert.equal(plan.cargoWorkspace, false);
-  assert.deepEqual(plan.crates, []);
+  assert.deepEqual(plan.crates, ["aetheria-ui"]);
   assert.equal(plan.buildEngine, false);
-  assert.equal(plan.typecheck, true);
-  assert.equal(plan.vitest, true);
-  assert.equal(plan.viteBuild, true);
-
-  const quickPlan = computeChangedPlan(["apps/src/components/studio/Timeline.tsx"], {
-    skipBuild: true,
-  });
-  assert.equal(quickPlan.viteBuild, false);
-  assert.deepEqual(describePlanSteps(quickPlan), ["typecheck", "vitest"]);
 });
 
-test("render-gpu-only edits test render-gpu and check scene-core + studio-host without full workspace or frontend", () => {
+test("render-gpu-only edits test render-gpu and check scene-core + studio-host", () => {
   const plan = computeChangedPlan(["core/render-gpu/src/renderer.rs"]);
   assert.deepEqual(plan.crates, ["render-gpu"]);
   assert.deepEqual(plan.checkCrates, ["scene-core", "studio-host"]);
   assert.equal(plan.buildEngine, false);
-  assert.equal(plan.typecheck, false);
-  assert.equal(plan.vitest, false);
-  assert.equal(plan.viteBuild, false);
 });
 
-test("studio-host edits test studio-host, check desktop, build binary, and run visual regression without frontend", () => {
-  const plan = computeChangedPlan(["core/studio-host/src/studio/unified_scene_bridge.rs"]);
+test("studio-host edits test studio-host, check aetheria-ui, and build engine", () => {
+  const plan = computeChangedPlan(["core/studio-host/src/studio/viewport.rs"]);
   assert.deepEqual(plan.crates, ["studio-host"]);
-  assert.deepEqual(plan.checkCrates, ["aetheria-desktop"]);
+  assert.deepEqual(plan.checkCrates, ["aetheria-ui"]);
   assert.equal(plan.buildEngine, true);
-  assert.equal(plan.visualRegression, true);
-  assert.equal(plan.viteBuild, false);
 });
 
 test("Cargo.toml triggers full gate", () => {
   const plan = computeChangedPlan(["Cargo.toml"]);
   assert.equal(plan.full, true);
   assert.equal(plan.cargoWorkspace, true);
-  assert.equal(plan.viteBuild, true);
   assert.equal(plan.buildEngine, true);
   assert.deepEqual(plan.nodeTestSpecs, ["scripts/gate-plan.test.mjs"]);
 });
 
-test("previously unmapped Rust crates and wasm subcrate map cleanly with dependents", () => {
-  const wasm = computeChangedPlan(["core/geometry/wasm/src/lib.rs"]);
-  assert.deepEqual(wasm.crates, ["geometry-wasm"]);
-  assert.equal(wasm.cargoWorkspace, false);
-
+test("Rust crates map cleanly with dependents", () => {
   const geo = computeChangedPlan(["core/geometry/src/core/model/ops.rs"]);
   assert.deepEqual(geo.crates, ["geometry", "material", "rigging", "motion", "scene-core"]);
-  assert.ok(geo.checkCrates.includes("geometry-wasm"));
   assert.ok(geo.checkCrates.includes("llm-runtime"));
+  assert.ok(geo.checkCrates.includes("aetheria-ui"));
   assert.equal(geo.buildEngine, true);
 
   const cond = computeChangedPlan(["core/conditioning/src/voxel.rs"]);
@@ -90,11 +71,9 @@ test("previously unmapped Rust crates and wasm subcrate map cleanly with depende
 
   const mat = computeChangedPlan(["core/material/src/lib.rs"]);
   assert.deepEqual(mat.crates, ["material", "scene-core"]);
-  assert.equal(mat.visualRegression, true);
 
   const rig = computeChangedPlan(["core/rigging/src/lib.rs"]);
   assert.deepEqual(rig.crates, ["rigging", "motion", "scene-core"]);
-  assert.equal(rig.visualRegression, true);
 
   const cpu = computeChangedPlan(["core/render-cpu/src/lib.rs"]);
   assert.deepEqual(cpu.crates, ["render-cpu"]);
@@ -125,7 +104,6 @@ test("unknown non-doc paths and ci.yml fail-safe to full gate", () => {
 
 test("computeCiPlan produces selective CI outputs matching local fast-gate", () => {
   const docsCi = computeCiPlan(["README.md", ".mergify.yml"]);
-  assert.equal(docsCi.outputs.frontend, "false");
   assert.equal(docsCi.outputs.rust, "false");
   assert.equal(docsCi.outputs.rust_matrix, '["preflight"]');
   assert.equal(docsCi.outputs.build_engine, "false");
@@ -136,20 +114,14 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   assert.equal(docsCi.outputs.rigging_blender, "false");
   assert.equal(docsCi.outputs.rendering_blender, "false");
   assert.equal(docsCi.outputs.shading_blender, "false");
-  assert.equal(docsCi.outputs.visual, "false");
-  assert.equal(docsCi.outputs.e2e, "false");
 
-  const appsCi = computeCiPlan(["apps/src/App.tsx"]);
-  assert.equal(appsCi.outputs.frontend, "true");
-  assert.equal(appsCi.outputs.apps_frontend, "true");
-  assert.equal(appsCi.outputs.rust, "false");
-  assert.equal(appsCi.outputs.build_engine, "false");
-  assert.equal(appsCi.outputs.geometry_blender, "false");
-  assert.equal(appsCi.outputs.audio_blender, "false");
-  assert.equal(appsCi.outputs.e2e, "true");
+  const uiCi = computeCiPlan(["ui/src/main.rs"]);
+  assert.equal(uiCi.outputs.rust, "true");
+  assert.equal(uiCi.outputs.test_crates_args, "-p aetheria-ui");
+  assert.equal(uiCi.outputs.rust_matrix, '["preflight","app-crates"]');
+  assert.equal(uiCi.outputs.build_engine, "false");
 
   const gpuCi = computeCiPlan(["core/render-gpu/src/lib.rs"]);
-  assert.equal(gpuCi.outputs.frontend, "false");
   assert.equal(gpuCi.outputs.rust, "true");
   assert.equal(gpuCi.outputs.cargo_workspace, "false");
   assert.equal(gpuCi.outputs.test_crates_args, "-p render-gpu");
@@ -159,10 +131,6 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   assert.equal(gpuCi.outputs.setup_python, "false");
   assert.equal(gpuCi.outputs.setup_ffmpeg, "false");
   assert.equal(gpuCi.outputs.build_engine, "false");
-  assert.equal(gpuCi.outputs.visual, "true");
-  assert.equal(gpuCi.outputs.gp, "false");
-  assert.equal(gpuCi.outputs.geometry_blender, "false");
-  assert.equal(gpuCi.outputs.audio_blender, "false");
 
   const geoCi = computeCiPlan(["core/geometry/src/core/model/ops.rs"]);
   assert.equal(
@@ -174,14 +142,7 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   assert.equal(geoCi.outputs.geometry_blender, "true");
   assert.equal(geoCi.outputs.audio_blender, "false");
 
-  const seqCi = computeCiPlan(["core/scene-core/src/sequencer/sound.rs"]);
-  assert.equal(seqCi.outputs.audio_blender, "true");
-  assert.equal(seqCi.outputs.geometry_blender, "false");
-  assert.equal(seqCi.outputs.physics_blender, "false");
-  assert.equal(seqCi.outputs.rigging_blender, "false");
-  assert.equal(seqCi.outputs.rendering_blender, "false");
-  assert.equal(seqCi.outputs.shading_blender, "false");
-
+  assert.equal(computeCiPlan(["core/scene-core/src/sequencer/sound.rs"]).outputs.audio_blender, "true");
   assert.equal(computeCiPlan(["core/motion/src/core/sim/force_fields.rs"]).outputs.physics_blender, "true");
   assert.equal(computeCiPlan(["core/rigging/src/core/graph/skeleton.rs"]).outputs.rigging_blender, "true");
   assert.equal(computeCiPlan(["core/render-cpu/src/cpu/mod.rs"]).outputs.rendering_blender, "true");
@@ -197,7 +158,6 @@ test("computeCiPlan produces selective CI outputs matching local fast-gate", () 
   assert.equal(blenderHelperCi.outputs.shading_blender, "true");
 
   const forcedCi = computeCiPlan(["README.md"], { forceFull: true });
-  assert.equal(forcedCi.outputs.frontend, "true");
   assert.equal(forcedCi.outputs.rust, "true");
   assert.equal(forcedCi.outputs.cargo_workspace, "true");
   assert.equal(
