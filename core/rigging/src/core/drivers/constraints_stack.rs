@@ -385,7 +385,6 @@ pub fn evaluate_rig_constraint_entries(
     Ok(())
 }
 
-#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 fn evaluate_entry(
     skel: &mut RigSkeleton,
     controls: &BTreeMap<String, f32>,

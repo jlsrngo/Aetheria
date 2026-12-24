@@ -199,7 +199,6 @@ pub fn rasterize_uv_stamp(canvas: &mut PaintCanvas, uv: [f32; 2], stamp: &BrushS
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]
 pub fn rasterize_3d_stamp(
     canvas: &mut PaintCanvas,
     _mesh: &PolyMesh,
