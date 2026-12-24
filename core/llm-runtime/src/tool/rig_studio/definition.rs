@@ -120,7 +120,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "rig_studio",
-            "description": "Drives Aetheria's single-authority 3D engine pipeline (ConstructionIr -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core -> Jolteon/wgpu Render -> GLB). Forma/Sculta uses strictly Z-up coordinates (+X width, +Y depth, +Z height, floor at Z=0); GLB export converts Z-up to glTF Y-up automatically. Do not mix Y-up and Z-up.",
+            "description": "Drives Aetheria's single-authority 3D engine pipeline (ConstructionIr -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core -> Jolteon/wgpu Render -> GLB). Forma/Sculta uses strictly Z-up coordinates (+X width, +Y depth, +Z height, floor at Z=0); GLB export converts Z-up to glTF Y-up automatically. Do not mix Y-up and Z-up. For characters/skeletons, carve recessed eye/nose sockets with boolean cut(...), sculpt flat contours with extrude2d(...), and build articulated fingers/toes with tube(...) rather than blocky boxes.",
             "parameters": {
                 "type": "object",
                 "properties": Value::Object(props),
