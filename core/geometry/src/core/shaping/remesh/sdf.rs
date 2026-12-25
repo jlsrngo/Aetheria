@@ -208,15 +208,15 @@ pub fn sdf_boolean_blend(
     let mut h = if voxel_size.is_finite() && voxel_size > 1e-5 {
         voxel_size
     } else {
-        (diag / 36.0).min(smooth_k * 0.45).max(max_span / 72.0)
+        (diag / 44.0).min(smooth_k * 0.40).max(max_span / 96.0)
     };
-    if max_span / h > 84.0 {
-        h = max_span / 84.0;
+    if max_span / h > 104.0 {
+        h = max_span / 104.0;
     }
 
-    let nx = ((span_x / h).ceil() as usize + 4).clamp(6, 92);
-    let ny = ((span_y / h).ceil() as usize + 4).clamp(6, 92);
-    let nz = ((span_z / h).ceil() as usize + 4).clamp(6, 92);
+    let nx = ((span_x / h).ceil() as usize + 4).clamp(6, 112);
+    let ny = ((span_y / h).ceil() as usize + 4).clamp(6, 112);
+    let nz = ((span_z / h).ceil() as usize + 4).clamp(6, 112);
     let center = bb.center();
     let origin = Vec3::new(
         center.x - 0.5 * (nx - 1) as f64 * h,

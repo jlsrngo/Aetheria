@@ -74,8 +74,18 @@ pub fn repair_mesh(
         return Err("repair: all faces were degenerate".into());
     }
     if smooth_iters > 0 {
-        let tau = (smooth_iters as f64 * 0.0025).clamp(0.001, 0.05);
-        repaired = crate::repair::fair_mesh_cotangent(&repaired, tau, 40.0, true);
+        let mut total_area = 0.0f64;
+        for fi in 0..repaired.faces.len() {
+            for [ia, ib, ic] in repaired.triangulate_face(fi) {
+                let pa = repaired.verts[ia];
+                let pb = repaired.verts[ib];
+                let pc = repaired.verts[ic];
+                total_area += 0.5 * (pb - pa).cross(pc - pa).len();
+            }
+        }
+        let mean_area = (total_area / repaired.verts.len().max(1) as f64).max(1e-12);
+        let tau = mean_area * (smooth_iters as f64 * 0.06).clamp(0.02, 0.5);
+        repaired = crate::repair::fair_mesh_cotangent(&repaired, tau, 60.0, true);
     }
     Ok(repaired)
 }
