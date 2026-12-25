@@ -11,7 +11,6 @@ use gpui_kit::{
 
 fn activity_icon(view: ActivityView) -> Icon {
     match view {
-        ActivityView::Explorer => Icon::new(AssetIcon::Folder),
         ActivityView::Outliner => Icon::new(AssetIcon::Layers),
         ActivityView::Assets => Icon::new(AssetIcon::Search),
         ActivityView::Properties => Icon::new(AssetIcon::SlidersHorizontal),

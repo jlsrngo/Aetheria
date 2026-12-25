@@ -37,25 +37,22 @@ impl AppRoute {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ActivityView {
     #[default]
-    Explorer,
-    Outliner,
     Assets,
+    Outliner,
     Properties,
 }
 
 impl ActivityView {
-    pub const ALL: [ActivityView; 4] = [
-        ActivityView::Explorer,
-        ActivityView::Outliner,
+    pub const ALL: [ActivityView; 3] = [
         ActivityView::Assets,
+        ActivityView::Outliner,
         ActivityView::Properties,
     ];
 
     pub fn id_key(self) -> &'static str {
         match self {
-            ActivityView::Explorer => "Explorer",
-            ActivityView::Outliner => "Outliner",
             ActivityView::Assets => "Assets",
+            ActivityView::Outliner => "Outliner",
             ActivityView::Properties => "Properties",
         }
     }

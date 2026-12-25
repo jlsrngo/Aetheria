@@ -32,7 +32,6 @@ const PANEL_GROUPS: &[(&str, &[StudioPanelKind])] = &[
         "Scene",
         &[
             StudioPanelKind::Outliner,
-            StudioPanelKind::AssetBrowser,
             StudioPanelKind::PrevisSwap,
         ],
     ),
@@ -1698,9 +1697,19 @@ impl Render for StudioPanel {
                                         theme.muted_foreground
                                     }),
                             )
-                            .child(kind.label())
+                            .child(if kind == StudioPanelKind::Outliner {
+                                "Viewport"
+                            } else {
+                                kind.label()
+                            })
                     }),
             );
+
+        let header_title = if active_panel == StudioPanelKind::Outliner {
+            "Viewport"
+        } else {
+            active_panel.label()
+        };
 
         div()
             .v_flex()
@@ -1708,7 +1717,7 @@ impl Render for StudioPanel {
             .min_w_0()
             .bg(theme.background)
             .child(panel_header(
-                active_panel.label(),
+                header_title,
                 Some(viewport_meta),
                 header_actions,
                 cx,

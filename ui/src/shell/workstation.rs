@@ -823,7 +823,6 @@ impl Render for WorkstationShell {
                 let mut split = h_resizable("workstation-split");
                 if left_open {
                     let left_content = match active_activity {
-                        ActivityView::Explorer => self.explorer.clone().into_any_element(),
                         ActivityView::Outliner => {
                             let studio_ref = self.studio.read(cx);
                             let nodes = studio_ref.outliner.nodes.clone();
@@ -1159,11 +1158,6 @@ impl Render for WorkstationShell {
                                 } else {
                                     s.shell.layout.left_open = true;
                                     s.shell.activity_view = view;
-                                    if view == ActivityView::Outliner {
-                                        s.open_studio_panel(StudioPanelKind::Outliner, cx);
-                                    } else if view == ActivityView::Assets {
-                                        s.open_studio_panel(StudioPanelKind::AssetBrowser, cx);
-                                    }
                                 }
                                 cx.notify();
                             });
