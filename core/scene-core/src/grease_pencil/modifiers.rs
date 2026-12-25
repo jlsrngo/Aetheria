@@ -461,9 +461,10 @@ pub fn gp_resample_points_arc_length(stroke: &GpStroke, count: usize) -> Vec<GpP
     let mut cum = Vec::with_capacity(n);
     cum.push(0.0f32);
     for w in stroke.points.windows(2) {
-        cum.push(cum.last().unwrap() + gp_point_distance(&w[0], &w[1]));
+        let prev = cum.last().copied().unwrap_or(0.0);
+        cum.push(prev + gp_point_distance(&w[0], &w[1]));
     }
-    let total = *cum.last().unwrap();
+    let total = cum.last().copied().unwrap_or(0.0);
     let mut out = Vec::with_capacity(count);
     if total <= 1e-12 {
         for i in 0..count {
@@ -806,7 +807,9 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
         out.push(b);
     }
     if out.len() < 2 {
-        out.push(*stroke.points.last().unwrap());
+        if let Some(&last) = stroke.points.last() {
+            out.push(last);
+        }
     }
     GpStroke {
         points: out,
@@ -1530,12 +1533,13 @@ pub fn gp_dash_stroke_segments(
         });
     }
     if is_cyclic && dashes.len() >= 2 && in_dash {
-        let mut last = dashes.pop().unwrap();
-        let first = dashes.remove(0);
-        last.points.pop();
-        last.points.extend(first.points);
-        last.cyclic = true;
-        dashes.push(last);
+        if let Some(mut last) = dashes.pop() {
+            let first = dashes.remove(0);
+            last.points.pop();
+            last.points.extend(first.points);
+            last.cyclic = true;
+            dashes.push(last);
+        }
     }
     if dashes.is_empty() {
         vec![stroke.clone()]
@@ -1558,7 +1562,10 @@ pub fn gp_tint(stroke: &GpStroke, tint: [f32; 4]) -> GpStroke {
 }
 
 pub fn gp_tint_ramp(stroke: &GpStroke, ramp: &[(f32, [f32; 4])]) -> GpStroke {
-    if ramp.is_empty() || stroke.points.len() < 2 {
+    let (Some(&(first_p, first_c)), Some(&(last_p, last_c))) = (ramp.first(), ramp.last()) else {
+        return stroke.clone();
+    };
+    if stroke.points.len() < 2 {
         return stroke.clone();
     }
     let mut total = 0.0f32;
@@ -1570,11 +1577,11 @@ pub fn gp_tint_ramp(stroke: &GpStroke, ramp: &[(f32, [f32; 4])]) -> GpStroke {
         return stroke.clone();
     }
     let sample = |t: f32| -> [f32; 4] {
-        if t <= ramp.first().unwrap().0 {
-            return ramp.first().unwrap().1;
+        if t <= first_p {
+            return first_c;
         }
-        if t >= ramp.last().unwrap().0 {
-            return ramp.last().unwrap().1;
+        if t >= last_p {
+            return last_c;
         }
         for w in ramp.windows(2) {
             let (p0, c0) = w[0];
@@ -1589,7 +1596,7 @@ pub fn gp_tint_ramp(stroke: &GpStroke, ramp: &[(f32, [f32; 4])]) -> GpStroke {
                 ];
             }
         }
-        ramp.last().unwrap().1
+        last_c
     };
     let mut out = stroke.clone();
     let mut acc = 0.0f32;
