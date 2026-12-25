@@ -307,7 +307,10 @@ fn audio_e2e_s1_to_s8_blender_spec_parity() {
 #[test]
 #[ignore = "requires ffmpeg in PATH; run with --ignored (CI job: audio-blender-parity)"]
 fn audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels() {
-    let cache_ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/ffmpeg/bin/ffmpeg.exe");
+    let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let cache_ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.cache/ffmpeg/bin")
+        .join(ffmpeg_name);
     let ffmpeg_path = std::env::var_os("AETHERIA_FFMPEG")
         .map(PathBuf::from)
         .filter(|p| p.is_file())
@@ -419,8 +422,12 @@ fn audio_e2e_s9_ffmpeg_twopass_loudnorm_preserves_stereo_channels() {
 #[test]
 #[ignore = "requires Blender 5.3.1 (BLENDER_BIN or .cache/blender); run with --ignored (CI job: audio-blender-parity)"]
 fn audio_e2e_direct_comparison_against_blender_531() {
-    let candidate_cache = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.cache/blender/blender-5.3.1-windows-x64/blender.exe");
+    let blender_rel = if cfg!(windows) {
+        "../../.cache/blender/blender-5.3.1-windows-x64/blender.exe"
+    } else {
+        "../../.cache/blender/blender-5.3.1-linux-x64/blender"
+    };
+    let candidate_cache = Path::new(env!("CARGO_MANIFEST_DIR")).join(blender_rel);
     let blender_bin = std::env::var_os("BLENDER_BIN")
         .map(PathBuf::from)
         .filter(|p| p.is_file())

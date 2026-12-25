@@ -20,6 +20,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  FFMPEG_TAG: autobuild-2026-12-24-14-01
+  FFMPEG_VERSION: ffmpeg-N-130659-g2e805fa820
+  FFMPEG_WIN_SHA256: 8ce29810a646883ab2be9e8d13a920159f1164bb5a613307720eb238297362b6
+  FFMPEG_LINUX_SHA256: dbd32e923aa6ff0b811efe31cf69afbf70b17ab41cf2586a4a422059a24b566d
+
 jobs:
   changes:
     name: Detect changed areas
@@ -160,7 +166,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -200,7 +209,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/ffmpeg
-          key: ffmpeg-win64-gpl-v1
+          key: ffmpeg-win64-gpl-${{ env.FFMPEG_VERSION }}
 
       - name: Install and bind FFmpeg binary
         if: needs.changes.outputs.setup_ffmpeg == 'true' && (matrix.shard == 'preflight' || matrix.shard == 'app-crates')
@@ -212,7 +221,12 @@ jobs:
             New-Item -ItemType Directory -Force -Path $ffmpegDir | Out-Null
             $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg-gpl.zip"
             $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
-            Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $zipPath
+            $uri = "https://github.com/BtbN/FFmpeg-Builds/releases/download/$($env:FFMPEG_TAG)/$($env:FFMPEG_VERSION)-win64-gpl.zip"
+            Invoke-WebRequest -Uri $uri -OutFile $zipPath
+            $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $env:FFMPEG_WIN_SHA256.ToLower()) {
+              throw "FFmpeg SHA256 mismatch: expected $($env:FFMPEG_WIN_SHA256), got $actual"
+            }
             Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
             $found = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
             if (-not $found) { throw "ffmpeg.exe not found in extracted archive" }
@@ -338,7 +352,10 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -378,7 +395,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-ci.txt
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -450,7 +470,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-ci.txt
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -520,7 +543,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-ci.txt
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -528,7 +554,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/ffmpeg
-          key: ffmpeg-win64-gpl-v1
+          key: ffmpeg-win64-gpl-${{ env.FFMPEG_VERSION }}
 
       - name: Install and bind FFmpeg binary
         shell: pwsh
@@ -539,7 +565,12 @@ jobs:
             New-Item -ItemType Directory -Force -Path $ffmpegDir | Out-Null
             $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg-gpl.zip"
             $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
-            Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $zipPath
+            $uri = "https://github.com/BtbN/FFmpeg-Builds/releases/download/$($env:FFMPEG_TAG)/$($env:FFMPEG_VERSION)-win64-gpl.zip"
+            Invoke-WebRequest -Uri $uri -OutFile $zipPath
+            $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $env:FFMPEG_WIN_SHA256.ToLower()) {
+              throw "FFmpeg SHA256 mismatch: expected $($env:FFMPEG_WIN_SHA256), got $actual"
+            }
             Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
             $found = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
             if (-not $found) { throw "ffmpeg.exe not found in extracted archive" }
@@ -586,7 +617,10 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -634,7 +668,10 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -682,7 +719,10 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -730,7 +770,10 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -765,10 +808,44 @@ jobs:
           cargo test -p material --test blender_shading_golden -- --include-ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  linux-check:
+    name: Linux Build & Test Check
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.rust_shards != '[]' || needs.changes.outputs.reason == 'workflow_dispatch_full'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system libraries for GPUI, studio-host, and lavapipe Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev \
+            libfontconfig-dev libfreetype-dev libasound2-dev libvulkan-dev \
+            libglib2.0-dev mesa-vulkan-drivers libvulkan1
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check full workspace and tests on Linux
+        run: cargo check --workspace --tests
+
+      - name: Run platform-aware unit tests on Linux
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: |
+          cargo test -p llm-runtime --lib -- path_guard
+          cargo test -p studio-host --lib -- test_check_allowed_path
+
   ci-gate:
     name: CI Final Gate
     runs-on: windows-latest
-    needs: [changes, scripts-check, rust-tests, engine-build, grease-pencil-blender-parity, geometry-blender-parity, audio-blender-parity, physics-blender-parity, rigging-blender-parity, rendering-blender-parity, shading-blender-parity]
+    needs: [changes, scripts-check, rust-tests, linux-check, engine-build, grease-pencil-blender-parity, geometry-blender-parity, audio-blender-parity, physics-blender-parity, rigging-blender-parity, rendering-blender-parity, shading-blender-parity]
     if: always()
     steps:
       - name: Verify all mandatory CI jobs succeeded or were cleanly skipped
@@ -784,6 +861,7 @@ jobs:
           $results = @{
             "scripts-check" = "${{ needs.scripts-check.result }}"
             "rust-tests" = "${{ needs.rust-tests.result }}"
+            "linux-check" = "${{ needs.linux-check.result }}"
             "engine-build" = "${{ needs.engine-build.result }}"
             "grease-pencil-blender-parity" = "${{ needs.grease-pencil-blender-parity.result }}"
             "geometry-blender-parity" = "${{ needs.geometry-blender-parity.result }}"

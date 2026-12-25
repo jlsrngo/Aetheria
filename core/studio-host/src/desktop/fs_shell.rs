@@ -111,6 +111,10 @@ pub async fn handle_open_path(Json(body): Json<Value>) -> Response {
             .arg(&path)
             .spawn();
     }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
     Json(json!({ "success": true })).into_response()
 }
 
