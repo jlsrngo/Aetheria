@@ -823,11 +823,12 @@ impl Render for WorkstationShell {
                 let mut split = h_resizable("workstation-split");
                 if left_open {
                     let left_content = match active_activity {
-                        ActivityView::Explorer => self.explorer.clone().into_any_element(),
                         ActivityView::Outliner => {
                             let studio_ref = self.studio.read(cx);
                             let nodes = studio_ref.outliner.nodes.clone();
+                            let selected_id = studio_ref.outliner.selected_id.clone();
                             let count = nodes.len();
+                            let studio_entity = self.studio.clone();
                             div()
                                 .v_flex()
                                 .size_full()
@@ -858,50 +859,209 @@ impl Render for WorkstationShell {
                                             ))
                                         })
                                         .children(nodes.into_iter().enumerate().map(|(idx, node)| {
-                                            gpui_kit::base::Button::new((
-                                                "left-outliner-node",
-                                                idx,
-                                            ))
-                                            .h_flex()
-                                            .w_full()
-                                            .items_center()
-                                            .justify_between()
-                                            .px_2()
-                                            .h(px(28.))
-                                            .rounded(px(6.))
-                                            .text_xs()
-                                            .text_color(if node.visible {
-                                                theme.foreground
-                                            } else {
-                                                theme.muted_foreground
-                                            })
-                                            .hover(|s| s.bg(theme.list_hover))
-                                            .child(
-                                                div()
+                                            let is_selected =
+                                                selected_id.as_deref() == Some(node.id.as_str());
+                                            let select_id = node.id.clone();
+                                            let toggle_id = node.id.clone();
+                                            let visible = node.visible;
+                                            let studio_sel = studio_entity.clone();
+                                            let studio_vis = studio_entity.clone();
+                                            div()
+                                                .h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .gap_1()
+                                                .px_1()
+                                                .h(px(28.))
+                                                .rounded(px(6.))
+                                                .when(is_selected, |el| el.bg(theme.list_active))
+                                                .hover(|s| s.bg(theme.list_hover))
+                                                .child(
+                                                    gpui_kit::base::Button::new((
+                                                        "left-outliner-node",
+                                                        idx,
+                                                    ))
                                                     .h_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
                                                     .items_center()
                                                     .gap_1p5()
-                                                    .min_w_0()
+                                                    .px_1()
+                                                    .h_full()
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .text_color(if visible {
+                                                        theme.foreground
+                                                    } else {
+                                                        theme.muted_foreground
+                                                    })
+                                                    .when(is_selected, |el| el.font_semibold())
+                                                    .on_click(move |_, _, cx| {
+                                                        studio_sel.update(cx, |s, cx| {
+                                                            s.outliner.selected_id =
+                                                                Some(select_id.clone());
+                                                            cx.notify();
+                                                        });
+                                                    })
                                                     .child(
                                                         Icon::new(AssetIcon::Layers)
                                                             .size(px(12.))
                                                             .text_color(theme.muted_foreground),
                                                     )
                                                     .child(div().truncate().child(node.name)),
-                                            )
+                                                )
+                                                .child(
+                                                    gpui_kit::base::Button::new((
+                                                        "left-outliner-eye",
+                                                        idx,
+                                                    ))
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .w(px(22.))
+                                                    .h(px(22.))
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(theme.secondary))
+                                                    .on_click(move |_, _, cx| {
+                                                        studio_vis.update(cx, |s, cx| {
+                                                            if let Some(n) = s
+                                                                .outliner
+                                                                .nodes
+                                                                .iter_mut()
+                                                                .find(|n| n.id == toggle_id)
+                                                            {
+                                                                n.visible = !n.visible;
+                                                            }
+                                                            s.request_viewport_render_async(cx);
+                                                        });
+                                                    })
+                                                    .child(
+                                                        Icon::new(if visible {
+                                                            AssetIcon::Eye
+                                                        } else {
+                                                            AssetIcon::EyeOff
+                                                        })
+                                                        .size(px(12.))
+                                                        .text_color(if visible {
+                                                            theme.foreground
+                                                        } else {
+                                                            theme.muted_foreground
+                                                        }),
+                                                    ),
+                                                )
                                         })),
                                 )
                                 .into_any_element()
                         }
-                        ActivityView::Assets => div()
-                            .v_flex()
-                            .size_full()
-                            .min_w_0()
-                            .bg(theme.sidebar)
-                            .border_r_1()
-                            .border_color(theme.sidebar_border)
-                            .child(self.studio.read(cx).render_assets_only(cx))
-                            .into_any_element(),
+                        ActivityView::Assets => {
+                            let studio_ref = self.studio.read(cx);
+                            let assets = studio_ref.asset_browser.assets.clone();
+                            let active_path = studio_ref.viewport.selected_model_path.clone();
+                            let count = assets.len();
+                            let studio_refresh = self.studio.clone();
+                            let studio_entity = self.studio.clone();
+                            let refresh_btn = gpui_kit::base::Button::new("left-assets-refresh")
+                                .h_flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(24.))
+                                .h(px(24.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.list_hover))
+                                .child(
+                                    Icon::new(AssetIcon::RefreshCw)
+                                        .size(px(13.))
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    studio_refresh.update(cx, |s, cx| {
+                                        s.refresh_viewport_models_async(cx);
+                                    });
+                                })
+                                .into_any_element();
+                            div()
+                                .v_flex()
+                                .size_full()
+                                .min_w_0()
+                                .bg(theme.sidebar)
+                                .border_r_1()
+                                .border_color(theme.sidebar_border)
+                                .child(crate::components::panel_header(
+                                    "Assets",
+                                    Some(format!("{count} item(s)")),
+                                    vec![refresh_btn],
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .id("left-assets-scroll")
+                                        .v_flex()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scrollbar()
+                                        .p_2()
+                                        .gap_1()
+                                        .when(assets.is_empty(), |el| {
+                                            el.child(crate::components::empty_state(
+                                                "No assets",
+                                                "3D meshes, textures, shaders, and audio in your workspace appear here.",
+                                                cx,
+                                            ))
+                                        })
+                                        .children(assets.into_iter().enumerate().map(|(idx, asset)| {
+                                            let is_active =
+                                                active_path.as_deref() == Some(asset.path.as_str());
+                                            let load_path = asset.path.clone();
+                                            let studio_load = studio_entity.clone();
+                                            gpui_kit::base::Button::new(("left-asset-item", idx))
+                                                .h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .justify_between()
+                                                .px_2()
+                                                .h(px(28.))
+                                                .rounded(px(6.))
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .text_color(theme.foreground)
+                                                .when(is_active, |el| {
+                                                    el.bg(theme.list_active).font_semibold()
+                                                })
+                                                .hover(|s| s.bg(theme.list_hover))
+                                                .on_click(move |_, _, cx| {
+                                                    studio_load.update(cx, |s, cx| {
+                                                        s.select_viewport_model_async(
+                                                            load_path.clone(),
+                                                            cx,
+                                                        );
+                                                    });
+                                                })
+                                                .child(
+                                                    div()
+                                                        .h_flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .min_w_0()
+                                                        .child(
+                                                            Icon::new(AssetIcon::LayoutGrid)
+                                                                .size(px(12.))
+                                                                .text_color(theme.muted_foreground),
+                                                        )
+                                                        .child(div().truncate().child(asset.name)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .flex_shrink_0()
+                                                        .child(asset.category),
+                                                )
+                                        })),
+                                )
+                                .into_any_element()
+                        }
                         ActivityView::Properties => {
                             let studio_ref = self.studio.read(cx);
                             let res = format!(
@@ -921,7 +1081,28 @@ impl Render for WorkstationShell {
                                 .clone()
                                 .unwrap_or_else(|| "None".to_string());
                             let profile = studio_ref.viewport.profile.clone();
-                            let panel_name = studio_ref.state.active_panel.label().to_string();
+                            let verts = studio_ref.viewport.vertex_count;
+                            let tris = studio_ref.viewport.triangle_count;
+                            let parts_count = studio_ref.outliner.nodes.len();
+                            let selected_node = studio_ref
+                                .outliner
+                                .selected_id
+                                .as_deref()
+                                .and_then(|id| {
+                                    studio_ref
+                                        .outliner
+                                        .nodes
+                                        .iter()
+                                        .find(|n| n.id == id)
+                                        .cloned()
+                                });
+                            let panel_name = if studio_ref.state.active_panel
+                                == StudioPanelKind::Outliner
+                            {
+                                "Viewport".to_string()
+                            } else {
+                                studio_ref.state.active_panel.label().to_string()
+                            };
                             div()
                                 .v_flex()
                                 .size_full()
@@ -944,6 +1125,29 @@ impl Render for WorkstationShell {
                                         .overflow_y_scrollbar()
                                         .p_3()
                                         .gap_3()
+                                        .when_some(selected_node, |el, node| {
+                                            el.child(
+                                                crate::components::card_box(cx)
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_semibold()
+                                                            .text_color(theme.foreground)
+                                                            .child("Selected Object"),
+                                                    )
+                                                    .child(kv_row("Name", node.name, cx))
+                                                    .child(kv_row("Type", node.kind, cx))
+                                                    .child(kv_row(
+                                                        "Visibility",
+                                                        if node.visible {
+                                                            "Visible".to_string()
+                                                        } else {
+                                                            "Hidden".to_string()
+                                                        },
+                                                        cx,
+                                                    )),
+                                            )
+                                        })
                                         .child(
                                             crate::components::card_box(cx)
                                                 .child(
@@ -955,7 +1159,19 @@ impl Render for WorkstationShell {
                                                 )
                                                 .child(kv_row("Model", model, cx))
                                                 .child(kv_row("Profile", profile, cx))
-                                                .child(kv_row("Resolution", res, cx)),
+                                                .child(kv_row("Resolution", res, cx))
+                                                .child(kv_row(
+                                                    "Objects",
+                                                    parts_count.to_string(),
+                                                    cx,
+                                                ))
+                                                .when(verts > 0 || tris > 0, |el| {
+                                                    el.child(kv_row(
+                                                        "Geometry",
+                                                        format!("{verts}v / {tris}t"),
+                                                        cx,
+                                                    ))
+                                                }),
                                         )
                                         .child(
                                             crate::components::card_box(cx)
@@ -1159,11 +1375,6 @@ impl Render for WorkstationShell {
                                 } else {
                                     s.shell.layout.left_open = true;
                                     s.shell.activity_view = view;
-                                    if view == ActivityView::Outliner {
-                                        s.open_studio_panel(StudioPanelKind::Outliner, cx);
-                                    } else if view == ActivityView::Assets {
-                                        s.open_studio_panel(StudioPanelKind::AssetBrowser, cx);
-                                    }
                                 }
                                 cx.notify();
                             });
