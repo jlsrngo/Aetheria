@@ -26,6 +26,10 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
    - **Avoid cold `git worktree` rebuilds** purely for investigation; inspect commit history (`git show`/`git log`) first.
    - Run `npm run test:fast` (or `-- --allow-dirty`) **1× at the end** on a frozen tree.
 4. **Parallel multi-agent collaboration (mandatory isolation):** When 2+ agents run concurrently, each agent must use a separate `git worktree` + branch with *disjoint* file ownership (no overlap, `Cargo.toml` frozen), separate or non-conflicting Cargo cache (`target/.cargo-lock`), and non-overlapping live E2E port turns (`4196`/`5173`) — merge to `main` then run `npm run test:fast` 1× at the end.
+5. **Pinned toolchain & cross-platform build/oracle (Windows-first + Linux CI):**
+   - Rust is pinned to **`1.100.0`** in [`rust-toolchain.toml`](rust-toolchain.toml) (`components = ["clippy", "rustfmt"]`) and `rust-version = "1.100"` in [`Cargo.toml`](Cargo.toml). CI uses `dtolnay/rust-toolchain@master` so it always reads `rust-toolchain.toml`.
+   - Windows & Linux preflight: `cargo check --workspace --tests` (Linux requires GPUI/Vulkan dev libs plus `mesa-vulkan-drivers libvulkan1` for `lvp_icd.json`).
+   - Cross-platform Blender 5.3.1 (`6dba84d904e6`) provisioning & oracle runner: `node scripts/ensure-blender-bin.mjs --install` and `node scripts/run-oracle.mjs <audio|geometry|grease_pencil|physics|rigging|rendering|shading|all>`.
 
 ---
 
