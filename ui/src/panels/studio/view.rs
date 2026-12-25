@@ -173,6 +173,7 @@ impl StudioPanel {
                 };
                 let changed_model = next_selected != prev_selected;
                 panel.viewport.models = models;
+                panel.sync_assets_from_models();
                 panel.viewport.selected_model_path = next_selected.clone();
                 if changed_model {
                     panel.viewport.distance = None;
@@ -187,6 +188,26 @@ impl StudioPanel {
             });
         })
         .detach();
+    }
+
+    pub fn sync_assets_from_models(&mut self) {
+        for model in &self.viewport.models {
+            if !self
+                .asset_browser
+                .assets
+                .iter()
+                .any(|a| a.path == model.path)
+            {
+                self.asset_browser
+                    .assets
+                    .push(super::asset_browser::AssetEntry {
+                        id: format!("model:{}", model.path),
+                        name: model.name.clone(),
+                        category: "Model".to_string(),
+                        path: model.path.clone(),
+                    });
+            }
+        }
     }
 
     pub fn select_viewport_model_async(&mut self, path: String, cx: &mut Context<Self>) {
