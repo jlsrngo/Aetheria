@@ -84,7 +84,7 @@ pub fn repair_mesh(
             }
         }
         let mean_area = (total_area / repaired.verts.len().max(1) as f64).max(1e-12);
-        let tau = mean_area * (smooth_iters as f64 * 0.35).clamp(0.1, 4.0);
+        let tau = mean_area * (smooth_iters as f64 * 0.06).clamp(0.02, 0.5);
         repaired = crate::repair::fair_mesh_cotangent(&repaired, tau, 60.0, true);
     }
     Ok(repaired)
