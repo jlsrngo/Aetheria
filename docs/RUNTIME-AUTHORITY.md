@@ -32,7 +32,7 @@ flowchart LR
 
 ## 3. Clean 11-Unit `core/` Layout
 
-- `core/geometry/` (+ `core/geometry/wasm/` -> `apps/public/wasm/geometry.wasm`) — Modeling kernel, non-destructive `modifiers/`, anime `stroke_fx/`, Forma-Pipe `lang/`, 3D print DFM `print/`.
+- `core/geometry/` (+ `core/geometry/wasm/` -> `apps/public/wasm/geometry.wasm`) — Modeling kernel, non-destructive `modifiers/`, 2D-in-3D `stroke_fx/`, Forma-Pipe `lang/`, 3D print DFM `print/`.
 - `core/conditioning/` — Topological repair, isotropic/voxel remesh, quadrify, UV unwrap/pack, CoACD collision hulls.
 - `core/rigging/` — Consolidated `core`, `bind`, `solve`, `lint`, `RigSystem`, `shapekeys/`, and `lang/` (`aetheria_rig.gbnf`).
 - `core/motion/` — `SimulationWorld`, JoltPhysics, XPBD soft bodies, secondary springs, particles, and `lang/` (`aetheria_motion.gbnf`).
