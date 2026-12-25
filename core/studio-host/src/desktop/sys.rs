@@ -131,6 +131,12 @@ pub async fn handle_quit() -> Response {
     Json(json!({ "ok": true })).into_response()
 }
 
+#[cfg(not(windows))]
+pub async fn handle_desktop_notify(Json(_payload): Json<Value>) -> impl IntoResponse {
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[cfg(windows)]
 pub async fn handle_desktop_notify(Json(payload): Json<Value>) -> impl IntoResponse {
     let title = payload
         .get("title")
