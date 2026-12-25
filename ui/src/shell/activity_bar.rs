@@ -14,6 +14,7 @@ fn activity_icon(view: ActivityView) -> Icon {
         ActivityView::Explorer => Icon::new(AssetIcon::Folder),
         ActivityView::Outliner => Icon::new(AssetIcon::Layers),
         ActivityView::Assets => Icon::new(AssetIcon::Search),
+        ActivityView::Properties => Icon::new(AssetIcon::SlidersHorizontal),
     }
 }
 
@@ -70,11 +71,11 @@ where
                             this.child(
                                 div()
                                     .absolute()
-                                    .left_0()
-                                    .top_1()
-                                    .bottom_1()
-                                    .w(px(2.))
-                                    .bg(cx.theme().primary),
+                                    .left_2()
+                                    .right_2()
+                                    .bottom_0()
+                                    .h(px(2.))
+                                    .bg(cx.theme().foreground),
                             )
                         })
                         .child(styled_btn)
@@ -92,8 +93,10 @@ where
                                     .min_w(px(18.))
                                     .when(wide, |d| d.px_1())
                                     .rounded_full()
-                                    .bg(cx.theme().primary)
-                                    .text_color(cx.theme().primary_foreground)
+                                    .bg(cx.theme().secondary)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .text_color(cx.theme().foreground)
                                     .text_size(px(11.))
                                     .font_medium()
                                     .font_features(tabular_nums())

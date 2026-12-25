@@ -40,13 +40,15 @@ pub enum ActivityView {
     Explorer,
     Outliner,
     Assets,
+    Properties,
 }
 
 impl ActivityView {
-    pub const ALL: [ActivityView; 3] = [
+    pub const ALL: [ActivityView; 4] = [
         ActivityView::Explorer,
         ActivityView::Outliner,
         ActivityView::Assets,
+        ActivityView::Properties,
     ];
 
     pub fn id_key(self) -> &'static str {
@@ -54,6 +56,7 @@ impl ActivityView {
             ActivityView::Explorer => "Explorer",
             ActivityView::Outliner => "Outliner",
             ActivityView::Assets => "Assets",
+            ActivityView::Properties => "Properties",
         }
     }
 
