@@ -892,15 +892,75 @@ impl Render for WorkstationShell {
                                 )
                                 .into_any_element()
                         }
-                        ActivityView::Assets => div()
-                            .v_flex()
-                            .size_full()
-                            .min_w_0()
-                            .bg(theme.sidebar)
-                            .border_r_1()
-                            .border_color(theme.sidebar_border)
-                            .child(self.studio.read(cx).render_assets_only(cx))
-                            .into_any_element(),
+                        ActivityView::Assets => {
+                            let studio_ref = self.studio.read(cx);
+                            let assets = studio_ref.asset_browser.assets.clone();
+                            let count = assets.len();
+                            div()
+                                .v_flex()
+                                .size_full()
+                                .min_w_0()
+                                .bg(theme.sidebar)
+                                .border_r_1()
+                                .border_color(theme.sidebar_border)
+                                .child(crate::components::panel_header(
+                                    "Assets",
+                                    Some(format!("{count} item(s)")),
+                                    Vec::new(),
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .id("left-assets-scroll")
+                                        .v_flex()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scrollbar()
+                                        .p_2()
+                                        .gap_1()
+                                        .when(assets.is_empty(), |el| {
+                                            el.child(crate::components::empty_state(
+                                                "No assets",
+                                                "3D meshes, textures, shaders, and audio in your workspace appear here.",
+                                                cx,
+                                            ))
+                                        })
+                                        .children(assets.into_iter().enumerate().map(|(idx, asset)| {
+                                            gpui_kit::base::Button::new(("left-asset-item", idx))
+                                                .h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .justify_between()
+                                                .px_2()
+                                                .h(px(28.))
+                                                .rounded(px(6.))
+                                                .text_xs()
+                                                .text_color(theme.foreground)
+                                                .hover(|s| s.bg(theme.list_hover))
+                                                .child(
+                                                    div()
+                                                        .h_flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .min_w_0()
+                                                        .child(
+                                                            Icon::new(AssetIcon::LayoutGrid)
+                                                                .size(px(12.))
+                                                                .text_color(theme.muted_foreground),
+                                                        )
+                                                        .child(div().truncate().child(asset.name)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .flex_shrink_0()
+                                                        .child(asset.category),
+                                                )
+                                        })),
+                                )
+                                .into_any_element()
+                        }
                         ActivityView::Properties => {
                             let studio_ref = self.studio.read(cx);
                             let res = format!(
