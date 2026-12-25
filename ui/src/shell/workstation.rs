@@ -822,11 +822,162 @@ impl Render for WorkstationShell {
             AppRoute::Studio => {
                 let mut split = h_resizable("workstation-split");
                 if left_open {
+                    let left_content = match active_activity {
+                        ActivityView::Explorer => self.explorer.clone().into_any_element(),
+                        ActivityView::Outliner => {
+                            let studio_ref = self.studio.read(cx);
+                            let nodes = studio_ref.outliner.nodes.clone();
+                            let count = nodes.len();
+                            div()
+                                .v_flex()
+                                .size_full()
+                                .min_w_0()
+                                .bg(theme.sidebar)
+                                .border_r_1()
+                                .border_color(theme.sidebar_border)
+                                .child(crate::components::panel_header(
+                                    "Outliner",
+                                    Some(format!("{count} items")),
+                                    Vec::new(),
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .id("left-outliner-scroll")
+                                        .v_flex()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scrollbar()
+                                        .p_2()
+                                        .gap_1()
+                                        .when(nodes.is_empty(), |el| {
+                                            el.child(crate::components::empty_state(
+                                                "No scene objects",
+                                                "Load a model or generate one with the Agent.",
+                                                cx,
+                                            ))
+                                        })
+                                        .children(nodes.into_iter().enumerate().map(|(idx, node)| {
+                                            gpui_kit::base::Button::new((
+                                                "left-outliner-node",
+                                                idx,
+                                            ))
+                                            .h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .px_2()
+                                            .h(px(28.))
+                                            .rounded(px(6.))
+                                            .text_xs()
+                                            .text_color(if node.visible {
+                                                theme.foreground
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .hover(|s| s.bg(theme.list_hover))
+                                            .child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .min_w_0()
+                                                    .child(
+                                                        Icon::new(AssetIcon::Layers)
+                                                            .size(px(12.))
+                                                            .text_color(theme.muted_foreground),
+                                                    )
+                                                    .child(div().truncate().child(node.name)),
+                                            )
+                                        })),
+                                )
+                                .into_any_element()
+                        }
+                        ActivityView::Assets => div()
+                            .v_flex()
+                            .size_full()
+                            .min_w_0()
+                            .bg(theme.sidebar)
+                            .border_r_1()
+                            .border_color(theme.sidebar_border)
+                            .child(self.studio.read(cx).render_assets_only(cx))
+                            .into_any_element(),
+                        ActivityView::Properties => {
+                            let studio_ref = self.studio.read(cx);
+                            let res = format!(
+                                "{}×{}",
+                                studio_ref.preview.resolution[0],
+                                studio_ref.preview.resolution[1]
+                            );
+                            let fps = format!("{} fps", studio_ref.timeline.fps);
+                            let frame = format!(
+                                "f{} / f{}",
+                                studio_ref.timeline.current_frame,
+                                studio_ref.timeline.end_frame
+                            );
+                            let model = studio_ref
+                                .viewport
+                                .last_model_name
+                                .clone()
+                                .unwrap_or_else(|| "None".to_string());
+                            let profile = studio_ref.viewport.profile.clone();
+                            let panel_name = studio_ref.state.active_panel.label().to_string();
+                            div()
+                                .v_flex()
+                                .size_full()
+                                .min_w_0()
+                                .bg(theme.sidebar)
+                                .border_r_1()
+                                .border_color(theme.sidebar_border)
+                                .child(crate::components::panel_header(
+                                    "Properties",
+                                    Some(panel_name),
+                                    Vec::new(),
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .id("left-properties-scroll")
+                                        .v_flex()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scrollbar()
+                                        .p_3()
+                                        .gap_3()
+                                        .child(
+                                            crate::components::card_box(cx)
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(theme.foreground)
+                                                        .child("Scene"),
+                                                )
+                                                .child(kv_row("Model", model, cx))
+                                                .child(kv_row("Profile", profile, cx))
+                                                .child(kv_row("Resolution", res, cx)),
+                                        )
+                                        .child(
+                                            crate::components::card_box(cx)
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(theme.foreground)
+                                                        .child("Timeline"),
+                                                )
+                                                .child(kv_row("Frame", frame, cx))
+                                                .child(kv_row("Rate", fps, cx)),
+                                        ),
+                                )
+                                .into_any_element()
+                        }
+                    };
                     split = split.child(
                         resizable_panel()
                             .size(px(self.shell.layout.left_width_px))
                             .size_range(px(190.)..px(480.))
-                            .child(self.explorer.clone()),
+                            .child(left_content),
                     );
                 }
                 split = split.child(

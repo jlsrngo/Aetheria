@@ -1644,53 +1644,45 @@ impl Render for StudioPanel {
             );
         }
 
-        let sidebar = div()
-            .id("studio-panel-sidebar")
-            .v_flex()
-            .w(px(176.))
-            .h_full()
+        let tab_bar = div()
+            .id("studio-panel-tabbar")
+            .h_flex()
+            .w_full()
+            .h(px(34.))
             .flex_shrink_0()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .overflow_y_scrollbar()
-            .p_2()
-            .gap_3()
-            .children(PANEL_GROUPS.iter().map(|(group_label, kinds)| {
-                div()
-                    .v_flex()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .px_2()
-                            .pb_1()
-                            .text_size(px(11.))
-                            .font_semibold()
-                            .text_color(theme.muted_foreground)
-                            .child(*group_label),
-                    )
-                    .children(kinds.iter().copied().map(|kind| {
+            .items_stretch()
+            .bg(theme.tab_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .px_2()
+            .gap_1()
+            .overflow_x_scrollbar()
+            .children(
+                PANEL_GROUPS
+                    .iter()
+                    .flat_map(|(_, kinds)| kinds.iter().copied())
+                    .map(|kind| {
                         let is_active = kind == active_panel;
-                        div()
-                            .id(("studio-nav", kind.index()))
+                        gpui_kit::base::Button::new(("studio-nav", kind.index()))
                             .h_flex()
                             .items_center()
-                            .gap_2()
-                            .h(px(28.))
-                            .px_2()
-                            .rounded(px(6.))
+                            .gap_1p5()
+                            .h_full()
+                            .px_2p5()
+                            .flex_shrink_0()
                             .cursor_pointer()
                             .text_xs()
-                            .bg(if is_active {
-                                theme.list_active
+                            .border_b_2()
+                            .border_color(if is_active {
+                                theme.foreground
                             } else {
-                                theme.sidebar
+                                gpui_kit::transparent_black()
                             })
                             .hover(|s| s.bg(theme.list_hover))
                             .text_color(if is_active {
                                 theme.foreground
                             } else {
-                                theme.secondary_foreground
+                                theme.muted_foreground
                             })
                             .when(is_active, |el| el.font_semibold())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1706,9 +1698,9 @@ impl Render for StudioPanel {
                                         theme.muted_foreground
                                     }),
                             )
-                            .child(div().truncate().child(kind.label()))
-                    }))
-            }));
+                            .child(kind.label())
+                    }),
+            );
 
         div()
             .v_flex()
@@ -1721,28 +1713,18 @@ impl Render for StudioPanel {
                 header_actions,
                 cx,
             ))
+            .when(show_sidebar, |el| el.child(tab_bar))
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
+                    .id("studio-body-scroll")
+                    .v_flex()
                     .flex_1()
+                    .w_full()
                     .min_h_0()
                     .min_w_0()
-                    .overflow_hidden()
-                    .when(show_sidebar, |el| el.child(sidebar))
-                    .child(
-                        div()
-                            .id("studio-body-scroll")
-                            .v_flex()
-                            .flex_1()
-                            .h_full()
-                            .min_h_0()
-                            .min_w_0()
-                            .overflow_y_scrollbar()
-                            .p_4()
-                            .child(content),
-                    ),
+                    .overflow_y_scrollbar()
+                    .p_4()
+                    .child(content),
             )
     }
 }
