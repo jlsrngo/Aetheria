@@ -601,14 +601,8 @@ pub(crate) fn murmur3_x64_128(data: &[u8], seed: u32) -> (u64, u64) {
     let nblocks = data.len() / 16;
     for i in 0..nblocks {
         let o = i * 16;
-        let mut k1 = u64::from_le_bytes([
-            data[o], data[o + 1], data[o + 2], data[o + 3], data[o + 4], data[o + 5], data[o + 6],
-            data[o + 7],
-        ]);
-        let mut k2 = u64::from_le_bytes([
-            data[o + 8], data[o + 9], data[o + 10], data[o + 11], data[o + 12], data[o + 13],
-            data[o + 14], data[o + 15],
-        ]);
+        let mut k1 = u64::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3], data[o + 4], data[o + 5], data[o + 6], data[o + 7]]);
+        let mut k2 = u64::from_le_bytes([data[o + 8], data[o + 9], data[o + 10], data[o + 11], data[o + 12], data[o + 13], data[o + 14], data[o + 15]]);
         k1 = k1.wrapping_mul(C1);
         k1 = k1.rotate_left(31);
         k1 = k1.wrapping_mul(C2);
@@ -1594,18 +1588,9 @@ pub(crate) fn eval_color_ramp(
     if x <= sorted[0].position {
         return Ok(sorted[0].color);
     }
-    let Some(last) = sorted.last() else {
-        return Ok([0.0; 4]);
-    };
-    if x >= last.position {
-        return Ok(last.color);
-    }
-    let Some(seg) = sorted
-        .windows(2)
-        .position(|w| x >= w[0].position && x <= w[1].position)
-    else {
-        return Ok(last.color);
-    };
+    let Some(last) = sorted.last() else { return Ok([0.0; 4]); };
+    if x >= last.position { return Ok(last.color); }
+    let Some(seg) = sorted.windows(2).position(|w| x >= w[0].position && x <= w[1].position) else { return Ok(last.color); };
     let (p1, p2) = (sorted[seg], sorted[seg + 1]);
     let span = p2.position - p1.position;
     let t = if span > 0.0 { (x - p1.position) / span } else { 0.0 };
