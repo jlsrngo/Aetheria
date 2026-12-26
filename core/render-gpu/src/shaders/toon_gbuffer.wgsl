@@ -774,6 +774,10 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         let ndotv_p = max(dot(n, v), 0.0);
         let fres_rim = pow(1.0 - ndotv_p, 3.2) * (0.25 + 0.75 * rim_d) * 0.14;
         pbr_col = pbr_col + vec3<f32>(0.95, 0.93, 0.90) * fres_rim;
+        let dnd_len = length(dpdx(n)) + length(dpdy(n));
+        let cavity = 1.0 - clamp(dnd_len * 0.65, 0.0, 0.42);
+        let cavity_tint = mix(vec3<f32>(0.76, 0.64, 0.54), vec3<f32>(1.0), cavity);
+        pbr_col = pbr_col * cavity_tint;
         let mapped = pbr_col / (pbr_col + vec3<f32>(1.0));
         col = linear_to_srgb_vec3(clamp(mix(pbr_col, mapped * 1.65, 0.35), vec3<f32>(0.0), vec3<f32>(1.0)));
     } else {

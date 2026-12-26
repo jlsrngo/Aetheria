@@ -328,7 +328,7 @@ pub fn make_head_brows(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> 
     let aabb = head.aabb();
     let cx = 0.5 * (aabb.min.x + aabb.max.x);
     let h = aabb.max.z - aabb.min.z;
-    let brow_z = aabb.min.z + h * 0.675;
+    let brow_z = aabb.min.z + h * 0.658;
     let y_front = aabb.min.y + 0.14 * (aabb.max.y - aabb.min.y);
     let span = 0.28 * (aabb.max.x - aabb.min.x).min(0.22);
 
@@ -337,13 +337,13 @@ pub fn make_head_brows(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> 
         let mut pts = Vec::with_capacity(8);
         for k in 0..8 {
             let t = (k as f64) / 7.0;
-            let x = cx + side * (span * (0.18 + 0.88 * t));
-            let arch = (t * std::f64::consts::PI).sin() * 0.0040 + t * 0.0042 - 0.0028;
+            let x = cx + side * (span * (0.16 + 0.86 * t));
+            let arch = (t * std::f64::consts::PI).sin() * 0.0026 + t * 0.0018 - 0.0014;
             let raw = Vec3::new(x, y_front, brow_z + arch);
-            let (snapped, nrm) = snap_to_surface(head, &head.verts, &vn, raw, 0.0028);
+            let (snapped, nrm) = snap_to_surface(head, &head.verts, &vn, raw, 0.0026);
             pts.push((snapped, nrm));
         }
-        add_ribbon(&mut out, &pts, 0.0052, 0.0020, 0.0038, op_id);
+        add_ribbon(&mut out, &pts, 0.0056, 0.0024, 0.0036, op_id);
     }
 
     out.smooth_angle_deg = Some(75.0);

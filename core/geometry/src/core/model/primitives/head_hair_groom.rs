@@ -242,52 +242,53 @@ pub fn make_head_hair_groom(
     let wave_freq = params.wave_freq.clamp(0.5, 6.0);
     let part = params.part_x.clamp(-0.7, 0.7);
     let y_mid = frame.y_front + frame.depth * 0.50;
-    let z_crown = frame.z_min + frame.height * 0.86;
     let r_x = frame.half_w * 0.90;
     let r_y = frame.depth * 0.44;
     let r_z = frame.height * 0.22;
 
     let style_lift = match params.style {
-        HairGroomStyle::Pompadour => 1.65,
-        HairGroomStyle::SideSweep => 1.15,
-        HairGroomStyle::ShortWave => 1.0,
-        HairGroomStyle::SlickBack => 0.72,
+        HairGroomStyle::Pompadour => 1.15,
+        HairGroomStyle::SideSweep => 0.95,
+        HairGroomStyle::ShortWave => 0.85,
+        HairGroomStyle::SlickBack => 0.68,
     };
 
     for ci in 0..clumps {
         let u = -1.0 + 2.0 * (ci as f64) / ((clumps - 1).max(1) as f64);
-        let dir = if u >= part { 1.0 } else { -1.0 };
+        let dir = if u >= part { 1.0 } else { 0.45 };
         let seed = ((ci as f64) * 1.73).sin();
-        let start_x = frame.cx + u * r_x * 0.84;
-        let start_y = frame.y_front + frame.depth * (0.18 + 0.14 * u.abs());
-        let start_z = z_crown + r_z * (0.16 - 0.24 * u.abs());
+        let tier_lift = if ci % 2 == 0 { 0.0018 } else { 0.0046 } * scale;
+        let start_x = frame.cx + u * r_x * 0.78;
+        let start_y = frame.y_front + frame.depth * (0.14 + 0.14 * u.abs());
+        let start_z = frame.z_min + frame.height * (0.815 - 0.055 * u.abs());
 
-        let n_pts = 14usize;
+        let n_pts = 22usize;
         let mut pts = Vec::with_capacity(n_pts);
         for k in 0..n_pts {
             let t = (k as f64) / ((n_pts - 1) as f64);
-            let wave = (t * wave_freq * PI * 1.25 + ci as f64 * 0.55).sin() * wave_amp * 1.65 * (0.25 + 0.75 * t);
+            let wave = (t * wave_freq * PI * 1.1 + ci as f64 * 0.35).sin() * wave_amp * 1.25 * (0.20 + 0.80 * t);
             let sweep = match params.style {
                 HairGroomStyle::SlickBack => 0.0,
-                HairGroomStyle::Pompadour => dir * 0.24 * frame.half_w * (t * 0.85 + 0.15 * (t * PI).sin()),
-                HairGroomStyle::SideSweep => dir * 0.30 * frame.half_w * t,
-                HairGroomStyle::ShortWave => dir * 0.14 * frame.half_w * t,
+                HairGroomStyle::Pompadour => dir * 0.28 * frame.half_w * (t * 0.78 + 0.22 * (t * PI).sin()),
+                HairGroomStyle::SideSweep => dir * 0.34 * frame.half_w * t,
+                HairGroomStyle::ShortWave => dir * 0.18 * frame.half_w * t,
             };
             let px = start_x + sweep + wave;
-            let py = start_y + (y_mid + r_y * 1.04 - start_y) * t;
+            let py = start_y + (y_mid + r_y * 1.03 - start_y) * t;
             let crest_arch = if params.style == HairGroomStyle::Pompadour {
-                0.42 * (t * PI).sin() * (1.0 - t * 0.45)
+                0.34 * (t * PI).sin() * (1.0 - t * 0.50)
             } else {
-                0.28 * (t * PI).sin()
+                0.24 * (t * PI).sin()
             };
-            let pz = start_z + r_z * (crest_arch - 0.60 * t * t);
-            let lift = (0.0040 * scale) + vol * style_lift * (0.35 + 0.65 * (t * PI).sin()) * (1.0 - 0.30 * u.abs());
+            let pz = start_z + r_z * (crest_arch - 0.42 * t * t);
+            let crown_taper = (1.0 - 0.52 * u.abs()).max(0.28);
+            let lift = (0.0028 * scale) + tier_lift + vol * style_lift * (0.30 + 0.70 * (t * PI).sin()) * crown_taper;
             let (snapped, nrm) = snap_to_head(head, &normals, Vec3::new(px, py, pz), lift);
             pts.push((snapped, nrm));
         }
-        let rad_root = (0.0112 + 0.0026 * (0.5 + 0.5 * seed)) * scale;
-        let rad_tip = rad_root * 0.44;
-        add_fluted_clump(&mut out, &pts, rad_root, rad_tip, flutes, params.groove_depth.max(0.30), op_id);
+        let rad_root = (0.0102 + 0.0018 * (0.5 + 0.5 * seed)) * scale;
+        let rad_tip = rad_root * 0.45;
+        add_fluted_clump(&mut out, &pts, rad_root, rad_tip, flutes, params.groove_depth.max(0.24), op_id);
     }
 
     let side_count = 6usize;
@@ -355,7 +356,7 @@ pub fn make_head_hair_groom(
         add_fluted_clump(&mut out, &sub_pts, 0.0068 * scale, 0.0018 * scale, flutes.min(5), params.groove_depth.max(0.30), op_id);
     }
 
-    out.smooth_angle_deg = Some(75.0);
+    out.smooth_angle_deg = Some(180.0);
     out.weighted_normals = true;
     Ok(out)
 }
