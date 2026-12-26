@@ -320,33 +320,69 @@ pub fn make_head_eyes(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     Ok(out)
 }
 
+fn smooth_snap_to_surface(verts: &[Vec3], normals: &[Vec3], p: Vec3, scale: f64, offset: f64) -> (Vec3, Vec3) {
+    let eps = (0.008 * scale).max(1e-5);
+    let eps2 = eps * eps;
+    let k_max = 8usize;
+    let mut best: SmallVec<[(f64, usize); 8]> = SmallVec::new();
+    for (i, &v) in verts.iter().enumerate() {
+        let d2 = (v - p).dot(v - p);
+        if best.len() < k_max {
+            best.push((d2, i));
+            best.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        } else if d2 < best[k_max - 1].0 {
+            best[k_max - 1] = (d2, i);
+            best.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        }
+    }
+    if best.is_empty() {
+        return (p, Vec3::new(0.0, -1.0, 0.0));
+    }
+    let mut pos = Vec3::ZERO;
+    let mut nrm = Vec3::ZERO;
+    let mut wsum = 0.0;
+    for &(d2, idx) in &best {
+        let w = 1.0 / ((d2 + eps2) * (d2 + eps2));
+        pos = pos + verts[idx] * w;
+        nrm = nrm + normals[idx] * w;
+        wsum += w;
+    }
+    if wsum > 1e-18 {
+        pos = pos * (1.0 / wsum);
+        nrm = nrm * (1.0 / wsum);
+    }
+    let nl = nrm.len();
+    let unit_n = if nl > 1e-9 { nrm * (1.0 / nl) } else { Vec3::new(0.0, -1.0, 0.0) };
+    (pos + unit_n * offset, unit_n)
+}
+
 pub fn make_head_brows(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     if head.verts.is_empty() {
         return Err("head_brows requires non-empty head mesh".into());
     }
     let vn = compute_vertex_normals(head);
-    let aabb = head.aabb();
-    let cx = 0.5 * (aabb.min.x + aabb.max.x);
-    let h = aabb.max.z - aabb.min.z;
-    let brow_z = aabb.min.z + h * 0.658;
-    let y_front = aabb.min.y + 0.14 * (aabb.max.y - aabb.min.y);
-    let span = 0.28 * (aabb.max.x - aabb.min.x).min(0.22);
+    let frame = crate::core::primitives::head_zones::HeadZoneFrame::from_mesh(head);
+    let scale = (frame.height / 0.284).max(0.1);
+    let brow_z = frame.z_min + frame.height * 0.680;
+    let y_front = frame.y_front + frame.depth * 0.14;
+    let span = frame.half_w * 0.66;
 
     let mut out = PolyMesh::new();
     for side in [-1.0_f64, 1.0_f64] {
-        let mut pts = Vec::with_capacity(8);
-        for k in 0..8 {
-            let t = (k as f64) / 7.0;
-            let x = cx + side * (span * (0.16 + 0.86 * t));
-            let arch = (t * std::f64::consts::PI).sin() * 0.0026 + t * 0.0018 - 0.0014;
+        let n_pts = 12usize;
+        let mut pts = Vec::with_capacity(n_pts);
+        for k in 0..n_pts {
+            let t = (k as f64) / ((n_pts - 1) as f64);
+            let x = frame.cx + side * (span * (0.14 + 0.86 * t));
+            let arch = ((t * std::f64::consts::PI).sin() * 0.0036 + (1.0 - t) * -0.0010 + t * -0.0012) * scale;
             let raw = Vec3::new(x, y_front, brow_z + arch);
-            let (snapped, nrm) = snap_to_surface(head, &head.verts, &vn, raw, 0.0026);
+            let (snapped, nrm) = smooth_snap_to_surface(&head.verts, &vn, raw, scale, 0.0022 * scale);
             pts.push((snapped, nrm));
         }
-        add_ribbon(&mut out, &pts, 0.0056, 0.0024, 0.0036, op_id);
+        add_ribbon(&mut out, &pts, 0.0058 * scale, 0.0020 * scale, 0.0028 * scale, op_id);
     }
 
-    out.smooth_angle_deg = Some(75.0);
+    out.smooth_angle_deg = Some(120.0);
     out.weighted_normals = true;
     Ok(out)
 }

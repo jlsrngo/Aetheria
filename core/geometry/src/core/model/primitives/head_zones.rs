@@ -57,9 +57,9 @@ impl HeadZone {
         let sz = (p.z - f.z_min) / f.height;
         let front = smoothstep(-0.15, 0.35, -n.y);
         match self {
-            Self::Glabella => gauss3(ax, sy, sz, 0.0, 0.14, 0.72, 0.14, 0.22, 0.055) * front,
-            Self::BrowRidge => gauss3(ax, sy, sz, 0.34, 0.18, 0.73, 0.22, 0.24, 0.050) * front,
-            Self::BrowInner => gauss3(ax, sy, sz, 0.16, 0.14, 0.71, 0.12, 0.22, 0.045) * front,
+            Self::Glabella => gauss3(ax, sy, sz, 0.0, 0.14, 0.695, 0.13, 0.22, 0.048) * front,
+            Self::BrowRidge => gauss3(ax, sy, sz, 0.34, 0.16, 0.700, 0.23, 0.24, 0.045) * front,
+            Self::BrowInner => gauss3(ax, sy, sz, 0.16, 0.14, 0.688, 0.12, 0.22, 0.042) * front,
             Self::CheekHollow => gauss3(ax, sy, sz, 0.42, 0.28, 0.49, 0.16, 0.20, 0.085) * front,
             Self::Zygomatic => gauss3(ax, sy, sz, 0.42, 0.22, 0.60, 0.18, 0.22, 0.065) * front,
             Self::Jawline => gauss3(ax, sy, sz, 0.44, 0.34, 0.40, 0.18, 0.24, 0.075),
