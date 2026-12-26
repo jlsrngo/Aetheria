@@ -7,6 +7,7 @@ use std::f64::consts::PI;
 
 pub mod basic;
 pub mod extra;
+pub mod head_base_mesh;
 pub mod loft_refine;
 pub mod nurbs_patch;
 pub mod sheet;
@@ -21,6 +22,7 @@ pub use basic::{
     try_make_cylinder, try_make_sphere, try_make_torus,
 };
 pub use extra::{make_monkey, make_quadsphere};
+pub use head_base_mesh::{make_head_base_mesh, HeadBaseMeshParams};
 pub use nurbs_patch::{make_nurbs_patch, make_nurbs_patch_ex, NurbsPatchOptions};
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
 pub use text_gear::{make_gear, make_text_3d};

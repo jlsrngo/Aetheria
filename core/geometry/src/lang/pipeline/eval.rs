@@ -678,6 +678,53 @@ impl<'a> Parser<'a> {
                 };
                 crate::core::primitives::make_sphere(r, segs, rings, op_id)
             }
+            "head_base_mesh" | "head" => {
+                let mut p = crate::core::primitives::HeadBaseMeshParams::default();
+                p.scale = get_num_any(0, &["scale", "s"], Some(1.0))?;
+                if let Some(v) = kw.get("jaw_width") {
+                    p.jaw_width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("chin_proj") {
+                    p.chin_proj = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("cheek_width") {
+                    p.cheek_width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("brow_prominence") {
+                    p.brow_prominence = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("nose_length") {
+                    p.nose_length = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("nose_width") {
+                    p.nose_width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("nose_proj") {
+                    p.nose_proj = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("eye_spacing") {
+                    p.eye_spacing = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("eye_depth") {
+                    p.eye_depth = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("lip_fullness") {
+                    p.lip_fullness = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("mouth_width") {
+                    p.mouth_width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("neck_width") {
+                    p.neck_width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("ear_size") {
+                    p.ear_size = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("subsurf") {
+                    p.subsurf_levels = whole_count(v.as_num(&ctx)?, &ctx)?.min(2);
+                }
+                crate::core::primitives::make_head_base_mesh(&p, op_id)?
+            }
             "torus" => {
                 let maj = get_num_any(0, &["R", "major"], None)?;
                 let min = get_num_any(1, &["r", "minor"], None)?;

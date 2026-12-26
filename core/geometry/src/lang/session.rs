@@ -9,7 +9,7 @@ use crate::core::scene::SceneTransaction;
 use crate::core::{MeshFeatures, Scene};
 
 pub const MAX_FORMA_SCRIPT_BYTES: usize = 65_536;
-pub const MAX_GENERATED_TRIS: usize = 65_536;
+pub const MAX_GENERATED_TRIS: usize = 262_144;
 
 pub fn new_sandboxed_forma_scene() -> Scene {
     let mut scene = Scene::new();
