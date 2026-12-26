@@ -166,6 +166,30 @@ pub(super) fn refine_loft_rings(
         u[s + 1] = u[s] + avg_len.max((z[s + 1] - z[s]).abs()).max(1e-9);
     }
 
+    let mut mz = pchip_slopes(&u, &z);
+    for i in 0..(k - 1) {
+        let hi = (u[i + 1] - u[i]).max(1e-12);
+        let d = (z[i + 1] - z[i]) / hi;
+        if d.abs() <= 1e-15 {
+            mz[i] = 0.0;
+            mz[i + 1] = 0.0;
+        } else {
+            if mz[i] * d < 0.0 {
+                mz[i] = 0.0;
+            }
+            if mz[i + 1] * d < 0.0 {
+                mz[i + 1] = 0.0;
+            }
+            let alpha = mz[i] / d;
+            let beta = mz[i + 1] / d;
+            let r2 = alpha * alpha + beta * beta;
+            if r2 > 9.0 {
+                let tau = 3.0 / r2.sqrt();
+                mz[i] = tau * alpha * d;
+                mz[i + 1] = tau * beta * d;
+            }
+        }
+    }
     let mut mx = vec![vec![0.0; k]; segs];
     let mut my = vec![vec![0.0; k]; segs];
     for i in 0..segs {
@@ -183,7 +207,7 @@ pub(super) fn refine_loft_rings(
                 [
                     eval_hermite(u[s], u[s + 1], rings[s].1[i].0, rings[s + 1].1[i].0, mx[i][s], mx[i][s + 1], t),
                     eval_hermite(u[s], u[s + 1], rings[s].1[i].1, rings[s + 1].1[i].1, my[i][s], my[i][s + 1], t),
-                    z[s] + (z[s + 1] - z[s]) * t,
+                    eval_hermite(u[s], u[s + 1], z[s], z[s + 1], mz[s], mz[s + 1], t),
                 ]
             };
             let pts: Vec<[f64; 3]> = (0..=6).map(|j| sample_pt(j as f64 / 6.0)).collect();
@@ -268,7 +292,7 @@ pub(super) fn refine_loft_rings(
 
             for step in 1..n_sub {
                 let t = (step as f64) / (n_sub as f64);
-                let zt = z[s] + (z[s + 1] - z[s]) * t;
+                let zt = eval_hermite(u[s], u[s + 1], z[s], z[s + 1], mz[s], mz[s + 1], t);
                 let mut ring_t = Vec::with_capacity(segs);
                 for i in 0..segs {
                     let xt = eval_hermite(

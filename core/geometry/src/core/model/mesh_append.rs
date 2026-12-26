@@ -203,11 +203,13 @@ impl PolyMesh {
                 }
             }
         }
-        self.smooth_angle_deg = match (self.smooth_angle_deg, other.smooth_angle_deg) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        self.weighted_normals |= other.weighted_normals;
+        if offset == 0 && face_offset == 0 {
+            self.smooth_angle_deg = other.smooth_angle_deg;
+            self.weighted_normals = other.weighted_normals;
+        } else if let (Some(a), Some(b)) = (self.smooth_angle_deg, other.smooth_angle_deg) {
+            self.smooth_angle_deg = Some(a.max(b));
+            self.weighted_normals |= other.weighted_normals;
+        }
     }
 
     pub fn tag_histogram(&self) -> BTreeMap<String, usize> {
