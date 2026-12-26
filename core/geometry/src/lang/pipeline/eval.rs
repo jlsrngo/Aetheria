@@ -681,6 +681,9 @@ impl<'a> Parser<'a> {
             "head_base_mesh" | "head" => {
                 let mut p = crate::core::primitives::HeadBaseMeshParams::default();
                 p.scale = get_num_any(0, &["scale", "s"], Some(1.0))?;
+                if let Some(v) = kw.get("male") {
+                    p.male = v.as_num(&ctx)?;
+                }
                 if let Some(v) = kw.get("jaw_width") {
                     p.jaw_width = v.as_num(&ctx)?;
                 }
