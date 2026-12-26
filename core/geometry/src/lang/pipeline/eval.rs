@@ -778,6 +778,42 @@ impl<'a> Parser<'a> {
                     .as_mesh(&ctx)?;
                 crate::core::primitives::make_head_brows(&target, op_id)?
             }
+            "head_hair_groom" => {
+                let target = pos
+                    .first()
+                    .or_else(|| kw.get("head"))
+                    .ok_or_else(|| format!("{ctx}: head_hair_groom requires head mesh argument"))?
+                    .as_mesh(&ctx)?;
+                let mut gp = crate::core::primitives::HeadHairGroomParams::default();
+                if let Some(v) = kw.get("style") {
+                    gp.style = crate::core::primitives::HairGroomStyle::parse(&v.as_str(&ctx)?)?;
+                }
+                if let Some(v) = kw.get("part") {
+                    gp.part_x = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("volume") {
+                    gp.volume = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("wave_amp") {
+                    gp.wave_amp = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("wave_freq") {
+                    gp.wave_freq = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("clumps") {
+                    gp.clump_count = whole_count(v.as_num(&ctx)?, &ctx)?;
+                }
+                if let Some(v) = kw.get("strands") {
+                    gp.strands_per_clump = whole_count(v.as_num(&ctx)?, &ctx)?;
+                }
+                if let Some(v) = kw.get("groove") {
+                    gp.groove_depth = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("hero_lock") {
+                    gp.hero_lock = crate::core::primitives::HeroLockStyle::parse(&v.as_str(&ctx)?)?;
+                }
+                crate::core::primitives::make_head_hair_groom(&target, &gp, op_id)?
+            }
             "head_sculpt" => {
                 let target = pos
                     .first()

@@ -9,6 +9,7 @@ pub mod basic;
 pub mod extra;
 pub mod head_base_mesh;
 pub mod head_hair;
+pub mod head_hair_groom;
 pub mod head_zones;
 pub mod human_base_mesh;
 pub mod loft_refine;
@@ -27,6 +28,7 @@ pub use basic::{
 pub use extra::{make_monkey, make_quadsphere};
 pub use head_base_mesh::{make_head_base_mesh, HeadBaseMeshParams};
 pub use head_hair::{make_head_brows, make_head_hair_cc0_short, make_head_hair_strands};
+pub use head_hair_groom::{make_head_hair_groom, HairGroomStyle, HeadHairGroomParams, HeroLockStyle};
 pub use head_zones::{apply_head_sculpt_layer, HeadSculptLayer, HeadSculptOp, HeadZone, HeadZoneFrame};
 pub use human_base_mesh::{make_human_base_mesh, HumanBaseMeshParams};
 pub use nurbs_patch::{make_nurbs_patch, make_nurbs_patch_ex, NurbsPatchOptions};

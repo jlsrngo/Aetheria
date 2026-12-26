@@ -642,7 +642,11 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
             let key_dir = normalize(vec3<f32>(-0.58, 0.48, 0.66));
             let fill_dir = normalize(vec3<f32>(0.76, 0.18, 0.62));
             let rim_dir = normalize(vec3<f32>(0.28, 0.56, -0.78));
-            let key_d = max(dot(n, key_dir), 0.0) * mix(0.45, 1.0, shadow_vis);
+            let card_mask = obj.extra_material.z >= 0.0;
+            let card_shadow = select(shadow_vis, max(shadow_vis, 0.88), card_mask);
+            let raw_key = dot(n, key_dir);
+            let key_wrap = select(max(raw_key, 0.0), clamp(raw_key * 0.5 + 0.5, 0.40, 1.0), card_mask);
+            let key_d = key_wrap * mix(0.45, 1.0, card_shadow);
             let fill_d = max(dot(n, fill_dir), 0.0);
             let rim_d = max(dot(n, rim_dir), 0.0);
             let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
