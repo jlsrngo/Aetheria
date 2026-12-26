@@ -295,14 +295,14 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
 
         if let Some(ref fx) = req.stroke_fx {
             match fx {
-                UnifiedStrokeFxInput::AnimeStroke {
+                UnifiedStrokeFxInput::StrokeFx {
                     entity_id,
                     points,
                     radial_sides,
                     color,
                     emissive,
                 } => {
-                    let spec = geometry::stroke_fx::AnimeStrokeSpec {
+                    let spec = geometry::stroke_fx::StrokeSpec {
                         points: points.clone(),
                         radial_sides: radial_sides.unwrap_or(4),
                         color: color.unwrap_or([1.0, 0.96, 0.85, 1.0]),

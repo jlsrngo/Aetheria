@@ -14,7 +14,7 @@ It answers: **what is being built, what parts and spatial relationships are requ
 
 Construction owns:
 - semantic construction vocabulary and grammar (`grammar.rs`);
-- construction intermediate representation (`ConstructionIr`, `ComponentNode`, `SemanticConstraint`, `SpatialRelation` in `ir.rs`, including `AnimeStroke`, `SlashArc`, and non-destructive `ModifierOp::Stack`);
+- construction intermediate representation (`ConstructionIr`, `ComponentNode`, `SemanticConstraint`, `SpatialRelation` in `ir.rs`, including `StrokeFx`, `SlashArc`, and non-destructive `ModifierOp::Stack`);
 - dependency resolution, spatial placement (`FlushWith`, symmetry hints, overall bounds), and plan validation (`planner.rs`);
 - translation from semantic construction plans into transactional `FormaSession` operations;
 - construction-level diagnostics and rig/material group tagging (`rig_groups`, material slots).

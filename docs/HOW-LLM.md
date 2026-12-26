@@ -30,7 +30,7 @@ User Instruction
 
 | Stage | Contract / Schema | Grammar | Primary Tool |
 |---|---|---|---|
-| Geometry & Assembly | `ConstructionIr` (`AnimeStroke`, `SlashArc`, `ModifierOp::Stack`) / Forma-Pipe | [`grammar/forma_pipe.gbnf`](../grammar/forma_pipe.gbnf) | `rig_studio` (`universal_build`, `unified_character`, `forma_pipe`) |
+| Geometry & Assembly | `ConstructionIr` (`StrokeFx`, `SlashArc`, `ModifierOp::Stack`) / Forma-Pipe | [`grammar/forma_pipe.gbnf`](../grammar/forma_pipe.gbnf) | `rig_studio` (`universal_build`, `unified_character`, `forma_pipe`) |
 | Rigging & Skinning | Rig-Pipe + `ShapeKeyBank` | [`grammar/aetheria_rig.gbnf`](../grammar/aetheria_rig.gbnf) | `rig_studio` (`unified_character`, `describe` topic `"capabilities"`) |
 | Motion & Physics | `aetheria.universal-motion/v1` | [`grammar/aetheria_motion.gbnf`](../grammar/aetheria_motion.gbnf) | `universal_motion` (`validate`, `evaluate`, `edit_effects`, `apply`) |
 | Materials & Style | `MaterialDocument` + `StylePack` | [`grammar/aetheria_material.gbnf`](../grammar/aetheria_material.gbnf) | `rig_studio` (`describe` topic `"styles"` / `"material"`) |
