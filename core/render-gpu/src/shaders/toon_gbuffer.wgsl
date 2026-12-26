@@ -650,11 +650,11 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
             let fill_d = max(dot(n, fill_dir), 0.0);
             let rim_d = max(dot(n, rim_dir), 0.0);
             let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-            let ambient_c = mix(vec3<f32>(0.20, 0.20, 0.21), vec3<f32>(0.32, 0.33, 0.35), hemi);
+            let ambient_c = mix(vec3<f32>(0.13, 0.12, 0.12), vec3<f32>(0.24, 0.24, 0.25), hemi);
             let irradiance = ambient_c
-                + vec3<f32>(0.92, 0.89, 0.84) * key_d * 0.88
-                + vec3<f32>(0.76, 0.82, 0.92) * fill_d * 0.26
-                + vec3<f32>(0.96, 0.94, 0.90) * rim_d * 0.22;
+                + vec3<f32>(0.96, 0.91, 0.84) * key_d * 0.95
+                + vec3<f32>(0.76, 0.82, 0.92) * fill_d * 0.22
+                + vec3<f32>(0.96, 0.94, 0.90) * rim_d * 0.26;
             var pbr_col = lin_base * irradiance;
             if (has_orm) {
                 pbr_col = pbr_col * mix(0.45, 1.0, orm_ao);
@@ -757,11 +757,11 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         let fill_d = max(dot(n, fill_dir), 0.0);
         let rim_d = max(dot(n, rim_dir), 0.0);
         let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-        let ambient_c = mix(vec3<f32>(0.20, 0.20, 0.21), vec3<f32>(0.32, 0.33, 0.35), hemi);
+        let ambient_c = mix(vec3<f32>(0.13, 0.12, 0.12), vec3<f32>(0.24, 0.24, 0.25), hemi);
         let irradiance = ambient_c
-            + vec3<f32>(0.92, 0.89, 0.84) * key_d * 0.88
-            + vec3<f32>(0.76, 0.82, 0.92) * fill_d * 0.26
-            + vec3<f32>(0.96, 0.94, 0.90) * rim_d * 0.22;
+            + vec3<f32>(0.96, 0.91, 0.84) * key_d * 0.95
+            + vec3<f32>(0.76, 0.82, 0.92) * fill_d * 0.22
+            + vec3<f32>(0.96, 0.94, 0.90) * rim_d * 0.26;
         var pbr_col = lin_base * irradiance;
         if (has_orm) {
             pbr_col = pbr_col * mix(0.45, 1.0, orm_ao);

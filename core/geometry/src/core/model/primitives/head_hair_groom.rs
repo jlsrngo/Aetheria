@@ -248,9 +248,9 @@ pub fn make_head_hair_groom(
     let r_z = frame.height * 0.22;
 
     let style_lift = match params.style {
-        HairGroomStyle::Pompadour => 1.35,
-        HairGroomStyle::SideSweep => 1.05,
-        HairGroomStyle::ShortWave => 0.95,
+        HairGroomStyle::Pompadour => 1.65,
+        HairGroomStyle::SideSweep => 1.15,
+        HairGroomStyle::ShortWave => 1.0,
         HairGroomStyle::SlickBack => 0.72,
     };
 
@@ -258,31 +258,36 @@ pub fn make_head_hair_groom(
         let u = -1.0 + 2.0 * (ci as f64) / ((clumps - 1).max(1) as f64);
         let dir = if u >= part { 1.0 } else { -1.0 };
         let seed = ((ci as f64) * 1.73).sin();
-        let start_x = frame.cx + u * r_x * 0.82;
-        let start_y = frame.y_front + frame.depth * (0.20 + 0.14 * u.abs());
-        let start_z = z_crown + r_z * (0.14 - 0.24 * u.abs());
+        let start_x = frame.cx + u * r_x * 0.84;
+        let start_y = frame.y_front + frame.depth * (0.18 + 0.14 * u.abs());
+        let start_z = z_crown + r_z * (0.16 - 0.24 * u.abs());
 
-        let n_pts = 10usize;
+        let n_pts = 14usize;
         let mut pts = Vec::with_capacity(n_pts);
         for k in 0..n_pts {
             let t = (k as f64) / ((n_pts - 1) as f64);
-            let wave = (t * wave_freq * PI + ci as f64 * 0.65).sin() * wave_amp * (0.35 + 0.65 * t);
+            let wave = (t * wave_freq * PI * 1.25 + ci as f64 * 0.55).sin() * wave_amp * 1.65 * (0.25 + 0.75 * t);
             let sweep = match params.style {
                 HairGroomStyle::SlickBack => 0.0,
-                HairGroomStyle::Pompadour => dir * 0.18 * frame.half_w * t,
-                HairGroomStyle::SideSweep => dir * 0.28 * frame.half_w * t,
-                HairGroomStyle::ShortWave => dir * 0.12 * frame.half_w * t,
+                HairGroomStyle::Pompadour => dir * 0.24 * frame.half_w * (t * 0.85 + 0.15 * (t * PI).sin()),
+                HairGroomStyle::SideSweep => dir * 0.30 * frame.half_w * t,
+                HairGroomStyle::ShortWave => dir * 0.14 * frame.half_w * t,
             };
             let px = start_x + sweep + wave;
-            let py = start_y + (y_mid + r_y * 1.02 - start_y) * t;
-            let pz = start_z + r_z * (0.26 * (t * PI).sin() - 0.62 * t * t);
-            let lift = (0.0028 * scale) + vol * style_lift * (0.25 + 0.75 * (t * PI).sin()) * (1.0 - 0.35 * u.abs());
+            let py = start_y + (y_mid + r_y * 1.04 - start_y) * t;
+            let crest_arch = if params.style == HairGroomStyle::Pompadour {
+                0.42 * (t * PI).sin() * (1.0 - t * 0.45)
+            } else {
+                0.28 * (t * PI).sin()
+            };
+            let pz = start_z + r_z * (crest_arch - 0.60 * t * t);
+            let lift = (0.0040 * scale) + vol * style_lift * (0.35 + 0.65 * (t * PI).sin()) * (1.0 - 0.30 * u.abs());
             let (snapped, nrm) = snap_to_head(head, &normals, Vec3::new(px, py, pz), lift);
             pts.push((snapped, nrm));
         }
-        let rad_root = (0.0095 + 0.0022 * (0.5 + 0.5 * seed)) * scale;
-        let rad_tip = rad_root * 0.42;
-        add_fluted_clump(&mut out, &pts, rad_root, rad_tip, flutes, params.groove_depth, op_id);
+        let rad_root = (0.0112 + 0.0026 * (0.5 + 0.5 * seed)) * scale;
+        let rad_tip = rad_root * 0.44;
+        add_fluted_clump(&mut out, &pts, rad_root, rad_tip, flutes, params.groove_depth.max(0.30), op_id);
     }
 
     let side_count = 6usize;
@@ -322,21 +327,32 @@ pub fn make_head_hair_groom(
 
     if params.hero_lock == HeroLockStyle::SCurl {
         let anchor_raw = Vec3::new(
-            frame.cx - frame.half_w * 0.22,
-            frame.y_front + frame.depth * 0.18,
+            frame.cx - frame.half_w * 0.18,
+            frame.y_front + frame.depth * 0.17,
             frame.z_min + frame.height * 0.90,
         );
-        let (anchor, anrm) = snap_to_head(head, &normals, anchor_raw, 0.006 * scale);
-        let mut pts = Vec::with_capacity(14);
-        for k in 0..14 {
-            let t = (k as f64) / 13.0;
-            let dx = -0.016 * (t * PI).sin() * scale + 0.020 * t * t * scale;
-            let dy = -0.014 * (t * 0.85 * PI).sin() * scale;
-            let dz = -0.048 * t * scale + 0.008 * (t * t) * scale;
+        let (anchor, anrm) = snap_to_head(head, &normals, anchor_raw, 0.011 * scale);
+        let mut pts = Vec::with_capacity(20);
+        for k in 0..20 {
+            let t = (k as f64) / 19.0;
+            let dx = -0.022 * (t * 1.05 * PI).sin() * scale + 0.028 * t * t * scale;
+            let dy = -0.026 * (t * 0.90 * PI).sin() * scale;
+            let dz = -0.056 * t * scale + 0.016 * (t * t) * scale;
             let p = anchor + Vec3::new(dx, dy, dz);
             pts.push((p, anrm));
         }
-        add_fluted_clump(&mut out, &pts, 0.0072 * scale, 0.0020 * scale, flutes.min(5), params.groove_depth, op_id);
+        add_fluted_clump(&mut out, &pts, 0.0108 * scale, 0.0022 * scale, flutes.min(6), params.groove_depth.max(0.32), op_id);
+
+        let sub_anchor = anchor + Vec3::new(0.009 * scale, 0.002 * scale, 0.002 * scale);
+        let mut sub_pts = Vec::with_capacity(16);
+        for k in 0..16 {
+            let t = (k as f64) / 15.0;
+            let dx = -0.016 * (t * 1.05 * PI).sin() * scale + 0.022 * t * t * scale;
+            let dy = -0.022 * (t * 0.90 * PI).sin() * scale;
+            let dz = -0.048 * t * scale + 0.012 * (t * t) * scale;
+            sub_pts.push((sub_anchor + Vec3::new(dx, dy, dz), anrm));
+        }
+        add_fluted_clump(&mut out, &sub_pts, 0.0068 * scale, 0.0018 * scale, flutes.min(5), params.groove_depth.max(0.30), op_id);
     }
 
     out.smooth_angle_deg = Some(75.0);

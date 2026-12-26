@@ -334,16 +334,16 @@ pub fn make_head_brows(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> 
 
     let mut out = PolyMesh::new();
     for side in [-1.0_f64, 1.0_f64] {
-        let mut pts = Vec::with_capacity(6);
-        for k in 0..6 {
-            let t = (k as f64) / 5.0;
-            let x = cx + side * (span * (0.28 + 0.78 * t));
-            let arch = (t * std::f64::consts::PI).sin() * 0.0032 - t * 0.0012;
+        let mut pts = Vec::with_capacity(8);
+        for k in 0..8 {
+            let t = (k as f64) / 7.0;
+            let x = cx + side * (span * (0.18 + 0.88 * t));
+            let arch = (t * std::f64::consts::PI).sin() * 0.0040 + t * 0.0042 - 0.0028;
             let raw = Vec3::new(x, y_front, brow_z + arch);
-            let (snapped, nrm) = snap_to_surface(head, &head.verts, &vn, raw, 0.0020);
+            let (snapped, nrm) = snap_to_surface(head, &head.verts, &vn, raw, 0.0028);
             pts.push((snapped, nrm));
         }
-        add_ribbon(&mut out, &pts, 0.0034, 0.0014, 0.0022, op_id);
+        add_ribbon(&mut out, &pts, 0.0052, 0.0020, 0.0038, op_id);
     }
 
     out.smooth_angle_deg = Some(75.0);
