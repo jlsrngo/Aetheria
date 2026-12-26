@@ -573,7 +573,9 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         let is_flat_band = (frame.scene_params.w >= 0.75) && (frame.scene_params.w < 1.5);
         var band_curve = smooth_band;
         if (is_smooth_pbr) {
-            band_curve = clamp(ndotl * 0.5 + 0.5, 0.0, 1.0);
+            let key_lambert = max(ndotl, 0.0);
+            let wrap_d = clamp((ndotl + 0.14) / 1.14, 0.0, 1.0);
+            band_curve = mix(key_lambert, wrap_d * wrap_d, 0.25);
         } else if (is_flat_band) {
             band_curve = 1.0;
         } else if (frame.scene_params.w >= 1.5) {
@@ -635,7 +637,37 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         } else {
             col = col + obj.emissive_factor.rgb;
         }
-        col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
+        if (is_smooth_pbr) {
+            let lin_base = tex.rgb * clamp(obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+            let key_dir = normalize(vec3<f32>(-0.58, 0.48, 0.66));
+            let fill_dir = normalize(vec3<f32>(0.76, 0.18, 0.62));
+            let rim_dir = normalize(vec3<f32>(0.28, 0.56, -0.78));
+            let key_d = max(dot(n, key_dir), 0.0) * mix(0.45, 1.0, shadow_vis);
+            let fill_d = max(dot(n, fill_dir), 0.0);
+            let rim_d = max(dot(n, rim_dir), 0.0);
+            let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+            let ambient_c = mix(vec3<f32>(0.20, 0.20, 0.21), vec3<f32>(0.32, 0.33, 0.35), hemi);
+            let irradiance = ambient_c
+                + vec3<f32>(0.92, 0.89, 0.84) * key_d * 0.88
+                + vec3<f32>(0.76, 0.82, 0.92) * fill_d * 0.26
+                + vec3<f32>(0.96, 0.94, 0.90) * rim_d * 0.22;
+            var pbr_col = lin_base * irradiance;
+            if (has_orm) {
+                pbr_col = pbr_col * mix(0.45, 1.0, orm_ao);
+            }
+            let h_key = normalize(key_dir + v);
+            let ndoth_k = max(dot(n, h_key), 0.0);
+            let spec_exp = mix(10.0, 64.0, 1.0 - eff_rough);
+            let spec_k = pow(ndoth_k, spec_exp) * key_d * mix(0.06, 0.18, 1.0 - eff_rough);
+            pbr_col = pbr_col + vec3<f32>(1.0, 0.97, 0.92) * spec_k;
+            let ndotv_p = max(dot(n, v), 0.0);
+            let fres_rim = pow(1.0 - ndotv_p, 3.2) * (0.25 + 0.75 * rim_d) * 0.14;
+            pbr_col = pbr_col + vec3<f32>(0.95, 0.93, 0.90) * fres_rim;
+            let mapped = pbr_col / (pbr_col + vec3<f32>(1.0));
+            col = linear_to_srgb_vec3(clamp(mix(pbr_col, mapped * 1.65, 0.35), vec3<f32>(0.0), vec3<f32>(1.0)));
+        } else {
+            col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
+        }
         let dist = length(frame.camera_pos.xyz - in.world_pos);
         let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
         col = mix(col, frame.fog_color.rgb, fog_f);
@@ -675,7 +707,9 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
     let is_flat_band = (frame.scene_params.w >= 0.75) && (frame.scene_params.w < 1.5);
     var band_curve = smoothstep(0.06, 0.14, ndotl);
     if (is_smooth_pbr) {
-        band_curve = clamp(ndotl * 0.5 + 0.5, 0.0, 1.0);
+        let key_lambert = max(ndotl, 0.0);
+        let wrap_d = clamp((ndotl + 0.14) / 1.14, 0.0, 1.0);
+        band_curve = mix(key_lambert, wrap_d * wrap_d, 0.25);
     } else if (is_flat_band) {
         band_curve = 1.0;
     } else if (frame.scene_params.w >= 2.5) {
@@ -710,7 +744,37 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         col = clamp(col + eval_extra_lights_and_ibl(in.world_pos, n, v, b_col, eff_rough, is_flat_band), vec3<f32>(0.0), vec3<f32>(2.0));
     }
     col = col + obj.emissive_factor.rgb;
-    col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
+    if (is_smooth_pbr) {
+        let lin_base = clamp(obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let key_dir = normalize(vec3<f32>(-0.58, 0.48, 0.66));
+        let fill_dir = normalize(vec3<f32>(0.76, 0.18, 0.62));
+        let rim_dir = normalize(vec3<f32>(0.28, 0.56, -0.78));
+        let key_d = max(dot(n, key_dir), 0.0) * mix(0.45, 1.0, shadow_vis);
+        let fill_d = max(dot(n, fill_dir), 0.0);
+        let rim_d = max(dot(n, rim_dir), 0.0);
+        let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+        let ambient_c = mix(vec3<f32>(0.20, 0.20, 0.21), vec3<f32>(0.32, 0.33, 0.35), hemi);
+        let irradiance = ambient_c
+            + vec3<f32>(0.92, 0.89, 0.84) * key_d * 0.88
+            + vec3<f32>(0.76, 0.82, 0.92) * fill_d * 0.26
+            + vec3<f32>(0.96, 0.94, 0.90) * rim_d * 0.22;
+        var pbr_col = lin_base * irradiance;
+        if (has_orm) {
+            pbr_col = pbr_col * mix(0.45, 1.0, orm_ao);
+        }
+        let h_key = normalize(key_dir + v);
+        let ndoth_k = max(dot(n, h_key), 0.0);
+        let spec_exp = mix(10.0, 64.0, 1.0 - eff_rough);
+        let spec_k = pow(ndoth_k, spec_exp) * key_d * mix(0.06, 0.18, 1.0 - eff_rough);
+        pbr_col = pbr_col + vec3<f32>(1.0, 0.97, 0.92) * spec_k;
+        let ndotv_p = max(dot(n, v), 0.0);
+        let fres_rim = pow(1.0 - ndotv_p, 3.2) * (0.25 + 0.75 * rim_d) * 0.14;
+        pbr_col = pbr_col + vec3<f32>(0.95, 0.93, 0.90) * fres_rim;
+        let mapped = pbr_col / (pbr_col + vec3<f32>(1.0));
+        col = linear_to_srgb_vec3(clamp(mix(pbr_col, mapped * 1.65, 0.35), vec3<f32>(0.0), vec3<f32>(1.0)));
+    } else {
+        col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
+    }
 
     let dist = length(frame.camera_pos.xyz - in.world_pos);
     let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
