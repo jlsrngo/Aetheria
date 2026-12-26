@@ -8,3 +8,4 @@ Included assets (geometry only, group "body", zero MakeHuman AGPL source code):
 - cc0_head.obj: head/neck subset (y >= 5.65 decimeters, 4,387 verts, 4,358 quads)
 - cc0_head_targets.txt: 13 vertex-exact facial & expression morph targets (male, jaw_width, chin_square, chin_proj, cheek_width, nose_width, nose_proj, nose_length, mouth_width, lip_fullness, smile, eyes_closed, ear_size)
 - cc0_human_body.obj: full human body (13,380 verts, 13,378 quads, Z-up meters, base at Z=0)
+- cc0_hair_short.obj: short swept hair (MakeHuman System Assets short04, https://files.makehumancommunity.org/asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip, CC0 1.0 Universal, 865 verts, 525 faces, Z-up meters)

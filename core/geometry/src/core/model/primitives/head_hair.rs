@@ -1,6 +1,8 @@
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
-use smallvec::smallvec;
+use smallvec::{smallvec, SmallVec};
+
+const CC0_HAIR_SHORT_OBJ: &str = include_str!("../../../../assets/cc0_hair_short.obj");
 
 fn snap_to_surface(target: &PolyMesh, verts: &[Vec3], normals: &[Vec3], p: Vec3, offset: f64) -> (Vec3, Vec3) {
     let mut best_i = 0usize;
@@ -190,6 +192,102 @@ pub fn make_head_hair_strands(head: &PolyMesh, part_side: f64, op_id: u32) -> Re
     Ok(out)
 }
 
+pub fn make_head_hair_cc0_short(head: &PolyMesh, subsurf_levels: usize, op_id: u32) -> Result<PolyMesh, String> {
+    if head.verts.is_empty() {
+        return Err("head_hair requires non-empty head mesh".into());
+    }
+    let mut mesh = PolyMesh::new();
+    for line in CC0_HAIR_SHORT_OBJ.lines() {
+        let mut it = line.split_whitespace();
+        match it.next() {
+            Some("v") => {
+                let (Some(xs), Some(ys), Some(zs)) = (it.next(), it.next(), it.next()) else {
+                    continue;
+                };
+                let (Ok(x), Ok(y), Ok(z)) = (xs.parse::<f64>(), ys.parse::<f64>(), zs.parse::<f64>()) else {
+                    continue;
+                };
+                mesh.add_vert(Vec3::new(x, y, z));
+            }
+            Some("f") => {
+                let mut face: SmallVec<[usize; 4]> = SmallVec::new();
+                for tok in it {
+                    let idx_s = tok.split('/').next().unwrap_or(tok);
+                    if let Ok(idx_1) = idx_s.parse::<usize>() {
+                        if idx_1 >= 1 && idx_1 <= mesh.verts.len() {
+                            face.push(idx_1 - 1);
+                        }
+                    }
+                }
+                if face.len() >= 3 {
+                    mesh.add_face(face, op_id, None);
+                }
+            }
+            _ => {}
+        }
+    }
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("failed to parse embedded cc0_hair_short.obj".into());
+    }
+
+    let aabb = head.aabb();
+    let h = (aabb.max.z - aabb.min.z).max(1e-6);
+    let z_cut = aabb.min.z + 0.50 * h;
+    let mut c_min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut c_max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut found = false;
+    for &v in &head.verts {
+        if v.z >= z_cut {
+            c_min.x = c_min.x.min(v.x);
+            c_min.y = c_min.y.min(v.y);
+            c_min.z = c_min.z.min(v.z);
+            c_max.x = c_max.x.max(v.x);
+            c_max.y = c_max.y.max(v.y);
+            c_max.z = c_max.z.max(v.z);
+            found = true;
+        }
+    }
+    if found {
+        let ref_min = Vec3::new(-0.0879, -0.1608, 0.1400);
+        let ref_max = Vec3::new(0.0879, 0.0392, 0.2841);
+        let ref_size = Vec3::new(
+            (ref_max.x - ref_min.x).max(1e-6),
+            (ref_max.y - ref_min.y).max(1e-6),
+            (ref_max.z - ref_min.z).max(1e-6),
+        );
+        let cur_size = Vec3::new(
+            (c_max.x - c_min.x).max(1e-6),
+            (c_max.y - c_min.y).max(1e-6),
+            (c_max.z - c_min.z).max(1e-6),
+        );
+        let sx = (cur_size.x / ref_size.x) * 1.055;
+        let sy = (cur_size.y / ref_size.y) * 1.060;
+        let sz = (cur_size.z / ref_size.z) * 1.025;
+        let ref_cx = 0.5 * (ref_min.x + ref_max.x);
+        let ref_cy = 0.5 * (ref_min.y + ref_max.y);
+        let cur_cx = 0.5 * (c_min.x + c_max.x);
+        let cur_cy = 0.5 * (c_min.y + c_max.y);
+        let top_gap = 0.0085 * (h / 0.2841);
+        for v in &mut mesh.verts {
+            v.x = cur_cx + (v.x - ref_cx) * sx;
+            v.y = cur_cy + (v.y - ref_cy) * sy;
+            v.z = c_max.z + top_gap + (v.z - ref_max.z) * sz;
+        }
+    }
+
+    mesh.smooth_angle_deg = Some(75.0);
+    mesh.weighted_normals = true;
+    let out = if subsurf_levels > 0 {
+        let mut s = crate::core::ops::subsurf_catmull_clark(&mesh, subsurf_levels.min(2), op_id);
+        s.smooth_angle_deg = Some(75.0);
+        s.weighted_normals = true;
+        s
+    } else {
+        mesh
+    };
+    Ok(out)
+}
+
 pub fn make_head_brows(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     if head.verts.is_empty() {
         return Err("head_brows requires non-empty head mesh".into());
@@ -238,10 +336,13 @@ mod tests {
         };
         let head = make_head_base_mesh(&p, 1).expect("morphed head");
         let hair = make_head_hair_strands(&head, 0.35, 2).expect("hair strands");
+        let short_hair = make_head_hair_cc0_short(&head, 1, 4).expect("cc0 short hair");
         let brows = make_head_brows(&head, 3).expect("brows");
         assert!(hair.faces.len() > 500, "expected layered hair cards");
+        assert!(short_hair.faces.len() > 1000, "expected subdivided cc0 hair");
         assert!(brows.faces.len() >= 20, "expected eyebrow strips");
         assert!(hair.verts.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite()));
+        assert!(short_hair.verts.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite()));
         assert!(brows.verts.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite()));
     }
 }

@@ -746,13 +746,29 @@ impl<'a> Parser<'a> {
                     .or_else(|| kw.get("head"))
                     .ok_or_else(|| format!("{ctx}: head_hair requires head mesh argument"))?
                     .as_mesh(&ctx)?;
-                let part = kw
-                    .get("part")
-                    .or_else(|| pos.get(1))
-                    .map(|v| v.as_num(&ctx))
+                let style = kw
+                    .get("style")
+                    .map(|v| v.as_str(&ctx))
                     .transpose()?
-                    .unwrap_or(0.35);
-                crate::core::primitives::make_head_hair_strands(&target, part, op_id)?
+                    .map(|s| s.trim().to_ascii_lowercase());
+                if matches!(style.as_deref(), Some("short" | "cc0")) {
+                    let subsurf = kw
+                        .get("subsurf")
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .map(|n| whole_count(n, &ctx).map(|c| c.min(2)))
+                        .transpose()?
+                        .unwrap_or(1);
+                    crate::core::primitives::make_head_hair_cc0_short(&target, subsurf, op_id)?
+                } else {
+                    let part = kw
+                        .get("part")
+                        .or_else(|| pos.get(1))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(0.35);
+                    crate::core::primitives::make_head_hair_strands(&target, part, op_id)?
+                }
             }
             "head_brows" => {
                 let target = pos
