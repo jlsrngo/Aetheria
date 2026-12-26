@@ -198,7 +198,7 @@ pub fn make_head_brows(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> 
     let aabb = head.aabb();
     let cx = 0.5 * (aabb.min.x + aabb.max.x);
     let h = aabb.max.z - aabb.min.z;
-    let brow_z = aabb.min.z + h * 0.635;
+    let brow_z = aabb.min.z + h * 0.675;
     let y_front = aabb.min.y + 0.14 * (aabb.max.y - aabb.min.y);
     let span = 0.28 * (aabb.max.x - aabb.min.x).min(0.22);
 
