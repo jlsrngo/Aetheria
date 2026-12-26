@@ -9,7 +9,8 @@ use axum::{
 use base64::Engine as _;
 use glam::{Mat4, Vec3};
 use render_gpu::{
-    derive_cel_shadow, encode_rgba_png, DrawItem, DrawKind, MeshData, RenderProfile, Vertex,
+    derive_cel_shadow, encode_rgba_png, DrawItem, DrawKind, MeshData, NprV3Settings, RenderProfile,
+    Vertex,
 };
 use scene_core::scene_registry::{
     build_studio_camera, compute_frame_target_yup, scene_registry, with_cached_rig_renderer,
@@ -606,11 +607,59 @@ fn load_and_cache_glb(path: &Path) -> Result<CachedGlbScene, String> {
     Ok(scene)
 }
 
-fn parse_profile(raw: Option<&str>) -> RenderProfile {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewportRenderMode {
+    Legacy,
+    NprV2,
+    NprV3,
+    Pbr,
+    Clay,
+}
+
+fn parse_profile(raw: Option<&str>) -> (RenderProfile, ViewportRenderMode) {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("npr_v3") | Some("nprv3") => RenderProfile::NprV3,
-        Some("legacy") => RenderProfile::Legacy,
-        _ => RenderProfile::NprV2,
+        Some("pbr") | Some("realistic") | Some("sss") => {
+            (RenderProfile::NprV3, ViewportRenderMode::Pbr)
+        }
+        Some("clay") | Some("matcap") | Some("sculpt") => {
+            (RenderProfile::NprV3, ViewportRenderMode::Clay)
+        }
+        Some("npr_v3") | Some("nprv3") => (RenderProfile::NprV3, ViewportRenderMode::NprV3),
+        Some("legacy") => (RenderProfile::Legacy, ViewportRenderMode::Legacy),
+        _ => (RenderProfile::NprV2, ViewportRenderMode::NprV2),
+    }
+}
+
+fn build_viewport_npr_v3_settings(mode: ViewportRenderMode) -> Option<NprV3Settings> {
+    match mode {
+        ViewportRenderMode::Pbr => Some(NprV3Settings {
+            outline_width_px: 0.0,
+            outline_width_scale: Some(0.0),
+            rim_strength: Some(0.0),
+            shade_steps: 0,
+            ssao_strength: 0.85,
+            ibl_sky_tint: [0.85, 0.88, 0.94],
+            ibl_intensity: 0.16,
+            sss_strength: 0.35,
+            sss_radius: 0.85,
+            agx_tonemap: false,
+            pcss_softness: 0.45,
+            ..NprV3Settings::default()
+        }),
+        ViewportRenderMode::Clay => Some(NprV3Settings {
+            outline_width_px: 0.0,
+            outline_width_scale: Some(0.0),
+            rim_strength: Some(0.0),
+            shade_steps: 0,
+            ssao_strength: 1.0,
+            ibl_sky_tint: [0.92, 0.88, 0.84],
+            ibl_intensity: 0.14,
+            sss_strength: 0.0,
+            agx_tonemap: false,
+            pcss_softness: 0.45,
+            ..NprV3Settings::default()
+        }),
+        _ => None,
     }
 }
 
@@ -666,7 +715,8 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
     let t0 = Instant::now();
     let width = req.width.clamp(128, 1280);
     let height = req.height.clamp(128, 1280);
-    let profile = parse_profile(req.profile.as_deref());
+    let (profile, mode) = parse_profile(req.profile.as_deref());
+    let smooth_settings = build_viewport_npr_v3_settings(mode);
     let (orbit_deg, pitch_deg) =
         resolve_view_preset(req.view_preset.as_deref(), req.orbit_deg, req.pitch_deg);
     let clear_color = req.background_color.unwrap_or(if req.silhouette_mode {
@@ -699,6 +749,7 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
         let mut draw_items = Vec::with_capacity(scene.prims.len() + 1);
         let (rgba, adapter_summary) = with_cached_rig_renderer(|renderer| {
             renderer.set_render_profile(profile);
+            renderer.set_npr_v3_settings(smooth_settings.clone());
 
             if !req.silhouette_mode {
                 for tex in &scene.textures {
@@ -740,7 +791,7 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                 if !renderer.has_mesh(prim.mesh_key) {
                     renderer.upload_mesh(prim.mesh_key, &prim.mesh);
                 }
-                let (base_color, shadow_color, outline_width, rim_strength, tex_key, kind) =
+                let (base_color, shadow_color, outline_width, rim_strength, tex_key, kind, rough, metal) =
                     if req.silhouette_mode {
                         (
                             [0.12, 0.12, 0.14, 1.0],
@@ -749,6 +800,43 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             0.0,
                             None,
                             DrawKind::MToonNoOutline,
+                            1.0,
+                            0.0,
+                        )
+                    } else if mode == ViewportRenderMode::Clay {
+                        let clay = [0.76, 0.69, 0.63, 1.0];
+                        let clay_shadow = [0.24, 0.21, 0.19, 1.0];
+                        (
+                            clay,
+                            clay_shadow,
+                            0.0,
+                            0.0,
+                            None,
+                            DrawKind::ToonNoOutline,
+                            0.85,
+                            0.0,
+                        )
+                    } else if mode == ViewportRenderMode::Pbr {
+                        let soft_shadow = [
+                            prim.base_color[0] * 0.34,
+                            prim.base_color[1] * 0.29,
+                            prim.base_color[2] * 0.27,
+                            1.0,
+                        ];
+                        let k = if prim.texture_key.is_some() {
+                            DrawKind::MToonNoOutline
+                        } else {
+                            DrawKind::ToonNoOutline
+                        };
+                        (
+                            prim.base_color,
+                            soft_shadow,
+                            0.0,
+                            0.0,
+                            prim.texture_key,
+                            k,
+                            prim.roughness.max(0.28),
+                            prim.metallic,
                         )
                     } else {
                         let shadow = derive_cel_shadow(prim.base_color);
@@ -768,7 +856,16 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                         } else {
                             (radius * 0.0032).clamp(0.001, 0.008)
                         };
-                        (prim.base_color, lifted_shadow, ow, 0.28, prim.texture_key, k)
+                        (
+                            prim.base_color,
+                            lifted_shadow,
+                            ow,
+                            0.28,
+                            prim.texture_key,
+                            k,
+                            prim.roughness,
+                            prim.metallic,
+                        )
                     };
                 draw_items.push(DrawItem {
                     mesh_key: prim.mesh_key,
@@ -786,8 +883,8 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                     double_sided: prim.double_sided,
                     alpha_blend: prim.alpha_blend,
                     pbr_factors: [
-                        prim.roughness,
-                        prim.metallic,
+                        rough,
+                        metal,
                         if prim.alpha_blend { 1.0 } else { 0.0 },
                         1.0,
                     ],
@@ -842,6 +939,7 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
         );
         let (rgba, adapter_summary) = with_cached_rig_renderer(|renderer| {
             renderer.set_render_profile(profile);
+            renderer.set_npr_v3_settings(smooth_settings.clone());
             let (_frame, pixels, sum) = scene.render_frame_with_backend(
                 scene_core::unified_scene::RenderBackend::AetheriaWgpu,
                 Some(renderer),
@@ -1080,5 +1178,31 @@ mod tests {
             out_focus.bounds_radius,
             out_sil.bounds_radius
         );
+    }
+
+    #[test]
+    fn parse_profile_supports_pbr_and_clay_smooth_modes() {
+        let (p_pbr, m_pbr) = parse_profile(Some("pbr"));
+        assert_eq!(p_pbr, RenderProfile::NprV3);
+        assert_eq!(m_pbr, ViewportRenderMode::Pbr);
+        let cfg_pbr = build_viewport_npr_v3_settings(m_pbr).expect("pbr settings");
+        assert_eq!(cfg_pbr.outline_width_px, 0.0);
+        assert_eq!(cfg_pbr.shade_steps, 0);
+        assert!(cfg_pbr.sss_strength > 0.0);
+        assert!(cfg_pbr.ssao_strength > 0.5);
+
+        let (p_clay, m_clay) = parse_profile(Some("clay"));
+        assert_eq!(p_clay, RenderProfile::NprV3);
+        assert_eq!(m_clay, ViewportRenderMode::Clay);
+        let cfg_clay = build_viewport_npr_v3_settings(m_clay).expect("clay settings");
+        assert_eq!(cfg_clay.outline_width_px, 0.0);
+        assert_eq!(cfg_clay.shade_steps, 0);
+        assert_eq!(cfg_clay.sss_strength, 0.0);
+        assert!(cfg_clay.ssao_strength > 0.5);
+
+        let (p_def, m_def) = parse_profile(None);
+        assert_eq!(p_def, RenderProfile::NprV2);
+        assert_eq!(m_def, ViewportRenderMode::NprV2);
+        assert!(build_viewport_npr_v3_settings(m_def).is_none());
     }
 }
