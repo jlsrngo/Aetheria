@@ -27,7 +27,7 @@ pub use basic::{
     try_make_cylinder, try_make_sphere, try_make_torus,
 };
 pub use extra::{make_monkey, make_quadsphere};
-pub use head_base_mesh::{make_head_base_mesh, HeadBaseMeshParams};
+pub use head_base_mesh::{make_head_base_mesh, trim_head_bust_base, HeadBaseMeshParams};
 pub use head_hair::{make_head_brows, make_head_eyes, make_head_hair_cc0_short, make_head_hair_strands};
 pub use head_hair_groom::{make_head_hair_groom, HairGroomStyle, HeadHairGroomParams, HeroLockStyle};
 pub use head_spec::{build_head_bust_from_json, BuiltHeadBust};

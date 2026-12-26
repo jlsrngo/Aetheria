@@ -859,6 +859,20 @@ impl<'a> Parser<'a> {
                 };
                 crate::core::primitives::apply_head_sculpt_layer(&target, &layer, op_id)?
             }
+            "head_bust_trim" => {
+                let target = pos
+                    .first()
+                    .or_else(|| kw.get("head"))
+                    .ok_or_else(|| format!("{ctx}: head_bust_trim requires head mesh argument"))?
+                    .as_mesh(&ctx)?;
+                let cut_frac = kw
+                    .get("cut")
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.145);
+                crate::core::primitives::trim_head_bust_base(&target, cut_frac, op_id)?
+            }
             "human_base_mesh" | "human" => {
                 let mut p = crate::core::primitives::HumanBaseMeshParams::default();
                 p.height = get_num_any(0, &["height", "h"], Some(1.70))?;

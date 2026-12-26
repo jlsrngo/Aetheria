@@ -238,6 +238,35 @@ pub fn make_head_base_mesh(params: &HeadBaseMeshParams, op_id: u32) -> Result<Po
     Ok(out)
 }
 
+pub fn trim_head_bust_base(mesh: &PolyMesh, cut_frac: f64, op_id: u32) -> Result<PolyMesh, String> {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("head_bust_trim requires non-empty mesh".into());
+    }
+    if !cut_frac.is_finite() {
+        return Err("head_bust_trim requires finite cut_frac".into());
+    }
+    let aabb = mesh.aabb();
+    let h = (aabb.max.z - aabb.min.z).max(1e-6);
+    let frac = cut_frac.clamp(0.02, 0.20);
+    let z_cut = aabb.min.z + frac * h;
+    let cx = 0.5 * (aabb.min.x + aabb.max.x);
+    let cy = 0.5 * (aabb.min.y + aabb.max.y);
+    let (mut trimmed, _cuts) = crate::core::ops::bisect_plane_ex(
+        mesh,
+        Vec3::new(cx, cy, z_cut),
+        Vec3::new(0.0, 0.0, 1.0),
+        1e-6,
+        true,
+        false,
+        true,
+        op_id,
+    )?;
+    trimmed.vertex_normals.clear();
+    trimmed.smooth_angle_deg = mesh.smooth_angle_deg.or(Some(85.0));
+    trimmed.weighted_normals = true;
+    Ok(trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
