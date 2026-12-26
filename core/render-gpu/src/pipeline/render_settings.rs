@@ -311,7 +311,7 @@ impl NprV3Settings {
             || self.albedo_edge_thresh < 0.0
             || !self.outline_darken.is_finite()
             || !(0.0..=1.0).contains(&self.outline_darken)
-            || !(1..=8).contains(&self.shade_steps)
+            || self.shade_steps > 8
         {
             return Err("[CHECK] npr_v3_settings values out of range".to_string());
         }

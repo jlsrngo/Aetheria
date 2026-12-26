@@ -569,9 +569,12 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         let band_lo = clamp(0.07 - shade_shift - half_w, -1.0, 0.98);
         let band_hi = max(band_lo + 0.005, 0.07 - shade_shift + half_w);
         let smooth_band = smoothstep(band_lo, band_hi, ndotl);
+        let is_smooth_pbr = frame.scene_params.w < 0.25;
         let is_flat_band = (frame.scene_params.w >= 0.75) && (frame.scene_params.w < 1.5);
         var band_curve = smooth_band;
-        if (is_flat_band) {
+        if (is_smooth_pbr) {
+            band_curve = clamp(ndotl * 0.5 + 0.5, 0.0, 1.0);
+        } else if (is_flat_band) {
             band_curve = 1.0;
         } else if (frame.scene_params.w >= 1.5) {
             let steps = clamp(frame.scene_params.w, 2.0, 8.0);
@@ -668,9 +671,12 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
     if (p_str > 0.001) {
         ndotl = ndotl + (brush_noise_3d(in.world_pos * 16.0) - 0.5) * 0.16 * p_str;
     }
+    let is_smooth_pbr = frame.scene_params.w < 0.25;
     let is_flat_band = (frame.scene_params.w >= 0.75) && (frame.scene_params.w < 1.5);
     var band_curve = smoothstep(0.06, 0.14, ndotl);
-    if (is_flat_band) {
+    if (is_smooth_pbr) {
+        band_curve = clamp(ndotl * 0.5 + 0.5, 0.0, 1.0);
+    } else if (is_flat_band) {
         band_curve = 1.0;
     } else if (frame.scene_params.w >= 2.5) {
         let steps = clamp(frame.scene_params.w, 2.0, 8.0);
